@@ -1,5 +1,5 @@
 //! #13227: Ellipse press modifiers choose component operations; live geometry follows drag modifiers.
-//! Existing Add Shape history naming is preserved, with one undo step per gesture.
+//! Each gesture is one undo step named "Ellipse Tool", the tool's own step (#26360).
 //! Synthetic geometry and raster probes are derived from the drags; no external assets are used.
 
 use craft::behavior::{PointerButton, kurbo::Rect};
@@ -109,7 +109,7 @@ fn operation(press: Modifiers, op: PathOp, from: [f64; 2], to: [f64; 2], expecte
     assert_eq!(shape.path.subpaths[1].knots.len(), 4, "the new component is a four-anchor ellipse");
     assert_box(bounds(&shape.path.subpaths[1]), expected);
     assert_eq!(app.session.tools.foreground, foreground, "Alt must not sample the foreground with a shape active");
-    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Add Shape"));
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Ellipse Tool"), "the tool's own step, not Add Shape (#26360)");
     app
 }
 

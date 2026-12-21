@@ -28,7 +28,7 @@ use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
 
-mod artboard_from_layers_preset;
+pub(crate) mod artboard_from_layers_preset;
 mod color_settings_presets;
 pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
 pub(crate) mod rows;
@@ -40,6 +40,9 @@ pub(crate) use color_settings_presets::{
 pub(crate) use rows::{REPLACE_COLOR, installed_choices as installed_profile_choices, replace_color_sample};
 
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
+const MATCH_COLOR_SELECTIONS: &str = "__matchColorSelections";
+const MATCH_COLOR_TARGET_SELECTED: &str = "__matchColorTargetSelected";
+const MATCH_COLOR_SELECTION_FLAGS: [&str; 2] = ["useSelectionInSource", "useSelectionInTarget"];
 pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
 /// The Radius Round Corners' dialog opens at, in px.
 const ROUND_CORNERS_RADIUS: f64 = 10.0;
@@ -70,6 +73,7 @@ const ARBITRARY_ANGLE_DECIMALS: u32 = 2;
 const GAUSSIAN_BLUR_RADIUS_DECIMALS: u32 = 1;
 
 const HDR_TONING: &str = "image.adjustments.hdrToning";
+const SHADOWS_HIGHLIGHTS: &str = "image.adjustments.shadowsHighlights";
 
 /// Parameter keys measured in pixels (scaled for proxy previews).
 fn is_pixel_param(key: &str) -> bool {
@@ -266,7 +270,7 @@ pub(crate) fn median_preview_factor(params: &Value, k: u32) -> u32 {
 /// Commands outside `filter.*` that get the schema dialog *with* live preview.
 pub const PREVIEWED: &[&str] = &[
     "image.adjustments.colorLookup",
-    "image.adjustments.shadowsHighlights",
+    SHADOWS_HIGHLIGHTS,
     "image.adjustments.replaceColor",
     MATCH_COLOR,
     HDR_TONING,
@@ -309,6 +313,13 @@ fn draws_new_clouds(command: &str, params: impl FnOnce() -> Value) -> bool {
 /// Read the live checkbox, since a worker result may arrive late or remain while OK commits.
 pub(crate) fn convert_profile_previewing(app: &PhotocraftApp) -> bool {
     app.framework.dialogs.get::<HostedParamDialog>().is_some_and(|dialog| dialog.key() == Some("edit.convertToProfile") && dialog.is_previewing())
+}
+
+/// Whether the menu item `command` runs at once instead of opening its dialog: Render › Clouds and Difference
+/// Clouds draw with a new random seed, as in the reference application (#26503). Their dialog stays for a smart
+/// filter's editor, Actions steps and Record Again, which edit a seed ([`has_dialog`]).
+pub fn menu_runs_at_once(command: &str) -> bool {
+    matches!(command, "filter.render.clouds" | "filter.render.differenceClouds")
 }
 
 /// Whether `command` opens a schema dialog.
@@ -408,7 +419,7 @@ pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>)
 /// The commands whose dialog reopens with the values of the last successful run, also a run from an action, a script
 /// or the control channel, as the reference does for Auto-Blend Layers (#14209). A dialog run remembers its values
 /// itself on OK.
-const STICKY_RUNS: &[&str] = &["edit.autoBlendLayers"];
+const STICKY_RUNS: &[&str] = &["edit.autoBlendLayers", super::stroke_ui::COMMAND];
 
 /// Remembers, for the next opening of their dialog, the values the runs journaled from `from` on passed (#14209): only
 /// the keys a run passed that its dialog shows and remembers change, so a run that omits a value keeps the remembered
@@ -428,6 +439,14 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
     let key = SaveKey::named(super::params::memory_scope(command));
     let ctx = app.ctx().clone();
     let mut fields = saved_value::<Option<DialogFields>>(&ctx, &key).unwrap_or_default();
+    if command == super::stroke_ui::COMMAND {
+        // Only Width follows a scripted Stroke. Match the whole pixels used by the engine's stroke_width.
+        if let Some(width) = passed.get("width").and_then(Value::as_f64) {
+            fields.set("width", width.clamp(1.0, 250.0).ceil());
+            set_saved_value(&ctx, &key, Some(fields));
+        }
+        return;
+    }
     let mut changed = false;
     for param in params(app, command, spec.params).iter().filter(|p| p.is_remembered()) {
         let Some(v) = passed.get(&param.key) else { continue };
@@ -519,6 +538,11 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == "layer.new.frameFromLayers" && matches!(p.key.as_str(), "width" | "height") {
                 p = Param::new(p.key, p.label, ParamKind::int(Some(1), Some(300_000), 100)).unit(UnitKind::Pixels);
             }
+            // The naming form opens ready to replace its fixed UI suggestion. Scripting
+            // defaults and name validation remain the engine's existing behavior.
+            if command == "edit.defineCustomShape" && p.key == "name" {
+                p = Param::new(p.key, p.label, ParamKind::text("Shape 1")).select_on_focus();
+            }
             if command == "layer.new.artboardFromLayers" && p.key == "name" {
                 p = p.select_on_focus();
             }
@@ -557,6 +581,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 if command == "type.warpText" && p.key == "style" {
                     p = p.caption_icon(IconId::new("text_warp"));
                 }
+                p = rows::separate_installed(command, p);
             }
             // Warp Text's Style menu: an icon beside each style, in the reference's groups (#3656).
             if command == warp_text_styles::COMMAND && p.key == warp_text_styles::KEY {
@@ -621,7 +646,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     }
     // Color Settings: the reference dialog's four groups with its captions and profile names (#14227).
     if command == color_settings_presets::COMMAND {
-        list = super::color_settings_dialog::rows(app);
+        // Its profile menus get the same separator before the installed profiles as every other profile menu (#9851).
+        list = super::color_settings_dialog::rows(app).into_iter().map(|p| rows::separate_installed(command, p)).collect();
     }
     if command == "edit.defineCustomShape" {
         // The preview shows what OK stores: the path targeted in the Paths panel, if any (#14285).
@@ -760,7 +786,8 @@ fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map
     // Define Brush Preset starts from the name the brush would get: the document's, or "Sampled Brush N" for an
     // Untitled document (#14278).
     if command == "edit.defineBrushPreset" {
-        map.insert("name".into(), json!(photocraft_engine::edit_menu_cmds::brush_default_name(&app.session)));
+        let name = photocraft_engine::edit_menu_cmds::brush_default_name(&app.session);
+        map.insert("name".into(), json!(super::brush_preset_dialog::capped_define_name(&app.session.tools.presets, name)));
     }
     // The reference application's Artboard from Layers opens at the next Artboard N and the
     // selected layers' size every time, never a remembered size; past the field's 32000 px
@@ -909,6 +936,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     } else {
         result.remember(ctx);
     }
+    if command == MATCH_COLOR && result.fields.contains(MATCH_COLOR_SELECTIONS) {
+        remember_match_color_selections(ctx, &result.fields);
+    }
     if command == super::fade_modes::COMMAND {
         remember_fade_opacity(ctx, &result.fields);
     }
@@ -974,6 +1004,9 @@ pub(crate) fn title_of(label: &str) -> Label {
 /// The title of `command`'s dialog: [`title_of`] its label, or the dialog's own name where the reference application
 /// gives it one (Arbitrary opens "Rotate Canvas", #14462).
 fn dialog_title(command: &str, label: &str) -> Label {
+    if command == "edit.defineCustomShape" {
+        return Label::from(tl!("Shape Name"));
+    }
     if command == "layer.new.artboardFromLayers" {
         return Label::from(tl!("New Artboard from Layers"));
     }
@@ -1023,8 +1056,11 @@ fn builder(
             .layout(layout_of(&key))
             .previews(previewing)
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
-            .alt_resets(key != super::rotate_canvas_ui::COMMAND && key != super::auto_align_ui::COMMAND)
+            .alt_resets(!matches!(key.as_str(), super::rotate_canvas_ui::COMMAND | super::auto_align_ui::COMMAND | "image.trim"))
             .alert_title(tl!("PhotoCraft"));
+        if key == "edit.defineCustomShape" {
+            dialog = dialog.opens_on_field(true);
+        }
         if matches!(key.as_str(), "edit.definePattern" | super::define_brush_dialog::COMMAND) {
             dialog = dialog.shaped(|dialog| dialog.button_place(craft::ui::dialog::ButtonPlace::Side));
         }
@@ -1231,7 +1267,21 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
     {
         fields.set("fuzziness", fuzziness.clone());
     }
-    let reset = reset_values(&params, &fields);
+    let mut reset = reset_values(&params, &fields);
+    if command == MATCH_COLOR {
+        for key in MATCH_COLOR_SELECTION_FLAGS {
+            set_match_color_selection_checkbox(&mut reset, key, false);
+        }
+    }
+    if command == MATCH_COLOR
+        && let Some(saved) = MemoryStage::peek_saved::<Option<DialogFields>>(app.ctx(), &SaveKey::named(super::params::memory_scope(command)))
+    {
+        for key in MATCH_COLOR_SELECTION_FLAGS {
+            if let Some(checked) = saved.bool(key) {
+                fields.set(key, checked);
+            }
+        }
+    }
     let assign_memory = (command == "edit.assignProfile").then(|| assign_profile_memory_key(app)).flatten();
     if let Some(key) = &assign_memory
         && let Some(profile) = craft::ui::runtime::memory::saved_value::<Option<String>>(app.ctx(), key)
@@ -1258,10 +1308,9 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
         fields.set("opacity", opacity);
     }
     let build = builder(app, command, title, params, reset, preview, false);
-    let id = if assign_memory.is_some() || command == HDR_TONING || command == SCALE_EFFECTS {
-        // Assign Profile owns its per-model pick, so it takes no generic command-wide remembered row; HDR Toning
-        // reopens at its factory defaults after every OK, as in the reference application (#14737); Scale Effects
-        // always opens at the schema default of 100 (#14994).
+    let id = if assign_memory.is_some() || matches!(command, HDR_TONING | SHADOWS_HIGHLIGHTS | SCALE_EFFECTS) {
+        // Assign Profile owns its per-model pick. HDR Toning (#14737), Shadows/Highlights (#26565)
+        // and Scale Effects (#14994) reopen at their defaults even if an older version saved values.
         crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
     } else {
         crate::dialogs::params::open_param(app, command, fields, captured, build)
@@ -1272,12 +1321,10 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
     Ok(id)
 }
 
-/// The Define Brush Preset Name field's length limit, in UTF-16 code units (#18231).
-const BRUSH_NAME_MAX_UTF16_UNITS: usize = 240;
-
 /// Define Brush Preset's Name row: it opens focused with its whole text selected, so typing replaces the default name
 /// at once (#14278), as Define Pattern's does.
 fn brush_name_row(app: &PhotocraftApp, fields: &DialogFields, mut params: Vec<Param>) -> Vec<Param> {
+    use super::define_name::{BRUSH_NAME_MAX_UTF16_UNITS, BRUSH_NAME_TOO_LONG, brush_name_fits};
     use craft::ui::contract::{Props as _, ShowContainer as _};
     let preview = super::define_brush_dialog::Preview::new(app);
     let initial = fields.text("name").unwrap_or_default().to_owned();
@@ -1307,6 +1354,9 @@ fn brush_name_row(app: &PhotocraftApp, fields: &DialogFields, mut params: Vec<Pa
     .opens_with(FieldValue::Text(initial))
     .on_set(|fields, key, value| {
         let name = value.as_str().ok_or_else(|| "name must be text".to_owned())?;
+        if !brush_name_fits(name) {
+            return Err(tl!(BRUSH_NAME_TOO_LONG).to_owned());
+        }
         fields.set(key, FieldValue::Text(name.to_owned()));
         Ok(())
     })
@@ -1446,6 +1496,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         // The greyed checkbox is display-only: keep its remembered value but never flatten this document.
         map.insert("flatten".into(), json!(false));
     }
+    apply_match_color_selection_params(command, fields, &mut map);
     if let Some(spec) = photocraft_engine::commands::find(command) {
         for key in document_keys(spec.params) {
             if let Some(index) = map.get(&key).and_then(Value::as_str).and_then(|text| text.parse::<i64>().ok()) {
@@ -1515,6 +1566,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     {
         map = params;
     }
+    crate::blur_pins::sync_selected_pin_payload(command, fields, &mut map);
     if command == crate::dialogs::contact_sheet_ui::COMMAND {
         crate::dialogs::contact_sheet_ui::command_params(&mut map);
     }
@@ -1635,6 +1687,56 @@ fn source_index(fields: &Map<String, Value>) -> Option<usize> {
     source.as_u64().or_else(|| source.as_str()?.parse().ok()).and_then(|i| usize::try_from(i).ok())
 }
 
+pub(super) fn set_match_color_selection_checkbox(fields: &mut DialogFields, key: &str, checked: bool) {
+    fields.set(key, checked);
+    fields.set(format!("__{key}Edited"), true);
+}
+
+fn apply_match_color_selection_params(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if command == MATCH_COLOR && fields.contains(MATCH_COLOR_SELECTIONS) {
+        for key in MATCH_COLOR_SELECTION_FLAGS {
+            let (enabled, checked) = match_color_selection_checkbox(fields, key);
+            params.insert(key.into(), json!(enabled && checked));
+        }
+    }
+}
+
+/// The custom rows are excluded from generic form memory. Store their confirmed choices alongside
+/// the other dialog values. Disabled rows keep the raw choice behind their display-only state.
+fn remember_match_color_selections(ctx: &egui::Context, fields: &DialogFields) {
+    use craft::ui::runtime::memory::{saved_value, set_saved_value};
+    let key = SaveKey::named(super::params::memory_scope(MATCH_COLOR));
+    let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
+    for flag in MATCH_COLOR_SELECTION_FLAGS {
+        let (enabled, checked) = match_color_selection_checkbox(fields, flag);
+        if let Some(value) = if enabled { Some(checked) } else { fields.bool(flag) } {
+            saved.set(flag, value);
+        }
+    }
+    set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
+}
+
+/// Whether the checkbox can be edited and what it shows. A disabled box can display a checkmark
+/// without sending a selection flag to the command.
+pub(super) fn match_color_selection_checkbox(fields: &DialogFields, key: &str) -> (bool, bool) {
+    let Some(FieldValue::Json(Value::Array(selections))) = fields.get(MATCH_COLOR_SELECTIONS) else {
+        return (true, fields.bool(key).unwrap_or(false));
+    };
+    let target_selected = fields.bool(MATCH_COLOR_TARGET_SELECTED).unwrap_or(false);
+    let source = fields.text("source").and_then(|v| v.parse::<usize>().ok()).or_else(|| fields.int("source").and_then(|v| usize::try_from(v).ok()));
+    let Some(source_selected) = source.and_then(|index| selections.get(index)).and_then(Value::as_bool) else {
+        return (false, target_selected);
+    };
+    if !selections.iter().any(|selected| selected.as_bool() == Some(true)) {
+        return (false, false);
+    }
+    // In the measured two-selection case both start checked, unless edited in this dialog.
+    // Mixed-selection cases keep the existing field value.
+    let default_checked = target_selected && source_selected && fields.bool(&format!("__{key}Edited")) != Some(true);
+    let checked = default_checked || fields.bool(key).unwrap_or(false);
+    (true, checked)
+}
+
 /// Runs [`refresh_match_color_sources`] on the open Match Color dialog and writes back what it changed: the source
 /// index after a document closed, a source layer that was deleted, and the identities it compares the next frame with.
 pub(crate) fn reconcile_match_color(app: &mut PhotocraftApp) {
@@ -1661,6 +1763,13 @@ pub(crate) fn reconcile_match_color(app: &mut PhotocraftApp) {
     }
 }
 
+/// Selection facts for the shown controls and the command sent by OK.
+fn match_color_selection_state(session: &photocraft_engine::Session) -> (Value, bool) {
+    let sources = json!(session.documents().iter().map(|st| st.doc.selection.is_some()).collect::<Vec<_>>());
+    let target = session.active().is_some_and(|st| st.doc.selection.is_some());
+    (sources, target)
+}
+
 /// Keep Match Color's source choices live without reinterpreting a shifted document index.
 /// Rebuild layer lists only when a document changes; a closed source remains visibly unavailable.
 pub(crate) fn refresh_match_color_sources(session: &photocraft_engine::Session, fields: &mut Map<String, Value>) {
@@ -1668,6 +1777,9 @@ pub(crate) fn refresh_match_color_sources(session: &photocraft_engine::Session, 
         return;
     }
     let documents = session.documents();
+    let (selections, target_selected) = match_color_selection_state(session);
+    fields.insert(MATCH_COLOR_SELECTIONS.into(), selections);
+    fields.insert(MATCH_COLOR_TARGET_SELECTED.into(), json!(target_selected));
     let state = json!(documents.iter().map(|st| (st.doc.id.0, st.revision, &st.doc.name)).collect::<Vec<_>>());
     if fields.get("__sourceState") == Some(&state) {
         return;
@@ -1854,7 +1966,7 @@ fn without_unchanged_frame_size(app: &PhotocraftApp, command: &str, mut params: 
 
 /// Runs the confirmed dialog of `command`: the command with the dialog's parameters, then settles
 /// the filter preview and the playing action, and remembers the values on success.
-pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str, result: ParamResult) -> Result<Value, String> {
+pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str, mut result: ParamResult) -> Result<Value, String> {
     let dialog = result.id;
     if crate::actions::record_again::owns_dialog(app, dialog) {
         let key = &result.key;
@@ -1863,6 +1975,12 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
     }
     // PLAN: `token_of`, `abandoned`, `resume`, `run_step_dialog` and `authorize_panel_preview` are assumed re-exported at `crate::actions` (panels-w32).
     let token = crate::actions::token_of(app, dialog);
+    if command == MATCH_COLOR && result.fields.contains(MATCH_COLOR_SELECTIONS) {
+        // A nested dialog can change the selection and return to OK without drawing another frame.
+        let (selections, target_selected) = match_color_selection_state(&app.session);
+        result.fields.set(MATCH_COLOR_SELECTIONS, FieldValue::Json(selections));
+        result.fields.set(MATCH_COLOR_TARGET_SELECTED, target_selected);
+    }
     let params = without_unchanged_frame_size(app, command, with_exr_parts_source(app, command, command_params(command, &result.fields)));
     let params = crate::actions::playback_params(app, command, &result.fields, params);
     let captured = crate::dialogs::params::captured(app, command);
@@ -2010,6 +2128,9 @@ pub(super) fn finish(
     let previous_brush = if cmd == "edit.defineBrushPreset" && token.is_none() { crate::paint_mouse::brush_before_define(app) } else { None };
     let held_flatten = (cmd == CONVERT_PROFILE && result.fields.bool(CONVERT_FLATTEN_ENABLED) == Some(false))
         .then(|| app.session.prefs().dialogs.get(CONVERT_PROFILE).and_then(|memory| memory.get("flatten")).cloned());
+    // The shared form memory must retain the last successful interactive Batch output until
+    // this run finishes. A recorded step editor must never change it.
+    let held_batch_output = (cmd == BATCH_COMMAND).then(|| saved_batch_output(ctx));
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
     if outcome.is_ok()
         && let Some(before) = held_flatten
@@ -2042,6 +2163,10 @@ pub(super) fn finish(
         && let Some(doc) = opened_on
     {
         crate::view_cmds::dialogs::apply_image_confirmed(app, doc, &result.fields);
+    }
+    // Folder batches return Ok with per-file errors too; only a fully successful run replaces menu settings.
+    if cmd == super::lens_batch_ui::COMMAND && outcome.as_ref().is_ok_and(|r| r.get("errors").and_then(Value::as_array).is_some_and(Vec::is_empty)) {
+        crate::view_cmds::dialogs::lens_batch_confirmed(app, &result.fields);
     }
     let running =
         app.session.active().is_some_and(|st| app.filter_preview.as_ref().is_some_and(|p| p.key.doc == st.doc.id) && app.session.job_on(st.doc.id).is_some());
@@ -2085,6 +2210,22 @@ pub(super) fn finish(
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
         remember_successful_dialog_options(ctx, &cmd, result);
+        if let (Some(before), Ok(reply)) = (held_batch_output, &outcome) {
+            let pending = reply.get("pending").and_then(Value::as_bool) == Some(true);
+            if token.is_some() || pending || !batch_output_completed(reply) {
+                restore_batch_output(ctx, before);
+            }
+            if token.is_none()
+                && pending
+                && let Some(output) = result.fields.get("output").cloned()
+            {
+                if let Some(id) = crate::jobs_ui::pending_job(reply) {
+                    app.jobs.batch_folder_jobs.push((id, output));
+                } else if app.session.opened_batch_question().is_some() {
+                    app.jobs.opened_batch_folder = Some(output);
+                }
+            }
+        }
         // A step dialog of a playing action: the action continues after it.
         if let Some(token) = token {
             crate::actions::resume(app, token)?;
@@ -2093,6 +2234,42 @@ pub(super) fn finish(
         abandon(app, token);
     }
     outcome
+}
+
+const BATCH_COMMAND: &str = "file.automate.batch";
+
+/// The Output Folder the interactive Batch form remembered, if any.
+fn saved_batch_output(ctx: &egui::Context) -> Option<FieldValue> {
+    use craft::ui::runtime::memory::{SaveKey, saved_value};
+    let key = SaveKey::named(super::params::memory_scope(BATCH_COMMAND));
+    saved_value::<Option<DialogFields>>(ctx, &key)?.get("output").cloned()
+}
+
+/// Whether this Batch report can replace the last successful interactive Output Folder.
+pub(crate) fn batch_output_completed(reply: &Value) -> bool {
+    // Logging errors can still return a terminal report. Keep the prior folder when nothing was
+    // written and every attempted input failed; mixed results still produced output.
+    let all_failed = reply.get("files").and_then(Value::as_array).is_some_and(Vec::is_empty)
+        && reply.get("errors").and_then(Value::as_array).is_some_and(|errors| !errors.is_empty());
+    !all_failed
+        && reply.get("pending").and_then(Value::as_bool) != Some(true)
+        && reply.get("cancelled").and_then(Value::as_bool) != Some(true)
+        && reply.get("stopped").is_none_or(Value::is_null)
+        && reply.get("errorLogError").is_none_or(Value::is_null)
+}
+
+/// Updates just the interactive Output Folder, leaving other form options alone.
+pub(crate) fn restore_batch_output(ctx: &egui::Context, before: Option<FieldValue>) {
+    use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
+    let key = SaveKey::named(super::params::memory_scope(BATCH_COMMAND));
+    let Some(mut fields) = saved_value::<Option<DialogFields>>(ctx, &key) else { return };
+    match before {
+        Some(output) => fields.set("output", output),
+        None => {
+            fields.remove("output");
+        }
+    }
+    set_saved_value::<Option<DialogFields>>(ctx, &key, Some(fields));
 }
 
 /// A disabled form sends false, but #14260's committed-command memory must retain the held choice.
@@ -2509,9 +2686,15 @@ mod hdr_toning_methods_tests;
 mod hdr_toning_range_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "trim_alt_reset_tests.rs"]
+mod trim_alt_reset_tests;
 
 #[cfg(test)]
 mod hdr_toning_reopen_tests;
+
+#[cfg(test)]
+mod shadows_highlights_reopen_tests;
 
 #[cfg(test)]
 mod multi_channel_dialog_tests {
@@ -2638,6 +2821,10 @@ mod assign_profile_32bit_tests;
 #[path = "../define_custom_shape_thumbnail_tests.rs"]
 mod define_custom_shape_thumbnail_tests;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../define_custom_shape_dialog_tests.rs"]
+mod define_custom_shape_dialog_tests;
+
 #[cfg(test)]
 #[path = "../define_brush_empty_area_before_name_tests.rs"]
 mod define_brush_empty_area_before_name_tests;
@@ -2648,3 +2835,15 @@ mod warp_text_styles_tests;
 #[cfg(test)]
 #[path = "color_settings_preview_tests.rs"]
 mod color_settings_preview_tests;
+
+#[cfg(test)]
+#[path = "match_color_use_selection_state_tests.rs"]
+mod match_color_use_selection_state_tests;
+
+#[cfg(test)]
+#[test]
+fn batch_folder_completion_distinguishes_clean_no_output_from_logged_failures() {
+    use serde_json::json;
+    assert!(batch_output_completed(&json!({"files": [], "errors": []})), "a Batch action can succeed without a save");
+    assert!(!batch_output_completed(&json!({"files": [], "errors": [{"message": "failed"}]})));
+}

@@ -411,6 +411,7 @@ pub(crate) fn invert_resize_for_ctrl_alt_zoom(input: &egui::InputState) -> bool 
 /// Closes the floating window `id`: its views return to the docked tabs, each keeping its own view state.
 fn close_window(app: &mut PhotocraftApp, id: u64) {
     app.canvas_tools.selection.retain_lasso_canvas(|_, window| window != Some(id));
+    app.canvas_tools.outline_fill.retain_canvas(|_, window| window != Some(id));
     app.ui.document_windows.close_window(id);
     let key = egui::Id::unique(("floating document viewport", id));
     app.ctx().data_mut(|d| d.remove_temp::<egui::ViewportId>(key));
@@ -560,13 +561,15 @@ pub(crate) fn sync_documents(app: &mut PhotocraftApp, ids: &[DocId]) {
     // Arrange can move a document to another canvas without closing it.
     let windows = &app.ui.document_windows;
     let full_screen = full_screen_shows_active(app);
-    app.canvas_tools.selection.retain_lasso_canvas(|doc, window| {
+    let shown = |doc: DocId, window: Option<u64>| {
         ids.contains(&doc)
             && match window {
                 Some(id) => windows.floating.iter().any(|(group, _)| group.id == id && group.documents.iter().any(|key| key.doc == doc)),
                 None => full_screen || windows.docked.iter().any(|group| group.documents.iter().any(|key| key.doc == doc)),
             }
-    });
+    };
+    app.canvas_tools.selection.retain_lasso_canvas(shown);
+    app.canvas_tools.outline_fill.retain_canvas(shown);
 }
 
 /// Whether the main window's document area shows the active document in place of the floating windows: in Full

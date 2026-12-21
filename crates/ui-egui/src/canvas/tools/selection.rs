@@ -38,8 +38,9 @@ pub(crate) struct SelectionTools {
     pub(crate) marquee: MarqueeTool,
     /// The Lasso.
     pub(crate) lasso: LassoTool,
-    /// The canvas that began the outline, including when Alt keeps it open between clicks.
-    lasso_canvas: Option<(DocId, Option<u64>)>,
+    /// The canvas that began the Lasso, Polygonal Lasso or Magnetic Lasso outline, including when Alt keeps a Lasso
+    /// outline open between clicks; the other canvases run an idle tool (#16913, #26498).
+    outline_canvas: Option<(DocId, Option<u64>)>,
     /// The Polygonal Lasso.
     pub(crate) polygon: PolygonLassoTool,
     /// The Magnetic Lasso.
@@ -69,7 +70,7 @@ impl Default for SelectionTools {
         Self {
             marquee,
             lasso,
-            lasso_canvas: None,
+            outline_canvas: None,
             polygon,
             // PLAN: assumed `PcEdges: Default` (tools-w64).
             magnetic: MagneticLassoTool::new(PcEdges::default()),
@@ -109,11 +110,13 @@ impl SelectionTools {
         }
     }
 
-    /// Discard a lasso gesture when its document or window closes.
+    /// Discard a lasso outline when its document or window closes.
     pub(crate) fn retain_lasso_canvas(&mut self, keep: impl FnOnce(DocId, Option<u64>) -> bool) {
-        if self.lasso_canvas.is_some_and(|(doc, window)| !keep(doc, window)) {
+        if self.outline_canvas.is_some_and(|(doc, window)| !keep(doc, window)) {
             self.lasso.reset();
-            self.lasso_canvas = None;
+            self.polygon.reset();
+            self.magnetic.reset();
+            self.outline_canvas = None;
         }
     }
 
@@ -127,12 +130,20 @@ impl SelectionTools {
         self.polygon.replaces_selection() || self.magnetic.replaces_selection()
     }
 
+    /// Whether the open Polygonal or Magnetic Lasso outline hides the selection of document `doc` in window `window`
+    /// (`None`: the main document area): only in the canvas that owns the outline, the one that draws it (#26498).
+    pub(crate) fn replaces_selection_on(&self, doc: DocId, window: Option<u64>) -> bool {
+        self.replaces_selection() && self.outline_canvas.is_none_or(|owner| owner == (doc, window))
+    }
+
     /// Ends the open outline of every lasso that is not `tool`, without a command: an outline lasts while its own tool
     /// is the selected one. The document is the draft's own check (`OutlineDraft::for_document`, each pass of its tool).
     pub(crate) fn end_outlines_but(&mut self, tool: Tool) {
+        if !matches!(which(tool), Which::Lasso | Which::Polygon | Which::Magnetic) {
+            self.outline_canvas = None;
+        }
         if tool != Tool::Lasso {
             self.lasso.reset();
-            self.lasso_canvas = None;
         }
         if tool != Tool::PolygonLasso {
             self.polygon.reset();
@@ -593,12 +604,25 @@ impl SelectionPass<'_> {
         let s: &mut SelectionTools = &mut guard;
         match self.which {
             Which::Marquee => f(&mut s.marquee.pass(&self.probe)),
-            Which::Lasso if s.lasso_canvas.is_some() && s.lasso_canvas != self.canvas => {
-                // Other canvases still have the idle tool's cursor, but must not paint or advance this draft.
-                let mut idle = LassoTool::new();
-                idle.operation(self.bar);
-                f(&mut idle.pass(&self.probe))
-            }
+            // Other canvases still have the idle tool's cursor, but must not paint or advance the open outline.
+            Which::Lasso | Which::Polygon | Which::Magnetic if s.outline_canvas.is_some() && s.outline_canvas != self.canvas => match self.which {
+                Which::Lasso => {
+                    let mut idle = LassoTool::new();
+                    idle.operation(self.bar);
+                    f(&mut idle.pass(&self.probe))
+                }
+                Which::Polygon => {
+                    let mut idle = PolygonLassoTool::new();
+                    idle.operation(self.bar);
+                    f(&mut idle.pass(&self.probe))
+                }
+                _ => {
+                    let mut idle = MagneticLassoTool::new(PcEdges::default());
+                    *idle.settings_mut() = *s.magnetic.settings();
+                    idle.operation(self.bar);
+                    f(&mut idle.pass(&self.probe))
+                }
+            },
             Which::Lasso => f(&mut s.lasso.pass(&self.probe)),
             Which::Polygon => f(&mut s.polygon.pass(&self.probe)),
             Which::Magnetic => f(&mut s.magnetic.pass(&self.probe)),
@@ -658,13 +682,16 @@ impl CanvasTool for SelectionPass<'_> {
                 PcSelection::of(app)
             });
         }
-        if self.which == Which::Lasso && pointer.button == PointerButton::Primary {
+        if matches!(self.which, Which::Lasso | Which::Polygon | Which::Magnetic) && pointer.button == PointerButton::Primary {
             let mut state = self.state.borrow_mut();
-            if state.lasso_canvas != self.canvas {
+            if state.outline_canvas != self.canvas {
                 state.lasso.reset();
-                state.lasso_canvas = self.canvas;
+                state.polygon.reset();
+                state.magnetic.reset();
+                state.outline_canvas = self.canvas;
                 // The pass before this press used an idle tool in this canvas.
-                state.lasso.pass(&self.probe).each_pass(cx);
+                drop(state);
+                self.with(|t| t.each_pass(cx));
             }
         }
         self.with(|t| t.press(pointer, cx))

@@ -89,7 +89,8 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
         // Legacy records carry tip settings, with no options-bar tool settings to capture.
         for (i, b) in f.legacy.iter().enumerate() {
             step(i)?;
-            let spacing = if b.spacing == 0 { 0.25 } else { f32::from(b.spacing) / 100.0 };
+            // 1..1000 %, as the descriptor brushes are clamped: the raw percent goes up to 65535.
+            let spacing = if b.spacing == 0 { 0.25 } else { (f32::from(b.spacing) / 100.0).clamp(0.01, 10.0) };
             let base = BrushSettings { pressure_size: false, spacing, ..Default::default() };
             let (brush, default_name) = match &b.tip {
                 LegacyTip::Computed { diameter, hardness, angle, roundness } => (

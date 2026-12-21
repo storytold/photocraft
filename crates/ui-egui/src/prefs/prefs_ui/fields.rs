@@ -503,8 +503,11 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, the pasteboard menu sets the
     // canvas colours of the other screen modes and of artboards, View › Rulers sets showRulers, and the Graphics block
     // (the backend's row) draws the adapter on Linux, and the recent files' open times show on Home.
+    // Canvas Color draws its own dropdown, whose Select Custom Color… sets the custom colour (#25946).
+    tweak(&mut rules, "interface.canvasColor", |r| r.custom());
     for path in [
         "interface.theme",
+        "interface.canvasCustomColor",
         "interface.fullScreenWithMenusCanvasColor",
         "interface.fullScreenWithMenusCanvasCustomColor",
         "interface.fullScreenCanvasColor",
@@ -538,6 +541,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     if cfg!(target_arch = "wasm32") {
         tweak(&mut rules, "performance.lowLatencyDrawing", |r| r.hidden());
     }
+    tweak(&mut rules, "performance.foregroundCompositeCaching", |r| {
+        r.label("Foreground composite caching").help("Reuse rendered layers above the edited layer to speed up GPU compositing.")
+    });
     tweak(&mut rules, "tools.eraseWithBrushTipOnStylusEraser", |r| {
         r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
             .help("With a pen tablet, use the active paintbrush tip when erasing with the stylus eraser end.")
@@ -559,6 +565,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, "type.checkSpellingAsYouType", |r| {
         r.label("Check Spelling as You Type").help("Underlines misspelled words while you edit a type layer, without changing the image").group("Spelling")
     });
+    plugins_page(&mut rules);
     tweak(&mut rules, TYPE_ENGINE_NOTE, |r| r.label("Text Engine").group("Text Engine").custom_rows());
     page_tooltips(&mut rules);
 
@@ -575,6 +582,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
     tweak(&mut rules, "rawDefaults.resolutionUnit", |r| r.hidden());
     tweak(&mut rules, RECENT_FONTS, |r| r.custom());
+    tweak(&mut rules, super::custom_rows::GAMUT_OPACITY, |r| r.custom());
     // History States and Cache Levels alert on a value typed past their range (#25960).
     for path in [super::custom_rows::HISTORY_STATES, super::custom_rows::CACHE_LEVELS] {
         tweak(&mut rules, path, |r| r.custom());
@@ -696,6 +704,14 @@ fn general_page(rules: &mut BTreeMap<String, SettingRule>) {
     }
 }
 
+/// Preferences › Plugins: Enable Generator in its own group, the plug-in folder rows in a group after it (#25976).
+fn plugins_page(rules: &mut BTreeMap<String, SettingRule>) {
+    tweak(rules, "plugIns.generatorEnabled", |r| r.help("Enable Generator Plug-Ins.").group(PLUGINS_GENERATOR_GROUP));
+    for key in ["plugIns.useAdditionalPluginsFolder", "plugIns.additionalPluginsFolder"] {
+        tweak(rules, key, |r| r.group(PLUGINS_FOLDERS_GROUP));
+    }
+}
+
 fn tools_page(rules: &mut BTreeMap<String, SettingRule>) {
     // Preferences › Tools (#18997): the reference application's Options box with its labels, the rows in the field
     // order of `prefs::Tools` down the left column, and General's Zoom with Scroll Wheel, Animated Zoom and Zoom Resizes
@@ -753,6 +769,7 @@ fn file_handling_page(rules: &mut BTreeMap<String, SettingRule>) {
         "rasterizeSvgGroupsDeeperThan",
         "recentFiles",
         "lutFolder",
+        "scriptsFolder",
     ] {
         row(rules, key, &|r| r.group(FILE_HANDLING_OWN_GROUP));
     }
@@ -847,12 +864,33 @@ const WORKSPACE_HELP: [(&str, &str); 6] = [
 /// A rule's help is the control's translated hover text and accessible description. Rows the app
 /// draws itself (such as Pressure Curve) put their tips on their own controls.
 fn page_tooltips(rules: &mut BTreeMap<String, SettingRule>) {
-    for (section, rows) in [("tools", TOOLS_HELP.as_slice()), ("workspace", WORKSPACE_HELP.as_slice())] {
+    for (section, rows) in [("tools", TOOLS_HELP.as_slice()), ("workspace", WORKSPACE_HELP.as_slice()), ("interface", INTERFACE_HELP.as_slice())] {
         for (key, text) in rows {
             tweak(rules, &format!("{section}.{key}"), |r| r.help(*text));
         }
     }
 }
+
+/// The English hover text of the Interface rows the window draws, by key (#25954).
+const INTERFACE_HELP: [(&str, &str); 17] = [
+    ("canvasColor", "The colour around the document in the standard screen mode."),
+    ("canvasCustomColor", "The colour Custom uses for the area around the document."),
+    ("canvasBorder", "How the edge of the document is marked against the area around it."),
+    ("language", "The language of menus, panels and dialogs; Auto follows the system."),
+    ("uiFontSize", "The size of the text in menus, panels and dialogs."),
+    ("uiScale", "Makes the whole interface larger or smaller."),
+    ("showCanvasDots", "Draws a faint dot pattern on the area around the document; off, it is one flat colour."),
+    ("showHomeRecentFiles", "Lists recently opened files on the Home screen; File › Open Recent keeps them either way."),
+    ("showChannelsInColor", "Shows each colour channel in its own colour in the Channels panel instead of in grey."),
+    ("dynamicColorSliders", "Colour sliders preview the colours each position would give."),
+    ("showMenuColors", "Shows the colours given to menu items with Edit › Menus."),
+    ("clipThumbnailsToLayerBounds", "Layer thumbnails frame the layer's own pixels instead of the whole canvas."),
+    ("showBoundingBoxWhenDraggingLayer", "While dragging a layer with the Move tool, shows only its outline until you let go."),
+    ("systemTitleBar", "Uses the system's title bar and window buttons instead of PhotoCraft's own."),
+    ("showFileNameInTitle", "Shows the active document's file name in the window title."),
+    ("notificationAutoHide", "Notices in the corner of the window close by themselves unless the pointer rests on them."),
+    ("notificationDurationSeconds", "How long a notice stays on screen before it closes by itself."),
+];
 
 /// The group of the Type page's reference rows (#17392).
 const TYPE_OPTIONS_GROUP: &str = "Type Options";
@@ -901,6 +939,11 @@ fn interface_group(key: &str) -> &'static str {
     }
 }
 
+/// Preferences › Plugins: the group of Enable Generator.
+const PLUGINS_GENERATOR_GROUP: &str = "Generator";
+/// Preferences › Plugins: the group of the two plug-in folder rows, after the Generator group.
+const PLUGINS_FOLDERS_GROUP: &str = "Additional Plug-ins";
+
 /// Changes the rule of `key`, starting one when it has none.
 fn tweak(rules: &mut BTreeMap<String, SettingRule>, key: &str, change: impl FnOnce(SettingRule) -> SettingRule) {
     let rule = rules.remove(key).unwrap_or_else(|| SettingRule::new(key));
@@ -921,6 +964,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "darkTheme" => "Dark Theme",
         "lightTheme" => "Light Theme",
         "automaticallyCheckUpdates" => "Automatically Check for Updates",
+        "createNewLayerWhenBrushing" => "Create new layer when brushing",
         // Units & Rulers › Column Size (in points), as translated for New Guide Layout.
         "columnWidth" => "Column width",
         // Export › Quick Export Color Space, as the reference application writes it (#13783).
@@ -1072,9 +1116,21 @@ mod file_handling_layout_tests;
 mod tools_page_layout_tests;
 
 #[cfg(test)]
+#[path = "plugins_page_groups_tests.rs"]
+mod plugins_page_groups_tests;
+
+#[cfg(test)]
 #[path = "../raw_workflow_presets_tests.rs"]
 mod raw_workflow_presets_tests;
 
 #[cfg(test)]
+#[path = "gamut_opacity_field_tests.rs"]
+mod gamut_opacity_field_tests;
+
+#[cfg(test)]
 #[path = "transparency_grid_colors_menu_tests.rs"]
 mod transparency_grid_colors_menu_tests;
+
+#[cfg(test)]
+#[path = "interface_tooltips_tests.rs"]
+mod interface_tooltips_tests;
