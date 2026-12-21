@@ -134,3 +134,27 @@ fn psd_save_keeps_existing_xmp_when_print_settings_cannot_be_inserted() {
         assert_eq!(doc.print_settings, Some(choices()), "export leaves the live settings intact");
     }
 }
+
+#[test]
+fn layerless_psd_roundtrip_keeps_document_print_settings() {
+    use craft_psd::ColorMode as PsdMode;
+    for (mode, expected) in [(ColorMode::Bitmap, PsdMode::Bitmap), (ColorMode::Indexed, PsdMode::Indexed), (ColorMode::Multichannel, PsdMode::Multichannel)] {
+        let mut doc = Document::with_background("Layerless print", Size::new(6, 4), ColorMode::Rgb, SampleType::U8, Color::rgb(1.0, 1.0, 1.0));
+        doc.mode = mode;
+        if mode == ColorMode::Indexed {
+            doc.color_table = Some(photocraft_doc::ColorTable { colors: vec![[255, 255, 255]], transparent: None });
+        }
+        doc.print_settings = Some(choices());
+        for xmp in [None, Some(Arc::<str>::from(FOREIGN))] {
+            doc.metadata.xmp = xmp;
+            let encoded = crate::document_to_psd(&doc).unwrap().to_bytes().unwrap();
+            let file = craft_psd::PsdFile::from_bytes(&encoded).unwrap();
+            assert_eq!(file.header.color_mode, expected);
+            let (restored, _) = crate::psd_to_document(&file);
+            assert_eq!(restored.print_settings, Some(choices()), "{mode:?} must use the same Print metadata as the layered writer");
+            if doc.metadata.xmp.is_some() {
+                assert!(restored.metadata.xmp.as_deref().unwrap().contains(FOREIGN_DATA));
+            }
+        }
+    }
+}
