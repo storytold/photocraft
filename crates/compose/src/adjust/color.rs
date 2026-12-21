@@ -12,26 +12,33 @@ use super::{D50, HueRange, SRGB_TO_XYZ_D50, SampleType, Transfer, XYZ_D50_TO_SRG
 /// a range's saturation in its own steps ([`hdr_saturation_factor`]), and no reference image
 /// shows how overlapping ranges combine there.
 pub fn hue_range_tables(ranges: &[HueRange; 6], hdr: bool) -> [Vec<f32>; 3] {
-    // A range's saturation factor, and its inverse, which the compositor reads back. Each range's
-    // factor depends only on its own setting and coverage, so raising one range never lowers
-    // another's. Where it covers the hue fully it is the compositor's own (up to 512, as a master
-    // of the same value); in its fade +100 counts as 128 times: a +100 range fading in over a -61
-    // one raises a pale green only slightly in huesaturation_rgb.psd's merged image, where a
-    // larger factor saturated it fully. No reference image shows whether +99.3 and up step there
-    // or not. In f64, so the fades stay smooth.
+    // What a range adds to the saturation's factor where it covers a hue by `w`, and the factor's
+    // inverse, which the compositor reads back. It depends only on the range's own setting and
+    // coverage, so raising one range never lowers another's. Where it covers the hue fully the
+    // factor is the compositor's own (up to 512, as a master of the same value); in its fade +100
+    // counts as 128 times: a +100 range fading in over a -61 one raises a pale green only slightly
+    // in huesaturation_rgb.psd's merged image, where a larger factor saturated it fully. Past 0.9
+    // coverage the limit eases up to 512, so +99.3 and up don't step at the range's full edge. No
+    // reference image shows that stretch. In f64, so the fades stay smooth.
     const FULL_MAX: f64 = 512.0;
     const FADE_MAX: f64 = 128.0;
-    let factor = |s: f64, w: f32| {
-        let max = if w >= 1.0 { FULL_MAX } else { FADE_MAX };
-        if s > 0.0 { 1.0 / (1.0 - s).max(1.0 / max) } else { 1.0 + s }
+    const EASE_FROM: f64 = 0.9;
+    let change = |s: f64, w: f64| {
+        if s > 0.0 {
+            let factor = |max: f64| 1.0 / (1.0 - s).max(1.0 / max);
+            let ease = ((w - EASE_FROM) / (1.0 - EASE_FROM)).max(0.0);
+            w * (factor(FADE_MAX) - 1.0) + ease * (factor(FULL_MAX) - factor(FADE_MAX))
+        } else {
+            w * s
+        }
     };
     let amount = |f: f64| if f > 1.0 { 1.0 - 1.0 / f } else { f - 1.0 };
     let at = |k: usize| {
         let deg = k as f32 / (LUT_SIZE - 1) as f32 * 360.0;
         let covering = || ranges.iter().filter(|r| !r.is_neutral()).map(move |r| (r, r.weight(deg))).filter(|&(_, w)| w > 0.0);
         let (hue, factor_change, lightness) = covering().fold((0.0f32, 0.0f64, 0.0f32), |acc, (r, w)| {
-            let change = factor(f64::from((r.saturation / 100.0).clamp(-1.0, 1.0)), w) - 1.0;
-            (acc.0 + w * r.hue, acc.1 + f64::from(w) * change, acc.2 + w * r.lightness / 100.0)
+            let added = change(f64::from((r.saturation / 100.0).clamp(-1.0, 1.0)), f64::from(w));
+            (acc.0 + w * r.hue, acc.1 + added, acc.2 + w * r.lightness / 100.0)
         });
         // Only ranges that change saturation count here: a hue or lightness edit leaves it alone.
         let saturating = || covering().filter(|(r, _)| r.saturation != 0.0);

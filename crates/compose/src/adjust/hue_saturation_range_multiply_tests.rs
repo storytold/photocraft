@@ -141,6 +141,19 @@ fn row(deg: f32) -> usize {
     (deg / 360.0 * (LUT_SIZE - 1) as f32).round() as usize
 }
 
+/// A range near +100 has a lower limit in its fade than where it covers fully. The factor rises
+/// from one to the other, with no step at the range's full edge.
+#[test]
+fn a_full_range_fades_into_its_factor_without_a_step() {
+    let mut ranges = HueRange::defaults();
+    ranges[0].saturation = 100.0;
+    let table = hue_range_tables(&ranges, false)[1].clone();
+    for (k, pair) in table.windows(2).enumerate() {
+        let (a, b) = (table_factor(pair[0]), table_factor(pair[1]));
+        assert!((a - b).abs() < 32.0, "row {k}: {a} then {b}");
+    }
+}
+
 /// Ranges that add past the +100 limit keep their sum: two +99 ranges over the same hues are
 /// 100 times each, 199 together, not the compositor's full 512. Not measured; the sum's own
 /// value, so it doesn't jump where the sum crosses the limit.
