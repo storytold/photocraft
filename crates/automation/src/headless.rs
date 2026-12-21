@@ -391,11 +391,16 @@ impl Headless {
         if svg.len() > MAX_SVG_BYTES {
             return Err(AutomationError::BadRequest("svg exceeds the 8 MiB limit".into()));
         }
-        if !svg.contains("<svg") {
-            return Err(AutomationError::BadRequest("svg must contain an `<svg` root element".into()));
+        if !has_svg_root(svg) {
+            return Err(AutomationError::BadRequest("svg must start with an `<svg` root element".into()));
         }
         let file_name = if name.to_ascii_lowercase().ends_with(".svg") { name.to_owned() } else { format!("{name}.svg") };
         let mut opts = params.as_object().cloned().unwrap_or_default();
+        let explicit_frame = opts.get("frame").is_some_and(|v| !v.is_null() && *v != Value::Bool(false));
+        let explicit_raster = opts.get("smartObject") == Some(&Value::Bool(false));
+        if explicit_frame && explicit_raster {
+            return Err(AutomationError::BadRequest("`smartObject: false` cannot be combined with a `frame` destination".into()));
+        }
         if opts.get("frame").is_none_or(Value::is_null) {
             opts.insert("frame".to_owned(), Value::Bool(false));
         }
@@ -883,6 +888,31 @@ fn exported(dir: &str, written: photocraft_engine::Result<Vec<String>>, outputs:
             Err(error.into())
         }
     }
+}
+
+/// Return `true` only if `svg` starts with an `<svg` root element after optional UTF-8 BOM,
+/// whitespace, XML declarations (`<?...?>`), DOCTYPE (`<!DOCTYPE ...>`), or comments (`<!--...-->`).
+fn has_svg_root(svg: &str) -> bool {
+    let mut s = svg.strip_prefix('\u{feff}').unwrap_or(svg);
+    loop {
+        s = s.trim_start();
+        if let Some(rest) = s.strip_prefix("<!--") {
+            let Some(end) = rest.find("-->") else { return false };
+            s = &rest[end + 3..];
+        } else if let Some(rest) = s.strip_prefix("<?") {
+            let Some(end) = rest.find("?>") else { return false };
+            s = &rest[end + 2..];
+        } else if s.as_bytes().get(..9).is_some_and(|b| b.eq_ignore_ascii_case(b"<!doctype")) {
+            let Some(end) = s.find('>') else { return false };
+            s = &s[end + 1..];
+        } else {
+            break;
+        }
+    }
+    if !s.as_bytes().get(..4).is_some_and(|b| b.eq_ignore_ascii_case(b"<svg")) {
+        return false;
+    }
+    s[4..].as_bytes().first().is_none_or(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/'))
 }
 
 #[cfg(test)]

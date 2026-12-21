@@ -959,7 +959,7 @@ impl PhotocraftMcp {
     }
 
     #[tool(
-        description = "Place inline SVG artwork onto the active document as a crisp vector Smart Object layer. Use this for detailed illustrations, icons, logos, scenes, and complex multi-path graphics with Bezier curves, gradients, and shadows in a single call — no filesystem access needed. Headless mode accepts up to 8 MiB of SVG markup; bridge mode is additionally bounded by the control channel's 1 MiB JSON request line limit."
+        description = "Place inline SVG artwork onto the active document as a crisp vector Smart Object layer. Use this for detailed illustrations, icons, logos, scenes, and complex multi-path graphics with Bezier curves, gradients, and shadows in a single call — no filesystem access needed. Direct API callers accept up to 8 MiB of SVG markup; MCP stdio and bridge requests are bounded by the 1 MiB JSON-RPC line limit."
     )]
     async fn doc_place_svg(&self, Parameters(p): Parameters<PlaceSvgParams>) -> Result<CallToolResult, McpError> {
         let mut opts = serde_json::Map::new();

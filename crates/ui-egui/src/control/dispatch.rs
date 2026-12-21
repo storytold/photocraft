@@ -136,8 +136,8 @@ fn place_svg(app: &mut PhotocraftApp, params: &Value) -> Reply {
     if svg.len() > MAX_SVG_BYTES {
         return err("doc.placeSvg `svg` exceeds the 8 MiB limit");
     }
-    if !svg.contains("<svg") {
-        return err("doc.placeSvg `svg` must contain an `<svg` root element");
+    if !has_svg_root(svg) {
+        return err("doc.placeSvg `svg` must start with an `<svg` root element");
     }
     let raw_name = params.get("name").and_then(Value::as_str).unwrap_or("artwork");
     let name = if raw_name.to_ascii_lowercase().ends_with(".svg") { raw_name.to_owned() } else { format!("{raw_name}.svg") };
@@ -149,6 +149,10 @@ fn place_svg(app: &mut PhotocraftApp, params: &Value) -> Reply {
     if opts.get("smartObject").is_none_or(Value::is_null) {
         opts.insert("smartObject".to_owned(), Value::Bool(true));
     }
+    let explicit_frame = opts.get("frame").is_some_and(|v| !v.is_null() && *v != Value::Bool(false));
+    if explicit_frame && opts.get("smartObject") == Some(&Value::Bool(false)) {
+        return err("doc.placeSvg `smartObject: false` cannot be combined with a `frame` destination");
+    }
     if opts.get("frame").is_none_or(Value::is_null) {
         opts.insert("frame".to_owned(), Value::Bool(false));
     }
@@ -159,6 +163,31 @@ fn place_svg(app: &mut PhotocraftApp, params: &Value) -> Reply {
         crate::type_box_preview::end_drag(app);
         app.place_bytes_with(&name, svg.as_bytes().to_vec(), None, &Value::Object(opts)).map_err(EngineError::Other)
     })
+}
+
+/// Return `true` only if `svg` starts with an `<svg` root element after optional UTF-8 BOM,
+/// whitespace, XML declarations (`<?...?>`), DOCTYPE (`<!DOCTYPE ...>`), or comments (`<!--...-->`).
+fn has_svg_root(svg: &str) -> bool {
+    let mut s = svg.strip_prefix('\u{feff}').unwrap_or(svg);
+    loop {
+        s = s.trim_start();
+        if let Some(rest) = s.strip_prefix("<!--") {
+            let Some(end) = rest.find("-->") else { return false };
+            s = &rest[end + 3..];
+        } else if let Some(rest) = s.strip_prefix("<?") {
+            let Some(end) = rest.find("?>") else { return false };
+            s = &rest[end + 2..];
+        } else if s.as_bytes().get(..9).is_some_and(|b| b.eq_ignore_ascii_case(b"<!doctype")) {
+            let Some(end) = s.find('>') else { return false };
+            s = &s[end + 1..];
+        } else {
+            break;
+        }
+    }
+    if !s.as_bytes().get(..4).is_some_and(|b| b.eq_ignore_ascii_case(b"<svg")) {
+        return false;
+    }
+    s[4..].as_bytes().first().is_none_or(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/'))
 }
 
 /// The menu rows as `ui.menu.list` reports them: one flat entry per row, its menu path in `path`.
