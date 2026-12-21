@@ -73,6 +73,10 @@ fn save_and_shift_clear_change_both_reset_and_the_next_opening() {
     let mut expected = factory.clone();
     expected["highlightAmount"] = recorded["highlightAmount"].clone();
     check(&h, id, &expected);
+    // Alt+Reset of a recorded step also returns to the factory values, not the saved ones.
+    set(&mut h, id, &saved);
+    alt_reset(&mut h);
+    check(&h, id, &factory);
 
     h.key_press(Key::Escape);
     h.run_steps(3);

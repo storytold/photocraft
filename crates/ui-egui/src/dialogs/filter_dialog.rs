@@ -1335,16 +1335,20 @@ fn open_as(
     if command == SHADOWS_HIGHLIGHTS {
         let ctx = app.ctx().clone();
         let mut fields = reset.clone();
-        if matches!(defaults, ShadowsDefaults::Saved) {
+        let saved_defaults = matches!(defaults, ShadowsDefaults::Saved);
+        if saved_defaults {
             apply_shadows_defaults(&ctx, &params, &mut fields);
         }
         let mut rows = params.clone();
         rows.push(shadows_defaults_row(params.clone()));
         let build = builder(app, command, title, rows, reset.clone(), preview, false);
         return Ok(crate::dialogs::params::open_param_unsaved(app, command, fields, captured, move |fields| {
-            // Alt+Reset follows saves and clears made while this very dialog is open.
+            // Alt+Reset follows saves and clears made while this very dialog is open. A recorded step
+            // keeps the factory baseline, like its opening.
             let mut target = reset.clone();
-            apply_shadows_defaults(&ctx, &params, &mut target);
+            if saved_defaults {
+                apply_shadows_defaults(&ctx, &params, &mut target);
+            }
             // The footer compares with the original opening, even when Reset now restores different
             // values. Keep it available if the user edits back to that opening. params_of drops __ keys.
             fields.remove("__shadowsResetChanged");
