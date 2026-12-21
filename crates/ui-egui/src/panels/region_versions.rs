@@ -266,7 +266,15 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         ),
         // Brush Settings' Transfer section follows the tool, and its Texture section picks from the library's patterns.
         "brushSettings" => settings(app, (brush(app), app.ui.tool, app.ui.brush_section, super::preset_browser::pattern_picker_key(app))),
-        "brushes" => settings(app, (brush(app), crate::paint_mouse::has_brush_picker(app.ui.tool), app.ui.brushes_panel.revision())),
+        "brushes" => settings(
+            app,
+            (
+                brush(app),
+                crate::paint_mouse::has_brush_picker(app.ui.tool),
+                app.ui.brushes_panel.revision(),
+                super::preset_browser::browser_memo_key(app, "brushes"),
+            ),
+        ),
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),
         "character" => version(app, (colours(app), type_defaults(app), new_type_size(app), text_target(app), crate::type_tool::families_key())),
         "paragraph" => version(app, (type_defaults(app), text_target(app))),
@@ -523,7 +531,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
     let opening: Vec<_> = crate::jobs_ui::open_tabs(app).into_iter().map(|(job, _, fraction)| (job, fraction.map(f32::to_bits))).collect();
     let display = crate::monitor_status::view_display(app, app.ctx());
     // The open Brush Preset picker lists the presets and shows the brush.
-    let picker = ui.brush_picker.map(|_| brush(app));
+    let picker = ui.brush_picker.map(|_| (brush(app), ui.brush_picker_state.revision(), super::preset_browser::browser_memo_key(app, "brushes")));
     let gpu = app.gpu.as_ref().map(|gpu| gpu.canvas_budget());
     // The arranged panes' status bars show the item picked in any status bar's menu, the window's own included.
     let status_item = MemoKey::of(&super::chrome_ui::status_item(&ui.chrome));

@@ -37,6 +37,29 @@ fn display_label(mode: PickerDisplayMode) -> &'static str {
 }
 
 fn rows(panel: &str, mut domain_rows: Vec<PanelRow>) -> Vec<PanelRow> {
+    // Brushes have their own card controls rather than the generic thumbnail/list modes. Keep
+    // those controls after selection management, matching the brush picker gear menu.
+    if panel == "brushes" {
+        return vec![
+            PanelRow::Command(CommandRef::new(command_id(panel, "newPreset"))),
+            PanelRow::Command(CommandRef::new(command_id(panel, "newGroup"))),
+            PanelRow::Separator,
+            PanelRow::Command(CommandRef::new(command_id(panel, "renameSelection"))),
+            PanelRow::Command(CommandRef::new(command_id(panel, "deleteSelection"))),
+            PanelRow::Separator,
+            PanelRow::Command(CommandRef::new(command_id(panel, "showName"))),
+            PanelRow::Command(CommandRef::new(command_id(panel, "showStroke"))),
+            PanelRow::Command(CommandRef::new(command_id(panel, "showTip"))),
+            PanelRow::Separator,
+            PanelRow::Command(CommandRef::new(command_id(panel, "searchVisible"))),
+            PanelRow::Command(CommandRef::new(command_id(panel, "recentsVisible"))),
+            PanelRow::Separator,
+            PanelRow::Command(CommandRef::new(command_id(panel, "appendDefault"))),
+            PanelRow::Command(CommandRef::new(command_id(panel, "import"))),
+            PanelRow::Command(CommandRef::new(command_id(panel, "exportSelected"))),
+        ];
+    }
+
     let mut rows = Vec::new();
     let new_rows = if panel == "swatches" {
         let mut new_rows = Vec::new();
@@ -506,26 +529,8 @@ panel_hooks!("styles", no_rows, no_states, no_run, styles_rows, styles_states, s
 panel_hooks!("patterns", no_rows, no_states, no_run, patterns_rows, patterns_states, patterns_run);
 panel_hooks!("shapes", no_rows, no_states, no_run, shapes_rows, shapes_states, shapes_run);
 pub(crate) fn brushes_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
-    let mut rows = rows("brushes", Vec::new());
-    rows.splice(
-        0..0,
-        [
-            PanelRow::Command(CommandRef::new(command_id("brushes", "newPreset"))),
-            PanelRow::Command(CommandRef::new(command_id("brushes", "newGroup"))),
-            PanelRow::Command(CommandRef::new(command_id("brushes", "showName"))),
-            PanelRow::Command(CommandRef::new(command_id("brushes", "showStroke"))),
-            PanelRow::Command(CommandRef::new(command_id("brushes", "showTip"))),
-            PanelRow::Separator,
-        ],
-    );
-    rows.extend([
-        PanelRow::Separator,
-        PanelRow::Command(CommandRef::new(command_id("brushes", "appendDefault"))),
-        PanelRow::Command(CommandRef::new(command_id("brushes", "import"))),
-        PanelRow::Command(CommandRef::new(command_id("brushes", "exportSelected"))),
-    ]);
     let _ = app;
-    rows
+    rows("brushes", Vec::new())
 }
 
 pub(crate) fn brushes_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<SourceStates> {
@@ -561,7 +566,7 @@ pub(crate) fn brushes_run(app: &mut PhotocraftApp, ctx: &egui::Context, command:
 
 #[cfg(all(test, feature = "picker-tests"))]
 mod tests {
-    use super::gradients_rows;
+    use super::{brushes_rows, gradients_rows};
     use crate::PhotocraftApp;
     use craft::ui::menu::PanelRow;
 
@@ -600,6 +605,41 @@ mod tests {
                 "pickerPanel.gradients.appendDefault",
                 "pickerPanel.gradients.import",
                 "gradient.presets.exportGrd",
+            ]
+        );
+    }
+
+    #[test]
+    fn brush_panel_menu_omits_display_modes_and_orders_card_options_after_selection_actions() {
+        let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let rows = brushes_rows(&app);
+        let actual: Vec<String> = rows
+            .iter()
+            .map(|row| match row {
+                PanelRow::Command(command) => command.id.to_string(),
+                PanelRow::Separator => "|".to_owned(),
+                other => panic!("unexpected brush panel menu row: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                "pickerPanel.brushes.newPreset",
+                "pickerPanel.brushes.newGroup",
+                "|",
+                "pickerPanel.brushes.renameSelection",
+                "pickerPanel.brushes.deleteSelection",
+                "|",
+                "pickerPanel.brushes.showName",
+                "pickerPanel.brushes.showStroke",
+                "pickerPanel.brushes.showTip",
+                "|",
+                "pickerPanel.brushes.searchVisible",
+                "pickerPanel.brushes.recentsVisible",
+                "|",
+                "pickerPanel.brushes.appendDefault",
+                "pickerPanel.brushes.import",
+                "pickerPanel.brushes.exportSelected",
             ]
         );
     }

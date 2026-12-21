@@ -255,6 +255,10 @@ pub(crate) fn panel_key(app: &PhotocraftApp, panel: &str) -> u64 {
             groups.iter().zip(&keys).flat_map(|(group, keys)| group.items.iter().zip(keys)).for_each(|(shape, key)| shape_key(key, shape).hash(&mut hasher));
         }
         "toolPresets" => app.ui.tool.hash(&mut hasher),
+        // Brush presets live on ToolState rather than the shared preset library. Include their
+        // tracked revision and current occurrence so both the Brushes panel and canvas picker
+        // invalidate the shared browser when the brush library changes.
+        "brushes" => (app.session.tools.presets_rev, &app.session.tools.current_preset, app.session.tools.current_preset_occurrence).hash(&mut hasher),
         _ => {}
     }
     hasher.finish()

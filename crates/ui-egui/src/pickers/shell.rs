@@ -78,7 +78,7 @@ pub(crate) fn picker_shell(ui: &mut egui::Ui, st: &mut PresetUi, adapter: &mut B
     // Give the browser an explicit child rectangle. Besides making the shell's height budget a
     // real clip (rather than an advisory ScrollArea maximum), this keeps its layout origin stable
     // for consumers embedded in a docked panel or a floating egui Area.
-    let browser_size = egui::vec2(ui.max_rect().width(), allocated_h);
+    let browser_size = egui::vec2(ui.available_width(), allocated_h);
     let (browser_rect, _) = ui.allocate_exact_size(browser_size, egui::Sense::hover());
     let mut browser_ui = ui.new_child(egui::UiBuilder::new().max_rect(browser_rect).layout(egui::Layout::top_down(egui::Align::Min)));
     browser_ui.set_min_size(browser_size);
@@ -156,7 +156,7 @@ pub(crate) fn picker_shell_custom<R>(
     // Give the renderer a child whose allocated rectangle is the browser viewport. Passing a
     // height alone is advisory: a renderer that asks for more can otherwise grow the picker past
     // its window and push the footer out of the shell.
-    let browser_size = egui::vec2(ui.max_rect().width(), allocated_h);
+    let browser_size = egui::vec2(ui.available_width(), allocated_h);
     let (browser_rect, _) = ui.allocate_exact_size(browser_size, egui::Sense::hover());
     let mut browser_ui = ui.new_child(egui::UiBuilder::new().max_rect(browser_rect).layout(egui::Layout::top_down(egui::Align::Min)));
     browser_ui.set_min_size(browser_size);

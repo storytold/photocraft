@@ -39,12 +39,18 @@ pub fn apply(app: &mut PhotocraftApp, picks: Vec<Pick>) {
                         run_panel(app, ui, "deleteSelection");
                     }
                     ui.separator();
-                    let view = &mut app.ui.asset_browser_ui.brush_picker;
-                    ui.checkbox(&mut view.show_name, tl!("Brush Name"));
-                    ui.checkbox(&mut view.show_stroke, tl!("Brush Stroke"));
-                    ui.checkbox(&mut view.show_tip, tl!("Brush Tip"));
-                    if !view.show_name && !view.show_stroke && !view.show_tip {
-                        view.show_tip = true;
+                    let view = app.ui.asset_browser_ui.brush_picker.clone();
+                    let mut show_name = view.show_name;
+                    if ui.checkbox(&mut show_name, tl!("Brush Name")).changed() {
+                        run_panel(app, ui, "showName");
+                    }
+                    let mut show_stroke = view.show_stroke;
+                    if ui.checkbox(&mut show_stroke, tl!("Brush Stroke")).changed() {
+                        run_panel(app, ui, "showStroke");
+                    }
+                    let mut show_tip = view.show_tip;
+                    if ui.checkbox(&mut show_tip, tl!("Brush Tip")).changed() {
+                        run_panel(app, ui, "showTip");
                     }
                     let mut search = app.ui.asset_browser_ui.search_visible.get("brushes").copied().unwrap_or(true);
                     if ui.checkbox(&mut search, tl!("Show Search Bar")).changed() {
@@ -64,14 +70,10 @@ pub fn apply(app: &mut PhotocraftApp, picks: Vec<Pick>) {
                 });
             }
             Pick::NewPreset => {
+                // Use the same adapter action as the asset-browser footer's New button. This
+                // preserves its selection-aware destination and panel-owned creation workflow.
                 let selection = super::brush_engine_adapter::active_brush_selection(&app.ui.asset_browser_ui, "brushes");
-                let destination = super::brush_engine_adapter::new_preset_destination(
-                    &app.session.tools.presets,
-                    &mut app.ui.asset_browser_ui,
-                    "brushes",
-                    selection.as_ref(),
-                );
-                crate::brush_preset_dialog::open_at(app, None, Some(destination));
+                brushes::apply(app, vec![super::brush_engine_adapter::Action::NewAtSelection { panel: "brushes".into(), selection }]);
             }
         }
     }
@@ -86,13 +88,19 @@ pub(crate) fn browser_rows(
     preset_ui: &mut crate::pickers::state::PresetUi,
     max_height: f32,
 ) -> Vec<Pick> {
+    // The framework's brush picker puts app rows in its head slot. Give that slot a real content
+    // budget before composing the shared shell; otherwise the browser inherits the head's tiny
+    // remaining height and is clipped below the recent row.
+    ui.set_width(ui.available_width().clamp(300.0, 480.0));
+    ui.set_min_height(360.0);
     let previous_recents = preset_ui.recents_visible.insert("brushes".into(), false);
+    let mut footer = |ui: &mut egui::Ui, state: &mut crate::pickers::state::PresetUi| brushes::draw_brush_footer_controls(ui, state, presets, "brushes", false);
     let actions = brushes::picker_browser_with_shell(
         ui,
         presets,
         current,
         preset_ui,
-        crate::pickers::shell::ShellOptions { max_total_height: Some(max_height), ..Default::default() },
+        crate::pickers::shell::ShellOptions { custom_footer: Some((&mut footer, 28.0)), max_total_height: Some(max_height.max(360.0)), ..Default::default() },
     );
     if let Some(previous) = previous_recents {
         preset_ui.recents_visible.insert("brushes".into(), previous);
