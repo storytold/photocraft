@@ -24,8 +24,8 @@ macro_rules! tl {
         $crate::i18n::t($s)
     };
 }
-pub(crate) mod automation_preview;
 mod agent_panel;
+pub(crate) mod automation_preview;
 mod brush_mode_menu;
 pub mod canvas;
 mod channel_titles;
