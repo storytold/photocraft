@@ -653,6 +653,8 @@ pub struct PrintPage {
     /// Photoshop's Functions › Emulsion Down: the whole page mirrored left to right, for transfer
     /// printing (sublimation, iron-on, DTF, film read from the back).
     pub emulsion_down: bool,
+    /// Functions › Negative: the whole sheet inverted, paper, image, marks and texts.
+    pub negative: bool,
 }
 
 // ISO 32000-1, Annex D.2: the standard Helvetica font below uses WinAnsiEncoding,
@@ -768,20 +770,25 @@ fn print_pdf_pages(page: &PrintPage, separations: bool) -> Vec<u8> {
     let img = &page.image;
     let (pw, ph) = page.paper;
     let (x, y, w, h) = page.rect;
-    // An explicit white page, so every viewer (and rasteriser) shows paper, not transparency.
-    let mut content = format!("q 1 g 0 0 {pw:.2} {ph:.2} re f Q\n");
+    // Negative inverts the composite sheet; separations keep their plates as they are.
+    let negative = page.negative && !separations;
+    // The gray of the paper and of what prints on it: white paper and black ink, swapped for Negative.
+    let (paper, ink) = if negative { (0, 1) } else { (1, 0) };
+    // An explicit page, so every viewer (and rasteriser) shows paper, not transparency.
+    let mut content = format!("q {paper} g 0 0 {pw:.2} {ph:.2} re f Q\n");
     if page.emulsion_down {
         content.push_str(&format!("q -1 0 0 1 {pw:.2} 0 cm\n"));
     }
     content.push_str(&format!("q {w:.3} 0 0 {h:.3} {x:.3} {y:.3} cm /Im0 Do Q\n"));
-    content.push_str(&marks_ops(page.marks, page.rect));
+    // `marks_ops` strokes in black (`0 G`); Negative strokes them in the ink's gray.
+    content.push_str(&marks_ops(page.marks, page.rect).replacen("0 G", &format!("{ink} G"), 1));
     let any_marks = page.marks.corner_crop || page.marks.center_crop || page.marks.registration;
     let pad = if any_marks { 30.0 } else { 6.0 };
     if let Some(l) = page.label.as_deref().filter(|l| !l.is_empty()) {
-        content.push_str(&format!("BT /F1 8 Tf 0 g {:.2} {:.2} Td {} Tj ET\n", x, y + h + pad, pdf_string(l)));
+        content.push_str(&format!("BT /F1 8 Tf {ink} g {:.2} {:.2} Td {} Tj ET\n", x, y + h + pad, pdf_string(l)));
     }
     if let Some(d) = page.description.as_deref().filter(|d| !d.is_empty()) {
-        content.push_str(&format!("BT /F1 8 Tf 0 g {:.2} {:.2} Td {} Tj ET\n", x, y - pad - 8.0, pdf_string(d)));
+        content.push_str(&format!("BT /F1 8 Tf {ink} g {:.2} {:.2} Td {} Tj ET\n", x, y - pad - 8.0, pdf_string(d)));
     }
     if page.emulsion_down {
         content.push_str("Q\n");
@@ -825,7 +832,7 @@ fn print_pdf_pages(page: &PrintPage, separations: bool) -> Vec<u8> {
             ("/DeviceGray".to_string(), deflate(&plane))
         } else {
             let cs = if img.icc.is_some() { format!("[/ICCBased {} 0 R]", font + 1) } else { device.to_string() };
-            (cs, deflate(&img.data))
+            if negative { (cs, deflate(&img.data.iter().map(|v| 255 - v).collect::<Vec<_>>())) } else { (cs, deflate(&img.data)) }
         };
         let mut body = format!(
             "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace {cs} /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>\nstream\n",
@@ -993,6 +1000,8 @@ pub struct PrintLayout {
     pub marks: Marks,
     /// Emulsion Down: the page prints mirrored (`rect` is where the image is before mirroring).
     pub emulsion_down: bool,
+    /// Negative: the whole sheet prints inverted.
+    pub negative: bool,
 }
 
 /// Symmetric safety bound for manual Top/Left offsets, shared with the dialog (inches).
@@ -1028,6 +1037,7 @@ pub fn layout(doc: &Document, p: &Value, cmd: &str) -> Result<PrintLayout> {
     // borderless paper); marks keep their inset inside it. Without one (CUPS, PDF), the paper
     // minus a fixed margin.
     let emulsion_down = p.get("emulsionDown").and_then(Value::as_bool).unwrap_or(false);
+    let negative = p.get("negative").and_then(Value::as_bool).unwrap_or(false);
     let fit = p.get("scaleToFit").and_then(Value::as_bool).unwrap_or(false);
     // Only a fitted print reads the area, so a stale one (a replayed action, another paper) can't
     // fail a print at a manual scale.
@@ -1084,7 +1094,7 @@ pub fn layout(doc: &Document, p: &Value, cmd: &str) -> Result<PrintLayout> {
     if ![pw, ph, x, y, w, h, scale].into_iter().all(|v| v.is_finite() && v.abs() <= 1.0e9) || w <= 0.0 || h <= 0.0 {
         return Err(bad(cmd, "print layout must have finite geometry within 1000000000 points and positive image dimensions"));
     }
-    Ok(PrintLayout { paper: (pw, ph), rect: (x, y, w, h), scale, marks, emulsion_down })
+    Ok(PrintLayout { paper: (pw, ph), rect: (x, y, w, h), scale, marks, emulsion_down, negative })
 }
 
 /// Lays out, renders and (unless dry-run) spools a print. Shared by Print and Print One Copy.
@@ -1206,14 +1216,14 @@ fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spool
     let fit = p.get("scaleToFit").and_then(Value::as_bool).unwrap_or(false);
     let driver = (fit && native_route(p, spooler)).then(|| with_driver_printable(p));
     let p = driver.as_ref().unwrap_or(p);
-    let PrintLayout { paper: (pw, ph), rect: (x, y, w, h), scale, marks, emulsion_down } = layout(doc, p, cmd)?;
+    let PrintLayout { paper: (pw, ph), rect: (x, y, w, h), scale, marks, emulsion_down, negative } = layout(doc, p, cmd)?;
     let (img, color) = print_image(doc, p, cmd)?;
     let description = p
         .get("description")
         .and_then(Value::as_bool)
         .unwrap_or(false)
         .then(|| crate::file_cmds::read_file_info(doc.metadata.xmp.as_deref())["description"].as_str().unwrap_or_default().to_string());
-    let page = PrintPage { paper: (pw, ph), image: img, rect: (x, y, w, h), marks, description, label, emulsion_down };
+    let page = PrintPage { paper: (pw, ph), image: img, rect: (x, y, w, h), marks, description, label, emulsion_down, negative };
     let output = p.get("output").and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
     let send = p.get("send").and_then(Value::as_bool).unwrap_or(output.is_none());
     let copies = crate::commands::int(p, "copies").unwrap_or(1).clamp(1, 999) as u32;
@@ -1226,10 +1236,17 @@ fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spool
     if native && native_rgb_compatible(&page, handling) {
         require_printing_enabled()?;
         let printed = print_windows(&page, p, &doc.name, copies)?;
-        return Ok(json!({
+        let mut result = json!({
             "pdf": Value::Null, "paper": [pw, ph], "imageRect": [x, y, w, h], "emulsionDown": emulsion_down, "bleed": marks.bleed / 72.0, "scale": scale * 100.0,
             "copies": copies, "command": Value::Null, "sent": true, "spooler": printed, "color": color,
-        }));
+        });
+        // The driver prints the image on its own paper: Negative inverts the image, not the paper or the marks.
+        if negative {
+            result["note"] = json!(
+                "Negative inverted the image only: this printer path prints the paper and marks as without it. Print through PDF for a fully inverted sheet."
+            );
+        }
+        return Ok(result);
     }
     let separations = handling == "separations";
     let driver_settings = if native { printer_settings(p)? } else { None };
@@ -1585,7 +1602,7 @@ fn settings_for_layout(
     Ok((Some(turned), page))
 }
 
-/// The page's image as 8-bit RGB rows (gray expanded), mirrored for Emulsion Down.
+/// The page's image as 8-bit RGB rows (gray expanded), mirrored for Emulsion Down and inverted for Negative.
 pub fn page_rgb(page: &PrintPage) -> Result<Vec<u8>> {
     let img = &page.image;
     let (w, h) = (img.width as usize, img.height as usize);
@@ -1601,6 +1618,11 @@ pub fn page_rgb(page: &PrintPage) -> Result<Vec<u8>> {
     if page.emulsion_down {
         for row in rgb.chunks_exact_mut(row) {
             row.as_chunks_mut::<3>().0.reverse();
+        }
+    }
+    if page.negative {
+        for v in &mut rgb {
+            *v = 255 - *v;
         }
     }
     Ok(rgb)
@@ -2196,7 +2218,7 @@ pub fn specs() -> Vec<CommandSpec> {
             CommandSpec { id: $id, label: $label, menu: $menu, shortcut: $sc, params: $params, enabled: $enabled, journal: true, run: $run }
         };
     }
-    const PRINT_PARAMS: &str = r##"{"printerSettings":hex? (Windows driver settings),"printer":name? (default printer),"copies":1..999=1,"duplex":"off|longEdge|shortEdge"? (absent keeps the printer's default),"grayscale":bool=false,"paper":"letter|legal|tabloid|a3|a4|a5|4x6|5x7"|[w,h] pt="letter","orientation":"portrait|landscape"="portrait","center":bool=true,"top":in?,"left":in?,"scale":%=100,"scaleToFit":bool=false,"printable":[x,y,w,h] pt? (the driver's printable area from the paper's top-left, as file.print.page reports it; Scale to Fit Media fits it, else the paper minus 18 pt; a native Windows print reads the driver's own instead),"colorHandling":"printerManages|photocraftManages|noColorManagement|separations"="printerManages" (separations writes one grayscale page per CMYK process ink),"printerProfile":profile? (photocraftManages),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"cornerCropMarks":bool,"centerCropMarks":bool,"registrationMarks":bool,"bleed":in=0 (Functions › Bleed: corner crop marks this far inside the image edge, on the trim line),"description":bool,"labels":bool,"labelText":string? (the label's text, the document's tab title; without it name, active layer and mode/depth; " *" is added when unsaved),"emulsionDown":bool=false (mirror the page left to right, for sublimation and other transfer printing),"output":pdf path? (print to PDF; then "send" defaults to false),"send":bool?,"printServer":"host[:port]|socket path"? (default: the system's CUPS; a named server is always printed to over IPP),"dryRun":bool=false (render the PDF, report the backend command, don't spool; write a PDF only at an explicit output path)} → {pdf:path|null (null without explicit output), imageRect, command:diagnostic array|null, sent, spooler:where the job went|null, backend:"lp|windows|ipp|portal"|null}"##;
+    const PRINT_PARAMS: &str = r##"{"printerSettings":hex? (Windows driver settings),"printer":name? (default printer),"copies":1..999=1,"duplex":"off|longEdge|shortEdge"? (absent keeps the printer's default),"grayscale":bool=false,"paper":"letter|legal|tabloid|a3|a4|a5|4x6|5x7"|[w,h] pt="letter","orientation":"portrait|landscape"="portrait","center":bool=true,"top":in?,"left":in?,"scale":%=100,"scaleToFit":bool=false,"printable":[x,y,w,h] pt? (the driver's printable area from the paper's top-left, as file.print.page reports it; Scale to Fit Media fits it, else the paper minus 18 pt; a native Windows print reads the driver's own instead),"colorHandling":"printerManages|photocraftManages|noColorManagement|separations"="printerManages" (separations writes one grayscale page per CMYK process ink),"printerProfile":profile? (photocraftManages),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"cornerCropMarks":bool,"centerCropMarks":bool,"registrationMarks":bool,"bleed":in=0 (Functions › Bleed: corner crop marks this far inside the image edge, on the trim line),"description":bool,"labels":bool,"labelText":string? (the label's text, the document's tab title; without it name, active layer and mode/depth; " *" is added when unsaved),"emulsionDown":bool=false (mirror the page left to right, for sublimation and other transfer printing),"negative":bool=false (invert the whole sheet: paper, image, marks and texts; separations print as without it; a CMYK document inverts its ink values; a native Windows print inverts only the image and says so in "note"),"output":pdf path? (print to PDF; then "send" defaults to false),"send":bool?,"printServer":"host[:port]|socket path"? (default: the system's CUPS; a named server is always printed to over IPP),"dryRun":bool=false (render the PDF, report the backend command, don't spool; write a PDF only at an explicit output path)} → {pdf:path|null (null without explicit output), imageRect, command:diagnostic array|null, sent, spooler:where the job went|null, backend:"lp|windows|ipp|portal"|null, note?:what the print did not do, as a native Negative that left the paper and marks as they were}"##;
 
     vec![
         spec!("file.print", "Print…", &["File"], Some("Cmd+P"), PRINT_PARAMS, native_doc, print),
@@ -2297,3 +2319,7 @@ mod package_psd_embedded_tests;
 #[cfg(test)]
 #[path = "print_cmds/label_text_tests.rs"]
 mod label_text_tests;
+
+#[cfg(test)]
+#[path = "print_cmds/negative_tests.rs"]
+mod negative_tests;

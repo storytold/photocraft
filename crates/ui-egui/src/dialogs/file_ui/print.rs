@@ -163,6 +163,7 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
         ("description", FieldValue::Bool(false)),
         ("labels", FieldValue::Bool(false)),
         ("emulsionDown", FieldValue::Bool(false)),
+        ("negative", FieldValue::Bool(false)),
         ("bleed", FieldValue::Number(0.0)),
         ("output", FieldValue::Text(String::new())),
     ] {
@@ -462,7 +463,11 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>, cmyk: bool) 
             ],
         )
         .folded(false),
-        PrintSection::new(tl!("Functions"), vec![mark("emulsionDown", tl!("Emulsion Down"))]).folded(false).button(BLEED_ACTION, tl!("Bleed..."), true),
+        PrintSection::new(tl!("Functions"), vec![mark("emulsionDown", tl!("Emulsion Down")), mark("negative", tl!("Negative"))]).folded(false).button(
+            BLEED_ACTION,
+            tl!("Bleed..."),
+            true,
+        ),
         PrintSection::new(
             tl!("Save as PDF"),
             vec![Param::new("output", tl!("Save as PDF"), ParamKind::text("")).hint(tl!("(print to the printer)")).browse(PathKind::SaveFile)],
@@ -601,10 +606,10 @@ fn fields_set_position(f: &mut DialogFields, left: f64, top: f64) {
 }
 
 /// The document's flattened picture at the preview size, mirrored for Emulsion Down (the sheet
-/// draws the picture unmirrored in the box). The texture lives in the context's memory under the
-/// document's id and revision, and the scratch read-error generation (`crate::scratch_reads`).
-fn picture(ctx: &egui::Context, doc: &photocraft_doc::Document, revision: u64, mirror: bool) -> egui::load::SizedTexture {
-    let key = egui::Id::unique(("print-thumb", doc.id.0, revision, mirror, crate::scratch_reads::generation()));
+/// draws the picture unmirrored in the box) and inverted for Negative. The texture lives in the context's memory under
+/// the document's id and revision, and the scratch read-error generation (`crate::scratch_reads`).
+fn picture(ctx: &egui::Context, doc: &photocraft_doc::Document, revision: u64, mirror: bool, invert: bool) -> egui::load::SizedTexture {
+    let key = egui::Id::unique(("print-thumb", doc.id.0, revision, mirror, invert, crate::scratch_reads::generation()));
     let tex: Option<std::sync::Arc<egui::TextureHandle>> = ctx.data(|d| d.get_temp(key));
     let tex = tex.unwrap_or_else(|| {
         let th = photocraft_compose::thumbnail(doc, 400);
@@ -617,6 +622,14 @@ fn picture(ctx: &egui::Context, doc: &photocraft_doc::Document, revision: u64, m
                     mirrored.extend_from_slice(px);
                 }
                 row.copy_from_slice(&mirrored);
+            }
+        }
+        if invert {
+            // Colour only: the alpha channel stays.
+            for px in pixels.as_chunks_mut::<4>().0 {
+                for c in &mut px[..3] {
+                    *c = 255 - *c;
+                }
             }
         }
         let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &pixels);
@@ -652,7 +665,16 @@ fn build_sheet(ctx: &egui::Context, doc: &photocraft_doc::Document, revision: u6
     marks.registration = l.marks.registration;
     marks.description = fields.bool("description").unwrap_or(false);
     marks.labels = fields.bool("labels").unwrap_or(false);
-    Some(PrintSheet::new(egui::vec2(pw as f32, ph as f32), image, picture(ctx, doc, revision, l.emulsion_down), readout.into()).marks(marks))
+    let negative = preview_negative(l.negative, fields.text("colorHandling"));
+    let sheet = PrintSheet::new(egui::vec2(pw as f32, ph as f32), image, picture(ctx, doc, revision, l.emulsion_down, negative), readout.into()).marks(marks);
+    // Negative prints the whole sheet inverted: white paper prints black.
+    Some(if negative { sheet.paper_color(egui::Color32::BLACK) } else { sheet })
+}
+
+/// Whether the preview shows the negative: Negative is ticked and the plates are not separations, which print as
+/// without it (`file.print` ignores Negative for them).
+fn preview_negative(negative: bool, color_handling: Option<&str>) -> bool {
+    negative && color_handling != Some("separations")
 }
 
 /// Serves the open Print dialog and files its answer; called once per frame by `file_ui::take`.
@@ -1002,7 +1024,33 @@ pub(crate) fn print_status(app: &mut PhotocraftApp, r: &Value) {
         let template = "Printed to {path}";
         crate::i18n::fmt(tl!(template), &[("path", r["pdf"].as_str().unwrap_or(""))])
     };
+    // What the print left undone (a native Negative inverts the image only) is told here, not only in the result.
+    if let Some(note) = r["note"].as_str().filter(|note| !note.is_empty()) {
+        app.ui.status = format!("{}. {note}", app.ui.status.trim_end_matches('.'));
+    }
     app.ui.status_error = false;
+}
+
+#[cfg(test)]
+mod negative_preview_tests {
+    /// Both bots on #26791: Separations print without Negative, so their preview must not show it either.
+    #[test]
+    fn separations_ignore_negative_in_the_preview() {
+        assert!(super::preview_negative(true, None));
+        assert!(super::preview_negative(true, Some("printerManages")));
+        assert!(!super::preview_negative(true, Some("separations")), "plates print as without Negative");
+        assert!(!super::preview_negative(false, Some("printerManages")));
+    }
+
+    /// CodeRabbit: the note a native Negative print returns reaches the status line, not only the command's result.
+    #[test]
+    fn a_print_note_reaches_the_status_line() {
+        let mut app = crate::PhotocraftApp::with_context(egui::Context::default(), photocraft_engine::Session::new(), Default::default());
+        super::print_status(&mut app, &serde_json::json!({"sent": true, "spooler": {"printer": "Office"}, "note": "Negative inverted the image only."}));
+        assert!(app.ui.status.contains("Negative inverted the image only."), "{}", app.ui.status);
+        super::print_status(&mut app, &serde_json::json!({"sent": true, "spooler": "queued"}));
+        assert!(!app.ui.status.contains("Negative"), "a print with no note shows none: {}", app.ui.status);
+    }
 }
 
 #[cfg(test)]
@@ -1014,9 +1062,9 @@ mod scratch_tests {
         use photocraft_doc::{ColorMode, Document, SampleType};
         let ctx = egui::Context::default();
         let doc = Document::new("Print", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
-        let first = super::picture(&ctx, &doc, 3, false).id;
-        assert_eq!(super::picture(&ctx, &doc, 3, false).id, first, "the same revision keeps its picture");
+        let first = super::picture(&ctx, &doc, 3, false, false).id;
+        assert_eq!(super::picture(&ctx, &doc, 3, false, false).id, first, "the same revision keeps its picture");
         crate::scratch_reads::tests::simulate_read_error_transition();
-        assert_ne!(super::picture(&ctx, &doc, 3, false).id, first, "the picture draws again after the transition");
+        assert_ne!(super::picture(&ctx, &doc, 3, false, false).id, first, "the picture draws again after the transition");
     }
 }
