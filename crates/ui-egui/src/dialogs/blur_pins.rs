@@ -252,11 +252,10 @@ pub(crate) fn pins_of(fields: &DialogFields, kind: BlurKind, bounds: [f64; 4]) -
     pins
 }
 
-/// Mirrors numeric edits for the selected pin into the serialized command map used by preview and apply.
-pub(crate) fn sync_selected_pin_payload(kind: BlurKind, fields: &DialogFields, map: &mut serde_json::Map<String, Value>) {
-    if kind == BlurKind::TiltShift {
-        return;
-    }
+/// Mirrors numeric edits for the selected pin into the serialized command map used by preview and apply. Does nothing
+/// for Tilt-Shift, whose fields are the command's own, or for a command outside the Blur Gallery.
+pub(crate) fn sync_selected_pin_payload(command: &str, fields: &DialogFields, map: &mut serde_json::Map<String, Value>) {
+    let Some(kind) = kind_of(command).filter(|kind| *kind != BlurKind::TiltShift) else { return };
     let Some(index) = fields.int("selected").and_then(|i| usize::try_from(i).ok()) else { return };
     let Some(pin) = map.get_mut("pins").and_then(Value::as_array_mut).and_then(|pins| pins.get_mut(index)).and_then(Value::as_object_mut) else {
         return;
