@@ -185,6 +185,27 @@ fn action_vector_paste_reads_the_current_svg_source() {
     assert!(matches!(state.doc.layer(state.active_layer.unwrap()).unwrap().content, photocraft_doc::LayerContent::Shape(_)));
 }
 
+/// A recorded Smart paste is a background job when jobs are on; as a step it runs inline, so it has landed when
+/// the action ends and no job is left for the next step to meet.
+#[test]
+fn action_smart_paste_lands_before_the_next_step() {
+    let services = Services { clipboard_get_svg: Some(Box::new(|| Ok(Some(CLIP_SVG.as_bytes().to_vec())))), ..Default::default() };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.run("file.new", json!({"width": 24, "height": 20})).unwrap();
+    app.background_jobs = true;
+    app.session
+        .actions_mut()
+        .list
+        .push(photocraft_engine::actions_cmds::Action::new("SVG", vec![photocraft_engine::actions_cmds::ActionStep::new("edit.paste", json!({"as": "smart"}))]))
+        .unwrap();
+    let result = app.run("actions.play", json!({"action": "SVG"})).unwrap();
+    assert!(result.get("failed").is_none(), "{result}");
+    assert!(!app.session.has_jobs(), "no paste job is left running");
+    assert!(app.background_jobs, "the setting is restored");
+    let state = app.session.active().unwrap();
+    assert!(matches!(state.doc.layer(state.active_layer.unwrap()).unwrap().content, photocraft_doc::LayerContent::Smart(_)));
+}
+
 #[test]
 fn failed_clipboard_reads_preserve_editable_contents_until_retry() {
     use std::sync::atomic::{AtomicBool, Ordering};
