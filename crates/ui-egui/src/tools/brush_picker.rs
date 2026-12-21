@@ -305,6 +305,8 @@ struct BeforePick {
     foreground: [f32; 4],
     foreground_cmyk: Option<[f32; 4]>,
     foreground_model: Option<(RoleModel, [f32; 3])>,
+    /// The Tool Presets highlight, which a pick of another preset clears (#25428).
+    tool_preset: Option<String>,
 }
 
 fn before_pick_id() -> egui::Id {
@@ -321,6 +323,7 @@ fn remember_before_pick(app: &PhotocraftApp, ctx: &egui::Context) {
         foreground: tools.foreground,
         foreground_cmyk: tools.picked_role_cmyk(0),
         foreground_model: tools.picked_role_model(0),
+        tool_preset: app.ui.presets_ui.selected.get("toolPresets").cloned(),
     };
     ctx.data_mut(|data| data.insert_temp(before_pick_id(), before));
 }
@@ -379,6 +382,10 @@ fn restore_before_pick(app: &mut PhotocraftApp, ctx: &egui::Context, preset: Opt
         if let Err(e) = app.run("tools.setColors", colors) {
             app.ui.status = e;
         }
+    }
+    // The brush the tool preset applied is back, and so is its highlight.
+    if let Some(name) = before.tool_preset {
+        app.ui.presets_ui.selected.insert("toolPresets".into(), name);
     }
 }
 
