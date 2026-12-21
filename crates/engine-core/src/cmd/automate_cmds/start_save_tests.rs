@@ -66,6 +66,31 @@ fn closing_the_save_target_does_not_redirect_the_write_to_another_tab() {
     assert_eq!(s.active().unwrap().doc.size.width, 12);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn reopening_the_same_file_does_not_replace_unsaved_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("original.pcraft").to_string_lossy().into_owned();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 12, "height": 8})).unwrap();
+    let original = s.active().unwrap().doc.id;
+    crate::file_cmds::save_doc(&s.active().unwrap().doc, &path, None).unwrap();
+    s.saved_to(path.clone());
+    s.execute("image.imageRotation.90cw", json!({})).unwrap();
+    bind(&mut s, "startSaveDocument", json!(["file.close", ["file.openAs", {"path": path}]]));
+
+    assert_eq!(document_save_started(&mut s), None);
+    let reopened = s.tracked(original).unwrap();
+    assert_eq!(reopened.path.as_deref(), Some(path.as_str()));
+    assert_eq!(reopened.doc.size.width, 12);
+    let recovered = s.active().unwrap();
+    assert_ne!(recovered.doc.id, original);
+    assert!(recovered.path.is_none());
+    assert!(recovered.is_dirty());
+    assert_eq!(recovered.doc.size.width, 8);
+    assert!(recovered.history.can_undo());
+}
+
 #[test]
 fn close_all_keeps_the_unsaved_edits_in_both_tabs() {
     let mut s = crate::session();
