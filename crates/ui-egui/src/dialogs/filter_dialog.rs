@@ -1747,16 +1747,18 @@ fn samples_on_its_own(doc: &Document, layer: &photocraft_doc::Layer) -> bool {
             // An empty one renders fully transparent too, and Match Color refuses it ("no opaque pixels"); so does one
             // whose pixels lie off the canvas, which is all the sample reads, and one shown at no opacity or no fill.
             let has_pixels = surface.rgba(0, 0)[3] > 0.0 || !surface.covered_bounds().intersect(&doc.bounds()).is_empty();
+            // Effects show at no fill, so a layer with some still has something to sample.
             has_pixels
                 && layer.opacity > 0.0
-                && layer.fill_opacity > 0.0
+                && (layer.fill_opacity > 0.0 || !layer.effects.items.is_empty())
                 && (layer.visible
                     || (layer.mask.is_none()
                         && layer.vector_mask.is_none()
                         && layer.effects.items.is_empty()
                         && doc.path_of(layer.id).is_some_and(|path| path.split_last().is_some_and(|(_, parents)| doc.shown_at(parents)))))
         }
-        _ => layer.visible,
+        // A fill, type or shape layer shown at no opacity renders transparent too.
+        _ => layer.visible && layer.opacity > 0.0,
     }
 }
 
