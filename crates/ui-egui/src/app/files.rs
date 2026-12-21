@@ -8,6 +8,11 @@ use super::{
 };
 use crate::{camera_raw_ui, dds_options_ui, jpeg_options_ui, targa_options_ui, tiff_options_ui};
 
+enum SaveDestination {
+    InPlace,
+    Chosen,
+}
+
 impl PhotocraftApp {
     /// Record `path` as the most-recently-opened file (File › Open Recent): de-duplicated, newest
     /// first, capped at Preferences › File Handling › Recent File List Contains. The list lives in
@@ -376,7 +381,7 @@ impl PhotocraftApp {
         if self.save_options_open() {
             return Err(SAVE_OPTIONS_OPEN.into());
         }
-        let r = self.write_save(path, None, choices)?;
+        let r = self.write_save(path, None, choices, SaveDestination::InPlace)?;
         // JPEG Options are recorded only where they change something
         // ([`jpeg_options_ui::plain_save_step`]); the Targa and DDS answers as given.
         let mut step = jpeg_options_ui::plain_save_step(choices.jpeg);
@@ -423,7 +428,7 @@ impl PhotocraftApp {
     /// Targa, DDS or JPEG answer), so an action being recorded keeps it (#2032).
     fn save_as_step(&mut self, path: String, tiff_layers: Option<bool>, choices: FormatChoices) -> Result<Value, String> {
         let mut step = self.save_as_record(&path);
-        let r = self.write_save(path, tiff_layers, choices)?;
+        let r = self.write_save(path, tiff_layers, choices, SaveDestination::Chosen)?;
         if let Some(layers) = tiff_layers {
             step["tiffLayers"] = layers.into();
         }
@@ -634,12 +639,12 @@ impl PhotocraftApp {
     /// `Some(false)` discards the layers and saves a copy. `choices` are the Targa bits per pixel
     /// (`None`: 32 with an alpha channel or transparency, else 24), the DDS options and the JPEG
     /// Options.
-    fn write_save(&mut self, path: String, tiff_layers: Option<bool>, choices: FormatChoices) -> Result<Value, String> {
+    fn write_save(&mut self, path: String, tiff_layers: Option<bool>, choices: FormatChoices, destination: SaveDestination) -> Result<Value, String> {
         let copy = self.saves_copy(&path, tiff_layers)?;
         // Read file-handling preferences after Start Save, then apply explicit answers.
         let settings =
             |app: &Self, _| choices.apply(ExportSettings { tiff_layers: tiff_layers.unwrap_or(ExportSettings::default().tiff_layers), ..app.save_settings() });
-        match self.write_document_with(path.clone(), copy, settings)? {
+        match self.write_document_with(path.clone(), copy, destination, settings)? {
             Some((path, warnings)) => Ok(serde_json::json!({"path": path, "warnings": warnings})),
             None => Ok(serde_json::json!({"path": path, "warnings": [], "pending": true, "job": self.jobs.last_started.map(|j| j.0)})),
         }
@@ -662,13 +667,24 @@ impl PhotocraftApp {
         Ok(())
     }
 
+    /// A Save As or Save a Copy with an explicitly chosen destination.
+    pub(crate) fn write_document(&mut self, path: String, settings: &ExportSettings, copy: bool) -> Result<Option<(String, Vec<String>)>, String> {
+        self.write_prompted_document(path, settings, copy, SaveDestination::Chosen)
+    }
+
     /// Encodes the active document with `settings` and writes it to `path`, which becomes the
     /// document's path unless saving a copy. A copy leaves the original's path and unsaved
     /// changes intact. Returns the path and the export warnings (also shown to the user), or
     /// `None` when the save went to a background job (#2017), which finishes it in
     /// [`jobs_ui::tick`].
-    pub(crate) fn write_document(&mut self, path: String, settings: &ExportSettings, copy: bool) -> Result<Option<(String, Vec<String>)>, String> {
-        self.write_document_with(path, copy, |app, ran| {
+    fn write_prompted_document(
+        &mut self,
+        path: String,
+        settings: &ExportSettings,
+        copy: bool,
+        destination: SaveDestination,
+    ) -> Result<Option<(String, Vec<String>)>, String> {
+        self.write_document_with(path, copy, destination, |app, ran| {
             // Keep the format dialog's answers, but read File Handling preferences
             // and the source for linked files from the document about to be written.
             if !ran {
@@ -690,6 +706,7 @@ impl PhotocraftApp {
         &mut self,
         path: String,
         copy: bool,
+        destination: SaveDestination,
         settings: impl FnOnce(&Self, bool) -> ExportSettings,
     ) -> Result<Option<(String, Vec<String>)>, String> {
         // The file holds the committed text and its name, not the layer's provisional "Layer N"
@@ -706,9 +723,10 @@ impl PhotocraftApp {
             // A script can add layers or leave a plain raster with transparency its
             // own JPEG can't store. Apply the same write-back rules as File > Save.
             let state = self.session.active().ok_or("no document")?;
-            let own = state.path.as_deref().is_some_and(|p| p == path || photocraft_engine::file_cmds::same_destination(p, &path));
+            // Save As can deliberately replace the source (e.g. one size of an
+            // icon). Only an automatic write-back needs the flat-format check.
             // saves_copy already checks whether a TIFF can still keep its layers.
-            let flat_own = own
+            let flat_own = matches!(destination, SaveDestination::InPlace)
                 && !photocraft_engine::file_cmds::saves_in_place(&path)
                 && !matches!(photocraft_engine::file_cmds::extension(&path).as_deref(), Some("tif" | "tiff"));
             if mockup_export_loses_editability(&state.doc, &path)
@@ -922,7 +940,11 @@ impl PhotocraftApp {
             // Before the save renames the document: a Save As that keeps its own name records
             // only the folder (#5305).
             app.record_answered_save_as(record, &mut step);
-            app.write_document(path, settings, copy)
+            if record == "file.save" {
+                app.write_prompted_document(path, settings, copy, SaveDestination::InPlace)
+            } else {
+                app.write_document(path, settings, copy)
+            }
         });
         if written.is_ok() {
             photocraft_engine::actions_cmds::note_automation_step(&mut self.session, record, &step);

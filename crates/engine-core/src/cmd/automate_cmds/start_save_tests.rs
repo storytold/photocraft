@@ -123,6 +123,25 @@ fn only_a_top_level_start_save_gets_a_fresh_step_budget() {
 }
 
 #[test]
+fn browse_shares_the_start_save_budget_across_bindings() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 12, "height": 8})).unwrap();
+    bind(&mut s, "startSaveDocument", json!(["image.imageRotation.90cw"]));
+    bind(&mut s, "startSaveDocument", json!([["file.scripts.browse", {"steps": ["image.imageRotation.90ccw"]}]]));
+    assert_eq!(document_save_started(&mut s), Some(2));
+    assert_eq!(s.recording.script_steps, 3, "first binding, Browse and its step");
+    assert_eq!(s.recording.script_depth, 0);
+    assert_eq!(s.active().unwrap().doc.size.width, 12);
+
+    // With two steps left the Browse command fits, but its rotation does not.
+    s.recording.script_depth = 1;
+    s.recording.script_steps = MAX_SCRIPT_STEPS - 2;
+    assert_eq!(document_save_started(&mut s), Some(2));
+    assert_eq!(s.active().unwrap().doc.size.width, 8);
+    assert_eq!(s.recording.script_depth, 1);
+}
+
+#[test]
 fn switching_away_and_back_invalidates_the_pending_save() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 12, "height": 8})).unwrap();

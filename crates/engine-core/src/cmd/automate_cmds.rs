@@ -334,7 +334,8 @@ pub fn document_save_started(s: &mut Session) -> Option<usize> {
     if jobs.is_empty() {
         return Some(0);
     }
-    if s.recording.script_depth == 0 {
+    let depth = s.recording.script_depth;
+    if depth == 0 {
         s.recording.script_steps = 0;
     }
     // Close (including from a nested action) discards without a prompt. Keep the
@@ -343,7 +344,11 @@ pub fn document_save_started(s: &mut Session) -> Option<usize> {
     let protected: Vec<_> = s.documents().iter().filter(|st| st.source() == target || st.is_dirty()).map(|st| (st.source(), (**st).clone())).collect();
     let generation = s.active_generation();
     let tabs = s.documents_generation();
+    // All bindings share one script budget. A Browse step must see a running
+    // script, or it would reset the counter for every file it runs.
+    s.recording.script_depth = depth.max(1);
     let ran = run_bindings(s, "startSaveDocument", &jobs);
+    s.recording.script_depth = depth;
     // Check the script's own tab changes before recovery. Adding back dirty tabs
     // closed by Close Others temporarily activates them, even when the script
     // never left the save target.
