@@ -496,6 +496,9 @@ fn read_data_sets(vars: &Variables, text: &str, folder: Option<&std::path::Path>
     }
     let kept: &[DataSet] = if replace { &[] } else { &vars.data_sets };
     let mut sets = Vec::new();
+    // The names in use: the kept sets' and those already built from this file.
+    let mut used: std::collections::HashSet<String> = kept.iter().map(|d| d.name.clone()).collect();
+    let mut next_number = 0;
     for (row, record) in records.enumerate() {
         let cells = split_csv(record, delim);
         let place = row + 1;
@@ -507,18 +510,20 @@ fn read_data_sets(vars: &Variables, text: &str, folder: Option<&std::path::Path>
         }
         // "Data Set N" counts places in the list after the import, so appended sets continue it.
         // A name is free when neither the kept sets nor the sets already built from this file use it.
-        let taken = |name: &str, sets: &[DataSet]| kept.iter().chain(sets).any(|d| d.name == name);
-        let numbered = |sets: &[DataSet]| {
-            let mut n = kept.len() + place;
-            while taken(&format!("Data Set {n}"), sets) {
-                n += 1;
-            }
-            format!("Data Set {n}")
-        };
-        let name = match cells.first().filter(|c| first_column_names && !c.trim().is_empty() && !taken(c, &sets)) {
+        let name = match cells.first().filter(|c| first_column_names && !c.trim().is_empty() && !used.contains(*c)) {
             Some(name) => name.clone(),
-            None => numbered(&sets),
+            None => {
+                // Names only get taken, never freed, so every number from the place up to the
+                // last one handed out is taken: the search resumes after it.
+                let mut n = (kept.len() + place).max(next_number);
+                while used.contains(&format!("Data Set {n}")) {
+                    n += 1;
+                }
+                next_number = n + 1;
+                format!("Data Set {n}")
+            }
         };
+        used.insert(name.clone());
         let mut values = Vec::new();
         for (var, cell) in named.iter().zip(cells.iter().skip(start)) {
             let Some(def) = vars.def(var) else { continue };

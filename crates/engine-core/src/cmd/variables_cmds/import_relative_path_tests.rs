@@ -48,13 +48,19 @@ fn a_relative_image_name_is_stored_in_the_data_files_folder() {
 #[test]
 fn the_folder_is_the_files_even_when_the_path_is_relative_to_the_working_directory() {
     let mut s = session_with_variables();
-    let dir = tempfile::tempdir().unwrap();
+    // The fixture lies below the working directory, so the path handed to the command is relative.
+    let dir = tempfile::tempdir_in(".").unwrap();
     std::fs::create_dir(dir.path().join("sub")).unwrap();
-    let csv = dir.path().join("sub").join("sets.csv");
+    // `tempdir_in` hands back an absolute path, so the relative one is built from the folder's name.
+    let name = dir.path().file_name().unwrap();
+    let csv = Path::new(name).join("sub").join("sets.csv");
+    assert!(csv.is_relative(), "{csv:?}");
     std::fs::write(&csv, "Photo,Title,Badge\nimg-b.png,t,true\n").unwrap();
     s.execute("file.import.variableDataSets", json!({"path": csv})).unwrap();
     let photo = stored(&mut s, "Photo");
-    assert_eq!(Path::new(photo.as_str().unwrap()), dir.path().join("sub").join("img-b.png"));
+    let expected = dir.path().join("sub").join("img-b.png");
+    assert!(Path::new(photo.as_str().unwrap()).is_absolute());
+    assert_eq!(Path::new(photo.as_str().unwrap()), expected);
 }
 
 #[test]
