@@ -398,7 +398,11 @@ pub fn import_data_sets_text(s: &mut Session, text: &str, p: &Value) -> Result<V
     let Some(header_line) = records.next() else {
         return Err(bad("file.import.variableDataSets", "empty CSV"));
     };
-    let delim = p.get("delimiter").and_then(Value::as_str).and_then(|d| d.bytes().next()).unwrap_or(if header_line.contains('\t') { b'\t' } else { b',' });
+    let delim = p
+        .get("delimiter")
+        .and_then(Value::as_str)
+        .and_then(|d| d.bytes().next())
+        .unwrap_or(if header_line.split('"').step_by(2).any(|outside| outside.contains('\t')) { b'\t' } else { b',' });
     let header = split_csv(header_line, delim);
     let kept: &[DataSet] = if replace { &[] } else { &vars.data_sets };
     let mut occupied: HashSet<String> = kept.iter().map(|d| d.name.clone()).collect();

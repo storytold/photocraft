@@ -14,7 +14,7 @@
 //!   `layer.smartObjects.replaceContents`),
 //!   `doc.exportLayers {dir, format?, prefix?, visibleOnly?, quality?, index?}`,
 //!   `doc.exportDataSets {dir, format?, extension?, dataSets?, naming?, index?}`,
-//!   `doc.importDataSets {path, delimiter?, index?}` (#3216: the same treatment for the export
+//!   `doc.importDataSets {path, delimiter?, useFirstColumnForNames?, index?}` (#3216: the same treatment for the export
 //!   and CSV half of #2810), `doc.save {path?, format?, quality?, index?}`, `doc.inspect {index?}`,
 //!   `doc.render {index?, maxSide?, path?}` (writes a PNG to `path`, else
 //!   returns it base64-encoded; adds `warnings` when a renderer fell back), `doc.select {index}`, `doc.close {index?}`

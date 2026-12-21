@@ -76,3 +76,12 @@ fn quoting_rules_apply_in_tab_separated_files() {
     import_data_sets_text(&mut s, "Title\tBadge\n\"a\tb \"\"q\"\"\"\tNew\n", &json!({})).unwrap();
     assert_eq!(sets(&s)[0].1.as_deref(), Some("a\tb \"q\""));
 }
+
+#[test]
+fn tab_inside_a_quoted_header_cell_is_not_a_delimiter() {
+    let mut s = session_with_variables();
+    import_data_sets_text(&mut s, "\"Title\tA\",Badge\nAlpha,New\n", &json!({})).unwrap();
+    let values = &s.active().unwrap().doc.variables.data_sets[0].values;
+    assert_eq!(values.len(), 1, "only Badge matches");
+    assert_eq!(values[0].variable, "Badge");
+}

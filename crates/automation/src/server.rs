@@ -159,9 +159,12 @@ pub struct ImportDataSetsParams {
     /// Document index from `session_list` (default: the active document).
     #[serde(default)]
     pub index: Option<usize>,
-    /// Field delimiter (default `,`).
+    /// Field delimiter. Without it, a tab in the header line selects tab-separated and anything else a comma.
     #[serde(default)]
     pub delimiter: Option<String>,
+    /// Name each data set after its first column (default false).
+    #[serde(default, rename = "useFirstColumnForNames")]
+    pub use_first_column_for_names: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -918,6 +921,9 @@ impl PhotocraftMcp {
         let mut opts = serde_json::Map::new();
         if let Some(v) = p.delimiter {
             opts.insert("delimiter".into(), json!(v));
+        }
+        if let Some(v) = p.use_first_column_for_names {
+            opts.insert("useFirstColumnForNames".into(), json!(v));
         }
         let opts = Value::Object(opts);
         let (path, index) = (p.path, p.index);
