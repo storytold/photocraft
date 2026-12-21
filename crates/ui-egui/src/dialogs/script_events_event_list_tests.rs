@@ -18,7 +18,7 @@ fn event_list_shows_the_names_in_order_and_keeps_the_command_ids() {
     PhotocraftApp::setup_context(&h.ctx, Default::default());
     let id = open_script_events(h.state_mut());
     let ctx = h.ctx.clone();
-    let expected = [
+    let mut expected = vec![
         ("startApplication", "Start Application"),
         ("newDocument", "New Document"),
         ("openDocument", "Open Document"),
@@ -28,7 +28,11 @@ fn event_list_shows_the_names_in_order_and_keeps_the_command_ids() {
         ("export", "Export Document"),
         ("everything", "Everything"),
     ];
-    for (event, name) in expected {
+    // #26525 adds one event independently. Check its exact name and position once registered.
+    if photocraft_engine::automate_cmds::EVENTS.iter().any(|(id, _)| *id == "startSaveDocument") {
+        expected.insert(3, ("startSaveDocument", "Start Save Document"));
+    }
+    for &(event, name) in &expected {
         h.state_mut().framework.dialogs.set_json_field(&ctx, id, "event", json!(event)).unwrap();
         h.run_steps(3);
         assert_eq!(h.get_by_role_and_label(Role::ComboBox, tl!("Event")).accesskit_node().value().as_deref(), Some(tl!(name)));
@@ -36,7 +40,7 @@ fn event_list_shows_the_names_in_order_and_keeps_the_command_ids() {
     h.get_by_role_and_label(Role::ComboBox, tl!("Event")).click();
     h.run_steps(3);
     let shown: Vec<_> = h.query_all_by_role(Role::ListBoxOption).map(|n| n.accesskit_node().label().unwrap()).collect();
-    assert_eq!(shown, expected.map(|(_, name)| tl!(name)));
+    assert_eq!(shown, expected.into_iter().map(|(_, name)| tl!(name)).collect::<Vec<_>>());
 }
 
 #[test]
