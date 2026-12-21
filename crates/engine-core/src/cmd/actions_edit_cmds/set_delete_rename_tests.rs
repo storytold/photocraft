@@ -72,3 +72,36 @@ fn renaming_a_set_renames_its_folder_and_members() {
     assert!(s.execute("actions.renameSet", json!({"set": "Stamps", "name": " "})).is_err(), "an empty name");
     assert!(s.execute("actions.renameSet", json!({"set": "Missing", "name": "X"})).is_err(), "an unknown set");
 }
+
+#[test]
+fn a_set_named_twice_is_refused_before_anything_goes() {
+    let mut s = session();
+    assert!(s.execute("actions.deleteSet", json!({"sets": ["Other", "Watermark", "Other"]})).is_err());
+    assert_eq!(names(&s), ["A", "B", "C", "D"]);
+}
+
+#[test]
+fn a_rename_follows_into_the_calls_that_name_the_set() {
+    let mut s = session();
+    let calls = vec![
+        ActionStep::new("actions.play", json!({"action": "A", "set": "Watermark"})),
+        ActionStep::new("actions.conditional", json!({"condition": "always", "then": "B", "thenSet": "Watermark", "else": "C", "elseSet": "Other"})),
+        ActionStep::new("actions.play", json!({"action": "C", "set": "Other"})),
+    ];
+    s.actions_mut().list.push(Action::new("Caller", calls)).unwrap();
+    s.execute("actions.renameSet", json!({"set": "Watermark", "name": "Stamps"})).unwrap();
+    let caller = s.actions().list.actions().iter().find(|a| a.name == "Caller").unwrap().clone();
+    assert_eq!(caller.steps[0].params["set"], "Stamps");
+    assert_eq!(caller.steps[1].params["thenSet"], "Stamps");
+    assert_eq!(caller.steps[1].params["elseSet"], "Other", "a call into another set is left alone");
+    assert_eq!(caller.steps[2].params["set"], "Other");
+}
+
+#[test]
+fn a_rename_follows_into_a_recordings_pending_calls() {
+    let mut s = session();
+    s.execute("actions.record", json!({"set": "Other"})).unwrap();
+    s.journal.push(("actions.play".into(), json!({"action": "A", "set": "Watermark"})));
+    s.execute("actions.renameSet", json!({"set": "Watermark", "name": "Stamps"})).unwrap();
+    assert_eq!(s.journal.last().unwrap().1["set"], "Stamps");
+}

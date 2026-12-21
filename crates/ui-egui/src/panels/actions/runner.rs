@@ -956,6 +956,8 @@ pub(crate) fn suspended_guard(app: &PhotocraftApp, id: &str) -> Result<(), Strin
         id,
         "actions.record"
             | "actions.delete"
+            | "actions.deleteSet"
+            | "actions.renameSet"
             | "actions.move"
             | "actions.duplicate"
             | "actions.recordAgain"

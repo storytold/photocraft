@@ -287,6 +287,10 @@ fn delete_set(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(missing) = wanted.iter().find(|set| !names.contains(set)) {
         return Err(bad(cmd, format!("no set named `{missing}`")));
     }
+    // Checked before anything goes, so a refused call deletes nothing.
+    if let Some(twice) = wanted.iter().enumerate().find(|(i, set)| wanted[..*i].contains(set)).map(|(_, set)| set) {
+        return Err(bad(cmd, format!("`{twice}` is named twice")));
+    }
     for set in &wanted {
         // From the last member back, so the earlier members keep their rows.
         let members: Vec<usize> =
@@ -299,14 +303,18 @@ fn delete_set(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"deleted": wanted}))
 }
 
-/// Set Options… (#26763): renames the set `set` to `name` (trimmed), its members with it. An
-/// empty name, a name another set has and an unknown set are refused.
+/// Set Options… (#26763): renames the set `set` to `name` (trimmed), its members and the calls that
+/// name it with it. An empty name, a name another set has and an unknown set are refused.
 fn rename_set(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "actions.renameSet";
     not_playing(s, cmd)?;
     let set = p.get("set").and_then(Value::as_str).ok_or_else(|| bad(cmd, "`set` must be a set name"))?.to_owned();
     let name = p.get("name").and_then(Value::as_str).ok_or_else(|| bad(cmd, "`name` must be a string"))?.trim().to_owned();
     s.actions_mut().list.rename_set(&set, &name).map_err(|e| list_error(cmd, e))?;
+    // Calls into the set follow it, so a Play or Conditional of one of its actions still finds it.
+    if name != set {
+        crate::actions_cmds::rename_set_calls(s, &set, &name);
+    }
     Ok(json!({"set": name}))
 }
 
@@ -590,7 +598,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Set Options",
             menu: &[],
             shortcut: None,
-            params: r##"{"set":name, "name":str} → {set}. Renames an action set and its members' set (Set Options…). An empty name, a name another set has and an unknown set are refused."##,
+            params: r##"{"set":name, "name":str} → {set}. Renames an action set, its members' set and every call that names the set (Set Options…). An empty name, a name another set has and an unknown set are refused."##,
             enabled: always,
             run: rename_set,
             journal: false,
