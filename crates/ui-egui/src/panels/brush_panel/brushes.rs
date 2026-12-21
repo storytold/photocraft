@@ -311,12 +311,17 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     });
     super::commit_keyed(app, &before, &brush, coalesce);
     ui.add_space(4.0);
+    crate::tools::brush_picker::show_recent_panel(ui, app);
+    if app.ui.brush_picker_state.recent_row && !app.ui.brush_picker_state.recent.is_empty() {
+        ui.add_space(4.0);
+    }
     if !app.ui.asset_browser_ui.display_modes.contains_key("brushes") {
         let list_layout = app.ui.asset_browser_ui.display_mode("brushes").uses_list_layout();
         app.ui.asset_browser_ui.sizes.insert("brushes".to_owned(), if list_layout { crate::pickers::browser::asset_browser::MIN_THUMB } else { 40.0 });
     }
     let max_height = ui.available_height().clamp(180.0, 640.0);
     let layout = crate::pickers::adapters::brushes::ListLayout { max_height, ..crate::pickers::adapters::brushes::PANEL_LIST };
+    let previous_recents = app.ui.asset_browser_ui.recents_visible.insert("brushes".into(), false);
     let actions = crate::pickers::adapters::brushes::preset_list(
         ui,
         &app.session.tools.presets,
@@ -324,6 +329,11 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         &mut app.ui.asset_browser_ui,
         layout,
     );
+    if let Some(previous) = previous_recents {
+        app.ui.asset_browser_ui.recents_visible.insert("brushes".into(), previous);
+    } else {
+        app.ui.asset_browser_ui.recents_visible.remove("brushes");
+    }
     crate::pickers::adapters::brushes::apply(app, actions);
 }
 

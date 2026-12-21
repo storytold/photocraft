@@ -182,6 +182,68 @@ fn run_recent(app: &mut PhotocraftApp, ctx: &egui::Context, entry: RecentBrush<B
     }
 }
 
+/// Draw the brush picker's tool-aware recent row in the docked Brushes panel too. These entries
+/// retain the tool and size used with each preset, unlike the generic asset-browser history.
+pub(crate) fn show_recent_panel(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
+    let recent_entries = app.ui.brush_picker_state.recent.clone();
+    if !app.ui.brush_picker_state.recent_row || recent_entries.is_empty() {
+        return;
+    }
+
+    let presets = app.session.tools.presets.clone();
+    let recent_source = brush_source(&presets, tip_only());
+    let env = Env::of(ui);
+    let all = recent_source.rows(ui.ctx(), &env);
+    let sizes = NumberCodec::new(env.units().reader(None), 0);
+    let identity = |entry: &RecentBrush<BrushKey>| (entry.key.clone(), entry.tool.as_ref().map(|tool| tool.id.clone()));
+    let rows: Vec<PresetRow<(BrushKey, Option<String>)>> = recent_entries
+        .iter()
+        .filter_map(|entry| {
+            let source_row = all.iter().find(|row| !row.is_group() && row.key == entry.key)?;
+            let mut row = source_row.clone().with_key(identity(entry));
+            row.depth = 0;
+            if let Some(size) = entry.size.filter(|size| size.is_finite()) {
+                row.caption = Some(sizes.format(&Some(size.round())));
+            }
+            if let Some(tool) = &entry.tool {
+                let named = format!("{} · {}", row.label, tool.name);
+                row.tooltip = Some(named.clone());
+                row.badge = Some((tool.icon.clone(), tool.name.clone()));
+                row.accessible_name = Some(format!("{} · {}", named, row.caption.clone().unwrap_or_default()));
+            }
+            Some(row)
+        })
+        .collect();
+    if rows.is_empty() {
+        return;
+    }
+
+    let listed = PresetSource::listed(&rows);
+    let mut recent_state = PresetState::new();
+    let recent_id = ui.scope_id().with("photocraft.brushes-panel.recent-browser");
+    let recent_browser = PresetBrowser::new(tl!("Recent"), Bind::bound(&mut recent_state), &listed)
+        .browser_id(recent_id)
+        .view_lock(PresetView::Grid)
+        .cell_shape(CellShape::Square)
+        .row_menu(PresetRowMenu::Off)
+        .max_rows(1)
+        .room_height(96.0);
+    let output = recent_browser.show(ui);
+    let pick = output.events.into_iter().find_map(|event| match event {
+        PresetEvent::Select { key, .. } => Some(key),
+        PresetEvent::Activate { key, .. } => Some(key),
+        _ => None,
+    });
+    if let Some((key, tool)) = pick
+        && let Some(entry) = recent_entries.iter().find(|entry| entry.key == key && entry.tool.as_ref().map(|tool| tool.id.clone()) == tool).cloned()
+    {
+        let keys = all.iter().filter(|row| !row.is_group()).map(|row| row.key.clone()).collect::<Vec<_>>();
+        let ctx = ui.ctx().clone();
+        drop(recent_source);
+        run_recent(app, &ctx, entry, &keys);
+    }
+}
+
 /// The compact form's own rows under the picker's head, for the Background Eraser (#11910), the Color Replacement
 /// tool (#11931) and Quick Selection (#12928): the brush and the tool's "Tolerance:" control (Quick Selection has none)
 /// they edit, the brush as it was before the pass, the
@@ -441,9 +503,17 @@ pub(crate) fn show_at(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     let mut recent_pick = None;
     let mut recent_pick_closes = false;
     let mut browser_picks = Vec::new();
+    // Craft may run the head once to measure it and again to paint it. Keep one response for
+    // each action; applying Popup::menu twice toggles it open and immediately closed.
+    let mut gear_response = None;
+    let mut new_preset_requested = false;
     let mut open = true;
-    let picker =
-        input.picker(bind_tracked!(app.ui.brush_picker_state)).compact(true).open_at(egui::pos2(at[0], at[1]), Bind::bound(&mut open)).rows(|rows_ui| {
+    let picker = input
+        .picker(bind_tracked!(app.ui.brush_picker_state))
+        .compact(true)
+        .overlay_rank(craft::ui::runtime::overlay::Rank::Window)
+        .open_at(egui::pos2(at[0], at[1]), Bind::bound(&mut open))
+        .rows(|rows_ui| {
             if let Some(rows) = compact.as_mut() {
                 rows.show(rows_ui);
             }
@@ -504,14 +574,14 @@ pub(crate) fn show_at(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
                 let gear =
                     IconButton::new(craft::behavior::IconId::new("settings")).label(tl!("Brush Preset Options")).tooltip(tl!("Brush Preset Options")).show(ui);
                 if gear.clicked() {
-                    browser_picks.push(crate::pickers::adapters::brush_picker::Pick::OpenMenu(gear.response));
+                    gear_response = Some(gear.response);
                 }
                 let new_preset = IconButton::new(craft::behavior::IconId::new("square_plus"))
                     .label(tl!("Create new brush preset from the current settings"))
                     .tooltip(tl!("Create new brush preset from the current settings"))
                     .show(ui);
                 if new_preset.clicked() {
-                    browser_picks.push(crate::pickers::adapters::brush_picker::Pick::NewPreset);
+                    new_preset_requested = true;
                 }
             });
             browser_picks.extend(crate::pickers::adapters::brush_picker::browser_rows(
@@ -534,6 +604,12 @@ pub(crate) fn show_at(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     }
     if let Some(rows) = compact {
         rows.apply(app, ui);
+    }
+    if let Some(response) = gear_response {
+        browser_picks.push(crate::pickers::adapters::brush_picker::Pick::OpenMenu(response));
+    }
+    if new_preset_requested {
+        browser_picks.push(crate::pickers::adapters::brush_picker::Pick::NewPreset);
     }
     crate::pickers::adapters::brush_picker::apply(app, browser_picks);
     if ui.ctx().input(|input| input.key_pressed(egui::Key::Escape)) {

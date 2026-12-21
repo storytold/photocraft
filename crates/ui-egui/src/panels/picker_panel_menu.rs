@@ -205,7 +205,7 @@ fn common_states(app: &PhotocraftApp, panel: &str) -> SourceStates {
     let list_mode = selected_mode.is_list();
     let wrap = state.wrap_list.get(panel).copied().unwrap_or(true);
     let search = state.search_visible.get(panel).copied().unwrap_or(true);
-    let recents = state.recents_visible(panel);
+    let recents = if panel == "brushes" { app.ui.brush_picker_state.recent_row } else { state.recents_visible(panel) };
     let recents_label = if panel == "brushes" { tl!("Show Recent Brushes") } else { tl!("Show Recents") };
     states.extend([
         (CommandRef::new(command_id(panel, "wrapList")), CommandState::new().title(tl!("Wrap List")).enabled(list_mode).checked(wrap)),
@@ -452,8 +452,12 @@ fn run(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bo
             }
         }
         "recentsVisible" => {
-            let value = state.recents_visible(panel);
-            state.recents_visible.insert(panel.to_owned(), !value);
+            if panel == "brushes" {
+                app.ui.brush_picker_state.recent_row = !app.ui.brush_picker_state.recent_row;
+            } else {
+                let value = state.recents_visible(panel);
+                state.recents_visible.insert(panel.to_owned(), !value);
+            }
         }
         display if display.starts_with("display.") => {
             let Some(mode) = display.strip_prefix("display.").and_then(parse_mode) else { return false };
