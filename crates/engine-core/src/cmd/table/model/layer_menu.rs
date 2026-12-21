@@ -371,6 +371,15 @@ fn merging() -> Vec<CommandSpec> {
     ]
 }
 
+/// Unlike Layer › New › Group, Solid Color stays available in Multichannel (#26631).
+fn solid_color_enabled(s: &Session) -> std::result::Result<(), String> {
+    match s.active().ok_or("no document open")?.doc.mode {
+        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+        _ => Ok(()),
+    }
+}
+
 /// Solid color fill layer.
 fn solid_color_fill() -> Vec<CommandSpec> {
     vec![cmd!(
@@ -379,8 +388,9 @@ fn solid_color_fill() -> Vec<CommandSpec> {
         ["Layer", "New Fill Layer"],
         None,
         r##"{"color":"#rrggbb"=foreground,"cmyk":[c,m,y,k]? (inks 0..1 the colour was picked as: a CMYK document's fill holds exactly these; default the foreground's CMYK pick),"path":"work"|saved path name|{…path}? (the active path: becomes the vector mask, making a shape; else the selection is the layer mask)}"##,
-        has_doc,
+        solid_color_enabled,
         |s, p| {
+            solid_color_enabled(s).map_err(|why| EngineError::Disabled("layer.newFillLayer.solidColor".into(), why))?;
             let c = color_param("layer.newFillLayer.solidColor", p, "color", s.tools.foreground)?;
             // The inks the colour was picked as, so CMYK 50/50/50/100 stays 50/50/50/100 instead
             // of what its sRGB stand-in converts back to through the document profile (#8568).
@@ -698,3 +708,7 @@ mod delete_group_only_clip_tests;
 #[cfg(test)]
 #[path = "../../layer_indexed_lock_tests.rs"]
 mod layer_indexed_lock_tests;
+
+#[cfg(test)]
+#[path = "../../solid_fill_indexed_bitmap_tests.rs"]
+mod solid_fill_indexed_bitmap_tests;
