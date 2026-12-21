@@ -120,3 +120,36 @@ fn define_drops_a_variable_held_for_a_missing_layer_instead_of_failing() {
     assert!(unknown.is_err(), "{unknown:?}");
     assert_eq!(names(&s), ["b"]);
 }
+
+/// Loses `layer` outside a layer delete, as an older file does: its variable stays behind.
+fn lose(s: &mut Session, layer: LayerId) {
+    s.edit("older file", |doc, _| {
+        doc.remove(layer).unwrap();
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_delete_drops_only_the_variables_of_the_layers_it_removed() {
+    let (mut s, a, b, _) = session();
+    lose(&mut s, a);
+    // No layer is empty: the delete removes none and keeps the older file's variable.
+    s.execute("file.scripts.deleteAllEmptyLayers", json!({})).unwrap();
+    assert_eq!(names(&s), ["a", "b", "hidden"]);
+    s.execute("layer.delete", json!({"layer": b.0})).unwrap();
+    assert_eq!(names(&s), ["a", "hidden"]);
+    assert!(set_values(&s).contains(&"a".to_string()), "{:?}", set_values(&s));
+}
+
+#[test]
+fn define_drops_a_renamed_variable_held_for_a_missing_layer() {
+    let (mut s, a, b, _) = session();
+    lose(&mut s, a);
+    s.execute(
+        "image.variables.define",
+        json!({"defs": [{"name": "renamed", "layer": a.0, "type": "visibility"}, {"name": "b", "layer": b.0, "type": "visibility"}]}),
+    )
+    .unwrap();
+    assert_eq!(names(&s), ["b"]);
+}

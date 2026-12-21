@@ -145,11 +145,15 @@ fn align_name(a: &photocraft_doc::PixelAlign) -> &'static str {
 }
 
 impl VariablesState {
-    /// The document's variables as dialog state, on `page`, with the active data set selected.
-    pub fn from_doc(v: &photocraft_doc::Variables, page: Page) -> Self {
-        let defs = v
-            .defs
-            .iter()
+    /// The document's variables as dialog state, on `page`, with the active data set selected. A variable the
+    /// document still holds for a deleted layer (an older file) is left out, with the data set values that named it,
+    /// so OK and Apply never send it back (#26707).
+    pub fn from_doc(doc: &photocraft_doc::Document, page: Page) -> Self {
+        let v = &doc.variables;
+        let (live, stale): (Vec<_>, Vec<_>) = v.defs.iter().partition(|d| doc.layer(d.layer).is_some());
+        let stale: Vec<&str> = stale.iter().map(|d| d.name.as_str()).filter(|name| !live.iter().any(|d| d.name == *name)).collect();
+        let defs = live
+            .into_iter()
             .map(|d| {
                 let (ty, method, align, clip) = match &d.kind {
                     photocraft_doc::VarKind::Visibility => ("visibility", "fit", "center", false),
@@ -167,6 +171,7 @@ impl VariablesState {
                 values: s
                     .values
                     .iter()
+                    .filter(|dv| !stale.contains(&dv.variable.as_str()))
                     .map(|dv| {
                         let (kind, value) = match &dv.value {
                             photocraft_doc::variables::Value::Visibility(b) => ("visibility", Cell::Flag(*b)),
@@ -459,7 +464,7 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         }
         _ => return None,
     };
-    let state = app.session.active().map(|st| VariablesState::from_doc(&st.doc.variables, page)).unwrap_or(VariablesState { page, ..Default::default() });
+    let state = app.session.active().map(|st| VariablesState::from_doc(&st.doc, page)).unwrap_or(VariablesState { page, ..Default::default() });
     let opened = app.framework.dialogs.open(VariablesDialog::new(state, layer_options(app)));
     Some(Ok(json!({"dialog": opened.value().to_string()})))
 }
@@ -487,7 +492,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     if let Some((index, state)) = pending {
         match save(app, &state, Some(index)) {
             Ok(()) => {
-                let applied = app.session.active().map(|st| VariablesState::from_doc(&st.doc.variables, state.page));
+                let applied = app.session.active().map(|st| VariablesState::from_doc(&st.doc, state.page));
                 if let (Some(mut fresh), Some(dialog)) = (applied, app.framework.dialogs.get_mut::<VariablesDialog>()) {
                     fresh.cur = state.cur;
                     fresh.clamp();
@@ -503,3 +508,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
         app.ui.status = error;
     }
 }
+
+#[cfg(test)]
+#[path = "variables_ui/stale_variable_tests.rs"]
+mod stale_variable_tests;
