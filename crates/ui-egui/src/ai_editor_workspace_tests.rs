@@ -274,6 +274,32 @@ fn explicit_apply_precedes_the_ordinary_document_save_question() {
 }
 
 #[test]
+fn edit_history_steps_the_crop_frame_before_workspace_pixels() {
+    let mut h = harness(true);
+    enter(&mut h);
+    let source = h.state().session.active().unwrap().doc.clone();
+    let ctx = h.ctx.clone();
+    assert!(!crate::menus::is_enabled(h.state(), "edit.undo"));
+    h.state_mut().session.execute("workspace.image.rotate", json!({})).unwrap();
+    h.run_steps(4);
+    let full = h.state().ui.image_workspace.crop;
+    h.get_by_label("1:1").click();
+    h.run_steps(4);
+    assert_ne!(h.state().ui.image_workspace.crop, full);
+    assert!(crate::menus::is_enabled(h.state(), "edit.undo"));
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.undo", json!({})).unwrap();
+    assert_eq!(h.state().ui.image_workspace.crop, full);
+    assert!(h.state().session.image_workspace_dirty());
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.undo", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(!h.state().session.image_workspace_dirty());
+    assert!(crate::menus::is_enabled(h.state(), "edit.redo"));
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.redo", json!({})).unwrap();
+    assert!(h.state().session.image_workspace_dirty());
+    assert!(Arc::ptr_eq(&source, &h.state().session.active().unwrap().doc));
+}
+
+#[test]
 fn disabled_document_dialogs_and_commands_do_not_open_or_change_the_source() {
     let mut h = harness(true);
     enter(&mut h);
@@ -478,6 +504,21 @@ fn cancelled_or_discarded_queued_close_apply_cannot_close_its_source() {
         assert!(!h.state().allow_close);
         assert_eq!(h.state().session.image_workspace_active(), !discard);
     }
+}
+
+#[test]
+fn capped_fit_tracks_window_resizes_until_manual_zoom() {
+    let mut h = harness(true);
+    enter(&mut h);
+    let initial = h.state().ui.image_workspace.view.device_zoom();
+    h.set_size(egui::vec2(850.0, 620.0));
+    h.run_steps(5);
+    assert!(h.state().ui.image_workspace.view.device_zoom() < initial);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "view.actualPixels", json!({})).unwrap();
+    h.set_size(egui::vec2(1400.0, 950.0));
+    h.run_steps(5);
+    assert!((h.state().ui.image_workspace.view.device_zoom() - 1.0).abs() < 1e-6);
 }
 
 #[test]

@@ -38,6 +38,8 @@ pub struct State {
     #[serde(skip)]
     pub view: FullWindowView,
     #[serde(skip)]
+    capped_fit: bool,
+    #[serde(skip)]
     pending_close: Option<(String, serde_json::Value)>,
     #[serde(skip)]
     close_applying: Option<photocraft_engine::ai_editor_cmds::PublicationReceipt>,
@@ -61,6 +63,7 @@ impl Default for State {
             gesture_before: None,
             image_key: None,
             view: FullWindowView::new(),
+            capped_fit: false,
             pending_close: None,
             close_applying: None,
             pending_home: None,
@@ -265,16 +268,36 @@ fn navigation(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         home(app);
     }
     zoom_bar(app, &mut center);
-    for (label, id, undo) in [(tl!("Redo"), "workspace.image.redo", false), (tl!("Undo"), "workspace.image.undo", true)] {
-        let state = &app.ui.image_workspace;
-        let pending = if undo { !state.frame_undo.is_empty() } else { !state.frame_redo.is_empty() };
-        if Button::new(label).enabled(!app.session.image_workspace_publishing() && (pending || app.session.is_enabled(id))).show(&mut right).clicked() {
-            let handled = if undo { app.ui.image_workspace.undo_frame() } else { app.ui.image_workspace.redo_frame() };
-            if !handled {
-                run(app, id, json!({}));
-            }
+    for (label, id) in [(tl!("Redo"), "edit.redo"), (tl!("Undo"), "edit.undo")] {
+        if Button::new(label).enabled(history_enabled(app, id).unwrap_or(false)).show(&mut right).clicked() {
+            run(app, id, json!({}));
         }
     }
+}
+
+pub(crate) fn history_command(app: &PhotocraftApp, id: &str) -> Option<&'static str> {
+    if !app.session.image_workspace_active() {
+        return None;
+    }
+    match id {
+        "edit.undo" => Some("workspace.image.undo"),
+        "edit.redo" => Some("workspace.image.redo"),
+        _ => None,
+    }
+}
+
+pub(crate) fn history_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    let command = history_command(app, id)?;
+    let state = &app.ui.image_workspace;
+    let pending = if id == "edit.undo" { !state.frame_undo.is_empty() } else { !state.frame_redo.is_empty() };
+    Some(!app.session.image_workspace_publishing() && (pending || app.session.is_enabled(command)))
+}
+
+pub(crate) fn step_frame(app: &mut PhotocraftApp, id: &str) -> bool {
+    if app.session.image_workspace_publishing() {
+        return false;
+    }
+    if id == "edit.undo" { app.ui.image_workspace.undo_frame() } else { app.ui.image_workspace.redo_frame() }
 }
 
 fn edit_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
@@ -363,7 +386,7 @@ fn frame_options(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_do
 fn zoom_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let _ = Row::new().show(ui, |ui, cx| {
         while let Some((command, _)) = cx.take_command::<ViewCommands>() {
-            apply_zoom(&mut app.ui.image_workspace.view, command, ui.pixels_per_point());
+            apply_zoom(&mut app.ui.image_workspace, command, ui.pixels_per_point());
         }
         let enabled = app.session.image_workspace_document().is_some();
         for command in ZOOM_COMMANDS {
@@ -381,9 +404,26 @@ fn zoom_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if let Some(index) = Select::new(tl!("Zoom"), Bind::given(usize::MAX), &entries).unlisted_label(label).show(ui).events.committed().copied()
             && let Some(command) = ZOOM_COMMANDS.get(index)
         {
-            apply_zoom(&mut app.ui.image_workspace.view, *command, ui.pixels_per_point());
+            apply_zoom(&mut app.ui.image_workspace, *command, ui.pixels_per_point());
         }
     });
+}
+
+/// FullWindowView treats a custom zoom as manual. Track the workspace ceiling separately so
+/// resizing the window can still refit the image until the user zooms or pans.
+fn fit_canvas(state: &mut State, ui: &egui::Ui, size: PixelSize) -> Option<craft::behavior::CanvasView> {
+    if !state.view.is_fit() && !state.capped_fit {
+        return None;
+    }
+    let ppp = ui.pixels_per_point();
+    state.view = state.view.settled(ui.available_rect_before_wrap(), size, ppp, &ZoomScheme::PHOTOSHOP);
+    state.view.apply(ViewCommands::FitOnScreen);
+    let limit = geometry::fit_limit(size.width, size.height);
+    if state.view.device_zoom() <= limit {
+        return None;
+    }
+    state.view.set_device_zoom(limit);
+    Some(state.view.view())
 }
 
 fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Document, key: (u64, u64, usize)) {
@@ -407,6 +447,7 @@ fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Docu
     let mut dragging = false;
     let ratio = RATIOS.get(state.ratio).map(|(_, ratio)| *ratio).filter(|ratio| *ratio > 0.0);
     let mut ended = false;
+    let fitted = fit_canvas(state, ui, source.size());
     let mut canvas = FullWindowCanvas::new(Bind::bound(&mut state.view), &source).controls(|ui, at| {
         if state.versions_open {
             return;
@@ -434,15 +475,8 @@ fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Docu
         canvas = canvas.checkerboard(checker);
     }
     canvas.show(ui);
-    // Use the measured 800 x 600 device-pixel fit box when it fits in the
-    // available canvas. The native fit still wins in a smaller window.
-    if state.view.is_fit() {
-        let limit = geometry::fit_limit(doc.size.width, doc.size.height);
-        if state.view.device_zoom() > limit {
-            state.view.set_device_zoom(limit);
-            ui.ctx().request_repaint();
-        }
-    }
+    // A wheel zoom or a pan ends Fit, even when the workspace supplied its own ceiling.
+    state.capped_fit = fitted.is_some_and(|before| before.zoom == state.view.view().zoom && before.center == state.view.view().center);
     state.crop = [next.rect.x0, next.rect.y0, next.rect.width(), next.rect.height()];
     state.angle = next.angle;
     if dragging {
@@ -622,7 +656,7 @@ pub(crate) fn invoke(app: &mut PhotocraftApp, id: &str, params: &serde_json::Val
         };
         if let Some(command) = command {
             let ppp = app.ctx().pixels_per_point();
-            apply_zoom(&mut app.ui.image_workspace.view, command, ppp);
+            apply_zoom(&mut app.ui.image_workspace, command, ppp);
             app.ui.image_workspace.zoom = app.ui.image_workspace.view.device_zoom();
             return Some(Ok(json!({"zoom":app.ui.image_workspace.zoom})));
         }
@@ -676,7 +710,9 @@ const ZOOM_COMMANDS: [ViewCommands; 6] = [
     ViewCommands::FitOnScreen,
     ViewCommands::FillScreen,
 ];
-fn apply_zoom(view: &mut FullWindowView, command: ViewCommands, ppp: f32) {
+fn apply_zoom(state: &mut State, command: ViewCommands, ppp: f32) {
+    state.capped_fit = false;
+    let view = &mut state.view;
     match command {
         ViewCommands::TwoHundredPercent => {
             view.set_device_zoom(2.0);

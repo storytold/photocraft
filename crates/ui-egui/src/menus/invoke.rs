@@ -96,6 +96,15 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     {
         authorize(id, &params)?;
     }
+    // Pending frame edits precede pixel history. Neither route may reach the source document.
+    let id = if let Some(command) = crate::image_workspace_ui::history_command(app, id) {
+        if crate::image_workspace_ui::step_frame(app, id) {
+            return Ok(Value::Null);
+        }
+        command
+    } else {
+        id
+    };
     if let Some(message) = crate::image_workspace_ui::refusal(app, id) {
         return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: message.into() });
     }

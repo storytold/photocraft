@@ -15,6 +15,10 @@ fn untouched_capture_and_local_undo_never_change_source_history() {
     s.execute(ENTER, json!({})).unwrap();
     assert!(!s.is_enabled("workspace.image.undo"));
     assert!(!s.is_enabled("image.adjustments.invert"));
+    for id in ["document.inspect", "session.inspect", "command.list", "document.pixel", "file.approveMemory"] {
+        assert_eq!(s.image_workspace_command_refusal(id), None, "{id}");
+    }
+    assert!(s.execute("document.inspect", json!({})).is_ok());
     s.execute("workspace.image.rotate", json!({})).unwrap();
     assert_eq!(s.image_workspace_document().unwrap().size.width, 8);
     assert!(Arc::ptr_eq(&before, &s.active().unwrap().doc));
@@ -69,9 +73,22 @@ fn closed_source_identity_cannot_retarget_reopened_saved_document() {
     assert!(Arc::ptr_eq(&s.documents()[0].doc, &reopened));
     assert_ne!(s.active().unwrap().doc.id, saved.id);
     assert_eq!(s.active().unwrap().doc.name, "Untitled-1");
+    assert!(s.active().unwrap().is_dirty());
+    assert!(s.active().unwrap().path.is_none());
+    assert!(!s.image_workspace_dirty());
     assert!(s.active().unwrap().doc.background().is_some());
     assert_eq!(s.active().unwrap().doc.resolution_dpi, 72.0);
     assert_eq!(s.active().unwrap().doc.size.width, 8);
+}
+
+#[test]
+fn opening_a_file_cannot_reuse_the_draft_recovery_id() {
+    let mut s = source(8);
+    s.execute(ENTER, json!({})).unwrap();
+    let draft = s.image_workspace_document().unwrap().clone();
+    assert_ne!(s.active().unwrap().doc.id, draft.id);
+    s.add_document((*draft).clone(), None);
+    assert_ne!(s.active().unwrap().doc.id, draft.id);
 }
 
 #[test]

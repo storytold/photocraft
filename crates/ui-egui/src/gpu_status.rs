@@ -176,7 +176,11 @@ pub const RECOVERY_RETRY_SECS: f64 = 2.0;
 /// preference, and wait until the writes finished (see `Services::flush_autosaves`). `Ok` only when
 /// each of them is known to be on disk.
 fn save_for_recovery(app: &mut PhotocraftApp) -> Result<(), String> {
-    let jobs: Vec<_> = app.session.documents().iter().filter(|d| d.is_dirty()).map(|d| (d.doc.clone(), d.revision, d.path.clone())).collect();
+    let mut jobs: Vec<_> = app.session.documents().iter().filter(|d| d.is_dirty()).map(|d| (d.doc.clone(), d.revision, d.path.clone())).collect();
+    // The draft has no save path of its own. Never recover it over the source file.
+    if let Some(draft) = app.session.image_workspace_document().filter(|_| app.session.image_workspace_dirty()) {
+        jobs.push((draft.clone(), app.session.image_workspace_revision(), None));
+    }
     if jobs.is_empty() {
         return Ok(());
     }
@@ -404,6 +408,33 @@ fn choose_recovery(app: &mut PhotocraftApp, retry: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_requires_a_separate_confirmed_write_for_the_workspace_draft() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width":12,"height":8})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        let source = app.session.active().unwrap();
+        let saved_source = (source.doc.id.0, source.revision, Ok(()));
+        app.run("workspace.image.enter", json!({})).unwrap();
+        app.run("workspace.image.rotate", json!({})).unwrap();
+        let draft = app.session.image_workspace_document().unwrap();
+        let saved_draft = (draft.id.0, app.session.image_workspace_revision(), Ok(()));
+        assert_ne!(saved_source.0, saved_draft.0);
+        let draft_id = draft.id;
+        app.services.autosave = Some(Box::new(move |doc, _, path| {
+            if doc.id == draft_id {
+                assert!(path.is_none());
+                assert_eq!(doc.size.width, 8);
+            }
+            Ok(())
+        }));
+        let first = saved_source.clone();
+        app.services.flush_autosaves = Some(Box::new(move || vec![first.clone()]));
+        assert!(save_for_recovery(&mut app).is_err());
+        app.services.flush_autosaves = Some(Box::new(move || vec![saved_source.clone(), saved_draft.clone()]));
+        save_for_recovery(&mut app).unwrap();
+    }
 
     #[test]
     fn system_info_copy_and_api_stay_english_in_czech_ui() {

@@ -210,24 +210,34 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
     None
 }
 
-pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
+fn workspace_and_history_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    if let Some(on) = crate::image_workspace_ui::history_enabled(app, id) {
+        return Some(on);
+    }
     if crate::image_workspace_ui::refusal(app, id).is_some() {
-        return false;
+        return Some(false);
     }
     if let Some(on) = leading_rule(app, id) {
-        return on;
+        return Some(on);
     }
     // Draft Pen points can be undone even when the document has no History entries; Redo would
     // put a finished Pen path back beside its own edited draft. Step Backward/Forward alike.
     if let Some(on) = crate::vector_ui::pen_history_enabled(app, id) {
-        return on;
+        return Some(on);
     }
     // Waiting Remove strokes can be taken back even when the document has no History entries (#12544).
     if id == "edit.undo" && app.ui.tool == crate::state::Tool::Remove && !app.remove_pending.is_empty() {
-        return true;
+        return Some(true);
     }
     if id == "edit.undo" && crate::actions::library::edit_undo_label(app).is_some() {
-        return true;
+        return Some(true);
+    }
+    None
+}
+
+pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
+    if let Some(on) = workspace_and_history_rule(app, id) {
+        return on;
     }
     // Photoshop greys these for the Background layer, other layer kinds or single-layer documents.
     if crate::enable_rules::disabled(app, id) {

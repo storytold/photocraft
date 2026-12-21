@@ -219,6 +219,8 @@ pub fn register(install: &mut Install) {
             s.presets_mut().clone.forget_doc(id);
         }
     });
+    // An opened file may carry the same persisted ID as the draft's recovery snapshot.
+    hooks.doc_id_reserved.push(|s, id| s.image_workspace_document().is_some_and(|doc| doc.id == id));
     hooks.doc_id_reserved.push(|s, id| s.presets().clone.slots.iter().any(|slot| slot.document == Some(id)));
 }
 

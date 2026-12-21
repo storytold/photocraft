@@ -154,6 +154,11 @@ fn enter(s: &mut Session) -> Result<Value> {
             return Err(EngineError::Other(reason.into()));
         }
         let mut doc = (*source).clone();
+        // Recovery keys pending writes by document ID. A draft and its source may both need a snapshot.
+        doc.id = DocId::fresh();
+        while s.tracked(doc.id).is_some() {
+            doc.id = DocId::fresh();
+        }
         doc.selection = None;
         // The normal Flatten Image command mattes onto white. Preserve the native
         // alpha channel here, including for a partially transparent single layer.
@@ -336,6 +341,10 @@ fn publish(s: &mut Session, result: Arc<Document>, destination: Option<usize>, i
         }
         doc.resolution_dpi = 72.0;
         s.add_document(doc, None);
+        // Publication transfers unsaved work to this tab. A deferred Close All must still ask to save it.
+        if let Some(state) = s.active_mut() {
+            state.saved_revision = 0;
+        }
         published(s, &identity, &token, result);
         Ok(Value::Null)
     }
@@ -383,7 +392,8 @@ pub(crate) fn refusal(s: &Session, id: &str) -> Option<&'static str> {
     if !s.image_workspace_active() || id.starts_with("workspace.image.") {
         return None;
     }
-    let allowed = matches!(id, "file.new" | "file.open" | "file.openAs" | "file.openAsSmartObject" | "file.closeAll")
+    let allowed = matches!(id, "file.new" | "file.open" | "file.approveMemory" | "file.openAs" | "file.openAsSmartObject" | "file.closeAll")
+        || matches!(id, "document.inspect" | "session.inspect" | "command.list" | "document.pixel")
         || id.starts_with("file.export")
         || id.starts_with("file.automate")
         || id.starts_with("file.scripts")
