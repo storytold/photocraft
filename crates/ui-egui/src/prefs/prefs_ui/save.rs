@@ -299,7 +299,11 @@ fn history_log(app: &mut PhotocraftApp) {
     }
     let Some(append) = app.services.append_text.as_mut() else { return };
     let mut text = String::new();
-    for (id, params) in &app.session.journal[start..] {
+    for (i, (id, params)) in app.session.journal.iter().enumerate().skip(start) {
+        // Only the user's own steps: one a control client, MCP or a script ran is not logged (#25938).
+        if app.session.journal_automated(i) {
+            continue;
+        }
         let label = photocraft_engine::commands::find(id).map_or(id.as_str(), |c| c.label).trim_end_matches('…');
         match hl.detail {
             prefs::LogDetail::SessionsOnly => {
@@ -326,3 +330,6 @@ fn history_log(app: &mut PhotocraftApp) {
 
 #[cfg(test)]
 mod history_log_tests;
+
+#[cfg(test)]
+mod history_log_scripted_tests;

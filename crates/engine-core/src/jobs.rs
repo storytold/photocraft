@@ -637,6 +637,9 @@ struct Running {
     /// by `dispatch`). Applied, its step marks the recording that owns it as automation's,
     /// whoever polls the job then (`actions_cmds::note_step_origin`).
     automation: bool,
+    /// The request that started the job was a control client's ([`Session::control_request`]): applied, its step
+    /// reads as automation's in the journal, whoever polls the job then.
+    control_request: bool,
     pre_selected: Option<Vec<LayerId>>,
     before: crate::actions_record::Before,
     doc: Option<DocId>,
@@ -1014,6 +1017,7 @@ fn new_job<T: Send + 'static>(
         started_in_take: None,
         recorded_by: None,
         automation: false,
+        control_request: false,
         pre_selected: None,
         before: crate::actions_record::Before::capture(s),
         doc,
@@ -2156,6 +2160,7 @@ impl Session {
                 job.started_in_take = self.recording.target.map(|_| self.recording.take);
                 job.recorded_by = job.started_in_take.filter(|_| self.recording.record_tools || !crate::actions_record::tool_stroke(id));
                 job.automation = automation;
+                job.control_request = self.control_request;
                 job.pre_selected = pre_selected.clone();
                 job.before = std::mem::take(&mut record_before);
                 let jid = job.id;
@@ -2356,7 +2361,12 @@ impl Session {
                 }
             }
         }));
+        // Every entry this command journaled, its own steps' included, is a control client's when its request is.
+        let (marked_from, control) = (nested_from.unwrap_or(self.journal.len()), self.control_request);
         if !journal || crate::actions_record::keeps_nothing(id, &params) {
+            // Its entries' flags are its own steps' and those it set itself: a typing step puts its change's entry back
+            // with the flag it had, ahead of later entries that keep theirs.
+            self.mark_journal(marked_from.max(self.journal_automation.len()), control);
             return;
         }
         if let Some(from) = nested_from.filter(|_| crate::actions_record::replayable(id)) {
@@ -2377,10 +2387,15 @@ impl Session {
             for recorded in &hooks.step_recorded {
                 recorded(self, automation, id, &params);
             }
-            match crate::actions_record::fold_keystroke(self, id, &params, self.typed_layer) {
+            // A keystroke or a brush drag folds into the last entry only when that entry has the step's origin, so
+            // the History Log neither drops the user's typing nor logs a control client's under the user's entry.
+            let joins_last =
+                self.journal.len().checked_sub(1).is_none_or(|last| (if last >= marked_from { control } else { self.journal_automated(last) }) == control);
+            let previous = if joins_last { self.typed_layer } else { None };
+            match crate::actions_record::fold_keystroke(self, id, &params, previous) {
                 crate::actions_record::Keystroke::Folded => {}
                 crate::actions_record::Keystroke::None => {
-                    if !hooks.coalesce_journal.iter().any(|f| f(self, id, &params)) {
+                    if !(joins_last && hooks.coalesce_journal.iter().any(|f| f(self, id, &params))) {
                         self.journal.push((id.to_string(), params));
                     }
                 }
@@ -2390,6 +2405,66 @@ impl Session {
         if journaled.is_err() && self.journal.len() == journaled_from {
             self.journal.push((id.to_string(), ran_with));
         }
+        self.mark_journal(marked_from.min(journaled_from), control);
+    }
+
+    /// Brings the journal's automation flags in step with the journal after a command: the flags of entries before
+    /// `from` stay (an entry the app pushed itself reads as not automation's), the entries from `from` on are the
+    /// command's and take `automation`. The flags of entries a command dropped go with them.
+    fn mark_journal(&mut self, from: usize, automation: bool) {
+        let from = from.min(self.journal.len());
+        self.journal_automation.resize(from, false);
+        self.journal_automation.resize(self.journal.len(), automation);
+    }
+
+    /// Whether journal entry `index` was journaled by a control client's request ([`Session::control_request`]): a
+    /// control-channel, MCP or script step, not one the user made. The History Log leaves those out (#25938).
+    pub fn journal_automated(&self, index: usize) -> bool {
+        self.journal_automation.get(index).copied().unwrap_or(false)
+    }
+
+    /// Journal `entry` outside a command (a save or a view step the app journals itself), flagged by the request
+    /// running now, as a command's entries are.
+    pub fn push_journal(&mut self, entry: (String, Value)) {
+        let at = self.journal.len();
+        self.journal.push(entry);
+        self.mark_journal(at, self.control_request);
+    }
+
+    /// Take journal entry `at` out with its flag, so the entries after it keep theirs; `None` past the end.
+    pub fn remove_journal(&mut self, at: usize) -> Option<((String, Value), bool)> {
+        if at >= self.journal.len() {
+            return None;
+        }
+        let automated = self.journal_automated(at);
+        let entry = self.journal.remove(at);
+        if at < self.journal_automation.len() {
+            self.journal_automation.remove(at);
+        }
+        Some((entry, automated))
+    }
+
+    /// Put an entry [`Session::remove_journal`] took out back at `at` (at most the end) with its flag.
+    pub fn insert_journal(&mut self, at: usize, entry: (String, Value), automated: bool) {
+        let at = at.min(self.journal.len());
+        self.journal_automation.resize(self.journal.len(), false);
+        self.journal.insert(at, entry);
+        self.journal_automation.insert(at, automated);
+    }
+
+    /// Keep the journal entries `keep` says to, each with its flag.
+    pub fn retain_journal(&mut self, mut keep: impl FnMut(usize, &(String, Value)) -> bool) {
+        self.journal_automation.resize(self.journal.len(), false);
+        let flags = std::mem::take(&mut self.journal_automation);
+        let mut index = 0;
+        self.journal.retain(|entry| {
+            let kept = keep(index, entry);
+            if kept {
+                self.journal_automation.push(flags.get(index).copied().unwrap_or(false));
+            }
+            index += 1;
+            kept
+        });
     }
 
     /// Apply (or report the failure of) a job whose worker has delivered `r`.
@@ -2444,6 +2519,7 @@ impl Session {
             journal,
             recorded_by,
             automation,
+            control_request,
             pre_selected,
             before,
             ..
@@ -2518,7 +2594,10 @@ impl Session {
             // The step is automation's when the job's own request was gated, not the caller
             // polling it now, and only for the recording that owns it: a foreign recording does
             // not get the step.
+            // The journal flag is the job's own request's too, not the caller's polling it now.
+            let polling = std::mem::replace(&mut self.control_request, *control_request);
             self.after_command(command, params.clone(), *journal, *automation && !foreign, Some(nested_from), pre_selected.as_deref(), before);
+            self.control_request = polling;
             if foreign && let Some((start, _)) = self.recording.target.as_mut() {
                 *start = self.journal.len();
             }

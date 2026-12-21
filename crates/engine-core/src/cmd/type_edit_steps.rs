@@ -29,8 +29,9 @@ type Fold = Option<(DocId, LayerId)>;
 struct Undone {
     /// The document with the change.
     doc: Arc<Document>,
-    /// The journal entry the change wrote and where it was, taken out while the change is taken back.
-    entry: Option<(usize, Entry)>,
+    /// The journal entry the change wrote, where it was and whether a control client's request journaled it, taken
+    /// out while the change is taken back.
+    entry: Option<(usize, Entry, bool)>,
     /// The folding layer with the change.
     fold: Fold,
 }
@@ -134,14 +135,14 @@ fn shift_folded(s: &mut Session, at: usize, inserted: bool) {
 /// Take session `key`'s last journal entry out, with where it was: entries journaled after it
 /// outside history (a new swatch) stay, in order. Nothing when the new text's own entry comes
 /// first (its keystrokes fold into it) or the entry was journaled before the recording started.
-fn take_entry(s: &mut Session, key: &str) -> Option<(usize, Entry)> {
+fn take_entry(s: &mut Session, key: &str) -> Option<(usize, Entry, bool)> {
     let at = session_entry(s, key)?;
     if s.journal[at].0 == "type.create" {
         return None;
     }
-    let entry = s.journal.remove(at);
+    let (entry, automated) = s.remove_journal(at)?;
     shift_folded(s, at, false);
-    Some((at, entry))
+    Some((at, entry, automated))
 }
 
 /// Forget every document's type editing steps: a recording starts, or takes what it has so far,
@@ -221,9 +222,9 @@ fn edit_step(s: &mut Session, p: &Value) -> Result<Value> {
     let folded = if redo { fold_before } else { fold };
     s.typed_layer = fold;
     match redone {
-        Some((at, entry)) => {
+        Some((at, entry, automated)) => {
             let at = at.min(s.journal.len());
-            s.journal.insert(at, entry);
+            s.insert_journal(at, entry, automated);
             shift_folded(s, at, true);
         }
         None if !popped => refold_text(s, key, folded),

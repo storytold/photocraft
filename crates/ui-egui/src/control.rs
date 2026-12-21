@@ -125,7 +125,10 @@ pub fn handle(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest
     if let Some(gate) = app.services.automation_authorize {
         app.session.authorize = Some(gate);
     }
+    // The steps the request journals are a control client's, which the History Log leaves out (#25938).
+    let was_control = std::mem::replace(&mut app.session.control_request, true);
     let outcome = dispatch(app, ctx, req);
+    app.session.control_request = was_control;
     app.session.authorize = saved;
     outcome
 }

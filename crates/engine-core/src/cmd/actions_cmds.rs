@@ -1044,7 +1044,7 @@ pub fn restore_recording(s: &mut Session, idx: usize, action: &Action, from: usi
     if from > 0 {
         params["from"] = json!(from);
     }
-    s.journal.push(("actions.play".into(), params));
+    s.push_journal(("actions.play".into(), params));
 }
 
 /// The message of a nesting or playback-limit stop reported by `value`, the result of a step: an

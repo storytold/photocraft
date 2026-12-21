@@ -2309,20 +2309,14 @@ pub(crate) fn data_sets_run(app: &mut PhotocraftApp, ctx: &egui::Context, mut re
 /// (a playback is the plain export, and a missing image is an error again); the resumed run after Yes
 /// (`resumed`) is part of the same export, so its step is not recorded at all.
 fn keep_prompt_params_out_of_the_journal(app: &mut PhotocraftApp, from: usize, resumed: bool) {
-    let journal = &mut app.session.journal;
-    if journal.len() <= from {
+    if app.session.journal.len() <= from {
         return;
     }
     if resumed {
-        let mut index = 0;
-        journal.retain(|(id, _)| {
-            let keep = index < from || id != DATA_SETS;
-            index += 1;
-            keep
-        });
+        app.session.retain_journal(|index, (id, _)| index < from || id != DATA_SETS);
         return;
     }
-    for (id, params) in journal.iter_mut().skip(from) {
+    for (id, params) in app.session.journal.iter_mut().skip(from) {
         if id == DATA_SETS
             && let Some(map) = params.as_object_mut()
         {
@@ -2727,7 +2721,7 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
         let r = write_copy(app, &doc, &path, crate::FormatChoices::default())?;
         let step = json!({"path": path});
         photocraft_engine::actions_cmds::note_automation_step(&mut app.session, "file.saveACopy", &step);
-        app.session.journal.push(("file.saveACopy".into(), step));
+        app.session.push_journal(("file.saveACopy".into(), step));
         Ok(r)
     })
 }

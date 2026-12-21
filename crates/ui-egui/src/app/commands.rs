@@ -79,6 +79,9 @@ impl PhotocraftApp {
         if gate.is_some() {
             self.session.authorize = gate;
         }
+        // And its steps are the client's: the History Log leaves them out as it does a control request's (#25938).
+        let was_control = self.session.control_request;
+        self.session.control_request |= self.automation_input;
         let hint = crate::smart_objects_edit_contents_hint::before(self, id);
         // Canvas Size opens on the extension colour of the last run, with or without its dialog (#14581).
         let extension = (id == "image.canvasSize").then(|| crate::sizing::canvas_extension_of_params(&params));
@@ -95,6 +98,7 @@ impl PhotocraftApp {
         if gate.is_some() {
             self.session.authorize = None;
         }
+        self.session.control_request = was_control;
         if library_change && result.is_ok() {
             actions::library_changed(self);
         }

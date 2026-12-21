@@ -247,6 +247,15 @@ pub struct Session {
     pub(crate) staged_tool_preset_brush_base: Option<(String, photocraft_paint::BrushSettings)>,
     /// Log of executed commands (for action recording and debugging).
     pub journal: Vec<(String, Value)>,
+    /// Whether the journal entry at each index was journaled by a control client's request
+    /// ([`Session::control_request`]): read with [`Session::journal_automated`]. Kept in step with the journal by
+    /// `after_command`; entries pushed some other way (the app's own save steps) read as not automation's.
+    journal_automation: Vec<bool>,
+    /// Set by the host while it runs a control client's request (the desktop's control channel, which the MCP bridge
+    /// and scripts drive): the steps the request journals, a background job's when it is applied included, read as
+    /// automation's in [`Session::journal_automated`]. Unlike [`Session::authorize`], it is not set by the gate an
+    /// action automation wrote keeps while the user plays it (`actions_cmds::kept_gate`): those steps are the user's.
+    pub control_request: bool,
     /// Text layer changed by the last journal entry, for folding Type tool keystrokes.
     typed_layer: Option<(photocraft_doc::DocId, LayerId)>,
     /// Coalescing key of the command being executed.
