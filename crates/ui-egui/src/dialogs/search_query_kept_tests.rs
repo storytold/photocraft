@@ -72,11 +72,27 @@ fn a_tool_pick_keeps_the_query_and_clearing_it_shows_the_recent_tool() {
     assert!(h.query_all_by_role(Role::ListBoxOption).any(|n| n.accesskit_node().label().is_some_and(|s| s.starts_with(query))));
 }
 
-#[test]
-fn closing_without_a_pick_keeps_the_query() {
-    let mut h = search("lev");
+fn dismiss(h: &mut App) {
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "edit.search", json!({})).unwrap();
     h.run_steps(4);
+}
+
+#[test]
+fn closing_without_a_pick_keeps_the_query() {
+    let mut h = search("lev");
+    dismiss(&mut h);
     reopen(&mut h, "lev");
+}
+
+#[test]
+fn switching_away_and_back_while_search_is_closed_clears_the_query() {
+    let mut h = search("lev");
+    dismiss(&mut h);
+    let session = &mut h.state_mut().session;
+    let first = session.active().unwrap().doc.id;
+    session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    session.execute("file.close", json!({})).unwrap();
+    assert_eq!(session.active().unwrap().doc.id, first);
+    reopen(&mut h, "");
 }

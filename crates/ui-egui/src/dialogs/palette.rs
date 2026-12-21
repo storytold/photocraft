@@ -18,11 +18,11 @@ pub struct PaletteState {
     /// The commands last run, newest first (per session).
     #[serde(skip)]
     pub recents: Vec<CommandRef>,
-    /// Reopening Search in the same document keeps the query (#26538).
+    /// Reopening Search keeps the query until the active document changes (#26538).
     #[serde(skip)]
     search: SearchState,
     #[serde(skip)]
-    document: Option<photocraft_doc::DocId>,
+    active_generation: u64,
 }
 
 /// Every command the palette lists: the menu commands with their paths and English names, and one entry per tool's
@@ -68,10 +68,10 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let env = Env::of(ui);
     let view = env.view();
     let index = SearchIndex::new(&view, &listed, &Synonyms::of(&view.words::<SearchWords>()));
-    let active = app.session.active().map(|d| d.doc.id);
-    let PaletteState { open, recents, search, document } = &mut app.ui.palette;
-    if *document != active {
-        *document = active;
+    let generation = app.session.active_generation();
+    let PaletteState { open, recents, search, active_generation } = &mut app.ui.palette;
+    if *active_generation != generation {
+        *active_generation = generation;
         *search = SearchState::default();
     }
     CommandPalette::new(tl!("Command Palette"), &listed, &index, Bind::bound(open)).state(Bind::bound(search)).recents(Bind::bound(recents)).show(ui);
