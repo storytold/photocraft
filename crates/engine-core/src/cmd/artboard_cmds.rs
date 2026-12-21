@@ -34,7 +34,7 @@ pub const PRESETS: &[(&str, u32, u32)] = &[
     ("A4", 595, 842),
 ];
 
-/// Gap Photoshop leaves between a new artboard and the rightmost existing one.
+/// Gap between adjacent artboard slots.
 const GAP: i32 = 100;
 
 /// Toggles the labels above artboards on the canvas.
@@ -399,17 +399,31 @@ fn set_artboard(l: &mut Layer, a: Artboard) {
     l.clipped = false;
 }
 
-fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
-    let cmd = "layer.new.artboard";
-    let d = s.active().ok_or(EngineError::NoDocument)?;
-    let preset = p.get("preset").and_then(Value::as_str).unwrap_or("").to_string();
-    let (pw, ph) = match preset.as_str() {
-        "" => (d.doc.size.width, d.doc.size.height),
+/// The requested rectangle and whether it was centred by New Artboard.
+fn new_artboard_rect(doc: &Document, p: &Value, preset: &str, cmd: &str) -> Result<(Rect, bool)> {
+    let (pw, ph) = match preset {
+        "" => (doc.size.width, doc.size.height),
         name => preset_size(name).ok_or_else(|| bad(cmd, format!("unknown preset `{name}`")))?,
     };
-    // Default placement: right of the rightmost artboard, else the canvas origin.
-    let right = d.doc.artboards().iter().map(|b| b.2.rect.x1).max();
-    let top = d.doc.artboards().iter().map(|b| b.2.rect.y0).min().unwrap_or(0);
+    let boards = doc.artboards();
+    // The dialog supplies a complete size, with a preset taking precedence over its fields.
+    let size = if preset.is_empty() { int(p, "width").zip(int(p, "height")) } else { Some((i64::from(pw), i64::from(ph))) };
+    if let Some((w, h)) = size
+        && p.get("rect").is_none()
+        && p["x"].is_null()
+        && p["y"].is_null()
+    {
+        // Centre on the canvas, then in a slot the size of the topmost board just to its
+        // right (#25785). This can overlap another board. Only the final edges need to fit.
+        let [mut x, y, sw, sh] = xywh(boards.last().map_or(doc.bounds(), |b| b.2.rect));
+        if !boards.is_empty() {
+            x += sw + i64::from(GAP);
+        }
+        return Ok((board_rect(cmd, [centred(x, sw, w), centred(y, sh, h), w, h])?, true));
+    }
+    // Partial scripted calls keep the rightmost edge and minimum y as defaults.
+    let right = boards.iter().map(|b| b.2.rect.x1).max();
+    let top = boards.iter().map(|b| b.2.rect.y0).min().unwrap_or(0);
     // In i64: `x1 + GAP` passes i32::MAX for a board at the far right edge (#931).
     let base = match right {
         Some(x) => [i64::from(x) + i64::from(GAP), i64::from(top), i64::from(pw), i64::from(ph)],
@@ -421,12 +435,20 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(edge) = right.filter(|_| !explicit_x && base[0] > i64::from(i32::MAX)) {
         return Err(bad(cmd, format!("no room for a new artboard right of the rightmost one (its right edge is x = {edge}); pass \"x\" to place it")));
     }
-    // A preset decides the size (dialogs send the canvas size alongside it).
     let rect = if preset.is_empty() || p.get("rect").is_some() {
         rect_param(p, base, cmd)?
     } else {
         rect_param(&json!({"x": p.get("x"), "y": p.get("y")}), base, cmd)?
     };
+    Ok((rect, false))
+}
+
+fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "layer.new.artboard";
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let preset = p.get("preset").and_then(Value::as_str).unwrap_or("").to_string();
+    let (rect, centred) = new_artboard_rect(&d.doc, p, &preset, cmd)?;
+    let oversized_first = centred && (rect.width() > d.doc.size.width || rect.height() > d.doc.size.height) && d.doc.artboards().is_empty();
     let background = background_param(p, cmd)?.unwrap_or_default();
     let name = p.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_string);
     let take_background = match p.get("takeBackground") {
@@ -451,12 +473,29 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
         if take {
             move_background_into(doc, id, rect);
         }
-        let shift = if exact_fit { fit_canvas(doc) } else { fit_canvas_for_new_board(doc) };
+        let shift = if exact_fit {
+            fit_canvas(doc)
+        } else if oversized_first {
+            // A one-pixel overhang rounds the centred origin to zero. Grow on both sides
+            // even then, without changing the board's size or the rounding of its position.
+            let mut extent = rect;
+            if rect.width() > doc.size.width {
+                extent.x0 = extent.x0.min(-1);
+            }
+            if rect.height() > doc.size.height {
+                extent.y0 = extent.y0.min(-1);
+            }
+            grow_canvas_by_steps(doc, &[extent])
+        } else {
+            fit_canvas_for_new_board(doc)
+        };
         *active = Some(id);
         Ok((id, shift))
     })?;
     follow_shift(s, shift);
     crate::layer_multi_cmds::set_selection(s, vec![id], Some(id), Some(id))?;
+    // Report the centred board where it landed. Explicit placements still echo the input.
+    let rect = if centred { rect.translate(shift.0, shift.1) } else { rect };
     Ok(json!({"layer": id.0, "rect": [rect.x0, rect.y0, rect.width(), rect.height()]}))
 }
 
@@ -1865,6 +1904,9 @@ mod include_background_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/include_name_tests.rs"]
 mod include_name_tests;
+#[cfg(test)]
+#[path = "artboard_cmds/new_artboard_placement_tests.rs"]
+mod new_artboard_placement_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/new_artboard_stack_position_tests.rs"]
 mod new_artboard_stack_position_tests;
