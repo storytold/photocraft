@@ -113,6 +113,8 @@ mod menus_search_tests;
 #[cfg(test)]
 mod menus_tree_tests;
 #[cfg(test)]
+mod modal_backdrop_tests;
+#[cfg(test)]
 mod recovery_tests;
 
 #[cfg(test)]
