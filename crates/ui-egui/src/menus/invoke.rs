@@ -766,6 +766,9 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             crate::panel_docking::show_panel(app, "properties", Some(true)).map_err(EngineError::Other)?;
             Ok(r)
         }
+        crate::dialogs::trap_ui::COMMAND if params.is_null() || params.as_object().is_some_and(|o| o.is_empty()) => {
+            crate::dialogs::trap_ui::open(app).map(dialog_reply).map_err(disabled)
+        }
         // Edit › Stroke…: open its full options dialog when called from menus/context
         // menus. Explicit params from Actions, CLI, MCP and control channel execute directly.
         crate::stroke_ui::COMMAND if params.as_object().is_none_or(|o| o.is_empty()) => {
