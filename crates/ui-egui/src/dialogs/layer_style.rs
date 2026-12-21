@@ -194,27 +194,32 @@ fn hex(c: &photocraft_doc::Color) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
-/// Sets colour row `key` of `v` to `c`. A CMYK colour also records its inks beside the row ([`inks_at`]): the row
-/// itself holds only the RGB it shows, which converts back to other inks (#24846 for the tool colours).
+/// Sets colour row `key` of `v` to `c`. A CMYK colour also records its inks and alpha beside the row ([`ink_record_at`]):
+/// the row itself holds only the RGB it shows, which converts back to other inks (#24846 for the tool colours).
 pub(super) fn set_color(v: &mut Value, key: &str, c: &photocraft_doc::Color) {
     v[key] = json!(hex(c));
     if c.mode == photocraft_doc::ColorMode::Cmyk {
-        v[color_picker_ui::ink_field(key)] = json!([hex(c), c.c]);
+        v[color_picker_ui::ink_field(key)] = json!([hex(c), c.c, c.alpha]);
     }
 }
 
-/// The CMYK inks (0..1) recorded beside colour row `key` of `params`, while the row still shows the RGB they were
-/// recorded with; a colour set another way (the canvas eyedropper, a preset) drops them.
-pub(super) fn inks_at(params: &StyleParams, key: &str) -> Option<[f32; 4]> {
+/// The CMYK inks (0..1) and alpha recorded beside colour row `key` of `params`, while the row still shows the RGB they
+/// were recorded with; a colour set another way (the canvas eyedropper, a preset) drops them. A record without an alpha
+/// is opaque.
+pub(super) fn ink_record_at(params: &StyleParams, key: &str) -> Option<([f32; 4], f32)> {
     let Some(StyleValue::Other(record)) = params.get(&color_picker_ui::ink_field(key)) else { return None };
     let Some(StyleValue::Color(shown)) = params.get(key) else { return None };
-    let (rgb, inks): (String, [f32; 4]) = serde_json::from_str(record).ok()?;
-    (rgb == color_picker_ui::rgb_hex(*shown) && inks.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v))).then_some(inks)
+    let record: Vec<Value> = serde_json::from_str(record).ok()?;
+    let rgb = record.first()?.as_str()?;
+    let inks: [f32; 4] = serde_json::from_value(record.get(1)?.clone()).ok()?;
+    let alpha = record.get(2).map_or(Some(1.0), |a| a.as_f64().map(|a| a as f32))?;
+    let unit = |v: &f32| v.is_finite() && (0.0..=1.0).contains(v);
+    (rgb == color_picker_ui::rgb_hex(*shown) && inks.iter().all(unit) && unit(&alpha)).then_some((inks, alpha))
 }
 
-/// The record [`inks_at`] reads for `inks` entered while colour row `key` shows `shown`.
-pub(super) fn ink_record(shown: Srgba, inks: [f32; 4]) -> StyleValue {
-    StyleValue::Other(json!([color_picker_ui::rgb_hex(shown), inks]).to_string())
+/// The record [`ink_record_at`] reads for `inks` and `alpha` entered while colour row `key` shows `shown`.
+pub(super) fn ink_record(shown: Srgba, inks: [f32; 4], alpha: f32) -> StyleValue {
+    StyleValue::Other(json!([color_picker_ui::rgb_hex(shown), inks, alpha]).to_string())
 }
 
 /// Whether parameter `key` is an ink record rather than a parameter of the command.
@@ -229,8 +234,8 @@ const INK_SUFFIX: &str = "Cmyk";
 /// inks, so a CMYK document stores them unchanged instead of converting the row's RGB back to inks.
 fn with_inks(params: &mut Value, style: &StyleParams) {
     for key in style.0.keys().filter(|key| is_ink_record(key)).filter_map(|key| key.strip_suffix(INK_SUFFIX)) {
-        if let Some(inks) = inks_at(style, key) {
-            params[key] = json!(photocraft_doc::Color { mode: photocraft_doc::ColorMode::Cmyk, c: inks, alpha: 1.0 });
+        if let Some((inks, alpha)) = ink_record_at(style, key) {
+            params[key] = json!(photocraft_doc::Color { mode: photocraft_doc::ColorMode::Cmyk, c: inks, alpha });
         }
     }
 }
@@ -965,7 +970,11 @@ fn keep_session_values(app: &PhotocraftApp, layer: LayerId, style: &LayerStyle, 
         .into_iter()
         .rev()
         .find_map(changed_values);
-    if let Some(values) = last {
+    if let Some(mut values) = last {
+        // Ink records stay with the effect they were read from: a new instance starts from the row's RGB, as before.
+        if let Some(o) = values.as_object_mut() {
+            o.retain(|key, _| !is_ink_record(key));
+        }
         set_run_value(app.ctx(), key, Some(values));
     }
 }

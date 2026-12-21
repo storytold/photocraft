@@ -242,23 +242,33 @@ fn gradient_stop_colors_go_through_the_picker() {
     assert!(stops[0].same_rgb8(red) && stops[1].same_rgb8(wanted) && stops[2].same_rgb8(blue), "{stops:?}");
 }
 
-#[test]
-fn inks_typed_in_a_cmyk_document_are_stored_and_reopen_unchanged() {
+fn cmyk_app() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width":32,"height":24,"mode":"cmyk","depth":8,"background":"white"})).unwrap();
+    app
+}
+
+/// The child picker answers CMYK `inks` (0..1), as the user typing them in its C, M, Y, K fields does.
+fn type_inks(app: &mut PhotocraftApp, picker: DialogId, inks: [f32; 4]) {
     use craft::color_ui::CmykModel;
     use craft::color_ui::ui::PickedColor;
     use craft::theme::ColorModel as _;
 
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width":32,"height":24,"mode":"cmyk","depth":8,"background":"white"})).unwrap();
+    let converter = color_picker_ui::document_converter(app).expect("a CMYK document");
+    let percent = inks.map(|v| v * 100.0);
+    let shown = CmykModel::new(converter).to_srgb(&percent);
+    app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(picker).unwrap().set_color(PickedColor::cmyk(shown, percent));
+}
+
+#[test]
+fn inks_typed_in_a_cmyk_document_are_stored_and_reopen_unchanged() {
+    let mut app = cmyk_app();
     let layer = app.session.active().unwrap().doc.layers[0].id;
     let typed = [0.0, 1.0, 1.0, 0.0];
     let parent = layer_style::open(&mut app, Some(EffectKind::ColorOverlay.key())).unwrap();
     let effect = selected(&app, parent);
     let picker = open_picker(&mut app, parent, &effect.key(), "color", None).unwrap();
-    let converter = color_picker_ui::document_converter(&app).expect("a CMYK document");
-    let percent = typed.map(|v| v * 100.0);
-    let shown = CmykModel::new(converter).to_srgb(&percent);
-    app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(picker).unwrap().set_color(PickedColor::cmyk(shown, percent));
+    type_inks(&mut app, picker, typed);
     ok(&mut app, picker);
     ok(&mut app, parent);
 
@@ -285,4 +295,39 @@ fn inks_typed_in_a_cmyk_document_are_stored_and_reopen_unchanged() {
         _ => None,
     });
     assert!(kept.is_some_and(|inks| color_picker_ui::same_inks(inks, typed)), "an unchanged OK keeps the inks, not {kept:?}");
+}
+
+#[test]
+fn an_unedited_cmyk_stroke_colour_keeps_its_alpha_when_another_row_changes() {
+    let mut app = cmyk_app();
+    let layer = app.session.active().unwrap().doc.layers[0].id;
+    let inks = [0.0, 1.0, 1.0, 0.0];
+    app.run("layer.layerStyle.stroke", json!({"size": 3, "color": {"mode": "Cmyk", "c": inks, "alpha": 0.4}})).unwrap();
+    let parent = layer_style::open(&mut app, Some(EffectKind::Stroke.key())).unwrap();
+    let effect = selected(&app, parent);
+    edit(&mut app, parent, |d| d.set_param(effect, "size", StyleValue::Number(9.0)));
+    ok(&mut app, parent);
+    let doc = &app.session.active().unwrap().doc;
+    let paint = doc.layer(layer).unwrap().effects.items.iter().find_map(|e| match e {
+        photocraft_doc::Effect::Stroke(s) => Some(s.paint.clone()),
+        _ => None,
+    });
+    let Some(photocraft_doc::effects::FxPaint::Color(color)) = paint else { panic!("a solid stroke, not {paint:?}") };
+    assert!(color_picker_ui::same_inks(color.c, inks), "the stroke keeps its inks, not {:?}", color.c);
+    assert!((color.alpha - 0.4).abs() < 1e-6, "the stroke keeps its alpha, not {}", color.alpha);
+}
+
+#[test]
+fn typed_inks_stay_out_of_the_outer_glow_session_default() {
+    let mut app = cmyk_app();
+    let parent = layer_style::open(&mut app, Some(EffectKind::OuterGlow.key())).unwrap();
+    let effect = selected(&app, parent);
+    let picker = open_picker(&mut app, parent, &effect.key(), "color", None).unwrap();
+    type_inks(&mut app, picker, [0.0, 1.0, 1.0, 0.0]);
+    ok(&mut app, picker);
+    ok(&mut app, parent);
+    let kept = craft::ui::runtime::memory::run_value::<Option<serde_json::Value>>(app.ctx(), &layer_style::OUTER_GLOW_SESSION);
+    let kept = kept.expect("the confirmed glow is kept for the next one");
+    assert!(kept.get("color").is_some(), "the session default holds the glow's colour");
+    assert!(kept.as_object().unwrap().keys().all(|key| !key.ends_with("Cmyk")), "no ink record in {kept}");
 }
