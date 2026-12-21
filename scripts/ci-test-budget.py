@@ -311,11 +311,11 @@ def _threshold(raw: str) -> float:
 
 def _report_path(raw: str) -> Path:
     """The report file `raw` names, refused unless it lies under the current directory."""
-    root = os.path.realpath(os.getcwd())
-    path = os.path.realpath(os.path.join(root, raw))
-    if os.path.commonpath([root, path]) != root:
+    root = Path.cwd().resolve()
+    path = (root / raw).resolve()
+    if not path.is_relative_to(root):
         raise ValueError("the file is outside the current directory")
-    return Path(path)
+    return path
 
 
 def main(argv: list[str] | None = None) -> int:
