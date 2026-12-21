@@ -1,5 +1,5 @@
 //! The Solid Color Fill thumbnail opens the shared Color Picker. Preview a shallow document
-//! snapshot; Cancel changes nothing and OK commits exactly one engine command.
+//! snapshot; Cancel changes nothing and OK records exactly one history state.
 
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -133,8 +133,7 @@ fn is_edit(picked: &PickedColor, original: Color, mode: photocraft_color::ColorM
     rgb_hex(picked.color) != hex(original.to_rgb()) || inks_differ
 }
 
-/// No-op OK preserves imported high-precision / non-RGB colour values rather than quantising
-/// them to the picker's display hex. A stale document must never receive the edit.
+/// An unchanged OK records the confirmation without quantising the fill to the picker's display hex.
 pub(crate) fn confirm(app: &mut PhotocraftApp, document: DocId, layer: LayerId, picked: &PickedColor) -> Result<Value, String> {
     let st = app.session.active().ok_or("no document open")?;
     if st.doc.id != document {
@@ -144,6 +143,19 @@ pub(crate) fn confirm(app: &mut PhotocraftApp, document: DocId, layer: LayerId, 
         return Err("the target Solid Color Fill layer no longer exists".into());
     };
     if !is_edit(picked, *original, st.doc.mode) {
+        photocraft_engine::commands::check_pixels_unlocked(&st.doc, layer).map_err(|e| e.to_string())?;
+        let params = json!({"layer": layer.0, "document": document.0, "color": original});
+        if app.automation_input
+            && let Some(authorize) = app.services.automation_command.as_ref()
+        {
+            authorize(cmds::SET, &params).map_err(|e| e.to_string())?;
+        }
+        app.session.precheck(cmds::SET, &params).map_err(|e| e.to_string())?;
+        // The picker confirms a step even though SET alone would do nothing. Record it on
+        // the same document, without dispatching an edit that could drop a floating selection.
+        photocraft_engine::analysis_cmds::compound(&mut app.session, "Modify Color Fill Layer", |_| Ok(())).map_err(|e| e.to_string())?;
+        // Refresh the History panel even when neither the document revision nor Recent Colors changes.
+        app.commands_run += 1;
         return Ok(json!({"layer": layer.0, "unchanged": true}));
     }
     let mut params = json!({"layer": layer.0, "document": document.0, "color": rgb_hex(picked.color)});
@@ -203,3 +215,7 @@ mod tests;
 
 #[cfg(test)]
 mod locked_tests;
+
+#[cfg(test)]
+#[path = "solid_fill_unchanged_ok_tests.rs"]
+mod solid_fill_unchanged_ok_tests;
