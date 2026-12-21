@@ -153,8 +153,8 @@ pub(crate) fn import_flat_with_options(
 }
 
 /// Whether the flat decode of `bytes` leaves the image turned as stored (Ignore Rotation Metadata): only a JPEG, a PNG
-/// and a still WebP. An animated WebP stays upright, as its frames do when imported as footage, and so does every other
-/// format: for HEIF and AVIF the codec's `keep_orientation` also skips the clean-aperture crop (the image would open at
+/// (an animated one included) and a still WebP. An animated WebP opened as a document is still turned upright, and so is
+/// every other format: for HEIF and AVIF the codec's `keep_orientation` also skips the clean-aperture crop (the image would open at
 /// its full coded size, padding included), and for DPX and Cineon the scan direction in the file's own header.
 pub(crate) fn keeps_stored_orientation(format: Option<Format>, bytes: &[u8], opts: &crate::ImportOptions) -> bool {
     opts.ignore_rotation

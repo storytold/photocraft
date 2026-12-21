@@ -524,7 +524,7 @@ mod file_info_history_page_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 #[path = "file_cmds/open_as_wrong_format_tests.rs"]

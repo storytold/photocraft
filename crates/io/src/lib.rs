@@ -735,9 +735,10 @@ pub struct ImportOptions {
     /// the fresh preflight estimate does not exceed this amount.
     pub psd_approved_estimate: Option<u64>,
     /// Open a flat image as its pixels are stored, without turning it by its EXIF orientation
-    /// (Preferences › File Handling › Ignore Rotation Metadata). JPEG, PNG and WebP open as stored;
-    /// flat TIFF, JPEG XL, HEIF, AVIF, camera raws and the frames of animated GIF and WebP are still
-    /// turned upright, and a layered TIFF keeps its stored orientation, as it always did.
+    /// (Preferences › File Handling › Ignore Rotation Metadata). JPEG, PNG (an animated one
+    /// included) and still WebP open as stored; an animated WebP opened as a document, flat TIFF, JPEG XL,
+    /// HEIF, AVIF and camera raws are still turned upright, and a layered TIFF keeps its stored orientation,
+    /// as it always did.
     pub ignore_rotation: bool,
 }
 
