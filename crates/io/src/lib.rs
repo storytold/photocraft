@@ -964,7 +964,22 @@ pub fn import_file_for_open_verified(
     ctl: &photocraft_raster::Interrupt,
     identity_out: &mut Option<FileIdentity>,
 ) -> Result<(ImportResult, bool), IoError> {
-    import_verified_file(name, path, expected, opts, ctl, FileImportReadback { identity_out, content_digest: None, raw_source: None })
+    import_verified_with_raw_source(name, path, expected, opts, ctl, identity_out, None)
+}
+
+/// Like the verified open, optionally transferring the bytes of a developed RAW to the caller
+/// so a later development pass cannot accidentally read a replacement file.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn import_verified_with_raw_source(
+    name: &str,
+    path: &std::path::Path,
+    expected: Option<&FileIdentity>,
+    opts: &ImportOptions,
+    ctl: &photocraft_raster::Interrupt,
+    identity_out: &mut Option<FileIdentity>,
+    raw_source: Option<&mut Option<Vec<u8>>>,
+) -> Result<(ImportResult, bool), IoError> {
+    import_verified_file(name, path, expected, opts, ctl, FileImportReadback { identity_out, content_digest: None, raw_source })
 }
 
 /// Opens the claimed file with the native document decoder. The claim must include the Windows

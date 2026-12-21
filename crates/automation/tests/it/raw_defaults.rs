@@ -81,3 +81,15 @@ fn doc_open_applies_global_and_camera_presets_in_a_scoped_session() {
     set_presets(&mut local);
     assert_eq!(open_and_sample(&mut local, dir.join("travel.dng").to_str().unwrap()), global);
 }
+
+#[test]
+fn headless_open_reports_a_missing_preset_even_with_an_empty_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("no-preset.dng");
+    let (w, h) = (48, 32);
+    std::fs::write(&path, DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build()).unwrap();
+    let mut headless = Headless::trusted_local();
+    headless.session.execute("prefs.set", json!({"path":"rawDefaults.openingDefault","value":"preset:Missing"})).unwrap();
+    let opened = headless.handle("doc.open", json!({"path":path.to_str().unwrap()})).unwrap();
+    assert!(opened["warnings"].as_array().unwrap().iter().any(|w| w.as_str().is_some_and(|s| s.contains("missing or invalid"))));
+}

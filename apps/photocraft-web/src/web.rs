@@ -114,6 +114,9 @@ pub fn start() {
                     let pasted = clipboard.pasted.clone();
                     services.type_clipboard = Some(Box::new(clipboard));
                     let mut initial = Some(load_initial_preferences(&presets, database.is_some() && !session.actions().list.actions().is_empty()));
+                    let mut baseline = initial.as_ref().and_then(Option::as_deref).and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();
+                    let mut raw_base = crate::raw_preferences::take(&mut baseline);
+                    services.save_prefs = Some(Box::new(move |text| save_local_preferences(text, &mut raw_base)));
                     services.load_prefs = Some(Box::new(move || initial.take().unwrap_or_else(stored_preferences)));
                     let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
                     find_bindings.set(active_find_bindings(&app));
@@ -695,7 +698,6 @@ fn services(inbox: Inbox, place_inbox: PlaceInbox, cursor_pos: photocraft_ui_egu
         inbox: Some(inbox),
         place_inbox: Some(place_inbox),
         cursor_pos: Some(cursor_pos),
-        save_prefs: Some(Box::new(save_local_preferences)),
         load_gpu_memo: None,
         save_gpu_memo: None,
         shader_compiler: None,
@@ -703,6 +705,7 @@ fn services(inbox: Inbox, place_inbox: PlaceInbox, cursor_pos: photocraft_ui_egu
     }
 }
 
+const RAW_OPENING_KEY: &str = "photocraft.rawOpening.v1";
 const PREFS_KEY: &str = "photocraft.preferences";
 
 fn local_storage() -> Option<web_sys::Storage> {
@@ -710,7 +713,17 @@ fn local_storage() -> Option<web_sys::Storage> {
 }
 
 fn stored_preferences() -> Option<String> {
-    local_storage()?.get_item(PREFS_KEY).ok().flatten()
+    let storage = local_storage()?;
+    let ordinary = storage.get_item(PREFS_KEY).ok().flatten();
+    let Some(raw) = storage.get_item(RAW_OPENING_KEY).ok().flatten() else { return ordinary };
+    let mut prefs = ordinary.as_deref().and_then(|text| serde_json::from_str(text).ok()).unwrap_or_else(|| serde_json::json!({}));
+    match serde_json::from_str(&raw).map_err(|e| e.to_string()).and_then(|value| crate::raw_preferences::restore(&mut prefs, &value)) {
+        Ok(()) => Some(prefs.to_string()),
+        Err(error) => {
+            log::warn!("Could not load RAW opening preferences: {error}");
+            ordinary
+        }
+    }
 }
 
 fn load_initial_preferences(presets: &crate::preset_bridge::Bridge, legacy_definitions_loaded: bool) -> Option<String> {
@@ -738,7 +751,7 @@ fn load_initial_preferences(presets: &crate::preset_bridge::Bridge, legacy_defin
     }
 }
 
-fn save_local_preferences(text: &str) -> Result<(), String> {
+fn save_local_preferences(text: &str, raw_base: &mut serde_json::Value) -> Result<(), String> {
     let storage = local_storage().ok_or("no localStorage")?;
     let stored = storage.get_item(PREFS_KEY).map_err(|e| format!("{e:?}"))?;
     let legacy = stored.as_deref().and_then(|text| serde_json::from_str(text).ok()).unwrap_or(serde_json::Value::Null);
@@ -746,7 +759,15 @@ fn save_local_preferences(text: &str) -> Result<(), String> {
     // A crash before the first v2 write still needs the original legacy keys. New Action
     // bindings, including removals, belong to the same IndexedDB record as their definitions.
     crate::preset_bridge::replace_action_keys(&mut ordinary, &legacy)?;
-    storage.set_item(PREFS_KEY, &ordinary.to_string()).map_err(|e| format!("{e:?}"))
+    let raw = crate::raw_preferences::take(&mut ordinary);
+    let stored_raw = storage.get_item(RAW_OPENING_KEY).map_err(|e| format!("{e:?}"))?;
+    let latest = stored_raw.as_deref().map(serde_json::from_str).transpose().map_err(|e| e.to_string())?;
+    if crate::raw_preferences::should_write(raw_base, &raw, latest.as_ref())? {
+        storage.set_item(RAW_OPENING_KEY, &raw.to_string()).map_err(|e| format!("{e:?}"))?;
+    }
+    storage.set_item(PREFS_KEY, &ordinary.to_string()).map_err(|e| format!("{e:?}"))?;
+    *raw_base = raw;
+    Ok(())
 }
 
 /// Trigger a browser download of `bytes` named after the last component of `path`.

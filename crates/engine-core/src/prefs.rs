@@ -1673,6 +1673,10 @@ impl RawDefaults {
         let RawOpeningDefault::Preset(name) = self.opening_default(camera.as_ref()) else { return None };
         let preset = self.develop_presets.iter().find(|preset| &preset.name == name)?;
         preset.settings.validate_changes(&Default::default()).ok()?;
+        // Sensor redevelopment rejects exposure outside this range. Fall back before starting it.
+        if !(-10.0..=10.0).contains(&preset.settings.exposure) {
+            return None;
+        }
         Some(&preset.settings)
     }
 

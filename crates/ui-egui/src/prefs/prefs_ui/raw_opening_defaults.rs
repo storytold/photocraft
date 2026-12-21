@@ -59,6 +59,17 @@ struct CameraControls {
     selected: Option<CameraModel>,
     serials: bool,
     choice: CameraChoice,
+    saved_choice: CameraChoice,
+}
+
+impl CameraControls {
+    fn refresh(&mut self, overrides: &[RawCameraDefault]) {
+        let saved = current_choice(overrides, self.selected.as_ref());
+        if saved != self.saved_choice {
+            self.choice = saved.clone();
+            self.saved_choice = saved;
+        }
+    }
 }
 
 fn controls_id() -> egui::Id {
@@ -192,9 +203,11 @@ pub(in super::super) fn rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, camer
         controls.selected = cameras.keys().next().cloned();
         controls.choice = current_choice(&raw.camera_opening_defaults, controls.selected.as_ref());
     }
+    controls.refresh(&raw.camera_opening_defaults);
     let mut overrides = raw.camera_opening_defaults.clone();
     let choices = camera_choices(&raw.develop_presets);
     camera_rows(ui, cameras, &mut controls, &mut overrides, &choices, enabled);
+    controls.saved_choice = current_choice(&overrides, controls.selected.as_ref());
     ui.data_mut(|data| data.insert_temp(controls_id(), controls));
     if overrides != raw.camera_opening_defaults {
         draft.set(CAMERAS, &overrides);
@@ -283,6 +296,21 @@ mod tests {
     use serde_json::json;
 
     use super::super::super::tests::{app_with_store, prefs_harness};
+
+    #[test]
+    fn reset_refreshes_the_selected_camera_without_discarding_an_uncommitted_edit() {
+        use super::*;
+        let camera = CameraModel { make: "Test".into(), model: "One".into() };
+        let mut controls = CameraControls { selected: Some(camera.clone()), ..Default::default() };
+        let rows = [RawCameraDefault { camera, default: RawOpeningDefault::Factory }];
+        controls.refresh(&rows);
+        assert_eq!(controls.choice, CameraChoice::Specific(RawOpeningDefault::Factory));
+        controls.choice = CameraChoice::Specific(RawOpeningDefault::Camera);
+        controls.refresh(&rows);
+        assert_eq!(controls.choice, CameraChoice::Specific(RawOpeningDefault::Camera));
+        controls.refresh(&[]);
+        assert_eq!(controls.choice, CameraChoice::Global);
+    }
 
     #[test]
     fn saved_raw_develop_settings_can_be_imported_as_a_preset() {

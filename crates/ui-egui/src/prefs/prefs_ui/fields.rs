@@ -433,9 +433,7 @@ fn labelled_choices<'a>(path: &str, options: &[&'a str]) -> Vec<(&'a str, String
     labelled
 }
 
-/// The rules of every setting from the engine's schema: choices, ranges, colours, hidden settings, the ones read
-/// at launch, and the labels and groups the window shows.
-pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
+fn schema_rules(ctx: &egui::Context) -> BTreeMap<String, SettingRule> {
     let defaults = prefs::Preferences::default().to_json();
     let mut rules: BTreeMap<String, SettingRule> = BTreeMap::new();
     for (section, _) in SECTIONS {
@@ -478,6 +476,13 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         }
     }
 
+    rules
+}
+
+/// The rules of every setting from the engine's schema: choices, ranges, colours, hidden settings, the ones read
+/// at launch, and the labels and groups the window shows.
+pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
+    let mut rules = schema_rules(ctx);
     // Guides, Grid and Slices, in the order of `prefs::GuidesGridAndSlices`'s fields. Each colour row draws its named
     // colours, its style select and its swatch; the artboard controls share two rows, with the inactive row gated by
     // the checkbox in between. Every row of the page is in a named group, Guides first, so the guide and artboard rows

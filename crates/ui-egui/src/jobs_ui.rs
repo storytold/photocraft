@@ -193,7 +193,7 @@ pub struct SaveJob {
 pub struct JobsUi {
     /// Background opens, in tab order.
     pub opens: Vec<OpenTab>,
-    /// Source bytes of a pathless raw background open, kept until its job ends (#12415).
+    /// Supplied RAW buffers kept until their background open jobs finish (#12415).
     pub(crate) open_bytes: std::collections::HashMap<JobId, Arc<Vec<u8>>>,
     /// Sets of files opened together that still have members opening (see [`OpenOrder`]).
     pub(crate) batches: Vec<OpenBatch>,
@@ -370,12 +370,10 @@ pub fn start_open(
     let error_source = (path.is_none() && name.as_str() != source_name).then(|| source_name.to_string());
     app.sync_document_snap();
     app.sync_document_show();
-    // Keep the admitted RAW bytes for pathless opens (#12415) and for opening presets.
+    // Keep the admitted RAW bytes even if the preset changes while the job runs.
     // A supplied path may already name a different photo when the job finishes.
     let kept = match &source {
-        OpenSource::Bytes(b) if (path.is_none() || app.session.prefs().raw_defaults.may_apply_opening_preset()) && photocraft_io::raw::is_raw(b) => {
-            Some(b.clone())
-        }
+        OpenSource::Bytes(b) if photocraft_io::raw::is_raw(b) => Some(b.clone()),
         _ => None,
     };
     match app.session.start_open_for_user_with_background(name, source, app.background_jobs).map_err(|e| e.to_string())? {
@@ -1045,8 +1043,11 @@ fn finish_open_bytes(
         && let Some(st) = app.session.close(index)
     {
         let read_only = st.source_read_only;
+        let source = st.opening_raw_source.clone();
         let doc = Arc::try_unwrap(st.into_document()).unwrap_or_else(|d| (*d).clone());
-        crate::open_prompt::arrive(app, held(doc, read_only, None, true));
+        let mut waiting = held(doc, read_only, None, true);
+        waiting.bytes = source.or(waiting.bytes);
+        crate::open_prompt::arrive(app, waiting);
         return Ok(());
     }
     if let Some(slot) = tab_slot(app, slot, order) {
@@ -1086,14 +1087,10 @@ pub(crate) fn after_open(
         app.opened_from(p);
     }
     app.sync_views();
+    let native_raw = app.session.document_mut(document).and_then(|st| st.opening_raw_source.take());
+    let bytes = native_raw.as_ref().or(bytes);
     // Fonts the document's type uses that aren't installed join the import warnings (#4559).
-    let mut warnings = crate::file_open::with_missing_fonts(app, warnings.to_vec());
-    if warnings.iter().any(|message| message.contains(photocraft_io::raw::DEVELOPED_NOTE))
-        && let Some(state) = app.session.active()
-        && let Some(warning) = app.session.prefs().raw_defaults.opening_preset_warning(state.doc.metadata.exif.as_deref().map(Vec::as_slice))
-    {
-        warnings.push(warning.into());
-    }
+    let warnings = crate::file_open::with_missing_fonts(app, warnings.to_vec());
     let warnings = warnings.as_slice();
     let opened = crate::i18n::fmt(tl!("Opened {name}"), &[("name", name)]);
     app.ui.status = opened.clone();
@@ -1110,7 +1107,9 @@ pub(crate) fn after_open(
         }
     }
     // Script events bound to "Open Document".
-    photocraft_engine::automate_cmds::document_opened(&mut app.session);
+    if let Some(document) = app.session.active().map(|st| st.doc.id) {
+        crate::camera_raw_ui::document_ready(app, document);
+    }
     app.sync_views();
     Ok(())
 }

@@ -246,9 +246,9 @@ impl Headless {
         };
         // Preferences › Raw Defaults › Resolution, as the app's File › Open applies it.
         file_cmds::raw_defaults(&self.session, &o.warnings, &mut o.document);
-        if let Some(bytes) = raw_source {
-            file_cmds::apply_raw_opening_preset(&self.session, name, &bytes, &mut o.document, &mut o.warnings)?;
-        }
+        // A missing preset still needs a diagnostic when there was no reason to retain the source.
+        let bytes = raw_source.as_deref().unwrap_or_default();
+        file_cmds::apply_raw_opening_preset(&self.session, name, bytes, &mut o.document, &mut o.warnings)?;
         let path = match file_cmds::template_name(&self.session, requested) {
             Some(untitled) => {
                 o.document.name = untitled;

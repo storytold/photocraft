@@ -162,11 +162,6 @@ impl PhotocraftApp {
         // A developed raw has no embedded profile to ask about.
         let developed = warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE));
         let question = self.session.color().open_question(&doc).filter(|_| !developed);
-        let raw_defaults = &self.session.prefs().raw_defaults;
-        let keep_bytes = developed
-            // A preset must redevelop the admitted photo even if the path is replaced before completion.
-            && ((path.is_none() && raw_defaults.open_in_camera_raw)
-                || raw_defaults.opening_preset(doc.metadata.exif.as_deref().map(Vec::as_slice)).is_some_and(|preset| !preset.is_identity()));
         open_prompt::arrive(
             self,
             open_prompt::Held {
@@ -176,7 +171,8 @@ impl PhotocraftApp {
                 name: name.to_string(),
                 path: path.map(str::to_string),
                 warnings: warnings.clone(),
-                bytes: keep_bytes.then(|| std::sync::Arc::new(bytes.to_vec())),
+                // Even an inline open can wait behind a prompt while the file or opening preferences change.
+                bytes: developed.then(|| std::sync::Arc::new(bytes.to_vec())),
                 slot,
                 order,
                 question,

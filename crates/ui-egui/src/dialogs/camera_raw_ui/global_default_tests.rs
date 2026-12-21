@@ -147,3 +147,56 @@ fn a_missing_opening_preset_warns_but_factory_does_not() {
     app.run("prefs.set", json!({"path":"rawDefaults.openingDefault","value":"preset:Missing"})).unwrap();
     assert!(app.session.prefs().raw_defaults.opening_preset_warning(None).is_some());
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn native_background_open_develops_the_original_handle_and_then_runs_the_open_script() {
+    use photocraft_engine::jobs::{OpenSource, Started};
+    let (mut app, _) = raw_app();
+    configure(&mut app);
+    app.run("prefs.set", json!({"values": {"rawDefaults.openInCameraRaw": false, "rawDefaults.applyAutoTone": false}})).unwrap();
+    let bytes = dng("Studio");
+    app.open_bytes("reference.dng", &bytes).unwrap();
+    app.session.execute("image.imageRotation.90cw", json!({})).unwrap();
+    let reference = pixels(&app, 0);
+    app.session
+        .execute("file.scripts.scriptEventsManager", json!({"enabled":true,"add":{"event":"openDocument","steps":[["image.imageRotation.90cw",{}]]}}))
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native.dng");
+    std::fs::write(&path, &bytes).unwrap();
+    let path = path.to_str().unwrap();
+    app.background_jobs = true;
+    let opened = match app.session.start_open_for_user_with_background("native.dng", OpenSource::Path(path.into()), true).unwrap() {
+        Started::Job(job) => app.session.wait_job(job).unwrap(),
+        Started::Done(result) => result,
+    };
+    let document = app.session.active().unwrap().doc.id;
+    let warnings: Vec<String> = serde_json::from_value(opened["warnings"].clone()).unwrap();
+    std::fs::write(path, b"replaced after admission").unwrap();
+    crate::jobs_ui::after_open(&mut app, document, "native.dng", Some(path), &warnings, None).unwrap();
+    let ctx = app.ctx().clone();
+    let start = std::time::Instant::now();
+    while !app.raw_redevelop.is_empty() && start.elapsed() < std::time::Duration::from_secs(30) {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.raw_redevelop.is_empty());
+    assert_eq!(pixels(&app, 1), reference, "develop the admitted sensor data, then rotate exactly once");
+}
+
+#[test]
+fn out_of_range_preset_exposure_is_unavailable() {
+    let (mut app, _) = raw_app();
+    app.run(
+        "prefs.set",
+        json!({"values": {
+            "rawDefaults.openingDefault":"preset:Broken",
+            "rawDefaults.developPresets":[{"name":"Broken","settings":{"exposure":100}}]
+        }}),
+    )
+    .unwrap();
+    let raw = &app.session.prefs().raw_defaults;
+    assert!(raw.opening_preset(None).is_none());
+    assert!(raw.opening_preset_warning(None).is_some());
+}
