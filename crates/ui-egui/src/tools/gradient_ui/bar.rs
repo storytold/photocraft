@@ -85,7 +85,7 @@ pub(crate) fn mode_greyed(app: &PhotocraftApp, mode: BlendMode, mask_target: Opt
     };
     greyed(
         mode,
-        target == serde_json::json!("mask"),
+        target.as_str() == Some("mask"),
         app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed),
         document_greyed(app),
     )
