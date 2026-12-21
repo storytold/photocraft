@@ -203,7 +203,7 @@ pub(crate) enum ControlsPress {
     Refused,
 }
 
-/// Enter the existing Free Transform session on the first `Begin` of the controls' box: on every
+/// Enter Free Transform on a corner click or the first `Begin` of the controls' box: on every
 /// selected layer, as the frame shows them (#6501). With the Background among them it shows the
 /// locked-layer alert and changes nothing (#11101).
 pub(crate) fn begin_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> ControlsPress {
@@ -273,7 +273,7 @@ fn controls_box(
 
 /// Move › Show Transform Controls over the canvas body `rect`: a `TransformBox` on [`frame`] whose inside and outside
 /// (past the corner rotate bands) and arrow keys stay the Move tool's. Its centre is the reference point: a drag there
-/// moves the point in a Free Transform session, not the layer (measured, #18161). Its first `Begin` runs [`begin_controls`]; once
+/// moves the point in a Free Transform session, not the layer (measured, #18161). A corner click or the first `Begin` runs [`begin_controls`]; once
 /// a session starts, this pass's box events go to the session, and from the next pass the session's
 /// `TransformOverlay`, given the same [`box_id`](crate::transform_tool::box_id), carries the drag on.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect, idx: usize, session_box_shown: bool) {
@@ -311,7 +311,16 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect,
     // The rules a new session starts with (`TransformSession::box_rules` in Free mode), so the drag reads the same
     // before and after the hand-off.
     let out = controls_box(app, start, state, bounds, &space.view, ui.ctx().pixels_per_point(), id).show_at(ui, rect);
-    if ignore_press || !out.edit.events.iter().any(|event| matches!(event, EditEvent::Begin { .. })) {
+    if ignore_press {
+        return;
+    }
+    if !out.edit.events.iter().any(|event| matches!(event, EditEvent::Begin { .. })) {
+        // A stationary corner click opens the unchanged box on release (#25468). Use the
+        // grip the box hit, even on small frames. Other grips and zooms stay drag-only.
+        let zoom = space.view.zoom * f64::from(ui.ctx().pixels_per_point());
+        if matches!(out.clicked, Some((BoxPart::Corner(_), _))) && (zoom - 1.0).abs() < 1e-6 {
+            begin_controls(app, ui.ctx());
+        }
         return;
     }
     if begin_controls(app, ui.ctx()) != ControlsPress::Started {
@@ -337,6 +346,10 @@ mod hit_zone_tests;
 #[cfg(test)]
 #[path = "transform_controls_zone_tests.rs"]
 mod transform_controls_zone_tests;
+
+#[cfg(test)]
+#[path = "transform_controls_click_tests.rs"]
+mod transform_controls_click_tests;
 
 #[cfg(test)]
 #[path = "../state/quick_mask_transform_controls_tests.rs"]
