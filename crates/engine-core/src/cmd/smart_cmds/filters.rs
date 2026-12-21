@@ -340,12 +340,13 @@ pub(super) fn blending_options(s: &mut Session, p: &Value) -> Result<Value> {
     let sm = smart(&s.active().ok_or(EngineError::NoDocument)?.doc, layer_param(s, p)?)?;
     let i = filter_index(CMD, p, sm)?;
     // Dialog filters carry the menu ellipsis. Keep the existing history name for immediate filters.
-    let name = crate::commands::find(&sm.smart_filters[i].command).and_then(|spec| spec.label.strip_suffix('…'));
+    let installed = crate::commands::find(&sm.smart_filters[i].command);
+    let name = installed.and_then(|spec| spec.label.strip_suffix('…'));
     let label = name.map(|name| format!("Edit Filter Blending Options( {name} )"));
     edit_filters(s, p, label.as_deref().unwrap_or("Smart Filter Blending Options"), |sm| {
         let f = &mut sm.smart_filters[i];
-        // Preview and OK opt in to showing the filter in this edit. Scripts only set blending by default.
-        if sm.filters_enabled && p.get("showFilter").and_then(Value::as_bool) == Some(true) {
+        // A hidden imported effect without an installed command can still store blending but cannot be rendered.
+        if installed.is_some() && sm.filters_enabled && p.get("showFilter").and_then(Value::as_bool) == Some(true) {
             f.visible = true;
         }
         if let Some(b) = blend {

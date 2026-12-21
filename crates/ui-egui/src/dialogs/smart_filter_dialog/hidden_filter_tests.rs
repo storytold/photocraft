@@ -43,6 +43,31 @@ fn hidden_filter_previews_without_mutating_and_ok_is_one_reversible_edit() {
 }
 
 #[test]
+fn a_hidden_imported_filter_keeps_its_blending_edit_without_becoming_visible() {
+    let (mut app, layer) = app(8, "rgb");
+    app.run("layer.smartFilter.setVisible", json!({"index": 0, "visible": false})).unwrap();
+    let doc = Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
+    let LayerContent::Smart(sm) = &mut doc.layer_mut(layer).unwrap().content else { panic!("expected a Smart Object") };
+    let filter = &mut sm.smart_filters[0];
+    filter.command = photocraft_engine::smart_cmds::UNSUPPORTED_FILTER.into();
+    filter.params = json!({"name": "Imported Filter"});
+    let mut expected = filter.clone();
+    expected.opacity = 0.25;
+
+    let id = open(&mut app, layer, 0).unwrap();
+    set(&mut app, id, "opacity", json!(25));
+    pass(&mut app);
+    let ctx = app.ctx().clone();
+    let idx = app.session.active_index().unwrap();
+    assert!(crate::canvas::ensure_filter_preview(&mut app, idx, &ctx).is_some());
+    let preview = app.filter_preview.as_ref().unwrap().result.as_ref().unwrap();
+    let LayerContent::Smart(shown) = &preview.layer(layer).unwrap().content else { panic!("expected a Smart Object") };
+    assert_eq!(shown.smart_filters[0], expected);
+    confirm(&mut app, id);
+    assert_eq!(smart(&app, layer).smart_filters[0], expected);
+}
+
+#[test]
 fn editing_a_disabled_stack_preserves_the_individual_filter_switch() {
     let (mut app, layer) = app(8, "rgb");
     app.run("layer.smartFilter.setVisible", json!({"index": 0, "visible": false})).unwrap();
