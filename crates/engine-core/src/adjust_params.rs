@@ -26,6 +26,10 @@ pub const HUE_RANGES: [&str; 6] = ["reds", "yellows", "greens", "cyans", "blues"
 /// Black & White default weights (percent) for [`HUE_RANGES`].
 pub const BW_DEFAULTS: [f32; 6] = [40.0, 60.0, 40.0, 60.0, 20.0, 80.0];
 
+/// Bound on a Black & White layer's weights: far outside the panel's -200..300, only there to keep
+/// a huge number finite.
+const BW_WEIGHT_LIMIT: f32 = 1e6;
+
 /// Photo Filter presets `(id, label, colour)`: common photographic filter colours.
 pub const PHOTO_FILTERS: &[(&str, &str, [u8; 3])] = &[
     ("warming85", "Warming Filter (85)", [236, 138, 0]),
@@ -137,9 +141,11 @@ pub fn from_command_params(kind: &str, p: &Value, base: Option<&Adjustment>, mod
 }
 
 /// `adj` as Image › Adjustments applies it: its Vibrance has no Use Legacy control and keeps the
-/// older method (#18837), whatever the params say.
+/// older method (#18837), whatever the params say, and its Black & White weights stay in
+/// -200..300 (a layer keeps them as given, #25567).
 pub fn image_adjustment(adj: Adjustment) -> Adjustment {
     match adj {
+        Adjustment::BlackWhite { weights, tint } => Adjustment::BlackWhite { weights: weights.map(|w| w.clamp(-200.0, 300.0)), tint },
         Adjustment::Vibrance { vibrance, saturation, temperature, tint, .. } => {
             Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy: true }
         }
@@ -232,8 +238,10 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
                 Some(Adjustment::BlackWhite { weights, tint }) => (*weights, *tint),
                 _ => (BW_DEFAULTS, None),
             };
+            // A layer keeps weights outside the panel's -200..300 as given (#25567); only
+            // Image > Adjustments holds them to that range ([`image_adjustment`]).
             for (i, key) in HUE_RANGES.iter().enumerate() {
-                weights[i] = r.num(key, weights[i], -200.0, 300.0)?;
+                weights[i] = r.num(key, weights[i], -BW_WEIGHT_LIMIT, BW_WEIGHT_LIMIT)?;
             }
             // Photoshop's default tint colour is a light sepia.
             let color = r.color("tintColor", tint0.unwrap_or([0.882, 0.827, 0.702]))?;
@@ -763,6 +771,11 @@ fn space_of(r: &Reader<'_>, base: Option<ToneSpace>, mode: ColorMode) -> ToneSpa
     }
 }
 
+/// How far (in levels) past 0..255 a Levels threshold point is kept: a white point below black
+/// turns every level white (Photoshop: input (300, -20)), and 32-bit samples can lie outside
+/// 0..1, so the point is not pulled onto the range; this only bounds it.
+const LEVELS_THRESHOLD_REACH: f32 = 255.0;
+
 fn levels(r: &Reader<'_>, base: Option<&Adjustment>, mode: ColorMode) -> Result<Adjustment> {
     let (mut master, mut chans, base_space) = match base {
         Some(Adjustment::Levels { master, per_channel, space, black }) => {
@@ -775,8 +788,21 @@ fn levels(r: &Reader<'_>, base: Option<&Adjustment>, mode: ColorMode) -> Result<
         chans = Default::default();
     }
     let read = |o: &Reader<'_>, c: &LevelsChannel| -> Result<LevelsChannel> {
-        let in_black = o.num("inBlack", c.in_black * 255.0, 0.0, 253.0)?;
-        let in_white = o.num("inWhite", c.in_white * 255.0, 2.0, 255.0)?.max(in_black + 2.0);
+        // Input black at or above input white, which only scripts and actions can pass (the
+        // dialog keeps white two levels above black), is Photoshop's threshold at the input white
+        // point (#25750): stored as an equal pair there, which `levels_q` steps at (0 at and below
+        // it, white above), and kept as one by a partial edit that names neither point. A stored
+        // crossing record that is not named keeps the dialog's rule below.
+        let raw_black = o.num("inBlack", c.in_black * 255.0, f32::MIN, f32::MAX)?;
+        let raw_white = o.num("inWhite", c.in_white * 255.0, f32::MIN, f32::MAX)?;
+        let named = o.get("inBlack").is_some() || o.get("inWhite").is_some();
+        let (in_black, in_white) = if raw_black >= raw_white && (named || c.in_black == c.in_white) {
+            let at = raw_white.clamp(-LEVELS_THRESHOLD_REACH, 255.0 + LEVELS_THRESHOLD_REACH);
+            (at, at)
+        } else {
+            let in_black = raw_black.clamp(0.0, 253.0);
+            (in_black, raw_white.clamp(2.0, 255.0).max(in_black + 2.0))
+        };
         Ok(LevelsChannel {
             in_black: in_black / 255.0,
             in_white: in_white / 255.0,
@@ -1773,8 +1799,13 @@ mod brightness_contrast_limits_tests;
 mod gradient_map_default_gradient_tests;
 
 #[cfg(test)]
+mod gradient_map_layer_default_tests;
+
+#[cfg(test)]
 mod hue_saturation_sets_tests;
 
+#[cfg(test)]
+mod levels_degenerate_input_tests;
 #[cfg(test)]
 #[path = "levels_white_eyedropper_gamma_tests.rs"]
 mod levels_white_eyedropper_gamma_tests;

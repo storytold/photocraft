@@ -155,8 +155,30 @@ pub fn transform_frame(doc: &Document, layer: &Layer) -> Rect {
 /// [`transform_frame`] from the layer's content, which a point type layer's text box is not: the
 /// frame of each of several layers, and what the frame commands size from (#20036).
 pub fn content_frame(doc: &Document, layer: &Layer) -> Rect {
-    let b = transform_bounds(doc, layer);
+    let b = shown_through_mask(layer, transform_bounds(doc, layer));
     if moves_whole(layer) { b } else { framed_by_selection(doc, b) }
+}
+
+/// `bounds` cut to where the layer's own mask shows it, so the box frames what is visible rather
+/// than the pixels the mask hides (#12724). Only a linked mask, which moves with what it masks,
+/// and only an enabled one at full density (below it the hidden pixels show through). A smart
+/// object's box stays its placed bounds and a frame's its geometry. Unchanged when the mask hides
+/// all of `bounds`, so the layer still gets a box.
+fn shown_through_mask(layer: &Layer, bounds: Rect) -> Rect {
+    if layer.frame.is_some() || matches!(layer.content, LayerContent::Smart(_)) || bounds.is_empty() {
+        return bounds;
+    }
+    let Some(m) = layer.mask.as_ref().filter(|m| m.enabled && m.linked && m.density >= 1.0) else { return bounds };
+    // A feathered mask shows its layer up to the blur's reach past its painted pixels.
+    let sigma = photocraft_vector::feather::feather_sigma(m.feather);
+    let grow = |r: Rect| if sigma > 0.0 { photocraft_vector::feather::grow(r, sigma) } else { r };
+    match photocraft_compose::bounds::nonzero_bounds(&m.surface, grow(bounds)) {
+        Some(shown) => match grow(shown).intersect(&bounds) {
+            r if r.is_empty() => bounds,
+            r => r,
+        },
+        None => bounds,
+    }
 }
 
 /// The text box Free Transform frames on a lone point type layer, as in Photoshop (#20036): from
@@ -654,11 +676,7 @@ fn check_budget_with_limit(src: Rect, h: &Homography, what: &str, format: PixelF
 /// [`check_budget`] for every warp [`transform_layer`] would make of `l` (for a group, of every
 /// layer inside it), so a transform that doesn't fit is refused before any layer is built and a
 /// group that partly fits isn't half-transformed.
-fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography) -> Result<()> {
-    check_layer_budget_with_redraw(doc_sel, l, h, None)
-}
-
-fn check_layer_budget_with_redraw(doc_sel: Option<&Surface>, l: &Layer, h: &Homography, redraw: Option<(Affine, f32, PixelFormat)>) -> Result<()> {
+fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography, redraw: Option<(Affine, f32, PixelFormat)>) -> Result<()> {
     if h.is_identity() {
         return Ok(());
     }
@@ -732,7 +750,7 @@ pub(crate) fn transform_layer(doc_sel: Option<&Surface>, group: Locks, l: &mut L
 /// [`transform_layer`] of a smart object's unpacked contents, whose canvas is `canvas`: a pixel
 /// layer that reaches the canvas edge keeps it when shrunk, as the smart object's render does.
 pub(crate) fn transform_layer_in_canvas(l: &mut Layer, h: &Homography, affine: Option<Affine>, interp: Interp, canvas: Rect) -> Result<()> {
-    check_layer_budget(None, l, h)?;
+    check_layer_budget(None, l, h, None)?;
     apply_transform(None, Locks::default(), l, h, affine, LayerInterpolation { canvas: Some(canvas), ..LayerInterpolation::uniform(interp) }, &Interrupt::NONE)
 }
 
@@ -747,7 +765,7 @@ fn transform_layer_with(
     interp: Interp,
     ctl: &Interrupt,
 ) -> Result<()> {
-    check_layer_budget(doc_sel, l, h)?;
+    check_layer_budget(doc_sel, l, h, None)?;
     apply_transform(doc_sel, group, l, h, affine, LayerInterpolation::uniform(interp), ctl)
 }
 
@@ -982,7 +1000,7 @@ pub(crate) fn transform_by_map(doc: &mut Document, id: LayerId, h: &Homography, 
     let redraw = affine.map(|a| (a, doc.resolution_dpi, doc.pixel_format()));
     let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
     // Price the smart object caches before they are taken: the fallback warp below isn't budgeted.
-    check_layer_budget_with_redraw(None, l, h, redraw)?;
+    check_layer_budget(None, l, h, redraw)?;
     let taken = crate::smart_cmds::take_caches(std::slice::from_mut(l));
     apply_transform(None, group, l, h, affine, LayerInterpolation::uniform(interp), &Interrupt::NONE)?;
     let snapshot = doc.clone();
@@ -1412,7 +1430,7 @@ fn transform_doc(
     let redraw = affine.map(|a| (a, doc.resolution_dpi, doc.pixel_format()));
     for &id in ids {
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        check_layer_budget_with_redraw(layer_sel(l), l, h, redraw)?;
+        check_layer_budget(layer_sel(l), l, h, redraw)?;
     }
     let mut taken = Vec::new();
     for &id in ids {

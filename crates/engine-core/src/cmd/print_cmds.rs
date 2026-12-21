@@ -120,6 +120,10 @@ pub fn with_spooler<T>(f: impl FnOnce() -> T) -> T {
     if HOLDING.get() {
         return f();
     }
+    #[cfg(test)]
+    if matches!(SPOOLER.try_lock(), Err(std::sync::TryLockError::WouldBlock)) {
+        tests::spooler_waited();
+    }
     let _held = SPOOLER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     holding(f)
 }
@@ -196,23 +200,30 @@ fn keep<T>(kept: &Kept<T>, source: Option<&PrinterSource>, value: T) {
 
 /// Lists the printers; called with the spooler lock held.
 fn list_system_printers(s: &Session) -> Vec<craft_print::Printer> {
-    let list = match stand_in_printers(s.printer_source(), cfg!(target_arch = "wasm32")) {
+    list_printers_from(s.printer_source())
+}
+
+/// Lists the printers of a session whose `printer_source` is `source`; called with the spooler
+/// lock held.
+fn list_printers_from(source: Option<&PrinterSource>) -> Vec<craft_print::Printer> {
+    let list = match stand_in_printers(source, cfg!(target_arch = "wasm32")) {
         Some(source) => source(),
         None => {
             SYSTEM_LISTINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             system_printers_now()
         }
     };
-    keep(&LAST_PRINTERS, s.printer_source(), list.clone());
+    keep(&LAST_PRINTERS, source, list.clone());
     list
 }
 
-/// The system's printers. craft-print asks each Windows driver about two-sided printing through
-/// prntvpt.dll; without it, list the spooler's printers through GDI instead (#8272). Like
-/// `craft_print::printers`, a listing that fails is an empty list.
+/// The system's printers, names and default only. `craft_print::printer_queues` lists the spooler's
+/// queues without reading any driver's capabilities, so a printer that is off or asleep does not
+/// hold up the list; `file.printers` uses only the names and the default. Without prntvpt.dll,
+/// list the spooler's printers through GDI instead (#8272). A listing that fails is an empty list.
 fn system_printers_now() -> Vec<craft_print::Printer> {
     if require_print_tickets().is_ok() {
-        return craft_print::printers();
+        return craft_print::printer_queues();
     }
     craft_print::rgb::printers()
         .unwrap_or_default()
@@ -492,7 +503,7 @@ fn system_printers(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(server)) => (!server.is_empty()).then_some(server.as_str()),
         Some(_) => return Err(bad("file.printers", "`printServer` must be a string")),
     };
-    if named.is_none() && (stand_in_printers(s.printer_source(), cfg!(target_arch = "wasm32")).is_some() || system_spooler().is_some()) {
+    if !lists_over_ipp(s, p) {
         return Ok(printers_answer(system_printer_list(s)));
     }
     #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
@@ -518,6 +529,13 @@ fn system_printers(s: &mut Session, p: &Value) -> Result<Value> {
         let _ = named;
         Ok(json!({"server": Value::Null, "default": Value::Null, "printers": [], "note": "listing printers is not available on this platform yet"}))
     }
+}
+
+/// Whether `file.printers` with the params `p` asks a print server over IPP instead of the
+/// local spooler: for a named `printServer`, and where there is no stand-in and no `lp`.
+fn lists_over_ipp(s: &Session, p: &Value) -> bool {
+    p.get("printServer").and_then(Value::as_str).is_some_and(|v| !v.is_empty())
+        || (stand_in_printers(s.printer_source(), cfg!(target_arch = "wasm32")).is_none() && system_spooler().is_none())
 }
 
 // ---------- PDF ----------
@@ -1087,13 +1105,26 @@ pub fn layout(doc: &Document, p: &Value, cmd: &str) -> Result<PrintLayout> {
     Ok(PrintLayout { paper: (pw, ph), rect: (x, y, w, h), scale, marks, emulsion_down })
 }
 
+/// The check Print One Copy leaves to its print job when the printers could not be listed without
+/// waiting: the job lists the printers of `source` (the session's `printer_source`) before it
+/// sends. When they no longer list the printer of the `remembered` settings, the job drops it and
+/// its driver settings and applies the caller's `overrides` again, as Print One Copy does when
+/// the list can be read at once.
+struct Recheck {
+    source: Option<PrinterSource>,
+    remembered: Value,
+    overrides: Value,
+    cmyk: bool,
+}
+
 /// Lays out, renders and (unless dry-run) spools a print. Shared by Print and Print One Copy.
-fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
-    do_print_remembering(s, p, p, cmd)
+/// `recheck` is set when a session's printer list could not be read without waiting.
+fn do_print(s: &mut Session, p: &Value, cmd: &str, recheck: Option<Recheck>) -> Result<Value> {
+    do_print_remembering(s, p, p, cmd, recheck)
 }
 
 /// [`do_print`] that prints `p` but remembers `remembered` as the last print's settings.
-fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &str) -> Result<Value> {
+fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &str, recheck: Option<Recheck>) -> Result<Value> {
     let output = p.get("output").and_then(Value::as_str).filter(|v| !v.is_empty());
     let send = p.get("send").and_then(Value::as_bool).unwrap_or(output.is_none());
     let dry = p.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
@@ -1104,9 +1135,8 @@ fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &st
     let doc = d.doc.clone();
     let doc_id = doc.id;
     let label_text = label_text(d, p);
-    let params = p.clone();
-    let worker_params = params.clone();
-    let remembered = remembered.clone();
+    let mut worker_params = p.clone();
+    let mut remembered = remembered.clone();
     let command = cmd.to_string();
     let spooler = s.print_spooler().cloned();
     if send && !dry {
@@ -1118,9 +1148,23 @@ fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &st
             false,
             move |ctx| {
                 ctx.progress(0.0, "Print");
-                render_and_spool(&doc, &worker_params, &command, spooler.as_ref(), label_text)
+                if let Some(Recheck { source, remembered: base, overrides, cmyk }) = recheck.filter(|_| !printing_disabled()) {
+                    // An unknown paper fails before the wait for the spooler.
+                    paper(&worker_params, &command)?;
+                    let listed = with_spooler(|| list_printers_from(source.as_ref()));
+                    let names: Vec<&str> = listed.iter().map(|p| p.name.as_str()).collect();
+                    let mut checked = base.clone();
+                    drop_vanished_printer(&mut checked, &names);
+                    if checked != base {
+                        let (kept, fitted) = one_copy(checked, &overrides, cmyk);
+                        worker_params = fitted;
+                        remembered = kept;
+                    }
+                }
+                render_and_spool(&doc, &worker_params, &command, spooler.as_ref(), label_text).map(|result| (result, remembered))
             },
-            move |s, result| {
+            move |s, (result, remembered)| {
+                // The settings the job remembers: without a printer the job found removed.
                 remember_print(s, &remembered);
                 // A user can switch tabs while printing. Hooks belong to the source document;
                 // a closed source has no document left to modify, as for background saves.
@@ -1720,24 +1764,47 @@ fn require_printing_enabled() -> Result<()> {
 }
 
 fn print(s: &mut Session, p: &Value) -> Result<Value> {
-    do_print(s, p, "file.print")
+    do_print(s, p, "file.print", None)
 }
 
 fn print_one_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let mut q = last_print(s).unwrap_or_else(|| json!({}));
     // A printer remembered from an earlier session may be gone: then the default takes the job,
-    // as the Print dialog falls back (#7410). A list that can't be read decides nothing.
-    if let Ok(listed) = system_printers(s, &q) {
-        let names: Vec<&str> = listed["printers"].as_array().into_iter().flatten().filter_map(|p| p["name"].as_str()).collect();
-        drop_vanished_printer(&mut q, &names);
-    }
+    // as the Print dialog falls back (#7410). A list that can't be read decides nothing. The local
+    // spooler's listing waits for the print job while another thread holds the spooler lock, so
+    // the caller does not wait; an IPP listing does not use that lock and always runs.
+    let listed = if lists_over_ipp(s, &q) { Some(system_printers(s, &q)) } else { try_with_spooler(|| system_printers(s, &q)) };
     let cmyk = s.active().is_some_and(|d| d.doc.mode == ColorMode::Cmyk);
+    let recheck = match listed {
+        Some(Ok(listed)) => {
+            let names: Vec<&str> = listed["printers"].as_array().into_iter().flatten().filter_map(|p| p["name"].as_str()).collect();
+            drop_vanished_printer(&mut q, &names);
+            None
+        }
+        Some(Err(_)) => None,
+        // lp takes a named printer even where CUPS does not list it.
+        None if s.printer_source().is_none() && system_spooler() == Some("lp") => None,
+        // A caller's printer needs no recheck when no remembered driver settings can apply.
+        None if p.get("printer").is_some() && (p.get("printerSettings").is_some() || q.get("printerSettings").is_none()) => None,
+        // A print server the caller names is not the one the local list comes from.
+        None if p.get("printServer").and_then(Value::as_str).is_some_and(|v| !v.is_empty()) => None,
+        // Without a remembered printer there is nothing to check.
+        None if q.get("printer").and_then(Value::as_str).is_none_or(str::is_empty) => None,
+        None => Some(Recheck { source: s.printer_source().cloned(), remembered: q.clone(), overrides: p.clone(), cmyk }),
+    };
+    let (kept, fitted) = one_copy(q, p, cmyk);
+    do_print_remembering(s, &fitted, &kept, "file.printOneCopy", recheck)
+}
+
+/// The remembered settings `q` with the caller's `overrides` for one copy: what to remember, and
+/// what to print with.
+fn one_copy(mut q: Value, overrides: &Value, cmyk: bool) -> (Value, Value) {
     // This copy prints with the fallback, but the remembered settings keep what the user chose:
     // Print One Copy shows no UI, so a fallback they never saw must not replace their choice.
     let mut fitted = q.clone();
     fit_color_handling(&mut fitted, cmyk);
     for settings in [&mut q, &mut fitted] {
-        if let (Some(o), Some(extra)) = (settings.as_object_mut(), p.as_object()) {
+        if let (Some(o), Some(extra)) = (settings.as_object_mut(), overrides.as_object()) {
             for (k, v) in extra {
                 o.insert(k.clone(), v.clone());
             }
@@ -1747,14 +1814,14 @@ fn print_one_copy(s: &mut Session, p: &Value) -> Result<Value> {
     // Managed colours asked for by name replace the remembered choice, so they are remembered with
     // the profile this copy prints with: without it the next copy would have none to use.
     let named = |v: &Value| v.get("printerProfile").and_then(Value::as_str).is_some_and(|v| !v.trim().is_empty());
-    if matches!(p.get("colorHandling").and_then(Value::as_str), Some("photocraftManages" | "photoshopManages"))
+    if matches!(overrides.get("colorHandling").and_then(Value::as_str), Some("photocraftManages" | "photoshopManages"))
         && !named(&q)
         && named(&fitted)
         && let Some(o) = q.as_object_mut()
     {
         o.insert("printerProfile".into(), fitted["printerProfile"].clone());
     }
-    do_print_remembering(s, &fitted, &q, "file.printOneCopy")
+    (q, fitted)
 }
 
 // ---------- Package ----------
@@ -1774,11 +1841,31 @@ fn check_package_folder(cmd: &str, folder: &str, overwrite: bool) -> Result<bool
     Ok(true)
 }
 
-/// A sibling of `folder` that does not exist yet: `.<name>.<tag>`, numbered when taken.
+/// `name` as one folder name: path separators, NUL and other control characters, and the
+/// characters Windows refuses in names (`<>:"/\|?*`) become `_`, leading and trailing dots and
+/// spaces go, and a Windows device name gets a `_`. Other punctuation stays, so a translated
+/// "{name} Folder" that quotes the name (« », 「 」) keeps its quotes (#13098).
+fn package_folder_component(name: &str) -> String {
+    let s: String = name.chars().map(|c| if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') { '_' } else { c }).collect();
+    let s = s.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    if s.is_empty() { "package".into() } else { crate::file_cmds::portable_device_name(s.to_string()) }
+}
+
+/// Whether the existing package folder `folder` holds the package of the document `name`: its
+/// document file, in any of the formats Package writes. Only such a folder is replaced: the
+/// folder's name alone does not say whose it is (an older build named the package folder of a
+/// document called "<name> Folder" the same).
+fn holds_package_of(folder: &str, name: &str) -> bool {
+    let file = crate::file_cmds::sanitize(name);
+    ["pcraft", "psd", "psb"].iter().any(|ext| std::path::Path::new(&join(folder, &format!("{file}.{ext}"))).is_file())
+}
+
+/// A sibling of `folder` that does not exist yet: `.<tag>`, numbered when taken. The name does not
+/// repeat the folder's, so it stays short however long that one is.
 fn package_sibling(folder: &str, tag: &str) -> Result<String> {
-    let (parent, name) = folder.rsplit_once('/').ok_or_else(|| other(format!("cannot package into {folder}")))?;
+    let (parent, _) = folder.rsplit_once('/').ok_or_else(|| other(format!("cannot package into {folder}")))?;
     (0..1000)
-        .map(|n| if n == 0 { format!("{parent}/.{name}.{tag}") } else { format!("{parent}/.{name}.{tag}-{n}") })
+        .map(|n| if n == 0 { format!("{parent}/.{tag}") } else { format!("{parent}/.{tag}-{n}") })
         .find(|p| std::fs::symlink_metadata(p).is_err())
         .ok_or_else(|| other(format!("cannot package into {folder}: no free name for a temporary folder next to it")))
 }
@@ -1832,10 +1919,19 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => false,
         Some(v) => v.as_bool().ok_or_else(|| bad(cmd, format!("`overwrite` must be true or false, got {v}")))?,
     };
-    // `sanitize` gives one plain name (no separator, no `.` or `..`), so the package folder is
-    // always a child of `dir`: replacing it never touches `dir` or anything else in it.
-    let folder = join(&dir, &crate::file_cmds::sanitize(&name));
+    // "<name> Folder", in the interface language when the app installed it (#13098).
+    // `package_folder_component` gives one name (no separator, no `.` or `..`), so the package
+    // folder is always a child of `dir`: replacing it never touches `dir` or anything else in it.
+    let folder_name = s.package_folder_name.as_ref().map_or_else(|| format!("{name} Folder"), |named| named(&name));
+    let folder = join(&dir, &package_folder_component(&folder_name));
     let existed = check_package_folder(cmd, &folder, overwrite)?;
+    // `overwrite` replaces this document's own package, not another folder that has its name.
+    if existed && !holds_package_of(&folder, &name) {
+        let file = crate::file_cmds::sanitize(&name);
+        return Err(other(format!(
+            "cannot package into {folder}: it does not hold the package of this document (no {file}.{ext} in it), so it is not replaced; choose another destination or move that folder"
+        )));
+    }
     // The package is built next to `folder` and moved there when done: an earlier package in
     // `folder` may be the document itself, its links still read from there.
     let build = package_sibling(&folder, "package-new")?;
@@ -2235,7 +2331,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Print One Copy",
             &["File"],
             Some("Cmd+Alt+Shift+P"),
-            "{} (the last Print settings, one copy; any Print key overrides)",
+            "{} (the last Print settings, one copy; a remembered printer missing from a nonempty printer list gives way to the default printer, without its driver settings (while another print is in the printer driver, it is checked only by a print that is sent to the local spooler, other than lp); any Print key overrides)",
             native_doc,
             print_one_copy
         ),
@@ -2244,7 +2340,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Package…",
             &["File"],
             None,
-            r##"{"dir":folder,"format":"pcraft|psd|psb"="pcraft","overwrite":bool=false} → {folder, document, links, missing} (copies the document and its linked files into <dir>/<name>/, relinked to Links/; an existing <dir>/<name>/ is an error unless overwrite, which replaces that folder as a whole)"##,
+            r##"{"dir":folder,"format":"pcraft|psd|psb"="pcraft","overwrite":bool=false} → {folder, document, links, missing} (copies the document and its linked files into <dir>/<name> Folder/ (" Folder" in the interface language in the app), relinked to Links/; an existing package folder is an error unless overwrite, which replaces that folder as a whole)"##,
             native_doc,
             package
         ),
@@ -2282,6 +2378,9 @@ mod paths_export_smooth_operators_tests;
 #[cfg(test)]
 #[path = "print_cmds/package_clash_name_tests.rs"]
 mod package_clash_name_tests;
+#[cfg(test)]
+#[path = "print_cmds/package_folder_name_tests.rs"]
+mod package_folder_name_tests;
 #[cfg(test)]
 #[path = "print_cmds/package_layer_rename_tests.rs"]
 mod package_layer_rename_tests;

@@ -333,6 +333,63 @@ fn distant_child_effect_keeps_parent_source_bounds_off_canvas() {
     assert_eq!(requested, request_halo, "the off-canvas source is clipped to the translated request window");
 }
 
+/// A child with two far-apart pixels and a distant shadow gives its group's gradient stroke the
+/// pixels' own tiles to sample, not every tile of the rectangle between them (#25498).
+#[cfg(test)]
+#[test]
+fn a_sparse_raster_child_contributes_its_stored_tiles_not_its_bounding_rectangle() {
+    use photocraft_doc::{Effect, FxCommon, FxPaint, Gradient, Shadow, StrokeFx, StrokePosition};
+
+    let far = 100_000;
+    let mut child = Layer::raster("two pixels", photocraft_color::PixelFormat::RGBA8);
+    for (x, y) in [(0, 0), (far, far)] {
+        child.surface_mut().unwrap().fill_rect(Rect::from_xywh(x, y, 1, 1), &[1.0, 0.0, 0.0, 1.0]);
+    }
+    child.effects.items = vec![Effect::DropShadow(Shadow {
+        common: FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+        color: photocraft_color::Color::BLACK,
+        angle: 0.0,
+        use_global_light: false,
+        distance: 600.0,
+        spread: 0.0,
+        size: 0.0,
+        contour: photocraft_doc::Contour::Linear,
+        anti_alias: false,
+        noise: 0.0,
+        knocks_out: true,
+    })];
+    let mut group = Layer::group("parent", vec![child]);
+    group.effects.items = vec![Effect::Stroke(StrokeFx {
+        common: FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+        size: 4.0,
+        position: StrokePosition::Outside,
+        paint: FxPaint::Gradient(Gradient::default()),
+        overprint: false,
+        fill: Default::default(),
+    })];
+    let mut doc = photocraft_doc::Document::with_background(
+        "t",
+        photocraft_geom::Size::new(100, 100),
+        photocraft_color::ColorMode::Rgb,
+        photocraft_color::SampleType::U8,
+        photocraft_color::Color::WHITE,
+    );
+    doc.layers.push(group);
+    let patterns = super::pattern::PreparedPatterns::new(&doc.patterns, super::pattern::PREPARED_PATTERN_BYTES);
+    let cx = Ctx::for_doc(&doc, &patterns);
+    let group = &doc.layers[1];
+    let LayerContent::Group(g) = &group.content else { panic!("the parent is a group") };
+
+    let between = rect_tiles(super::extents::layer_bounds(&g.children[0], cx.canvas)).len();
+    let tiles = group_content_tiles(group, cx.canvas, &cx.light);
+    assert!(tiles.len() * 1000 < between, "{} tiles for two pixels, {between} in the rectangle between them", tiles.len());
+    for (x, y) in [(0, 0), (far, far)] {
+        assert!(tiles.iter().any(|t| t.contains(x, y)), "the pixel at ({x},{y}) keeps its tile");
+    }
+    let shape = group_stroke_shape_bounds(group, &cx, &InfallibleBufferAlloc).unwrap();
+    assert!(shape.contains(0, 0) && shape.contains(far, far), "the stroke still sees both pixels: {shape:?}");
+}
+
 /// Gradient strokes on a paged group use sampled source bounds, while retaining the whole
 /// conservative source envelope as the empty-page fallback. Child effects can contribute outside
 /// the canvas even though each local effect map is clipped to its requested window.
@@ -428,7 +485,7 @@ fn layer_output_tiles(layer: &Layer, canvas: Rect, light: &photocraft_doc::Globa
             }
             source
         }
-        _ => rect_tiles(super::extents::layer_bounds(layer, canvas)),
+        _ => content_tiles(layer, canvas),
     };
     let margin = if effects::has_effects(layer) { effects::local_margin(layer) } else { 0 };
     let mut tiles = std::collections::HashSet::new();
@@ -448,6 +505,21 @@ fn layer_output_tiles(layer: &Layer, canvas: Rect, light: &photocraft_doc::Globa
         }
     }
     tiles
+}
+
+/// Tiles where a layer's own pixels can have alpha. A surface whose untouched pixels are clear
+/// counts only its stored tiles, so two far-apart pixels don't fill the rectangle between them
+/// with tiles (#25498). Other content keeps its bounds' tiles.
+fn content_tiles(layer: &Layer, canvas: Rect) -> std::collections::HashSet<Rect> {
+    let bounds = super::extents::layer_bounds(layer, canvas);
+    match (&layer.content, layer.surface()) {
+        (LayerContent::Raster(_) | LayerContent::Text(_) | LayerContent::Smart(_), Some(surface))
+            if layer.frame.is_none() && !advanced::shapeless(layer) && surface.default_is_clear() =>
+        {
+            surface.tiles().map(|(c, _)| c.rect()).filter(|tile| !tile.intersect(&bounds).is_empty()).collect()
+        }
+        _ => rect_tiles(bounds),
+    }
 }
 
 fn rect_tiles(rect: Rect) -> std::collections::HashSet<Rect> {

@@ -25,6 +25,7 @@ macro_rules! tl {
     };
 }
 mod agent_panel;
+pub(crate) mod automation_preview;
 mod brush_mode_menu;
 pub mod canvas;
 mod channel_titles;
@@ -605,6 +606,14 @@ pub struct PhotocraftApp {
     /// (`WindowHost::injected_pass`). It makes shortcut- and dialog-triggered commands pass the
     /// same policy as direct control calls.
     pub(crate) automation_input: bool,
+    /// Open dialogs a control request or synthetic input opened or edited: their live previews
+    /// pass the automation policy as confirming them would (`automation_preview`). Each is the
+    /// dialog's id with the host's open serial, so a later opening under the same id is not.
+    pub(crate) automation_dialogs: Vec<(craft::ui::dialog::DialogId, u64)>,
+    /// The open dialogs as they were when this UI pass's synthetic input began, so a preview
+    /// drawn during the pass is judged only for the dialogs that input opened or edited. None
+    /// outside such a pass, or when the input began mid-pass (then every open dialog is judged).
+    pub(crate) automation_pass_dialogs: Option<automation_preview::Snapshot>,
     /// The direct control-command route keeps Actions playback synchronous and dialog-free.
     pub(crate) programmatic_playback: bool,
     /// True while the control channel runs a command through `ui.menu.invoke`: the request came

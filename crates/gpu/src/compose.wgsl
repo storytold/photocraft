@@ -692,7 +692,12 @@ fn exposure_encode(v: f32) -> f32 {
 // Mirrors compose::adjust::levels_float; coefficients are master, R, G, B in LUT row 0.
 fn levels_float(record: i32, v: f32) -> f32 {
     let base = record * 5;
-    let t = (v - lut_at(base)) / max(lut_at(base + 1) - lut_at(base), 0.000001);
+    let range = lut_at(base + 1) - lut_at(base);
+    // An empty or reversed input range is a threshold at the black point (#25750).
+    if (!(range > 0.000001)) {
+        return lut_at(base + 3) + select(0.0, 1.0, v > lut_at(base)) * (lut_at(base + 4) - lut_at(base + 3));
+    }
+    let t = (v - lut_at(base)) / range;
     let mapped = sign(t) * pow(abs(t), 1.0 / lut_at(base + 2));
     return lut_at(base + 3) + mapped * (lut_at(base + 4) - lut_at(base + 3));
 }
@@ -1805,6 +1810,21 @@ fn fs_mfinish(in: VOut) -> @location(0) vec4<f32> {
     if (op.p0.x > 0.5) { v = abs(v - textureLoad(tex_b, p, 0).r); }
     if (op.p0.y > 0.5 && op.p0.y < 1.5) { v = 1.0 - v; }
     if (op.p0.z > 0.5) { v = lut(0, v); }
+    if (op.p1.x > 0.5) {
+        // Inner Glow: integrate the bilinear contoured falloff over a centred unit pixel.
+        // Each axis contributes [1/8, 3/4, 1/8], before the original shape alpha clips it.
+        var area = 36.0 * v;
+        for (var j = -1; j <= 1; j++) {
+            for (var i = -1; i <= 1; i++) {
+                if (i == 0 && j == 0) { continue; }
+                let q = clamp(p + vec2(i, j), vec2(0), chunk.size - vec2(1));
+                var a = textureLoad(tex_a, q, 0).r;
+                if (op.p0.z > 0.5) { a = lut(0, a); }
+                area += select(1.0, 6.0, i == 0 || j == 0) * a;
+            }
+        }
+        v = area * (1.0 / 64.0);
+    }
     if (op.p0.y > 1.5) { v = 1.0 - v; }
     if (op.p0.w > 0.5) { v = v * textureLoad(layer_tex, p, 0).r; }
     return mout(v);

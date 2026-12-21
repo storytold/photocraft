@@ -646,13 +646,16 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             frame.apply(RasterDisplay::painted(label.clone(), size, picture.clone().into_paint())).picture().show_at(ui, body.rect);
         } else if let Some(composite) = &composite {
             let started = crate::gpu_canvas::now_ms();
-            let out = frame.apply(RasterDisplay::new(label.clone(), composite as &dyn RasterSource)).picture().show_at(ui, body.rect);
+            // View › Pixel Art Preview: one document pixel per screen pixel zoomed out, never an average (#9831).
+            let display = RasterDisplay::new(label.clone(), composite as &dyn RasterSource).unfiltered(app.ui.view.pixel_art_preview);
+            let out = frame.apply(display).picture().show_at(ui, body.rect);
             cpu_read = out.read.map(|read| (read, crate::gpu_canvas::now_ms() - started));
             picture_cost(ctx, &mut picture_ms, "cpu display", started);
         }
         if let Some(overlay) = &overlay {
             let started = crate::gpu_canvas::now_ms();
-            let display = RasterDisplay::new(Label::Empty, overlay as &dyn RasterSource).id_salt("pc-channel-view").picture();
+            let display =
+                RasterDisplay::new(Label::Empty, overlay as &dyn RasterSource).id_salt("pc-channel-view").unfiltered(app.ui.view.pixel_art_preview).picture();
             let display = match mapping {
                 Some(frame) => display.mapped(frame, 1),
                 None => display,
@@ -770,7 +773,9 @@ fn pasteboards(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, idx: usiz
     }
     let (shown, revision) = super::display_doc(app, idx);
     let Some(st) = app.session.documents().get(idx) else { return };
-    let uncovered = app.doc_queries.uncovered(&app.session, st, revision, || super::artboard_ui::uncovered(&shown));
+    // A tile that fails to read scans as not opaque, and reads again without moving the revision.
+    let key = crate::scratch_reads::with(revision);
+    let uncovered = app.doc_queries.uncovered(&app.session, st, key, || super::artboard_ui::uncovered(&shown));
     Pasteboard::new(label, &pages).border(border).uncovered(&uncovered).show_at(ui, rect);
 }
 
