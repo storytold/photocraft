@@ -117,7 +117,7 @@ fn pdf_with_popup() -> Vec<u8> {
 /// pixels by the same factor as the positions (canvas height / page height), not kept as points.
 #[test]
 fn a_pdf_popup_keeps_its_size_in_canvas_pixels() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 900, "height": 1200})).unwrap();
     import_notes_from(&mut s, "notes.pdf", &pdf_with_popup(), "").unwrap();
     let n = &s.active().unwrap().doc.notes[0];
@@ -131,7 +131,7 @@ fn a_pdf_popup_keeps_its_size_in_canvas_pixels() {
 /// time (one chrono could not represent) leaves them their own.
 #[test]
 fn pdf_notes_take_the_callers_import_time() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 900, "height": 1200})).unwrap();
     import_notes_from(&mut s, "notes.pdf", &pdf_with_popup(), "D:20261114120000+00'00'").unwrap();
     assert_eq!(s.active().unwrap().doc.notes[0].modified, "D:20261114120000+00'00'");
