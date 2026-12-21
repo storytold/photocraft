@@ -254,6 +254,26 @@ pub fn open_bytes_as_with_options(
     tag_exr_colorspace(s, &decode_name, &mut doc);
     raw_defaults(s, &r.warnings, &mut doc);
     let notice_path = if s.batch_open_notices.is_some() { path.clone() } else { None };
+    // A Targa the sniffer does not recognise, opened as one from a name that is not a
+    // Targa name, decoded only because Open As synthesised a `.tga` decode name. The
+    // source path must not stay attached: Revert would reload by the original name and
+    // refuse the same bytes, and Save would write a Targa over the `.bin`. Like
+    // Photoshop Raw, the document keeps no path, so Save asks where to save.
+    // Same basename-and-stem rule as io's `named_targa`: a bare `tga` or `.tga` names
+    // no file, so it does not count as a Targa name here either.
+    let named_targa = name
+        .rsplit(['/', '\\'])
+        .next()
+        .and_then(|base| base.rsplit_once('.'))
+        .is_some_and(|(stem, ext)| !stem.is_empty() && photocraft_codecs::from_extension(ext) == Some(photocraft_codecs::Format::Tga));
+    let path = if as_ext.is_some_and(|ext| photocraft_codecs::from_extension(ext) == Some(photocraft_codecs::Format::Tga))
+        && !named_targa
+        && photocraft_codecs::detect(bytes).is_none()
+    {
+        None
+    } else {
+        path
+    };
     let path = match template_name(s, name) {
         Some(untitled) => {
             doc.name = untitled;
