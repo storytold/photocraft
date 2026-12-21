@@ -26,5 +26,30 @@ pub(super) fn area(doc: &Document, radius: f32) -> Rect {
     bounds.inflate(halo).intersect(&canvas)
 }
 
+/// Border's window: the selection's own extent plus the band, past the canvas where the
+/// selection itself reaches past it, so the band follows the selection's edge rather than the
+/// canvas edge (the part outside the canvas is kept). `None` where Border keeps [`area`]: a
+/// nonzero default pixel (everything except some tiles), invalid tile coordinates, or a selection
+/// with no content on the canvas.
+pub(super) fn border_area(doc: &Document, radius: f32) -> Option<Rect> {
+    let canvas = doc.bounds();
+    let selection = doc.selection.as_ref()?;
+    if selection.default_pixel().first().is_some_and(|v| *v != 0.0) {
+        return None;
+    }
+    let valid = (i32::MIN / TILE_SIZE)..=(i32::MAX / TILE_SIZE);
+    if selection.tiles().any(|(tile, _)| !valid.contains(&tile.tx) || !valid.contains(&tile.ty)) {
+        return None;
+    }
+    let content = selection.content_bounds();
+    if content.intersect(&canvas).is_empty() {
+        return None;
+    }
+    // Every pixel outside the content is unselected, so the window's edge rows and columns are
+    // empty and the band stays inside the window.
+    let halo = (radius.ceil() as i32).saturating_add(1);
+    Some(content.inflate(halo))
+}
+
 #[cfg(test)]
 mod tests;
