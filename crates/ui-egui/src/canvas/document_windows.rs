@@ -1238,19 +1238,40 @@ fn fit_tab_row(app: &mut PhotocraftApp, ctx: &egui::Context, window: u64, row: f
     let key = egui::Id::unique(("floating document tab row", window));
     // A window not yet fitted has no row in its rect: every floating window starts with one document (Float in Window,
     // a tab torn off, Float All, New Window for Document) and gains a tab only through `join_active_window`.
-    let fitted = ctx.data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0);
+    let (fitted, owed) = ctx.data(|d| d.get_temp::<(f32, f32)>(key)).unwrap_or((0.0, 0.0));
     let grow = row - fitted;
     if !grow.is_finite() || grow.abs() < 0.5 {
         return;
     }
     if let Some((_, rect)) = app.ui.document_windows.floating.iter_mut().find(|(group, _)| group.id == window) {
-        // Never below the window's smallest height, which the OS holds it at: a row taken off a window at that height
-        // leaves the window as it is, and the next row is added to the height it really has.
-        rect.max.y = (rect.max.y + grow).max(rect.min.y + MIN_SIZE.y);
-        ctx.data_mut(|d| d.insert_temp(key, row));
+        let (bottom, owed) = fitted_bottom(rect.min.y, rect.max.y, fitted, owed, row);
+        rect.max.y = bottom;
+        ctx.data_mut(|d| d.insert_temp(key, (row, owed)));
         // The pass that drew the window is over: another places it at its new size without waiting for input.
         ctx.request_repaint();
     }
+}
+
+/// The bottom edge of a window from `top` to `bottom` once its tab row goes from `fitted` to `row`, and the height the
+/// window still owes its row. Never below the window's smallest height, which the OS holds it at: a row taken off a
+/// window at that height leaves the window as it is, and the next row is added to the height it really has. A row that
+/// only changes height (a Large Tabs preview) keeps what the smallest height held back as owed and takes it from its
+/// growth, so the row's way back leaves the window as it was (#26017).
+fn fitted_bottom(top: f32, bottom: f32, fitted: f32, owed: f32, row: f32) -> (f32, f32) {
+    let resized = fitted > 0.0 && row > 0.0;
+    let mut owed = if resized { owed } else { 0.0 };
+    let mut grow = row - fitted;
+    if grow > 0.0 {
+        let repaid = owed.min(grow);
+        owed -= repaid;
+        grow -= repaid;
+    }
+    let wanted = bottom + grow;
+    let placed = wanted.max(top + MIN_SIZE.y);
+    if resized {
+        owed += placed - wanted;
+    }
+    (placed, owed)
 }
 
 /// Keeps the rect the floating window `window` is placed at (`DocumentWindow::first_placed`, the container `container`)
@@ -1628,6 +1649,22 @@ mod tests {
             // A zoom edit inside the window: the window drew `before` last pass.
             assert_eq!(wants_wrap(*preference, before.zoom, before, after), *asks, "row {i}");
         }
+    }
+
+    #[test]
+    fn a_tab_row_resized_at_the_smallest_height_and_back_leaves_the_window_as_it_was() {
+        let (top, bottom) = (100.0, 100.0 + MIN_SIZE.y);
+        // Large tabs off while the window is at its smallest height: the window cannot shrink.
+        let (smaller, owed) = fitted_bottom(top, bottom, 34.0, 0.0, 28.0);
+        assert_eq!(smaller, bottom);
+        // Large tabs back on (Cancel): the window is not taller than before the preview.
+        let (back, owed) = fitted_bottom(top, smaller, 28.0, owed, 34.0);
+        assert_eq!(back, bottom);
+        assert_eq!(owed, 0.0);
+        // A row that appears on such a window still grows it by the whole row.
+        let (gone, owed) = fitted_bottom(top, back, 34.0, owed, 0.0);
+        let (again, _) = fitted_bottom(top, gone, 0.0, owed, 34.0);
+        assert!(again > back);
     }
 }
 
