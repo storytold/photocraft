@@ -154,6 +154,8 @@ pub(crate) fn confirm(app: &mut PhotocraftApp, document: DocId, layer: LayerId, 
         // The picker confirms a step even though SET alone would do nothing. Record it on
         // the same document, without dispatching an edit that could drop a floating selection.
         photocraft_engine::analysis_cmds::compound(&mut app.session, "Modify Color Fill Layer", |_| Ok(())).map_err(|e| e.to_string())?;
+        // Refresh the History panel even when neither the document revision nor Recent Colors changes.
+        app.commands_run += 1;
         return Ok(json!({"layer": layer.0, "unchanged": true}));
     }
     let mut params = json!({"layer": layer.0, "document": document.0, "color": rgb_hex(picked.color)});

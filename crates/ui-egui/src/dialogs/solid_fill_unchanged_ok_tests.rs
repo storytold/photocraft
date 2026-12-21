@@ -47,6 +47,23 @@ fn unchanged_ok_records_one_step_and_keeps_the_exact_fill_through_undo_and_redo(
 }
 
 #[test]
+fn a_second_unchanged_ok_refreshes_the_history_panel() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.run("layer.newFillLayer.solidColor", json!({"color": "#336699"})).unwrap();
+    // The first OK can refresh the panel just by adding the colour to Recently Used Colors.
+    let dialog = open(&mut app).unwrap();
+    testing::confirm(&mut app, dialog).unwrap();
+
+    let dialog = open(&mut app).unwrap();
+    let steps = app.session.active().unwrap().history.past_len();
+    let before = crate::panels::region_versions::panel(&app, "history");
+    testing::confirm(&mut app, dialog).unwrap();
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1);
+    assert_ne!(crate::panels::region_versions::panel(&app, "history"), before);
+}
+
+#[test]
 fn a_denied_automated_confirmation_cannot_record_history() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
