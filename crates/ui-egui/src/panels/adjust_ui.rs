@@ -14,6 +14,8 @@ use craft::host::{PickRequest, Picked};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
 use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer};
 use craft::ui::pickers::Select;
+use craft::ui::sections::GroupBox;
+use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{Adjustment, LayerId};
 use serde_json::{Value, json};
 
@@ -60,6 +62,7 @@ fn preview_id(choice: &LutChoice) -> Option<&str> {
 /// Runs `params` on the layer and ends the preview. Errors (an unreadable LUT file) land in the status bar.
 fn set_adjustment(app: &mut PhotocraftApp, layer: LayerId, mut params: Value) {
     params["layer"] = json!(layer.0);
+    params["coalesce"] = json!(crate::adjust_editors::layer_key(app, layer, "colorLookup"));
     if let Err(e) = app.run("layer.setAdjustment", params) {
         app.ui.status = e;
         app.ui.status_error = true;
@@ -99,14 +102,14 @@ impl Lookup {
 }
 
 /// A profile radio and dropdown, shared between the Image Adjustments dialog and Properties.
-pub(crate) fn profile_controls(ui: &mut egui::Ui, kind: Lookup, selected: Option<&str>) -> bool {
+pub(crate) fn profile_controls(ui: &mut egui::Ui, kind: Lookup, selected: Option<&str>, enabled: bool) -> bool {
     let (label, name, load) = match kind {
         Lookup::Abstract => (tl!("Abstract"), tl!("Abstract Profile"), tl!("Load Abstract Profile…")),
         _ => (tl!("Device Link"), tl!("Device Link Profile"), tl!("Load DeviceLink Profile…")),
     };
-    Radio::new(kind).label(label).show(ui);
+    ui.add_enabled_ui(enabled, |ui| Radio::new(kind).label(label).show(ui));
     let entries = [Entry::new(1u8, load), Entry::new(2u8, tl!("Other")).enabled(false)];
-    Select::new(name, Bind::given(0u8), &entries).unlisted_label(selected.unwrap_or(load).to_owned()).show(ui).events.committed().is_some()
+    ui.add_enabled_ui(enabled, |ui| Select::new(name, Bind::given(0u8), &entries).unlisted_label(selected.unwrap_or(load).to_owned()).show(ui)).inner.events.committed().is_some()
 }
 
 pub(crate) fn profile_request() -> PickRequest {
@@ -172,15 +175,20 @@ fn ask_profile(app: &mut PhotocraftApp, layer: LayerId, kind: Lookup) {
     }
 }
 
-/// A Data Order or Table Order radio pair over the kept `.cube`'s order, `bgr` being the BGR choice.
+/// A Data Order or Table Order radio pair over the kept `.cube`'s order, `bgr` being the BGR choice, in a group box
+/// captioned `label` as the reference application has it (#25618).
 fn order_pair(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, key: &str, label: &'static str, bgr: bool) {
-    let pair = RadioGroup::new(label, Bind::given(bgr)).show(ui, |ui, _| {
-        ui.horizontal(|ui| {
-            Radio::new(false).label(tl!("RGB")).show(ui);
-            Radio::new(true).label(tl!("BGR")).show(ui);
+    let mut committed = None;
+    GroupBox::new(label, None).fill(false).show(ui, |ui, _| {
+        let pair = RadioGroup::new(label, Bind::given(bgr)).show(ui, |ui, _| {
+            ui.horizontal(|ui| {
+                Radio::new(false).label(tl!("RGB")).description(label).show(ui);
+                Radio::new(true).label(tl!("BGR")).description(label).show(ui);
+            });
         });
+        committed = pair.output.events.committed().copied();
     });
-    if let Some(bgr) = pair.output.events.committed().copied() {
+    if let Some(bgr) = committed {
         set_adjustment(app, id, json!({ key: if bgr { "bgr" } else { "rgb" } }));
     }
 }
@@ -190,12 +198,18 @@ fn order_pair(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, key: &str
 /// is the LUT. There is no interpolation choice: a new layer interpolates tetrahedrally, as the dialog does (#18364);
 /// an agent can still set `interpolation` through `layer.setAdjustment`.
 pub fn color_lookup_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: &Adjustment) {
-    let Adjustment::ColorLookup { dither, source, name, .. } = adj else { return };
+    let Adjustment::ColorLookup { dither, source, lut, name, .. } = adj else { return };
     let selected = match source.as_ref().map(|source| source.format) {
         Some(photocraft_doc::adjust::LutFormat::AbstractProfile) => Lookup::Abstract,
         Some(photocraft_doc::adjust::LutFormat::DeviceLinkProfile) => Lookup::DeviceLink,
         _ => Lookup::Lut,
     };
+    // A 3D LUT is an RGB table: 8-bit CMYK and Lab documents grey its row, and 8-bit Lab greys Device Link too (#25617);
+    // the other depths are not measured and keep today's rows.
+    let (mode, depth) = app.session.active().map_or((None, None), |d| (Some(d.doc.mode), Some(d.doc.depth)));
+    let measured = depth == Some(SampleType::U8);
+    let lut_row = !(measured && matches!(mode, Some(ColorMode::Cmyk | ColorMode::Lab)));
+    let device_link_row = !(measured && mode == Some(ColorMode::Lab));
     let mut shown = choice_of(adj);
     if let Some((layer, params)) = &app.live_adjust
         && *layer == id
@@ -208,15 +222,23 @@ pub fn color_lookup_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: Layer
     let mut asked = None;
     let rows = RadioGroup::new(tl!("Lookup"), Bind::given(selected)).show(ui, |ui, _| {
         egui::Grid::new(("colorLookupRows", id.0)).num_columns(2).show(ui, |ui| {
-            Radio::new(Lookup::Lut).label(tl!("3DLUT File")).show(ui);
-            let mut picker = LutPicker::new(Bind::given(shown.clone()));
-            if let Some(folder) = &folder {
-                picker = picker.folder(folder.clone());
+            ui.add_enabled_ui(lut_row, |ui| Radio::new(Lookup::Lut).label(tl!("3DLUT File")).show(ui));
+            if lut_row || lut.is_none() {
+                // A new layer's face reads Load 3D LUT..., with no separate None entry (#25618).
+                let mut picker = LutPicker::new(Bind::given(shown.clone())).load_prompt();
+                if let Some(folder) = &folder {
+                    picker = picker.folder(folder.clone());
+                }
+                picked = Some(ui.add_enabled_ui(lut_row, |ui| picker.show(ui)).inner);
+            } else {
+                // The layer keeps its LUT for a later conversion to RGB; the greyed face reads Other.
+                let other = [Entry::new(true, tl!("Other"))];
+                ui.add_enabled_ui(false, |ui| Select::new(tl!("3DLUT File"), Bind::given(true), &other).show(ui));
             }
-            picked = Some(picker.show(ui));
             ui.end_row();
             for kind in [Lookup::Abstract, Lookup::DeviceLink] {
-                if profile_controls(ui, kind, (selected == kind).then_some(name.as_str())) {
+                let on = kind == Lookup::Abstract || device_link_row;
+                if profile_controls(ui, kind, (selected == kind).then_some(name.as_str()), on) {
                     asked = Some(kind);
                 }
                 ui.end_row();
@@ -313,6 +335,38 @@ mod lookup_picker_tests {
         assert_eq!(params_of(&pick), Some(json!({"file": path.to_str().unwrap()})));
         set_adjustment(&mut app, layer, params_of(&pick).unwrap());
         assert_eq!(choice_of(&adjustment(&app, layer)), LutChoice::loaded("film.cube", 2));
+    }
+
+    #[test]
+    fn lookup_edits_and_reset_undo_together_until_the_target_changes() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let layer = color_lookup_layer(&mut app);
+        let other = app.session.active().unwrap().doc.layers[0].id;
+        app.run("layer.setAdjustment", json!({"layer": layer.0, "data": CUBE, "fileName": "start.cube", "dither": false})).unwrap();
+        let original = adjustment(&app, layer);
+        let steps = |app: &PhotocraftApp| app.session.active().unwrap().history.past_len();
+        let before = steps(&app);
+        set_adjustment(&mut app, layer, json!({"dataOrder": "bgr"}));
+        set_adjustment(&mut app, layer, json!({"tableOrder": "rgb"}));
+        set_adjustment(&mut app, layer, json!({"dither": true}));
+        set_adjustment(&mut app, layer, json!({"lut": "warm"}));
+        let current = adjustment(&app, layer);
+        assert_eq!(choice_of(&current), LutChoice::Builtin("warm"));
+        let reset = crate::adjust_editors::layer_reset(&mut app, layer, &current);
+        app.run("layer.setAdjustment", reset).unwrap();
+        let cleared = adjustment(&app, layer);
+        assert_eq!(choice_of(&cleared), LutChoice::None);
+        assert_eq!(steps(&app), before + 1);
+
+        for id in [other, layer] {
+            app.run("layer.select", json!({"layer": id.0})).unwrap();
+        }
+        set_adjustment(&mut app, layer, json!({"dither": false}));
+        assert_eq!(steps(&app), before + 2);
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(adjustment(&app, layer), cleared);
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(adjustment(&app, layer), original);
     }
 
     #[test]

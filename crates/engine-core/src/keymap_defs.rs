@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use craft::keymap::{Binding, CommandDef, CommandKind, CommandRef, Keymap, Overrides, Platform, Scope, Scopes, reserved};
 
+use crate::prefs::taskspaces::{TASKSPACE_KEYS, TASKSPACES, TaskspaceKind};
 use crate::prefs::{BindKind, Preferences, bindable_items, default_alternates, normalize_shortcut};
 use crate::shortcut_sets::ShortcutSet;
 
@@ -34,8 +35,11 @@ impl Defaults {
 
 /// The default keys of every bindable id.
 fn defaults() -> HashMap<&'static str, Defaults> {
+    let workspaces = TASKSPACE_KEYS.iter().map(|k| (k.id, k.defaults.first().copied()));
     bindable_items()
-        .map(|(id, _, _, default, _)| {
+        .map(|(id, _, _, default, _)| (id, default))
+        .chain(workspaces)
+        .map(|(id, default)| {
             let main = default.and_then(normalize_shortcut);
             let alternates = alternates_without(&main, default_alternates(id).filter_map(normalize_shortcut));
             (id, Defaults { main, alternates })
@@ -87,6 +91,35 @@ pub fn command_defs() -> Vec<CommandDef> {
             def
         })
         .collect()
+}
+
+/// The keys used inside the workspaces ([`TASKSPACE_KEYS`], #25170), each in its workspace's scope and filed under
+/// the workspace's name and its group (Tools, Properties and Tool Options). They are not in [`command_defs`]: the
+/// runtime holds them as the workspaces' own command sets, and the Keyboard Shortcuts dialog adds these rows to list
+/// and edit them. Its keymap needs [`taskspace_scopes`] to know the scopes.
+pub fn taskspace_defs() -> Vec<CommandDef> {
+    let defaults = defaults();
+    TASKSPACE_KEYS
+        .iter()
+        .filter_map(|k| {
+            let name = crate::prefs::taskspaces::taskspace_name(k.scope)?;
+            let mut def = CommandDef::new(CommandRef::new(k.id), k.label, Scope::new(k.scope)?).with_path(vec![name.into(), k.section.into(), k.label.into()]);
+            def = match k.kind {
+                TaskspaceKind::Tool(group) => def.with_kind(CommandKind::Tool { group: group.map(str::to_owned) }),
+                TaskspaceKind::Hold => def.with_kind(CommandKind::Momentary),
+                TaskspaceKind::Command => def,
+            };
+            for key in defaults.get(k.id).map(Defaults::keys).unwrap_or_default().iter().filter_map(|key| parse_binding(key)) {
+                def = def.with_default(key);
+            }
+            Some(def)
+        })
+        .collect()
+}
+
+/// `scopes` with each workspace's scope, named after the workspace.
+pub fn taskspace_scopes(scopes: Scopes) -> Scopes {
+    TASKSPACES.iter().fold(scopes, |scopes, (scope, name)| scopes.with_labelled_panel(scope, name))
 }
 
 /// The keymap of `prefs` on `platform`: [`command_defs`] with the system's reserved chords and the
