@@ -134,7 +134,9 @@ fn properties_open_id() -> egui::Id {
 /// Shows the bar under the canvas inside `area` (the canvas body's rect) while a layer mask is targeted; whether it
 /// showed.
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
-    let Some(t) = target(app) else {
+    // Shift+Tab hides the dock in this pass: the stored shell state lags a pass behind (#20092).
+    let hidden = crate::view_cmds::chrome_hiding_in(app, ui);
+    let Some(t) = target(app).filter(|_| !hidden) else {
         // A popover open when the bar went stays closed when it comes back.
         ui.ctx().data_mut(|data| data.remove::<(u64, u64)>(properties_open_id()));
         return false;

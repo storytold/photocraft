@@ -60,7 +60,7 @@ use open_as_smart_object::open_as_smart_object;
 pub use paths::destination_identity;
 use paths::is_file;
 pub use paths::join;
-pub(crate) use paths::openable_name;
+pub use paths::openable_name;
 pub use paths::sanitize;
 pub use paths::stem;
 pub use paths::{
@@ -444,7 +444,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Load Files into Stack…",
             &["File", "Scripts"],
             None,
-            r##"{"paths":[str]|folder,"align":bool=false (Auto-Align Layers on them first),"createSmartObject":bool=false} → new document with one layer per file (inside one smart object with createSmartObject)"##,
+            r##"{"paths":[str]|folder,"align":bool=false (Auto-Align Layers on them first),"createSmartObject":bool=false} → new document with one layer per file (inside one smart object with createSmartObject). Photographic metadata comes from the bottom layer's source file"##,
             native,
             load_files_into_stack
         ),

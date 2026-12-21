@@ -309,6 +309,22 @@ fn v1_v2_brushes_become_presets() {
     }
 }
 
+/// A legacy spacing above 1000 % imports at the 1000 % maximum, so the preset stays usable (#26499).
+#[test]
+fn v1_v2_spacing_is_clamped_to_its_range() {
+    let tip = LegacyTip::Computed { diameter: 13, hardness: 50, angle: 0, roundness: 100 };
+    let brushes = vec![
+        LegacyBrush { name: "Wide".into(), spacing: 1500, anti_alias: true, tip: tip.clone() },
+        LegacyBrush { name: "Max".into(), spacing: u16::MAX, anti_alias: true, tip },
+    ];
+    for version in [1, 2] {
+        let imp = read_abr(&write_v12(version, &brushes, true).unwrap(), "Old").unwrap();
+        assert_eq!(imp.presets.len(), 2);
+        // Clamped to the 1000 % maximum, not reset to a default.
+        assert!(imp.presets.iter().all(|p| p.brush.spacing == 10.0), "{:?}", imp.presets.iter().map(|p| p.brush.spacing).collect::<Vec<_>>());
+    }
+}
+
 #[test]
 fn v6_without_settings_lists_tips() {
     let bytes = write_v6(1, &[sample("$a", 8, 8, 8), sample("$b", 3, 9, 16)], &[], &[], true).unwrap();

@@ -226,6 +226,9 @@ mod mask_properties_tests;
 mod color_lookup_layer_props_tests;
 
 #[cfg(test)]
+mod color_lookup_layer_order_captions_tests;
+
+#[cfg(test)]
 mod properties_transform_session_edit_tests;
 
 #[cfg(test)]

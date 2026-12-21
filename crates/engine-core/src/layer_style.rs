@@ -1147,8 +1147,30 @@ pub(crate) const RECORDED_SET: &str = "_atnLayerEffectsSet";
 /// automation mistake can't ask for an unbounded document change.
 const MAX_EFFECTS: usize = 256;
 
-/// The most strokes `add` puts on one layer: the Layer Style dialog's limit (#15140).
-pub(crate) const MAX_STROKES: usize = 10;
+/// The most Strokes (#15140) or Drop Shadows (#14891, #26504) `add` puts on one layer: the Layer Style dialog's limit.
+/// The other kinds that stack have none there.
+pub(crate) const MAX_INSTANCES: usize = 10;
+
+/// Why `e` can't be added beside `items`: its kind is one the dialog stops at [`MAX_INSTANCES`], and `items` has that
+/// many. A layer that already holds more (from a file or a script) keeps them; only adding stops.
+pub(crate) fn instance_limit(items: &[Effect], e: &Effect) -> Option<String> {
+    let kind = match e {
+        Effect::Stroke(_) => "strokes",
+        Effect::DropShadow(_) => "drop shadows",
+        _ => return None,
+    };
+    let count = items.iter().filter(|x| std::mem::discriminant(*x) == std::mem::discriminant(e)).count();
+    (count >= MAX_INSTANCES).then(|| format!("a layer takes at most {MAX_INSTANCES} {kind}"))
+}
+
+/// A user style edit supersedes preserved Photoshop style payloads. Keep unrelated layer blocks.
+fn discard_preserved_style_blocks(layer: &mut photocraft_doc::Layer) {
+    let is_group = layer.is_group();
+    if !is_group {
+        layer.effects.psd_raw = None;
+    }
+    layer.psd_blocks.retain(|(key, _)| key != b"lrFX" && (is_group || key != b"lmfx"));
+}
 
 /// Applies blending options, effects, and shared light changes in one history step.
 /// Each entry builds an effect from `params`, or edits the snapshot it carried
@@ -1159,6 +1181,7 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.layerStyle.replace";
     crate::commands::check_f32_values(CMD, p)?;
     let id = crate::commands::layer_param(s, p)?;
+    check_not_lock_all(s, id)?;
     let entries = p.get("effects").and_then(Value::as_array).ok_or_else(|| bad(CMD, "need `effects`: [{kind, params, fx?}]"))?;
     if entries.len() > MAX_EFFECTS {
         return Err(bad(CMD, format!("at most {MAX_EFFECTS} effects")));
@@ -1293,6 +1316,9 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
         // stack is stored in Photoshop's canonical kind order whatever the draft held (drop shadow
         // last), which also puts an older file's list back in order on the first style edit.
         photocraft_doc::sort_effects_canonical(&mut items);
+        if !l.is_group() && !l.effects.items.is_empty() && items.is_empty() {
+            discard_preserved_style_blocks(l);
+        }
         l.effects.items = items;
         if let Some(visible) = visible {
             l.effects.enabled = visible;
@@ -1316,6 +1342,7 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     let label = format!("Layer Style: {}", fx.label());
     let add = b(p, "add", false);
     let id = crate::commands::layer_param(s, p)?;
+    check_not_lock_all(s, id)?;
     s.edit(&label, |doc, _| {
         if let Some(pat) = &pattern {
             crate::pattern_cmds::ensure_in_doc(doc, pat);
@@ -1329,10 +1356,9 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         match l.effects.items.iter_mut().find(|e| same_kind(e, &fx)) {
             Some(slot) if !add => *slot = fx,
             _ => {
-                // A new stroke stops at ten, as the dialog's "+" does (#15140). A layer that
-                // already holds more (from a file or a script) keeps them; editing one still works.
-                if matches!(fx, Effect::Stroke(_)) && l.effects.items.iter().filter(|e| matches!(e, Effect::Stroke(_))).count() >= MAX_STROKES {
-                    return Err(bad(&format!("layer.layerStyle.{kind}"), format!("a layer takes at most {MAX_STROKES} strokes")));
+                // A new stroke or drop shadow stops at ten, as the dialog's "+" does; editing one still works.
+                if let Some(why) = instance_limit(&l.effects.items, &fx) {
+                    return Err(bad(&format!("layer.layerStyle.{kind}"), why));
                 }
                 l.effects.items.push(fx);
             }
@@ -1391,6 +1417,29 @@ fn has_layer(s: &Session) -> std::result::Result<(), String> {
     d.active_layer.filter(|id| d.doc.layer(*id).is_some()).map(|_| ()).ok_or_else(|| "no active layer".into())
 }
 
+/// The effect entries of Layer › Layer Style and `layer.layerStyle.replace`: an active layer without
+/// Lock All of its own (#25704). The partial locks (transparency, pixels, position) still take an
+/// effect, and a Lock All inherited from a group keeps today's behaviour (not measured).
+fn has_unlocked_layer(s: &Session) -> std::result::Result<(), String> {
+    has_layer(s)?;
+    let d = s.active().ok_or("no document open")?;
+    match d.active_layer.and_then(|id| d.doc.layer(id)) {
+        Some(l) if l.locks.all => Err(locked_message(l)),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses an effect edit of the layer `id` when that layer has Lock All on (#25704).
+fn check_not_lock_all(s: &Session, id: photocraft_doc::LayerId) -> Result<()> {
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if l.locks.all { Err(EngineError::Other(locked_message(l))) } else { Ok(()) }
+}
+
+fn locked_message(l: &photocraft_doc::Layer) -> String {
+    format!("Could not complete your request because the layer \"{}\" is locked", l.name)
+}
+
 macro_rules! style_cmd {
     ($kind:literal, $label:literal, $params:literal) => {
         CommandSpec {
@@ -1399,7 +1448,7 @@ macro_rules! style_cmd {
             menu: &["Layer", "Layer Style"],
             shortcut: None,
             params: $params,
-            enabled: has_layer,
+            enabled: has_unlocked_layer,
             run: |s, p| set_effect(s, p, $kind),
             journal: true,
         }
@@ -1417,7 +1466,7 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "innerShadow",
             "Inner Shadow…",
-            r##"{"color":"#rrggbb","opacity":0..100=75,"blend":str,"angle":-360..360 (clamped, then wrapped into -180..180: 400 -> 0; the shared light angle of layer.layerStyle.globalLight only wraps: 400 -> 40),"distance":0..30000,"choke":0..100,"size":0..250,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"color":"#rrggbb","opacity":0..100=75,"blend":str,"angle":-360..360 (clamped, then wrapped into -180..180: 400 -> 0; the shared light angle of layer.layerStyle.globalLight only wraps: 400 -> 40),"distance":0..30000,"choke":0..100,"size":0..250,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
         ),
         style_cmd!(
             "outerGlow",
@@ -1432,7 +1481,7 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "stroke",
             "Stroke…",
-            r##"{"size":px=1,"position":"inside|outside|center","fillType":"color|gradient|pattern"? (the stroke's paint; without it from/stops build a gradient and color a solid colour. This command builds the stroke anew, so a key left out takes its default; layer.layerStyle.replace with the stroke's fx edits its paint in place),"color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","stops":[[0..1,"#rrggbb"],.]?,"opacityStops":[[0..1,0..100],.]?,"method":"classic|perceptual|linear|smooth|custom"?,"smoothness":0..100=100,"style":"linear|radial|angle|reflected|diamond|shapeburst","angle":deg,"scale":10..150=100,"reverse":bool,"offset":[x,y]?,"align":bool=true,"dither":bool=false,"pattern":id|name? (pattern fill; when none, the Patterns panel's selected pattern, else the first library pattern),"patternScale":1..1000=100,"link":bool=true,"phaseX":px,"phaseY":px,"opacity":0..100,"blend":str,"overprint":bool,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"size":px=1,"position":"inside|outside|center","fillType":"color|gradient|pattern"? (the stroke's paint; without it from/stops build a gradient and color a solid colour. This command builds the stroke anew, so a key left out takes its default; layer.layerStyle.replace with the stroke's fx edits its paint in place),"color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","stops":[[0..1,"#rrggbb"],.]?,"opacityStops":[[0..1,0..100],.]?,"method":"classic|perceptual|linear|smooth|custom"?,"smoothness":0..100=100,"style":"linear|radial|angle|reflected|diamond|shapeburst","angle":deg,"scale":10..150=100,"reverse":bool,"offset":[x,y]?,"align":bool=true,"dither":bool=false,"pattern":id|name? (pattern fill; when none, the Patterns panel's selected pattern, else the first library pattern),"patternScale":1..1000=100,"link":bool=true,"phaseX":px,"phaseY":px,"opacity":0..100,"blend":str,"overprint":bool,"add":bool}"##
         ),
         style_cmd!(
             "colorOverlay",
@@ -1465,7 +1514,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: r##"{"layer":id,"blendingOptions":{…layer.layerStyle.blendingOptions params…}?,"globalLight":{"angle":deg?,"altitude":deg?}?,"effects":[{"kind":"dropShadow|innerShadow|outerGlow|innerGlow|stroke|colorOverlay|gradientOverlay|patternOverlay|satin|bevelEmboss","params":{…layer.layerStyle.<kind> params…},"fx":<effect snapshot carried through the Layer Style dialog, optional>}],"effectsVisible":bool? (the list's master switch, the Layers panel's "Effects" eye, as a recorded Set of the layer's effects sets it; absent: the layer's switch is kept)} (replaces the layer's whole effect list and applies optional blending and light settings in one history state; an entry with `fx` edits that effect with the params present, one without builds from params)"##,
-            enabled: has_layer,
+            enabled: has_unlocked_layer,
             run: replace_effects,
             journal: true,
         },
@@ -1500,13 +1549,16 @@ pub fn specs() -> Vec<CommandSpec> {
                 if let Some(effect) = p.get("effect").filter(|v| !v.is_null()) {
                     return delete_effect(s, p, effect);
                 }
-                let ids = crate::extra_cmds::style_targets(s, p, |l| !l.effects.items.is_empty())?;
+                let ids = crate::extra_cmds::style_targets(s, p, |l| {
+                    !l.effects.items.is_empty()
+                        || (!l.is_group() && (l.effects.psd_raw.is_some() || l.psd_blocks.iter().any(|(key, _)| matches!(key, b"lrFX" | b"lmfx"))))
+                })?;
                 s.edit("Clear Layer Style", |doc, _| {
                     for id in ids {
                         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
                         l.effects = photocraft_doc::Effects { enabled: true, ..Default::default() };
                         // A legacy block kept beside the modern style would bring a cleared bevel back on export.
-                        l.psd_blocks.retain(|(key, _)| key != b"lrFX");
+                        discard_preserved_style_blocks(l);
                     }
                     Ok(())
                 })?;
@@ -1535,8 +1587,12 @@ fn delete_effect(s: &mut Session, p: &Value, effect: &Value) -> Result<Value> {
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         if index < l.effects.items.len() {
             l.effects.items.remove(index);
-            // The legacy block kept beside the modern style would bring the deleted effect back on export.
-            l.psd_blocks.retain(|(key, _)| key != b"lrFX");
+            if l.effects.items.is_empty() {
+                discard_preserved_style_blocks(l);
+            } else {
+                // This legacy block still describes the style before the deletion.
+                l.psd_blocks.retain(|(key, _)| key != b"lrFX");
+            }
         }
         Ok(())
     })?;
@@ -1579,6 +1635,9 @@ mod drop_shadow_defaults_tests;
 
 #[cfg(test)]
 mod bevel_factory_defaults_tests;
+
+#[cfg(test)]
+mod lock_all_tests;
 
 fn exact_stops(p: &Value) -> Option<Vec<(f32, Color)>> {
     p.get("stops")?

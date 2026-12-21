@@ -255,7 +255,6 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::dialogs::rasterize_prompt::Rasterize, &[("rasterize", "proceed"), ("smartObject", "alternate"), CANCEL]),
     prompt!(crate::dialogs::preset_group_prompt::PresetClash, &[("new", "proceed"), ("replace", "alternate"), CANCEL]),
     prompt!(crate::dialogs::live_shape_prompt::LiveShapeAsk, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
-    prompt!(crate::dialogs::subject_model_prompt::SubjectModelAsk, &[("builtIn", "proceed"), ("download", "alternate"), CANCEL]),
     prompt!(crate::dialogs::assign_profile_layers_alert::AssignProfileAsk, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::convert_layers_filters_prompt::ConvertLayersFilters, &[("yes", "proceed"), ("no", "alternate")]),
     prompt!(crate::dialogs::delete_group_alert::PendingGroupDelete, &[("groupAndContents", "proceed"), ("groupOnly", "alternate"), CANCEL]),
@@ -357,6 +356,14 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
         let paths = fields.get(sources::FILES).cloned().unwrap_or_else(|| json!([]));
         let align = fields.get(sources::ALIGN).cloned().unwrap_or(Value::Bool(true));
         return Some((sources::COMMAND.to_owned(), json!({"paths": paths, "useOpenDocuments": false, "align": align})));
+    }
+    // An adjustment layer's New Layer step is judged as the command its OK runs, with the values it gives it.
+    if host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some() && key.starts_with(crate::dialogs::new_layer_ui::STEP_PREFIX) {
+        // The values it runs with: opacity as a fraction, the mode normalized, the name trimmed.
+        let fields = fields_of(app, id);
+        let values = serde_json::from_value::<craft::ui::patterns::form_dialogs::DialogFields>(fields.clone())
+            .map_or(fields, |f| crate::dialogs::new_layer_ui::params(&f));
+        return crate::dialogs::new_layer_ui::step_command(&key, values);
     }
     (host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some() && crate::menus::is_live(&key)).then(|| {
         let params = crate::dialogs::filter_dialog::with_exr_parts_source(app, &key, fields_of(app, id));
@@ -482,6 +489,21 @@ fn set(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value) ->
         crate::dialogs::take_results(app, ctx);
         return ok(Value::Null);
     }
+    // Layer Style's `selected`, `p:blendingOptions` and `p:<effect id>` edit its draft beside the framework's fields (#26501).
+    if let Some(result) = crate::layer_style::control_fields::set(app, id, field, &value) {
+        if let Err(e) = result {
+            return err(e);
+        }
+        crate::dialogs::take_results(app, ctx);
+        return ok(Value::Null);
+    }
+    // Preferences takes no value `prefs.set` would refuse: its OK could not save it (#26500).
+    if field == "values"
+        && key_of(app, id).as_deref() == Some("preferences")
+        && let Err(e) = crate::prefs_ui::check_values(app, &value)
+    {
+        return err(e);
+    }
     for (field, value) in map_request(app, id, field, value) {
         if let Err(e) = app.framework.dialogs.set_json_field(ctx, id, &field, value) {
             return err(e);
@@ -513,6 +535,17 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
         && let Err(error) = authorize(&command, &params)
     {
         return super::control_error(error);
+    }
+    // Preferences writes its changes as Apply does before it closes, so a change the engine refuses is the reply's error
+    // and the window stays open with it, instead of an OK that saved nothing (#26500). A window with a dialog open over
+    // it cannot close, so it writes nothing either.
+    if key_of(app, id).as_deref() == Some("preferences") {
+        if host(app).open_dialogs().iter().any(|d| d.parent == Some(id)) {
+            return err("confirm or cancel the dialog open over Preferences first");
+        }
+        if let Err(e) = crate::prefs_ui::apply_window(app) {
+            return err(e);
+        }
     }
     // The unsaved-changes prompt answers with what is left to answer: whether another prompt or a file dialog is open.
     let unsaved = is_unsaved(app, id);

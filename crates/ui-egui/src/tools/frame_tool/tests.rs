@@ -422,7 +422,7 @@ fn a_custom_frame_takes_the_chosen_shape_of_a_shared_name() {
         app.run("edit.defineCustomShape", json!({"name": "TriS"})).unwrap();
     }
     let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
-    let keys = crate::panels::preset_browser::shape_keys(&groups).pop().unwrap();
+    let keys = crate::panels::preset_browser::shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session)).pop().unwrap();
     app.ui.frame_tool.shape = "custom".into();
     for (key, knots) in keys.into_iter().zip([3, 4]) {
         app.ui.presets_ui.custom_shape = key;

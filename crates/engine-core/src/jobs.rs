@@ -1207,11 +1207,6 @@ pub struct PendingPsdPreflight {
 }
 
 impl Session {
-    /// Whether a background job of `command` is running (a second one must not start beside it).
-    pub(crate) fn job_running(&self, command: &str) -> bool {
-        self.jobs.running.iter().any(|job| job.command == command)
-    }
-
     /// A recording mode change must not reclassify an in-flight stroke from this take.
     pub(crate) fn tool_stroke_job_running(&self) -> bool {
         self.jobs.running.iter().any(|job| job.started_in_take == Some(self.recording.take) && crate::actions_record::tool_stroke(&job.command))
@@ -2052,10 +2047,15 @@ impl Session {
             }
         }
         let mut params = params;
-        if id == "image.adjustments.gradientMap" {
+        if id == "image.adjustments.gradientMap" || id == "layer.newAdjustmentLayer.gradientMap" {
             // Capture once for both execution and its journal entry, including jobs that finish later.
             use crate::adjust_params::{gradient_map_default_source, gradient_map_swatches, supply_gradient_map_source};
-            supply_gradient_map_source(&mut params, || gradient_map_default_source(gradient_map_swatches(&self.tools)));
+            let pixel_gradient_layer = id == "layer.newAdjustmentLayer.gradientMap"
+                && self.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Rgb && st.doc.depth == photocraft_doc::SampleType::U8)
+                && !self.tools.mask_targeted;
+            if id == "image.adjustments.gradientMap" || pixel_gradient_layer {
+                supply_gradient_map_source(&mut params, || gradient_map_default_source(gradient_map_swatches(&self.tools)));
+            }
         }
         // Pixel commands follow the Channels panel target unless the caller names one.
         let run_params = self.admit(id, spec, &params)?;

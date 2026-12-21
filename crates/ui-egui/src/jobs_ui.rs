@@ -212,15 +212,15 @@ pub struct JobsUi {
     pub focus: Option<JobId>,
     /// The job the latest [`run`] started (the control channel waits on it).
     pub(crate) last_started: Option<JobId>,
-    /// The command waiting for the subject model's download.
-    pub(crate) subject_model_pending: Option<crate::subject_model_prompt::Pending>,
-    /// What the Select Subject job started from an options bar says when it finds nothing.
-    pub(crate) subject_empty: Option<(JobId, String)>,
     /// The file being placed in the background, if any. One at a time: files dropped meanwhile
     /// wait in the app's drop queue.
     pub place: Option<PlaceJob>,
     /// Content-Aware Fill settings waiting for their background fill: remembered when it is applied (#14254).
     pub(crate) caf_settings: Vec<(JobId, Value)>,
+    /// Interactive Batch output folders awaiting the jobs that were given those destinations.
+    pub(crate) batch_folder_jobs: Vec<(JobId, craft::ui::patterns::form_dialogs::FieldValue)>,
+    /// Opened Files can pause for an error decision without creating a worker job.
+    pub(crate) opened_batch_folder: Option<craft::ui::patterns::form_dialogs::FieldValue>,
 }
 
 /// A fresh identity for one failed file. Kept with the window's open bookkeeping, not persisted.
@@ -778,6 +778,14 @@ fn stopped_with_report(e: &JobEvent) -> bool {
 /// command-specific open, save, transform and recovery paths.
 fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     let cancelled_batch = stopped_with_report(&e);
+    if let Some(index) = app.jobs.batch_folder_jobs.iter().position(|(id, _)| *id == e.id) {
+        let (_, output) = app.jobs.batch_folder_jobs.remove(index);
+        if let JobOutcome::Done(ref reply) = e.outcome
+            && crate::filter_dialog::batch_output_completed(reply)
+        {
+            crate::filter_dialog::restore_batch_output(ctx, Some(output));
+        }
+    }
     // Preferences ▸ General ▸ Beep When Done (off by default): a finished operation beeps, like
     // the reference application's cue. Cancelling is the user's own action and stays silent.
     if matches!(e.outcome, JobOutcome::Done(_))
@@ -807,9 +815,6 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     }
     // A Free Transform commit's session ends with its job (then reported like any job).
     crate::transform_tool::on_job_event(app, &e);
-    if crate::subject_model_prompt::on_job_event(app, &e) {
-        return;
-    }
     // A Vanishing Point commit's session comes back when its job fails or is cancelled.
     crate::vp_ui::on_job_event(app, &e);
     crate::caf_ui::on_job_event(app, &e);
@@ -920,14 +925,6 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             app.ui.status = e.label;
             app.ui.status_error = false;
             crate::dialogs::batch_result(app, result);
-        }
-        // On the model, Select Subject is a job: its empty result arrives only now (the built-in
-        // method's is reported where the command ran).
-        JobOutcome::Done(ref result) if e.command == "select.subject" && result.get("changed").and_then(Value::as_bool) == Some(false) => {
-            app.sync_views();
-            let hint = app.jobs.subject_empty.take().filter(|(job, _)| *job == e.id).map(|(_, hint)| hint);
-            app.ui.status = hint.unwrap_or_else(|| tl!("No subject found — try Object Selection or the Lasso").into());
-            app.ui.status_error = false;
         }
         JobOutcome::Done(ref result) => {
             app.sync_views();
@@ -1308,6 +1305,16 @@ impl BatchDecision {
             Self::OpenedFiles => {
                 if let Some(result) = app.session.answer_opened_batch(continue_next) {
                     app.sync_views();
+                    // Continue can encounter another failure; retain the folder only while this
+                    // same Opened Files run still has a question, then consume it once.
+                    if app.session.opened_batch_question().is_none() {
+                        let output = app.jobs.opened_batch_folder.take();
+                        if let (Some(output), Ok(reply)) = (output, &result)
+                            && crate::filter_dialog::batch_output_completed(reply)
+                        {
+                            crate::filter_dialog::restore_batch_output(ctx, Some(output));
+                        }
+                    }
                     match result {
                         Ok(result) => crate::dialogs::batch_result(app, &result),
                         Err(error) => notices::error(app, error.to_string()),

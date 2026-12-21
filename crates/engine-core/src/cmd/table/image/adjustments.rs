@@ -70,12 +70,12 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"lut":"none|warm|cool|tealOrange|bleachBypass|fadedFilm|dayForNight|monoContrast|crossProcess"="none","file":text,"dataOrder":"rgb|bgr"="rgb","tableOrder":"rgb|bgr"="bgr","interpolation":"trilinear|tetrahedral"="tetrahedral","dither":bool=true,"data":text,"dataEncoding":"text|base64"="text","fileName":text,"lutFormat":"auto|cube|3dl|look"="auto"} (file: LUT path; data: file text or encoded bytes; lutFormat overrides format detection, auto detects it; dataOrder/tableOrder: how a 3D .cube's lines and nodes are ordered, ignored for other files)"##,
         ),
     ];
-    /// Composed layer options (`path`, `opacity`, `name`, `mode`, `clipToPrevious`) belong immediately
+    /// Composed layer options (`path`, `opacity`, `name`, `mode`, `clipToPrevious`, `layerColor`) belong immediately
     /// after the adjustment's input object. Notes after that object (`(stops …)`) must not come first:
     /// the schema reader would treat the options as prose and reject `opacity` as unknown (#15255).
     fn with_new_layer_options(params: &'static str) -> &'static str {
         let composed = format!(
-            r#" + {{{NEW_LAYER_PATH},"opacity":0..1=1,"name":str?=the adjustment's name + number,"mode":blend mode name="normal" (not Pass Through),"clipToPrevious":bool=false}}"#
+            r#" + {{{NEW_LAYER_PATH},"opacity":0..1=1,"name":str?=the adjustment's name + number,"mode":blend mode name="normal" (not Pass Through),"clipToPrevious":bool=false,"layerColor":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none"}}"#
         );
         Box::leak(insert_composed_params(params, &composed).into_boxed_str())
     }
@@ -118,10 +118,56 @@ pub fn specs() -> Vec<CommandSpec> {
                         _ => Ok(()),
                     }
                 },
+                // Color Balance needs colour channels: greyed in Grayscale, refused in Indexed, Bitmap and Multichannel (#25598).
+                "colorBalance" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+                        _ => Ok(()),
+                    }
+                },
+                // Channel Mixer is greyed and refused in Grayscale and Lab (#25590).
+                "channelMixer" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
+                        ColorMode::Lab => Err("not available in Lab mode".into()),
+                        _ => Ok(()),
+                    }
+                },
+                "invert" => invert_layer_enabled,
+                // Exposure is greyed and refused in CMYK, Lab, Bitmap and Indexed Color (#25639).
+                "exposure" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Cmyk => Err("not available in CMYK mode".into()),
+                        ColorMode::Lab => Err("not available in Lab mode".into()),
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        _ => Ok(()),
+                    }
+                },
                 _ => has_doc,
             },
             run: |s, p| {
                 let kind = p.get("__kind").and_then(Value::as_str).unwrap_or("invert").to_string();
+                if kind == "invert" {
+                    invert_layer_enabled(s).map_err(|why| crate::EngineError::Disabled("layer.newAdjustmentLayer.invert".into(), why))?;
+                }
+                let mut gradient_params = p.clone();
+                if kind == "gradientMap"
+                    && doc_mode(s) == photocraft_color::ColorMode::Rgb
+                    && s.active().is_some_and(|st| st.doc.depth == photocraft_doc::SampleType::U8)
+                    && !s.tools.mask_targeted
+                {
+                    crate::adjust_params::supply_gradient_map_source(&mut gradient_params, || {
+                        crate::adjust_params::gradient_map_default_source(crate::adjust_params::gradient_map_swatches(&s.tools))
+                    });
+                }
+                let p = &gradient_params;
                 let filled;
                 let p = if kind == "colorLookup" {
                     filled = lookup_defaults(p);
@@ -267,7 +313,6 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                 }
                 let adj = crate::adjust_params::image_adjustment(adj);
-                let label = adj.label().to_string();
                 // Color Lookup's refusals (#14429) come after params parsing, so a wrong-typed
                 // param still reports BadParams first, and before any write - the smart filter
                 // path included.
@@ -277,9 +322,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 let warnings = crate::adjust_params::warnings(&kind, p);
                 // A smart object records the adjustment as a smart filter (Photoshop), which
                 // re-runs from the source instead of baking into a copy of the pixels.
-                if crate::adjust_cmds::adjust_as_smart_filter(s, &kind, &label, recorded.as_ref().unwrap_or(p))? {
+                // The filter takes the layer name ("Color and vibrance"), while pixels keep "Vibrance".
+                if crate::adjust_cmds::adjust_as_smart_filter(s, &kind, adj.layer_label(), recorded.as_ref().unwrap_or(p))? {
                     return Ok(crate::adjust_params::with_warnings(Value::Null, warnings));
                 }
+                let label = adj.label().to_string();
                 Ok(crate::adjust_params::with_warnings(destructive_adjust(s, &label, adj, p)?, warnings))
             },
             journal: true,
@@ -327,6 +374,16 @@ fn lookup_defaults(p: &Value) -> Value {
     p
 }
 
+/// Invert layers are unavailable in RGB 32-bit and single-channel indexed, bitmap and multichannel documents.
+fn invert_layer_enabled(s: &crate::Session) -> std::result::Result<(), String> {
+    use photocraft_color::{ColorMode, SampleType};
+    let doc = &s.active().ok_or("no document open")?.doc;
+    if matches!(doc.mode, ColorMode::Bitmap | ColorMode::Indexed | ColorMode::Multichannel) || (doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32) {
+        return Err("The command \"Make\" is not currently available.".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "../../brightness_contrast_layer_bitmap_tests.rs"]
 mod brightness_contrast_layer_bitmap_tests;
@@ -336,5 +393,24 @@ mod brightness_contrast_layer_bitmap_tests;
 mod curves_layer_bitmap_tests;
 
 #[cfg(test)]
+#[path = "../../color_balance_layer_modes_tests.rs"]
+mod color_balance_layer_modes_tests;
+
+#[cfg(test)]
+#[path = "../../channel_mixer_layer_modes_tests.rs"]
+mod channel_mixer_layer_modes_tests;
+
+#[cfg(test)]
+#[path = "../../exposure_layer_mode_refusal_tests.rs"]
+mod exposure_layer_mode_refusal_tests;
+
+#[cfg(test)]
 #[path = "../../levels_layer_bitmap_tests.rs"]
 mod levels_layer_bitmap_tests;
+
+#[cfg(test)]
+#[path = "../../invert_layer_mode_refusal_tests.rs"]
+mod invert_layer_mode_refusal_tests;
+#[cfg(test)]
+#[path = "../../adjust_cmds/vibrance_smart_filter_name_tests.rs"]
+mod vibrance_smart_filter_name_tests;
