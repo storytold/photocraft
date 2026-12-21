@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::dialogs::blend_options::{blending_params, blending_rows, forced_preserve_transparency, opening_fields, remember_blending};
-use crate::dialogs::fill_ui::hex;
 use crate::dialogs::params::{captured, open_param};
 
 /// The command of the dialog, which is also its dialog key.
@@ -40,14 +39,27 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     let mut held = json!({ "target": target });
     if let Some(st) = app.session.active() {
         held["document"] = json!(st.doc.id.0);
+        held["exactRgb"] = json!(st.doc.depth == photocraft_doc::SampleType::F32);
         held["layer"] = json!(st.active_layer);
     }
     let [r, g, b, _] = app.session.tools.foreground;
-    let rows = rows(app, [r, g, b], preserve);
+    // Even a colour saved by an older version must give way to the current Foreground.
+    let rows: Vec<_> = rows(app, [r, g, b], preserve).into_iter().map(|row| if row.key == "color" { row.not_remembered() } else { row }).collect();
+    let mut defaults = DialogFields::new();
+    for row in &rows {
+        if let Some(value) = row.kind.default_value() {
+            defaults.set(row.key.clone(), value);
+        }
+    }
     let title = Label::from(tl!("Stroke"));
     let fields = opening_fields(app.ctx(), COMMAND);
     open_param(app, COMMAND, fields, held, move |fields| {
-        ParamDialog::new(COMMAND, title.clone(), Cow::Owned(rows.clone())).values(Bind::bound(fields)).remember(SaveKey::named(REMEMBER))
+        // Alt+Reset keeps the swatch shown now, even after a pick in this dialog.
+        let mut reset = defaults.clone();
+        if let Some(color) = fields.get("color") {
+            reset.set("color", color.clone());
+        }
+        ParamDialog::new(COMMAND, title.clone(), Cow::Owned(rows.clone())).values(Bind::bound(fields)).remember(SaveKey::named(REMEMBER)).reset_to(reset)
     })
 }
 
@@ -58,7 +70,7 @@ pub fn params(f: &DialogFields, held: &Value) -> Value {
         p.insert("width".into(), json!(width));
     }
     if let Some(color) = f.color("color") {
-        p.insert("color".into(), json!(hex(color)));
+        p.insert("color".into(), crate::color_picker_ui::PickerDomain::for_form(held).color_value(craft::theme::Srgba::from_rgb_array(color)));
     }
     if let Some(location) = f.text("location") {
         p.insert("location".into(), json!(location));
@@ -88,10 +100,24 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     let captured = captured(app, &result.key);
     match app.run(COMMAND, params(&result.fields, &captured)) {
-        Ok(_) => remember_blending(ctx, &result),
+        Ok(_) => {
+            remember_blending(ctx, &result);
+            if let Some(color) = result.fields.color("color")
+                && app.session.tools.foreground[..3] != color
+                && let Err(e) = app.run("tools.setColors", json!({"foreground": color}))
+            {
+                crate::notices::error(app, e);
+            }
+        }
         Err(e) => crate::notices::error(app, e),
     }
 }
 
+#[cfg(test)]
+mod alt_reset_tests;
+#[cfg(test)]
+mod color_source_tests;
+#[cfg(test)]
+mod remember_scripted_tests;
 #[cfg(test)]
 mod tests;

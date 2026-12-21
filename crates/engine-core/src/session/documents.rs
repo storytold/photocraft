@@ -157,7 +157,7 @@ impl Session {
     /// Image Size, rotation), dropping the ones that land outside the new canvas. View state: the
     /// points stay pinned to their pixels, no history step. Cleared by the edit it is set for.
     /// The painting symmetry moves through `a` too.
-    pub(crate) fn set_sampler_map(&mut self, a: photocraft_geom::Affine) {
+    pub fn set_sampler_map(&mut self, a: photocraft_geom::Affine) {
         self.set_canvas_map(a, a);
     }
 
@@ -262,6 +262,8 @@ impl Session {
         self.documents_generation = self.documents_generation.wrapping_add(1);
         let i = self.docs.len() - 1;
         self.active = Some(i);
+        // Its linked files that changed while it was closed make their layers out of date (#18180).
+        crate::link_watch::note_opened(self, i);
         self.note_active_change();
         // A new document opens outside Quick Mask (#17490).
         self.sync_tools_quick_mask();
@@ -340,6 +342,9 @@ impl Session {
             self.cancel_jobs_on(id);
             if self.link_missing.iter().any(|(d, _)| *d == id.0) {
                 self.link_missing.retain(|(d, _)| *d != id.0);
+            }
+            if self.link_out_of_date.iter().any(|(d, _)| *d == id.0) {
+                self.link_out_of_date.retain(|(d, _)| *d != id.0);
             }
             self.link_scan = None;
         }

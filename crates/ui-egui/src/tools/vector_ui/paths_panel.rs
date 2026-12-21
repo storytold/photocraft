@@ -137,6 +137,30 @@ fn name_of(doc: &Document, key: &PathRef) -> Option<String> {
     }
 }
 
+/// The params that address a row's path: its `name`, plus `"saved": true` on a saved path called "layer", which the
+/// engine would otherwise read as the active layer's path (#21546). `extra` is an object of the command's other params.
+fn target(doc: &Document, key: &PathRef, extra: Value) -> Option<Value> {
+    let name = name_of(doc, key)?;
+    let mut params = json!({"name": name});
+    if is_saved_layer(doc, key) {
+        params["saved"] = json!(true);
+    }
+    Some(with_params(params, extra))
+}
+
+/// Is the row a saved path called "layer", which a bare name would send to the active layer's path (#21546)?
+fn is_saved_layer(doc: &Document, key: &PathRef) -> bool {
+    matches!(key, PathRef::Saved(_)) && name_of(doc, key).is_some_and(|name| name == "layer")
+}
+
+/// `params` with the members of the object `extra` added.
+fn with_params(mut params: Value, extra: Value) -> Value {
+    if let (Some(into), Some(from)) = (params.as_object_mut(), extra.as_object()) {
+        into.extend(from.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+    params
+}
+
 /// The row an engine name stands for.
 fn key_of_name(doc: &Document, name: &str, active: Option<photocraft_doc::LayerId>) -> Option<PathRef> {
     match name {
@@ -205,7 +229,7 @@ fn delete_command(app: &PhotocraftApp, key: &PathRef, shape_deletes_layer: bool)
     } else if entry.kind == PathRow::Layer && shape_deletes_layer {
         Some(("layer.delete", json!({"layer": layer})))
     } else {
-        Some(("path.delete", json!({"name": name_of(&st.doc, key)?})))
+        Some(("path.delete", target(&st.doc, key, json!({}))?))
     }
 }
 
@@ -213,11 +237,11 @@ fn delete_command(app: &PhotocraftApp, key: &PathRef, shape_deletes_layer: bool)
 /// asks for its tool first. Rename Path has no command: the panel opens its in-place field itself.
 pub(crate) fn command_params(app: &PhotocraftApp, command: PathsCommands, path: &PathRef) -> Option<(&'static str, Value)> {
     let st = app.session.active()?;
-    let name = name_of(&st.doc, path)?;
+    let _ = name_of(&st.doc, path)?;
     match command {
-        PathsCommands::MakeSelection => Some(("path.toSelection", json!({"name": name}))),
-        PathsCommands::FillPath => Some(("path.fill", json!({"name": name}))),
-        PathsCommands::StrokePath => Some(("path.stroke", json!({"name": name}))),
+        PathsCommands::MakeSelection => Some(("path.toSelection", target(&st.doc, path, json!({}))?)),
+        PathsCommands::FillPath => Some(("path.fill", target(&st.doc, path, json!({}))?)),
+        PathsCommands::StrokePath => Some(("path.stroke", target(&st.doc, path, json!({}))?)),
         PathsCommands::SavePath => (*path == PathRef::Work).then(|| ("path.rename", json!({"name": "work", "to": free_path_name(&st.doc)}))),
         PathsCommands::DuplicatePath => {
             let entry = keyed_rows(&st.doc, st.active_layer).into_iter().find(|(k, _)| k == path).map(|(_, e)| e)?;
@@ -250,27 +274,35 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
             if key == Some(PathRef::Work) {
                 app.ui.hidden_work_path = None;
             }
+            let saved = key.as_ref().is_some_and(|key| is_saved_layer(&doc, key));
             let selected = key.and_then(|key| name_of(&doc, &key));
-            // Another target starts the anchor tools' two Escape presses again (#12745); the same one keeps the stage.
-            if selected != app.ui.selected_path {
+            // Another target starts the anchor tools' two Escape presses again (#12745); the same one keeps the stage. A saved
+            // path called like the layer's own path is another target with the same name.
+            if selected != app.ui.selected_path || saved != app.ui.selected_path_saved {
                 app.ui.direct_selection.escape_hidden = None;
             }
+            app.ui.selected_path_saved = saved;
             app.ui.selected_path = selected;
+            // A selection made here is no ↩ right after a Freeform Pen stroke (#12833).
+            app.ui.freeform_enter_ready = None;
+            crate::direct_select::clear_stale_escape(app);
         }
         PathsEvent::LoadSelection { key, operation, .. } => {
-            let Some(name) = name_of(&doc, &key) else { return };
             let mode = match operation {
                 SelectionOperation::Add => "add",
                 SelectionOperation::Subtract => "subtract",
                 SelectionOperation::Intersect => "intersect",
                 _ => "replace",
             };
-            run(app, "path.toSelection", json!({"name": name, "mode": mode}));
+            let Some(params) = target(&doc, &key, json!({"mode": mode})) else { return };
+            run(app, "path.toSelection", params);
         }
         PathsEvent::Rename { key, text, .. } => {
-            let Some(name) = name_of(&doc, &key) else { return };
+            let Some(params) = target(&doc, &key, json!({"to": text})) else { return };
             // The renamed (or just saved) path stays the panel's target.
-            if run(app, "path.rename", json!({"name": name, "to": text})).is_some() {
+            if run(app, "path.rename", params).is_some() {
+                // Only a saved path called "layer" is told apart from the layer's own path, as `Select` records it.
+                app.ui.selected_path_saved = matches!(key, PathRef::Saved(_) | PathRef::Work) && text == "layer";
                 app.ui.selected_path = Some(text);
             }
         }
@@ -280,7 +312,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
             if command == PathsCommands::StrokePath {
                 // Stroke Path… asks for the tool first, as in Photoshop (#2978).
                 if let Some(name) = name_of(&doc, &target) {
-                    crate::canvas_tool_menu::pen_dialogs::open(app, "path.stroke", &name);
+                    crate::canvas_tool_menu::pen_dialogs::open_target(app, "path.stroke", &name, is_saved_layer(&doc, &target));
                 }
             } else if let Some((cmd, params)) = command_params(app, command, &target) {
                 run(app, cmd, params);
@@ -300,25 +332,30 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
             let selected =
                 rows.first().cloned().or_else(|| app.ui.selected_path.as_deref().and_then(|n| key_of_name(&doc, n, active))).unwrap_or(PathRef::Work);
             let name = name_of(&doc, &selected).unwrap_or_else(|| "work".into());
+            let base = target(&doc, &selected, json!({})).unwrap_or_else(|| json!({"name": "work"}));
             match button {
                 PathsFooterButton::Fill => {
-                    run(app, "path.fill", json!({"name": name, "color": hex(app.session.tools.foreground)}));
+                    run(app, "path.fill", with_params(base, json!({"color": hex(app.session.tools.foreground)})));
                 }
                 PathsFooterButton::Stroke if mods.alt => {
                     // Alt-click opens the Stroke Path dialog, as in Photoshop (#2978).
-                    crate::canvas_tool_menu::pen_dialogs::open(app, "path.stroke", &name);
+                    crate::canvas_tool_menu::pen_dialogs::open_target(app, "path.stroke", &name, is_saved_layer(&doc, &selected));
                 }
                 PathsFooterButton::Stroke => {
-                    run(app, "path.stroke", json!({"name": name, "tool": "brush"}));
+                    let params = with_params(base, json!({"tool": "brush"}));
+                    if let Err(e) = crate::canvas_tool_menu::pen_dialogs::stroke(app, params) {
+                        app.ui.status = e;
+                        app.ui.status_error = true;
+                    }
                 }
                 PathsFooterButton::Load => {
-                    run(app, "path.toSelection", json!({"name": name}));
+                    run(app, "path.toSelection", base);
                 }
                 PathsFooterButton::WorkPath => {
                     run(app, "select.toWorkPath", json!({"tolerance": 2.0}));
                 }
                 PathsFooterButton::VectorMask => {
-                    run(app, "layer.vectorMask.fromPath", json!({"name": name}));
+                    run(app, "layer.vectorMask.fromPath", base);
                 }
                 PathsFooterButton::New => {
                     run(app, "path.set", json!({"name": free_path_name(&doc), "path": {"subpaths": []}}));
@@ -333,8 +370,8 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
         PathsEvent::FooterDrop { button, rows, .. } => match button {
             PathsFooterButton::Delete => delete_rows(app, &rows),
             PathsFooterButton::Load => {
-                if let Some(name) = rows.first().and_then(|k| name_of(&doc, k)) {
-                    run(app, "path.toSelection", json!({"name": name}));
+                if let Some(params) = rows.first().and_then(|k| target(&doc, k, json!({}))) {
+                    run(app, "path.toSelection", params);
                 }
             }
             PathsFooterButton::New => {

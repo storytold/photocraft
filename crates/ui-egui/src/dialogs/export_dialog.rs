@@ -19,7 +19,7 @@ use craft::ui::patterns::form_dialogs::{
 };
 use craft::ui::patterns::presets::{GroupPath, NamedPresetEvent, PresetLibrary};
 use craft::ui::runtime::requests::PathKind;
-use photocraft_doc::{ColorMode, Document, LayerId, Size};
+use photocraft_doc::{ColorMode, Document, LayerId, SampleType, Size};
 use photocraft_geom::Rect;
 use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
@@ -536,9 +536,10 @@ pub fn quick_export_selected_layers_png(app: &mut PhotocraftApp) -> Result<Value
 fn write_quick_pngs(app: &mut PhotocraftApp, docs: &[Document], paths: impl IntoIterator<Item = String>, new_files_only: bool) -> Result<Value, String> {
     let mut exported = Vec::new();
     for (doc, path) in docs.iter().zip(paths) {
-        crate::app::ensure_memory_to_save(doc, &path)?;
+        let settings = ExportSettings { layer_alpha: true, xmp_all: false, ..Default::default() };
+        crate::app::ensure_memory_to_save(doc, &path, &settings)?;
         let export = app.services.export.as_ref().ok_or("no exporter configured")?;
-        let (bytes, warnings) = export(doc, &path, &ExportSettings { xmp_all: false, ..Default::default() })?;
+        let (bytes, warnings) = export(doc, &path, &settings)?;
         // A file may have appeared at a generated path while the encoder was running.
         let write = if new_files_only {
             app.services.write_new.as_mut().ok_or("no exclusive export writer configured")?
@@ -862,20 +863,42 @@ fn settings(f: &Map<String, Value>) -> ExportSettings {
         xmp_contact: metadata_choice(f) == "copyright",
         tga_bits: if fmt == "tga" { tga_bits(f) } else { None },
         embed_icc: f.get("embedProfile").and_then(Value::as_bool).unwrap_or(true),
-        // Metadata: None drops EXIF and resolution as well as XMP. A missing key keeps them,
-        // which is what Export As wrote before the choice existed.
+        // Metadata: None drops EXIF as well as XMP; JPEG, PNG and TIFF keep the resolution. A
+        // missing key keeps EXIF, which is what Export As wrote before the choice existed.
         embed_metadata: metadata != "none",
         // Export As's JPGs are progressive (SOF2) in the reference application, measured at its
         // default quality; the scan layout is one setting for the whole dialog.
         jpeg_format: photocraft_codecs::JpegFormat::Progressive,
+        // A layer's PNG keeps its alpha channel (#14816): the dialog exports one layer when it
+        // carries `__layer` (its first layer) or `__layers` (several, one file each). File >
+        // Export As has neither and keeps today's RGB for an opaque composite. Transparency off
+        // flattens the layer and asks for no alpha, and only PNG was measured, so other formats
+        // keep today's layout (#14968 review).
+        layer_alpha: (f.contains_key("__layer") || f.contains_key("__layers"))
+            && f.get("transparency").and_then(Value::as_bool).unwrap_or(true)
+            && fmt == "png",
         ..Default::default()
     }
 }
 
+/// `settings` with the layer branches' kept alpha checked against the source document: the kept
+/// alpha is measured only for an RGB document at 8 bits (#14816), and under the dialog's default
+/// "Convert to sRGB" `export_document` converts a grayscale or CMYK source into an RGB 8-bit copy
+/// before the encoder runs - so the decision happens here, on the source, not on that copy
+/// (#14968 review).
+fn source_scoped_settings(doc: &Document, f: &Map<String, Value>) -> ExportSettings {
+    let mut s = settings(f);
+    s.layer_alpha &= doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8;
+    s
+}
+
+/// Longest side of a general Export As preview proxy.
+const PREVIEW_PROXY_SIDE: u32 = 512;
+
 /// The preview and size estimate share a single reduced document. Resizing every layer twice is
 /// especially expensive for layered PSDs, even when the canvas itself is small.
 fn preview_proxy(doc: &Document, f: &Map<String, Value>, source_profile: &Profile) -> Result<Document, String> {
-    export_for_encoding(doc, f, Some(if s_fmt(f) == "ico" { 256 } else { 512 }), source_profile)
+    export_for_encoding(doc, f, Some(if s_fmt(f) == "ico" { 256 } else { PREVIEW_PROXY_SIDE }), source_profile)
 }
 
 fn scaled_estimate(bytes: usize, doc: &Document, proxy: &Document, f: &Map<String, Value>) -> u64 {
@@ -890,13 +913,6 @@ fn scaled_estimate(bytes: usize, doc: &Document, proxy: &Document, f: &Map<Strin
     (bytes as f64 * full / small) as u64
 }
 
-/// Estimated size (bytes) from the already prepared proxy encode, scaled by pixel count.
-fn estimate(app: &PhotocraftApp, doc: &Document, proxy: &Document, f: &Map<String, Value>) -> Option<u64> {
-    let export = app.services.export.as_ref()?;
-    let (bytes, _) = export(proxy, &format!("estimate.{}", s_fmt(f)), &settings(f)).ok()?;
-    Some(scaled_estimate(bytes.len(), doc, proxy, f))
-}
-
 struct PreviewPixels {
     estimate: Option<u64>,
     width: usize,
@@ -904,14 +920,44 @@ struct PreviewPixels {
     rgba: Vec<u8>,
 }
 
-fn preview_pixels(proxy: &Document, estimate: Option<u64>) -> PreviewPixels {
-    let img = photocraft_compose::thumbnail(proxy, 360);
+/// The preview picture of `proxy`. Nearest Neighbor shows the proxy's own pixels: area-averaging
+/// them down would grey the hard edges the method keeps (#23168).
+fn preview_pixels(proxy: &Document, f: &Map<String, Value>, estimate: Option<u64>) -> PreviewPixels {
+    let side = if nearest(f) { proxy.size.width.max(proxy.size.height) } else { 360 };
+    let img = photocraft_compose::thumbnail(proxy, side);
     PreviewPixels { estimate, width: img.width as usize, height: img.height as usize, rgba: img.pixels }
+}
+
+/// Reuses the size estimate's encoded proxy so lossy WebP displays the pixels the selected quality actually writes.
+fn preview_from_proxy(
+    doc: &Document,
+    proxy: &Document,
+    fields: &Map<String, Value>,
+    encode: impl FnOnce(&Document, &str, &ExportSettings) -> Result<Vec<u8>, String>,
+) -> Result<PreviewPixels, String> {
+    let options = source_scoped_settings(doc, fields);
+    let encoded = encode(proxy, &format!("estimate.{}", s_fmt(fields)), &options);
+    let estimate = encoded.as_ref().ok().map(|bytes| scaled_estimate(bytes.len(), doc, proxy, fields));
+    if options.webp_quality.is_none() {
+        return Ok(preview_pixels(proxy, fields, estimate));
+    }
+    let max_pixels = u64::from(PREVIEW_PROXY_SIDE).pow(2);
+    let limits = photocraft_codecs::Limits { max_width: PREVIEW_PROXY_SIDE, max_height: PREVIEW_PROXY_SIDE, max_pixels, max_alloc: max_pixels * 8 };
+    let image =
+        photocraft_codecs::decode_with(&encoded?, &photocraft_codecs::DecodeOptions { limits, ..Default::default() }).map_err(|error| error.to_string())?;
+    if image.width() != proxy.size.width || image.height() != proxy.size.height {
+        return Err("export preview size does not match the proxy".into());
+    }
+    let rgba = image.convert(photocraft_codecs::ChannelLayout::Rgba, photocraft_codecs::SampleType::U8);
+    Ok(PreviewPixels { estimate, width: rgba.width() as usize, height: rgba.height() as usize, rgba: rgba.into_data() })
 }
 
 fn preview_sync(app: &PhotocraftApp, doc: &Document, f: &Map<String, Value>, source_profile: &Profile) -> Result<PreviewPixels, String> {
     let proxy = preview_proxy(doc, f, source_profile)?;
-    Ok(preview_pixels(&proxy, estimate(app, doc, &proxy, f)))
+    preview_from_proxy(doc, &proxy, f, |proxy, path, settings| {
+        let export = app.services.export.as_ref().ok_or("no exporter installed")?;
+        export(proxy, path, settings).map(|(bytes, _)| bytes)
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -956,8 +1002,7 @@ fn poll_or_start_preview(
         let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let source = source_document_from(doc.clone(), &fields).unwrap_or(doc);
             let proxy = preview_proxy(&source, &fields, &source_profile)?;
-            let estimate = estimate_native(&source, &proxy, &fields);
-            Ok::<_, String>(preview_pixels(&proxy, estimate))
+            preview_from_proxy(&source, &proxy, &fields, encode_preview_native)
         }))
         .unwrap_or_else(|_| Err("preview worker panicked".into()));
         *shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(prepared);
@@ -974,9 +1019,8 @@ fn poll_or_start_preview(
 
 /// The native exporter uses this same IO encoder. Keep the entire estimate off the UI thread.
 #[cfg(not(target_arch = "wasm32"))]
-fn estimate_native(doc: &Document, proxy: &Document, f: &Map<String, Value>) -> Option<u64> {
-    let bytes = photocraft_io::export(proxy, &format!("estimate.{}", s_fmt(f)), &settings(f).io_options()).ok()?.bytes;
-    Some(scaled_estimate(bytes.len(), doc, proxy, f))
+fn encode_preview_native(proxy: &Document, path: &str, settings: &ExportSettings) -> Result<Vec<u8>, String> {
+    photocraft_io::export(proxy, path, &settings.io_options()).map(|encoded| encoded.bytes).map_err(|error| error.to_string())
 }
 
 /// Exports up to this many pixels get an exact size: the full image encoded as Export will
@@ -996,7 +1040,7 @@ fn exact_estimate(doc: &Document, f: &Map<String, Value>, source_profile: &Profi
         return None;
     }
     let full = export_for_encoding(doc, f, None, source_profile).ok()?;
-    let bytes = photocraft_io::export(&full, &format!("estimate.{}", s_fmt(f)), &settings(f).io_options()).ok()?.bytes;
+    let bytes = photocraft_io::export(&full, &format!("estimate.{}", s_fmt(f)), &source_scoped_settings(doc, f).io_options()).ok()?.bytes;
     u64::try_from(bytes.len()).ok()
 }
 
@@ -1267,7 +1311,13 @@ fn sync_preview(app: &PhotocraftApp, work: &PreviewWork) -> Result<PreviewPixels
 fn preview_of(ctx: &egui::Context, open: &mut ExportOpen, work: &PreviewWork, result: Result<PreviewPixels, String>) -> ExportPreview {
     match result {
         Ok(pixels) => {
-            let filter = if nearest(&work.settings) { egui::TextureOptions::NEAREST } else { egui::TextureOptions::LINEAR };
+            // Nearest Neighbor magnifies to hard pixels but shrinks with linear sampling, so the fitted
+            // view of a picture larger than the well does not skip rows and columns.
+            let filter = if nearest(&work.settings) {
+                egui::TextureOptions { magnification: egui::TextureFilter::Nearest, ..egui::TextureOptions::LINEAR }
+            } else {
+                egui::TextureOptions::LINEAR
+            };
             let image = egui::ColorImage::from_rgba_unmultiplied([pixels.width, pixels.height], &pixels.rgba);
             let texture = ctx.load_texture("export-preview", image, filter);
             let state = PreviewState::Ready(egui::load::SizedTexture::from_handle(&texture));
@@ -1417,17 +1467,20 @@ fn write_export_file(
     new_file_only: bool,
 ) -> Result<Value, String> {
     let out = export_for_encoding(doc, f, None, source_profile)?;
-    crate::app::ensure_memory_to_save(&out, path)?;
+    let settings = source_scoped_settings(doc, f);
+    crate::app::ensure_memory_to_save(&out, path, &settings)?;
     let export = app.services.export.as_ref().ok_or("no exporter configured")?;
-    let (bytes, warnings) = export(&out, path, &settings(f))?;
+    let (bytes, warnings) = export(&out, path, &settings)?;
     let write = if new_file_only {
         app.services.write_new.as_mut().ok_or("no exclusive export writer configured")?
     } else {
         app.services.write.as_mut().ok_or("no writer configured")?
     };
     write(path, &bytes)?;
+    // The size the way Image Size and Canvas Size write one: the locale's decimal mark and unit names (#19302).
+    let size = craft::ui::runtime::env::Env::of_root(app.ctx()).units().file_size(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
     let template = "Exported {path} ({size})";
-    app.ui.status = crate::i18n::fmt(tl!(template), &[("path", path), ("size", &crate::sizing::human_bytes(bytes.len() as f64))]);
+    app.ui.status = crate::i18n::fmt(tl!(template), &[("path", path), ("size", &size)]);
     app.ui.status_error = false;
     let template = "Exported {path}";
     let what = crate::i18n::fmt(tl!(template), &[("path", &crate::file_open::display_name(path))]);
@@ -1472,12 +1525,13 @@ fn export_layers(app: &mut PhotocraftApp, f: &Map<String, Value>, ids: &[LayerId
     if ids.is_empty() {
         return Err("no selected layers".into());
     }
+
     // `layer_file_names` numbers a shared layer name from the upper layer down over bottom-to-top
     // input (#14808), so the documents are built in that order for the names.
     let mut rows_bottom_up: Vec<LayerId> = ids.to_vec();
     rows_bottom_up.reverse();
     let mut docs = exportable_layers(&st.doc, &rows_bottom_up)?;
-    let settings = settings(f);
+    let settings = source_scoped_settings(&st.doc, f);
     let folder = docs.len() > 1 && !cfg!(target_arch = "wasm32");
     let paths: Vec<String> = if folder {
         // A folder holds one file per layer by name, so its rows are written in the order they are
@@ -1514,7 +1568,7 @@ fn write_layer_file(
     path: &str,
 ) -> Result<Value, String> {
     let out = export_for_encoding(doc, f, None, source_profile)?;
-    crate::app::ensure_memory_to_save(&out, path)?;
+    crate::app::ensure_memory_to_save(&out, path, settings)?;
     let export = app.services.export.as_ref().ok_or("no exporter configured")?;
     let (bytes, warnings) = export(&out, path, settings)?;
     let write = app.services.write.as_mut().ok_or("no writer configured")?;
@@ -1577,21 +1631,27 @@ fn replace_link(path: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether Quick Export needs a save dialog: the assets folder location writes directly, saved or
+/// not (#13794), unless it has no target or the export would replace the document's own file
+/// (#6599). The web downloads directly.
+pub(crate) fn quick_export_asks_for_path(session: &photocraft_engine::Session) -> bool {
+    !cfg!(target_arch = "wasm32")
+        && (photocraft_engine::web_cmds::quick_export_target(session).is_none() || photocraft_engine::web_cmds::quick_export_target_is_own_file(session))
+}
+
 /// File › Export › Quick Export as PNG: the format, quality, metadata, colour space and location
 /// from File › Export › Export Preferences (engine `file.export.quickExport`). On the web (no
 /// file system) it falls back to a PNG download through the export service.
 pub fn quick_export_png(app: &mut PhotocraftApp) -> Result<Value, String> {
     if !cfg!(target_arch = "wasm32") {
-        let prefs = app.session.prefs().export.clone();
-        let fmt = serde_json::to_value(prefs.quick_export_format).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "png".into());
-        let same = serde_json::to_value(prefs.quick_export_location).ok().is_some_and(|v| v == "sameFolder");
-        let saved = app.session.active().is_some_and(|d| d.path.is_some());
-        // Same Folder writes beside the document's file without asking, except when that would
-        // replace the file itself (a document opened from photo.png): then the save dialog asks,
-        // so replacing it is the user's choice (#6599).
-        if same && saved && !photocraft_engine::web_cmds::quick_export_target_is_own_file(&app.session) {
+        // The assets folder location writes without asking, saved or not (#13794), except when
+        // that would replace the document's own file: then the save dialog asks, so replacing it
+        // is the user's choice (#6599).
+        if !quick_export_asks_for_path(&app.session) {
             return quick_export(app, json!({}));
         }
+        let format = app.session.prefs().export.quick_export_format;
+        let fmt = serde_json::to_value(format).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "png".into());
         let st = app.session.active().ok_or("no document")?;
         let stem = st.doc.name.rsplit_once('.').map_or(st.doc.name.as_str(), |(a, _)| a);
         let (suggested, doc) = (format!("{stem}.{fmt}"), st.doc.id);
@@ -1652,6 +1712,8 @@ mod scale_range_tests;
 #[cfg(test)]
 mod srgb_default_tests;
 #[cfg(test)]
+mod status_size_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod working_profile_tests;
@@ -1664,6 +1726,9 @@ mod jpg_quality_tests;
 mod jpg_quality_ui_tests;
 #[cfg(test)]
 mod layer_name_sanitise_tests;
+
+#[cfg(test)]
+mod layer_png_rgba_tests;
 
 #[cfg(all(test, unix))]
 mod batch_name_tests {

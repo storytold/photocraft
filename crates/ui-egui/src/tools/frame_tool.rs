@@ -23,16 +23,17 @@ use craft::draw::ui::{
 };
 use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer};
+use craft::ui::canvas_controls::line_run;
 use craft::ui::choice::Segmented;
 use craft::ui::contract::{Bind, Entry, GlyphLabel, LabelKind, Props as _, Show, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
 use craft::ui::pickers::Select;
-use craft::ui::primitives::Draw;
+use craft::ui::primitives::{Draw, PaintShape, StrokeWidth};
 use craft::ui::text::NumberField;
 use egui::{Pos2, Stroke, StrokeKind};
 use photocraft_doc::StrokeAlign;
-use photocraft_doc::{Frame, Layer, LayerContent, LayerId};
+use photocraft_doc::{DocId, Frame, Layer, LayerContent, LayerId};
 use photocraft_engine::presets::PresetsExt;
 use photocraft_geom::{Affine, Point, Rect};
 use serde::{Deserialize, Serialize};
@@ -44,6 +45,10 @@ mod content_drag_tests;
 #[cfg(test)]
 mod options_stroke_target_tests;
 mod properties;
+#[cfg(test)]
+mod properties_stroke_picker_tests;
+#[cfg(test)]
+mod properties_stroke_range_tests;
 #[cfg(test)]
 mod snap_tests;
 #[cfg(test)]
@@ -295,9 +300,22 @@ pub(crate) fn select(app: &mut PhotocraftApp, id: LayerId, target: Target) {
         report(app, Err(e));
     }
 }
+/// The first child of frame `id`: its content, if it has any.
+fn content_of(app: &PhotocraftApp, id: LayerId) -> Option<LayerId> {
+    app.session.active().and_then(|st| st.doc.layer(id)).and_then(|l| l.children()).and_then(|c| c.first()).map(|l| l.id)
+}
+/// The layer selecting `target` of frame `id` makes active.
+fn layer_for(app: &PhotocraftApp, id: LayerId, target: Target) -> LayerId {
+    if target == Target::Content { content_of(app, id).unwrap_or(id) } else { id }
+}
+/// The layer a `frameTarget` of `target` makes active when a frame is selected, and `None` when none is: then it
+/// only sets the tool's target and leaves the layer and the mask target as they are.
+pub(crate) fn selected_target_layer(app: &PhotocraftApp, target: Target) -> Option<LayerId> {
+    selected(app).map(|l| layer_for(app, l.id, target))
+}
 pub(crate) fn select_result(app: &mut PhotocraftApp, id: LayerId, target: Target) -> Result<(), String> {
-    let child = app.session.active().and_then(|st| st.doc.layer(id)).and_then(|l| l.children()).and_then(|c| c.first()).map(|l| l.id);
-    let layer = if target == Target::Content { child.unwrap_or(id) } else { id };
+    let child = content_of(app, id);
+    let layer = layer_for(app, id, target);
     app.run("layer.select", json!({"layer":layer.0}))?;
     app.ui.frame_tool.target = if child.is_none() { Target::Frame } else { target };
     app.ui.frame_tool.selected = Some(id.0);
@@ -345,11 +363,10 @@ fn shape_params(app: &PhotocraftApp, r: [i64; 4]) -> Value {
     if let Some(percent) = star_percent(&app.ui.frame_tool) {
         p["starRatio"] = json!(percent);
     }
-    if shape == "custom" {
-        let name = app.ui.presets_ui.shape();
-        if let Some(sh) = photocraft_engine::presets::shapes::all_groups(&app.session).iter().flat_map(|g| &g.items).find(|s| s.name == name) {
-            p["path"] = photocraft_engine::vector_cmds::path_json(&sh.path);
-        }
+    if shape == "custom"
+        && let Some(sh) = crate::panels::preset_browser::chosen_shape(app)
+    {
+        p["path"] = photocraft_engine::vector_cmds::path_json(&sh.path);
     }
     if let Some(s) = &app.ui.frame_tool.stroke {
         p["stroke"] = stroke::json(s);
@@ -459,7 +476,7 @@ fn frame_affine(b: &BoxState) -> Affine {
 fn child_box(app: &PhotocraftApp, id: LayerId) -> Option<BoxState> {
     let st = app.session.active()?;
     let child = st.doc.layer(id)?.children()?.first()?;
-    let b = photocraft_engine::transform_cmds::transform_frame(&st.doc, child);
+    let b = photocraft_engine::transform_cmds::content_frame(&st.doc, child);
     Some(BoxState::from_rect(KRect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1))))
 }
 
@@ -792,12 +809,15 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut FrameTool, _response: &
     }
 }
 
+/// The whole-pixel box both the live outline and the command use.
+fn rounded_frame_rect(b: KRect) -> Option<[i64; 4]> {
+    let r = [b.x0, b.y0, b.x1, b.y1].map(|v| v.round() as i64);
+    (r[2] > r[0] && r[3] > r[1]).then_some(r)
+}
+
 /// Makes a frame in the drawn box, around the active layer's image when the box overlaps it, and selects it.
 fn make_frame(app: &mut PhotocraftApp, b: KRect) {
-    let r = [b.x0, b.y0, b.x1, b.y1].map(|v| v.round() as i64);
-    if r[2] <= r[0] || r[3] <= r[1] {
-        return;
-    }
+    let Some(r) = rounded_frame_rect(b) else { return };
     let mut p = shape_params(app, r);
     match content_layer(app, r) {
         Ok(Some(id)) => p["layer"] = json!(id),
@@ -953,7 +973,23 @@ impl CanvasTool for FramePass<'_> {
     }
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
-        self.state.draw.paint(draw, cx);
+        if !self.scope.with_app(|app| current_shape(&app.ui.frame_tool) == "polygon") {
+            self.state.draw.paint(draw, cx);
+            return;
+        }
+        // Polygon and Star frames have their own outline and corner rules. Keep the framework's
+        // box drag, but use the very path the engine will create on release (#26358).
+        let (Some(shape), Some(space), Some(style)) = (self.state.draw.shape(), cx.space(), cx.style()) else { return };
+        let Some(rect) = rounded_frame_rect(shape.bounds()) else { return };
+        let Some(outline) = self.scope.with_app(|app| photocraft_engine::frame_cmds::preview_outline(&shape_params(app, rect)).ok()) else { return };
+        let overlay = &style.tokens.color.overlay;
+        for line in photocraft_vector::flatten::flatten_path(&outline, space.view.doc_len(0.25)) {
+            let points = line.pts.iter().map(|&(x, y)| space.view.to_screen(KPoint::new(x, y))).collect();
+            let (points, closed) = line_run(points, line.closed);
+            let shape = if closed { PaintShape::Polygon(points) } else { PaintShape::Path(points) };
+            draw.stroke(&shape, StrokeWidth::Thick, style.color(overlay.halo));
+            draw.stroke(&shape, StrokeWidth::Medium, style.color(overlay.ghost));
+        }
     }
 
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
@@ -1156,6 +1192,23 @@ pub(crate) fn confirm_stroke_color(app: &mut PhotocraftApp, color: craft::theme:
         tool.stroke_style = stroke.clone();
         tool.stroke = Some(stroke);
     }
+}
+
+/// The Color Picker's OK for the stroke of frame `layer` in Properties (#2144): the stroke takes the colour and keeps its
+/// width, alignment and the colour's alpha; a frame whose stroke was turned off meanwhile gets the default stroke.
+pub(crate) fn confirm_frame_stroke_color(app: &mut PhotocraftApp, document: DocId, layer: LayerId, color: craft::theme::Srgba) -> Result<Value, String> {
+    let st = app.session.active().ok_or("no document open")?;
+    if st.doc.id != document {
+        return Err("the target document is no longer active".into());
+    }
+    let frame = st.doc.layer(layer).and_then(|l| l.frame.as_ref()).ok_or("the target frame no longer exists")?;
+    let mut s = frame.stroke.clone().unwrap_or_default();
+    let alpha = match s.paint {
+        photocraft_doc::Fill::Solid(c) => c.alpha,
+        _ => 1.0,
+    };
+    s.paint = photocraft_doc::Fill::Solid(photocraft_doc::Color::rgba(color.r, color.g, color.b, alpha));
+    app.run("layer.frame.set", json!({"layer": layer.0, "stroke": stroke::json(&s)}))
 }
 
 /// The Frame tool's options-bar stroke (#13873): the stroke swatch (No Color by default) with the recent colours and
