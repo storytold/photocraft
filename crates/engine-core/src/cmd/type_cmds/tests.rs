@@ -489,6 +489,19 @@ fn size_keys_need_a_type_layer() {
 }
 
 #[test]
+fn a_type_size_down_to_001_pt_is_accepted_and_below_it_refused() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 0, "y": 40, "text": "Tiny", "size": 0.01})).unwrap()["layer"].as_u64().unwrap();
+    assert_eq!(text_layer(&s, id).char_runs()[0].style.size_pt, 0.01, "a new type layer takes the 0.01 pt minimum");
+    s.execute("type.setStyle", json!({"layer": id, "size": 0.05})).unwrap();
+    assert_eq!(text_layer(&s, id).char_runs()[0].style.size_pt, 0.05, "type.setStyle keeps a hundredth of a point");
+    s.execute("type.setStyle", json!({"layer": id, "size": f64::from(0.01f32)})).unwrap();
+    assert_eq!(text_layer(&s, id).char_runs()[0].style.size_pt, 0.01, "a 0.01 that arrives widened from f32 is the minimum, not below it");
+    let e = s.execute("type.setStyle", json!({"layer": id, "size": 0.009})).unwrap_err();
+    assert!(e.to_string().contains("size must be between 0.01 and 1296 pt"), "{e}: just below the minimum stays a parameter error");
+}
+
+#[test]
 fn auto_name_skips_leading_blank_lines() {
     let mut s = session();
     let id = s.execute("type.create", json!({"x": 0, "y": 40, "text": "\n  \nHello\nworld"})).unwrap()["layer"].as_u64().unwrap();
@@ -1259,5 +1272,28 @@ fn digits_take_the_arabic_script_styles_and_keep_the_typed_text() {
     assert_eq!(drawn, [p, p, p, p, p, a, a, p, p, p], "the range takes Arabic-Indic, the rest keeps Persian");
     for bad in ["arabic", "ArabicIndic", "farsi"] {
         assert!(s.execute("type.setStyle", json!({"layer": id, "digits": bad})).is_err(), "{bad}");
+    }
+}
+
+/// Decrease at the smallest size and Increase at the largest change nothing, so they add no history step (#26176);
+/// nor do the keys at their own limits (a shown 1 pt, a refused 5 pt step).
+#[test]
+fn size_keys_at_the_limits_add_no_history_step() {
+    let mut s = session();
+    for (size, key) in [
+        (TYPE_SIZE_MIN_PT, "type.decreaseSize"),
+        (TYPE_SIZE_MIN_PT, "type.decreaseSizeMore"),
+        (TYPE_SIZE_MAX_PT, "type.increaseSize"),
+        (TYPE_SIZE_MAX_PT, "type.increaseSizeMore"),
+        // The keys stop at a shown 1 pt, and a 5 pt step that would pass a limit keeps the size.
+        (1.0, "type.decreaseSize"),
+        (3.0, "type.decreaseSizeMore"),
+        (TYPE_SIZE_MAX_PT - 2.0, "type.increaseSizeMore"),
+    ] {
+        let id = s.execute("type.create", json!({"x": 0, "y": 40, "text": "Tiny", "size": size})).unwrap()["layer"].as_u64().unwrap();
+        let before = s.active().unwrap().history.entries().len();
+        s.execute(key, json!({"layer": id})).unwrap();
+        assert_eq!(s.active().unwrap().history.entries().len(), before, "{key} at {size}");
+        assert_eq!(text_layer(&s, id).char_runs()[0].style.size_pt, size as f32);
     }
 }
