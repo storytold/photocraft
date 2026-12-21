@@ -550,3 +550,26 @@ fn delayed_success_updates_the_original_open_instance_after_edit_and_tab_switch(
     assert_eq!(s.active().unwrap().doc.print_settings, None);
     assert_eq!(last_print(&s).unwrap()["paper"], "a4");
 }
+
+#[test]
+fn delayed_success_keeps_newer_layout_on_its_original_document() {
+    if !super::tests::in_child("cmd::print_cmds::per_document_tests::delayed_success_keeps_newer_layout_on_its_original_document", &[]) {
+        return;
+    }
+    let mut s = session();
+    remember_print(&mut s, &json!({"scale": 25.0})).unwrap();
+    let (job, release) = delayed_print(&mut s, json!({"scale": 75.0, "paper": "a4"}));
+    remember_print(&mut s, &json!({"scale": 50.0, "cornerCropMarks": true})).unwrap();
+    let before = s.active().unwrap();
+    let (doc, revision, history) = (before.doc.clone(), before.revision, before.history.entries());
+    release.send(()).unwrap();
+    assert_eq!(s.wait_job(job).unwrap()["sent"], true);
+
+    let after = s.active().unwrap();
+    assert_eq!(after.doc.print_settings, doc.print_settings);
+    assert_eq!(after.revision, revision);
+    assert_eq!(after.history.entries(), history);
+    assert!(Arc::ptr_eq(&after.doc, &doc));
+    assert_eq!(print_dialog_settings(&s)["scale"], 50.0);
+    assert_eq!(last_print(&s).unwrap()["paper"], "a4", "the successful job still updates the shared choices");
+}
