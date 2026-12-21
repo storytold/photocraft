@@ -609,3 +609,38 @@ fn compact_picker_remembers_folders_only_after_a_successful_write() {
         }
     }
 }
+
+#[test]
+fn temporarily_ineligible_export_keeps_the_requested_smaller_file_setting() {
+    let files = Arc::new(craft::host::ScriptedFiles::answering([
+        craft::host::Picked::Paths(vec!["profile.png".into()]),
+        craft::host::Picked::Paths(vec!["indexed.png".into()]),
+    ]));
+    let mut source = document();
+    source.icc_profile = Some(craft::cms::Builtin::DisplayP3.profile().to_bytes());
+    let (mut h, writes) = harness_with_files(source, true, false, files);
+    invoke(&mut h, COMMAND);
+    allow_smaller_file(&mut h);
+    click(&mut h, Role::CheckBox, "Smaller File");
+    assert_eq!(fields(&h)["smallerFile"], true);
+
+    click(&mut h, Role::CheckBox, "Embed Color Profile");
+    assert_eq!(fields(&h)["smallerFile"], false, "an embedded profile disables indexed output");
+    click(&mut h, Role::Button, "Export");
+    h.run_steps(8);
+    {
+        let bytes = writes.borrow();
+        assert_eq!(bytes.len(), 1);
+        assert!(photocraft_codecs::png_palette(&bytes[0]).unwrap().is_none());
+        assert!(photocraft_io::import("profile.png", &bytes[0]).unwrap().document.icc_profile.is_some());
+    }
+
+    invoke(&mut h, COMMAND);
+    click(&mut h, Role::CheckBox, "Embed Color Profile");
+    assert_eq!(fields(&h)["smallerFile"], true, "the previous request returns when the profile gate clears");
+    click(&mut h, Role::Button, "Export");
+    h.run_steps(8);
+    let bytes = writes.borrow();
+    assert_eq!(bytes.len(), 2);
+    assert!(photocraft_codecs::png_palette(&bytes[1]).unwrap().is_some());
+}

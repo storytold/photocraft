@@ -185,9 +185,8 @@ impl HostedLegacyExportAs {
         let picked_for = self.picked_for.take();
         self.cancel_requests();
         validate_path(&self.values.options.format, &path).ok()?;
-        let mut values = self.values.clone();
-        values.smaller_file = values.indexed_png();
-        Some(Answer { values, path, picked_for })
+        // Save the chosen setting; augment() applies the encoder's eligibility rule.
+        Some(Answer { values: self.values.clone(), path, picked_for })
     }
 
     fn cancel_requests(&mut self) {
