@@ -395,7 +395,9 @@ pub(crate) fn tool_color_picker_open(app: &PhotocraftApp) -> bool {
 /// its new colour (#19717), and so does Edit › Fill (#14654). The longer text the 32-bit picker first shows is not measured, so it is left out.
 pub(crate) fn hint(app: &PhotocraftApp) -> Option<Label> {
     // Edit › Fill open: the Eyedropper it shows picks the Foreground colour with a click (#14654).
-    let fill_pick = crate::dialogs::canvas_input::armed(app) == Some(crate::dialogs::canvas_input::DialogPick::FillForeground);
+    // Photo Filter open does the same with the previewed colour (#25862).
+    use crate::dialogs::canvas_input::DialogPick;
+    let fill_pick = matches!(crate::dialogs::canvas_input::armed(app), Some(DialogPick::FillForeground | DialogPick::PreviewForeground));
     (tool_color_picker_open(app) || fill_pick).then(|| Label::from(tl!("Click image to choose new color")))
 }
 

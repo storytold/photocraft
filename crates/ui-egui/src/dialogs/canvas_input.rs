@@ -45,6 +45,9 @@ pub(crate) enum DialogPick {
     /// Edit › Fill open: a click on the image picks the Foreground colour with the Eyedropper, which the toolbar and the
     /// options bar show as current meanwhile ([`shown_tool`], #14654).
     FillForeground,
+    /// Image › Adjustments › Photo Filter open: a click on the image picks the previewed colour as the Foreground colour
+    /// with the Eyedropper, which the toolbar and the options bar show as current meanwhile ([`shown_tool`], #25862).
+    PreviewForeground,
     /// Color Range's sampling.
     ColorRange,
     /// A drag on the image moves the selected shadow's angle and distance.
@@ -83,6 +86,10 @@ pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
         let dialog = super::adjust_dialog::hosted(app, top)?;
         if let Some(picker) = dialog.picker() {
             return super::adjust_dialog::picker_applies(app, open, picker).then_some(DialogPick::TonePicker(picker));
+        }
+        // Photo Filter has no picker of its own: the Eyedropper picks the previewed colour as the Foreground (#25862).
+        if open.kind == "photoFilter" {
+            return Some(DialogPick::PreviewForeground);
         }
         // ⌘/Ctrl held on a press: the Curves dialog's own point. The modifier is the pass's state, not an event.
         return (open.kind == "curves" && app.ctx().input(|i| i.modifiers.command)).then_some(DialogPick::CurvesPoint);
@@ -124,12 +131,16 @@ pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
     super::filter_preview_ui::locator(app).is_some().then_some(DialogPick::Locator)
 }
 
-/// The tool the toolbar and the options bar show as current: the Eyedropper while Fill is open, since a click on the
-/// image then picks the Foreground colour with it (#14654), and while Replace Color is open, whose droppers sample the
+/// The tool the toolbar and the options bar show as current: the Eyedropper while Fill or Photo Filter is open, since a
+/// click on the image then picks the Foreground colour with it (#14654, #25862), and while Replace Color is open, whose droppers sample the
 /// image (#26058); otherwise the selected tool. The selected tool itself stays as it is, so work in progress with it (a
 /// path being drawn with the Pen, a lasso outline) is not ended by the dialog, and shows again once it closes.
 pub(crate) fn shown_tool(app: &PhotocraftApp) -> Tool {
-    if armed(app) == Some(DialogPick::FillForeground) || replace_color_open(app) { Tool::Eyedropper } else { app.ui.tool }
+    if matches!(armed(app), Some(DialogPick::FillForeground | DialogPick::PreviewForeground)) || replace_color_open(app) {
+        Tool::Eyedropper
+    } else {
+        app.ui.tool
+    }
 }
 
 /// Whether Replace Color is open, also under a dialog it opened (the Result swatch's Color Picker).
@@ -416,6 +427,140 @@ pub(crate) fn pick_fill_foreground(app: &mut PhotocraftApp, at: [f64; 2], mods: 
     true
 }
 
+/// A press at `at` with Photo Filter open: the Foreground colour becomes the previewed colour there, with the
+/// Eyedropper's Sample Size and Sample, as the reference application does (#25862). The dialog's own colour is not
+/// changed and no history state is added. A press with Alt (not measured) takes nothing, as before.
+pub(crate) fn pick_preview_foreground(app: &mut PhotocraftApp, at: [f64; 2], mods: Mods) -> bool {
+    if mods.alt || !at.iter().all(|v| v.is_finite()) {
+        return false;
+    }
+    let Some(idx) = app.session.active_index() else { return false };
+    let options = app.ui.tool_options.eyedropper;
+    let Some(which) = photocraft_engine::sample_cmds::SampleLayers::parse(options.source.id()) else { return false };
+    let zoom = f64::from(app.current_zoom());
+    // The canvas's previewed document while the dialog previews, else the document as it is.
+    let shown = super::adjust_preview::display_doc(app, idx).map(|(doc, _)| doc);
+    // No Adjustments leaves the previewed filter out. On the CPU path the filter is baked into the preview's pixels,
+    // not held in an adjustment layer the sample could skip, so that sample reads the stored document instead.
+    let leaves_out_adjustments = matches!(
+        which,
+        photocraft_engine::sample_cmds::SampleLayers::AllNoAdjustments | photocraft_engine::sample_cmds::SampleLayers::CurrentAndBelowNoAdjustments
+    );
+    let cpu = if shown.is_none() && !leaves_out_adjustments { cpu_preview(app) } else { None };
+    let Some(st) = app.session.active() else { return false };
+    let mut doc = shown.unwrap_or_else(|| st.doc.clone());
+    let size = options.size.pixels();
+    // A preview the layer path can't show (Blend If, a mask target...) is the filter run on a copy of the document, at
+    // a reduced size for a large one. Its pixels are the canvas's: the sample's box is worked out on the document, at
+    // the view's zoom, and mapped into the copy per axis (the copy is ceil(W / k) by ceil(H / k)).
+    let mut reduced = None;
+    let mut at = at;
+    if let Some(result) = cpu {
+        if result.size != st.doc.size {
+            if size == 1 {
+                // Point Sample reads the one pixel under the press, in the preview's own pixels.
+                at = preview_point(at, st.doc.size, result.size);
+            } else if let Some(rect) = photocraft_engine::sample_cmds::sample_rect_at(at[0], at[1], size, Some(zoom), st.doc.bounds()) {
+                reduced = Some(preview_rect(rect, st.doc.size, result.size));
+            }
+        }
+        doc = result;
+    }
+    // Current Layer is the active layer on its own, and the layer path's temporary adjustment sits above it as a
+    // sibling: keep that one with the layer, as the canvas shows it.
+    let mut which = which;
+    if which == photocraft_engine::sample_cmds::SampleLayers::Current
+        && let Some(active) = st.active_layer
+        && let Some(solo) = current_layer_with_preview(&doc, active)
+    {
+        // The reduced document is already the layer on its own: the whole of it is sampled.
+        doc = std::sync::Arc::new(solo);
+        which = photocraft_engine::sample_cmds::SampleLayers::All;
+    }
+    // Current & Below ends at the active layer, which would leave out the temporary adjustment sitting just above it:
+    // end at the adjustment instead (nothing else lies between), so the sample includes the filter, as the canvas shows
+    // the layer. No Adjustments keeps leaving it out.
+    let mut ends_at = st.active_layer;
+    if which == photocraft_engine::sample_cmds::SampleLayers::CurrentAndBelow
+        && let Some(active) = st.active_layer
+        && preview_sits_above(&doc, active)
+    {
+        ends_at = Some(super::adjust_preview::PREVIEW_LAYER);
+    }
+    let picked = match reduced {
+        Some(rect) => photocraft_engine::sample_cmds::average_over(&doc, ends_at, which, rect, |_, _| 1.0),
+        None => Some(photocraft_engine::sample_cmds::sample_color_at(&doc, ends_at, at[0], at[1], size, Some(zoom), which)),
+    };
+    let Some([r, g, b, a]) = picked else { return true };
+    if a > 0.0
+        && let Err(e) = app.run("tools.setColors", serde_json::json!({ "foreground": [r, g, b, 1.0] }))
+    {
+        crate::notices::error(app, e);
+    }
+    true
+}
+
+/// `at`, a point in pixels of a document of size `from`, in the pixels of a preview of size `to` made from it, each axis
+/// by its own ratio.
+fn preview_point(at: [f64; 2], from: photocraft_doc::Size, to: photocraft_doc::Size) -> [f64; 2] {
+    [at[0] * f64::from(to.width) / f64::from(from.width.max(1)), at[1] * f64::from(to.height) / f64::from(from.height.max(1))]
+}
+
+/// `rect`, in pixels of a document of size `from`, in the pixels of a preview of size `to` made from it: each side
+/// rounded outward, so the box keeps every pixel it touched, and at least one pixel wide inside the preview.
+fn preview_rect(rect: photocraft_geom::Rect, from: photocraft_doc::Size, to: photocraft_doc::Size) -> photocraft_geom::Rect {
+    let side = |v: u32| i32::try_from(v).unwrap_or(i32::MAX).max(1);
+    let (sx, sy) = (f64::from(to.width) / f64::from(from.width.max(1)), f64::from(to.height) / f64::from(from.height.max(1)));
+    let x0 = ((f64::from(rect.x0) * sx).floor() as i32).clamp(0, side(to.width) - 1);
+    let y0 = ((f64::from(rect.y0) * sy).floor() as i32).clamp(0, side(to.height) - 1);
+    let x1 = ((f64::from(rect.x1) * sx).ceil() as i32).clamp(x0 + 1, side(to.width));
+    let y1 = ((f64::from(rect.y1) * sy).ceil() as i32).clamp(y0 + 1, side(to.height));
+    photocraft_geom::Rect::new(x0, y0, x1, y1)
+}
+
+/// The document the open adjustment dialog's CPU preview shows, when the dialog previews and that preview has
+/// finished: what the canvas draws where the layer path can't (`adjust_preview::unsupported`).
+fn cpu_preview(app: &PhotocraftApp) -> Option<std::sync::Arc<photocraft_doc::Document>> {
+    let open = super::adjust_dialog::open_value(app)?;
+    if !super::adjust_dialog::hosted(app, open.id)?.is_previewing() {
+        return None;
+    }
+    let st = app.session.active()?;
+    let preview = app.filter_preview.as_ref().filter(|p| p.key.dialog == open.id && p.key.doc == st.doc.id && !p.committing)?;
+    preview.result.clone()
+}
+
+/// Whether the layer path's temporary adjustment sits directly above `active`, as a sibling in its container.
+fn preview_sits_above(doc: &photocraft_doc::Document, active: photocraft_doc::LayerId) -> bool {
+    let (Some(path), Some(above)) = (doc.path_of(active), doc.path_of(super::adjust_preview::PREVIEW_LAYER)) else { return false };
+    path.len() == above.len() && path[..path.len() - 1] == above[..above.len() - 1] && above.last() == path.last().map(|n| n + 1).as_ref()
+}
+
+/// `doc` reduced to the layer `active` and the dialog's temporary adjustment clipped to it (the layer path puts that
+/// one above the layer in its container), so that a Current Layer sample sees the previewed layer. `None` when the
+/// preview layer isn't a sibling above `active`: an already clipped target holds it inside its own group, which a
+/// Current Layer sample keeps, and a document without the layer path's preview has nothing to add.
+fn current_layer_with_preview(doc: &photocraft_doc::Document, active: photocraft_doc::LayerId) -> Option<photocraft_doc::Document> {
+    let preview = doc.layer(super::adjust_preview::PREVIEW_LAYER)?;
+    if !preview_sits_above(doc, active) {
+        return None;
+    }
+    let mut layer = doc.layer(active)?.clone();
+    layer.visible = true;
+    layer.clipped = false;
+    layer.opacity = 1.0;
+    layer.fill_opacity = 1.0;
+    layer.blend = photocraft_color::BlendMode::Normal;
+    let mut preview = preview.clone();
+    preview.visible = true;
+    let mut solo = doc.clone();
+    let id = layer.id;
+    solo.layers = vec![layer, preview].into();
+    // As a Current Layer sample marks the layer it isolates: it stays inside its artboard.
+    solo.mark_from_artboard(doc, [id]);
+    Some(solo)
+}
+
 /// A press at `at` with Color Range open: samples the image under the dialog's sample tool and `mods`. `false` when
 /// the select takes no samples or the point is off the document.
 pub(crate) fn pick_color_range(app: &mut PhotocraftApp, at: [f64; 2], mods: Mods) -> bool {
@@ -509,7 +654,12 @@ fn held(app: &PhotocraftApp) -> Mods {
 pub(crate) fn cursor(app: &PhotocraftApp, pick: DialogPick) -> Cursor {
     let pipette = |badge| Cursor::Painted(PaintedCursor::tool(IconId::new("eyedropper"), PIPETTE_HOTSPOT, badge));
     match pick {
-        DialogPick::TonePicker(_) | DialogPick::WhiteBalance | DialogPick::Color | DialogPick::ParamDropper | DialogPick::FillForeground => pipette(None),
+        DialogPick::TonePicker(_)
+        | DialogPick::WhiteBalance
+        | DialogPick::Color
+        | DialogPick::ParamDropper
+        | DialogPick::FillForeground
+        | DialogPick::PreviewForeground => pipette(None),
         DialogPick::ColorRange => {
             let badge = app.framework.dialogs.get::<HostedColorRange>().and_then(|dialog| dialog.tool().with_mods(held(app)).badge());
             pipette(badge)
@@ -527,3 +677,7 @@ pub(crate) fn cursor(app: &PhotocraftApp, pick: DialogPick) -> Cursor {
 #[cfg(test)]
 #[path = "color_picker_multichannel_sample_tests.rs"]
 mod color_picker_multichannel_sample_tests;
+
+#[cfg(test)]
+#[path = "photo_filter_eyedropper_tests.rs"]
+mod photo_filter_eyedropper_tests;
