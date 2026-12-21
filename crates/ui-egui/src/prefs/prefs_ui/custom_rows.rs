@@ -943,7 +943,9 @@ fn grid_colors_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex
 
 /// A swatch shows the active preset's color (or the stored custom color), and edits just that color.
 fn grid_swatch_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str, pending: &Mutex<Option<ColorRequest>>) {
-    let [light, dark] = grid_settings(draft).colors();
+    let grid = grid_settings(draft);
+    let pair = grid.colors();
+    let [light, dark] = pair;
     let (label, [r, g, b]) = if key == GRID_CUSTOM_LIGHT { (tl!("Custom light"), light) } else { (tl!("Custom dark"), dark) };
     let color = Rgba::rgb(r, g, b);
     Row::new().show(ui, |ui, _| {
@@ -952,16 +954,27 @@ fn grid_swatch_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str, pend
             *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Transparency Grid Color")));
         }
         let hex = HexField::hex(label, Bind::given(color)).id_salt("hex").show(ui);
-        if let Some(next) = hex.events.committed().filter(|next| **next != color) {
-            let _ = grid_color_picked(draft, key, Srgba::from(*next));
+        // Custom previews a color while it is typed. A preset becomes Custom only on commit, so an abandoned edit keeps
+        // the preset.
+        let next = if grid.grid_colors == prefs::CheckerColors::Custom { hex.events.landed() } else { hex.events.committed() };
+        if let Some(next) = next.filter(|next| **next != color) {
+            let _ = grid_color_picked(ui.ctx(), draft, key, pair, Srgba::from(*next));
         }
     });
 }
 
-/// The first accepted edit copies the active pair into Custom before replacing the chosen color.
+/// The pair a picker for `key` starts from, when `key` is one of the grid's picker requests.
+pub(super) fn grid_pair_for(draft: &SettingsDraft, key: &str) -> Option<[[u8; 3]; 2]> {
+    matches!(key, GRID_PICK_PAIR | GRID_CUSTOM_LIGHT | GRID_CUSTOM_DARK).then(|| grid_settings(draft).colors())
+}
+
+/// An accepted edit copies `pair`, the colors shown when the edit began, into Custom and replaces the chosen color.
 /// The second picker, when requested, therefore starts from the other color of that same pair.
-pub(super) fn grid_color_picked(draft: &mut SettingsDraft, key: &str, color: Srgba) -> Option<ColorRequest> {
-    let [light, dark] = grid_settings(draft).colors();
+pub(super) fn grid_color_picked(ctx: &egui::Context, draft: &mut SettingsDraft, key: &str, pair: [[u8; 3]; 2], color: Srgba) -> Option<ColorRequest> {
+    let [light, dark] = pair;
+    if grid_settings(draft).grid_colors != prefs::CheckerColors::Custom {
+        craft::ui::runtime::access::announce(ctx, tl!("Grid colors is now Custom."), craft::ui::runtime::access::Politeness::Polite);
+    }
     let target = if key == GRID_CUSTOM_DARK { GRID_CUSTOM_DARK } else { GRID_CUSTOM_LIGHT };
     let [r, g, b] = light;
     draft.set(GRID_CUSTOM_LIGHT, &Rgba::rgb(r, g, b).to_hex());

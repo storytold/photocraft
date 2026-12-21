@@ -149,6 +149,8 @@ pub(crate) struct PrefsDialog {
     custom: PrefsCustom,
     /// The colour row whose swatch was pressed, until `take` opens the picker for it.
     pick: Option<ColorRequest>,
+    /// The transparency grid pair shown when its picker opened: a preset saved meanwhile does not mix into the edit.
+    grid_pair: Option<[[u8; 3]; 2]>,
     /// A typed value a custom row could not keep, until `take` opens its alert.
     range_alert: Option<RangeNotice>,
     /// "Do not append copy" was ticked in a pass, until `take` opens its warning.
@@ -384,6 +386,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
         words,
         custom,
         pick: None,
+        grid_pair: None,
         range_alert: None,
         no_copy_ticked: false,
         edits: Vec::new(),
@@ -490,6 +493,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>() {
         batches.append(&mut dialog.edits);
         picked = dialog.pick.take();
+        if let Some((request, doc)) = picked.as_ref().zip(dialog.doc.as_ref()) {
+            dialog.grid_pair = super::custom_rows::grid_pair_for(doc.draft(), &request.key);
+        }
         range_alert = dialog.range_alert.take().or(range_alert);
         no_copy_warning = std::mem::take(&mut dialog.no_copy_ticked).then(|| dialog.id());
     } else {
@@ -516,13 +522,18 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         crate::dialogs::alerts::ask_reset_warning_dialogs(app);
     }
     if let Some((key, color)) = crate::color_picker_ui::answer_for_window(app, PickWindow::Preferences)
-        && let Some(doc) = app.framework.dialogs.get_mut::<PrefsDialog>().and_then(|d| d.doc.as_mut())
+        && let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>()
+        && let Some(doc) = dialog.doc.as_mut()
     {
-        use super::custom_rows::{CANVAS_COLOR, CANVAS_CUSTOM, GRID_CUSTOM_DARK, GRID_CUSTOM_LIGHT, GRID_PICK_PAIR, grid_color_picked};
+        use super::custom_rows::{CANVAS_COLOR, CANVAS_CUSTOM, grid_color_picked, grid_pair_for};
 
-        let next = match key.as_str() {
-            GRID_PICK_PAIR | GRID_CUSTOM_LIGHT | GRID_CUSTOM_DARK => grid_color_picked(doc.draft_mut(), &key, color),
-            _ => {
+        let next = match grid_pair_for(doc.draft(), &key) {
+            Some(shown) => {
+                let next = grid_color_picked(ctx, doc.draft_mut(), &key, dialog.grid_pair.take().unwrap_or(shown), color);
+                dialog.grid_pair = next.as_ref().and_then(|request| grid_pair_for(doc.draft(), &request.key));
+                next
+            }
+            None => {
                 // Custom colour rows use the same `#rrggbb` text as the window's own colour rows.
                 let [r, g, b, _] = Rgba::from(color).0;
                 doc.draft_mut().set(&key, &Rgba::rgb(r, g, b).to_hex());

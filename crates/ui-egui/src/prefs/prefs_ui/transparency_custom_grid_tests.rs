@@ -4,6 +4,7 @@ use super::{H, combo, open_list, window};
 use crate::color_picker_ui::{self, PickWindow};
 use crate::prefs_ui::apply_window;
 use craft::ui::dialog::DialogId;
+use craft::ui::runtime::frame::take_output;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::prefs::{CheckerColors, TransparencyAndGamut};
@@ -48,6 +49,28 @@ fn escape(h: &mut H) {
     h.key_press(egui::Key::Escape);
     h.run_steps(4);
     assert!(!color_picker_ui::window_picker_open(h.state(), PickWindow::Preferences));
+}
+
+fn type_light_hex(h: &mut H, digits: &str) {
+    h.get_by_role_and_label(Role::TextInput, "Custom light").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text(digits.to_owned()));
+    h.run_steps(2);
+}
+
+fn shown(h: &H) -> TransparencyAndGamut {
+    crate::prefs_ui::transparency_grid_preview(h.state()).expect("Preferences is open")
+}
+
+/// Runs four frames; whether one of them announced the switch to Custom.
+fn announces_custom(h: &mut H) -> bool {
+    let mut said = false;
+    for _ in 0..4 {
+        h.run_steps(1);
+        said |= take_output(&h.ctx).announcements.iter().any(|text| text == "Grid colors is now Custom.");
+    }
+    said
 }
 
 fn apply(h: &mut H) {
@@ -135,15 +158,41 @@ fn each_swatch_shows_the_preset_and_only_its_accepted_edit_changes_the_pair() {
 #[test]
 fn existing_hex_input_also_edits_the_shown_pair() {
     let mut h = prefs_window("dark");
-    h.get_by_role_and_label(Role::TextInput, "Custom light").click();
-    h.run_steps(2);
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    h.event(egui::Event::Text("2468ac".to_owned()));
-    h.run_steps(2);
-    h.key_press(egui::Key::Tab);
-    h.run_steps(4);
+    type_light_hex(&mut h, "2468ac");
+    assert_eq!(shown(&h).grid_colors, CheckerColors::Dark, "a preset stays until the value is committed");
+    assert!(!announces_custom(&mut h));
+    // Only the press: a queued release would run a second frame, and the app drains the first one's announcements.
+    h.event(egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+    assert!(announces_custom(&mut h), "the dropdown changed away from focus");
     assert!(!color_picker_ui::window_picker_open(h.state(), PickWindow::Preferences));
     apply(&mut h);
     assert_eq!(saved(&h).grid_colors, CheckerColors::Custom);
     assert_eq!(saved(&h).colors(), [[0x24, 0x68, 0xac], [0x66; 3]]);
+}
+
+#[test]
+fn typed_hex_previews_while_custom_is_active_and_escape_saves_nothing() {
+    let mut h = prefs_window("custom");
+    let original = saved(&h).clone();
+    type_light_hex(&mut h, "2468ac");
+    assert_eq!(shown(&h).colors(), [[0x24, 0x68, 0xac], [0xab, 0xcd, 0xef]], "the canvas follows the typing");
+    assert!(!announces_custom(&mut h), "Custom was already chosen");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(!crate::prefs_ui::window_open(h.state()), "Escape cancels Preferences");
+    assert_eq!(saved(&h), &original);
+}
+
+#[test]
+fn a_preset_saved_while_the_first_picker_is_open_does_not_mix_into_the_pair() {
+    let mut h = prefs_window("dark");
+    choose_custom(&mut h);
+    let first = picker(&h, "#333333");
+    h.state_mut().run("prefs.set", json!({"values": {"transparencyAndGamut.gridColors": "blue"}})).unwrap();
+    h.run_steps(3);
+    assert_eq!(shown(&h).grid_colors, CheckerColors::Blue, "the unedited draft follows the saved preset");
+    accept(&mut h, first, "#234567");
+    picker(&h, "#666666");
+    escape(&mut h);
+    assert_eq!(shown(&h).colors(), [[0x23, 0x45, 0x67], [0x66; 3]]);
 }
