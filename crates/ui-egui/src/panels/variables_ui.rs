@@ -64,6 +64,9 @@ pub struct VarDef {
     /// Only untouched suggestions in this draft follow a change of type.
     #[serde(skip)]
     suggested: bool,
+    /// The last name this draft suggested for the row, so text edited back to it counts as untouched.
+    #[serde(skip)]
+    offered: String,
     /// The bound layer's id.
     #[serde(default)]
     pub layer: u64,
@@ -83,7 +86,7 @@ pub struct VarDef {
 
 impl VarDef {
     fn new(layer: u64) -> Self {
-        Self { name: String::new(), suggested: true, layer, ty: visibility(), method: fit(), align: center(), clip: false }
+        Self { name: String::new(), suggested: true, offered: String::new(), layer, ty: visibility(), method: fit(), align: center(), clip: false }
     }
 
     fn set_type(&mut self, ty: &str) {
@@ -91,6 +94,8 @@ impl VarDef {
             self.ty = ty.into();
             if self.suggested {
                 self.name.clear();
+            } else {
+                self.offered.clear();
             }
         }
     }
@@ -111,6 +116,7 @@ fn fill_default_names(defs: &mut [VarDef], data_sets: &mut [DataSetRow]) {
             let name = format!("{prefix}{next}");
             *next += 1;
             if !used.contains(&name) {
+                def.offered.clone_from(&name);
                 def.name = name;
                 break;
             }
@@ -232,7 +238,16 @@ impl VariablesState {
                     photocraft_doc::VarKind::TextReplacement => ("textReplacement", "fit", "center", false),
                     photocraft_doc::VarKind::PixelReplacement { method, align, clip } => ("pixelReplacement", method_name(method), align_name(align), *clip),
                 };
-                VarDef { name: d.name.clone(), suggested: false, layer: d.layer.0, ty: ty.into(), method: method.into(), align: align.into(), clip }
+                VarDef {
+                    name: d.name.clone(),
+                    suggested: false,
+                    offered: String::new(),
+                    layer: d.layer.0,
+                    ty: ty.into(),
+                    method: method.into(),
+                    align: align.into(),
+                    clip,
+                }
             })
             .collect();
         let data_sets = v
@@ -362,7 +377,8 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
             |ui| {
                 Row::new().show(ui, |ui, _| {
                     if TextField::new(label(tl!("Name")), Bind::bound(&mut def.name)).show(ui).value().is_some() {
-                        def.suggested = false;
+                        // Escape puts the suggestion back: that text is still untouched.
+                        def.suggested = !def.offered.is_empty() && def.name == def.offered;
                         binding_changed = true;
                     }
                     if let Some(layer) = Select::new(label(tl!("Layer")), Bind::given(def.layer), &layer_entries).show(ui).value() {
