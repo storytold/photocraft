@@ -63,6 +63,15 @@ impl ValueCx {
     }
 
     /// Whether the isolated target is a set of colour components: its Levels/Curves keep a combined record.
+    /// Whether a grayscale document's tone params still hold another mode's channel records (CMYK inks, Lab `lightness`,
+    /// `a`, `b`), which [`write_params`] drops from Curves it writes. The engine reads a commit over the layer's own
+    /// params and takes the Lab or CMYK space from those records, so such a commit has to carry the straight `red`,
+    /// `green` and `blue` a grayscale Curves has, even when they equal what the reading showed (#9221, CodeRabbit on #9234).
+    pub(super) fn holds_other_mode_records(&self) -> bool {
+        const OTHER_MODES: [&str; 7] = ["cyan", "magenta", "yellow", "black", "lightness", "a", "b"];
+        is_gray(self.mode) && self.isolated.is_none() && self.base.as_object().is_some_and(|o| OTHER_MODES.iter().any(|key| o.contains_key(*key)))
+    }
+
     fn colour_set(&self) -> bool {
         self.isolated.as_ref().is_some_and(|c| c.components.is_some())
     }
@@ -484,7 +493,14 @@ fn write_params(value: &AdjustValue, cx: &ValueCx) -> Value {
             write_levels(&mut out, &entries, levels, space, cx);
         }
         AdjustValue::Curves { curves } => {
-            let space = space_of(&cx.base, cx.mode);
+            // A grayscale document's Curves is its one Gray curve: the records of another mode its params still hold (a
+            // Lab `lightness`, CMYK inks, an RGB document's Red curve recalled with ⌥⌘M) are dropped, as reading drops
+            // them, or the engine would render them instead of the curve shown (CodeRabbit on #9234).
+            let base = if is_gray(cx.mode) && cx.isolated.is_none() { adjust_params::gray_tone_params(&cx.base) } else { cx.base.clone() };
+            if base != cx.base {
+                out = object(&base);
+            }
+            let space = space_of(&base, cx.mode);
             let entries = tone_entries(space, cx.gray(), cx.isolated.as_ref());
             write_curves(&mut out, &entries, curves, space, cx);
         }

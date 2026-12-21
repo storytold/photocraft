@@ -26,12 +26,14 @@ use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, PopupMark, ToggleButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft::ui::display::{Shade, Text};
 use craft::ui::form::SliderField;
 use craft::ui::layout_components::Row;
 use craft::ui::menu::Menu;
+use craft::ui::pickers::Select;
 use craft::ui::runtime::env::{Env, Label, WheelScope, with_env};
 use craft::ui::runtime::requests::ColorRequest;
-use craft::ui::style::DataChannel;
+use craft::ui::style::{DataChannel, TypeRole};
 use egui::Ui;
 use photocraft_doc::{LayerId, SampleType};
 use photocraft_engine::adjust_params::HUE_RANGES;
@@ -353,6 +355,36 @@ fn reset_legacy_toggle(value: BrightnessContrast, previous_legacy: bool, reset: 
     if reset && value.legacy != previous_legacy { BrightnessContrast::new(0.0, 0.0, value.legacy) } else { value }
 }
 
+/// The Curves Preset menu (#9221) over `curves`, where the presets apply ([`curves_presets::offered`]): it shows the
+/// preset the curves are, or Custom once edited; picking another replaces the curves and returns that edit.
+fn curves_preset_row(ui: &mut Ui, curves: &mut ToneCurves, setup: &EditorSetup, gear: bool) -> (Option<EditEvent<AdjustValue>>, Option<CurvesPresetAsk>) {
+    let channels = &setup.channels;
+    if !crate::curves_presets::offered(channels) {
+        return (None, gear.then(|| curves_preset_menu(ui, setup)).flatten());
+    }
+    let current = crate::curves_presets::matching(curves, channels).map_or("custom", |p| p.id);
+    let mut entries: Vec<Entry<&'static str>> =
+        crate::curves_presets::available(channels.is_gray()).map(|p| Entry::new(p.id, tl!(p.label).to_owned())).collect();
+    if current == "custom" {
+        entries.push(Entry::new("custom", tl!("Custom").to_owned()));
+    }
+    let mut picked = None;
+    let mut ask = None;
+    Row::new().show(ui, |ui, _| {
+        Text::new(tl!("Preset:").to_owned()).shade(Shade::Muted).role(TypeRole::Label).show(ui);
+        picked = Select::new(tl!("Preset").to_owned(), Bind::given(current), &entries).show(ui).events.committed().copied();
+        if gear {
+            ask = curves_preset_menu(ui, setup);
+        }
+    });
+    let Some(preset) = picked.filter(|id| *id != current).and_then(crate::curves_presets::find) else {
+        return (None, ask);
+    };
+    let from = AdjustValue::Curves { curves: curves.clone() };
+    *curves = crate::curves_presets::curves(preset, channels);
+    (Some(EditEvent::set(Mixed::Same(from), AdjustValue::Curves { curves: curves.clone() }, Arc::from("Curves Preset"), None)), ask)
+}
+
 /// Shows the editor of `kind` over `value` for one pass.
 fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, cx: &mut AdjustDialogCx<'_>) -> AdjustOut {
     let context = cx.context;
@@ -394,9 +426,9 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             lifted(out.edit, |levels| AdjustValue::Levels { levels })
         }
         ("curves", AdjustValue::Curves { curves }) => {
-            // The Preset gear at the top of the dialog, where the reference puts it right of the
-            // Preset dropdown (#9221 adds that row); the Properties panel has no preset menu.
-            let preset = context.is_dialog().then(|| curves_preset_menu(ui, setup)).flatten();
+            // The Preset row at the top of the dialog: the Preset menu (#9221) with the gear (#14379) to its right, as the
+            // reference does. A picked preset replaces the curves as one edit; a gear row is answered by the host.
+            let (preset, ask) = curves_preset_row(ui, curves, setup, context.is_dialog());
             let mut panel = CurvesPanel::new("Curves", Bind::bound(&mut *curves), setup.channels.clone())
                 .histograms(&setup.histograms)
                 .sampler(values::curve_sampler)
@@ -420,6 +452,9 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             }
             let out = panel.show(ui);
             let mut edit = out.edit.map(|curves| AdjustValue::Curves { curves });
+            if let Some(event) = preset {
+                edit.push(event);
+            }
             // The panel reports the other mode's icon and leaves the conversion to the engine.
             if let Some(mode) = out.mode {
                 let from = AdjustValue::Curves { curves: curves.clone() };
@@ -428,7 +463,7 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
                 *curves = converted.clone();
                 edit.push(EditEvent::set(Mixed::Same(from), AdjustValue::Curves { curves: converted }, Arc::from("Curves Mode"), None));
             }
-            AdjustOut { ask: preset.map(AdjustAsk::CurvesPreset), edit, tone: None }
+            AdjustOut { ask: ask.map(AdjustAsk::CurvesPreset), edit, tone: None }
         }
         ("exposure", AdjustValue::Exposure { values }) => {
             let fields = AdjustField::exposure(&Env::of(ui).words::<AdjustWords>());

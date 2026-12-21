@@ -153,6 +153,15 @@ pub(super) fn commit_params(committed: &AdjustValue, value: &AdjustValue, vcx: &
     if curves && whole.get("pencil").is_none() {
         params["pencil"] = json!(false);
     }
+    // A grayscale layer still holding Lab or CMYK records: the straight red, green and blue are what turn the layer
+    // back to the Gray curve, though the reading showed the same lines (so they are not among the changed keys).
+    if curves && vcx.holds_other_mode_records() {
+        for key in ["red", "green", "blue"] {
+            if let Some(line) = whole.get(key) {
+                params[key] = line.clone();
+            }
+        }
+    }
     // A change below what the params write leaves no key, and a `layer.setAdjustment` without keys resets the layer.
     if adjust_params::user_keys(&params).is_empty() {
         return None;
