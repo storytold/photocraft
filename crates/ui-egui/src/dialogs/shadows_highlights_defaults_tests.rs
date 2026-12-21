@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use super::SHADOWS_HIGHLIGHTS;
 use crate::new_doc_remember_tests::{AppHarness, app, harness};
+use crate::shortcut_dispatch::tests::{app_harness, tap};
 
 fn open(h: &mut AppHarness) -> DialogId {
     let id = super::open(h.state_mut(), SHADOWS_HIGHLIGHTS).unwrap();
@@ -94,6 +95,58 @@ fn save_and_shift_clear_change_both_reset_and_the_next_opening() {
     h.run_steps(3);
     let id = open(&mut h);
     check(&h, id, &factory);
+}
+
+fn undo(h: &mut AppHarness) {
+    tap(h, Key::Z, Modifiers::COMMAND);
+}
+
+fn redo(h: &mut AppHarness) {
+    tap(h, Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+}
+
+#[test]
+fn undo_and_redo_step_through_a_save_and_a_shift_clear() {
+    let mut app = app();
+    app.run("file.new", json!({"width":16,"height":16})).unwrap();
+    // The whole app, which hands Undo and Redo to the dialog.
+    let mut h = app_harness(app);
+    let id = open(&mut h);
+    let (opened, edited) = (json!({"shadowAmount":35}), json!({"shadowAmount":55}));
+    set(&mut h, id, &edited);
+    // Pressed from the keyboard, so no field keeps the focus and takes the dialog's Undo.
+    h.get_by_role_and_label(Role::Button, "Save as defaults").focus();
+    h.run_steps(2);
+    h.key_press(Key::Space);
+    h.run_steps(3);
+    // The save is a step of its own, which changes no row: it only keeps Reset available.
+    undo(&mut h);
+    check(&h, id, &edited);
+    undo(&mut h);
+    check(&h, id, &opened);
+    redo(&mut h);
+    check(&h, id, &edited);
+    redo(&mut h);
+    check(&h, id, &edited);
+    set(&mut h, id, &opened);
+    alt_reset(&mut h);
+    check(&h, id, &edited);
+
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    let id = open(&mut h);
+    check(&h, id, &edited);
+    h.event(Event::ModifiersChanged(Modifiers::SHIFT));
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Reset defaults").click_modifiers(Modifiers::SHIFT);
+    h.run_steps(3);
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(2);
+    check(&h, id, &opened);
+    undo(&mut h);
+    check(&h, id, &edited);
+    redo(&mut h);
+    check(&h, id, &opened);
 }
 
 #[test]

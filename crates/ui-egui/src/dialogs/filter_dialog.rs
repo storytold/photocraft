@@ -890,6 +890,9 @@ fn reset_values(params: &[Param], opening: &DialogFields) -> DialogFields {
 
 // Explicit defaults belong to the dialog, independently of OK, Cancel and the older last-OK memory.
 const SHADOWS_DEFAULTS: &str = "photocraft.shadows_highlights_defaults";
+/// Set among the values while the Reset target differs from the opening, so Reset stays available when the rows are back
+/// at their opening values. `params_of` drops `__` keys, so no command sees it.
+const SHADOWS_RESET_MARK: &str = "__shadowsResetChanged";
 
 fn apply_shadows_defaults(ctx: &egui::Context, params: &[Param], fields: &mut DialogFields) {
     if let Some(saved) = MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &SaveKey::new(SHADOWS_DEFAULTS)) {
@@ -899,8 +902,10 @@ fn apply_shadows_defaults(ctx: &egui::Context, params: &[Param], fields: &mut Di
     }
 }
 
-/// Only the ten schema rows participate. In particular, the editing target stays with this opening.
-fn shadows_defaults_row(params: Vec<Param>) -> Param {
+/// Only the ten schema rows participate. In particular, the editing target stays with this opening. A save or clear takes
+/// [`SHADOWS_RESET_MARK`] from `reset_target` in the same edit: the build never writes the values, which the dialog's Undo
+/// history would record as an edit of its own.
+fn shadows_defaults_row(params: Vec<Param>, reset_target: impl Fn(&egui::Context) -> DialogFields + Send + Sync + 'static) -> Param {
     use craft::ui::buttons::Button;
     use craft::ui::runtime::memory::set_saved_value;
 
@@ -920,6 +925,12 @@ fn shadows_defaults_row(params: Vec<Param>) -> Param {
                 Some(ParamDialog::remembered(&params, fields))
             };
             set_saved_value(ui.ctx(), &SaveKey::new(SHADOWS_DEFAULTS), saved);
+            match reset_target(ui.ctx()).get(SHADOWS_RESET_MARK) {
+                Some(mark) => fields.set(SHADOWS_RESET_MARK, mark.clone()),
+                None => {
+                    fields.remove(SHADOWS_RESET_MARK);
+                }
+            }
         }
         button.response
     })
@@ -1339,24 +1350,25 @@ fn open_as(
         if saved_defaults {
             apply_shadows_defaults(&ctx, &params, &mut fields);
         }
+        // Alt+Reset follows saves and clears made while this very dialog is open. A recorded step keeps the factory
+        // baseline, like its opening.
+        let reset_target = {
+            let (reset, params, opened) = (reset.clone(), params.clone(), fields.clone());
+            move |ctx: &egui::Context| {
+                let mut target = reset.clone();
+                if saved_defaults {
+                    apply_shadows_defaults(ctx, &params, &mut target);
+                }
+                if target != opened {
+                    target.set(SHADOWS_RESET_MARK, FieldValue::Bool(true));
+                }
+                target
+            }
+        };
         let mut rows = params.clone();
-        rows.push(shadows_defaults_row(params.clone()));
-        let build = builder(app, command, title, rows, reset.clone(), preview, false);
-        return Ok(crate::dialogs::params::open_param_unsaved(app, command, fields, captured, move |fields| {
-            // Alt+Reset follows saves and clears made while this very dialog is open. A recorded step
-            // keeps the factory baseline, like its opening.
-            let mut target = reset.clone();
-            if saved_defaults {
-                apply_shadows_defaults(&ctx, &params, &mut target);
-            }
-            // The footer compares with the original opening, even when Reset now restores different
-            // values. Keep it available if the user edits back to that opening. params_of drops __ keys.
-            fields.remove("__shadowsResetChanged");
-            if !fields.changed() && *fields != target {
-                fields.set("__shadowsResetChanged", FieldValue::Bool(true));
-            }
-            build(fields).reset_to(target)
-        }));
+        rows.push(shadows_defaults_row(params, reset_target.clone()));
+        let build = builder(app, command, title, rows, reset, preview, false);
+        return Ok(crate::dialogs::params::open_param_unsaved(app, command, fields, captured, move |fields| build(fields).reset_to(reset_target(&ctx))));
     }
     let build = builder(app, command, title, params, reset, preview, false);
     let id = if assign_memory.is_some() || matches!(command, HDR_TONING | SCALE_EFFECTS) {
