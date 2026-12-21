@@ -35,7 +35,11 @@ fn ask() -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
     assert!(dialog.get_by_role_and_label(Role::Button, "OK").is_focused());
     let question = dialog.get_by_label_contains("“Kit”").accesskit_node().label().unwrap();
     assert_eq!(question, "Delete the group “Kit” and its brushes?");
-    assert!(h.query_all_by_role(Role::Status).any(|n| n.accesskit_node().label().is_some_and(|s| s.contains(&question))));
+    // The live region joins announcements with ". " and may mark a repeat with a trailing zero-width space.
+    assert!(h.query_all_by_role(Role::Status).filter_map(|n| n.accesskit_node().label()).any(|label| {
+        let text = label.strip_suffix('\u{200b}').unwrap_or(&label);
+        text.split(". ").any(|message| message == question)
+    }));
     h
 }
 
