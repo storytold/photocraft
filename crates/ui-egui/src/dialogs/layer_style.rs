@@ -1792,6 +1792,10 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
         if starts_from_last && let Some(e) = d.draft_mut().style.effect_mut(instance) {
             e.params.0.retain(|key, _| key == "fx" || keys.contains(key));
         }
+        // The inks typed for the colour before the reset are not the default's, even where its RGB matches theirs.
+        if let Some(e) = d.draft_mut().style.effect_mut(instance) {
+            e.params.0.retain(|key, _| !is_ink_record(key));
+        }
         if let Some(angle) = local_angle {
             d.draft_mut().set_param(instance, LOCAL_ANGLE, StyleValue::Number(angle));
         }
