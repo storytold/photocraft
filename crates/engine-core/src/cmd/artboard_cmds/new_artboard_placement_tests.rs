@@ -58,6 +58,14 @@ fn one_pixel_of_overhang_still_grows_both_sides() {
 }
 
 #[test]
+fn one_pixel_of_overhang_at_the_canvas_limit_fits_the_actual_board() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 120_000, "height": 8})).unwrap();
+    assert_eq!(place(&mut s, json!({"width": 120_001, "height": 8})), [0, 0, 120_001, 8]);
+    assert_eq!(s.active().unwrap().doc.size, Size::new(120_001, 8));
+}
+
+#[test]
 fn later_boards_centre_in_the_next_slot_even_across_canvas_growth() {
     let mut s = session();
     place(&mut s, json!({"rect": [0, 0, 800, 600]}));

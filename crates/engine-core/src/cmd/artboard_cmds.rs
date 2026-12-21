@@ -249,7 +249,7 @@ pub(crate) fn recorded_duplicate(s: &Session, mut p: Value) -> Value {
 /// Artboard tool draws or places (`layer.new.artboard` with `exactFit`).
 #[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
 pub(crate) fn fit_canvas_for_new_board(doc: &mut Document) -> (i32, i32) {
-    grow_canvas_by_steps(doc, &[])
+    grow_canvas_by_steps(doc, &[], false)
 }
 
 /// After a move in a document with artboards, grow the canvas over the moved top-level pixel
@@ -274,18 +274,20 @@ pub(crate) fn fit_canvas_for_moved_layers(doc: &mut Document, ids: &[LayerId]) -
     if loose.iter().all(|r| canvas.contains_rect(r)) {
         return (0, 0);
     }
-    grow_canvas_by_steps(doc, &loose)
+    grow_canvas_by_steps(doc, &loose, false)
 }
 
 /// [`fit_canvas_for_new_board`]'s growth over every board and the `extra` rects.
-fn grow_canvas_by_steps(doc: &mut Document, extra: &[Rect]) -> (i32, i32) {
+fn grow_canvas_by_steps(doc: &mut Document, extra: &[Rect], centred_first: bool) -> (i32, i32) {
     let max = i64::from(crate::document_preset_cmds::MAX_DIMENSION);
     let boards: Vec<Rect> = doc.artboards().iter().map(|b| b.2.rect).chain(extra.iter().copied()).collect();
     // How far the canvas grows before and after its `len` on one axis, or `None` past the limit.
     let grow = |edges: &dyn Fn(&Rect) -> (i32, i32), len: u32| {
         let len = i64::from(len);
         let (lo, hi) = boards.iter().map(edges).fold((0, len), |(lo, hi), (a, b)| (lo.min(i64::from(a)), hi.max(i64::from(b))));
-        let before = if lo < 0 { len.max(-lo) } else { 0 };
+        // A centred board one pixel too large starts at zero after rounding. Grow both
+        // sides in steps, but keep the true bounds for the exact-fit fallback (#25785).
+        let before = if lo < 0 || (centred_first && hi > len) { len.max(-lo) } else { 0 };
         let after = if hi > len { len.max(hi - len) } else { 0 };
         let total = u32::try_from(before + len + after).ok().filter(|t| i64::from(*t) <= max)?;
         Some((i32::try_from(before).ok()?, total))
@@ -473,22 +475,7 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
         if take {
             move_background_into(doc, id, rect);
         }
-        let shift = if exact_fit {
-            fit_canvas(doc)
-        } else if oversized_first {
-            // A one-pixel overhang rounds the centred origin to zero. Grow on both sides
-            // even then, without changing the board's size or the rounding of its position.
-            let mut extent = rect;
-            if rect.width() > doc.size.width {
-                extent.x0 = extent.x0.min(-1);
-            }
-            if rect.height() > doc.size.height {
-                extent.y0 = extent.y0.min(-1);
-            }
-            grow_canvas_by_steps(doc, &[extent])
-        } else {
-            fit_canvas_for_new_board(doc)
-        };
+        let shift = if exact_fit { fit_canvas(doc) } else { grow_canvas_by_steps(doc, &[], oversized_first) };
         *active = Some(id);
         Ok((id, shift))
     })?;
