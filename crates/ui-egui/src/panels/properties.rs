@@ -68,7 +68,7 @@ fn mixed_page(doc: &photocraft_doc::Document, selected: &[LayerId]) -> MixedPage
     let (mut raster, mut text, mut smart, mut live) = (0, 0, 0, Vec::new());
     for id in selected {
         let Some(l) = doc.layer(*id) else { return MixedPage::Active };
-        if !l.visible || l.frame.is_some() || l.artboard().is_some() || doc.is_background(*id) {
+        if !doc.path_of(*id).is_some_and(|p| doc.shown_at(&p)) || l.frame.is_some() || l.artboard().is_some() || doc.is_background(*id) {
             return MixedPage::Active;
         }
         match &l.content {

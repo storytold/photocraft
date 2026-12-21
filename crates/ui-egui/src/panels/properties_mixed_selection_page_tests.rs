@@ -100,3 +100,14 @@ fn two_pixel_layers_keep_the_union_page() {
     select(&mut h, &[a, b]);
     assert_eq!(["Width", "Height", "X position", "Y position"].map(|l| field(&h, l)), [700.0, 400.0, 100.0, 100.0]);
 }
+
+#[test]
+fn a_pair_inside_a_hidden_group_keeps_the_active_page() {
+    // A hidden layer in the selection was not measured, and a layer in a hidden group is hidden too.
+    let (mut h, [a, _, c, ..]) = harness();
+    select(&mut h, &[a, c]);
+    h.state_mut().run("layer.groupLayers", json!({"name": "G"})).unwrap();
+    h.state_mut().run("layer.hideLayers", json!({})).unwrap();
+    select(&mut h, &[a, c]);
+    assert!(has_field(&h, "Width"), "the active layer's Transform section");
+}
