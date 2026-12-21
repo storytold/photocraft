@@ -185,3 +185,113 @@ fn format_option_dialog_keeps_today_behaviour_for_unmeasured_mismatched_name() {
     assert!(app.parked_save.is_some(), "JPEG Options keeps today's path-based behaviour for unmeasured pairs");
     assert!(written.borrow().is_empty());
 }
+
+fn filter_index(request: &PickRequest, ext: &str) -> usize {
+    request.filters.iter().position(|f| f.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext))).unwrap_or_else(|| panic!("expected a save filter for .{ext}"))
+}
+
+#[test]
+fn mismatched_selected_options_format_falls_back_to_destination_extension() {
+    for selected_ext in ["jpg", "tif", "dds", "tga"] {
+        let (mut app, files, written) = layered_app("/pics/one.psd");
+        let ctx = app.ctx().clone();
+
+        menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
+        let request = last_request(&files);
+        let idx = filter_index(&request, selected_ext);
+        files.answer(Picked::Saved { path: PathBuf::from("/pics/four.png"), file_type: Some(idx) }).unwrap();
+        app.poll_file_dialog();
+
+        assert!(app.parked_save.is_none(), "no options dialog should open for {selected_ext} with .png");
+        let writes = written.borrow();
+        assert_eq!(writes.len(), 1, "save completed for {selected_ext}");
+        assert_eq!(writes[0].0, "/pics/four.png");
+        assert!(writes[0].1.starts_with(b"\x89PNG"), "unmeasured options format {selected_ext} falls back to destination .png");
+        let (_, step) = app.session.journal.last().expect("save step recorded");
+        assert!(step.get("format").is_none(), "fallback save should not record a format override for {selected_ext}");
+    }
+}
+
+#[test]
+fn recorded_save_as_step_preserves_chosen_format_on_replay() {
+    let (mut app, files, written) = layered_app("/pics/one.psd");
+    let ctx = app.ctx().clone();
+
+    menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
+    files.answer(Picked::Saved { path: PathBuf::from("/pics/four.png"), file_type: Some(0) }).unwrap();
+    app.poll_file_dialog();
+
+    let (cmd, step) = app.session.journal.last().expect("file.saveAs step recorded").clone();
+    assert_eq!(cmd, "file.saveAs");
+    assert_eq!(step.get("format").and_then(|v| v.as_str()), Some("psd"));
+
+    // Replay the recorded step onto a fresh layered document: it writes layered PSD, not flat PNG.
+    written.borrow_mut().clear();
+    app.run("file.new", json!({"width": 8, "height": 8, "name": "two.psd"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.replay_save("file.saveAs", &step).unwrap();
+
+    {
+        let writes = written.borrow();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].0, "/pics/four.png");
+        assert!(writes[0].1.starts_with(b"8BPS"), "replayed step honours recorded chosen format");
+        let reopened = photocraft_io::import("four.png", &writes[0].1).unwrap().document;
+        assert_eq!(reopened.layers.len(), 2);
+        assert_eq!(app.session.active().unwrap().path.as_deref(), Some("/pics/four.png"));
+    }
+
+    // Older recorded steps without `format` stay extension-based.
+    written.borrow_mut().clear();
+    app.replay_save("file.saveAs", &json!({"path": "/pics/five.png"})).unwrap();
+    let writes = written.borrow();
+    assert_eq!(writes.len(), 1);
+    assert!(writes[0].1.starts_with(b"\x89PNG"));
+}
+
+#[test]
+fn lossy_copy_with_mismatched_filter_refuses_to_overwrite_layered_source() {
+    let (mut app, files, written) = layered_app("/pics/one.psd");
+    let ctx = app.ctx().clone();
+
+    menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
+    let request = last_request(&files);
+    let png_idx = filter_index(&request, "png");
+    files.answer(Picked::Saved { path: PathBuf::from("/pics/one.psd"), file_type: Some(png_idx) }).unwrap();
+    app.poll_file_dialog();
+
+    assert!(written.borrow().is_empty(), "lossy PNG copy must not overwrite layered source one.psd");
+    let st = app.session.active().unwrap();
+    assert_eq!(st.path.as_deref(), Some("/pics/one.psd"));
+    assert_ne!(st.saved_revision, st.revision);
+    assert!(app.session.journal.iter().all(|(cmd, _)| cmd != "file.saveAs"));
+}
+
+#[test]
+fn disk_change_replace_preserves_chosen_layered_format() {
+    let stamp_len = Rc::new(std::cell::Cell::new(10u64));
+    let (mut app, files, written) = layered_app("/pics/four.png");
+    let len = stamp_len.clone();
+    app.services.file_stamp = Some(Box::new(move |_| Some(crate::FileStamp { len: len.get(), modified: None })));
+    let doc = app.session.active().unwrap().doc.id;
+    app.remember_stamp(doc, "/pics/four.png");
+    // Simulate another app modifying the file on disk.
+    stamp_len.set(42);
+
+    let ctx = app.ctx().clone();
+    // File > Save on a layered document bound to a flat-suffixed path opens the Save dialog.
+    menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+    files.answer(Picked::Saved { path: PathBuf::from("/pics/four.png"), file_type: Some(0) }).unwrap();
+    app.poll_file_dialog();
+
+    assert!(written.borrow().is_empty(), "disk-change confirmation holds the save");
+    let id = crate::dialogs::alerts::prompt_tagged::<crate::disk_change_prompt::HeldSave>(&app).expect("disk-change prompt is open");
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+
+    let writes = written.borrow();
+    assert_eq!(writes.len(), 1, "Replace resumes the held save");
+    assert_eq!(writes[0].0, "/pics/four.png");
+    assert!(writes[0].1.starts_with(b"8BPS"), "Replace preserves the chosen PSD format instead of flattening to PNG");
+    let reopened = photocraft_io::import("four.png", &writes[0].1).unwrap().document;
+    assert_eq!(reopened.layers.len(), 2);
+}

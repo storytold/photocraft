@@ -1276,10 +1276,15 @@ fn batch_action_pdf_save(action: &photocraft_engine::actions_cmds::Action) -> Op
     }
     let extension = step
         .params
-        .get("path")
+        .get("format")
         .and_then(Value::as_str)
-        .and_then(|path| path.split(['/', '\\']).next_back())
-        .and_then(|name| name.rsplit_once('.').map(|(_, extension)| extension))
+        .or_else(|| {
+            step.params
+                .get("path")
+                .and_then(Value::as_str)
+                .and_then(|path| path.split(['/', '\\']).next_back())
+                .and_then(|name| name.rsplit_once('.').map(|(_, extension)| extension))
+        })
         .or_else(|| step.params.get("extension").and_then(Value::as_str));
     extension.is_some_and(|extension| extension.eq_ignore_ascii_case("pdf")).then_some(&step.params)
 }
