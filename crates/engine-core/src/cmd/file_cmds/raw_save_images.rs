@@ -226,12 +226,15 @@ fn develop(prefs: &Preferences, input: &RawSaveInput, bytes: &[u8], options: &Sa
 
 /// The file's bytes in the chosen format, and a note when Limit File Size could not be met (the smallest JPEG is
 /// written then).
-fn encode(scratch: &Session, options: &SaveImagesOptions, ctx: &JobCtx) -> Result<(Vec<u8>, Option<String>)> {
+fn encode(prefs: &Preferences, scratch: &Session, options: &SaveImagesOptions, ctx: &JobCtx) -> Result<(Vec<u8>, Option<String>)> {
     let doc = &scratch.active().ok_or(EngineError::NoDocument)?.doc;
     let ext = options.format.extension();
     let at = |quality: u8| -> Result<Vec<u8>> {
         let params = if options.format == SaveFormat::Jpeg { json!({"quality": quality}) } else { json!({}) };
-        let save = super::SaveOpts::from_params(scratch, &params, RAW_SAVE_IMAGES)?;
+        let mut save = super::SaveOpts::from_params(scratch, &params, RAW_SAVE_IMAGES)?;
+        // The scratch session has default preferences; a PSD follows the user's Disable Compression of PSD and PSB
+        // Files (#25917).
+        save.psd_disable_compression = prefs.file_handling.disable_psd_compression;
         super::encode(doc, ext, save).map(|(bytes, _)| bytes)
     };
     if options.format != SaveFormat::Jpeg || !options.limit_size {
@@ -301,7 +304,7 @@ fn save_one(prefs: &Preferences, input: &RawSaveInput, index: usize, options: &S
     let name = options.name_at(&naming, index);
     // The host's join: a folder whose name ends in a backslash on Unix stays that folder.
     let out = if folder.is_empty() { name } else { std::path::Path::new(&folder).join(&name).to_string_lossy().into_owned() };
-    let (bytes, note) = encode(&scratch, options, ctx)?;
+    let (bytes, note) = encode(prefs, &scratch, options, ctx)?;
     photocraft_raster::spill::check_since(generation).map_err(EngineError::Other)?;
     // Past this point the file is written whole, or not at all.
     ctx.check()?;
