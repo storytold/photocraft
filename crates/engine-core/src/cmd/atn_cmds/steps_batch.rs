@@ -165,6 +165,8 @@ fn read(d: &Descriptor) -> Option<Value> {
     }
     for (wire, native) in [("Fldr", "includeSubfolders"), ("Ovrd", "overrideSaveAs")] {
         let value = match d.get(wire) {
+            // Only explicit false selects the Action's path. Older Folder steps use the Batch folder.
+            None if wire == "Ovrd" && !save_and_close => continue,
             None => false,
             Some(D::Boolean(v)) => *v,
             _ => return None,
@@ -266,7 +268,11 @@ pub(super) fn batch_to(_: &str, p: &Value) -> Option<Descriptor> {
     }
     let d = desc("Btch").with("null", path_value(input)).with("Fldr", D::Boolean(subfolders)).with("Usng", D::Reference(reference));
     let d = if save_and_close { d.with("SvAn", D::Boolean(true)) } else { d.with("T   ", path_value(jstr(p, "output").filter(|s| !s.is_empty())?)) };
-    let mut d = d.with("Ovrd", D::Boolean(p.get("overrideSaveAs").map(Value::as_bool).unwrap_or(Some(false))?));
+    let mut d = match p.get("overrideSaveAs") {
+        Some(value) => d.with("Ovrd", D::Boolean(value.as_bool()?)),
+        None if save_and_close => d.with("Ovrd", D::Boolean(false)),
+        None => d,
+    };
     if let Some(value) = p.get("suppressWarnings") {
         d = d.with("suppressWarnings", D::Boolean(value.as_bool()?));
     }

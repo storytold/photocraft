@@ -3221,6 +3221,70 @@ fn batch_save_as_keeps_recorded_jpeg_options_and_routes_the_saved_snapshot() {
         assert!(bytes.starts_with(b"\xff\xd8") && bytes.windows(2).any(|pair| pair == [0xff, 0xc2]));
         assert_eq!(bytes, expected, "the action's progressive encoding and quality survive both routes");
     }
+
+    request["quality"] = json!(11);
+    let result = s.execute("file.automate.batch", request).unwrap();
+    let expected = encode(&document, "jpg", SaveOpts { quality: Some(11.0), ..options }).unwrap().0;
+    assert_eq!(std::fs::read(join(&output, "copy-01.jpg")).unwrap(), expected, "Batch overrides quality but keeps progressive encoding: {result}");
+}
+
+#[test]
+fn recursive_batch_skips_the_recorded_destination_instead_of_the_unused_output() {
+    let dir = tmp("batch-recorded-recursion");
+    let output = join(&dir, "batch");
+    let recorded = join(&dir, "recorded");
+    std::fs::create_dir(&output).unwrap();
+    std::fs::create_dir(&recorded).unwrap();
+    png(&output, "source.png", 8, 6, "#ff0000");
+    png(&recorded, "prior.png", 12, 9, "#0000ff");
+    let mut s = crate::session();
+    let fixed = join(&recorded, "fixed.jpg");
+    for (params, expected) in [(json!({"folder": recorded, "extension": "jpg"}), join(&recorded, "source.jpg")), (json!({"path": fixed}), fixed)] {
+        let result = s
+            .execute(
+                "file.automate.batch",
+                json!({
+                    "input": dir, "includeSubfolders": true, "output": output,
+                    "overrideSaveAs": false, "steps": [["file.saveAs", params]]
+                }),
+            )
+            .unwrap();
+        assert_eq!(result["errors"], json!([]), "{result}");
+        assert_eq!(result["files"], json!([expected]), "{result}");
+        let doc = photocraft_io::import("result.jpg", &std::fs::read(expected).unwrap()).unwrap().document;
+        assert_eq!(doc.size.width, 8, "only the file in the unused Batch folder is an input");
+    }
+}
+
+#[test]
+fn recorded_batch_preserves_case_distinct_results_where_supported() {
+    let dir = tmp("batch-recorded-case");
+    let recorded = join(&dir, "recorded");
+    let other = join(&dir, "other");
+    std::fs::create_dir(&other).unwrap();
+    let first = png(&dir, "A.png", 8, 6, "#ff0000");
+    let second = png(&other, "a.png", 12, 9, "#0000ff");
+    let mut s = crate::session();
+    let result = s
+        .execute(
+            "file.automate.batch",
+            json!({
+                "input": [first, second], "output": dir, "overrideSaveAs": false,
+                "steps": [["file.saveAs", {"folder": recorded, "extension": "jpg"}]]
+            }),
+        )
+        .unwrap();
+    let upper = join(&recorded, "A.jpg");
+    let lower = join(&recorded, "a.jpg");
+    let width = |path: &str| photocraft_io::import("result.jpg", &std::fs::read(path).unwrap()).unwrap().document.size.width;
+    assert_eq!(width(&upper), 8);
+    if same_file(&upper, &lower) {
+        assert_eq!(result["files"], json!([upper]), "{result}");
+        assert_eq!(result["errors"][0]["file"], second, "{result}");
+    } else {
+        assert_eq!(result["files"], json!([upper, lower]), "{result}");
+        assert_eq!(width(&lower), 12);
+    }
 }
 
 #[test]
@@ -3313,6 +3377,18 @@ fn batch_recorded_pdf_save_as_writes_valid_pdf_and_keeps_explicit_format_overrid
     assert_eq!((batch_doc.size.width, batch_doc.size.height), (8, 6));
     let has_spot_plate = |bytes: &[u8]| bytes.windows(b"/Separation".len()).any(|window| window == b"/Separation");
     assert!(!has_spot_plate(&batch_bytes), "the Action's PDF option is retained by Batch");
+
+    let explicit = join(&dir, "explicit-plates");
+    let result = s
+        .execute(
+            "file.automate.batch",
+            json!({
+                "steps": [["file.saveAs", {"path": "recorded.pdf", "pdfSpotPlates": true}]],
+                "input": input, "output": explicit, "overrideSaveAs": true, "pdfSpotPlates": false
+            }),
+        )
+        .unwrap();
+    assert!(!has_spot_plate(&std::fs::read(join(&explicit, "source.pdf")).unwrap()), "explicit Batch false overrides the recorded true: {result}");
 
     // An explicitly selected Batch File Type continues to override the Action's format.
     let output = join(&dir, "batch-explicit-png");

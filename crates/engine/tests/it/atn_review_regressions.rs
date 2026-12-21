@@ -82,16 +82,27 @@ fn batch_untouched_reference_and_edited_set_are_distinct() {
     assert_eq!(exported(&action), d);
     action.steps[0].params["action"] = json!("Edited");
     let edited = exported(&action);
+    assert!(edited.get("Ovrd").is_none());
     let D::Reference(names) = edited.get("Usng").unwrap() else { panic!("action reference") };
     assert_eq!(*names, vec![named("Actn", "Edited")]);
 }
 
-/// Native Batch's optional false flag must export, but malformed values must not.
+/// A round trip must never turn an older Folder step into permission to use the Action's path.
 #[test]
-fn batch_missing_override_save_as_exports_false() {
+fn batch_preserves_absent_and_explicit_save_as_routing() {
     let p = json!({"input":"in","output":"out","action":"Child","stopOnError":true,"includeNonImages":true,"namingComponents":[{"component":"name"},{"component":"extension"}]});
-    let action = Action::new("Review", vec![ActionStep::new("file.automate.batch", p.clone())]);
-    assert_eq!(exported(&action).get("Ovrd"), Some(&D::Boolean(false)));
+    for route in [None, Some(false), Some(true)] {
+        let mut params = p.clone();
+        if let Some(value) = route {
+            params["overrideSaveAs"] = json!(value);
+        }
+        let action = Action::new("Review", vec![ActionStep::new("file.automate.batch", params)]);
+        let d = exported(&action);
+        assert_eq!(d.get("Ovrd"), route.map(D::Boolean).as_ref());
+        let imported = atn_cmds::import(&encoded(*b"Btch", d, true)).unwrap();
+        assert!(imported.unsupported.is_empty());
+        assert_eq!(imported.actions[0].steps[0].params.get("overrideSaveAs"), route.map(Value::Bool).as_ref());
+    }
     let mut invalid = p;
     invalid["overrideSaveAs"] = json!(17);
     assert!(atn_cmds::export("Parent", &[&Action::new("Bad", vec![ActionStep::new("file.automate.batch", invalid)])], &[], false).is_err());
