@@ -529,8 +529,9 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
         }
         return Err(LOCKED.into());
     }
-    // The box frames the whole layers, not the part inside the selection (#25373).
-    let b = tc::whole_frame_of(&doc, &ids);
+    // Several layers: the box frames them whole, not the part inside the selection (#25373). One
+    // left (a group selected with its child) keeps its own frame, as the Move tool's controls do.
+    let b = if ids.len() > 1 { tc::whole_frame_of(&doc, &ids) } else { tc::transform_frame_of(&doc, &ids) };
     let path = app.session.active().and_then(|state| state.path.clone());
     let authorize = super::preview_authorization(app);
     let filtered =
