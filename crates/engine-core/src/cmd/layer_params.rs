@@ -5,7 +5,8 @@ use super::{Document, EngineError, Layer, LayerId, LayerMask, Result, SampleType
 /// name, as Photoshop's "select layer by name" action step finds it, so a loaded action replays
 /// in another document; a name that matches no layer exactly matches regardless of case, so
 /// `"background"` finds that name). A recorded `{"name":"Layer"}` uses the same lookup.
-/// `{"background":true}` targets the actual Background, independently of its name. `None`
+/// `{"background":true}` targets the actual Background, independently of its name, and
+/// `{"psdId":n}` the layer with that id in its PSD file (a recorded Select by id). `None`
 /// when the param is absent.
 pub fn explicit_layer(s: &Session, p: &Value) -> Result<Option<LayerId>> {
     let named = |name: &str| {
@@ -31,7 +32,7 @@ pub fn explicit_layer(s: &Session, p: &Value) -> Result<Option<LayerId>> {
             named(name)
         }
         // A group end is no layer: fail rather than fall back to the selection.
-        Some(v @ Value::Object(fields)) if fields.contains_key("index") || fields.contains_key("ordinal") => {
+        Some(v @ Value::Object(fields)) if fields.contains_key("index") || fields.contains_key("ordinal") || fields.contains_key("psdId") => {
             super::recorded_layer(s, v)?.map(Some).ok_or_else(|| EngineError::Other("a group end is not a layer".into()))
         }
         Some(Value::Object(selector)) if selector.len() == 1 && selector.get("background") == Some(&Value::Bool(true)) => {

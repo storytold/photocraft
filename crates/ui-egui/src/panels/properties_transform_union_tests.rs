@@ -1,0 +1,106 @@
+//! #17862: with several layers selected, Properties' Transform section shows the box of all of them, before a transform
+//! box opens and while one is open, where the values follow the box as it is dragged. One selected layer still shows
+//! its own frame.
+
+use craft::behavior::geometry::BoxState;
+use craft::behavior::kurbo::Point;
+use craft::behavior::{EditEvent, GestureId, Mixed};
+use craft::draw::ui::transform::TransformEdit;
+use egui::accesskit::Role;
+use egui::vec2;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::json;
+
+use crate::PhotocraftApp;
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+/// A 1000 x 700 document with layer A filled at 100,100-300,300 and layer B at 500,300-800,500; B is active and alone
+/// selected. Properties is shown. Returns A's id.
+fn harness() -> (H, u64) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 1000, "height": 700, "background": "white"})).unwrap();
+    let mut fill = |name: &str, x: u32, y: u32, w: u32, h: u32| {
+        let id = app.run("layer.new.layer", json!({"name": name})).unwrap()["layer"].as_u64().unwrap();
+        app.run("select.rect", json!({"x": x, "y": y, "width": w, "height": h})).unwrap();
+        app.run("edit.fill", json!({"contents": "color", "color": "#2050c0"})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        id
+    };
+    let a = fill("A", 100, 100, 200, 200);
+    fill("B", 500, 300, 300, 200);
+    app.sync_views();
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(vec2(800.0, 1600.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::panels::properties::panel(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.run_steps(4);
+    (h, a)
+}
+
+/// Adds layer `a` to the selection; B stays active.
+fn select_both(h: &mut H, a: u64) {
+    let b = h.state().session.active().unwrap().active_layer.unwrap().0;
+    h.state_mut().run("layer.select", json!({"layer": a, "mode": "add"})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer": b, "mode": "add"})).unwrap();
+    h.run_steps(4);
+    let st = h.state().session.active().unwrap();
+    assert_eq!(st.selected_layers().len(), 2, "both layers are selected");
+    assert_ne!(st.active_layer.map(|l| l.0), Some(a), "B stays the active layer");
+}
+
+/// The Transform field `label`'s value in px.
+fn field(h: &H, label: &str) -> f64 {
+    let node =
+        h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().is_some_and(|l| l == label)).unwrap_or_else(|| panic!("no field {label}"));
+    node.accesskit_node().numeric_value().unwrap_or_else(|| panic!("{label} shows no value"))
+}
+
+/// W, H, X and Y.
+fn fields(h: &H) -> [f64; 4] {
+    ["Width", "Height", "X position", "Y position"].map(|l| field(h, l))
+}
+
+fn open(h: &mut H, id: &str) {
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, id, json!({})).unwrap();
+    h.run_steps(4);
+    let t = h.state().ui.transform.as_ref().expect("the box is open");
+    assert_eq!(t.layers.len(), 2, "one box over both layers");
+}
+
+#[test]
+fn one_selected_layer_shows_its_own_frame() {
+    let (h, _) = harness();
+    assert_eq!(fields(&h), [300.0, 200.0, 500.0, 300.0], "B alone: its own bounds");
+}
+
+#[test]
+fn several_selected_layers_show_their_union_before_and_in_the_box() {
+    let (mut h, a) = harness();
+    select_both(&mut h, a);
+    let union = [700.0, 400.0, 100.0, 100.0];
+    assert_eq!(fields(&h), union, "both selected: the box around A and B, not the active B");
+
+    open(&mut h, "edit.transform.distort");
+    assert_eq!(fields(&h), union, "the open Distort box shows the same values");
+
+    // A running drag of the top-left corner out to 50,60: the values follow the box's bounds while it runs.
+    let t = h.state_mut().ui.transform.as_mut().unwrap();
+    let before: BoxState = *t.session.state();
+    let mut after = before;
+    after.quad[0] = Point::new(50.0, 60.0);
+    let id = GestureId::new(17_862);
+    t.session.apply(TransformEdit::Box(EditEvent::begin(id, Mixed::Same(before), "Distort".into(), None)), 0.0);
+    t.session.apply(TransformEdit::Box(EditEvent::update(id, after)), 0.0);
+    h.run_steps(4);
+    assert_eq!(fields(&h), [750.0, 440.0, 50.0, 60.0], "the values follow the dragged corner");
+
+    crate::transform_tool::cancel(h.state_mut());
+    h.run_steps(4);
+    assert!(h.state().ui.transform.is_none(), "Cancel closes the box");
+    assert_eq!(fields(&h), union, "after Cancel the union shows again");
+}
