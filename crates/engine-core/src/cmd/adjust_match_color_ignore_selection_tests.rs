@@ -70,6 +70,17 @@ fn checked_statistics_still_follow_use_selection_in_target() {
     assert_ne!(red_only, whole, "the target statistics come from the selected red pixel");
 }
 
+/// CodeRabbit on #26601: a targeted colour channel keeps going through the selection, as a targeted channel or layer
+/// mask does, so Ignore Selection leaves the targeted channel's unselected values alone.
+#[test]
+fn ignoring_the_selection_keeps_it_for_a_targeted_colour_channel() {
+    let (before, ignored) = matched(true, json!({"ignoreSelection": true, "target": {"color": 0}}));
+    let (_, kept) = matched(true, json!({"target": {"color": 0}}));
+    assert_ne!(ignored[0], before[0], "the selected pixel's red changes");
+    assert_eq!(ignored[1..], before[1..], "the unselected pixels keep their red: {before:?} → {ignored:?}");
+    assert_eq!(ignored, kept, "Ignore Selection changes nothing for a colour target");
+}
+
 #[test]
 fn ignoring_with_no_selection_changes_nothing_else() {
     assert_eq!(matched(false, json!({"ignoreSelection": true})), matched(false, json!({})));

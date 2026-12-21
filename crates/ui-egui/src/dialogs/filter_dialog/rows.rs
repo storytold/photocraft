@@ -516,14 +516,18 @@ fn match_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
 }
 
 /// Match Color's "Ignore Selection when Applying Adjustment" (#25767) leads the form, as the reference's Destination
-/// Image group does. Without a selection on the target it is greyed and unchecked: it then opens with its default
-/// instead of a remembered value.
+/// Image group does. Without a selection on the target it is greyed and unchecked, and follows the target's selection
+/// while the dialog is open (the live `__matchColorTargetSelected` field). Opened without one it also opens with its
+/// default instead of a remembered value.
 fn ignore_selection_row(app: &PhotocraftApp, params: &mut Vec<Param>) {
     let Some(at) = params.iter().position(|p| p.key == "ignoreSelection") else { return };
     let mut row = params.remove(at);
     row.label = Label::from(tl!("Ignore Selection when Applying Adjustment"));
+    // The reconcile writes the field as JSON and the open path as a bool, and a condition matches the exact variant.
+    let selected = [FieldValue::Bool(true), FieldValue::Json(json!(true))];
+    row = row.enabled_when_in(super::MATCH_COLOR_TARGET_SELECTED, selected).disabled_value(false);
     if app.session.active().is_none_or(|d| d.doc.selection.is_none()) {
-        row = row.disabled().not_remembered();
+        row = row.not_remembered();
     }
     params.insert(0, row);
 }

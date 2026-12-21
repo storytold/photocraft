@@ -403,8 +403,8 @@ fn rgba_edit(s: &mut Session, label: &str, p: &Value, f: impl FnMut(&mut Vec<[f3
 }
 
 /// [`rgba_edit`], with `in_selection` false changing the whole pixel layer whatever the selection
-/// (Match Color's Ignore Selection when Applying Adjustment, #25767). A targeted channel or layer
-/// mask still goes through the selection.
+/// (Match Color's Ignore Selection when Applying Adjustment, #25767). A targeted colour channel,
+/// saved channel or layer mask still goes through the selection.
 fn rgba_edit_in(s: &mut Session, label: &str, p: &Value, in_selection: bool, mut f: impl FnMut(&mut Vec<[f32; 4]>, Rect)) -> Result<Value> {
     let id = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { crate::commands::layer_param(s, p).ok() };
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
@@ -418,8 +418,10 @@ fn rgba_edit_in(s: &mut Session, label: &str, p: &Value, in_selection: bool, mut
         });
     }
     let id = id.ok_or_else(|| EngineError::Other("no active layer".into()))?;
+    // A colour channel resolves to the pixel target but only that channel may change: its unselected values stay.
+    let keep_selection = in_selection || crate::color_channels::target(s, p)?.is_some();
     s.edit(label, |doc, _| {
-        let sel = doc.selection.clone().filter(|_| in_selection);
+        let sel = doc.selection.clone().filter(|_| keep_selection);
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
         process_surface(surf, sel.as_ref(), &mut f)?;
         Ok(Value::Null)
