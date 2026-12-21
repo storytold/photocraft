@@ -261,3 +261,27 @@ fn reopening_the_mask_document_refuses_preview_and_ok_without_changing_the_targe
     assert!(std::sync::Arc::ptr_eq(&before, &after.doc));
     assert_eq!(after.history.entries().len(), history);
 }
+
+#[test]
+fn changing_only_the_mask_channel_rejects_stale_canvas_frames() {
+    let mut app = documents();
+    app.background_jobs = false;
+    run(&mut app, "select.rect", json!({"x": 200, "y": 150, "width": 200, "height": 150}));
+    run(&mut app, "select.saveSelection", json!({"name": "Other Mask"}));
+    run(&mut app, "select.deselect", json!({}));
+    let target = index_of(&app, "target");
+    let id = open_with_mask(&mut app, target);
+    let first = canvas_preview_samples(&mut app).unwrap();
+    let old = app.filter_preview.as_ref().unwrap().key.clone();
+    set(&mut app, id, &format!("__maskChannel/{target}"), json!("Other Mask"));
+    let second = canvas_preview_samples(&mut app).unwrap();
+    let current = app.filter_preview.as_ref().unwrap().key.clone();
+    assert_ne!(first, second, "the two mask channels produce different frames");
+    assert_eq!(old.sources, current.sources, "only the channel, not the source or document revision, changed");
+    assert!(!crate::canvas::filter_preview::same_target(&app, &old), "a completed frame of the previous mask must not be displayed");
+
+    set(&mut app, id, "opacity", json!(65.0));
+    assert!(canvas_preview_samples(&mut app).is_some());
+    assert_ne!(current.params["opacity"], app.filter_preview.as_ref().unwrap().key.params["opacity"]);
+    assert!(crate::canvas::filter_preview::same_target(&app, &current), "ordinary drags still reuse a frame of the same mask");
+}

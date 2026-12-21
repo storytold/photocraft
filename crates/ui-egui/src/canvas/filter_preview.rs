@@ -332,9 +332,11 @@ pub(crate) fn session_of(key: &crate::filter_dialog::FilterPreviewKey) -> Previe
     if key.command == crate::dialogs::calculations_ui::COMMAND {
         // A finished frame from another source selection cannot replace this Calculations preview.
         use std::fmt::Write as _;
+        // The hosted Mask group sends flat selectors, unlike the two nested sources.
+        let flat_mask = ["maskDocument", "maskLayer", "maskChannel"].map(|name| key.params.get(name));
         let _ = write!(
             target,
-            "|{:?}",
+            "|{:?}|{flat_mask:?}",
             ["source1", "source2", "mask"].map(|name| {
                 let source = key.params.get(name);
                 ["document", "layer", "channel"].map(|field| source.and_then(|source| source.get(field)))
