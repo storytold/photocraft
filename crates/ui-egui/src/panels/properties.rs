@@ -172,7 +172,11 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let doc = st.doc.clone();
     let active = st.active_layer;
     let selected = st.selected_layers().len();
-    let page = mixed_page(&doc, st.selected_layers());
+    // The Layers panel's mask targets belong to the active layer: while one of its masks is targeted, the panel shows
+    // that mask as before, not another layer's page (a selection with a mask targeted was not measured).
+    let mask_targeted =
+        active.and_then(|id| doc.layer(id)).is_some_and(|l| crate::mask_props_ui::targeted(app, l) || crate::mask_props_ui::vector_targeted(app, l));
+    let page = if mask_targeted { MixedPage::Active } else { mixed_page(&doc, st.selected_layers()) };
     if page == MixedPage::Empty {
         // Path components selected with Path Selection keep their Transform: the paths they belong to do not depend on
         // the layers (#13296). The inspector draws its body only with a target; without one it says No properties.

@@ -111,3 +111,27 @@ fn a_pair_inside_a_hidden_group_keeps_the_active_page() {
     select(&mut h, &[a, c]);
     assert!(has_field(&h, "Width"), "the active layer's Transform section");
 }
+
+/// The Density the panel shows with `ids` selected (the last active) and the active layer's mask targeted.
+fn targeted_density(h: &mut H, ids: &[u64]) -> f64 {
+    h.state_mut().ui.mask_target = false;
+    select(h, ids);
+    h.state_mut().ui.mask_target = true;
+    h.run_steps(4);
+    field(h, "Density")
+}
+
+#[test]
+fn a_targeted_mask_on_the_active_pixel_layer_stays_on_its_page() {
+    // A beside a live shape shows the shape's page, but the Layers panel's mask target is A's mask: Density edits it.
+    let (mut h, [a, _, _, _, _, s]) = harness();
+    let document = h.state().session.active().unwrap().doc.id.0;
+    for (id, density) in [(s, 50.0), (a, 100.0)] {
+        select(&mut h, &[id]);
+        h.state_mut().run("layer.layerMask.revealAll", json!({})).unwrap();
+        h.state_mut().run("layer.layerMask.edit", json!({"document": document, "layer": id, "density": density})).unwrap();
+    }
+    let (shape, pixel) = (targeted_density(&mut h, &[s]), targeted_density(&mut h, &[a]));
+    assert_ne!(shape, pixel, "the two masks differ");
+    assert_eq!(targeted_density(&mut h, &[s, a]), pixel, "A's mask, as with A alone");
+}
