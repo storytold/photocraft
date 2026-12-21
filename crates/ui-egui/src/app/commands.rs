@@ -496,7 +496,16 @@ impl PhotocraftApp {
         if self.run_depth == 1 {
             self.perf.stage.command(id, self.perf.command_ms);
         }
-        match &r {
+        self.report_command_result(id, &r);
+        if suppress_events {
+            self.session.edit_prefs(|prefs| prefs.script_events.enabled = true);
+        }
+        r
+    }
+
+    /// Refresh the views and report notices or refusals while command event suppression is still active.
+    fn report_command_result(&mut self, id: &str, result: &EngineResult<Value>) {
+        match result {
             Ok(_) => {
                 if self.ui.status_error {
                     self.ui.status.clear();
@@ -534,10 +543,6 @@ impl PhotocraftApp {
                 }
             }
         }
-        if suppress_events {
-            self.session.edit_prefs(|prefs| prefs.script_events.enabled = true);
-        }
-        r
     }
 
     /// Keep one view per document, in tab order: a view and its windows stay with their document
