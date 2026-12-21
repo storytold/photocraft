@@ -10,12 +10,21 @@ use egui_kittest::kittest::Queryable as _;
 
 /// The whole app with a document, `switch` as the launcher's switch and an agent link over `dir`.
 fn harness(switch: AgentSwitch, dir: &std::path::Path) -> Harness<'static, Box<PhotocraftApp>> {
+    launched(switch, dir, None)
+}
+
+/// [`harness`], launched with `saved` as the remembered layout: as on the desktop, the layout is restored before the
+/// launcher's switch is installed.
+fn launched(switch: AgentSwitch, dir: &std::path::Path, saved: Option<Value>) -> Harness<'static, Box<PhotocraftApp>> {
     let dir = dir.to_path_buf();
     let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_max_steps(16).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut session = photocraft_engine::Session::new();
         session.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::Services::default());
+        if let Some(saved) = &saved {
+            crate::panel_docking::load_at_launch(&mut app, saved);
+        }
         app.services.agent_switch = Some(switch);
         app.services.agent_link = Some(AgentLink::new(Some(dir), "PhotoCraft test"));
         app.services.agent_automation = Some(Box::new(|_: &AgentSettings| (crate::AutomationServices::default(), None)));
@@ -66,8 +75,21 @@ fn without_the_flag_window_has_no_agent_item_and_the_command_is_refused() {
     h.state_mut().services.agent_switch = Some(AgentSwitch::fixed(false, true));
     crate::panel_docking::load(h.state_mut(), &saved);
     assert!(!crate::panel_docking::is_shown(h.state(), PANEL), "a workspace switch");
-    crate::panel_docking::load_at_launch(h.state_mut(), &saved);
-    assert!(!crate::panel_docking::is_shown(h.state(), PANEL), "a launch");
+}
+
+/// A launch restores the layout before the launcher's switch is installed: the panel it saved open opens again with
+/// the flag on, and stays closed with the flag off.
+#[test]
+fn a_launch_restores_the_open_panel_only_with_the_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(AgentSwitch::fixed(true, false), dir.path());
+    open_panel(&mut h).unwrap();
+    let saved = crate::panel_docking::snapshot(h.state());
+
+    let on = launched(AgentSwitch::fixed(true, false), dir.path(), Some(saved.clone()));
+    assert!(crate::panel_docking::is_shown(on.state(), PANEL), "the flag on");
+    let off = launched(AgentSwitch::fixed(false, true), dir.path(), Some(saved));
+    assert!(!crate::panel_docking::is_shown(off.state(), PANEL), "the flag off");
 }
 
 /// While the person does not let agents use PhotoCraft the panel says so, starts nothing and opens Preferences › AI

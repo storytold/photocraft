@@ -1268,6 +1268,21 @@ fn newer(docking: &Value) -> bool {
 pub(crate) fn load(app: &mut PhotocraftApp, saved: &Value) {
     let workspace = loaded(app, saved);
     Arc::make_mut(&mut app.ui.docking).replace(workspace);
+    close_unoffered_agent(app);
+}
+
+/// Closes the Agent panel, its place kept, while this run does not offer it: a layout saved with the AI-MCP flag on
+/// does not bring it back with the flag off, as no other route opens it then. A workspace switch ([`load`]) checks at
+/// once; a launch checks on the first frame ([`crate::agent_panel::tick`]), once the desktop app has installed the
+/// launcher's switch that [`crate::agent_panel::offered`] reads.
+pub(crate) fn close_unoffered_agent(app: &mut PhotocraftApp) {
+    let agent = crate::agent_panel::PANEL.to_owned();
+    if !app.ui.docking.layout().contains(&agent) || crate::agent_panel::offered(app) {
+        return;
+    }
+    if let Err(error) = Arc::make_mut(&mut app.ui.docking).apply(Action::close(agent), false, |panel: &String| permissions(panel)) {
+        app.ui.status = error.to_string();
+    }
 }
 
 /// [`load`] at launch: Brush Settings is a transient window, so a remembered workspace that holds it loads with it
@@ -1284,9 +1299,8 @@ pub(crate) fn load_at_launch(app: &mut PhotocraftApp, saved: &Value) {
 }
 
 /// The workspace of a saved layout, fitted to the registry. A save that predates the toolbar panel brings the toolbar's
-/// old chrome flags over once ([`migrate_toolbar`]). A layout saved while the AI-MCP flag was on loads with the Agent
-/// panel closed (its place kept) when the flag is off now, as no other route opens it then.
-fn loaded(app: &mut PhotocraftApp, saved: &Value) -> Workspace {
+/// old chrome flags over once ([`migrate_toolbar`]).
+fn loaded(app: &PhotocraftApp, saved: &Value) -> Workspace {
     let default = registry::default_workspace();
     let toolbar = TOOLBAR.to_owned();
     let mut predates_toolbar = false;
@@ -1304,13 +1318,6 @@ fn loaded(app: &mut PhotocraftApp, saved: &Value) -> Workspace {
         }
     };
     workspace.reconcile(|panel: &String| registry::registered(panel), |panel: &String| permissions(panel), &default);
-    let agent = crate::agent_panel::PANEL.to_owned();
-    if workspace.layout().contains(&agent)
-        && !crate::agent_panel::offered(app)
-        && let Err(error) = workspace.apply(Action::close(agent), false, |panel: &String| permissions(panel))
-    {
-        app.ui.status = error.to_string();
-    }
     if predates_toolbar {
         let language = crate::i18n::Lang::from_pref(&app.session.prefs().interface.language);
         let rtl = crate::direction::for_language(language) == crate::direction::Dir::Rtl;

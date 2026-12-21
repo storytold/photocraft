@@ -33,6 +33,8 @@ pub(crate) const COMMAND: &str = "window.panel.agent";
 #[derive(Default)]
 pub(crate) struct Agent {
     state: Option<AgentPanelState>,
+    /// Whether the first frame has closed a panel the remembered layout restored while this run does not offer it.
+    launch_checked: bool,
 }
 
 /// Whether this run offers the agent panel: the suite's `AI-MCP` flag is on (desktop only).
@@ -71,8 +73,13 @@ pub(crate) const NOT_OFFERED: &str = "the agent panel needs the suite's AI-MCP f
 
 /// Every frame, the panel shown or not: hands a new agent thread's tool calls to the app's tool
 /// thread with the agent settings (their folders), takes in what the agent reported, and stops a running turn once
-/// agents may not work any more.
+/// agents may not work any more. The first frame, after the app has its services, closes a panel the remembered layout
+/// restored while this run does not offer it.
 pub(crate) fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    if !app.agent.launch_checked {
+        app.agent.launch_checked = true;
+        crate::panel_docking::close_unoffered_agent(app);
+    }
     let allowed = allowed(app);
     let Some(state) = app.agent.state.as_mut() else { return };
     if !allowed && state.running() {
