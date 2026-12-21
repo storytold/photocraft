@@ -152,11 +152,12 @@ pub(crate) fn import_flat_with_options(
     import_flat_impl_with_options(name, bytes, opts, ctl, Some(STREAM_MIN_BYTES))
 }
 
-/// Whether the flat decode of `format` leaves the image turned as stored (Ignore Rotation Metadata). HEIF and AVIF stay
-/// upright: the codec's `keep_orientation` also skips their clean-aperture crop, so the image would open at its full
-/// coded size, padding included, not at its real size. A craft-libs option that separates the two would lift this.
+/// Whether the flat decode of `format` leaves the image turned as stored (Ignore Rotation Metadata): only JPEG, PNG and
+/// WebP. Every other format stays upright. For HEIF and AVIF the codec's `keep_orientation` also skips the clean-aperture
+/// crop, so the image would open at its full coded size, padding included; for DPX and Cineon it skips the scan
+/// direction in the file's own header. A craft-libs option that separates the crop from the turn would lift the first.
 pub(crate) fn keeps_stored_orientation(format: Option<Format>, opts: &crate::ImportOptions) -> bool {
-    opts.ignore_rotation && !matches!(format, Some(Format::Heif | Format::Avif))
+    opts.ignore_rotation && matches!(format, Some(Format::Jpeg | Format::Png | Format::WebP))
 }
 
 fn import_flat_impl_with_options(
@@ -4047,17 +4048,18 @@ mod jpeg_limits_tests {
 mod keeps_stored_orientation_tests {
     use super::*;
 
-    /// #25913: no fixture can carry a clean-aperture box through the encoders, so the rule is checked directly.
+    /// #25913: no fixture can carry a clean-aperture box or a turned film scan through the encoders, so the rule is
+    /// checked directly.
     #[test]
-    fn ignore_rotation_leaves_heif_and_avif_upright_because_their_crop_goes_with_it() {
+    fn ignore_rotation_keeps_only_jpeg_png_and_webp_as_stored() {
         let on = crate::ImportOptions { ignore_rotation: true, ..Default::default() };
         let off = crate::ImportOptions::default();
         for format in [Format::Jpeg, Format::Png, Format::WebP] {
             assert!(keeps_stored_orientation(Some(format), &on), "{format:?} opens as stored");
             assert!(!keeps_stored_orientation(Some(format), &off), "{format:?}, setting off");
         }
-        for format in [Format::Heif, Format::Avif] {
-            assert!(!keeps_stored_orientation(Some(format), &on), "{format:?} keeps its crop, so it stays upright");
+        for format in [Format::Heif, Format::Avif, Format::Dpx, Format::Cineon] {
+            assert!(!keeps_stored_orientation(Some(format), &on), "{format:?} stays upright");
         }
     }
 }
