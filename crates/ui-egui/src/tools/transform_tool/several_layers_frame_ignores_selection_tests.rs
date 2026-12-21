@@ -92,6 +92,24 @@ fn linked_layer_outside_the_selection_still_shows_the_link_groups_box() {
     assert_eq!(shown, opened);
 }
 
+/// An unlinked, targeted mask on a linked layer transforms by itself: the controls leave the link group
+/// out and show the box Free Transform opens.
+#[test]
+fn a_targeted_unlinked_mask_on_a_linked_layer_shows_the_masks_box() {
+    let mut app = linked([150, 150, 100, 100]);
+    app.session.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    app.session
+        .edit("unlink", |doc, l| {
+            doc.layer_mut(l.unwrap()).unwrap().mask.as_mut().unwrap().linked = false;
+            Ok(())
+        })
+        .unwrap();
+    app.sync_views();
+    app.ui.mask_target = true;
+    let (shown, opened) = controls_then_box(&mut app);
+    assert_eq!(shown, opened);
+}
+
 /// A piece floating on the selected layer A, which is linked to B: a press drops it and opens on the
 /// whole link group, so the controls frame that, not the piece alone.
 #[test]

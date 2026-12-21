@@ -113,10 +113,18 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
     if layers.is_empty() {
         return None;
     }
-    // The layers Free Transform's box takes, as in `begin`: a selected group's selected children left
+    // A targeted unlinked mask, alpha channel or Quick Mask transforms by itself (`begin`): no other
+    // layer joins the frame then.
+    let target = serde_json::json!({ "target": crate::canvas::paint_target(app) });
+    let lone = photocraft_engine::transform_cmds::lone_target(&st.doc, st.active_layer, &target).is_ok_and(|surface| surface.is_some());
+    // Else the layers Free Transform's box takes, as in `begin`: a selected group's selected children left
     // out, then each layer's linked layers added, so one linked layer frames its whole link group.
-    let targets = photocraft_engine::transform_cmds::selection_targets(st);
-    let ids = photocraft_engine::transform_cmds::box_targets(&st.doc, &targets);
+    let ids = if lone {
+        layers.iter().map(|l| l.id).collect()
+    } else {
+        let targets = photocraft_engine::transform_cmds::selection_targets(st);
+        photocraft_engine::transform_cmds::box_targets(&st.doc, &targets)
+    };
     // The frame the session opens on (`transform_tool::begin`), so a paragraph's controls start on its text box.
     // A lone layer with nothing to move (an emptied paragraph keeps its text box) shows none: `begin` refuses it.
     // A link group is framed whole below, so only a layer that stays alone after the links is checked here.
@@ -130,9 +138,13 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
     }
     // The box Free Transform opens on them: a lone point type layer's text box, else the
     // content's frames joined (#20036), several layers' whole (#25373).
-    let b = match dropped_box(app, st, &ids) {
-        Some(b) => return (!b.is_empty()).then(|| kurbo_rect(b)),
-        None => crate::transform_tool::several_box(&st.doc, &ids),
+    let b = if lone {
+        photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids)
+    } else {
+        match dropped_box(app, st, &ids) {
+            Some(b) => return (!b.is_empty()).then(|| kurbo_rect(b)),
+            None => crate::transform_tool::several_box(&st.doc, &ids),
+        }
     };
     if b.is_empty() {
         return None;
