@@ -34,6 +34,7 @@ fn ask() -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
     let dialog = h.get_by_role_and_label(Role::Dialog, "Delete Group");
     assert!(dialog.get_by_role_and_label(Role::Button, "OK").is_focused());
     let question = dialog.get_by_label_contains("“Kit”").accesskit_node().label().unwrap();
+    assert_eq!(question, "Delete the group “Kit” and its brushes?");
     assert!(h.query_all_by_role(Role::Status).any(|n| n.accesskit_node().label().is_some_and(|s| s.contains(&question))));
     h
 }
