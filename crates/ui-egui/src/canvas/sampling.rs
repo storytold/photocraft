@@ -315,6 +315,7 @@ pub(crate) fn multichannel_ink_gray(app: &PhotocraftApp, at: [f64; 2], size: Sam
         ChannelTarget::Alpha(index) => doc.channels.get(index),
         _ => None,
     }?;
+    let at = pattern_wrapped(app, at);
     let rect = sample_rect_at(at[0], at[1], size.pixels(), Some(f64::from(app.current_zoom())), doc.bounds())?;
     // Spot channels store ink density, with white document tone at zero ink; an alpha channel stores its tone directly.
     let plane = mean_plane(&ink.surface, rect)?;
