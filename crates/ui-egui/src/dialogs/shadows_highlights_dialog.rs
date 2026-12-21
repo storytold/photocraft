@@ -206,6 +206,17 @@ pub(crate) fn whole_signed(fields: &mut DialogFields) {
     }
 }
 
+/// Copies the Color and Midtone values of `from` into `into`, whole as their rows show them. A value that is missing,
+/// not a finite number or outside [`SIGNED`] is not copied.
+pub(crate) fn copy_signed(from: &DialogFields, into: &mut DialogFields) {
+    let (min, max) = SIGNED;
+    for key in [COLOR, MIDTONE] {
+        if let Some(v) = from.number(key).filter(|v| v.is_finite() && (min..=max).contains(v)) {
+            into.set(key, v.round());
+        }
+    }
+}
+
 /// The Show more options check box, from the form's start. The state the box shows is kept as it is drawn, however it
 /// came to show it (a click, a value set by automation, Reset or the dialog's undo), and again when the dialog closes
 /// ([`remember_on_close`]), so the next opening shows the same form whether this one ends with OK or Cancel.

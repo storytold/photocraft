@@ -547,7 +547,7 @@ pub(crate) mod params {
                 let edited = filter_dialog::rows_in_hand(ctx, id, dialog.take_edited());
                 if range.is_some() {
                     let env = craft::ui::runtime::env::Env::of_root(ctx);
-                    range = filter_dialog::range_alert(&env, command, dialog.fields(), &edited).or(range);
+                    range = filter_dialog::rows_range_alert(&env, command, dialog.fields(), &edited).or(range);
                 }
             }
             if let Some(alert) = range {
