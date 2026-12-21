@@ -237,10 +237,39 @@ fn invalid_web_utf8_is_refused_at_ok_and_the_failed_file_is_remembered() {
     let id = open(&mut h);
     choose(&mut h, &files, Picked::Contents(vec![("broken.csv".into(), vec![0xff])]));
     assert_eq!(field(&h, id, "path"), json!("broken.csv"));
+    // Automatic reads such a file as Latin 1 (#13935); Unicode (UTF-8) refuses it.
+    set(&mut h, id, "encoding", json!("utf8"));
     let before = history(&h);
     confirm(&mut h, id);
     assert!(dismiss_alert(&mut h).contains("UTF-8"));
     assert_eq!((count(&h), history(&h)), (0, before));
     let id = open(&mut h);
     assert_eq!(field(&h, id, "path"), json!("broken.csv"));
+}
+
+#[test]
+fn a_utf16_file_imports_with_the_unicode_utf16_encoding() {
+    let (mut h, files) = app();
+    let id = open(&mut h);
+    let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain(CSV.iter().flat_map(|&b| u16::from(b).to_le_bytes())).collect();
+    choose(&mut h, &files, Picked::Contents(vec![("wide.csv".into(), utf16)]));
+    set(&mut h, id, "encoding", json!("utf16"));
+    confirm(&mut h, id);
+    assert_eq!(count(&h), 2, "both rows of the UTF-16 file are data sets");
+    let id = open(&mut h);
+    assert_eq!(field(&h, id, "encoding"), json!("utf16"), "the choice is remembered for the session");
+}
+
+#[test]
+fn bad_data_file_shows_the_measured_refusal_alert_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wrong_case.csv");
+    std::fs::write(&path, "flag\ntrue\n").unwrap();
+    let (mut h, files) = app();
+    let id = open(&mut h);
+    let before = history(&h);
+    choose(&mut h, &files, Picked::Paths(vec![path]));
+    confirm(&mut h, id);
+    assert_eq!(dismiss_alert(&mut h), "Could not parse the file contents as a data set. The name 'flag' is not a variable in the current document.");
+    assert_eq!((count(&h), history(&h)), (0, before));
 }

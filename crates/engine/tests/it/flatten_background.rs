@@ -98,7 +98,7 @@ fn flattened_background_refuses_movement_until_converted_to_a_layer() {
         assert_eq!(pixel(&s, 0, 0), [1.0, 0.0, 0.0, 1.0]);
 
         s.execute("layer.new.layerFromBackground", json!({})).unwrap();
-        assert_eq!(active(&s).id, id);
+        assert_ne!(active(&s).id, id, "the converted layer is a different layer for the History Brush");
         assert_eq!(active(&s).name, "Layer 0");
         assert!(!active(&s).locks.position && !active(&s).locks.transparency);
         assert!(!s.is_enabled("layer.new.layerFromBackground"));

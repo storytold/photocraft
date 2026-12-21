@@ -292,11 +292,12 @@ pub fn selective_color_weights(c: [f32; 3]) -> [f32; 9] {
 }
 
 /// Photoshop Selective Color: each range shifts the cyan, magenta and yellow ink (1 − R, G, B) by
-/// its percentage, plus its black percentage on every ink, weighted by how much the colour belongs
-/// to the range. Relative mode scales the shift by the ink already present (so it can't tint pure
-/// white). Absolute mode scales it by the room the ink has: adding ink by min(1, 2 × (1 − ink)),
-/// removing it by min(1, 2 × ink), so Neutrals Cyan +50 darkens red 64 by 32, not 64 (all 72
-/// absolute range × ink cases within 1 level of Photoshop 27.11).
+/// its percentage `a` combined with its black percentage `k` as a + k + a·k (Black compounds with
+/// the ink: Cyan +50 with Black +50 acts as +125 %), weighted by how much the colour belongs to the
+/// range. Relative mode scales the shift by the ink already present (so it can't tint pure white).
+/// Either way the shift is then clamped to what the ink can take, −ink … 1 − ink, so Neutrals Cyan
+/// +50 darkens red 64 by 32, not 64, and +100 by 64 rather than to black (measured on Photoshop
+/// 27.11 and 22.4.3, #13448).
 pub fn selective_color(c: [f32; 3], relative: bool, adj: &[[f32; 4]; 9]) -> [f32; 3] {
     let w = selective_color_weights(c);
     let mut delta = [0.0f32; 3];
@@ -307,14 +308,12 @@ pub fn selective_color(c: [f32; 3], relative: bool, adj: &[[f32; 4]; 9]) -> [f32
         let a = adj[r].map(|v| v / 100.0);
         for i in 0..3 {
             let ink = 1.0 - c[i];
-            let d = a[i] + a[3];
-            let d = if relative {
-                d * ink
-            } else if d > 0.0 {
-                d * (2.0 * (1.0 - ink)).min(1.0)
-            } else {
-                d * (2.0 * ink).min(1.0)
-            };
+            let d = a[i] + a[3] + a[i] * a[3];
+            let d = if relative { d * ink } else { d };
+            // `max` then `min` rather than `clamp`: never panics, even on an out-of-range pixel.
+            // The bounds always contain 0, so a superwhite or negative (32-bit) pixel with
+            // all sliders at 0 is left alone.
+            let d = d.max((-ink).min(0.0)).min((1.0 - ink).max(0.0));
             delta[i] += d * wr;
         }
     }
@@ -361,17 +360,13 @@ pub fn vibrance_px(c: [f32; 3], v: f32, s: f32, transfer: Transfer, hi: f32) -> 
 /// Weights of the grey Photoshop's Vibrance › Saturation desaturates to (R, G; blue has none).
 pub const VIBRANCE_GREY: [f32; 2] = [0.288, 0.712];
 
-/// Positive Vibrance's saturation boost, fitted to the measurements (see [`vibrance_lin`]).
-pub const VIBRANCE_BOOST: [f32; 7] = [0.5001, 0.0887, 0.4374, 0.7573, -0.8113, 0.5154, 2.8026];
+/// Positive Vibrance fit from the colour and slider sweeps in #26731. The shader receives
+/// the three ordinary shadow coefficients followed by the four skin coefficients.
+pub const VIBRANCE_BOOST: [f32; 7] = [1.87, 1.59, 0.42, 1.459, 1.826, 0.626, 0.299];
 
-/// The Vibrance slider (`v` in [-1, 1]) on a linear-light pixel. With `t = 1 - min/max` (HSV
-/// saturation) and `V = max`:
-/// - below 0 (`a = -v`): `t' = t (1 - a/4) (1 - a + a t (1 + t) / 2)` and
-///   `V' = V - a t (1 - t) (2 - t + t²) V (1 - V)`; exact (0.2/255 mean) except in the deepest
-///   shadows (`V` under 0.05), which Photoshop desaturates less.
-/// - above 0: `V' = V + v/4 t (1 - t) (2 - t + t²) V (1 - V)` (exact) and a saturation boost that
-///   grows as `t` and `V` fall, damped on reds and skin (HSV hue 0–30°, fading out by 45° and in
-///   from 300°): a fit, 0.4 (+10) to 5 (+100) /255 off on average.
+/// Legacy Vibrance (`v` in [-1, 1]) keeps linear-light HSV hue. The saturation fit (#26731)
+/// tapers the boost at both grey and full saturation, blending in a gentler curve for skin.
+/// Negative Vibrance rolls off the remaining saturation in the deepest shadows (V < 1/16).
 pub fn vibrance_lin(c: [f32; 3], v: f32) -> [f32; 3] {
     let mx = c[0].max(c[1]).max(c[2]);
     let mn = c[0].min(c[1]).min(c[2]);
@@ -379,16 +374,21 @@ pub fn vibrance_lin(c: [f32; 3], v: f32) -> [f32; 3] {
         return c;
     }
     let t = 1.0 - mn / mx;
-    let shape = t * (1.0 - t) * (2.0 - t + t * t) * mx * (1.0 - mx).max(0.0);
+    let x = 1.0 - t;
+    let z = (1.0 - mx).max(0.0);
+    let shape = t * x * (2.0 - t + t * t) * mx * z;
     let (t2, v2) = if v < 0.0 {
         let a = -v;
-        (t * (1.0 - a / 4.0) * (1.0 - a + a * t * (1.0 + t) / 2.0), mx - a * shape)
+        let shadow = (1.0 - mx * 16.0).max(0.0);
+        let reduced = t * (1.0 - a / 4.0) * (1.0 - a + a * t * (1.0 + t) / 2.0);
+        (reduced * (1.0 + v * shadow * shadow), mx - a * shape)
     } else {
-        let [c0, c1, p, q, r0, ra, rt] = VIBRANCE_BOOST;
+        let [gain, falloff, depth, skin_gain, skin_bias, skin_depth, skin_chroma] = VIBRANCE_BOOST;
         let w = vibrance_skin(hsv_hue(c, mx, mn));
-        let a = v * (1.0 - w) + 0.64 * v.powf(1.6) * w;
-        let boost = (c0 * a + c1 * a * a) * t.powf(p) * (1.0 - t).powf(q) * ((r0 + ra * a + rt * (1.0 - t)) * (1.0 - mx).max(0.0)).exp();
-        ((t * (1.0 + boost)).min(1.0), mx + v / 4.0 * shape)
+        let ordinary = 0.85 * t + x * (0.14 + z * (0.17 + v * (gain - falloff * t + depth * z)));
+        let skin = 0.83 * t + x * (t * (skin_gain * v - skin_bias) + z * (skin_depth * v + skin_chroma * t));
+        let boost = (ordinary + w * (skin - ordinary)).max(0.0);
+        ((t + v * t * x * boost).min(1.0), mx + v / 4.0 * shape)
     };
     let m2 = v2 * (1.0 - t2);
     let k = (v2 - m2) / (mx - mn);
@@ -484,3 +484,7 @@ fn hue_rgb(h: f32, p: f32, q: f32) -> [f32; 3] {
     };
     [f(h + 1.0 / 3.0), f(h), f(h - 1.0 / 3.0)]
 }
+
+#[cfg(test)]
+#[path = "vibrance_positive_results_tests.rs"]
+mod vibrance_positive_results_tests;

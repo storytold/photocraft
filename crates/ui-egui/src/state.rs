@@ -27,18 +27,21 @@ use crate::panels::brush_panel::brushes::BrushKey;
 
 pub use color_panel::ColorPanelState;
 pub use panel_state::{CurvesEditorState, PointCurveDrag, PointCurveState};
-pub use text_edit::{StyledTextClipboard, TextEdit, TypeInsertionStyle, TypeTransform};
+pub use text_edit::{MaskSelectionMode, StyledTextClipboard, TextEdit, TypeInsertionStyle, TypeTransform};
 pub use tool::Tool;
 pub use tool_options::{
-    GenerativeMode, GenerativeProcessing, ObjectFinderMode, OverlayShow, QuickSelectionMode, RemoveGenerative, SampleAllLayers, SelectionOverlayColor,
-    ToolOptions,
+    GenerativeMode, GenerativeProcessing, ObjectFinderMode, OverlayShow, QuickSelectionMode, REMOVE_OVERLAY_COLOR, REMOVE_OVERLAY_OPACITY, RemoveGenerative,
+    SampleAllLayers, SelectionOverlayColor, ToolOptions, WarpGuideColor, WarpGuideOptions, WarpGuideShow,
 };
 use tool_options::{default_brush_tool, yes};
 pub use transform::{CamTransform, ContentAwareOptions, DocMap, Extras, FreeTransform, MadeLayer, Placed, SessionWarp, placed_state};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Panels {
+    /// A save without this flag shows the bar, as one that holds only the task bar's fields does (#20163).
+    #[serde(default = "yes")]
     pub options_bar: bool,
+    #[serde(default = "yes")]
     pub status_bar: bool,
     /// The title bar with the in-window menus. An app that embeds PhotoCraft's UI and draws its own
     /// bar can hide it; the caption buttons of a custom title bar go with it.
@@ -70,12 +73,21 @@ pub enum TaskBarContext {
     Frame { doc: u64, layer: u64 },
     /// A shape layer's bar for that layer.
     Shape { doc: u64, layer: u64 },
+    /// A gradient fill layer's bar for that layer.
+    GradientFill { doc: u64, layer: u64 },
     /// The Type tool's bar for one text layer being edited.
     Text { doc: u64, layer: u64 },
     /// The image layer Quick Actions bar for one pixel layer or smart object.
     Image { doc: u64, layer: u64 },
     /// The Adjustment Brush's bar for one document (#17621).
     AdjustmentBrush { doc: u64 },
+    /// A targeted layer mask's bar for that layer (#16753).
+    Mask { doc: u64, layer: u64 },
+    /// The bar for the layer Remove Background has just masked (#19674).
+    Cutout { doc: u64, layer: u64 },
+    /// The selection's bar for one selection, by its bounds on the canvas `[x0, y0, x1, y1]`: a changed selection is
+    /// a new context (#16752).
+    Selection { doc: u64, bounds: [i32; 4] },
 }
 
 /// The contextual task bar's context bookkeeping (#16758), kept out of saved state.
@@ -204,6 +216,151 @@ impl Default for View {
     }
 }
 
+/// One view of a document: a tab, a pane or a floating window of `app.ui.document_windows`. View 0 is the document's
+/// first view; Window › Arrange › New Window opens the next (#16893). Two views of one document scroll and zoom apart
+/// and show the same pixels. View 0 serialises as the bare document id, as the groups held before views had keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ViewKey {
+    pub doc: DocId,
+    pub view: u32,
+}
+
+impl ViewKey {
+    /// Document `doc`'s first view.
+    pub fn first(doc: DocId) -> Self {
+        Self { doc, view: 0 }
+    }
+}
+
+/// `ViewKey`'s serialised forms: a bare document id for view 0, else both fields.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum ViewKeyRepr {
+    First(DocId),
+    Other { doc: DocId, view: u32 },
+}
+
+impl Serialize for ViewKey {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.view == 0 { ViewKeyRepr::First(self.doc) } else { ViewKeyRepr::Other { doc: self.doc, view: self.view } }.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ViewKey {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match ViewKeyRepr::deserialize(deserializer)? {
+            ViewKeyRepr::First(doc) => Self::first(doc),
+            ViewKeyRepr::Other { doc, view } => Self { doc, view },
+        })
+    }
+}
+
+/// The documents' views besides `UiState::views`. `views[i]` holds document `i`'s front view, the one of the tab or
+/// window last made active, so the Navigator, the status bar, the View menu and the tools follow the active tab; the
+/// document's other views wait here under their keys. Activating another view of a document swaps the two.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "ExtraViewsRepr")]
+pub struct ExtraViews {
+    /// The views that are not their document's front view.
+    #[serde(default)]
+    others: Vec<(ViewKey, View)>,
+    /// The documents whose front view is not view 0, with the front view's number.
+    #[serde(default)]
+    fronts: Vec<(DocId, u32)>,
+    /// The number the next new view takes: numbers are not given out again, so a canvas id never names two views.
+    #[serde(default)]
+    next: u32,
+}
+
+/// `ExtraViews` as saved: a `next` written before it was kept, or edited by hand, may not be past every view it holds.
+#[derive(Deserialize)]
+struct ExtraViewsRepr {
+    #[serde(default)]
+    others: Vec<(ViewKey, View)>,
+    #[serde(default)]
+    fronts: Vec<(DocId, u32)>,
+    #[serde(default)]
+    next: u32,
+}
+
+impl From<ExtraViewsRepr> for ExtraViews {
+    fn from(repr: ExtraViewsRepr) -> Self {
+        let mut views = Self { others: repr.others, fronts: repr.fronts, next: repr.next };
+        let held: Vec<u32> = views.others.iter().map(|(key, _)| key.view).chain(views.fronts.iter().map(|(_, view)| *view)).collect();
+        views.reserve(held);
+        views
+    }
+}
+
+impl ExtraViews {
+    /// Numbers the next new view after each of `views`, so [`Self::mint`] never gives out a number a view holds.
+    pub(crate) fn reserve(&mut self, views: impl IntoIterator<Item = u32>) {
+        for view in views {
+            self.next = self.next.max(view.saturating_add(1));
+        }
+    }
+
+    /// The key of document `doc`'s front view.
+    pub fn front(&self, doc: DocId) -> ViewKey {
+        let view = self.fronts.iter().find(|(d, _)| *d == doc).map_or(0, |(_, v)| *v);
+        ViewKey { doc, view }
+    }
+
+    /// Makes `key` its document's front view. The views themselves are the caller's to swap.
+    pub(crate) fn set_front(&mut self, key: ViewKey) {
+        self.fronts.retain(|(d, _)| *d != key.doc);
+        if key.view != 0 {
+            self.fronts.push((key.doc, key.view));
+        }
+    }
+
+    /// The view kept for `key`, which is not its document's front view.
+    pub fn get(&self, key: ViewKey) -> Option<&View> {
+        self.others.iter().find(|(k, _)| *k == key).map(|(_, v)| v)
+    }
+
+    pub fn get_mut(&mut self, key: ViewKey) -> Option<&mut View> {
+        self.others.iter_mut().find(|(k, _)| *k == key).map(|(_, v)| v)
+    }
+
+    /// Keeps `view` for `key`, replacing any view kept for it.
+    pub fn insert(&mut self, key: ViewKey, view: View) {
+        match self.get_mut(key) {
+            Some(slot) => *slot = view,
+            None => self.others.push((key, view)),
+        }
+    }
+
+    /// Drops and returns the view kept for `key`.
+    pub fn remove(&mut self, key: ViewKey) -> Option<View> {
+        let at = self.others.iter().position(|(k, _)| *k == key)?;
+        Some(self.others.remove(at).1)
+    }
+
+    /// A key for a new view of `doc`, numbered after every view given out before.
+    pub(crate) fn mint(&mut self, doc: DocId) -> ViewKey {
+        let view = self.next.max(1);
+        self.next = view.saturating_add(1);
+        ViewKey { doc, view }
+    }
+
+    /// Forgets the views of the documents not in `ids` (closed documents).
+    pub(crate) fn retain_documents(&mut self, ids: &[DocId]) {
+        self.others.retain(|(k, _)| ids.contains(&k.doc));
+        self.fronts.retain(|(d, _)| ids.contains(d));
+    }
+
+    /// Every kept view with its key.
+    pub fn iter(&self) -> impl Iterator<Item = &(ViewKey, View)> {
+        self.others.iter()
+    }
+
+    /// Every kept view with its key, to edit.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut (ViewKey, View)> {
+        self.others.iter_mut()
+    }
+}
+
 /// An extra OS window showing a document ("Window → Arrange → New Window for Document").
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DocWindow {
@@ -286,9 +443,19 @@ pub struct UiState {
     /// Font for subsequent typing at this caret, separate from existing character runs.
     #[serde(default)]
     pub type_insertion_style: Option<TypeInsertionStyle>,
+    /// Explicit horizontal new-type sizes, keyed by each open tracked document source (not its saved ID).
+    #[serde(skip)]
+    pub type_size_overrides: HashMap<u64, f32>,
+    /// Last explicit writer of the shared Type size, separate from the currently active tab.
+    #[serde(skip)]
+    pub type_size_default_choice: Option<(u64, f32)>,
     /// Tool to restore when an inline type edit session commits or cancels (e.g. Move tool, #1132).
     #[serde(skip)]
     pub text_edit_return_tool: Option<Tool>,
+    /// The layer-change marker after a Type Mask gave the original layer selection back.
+    /// A later explicit layer choice must still end the edit (#12078).
+    #[serde(skip)]
+    pub type_mask_layer_changes: Option<u64>,
     /// Ctrl/Cmd Type-tool gesture; never saved or restored.
     #[serde(skip)]
     pub type_transform: Option<TypeTransform>,
@@ -350,12 +517,24 @@ pub struct UiState {
     /// its screen position (points).
     #[serde(default)]
     pub brush_picker: Option<[f32; 2]>,
+    /// The gradient preset picker a right-click on the canvas opens with the Gradient tool (#12013): its screen
+    /// position (points) while it is open. Not restored at launch.
+    #[serde(skip)]
+    pub gradient_picker: Option<[f32; 2]>,
+    /// The gradient fill task bar's colour/opacity stop toggle (#19546): on, the bar's stop circle and the canvas's
+    /// gradient line edit the opacity stops. It stays on across tools and layers; not restored at launch.
+    #[serde(skip)]
+    pub gradient_opacity_stops: bool,
     /// The Brush Preset picker's list: search, collapsed groups, view, size and the parts shown.
     #[serde(skip)]
     pub(crate) brush_picker_state: Tracked<BrushPickerState<BrushKey>>,
     /// The tool preset picker under the options bar's tool icon is open (#16796). Never restored into another session.
     #[serde(skip)]
     pub tool_preset_picker: bool,
+    /// The tool preset picker's size, in points, the last time it was shown (#19786), for `ui.inspect`. The picker
+    /// saves the size the user leaves it at itself; this is only its report.
+    #[serde(skip)]
+    pub tool_preset_picker_size: Option<egui::Vec2>,
     /// Photoshop's HUD Color Picker (#6098), open while Shift+Alt+right-click is held on the
     /// canvas with a painting tool (`crate::color_hud`).
     #[serde(default)]
@@ -404,15 +583,31 @@ pub struct UiState {
     /// Selected row in the Paths panel ("work" or a saved path name).
     #[serde(default)]
     pub selected_path: Option<String>,
+    /// Whether `selected_path` "layer" is a saved path called that and not the active layer's own path (#23869).
+    #[serde(default)]
+    pub selected_path_saved: bool,
     /// The document and Work Path deselected by making a selection from it with the Pen or Path
     /// Selection tool (#6079): the canvas hides that path until a path is selected again or the
     /// Work Path changes.
     #[serde(default)]
     pub hidden_work_path: Option<(u64, photocraft_doc::Path)>,
-    /// The Layers panel filter: what it filters by (kind, name, effect, mode, attribute, colour,
-    /// smart object) and each type's value (#5048, #5898, #10880, #10881).
-    #[serde(default)]
+    /// The document and its revision right after a Freeform Pen stroke changed its Work Path,
+    /// until ↩ deselects it (#12833). Another document's ↩, or one after any later change
+    /// (Undo, Redo, another edit), leaves it alone.
+    #[serde(skip)]
+    pub freeform_enter_ready: Option<(photocraft_doc::DocId, u64)>,
+    /// The active document's Layers panel filter: what it filters by (kind, name, effect, mode,
+    /// attribute, colour, smart object) and each type's value (#5048, #5898, #10880, #10881). Each open
+    /// document has its own, kept in `layer_filters` while another is active (#10877); not saved.
+    #[serde(skip)]
     pub layer_filter: LayerFilter,
+    /// The active document's filter switch is off (#18186): the panel lists every layer and the filter keeps its
+    /// criteria. Kept per document with `layer_filter`; not saved.
+    #[serde(skip)]
+    pub layer_filter_off: bool,
+    /// The other open documents' Layers panel filters (`crate::layer_filter_ui::per_document`).
+    #[serde(skip)]
+    pub layer_filters: crate::layer_filter_ui::per_document::DocumentFilters,
     /// The Layers panel options: thumbnail size and contents, the filter row and the other
     /// Panel Options. Kept with the preferences, not here.
     #[serde(skip)]
@@ -468,23 +663,27 @@ pub struct UiState {
     pub extras: Extras,
     #[serde(skip)]
     pub(crate) document_snap: DocumentSnap,
+    #[serde(skip)]
+    pub(crate) document_show: crate::view_cmds::DocumentShow,
     /// View / Window / Type preferences: screen mode, Extras, Show and Snap To, flip, arrangement.
     #[serde(default)]
     pub view: crate::view_cmds::ViewOptions,
     pub panels: Panels,
-    /// Views per open document (index-aligned with the session's documents).
+    /// Views per open document (index-aligned with the session's documents): each document's front view, the one of
+    /// its active tab or window ([`ExtraViews::front`]).
     pub views: Vec<View>,
     pub windows: Vec<DocWindow>,
     /// The document groups: the docked ones the document area tiles and the floating windows,
-    /// each with its tabs and the document it shows.
+    /// each with its tabs and the view of a document it shows. A document's second view (Window › Arrange › New
+    /// Window) is a tab or window of its own.
     #[serde(default)]
-    pub document_windows: DocumentWindows<DocId>,
+    pub document_windows: DocumentWindows<ViewKey>,
     /// The divider positions of the document area's tiled groups.
     #[serde(default)]
     pub split_at: SplitAt,
-    /// A New Window's own view, keyed by its group id; a group without one shows its document's view.
+    /// The documents' views other than their front ones, and which view is in front.
     #[serde(default)]
-    pub window_views: HashMap<u64, View>,
+    pub extra_views: ExtraViews,
     /// The theme on screen, taken from the preferences and the suite each frame.
     #[serde(skip)]
     pub theme: crate::theme::AppTheme,
@@ -590,7 +789,7 @@ fn brushes_list() -> Tracked<PresetState<BrushKey>> {
 
 /// A saved Brushes panel state: groups opened or closed under a built-in group's old name keep
 /// that state under its new name (#17654).
-fn brushes_saved<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Tracked<PresetState<BrushKey>>, D::Error> {
+pub(crate) fn brushes_saved<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Tracked<PresetState<BrushKey>>, D::Error> {
     let mut state = <PresetState<BrushKey> as serde::Deserialize>::deserialize(d)?;
     state.toggled = std::mem::take(&mut state.toggled)
         .into_iter()
@@ -618,7 +817,10 @@ impl Default for UiState {
             focus_brush_opacity: false,
             type_insertion_style: None,
             styled_text_clipboard: None,
+            type_size_overrides: HashMap::new(),
+            type_size_default_choice: None,
             text_edit_return_tool: None,
+            type_mask_layer_changes: None,
             type_transform: None,
             type_transform_pivot: None,
             layer_field_commit: None,
@@ -634,6 +836,9 @@ impl Default for UiState {
             brush_picker: None,
             brush_picker_state: Tracked::default(),
             tool_preset_picker: false,
+            gradient_picker: None,
+            gradient_opacity_stops: false,
+            tool_preset_picker_size: None,
             color_hud: None,
             canvas_tool_menu: None,
             selected_guide: None,
@@ -645,6 +850,7 @@ impl Default for UiState {
             pattern_stamp_phase: None,
             extras: Extras::default(),
             document_snap: Default::default(),
+            document_show: Default::default(),
             view: Default::default(),
             actions: Default::default(),
             layer_comp_selected: None,
@@ -663,6 +869,8 @@ impl Default for UiState {
             artboard_tool: Default::default(),
             shell: Default::default(),
             layer_filter: LayerFilter::default(),
+            layer_filter_off: false,
+            layer_filters: Default::default(),
             layers_settings: LayersSettings::default(),
             pen: None,
             pen_doc: None,
@@ -674,13 +882,15 @@ impl Default for UiState {
             direct_selection: Default::default(),
             type_path_geometry_cache: Default::default(),
             selected_path: None,
+            selected_path_saved: false,
             hidden_work_path: None,
+            freeform_enter_ready: None,
             panels: Panels::default(),
             views: Vec::new(),
             windows: Vec::new(),
             document_windows: DocumentWindows::default(),
             split_at: SplitAt::default(),
-            window_views: HashMap::new(),
+            extra_views: ExtraViews::default(),
             theme: crate::theme::AppTheme::default(),
             palette: Default::default(),
             docking: default_docking(),
@@ -826,7 +1036,7 @@ mod tests {
         assert!(!Tool::RedEye.is_brushlike());
         assert_eq!(Tool::from_name("patternStamp"), Some(Tool::PatternStamp));
         assert_eq!(Tool::from_name("Pattern Stamp Tool"), Some(Tool::PatternStamp));
-        assert_eq!(Tool::ALL.len(), 71);
+        assert_eq!(Tool::ALL.len(), 72);
     }
 
     fn vector_tool_names_parse() {

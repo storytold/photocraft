@@ -83,16 +83,29 @@ fn origin_of(origin: SliceOrigin) -> ItemOrigin {
     }
 }
 
-/// The resolved slices of document `idx` (the pane's own, not necessarily the active one), with
-/// the dragged slice at its proposed rectangle while that document is the active one.
-fn items(app: &PhotocraftApp, idx: usize) -> Vec<SliceItem> {
-    let Some(st) = app.session.documents().get(idx) else { return Vec::new() };
-    let preview = (app.session.active_index() == Some(idx))
-        .then_some(app.ui.slices.preview)
-        .flatten()
-        .filter(|(doc, _, _)| *doc == st.doc.id)
-        .map(|(_, n, rect)| (n, rect));
-    slices::resolve(&st.doc)
+/// The resolved slices of the active document, with the dragged slice at its proposed rectangle.
+fn items(app: &PhotocraftApp) -> Vec<SliceItem> {
+    let Some(st) = app.session.active() else { return Vec::new() };
+    let preview = app.ui.slices.preview.filter(|(doc, _, _)| *doc == st.doc.id).map(|(_, number, rect)| (number, rect));
+    items_of(&st.doc, preview)
+}
+
+/// Drops a drag preview whose document is no longer active, so another document's same-numbered
+/// slice never shows the stale proposal, and reports the cancelled drag instead of vanishing
+/// silently (#23875, #23977 review): its overlay no longer picks once another document is active,
+/// so the release that would have committed it never arrives.
+pub(crate) fn each_pass(app: &mut PhotocraftApp) {
+    let active = app.session.active().map(|st| st.doc.id);
+    if app.ui.slices.preview.is_some_and(|(doc, _, _)| Some(doc) != active) {
+        app.ui.slices.preview = None;
+        app.ui.status = tl!("Canceled the slice drag: another document became active").to_string();
+        app.ui.status_error = false;
+    }
+}
+
+/// The resolved slices of `doc`, with the slice of `preview` at its proposed rectangle.
+fn items_of(doc: &photocraft_doc::Document, preview: Option<(usize, DocRect)>) -> Vec<SliceItem> {
+    slices::resolve(doc)
         .iter()
         .map(|r| {
             let rect = match preview {
@@ -102,20 +115,6 @@ fn items(app: &PhotocraftApp, idx: usize) -> Vec<SliceItem> {
             SliceItem::new(r.number, r.id, rect, origin_of(r.origin))
         })
         .collect()
-}
-
-/// Drops a drag preview whose document is no longer active, so another document's same-numbered
-/// slice never shows the stale proposal (#23875 review). The interrupted Move or Resize is
-/// cancelled with a status message instead of vanishing silently (#23977 review): its overlay
-/// no longer picks while the pane displays, so the release that would have committed it never
-/// arrives.
-pub(crate) fn each_pass(app: &mut PhotocraftApp) {
-    let active = app.session.active().map(|st| st.doc.id);
-    if app.ui.slices.preview.is_some_and(|(doc, _, _)| Some(doc) != active) {
-        app.ui.slices.preview = None;
-        app.ui.status = tl!("Canceled the slice drag: another document became active").to_string();
-        app.ui.status_error = false;
-    }
 }
 
 /// The Style, Width and Height of the options bar as the marquee's constraint, with Hide Auto Slices.
@@ -151,7 +150,12 @@ pub fn slice_color(app: &PhotocraftApp) -> Srgba {
 }
 
 fn outline_color(color: &str) -> Srgba {
-    hex(color, Srgba::rgb(f32::from(0x38_u8) / 255.0, f32::from(0xb5_u8) / 255.0, 1.0))
+    hex(color, Srgba::rgb(f32::from(0x4a_u8) / 255.0, f32::from(0x84_u8) / 255.0, 1.0))
+}
+
+/// The inverse of a slice colour, (255-r, 255-g, 255-b); the selected user slice's frame is drawn in it.
+fn inverse(c: Srgba) -> Srgba {
+    Srgba::rgb(1.0 - c.r, 1.0 - c.g, 1.0 - c.b)
 }
 
 fn hex(s: &str, fallback: Srgba) -> Srgba {
@@ -166,12 +170,12 @@ fn hex(s: &str, fallback: Srgba) -> Srgba {
 // ---------- the tool ----------
 
 /// The framework's `SliceTool` for this pass, with the app's snapshot set on it.
-pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SliceTool, host: CanvasHost) -> FamilyTool<'a> {
+pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SliceTool, _host: CanvasHost) -> FamilyTool<'a> {
     scope.with_app(|app| {
         let mode = if app.ui.tool == Tool::SliceSelect { SliceMode::Select } else { SliceMode::Slice };
         state
             .mode(mode)
-            .items(&items(app, host.idx))
+            .items(&items(app))
             .selected(app.ui.slices.selected)
             .locked(app.session.file_menu.slices_locked)
             .settings(settings(app))
@@ -191,35 +195,43 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SliceTool, _response: &
 // ---------- the overlay ----------
 
 /// Slice outlines and numbered badges (View › Show › Slices; always while a slice tool is on) over
-/// document `idx` at `at`: each tiled pane shows its own document's slices (#23875). Only the
-/// active document's primary pane (`interactive`) picks, moves and resizes; other panes display.
-/// Its events, and in Select mode its picks, moves and resizes, go to [`apply`].
+/// document `idx`, shown at `at`, with that document's own View › Show › Slices. Its events, and in
+/// Select mode its picks, moves and resizes, go to [`apply`]; they act on the active document, so only
+/// its canvas takes them (`interactive`). Another document on screen (a tiled pane, a floating window,
+/// a New Window copy) shows its own slices, passively.
 pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect, idx: usize, interactive: bool) {
-    let tool = app.ui.tool;
-    let tool_on = is_slice_tool(tool);
-    let Some(has_slices) = app.session.documents().get(idx).map(|d| !d.doc.slices.is_empty()) else { return };
-    if !(tool_on || app.ui.view.shows(app.ui.view.show.slices)) {
+    let Some(id) = app.session.documents().get(idx).map(|st| st.doc.id) else { return };
+    if !(is_slice_tool(app.ui.tool) || app.ui.view.shows(app.document_show(Some(id)).slices)) {
         return;
     }
-    let items = items(app, idx);
+    let Some(doc) = app.session.documents().get(idx).map(|st| st.doc.clone()) else { return };
+    let own = app.session.active_index() == Some(idx);
+    let tool = app.ui.tool;
+    let tool_on = own && is_slice_tool(tool);
+    let has_slices = !doc.slices.is_empty();
+    let items = items_of(&doc, app.ui.slices.preview.filter(|(doc_id, _, _)| own && *doc_id == id).map(|(_, n, rect)| (n, rect)));
     let preview = crate::prefs_ui::overlay_preview(app);
     let settings = preview.as_ref().unwrap_or(&app.session.prefs().guides_grid_and_slices);
+    let color = outline_color(&settings.slice_color);
     let mut overlay = SliceOverlay::new("Slices", &items)
-        .pick(interactive && tool == Tool::SliceSelect)
+        .pick(interactive && tool_on && tool == Tool::SliceSelect)
         // In the passive overlay, show the whole-canvas auto slice only when no stored slices exist.
         .hide_auto(if tool_on { app.ui.slices.hide_auto } else { has_slices })
         .numbers(settings.show_slice_numbers)
-        .color(outline_color(&settings.slice_color))
+        .color(color)
+        .dotted_user_lines(true)
+        .selected_user_color(inverse(color))
         .locked(app.session.file_menu.slices_locked)
         .rules(SliceRules::PHOTOSHOP);
     if let Some(n) = app.ui.slices.selected.filter(|_| tool_on && interactive) {
         overlay = overlay.selected_slice(n);
     }
     let events = overlay.show_at(ui, at).events;
-    if interactive {
-        for event in events {
-            apply(app, event);
-        }
+    if !interactive {
+        return;
+    }
+    for event in events {
+        apply(app, event);
     }
 }
 
