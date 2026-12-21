@@ -129,17 +129,19 @@ fn target(app: &PhotocraftApp) -> Result<Target, String> {
 }
 
 struct TrapDialog {
+    id: DialogId,
     target: Target,
     width: Width,
     open: bool,
     held: HeldAnswer<Width>,
+    programmatic: bool,
 }
 
 impl StackDialog for TrapDialog {
     type Result = Width;
 
     fn id(&self) -> DialogId {
-        dialog_id(COMMAND)
+        self.id
     }
 
     fn key(&self) -> Option<&str> {
@@ -167,6 +169,7 @@ impl StackDialog for TrapDialog {
             return self.held.finish();
         }
         if !self.held.is_waiting() {
+            self.programmatic = true;
             self.held.file(self.width);
         }
         None
@@ -186,6 +189,7 @@ impl StackDialog for TrapDialog {
             "unit" => serde_json::from_value::<Unit>(value).map_err(|_| "expected px, pt or mm")?.width(self.width.value),
             _ => return Err(format!("unknown Trap field {field}")),
         };
+        self.held.clear_refusal();
         Ok(())
     }
 }
@@ -209,18 +213,30 @@ fn last_width(app: &PhotocraftApp) -> Width {
 }
 
 pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
-    let dialog = TrapDialog { target: target(app)?, width: last_width(app), open: true, held: HeldAnswer::new() };
+    let target = target(app)?;
+    // A delayed control OK for a previous opening must not answer its replacement.
+    let id = app.ctx().data_mut(|data| {
+        let opening = data.get_temp_mut_or_default::<u64>(egui::Id::unique("pc-trap-opens"));
+        *opening = opening.wrapping_add(1);
+        dialog_id((COMMAND, *opening))
+    });
+    let dialog = TrapDialog { id, target, width: last_width(app), open: true, held: HeldAnswer::new(), programmatic: false };
     Ok(app.framework.dialogs.open(dialog))
 }
 
-fn apply(app: &mut PhotocraftApp, opened: Target, width: Width) -> Result<(), String> {
+fn apply(app: &mut PhotocraftApp, opened: Target, width: Width, programmatic: bool) -> Result<(), String> {
     if target(app)? != opened {
         return Err(tl!("The Trap target changed. Reopen Trap to continue.").into());
     }
     let dpi = app.session.active().map_or(72.0, |st| f64::from(st.doc.resolution_dpi));
     let pixels = width.pixels(if dpi.is_finite() && dpi > 0.0 { dpi } else { 72.0 });
+    if pixels.round() == 0.0 {
+        return Err(tl!("This width rounds to zero pixels at the document resolution. Increase the Trap width.").into());
+    }
     let params = json!({"width": pixels});
-    if app.automation_input
+    // The normal command path already checks synthetic input. Control OK is separate.
+    if programmatic
+        && !app.automation_input
         && let Some(authorize) = app.services.automation_command.as_ref()
     {
         authorize(COMMAND, &params).map_err(|e| e.to_string())?;
@@ -234,14 +250,22 @@ fn apply(app: &mut PhotocraftApp, opened: Target, width: Width) -> Result<(), St
     Ok(())
 }
 
-pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // Only a pending OK runs the command. The eventual close must not run it again.
     while app.framework.dialogs.take::<TrapDialog>().is_some() {}
     let Some(dialog) = app.framework.dialogs.get_mut::<TrapDialog>() else { return };
-    let Some(width) = dialog.held.take() else { return };
+    let id = dialog.id;
     let opened = dialog.target;
-    let answer = apply(app, opened, width);
-    if let Some(dialog) = app.framework.dialogs.get_mut::<TrapDialog>() {
+    let Some(width) = dialog.held.take() else {
+        // A pending confirmation must receive its refusal before we discard a closed target.
+        if !app.session.documents().iter().any(|state| state.doc.id == opened.document) {
+            app.framework.dialogs.cancel_by_id(ctx, id);
+        }
+        return;
+    };
+    let programmatic = std::mem::take(&mut dialog.programmatic);
+    let answer = apply(app, opened, width, programmatic);
+    if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<TrapDialog>(id) {
         dialog.held.answer(answer.map_err(Into::into));
     }
 }

@@ -28,14 +28,15 @@ fn invoke(app: &mut PhotocraftApp, params: Value) -> Value {
 
 fn dialog(app: &mut PhotocraftApp) -> DialogId {
     let reply = invoke(app, json!({}));
-    let id = dialog_id(COMMAND);
+    let id = app.framework.dialogs.get::<TrapDialog>().unwrap().id();
     assert_eq!(reply["dialog"], id.value().to_string());
     id
 }
 
 fn set(app: &mut PhotocraftApp, key: &str, value: Value) {
     let ctx = app.ctx().clone();
-    app.framework.dialogs.set_json_field(&ctx, dialog_id(COMMAND), key, value).unwrap();
+    let id = app.framework.dialogs.get::<TrapDialog>().unwrap().id();
+    app.framework.dialogs.set_json_field(&ctx, id, key, value).unwrap();
 }
 
 fn fields(app: &PhotocraftApp) -> Value {
@@ -105,6 +106,81 @@ fn switch_keeps_the_number_and_only_ok_converts_points() {
     assert_eq!(fields(&app)["width"], 2.35);
     testing::confirm(&mut app, id).unwrap();
     assert_eq!(app.session.journal.last().unwrap().1["width"], 4.7);
+}
+
+#[test]
+fn widths_that_round_to_zero_keep_the_draft_without_an_edit() {
+    let mut app = source();
+    invoke(&mut app, json!({"width": 3}));
+    let before = steps(&app);
+    let journal = app.session.journal.len();
+    let ink = magenta(&app);
+    let id = dialog(&mut app);
+    for unit in ["pt", "mm"] {
+        set(&mut app, "unit", json!(unit));
+        set(&mut app, "width", json!(0.01));
+        assert!(testing::confirm(&mut app, id).unwrap_err().contains("zero pixels"));
+        assert_eq!(fields(&app), json!({"unit": unit, "width": 0.01}));
+        assert_eq!(steps(&app), before);
+        assert_eq!(app.session.journal.len(), journal);
+        assert_eq!(magenta(&app), ink);
+        assert_eq!(last_width(&app), Unit::Px.width(3.0));
+    }
+    set(&mut app, "unit", json!("pt"));
+    set(&mut app, "width", json!(0.25)); // Half a pixel at 144 ppi rounds up.
+    testing::confirm(&mut app, id).unwrap();
+    assert_eq!(steps(&app), before + 1);
+    assert_eq!(last_width(&app), Unit::Pt.width(0.25));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_control_ok_checks_the_converted_width_and_can_retry_after_refusal() {
+    let mut app = source();
+    let before = steps(&app);
+    let id = dialog(&mut app);
+    set(&mut app, "unit", json!("pt"));
+    set(&mut app, "width", json!(2));
+    app.services.automation_command = Some(Box::new(|command, params| {
+        if command == COMMAND && params["width"] == 4.0 {
+            return Err(photocraft_engine::EngineError::Other("Trap denied".into()));
+        }
+        Ok(())
+    }));
+    let ctx = app.ctx().clone();
+    let (request, _rx) = crate::control::ControlRequest::new("ui.dialog.confirm", json!({"dialog": id.value().to_string()}));
+    let crate::control::Reply::Done(reply) = crate::control::handle(&mut app, &ctx, &request) else { panic!("expected an immediate refusal") };
+    assert_eq!(reply["ok"], false);
+    assert!(reply["error"].as_str().unwrap().contains("Trap denied"));
+    assert_eq!(fields(&app), json!({"unit": "pt", "width": 2.0}));
+    assert_eq!(steps(&app), before);
+    assert_eq!(trap_count(&app), 0);
+    assert_eq!(magenta(&app), 0.0);
+    set(&mut app, "width", json!(3));
+    testing::confirm(&mut app, id).unwrap();
+    assert_eq!(steps(&app), before + 1);
+    assert_eq!(trap_count(&app), 1);
+    assert!(!app.dialog_open());
+}
+
+#[test]
+fn a_late_ok_cannot_answer_a_reopened_dialog_and_closing_its_document_cancels_it() {
+    let mut app = source();
+    let old = dialog(&mut app);
+    testing::cancel(&mut app, old).unwrap();
+    let current = dialog(&mut app);
+    set(&mut app, "width", json!(5));
+    let before = steps(&app);
+    assert!(testing::confirm(&mut app, old).is_err());
+    assert_eq!(fields(&app)["width"], 5.0);
+    assert_eq!(steps(&app), before);
+    app.session.close(0).unwrap();
+    let ctx = app.ctx().clone();
+    take(&mut app, &ctx);
+    assert!(!app.dialog_open());
+    assert!(testing::confirm(&mut app, current).is_err());
+    assert_eq!(trap_count(&app), 0);
+    assert_eq!(last_width(&app), Unit::Px.width(1.0));
 }
 
 #[test]
@@ -225,6 +301,8 @@ fn fractional_steps_and_enter_apply_the_displayed_width_once() {
     h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowUp);
     h.run_steps(2);
     assert_eq!(fields(h.state())["width"], 2.46);
+    // An installed automation policy does not gate an ordinary keyboard OK.
+    h.state_mut().services.automation_command = Some(Box::new(|_, _| Err(photocraft_engine::EngineError::Other("automation only".into()))));
     h.key_press(Key::Enter);
     h.run_steps(3);
     assert!(!h.state().dialog_open());
