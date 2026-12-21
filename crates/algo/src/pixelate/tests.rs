@@ -234,6 +234,9 @@ fn cell_filters_match_scalar_models_edges_and_fractional_cells() {
 fn cell_filters_tiled_storage_matches_scalar_with_soft_selection() {
     use crate::{FilterParams, apply_tiled};
     let bounds = Rect::new(-17, -9, 86, 78);
+    let mut selection = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+    let coverage: Vec<_> = (0..bounds.width() * bounds.height()).map(|i| (i % 7) as f32 / 6.0).collect();
+    selection.write_region(bounds, &coverage);
     for mode in [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Cmyk, ColorMode::Lab] {
         for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
             for alpha in [false, true] {
@@ -241,9 +244,6 @@ fn cell_filters_tiled_storage_matches_scalar_with_soft_selection() {
                 let src = fixture(bounds, &ctx, 2);
                 let mut surface = Surface::new(PixelFormat::new(mode, depth, alpha));
                 surface.write_region(bounds, &src.data);
-                let mut selection = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
-                let coverage: Vec<_> = (0..bounds.width() * bounds.height()).map(|i| (i % 7) as f32 / 6.0).collect();
-                selection.write_region(bounds, &coverage);
                 for params in [
                     FilterParams::Crystallize { cell_size: 3.75, seed: 37 },
                     FilterParams::Crystallize { cell_size: 10.0, seed: 37 },
@@ -268,11 +268,12 @@ fn cell_filters_tiled_storage_matches_scalar_with_soft_selection() {
                         crate::mix_selection(&mut expected_data, bounds, &selection, &image, ctx.alpha);
                         let mut expected = surface.clone();
                         expected.write_region(bounds, &expected_data);
+                        let expected_samples = expected.read_region(bounds);
                         // Tile 7 has dense edge tiles, sparse inner ones and a partial last one; 17 makes 1-pixel-wide and
                         // 2-row tiles. Tile 1 sent every edge pixel through the dense fallback (#15652).
                         for tile in [7, 17, 256] {
                             let got = apply_tiled(&surface, &params, bounds, bounds, Some(&selection), tile, extent);
-                            assert_bits(&got.read_region(bounds), &expected.read_region(bounds));
+                            assert_bits(&got.read_region(bounds), &expected_samples);
                         }
                     }
                 }

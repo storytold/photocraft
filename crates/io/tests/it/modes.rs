@@ -2,6 +2,7 @@
 
 use photocraft_color::{Color, ColorMode, SampleType};
 use photocraft_doc::{ColorTable, Document, Duotone, DuotoneInk, Size};
+use photocraft_io::XmpEmbed;
 
 fn doc(mode: ColorMode) -> Document {
     let mut d = Document::with_background("m", Size::new(4, 2), ColorMode::Rgb, SampleType::U8, Color::rgba(1.0, 0.0, 0.0, 1.0));
@@ -151,6 +152,59 @@ fn indexed_png_keeps_the_document_resolution() {
     assert_eq!(r.bytes[25], 3, "still a palette PNG");
     let back = photocraft_io::import("x.png", &r.bytes).unwrap().document;
     assert!((back.resolution_dpi - 300.0).abs() < 0.01, "{}", back.resolution_dpi);
+}
+
+#[test]
+fn bmp_keeps_the_document_resolution_with_metadata_off() {
+    // #13630: a BMP export left the header's pixels-per-metre fields 0, so it reopened at 72 ppi.
+    // RGB goes through the codec's encoder, Indexed Color through the palette BMP writer.
+    for mode in [ColorMode::Rgb, ColorMode::Indexed] {
+        let mut d = doc(mode);
+        d.resolution_dpi = 300.0;
+        d.color_table = Some(ColorTable { colors: vec![[0, 0, 0], [255, 0, 0]], transparent: None });
+        let encode = photocraft_codecs::EncodeOptions { embed_metadata: false, ..Default::default() };
+        let opts = photocraft_io::ExportOptions { encode, ..Default::default() };
+        let r = photocraft_io::export(&d, "x.bmp", &opts).unwrap();
+        let ppm = |at: usize| i32::from_le_bytes([r.bytes[at], r.bytes[at + 1], r.bytes[at + 2], r.bytes[at + 3]]);
+        assert_eq!((ppm(38), ppm(42)), (11811, 11811), "{mode:?}");
+        let back = photocraft_io::import("x.bmp", &r.bytes).unwrap().document;
+        assert_eq!(back.resolution_dpi, 300.0, "{mode:?}");
+    }
+}
+
+#[test]
+fn indexed_png_reports_that_it_is_not_interlaced() {
+    // Interlaced was dropped without a word for an Indexed Color document; the RGB path warns.
+    let mut d = doc(ColorMode::Indexed);
+    d.color_table = Some(ColorTable { colors: vec![[0, 0, 0], [255, 0, 0]], transparent: None });
+    let mut opts = photocraft_io::ExportOptions::default();
+    opts.encode.png_interlaced = true;
+    let r = photocraft_io::export(&d, "x.png", &opts).unwrap();
+    assert_eq!((r.bytes[25], r.bytes[28]), (3, 0), "a palette PNG, not interlaced");
+    assert!(r.warnings.iter().any(|w| w.contains("without interlacing")), "{:?}", r.warnings);
+    let plain = photocraft_io::export(&d, "x.png", &Default::default()).unwrap();
+    assert!(!plain.warnings.iter().any(|w| w.contains("interlac")), "{:?}", plain.warnings);
+}
+
+/// CodeRabbit on #15023: the palette PNG writes no XMP, so a packet Metadata keeps (Copyright and
+/// Contact Info's part, or all of it) is reported as dropped; Metadata: None drops it silently.
+#[test]
+fn indexed_png_reports_the_xmp_it_drops() {
+    let mut d = doc(ColorMode::Indexed);
+    d.color_table = Some(ColorTable { colors: vec![[0, 0, 0], [255, 0, 0]], transparent: None });
+    d.metadata.xmp = Some(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:rights><rdf:Alt><rdf:li xml:lang="x-default">Example Studio</rdf:li></rdf:Alt></dc:rights></rdf:Description></rdf:RDF></x:xmpmeta>"#
+            .into(),
+    );
+    let warned = |xmp: XmpEmbed| {
+        let mut opts = photocraft_io::ExportOptions { xmp, ..Default::default() };
+        opts.encode.embed_metadata = true;
+        let r = photocraft_io::export(&d, "x.png", &opts).unwrap();
+        assert_eq!(r.bytes[25], 3, "a palette PNG");
+        r.warnings.iter().any(|w| w.contains("XMP"))
+    };
+    assert!(warned(XmpEmbed::Contact) && warned(XmpEmbed::All));
+    assert!(!warned(XmpEmbed::None));
 }
 
 #[test]

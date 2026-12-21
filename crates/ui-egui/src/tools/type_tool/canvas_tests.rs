@@ -13,10 +13,11 @@ use egui::{Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use photocraft_doc::{LayerContent, LayerId, TextLayer};
+use photocraft_engine::color_cmds::ColorExt;
 use photocraft_geom::{Affine, Point};
 use serde_json::json;
 
-use super::{PathClick, layout, path_target, text_layer};
+use super::{PathClick, PathSource, layout, path_target, text_layer};
 use crate::PhotocraftApp;
 use crate::canvas::testing::{ToolEvent, tool_event, tool_event_response};
 
@@ -24,7 +25,7 @@ const ANTI_ALIAS_METHODS: [TextAntiAlias; 5] = [TextAntiAlias::None, TextAntiAli
 
 /// A text edit session on layer `layer` with the given selection, as the editor holds it.
 fn edit_of(layer: u64, caret: usize, anchor: usize, session: &str) -> crate::state::TextEdit {
-    crate::state::TextEdit { layer, document: None, caret, anchor, session: session.into(), created: false, mask: false }
+    crate::state::TextEdit { layer, document: None, caret, anchor, session: session.into(), created: false, mask: false, mask_start_mode: None }
 }
 
 /// Starts the session on the active type layer.
@@ -217,10 +218,16 @@ fn panel_harness_without_frame_logic(app: Box<PhotocraftApp>) -> Harness<'static
     h
 }
 
+/// Frames the options bar may take to settle. Opening the font list loads the rows' sample faces on
+/// worker threads, and each pass that runs before a face has loaded is one more frame. The rows are
+/// the fixed test catalog's (`photocraft_text::fonts::catalog`), so the count is bounded, but on a
+/// busy runner the threads can miss many passes.
+const BAR_SETTLE_STEPS: u64 = 64;
+
 fn bar_harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
     let _ = photocraft_text::shared();
     // As tall as a window, so the bar's popup lists open in full below it.
-    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1100.0, 600.0)).with_max_steps(16).build_app(
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1100.0, 600.0)).with_max_steps(BAR_SETTLE_STEPS).build_app(
         |ui, app: &mut PhotocraftApp| {
             ui.horizontal(|ui| show_bar(app, ui));
         },
@@ -288,6 +295,8 @@ mod panel_defaults {
             for paragraph in [false, true] {
                 let mut app = new_app();
                 app.ui.tool_options = options.clone();
+                // Model the explicit size choice that the Character controls applied in the source document.
+                super::super::defaults::apply_defaults(&mut app, &json!({"size": options.type_size}));
                 app.ui.tool = tool;
                 app.session.tools.foreground = [0.2, 0.4, 0.6, 1.0];
                 let revision = app.session.active().unwrap().revision;
@@ -344,13 +353,13 @@ mod panel_defaults {
         assert_eq!(c.variations.len(), 2);
         let saved = serde_json::to_value(&app.ui.tool_options).unwrap();
         let restored: ToolOptions = serde_json::from_value(saved.clone()).unwrap();
-        assert_eq!(restored, app.ui.tool_options);
+        assert_eq!(restored, *app.ui.tool_options);
         crate::tool_memory::persist(&mut app, &ctx);
         let remembered = app.session.prefs().tool_options.clone();
         let mut restarted = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         restarted.session.prefs.edit(|p| p.tool_options = remembered);
         crate::tool_memory::restore(&mut restarted);
-        assert_eq!(restarted.ui.tool_options, restored, "the real preference restore path retains panel defaults");
+        assert_eq!(*restarted.ui.tool_options, restored, "the real preference restore path retains panel defaults");
         let mut legacy = saved;
         legacy.as_object_mut().unwrap().remove("type_style_defaults");
         let legacy: ToolOptions = serde_json::from_value(legacy).unwrap();
@@ -365,10 +374,10 @@ mod panel_defaults {
     }
 
     #[test]
-    fn selected_text_edits_leave_panel_defaults_and_other_characters_untouched() {
+    fn selected_text_edits_set_the_defaults_and_leave_other_characters_untouched() {
         let mut app = new_app();
         defaults_apply(&mut app, json!({"tracking": 80, "fauxBold": true}));
-        let defaults = app.ui.tool_options.type_style_defaults.clone();
+        let mut defaults = app.ui.tool_options.type_style_defaults.clone();
         let id = LayerId(app.run("type.create", json!({"text": "AéBC", "size": 24})).unwrap()["layer"].as_u64().unwrap());
         app.ui.text_edit = Some(edit_of(id.0, 2, 1, "panel-default-selection"));
         defaults_apply(&mut app, json!({"tracking": 15}));
@@ -377,10 +386,127 @@ mod panel_defaults {
         assert_eq!(runs.iter().map(|r| (r.len, r.style.tracking)).collect::<Vec<_>>(), [(1, 0.0), (2, 15.0), (2, 0.0)]);
         assert!(photocraft_engine::type_extra_cmds::feature_on(&runs[1].style, "frac"));
         assert!(!photocraft_engine::type_extra_cmds::feature_on(&runs[0].style, "frac"));
+        // #12463: the selection's new settings are new type's too; the other defaults are kept.
+        defaults.insert("tracking".into(), json!(15));
+        defaults.insert("features".into(), json!({"frac": true}));
         assert_eq!(app.ui.tool_options.type_style_defaults, defaults);
         app.run("edit.undo", json!({})).unwrap();
         assert_eq!(text(&app, id).char_runs().len(), 1, "selection edits keep their typing-session coalescing");
         assert_eq!(text(&app, id).char_runs()[0].style.tracking, 0.0);
+    }
+
+    /// The new type layer the Type tool's last gesture made.
+    fn created(app: &PhotocraftApp) -> TextLayer {
+        let ed = app.ui.text_edit.as_ref().expect("a new type session");
+        assert!(ed.created, "the gesture made new type");
+        text(app, LayerId(ed.layer))
+    }
+
+    fn new_style_from_options(app: &PhotocraftApp) -> photocraft_doc::text::CharStyle {
+        let mut fresh = new_app();
+        fresh.ui.tool_options = app.ui.tool_options.clone();
+        drag_create(&mut fresh, [600.0, 400.0], [1000.0, 700.0]);
+        created(&fresh).char_runs()[0].style.clone()
+    }
+
+    /// #12463: settings the Character panel gives a selected type layer format it and are new
+    /// type's too. The new type is made in a fresh app that has only the tool options, so it
+    /// starts from them and not from this layer.
+    #[test]
+    fn character_panel_changes_on_a_selected_type_layer_reach_the_next_new_type() {
+        let mut app = new_app();
+        let id = LayerId(app.run("type.create", json!({"text": "Brand", "x": 60, "y": 120, "size": 24})).unwrap()["layer"].as_u64().unwrap());
+        app.run("layer.select", json!({"layer": id.0, "mode": "replace"})).unwrap();
+        let mut h = panel_harness(app);
+        number(&mut h, "Tracking", "80");
+        h.get_by_label("Faux Bold").click();
+        h.run();
+        let c = text(h.state(), id).char_runs()[0].style.clone();
+        assert!(c.tracking == 80.0 && c.faux_bold, "the selected layer takes the settings");
+        let mut app = new_app();
+        app.ui.tool_options = h.state().ui.tool_options.clone();
+        drag_create(&mut app, [600.0, 400.0], [1000.0, 700.0]);
+        let t = created(&app);
+        let c = &t.char_runs()[0].style;
+        assert_eq!(c.tracking, 80.0, "new type keeps the tracking");
+        assert!(c.faux_bold, "new type keeps Faux Bold");
+    }
+
+    #[test]
+    fn opentype_menu_changes_reach_the_next_new_type() {
+        use photocraft_engine::type_extra_cmds::feature_on;
+        const FAMILY: &str = "OpenType Menu Defaults Mono";
+        photocraft_text::shared().lock().unwrap().register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
+        let mut app = new_app();
+        let id = LayerId(app.run("type.create", json!({"text": "A 1/2 B", "font": FAMILY, "size": 24})).unwrap()["layer"].as_u64().unwrap());
+        app.run("layer.select", json!({"layer": id.0, "mode": "replace"})).unwrap();
+        let ctx = app.ctx().clone();
+
+        crate::menus::invoke(&mut app, &ctx, "type.openType.fractions", json!({})).unwrap();
+        assert!(feature_on(&text(&app, id).char_runs()[0].style, "frac"));
+        app.ui.text_edit = Some(edit_of(id.0, 3, 0, "opentype-menu-selection"));
+        crate::menus::invoke(&mut app, &ctx, "type.openType.ordinals", json!({"on": true})).unwrap();
+        let runs = text(&app, id).char_runs();
+        assert!(feature_on(&runs[0].style, "ordn"));
+        assert!(!feature_on(&runs[1].style, "ordn"));
+        app.ui.text_edit = None;
+
+        let next = new_style_from_options(&app);
+        assert!(feature_on(&next, "frac") && feature_on(&next, "ordn"), "both menu changes reach new type");
+
+        crate::menus::invoke(&mut app, &ctx, "type.openType.fractions", json!({})).unwrap();
+        let next = new_style_from_options(&app);
+        assert!(!feature_on(&next, "frac"), "turning Fractions off is remembered too");
+        assert!(feature_on(&next, "ordn"), "another feature's default is retained");
+    }
+
+    #[test]
+    fn opentype_numerals_menu_replaces_the_default_figure_style() {
+        use photocraft_engine::type_extra_cmds::{NumeralsStyle, numerals_style_of};
+        let mut app = new_app();
+        app.run("type.create", json!({"text": "Type", "size": 24})).unwrap();
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, "type.openType.numerals.tabularLining", json!({})).unwrap();
+        assert_eq!(numerals_style_of(&new_style_from_options(&app)), Some(NumeralsStyle::TabularLining));
+        crate::menus::invoke(&mut app, &ctx, "type.openType.numerals.default", json!({})).unwrap();
+        assert_eq!(numerals_style_of(&new_style_from_options(&app)), Some(NumeralsStyle::Default));
+    }
+
+    /// #12463: a 0 % vertical scale the engine ignores on a type layer does not replace the
+    /// vertical scale kept for new type.
+    #[test]
+    fn a_zero_vertical_scale_on_a_type_layer_keeps_the_scale_kept_for_new_type() {
+        let mut app = new_app();
+        let id = LayerId(app.run("type.create", json!({"text": "Brand", "x": 60, "y": 120, "size": 24})).unwrap()["layer"].as_u64().unwrap());
+        app.run("layer.select", json!({"layer": id.0, "mode": "replace"})).unwrap();
+        defaults_apply(&mut app, json!({"verticalScale": 120}));
+        defaults_apply(&mut app, json!({"verticalScale": 0}));
+        assert_eq!(app.ui.tool_options.type_style_defaults.get("verticalScale"), Some(&json!(120)));
+        assert_eq!(text(&app, id).char_runs()[0].style.vertical_scale, 1.2, "the layer keeps its scale");
+    }
+
+    /// #12463: a weight given to selected characters is the next new type's weight. Their colour
+    /// and paragraph settings are not: new type takes the foreground colour and its own paragraph.
+    #[test]
+    fn a_weight_given_to_selected_characters_is_new_types_but_colour_and_paragraphs_are_not() {
+        let mut app = new_app();
+        app.session.tools.foreground = [0.2, 0.4, 0.6, 1.0];
+        let id = LayerId(app.run("type.create", json!({"text": "Brand", "x": 60, "y": 120, "size": 24})).unwrap()["layer"].as_u64().unwrap());
+        app.ui.text_edit = Some(edit_of(id.0, 3, 0, "weight-selection"));
+        defaults_apply(&mut app, json!({"variations": {"wght": 650}, "color": "#ff0000", "startIndent": 12}));
+        let t = text(&app, id);
+        let c = &t.char_runs()[0].style;
+        assert!(c.variations.iter().any(|v| v.axis == "wght" && v.value == 650.0), "the selected characters take the weight");
+        assert_eq!(c.color.to_rgba8(), [255, 0, 0, 255], "and the colour");
+        assert!(t.paragraph_runs()[0].style.start_indent_pt > 0.0, "and their paragraph the indent");
+        app.ui.text_edit = None;
+        drag_create(&mut app, [600.0, 400.0], [1000.0, 700.0]);
+        let t = created(&app);
+        let c = &t.char_runs()[0].style;
+        assert!(c.variations.iter().any(|v| v.axis == "wght" && v.value == 650.0), "new type keeps the weight");
+        assert_eq!(c.color.to_rgba8(), [51, 102, 153, 255], "new type takes the foreground colour");
+        assert_eq!(t.paragraph_runs()[0].style.start_indent_pt, 0.0, "the indent stayed with its paragraph");
+        assert!(!app.ui.tool_options.type_style_defaults.contains_key("color"));
     }
 
     /// The swatch's colour request opens the picker with the foreground; Cancel changes nothing.
@@ -410,7 +536,7 @@ mod panel_defaults {
         let mut app = new_app();
         app.ui.tool_options.type_style_defaults =
             json!({"tracking": 20, "text": "Injected", "box": [0, 0, 2, 2], "coalesce": "unrelated"}).as_object().unwrap().clone();
-        let p = super::super::default_style_params(&app);
+        let p = super::super::default_style_params(&app, &app.ui.tool_options);
         assert_eq!(p["tracking"], 20);
         assert!(p.get("text").is_none() && p.get("box").is_none() && p.get("coalesce").is_none());
         app.ui.tool_options.type_style_defaults = json!({
@@ -420,7 +546,7 @@ mod panel_defaults {
         .as_object()
         .unwrap()
         .clone();
-        let p = super::super::default_style_params(&app);
+        let p = super::super::default_style_params(&app, &app.ui.tool_options);
         for key in ["tracking", "leading", "spaceAfter", "variations", "features"] {
             assert!(p.get(key).is_none(), "hostile {key} is ignored");
         }
@@ -445,7 +571,7 @@ fn make_harness_with(builder: egui_kittest::HarnessBuilder<Box<PhotocraftApp>>, 
     let builder = builder.allow_missing_glyphs().with_context(app.ctx().clone()).with_size(vec2(1200.0, 800.0)).with_pixels_per_point(ppp);
     let mut h = builder.build_app(
         |ui, app: &mut PhotocraftApp| {
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
         },
         app,
     );
@@ -506,11 +632,16 @@ fn double_click(h: &mut Harness<'static, Box<PhotocraftApp>>, p: Pos2) {
 }
 
 fn drag(h: &mut Harness<'static, Box<PhotocraftApp>>, a: Pos2, b: Pos2) {
+    drag_in(h, a, b, 6);
+}
+
+/// [`drag`] in `moves` pointer moves, one frame each.
+fn drag_in(h: &mut Harness<'static, Box<PhotocraftApp>>, a: Pos2, b: Pos2, moves: u8) {
     h.hover_at(a);
     h.run_steps(1);
     press(h, a, true);
-    for k in 1..=6 {
-        h.hover_at(a + (b - a) * (k as f32 / 6.0));
+    for k in 1..=moves {
+        h.hover_at(a + (b - a) * (f32::from(k) / f32::from(moves)));
         h.run_steps(1);
     }
     press(h, b, false);
@@ -530,52 +661,57 @@ fn selection(h: &Harness<'static, Box<PhotocraftApp>>) -> (usize, usize) {
 #[test]
 fn clicks_and_drags_land_on_the_glyph_under_the_pointer() {
     let rotated = Affine { m: [1.4 * 0.94, 1.4 * 0.342, -1.4 * 0.342, 1.4 * 0.94, 500.0, 420.0] };
-    for ppp in [1.0, 2.0] {
-        for zoom in [0.25f32, 0.5, 1.0, 2.0] {
-            for (flip, pan) in [(false, [0.0, 0.0]), (true, [37.0, -21.0])] {
-                for (shape, tf) in [("point", None), ("box", None), ("point", Some(rotated)), ("box", Some(rotated))] {
-                    let mut app = new_app();
-                    let size = 60.0 / zoom;
-                    let mut p = json!({"text": "HOHOHO HOHO", "size": size, "x": 300, "y": 420});
-                    if shape == "box" {
-                        p["box"] = json!([250.0, 250.0, size * 6.0, size * 4.0]);
-                    }
-                    let id = LayerId(app.run("type.create", p).unwrap()["layer"].as_u64().unwrap());
-                    if let Some(a) = tf {
-                        app.run("type.edit", json!({"layer": id.0, "transform": a.m})).unwrap();
-                    }
-                    app.ui.view.flip_horizontal = flip;
-                    let mut h = harness(ppp, app);
-                    // Centre the view on the text's middle, then pan.
-                    let (l, aff, _) = layout(h.state_mut(), id).unwrap();
-                    let b = l.bounds().unwrap();
-                    let m = aff.apply(Point::new(f64::from(b[0] + b[2]) / 2.0, f64::from(b[1] + b[3]) / 2.0));
-                    set_view(&mut h, zoom, [m.x as f32 + pan[0], m.y as f32 + pan[1]]);
-                    h.run_steps(2);
-                    let ctx = format!("ppp {ppp} zoom {zoom} flip {flip} {shape} transformed {}", tf.is_some());
-                    let rect = canvas_rect(h.state());
-                    for (i, f) in [(0, 0.2), (2, 0.8), (4, 0.3), (8, 0.7)] {
-                        let p = glyph(&mut h, id, i, f);
-                        assert!(rect.contains(p), "{ctx}: glyph {i} off screen at {p:?}");
-                    }
-                    // Click into the layer: caret before glyph 2 (left part), then after glyph 4.
-                    let p = glyph(&mut h, id, 2, 0.2);
-                    click(&mut h, p);
-                    assert_eq!(selection(&h), (2, 2), "{ctx}: click on the left of glyph 2");
-                    let p = glyph(&mut h, id, 4, 0.8);
-                    click(&mut h, p);
-                    assert_eq!(selection(&h), (5, 5), "{ctx}: click on the right of glyph 4");
-                    // Drag from glyph 1 (left part) to glyph 8 (right part): characters 1..9.
-                    let (a, b) = (glyph(&mut h, id, 1, 0.25), glyph(&mut h, id, 8, 0.75));
-                    drag(&mut h, a, b);
-                    assert_eq!(selection(&h), (1, 9), "{ctx}: drag selection");
-                    // And backwards, starting inside the egui drag threshold of a glyph edge.
-                    let (a, b) = (glyph(&mut h, id, 5, 0.85), glyph(&mut h, id, 3, 0.15));
-                    drag(&mut h, a, b);
-                    assert_eq!(selection(&h), (6, 3), "{ctx}: backwards drag selection");
-                }
-            }
+    // One case per zoom, pairwise over the other axes: every ppp, flip and pan, and shape and transform
+    // appears, ppp meets both flips, and the two ends of the range in points (25 % at 2x is 12.5 %, 200 %
+    // at 1x is 200 %) are kept. The view maps the pointer to the document (the shown view's `to_doc`)
+    // the same way for any layer, and the layer's transform maps the document to text space the same way
+    // at any view, so the two halves need not be crossed.
+    let pan = [37.0, -21.0];
+    for (ppp, zoom, flip, pan, shape, tf) in [
+        (2.0, 0.25f32, false, [0.0, 0.0], "point", None),
+        (1.0, 0.5, true, pan, "box", None),
+        (2.0, 1.0, true, pan, "point", Some(rotated)),
+        (1.0, 2.0, false, [0.0, 0.0], "box", Some(rotated)),
+    ] {
+        let mut app = new_app();
+        let size = 60.0 / zoom;
+        let mut p = json!({"text": "HOHOHO HOHO", "size": size, "x": 300, "y": 420});
+        if shape == "box" {
+            p["box"] = json!([250.0, 250.0, size * 6.0, size * 4.0]);
         }
+        let id = LayerId(app.run("type.create", p).unwrap()["layer"].as_u64().unwrap());
+        if let Some(a) = tf {
+            app.run("type.edit", json!({"layer": id.0, "transform": a.m})).unwrap();
+        }
+        app.ui.view.flip_horizontal = flip;
+        let mut h = harness(ppp, app);
+        // Centre the view on the text's middle, then pan.
+        let (l, aff, _) = layout(h.state_mut(), id).unwrap();
+        let b = l.bounds().unwrap();
+        let m = aff.apply(Point::new(f64::from(b[0] + b[2]) / 2.0, f64::from(b[1] + b[3]) / 2.0));
+        set_view(&mut h, zoom, [m.x as f32 + pan[0], m.y as f32 + pan[1]]);
+        h.run_steps(2);
+        let ctx = format!("ppp {ppp} zoom {zoom} flip {flip} {shape} transformed {}", tf.is_some());
+        let rect = canvas_rect(h.state());
+        for (i, f) in [(0, 0.2), (2, 0.8), (4, 0.3), (8, 0.7)] {
+            let p = glyph(&mut h, id, i, f);
+            assert!(rect.contains(p), "{ctx}: glyph {i} off screen at {p:?}");
+        }
+        // Click into the layer: caret before glyph 2 (left part), then after glyph 4.
+        let p = glyph(&mut h, id, 2, 0.2);
+        click(&mut h, p);
+        assert_eq!(selection(&h), (2, 2), "{ctx}: click on the left of glyph 2");
+        let p = glyph(&mut h, id, 4, 0.8);
+        click(&mut h, p);
+        assert_eq!(selection(&h), (5, 5), "{ctx}: click on the right of glyph 4");
+        // Drag from glyph 1 (left part) to glyph 8 (right part): characters 1..9.
+        let (a, b) = (glyph(&mut h, id, 1, 0.25), glyph(&mut h, id, 8, 0.75));
+        drag(&mut h, a, b);
+        assert_eq!(selection(&h), (1, 9), "{ctx}: drag selection");
+        // And backwards, starting inside the egui drag threshold of a glyph edge.
+        let (a, b) = (glyph(&mut h, id, 5, 0.85), glyph(&mut h, id, 3, 0.15));
+        drag(&mut h, a, b);
+        assert_eq!(selection(&h), (6, 3), "{ctx}: backwards drag selection");
     }
 }
 
@@ -677,6 +813,24 @@ fn size_applies_at_layer_and_selection_scope() {
     }
 }
 
+/// A layer scaled unevenly, as PSD type often is (#5858: 100% wide, 65% high), shows its size and
+/// leading at its vertical scale, as the reference application does; turning it does not change them.
+#[test]
+fn unevenly_scaled_type_shows_size_and_leading_at_its_vertical_scale() {
+    use craft::text::ui::character::Leading;
+    let mut app = new_app();
+    let id = LayerId(app.run("type.create", json!({"text": "Banner", "size": 40, "x": 300, "y": 420})).unwrap()["layer"].as_u64().unwrap());
+    app.run("type.setStyle", json!({"layer": id.0, "leading": 60})).unwrap();
+    let _ = app.session.select_layer(id);
+    for (m, shown) in [([1.0, 0.0, 0.0, 0.5], (20.0, 30.0)), ([0.5, 0.0, 0.0, 1.0], (40.0, 60.0)), ([0.0, 0.5, -1.0, 0.0], (40.0, 60.0))] {
+        app.run("type.edit", json!({"layer": id.0, "transform": [m[0], m[1], m[2], m[3], 300.0, 420.0]})).unwrap();
+        let v = super::values::character_values(&app);
+        let size = v.size.unwrap();
+        let Some(Leading::Fixed(leading)) = v.leading else { panic!("{m:?}: leading {:?}", v.leading) };
+        assert!((size - shown.0).abs() < 1e-3 && (leading - shown.1).abs() < 1e-3, "{m:?}: shows {size} / {leading}, wants {shown:?}");
+    }
+}
+
 fn history_len(h: &Harness<'static, Box<PhotocraftApp>>) -> usize {
     h.state().session.active().unwrap().history.entries().len()
 }
@@ -692,7 +846,15 @@ fn size_drag_is_live_and_one_history_step_per_drag() {
     let mut last = 20.0;
     for d in 0..2 {
         let name = field_name(&h, egui::accesskit::Role::SpinButton, "Font size");
-        let field = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, &name).rect().center();
+        // Only an options bar field's label or icon scrubs; a drag on its body selects text (#16814, measured, later
+        // than this test): the drag starts on the size icon, left of the field's text.
+        let body = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, &name).rect();
+        let text = h.query_all_by_role(egui::accesskit::Role::TextInput).map(|n| n.rect()).find(|r| body.contains(r.center())).unwrap_or(body);
+        let field = if text.left() - body.left() > 10.0 {
+            egui::pos2((body.left() + text.left()) / 2.0, body.center().y)
+        } else {
+            egui::pos2(body.left() - 8.0, body.center().y)
+        };
         h.hover_at(field);
         h.run_steps(1);
         press(&mut h, field, true);
@@ -904,7 +1066,7 @@ fn command_mods() -> Mods {
 
 /// The modifiers held in the harness's last pass: the real keys plus the shell's latch (tp.T15).
 fn held(h: &Harness<'static, Box<PhotocraftApp>>) -> Mods {
-    craft::ui::runtime::pointer::frame(&h.ctx).mods
+    craft::ui::runtime::pointer::mods(&h.ctx)
 }
 
 fn hold(h: &mut Harness<'static, Box<PhotocraftApp>>, mods: Modifiers) {
@@ -1003,6 +1165,35 @@ fn a_drag_just_outside_the_typed_text_moves_it() {
     assert_affine(text(h.state(), id).transform, after.transform);
 }
 
+/// #11829: zoomed in, a drag from just outside the text by a part of a pixel moves it by whole document pixels, as
+/// the Move tool does, so the glyphs rasterize as before.
+#[test]
+fn a_drag_just_outside_the_text_moves_it_by_whole_pixels() {
+    let (app, id) = transform_app(false, false, Affine::translate(500.0, 350.0));
+    let mut h = harness(1.0, app);
+    let f = frame_of(h.state_mut()).unwrap();
+    let mid = (f.quad[1][1] + f.quad[2][1]) / 2.0;
+    set_view(&mut h, 4.0, [f.quad[1][0] as f32, mid as f32]);
+    let zoom = f64::from(h.state().point_zoom());
+    let near = frame_point(h.state(), [f.quad[1][0] + 20.0 / zoom, mid]);
+    let before = text(h.state(), id).transform;
+    // 2.5 and 1.5 document pixels at 400 %.
+    let pointer = [10.0 / zoom, 6.0 / zoom];
+    assert!(pointer.iter().all(|v| v.fract().abs() > 0.1), "the drag is a part of a pixel: {pointer:?}");
+    transform_drag(&mut h, near, near + egui::vec2(10.0, 6.0), Modifiers::NONE, false);
+    let after = text(h.state(), id).transform;
+    let moved = [after.m[4] - before.m[4], after.m[5] - before.m[5]];
+    for (m, p) in moved.into_iter().zip(pointer) {
+        assert!((m - m.round()).abs() < 1e-6, "moved by whole pixels: {moved:?}");
+        assert!((m - p).abs() <= 0.5 + 1e-6, "moved {moved:?} with the pointer {pointer:?}");
+    }
+    assert_eq!(after.m[..4], before.m[..4], "a move only");
+    // The reference point moves with the text, so the next rotation turns about the text's centre.
+    let g = frame_of(h.state_mut()).unwrap();
+    let pivot = [f.pivot[0] + moved[0], f.pivot[1] + moved[1]];
+    assert!(g.pivot.iter().zip(pivot).all(|(a, b)| (a - b).abs() < 1e-6), "pivot {:?} moved with the text to {pivot:?}", g.pivot);
+}
+
 /// #5956 review: the reach is screen points as the view draws them, so a pixel-aspect stretch
 /// doesn't widen it.
 #[test]
@@ -1082,54 +1273,60 @@ fn temporary_type_transform_visibility_and_cursors() {
 /// Real canvas input: layer-local scaling stays correct across orientation, zoom, HiDPI and flip.
 #[test]
 fn temporary_type_transform_scales_without_reflow_or_leaving_type() {
-    for ppp in [1.0, 2.0] {
-        for zoom in [0.25, 1.0, 2.0, 8.0] {
-            for (paragraph, vertical, flip) in [(false, false, false), (true, false, true), (false, true, true)] {
-                let transform = Affine { m: [1.2, 0.25, 0.18, 0.9, 500.0, 360.0] };
-                let (app, id) = transform_app(paragraph, vertical, transform);
-                let mut h = harness(ppp, app);
-                let f = frame_of(h.state_mut()).unwrap();
-                let center = f.pivot;
-                h.state_mut().ui.view.flip_horizontal = flip;
-                // At high zoom, show the dragged corner; a release beyond the canvas is valid.
-                let at = if zoom >= 2.0 { [f.quad[2][0] as f32, f.quad[2][1] as f32] } else { [center[0] as f32 + 17.0, center[1] as f32 - 9.0] };
-                set_view(&mut h, zoom, at);
-                h.run_steps(2);
-                let before = text(h.state(), id);
-                let count = history_len(&h);
-                let (a, b) = (f.quad[2], [f.quad[0][0] + 1.25 * (f.quad[2][0] - f.quad[0][0]), f.quad[0][1] + 1.25 * (f.quad[2][1] - f.quad[0][1])]);
-                let (a, b) = (frame_point(h.state(), a), frame_point(h.state(), b));
-                assert!(canvas_rect(h.state()).contains(a));
-                transform_drag(&mut h, a, b, type_command() | Modifiers::SHIFT, true);
-                let after = text(h.state(), id);
-                assert_affine(
-                    after.transform,
-                    transform.mul(&Affine::translate(f.rect[0], f.rect[1])).mul(&Affine::scale(1.25)).mul(&Affine::translate(-f.rect[0], -f.rect[1])),
-                );
-                assert_eq!(
-                    (after.text.as_str(), &after.runs, &after.paragraphs, after.orientation, after.shape),
-                    (before.text.as_str(), &before.runs, &before.paragraphs, before.orientation, before.shape)
-                );
-                assert_eq!(selection(&h), (3, 3));
-                assert_eq!(h.state().ui.text_edit.as_ref().unwrap().layer, id.0);
-                assert!(h.state().ui.tool.is_type());
-                assert!(h.state().ui.transform.is_none());
-                assert!(h.state().ui.type_transform.is_none());
-                assert_eq!(history_len(&h), count + 1);
-                // Typing goes through the window host, as the platform's reaches the focused editor.
-                super::commit_tests::type_keys(h.state_mut(), "!");
-                assert!(text(h.state(), id).text.starts_with("Hel!lo"));
-                h.key_press(if vertical { egui::Key::ArrowUp } else { egui::Key::ArrowLeft });
-                h.run_steps(1);
-                assert_eq!(selection(&h), (3, 3));
-                assert_eq!(history_len(&h), count + 1, "one edit session");
-                h.state_mut().run("edit.undo", json!({})).unwrap();
-                assert_affine(text(h.state(), id).transform, before.transform);
-                assert_eq!(text(h.state(), id).text, before.text);
-                h.state_mut().run("edit.redo", json!({})).unwrap();
-                assert_eq!(text(h.state(), id).transform, after.transform);
-            }
-        }
+    // One case per zoom, pairwise over the other axes: both ppp values meet both flips, point, paragraph
+    // and vertical type each appear, both sides of the 200 % view choice below run twice, and the ends of
+    // the range in points (25 % at 2x, 800 % at 1x) are kept. The frame and the drag map through the view
+    // the same way for any kind of type, and the kind decides the layer's frame the same way at any view.
+    for (ppp, zoom, (paragraph, vertical, flip)) in
+        [(2.0, 0.25, (false, false, false)), (1.0, 1.0, (true, false, true)), (2.0, 2.0, (false, true, true)), (1.0, 8.0, (false, false, false))]
+    {
+        let transform = Affine { m: [1.2, 0.25, 0.18, 0.9, 500.0, 360.0] };
+        let (app, id) = transform_app(paragraph, vertical, transform);
+        let mut h = harness(ppp, app);
+        let f = frame_of(h.state_mut()).unwrap();
+        let center = f.pivot;
+        h.state_mut().ui.view.flip_horizontal = flip;
+        // At high zoom, show the dragged corner; a release beyond the canvas is valid.
+        let at = if zoom >= 2.0 { [f.quad[2][0] as f32, f.quad[2][1] as f32] } else { [center[0] as f32 + 17.0, center[1] as f32 - 9.0] };
+        set_view(&mut h, zoom, at);
+        h.run_steps(2);
+        let before = text(h.state(), id);
+        let count = history_len(&h);
+        let (a, b) = (f.quad[2], [f.quad[0][0] + 1.25 * (f.quad[2][0] - f.quad[0][0]), f.quad[0][1] + 1.25 * (f.quad[2][1] - f.quad[0][1])]);
+        let (a, b) = (frame_point(h.state(), a), frame_point(h.state(), b));
+        assert!(canvas_rect(h.state()).contains(a));
+        transform_drag(&mut h, a, b, type_command() | Modifiers::SHIFT, true);
+        let after = text(h.state(), id);
+        assert_affine(
+            after.transform,
+            transform.mul(&Affine::translate(f.rect[0], f.rect[1])).mul(&Affine::scale(1.25)).mul(&Affine::translate(-f.rect[0], -f.rect[1])),
+        );
+        assert_eq!(
+            (after.text.as_str(), &after.runs, &after.paragraphs, after.orientation, after.shape),
+            (before.text.as_str(), &before.runs, &before.paragraphs, before.orientation, before.shape)
+        );
+        assert_eq!(selection(&h), (3, 3));
+        assert_eq!(h.state().ui.text_edit.as_ref().unwrap().layer, id.0);
+        assert!(h.state().ui.tool.is_type());
+        assert!(h.state().ui.transform.is_none());
+        assert!(h.state().ui.type_transform.is_none());
+        assert_eq!(history_len(&h), count + 1);
+        // Typing goes through the window host, as the platform's reaches the focused editor.
+        super::commit_tests::type_keys(h.state_mut(), "!");
+        assert!(text(h.state(), id).text.starts_with("Hel!lo"));
+        h.key_press(if vertical { egui::Key::ArrowUp } else { egui::Key::ArrowLeft });
+        h.run_steps(1);
+        assert_eq!(selection(&h), (3, 3));
+        assert_eq!(history_len(&h), count + 1, "one edit session");
+        // While the edit is open, Undo takes back its last change, the typing, first (#16374).
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(text(h.state(), id).text, before.text);
+        assert_eq!(text(h.state(), id).transform, after.transform, "the transform is an earlier change");
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_affine(text(h.state(), id).transform, before.transform);
+        assert_eq!(text(h.state(), id).text, before.text);
+        h.state_mut().run("edit.redo", json!({})).unwrap();
+        assert_eq!(text(h.state(), id).transform, after.transform);
     }
 }
 
@@ -1399,7 +1596,42 @@ fn postscript_only_style_shows_actual_subfamily() {
     let _ = photocraft_text::shared();
     let style = photocraft_doc::text::CharStyle { font_family: "Inter".into(), postscript_name: Some("Inter-SemiBold".into()), ..Default::default() };
     // PLAN: `values::character_values` reads `fonts::selected_style` for `CharacterValues.style`; no layer constructor sets only a PostScript name
-    assert_eq!(super::selected_style(&style), "SemiBold");
+    // Another test on another thread may hold the engine for a moment; the style doesn't wait for it.
+    assert!(font_engine_free_within(|| super::selected_style(&style) == "SemiBold"), "{}", super::selected_style(&style));
+}
+
+/// Whether `check` holds within a few seconds. The type panels don't wait for the shared font
+/// engine (`fonts::faces_unless_busy`), and under `cargo test` other tests' threads use it too.
+pub(super) fn font_engine_free_within(mut check: impl FnMut() -> bool) -> bool {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if check() {
+            return true;
+        }
+        if std::time::Instant::now() > until {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// While another thread holds the font engine (a background job laying out or re-rendering type), the Character
+/// panel and the axis sliders don't wait for it: the stored style name stands in, and the faces come once it is free.
+#[test]
+fn a_held_font_engine_does_not_hold_up_the_character_panel() {
+    let engine = photocraft_text::shared();
+    let style = photocraft_doc::text::CharStyle {
+        font_family: "Inter".into(),
+        font_style: "Bold".into(),
+        postscript_name: Some("Inter-SemiBold".into()),
+        ..Default::default()
+    };
+    let held = engine.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert_eq!(super::selected_style(&style), "Bold", "the stored name, without waiting");
+    assert!(super::fonts::faces_unless_busy("Inter").is_none());
+    drop(held);
+    assert!(font_engine_free_within(|| super::selected_style(&style) == "SemiBold"), "{}", super::selected_style(&style));
+    assert!(font_engine_free_within(|| super::fonts::faces_unless_busy("Inter").is_some_and(|faces| !faces.is_empty())));
 }
 
 /// A family's style list is the craft catalog's list for it, variable faces' named instances
@@ -1559,9 +1791,9 @@ mod multi_layer_formatting {
         let mut h = controls(app, false);
         h.get_by_role_and_label(Role::ComboBox, "Font family").click();
         h.run();
-        h.event(egui::Event::Text("JetBrains".into()));
-        h.run();
-        h.key_press(egui::Key::ArrowDown);
+        // The whole family name typed and Enter: the family alone. A face row picked from the search would set
+        // its style too (#17345).
+        h.event(egui::Event::Text("JetBrains Mono".into()));
         h.run();
         h.key_press(egui::Key::Enter);
         h.run();
@@ -1785,7 +2017,7 @@ mod multi_layer_formatting {
         app.run("type.orientation.horizontal", json!({"layer": ids[1].0})).unwrap();
         let checks = |app: &mut PhotocraftApp| -> Vec<String> {
             let ctx = app.ctx().clone();
-            let rows = &crate::menus::model(app, &ctx).rows;
+            let rows = crate::menus::model(app, &ctx).rows();
             for id in ["type.antiAlias.none", "type.antiAlias.crisp", "type.orientation.horizontal", "type.orientation.vertical"] {
                 let it = crate::menus::row(rows, id).unwrap();
                 assert!(it.kind.checked().is_some(), "{id} is a check item");
@@ -1910,6 +2142,96 @@ fn move_tool_double_click_on_type_edits_it() {
     assert!(h.state().ui.text_edit.is_none());
 }
 
+/// Where the renderer draws text-space point (`x`, `y`) of warped layer `id`: bent by its warp, then placed by its
+/// transform, in document units.
+fn drawn(app: &mut PhotocraftApp, id: LayerId, x: f32, y: f32) -> Point {
+    let (l, aff, _) = layout(app, id).unwrap();
+    let t = text_layer(&app.session.active().unwrap().doc, id).unwrap();
+    let warp = photocraft_text::render::layout_deform(&l, t).expect("the layer is warped");
+    let (wx, wy) = warp.apply(f64::from(x), f64::from(y));
+    aff.apply(Point::new(wx, wy))
+}
+
+/// #9701: type bent by Warp Text (an arc, as circular text is made) is edited where it is drawn. A Move-tool
+/// double-click on a glyph the arc moves off its unbent place puts the caret on that glyph, not on the one whose
+/// unbent place is under the pointer, and the glyph's selection is drawn around the glyph shown.
+#[test]
+fn move_tool_double_click_on_arc_warped_type_edits_the_glyph_drawn_there() {
+    use craft::text::ui::editor::TextEditorHost as _;
+    let mut app = new_app();
+    let id = LayerId(app.run("type.create", json!({"text": "ABCDEFGHIJKL", "size": 100, "x": 200, "y": 450})).unwrap()["layer"].as_u64().unwrap());
+    app.run("type.warpText", json!({"style": "arc", "bend": 100})).unwrap();
+    app.ui.tool = crate::state::Tool::Move;
+    let mut h = fast_harness(app);
+    // Each glyph's drawn point, and the caret the unbent lines would put there: the glyphs the arc moves furthest.
+    let (l, aff, text) = layout(h.state_mut(), id).unwrap();
+    let inverse = aff.inverse().unwrap();
+    let mut moved = Vec::new();
+    for k in 0..text.chars().count() {
+        let b = text.char_indices().nth(k).unwrap().0;
+        let c = l.clusters.iter().find(|c| c.range.start == b).unwrap().clone();
+        let (baseline, ascent) = (l.lines[c.line].baseline, l.lines[c.line].ascent);
+        let at = drawn(h.state_mut(), id, c.x + c.advance * 0.2, baseline - ascent * 0.35);
+        let centre = drawn(h.state_mut(), id, c.x + c.advance * 0.5, baseline - ascent * 0.5);
+        let unbent = inverse.apply(at);
+        let read = photocraft_text::hit_char(&l, &text, unbent.x as f32, unbent.y as f32).0;
+        if read != k {
+            moved.push((read.abs_diff(k), k, at, centre));
+        }
+    }
+    assert!(!moved.is_empty(), "the arc moves some glyph off its unbent place");
+    moved.sort_by_key(|m| std::cmp::Reverse(m.0));
+    for &(_, k, at, centre) in moved.iter().take(2) {
+        let p = canvas_at(h.state(), at.x, at.y);
+        double_click(&mut h, p);
+        assert_eq!(h.state().ui.tool, crate::state::Tool::Type, "glyph {k}: the Type tool takes over");
+        assert_eq!(h.state().ui.text_edit.as_ref().map(|e| e.layer), Some(id.0));
+        assert_eq!(selection(&h), (k, k), "the caret sits on the double-clicked glyph {k}");
+        let quads = super::host::LayerHost::new(h.state_mut(), id).selection_quads(k..k + 1);
+        let around = |q: &[craft::behavior::kurbo::Point; 4]| {
+            let (x0, x1) = q.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.x), b.max(p.x)));
+            let (y0, y1) = q.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)));
+            centre.x >= x0 && centre.x <= x1 && centre.y >= y0 && centre.y <= y1
+        };
+        assert!(quads.iter().any(around), "glyph {k}: its selection is drawn around it at ({}, {}): {quads:?}", centre.x, centre.y);
+        commit_edit(h.state_mut());
+        h.state_mut().ui.tool = crate::state::Tool::Move;
+        // Past egui's double-click delay, so the next press starts a new double-click.
+        h.run_steps(30);
+    }
+}
+
+/// #9701: with warped type open for editing, a press on any glyph is the editor's, also where the warp draws it
+/// outside the unbent text box and its move reach: the edit stays open and the caret goes to that glyph.
+#[test]
+fn clicks_on_arc_warped_glyphs_move_the_caret_while_the_edit_is_open() {
+    let mut app = new_app();
+    let id = LayerId(app.run("type.create", json!({"text": "ABCDEFGHIJKL", "size": 100, "x": 200, "y": 450})).unwrap()["layer"].as_u64().unwrap());
+    app.run("type.warpText", json!({"style": "arc", "bend": 100})).unwrap();
+    app.ui.tool = crate::state::Tool::Move;
+    let mut h = fast_harness(app);
+    let (l, _, text) = layout(h.state_mut(), id).unwrap();
+    let points: Vec<Point> = text
+        .char_indices()
+        .map(|(b, _)| {
+            let c = l.clusters.iter().find(|c| c.range.start == b).unwrap();
+            let ln = &l.lines[c.line];
+            drawn(h.state_mut(), id, c.x + c.advance * 0.2, ln.baseline - ln.ascent * 0.35)
+        })
+        .collect();
+    let p = canvas_at(h.state(), points[5].x, points[5].y);
+    double_click(&mut h, p);
+    assert_eq!(h.state().ui.text_edit.as_ref().map(|e| e.layer), Some(id.0), "the double-click opens the edit");
+    for (k, at) in points.iter().enumerate() {
+        // Past egui's double-click delay, so each press is a single click.
+        h.run_steps(30);
+        let p = canvas_at(h.state(), at.x, at.y);
+        click(&mut h, p);
+        assert_eq!(h.state().ui.text_edit.as_ref().map(|e| e.layer), Some(id.0), "glyph {k}: the edit stays open");
+        assert_eq!(selection(&h), (k, k), "the caret sits on the clicked glyph {k}");
+    }
+}
+
 fn selection_bounds(app: &PhotocraftApp) -> Option<photocraft_geom::Rect> {
     app.session.active().unwrap().doc.selection.as_ref().map(|m| m.content_bounds())
 }
@@ -1917,6 +2239,9 @@ fn selection_bounds(app: &PhotocraftApp) -> Option<photocraft_geom::Rect> {
 /// Click with `tool` at (200, 300), type `text` and commit.
 fn type_with(app: &mut PhotocraftApp, tool: crate::state::Tool, text: &str) {
     app.ui.tool = tool;
+    // This geometry oracle compares the same explicitly chosen size across all Type tools.
+    let size = app.ui.tool_options.type_size;
+    defaults_apply(app, json!({"size": size}));
     drag_create(app, [200.0, 300.0], [200.0, 300.0]);
     type_text(app, text); // replaces the Type tool's selected placeholder
     commit_edit(app);
@@ -1940,7 +2265,7 @@ fn type_mask_commits_the_glyphs_as_the_selection_in_one_step() {
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.layers.len(), layers, "no layer is left behind");
     assert_eq!(st.history.entries().len(), steps + 1);
-    assert_eq!(st.history.entries().last().map(String::as_str), Some("Type Mask"));
+    assert_eq!(st.history.entries().last().map(String::as_str), Some("Type Mask Tool"), "#12071");
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(selection_bounds(&app), None, "one undo restores the selection");
     assert_eq!(app.session.active().unwrap().doc.layers.len(), layers);
@@ -1949,6 +2274,24 @@ fn type_mask_commits_the_glyphs_as_the_selection_in_one_step() {
     type_with(&mut app, Tool::VerticalTypeMask, "HELLO");
     let v = selection_bounds(&app).unwrap();
     assert!(v.height() > 2 * v.width(), "{v:?}");
+}
+
+/// #12071: while a Type Mask is being typed, History lists no "New Type Layer" for its hidden
+/// working layer; the session's one state is already the mask's.
+#[test]
+fn a_type_mask_being_typed_lists_no_new_type_layer() {
+    use crate::canvas::{ToolEvent, tool_event};
+    use crate::state::Tool;
+    for tool in [Tool::HorizontalTypeMask, Tool::VerticalTypeMask] {
+        let mut app = new_app();
+        app.ui.tool = tool;
+        tool_event(&mut app, ToolEvent::Down { x: 200.0, y: 300.0, pressure: 1.0 }, Modifiers::NONE);
+        tool_event(&mut app, ToolEvent::Up { x: 200.0, y: 300.0 }, Modifiers::NONE);
+        type_text(&mut app, "Mask");
+        assert!(app.ui.text_edit.as_ref().is_some_and(|e| e.mask), "{tool:?}: editing a mask");
+        let entries = app.session.active().unwrap().history.entries();
+        assert!(!entries.iter().any(|e| e == "New Type Layer"), "{tool:?}: {entries:?}");
+    }
 }
 
 /// #1055: Cancel throws a Type Mask session away: the selection and the layers stay as they were.
@@ -2027,67 +2370,68 @@ const HANDLE_SIDES: [(bool, bool, bool, bool); 8] = [
 fn every_paragraph_box_handle_resizes_the_box_with_snapping_on() {
     let scaled = Affine { m: [1.5, 0.0, 0.0, 0.75, 300.0, 300.0] };
     let rotated = Affine { m: [1.2 * 0.94, 1.2 * 0.342, -1.2 * 0.342, 1.2 * 0.94, 300.0, 300.0] };
-    for ppp in [1.0, 2.0] {
-        // The ends of the range only: the frame's handles and their grab area are screen-space parts of the
-        // framework's `TransformBox::text_frame` (`controls.rs`, `frame_box`) and the snap reach is a screen distance,
-        // so the zoom only scales the view, with no step in between. 25 % and 200 % at 1x and 2x span 12.5 % to
-        // 200 % in points, which holds 50 % and 100 %.
-        for zoom in [0.25f32, 2.0] {
-            for (name, tf) in [("plain", None), ("scaled", Some(scaled)), ("rotated", Some(rotated))] {
-                let mut app = new_app();
-                assert!(app.ui.extras.snap, "snapping is on by default");
-                let size = 24.0 / zoom;
-                let p = json!({"text": "HOHOHO HOHO HOHOHO HOHO HOHOHO", "size": size, "x": 300, "y": 300, "box": [300.0, 300.0, size * 8.0, size * 4.0]});
-                let id = LayerId(app.run("type.create", p).unwrap()["layer"].as_u64().unwrap());
-                if let Some(a) = tf {
-                    app.run("type.edit", json!({"layer": id.0, "transform": a.m})).unwrap();
-                }
-                let mut h = harness(ppp, app);
-                let (bx, by, w, bh) = super::box_shape(h.state(), id).unwrap();
-                let aff = layout(h.state_mut(), id).unwrap().1;
-                let m = aff.apply(Point::new(f64::from(bx + w / 2.0), f64::from(by + bh / 2.0)));
-                set_view(&mut h, zoom, [m.x as f32, m.y as f32]);
-                h.run_steps(2);
-                let ctx = format!("ppp {ppp} zoom {zoom} {name}");
-                let p = glyph(&mut h, id, 2, 0.2);
-                click(&mut h, p);
-                assert_eq!(selection(&h), (2, 2), "{ctx}: editing");
-                for (i, (l, r, t, b)) in HANDLE_SIDES.into_iter().enumerate() {
-                    // Press at the handle and inside its grab area, towards the text.
-                    for off in [0.0f32, 4.0] {
-                        let (bx, by, w, bh) = super::box_shape(h.state(), id).unwrap();
-                        let hx = if l {
-                            bx
-                        } else if r {
-                            bx + w
-                        } else {
-                            bx + w / 2.0
-                        };
-                        let hy = if t {
-                            by
-                        } else if b {
-                            by + bh
-                        } else {
-                            by + bh / 2.0
-                        };
-                        let dir = vec2(f32::from(u8::from(r)) - f32::from(u8::from(l)), f32::from(u8::from(b)) - f32::from(u8::from(t)));
-                        let at = screen(&mut h, id, hx, hy);
-                        let out = (screen(&mut h, id, hx + dir.x * 10.0, hy + dir.y * 10.0) - at).normalized();
-                        let a = at - out * off;
-                        drag(&mut h, a, a + out * 30.0);
-                        let ctx = format!("{ctx} handle {i} offset {off}");
-                        assert_eq!(selection(&h), (2, 2), "{ctx}: the caret stays put");
-                        let (_, _, w2, h2) = super::box_shape(h.state(), id).unwrap();
-                        // 30 points outward (a corner's diagonal: about 21 per side) is that over
-                        // zoom × layer scale in text units; snapping may shift the release by up to
-                        // its 8 point reach.
-                        let min = 6.0 / (zoom / h.state().canvas_ppp()) / 1.5;
-                        let grew = |was: f32, now: f32, moved: bool| if moved { now - was >= min } else { (now - was).abs() < 1e-3 };
-                        assert!(grew(w, w2, l || r), "{ctx}: width {w} -> {w2}");
-                        assert!(grew(bh, h2, t || b), "{ctx}: height {bh} -> {h2}");
-                    }
-                }
-            }
+    // Pairwise over (ppp, zoom, transform): each value of each axis appears once or more, and the two
+    // cases at the ends of the range in points are kept. The frame's handles and their grab area are
+    // screen-space parts of the framework's `TransformBox::text_frame` (`controls.rs`, `frame_box`) and
+    // the snap reach is a screen distance, so the zoom and ppp only scale the view: 25 % at 2x is 12.5 %
+    // in points and 200 % at 1x is 200 %, which hold 50 % and 100 % between them. The layer transform
+    // goes through the same frame mapping at any view scale, so each one runs at one view.
+    let cases = [(2.0, 0.25f32, "plain", None), (1.0, 2.0, "scaled", Some(scaled)), (2.0, 2.0, "rotated", Some(rotated))];
+    for (case, (ppp, zoom, name, tf)) in cases.into_iter().enumerate() {
+        let mut app = new_app();
+        assert!(app.ui.extras.snap, "snapping is on by default");
+        let size = 24.0 / zoom;
+        let p = json!({"text": "HOHOHO HOHO HOHOHO HOHO HOHOHO", "size": size, "x": 300, "y": 300, "box": [300.0, 300.0, size * 8.0, size * 4.0]});
+        let id = LayerId(app.run("type.create", p).unwrap()["layer"].as_u64().unwrap());
+        if let Some(a) = tf {
+            app.run("type.edit", json!({"layer": id.0, "transform": a.m})).unwrap();
+        }
+        let mut h = harness(ppp, app);
+        let (bx, by, w, bh) = super::box_shape(h.state(), id).unwrap();
+        let aff = layout(h.state_mut(), id).unwrap().1;
+        let m = aff.apply(Point::new(f64::from(bx + w / 2.0), f64::from(by + bh / 2.0)));
+        set_view(&mut h, zoom, [m.x as f32, m.y as f32]);
+        h.run_steps(2);
+        let ctx = format!("ppp {ppp} zoom {zoom} {name}");
+        let p = glyph(&mut h, id, 2, 0.2);
+        click(&mut h, p);
+        assert_eq!(selection(&h), (2, 2), "{ctx}: editing");
+        for (i, (l, r, t, b)) in HANDLE_SIDES.into_iter().enumerate() {
+            // Press at the handle or inside its grab area, towards the text: corners (even `i`) and sides
+            // take turns, and the next case swaps them, so every handle is pressed both ways and every case
+            // presses both ways. The press picks the handle (`TransformBox::text_frame`) and the pass that
+            // commits carries the final box (`box_of`), so the drag needs the move that starts it and the end.
+            let off = if (i + case) % 2 == 0 { 0.0f32 } else { 4.0 };
+            let (bx, by, w, bh) = super::box_shape(h.state(), id).unwrap();
+            let hx = if l {
+                bx
+            } else if r {
+                bx + w
+            } else {
+                bx + w / 2.0
+            };
+            let hy = if t {
+                by
+            } else if b {
+                by + bh
+            } else {
+                by + bh / 2.0
+            };
+            let dir = vec2(f32::from(u8::from(r)) - f32::from(u8::from(l)), f32::from(u8::from(b)) - f32::from(u8::from(t)));
+            let at = screen(&mut h, id, hx, hy);
+            let out = (screen(&mut h, id, hx + dir.x * 10.0, hy + dir.y * 10.0) - at).normalized();
+            let a = at - out * off;
+            drag_in(&mut h, a, a + out * 30.0, 2);
+            let ctx = format!("{ctx} handle {i} offset {off}");
+            assert_eq!(selection(&h), (2, 2), "{ctx}: the caret stays put");
+            let (_, _, w2, h2) = super::box_shape(h.state(), id).unwrap();
+            // 30 points outward (a corner's diagonal: about 21 per side) is that over
+            // zoom × layer scale in text units; snapping may shift the release by up to
+            // its 8 point reach.
+            let min = 6.0 / (zoom / h.state().canvas_ppp()) / 1.5;
+            let grew = |was: f32, now: f32, moved: bool| if moved { now - was >= min } else { (now - was).abs() < 1e-3 };
+            assert!(grew(w, w2, l || r), "{ctx}: width {w} -> {w2}");
+            assert!(grew(bh, h2, t || b), "{ctx}: height {bh} -> {h2}");
         }
     }
 }
@@ -2254,7 +2598,7 @@ fn clicking_inside_a_shape_starts_area_type_in_one_step() {
     use photocraft_doc::text::TextShape;
     let mut app = new_app();
     let shape = ellipse_layer(&mut app);
-    assert!(matches!(path_target(&app, 400.0, 350.0), Some(PathClick::Area { shape: Some(s) }) if s == shape));
+    assert!(matches!(path_target(&app, 400.0, 350.0), Some(PathClick::Area { source: PathSource::Shape(s) }) if s == shape));
     let before = app.session.active().unwrap().history.entries().len();
     click_at(&mut app, 400.0, 350.0);
     let id = LayerId(app.ui.text_edit.as_ref().expect("editing").layer);
@@ -2358,7 +2702,7 @@ fn over_existing_type_on_a_shape_the_pointer_is_the_plain_i_beam_and_a_click_edi
     let mut h = harness(1.0, app);
     let on_text = glyph(&mut h, LayerId(text), 1, 0.5);
     let d = crate::canvas::testing::view(h.state()).expect("a canvas view").to_doc(on_text);
-    assert!(matches!(path_target(h.state(), d.x, d.y), Some(PathClick::Area { shape: Some(s) }) if s == shape), "the text sits inside the shape");
+    assert!(matches!(path_target(h.state(), d.x, d.y), Some(PathClick::Area { source: PathSource::Shape(s) }) if s == shape), "the text sits inside the shape");
     h.hover_at(on_text);
     h.run_steps(2);
     assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Text, "a click here edits the type, so the plain I-beam");
@@ -2378,19 +2722,19 @@ fn over_existing_type_on_a_shape_the_pointer_is_the_plain_i_beam_and_a_click_edi
 fn an_unselected_work_path_is_not_an_area_target() {
     // The canvas draws a Work Path only while it is selected in Paths (or a path tool is active,
     // #6551). One left unselected, as after Ctrl-click Load as Selection, is invisible with the
-    // Type tool, so a click inside it is plain point text; its outline still takes type on a
-    // path, as before area type (#5180).
+    // Type tool, so a click inside it or on its outline is plain point text (#12704).
     let mut app = new_app();
     std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).work_path =
         Some(photocraft_doc::Path::new(vec![photocraft_doc::Subpath::polygon(&[(300.0, 300.0), (700.0, 300.0), (700.0, 500.0), (300.0, 500.0)])]));
     app.ui.selected_path = None;
     assert!(path_target(&app, 500.0, 400.0).is_none(), "inside a hidden work path");
-    assert!(matches!(path_target(&app, 500.0, 301.0), Some(PathClick::OnPath { shape: None, .. })));
+    assert!(path_target(&app, 500.0, 301.0).is_none(), "on a hidden work path's outline");
     click_at(&mut app, 500.0, 400.0);
     let id = LayerId(app.ui.text_edit.as_ref().expect("editing").layer);
     assert_eq!(text_layer(&app.session.active().unwrap().doc, id).unwrap().shape, photocraft_doc::text::TextShape::Point);
     app.ui.selected_path = Some("work".into());
-    assert!(matches!(path_target(&app, 500.0, 400.0), Some(PathClick::Area { shape: None })));
+    assert!(matches!(path_target(&app, 500.0, 400.0), Some(PathClick::Area { source: PathSource::Work })));
+    assert!(matches!(path_target(&app, 500.0, 301.0), Some(PathClick::OnPath { source: PathSource::Work, .. })));
 }
 
 /// The options bar's alignment buttons show the type layer's paragraph, as Photoshop's bar
@@ -2444,4 +2788,57 @@ fn styles_at_a_collapsed_caret_shows_the_caret_s_paragraph() {
         let (_, p) = super::styles_at(&app).unwrap();
         assert_eq!(p.align, want, "caret {caret}");
     }
+}
+
+/// Live pin of the two invariants the deleted #1091 benchmark (`temporary_type_transform_large_document_preview`)
+/// carried: a held Ctrl/Cmd corner-handle move damages only the type layer's own tiles on the canvas,
+/// and a stationary pointer reuses the already-rendered preview (same key, same Arc) instead of a
+/// fresh render. Same mechanism as the benchmark, on a small document, so CI runs it.
+#[test]
+fn temporary_type_transform_damage_stays_on_the_type_layer_and_a_still_pointer_reuses_the_render() {
+    /// The tiles `layer`'s rendered surface occupies in `d`: the only region a preview swap may damage.
+    fn layer_tiles(d: &photocraft_doc::Document, layer: LayerId) -> photocraft_geom::Rect {
+        d.layer(layer).and_then(|l| l.surface()).map(|s| s.tile_bounds()).unwrap_or(photocraft_geom::Rect::EMPTY)
+    }
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 1200, "height": 800})).unwrap();
+    let layer = LayerId(app.run("type.create", json!({"text": "Preview pin", "size": 48, "x": 100, "y": 140})).unwrap()["layer"].as_u64().unwrap());
+    begin_edit(&mut app).unwrap();
+    let frame = frame_of(&mut app).unwrap();
+    let doc = app.session.active().unwrap().doc.id;
+    let revision = app.session.active().unwrap().revision;
+    let index = app.session.active_index().unwrap();
+    // The document shown before the first move; later moves swap previews, so the previous
+    // preview is the one before it.
+    let mut previous = layer_tiles(&app.session.active().unwrap().doc, layer);
+    assert!(!previous.is_empty(), "the type layer owns tiles before the drag");
+    let a = frame.quad[2];
+    tool_event(&mut app, ToolEvent::Down { x: a[0], y: a[1], pressure: 1.0 }, type_command());
+    let mut before = 0u64;
+    for i in 1..=4 {
+        tool_event(&mut app, ToolEvent::Move { x: a[0] + f64::from(i) * 12.0, y: a[1] + f64::from(i) * 6.0, pressure: 1.0 }, type_command());
+        let (rendered, after) = crate::type_transform::display_doc(&mut app, index).unwrap();
+        let damage = crate::type_transform::damage(&app, doc, revision, before, after).unwrap();
+        let area = i64::from(damage.width()) * i64::from(damage.height());
+        let shown = layer_tiles(&rendered, layer);
+        assert!(!shown.is_empty(), "move {i}: the preview renders the type layer");
+        assert!(
+            (1..=480_000).contains(&area),
+            "move {i}: preview damage {damage:?} ({area} px) must stay in the type layer's region, at most half of the 960000 px canvas"
+        );
+        // The size bound alone would still pass a damage rect of the right size in the wrong place,
+        // so pin where it is: exactly the union of the type layer's tiles in the two documents the
+        // pointer swaps. A tile outside the text layer fails here even when the area stays small.
+        assert_eq!(
+            damage,
+            previous.union(&shown),
+            "move {i}: damage must cover the type layer's tiles in the swapped previews ({previous:?} union {shown:?}), not a region of that size elsewhere on the canvas"
+        );
+        let (reused, same) = crate::type_transform::display_doc(&mut app, index).unwrap();
+        assert_eq!(same, after, "stationary pointer reuses the rendered preview");
+        assert!(std::sync::Arc::ptr_eq(&rendered, &reused), "the still-pointer call hands back the same rendered document, no second render");
+        before = after;
+        previous = shown;
+    }
+    crate::type_transform::cancel_drag(&mut app);
 }

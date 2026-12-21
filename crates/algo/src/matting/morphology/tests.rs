@@ -28,9 +28,16 @@ fn gray_and_hdr_values_match_at_edges_and_every_radius() {
                     }
                 })
                 .collect();
-            for r in 0..=65 {
-                for grow in [false, true] {
-                    assert_eq!(morph(&src, w, h, r, grow), repeated(&src, w, h, r, grow), "{w}x{h} depth={depth} r={r} grow={grow}");
+            for grow in [false, true] {
+                let mut expected = src.clone();
+                let mut scratch = expected.clone();
+                for r in 0..=65 {
+                    // The reference for this radius adds one pass to the previous result.
+                    if r > 0 {
+                        repeated_step(&expected, &mut scratch, w, h, r - 1, grow);
+                        std::mem::swap(&mut expected, &mut scratch);
+                    }
+                    assert_eq!(morph(&src, w, h, r, grow), expected, "{w}x{h} depth={depth} r={r} grow={grow}");
                 }
             }
         }

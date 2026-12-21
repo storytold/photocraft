@@ -295,6 +295,50 @@ fn read_reduces_from_the_region_origin() {
     assert_eq!(read(&source, PixelRect::new(2, 0, 6, 1), 1).pixels, vec![red, blue, Color32::TRANSPARENT, Color32::TRANSPARENT]);
 }
 
+/// #9831: with View › Pixel Art Preview on, a reduced texture (a document past the texture side) holds one of the
+/// document's pixels per texel, so black and white stripes stay black and white instead of averaging to grey.
+#[test]
+fn pixel_art_preview_reads_one_document_pixel_per_texel() {
+    let mut app = app_with(8, 2, "#ffffff");
+    for x in [0, 2, 4, 6] {
+        app.run("select.rect", json!({"x": x, "y": 0, "width": 1, "height": 2})).unwrap();
+        app.run("edit.fill", json!({"color": "#000000"})).unwrap();
+    }
+    app.run("select.deselect", json!({})).unwrap();
+    let ctx = app.ctx().clone();
+    let pure = |c: &Color32| c.r() == c.g() && c.g() == c.b() && (c.r() == 0 || c.r() == 255);
+    let averaged = read(&CompositePrep::new(&mut app, &ctx, 0, None, None).unwrap().source(&app), PixelRect::new(0, 0, 8, 2), 2).pixels;
+    assert!(averaged.iter().all(|c| !pure(c)), "the default view averages the stripes: {averaged:?}");
+    crate::menus::invoke(&mut app, &ctx, "view.pixelArtPreview", json!({"on": true})).unwrap();
+    let source = CompositePrep::new(&mut app, &ctx, 0, None, None).unwrap().source(&app);
+    // Cells from the region's origin: column 0 of each cell is black, from column 1 it is white.
+    assert_eq!(read(&source, PixelRect::new(0, 0, 8, 2), 2).pixels, vec![Color32::BLACK; 4]);
+    assert_eq!(read(&source, PixelRect::new(1, 0, 7, 2), 2).pixels, vec![Color32::WHITE; 3]);
+}
+
+/// #9831: switching View › Pixel Art Preview changes what a reduced read returns, so the composite source takes another
+/// revision and cannot tell the damage since the one before: a display re-reads every texel it holds (a detail kept for
+/// the next pan included) instead of keeping ones read the other way. Switching back does the same.
+#[test]
+fn pixel_art_preview_gives_the_composite_another_revision() {
+    let mut app = app_with(8, 2, "#ffffff");
+    let ctx = app.ctx().clone();
+    let revision = |app: &mut PhotocraftApp| CompositePrep::new(app, &ctx, 0, None, None).unwrap().source(app).revision();
+    let averaged = revision(&mut app);
+    assert_eq!(revision(&mut app), averaged, "an unchanged view keeps its revision");
+    crate::menus::invoke(&mut app, &ctx, "view.pixelArtPreview", json!({"on": true})).unwrap();
+    let prep = CompositePrep::new(&mut app, &ctx, 0, None, None).unwrap();
+    let source = prep.source(&app);
+    assert_ne!(source.revision(), averaged, "sampled texels are not the averaged ones");
+    assert_eq!(source.damage(averaged), None, "every texel read averaged is read again");
+    let sampled = source.revision();
+    crate::menus::invoke(&mut app, &ctx, "view.pixelArtPreview", json!({"on": false})).unwrap();
+    let prep = CompositePrep::new(&mut app, &ctx, 0, None, None).unwrap();
+    let source = prep.source(&app);
+    assert_ne!(source.revision(), sampled, "switching back leaves the sampled texels too");
+    assert_eq!(source.damage(sampled), None, "every texel read sampled is read again");
+}
+
 #[test]
 fn a_channel_view_draws_its_own_picture() {
     let mut app = app_with(8, 4, "#ffffff");
@@ -349,7 +393,8 @@ fn a_size_changing_preview_lies_centred_on_the_document() {
     let mut app = app_with(64, 32, "white");
     app.background_jobs = false;
     app.run("channel.new", json!({"name": "Alpha", "fill": "black"})).unwrap();
-    let id = crate::filter_dialog::open(&mut app, "image.rotation.arbitrary").unwrap();
+    // Rotate Canvas has no Preview of its own (#14462); the canvas still places a size-changing one.
+    let id = crate::filter_dialog::open_previewing(&mut app, "image.rotation.arbitrary").unwrap();
     let ctx = app.ctx().clone();
     app.framework.dialogs.set_json_field(&ctx, id, "angle", json!(90.0)).unwrap();
     // The Preview box is on from the dialog's first drawn pass.
@@ -376,10 +421,20 @@ fn a_size_changing_preview_lies_centred_on_the_document() {
     assert_eq!(app.session.active().unwrap().revision, revision, "the document untouched");
 }
 
-/// #2078: a channel or mask view over the canvas shows the live stroke, not the committed channel over it, and a stroke
-/// dropped without committing shows the channel as it was. One row per view target.
+/// #2078: a channel or mask view over the canvas shows the live stroke, not the committed channel over it. A Brush
+/// stroke ended by Escape is kept (#17608), so the view then shows the committed channel. One row per view target.
 #[test]
-fn channel_views_show_live_strokes_and_drop_discarded_ones() {
+fn channel_views_show_live_strokes_and_keep_a_brush_stroke_on_escape() {
+    channel_views_live_stroke_then_escape(crate::state::Tool::Brush, true);
+}
+
+/// #2078: a stroke dropped without committing shows the channel as it was. Mixer Brush still drops on Escape.
+#[test]
+fn channel_views_drop_a_discarded_mixer_stroke() {
+    channel_views_live_stroke_then_escape(crate::state::Tool::MixerBrush, false);
+}
+
+fn channel_views_live_stroke_then_escape(tool: crate::state::Tool, kept: bool) {
     type Target = fn(&mut PhotocraftApp);
     let targets: [(&str, Target); 5] = [
         ("quick mask", |app| {
@@ -408,7 +463,7 @@ fn channel_views_show_live_strokes_and_drop_discarded_ones() {
         setup(&mut app);
         app.run("tools.setColors", json!({"foreground": [0.0, 0.0, 0.0, 1.0]})).unwrap();
         app.run("tools.setBrush", json!({"brush": {"size": 12, "hardness": 1.0, "smoothing": {"amount": 0.0}}})).unwrap();
-        app.ui.tool = crate::state::Tool::Brush;
+        app.ui.tool = tool;
         let ctx = app.ctx().clone();
         let original = app.session.documents()[0].doc.clone();
         let view = |app: &PhotocraftApp, doc: &Document| {
@@ -425,7 +480,14 @@ fn channel_views_show_live_strokes_and_drop_discarded_ones() {
         assert_ne!(painted, view(&app, &original), "{target}: the target was painted");
         assert!(std::sync::Arc::ptr_eq(&original, &app.session.documents()[0].doc), "{target}: nothing committed");
         crate::canvas::testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
-        assert_eq!(shown(&mut app), view(&app, &original), "{target}: a dropped stroke shows the channel as it was");
+        if kept {
+            let committed = app.session.documents()[0].doc.clone();
+            assert!(!std::sync::Arc::ptr_eq(&original, &committed), "{target}: Escape committed the stroke");
+            assert_eq!(shown(&mut app), view(&app, &committed), "{target}: a kept stroke shows the committed channel");
+            assert_ne!(shown(&mut app), view(&app, &original), "{target}: the kept stroke is painted");
+        } else {
+            assert_eq!(shown(&mut app), view(&app, &original), "{target}: a dropped stroke shows the channel as it was");
+        }
     }
 }
 

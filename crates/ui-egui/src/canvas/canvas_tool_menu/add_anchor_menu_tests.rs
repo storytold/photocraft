@@ -12,7 +12,7 @@ use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
 use super::delete_anchor_menu_tests::{assert_top_entry, right_clicked, saved, setup, steps};
-use super::tests::{harness, right_click, screen_of};
+use super::tests::{harness, menu_row, right_click, screen_of};
 use super::{PEN_MENU, rows};
 use crate::PhotocraftApp;
 use crate::canvas::testing;
@@ -54,7 +54,7 @@ fn assert_rows(h: &Harness<'static, Box<PhotocraftApp>>, labels: [&str; 3]) {
         "Free Transform",
     ];
     for label in ALL {
-        assert_eq!(h.query_by_label(label).is_some(), labels.contains(&label), "{label}: expected only {labels:?}");
+        assert_eq!(menu_row(h, label).is_some(), labels.contains(&label), "{label}: expected only {labels:?}");
     }
 }
 

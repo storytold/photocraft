@@ -1,6 +1,9 @@
 //! The Magnetic Lasso through `tool_event` (mouse and `ui.pointer` alike): the `PcEdges` adapter and
 //! the commit mapping.
 
+use craft::behavior::{Cursor, PaintedCursor};
+use craft::ui::primitives::ToolIcon;
+use craft::ui::runtime::{cursor, windows::WindowHost};
 use egui::Modifiers;
 use photocraft_geom::Rect;
 use serde_json::json;
@@ -8,6 +11,7 @@ use serde_json::json;
 use super::inspect;
 use crate::PhotocraftApp;
 use crate::canvas::{ToolEvent, tool_event};
+use crate::guide_cursor_tests::{harness, hover};
 use crate::state::Tool;
 
 const SQUARE: Rect = Rect::new(50, 40, 130, 110);
@@ -116,4 +120,79 @@ fn a_document_edit_while_drawing_is_traced_on() {
     let end = v["live"].as_array().and_then(|l| l.last()).expect("a live segment");
     let y = end[1].as_f64().unwrap();
     assert!((y - 30.0).abs() < 0.01, "on the new edge: {end}");
+}
+
+/// Zoomed in, the pointer resting (no button down) in the band at the canvas's left edge: the document point under it
+/// after a few passes, and before them.
+fn left_edge_after_hover(app: &mut PhotocraftApp) -> (f64, f64) {
+    use crate::canvas::testing::{frame, view};
+    let shown = view(app).expect("the canvas shows the document");
+    let edge = egui::Pos2::new(shown.rect.left() + 3.0, shown.rect.center().y);
+    let at = shown.to_doc(edge);
+    tool_event(app, ToolEvent::Move { x: at.x, y: at.y, pressure: 1.0 }, Modifiers::NONE);
+    let before = view(app).unwrap().to_doc(edge).x;
+    for _ in 0..10 {
+        frame(app);
+    }
+    (before, view(app).unwrap().to_doc(edge).x)
+}
+
+fn zoomed_in() -> Box<PhotocraftApp> {
+    let mut app = app();
+    let v = &mut app.ui.views[0];
+    v.zoom = 8.0;
+    v.center = [100.0, 75.0];
+    v.clear_pending();
+    crate::canvas::testing::shown(&mut app);
+    app
+}
+
+/// While a border is open, hovering at the canvas edge scrolls the view toward it, as with the other lassos (#17239);
+/// with no border open the same hover leaves the view where it is.
+#[test]
+fn an_open_border_scrolls_the_view_at_the_canvas_edge() {
+    let mut app = zoomed_in();
+    click(&mut app, 100.0, 75.0, Modifiers::NONE);
+    assert!(app.canvas_tools.selection.outline_open());
+    let (before, after) = left_edge_after_hover(&mut app);
+    assert!(after < before, "the view scrolled left: {before} -> {after}");
+
+    let mut app = zoomed_in();
+    let (before, after) = left_edge_after_hover(&mut app);
+    assert!((after - before).abs() < 1e-9, "no border, no scroll: {before} -> {after}");
+}
+
+/// The live Cursors preference reaches the Magnetic Lasso through the app's canvas (#15466).
+#[test]
+fn the_magnetic_lasso_cursor_follows_other_cursors_and_caps_lock() {
+    let mut h = harness(Tool::MagneticLasso);
+    h.state_mut().ui.tool_options.magnetic.width = 10.0;
+    let host = WindowHost::of(&h.ctx);
+    let lasso = ToolIcon::MagneticLasso.icon();
+
+    for (preference, caps_lock, zoom, radius) in [
+        ("standard", false, 1.0, None),
+        ("precise", false, 1.0, Some(10.0)),
+        ("precise", true, 1.0, None),
+        ("standard", true, 1.0, Some(10.0)),
+        ("standard", true, 2.0, Some(20.0)),
+        ("standard", false, 2.0, None),
+    ] {
+        h.state_mut().run("prefs.set", json!({"path": "cursors.other", "value": preference})).unwrap();
+        let view = &mut h.state_mut().ui.views[0];
+        view.zoom = zoom;
+        view.clear_pending();
+        host.set_caps_lock(Some(caps_lock));
+        // The fixture's vertical guide is at x = 200. Hover clear of it.
+        hover(&mut h, 100.0, 100.0, Modifiers::NONE);
+
+        let shown = cursor::current(&h.ctx);
+        let matches = match (radius, &shown) {
+            (Some(expected), Some(Cursor::Painted(PaintedCursor::Circle { radius, .. }))) => (*radius - expected).abs() < 1e-3,
+            // The arrow with the lasso icon beside it (#16671).
+            (None, Some(Cursor::Painted(PaintedCursor::PointerTool { icon, .. }))) => *icon == lasso,
+            _ => false,
+        };
+        assert!(matches, "{preference}, Caps Lock {caps_lock}, zoom {zoom}: expected radius {radius:?} or a lasso icon, got {shown:?}");
+    }
 }
