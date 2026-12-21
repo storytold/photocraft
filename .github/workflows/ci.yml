@@ -197,7 +197,7 @@ jobs:
       # fmt, egui-fork, clippy, layers, panel-commands, scorecard, the wasm32 check and the
       # missing-translations report (`cargo xtask ci lint`, xtask/src/main.rs), and the CI scripts'
       # own tests.
-      lint-command: python3 scripts/test-ci-gpu-lavapipe.py && python3 scripts/test-ci-windows-gpu-tests.py && python3 scripts/test-ci-select-pr-legs.py && python3 scripts/test-ci-draft-fast-path.py && python3 scripts/test-ci-test-times.py && python3 scripts/test-ci-test-budget.py && python3 scripts/test-ci-toolchain-bump.py && python3 scripts/test-ci-clear-rolling-cache.py && cargo xtask ci lint
+      lint-command: python3 scripts/test-ci-gpu-lavapipe.py && python3 scripts/test-ci-windows-gpu-tests.py && python3 scripts/test-ci-select-pr-legs.py && python3 scripts/test-ci-draft-fast-path.py && python3 scripts/test-ci-test-times.py && python3 scripts/test-ci-test-budget.py && python3 scripts/test-ci-toolchain-bump.py && cargo xtask ci lint
       archive-command: >-
         cargo run --locked -p xtask --no-default-features -- corpus --ci-stage-gimp &&
         cargo xtask-gate archive --gpu-shard
@@ -267,13 +267,13 @@ jobs:
   # The nightly cold run never restores Linux's rolling crates entry, so the old entry is only overlap
   # while the cold run saves its own: two entries of about 4 GB, which with the others go over the
   # 10 GB cache limit and get the Windows, web and corpus entries evicted. This deletes the old
-  # entries when the build job starts saving (scripts/ci-clear-rolling-cache.py).
+  # entries when the build job starts saving. Allow time both before the build starts
+  # and for the build's 100-minute limit plus the cache save.
   cold-cache-clear:
     name: cold cache clear
     if: github.event_name == 'schedule'
     runs-on: ubuntu-24.04
-    timeout-minutes: 110
-    continue-on-error: true
+    timeout-minutes: 240
     permissions:
       actions: write
     steps:
@@ -281,13 +281,14 @@ jobs:
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
         with:
           egress-policy: audit
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - name: Delete the old rolling entries before the save
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci-clear-rolling-cache.py
+        uses: storytold/craft-common-actions/actions/cache-prune@main
+        with:
+          clear-rolling-on-save: '^gate / build \(artcraft-k8s-main\)$'
+          rolling-family: v2-rust-gate-crates-Linux-x64
+          cache-save: ${{ github.ref_name == github.event.repository.default_branch }}
+          tolerated-steps: Trim the cache entry to this build
+          watch-minutes: 110
 
   # The gate's main CI turn for this workflow's own cluster jobs (test-without-heif, web): on a
   # push to main they wait for the turn and skip when a newer commit supersedes the run. Other
