@@ -1896,10 +1896,30 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
         if !crate::preset_files_ui::is_preset_file(&name) {
             let recent = automation_location(app, path);
             app.opened_from_listed(path, recent.as_deref());
+            // The file the tab writes back to, by where it is: a root-relative request path names a
+            // file in the working directory to File › Save and to the comparison of files (#21863).
+            // With a write-location service that names no location (the file's path isn't lossless
+            // text), the tab records no file, as an automation save does: File › Save asks where to
+            // save. The request path is the file only when no such service is configured.
+            let save_path = match (save_path, app.services.automation_write_location.as_ref()) {
+                (Some(request), Some(locate)) => locate(&request),
+                (save_path, _) => save_path,
+            };
+            let mut recorded = None;
             if let Some(state) = app.session.active_mut()
                 && state.path.is_some()
             {
                 state.path = save_path;
+                recorded = Some((state.doc.id, state.path.clone()));
+            }
+            // `opened_from_listed` stamped the request path; File › Save checks the recorded one for
+            // another app's changes, so stamp the file it names, or drop the stamp when it names none.
+            match recorded {
+                Some((doc, Some(own))) => app.remember_stamp(doc, &own),
+                Some((doc, None)) => {
+                    app.disk_stamps.remove(&doc);
+                }
+                None => {}
             }
         }
         Ok(json!({"path": path, "name": name, "warnings": warnings}))
