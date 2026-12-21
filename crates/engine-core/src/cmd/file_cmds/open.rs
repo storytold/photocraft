@@ -611,6 +611,9 @@ impl PlaceInput {
         let mut opts = crate::jobs::import_options(prefs);
         opts.psd_high_memory_approved = approve;
         opts.psd_approved_estimate = None;
+        // A placed file stays upright with Ignore Rotation Metadata on (#25913): its smart object re-decodes the
+        // embedded or linked source upright, so placing it as stored would fit upright pixels into the stored shape.
+        opts.ignore_rotation = false;
         Ok(Self {
             name: name.to_string(),
             canvas,

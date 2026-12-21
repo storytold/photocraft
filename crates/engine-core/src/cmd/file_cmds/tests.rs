@@ -2527,6 +2527,22 @@ fn rotated_jpegs_open_and_place_upright() {
     assert!(composite(&s, 50, 35)[0] > 0.8 && composite(&s, 50, 65)[2] > 0.8);
 }
 
+/// With Ignore Rotation Metadata on, a smart object's source still opens upright (#25913): its later re-decodes turn
+/// it upright, so its first contents and placed shape must agree with them.
+#[test]
+fn smart_objects_stay_upright_with_ignore_rotation_metadata_on() {
+    let dir = tmp("orientation-ignored-smart");
+    let path = rotated_jpeg(&dir);
+    let mut s = session(100, 100, 8);
+    s.execute("prefs.set", json!({"path": "fileHandling.ignoreRotationMetadata", "value": true})).unwrap();
+    let r = s.execute("file.placeEmbedded", json!({"path": path})).unwrap();
+    let b: Vec<f64> = r["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert!(b[3] - b[1] > b[2] - b[0], "placed taller than wide, as upright: {b:?}");
+    assert!(composite(&s, 50, 35)[0] > 0.8 && composite(&s, 50, 65)[2] > 0.8, "red on top, blue below");
+    s.execute("file.openAsSmartObject", json!({"path": path})).unwrap();
+    assert!(doc(&s).size.height > doc(&s).size.width, "Open as Smart Object: upright");
+}
+
 #[test]
 fn file_info_round_trips_through_xmp_and_psd() {
     let mut s = session(8, 8, 8);

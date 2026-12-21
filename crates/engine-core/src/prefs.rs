@@ -876,7 +876,7 @@ pub struct FileHandling {
     pub ignore_exif_profile_tag: bool,
     /// Open JPEG, PNG and WebP images as stored, not turned by their EXIF orientation. Flat TIFF, JPEG XL,
     /// HEIF, AVIF, camera raws and animated frames are still turned upright; a layered TIFF keeps its
-    /// stored orientation, as it always did.
+    /// stored orientation, as it always did. Placed files and smart object sources stay upright too.
     pub ignore_rotation_metadata: bool,
     /// PDF import resolution in DPI; the document keeps it so the page's print size is preserved.
     pub pdf_dpi: f32,
