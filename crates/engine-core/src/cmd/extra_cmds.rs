@@ -159,14 +159,20 @@ pub(crate) fn stroke_width(p: &Value) -> usize {
 
 /// Edit › Stroke: a band along the selection edge (or the targeted surface's opaque edge without a selection).
 fn stroke(s: &mut Session, p: &Value) -> Result<Value> {
+    use crate::pixel_fill::{AlphaPaint, Source};
+    use photocraft_color::{BlendMode, ColorMode};
+
     let width = stroke_width(p);
     let color = color_param("edit.stroke", p, "color", s.tools.foreground)?;
     // A colour picked as CMYK strokes a CMYK document with the picked inks (#4196).
     let picked = if p.get("color").is_none_or(Value::is_null) { s.tools.picked_role_cmyk(0) } else { s.tools.matching_cmyk([color[0], color[1], color[2]]) };
-    let mode = match p.get("mode") {
-        None | Some(Value::Null) => photocraft_color::BlendMode::Normal,
+    let (mode, alpha_paint) = match p.get("mode") {
+        None | Some(Value::Null) => (BlendMode::Normal, None),
+        Some(Value::String(m)) if m.eq_ignore_ascii_case("behind") => (BlendMode::Normal, Some(AlphaPaint::Behind)),
+        Some(Value::String(m)) if m.eq_ignore_ascii_case("clear") => (BlendMode::Normal, Some(AlphaPaint::Clear)),
         Some(Value::String(m)) => crate::commands::parse_blend(m)
-            .filter(|m| *m != photocraft_color::BlendMode::PassThrough)
+            .filter(|m| *m != BlendMode::PassThrough)
+            .map(|m| (m, None))
             .ok_or_else(|| EngineError::BadParams { cmd: "edit.stroke".into(), msg: format!("unknown blend mode `{m}`") })?,
         Some(v) => return Err(EngineError::BadParams { cmd: "edit.stroke".into(), msg: format!("mode must be a blend mode name, not {v}") }),
     };
@@ -189,6 +195,22 @@ fn stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     if let Some(st) = s.active() {
         crate::pixel_fill::check_mode_available("edit.stroke", &st.doc, mode)?;
+        if alpha_paint.is_some() {
+            if matches!(st.doc.mode, ColorMode::Indexed | ColorMode::Bitmap)
+                || st.doc.is_background(id)
+                || crate::channel_cmds::gray_target(p).is_some()
+                || crate::color_channels::target(s, p)?.is_some()
+                || !crate::channel_cmds::read_target_surface(&st.doc, Some(id), p)?.format().alpha
+            {
+                return Err(EngineError::BadParams { cmd: "edit.stroke".into(), msg: "Behind and Clear need a pixel layer with transparency".into() });
+            }
+            if preserve || st.doc.effective_locks(id).transparency {
+                return Err(EngineError::BadParams {
+                    cmd: "edit.stroke".into(),
+                    msg: "Behind and Clear cannot change locked or preserved transparency".into(),
+                });
+            }
+        }
     }
     // Stroke keeps its layer behavior for channel views; an explicit mask edits that mask.
     let pixels = Value::Null;
@@ -245,7 +267,15 @@ fn stroke(s: &mut Session, p: &Value) -> Result<Value> {
         let (surf, lock) = crate::channel_cmds::target_surface(doc, Some(id), target)?;
         let area = band.content_bounds().intersect(&canvas);
         if !area.is_empty() {
-            crate::pixel_fill::blend_color_mask(surf, area, color, picked, &band, mode, opacity, preserve || lock)?;
+            if let Some(paint) = alpha_paint {
+                let source = match picked {
+                    Some(cmyk) if color[3] >= 1.0 => Source::Cmyk { rgba: color, cmyk },
+                    _ => Source::Color(color),
+                };
+                crate::pixel_fill::alpha_paint_into(surf, area, &source, Some(&band), paint, opacity)?;
+            } else {
+                crate::pixel_fill::blend_color_mask(surf, area, color, picked, &band, mode, opacity, preserve || lock)?;
+            }
             surf.prune();
         }
         Ok(())
@@ -1593,3 +1623,6 @@ mod layer_from_background_dialog_tests;
 #[cfg(test)]
 #[path = "layer_from_background_greyed_mode_tests.rs"]
 mod layer_from_background_greyed_mode_tests;
+
+#[cfg(test)]
+mod stroke_behind_clear_tests;

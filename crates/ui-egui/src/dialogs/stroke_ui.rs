@@ -8,10 +8,13 @@ use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::memory::SaveKey;
+use photocraft_color::BlendMode;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
-use crate::dialogs::blend_options::{blending_params, blending_rows, forced_preserve_transparency, opening_fields, remember_blending};
+use crate::dialogs::blend_options::{
+    BEHIND, CLEAR, blending_params, blending_rows, forced_preserve_transparency, opening_fields, remember_blending, with_painting_modes,
+};
 use crate::dialogs::fill_ui::hex;
 use crate::dialogs::params::{captured, open_param};
 
@@ -28,7 +31,16 @@ fn rows(app: &PhotocraftApp, foreground: [f32; 3], preserve: Option<bool>) -> Ve
         Param::new("color", tl!("Color:"), ParamKind::color(Some(foreground))),
         Param::new("location", tl!("Location:"), ParamKind::radio(locations, Some("center".into()))),
     ];
-    rows.extend(blending_rows(app, preserve, false));
+    // Background and transparency locks force Preserve off and on respectively. A mask or
+    // channel leaves the box editable but has no transparency of its own.
+    let transparency = preserve.is_none()
+        && crate::canvas::paint_target(app).as_str() == Some("pixels")
+        && app.session.active().is_some_and(|st| !photocraft_engine::fill_cmds::normal_is_threshold(st.doc.mode));
+    rows.extend(blending_rows(app, preserve, false).into_iter().map(|row| match row.key.as_str() {
+        "mode" => with_painting_modes(row, transparency),
+        "preserveTransparency" if preserve.is_none() => row.enabled_when_in("mode", BlendMode::LAYER_MODES.map(|m| m.key())),
+        _ => row,
+    }));
     rows
 }
 
@@ -54,6 +66,9 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
 /// The `edit.stroke` params of the dialog's fields and the captured editing target.
 pub fn params(f: &DialogFields, held: &Value) -> Value {
     let mut p = blending_params(f);
+    if matches!(f.text("mode"), Some(BEHIND | CLEAR)) {
+        p.remove("preserveTransparency");
+    }
     if let Some(width) = f.number("width") {
         p.insert("width".into(), json!(width));
     }
