@@ -139,6 +139,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                 },
                 "invert" => invert_layer_enabled,
+                "threshold" => threshold_layer_enabled,
                 // Exposure is greyed and refused in CMYK, Lab, Bitmap and Indexed Color (#25639).
                 "exposure" => |s| {
                     has_doc(s)?;
@@ -383,6 +384,24 @@ fn invert_layer_enabled(s: &crate::Session) -> std::result::Result<(), String> {
     }
     Ok(())
 }
+
+/// The Threshold layer is refused in RGB 32-bit, Bitmap, Indexed Color and Multichannel documents,
+/// with the reference application's messages (#26656).
+fn threshold_layer_enabled(s: &crate::Session) -> std::result::Result<(), String> {
+    use photocraft_color::{ColorMode, SampleType};
+    let doc = &s.active().ok_or("no document open")?.doc;
+    if matches!(doc.mode, ColorMode::Bitmap | ColorMode::Indexed | ColorMode::Multichannel) {
+        return Err("The command \"Make\" is not currently available.".into());
+    }
+    if doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32 {
+        return Err("Could not complete the command because that content type is not supported for this color mode.".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "../../threshold_layer_mode_refusal_tests.rs"]
+mod threshold_layer_mode_refusal_tests;
 
 #[cfg(test)]
 #[path = "../../brightness_contrast_layer_bitmap_tests.rs"]
