@@ -294,8 +294,9 @@ fn a_new_dialog_does_not_move_its_pin_to_the_remembered_centre() {
 #[test]
 fn selecting_another_pin_keeps_each_pins_own_amount_and_centre() {
     let bounds = [0.0, 0.0, 400.0, 300.0];
-    let mut pins = BlurPins::new(BlurKind::Field, bounds, BlurPin::new(0.2, 0.3, 10.0));
-    pins.pins.push(BlurPin::new(0.7, 0.6, 25.0));
+    // `BlurPins::new` places its start pin in the middle; both pins are set here.
+    let mut pins = BlurPins::new(BlurKind::Field, bounds, BlurPin::new(0.5, 0.5, 10.0));
+    pins.pins = vec![BlurPin::new(0.2, 0.3, 10.0), BlurPin::new(0.7, 0.6, 25.0)];
     let mut fields = DialogFields::new();
     write_pins(&pins, |k, v| fields.set(k, v));
     write_selected_geometry(&pins, |k, v| fields.set(k, v));
