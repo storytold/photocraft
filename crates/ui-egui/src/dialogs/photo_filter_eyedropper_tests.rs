@@ -149,6 +149,21 @@ fn a_current_layer_pick_includes_the_previewed_adjustment() {
     assert!(is_measured(picked), "Current Layer picks the previewed colour: {picked:?}");
 }
 
+/// CodeRabbit: with Current & Below sampled, the previewed adjustment above the layer is kept, as with Current Layer;
+/// No Adjustments still leaves it out.
+#[test]
+fn a_current_and_below_pick_includes_the_previewed_adjustment() {
+    let mut app = app();
+    app.ui.tool_options.eyedropper.source = craft::color_ui::ui::SampleSource::CurrentAndBelow;
+    open(&mut app);
+    click(&mut app, [5.5, 5.5], Modifiers::NONE);
+    let picked = foreground(&app);
+    assert!(is_measured(picked), "Current & Below picks the previewed colour: {picked:?}");
+    app.ui.tool_options.eyedropper.source = craft::color_ui::ui::SampleSource::CurrentAndBelowNoAdjustments;
+    click(&mut app, [5.5, 5.5], Modifiers::NONE);
+    assert!(!is_measured(foreground(&app)), "No Adjustments keeps the stored colour");
+}
+
 /// CodeRabbit: a sample's box in a reduced CPU preview is mapped per axis (the preview is ceil(W / k) by ceil(H / k)),
 /// so a click at the bottom of an odd-width document stays inside the preview, and the box keeps its footprint.
 #[test]

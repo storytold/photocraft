@@ -471,9 +471,19 @@ pub(crate) fn pick_preview_foreground(app: &mut PhotocraftApp, at: [f64; 2], mod
         doc = std::sync::Arc::new(solo);
         which = photocraft_engine::sample_cmds::SampleLayers::All;
     }
+    // Current & Below ends at the active layer, which would leave out the temporary adjustment sitting just above it:
+    // end at the adjustment instead (nothing else lies between), so the sample includes the filter, as the canvas shows
+    // the layer. No Adjustments keeps leaving it out.
+    let mut ends_at = st.active_layer;
+    if which == photocraft_engine::sample_cmds::SampleLayers::CurrentAndBelow
+        && let Some(active) = st.active_layer
+        && preview_sits_above(&doc, active)
+    {
+        ends_at = Some(super::adjust_preview::PREVIEW_LAYER);
+    }
     let picked = match reduced {
-        Some(rect) => photocraft_engine::sample_cmds::average_over(&doc, st.active_layer, which, rect, |_, _| 1.0),
-        None => Some(photocraft_engine::sample_cmds::sample_color_at(&doc, st.active_layer, at[0], at[1], size, Some(zoom), which)),
+        Some(rect) => photocraft_engine::sample_cmds::average_over(&doc, ends_at, which, rect, |_, _| 1.0),
+        None => Some(photocraft_engine::sample_cmds::sample_color_at(&doc, ends_at, at[0], at[1], size, Some(zoom), which)),
     };
     let Some([r, g, b, a]) = picked else { return true };
     if a > 0.0
@@ -514,15 +524,19 @@ fn cpu_preview(app: &PhotocraftApp) -> Option<std::sync::Arc<photocraft_doc::Doc
     preview.result.clone()
 }
 
+/// Whether the layer path's temporary adjustment sits directly above `active`, as a sibling in its container.
+fn preview_sits_above(doc: &photocraft_doc::Document, active: photocraft_doc::LayerId) -> bool {
+    let (Some(path), Some(above)) = (doc.path_of(active), doc.path_of(super::adjust_preview::PREVIEW_LAYER)) else { return false };
+    path.len() == above.len() && path[..path.len() - 1] == above[..above.len() - 1] && above.last() == path.last().map(|n| n + 1).as_ref()
+}
+
 /// `doc` reduced to the layer `active` and the dialog's temporary adjustment clipped to it (the layer path puts that
 /// one above the layer in its container), so that a Current Layer sample sees the previewed layer. `None` when the
 /// preview layer isn't a sibling above `active`: an already clipped target holds it inside its own group, which a
 /// Current Layer sample keeps, and a document without the layer path's preview has nothing to add.
 fn current_layer_with_preview(doc: &photocraft_doc::Document, active: photocraft_doc::LayerId) -> Option<photocraft_doc::Document> {
     let preview = doc.layer(super::adjust_preview::PREVIEW_LAYER)?;
-    let (path, above) = (doc.path_of(active)?, doc.path_of(super::adjust_preview::PREVIEW_LAYER)?);
-    let sibling = path.len() == above.len() && path[..path.len() - 1] == above[..above.len() - 1] && above.last() == path.last().map(|n| n + 1).as_ref();
-    if !sibling {
+    if !preview_sits_above(doc, active) {
         return None;
     }
     let mut layer = doc.layer(active)?.clone();
