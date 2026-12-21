@@ -275,11 +275,15 @@ pub fn fire_event(s: &mut Session, event: &str) -> usize {
         return 0;
     }
     let jobs: Vec<ScriptBinding> = ev.bindings.iter().filter(|b| b.event == event || b.event == "everything").cloned().collect();
+    run_bindings(s, event, &jobs)
+}
+
+fn run_bindings(s: &mut Session, event: &str, jobs: &[ScriptBinding]) -> usize {
     if jobs.is_empty() {
         return 0;
     }
     s.file_menu.firing = true;
-    for b in &jobs {
+    for b in jobs {
         let steps = match (&b.steps, &b.script) {
             (Some(st), _) => parse_steps(st, "scriptEvent"),
             (None, Some(path)) => read_file(path).and_then(|bytes| parse_script(&String::from_utf8_lossy(&bytes))),
@@ -319,10 +323,46 @@ pub fn document_opened(s: &mut Session) {
 /// Run Start Save Document before the shell takes its snapshot. Return the number of
 /// bindings run, or `None` if the save would now target a different tab or a closed one.
 pub fn document_save_started(s: &mut Session) -> Option<usize> {
-    let doc = s.active()?.doc.id;
+    let target = s.active_tracked()?.source();
+    let ev = &s.prefs().script_events;
+    if s.file_menu.firing || !ev.enabled {
+        return Some(0);
+    }
+    // Existing Everything scripts expect the file to be safe on disk before they run.
+    // Only an explicit Start Save binding opts in to running before the write.
+    let jobs: Vec<_> = ev.bindings.iter().filter(|b| b.event == "startSaveDocument").cloned().collect();
+    if jobs.is_empty() {
+        return Some(0);
+    }
+    if s.recording.script_depth == 0 {
+        s.recording.script_steps = 0;
+    }
+    // Close (including from a nested action) discards without a prompt. Keep the
+    // pre-script edits and undo history for a retry, including other dirty tabs
+    // affected by Close All. A reopened file may reuse the same persisted DocId.
+    let protected: Vec<_> = s.documents().iter().filter(|st| st.source() == target || st.is_dirty()).map(|st| (st.source(), (**st).clone())).collect();
     let generation = s.active_generation();
-    let ran = fire_event(s, "startSaveDocument");
-    (s.active_generation() == generation && s.active()?.doc.id == doc).then_some(ran)
+    let tabs = s.documents_generation();
+    let ran = run_bindings(s, "startSaveDocument", &jobs);
+    if s.documents_generation() != tabs {
+        for (source, mut state) in protected {
+            if let Some(open) = s.tracked(state.doc.id) {
+                if open.source() == source {
+                    continue;
+                }
+                // Don't give a recovered tab the reopened file's save destination.
+                state.path = None;
+            }
+            let index = s.add_document((*state.doc).clone(), state.path.clone());
+            let admitted = s.documents()[index].doc.id;
+            if admitted != state.doc.id {
+                std::sync::Arc::make_mut(state.doc_mut()).id = admitted;
+            }
+            *s.active_mut()? = state;
+            s.set_active(index);
+        }
+    }
+    (s.active_generation() == generation && s.active_tracked()?.source() == target).then_some(ran)
 }
 
 /// After the shell saved document `doc`: Save Document scripts and Image Assets.

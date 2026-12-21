@@ -53,9 +53,57 @@ fn closing_the_save_target_does_not_redirect_the_write_to_another_tab() {
     s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
     let other = s.active().unwrap().doc.id;
     s.execute("file.new", json!({"width": 12, "height": 8})).unwrap();
+    s.execute("image.imageRotation.90cw", json!({})).unwrap();
+    let target = s.active().unwrap().doc.id;
     bind(&mut s, "startSaveDocument", json!(["file.close"]));
     assert_eq!(document_save_started(&mut s), None);
-    assert_eq!(s.active().unwrap().doc.id, other);
+    assert!(s.tracked(other).is_some());
+    let restored = s.active().unwrap();
+    assert_eq!(restored.doc.id, target);
+    assert!(restored.is_dirty());
+    assert_eq!(restored.doc.size.width, 8);
+    assert!(s.undo());
+    assert_eq!(s.active().unwrap().doc.size.width, 12);
+}
+
+#[test]
+fn close_all_keeps_the_unsaved_edits_in_both_tabs() {
+    let mut s = crate::session();
+    for width in [12, 16] {
+        s.execute("file.new", json!({"width": width, "height": 8})).unwrap();
+        s.execute("image.imageRotation.90cw", json!({})).unwrap();
+    }
+    bind(&mut s, "startSaveDocument", json!(["file.closeAll"]));
+    assert_eq!(document_save_started(&mut s), None);
+    assert_eq!(s.documents().len(), 2);
+    assert!(s.documents().iter().all(|st| st.is_dirty() && st.doc.size.width == 8));
+}
+
+#[test]
+fn everything_keeps_running_only_after_the_write() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 12, "height": 8})).unwrap();
+    let doc = s.active().unwrap().doc.id;
+    bind(&mut s, "everything", json!(["file.close"]));
+    assert_eq!(document_save_started(&mut s), Some(0));
+    assert!(s.active().is_some());
+    let _ = document_saved(&mut s, doc);
+    assert!(s.active().is_none());
+}
+
+#[test]
+fn only_a_top_level_start_save_gets_a_fresh_step_budget() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 12, "height": 8})).unwrap();
+    bind(&mut s, "startSaveDocument", json!(["image.imageRotation.90cw"]));
+    s.recording.script_steps = MAX_SCRIPT_STEPS;
+    assert_eq!(document_save_started(&mut s), Some(1));
+    assert_eq!(s.active().unwrap().doc.size.width, 8);
+    s.recording.script_depth = 1;
+    s.recording.script_steps = MAX_SCRIPT_STEPS;
+    assert_eq!(document_save_started(&mut s), Some(1));
+    assert_eq!(s.active().unwrap().doc.size.width, 8);
+    assert!(s.file_menu.event_log[1]["results"][0]["error"].is_string());
 }
 
 #[test]
