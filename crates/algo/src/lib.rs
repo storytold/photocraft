@@ -1272,10 +1272,12 @@ pub fn working_bytes_in(params: &FilterParams, area: Rect, bounds: Rect, channel
 }
 
 /// Like [`working_bytes_in`], with the pixel format available to distinguish
-/// RGBA stripes from four colour channels without alpha.
-pub fn working_bytes_for_surface(params: &FilterParams, area: Rect, bounds: Rect, surface: &Surface, extent: Rect) -> u64 {
+/// RGBA stripes from four colour channels without alpha. Pass the same selection as the filter.
+pub fn working_bytes_for_surface(params: &FilterParams, area: Rect, bounds: Rect, surface: &Surface, extent: Rect, selection: Option<&Surface>) -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    let _ = selection;
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(bytes) = sharpen::prepared::working_bytes(surface, params, area.intersect(&extent), extent) {
+    if let Some(bytes) = sharpen::prepared::working_bytes(surface, params, area.intersect(&extent), extent, selection) {
         return bytes;
     }
     working_bytes_in(params, area, bounds, surface.channels(), extent)

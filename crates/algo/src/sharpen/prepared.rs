@@ -16,10 +16,14 @@ fn wide_unsharp(radius: f32, threshold: f32) -> bool {
     threshold > 0.0 && radius >= 64.0
 }
 
+fn uses_bounds(surface: &Surface, selection: Option<&Surface>, amount: f32, threshold: f32) -> bool {
+    selection.is_none() && surface.format().sample != photocraft_color::SampleType::F32 && amount > 0.0 && threshold * (1.0 + amount / 100.0) >= 255.0
+}
+
 /// Reserve for the exact fallback even when every stripe might be certified.
 /// The grid's cap includes its preparation scratch and all parallel reads.
-pub(crate) fn working_bytes(surface: &Surface, params: &FilterParams, area: Rect, extent: Rect) -> Option<u64> {
-    let FilterParams::UnsharpMask { radius, threshold, .. } = *params else { return None };
+pub(crate) fn working_bytes(surface: &Surface, params: &FilterParams, area: Rect, extent: Rect, selection: Option<&Surface>) -> Option<u64> {
+    let FilterParams::UnsharpMask { radius, threshold, amount } = *params else { return None };
     if !wide_unsharp(radius, threshold) || !surface.format().alpha || surface.channels() != 4 || !exact::stripe::Plan::supports(radius, area, extent) {
         return None;
     }
@@ -35,7 +39,7 @@ pub(crate) fn working_bytes(surface: &Surface, params: &FilterParams, area: Rect
     let scratch = (band + width * (height + margin) + 2 * width * height) * 16;
     // The dispatcher batches at least one output per worker.
     let results = (crate::RESULT_BUDGET as u64).max(workers * width * height * 16).min(area.size().area() * 16);
-    let grid = Bounds::working_bytes(area, (radius * 3.0).ceil() as usize);
+    let grid = if uses_bounds(surface, selection, amount, threshold) { Bounds::working_bytes(area, (radius * 3.0).ceil() as usize) } else { 0 };
     Some(grid + workers * scratch + results)
 }
 
@@ -67,15 +71,7 @@ impl Prepared {
                 let plan = stripes(radius)?;
                 // Selections mix the unclipped floats. Only integer writeback without
                 // a selection can use a proof that all possible results clip alike.
-                let bounds = if selection.is_none()
-                    && surface.format().sample != photocraft_color::SampleType::F32
-                    && amount > 0.0
-                    && threshold * (1.0 + amount / 100.0) >= 255.0
-                {
-                    Bounds::prepare(surface, area, extent, &plan.kernel, ctl)
-                } else {
-                    None
-                };
+                let bounds = if uses_bounds(surface, selection, amount, threshold) { Bounds::prepare(surface, area, extent, &plan.kernel, ctl) } else { None };
                 Some(Self::Unsharp { plan, bounds, amount, threshold })
             }
             _ => None,
