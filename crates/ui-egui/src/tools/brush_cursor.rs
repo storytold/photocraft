@@ -81,12 +81,15 @@ fn is_plain(b: &BrushSettings) -> bool {
 }
 
 /// The size and kind of the aliased cursor tip the `tool` has: the Pencil's, the Eraser's in Pencil mode, and the
-/// Eraser's square Block (`true`), which takes the block size.
-pub(super) fn aliased(app: &PhotocraftApp, tool: Tool) -> Option<(f32, bool)> {
+/// Eraser's square Block (`true`), which takes the block size. With the stylus eraser projecting a painting tool's
+/// tip, the Pencil-mode size is that tip's.
+pub(crate) fn aliased(app: &PhotocraftApp, tool: Tool) -> Option<(f32, bool)> {
     if crate::eraser_ui::block_mode(app, tool) {
         return Some((crate::eraser_ui::block_size(app), true));
     }
-    (tool == Tool::Pencil || crate::eraser_ui::pencil_mode(app, tool)).then_some((app.session.tools.brush.size, false))
+    // A stylus eraser erases at the projected tip's size, so the cell takes it too.
+    let brush = crate::stylus::Stylus::eraser_tip_brush(app).unwrap_or(&app.session.tools.brush);
+    (tool == Tool::Pencil || crate::eraser_ui::pencil_mode(app, tool)).then_some((brush.size, false))
 }
 
 /// Whether Caps Lock swaps the Precise crosshair of `tool` for the Normal Brush Tip ring: not for the aliased tips,
@@ -101,19 +104,19 @@ pub(crate) fn sync_tip(app: &mut PhotocraftApp) {
     if aliased(app, app.ui.tool).is_some() {
         return;
     }
-    let brush = &app.session.tools.brush;
+    let brush = crate::stylus::Stylus::eraser_tip_brush(app).unwrap_or(&app.session.tools.brush);
     let mixed = brush.tip.bitmap().is_some_and(|t| t.width % 2 != t.height % 2);
     let format = if mixed { paint_format(app) } else { None };
     let key = TipKey::of(brush, format);
     let size = f64::from(brush.size);
-    if let Some((held, tip)) = &mut app.brush_tip
-        && *held == key
-    {
-        tip.diameter = size;
-        return;
+    if app.brush_tip.as_ref().is_some_and(|(held, _)| *held == key) {
+        if let Some((_, tip)) = &mut app.brush_tip {
+            tip.diameter = size;
+        }
+    } else {
+        let tip = build(brush, format);
+        app.brush_tip = Some((key, tip));
     }
-    let tip = build(brush, format);
-    app.brush_tip = Some((key, tip));
 }
 
 /// Only regular Brush/Eraser strokes use the format-aware renderer path corrected by #19071.

@@ -128,19 +128,20 @@ fn hit_of(
     // In reach within the slop around each area, square at its corners: the areas `hit_quads` draws.
     let s = f64::from(slop);
     let mut reached = shown_area.is_some_and(|r| x >= r.x0 - s && x <= r.x1 + s && y >= r.y0 - s && y <= r.y1 + s);
-    // Text on a path or warped is drawn off its laid-out lines: there the pixels its glyphs cover stand for them,
-    // and the empty rest of their bounds is a `Bounds` hit.
-    let (deformed, covered) = app.session.active().and_then(|st| text_layer(&st.doc, id)).map_or((false, false), |t| {
-        let deformed = photocraft_text::warp::deforms(t);
-        (deformed, deformed && photocraft_text::warp::covers(t, x, y))
+    let layed = lay(app, id);
+    let (by_pixels, off_layout, covered) = app.session.active().and_then(|st| text_layer(&st.doc, id)).map_or((false, false, false), |t| {
+        let laid = layed.as_ref().map(|(l, aff)| (&**l, aff));
+        let by_pixels = photocraft_text::warp::hits_by_pixels(t, laid);
+        (by_pixels, photocraft_text::warp::shown_off_layout(t, laid), by_pixels && photocraft_text::warp::covers(t, x, y))
     });
     if covered {
         return Some(Hit::Line);
     }
+    // Imported type whose pixels sit off its layout draws nothing there: only the pixels it shows are its areas.
     let mut laid = None;
-    if let Some((l, aff)) = lay(app, id) {
+    if let Some((l, aff)) = layed.filter(|_| !off_layout) {
         let (tx, ty) = to_text(&aff, x, y);
-        if !deformed && photocraft_text::text_point_on_line(&l, tx, ty) {
+        if !by_pixels && photocraft_text::text_point_on_line(&l, tx, ty) {
             return Some(Hit::Line);
         }
         // A corrupt size lays out non-finite lines, which `max` would read as a hit.
@@ -220,13 +221,20 @@ fn nearest_on_segment(p: kurbo::Point, a: kurbo::Point, b: kurbo::Point) -> kurb
 }
 
 /// The two areas [`hit_layer`] finds `id` in, as document quads: its shown pixels' bounds and its layout's bounds
-/// through its transform (`text_point_inside`), each grown by `slop` document units.
+/// through its transform (`text_point_inside`), each grown by `slop` document units. Imported type shown off its layout
+/// ([`photocraft_text::warp::shown_off_layout`]) has only the first.
 fn hit_quads(app: &mut PhotocraftApp, id: LayerId, slop: f32) -> Vec<[kurbo::Point; 4]> {
     let mut quads = Vec::new();
     if let Some(r) = shown_bounds(app, id, slop) {
         quads.push([kurbo::Point::new(r.x0, r.y0), kurbo::Point::new(r.x1, r.y0), kurbo::Point::new(r.x1, r.y1), kurbo::Point::new(r.x0, r.y1)]);
     }
-    let laid = layout(app, id).and_then(|(l, aff, _)| Some((l.bounds()?, aff)));
+    let laid = layout(app, id);
+    let off_layout = app
+        .session
+        .active()
+        .and_then(|st| text_layer(&st.doc, id))
+        .is_some_and(|t| photocraft_text::warp::shown_off_layout(t, laid.as_ref().map(|(l, aff, _)| (&**l, aff))));
+    let laid = laid.filter(|_| !off_layout).and_then(|(l, aff, _)| Some((l.bounds()?, aff)));
     if let Some((b, aff)) = laid {
         let (sx, sy) = text_slop(&aff, slop);
         let text = kurbo::Rect::new(f64::from(b[0]) - sx, f64::from(b[1]) - sy, f64::from(b[2]) + sx, f64::from(b[3]) + sy);
@@ -236,9 +244,9 @@ fn hit_quads(app: &mut PhotocraftApp, id: LayerId, slop: f32) -> Vec<[kurbo::Poi
 }
 
 /// The laid-out line boxes of layer `id` through its transform, as document quads: where [`hit_layer`] finds a
-/// [`Hit::Line`]. None for text drawn deformed, whose glyphs leave its lines.
+/// [`Hit::Line`]. None for text whose glyphs are hit by pixels ([`photocraft_text::warp::hits_by_pixels`]).
 fn line_quads(app: &mut PhotocraftApp, id: LayerId) -> Vec<[kurbo::Point; 4]> {
-    if app.session.active().and_then(|st| text_layer(&st.doc, id)).is_none_or(photocraft_text::warp::deforms) {
+    if app.session.active().and_then(|st| text_layer(&st.doc, id)).is_none() || by_pixels(app, id) {
         return Vec::new();
     }
     let Some((l, aff, _)) = layout(app, id) else { return Vec::new() };
@@ -251,6 +259,16 @@ fn line_quads(app: &mut PhotocraftApp, id: LayerId) -> Vec<[kurbo::Point; 4]> {
             rect.is_finite().then(|| crate::type_transform::quad_of(rect, &aff)).flatten()
         })
         .collect()
+}
+
+/// Whether type layer `id` is hit by the pixels it shows rather than its laid-out lines
+/// ([`photocraft_text::warp::hits_by_pixels`]).
+fn by_pixels(app: &mut PhotocraftApp, id: LayerId) -> bool {
+    let laid = layout(app, id);
+    app.session
+        .active()
+        .and_then(|st| text_layer(&st.doc, id))
+        .is_some_and(|t| photocraft_text::warp::hits_by_pixels(t, laid.as_ref().map(|(l, aff, _)| (&**l, aff))))
 }
 
 /// Where layer `id` shows ink inside `within`, as document rectangles to cut an area by (`photocraft_text::warp::covers`
@@ -365,34 +383,34 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
     // The edited text's areas, bare and grown by the slop, and its lines; a hidden one has none.
     let (edited, edited_grown, edited_lines) =
         if edited_at.is_some() { (hit_quads(app, id, 0.0), hit_quads(app, id, slop), line_quads(app, id)) } else { Default::default() };
-    let edited_deformed = app.session.active().and_then(|st| text_layer(&st.doc, id)).is_some_and(photocraft_text::warp::deforms);
-    // What `hit_layer` finds the edited text on: its lines, or for deformed text the pixels its glyphs cover (kept to the
-    // edit area, the drawn frame, which is all the areas are kept to). Only a layer above it is cut by them.
+    let edited_by_pixels = by_pixels(app, id);
+    // What `hit_layer` finds the edited text on: its lines, or for pixel-hit text the pixels its glyphs cover (kept to
+    // the edit area, the drawn frame, which is all the areas are kept to). Only a layer above it is cut by them.
     let mut edited_cover = edited_lines.clone();
-    if edited_deformed && edited_at.is_some_and(|at| at > 0) {
-        let xs = edit_area.map(|p| p.x);
-        let ys = edit_area.map(|p| p.y);
-        let fold = |v: [f64; 4], f: fn(f64, f64) -> f64, init: f64| v.into_iter().fold(init, f);
-        let window = kurbo::Rect::new(
-            fold(xs, f64::min, f64::INFINITY) - reach_out,
-            fold(ys, f64::min, f64::INFINITY) - reach_out,
-            fold(xs, f64::max, f64::NEG_INFINITY) + reach_out,
-            fold(ys, f64::max, f64::NEG_INFINITY) + reach_out,
-        );
+    let xs = edit_area.map(|p| p.x);
+    let ys = edit_area.map(|p| p.y);
+    let fold = |v: [f64; 4], f: fn(f64, f64) -> f64, init: f64| v.into_iter().fold(init, f);
+    // The edit area grown by the move reach: all the areas are kept to it.
+    let window = kurbo::Rect::new(
+        fold(xs, f64::min, f64::INFINITY) - reach_out,
+        fold(ys, f64::min, f64::INFINITY) - reach_out,
+        fold(xs, f64::max, f64::NEG_INFINITY) + reach_out,
+        fold(ys, f64::max, f64::NEG_INFINITY) + reach_out,
+    );
+    let cell = app.tool_reach().ceil() as i32;
+    if edited_by_pixels && edited_at.is_some_and(|at| at > 0) {
         // Only where a layer above has its areas do they cut anything.
         let above = ids[..edited_at.unwrap_or(0)].to_vec();
-        let reached = above
-            .iter()
-            .flat_map(|&other| hit_quads(app, other, 0.0))
-            .flatten()
-            .fold(kurbo::Rect::new(f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY), |r, p| {
-                kurbo::Rect::new(r.x0.min(p.x), r.y0.min(p.y), r.x1.max(p.x), r.y1.max(p.y))
-            });
+        let quads: Vec<[kurbo::Point; 4]> = above.iter().flat_map(|&other| hit_quads(app, other, 0.0)).collect();
+        let reached = bounding_rect(quads.iter().flatten());
         let window = window.intersect(reached);
         if window.x0 < window.x1 && window.y0 < window.y1 {
-            edited_cover.extend(glyph_quads(app, id, window, app.tool_reach().ceil() as i32));
+            edited_cover.extend(glyph_quads(app, id, window, cell));
         }
     }
+    // Where the edited cover cuts a layer above it, within the window: the only place a pixel-hit layer above has to
+    // win back its glyphs.
+    let cover_window = window.intersect(bounding_rect(edited_cover.iter().flatten()));
     let mut regions = Vec::new();
     for (at, &other) in ids.iter().enumerate() {
         if other == id {
@@ -418,14 +436,19 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
         for area in &bounds {
             pieces.extend(over.iter().fold(vec![area.to_vec()], |kept, cut| kept.iter().flat_map(|piece| minus(piece, cut)).collect()));
         }
-        // Its own lines it keeps, off the lines of edited text above it. Deformed edited glyphs leave their lines, so
-        // below such text nothing is kept.
+        // Its own lines it keeps, off the lines of edited text above it. Pixel-hit edited glyphs can sit off their
+        // laid-out lines, so below such text nothing is kept.
         if !below_edited {
             pieces.extend(other_lines.iter().map(|line| line.to_vec()));
-        } else if !edited_deformed {
+        } else if !edited_by_pixels {
             for line in &other_lines {
                 pieces.extend(edited_lines.iter().fold(vec![line.to_vec()], |kept, cut| kept.iter().flat_map(|piece| minus(piece, cut)).collect()));
             }
+        }
+        // A pixel-hit layer above the edited text is hit first wherever its glyphs cover a pixel, over the edited lines.
+        // Its bounds less the edited cover already hold the rest of its glyphs, so only the cover is scanned.
+        if above_edited && other_lines.is_empty() && cover_window.x0 < cover_window.x1 && cover_window.y0 < cover_window.y1 && by_pixels(app, other) {
+            pieces.extend(glyph_quads(app, other, cover_window, cell).iter().map(|q| q.to_vec()));
         }
         let mut pieces: Vec<Vec<kurbo::Point>> = pieces.iter().map(|piece| clip_outset(piece, &edit_area, reach_out)).collect();
         for cut in &cuts {
@@ -435,6 +458,13 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
         regions.extend(pieces.into_iter().filter(|piece| piece.len() >= 3 && area(piece) > 1e-6));
     }
     regions
+}
+
+/// The smallest rectangle holding `points`; an empty, inverted one for none.
+fn bounding_rect<'a>(points: impl IntoIterator<Item = &'a kurbo::Point>) -> kurbo::Rect {
+    points.into_iter().fold(kurbo::Rect::new(f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY), |r, p| {
+        kurbo::Rect::new(r.x0.min(p.x), r.y0.min(p.y), r.x1.max(p.x), r.y1.max(p.y))
+    })
 }
 
 /// The part of the convex `piece`, in the slop band of `area`, where `area` is nearer than the edited text's area
@@ -588,10 +618,18 @@ pub(super) fn drawn_frame(app: &mut PhotocraftApp, id: LayerId) -> Option<(kurbo
 /// A line-space point (along the line, across it) in document space: the line turns to text space, bends along the
 /// path or by the warp when there is one, and the layer's transform places it.
 pub(super) fn doc_point(l: &TextLayout, aff: &Affine, warp: Option<&Warp>, x: f32, y: f32) -> Point {
+    doc_point_on_line(l, aff, warp, x, y, y)
+}
+
+/// [`doc_point`] for a point of the line whose baseline is at `baseline` (line space), which may differ from `y`: a
+/// caret or a selection reaching up or down into the next line's box stays on its own line's half of the path.
+pub(super) fn doc_point_on_line(l: &TextLayout, aff: &Affine, warp: Option<&Warp>, x: f32, y: f32, baseline: f32) -> Point {
     let (tx, ty) = l.to_text(x, y);
+    // Only horizontal type has a lower half; the baseline is its text-space y.
+    let text_baseline = if l.vertical { ty } else { baseline };
     let (tx, ty) = match warp {
         Some(w) => {
-            let (wx, wy) = w.apply(f64::from(tx), f64::from(ty));
+            let (wx, wy) = w.apply_on_line(f64::from(tx), f64::from(ty), f64::from(text_baseline));
             (wx as f32, wy as f32)
         }
         None => (tx, ty),
@@ -604,13 +642,17 @@ pub(super) fn doc_point(l: &TextLayout, aff: &Affine, warp: Option<&Warp>, x: f3
 pub(super) fn hit_at(app: &mut PhotocraftApp, id: LayerId, x: f64, y: f64) -> (usize, usize) {
     let Some((l, aff, text)) = layout(app, id) else { return (0, 0) };
     let (tx, ty) = to_text(&aff, x, y);
-    let text_end = l.line_bounds().map_or(0.0, |bounds| f64::from(bounds[2]));
     let (tx, ty) = match deform(app, id, &l) {
         Some(warp) => match warp.unapply(f64::from(tx), f64::from(ty)) {
             // Warped type: the glyph drawn at the point is the one whose unbent place the warp takes there (#9701).
             Some((ux, uy)) => (ux as f32, uy as f32),
-            // Type on a path (or a point that is not finite): the point's place along the path is the position in the (single) line.
-            None => warp.path_text_x_near_text(f64::from(tx), f64::from(ty), text_end).map_or((tx, ty), |offset| l.to_text(offset as f32, -1.0)),
+            // Type on a path (or a point that is not finite): the point's place along the path is the position in the
+            // (single) line, or, with a lower half of a closed path (`lowerHalf`), in the line the point is on.
+            None => match warp.path_hit_near_text(f64::from(tx), f64::from(ty), &l) {
+                Some((offset, Some(line))) => return photocraft_text::hit_char_on_line(&l, &text, offset as f32, line),
+                Some((offset, None)) => l.to_text(offset as f32, -1.0),
+                None => (tx, ty),
+            },
         },
         None => (tx, ty),
     };

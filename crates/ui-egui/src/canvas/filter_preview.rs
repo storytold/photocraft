@@ -130,10 +130,14 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         (id, cmd, params)
     };
     crate::actions::authorize_panel_preview(app, id, &cmd, &params).ok()?;
+    // A dialog automation drove previews only what the policy lets it confirm: the preview reads
+    // the same files (a Displace map, a Color Lookup file) and the client can screenshot it.
+    let refused = crate::automation_preview::refusal(app, id, &cmd, &params);
     let st = app.session.documents().get(idx)?;
     let bounds = st.doc.bounds();
     // Fade previews at full size: it blends one area, like OK does, and has no proxy (#8230).
     let k = if cmd == FADE { 1 } else { direct_filter_preview_factor(app, &st.doc, &cmd, &params) };
+    let params = with_round_corner_layers(app, idx, &cmd, params);
     let request = crate::filter_dialog::FilterPreviewKey {
         doc: st.doc.id,
         revision: st.revision,
@@ -148,6 +152,14 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         tool_colors: (app.session.tools.foreground, app.session.tools.background),
         scratch: crate::scratch_reads::generation(),
     };
+    if let Some(error) = refused {
+        // Show the document without a preview, and say why once per set of values.
+        if !app.filter_preview.as_ref().is_some_and(|p| p.key == request && p.result.is_none()) {
+            app.filter_preview = Some(crate::filter_dialog::FilterPreview { key: request, result: None, pane_composite: None, fast: false, committing: false });
+            crate::notices::error(app, error);
+        }
+        return None;
+    }
     app.filter_live.begin(session_of(&request), PixelRect::new(bounds.x0, bounds.y0, bounds.x1, bounds.y1));
     let key = request.doc.0 ^ (1u64 << 61);
     // Every filter's preview computes off the UI thread in the desktop app: Gaussian Blur at
@@ -266,6 +278,21 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     let preview = app.filter_preview.as_ref()?;
     let result = preview.result.as_ref()?;
     Some((preview.key.k, key, [result.size.width, result.size.height]))
+}
+
+/// Round Corners rounds every selected shape layer drawn as a path, but the preview's session selects the active
+/// layer alone: the preview parameters carry the whole layer selection as `layers` for
+/// `preview_document_for_target`, and the command picks the path shapes from it as OK does.
+fn with_round_corner_layers(app: &PhotocraftApp, idx: usize, command: &str, mut params: serde_json::Value) -> serde_json::Value {
+    if command != "shape.roundCorners" || !params.get("layer").is_none_or(serde_json::Value::is_null) {
+        return params;
+    }
+    let Some(st) = app.session.documents().get(idx) else { return params };
+    let layers: Vec<u64> = st.selected_layers().iter().map(|id| id.0).collect();
+    if let Some(object) = params.as_object_mut() {
+        object.insert("layers".into(), serde_json::json!(layers));
+    }
+    params
 }
 
 /// Start with a detail-preserving frame only when the preview would otherwise need
