@@ -4225,6 +4225,7 @@ fn save_as_to_a_file_imports_with_its_destination() {
         item("save", "Save", Some(save_as("Google WebPShop", "C:\\out\\result.webp").with("Cpy ", D::Boolean(true)))),
         item("save", "Save", Some(save_as("JPEG", "/out/result.jpeg"))),
         item("save", "Save", Some(save_as("WebPFormat", "/out/result.webp"))),
+        item("save", "Save", Some(save_as("Pht3", "/pics/four.png"))),
         item("save", "Save", None),
         item("save", "Save", Some(desc("null").with("DocI", long(53.0)))),
     ]);
@@ -4236,6 +4237,7 @@ fn save_as_to_a_file_imports_with_its_destination() {
             ActionStep::new("file.saveACopy", json!({"path": "C:\\out\\result.webp"})),
             ActionStep::new("file.saveAs", json!({"path": "/out/result.jpeg"})),
             ActionStep::new("file.saveAs", json!({"path": "/out/result.webp"})),
+            ActionStep::new("file.saveAs", json!({"path": "/pics/four.png", "format": "psd"})),
             ActionStep::new("file.save", json!({})),
             ActionStep::new("file.save", json!({})),
         ]
@@ -4252,7 +4254,8 @@ fn save_as_that_cannot_be_mapped_stops_playback_instead_of_saving_over_the_file(
         // Save a Copy into a folder under the document's own name has no PhotoCraft step.
         item("save", "Save", Some(save_as("PNGF", "/out").with("DIDr", D::Boolean(true)).with("Cpy ", D::Boolean(true)))),
         item("save", "Save", Some(save_as("Not a format", "/out").with("DIDr", D::Boolean(true)))),
-        item("save", "Save", Some(save_as("PNGF", "/out/result.webp"))),
+        // Save a Copy to a filename of another format has no PhotoCraft step.
+        item("save", "Save", Some(save_as("PNGF", "/out/result.webp").with("Cpy ", D::Boolean(true)))),
         item("save", "Save", Some(save_as("GIFf", "/out/result.gif"))),
         item("save", "Save", Some(desc("null").with("As  ", D::Descriptor(desc("PNGF"))))),
         // A format that isn't a descriptor, with and without a destination.
@@ -4334,6 +4337,7 @@ fn save_as_into_a_folder_recorded_without_didr_imports_as_a_folder_step() {
 fn saves_round_trip_through_photoshop_events() {
     let steps = vec![
         ActionStep::new("file.saveAs", json!({"path": "/out/result.psd"})),
+        ActionStep::new("file.saveAs", json!({"path": "/out/four.png", "format": "psd"})),
         ActionStep::new("file.saveACopy", json!({"path": "/out/copy.webp"})),
         ActionStep::new("file.save", json!({})),
     ];
@@ -4346,15 +4350,22 @@ fn saves_round_trip_through_photoshop_events() {
     let first = items[0].descriptor.as_ref().unwrap();
     assert_eq!(get_obj(first, "As  ").map(|f| trimmed(&f.class_id)).as_deref(), Some("Pht3"));
     assert_eq!(first.get("In  ").and_then(path_text).as_deref(), Some("/out/result.psd"));
-    assert_eq!(get_bool(items[1].descriptor.as_ref().unwrap(), "Cpy "), Some(true));
+    let second = items[1].descriptor.as_ref().unwrap();
+    assert_eq!(get_obj(second, "As  ").map(|f| trimmed(&f.class_id)).as_deref(), Some("Pht3"));
+    assert_eq!(second.get("In  ").and_then(path_text).as_deref(), Some("/out/four.png"));
+    assert_eq!(get_bool(items[2].descriptor.as_ref().unwrap(), "Cpy "), Some(true));
     // Photoshop's own WebP class, not the plug-in's: Photoshop 2026 rejects `Google WebPShop`.
-    assert_eq!(get_obj(items[1].descriptor.as_ref().unwrap(), "As  ").map(|f| trimmed(&f.class_id)).as_deref(), Some("WebPFormat"));
+    assert_eq!(get_obj(items[2].descriptor.as_ref().unwrap(), "As  ").map(|f| trimmed(&f.class_id)).as_deref(), Some("WebPFormat"));
     assert_eq!(import(&bytes).unwrap().actions[0].steps, steps);
 
     // A Save As PhotoCraft can't express in Photoshop's terms is skipped, never exported as a
     // plain Save.
     let odd = Action::new("B", vec![ActionStep::new("file.saveAs", json!({"path": "/out/result.xcf"}))]);
     assert!(export("Saves", &[&odd], &[], false).is_err());
+    let odd_override = Action::new("C", vec![ActionStep::new("file.saveAs", json!({"path": "/out/four.png", "format": "xcf"}))]);
+    assert!(export("Saves", &[&odd_override], &[], false).is_err());
+    let odd_folder = Action::new("D", vec![ActionStep::new("file.saveAs", json!({"folder": "/out", "extension": "png", "format": "psd"}))]);
+    assert!(export("Saves", &[&odd_folder], &[], false).is_err());
 }
 
 #[test]

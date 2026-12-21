@@ -165,6 +165,10 @@ pub struct ExportSettings {
     /// The path of the document's own file, which linked smart objects that PSD/PSB embed are
     /// resolved against ([`photocraft_io::ExportOptions::document_path`]).
     pub document_path: Option<std::path::PathBuf>,
+    /// Optional path whose extension selects the encoder format when it disagrees with the
+    /// destination path passed to [`Services::save_file`] (#26062). `None` encodes by the
+    /// destination path's extension.
+    pub format_path: Option<std::path::PathBuf>,
     /// Native save cache owned by the open document; exports without one remain one-shot.
     pub pcraft_cache: Option<photocraft_io::PcraftExportCache>,
     /// Read and embed the files linked smart objects name ([`photocraft_io::ExportOptions::read_linked_files`]).
@@ -201,6 +205,7 @@ impl Default for ExportSettings {
             embed_icc: true,
             embed_metadata: true,
             document_path: None,
+            format_path: None,
             pcraft_cache: None,
             read_linked_files: true,
             layer_alpha: false,

@@ -501,23 +501,7 @@ pub fn start_save(
     save: SaveFileFn,
     automation: bool,
 ) -> Result<Option<(String, Vec<String>)>, String> {
-    start_save_typed(app, path, None, settings, copy, automation, move |doc, path, settings, ctl| {
-        save(doc, path, settings, ctl).map_err(photocraft_engine::EngineError::Other)
-    })
-    .map_err(|error| error.to_string())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn start_save_for_format(
-    app: &mut PhotocraftApp,
-    path: String,
-    format_path: &str,
-    settings: ExportSettings,
-    copy: bool,
-    save: SaveFileFn,
-    automation: bool,
-) -> Result<Option<(String, Vec<String>)>, String> {
-    start_save_typed(app, path, Some(format_path), settings, copy, automation, move |doc, path, settings, ctl| {
+    start_save_typed(app, path, settings, copy, automation, move |doc, path, settings, ctl| {
         save(doc, path, settings, ctl).map_err(photocraft_engine::EngineError::Other)
     })
     .map_err(|error| error.to_string())
@@ -530,13 +514,12 @@ pub(crate) fn start_automation_save(
     copy: bool,
     save: crate::AutomationSaveFn,
 ) -> photocraft_engine::Result<Option<(String, Vec<String>)>> {
-    start_save_typed(app, path, None, settings, copy, true, move |doc, path, settings, ctl| save(doc, path, settings, ctl))
+    start_save_typed(app, path, settings, copy, true, move |doc, path, settings, ctl| save(doc, path, settings, ctl))
 }
 
 fn start_save_typed(
     app: &mut PhotocraftApp,
     path: String,
-    memory_path: Option<&str>,
     settings: ExportSettings,
     copy: bool,
     automation: bool,
@@ -552,7 +535,8 @@ fn start_save_typed(
             message: format!("“{}” is still running on this document; wait for it to finish or cancel it (Esc)", j.label),
         });
     }
-    crate::app::ensure_memory_to_save(&st.doc, memory_path.unwrap_or(&path), &settings)
+    let memory_path = settings.format_path.as_deref().and_then(|p| p.to_str()).unwrap_or(&path);
+    crate::app::ensure_memory_to_save(&st.doc, memory_path, &settings)
         .map_err(|message| EngineError::Automation { code: AutomationErrorCode::BudgetExceeded, message })?;
     let name = crate::file_open::display_name(&path);
     // One writer per file: an older snapshot must not land after a newer one.

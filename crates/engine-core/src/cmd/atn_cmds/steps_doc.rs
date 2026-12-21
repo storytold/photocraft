@@ -56,13 +56,14 @@ fn path_extension(path: &str) -> Option<String> {
 }
 
 /// `save`: a plain Save, or a Save As (`As` format, `In` destination, `Cpy` As a Copy).
-/// A destination that is a file of the recorded format imports with its path. "Save in
-/// directory" (`DIDr`, recorded when the suggested name was kept) imports as a folder step, so
-/// playback saves each document under its own name in that folder (#5305). Photoshop CS6 writes
-/// no `DIDr` there: its `In` is the folder ending with a path separator (#17197). Anything else (a
-/// missing or unknown format, a mismatched extension, a copy into a folder) stays a kept
-/// Photoshop step, so playback stops before writing rather than saving over the played file
-/// (#7102).
+/// A destination that is a file of the recorded format imports with its path; a `file.saveAs`
+/// destination whose extension differs from `As` imports with `"format"` set to `As`'s primary
+/// extension (#26062). "Save in directory" (`DIDr`, recorded when the suggested name was kept)
+/// imports as a folder step, so playback saves each document under its own name in that folder
+/// (#5305). Photoshop CS6 writes no `DIDr` there: its `In` is the folder ending with a path
+/// separator (#17197). Anything else (a missing or unknown format, a copy with a mismatched
+/// extension, a copy into a folder) stays a kept Photoshop step, so playback stops before writing
+/// rather than saving over the played file (#7102).
 pub(super) fn save_from(d: &Descriptor) -> Mapped {
     let unsupported = Mapped::Unsupported { harmless: false };
     if d.get("As  ").is_none() && d.get("In  ").is_none() {
@@ -73,10 +74,11 @@ pub(super) fn save_from(d: &Descriptor) -> Mapped {
     let Some(format) = get_obj(d, "As  ") else { return unsupported };
     let Some(path) = d.get("In  ").and_then(path_text) else { return unsupported };
     let class = trimmed(&format.class_id);
+    let copy = get_bool(d, "Cpy ") == Some(true);
     if get_bool(d, "DIDr") == Some(true) || (d.get("DIDr").is_none() && path.ends_with(['/', '\\'])) {
         // `In` is the folder alone. Save a Copy has no folder step: it stays kept.
         let Some(ext) = SAVE_FORMATS.iter().find(|(c, _)| *c == class).and_then(|(_, exts)| exts.first()) else { return unsupported };
-        if get_bool(d, "Cpy ") == Some(true) {
+        if copy {
             return unsupported;
         }
         return step("file.saveAs", json!({"folder": path, "extension": ext}));
@@ -84,12 +86,18 @@ pub(super) fn save_from(d: &Descriptor) -> Mapped {
     let Some(ext) = path_extension(&path) else { return unsupported };
     let Some((_, exts)) = SAVE_FORMATS.iter().find(|(c, _)| *c == class) else { return unsupported };
     if !exts.contains(&ext.as_str()) {
-        return unsupported;
+        let Some(&chosen) = exts.first().filter(|_| !copy) else { return unsupported };
+        return step("file.saveAs", json!({"path": path, "format": chosen}));
     }
-    step(if get_bool(d, "Cpy ") == Some(true) { "file.saveACopy" } else { "file.saveAs" }, json!({"path": path}))
+    step(if copy { "file.saveACopy" } else { "file.saveAs" }, json!({"path": path}))
 }
 
 pub(super) fn save_to(id: &str, p: &Value) -> Option<Descriptor> {
+    let format_override = match p.get("format") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(f)) if id == "file.saveAs" && !f.is_empty() => Some(f.to_ascii_lowercase()),
+        Some(_) => return None,
+    };
     if id == "file.save" {
         return Some(desc("null"));
     }
@@ -99,11 +107,15 @@ pub(super) fn save_to(id: &str, p: &Value) -> Option<Descriptor> {
         if id != "file.saveAs" {
             return None;
         }
-        let (class, _) = SAVE_FORMATS.iter().find(|(_, exts)| exts.contains(&ext.as_str()))?;
+        let (class, exts) = SAVE_FORMATS.iter().find(|(_, exts)| exts.contains(&ext.as_str()))?;
+        if format_override.as_deref().is_some_and(|fmt| !exts.contains(&fmt)) {
+            return None;
+        }
         return Some(desc("null").with("As  ", D::Descriptor(desc(class))).with("In  ", path_value(folder)).with("DIDr", D::Boolean(true)));
     };
-    let ext = path_extension(path)?;
-    let (class, _) = SAVE_FORMATS.iter().find(|(_, exts)| exts.contains(&ext.as_str()))?;
+    let path_ext = path_extension(path)?;
+    let ext = format_override.as_deref().unwrap_or(path_ext.as_str());
+    let (class, _) = SAVE_FORMATS.iter().find(|(_, exts)| exts.contains(&ext))?;
     let d = desc("null").with("As  ", D::Descriptor(desc(class))).with("In  ", path_value(path));
     Some(if id == "file.saveACopy" { d.with("Cpy ", D::Boolean(true)) } else { d })
 }

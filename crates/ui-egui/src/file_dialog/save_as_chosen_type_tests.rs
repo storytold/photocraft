@@ -87,10 +87,14 @@ fn background_save_as_writes_chosen_layered_format_to_mismatched_filename() {
     let target = dir.path().join("four.png");
 
     let files = Arc::new(ScriptedFiles::held());
+    let host_save_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let called = host_save_called.clone();
     let services = Services {
-        save_file: Some(Arc::new(|doc, path, settings, ctl| {
+        save_file: Some(Arc::new(move |doc, path, settings, ctl| {
+            called.store(true, std::sync::atomic::Ordering::SeqCst);
             let opts = settings.io_options();
-            let exported = photocraft_io::export(doc, path, &opts).map_err(|e| e.to_string())?;
+            let encode_path = settings.format_path.as_deref().and_then(|p| p.to_str()).unwrap_or(path);
+            let exported = photocraft_io::export(doc, encode_path, &opts).map_err(|e| e.to_string())?;
             ctl.commit()?;
             photocraft_format::atomic_write(Path::new(path), &exported.bytes).map_err(|e| e.to_string())?;
             Ok(exported.warnings)
@@ -117,6 +121,7 @@ fn background_save_as_writes_chosen_layered_format_to_mismatched_filename() {
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
 
+    assert!(host_save_called.load(std::sync::atomic::Ordering::SeqCst), "host Services.save_file callback is invoked");
     let bytes = std::fs::read(&target).expect("four.png was written");
     assert!(bytes.starts_with(b"8BPS"), "background save writes chosen PSD data to four.png");
     let reopened = photocraft_io::import("four.png", &bytes).unwrap().document;
@@ -294,4 +299,41 @@ fn disk_change_replace_preserves_chosen_layered_format() {
     assert!(writes[0].1.starts_with(b"8BPS"), "Replace preserves the chosen PSD format instead of flattening to PNG");
     let reopened = photocraft_io::import("four.png", &writes[0].1).unwrap().document;
     assert_eq!(reopened.layers.len(), 2);
+}
+
+#[test]
+fn plain_save_with_mismatched_chosen_format_records_file_save_and_replays_on_active_document() {
+    let (mut app, files, written) = layered_app("/pics/four.png");
+    let ctx = app.ctx().clone();
+
+    // File > Save on a layered document bound to /pics/four.png opens the Save dialog;
+    // confirming its own path with PSD selected records a document-relative `file.save`.
+    menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+    files.answer(Picked::Saved { path: PathBuf::from("/pics/four.png"), file_type: Some(0) }).unwrap();
+    app.poll_file_dialog();
+
+    let (cmd, step) = app.session.journal.last().expect("save step recorded").clone();
+    assert_eq!(cmd, "file.save", "confirming own path stays a plain file.save");
+    assert_eq!(step.get("format").and_then(|v| v.as_str()), Some("psd"));
+    assert!(step.get("path").is_none() && step.get("folder").is_none());
+
+    // Replaying that step on another layered document in another folder updates that document's
+    // own file rather than writing into /pics.
+    written.borrow_mut().clear();
+    app.run("file.new", json!({"width": 8, "height": 8, "name": "two.png"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.session.active_mut().unwrap().path = Some("/other/two.png".into());
+    app.replay_save("file.save", &step).unwrap();
+
+    {
+        let writes = written.borrow();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].0, "/other/two.png");
+        assert!(writes[0].1.starts_with(b"8BPS"), "replayed plain save honours recorded chosen PSD format");
+    }
+
+    // Replaying a lossy format override onto a layered document is refused cleanly.
+    written.borrow_mut().clear();
+    assert!(app.replay_save("file.save", &json!({"format": "png"})).is_err());
+    assert!(written.borrow().is_empty());
 }
