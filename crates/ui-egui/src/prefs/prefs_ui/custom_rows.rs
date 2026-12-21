@@ -62,6 +62,7 @@ const RAW_RESOLUTION: &str = "rawDefaults.resolution";
 const RAW_RESOLUTION_UNIT: &str = "rawDefaults.resolutionUnit";
 const RAW_COLOR_SPACE: &str = "rawDefaults.colorSpace";
 pub(super) const SPRING_TIMING: &str = "tools.springLoadedTimingMs";
+pub(super) const GAMUT_OPACITY: &str = "transparencyAndGamut.gamutWarningOpacity";
 const RAW_SHARPEN_FOR: &str = "rawDefaults.sharpenFor";
 const RAW_SHARPEN_AMOUNT: &str = "rawDefaults.sharpenAmount";
 const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
@@ -77,6 +78,9 @@ const HOVER_PANEL: &str = "guidesGridAndSlices.hoverPanelColor";
 pub(super) const GRID_COLORS: &str = "transparencyAndGamut.gridColors";
 const GRID_CUSTOM_LIGHT: &str = "transparencyAndGamut.customLight";
 const GRID_CUSTOM_DARK: &str = "transparencyAndGamut.customDark";
+/// Interface › Canvas Color, and the colour its Custom entry applies.
+pub(super) const CANVAS_COLOR: &str = "interface.canvasColor";
+pub(super) const CANVAS_CUSTOM: &str = "interface.canvasCustomColor";
 /// The page agents' settings live on, drawn whole by [`craft::automation::ui::agents::AgentsPage`].
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const AGENTS_PAGE: &str = "integrations";
@@ -178,6 +182,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             APPEARANCE_MODE => self.appearance_row(ui, draft),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
             SPRING_TIMING => spring_timing_row(ui, draft),
+            GAMUT_OPACITY => gamut_warning_opacity_row(ui, draft),
             RECENT_FONTS => recent_fonts_row(ui, draft),
             RAW_COLOR_SPACE => raw_color_space_row(ui, draft),
             RAW_SHARPEN_FOR => raw_sharpen_for_row(ui, draft),
@@ -196,6 +201,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
                 units_rulers_number_row(ui, draft, SCREEN_RESOLUTION, tl!("Screen resolution"), prefs::UnitsAndRulers::default().screen_resolution)
             }
             HOVER_LINE => hover_line_row(ui, draft, &self.pending_color),
+            CANVAS_COLOR => canvas_color_row(ui, draft, &self.pending_color),
             HOVER_WIDTH => hover_width_row(ui, draft, self.lang),
             HOVER_PANEL => hover_panel_row(ui, draft),
             GRID_COLORS => grid_colors_row(ui, draft),
@@ -471,6 +477,49 @@ fn spring_timing_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
             }
         });
     });
+}
+
+/// Keeps only ASCII digits (and a leading minus sign so negative entries trigger the range alert
+/// instead of silently turning positive). Entries with no digits return `None` so the field
+/// restores its previous value without an alert.
+fn parse_gamut_opacity(text: &str) -> Option<f64> {
+    let trimmed = text.trim();
+    let negative = trimmed.starts_with(['-', '\u{2212}']);
+    let digits: String = trimmed.chars().filter(char::is_ascii_digit).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let signed = if negative { format!("-{digits}") } else { digits };
+    match signed.parse::<f64>() {
+        Ok(value) if value.is_finite() => Some(value),
+        // Digit strings too long for f64 are still out-of-range numbers, not non-numeric text.
+        Ok(_) => Some(if negative { -1.0 } else { f64::from(u32::MAX) }),
+        Err(_) => None,
+    }
+}
+
+/// Transparency & Gamut › Gamut warning opacity: a `1..=100` integer with a popup slider and a
+/// modal Preferences range alert when a typed entry falls outside `1..=100`.
+fn gamut_warning_opacity_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let Some((lo, hi)) = prefs::range(GAMUT_OPACITY) else { return };
+    let stored: u32 = draft.get(GAMUT_OPACITY).unwrap_or_else(|| prefs::TransparencyAndGamut::default().gamut_warning_opacity);
+    let env = Env::of(ui);
+    let codec = NumberCodec::new(env.units().reader(None), 0).parse_with(parse_gamut_opacity);
+    let label = Word::keyed("setting.transparencyAndGamut.gamutWarningOpacity", "Gamut warning opacity");
+    let shown =
+        NumberField::new(label, Bind::given(Some(f64::from(stored)))).range(lo..=hi).step(1.0).codec(codec).whole_only(true).popup_slider(lo..=hi).show(ui);
+    if let Some(next) = shown.edit.events.landed().copied().flatten() {
+        let next = next.round().clamp(lo, hi) as u32;
+        if next != stored {
+            draft.set(GAMUT_OPACITY, &next);
+        }
+    }
+    if shown.out_of_range.is_some() {
+        let (low, high) = (env.units().number_ungrouped(lo, 0..=0), env.units().number_ungrouped(hi, 0..=0));
+        let message = env.words::<TextWords>().range_integer.fill(&[("low", low.as_str()), ("high", high.as_str())]);
+        let title = env.words::<PreferencesWords>().title.as_str().to_owned().into();
+        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title, message, ..Default::default() }));
+    }
 }
 
 /// Leave the reference application's "Preferences" alert for a whole number typed past `lo` … `hi` (#25960): "An
@@ -778,6 +827,33 @@ fn hover_line_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<
             if let Some(request) = request {
                 *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request);
             }
+        }
+    });
+}
+
+/// The Canvas Color dropdown's colour entries, in order (#25946).
+const CANVAS_COLORS: [(&str, &str); 6] =
+    [("default", "Default"), ("black", "Black"), ("darkGray", "Dark Gray"), ("mediumGray", "Medium Gray"), ("lightGray", "Light Gray"), ("custom", "Custom")];
+
+/// Interface › Canvas Color (#25946): the colour entries, a separator and Select Custom Color…, which opens the
+/// window's Color Picker at the remembered custom colour. Its OK sets Custom with the picked colour (`dialogs::take`);
+/// Custom applies the remembered colour without opening the picker.
+fn canvas_color_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Option<ColorRequest>>) {
+    let current: String = draft.get(CANVAS_COLOR).unwrap_or_default();
+    let selected = CANVAS_COLORS.iter().find(|(value, _)| *value == current).map(|(value, _)| *value);
+    let mut entries: Vec<Entry<Option<&'static str>>> = CANVAS_COLORS.iter().map(|(value, label)| Entry::new(Some(*value), tl!(label))).collect();
+    entries.push(Entry::separator());
+    entries.push(Entry::new(None, tl!("Select Custom Color…")));
+    Row::new().show(ui, |ui, _| {
+        match Select::new(tl!("Canvas Color"), Bind::given(selected), &entries).id_salt(CANVAS_COLOR).show(ui).events.committed().cloned() {
+            Some(Some(value)) => draft.set(CANVAS_COLOR, &value),
+            Some(None) => {
+                let hex: String = draft.get(CANVAS_CUSTOM).unwrap_or_default();
+                let [r, g, b] = prefs::parse_hex(&hex).unwrap_or([0x60, 0x90, 0xc0]);
+                let request = ColorRequest::new(CANVAS_CUSTOM, craft::theme::Srgba::from(craft::theme::Rgba::rgb(r, g, b))).title(tl!("Custom Canvas Color"));
+                *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request);
+            }
+            None => {}
         }
     });
 }
@@ -1566,3 +1642,7 @@ mod type_page_labels_tests;
 #[cfg(test)]
 #[path = "performance_range_alert_tests.rs"]
 mod performance_range_alert_tests;
+
+#[cfg(test)]
+#[path = "select_custom_canvas_color_tests.rs"]
+mod select_custom_canvas_color_tests;
