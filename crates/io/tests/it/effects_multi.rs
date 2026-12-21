@@ -128,7 +128,7 @@ fn a_cleared_style_does_not_come_back_from_the_legacy_effects_block() {
 }
 
 /// CodeRabbit on #23858: a legacy `lrFX` that can't be decoded gave the layer no effects, so an
-/// unchanged save keeps it as it was.
+/// unchanged save keeps its payload with only required four-byte layer-block alignment padding.
 #[test]
 fn an_undecodable_legacy_effects_block_survives_an_unchanged_save() {
     let mut d = Document::with_background("t", Size::new(32, 24), ColorMode::Rgb, SampleType::U8, Color::WHITE);
@@ -139,7 +139,11 @@ fn an_undecodable_legacy_effects_block_survives_an_unchanged_save() {
     d.layers.push(l);
     let back = roundtrip(&d);
     let kept = back.layers[1].psd_blocks.iter().find(|(k, _)| k == b"lrFX").map(|(_, b)| b.to_vec());
-    assert_eq!(kept, Some(garbage), "the block is written back unchanged");
+    let expected = [garbage.as_slice(), &[0, 0]].concat();
+    assert_eq!(kept, Some(expected.clone()), "only the required four-byte layer-block alignment is added");
+    let back = roundtrip(&back);
+    let kept_again = back.layers[1].psd_blocks.iter().find(|(k, _)| k == b"lrFX").map(|(_, b)| b.to_vec());
+    assert_eq!(kept_again, Some(expected), "alignment padding does not accumulate on later saves");
     assert!(back.layers[1].effects.items.is_empty());
 }
 
@@ -169,6 +173,13 @@ fn a_legacy_effects_block_beside_an_undecodable_lfx2_survives_an_unchanged_save(
     l.effects.psd_raw = Some(std::sync::Arc::new(vec![0, 0]));
     l.psd_blocks.push((*b"lrFX", std::sync::Arc::new(legacy_drop_shadow())));
     d.layers.push(l);
-    let back = roundtrip(&d);
+    let mut back = roundtrip(&d);
     assert!(back.layers[1].psd_blocks.iter().any(|(k, b)| k == b"lrFX" && b.starts_with(&legacy_drop_shadow())), "the lrFX is written back");
+    assert!(back.layers[1].effects.items.is_empty());
+    assert!(back.layers[1].effects.psd_raw.is_some());
+
+    back.layers[1].effects.items.push(stroke(3.0, StrokePosition::Outside, FxPaint::Color(Color::BLACK), 1.0));
+    let edited = roundtrip(&back);
+    assert!(matches!(edited.layers[1].effects.items.as_slice(), [Effect::Stroke(s)] if s.size == 3.0));
+    assert!(!edited.layers[1].psd_blocks.iter().any(|(k, _)| k == b"lrFX"), "the new style supersedes the legacy block");
 }

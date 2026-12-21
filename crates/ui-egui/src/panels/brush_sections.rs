@@ -273,7 +273,7 @@ impl Pane<'_> {
         }
     }
 
-    /// Whether a Pencil pressure toggle has taken over the Control row `id`.
+    /// Whether a Pencil or Brush pressure toggle has taken over the Control row `id`.
     fn pressure_override(&self, id: &str) -> bool {
         match id {
             "brush-size-ctl" => self.pressure_size,
@@ -610,6 +610,11 @@ fn library_tile(p: &photocraft_doc::Pattern) -> paint::tile::GrayTile {
     })
 }
 
+/// Whether the options bar pressure toggles take over the Control rows of `tool` (#17767, #25342).
+pub(super) fn pressure_toggles_shown(tool: Tool) -> bool {
+    matches!(tool, Tool::Pencil | Tool::Brush)
+}
+
 /// Controls for section `i` (see [`crate::brush_panel::SECTIONS`]; the panel sends any other index back to 0).
 /// The tip grids read the preset library from `app`; the active `tool` determines which Transfer controls apply.
 /// Reports the name of a preset whose tip was picked in the Brush Tip Shape grid and the history key of the pass's
@@ -619,8 +624,8 @@ pub(crate) fn section_body(app: &mut PhotocraftApp, ui: &mut Ui, b: &mut BrushSe
     let mut pane = Pane {
         app,
         out: SectionOut::default(),
-        pressure_size: tool == Tool::Pencil && b.pressure_size,
-        pressure_opacity: tool == Tool::Pencil && b.pressure_opacity,
+        pressure_size: pressure_toggles_shown(tool) && b.pressure_size,
+        pressure_opacity: pressure_toggles_shown(tool) && b.pressure_opacity,
     };
     match i {
         0 => pane.tip_shape(ui, b, &defaults),
@@ -645,6 +650,10 @@ mod brush_pose_pressure_range_tests;
 #[cfg(test)]
 #[path = "brush_control_pressure_lock_tests.rs"]
 mod brush_control_pressure_lock_tests;
+
+#[cfg(test)]
+#[path = "brush_pressure_toggles_brush_tests.rs"]
+mod brush_pressure_toggles_brush_tests;
 
 #[cfg(test)]
 #[path = "brush_sections_sampled_hardness_tests.rs"]
