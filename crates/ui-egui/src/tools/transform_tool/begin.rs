@@ -512,6 +512,21 @@ fn mark_made(app: &mut PhotocraftApp, made: MadeLayer) {
     }
 }
 
+/// Does a box over the layers `ids` move a visible smart object with smart filters that render?
+fn rendered_filters_among(doc: &Document, ids: &[LayerId]) -> bool {
+    ids.iter().any(|&id| doc.layer(id).is_some_and(|l| l.visible && matches!(&l.content, LayerContent::Smart(sm) if has_rendered_smart_filters(sm))))
+}
+
+/// The box Free Transform opens over the layers `ids`, which the Move tool's controls show too.
+/// Several frame them whole, not the part inside the selection (#25373); one left (a group selected
+/// with its child) keeps its own frame. Empty when the selection holds none of their pixels, unless
+/// a smart object's filters render: its pixels can be more than its frame shows.
+pub(crate) fn several_box(doc: &Document, ids: &[LayerId]) -> photocraft_geom::Rect {
+    use photocraft_engine::transform_cmds as tc;
+    let own = tc::transform_frame_of(doc, ids);
+    if ids.len() < 2 || (own.is_empty() && !rendered_filters_among(doc, ids)) { own } else { tc::whole_frame_of(doc, ids) }
+}
+
 /// Free Transform of the selected layers `ids` together (#6501): the box frames them all, and the
 /// preview moves their composite, drawn over the layers they cover. `active` stays the session's
 /// `layer`, so picking another layer still applies the box. The selected pixels of each pixel
@@ -529,17 +544,12 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
         }
         return Err(LOCKED.into());
     }
-    // Several layers: the box frames them whole, not the part inside the selection (#25373). One
-    // left (a group selected with its child) keeps its own frame, as the Move tool's controls do.
-    let b = if ids.len() > 1 { tc::whole_frame_of(&doc, &ids) } else { tc::transform_frame_of(&doc, &ids) };
+    let b = several_box(&doc, &ids);
     let path = app.session.active().and_then(|state| state.path.clone());
     let authorize = super::preview_authorization(app);
-    let filtered =
-        ids.iter().any(|&id| doc.layer(id).is_some_and(|l| l.visible && matches!(&l.content, LayerContent::Smart(sm) if has_rendered_smart_filters(sm))));
+    let filtered = rendered_filters_among(&doc, &ids);
     let top = *ids.last().ok_or("no layer")?;
-    // A selection that holds none of the layers' pixels leaves nothing to move, though the box would
-    // frame the layers whole: refused, as before #25373.
-    if (b.is_empty() || (ids.len() > 1 && tc::transform_frame_of(&doc, &ids).is_empty())) && !filtered {
+    if b.is_empty() && !filtered {
         return Err("Could not transform: the layers are empty".into());
     }
     let session = app.ui.alloc_id();

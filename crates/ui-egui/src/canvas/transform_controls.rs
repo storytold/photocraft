@@ -129,37 +129,48 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
         return None;
     }
     // The box Free Transform opens on them: a lone point type layer's text box, else the
-    // content's frames joined (#20036). Several layers frame them whole, which a selection does not clip (#25373).
-    // A selection holding none of their pixels shows no box, as `begin` refuses it.
-    let b = if ids.len() > 1 {
-        if photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids).is_empty() {
-            return None;
-        }
-        photocraft_engine::transform_cmds::whole_frame_of(&st.doc, &ids)
-    } else {
-        photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids)
+    // content's frames joined (#20036), several layers' whole (#25373).
+    let b = match dropped_box(app, st, &ids) {
+        Some(b) => return (!b.is_empty()).then(|| kurbo_rect(b)),
+        None => crate::transform_tool::several_box(&st.doc, &ids),
     };
     if b.is_empty() {
         return None;
     }
     // Floating selected pixels are framed by their outline, as their ants are (#7538), not by the
-    // selection they were cut with. Over several selected or linked layers, `begin` drops the piece
-    // and opens on the whole layers, so the frame is those layers with the piece where it lands.
+    // selection they were cut with.
+    let alone = matches!(layers.as_slice(), [l] if photocraft_engine::float_cmds::floating(st).is_some_and(|f| f.layer == l.id));
+    let b = app.session.active_index().filter(|_| alone).and_then(|idx| floating_outline(app, idx)).map_or(b, |o| o.content_bounds());
     let (dx, dy) = crate::move_ui::floating_offset(app).unwrap_or((0, 0));
-    let piece = app.session.active_index().and_then(|idx| floating_outline(app, idx)).map(|o| o.content_bounds().translate(dx, dy));
-    let b = if ids.len() > 1 {
-        piece.map_or(b, |p| b.union(&p))
-    } else if let (Some(p), [l]) = (piece, layers.as_slice())
-        && photocraft_engine::float_cmds::floating(st).is_some_and(|f| f.layer == l.id)
-    {
-        p
-    } else {
-        b.translate(dx, dy)
-    };
+    let b = b.translate(dx, dy);
     if b.is_empty() {
         return None;
     }
-    Some(kurbo::Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)))
+    Some(kurbo_rect(b))
+}
+
+fn kurbo_rect(b: photocraft_geom::Rect) -> kurbo::Rect {
+    kurbo::Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1))
+}
+
+/// The box over several layers `ids` while a piece floats: `begin` drops the piece first, so it is
+/// the dropped document's. `None` when nothing floats or one layer stays alone. Placing the piece
+/// costs its pixels and the controls ask every frame, so the answer is kept for the piece, its
+/// offset and the layers.
+fn dropped_box(app: &PhotocraftApp, st: &photocraft_engine::DocState, ids: &[photocraft_doc::LayerId]) -> Option<photocraft_geom::Rect> {
+    type Memo = (std::sync::Weak<photocraft_engine::float_cmds::CutParts>, u64, (i32, i32), Vec<photocraft_doc::LayerId>, photocraft_geom::Rect);
+    let f = photocraft_engine::float_cmds::floating(st).filter(|_| ids.len() > 1)?;
+    let offset = crate::move_ui::floating_offset(app)?;
+    let parts = std::sync::Arc::downgrade(&f.parts);
+    let key = egui::Id::unique("transform controls box over a floating piece");
+    let kept = app.ctx().data(|d| d.get_temp::<Memo>(key));
+    if let Some((_, _, _, _, b)) = kept.filter(|(p, revision, at, of, _)| p.ptr_eq(&parts) && *revision == st.revision && *at == offset && of == ids) {
+        return Some(b);
+    }
+    let extra = (offset.0.saturating_sub(f.offset.0), offset.1.saturating_sub(f.offset.1));
+    let b = crate::transform_tool::several_box(&photocraft_engine::float_cmds::dropped(st, extra)?, ids);
+    app.ctx().data_mut(|d| d.insert_temp::<Memo>(key, (parts, st.revision, offset, ids.to_vec(), b)));
+    Some(b)
 }
 
 /// What the Move tool's controls last read of a smart object's box, and the document state, layer and

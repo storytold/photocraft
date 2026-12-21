@@ -137,3 +137,52 @@ fn a_selection_missing_every_layer_opens_no_box() {
     crate::tools::transform_tool::preview::finish_preview(&mut app, &ctx, true);
     assert!(app.ui.transform.is_none(), "Free Transform opens no box");
 }
+
+/// All of layer A floats away from A's left edge: the drop leaves nothing there, so neither the
+/// controls nor the box keep the edge it left.
+#[test]
+fn a_whole_layer_floating_off_its_edge_moves_the_link_groups_box() {
+    let mut app = linked([100, 100, 200, 200]);
+    app.session.execute("select.float", json!({"dx": 300, "dy": 0})).unwrap();
+    let (shown, opened) = controls_then_box(&mut app);
+    assert!(shown[0] > 100.0, "A's old left edge is gone: {shown:?}");
+    assert_eq!(shown, opened);
+    // Floated on, the controls follow the piece's new place.
+    let mut app = linked([100, 100, 200, 200]);
+    app.session.execute("select.float", json!({"dx": 300, "dy": 0})).unwrap();
+    crate::canvas::transform_controls_frame(&app).unwrap();
+    app.session.execute("select.float", json!({"dx": -350, "dy": 0})).unwrap();
+    let (shown, opened) = controls_then_box(&mut app);
+    assert_eq!(shown, opened);
+}
+
+/// A selection that misses every layer still opens a box when a smart object's filters render, even
+/// with no pixels of its own to frame: the controls show the same box.
+#[test]
+fn a_filtered_smart_object_keeps_the_controls_and_the_box_alike() {
+    let mut app = document(&[1]);
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let format = app.session.active().unwrap().doc.pixel_format();
+    app.session
+        .edit("filter", |doc, l| {
+            let photocraft_doc::LayerContent::Smart(smart) = &mut doc.layer_mut(l.unwrap()).unwrap().content else { panic!("a smart object") };
+            smart.cache = Some(photocraft_raster::Surface::new(format));
+            smart.smart_filters.push(photocraft_doc::SmartFilter {
+                command: "filter.stylize.solarize".into(),
+                params: json!({}),
+                blend: photocraft_color::BlendMode::Normal,
+                opacity: 1.0,
+                visible: true,
+            });
+            Ok(())
+        })
+        .unwrap();
+    let st = app.session.active().unwrap();
+    let a = st.doc.layers.iter().map(|l| l.id).rfind(|&id| Some(id) != st.active_layer).unwrap();
+    app.session.execute("layer.select", json!({"layer": a.0, "mode": "add"})).unwrap();
+    app.session.execute("select.rect", json!({"x": 350, "y": 100, "width": 100, "height": 100})).unwrap();
+    app.ui.tool = crate::state::Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    let (shown, opened) = controls_then_box(&mut app);
+    assert_eq!(shown, opened);
+}
