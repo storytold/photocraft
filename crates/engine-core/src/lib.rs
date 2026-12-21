@@ -22,6 +22,7 @@ mod crop_fill;
 mod damage;
 pub mod display_color;
 pub mod doc_path;
+pub mod filter_layer;
 pub mod filters;
 pub mod filters_ext;
 mod group_options;
@@ -115,6 +116,7 @@ pub use cmd::frame_cmds;
 pub use cmd::fx_view_cmds;
 pub use cmd::fx_visibility_cmds;
 pub use cmd::gallery_cmds;
+pub use cmd::generative_cmds;
 pub use cmd::gradient_fill_cmds;
 pub use cmd::group_view_cmds;
 pub use cmd::history_cmds;
@@ -241,6 +243,9 @@ pub struct Session {
     /// more than once). Calling `DocState::set_active_layer` directly bypasses it.
     active_layer_changes: u64,
     pub tools: ToolState,
+    /// Typed, one-shot destination brush for the desktop's deferred tool-preset preflight. This
+    /// keeps loaded tile resources out of JSON command parameters.
+    pub(crate) staged_tool_preset_brush_base: Option<(String, photocraft_paint::BrushSettings)>,
     /// Log of executed commands (for action recording and debugging).
     pub journal: Vec<(String, Value)>,
     /// Text layer changed by the last journal entry, for folding Type tool keystrokes.
@@ -400,7 +405,13 @@ mod group_layers_starts_open_tests;
 #[cfg(test)]
 mod group_modes_gray_lab16_tests;
 #[cfg(test)]
+mod group_modes_rgb32_lab8_tests;
+#[cfg(test)]
 mod locked_group_child_message_tests;
+#[cfg(test)]
+mod new_group_name_counter_tests;
+#[cfg(test)]
+mod new_group_open_group_tests;
 #[cfg(test)]
 mod new_layer_name_counter_tests;
 #[cfg(test)]

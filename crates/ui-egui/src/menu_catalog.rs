@@ -17,6 +17,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["File"], "Save", Some("Cmd+S"), "file.save"),
     (&["File"], "Save As…", Some("Cmd+Shift+S"), "file.saveAs"),
     (&["File"], "Save a Copy…", Some("Cmd+Alt+S"), "file.saveACopy"),
+    (&["File"], "Save All", None, "file.saveAll"),
     (&["File"], "Revert", Some("F12"), "file.revert"),
     (&["File"], "---", None, "---"),
     (&["File", "Export"], "Quick Export as PNG", None, "file.export.quickExportAsPng"),
@@ -156,6 +157,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Edit"], "Keyboard Shortcuts…", Some("Cmd+Alt+Shift+K"), "edit.keyboardShortcuts"),
     (&["Edit"], "Menus…", Some("Cmd+Alt+Shift+M"), "edit.menus"),
     (&["Edit"], "Toolbar…", None, "edit.toolbar"),
+    (&["Edit"], "Customize Save Dialog File Formats…", None, photocraft_engine::prefs::save_formats::COMMAND),
     (&["Edit"], "---", None, "---"),
     (&["Edit", "Preferences"], "General…", Some("Cmd+K"), "edit.preferences.general"),
     (&["Edit", "Preferences"], "---", None, "---"),
@@ -178,7 +180,6 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Edit", "Preferences"], "Enhanced Controls…", None, "edit.preferences.enhancedControls"),
     (&["Edit", "Preferences"], "---", None, "---"),
     (&["Edit", "Preferences"], "RAW Defaults…", None, "edit.preferences.rawDefaults"),
-    (&["Edit"], "Customize Save Dialog File Formats…", None, photocraft_engine::prefs::save_formats::COMMAND),
     (&["Image", "Mode"], "Bitmap", None, "image.mode.bitmap"),
     (&["Image", "Mode"], "Grayscale", None, "image.mode.grayscale"),
     (&["Image", "Mode"], "Duotone", None, "image.mode.duotone"),
@@ -335,6 +336,28 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer", "New Adjustment Layer"], "Posterize…", None, "layer.newAdjustmentLayer.posterize"),
     (&["Layer", "New Adjustment Layer"], "Threshold…", None, "layer.newAdjustmentLayer.threshold"),
     (&["Layer", "New Adjustment Layer"], "Gradient Map…", None, "layer.newAdjustmentLayer.gradientMap"),
+    (&["Layer", "New Filter Layer", "Blur"], "Blur Layer", None, "layer.newFilterLayer.blur.blur"),
+    (&["Layer", "New Filter Layer", "Blur"], "Blur More Layer", None, "layer.newFilterLayer.blur.blurMore"),
+    (&["Layer", "New Filter Layer", "Blur"], "Gaussian Blur Layer…", None, "layer.newFilterLayer.blur.gaussianBlur"),
+    (&["Layer", "New Filter Layer", "Blur"], "Box Blur Layer…", None, "layer.newFilterLayer.blur.boxBlur"),
+    (&["Layer", "New Filter Layer", "Blur"], "Motion Blur Layer…", None, "layer.newFilterLayer.blur.motionBlur"),
+    (&["Layer", "New Filter Layer", "Blur"], "Surface Blur Layer…", None, "layer.newFilterLayer.blur.surfaceBlur"),
+    (&["Layer", "New Filter Layer", "Sharpen"], "Sharpen Layer", None, "layer.newFilterLayer.sharpen.sharpen"),
+    (&["Layer", "New Filter Layer", "Sharpen"], "Sharpen More Layer", None, "layer.newFilterLayer.sharpen.sharpenMore"),
+    (&["Layer", "New Filter Layer", "Sharpen"], "Sharpen Edges Layer", None, "layer.newFilterLayer.sharpen.sharpenEdges"),
+    (&["Layer", "New Filter Layer", "Sharpen"], "Unsharp Mask Layer…", None, "layer.newFilterLayer.sharpen.unsharpMask"),
+    (&["Layer", "New Filter Layer", "Sharpen"], "Smart Sharpen Layer…", None, "layer.newFilterLayer.sharpen.smartSharpen"),
+    (&["Layer", "New Filter Layer", "Noise"], "Add Noise Layer…", None, "layer.newFilterLayer.noise.addNoise"),
+    (&["Layer", "New Filter Layer", "Noise"], "Despeckle Layer", None, "layer.newFilterLayer.noise.despeckle"),
+    (&["Layer", "New Filter Layer", "Noise"], "Median Layer…", None, "layer.newFilterLayer.noise.median"),
+    (&["Layer", "New Filter Layer", "Noise"], "Dust & Scratches Layer…", None, "layer.newFilterLayer.noise.dustAndScratches"),
+    (&["Layer", "New Filter Layer", "Pixelate"], "Mosaic Layer…", None, "layer.newFilterLayer.pixelate.mosaic"),
+    (&["Layer", "New Filter Layer", "Stylize"], "Emboss Layer…", None, "layer.newFilterLayer.stylize.emboss"),
+    (&["Layer", "New Filter Layer", "Stylize"], "Find Edges Layer", None, "layer.newFilterLayer.stylize.findEdges"),
+    (&["Layer", "New Filter Layer", "Stylize"], "Solarize Layer", None, "layer.newFilterLayer.stylize.solarize"),
+    (&["Layer", "New Filter Layer", "Other"], "High Pass Layer…", None, "layer.newFilterLayer.other.highPass"),
+    (&["Layer", "New Filter Layer", "Other"], "Minimum Layer…", None, "layer.newFilterLayer.other.minimum"),
+    (&["Layer", "New Filter Layer", "Other"], "Maximum Layer…", None, "layer.newFilterLayer.other.maximum"),
     // The reference application's Harmonize (#19634), named in our own words (standards/naming.md).
     (&["Layer"], "AI Blend into Scene", None, "layer.blendIntoScene"),
     (&["Layer"], "Layer Content Options…", None, "layer.layerContentOptions"),
@@ -439,6 +462,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer", "Combine Shapes"], "Subtract Front Shape", None, "layer.combineShapes.subtractFrontShape"),
     (&["Layer", "Combine Shapes"], "Unite Shapes at Overlap", None, "layer.combineShapes.intersectShapeAreas"),
     (&["Layer", "Combine Shapes"], "Subtract Shapes at Overlap", None, "layer.combineShapes.excludeOverlappingShapes"),
+    (&["Layer"], "Round Corners…", None, "shape.roundCorners"),
     (&["Layer"], "---", None, "---"),
     (&["Layer", "Align"], "Top Edges", None, "layer.align.topEdges"),
     (&["Layer", "Align"], "Vertical Centers", None, "layer.align.verticalCenters"),
@@ -874,3 +898,7 @@ mod type_menu_groups_tests;
 #[cfg(test)]
 #[path = "menu_catalog/convert_to_frame_entry_tests.rs"]
 mod convert_to_frame_entry_tests;
+
+#[cfg(test)]
+#[path = "menu_catalog/customize_save_formats_position_tests.rs"]
+mod customize_save_formats_position_tests;

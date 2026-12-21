@@ -55,7 +55,7 @@ fn engine_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReq
     Some(match req.method.as_str() {
         "ui.context.choose" => context_choose(app, ctx, &req.params),
         "engine.execute" | "ui.menu.invoke" => execute_command(app, ctx, req),
-        "engine.commands" => Reply::from_result(engine_commands(app)),
+        "engine.commands" => Reply::from_result(engine_commands(app, &req.params)),
         // Background jobs (#210): running ones with progress, then the last few that ended.
         "jobs.list" => Reply::from_result(app.session.execute("jobs.list", json!({})).map_err(|e| e.to_string())),
         "jobs.cancel" => jobs_cancel(app, &req.params),
@@ -69,7 +69,16 @@ fn engine_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReq
     })
 }
 
-fn engine_commands(app: &mut PhotocraftApp) -> std::result::Result<Value, String> {
+/// `engine.commands {filter?}`: the command list, only the rows matching `filter` when one is given, as headless `serve` (#26174).
+fn engine_commands(app: &mut PhotocraftApp, p: &Value) -> std::result::Result<Value, String> {
+    let mut commands = shell_commands(app)?;
+    if let (Some(filter), Some(rows)) = (str_param(p, "filter"), commands.as_array_mut()) {
+        rows.retain(|row| photocraft_engine::commands::list_entry_matches(row, filter));
+    }
+    Ok(commands)
+}
+
+fn shell_commands(app: &mut PhotocraftApp) -> std::result::Result<Value, String> {
     let mut commands = app.run("command.list", json!({}))?;
     // Free Transform opens an editor session, so its current availability comes from the shell.
     let Some(&(id, label, menu, shortcut)) = crate::menus::UI_COMMANDS.iter().find(|command| command.0 == "edit.freeTransform") else {
@@ -193,9 +202,35 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
             "ok": false, "error": "command is unavailable while a modal dialog is open", "errorCode": "command_disabled", "reason": reason,
         }));
     }
+    // A bare click on a row `ui.menu.list` reports greyed does nothing in the menu, so it refuses here with the reason
+    // instead of opening a dialog whose OK can only fail (#26187). A request with params is a call for that command and
+    // goes on to its own checks, and with no document open the command's own no-document reply stands.
+    if req.method == "ui.menu.invoke"
+        && params.as_object().is_none_or(serde_json::Map::is_empty)
+        && app.session.active().is_some()
+        && crate::menu_catalog::CATALOG.iter().any(|item| item.3 == id)
+        && !crate::menus::is_enabled(app, id)
+    {
+        let reason = crate::enable_rules::refusal(app, id, &Value::Null).unwrap_or_else(|| crate::shortcut_dispatch::disabled_reason(app, id));
+        return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: reason });
+    }
     // A Snap To row the menu greys, or any of them while the submenu is greyed with no document open, refuses a
     // control-channel click before it changes a saved flag: the menu's own availability check (#19605).
     if req.method == "ui.menu.invoke" && id.starts_with("view.snapTo.") && (app.session.active().is_none() || !crate::menus::is_enabled(app, id)) {
+        return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: format!("{id} is not available now") });
+    }
+    // A Type › OpenType row the menu greys because the run's face does not offer its feature for the run's script
+    // and language refuses a control-channel click too, as the menus and shortcuts do (#18314). Only a click bound
+    // to the selection, which the menu's state describes: a request that names its `layer`, `layers` or `range` is a
+    // formatting request for that target and, like `engine.execute`, goes to the engine (a JSON null names nothing, as
+    // the engine reads it). An unregistered id takes the unknown-command path.
+    let targeted = ["layer", "layers", "range"].iter().any(|key| params.get(key).is_some_and(|value| !value.is_null()));
+    if req.method == "ui.menu.invoke"
+        && id.starts_with("type.openType.")
+        && !targeted
+        && photocraft_engine::commands::find(id).is_some()
+        && !crate::menus::is_enabled(app, id)
+    {
         return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: format!("{id} is not available now") });
     }
     if req.method == "ui.menu.invoke" && id == "view.zoomOut" && crate::menus::zoom_out_at_minimum(app) {
@@ -454,8 +489,8 @@ impl UiSet {
         // The filter applies first and deselects the layers it hides: a `filterMaskTarget` it would leave
         // without its smart object refuses the whole request (#13157).
         if panels.filter_mask_target == Some(true)
-            && let Some(filter) = &tools.layer_filter
-            && !crate::layer_filter_ui::keeps_active(app, filter)
+            && let Some((filter, off)) = &tools.layer_filter
+            && !crate::layer_filter_ui::keeps_active(app, filter, *off)
         {
             return Err("filterMaskTarget needs the active smart object, which layerFilter hides".into());
         }
@@ -481,8 +516,8 @@ impl UiSet {
         self.tools.select_frame_target(app)?;
         // Then the layer filter, whose deselection an automation policy can refuse: a refusal puts the filter back
         // and refuses the request before any other field changes (#10877).
-        if let Some(filter) = self.tools.layer_filter.take() {
-            crate::layer_filter_ui::apply(app, filter)?;
+        if let Some((filter, off)) = self.tools.layer_filter.take() {
+            crate::layer_filter_ui::set(app, filter, off)?;
         }
         if !self.workspace.is_empty() {
             crate::panel_docking::apply(app, std::mem::take(&mut self.workspace))?;
@@ -529,7 +564,8 @@ struct ToolSet {
     rotate_all_windows: Option<bool>,
     object_show_all_objects: Option<bool>,
     tile_grid: Option<bool>,
-    layer_filter: Option<craft::layers::ui::filter::LayerFilter>,
+    /// The filter and whether its switch is off (#18186).
+    layer_filter: Option<(craft::layers::ui::filter::LayerFilter, bool)>,
     pen_mode: Option<craft::draw::ui::shape::VectorMode>,
     pen_path_op: Option<String>,
     marquee_style: Option<String>,
@@ -567,7 +603,9 @@ impl ToolSet {
             // The active document's filter (#10877): without a document there is none to set.
             layer_filter: match p.get("layerFilter") {
                 Some(_) if app.session.active().is_none() => return Err("layerFilter needs an open document".into()),
-                Some(v) => Some(crate::layer_filter_ui::patched(&app.ui.layer_filter, v)?),
+                Some(v) => {
+                    Some((crate::layer_filter_ui::patched(&app.ui.layer_filter, v)?, crate::layer_filter_ui::switch_patched(app.ui.layer_filter_off, v)?))
+                }
                 None => None,
             },
             pen_mode: pen_mode_param(p)?,
@@ -1238,6 +1276,7 @@ impl BrushSet {
         }
         if let Some(v) = self.brushes_view {
             app.ui.brushes_panel.view = v;
+            crate::brush_panel::brushes::persist_view(app);
         }
         self.apply_picker(app);
         if let Some(size) = self.size {
@@ -1459,16 +1498,42 @@ fn input_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::RequestPaste);
         return Some(ok(json!({"text": true, "pending": true})));
     }
+    let alt_tap = if req.method == "ui.key" { alt_tap(&req.params) } else { None };
+    let params = match alt_tap {
+        Some(Ok(params)) => params,
+        Some(Err(error)) => return Some(err(error)),
+        None => req.params.clone(),
+    };
     let view = crate::canvas::document_display::active_view(app);
     let map = move |_page: usize, at: egui::Pos2| view.as_ref().map(|view| view.to_screen(Point::new(f64::from(at.x), f64::from(at.y))));
     let host = WindowHost::of(ctx);
-    let queued = craft::automation::synthetic::input_method(&req.method, &req.params, &host, egui::ViewportId::ROOT, &map)?;
+    let queued = craft::automation::synthetic::input_method(&req.method, &params, &host, egui::ViewportId::ROOT, &map)?;
     Some(match queued {
         Ok(()) => {
             app.input_queued_for = Some(app.input_target());
             Reply::AfterInput
         }
         Err(e) => err(e),
+    })
+}
+
+/// `ui.key {key: "AltLeft"}` (or `AltRight`): the documented lone Alt tap, which puts the keyboard on the in-window menu
+/// bar (#26189). Synthetic keys name no modifier key, so the tap goes in as F10, which the bar takes the same way. Only a
+/// bare tap: Alt held with another key is that key's `alt` flag. `None` for any other key.
+fn alt_tap(params: &Value) -> Option<Result<Value, String>> {
+    let key = params.get("key").and_then(Value::as_str)?;
+    if !(key.eq_ignore_ascii_case("AltLeft") || key.eq_ignore_ascii_case("AltRight")) {
+        return None;
+    }
+    let bare = params.as_object().is_some_and(|fields| {
+        fields
+            .iter()
+            .all(|(name, value)| name == "key" || value.is_null() || *value == json!(false) || value.as_object().is_some_and(serde_json::Map::is_empty))
+    });
+    Some(if bare {
+        Ok(json!({"key": "F10"}))
+    } else {
+        Err(format!("`{key}` is a lone Alt tap and takes no other field; to hold Alt with a key or click, set `alt: true` on it"))
     })
 }
 
@@ -1752,6 +1817,11 @@ fn app_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReques
             None => control_error(EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message: "missing `path`".into() }),
         },
         "app.save" => app_save(app, p),
+        // The agent settings the window applies now, saved or not: `mcp` checks them against its roots (#26173).
+        "agents.settings" => match serde_json::to_value(&app.session.prefs().integrations.agents) {
+            Ok(settings) => ok(settings),
+            Err(e) => control_error(EngineError::Other(format!("agent settings: {e}"))),
+        },
         "app.quit" => {
             app.allow_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

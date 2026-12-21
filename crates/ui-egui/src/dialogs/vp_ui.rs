@@ -32,6 +32,7 @@ use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::dialogs::shared_picture::fresh_revision;
 use crate::distort_ui::surface_image;
 
 #[cfg(test)]
@@ -51,14 +52,14 @@ struct Picture {
 
 impl SharedPicture {
     fn new(image: ColorImage) -> Self {
-        SharedPicture { inner: Mutex::new(Picture { image, revision: 0, changed: None }) }
+        SharedPicture { inner: Mutex::new(Picture { image, revision: fresh_revision(), changed: None }) }
     }
 
     /// Swaps the whole picture; a reader then reads everything.
     fn replace(&self, image: ColorImage) {
         let mut p = locked(&self.inner);
         p.image = image;
-        p.revision += 1;
+        p.revision = fresh_revision();
         p.changed = None;
     }
 
@@ -71,7 +72,7 @@ impl SharedPicture {
             Some((from, r)) => (from, PixelRect::new(r.x0.min(area.x0), r.y0.min(area.y0), r.x1.max(area.x1), r.y1.max(area.y1))),
             None => (p.revision, area),
         });
-        p.revision += 1;
+        p.revision = fresh_revision();
     }
 }
 

@@ -19,3 +19,20 @@ The catalog cleanup removes 136 dormant rows for branded composer labels, PDF pr
 ## PDF Presentation
 
 File › Automate › PDF Presentation (command `file.automate.pdfPresentation`) merges image files, PDFs and open documents into one multi-page PDF. The name is descriptive — a presentation of pages as a PDF — and matches the parity menu catalog's existing entries for the same menu (Batch, Contact Sheet II, Photomerge); the reference application retired this menu item in favour of its bridge application, so the catalog entry restores a legacy parity row rather than tracking a current one.
+
+## Outline Fill (paint.outlineFill)
+
+The tool that fills or strokes a freehand, Alt-click, rectangle or ellipse outline, instead of selecting it, is the **Outline Fill Tool**. It sits in the Paint Bucket's group (key G).
+
+Check of 2026-12-05 (standards/naming.md rule 4):
+
+- *Owners' lists and web search:* no software trademark found for "Outline Fill". The phrase appears elsewhere only as an ordinary description, for example of a digitizing method in embroidery software.
+- *Registers, 2026-12-08:* no mark named "Outline Fill" in any class. USPTO Trademark Search (`CM:"outline fill"`): no results. EUIPO TMview ("outline fill"): four figurative marks whose descriptions mention an outline and a fill; none is named Outline Fill. WIPO Global Brand Database (brand name "outline fill"): the closest matches are marks named "Outline" in unrelated classes.
+
+This is a naming record, not a legal determination.
+
+## Filter layers
+
+A filter that stands in the layer stack on its own, applied to the layers beneath it, is a **filter
+layer** (Layer › New Filter Layer, `docs/filter-layers.md`). The name describes the feature in
+plain words and uses no other product's name for it.

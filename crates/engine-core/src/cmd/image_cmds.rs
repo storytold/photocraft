@@ -8,7 +8,7 @@ use photocraft_algo::resample::{
     Resample, crop_surface, largest_resize_rect, resize_image_layer_in_canvas, resize_surface_in_canvas, scaled_rect, translate_surface,
 };
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{Adjustment, Document, Effect, Effects, FxPaint, Layer, LayerContent, LayerId, Size};
+use photocraft_doc::{Adjustment, Document, Effect, Effects, Fill, FxPaint, Layer, LayerContent, LayerId, Size};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
@@ -21,9 +21,18 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
 
+/// 16 and 32 Bits/Channel: the reference application greys both for an Indexed Color document.
+fn bit_depth_enabled(s: &Session) -> std::result::Result<(), String> {
+    has_doc(s)?;
+    if s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed) {
+        return Err("not available in Indexed Color mode".into());
+    }
+    Ok(())
+}
+
 /// Applies `f` to every pixel surface of a layer tree: content (raster or
 /// cached text/shape/smart pixels), fill caches, stored video frames (current and original),
-/// and (if `masks`) masks.
+/// a generative layer's variations, and (if `masks`) masks.
 pub(crate) fn for_each_surface(layers: &mut [Layer], masks: bool, f: &mut dyn FnMut(&mut Surface, bool)) {
     for l in layers {
         if masks && let Some(m) = &mut l.mask {
@@ -37,6 +46,12 @@ pub(crate) fn for_each_surface(layers: &mut [Layer], masks: bool, f: &mut dyn Fn
         if let Some(v) = &mut l.video {
             for frame in v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()) {
                 f(frame, false);
+            }
+        }
+        // Likewise a generative layer's variations: picking another one shows it (#17243).
+        if let Some(g) = &mut l.generative {
+            for v in &mut std::sync::Arc::make_mut(g).variations {
+                f(v, false);
             }
         }
         match &mut l.content {
@@ -254,6 +269,43 @@ fn scale_pattern(scale: &mut f32, k: f32, clamp: bool) {
     }
 }
 
+/// Scale the tile period (within the pattern scale range) and move the pixel-space phase of a
+/// pattern `fill`. Returns the unclamped scaled period, or `None` for other fills.
+fn scale_pattern_fill(fill: &mut Fill, sx: f64, sy: f64, k: f32) -> Option<f32> {
+    let Fill::Pattern { scale, phase, .. } = fill else { return None };
+    let resized_scale = *scale * k;
+    scale_pattern(scale, k, true);
+    *phase = ((f64::from(phase.0) * sx) as f32, (f64::from(phase.1) * sy) as f32);
+    Some(resized_scale)
+}
+
+/// A Pattern Fill is document content. Scale its editable tile period even when Scale Styles
+/// is off, and move the pixel-space phase with the image. Keep a matching imported cache when
+/// the new scalar pattern scale describes the resized pixels; otherwise draw from the model.
+fn resize_pattern_fill(layer: &mut Layer, sx: f64, sy: f64, k: f32, proportional: bool) {
+    // Shape fills and strokes are redrawn from their vector data after the resize.
+    if let LayerContent::Shape(sh) = &mut layer.content {
+        if let Some(fill) = &mut sh.fill {
+            scale_pattern_fill(fill, sx, sy, k);
+        }
+        if let Some(stroke) = &mut sh.stroke {
+            scale_pattern_fill(&mut stroke.paint, sx, sy, k);
+        }
+        return;
+    }
+    let LayerContent::Fill(fill) = &mut layer.content else { return };
+    let cache_matches = layer.fill_cache.as_ref().is_some_and(|cache| cache.fill == *fill);
+    let Some(resized_scale) = scale_pattern_fill(fill, sx, sy, k) else { return };
+    let Fill::Pattern { scale, .. } = fill else { return };
+    if proportional && *scale == resized_scale && cache_matches {
+        if let Some(cache) = &mut layer.fill_cache {
+            cache.fill = fill.clone();
+        }
+    } else {
+        layer.fill_cache = None;
+    }
+}
+
 /// Image Size's resampling methods; `None` changes the resolution only.
 #[derive(Clone, Copy)]
 enum Method {
@@ -304,9 +356,10 @@ fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
     let (ow, oh) = (d.doc.size.width, d.doc.size.height);
     let resample = parse_resample(p.get("resample").and_then(Value::as_str).unwrap_or("bicubic"));
     // An Indexed Color document holds only its colour table's colours, and a save quantises to
-    // them: interpolation showed blends that the saved file didn't have (#6019).
+    // them: interpolation showed blends that the saved file didn't have (#6019). A Bitmap
+    // document likewise holds only black and white (#14791).
     let resample = match resample {
-        Method::Filter(_) | Method::Automatic if d.doc.mode == ColorMode::Indexed => Method::Filter(Resample::Nearest),
+        Method::Filter(_) | Method::Automatic if matches!(d.doc.mode, ColorMode::Indexed | ColorMode::Bitmap) => Method::Filter(Resample::Nearest),
         m => m,
     };
     let mut pw = p.get("width").and_then(Value::as_f64);
@@ -370,6 +423,9 @@ fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
         s.set_sampler_map(photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
     }
     s.edit("Image Size", |doc, _| {
+        // Image Size clears the active Ruler Tool line for both resampled and resolution-only
+        // changes, while keeping the measurement scale and logged rows (#16545).
+        doc.measurement.ruler = None;
         if let Some(r) = dpi {
             // Type keeps its pixel size; resampling below then scales it with the pixels.
             crate::canvas_geom::set_resolution(doc, r as f32);
@@ -446,8 +502,11 @@ fn resample_doc_with_styles(doc: &mut Document, cmd: &str, nw: u32, nh: u32, fil
         };
     });
     let k = ((sx + sy) / 2.0) as f32;
+    // Each side rounds by up to half a pixel, so the factors may differ by that much per side.
+    let proportional = (sx - sy).abs() <= 0.5 / f64::from(ow.max(1)) + 0.5 / f64::from(oh.max(1));
     for_each_layer(&mut doc.layers, &mut |l| {
         l.psd_rect = None;
+        resize_pattern_fill(l, sx, sy, k, proportional);
         crate::smart_cmds::mockup::scale_calibration(l, canvas, sx, sy);
         if scale_styles {
             scale_effects(&mut l.effects, k);
@@ -493,6 +552,11 @@ fn check_hidden_resample_budget(cmd: &str, doc: &mut Document, sx: f64, sy: f64,
         clipped.extend(l.fill_cache.as_ref().map(|fc| std::ptr::from_ref(&fc.surface)));
         if let Some(v) = &l.video {
             clipped.extend(v.frames.iter().chain(v.original_frames.iter().flatten()).map(std::ptr::from_ref));
+        }
+        // Detached here, as `for_each_surface` detaches them below, so the addresses recorded
+        // are the ones visited there (#17243).
+        if let Some(g) = &mut l.generative {
+            clipped.extend(std::sync::Arc::make_mut(g).variations.iter().map(std::ptr::from_ref));
         }
         if let LayerContent::Raster(s) = &l.content {
             clipped.insert(std::ptr::from_ref(s));
@@ -627,6 +691,12 @@ fn delete_cropped_pixels(layers: &mut [Layer], r: Rect) {
                 *frame = crop_surface(frame, r);
             }
         }
+        // A generative layer's variations are its pixels too (#17243).
+        if let Some(g) = &mut l.generative {
+            for v in &mut std::sync::Arc::make_mut(g).variations {
+                *v = crop_surface(v, r);
+            }
+        }
         if let LayerContent::Raster(s) = &mut l.content {
             *s = crop_surface(s, r);
         }
@@ -675,23 +745,40 @@ pub(crate) fn crop_doc(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bo
     // A Background cannot hold transparent pixels: like an opaque Canvas Size extension, the area
     // an extending Crop adds is filled with the extension (background) colour.
     let bitmap = doc.mode == ColorMode::Bitmap;
-    if extends
-        && let Some(bg) = doc.background_mut()
-        && let LayerContent::Raster(surf) = &mut bg.content
-    {
+    if extends && let Some(bg) = doc.background_mut() {
         let old = old_canvas.translate(dx, dy);
-        let mut px = photocraft_raster::from_rgba(&surf.format(), [extension[0], extension[1], extension[2], 1.0]);
-        // A Bitmap image holds only black and white: the colour's grey is thresholded at 50 % (#17679).
-        if bitmap && let Some(grey) = px.first_mut() {
-            *grey = if *grey < 0.5 { 0.0 } else { 1.0 };
+        for surf in background_surfaces(bg) {
+            let mut px = photocraft_raster::from_rgba(&surf.format(), [extension[0], extension[1], extension[2], 1.0]);
+            // A Bitmap image holds only black and white: the colour's grey is thresholded at 50 % (#17679).
+            if bitmap && let Some(grey) = px.first_mut() {
+                *grey = if *grey < 0.5 { 0.0 } else { 1.0 };
+            }
+            fill_background_extension(surf, Rect::from_xywh(0, 0, r.width(), r.height()), old, &px);
         }
-        fill_background_extension(surf, Rect::from_xywh(0, 0, r.width(), r.height()), old, &px);
     }
     if extends {
         drop_fill_caches(&mut doc.layers);
+        // An extending crop needs a fresh render to expose shape geometry beyond the old canvas.
+        crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
+    } else {
+        // Keep imported coverage, but clip the cache to the new canvas like a fresh shape render.
+        crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::CropShapes);
     }
-    crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
     Ok(())
+}
+
+/// The Background's pixels and, when it is a generative layer, every variation (#17243): what
+/// a change to the Background's own pixels (an extension, a cut to the canvas) reaches, so that
+/// picking another variation doesn't undo it.
+pub fn background_surfaces(bg: &mut Layer) -> Vec<&mut Surface> {
+    let mut out: Vec<&mut Surface> = match &mut bg.generative {
+        Some(g) => std::sync::Arc::make_mut(g).variations.iter_mut().collect(),
+        None => Vec::new(),
+    };
+    if let LayerContent::Raster(surf) = &mut bg.content {
+        out.push(surf);
+    }
+    out
 }
 
 /// Fills the area an extension adds to the Background's `canvas` (all of it outside the `old`
@@ -804,10 +891,6 @@ fn extension_color(s: &Session, p: &Value) -> [f32; 4] {
         // The reference application's Gray: 128,128,128 (#14543). A 32-bit document holds linear
         // light, so there it is grey 128 decoded as `change_depth` decodes it (0.2159).
         "gray" => {
-            // An Indexed document was not measured (#14543) and keeps today's background colour.
-            if s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed) {
-                return s.tools.background;
-            }
             let v = 128.0 / 255.0;
             let v = match s.active().map(|d| (d.doc.mode, d.doc.depth)) {
                 Some((mode @ (ColorMode::Rgb | ColorMode::Grayscale), SampleType::F32)) => {
@@ -890,9 +973,10 @@ fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
             && doc.mode != ColorMode::Indexed
             && doc.artboards().is_empty()
             && let Some(bg) = doc.background_mut()
-            && let LayerContent::Raster(surf) = &mut bg.content
         {
-            *surf = crop_surface(surf, canvas);
+            for surf in background_surfaces(bg) {
+                *surf = crop_surface(surf, canvas);
+            }
         }
         // A Background cannot contain transparent pixels. When a transparent
         // extension adds canvas area, make it a normal paintable layer first.
@@ -906,10 +990,11 @@ fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
         // The locked Background layer is extended with the extension colour.
         if ext[3] > 0.0
             && let Some(bg) = doc.background_mut()
-            && let LayerContent::Raster(surf) = &mut bg.content
         {
-            let px = photocraft_raster::from_rgba(&surf.format(), ext);
-            fill_background_extension(surf, canvas, old, &px);
+            for surf in background_surfaces(bg) {
+                let px = photocraft_raster::from_rgba(&surf.format(), ext);
+                fill_background_extension(surf, canvas, old, &px);
+            }
         }
         Ok(())
     })?;
@@ -1501,7 +1586,8 @@ fn convert_depth(s: &mut Session, depth: SampleType, p: &Value) -> Result<Value>
         // History::record clears redo even when an edit closure leaves the document unchanged.
         return Ok(Value::Null);
     }
-    s.edit("Bit Depth", |doc, active| {
+    // Named after the menu item, e.g. "16 Bits/Channel", as the reference application does.
+    s.edit(&format!("{} Bits/Channel", depth.bits()), |doc, active| {
         if depth == SampleType::F32 && has_rgb8_vibrance(doc) {
             if mode_change_flatten(p, "image.mode.bits32")? {
                 crate::color_cmds::flatten_for_conversion(doc, active, "image.mode.bits32")?;
@@ -1793,13 +1879,13 @@ pub fn specs() -> Vec<CommandSpec> {
             |s, p| convert_mode(s, ColorMode::Lab, p)
         ),
         spec!("image.mode.bits8", "8 Bits/Channel", ["Image", "Mode"], "{}", has_doc, |s, p| convert_depth(s, SampleType::U8, p)),
-        spec!("image.mode.bits16", "16 Bits/Channel", ["Image", "Mode"], "{}", has_doc, |s, p| convert_depth(s, SampleType::U16, p)),
+        spec!("image.mode.bits16", "16 Bits/Channel", ["Image", "Mode"], "{}", bit_depth_enabled, |s, p| convert_depth(s, SampleType::U16, p)),
         spec!(
             "image.mode.bits32",
             "32 Bits/Channel",
             ["Image", "Mode"],
             r##"{"flatten":bool=false (flatten before converting RGB 8-bit documents with a Vibrance layer)}"##,
-            has_doc,
+            bit_depth_enabled,
             |s, p| convert_depth(s, SampleType::F32, p)
         ),
         spec!("image.duplicate", "Duplicate…", ["Image"], r##"{"name":text,"mergedOnly":bool=false}"##, has_doc, duplicate_with_source),
@@ -1809,6 +1895,10 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "image_cmds/duplicate_selection_tests.rs"]
 mod duplicate_selection_tests;
+
+#[cfg(test)]
+#[path = "mode_indexed_bit_depth_tests.rs"]
+mod mode_indexed_bit_depth_tests;
 
 #[cfg(test)]
 #[path = "mode_change_vibrance_layer_tests.rs"]
@@ -1856,6 +1946,10 @@ mod crop_indexed_palette_tests;
 #[cfg(test)]
 #[path = "crop_bitmap_turn_tests.rs"]
 mod crop_bitmap_turn_tests;
+
+#[cfg(test)]
+#[path = "crop_imported_shape_cache_tests.rs"]
+mod crop_imported_shape_cache_tests;
 
 #[cfg(test)]
 #[path = "image_size_layer_edge_tests.rs"]

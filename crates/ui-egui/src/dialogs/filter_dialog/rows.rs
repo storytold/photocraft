@@ -23,14 +23,12 @@ use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Swatch;
 use craft::ui::contract::{Bind, Entry, Outcome as _, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{DialogId, StackDialog as _};
-use craft::ui::display::Text;
 use craft::ui::layout_components::Row;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamKind};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::requests::EyedropperRequest;
-use craft::ui::style::TypeRole;
 use photocraft_engine::installed_profiles::InstalledProfile;
 use serde_json::{Value, json};
 
@@ -260,6 +258,21 @@ fn is_installed_id(id: &str) -> bool {
     lower.ends_with(".icc") || lower.ends_with(".icm") || id.contains('/') || id.contains('\\')
 }
 
+/// `p` with a separator line between its built-in profiles and the installed ones after them (#9851), so a long menu
+/// shows where the installed group starts. A menu without installed profiles, or one of `cmd` that lists none
+/// ([`installed_filter`]), stays as it is.
+pub(super) fn separate_installed(cmd: &str, p: Param) -> Param {
+    let ParamKind::Choice { options, .. } = &p.kind else { return p };
+    if installed_filter(cmd, &p.key).is_none() {
+        return p;
+    }
+    let built_in = options.iter().take_while(|(id, _)| !is_installed_id(id)).count();
+    if built_in == 0 || built_in == options.len() {
+        return p;
+    }
+    p.separated_at(built_in)
+}
+
 /// Rebuilds the installed-profile entries of `params` (listed at open). Safe to call again: the
 /// previous paths are dropped first, so a profile imported while the dialog is open appears on the next frame.
 pub(super) fn refresh_installed(command: &str, params: &mut [Param]) {
@@ -272,6 +285,7 @@ pub(super) fn refresh_installed(command: &str, params: &mut [Param]) {
         if let ParamKind::Choice { options, .. } = &mut p.kind {
             options.retain(|(id, _)| !is_installed_id(id));
             options.extend(choices.into_iter().map(|(path, description)| (path, Label::from(description))));
+            *p = separate_installed(command, p.clone());
         }
     }
 }
@@ -395,24 +409,29 @@ fn set_lut_field(fields: &mut DialogFields, key: &str, value: Value) -> Result<(
 ///
 /// The picker is a `Param::custom` row and the spec's `lut` choice row is dropped, so none of those keys is ever
 /// remembered: an OK with a built-in look or a LUT file leaves the next opening at "no LUT", as the reference
-/// application does (#14422). The rows that are remembered, Dither and Interpolation, come back as OK'd.
+/// application does (#14422). Dither is remembered; hidden Interpolation always opens at its schema default so stale
+/// remembered choices cannot silently change a fresh ordinary dialog. Explicit script and recorded-step values still
+/// reach the command.
 ///
 /// The dialog shows the 3D LUT File row, Dither and Preview, as the reference application's does (#14420):
 /// Interpolation, Data, Data Encoding, File Name and Lut Format are rows that are never shown, so their values, a
-/// recorded step's and a script's included, still reach the command. Interpolation is remembered between openings
-/// although its row is hidden, as it was before. A script's value for Interpolation, Data Encoding or Lut Format
+/// recorded step's and a script's included, still reach the command. Interpolation is not remembered between ordinary
+/// dialog openings. A script's value for Interpolation, Data Encoding or Lut Format
 /// must be one of the choices the command takes, as it was when those rows were shown.
 fn color_lookup(app: &PhotocraftApp, params: &mut Vec<Param>) {
     let at = params.iter().position(|p| p.key == "lut").unwrap_or(params.len());
     params.retain(|p| !matches!(p.key.as_str(), "lut" | "file"));
     for p in params.iter_mut().filter(|p| matches!(p.key.as_str(), "interpolation" | "data" | "dataEncoding" | "fileName" | "lutFormat")) {
         p.shown = false;
+        if p.key == "interpolation" {
+            *p = p.clone().not_remembered();
+        }
     }
     let folder = Some(app.session.prefs().file_handling.lut_folder.clone()).filter(|f| !f.is_empty()).map(PathBuf::from);
     // PLAN: `craft::cms` needs the umbrella's `cms` feature in crates/ui-egui/Cargo.toml (as `panels/adjust_ui.rs`).
     // The folder is read from the preferences here: `__lutFolder` cannot be a `DialogFields` key.
     let row = Param::custom("lut", Label::from(tl!("3D LUT File")), move |ui, fields, _| {
-        let mut picker = LutPicker::new(Bind::given(lut_choice(fields)));
+        let mut picker = LutPicker::new(Bind::given(lut_choice(fields))).load_prompt();
         if let Some(folder) = &folder {
             picker = picker.folder(folder.clone());
         }
@@ -496,17 +515,42 @@ fn layer_ref(fields: &DialogFields) -> Option<i64> {
 
 /// Replace Color (#4143): the "From" colour starts as the foreground and is sampled from the image with the
 /// canvas droppers; the Result swatch shows the colour after the shift.
+///
+/// The rows stand as in the reference application (#26058): the droppers, Localized Color Clusters under them and
+/// the Color swatch to their right; Fuzziness and Range; Hue, Saturation and Lightness with the Result swatch to
+/// their right. The buttons and Preview stand in a column beside the rows (`filter_dialog::layout_of`).
 fn replace_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
     let fg = app.session.tools.foreground;
     retype(params, "color", |_| ParamKind::color(Some([fg[0], fg[1], fg[2]])));
+    // Each run starts from the current foreground with no replacement applied.
+    for key in ["color", "hue", "saturation", "lightness"] {
+        if let Some(p) = row(params, key) {
+            *p = p.clone().not_remembered();
+        }
+    }
     // Range only applies with Localized Color Clusters on, as in Photoshop.
     if let Some(range) = row(params, "range") {
         *range = range.clone().enabled_when("localized", true);
     }
-    let at = params.iter().position(|p| p.key == "color").map_or(params.len(), |i| i + 1);
-    params.insert(at, droppers_row());
+    // The Color swatch moves after Localized Color Clusters and stands beside it.
+    if let Some(at) = params.iter().position(|p| p.key == "color") {
+        let color = params.remove(at).beside_previous();
+        let after = params.iter().position(|p| p.key == "localized").map_or(at, |i| i + 1);
+        params.insert(after.min(params.len()), color);
+    }
+    let first = params.iter().position(|p| p.key == "localized").unwrap_or(0);
+    params.insert(first, droppers_row());
+    // Hue, Saturation and Lightness, and the Result swatch beside all three: two untitled sections side by side.
+    if let Some(hue) = params.iter().position(|p| p.key == "hue") {
+        params.insert(hue, Param::section_end(SHIFT_SECTION));
+    }
+    params.push(Param::section_end(RESULT_SECTION).beside());
     params.push(result_row());
 }
+
+/// The untitled sections of Replace Color's bottom block: the Hue, Saturation and Lightness rows, and the Result swatch.
+const SHIFT_SECTION: &str = "section:replaceColorShift";
+const RESULT_SECTION: &str = "section:replaceColorResult";
 
 /// The three droppers (#6280), as Photoshop's: Eyedropper, Add to Sample and Subtract from Sample. Clicking
 /// the armed one puts it away. The dialog opens with the first armed (#6279), and Reset arms it again.
@@ -570,16 +614,13 @@ fn result_row() -> Param {
         apply_picked_result(fields);
         let rgb = result_color(fields);
         let color = Srgba::from_rgb_array(rgb);
-        let row = Row::new().show(ui, |ui, _| {
-            let swatch = Swatch::new(Label::from(tl!("Result")), Mixed::Same(color)).picker(RESULT_PICKED).id_salt("result").show(ui);
-            Text::new(color.to_hex()).role(TypeRole::Mono).show(ui);
-            swatch.pick_color.is_some()
-        });
+        // The swatch alone, as in the reference application: no hexadecimal text beside it (#26058).
+        let swatch = Swatch::new(Label::from(tl!("Result")), Mixed::Same(color)).picker(RESULT_PICKED).id_salt("result").show(ui);
         // The row writes nothing itself: the picker opens on the shown Result and answers into `resultPicked`.
-        if row.inner == Some(true) {
+        if swatch.pick_color.is_some() {
             cx.pick_color(RESULT_PICKED, color);
         }
-        row.output
+        swatch.response
     })
 }
 
@@ -627,20 +668,39 @@ pub(crate) fn replace_color_sample(app: &mut PhotocraftApp, id: DialogId, at: [f
     };
     let Some(rgb) = crate::canvas::composite_color(app, at[0], at[1]) else { return true };
     let Some(size) = app.session.active().map(|st| [st.doc.size.width, st.doc.size.height]) else { return true };
-    // A first Add to Sample, before any sample, starts from the clicked colour too: one point matches through
-    // `color`, and Color Range's matcher starts its range there as well.
     let effective = tool.with_mods(mods);
-    let sets_color = effective == SampleTool::Sample || (effective == SampleTool::Add && samples.add.is_empty());
     // Where it was picked: Localized Color Clusters match the colour near this point (#4457); added and
     // subtracted samples go to `points` / `subtractPoints` in click order.
     samples.pick(at, size, tool, mods);
+    // Plain Eyedropper and the first Add to Sample show the clicked colour; further Add to Sample clicks
+    // show the centre of the Lab bounding box spanning all added samples (#26056). Subtract keeps the
+    // existing swatch.
+    let swatch = match effective {
+        SampleTool::Sample => Some(rgb),
+        SampleTool::Add if samples.add.len() <= 1 => Some(rgb),
+        SampleTool::Add => {
+            let labs: Vec<[f32; 3]> =
+                samples.add.iter().filter_map(|p| crate::canvas::composite_color(app, p[0], p[1])).map(photocraft_color::convert::srgb_to_lab).collect();
+            let centre = photocraft_algo::selection::LabRange::spanning(&labs)
+                .map(|r| if r.lo == r.hi { rgb } else { photocraft_color::convert::lab_to_srgb([0, 1, 2].map(|k| 0.5 * (r.lo[k] + r.hi[k]))) });
+            Some(centre.unwrap_or(rgb))
+        }
+        _ => None,
+    };
     let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return true };
     // PLAN: the sheet names `set_json_field`; these keys have no row, which `set_json_field` refuses, so the typed `set_field` (dl.K70) writes them.
     dialog.set_field("points", FieldValue::Json(json!(samples.add)));
     dialog.set_field("subtractPoints", FieldValue::Json(json!(samples.subtract)));
     dialog.set_field("order", FieldValue::Json(json!(samples.order)));
-    if sets_color {
-        dialog.answer_eyedropper("color", Srgba::from_rgb_array(rgb));
+    if let Some(swatch) = swatch {
+        dialog.answer_eyedropper("color", Srgba::from_rgb_array(swatch));
+    }
+    // The plain eyedropper also changes the foreground, independently of OK or Cancel.
+    // The first Add sets the dialog swatch too, but never changes the foreground.
+    if effective == SampleTool::Sample
+        && let Err(err) = app.run("tools.setColors", json!({"foreground": rgb}))
+    {
+        crate::notices::error(app, err);
     }
     true
 }
@@ -684,3 +744,7 @@ fn radial_blur(params: &mut Vec<Param>) {
     let centre = Param::new("center", Label::from(tl!("Center")), ParamKind::point([50.0, 50.0])).visible_when("method", "zoom");
     params.insert(at.min(params.len()), centre);
 }
+
+#[cfg(test)]
+#[path = "replace_color_swatch_tests.rs"]
+mod replace_color_swatch_tests;

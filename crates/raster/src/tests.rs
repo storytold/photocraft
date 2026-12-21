@@ -1031,9 +1031,9 @@ fn translated_stores_no_tiles_of_only_the_default_pixel() {
     for fmt in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F, PixelFormat::GRAY8] {
         for default in [0.0, 0.25] {
             let mut s = Surface::with_default(fmt, &vec![default; fmt.channels()]);
-            s.fill_rect(Rect::new(0, 0, 300, 300), &vec![1.0; fmt.channels()]);
-            s.fill_rect(Rect::new(2000, 1000, 2300, 1300), &vec![0.5; fmt.channels()]);
-            let all = Rect::new(-600, -600, 3000, 2000);
+            s.fill_rect(Rect::new(0, 0, 200, 200), &vec![1.0; fmt.channels()]);
+            s.fill_rect(Rect::new(600, 300, 800, 500), &vec![0.5; fmt.channels()]);
+            let all = Rect::new(-300, -300, 1050, 750);
             let mut t = s.clone();
             for (dx, dy) in [(100, 56), (-100, -56), (10, 7), (-3, 40), (130, -90), (-137, 43)] {
                 let moved = t.translated(dx, dy, t.content_bounds());

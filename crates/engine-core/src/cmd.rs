@@ -40,6 +40,8 @@ pub mod atn_cmds;
 pub mod automate_cmds;
 pub mod background_cmds;
 #[cfg(test)]
+mod black_white_refusals_tests;
+#[cfg(test)]
 mod brightness_contrast_refusals_tests;
 pub mod brush_preset_cmds;
 pub mod channel_cmds;
@@ -76,6 +78,7 @@ pub mod frame_cmds;
 pub mod fx_view_cmds;
 pub mod fx_visibility_cmds;
 pub mod gallery_cmds;
+pub mod generative_cmds;
 pub mod gradient_fill_cmds;
 #[cfg(test)]
 mod gradient_fill_convert_empty_tests;
@@ -131,6 +134,8 @@ mod ops;
 mod params;
 pub mod pattern_cmds;
 pub mod pattern_fill_cmds;
+#[cfg(test)]
+mod pattern_fill_name_counter_tests;
 pub mod pdf_presentation_cmds;
 pub mod perspective_crop_cmds;
 #[cfg(test)]

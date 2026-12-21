@@ -87,6 +87,8 @@ pub fn rasterize_pages(
             background: [255, 255, 255, 255],
             color_replacement: None,
             max_coverage: None,
+            // Keep the page's own anti-aliased edges, as the importer does.
+            hard_edges: false,
         };
         let rendered = render_page(page, &cache, &options, ctl).map_err(|error| render_error(page_number, dpi, error))?;
         if rendered.diagnostics.image_decode_failed {

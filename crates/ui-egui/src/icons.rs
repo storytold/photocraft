@@ -100,6 +100,17 @@ mod tests {
         assert!(!ink(12, 9), "the loop is open inside");
     }
 
+    /// `step_icon` builds its ids in match arms, which the literal scan below does not see: one step name per arm.
+    #[test]
+    fn every_history_step_icon_resolves() {
+        register();
+        for step in ["Brush Tool", "Patch Selection", "Opacity Change", "New Layer", "Rectangular Marquee", "Patch Tool", "Paint Bucket Fill", "Open", "Curves"]
+        {
+            let icon = crate::panels::history::step_icon(step);
+            assert!(has_icon(&icon), "{step}: {}", icon.name());
+        }
+    }
+
     fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).expect("source dir reads").flatten() {
             let path = entry.path();
@@ -118,7 +129,8 @@ mod tests {
         register();
         let form = concat!("IconId", "::new(\"");
         let mut files = Vec::new();
-        sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+        sources(&std::path::Path::new(&manifest_dir).join("src"), &mut files);
         let (mut seen, mut unknown) = (0, Vec::new());
         for file in files.iter().filter(|file| !file.ends_with("icons.rs")) {
             let text = std::fs::read_to_string(file).expect("source reads");
