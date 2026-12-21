@@ -154,6 +154,13 @@ fn apply_during(app: &mut PhotocraftApp, mut actions: Vec<Action<String>>, dragg
         actions.push(width);
     }
     let (next, closed) = planned(app, &actions)?;
+    // Window › Agent opens only with the AI-MCP flag, by whichever route would bring it into the layout (its menu
+    // item, `window.toggle.agent`, `window.panel.activate`, `ui.dock`, a group, a move); one already there may still
+    // move or close.
+    let agent = crate::agent_panel::PANEL.to_owned();
+    if next.layout().place(&agent).is_some() && app.ui.docking.layout().place(&agent).is_none() && !crate::agent_panel::offered(app) {
+        return Err(crate::agent_panel::NOT_OFFERED.to_owned());
+    }
     // The dock may still be drawing the previous layout while it collects the open action.
     if let Some(panel) = reveal.filter(|panel| next.layout().opens_in_flyout(panel)) {
         app.ui.flyout = Some(panel);
@@ -1261,6 +1268,21 @@ fn newer(docking: &Value) -> bool {
 pub(crate) fn load(app: &mut PhotocraftApp, saved: &Value) {
     let workspace = loaded(app, saved);
     Arc::make_mut(&mut app.ui.docking).replace(workspace);
+    close_unoffered_agent(app);
+}
+
+/// Closes the Agent panel, its place kept, while this run does not offer it: a layout saved with the AI-MCP flag on
+/// does not bring it back with the flag off, as no other route opens it then. A workspace switch ([`load`]) checks at
+/// once; a launch checks on the first frame ([`crate::agent_panel::tick`]), once the desktop app has installed the
+/// launcher's switch that [`crate::agent_panel::offered`] reads.
+pub(crate) fn close_unoffered_agent(app: &mut PhotocraftApp) {
+    let agent = crate::agent_panel::PANEL.to_owned();
+    if !app.ui.docking.layout().contains(&agent) || crate::agent_panel::offered(app) {
+        return;
+    }
+    if let Err(error) = Arc::make_mut(&mut app.ui.docking).apply(Action::close(agent), false, |panel: &String| permissions(panel)) {
+        app.ui.status = error.to_string();
+    }
 }
 
 /// [`load`] at launch: Brush Settings is a transient window, so a remembered workspace that holds it loads with it
