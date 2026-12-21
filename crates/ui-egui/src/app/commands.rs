@@ -232,6 +232,22 @@ impl PhotocraftApp {
         )
     }
 
+    /// Another brush tip is current, so the Tool Presets row no longer names the brush.
+    fn clear_tool_preset_highlight(&mut self) {
+        self.ui.presets_ui.selected.remove("toolPresets");
+        craft::ui::runtime::access::announce(self.ctx(), tl!("Tool preset selection cleared."), craft::ui::runtime::access::Politeness::Polite);
+    }
+
+    /// A background brush import applied its brushes after its command returned. The names it stores are new, so a
+    /// current preset with the first one's name means the import picked it.
+    pub(crate) fn brush_import_landed(&mut self, result: &Value) {
+        let first = result.get("imported").and_then(|names| names.get(0)).and_then(Value::as_str);
+        let picked = first.is_some() && first == self.session.tools.current_preset.as_deref();
+        if picked && self.ui.presets_ui.selected.contains_key("toolPresets") && crate::paint_mouse::has_brush_picker(self.ui.tool) {
+            self.clear_tool_preset_highlight();
+        }
+    }
+
     fn run_command_typed(&mut self, id: &str, params: Value) -> EngineResult<Value> {
         self.run_command_typed_with_target(id, params, None)
     }
@@ -275,8 +291,7 @@ impl PhotocraftApp {
                 .as_ref()
                 .is_some_and(|picked| occurrence != tools.current_preset_occurrence || !name.as_ref().is_some_and(|old| old.eq_ignore_ascii_case(picked)));
             if picked_another || tools.brush.tip.revision() != tip {
-                self.ui.presets_ui.selected.remove("toolPresets");
-                craft::ui::runtime::access::announce(self.ctx(), tl!("Tool preset selection cleared."), craft::ui::runtime::access::Politeness::Polite);
+                self.clear_tool_preset_highlight();
             }
         }
         if id == "tools.swapColors" && r.is_ok() {

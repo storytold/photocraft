@@ -106,6 +106,31 @@ fn stepping_importing_or_defining_a_brush_clears_the_highlight() {
 }
 
 #[test]
+fn an_abr_import_clears_the_highlight_when_it_picks_a_brush_also_in_the_background() {
+    use craft_psd::abr::{LegacyBrush, LegacyTip, write_v12};
+    let round =
+        LegacyBrush { name: String::new(), spacing: 25, anti_alias: true, tip: LegacyTip::Computed { diameter: 9, hardness: 100, angle: 0, roundness: 100 } };
+    let data = photocraft_paint::tile::b64_encode(&write_v12(2, &[round], true).unwrap());
+    for background in [false, true] {
+        for select in [false, true] {
+            let mut app = app(true);
+            app.background_jobs = background;
+            pick(&mut app);
+            let reply = app.run("brush.presets.importAbr", json!({"data": data, "group": "Kit", "select": select})).unwrap();
+            assert_eq!(crate::jobs_ui::pending_job(&reply).is_some(), background);
+            let ctx = app.ctx().clone();
+            let start = std::time::Instant::now();
+            while !app.session.tools.presets.iter().any(|p| p.group == "Kit") {
+                assert!(start.elapsed() < std::time::Duration::from_secs(10), "the import never landed");
+                crate::jobs_ui::tick(&mut app, &ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id), !select, "background {background}, select {select}");
+        }
+    }
+}
+
+#[test]
 fn toolbar_and_shortcuts_clear_the_highlight() {
     for only in [false, true] {
         let mut app = app(only);
