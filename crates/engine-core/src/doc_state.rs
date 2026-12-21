@@ -41,6 +41,7 @@ pub struct DocState {
     pub saved_revision: u64,
     /// Session-only generation of effective Print layout changes, even when the values change back.
     pub(crate) print_settings_generation: u64,
+    pub(crate) deferred_print_settings: Option<crate::print_cmds::DeferredPrintSettings>,
     /// How much of `revision` came from view-only changes (channel eyes, targeting): pixel caches can ignore those.
     pub view_revision: u64,
     /// Area changed since revision [`DocState::damage_from`] (None = assume everything changed):
@@ -265,6 +266,7 @@ impl DocState {
             revision: 1,
             saved_revision: 1,
             print_settings_generation: 0,
+            deferred_print_settings: None,
             view_revision: 0,
             last_damage: None,
             damage_span: None,

@@ -1795,6 +1795,7 @@ impl Session {
         }
         let job = self.jobs.running.remove(i);
         self.end_job(&job, JobOutcome::Cancelled);
+        crate::print_cmds::apply_unlocked_print_settings(self, job.doc);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(handle) = job.handle {
             self.jobs.draining.push(Draining { handle, doc: job.doc, release: false });
@@ -2395,7 +2396,9 @@ impl Session {
     /// Apply (or report the failure of) a job whose worker has delivered `r`.
     fn finish_job(&mut self, job: Running, r: Result<Payload>) {
         let before = self.active_layer_stamp();
+        let document = job.doc;
         self.finish_job_step(job, r);
+        crate::print_cmds::apply_unlocked_print_settings(self, document);
         self.note_layer_change(before);
     }
 

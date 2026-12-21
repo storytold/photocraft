@@ -1,6 +1,6 @@
 //! Document-owned settings are not image History state.
 
-use photocraft_doc::Document;
+use photocraft_doc::{DocId, Document, PrintSettings};
 use std::sync::Arc;
 
 /// Carry live Print choices across a History restore without copying image tiles. File Revert
@@ -29,7 +29,6 @@ const KEYS: &[&str] = &[
 ];
 
 pub(super) fn settings(p: &serde_json::Value) -> crate::Result<photocraft_doc::PrintSettings> {
-    use photocraft_doc::PrintSettings;
     use serde_json::Value;
     // Match layout's established optional-value semantics. In particular, null bleed means
     // zero, optional flags use their defaults, and an absent/nonpositive scale means 100%.
@@ -99,15 +98,17 @@ fn remember_with_provenance(s: &mut crate::Session, document: Option<photocraft_
     let settings = settings(p)?;
     // Validation precedes both mutations, and a closed asynchronous print source must never
     // write into the tab that happens to be active when the printer finishes.
+    let locked = printed && document.is_some_and(|id| s.job_locks(id));
     if let Some(st) = document.and_then(|id| s.docs.iter_mut().find(|st| st.doc.id == id)) {
-        if st.doc.print_settings.unwrap_or_default() != settings {
-            Arc::make_mut(st.doc_mut()).print_settings = Some(settings);
-            st.print_settings_generation = st.print_settings_generation.wrapping_add(1);
-            st.bump_view_revision(false);
-        } else if printed && st.doc.print_settings.is_none() {
-            // This changes provenance, not effective placement. Preserve cleanliness, revision,
-            // damage and History, but save the explicit defaults on the next normal file save.
-            Arc::make_mut(st.doc_mut()).print_settings = Some(settings);
+        if locked {
+            // Print does not lock its source. A concurrent Save or filter still owns the original
+            // Arc, even if we would only materialize otherwise implicit defaults.
+            if st.doc.print_settings != Some(settings) && st.deferred_print_settings.is_none() {
+                st.deferred_print_settings =
+                    Some(DeferredPrintSettings { previous: st.doc.print_settings, generation: st.print_settings_generation, printed: settings });
+            }
+        } else {
+            apply_settings(st, settings, printed);
         }
     }
     let mut remembered = p.clone();
@@ -126,6 +127,38 @@ fn remember_with_provenance(s: &mut crate::Session, document: Option<photocraft_
     }
     s.file_menu.last_print = Some(remembered);
     Ok(())
+}
+
+/// A successful Print's settings waiting for a different job to release this open document.
+#[derive(Clone, Copy, Debug, craft_ui_macros::PlainData)]
+pub(crate) struct DeferredPrintSettings {
+    previous: Option<PrintSettings>,
+    generation: u64,
+    printed: PrintSettings,
+}
+
+/// Once the job has applied or been cancelled, record the Print without invalidating its snapshot.
+pub(crate) fn apply_unlocked_print_settings(s: &mut crate::Session, document: Option<DocId>) {
+    let Some(document) = document.filter(|id| !s.job_locks(*id)) else { return };
+    if let Some(st) = s.docs.iter_mut().find(|st| st.doc.id == document)
+        && let Some(pending) = st.deferred_print_settings.take()
+        && st.doc.print_settings == pending.previous
+        && st.print_settings_generation == pending.generation
+    {
+        apply_settings(st, pending.printed, true);
+    }
+}
+
+fn apply_settings(st: &mut crate::DocState, settings: PrintSettings, printed: bool) {
+    if st.doc.print_settings.unwrap_or_default() != settings {
+        Arc::make_mut(st.doc_mut()).print_settings = Some(settings);
+        st.print_settings_generation = st.print_settings_generation.wrapping_add(1);
+        st.bump_view_revision(false);
+    } else if printed && st.doc.print_settings.is_none() {
+        // This changes provenance, not effective placement. Preserve cleanliness, revision,
+        // damage and History, but save the explicit defaults on the next normal file save.
+        Arc::make_mut(st.doc_mut()).print_settings = Some(settings);
+    }
 }
 
 pub(super) fn seed_one_copy(s: &crate::Session) -> serde_json::Value {

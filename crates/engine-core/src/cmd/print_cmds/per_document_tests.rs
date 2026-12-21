@@ -642,3 +642,47 @@ fn dry_run_renders_without_changing_or_claiming_document_layout() {
         assert_eq!(last_print(&s).unwrap()["paper"], "a4", "the existing shared preference behavior remains");
     }
 }
+
+#[test]
+fn print_completion_does_not_discard_a_locked_document_job() {
+    if !super::tests::in_child("cmd::print_cmds::per_document_tests::print_completion_does_not_discard_a_locked_document_job", &[]) {
+        return;
+    }
+    for (scale, cancel) in [(100.0, false), (75.0, false), (50.0, true)] {
+        let mut s = session();
+        let source = s.active().unwrap().doc.id;
+        let (printing, send_print) = delayed_print(&mut s, json!({"scale":scale, "paper":"a4"}));
+        let (finish_lock, wait_for_release) = std::sync::mpsc::channel();
+        let crate::jobs::Started::Job(locked) = s
+            .start_job(
+                "test.lockedPrintDocument",
+                json!({}),
+                "Lock fixture",
+                true,
+                move |_| wait_for_release.recv_timeout(std::time::Duration::from_secs(30)).map_err(|err| crate::EngineError::Other(err.to_string())),
+                |s, ()| {
+                    s.execute("layer.new.layer", json!({"name":"Lock applied"})).unwrap();
+                    Ok(json!({"applied":true}))
+                },
+            )
+            .unwrap()
+        else {
+            panic!("expected locked background work");
+        };
+        assert_eq!(s.job_on(source).unwrap().id, locked);
+        send_print.send(()).unwrap();
+        assert_eq!(s.wait_job(printing).unwrap()["sent"], true);
+        assert_eq!(last_print(&s).unwrap()["paper"], "a4");
+        assert!(s.active().unwrap().doc.print_settings.is_none(), "Print does not replace the locked job's document");
+        if cancel {
+            assert!(s.cancel_job(locked));
+            let _ = finish_lock.send(());
+            s.join_cancelled_jobs();
+            assert!(matches!(s.wait_job(locked), Err(crate::EngineError::Cancelled)));
+        } else {
+            finish_lock.send(()).unwrap();
+            assert_eq!(s.wait_job(locked).unwrap()["applied"], true);
+        }
+        assert_eq!(s.active().unwrap().doc.print_settings.unwrap().scale, scale);
+    }
+}

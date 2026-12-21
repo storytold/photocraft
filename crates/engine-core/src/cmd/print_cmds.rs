@@ -22,7 +22,7 @@ use std::io::Write as _;
 
 mod per_document;
 mod windows_marks;
-pub(crate) use per_document::carry as carry_print_settings;
+pub(crate) use per_document::{DeferredPrintSettings, apply_unlocked_print_settings, carry as carry_print_settings};
 
 use photocraft_color::ColorMode;
 use photocraft_doc::{Document, LayerContent, SmartSource};
