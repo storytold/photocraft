@@ -1609,7 +1609,9 @@ impl<'a> Planner<'a> {
             if in_blend {
                 p.fill = layer.fill_opacity;
             }
-            p.flags = gamma_flag(layer);
+            // The effect shape applies the layer mask at the final merge. The relative alpha
+            // from FxInit therefore enters Fill against an opaque (unmasked) coverage here.
+            p.flags = gamma_flag(layer) | shapeless_flag(layer);
             p.extra[3] = photocraft_compose::text_gamma(layer);
             p.clip = Some(clip);
             l = self.emit(p);

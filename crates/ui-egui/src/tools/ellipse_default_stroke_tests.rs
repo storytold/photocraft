@@ -365,3 +365,19 @@ fn frame_sync_of_temporary_tool_changes_preserves_both_stroke_groups() {
     testing::frame(&mut app);
     assert_eq!(app.ui.tool_options.stroke_width, 0.0);
 }
+
+#[test]
+fn a_cancelled_width_drag_keeps_the_first_ellipse_default() {
+    use craft::behavior::{CancelReason, EditEvent, GestureId, Mixed};
+    use craft::draw::ui::shape::ShapeChange;
+
+    let mut app = app();
+    select(&mut app, Tool::Line);
+    let id = GestureId::new(1);
+    let before = Mixed::Same(ShapeChange::StrokeWidth(0.0));
+    for event in [EditEvent::update(id, ShapeChange::StrokeWidth(4.0)), EditEvent::cancel(id, CancelReason::Dismissed, Some(before))] {
+        crate::shape_options::record_committed_stroke_field(&mut app.ui.tool_options, &event);
+    }
+    select(&mut app, Tool::EllipseShape);
+    default_pair(&app);
+}

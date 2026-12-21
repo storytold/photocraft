@@ -2,7 +2,6 @@
 //! Center off every time, whatever the last OK was. Its Width also takes 0, and OK then closes the dialog and creates
 //! nothing. The other shape dialogs keep their own prefill and minimum dimensions.
 
-use craft::ui::dialog::StackDialog as _;
 use serde_json::{Value, json};
 
 use super::tests::{app, click, confirm_by_id, layers, live, only_dialog, set};
