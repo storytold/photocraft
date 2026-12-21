@@ -1600,8 +1600,12 @@ struct Links<'a> {
     embedded_done: std::collections::HashMap<(usize, String, usize), EmbeddedDone>,
 }
 
-/// The source bytes of embedded contents and their relinked bytes (`None`: they stay as they were).
-type EmbeddedDone = (std::sync::Arc<Vec<u8>>, Option<std::sync::Arc<Vec<u8>>>);
+/// What `relink_embedded` made of embedded contents: the new bytes (`None`: they stay as they were) and the links, at
+/// any depth, that it pointed at copies (the paths they had).
+type Relinked = (Option<std::sync::Arc<Vec<u8>>>, Vec<String>);
+
+/// The source bytes of embedded contents and what was made of them.
+type EmbeddedDone = (std::sync::Arc<Vec<u8>>, Relinked);
 
 impl Links<'_> {
     /// The path of the copy of the file `path` links to, copying it first when it has none yet; `None` when it can't
@@ -1666,22 +1670,29 @@ impl Links<'_> {
     /// Contents shared by several layers (one `Arc`) are handled once per run, and every layer gets the same new bytes.
     /// When the contents can't be re-rendered or written back, the links inside them are listed as missing: the
     /// packaged contents still point at them.
-    fn relink_embedded(&mut self, name: &str, bytes: &std::sync::Arc<Vec<u8>>, depth: usize) -> Result<Option<std::sync::Arc<Vec<u8>>>> {
+    fn relink_embedded(&mut self, name: &str, bytes: &std::sync::Arc<Vec<u8>>, depth: usize) -> Result<Relinked> {
         let key = (std::sync::Arc::as_ptr(bytes) as usize, name.to_string(), depth);
         if let Some((_, done)) = self.embedded_done.get(&key) {
             return Ok(done.clone());
         }
-        let done = self.relink_embedded_once(name, bytes, depth)?.map(std::sync::Arc::new);
+        let (new, used) = self.relink_embedded_once(name, bytes, depth)?;
+        let done = (new.map(std::sync::Arc::new), used);
         self.embedded_done.insert(key, (bytes.clone(), done.clone()));
         Ok(done)
     }
 
-    fn relink_embedded_once(&mut self, name: &str, bytes: &[u8], depth: usize) -> Result<Option<Vec<u8>>> {
+    fn relink_embedded_once(&mut self, name: &str, bytes: &[u8], depth: usize) -> Result<(Option<Vec<u8>>, Vec<String>)> {
         if depth >= MAX_EMBEDDED_DEPTH {
-            return Ok(None);
+            return Ok((None, Vec::new()));
         }
-        let Ok(mut inner) = crate::file_cmds::import(name, bytes) else { return Ok(None) };
-        let copied_before = self.copied.len();
+        // Only a native `.pcraft` file can hold a link to a file: the other formats' imports make none (a PSD's
+        // placed files are keyed by an id with their payload in the file), so they are not decoded.
+        if photocraft_formats::detect(name, bytes) != Some(photocraft_formats::Format::Pcraft) {
+            return Ok((None, Vec::new()));
+        }
+        let Ok(mut inner) = crate::file_cmds::import(name, bytes) else { return Ok((None, Vec::new())) };
+        // The links this contents re-point, at any depth: they stay where they were when it is left as it is.
+        let mut used: Vec<String> = Vec::new();
         // (layer, its copy, the link's path)
         let mut relinks: Vec<(photocraft_doc::LayerId, String, String)> = Vec::new();
         // (layer, the link's old base name, the base name its copy got), for copies renamed by a clash.
@@ -1702,14 +1713,17 @@ impl Links<'_> {
                     }
                 }
                 SmartSource::Embedded { file_name, bytes } => {
-                    if let Some(new) = self.relink_embedded(file_name, bytes, depth + 1)? {
+                    let (new, inside) = self.relink_embedded(file_name, bytes, depth + 1)?;
+                    if let Some(new) = new {
                         nested.push((l.id, file_name.clone(), new));
                     }
+                    used.extend(inside);
                 }
             }
         }
+        used.extend(relinks.iter().map(|(_, _, src)| src.clone()));
         if relinks.is_empty() && nested.is_empty() {
-            return Ok(None);
+            return Ok((None, used));
         }
         for (id, file_name, new) in nested {
             if let Some(layer) = inner.layer_mut(id)
@@ -1737,18 +1751,16 @@ impl Links<'_> {
         match written {
             Some((bytes, warnings)) => {
                 self.warnings.extend(warnings);
-                Ok(Some(bytes))
+                Ok((Some(bytes), used))
             }
             None => {
-                // The links of this level, and the copies made for the levels inside it, are not used by the result.
-                let unused: Vec<String> =
-                    relinks.into_iter().map(|(_, _, src)| src).chain(self.copied[copied_before..].iter().map(|(src, _)| src.clone())).collect();
-                for src in unused {
-                    if !self.missing.contains(&src) {
-                        self.missing.push(src);
+                // Left as it is, the contents still reach every link inside them, at any depth.
+                for src in &used {
+                    if !self.missing.contains(src) {
+                        self.missing.push(src.clone());
                     }
                 }
-                Ok(None)
+                Ok((None, used))
             }
         }
     }
@@ -1795,7 +1807,7 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
         let path = match &so.source {
             SmartSource::Linked { path } => path,
             SmartSource::Embedded { file_name, bytes } => {
-                if let Some(new) = links.relink_embedded(file_name, bytes, 0)? {
+                if let (Some(new), _) = links.relink_embedded(file_name, bytes, 0)? {
                     embedded.push((l.id, file_name.clone(), new));
                 }
                 continue;
