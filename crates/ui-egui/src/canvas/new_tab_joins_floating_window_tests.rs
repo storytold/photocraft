@@ -558,9 +558,9 @@ fn a_tab_row_resized_at_the_smallest_height_and_back_leaves_the_window_as_it_was
         resize(&mut app, height);
         fit(&mut app, small);
     }
-    assert!(fit(&mut app, large) > smallest, "a window resized there and back owes nothing");
+    assert_eq!(fit(&mut app, large), smallest + (large - small), "a window resized there and back owes nothing");
 
     resize(&mut app, smallest);
     let gone = fit(&mut app, 0.0);
-    assert!(fit(&mut app, large) > gone, "a row that appears grows the window");
+    assert_eq!(fit(&mut app, large), gone + large, "a row that appears grows the window by its full height");
 }
