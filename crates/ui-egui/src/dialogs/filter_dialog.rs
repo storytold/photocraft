@@ -70,6 +70,7 @@ const ARBITRARY_ANGLE_DECIMALS: u32 = 2;
 const GAUSSIAN_BLUR_RADIUS_DECIMALS: u32 = 1;
 
 const HDR_TONING: &str = "image.adjustments.hdrToning";
+const SHADOWS_HIGHLIGHTS: &str = "image.adjustments.shadowsHighlights";
 
 /// Parameter keys measured in pixels (scaled for proxy previews).
 fn is_pixel_param(key: &str) -> bool {
@@ -266,7 +267,7 @@ pub(crate) fn median_preview_factor(params: &Value, k: u32) -> u32 {
 /// Commands outside `filter.*` that get the schema dialog *with* live preview.
 pub const PREVIEWED: &[&str] = &[
     "image.adjustments.colorLookup",
-    "image.adjustments.shadowsHighlights",
+    SHADOWS_HIGHLIGHTS,
     "image.adjustments.replaceColor",
     MATCH_COLOR,
     HDR_TONING,
@@ -1280,10 +1281,9 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
         fields.set("opacity", opacity);
     }
     let build = builder(app, command, title, params, reset, preview, false);
-    let id = if assign_memory.is_some() || command == HDR_TONING || command == SCALE_EFFECTS {
-        // Assign Profile owns its per-model pick, so it takes no generic command-wide remembered row; HDR Toning
-        // reopens at its factory defaults after every OK, as in the reference application (#14737); Scale Effects
-        // always opens at the schema default of 100 (#14994).
+    let id = if assign_memory.is_some() || matches!(command, HDR_TONING | SHADOWS_HIGHLIGHTS | SCALE_EFFECTS) {
+        // Assign Profile owns its per-model pick. HDR Toning (#14737), Shadows/Highlights (#26565)
+        // and Scale Effects (#14994) reopen at their defaults even if an older version saved values.
         crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
     } else {
         crate::dialogs::params::open_param(app, command, fields, captured, build)
@@ -2538,6 +2538,9 @@ mod trim_alt_reset_tests;
 
 #[cfg(test)]
 mod hdr_toning_reopen_tests;
+
+#[cfg(test)]
+mod shadows_highlights_reopen_tests;
 
 #[cfg(test)]
 mod multi_channel_dialog_tests {
