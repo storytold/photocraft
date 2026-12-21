@@ -84,7 +84,7 @@ fn file_info_templates_import_cancel_keeps_the_draft_and_ok_waits_for_parent_ok(
     assert_eq!(app.framework.dialogs.get::<ImportOptions>().unwrap().fields.text("mode"), Some("replaceAll"));
     crate::dialogs::cancel(&mut app, &ctx, dialog_id(IMPORT)).unwrap();
     assert_eq!(draft(&app).fields.text("title"), Some("Unsaved title"));
-    assert!(!draft(&app).templates.changed);
+    assert!(draft(&app).templates.packet.is_none());
     import_path(&mut app, opening_owner, path.to_str().unwrap().into()).unwrap();
     app.framework.dialogs.set_json_field(&ctx, dialog_id(IMPORT), "mode", json!("replaceMatching")).unwrap();
     crate::dialogs::confirm(&mut app, &ctx, dialog_id(IMPORT)).unwrap();
@@ -234,7 +234,7 @@ fn file_info_templates_footer_exposes_unavailable_empty_entry_and_three_import_r
     assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Template Folder").accesskit_node().value().as_deref(), Some("fixture"));
     assert!(!h.state().framework.dialogs.is_open::<ImportOptions>(), "restoring a selection does not import it again");
     assert_eq!(draft(h.state()).fields.text("title"), Some("Opening"));
-    assert!(!draft(h.state()).templates.changed);
+    assert!(draft(h.state()).templates.packet.is_none());
 }
 
 #[test]
@@ -247,6 +247,11 @@ fn keyboard_preview_does_not_open_a_template_picker_until_committed() {
         .build_app(|ui, app| crate::dialogs::run(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
     h.run_steps(4);
+    h.get_by_role_and_label(Role::ComboBox, "Template Folder").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    assert!(files.requests().is_empty(), "closed-field stepping must not open a picker");
     h.get_by_role_and_label(Role::ComboBox, "Template Folder").click();
     h.run_steps(2);
     h.key_press(egui::Key::ArrowDown);
@@ -257,4 +262,30 @@ fn keyboard_preview_does_not_open_a_template_picker_until_committed() {
     let requests = files.requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].title.as_deref(), Some("Import Template"));
+}
+
+#[test]
+fn undoing_an_import_with_identical_basic_fields_restores_the_whole_packet() {
+    let (app, dir, _) = app();
+    let opening = app.session.active().unwrap().doc.metadata.xmp.clone();
+    let path = dir.path().join("Opaque.xmp");
+    std::fs::write(&path, packet("Opening", "<test:other>Imported only</test:other>")).unwrap();
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(1200.0, 900.0))
+        .with_max_steps(64)
+        .build_app(|ui, app| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    let owner = owner(h.state()).unwrap();
+    import_path(h.state_mut(), owner, path.to_str().unwrap().into()).unwrap();
+    crate::dialogs::confirm(h.state_mut(), &ctx, dialog_id(IMPORT)).unwrap();
+    h.run_steps(4);
+    assert!(draft(h.state()).templates.packet.as_deref().unwrap().contains("Imported only"));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(4);
+    assert!(draft(h.state()).templates.packet.is_none());
+    crate::dialogs::confirm(h.state_mut(), &ctx, dialog_id(COMMAND)).unwrap();
+    assert_eq!(h.state().session.active().unwrap().doc.metadata.xmp, opening);
 }

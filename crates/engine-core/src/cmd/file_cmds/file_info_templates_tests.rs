@@ -302,6 +302,11 @@ fn file_info_templates_native_export_list_and_capped_utf8_import() {
     }
     std::fs::write(dir.path().join("unrelated.txt"), "ignored").unwrap();
     std::fs::create_dir(dir.path().join("directory.xmp")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        std::fs::write(dir.path().join(std::ffi::OsStr::from_bytes(b"\xff.xmp")), "ignored").unwrap();
+    }
     let listed = session.execute("file.fileInfo", json!({"template":{"action":"list","folder":dir.path()}})).unwrap();
     assert_eq!(listed["templates"].as_array().unwrap().iter().map(|entry| entry["name"].as_str().unwrap()).collect::<Vec<_>>(), ["A", "B"]);
     let bad = dir.path().join("bad.xmp");
@@ -396,7 +401,7 @@ fn unchanged_keyword_draft_preserves_items_on_export_and_apply() {
 }
 
 #[test]
-fn an_empty_secondary_subject_does_not_disambiguate_a_named_one() {
+fn an_empty_secondary_subject_does_not_hide_the_named_document_title() {
     let xmp = packet("<dc:title>Sibling title</dc:title>")
         .replace("rdf:about=\"\"", "rdf:about=\"uuid:synthetic-sibling\"")
         .replace("</rdf:RDF>", "<rdf:Description rdf:about=\"uuid:another-subject\"/></rdf:RDF>");
@@ -407,9 +412,59 @@ fn an_empty_secondary_subject_does_not_disambiguate_a_named_one() {
             Ok(())
         })
         .unwrap();
-    assert_eq!(session.execute("file.fileInfo", json!({})).unwrap()["title"], "");
+    assert_eq!(session.execute("file.fileInfo", json!({})).unwrap()["title"], "Sibling title");
     assert_eq!(session.execute("file.fileInfo", json!({"title":"Document title"})).unwrap()["title"], "Document title");
     let stored = session.active().unwrap().doc.metadata.xmp.as_deref().unwrap();
-    assert!(stored.contains("<dc:title>Sibling title</dc:title>"));
+    assert!(!stored.contains("Sibling title"));
+    assert!(stored.contains("rdf:about=\"uuid:synthetic-sibling\""));
     assert!(stored.contains("<rdf:Description rdf:about=\"uuid:another-subject\"/>"));
+}
+
+#[test]
+fn file_info_templates_named_source_targets_the_receiving_document() {
+    let base = packet("<dc:title>Old</dc:title><dc:subject><rdf:Bag><rdf:li>First</rdf:li></rdf:Bag></dc:subject>");
+    let incoming = packet("<dc:title>New</dc:title><dc:subject><rdf:Bag><rdf:li>Second</rdf:li></rdf:Bag></dc:subject>")
+        .replace("rdf:about=\"\"", "rdf:about=\"uuid:source\"");
+    for (mode, expected) in [("append", json!(["First", "Second"])), ("replaceMatching", json!(["Second"]))] {
+        let merged = merge_template(&base, &incoming, mode).unwrap();
+        let fields = read_file_info(Some(&merged));
+        assert_eq!(fields["title"], "New");
+        assert_eq!(fields["keywords"], expected);
+        assert!(!merged.contains("uuid:source"));
+    }
+}
+
+#[test]
+fn file_info_templates_replace_all_ignores_unsupported_base_and_blank_export_starts_empty() {
+    let mut session = session();
+    let incoming = packet("<dc:title>Imported</dc:title>");
+    for base in [" ", "<invalid>"] {
+        let reply = session.execute("file.fileInfo", json!({"template":{"action":"apply","base":base,"packet":incoming}})).unwrap();
+        assert_eq!(reply["fields"]["title"], "Imported");
+    }
+    let exported = session.execute("file.fileInfo", json!({"template":{"action":"export","base":" ","fields":{"title":"Draft"}}})).unwrap();
+    assert_eq!(read_file_info(exported["packet"].as_str())["title"], "Draft");
+    assert!(session.execute("file.fileInfo", json!({"template":{"action":"export","base":"<invalid>"}})).is_err());
+}
+
+#[test]
+fn file_info_templates_edit_bom_prefixed_packet_without_damaging_its_neighbors() {
+    let source = format!("\u{feff}{}", packet("<fixture:before>é</fixture:before><dc:title>Old</dc:title><fixture:after>Keep</fixture:after>"));
+    let result = super::file_info_preview(Some(&source), &json!({"title":"Updated"}));
+    assert!(result.starts_with('\u{feff}'));
+    assert!(result.contains("<fixture:before>é</fixture:before><fixture:after>Keep</fixture:after>"));
+    assert_eq!(read_file_info(Some(&result))["title"], "Updated");
+}
+
+#[test]
+fn file_info_templates_edit_keeps_the_first_named_subject_ahead_of_a_sibling_title() {
+    let sibling = r#"<rdf:Description rdf:about="uuid:B" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Other</dc:title></rdf:Description>"#;
+    let source = packet("<dc:title>First</dc:title>").replace("rdf:about=\"\"", "rdf:about=\"uuid:A\"").replace("</rdf:RDF>", &format!("{sibling}</rdf:RDF>"));
+    assert_eq!(read_file_info(Some(&source))["title"], "First");
+    let edited = super::file_info_preview(Some(&source), &json!({"title":"Edited"}));
+    assert!(edited.contains(sibling));
+    assert_eq!(read_file_info(Some(&edited))["title"], "Edited");
+    let mut session = session();
+    let exported = session.execute("file.fileInfo", json!({"template":{"action":"export","base":source,"fields":{"title":"Edited"}}})).unwrap();
+    assert_eq!(read_file_info(exported["packet"].as_str())["title"], "Edited");
 }

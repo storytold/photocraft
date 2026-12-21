@@ -409,6 +409,7 @@ fn raw_pieces(text: &str) -> Vec<String> {
 
 /// The Raw Data page's text for the Basic draft it was built from.
 struct RawData {
+    template: Option<Arc<str>>,
     fields: DialogFields,
     text: String,
     pieces: Vec<String>,
@@ -416,16 +417,16 @@ struct RawData {
 
 /// The Raw Data text for the Basic draft `fields`: the packet OK would write on the document
 /// packet `xmp`, built again only after the draft changed.
-fn raw_data<'a>(cache: &'a RefCell<Option<RawData>>, xmp: Option<&str>, fields: &DialogFields, template: Option<&str>) -> Option<Ref<'a, RawData>> {
-    if cache.borrow().as_ref().is_none_or(|raw| raw.fields != *fields) {
+fn raw_data<'a>(cache: &'a RefCell<Option<RawData>>, xmp: Option<&str>, fields: &DialogFields, template: Option<&Arc<str>>) -> Option<Ref<'a, RawData>> {
+    if cache.borrow().as_ref().is_none_or(|raw| raw.fields != *fields || !same_packet(raw.template.as_ref(), template)) {
         let mut params = command_params(fields);
         if let Some(template) = template {
-            params["packet"] = json!(template);
+            params["packet"] = json!(template.as_ref());
         }
         let packet = photocraft_engine::file_cmds::file_info_preview(xmp, &params);
         let text = raw_data_text(&packet);
         let pieces = raw_pieces(&text);
-        *cache.borrow_mut() = Some(RawData { fields: fields.clone(), text, pieces });
+        *cache.borrow_mut() = Some(RawData { template: template.cloned(), fields: fields.clone(), text, pieces });
     }
     Ref::filter_map(cache.borrow(), Option::as_ref).ok()
 }
@@ -574,11 +575,7 @@ impl FileInfoDialog {
     fn file_ok(&mut self, programmatic: bool) {
         if !self.held.is_waiting() && !self.held.is_accepted() {
             self.control_refusal = None;
-            self.held.file(Answer {
-                fields: self.fields.clone(),
-                packet: self.templates.changed.then(|| self.templates.packet.clone()).flatten(),
-                programmatic,
-            });
+            self.held.file(Answer { fields: self.fields.clone(), packet: self.templates.packet.clone(), programmatic });
         }
     }
 }
@@ -617,10 +614,11 @@ impl StackDialog for FileInfoDialog {
         let waiting = self.held.is_waiting();
         let error = self.held.refusal().map(|(error, _)| error.clone());
         let template_error = self.templates.error.clone();
-        let template_packet = self.templates.changed.then(|| self.templates.packet.clone()).flatten();
+        // Reset and Undo must restore opaque metadata even if the visible fields did not change.
+        let mut draft = (self.fields.clone(), self.templates.packet.clone());
         let rows = basic_rows();
-        let shown = FormDialog::new(self.title.clone(), Bind::bound(&mut self.fields))
-            .opening(self.opening.clone())
+        let shown = FormDialog::new(self.title.clone(), Bind::bound(&mut draft))
+            .opening((self.opening.clone(), None))
             .history(true)
             .collection_body(true)
             .accept_stays_open(true)
@@ -638,7 +636,7 @@ impl StackDialog for FileInfoDialog {
                     overlay.size(egui::vec2(900.0, 640.0)).min_size(egui::vec2(560.0, 360.0))
                 })
             })
-            .show(ui, |ui, _, fields| {
+            .show(ui, |ui, _, (fields, template_packet)| {
                 Row::new().fill().enabled(!waiting).show(ui, |ui, _| {
                     let list = List::<String>::new(tl!("File Info Categories"))
                         .select(SelectMode::Single)
@@ -667,7 +665,7 @@ impl StackDialog for FileInfoDialog {
                     Divider::vertical().show(ui);
                     if selected == "rawData" {
                         // The text view takes the page's room and follows the dialog's size (#21953).
-                        if let Some(raw) = raw_data(&self.raw, self.xmp.as_deref(), fields, template_packet.as_deref()) {
+                        if let Some(raw) = raw_data(&self.raw, self.xmp.as_deref(), fields, template_packet.as_ref()) {
                             Stack::new().fill().scroll(Scroll::both()).label(tl!("Raw Data")).show(ui, |ui, _| {
                                 for (at, piece) in raw.pieces.iter().enumerate() {
                                     let lines = piece.lines().count().max(1) as f32;
@@ -712,6 +710,7 @@ impl StackDialog for FileInfoDialog {
         if measuring {
             return None;
         }
+        (self.fields, self.templates.packet) = draft;
         self.reset_scroll = false;
         self.category = selected;
         if selected != old_category {
@@ -731,8 +730,7 @@ impl StackDialog for FileInfoDialog {
         fields.insert("category".into(), json!(self.category));
         fields.insert("camera".into(), self.camera.clone());
         fields.insert("history".into(), json!(self.history));
-        let raw = raw_data(&self.raw, self.xmp.as_deref(), &self.fields, self.templates.packet.as_deref().filter(|_| self.templates.changed))
-            .map_or_else(String::new, |raw| raw.text.clone());
+        let raw = raw_data(&self.raw, self.xmp.as_deref(), &self.fields, self.templates.packet.as_ref()).map_or_else(String::new, |raw| raw.text.clone());
         fields.insert("rawData".into(), json!(raw));
         fields.insert("document".into(), json!(self.document.0));
         Some(Value::Object(fields))

@@ -210,7 +210,15 @@ fn parse_with_subject(packet: &str) -> Result<(Vec<Property>, String)> {
             property.element = original.element;
         }
     }
-    let subject = if subjects.len() == 1 { subjects.pop_first().unwrap_or_default() } else { String::new() };
+    // An empty or opaque sibling description must not hide the document's Basic fields.
+    // Prefer the default subject when it has Basic properties, then the first one with any.
+    let subject = if subjects.len() == 1 {
+        subjects.pop_first().unwrap_or_default()
+    } else if result.iter().any(|property| basic(property, "")) {
+        String::new()
+    } else {
+        result.iter().find(|property| editable_property(&property.key)).map(|property| property.key.0.clone()).unwrap_or_default()
+    };
     Ok((result, subject))
 }
 
@@ -250,8 +258,17 @@ pub fn merge_template(base: &str, template: &str, mode: &str) -> Result<String> 
     if !matches!(mode, "replaceAll" | "replaceMatching" | "append") {
         return Err(error("unknown import mode"));
     }
-    let mut merged = if mode == "replaceAll" { Vec::new() } else { parse(base)? };
-    for property in incoming {
+    let (mut merged, subject) = if mode == "replaceAll" { Default::default() } else { parse_with_subject(base)? };
+    // A single-subject template describes the receiving document. Preserve explicit
+    // relationships in multi-subject templates and keep Replace All independent of the base.
+    let retarget = mode != "replaceAll" && incoming.first().is_some_and(|first| incoming.iter().all(|p| p.key.0 == first.key.0));
+    let mut expanded = 0usize;
+    for mut property in incoming {
+        if retarget {
+            expanded =
+                expanded.checked_add(subject.len()).filter(|size| *size <= MAX_TEMPLATE_BYTES).ok_or_else(|| error("the expanded packet exceeds 4 MiB"))?;
+            property.key.0.clone_from(&subject);
+        }
         if mode == "append"
             && let Some(existing) = merged.iter_mut().find(|old| old.key == property.key)
             && append_list(&mut existing.element, &property.element)
@@ -260,6 +277,10 @@ pub fn merge_template(base: &str, template: &str, mode: &str) -> Result<String> 
         }
         merged.retain(|old| old.key != property.key);
         merged.push(property);
+    }
+    if mode != "replaceAll" && !subject.is_empty() {
+        // Replacing a property must not promote a later sibling to the document subject.
+        merged.sort_by_key(|property| property.key.0 != subject);
     }
     let packet = packet(merged);
     validate_template(&packet)?;
@@ -310,6 +331,9 @@ pub(super) fn write_basic(source: Option<&str>, fields: &Value) -> Result<String
         property.key.0.clone_from(&subject);
         property
     }));
+    if !subject.is_empty() {
+        properties.sort_by_key(|property| property.key.0 != subject);
+    }
     let packet = packet(properties);
     validate_template(&packet)?;
     Ok(packet)
@@ -358,9 +382,14 @@ pub(super) fn write_existing(source: Option<&str>, fields: &Value) -> Result<Str
     }
     let mut stack: Vec<Open> = Vec::new();
     let mut removals = Vec::new();
-    let mut events = craft_xml::Options::default().strict().events(source.as_bytes());
+    let mut first_named_description = None;
+    // Event spans start after a UTF-8 BOM. Translate them back to the stored packet's bytes.
+    let utf8 = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let offset = source.len() - utf8.len();
+    let mut events = craft_xml::Options::default().strict().events(utf8.as_bytes());
     while let Some(event) = events.next().map_err(|why| error(why.to_string()))? {
         let span = events.span();
+        let span = span.start + offset..span.end + offset;
         match event {
             craft_xml::Event::Start { name, attrs } => {
                 let element = El { name, attrs, children: Vec::new() };
@@ -379,6 +408,11 @@ pub(super) fn write_existing(source: Option<&str>, fields: &Value) -> Result<Str
                     .find_map(|(name, value)| (expanded(name, &namespaces, true).ok() == Some((RDF.to_owned(), "about".to_owned()))).then_some(value.as_str()));
                 let document = description && about.unwrap_or_default() == subject;
                 if document {
+                    // Keep the edited subject ahead of siblings even if its last property moves.
+                    // All removals begin inside this description or later, so this offset stays valid.
+                    if !subject.is_empty() {
+                        first_named_description.get_or_insert(span.start);
+                    }
                     let tag = source.get(span.clone()).ok_or_else(|| error("invalid XML span"))?;
                     for (name, _) in &element.attrs {
                         if expanded(name, &namespaces, true).is_ok_and(|key| keys.contains(&key))
@@ -427,6 +461,7 @@ pub(super) fn write_existing(source: Option<&str>, fields: &Value) -> Result<Str
         output.replace_range(span, "");
     }
     let (at, _, _) = super::rdf_end_scan(&output).ok_or_else(|| error("the RDF insertion site changed"))?;
+    let at = first_named_description.unwrap_or(at);
     if !output.is_char_boundary(at) {
         return Err(error("invalid XML insertion span"));
     }
@@ -442,7 +477,11 @@ fn text<'a>(value: &'a Value, key: &str) -> Result<Option<&'a str>> {
 fn current_packet(session: &Session, operation: &Value) -> Result<String> {
     let document = &session.active().ok_or(EngineError::NoDocument)?.doc;
     let base = text(operation, "base")?.or(document.metadata.xmp.as_deref());
-    let base = base.map(|base| merge_template(base, base, "replaceAll")).transpose()?;
+    let base = base
+        .filter(|base| !base.trim().is_empty())
+        .map(|base| merge_template(base, base, "replaceAll"))
+        .transpose()
+        .map_err(|why| error(format!("cannot use the existing metadata as a template ({why})")))?;
     let fields = operation.get("fields").cloned().unwrap_or_else(|| json!({}));
     if !fields.is_object() {
         return Err(error("fields must be an object"));
@@ -469,8 +508,9 @@ pub(super) fn operation(session: &Session, operation: &Value) -> Result<Value> {
                 let bytes = super::super::read_file_limited(path, MAX_TEMPLATE_BYTES as u64).map_err(|why| error(why.to_string()))?;
                 String::from_utf8(bytes).map_err(|_| error("the XMP file is not UTF-8"))?
             };
-            let base = current_packet(session, operation)?;
-            let packet = merge_template(&base, &template, text(operation, "mode")?.unwrap_or("replaceAll"))?;
+            let mode = text(operation, "mode")?.unwrap_or("replaceAll");
+            let base = if mode == "replaceAll" { String::new() } else { current_packet(session, operation)? };
+            let packet = merge_template(&base, &template, mode)?;
             Ok(json!({"fields":read_file_info(Some(&packet)),"packet":packet}))
         }
         "list" => list(text(operation, "folder")?.ok_or_else(|| error("a folder is required"))?),
@@ -498,8 +538,7 @@ fn list(folder: &str) -> Result<Value> {
         if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("xmp")) {
             continue;
         }
-        let path_text = path.to_str().ok_or_else(|| error("the template path is not Unicode"))?;
-        let name = path.file_stem().and_then(|name| name.to_str()).ok_or_else(|| error("the template name is not Unicode"))?;
+        let (Some(path_text), Some(name)) = (path.to_str(), path.file_stem().and_then(|name| name.to_str())) else { continue };
         files.push(json!({"name":name,"path":path_text}));
     }
     files.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));

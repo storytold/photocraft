@@ -28,7 +28,6 @@ enum Choice {
 
 pub(super) struct State {
     pub packet: Option<std::sync::Arc<str>>,
-    pub changed: bool,
     folder: Option<String>,
     files: Vec<(String, String)>,
     selected: Choice,
@@ -38,7 +37,6 @@ pub(super) struct State {
 
 impl State {
     pub(super) fn new(app: &mut PhotocraftApp) -> Self {
-        let packet = app.session.active().and_then(|state| state.doc.metadata.xmp.as_deref()).map(str::to_owned);
         #[cfg(not(target_arch = "wasm32"))]
         let folder = app
             .services
@@ -50,7 +48,7 @@ impl State {
         #[cfg(target_arch = "wasm32")]
         let folder = None;
         let selected = saved_value(app.ctx(), &LAST_TEMPLATE);
-        let mut state = Self { packet: packet.map(Into::into), changed: false, folder, files: Vec::new(), selected, pending: None, error: None };
+        let mut state = Self { packet: None, folder, files: Vec::new(), selected, pending: None, error: None };
         if let Err(error) = state.refresh(app) {
             state.error = Some(error);
         }
@@ -71,14 +69,15 @@ impl State {
 
     pub(super) fn show(&mut self, ui: &mut egui::Ui, enabled: bool) {
         let available = self.folder.is_some() && !cfg!(target_arch = "wasm32");
+        // Closed-field steps must not start file operations. Activate them from the open menu only.
         let mut entries = vec![
             Entry::new(Choice::Folder, tl!("Template Folder")),
             Entry::separator(),
-            Entry::new(Choice::Import, tl!("Import…")).enabled(available),
-            Entry::new(Choice::Export, tl!("Export…")).enabled(available),
+            Entry::new(Choice::Import, tl!("Import…")).enabled(available).stepped(false),
+            Entry::new(Choice::Export, tl!("Export…")).enabled(available).stepped(false),
             Entry::separator(),
         ];
-        entries.extend(self.files.iter().map(|(name, path)| Entry::new(Choice::Saved(path.clone()), name.clone())));
+        entries.extend(self.files.iter().map(|(name, path)| Entry::new(Choice::Saved(path.clone()), name.clone()).stepped(false)));
         if self.files.is_empty() {
             entries.push(Entry::new(Choice::Empty, tl!("No Templates Found")).enabled(false));
         }
@@ -288,7 +287,6 @@ pub(super) fn take(app: &mut PhotocraftApp) {
                 {
                     dialog.fields = initial_fields(&result["fields"]);
                     dialog.templates.packet = Some(packet.into());
-                    dialog.templates.changed = true;
                     *dialog.raw.borrow_mut() = None;
                     dialog.templates.error = None;
                 }
