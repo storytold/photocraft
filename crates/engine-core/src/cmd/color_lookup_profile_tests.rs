@@ -56,7 +56,7 @@ fn invalid_lookup_profiles_leave_pixels_and_history_untouched() {
     for (request, message) in [
         (params("abstract", &display), "not an abstract profile"),
         (params("deviceLink", &display), "not a device link profile"),
-        (json!({"abstract": false}), "`abstract` must be a string"),
+        (json!({"abstract": false}), "Give one ICC file path or an object with base64 data"),
         (json!({"abstract": {"data": ""}}), "nonempty base64"),
         (json!({"deviceLink": {"data": "!!"}}), "not valid base64"),
         (params("deviceLink", &link[..64]), "ICC"),
@@ -119,4 +119,65 @@ fn a_color_lookup_smart_filter_embeds_the_selected_file() {
     assert_ne!(got, input);
     assert!(got[..3].iter().zip(want).all(|(got, want)| (got - want).abs() <= 1.0 / 255.0));
     assert_eq!(got[3], input[3]);
+}
+
+#[test]
+fn abstract_xyz_legacy_matrix_must_not_be_silently_discarded() {
+    // Replace the generated AToB0 with a three-channel lut16Type and two-entry curves.
+    let mut bytes = fixture(ProfileClass::Abstract);
+    let offset = bytes.len();
+    let entry = bytes[132..].chunks_exact_mut(12).find(|tag| &tag[..4] == b"A2B0").unwrap();
+    entry[4..8].copy_from_slice(&(offset as u32).to_be_bytes());
+    entry[8..12].copy_from_slice(&124u32.to_be_bytes());
+    bytes.extend_from_slice(b"mft2\0\0\0\0\x03\x03\x02\0");
+    for value in [1u32, 0, 0, 0, 1, 0, 0, 0, 1] {
+        bytes.extend_from_slice(&(value << 16).to_be_bytes());
+    }
+    bytes.extend_from_slice(&[0, 2, 0, 2]);
+    bytes.resize(offset + 124, 0);
+    let size = bytes.len() as u32;
+    bytes[..4].copy_from_slice(&size.to_be_bytes());
+    lookup_from_params(&params("abstract", &bytes), None).unwrap();
+    bytes[offset + 12..offset + 16].copy_from_slice(&32768u32.to_be_bytes());
+    let err = lookup_from_params(&params("abstract", &bytes), None).err().unwrap();
+    assert!(err.to_string().contains("matrix"));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn edited_lookup_smart_filters_embed_profile_paths_on_merge_and_replace() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("edited.icc");
+    for (key, class, replace) in [("abstract", ProfileClass::Abstract, false), ("deviceLink", ProfileClass::DeviceLink, true)] {
+        let bytes = fixture(class);
+        std::fs::write(&path, &bytes).unwrap();
+        let mut session = rgb_doc(8);
+        session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        session.execute(IMAGE, params(key, &bytes)).unwrap();
+        // Even a valid file selected explicitly below cannot be requested by replay.
+        let original = rgb_doc(8);
+        let input = original.active().unwrap().doc.layers[0].surface().unwrap();
+        for stored in [json!({key: path}), json!({key: {"path": path}})] {
+            assert!(adjust_as_filter("colorLookup", &stored, input, None).unwrap().is_none());
+        }
+        let source = if replace { json!({"path": path}) } else { json!(path) };
+        let edit = json!({"replace": replace, "params": {key: source}});
+        session.authorize = Some(|id, p| {
+            if id == IMAGE && ["abstract", "deviceLink"].iter().filter_map(|k| p.get(*k)).any(|v| v.is_string() || v.get("path").is_some()) {
+                return Err(EngineError::Other("ICC path denied".into()));
+            }
+            Ok(())
+        });
+        let err = session.execute("layer.smartFilter.setParams", edit.clone()).unwrap_err();
+        assert!(err.to_string().contains("ICC path denied"));
+        session.authorize = None;
+        session.execute("layer.smartFilter.setParams", edit).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let state = session.active().unwrap();
+        let LayerContent::Smart(smart) = &state.doc.layer(state.active_layer.unwrap()).unwrap().content else { panic!("expected a smart object") };
+        let saved = &smart.smart_filters[0].params;
+        assert_eq!(saved[key], params(key, &bytes)[key]);
+        assert_eq!(saved["fileName"], "edited.icc");
+        lookup_from_params(saved, None).unwrap();
+    }
 }

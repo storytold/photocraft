@@ -27,6 +27,19 @@ pub fn transform(source: &LutSource) -> Result<Arc<Pipeline>, String> {
     pipeline
 }
 
+// The pinned CMS drops the matrix of legacy AToB tables, even for XYZ input.
+// Inspect the same first A2B0 tag as Profile::parse and fail closed if it is not identity.
+fn legacy_matrix_is_identity(bytes: &[u8]) -> Option<bool> {
+    let count = u32::from_be_bytes(bytes.get(128..132)?.try_into().ok()?) as usize;
+    let tag = bytes.get(132..)?.chunks_exact(12).take(count).find(|tag| tag.starts_with(b"A2B0"))?;
+    let offset = u32::from_be_bytes(tag.get(4..8)?.try_into().ok()?) as usize;
+    let matrix = bytes.get(offset..)?.get(12..48)?;
+    Some(matrix.chunks_exact(4).enumerate().all(|(i, value)| {
+        let expected = if i % 4 == 0 { 1u32 << 16 } else { 0 };
+        value == expected.to_be_bytes()
+    }))
+}
+
 fn build(source: &LutSource) -> Result<Pipeline, String> {
     let class = match source.format {
         LutFormat::AbstractProfile => ProfileClass::Abstract,
@@ -52,7 +65,7 @@ fn build(source: &LutSource) -> Result<Pipeline, String> {
     let lut = profile.a2b[0].as_ref().ok_or("The ICC profile has no AToB0 transform.")?;
     let stages = match class {
         ProfileClass::DeviceLink => {
-            // ICC.1 Â§7.2.7 uses the PCS header field as the output device space for a link.
+            // ICC.1 section 7.2.7 uses the PCS header field as the output device space for a link.
             if profile.color_space != ColorSpace::Rgb || bytes.get(20..24) != Some(b"RGB ") {
                 return Err("Color Lookup requires an RGB-to-RGB device link profile.".into());
             }
@@ -61,6 +74,9 @@ fn build(source: &LutSource) -> Result<Pipeline, String> {
         _ => {
             if !matches!(bytes.get(20..24), Some(b"XYZ " | b"Lab ")) {
                 return Err("An abstract profile must produce Lab or XYZ colors.".into());
+            }
+            if profile.color_space == ColorSpace::Xyz && matches!(lut.kind, LutKind::Lut8 | LutKind::Lut16) && legacy_matrix_is_identity(bytes) != Some(true) {
+                return Err("Color Lookup cannot apply this abstract profile's XYZ matrix.".into());
             }
             let srgb = Builtin::Srgb.profile();
             let intent = Intent::RelativeColorimetric;

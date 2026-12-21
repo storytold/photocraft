@@ -109,7 +109,11 @@ pub(crate) fn profile_controls(ui: &mut egui::Ui, kind: Lookup, selected: Option
     };
     ui.add_enabled_ui(enabled, |ui| Radio::new(kind).label(label).show(ui));
     let entries = [Entry::new(1u8, load), Entry::new(2u8, tl!("Other")).enabled(false)];
-    ui.add_enabled_ui(enabled, |ui| Select::new(name, Bind::given(0u8), &entries).unlisted_label(selected.unwrap_or(load).to_owned()).show(ui)).inner.events.committed().is_some()
+    ui.add_enabled_ui(enabled, |ui| Select::new(name, Bind::given(0u8), &entries).unlisted_label(selected.unwrap_or(load).to_owned()).show(ui))
+        .inner
+        .events
+        .committed()
+        .is_some()
 }
 
 pub(crate) fn profile_request() -> PickRequest {

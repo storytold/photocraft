@@ -263,7 +263,27 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let nothing = json!({});
         let previous = if replace { &nothing } else { &f.params };
-        let edited_params = if f.command == "filter.blur.shapeBlur" {
+        let edited_params = if f.command == "image.adjustments.colorLookup"
+            && ["abstract", "deviceLink"].iter().filter_map(|key| new.get(*key)).any(|v| v.is_string() || v.get("path").is_some())
+        {
+            // Only an explicitly supplied ICC selection may open a file. Never resolve a
+            // path inherited from a saved filter while editing unrelated settings.
+            let mut params = previous.clone();
+            if let (Some(old), Some(changes)) = (params.as_object_mut(), new.as_object()) {
+                old.extend(changes.clone());
+            } else {
+                params = new.clone();
+            }
+            if let Some(gate) = authorize {
+                gate(&f.command, &params)?;
+            }
+            // The lookup parser rejects conflicting sources before reading either file.
+            let adj = crate::adjust_cmds::lookup_from_params(&params, None)?;
+            if let (Some(map), Value::Object(embedded)) = (params.as_object_mut(), crate::adjust_params::to_params(&adj)) {
+                map.extend(embedded);
+            }
+            Some(params)
+        } else if f.command == "filter.blur.shapeBlur" {
             Some(edited_shape_params(s, previous, &new)?)
         } else if f.command == crate::lens_cmds::LENS {
             Some(crate::lens_cmds::edited_lens_params(s, &f.params, &new, replace)?)
