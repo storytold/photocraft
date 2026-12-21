@@ -864,13 +864,14 @@ fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(label, |doc, _| {
         let dst = doc.layer_mut(to).ok_or(EngineError::NoLayer(to))?;
         dst.effects.psd_raw = None;
+        // The legacy block kept beside the modern style no longer describes the layer, whatever moved.
+        dst.psd_blocks.retain(|(key, _)| key != b"lrFX");
         if index.is_some() {
             dst.effects.enabled = true;
             for e in payload.items {
-                // A new stroke stops at ten, as `layer.layerStyle.stroke` with `add` does (#15140).
-                let is_stroke = |x: &Effect| matches!(x, Effect::Stroke(_));
-                if is_stroke(&e) && dst.effects.items.iter().filter(|x| is_stroke(x)).count() >= crate::layer_style::MAX_STROKES {
-                    return Err(bad(CMD, format!("a layer takes at most {} strokes", crate::layer_style::MAX_STROKES)));
+                // A new stroke or drop shadow stops at ten, as `layer.layerStyle.stroke` with `add` does (#15140).
+                if let Some(why) = crate::layer_style::instance_limit(&dst.effects.items, &e) {
+                    return Err(bad(CMD, why));
                 }
                 let same = if crate::layer_style::allows_several(&e) {
                     None
@@ -894,9 +895,14 @@ fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
                 Some(i) if i < src.effects.items.len() => {
                     src.effects.items.remove(i);
                     src.effects.psd_raw = None;
+                    src.psd_blocks.retain(|(key, _)| key != b"lrFX");
                 }
                 Some(_) => {}
-                None => src.effects = Effects::default(),
+                None => {
+                    src.effects = Effects::default();
+                    // The legacy block kept beside the modern style would bring the moved style back on export.
+                    src.psd_blocks.retain(|(key, _)| key != b"lrFX");
+                }
             }
         }
         Ok(())

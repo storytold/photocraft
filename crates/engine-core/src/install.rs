@@ -175,6 +175,8 @@ pub fn register(install: &mut Install) {
         Some(crate::gradient_fill_cmds::recorded_new_layer(s, crate::layer_multi_cmds::recorded_step(s, id, p.clone(), pre_selected)))
     }));
     hooks.recorded_steps.push(("edit.checkSpelling", |_, _, p, _| crate::type_spell_cmds::records(p).then(|| crate::type_spell_cmds::recorded_step(p))));
+    hooks.check_params.push(crate::transform_cmds::check_params);
+    hooks.admit.push(crate::transform_cmds::admit_greyed_smart_object);
     hooks.prefs_applied.push(|s| crate::transform_cmds::set_budget(u64::from(s.prefs().performance.effective_memory_usage_mb()) << 20));
     // An edited Edit Contents document updates its parent as it closes.
     hooks.document_closing.push(crate::smart_cmds::on_close);

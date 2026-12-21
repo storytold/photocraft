@@ -15,6 +15,10 @@ const MIN_AREA: f32 = 0.9;
 /// "Full size" outlines everything above 1/255; the normal cursor outlines the 50 % contour.
 const FULL_THRESHOLD: f32 = 1.0 / 255.0;
 const HALF_THRESHOLD: f32 = 0.5;
+/// The sharpest corner a traced ring keeps. The cursor strokes its rings with mitred joins, whose
+/// spike grows as 1 / sin(angle / 2): a hair-thin strand of a tip, simplified to a needle, would
+/// shoot a line across the canvas (#23897). At 20° a corner's miter stays under 6 line widths.
+const MIN_CORNER_DEGREES: f32 = 20.0;
 
 /// The tip outline as closed rings, or `None` when the tip has no usable shape. `full` outlines
 /// the whole tip; otherwise the 50 % contour (the Photoshop normal brush tip cursor).
@@ -135,8 +139,33 @@ fn trace(t: &GrayTile, thr: f32, xf: (f32, f32, f32, f32, f32)) -> Option<Vec<Ve
         let (ux, uy) = (u * cs - v * sn, u * sn + v * cs);
         [ux, -uy]
     };
-    let rings: Vec<Vec<[f32; 2]>> = thin.into_iter().map(|r| r.into_iter().map(map).collect()).collect();
-    rings.iter().flatten().all(|p| p[0].is_finite() && p[1].is_finite()).then_some(rings)
+    // Blunted after the mapping: flattening the tip (roundness) sharpens its corners.
+    let rings: Vec<Vec<[f32; 2]>> = thin.into_iter().map(|r| blunt(r.into_iter().map(map).collect())).filter(|r| r.len() >= 3).collect();
+    (!rings.is_empty() && rings.iter().flatten().all(|p| p[0].is_finite() && p[1].is_finite())).then_some(rings)
+}
+
+/// `ring` without its needle corners: each vertex sharper than [`MIN_CORNER_DEGREES`] (or on a
+/// zero-length edge) is dropped, until none is left.
+fn blunt(mut ring: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
+    let max_cos = MIN_CORNER_DEGREES.to_radians().cos();
+    let mut changed = true;
+    while changed && ring.len() >= 3 {
+        changed = false;
+        let mut i = 0;
+        while i < ring.len() && ring.len() >= 3 {
+            let n = ring.len();
+            let (p, prev, next) = (ring[i], ring[(i + n - 1) % n], ring[(i + 1) % n]);
+            let (a, b) = ([prev[0] - p[0], prev[1] - p[1]], [next[0] - p[0], next[1] - p[1]]);
+            let (la, lb) = (a[0].hypot(a[1]), b[0].hypot(b[1]));
+            if la <= f32::EPSILON || lb <= f32::EPSILON || (a[0] * b[0] + a[1] * b[1]) / (la * lb) > max_cos {
+                ring.remove(i);
+                changed = true;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    ring
 }
 
 /// Bilinear sample with zero outside (tips fade to nothing at their edges).
@@ -345,6 +374,48 @@ mod tests {
         let blank = GrayTile::from_fn(8, 8, |_, _| 0.0);
         let b = BrushSettings { size: 20.0, tip: TipShape::Sampled(blank).into(), ..Default::default() };
         assert!(tip_outline(&b, false).is_none());
+    }
+
+    /// The sharpest corner of `rings`, in degrees.
+    fn sharpest_corner(rings: &[Vec<[f32; 2]>]) -> f32 {
+        let mut sharpest = 180.0f32;
+        for r in rings {
+            for i in 0..r.len() {
+                let (p, prev, next) = (r[i], r[(i + r.len() - 1) % r.len()], r[(i + 1) % r.len()]);
+                let (a, b) = ([prev[0] - p[0], prev[1] - p[1]], [next[0] - p[0], next[1] - p[1]]);
+                let cos = (a[0] * b[0] + a[1] * b[1]) / (a[0].hypot(a[1]) * b[0].hypot(b[1]));
+                sharpest = sharpest.min(if cos.is_finite() { cos.clamp(-1.0, 1.0).acos().to_degrees() } else { 0.0 });
+            }
+        }
+        sharpest
+    }
+
+    /// A grainy tip with hair-thin strands traces no needle corners: the cursor's mitred joins
+    /// would stretch them into lines far outside the tip (#23897).
+    #[test]
+    fn hairy_sampled_tips_trace_no_needle_corners() {
+        // A blob with thin strands fanning out of it and specks around, as grunge brush tips have.
+        let tip = GrayTile::from_fn(300, 300, |x, y| {
+            let (dx, dy) = (x as f32 - 150.0, y as f32 - 150.0);
+            let blob = dx.hypot(dy) < 40.0;
+            let strand = (0..12).any(|k| {
+                let a = k as f32 * 0.53 + 0.2;
+                let (along, across) = (dx * a.cos() + dy * a.sin(), -dx * a.sin() + dy * a.cos());
+                along > 0.0 && along < 145.0 && across.abs() < 0.6 + along * 0.002
+            });
+            let h = x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663);
+            let speck = h % 97 == 0;
+            if blob || strand || speck { 1.0 } else { 0.0 }
+        });
+        for roundness in [1.0, 0.3] {
+            let b = BrushSettings { size: 300.0, roundness, angle: 17.0, tip: TipShape::Sampled(tip.clone()).into(), ..Default::default() };
+            for full in [false, true] {
+                let rings = tip_outline(&b, full).expect("a hairy tip traces");
+                // A miter reaches 1 / sin(corner / 2) half-widths past its corner.
+                let corner = sharpest_corner(&rings);
+                assert!(1.0 / (corner.to_radians() / 2.0).sin() < 8.0, "roundness {roundness}, full {full}: a {corner}° corner");
+            }
+        }
     }
 
     /// Hostile brush data yields no outline instead of NaNs or a panic.

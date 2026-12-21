@@ -28,6 +28,9 @@ use std::borrow::Cow;
 
 use crate::PhotocraftApp;
 
+#[cfg(test)]
+mod default_name_tests;
+
 /// The page of the dialog that shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -312,6 +315,19 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
     }
 }
 
+/// Keep count-based numbering, skipping names still in use after deletions or renames.
+fn default_data_set_name(sets: &[DataSetRow]) -> String {
+    let taken: std::collections::HashSet<_> = sets.iter().map(|set| set.name.as_str()).collect();
+    let mut n = sets.len() + 1;
+    loop {
+        let name = format!("Data Set {n}");
+        if !taken.contains(name.as_str()) {
+            return name;
+        }
+        n += 1;
+    }
+}
+
 /// Edits one data set; returns the row an Apply click asked for.
 fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState) -> Option<usize> {
     if state.defs.is_empty() {
@@ -334,7 +350,8 @@ fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState) -> Option<usize
             state.cur += 1;
         }
         if Button::new(label(tl!("New"))).show(ui).clicked() {
-            state.data_sets.push(DataSetRow { name: format!("Data Set {}", total + 1), values: Vec::new() });
+            let name = default_data_set_name(&state.data_sets);
+            state.data_sets.push(DataSetRow { name, values: Vec::new() });
             state.cur = state.data_sets.len() - 1;
             state.fill_values();
         }

@@ -527,6 +527,7 @@ pub fn moved_wrapping(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, aim: im
         }
     }
     refresh_moved_mockups(&mut out, ids, false)?;
+    crate::smart_cmds::mockup::refresh_changed_calibration(doc, &mut out, &crate::jobs::JobCtx::new())?;
     Ok(out)
 }
 
@@ -550,7 +551,7 @@ pub(crate) fn validate_mockup_dependencies(doc: &Document, id: LayerId) -> Resul
     mockup_dependency_order(doc, &[id], false, true).map(|_| ())
 }
 
-fn mockup_dependency_order(doc: &Document, ids: &[LayerId], canvas_changed: bool, include_inactive: bool) -> Result<Vec<LayerId>> {
+pub(crate) fn mockup_dependency_order(doc: &Document, ids: &[LayerId], canvas_changed: bool, include_inactive: bool) -> Result<Vec<LayerId>> {
     use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
     let paths: Vec<_> = ids.iter().filter_map(|&id| doc.path_of(id)).collect();
@@ -666,8 +667,10 @@ pub fn wrapped_delta(dx: i32, dy: i32, tile: photocraft_geom::Rect) -> (i32, i32
 
 /// `photocraft_algo::resample::translate_surface` with the content scan cached per tile (a Move
 /// drag shifts the same layers every frame; scanning them each time cost more than the copy).
+/// The copy records what it was moved from (`Surface::shifted`), so the GPU compositor moves a
+/// layer's effect maps with it without reading its shape again (#22295).
 pub fn shift_surface(s: &photocraft_raster::Surface, dx: i32, dy: i32) -> photocraft_raster::Surface {
-    s.translated(dx, dy, photocraft_compose::bounds::content_bounds(s))
+    s.shifted(dx, dy, photocraft_compose::bounds::content_bounds)
 }
 
 /// [`crate::commands::translate_layer`] plus the vector side, without re-rendering anything.

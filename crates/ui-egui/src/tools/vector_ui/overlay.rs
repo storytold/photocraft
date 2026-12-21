@@ -31,14 +31,14 @@ pub(crate) fn shows_anchors(tool: Tool) -> bool {
 /// The saved path selected in the Paths panel: Photoshop's target path, drawn on the canvas with
 /// any tool (#6550). `None` when the panel selects the work path, a layer's path or nothing.
 pub(crate) fn selected_saved_path(app: &PhotocraftApp) -> Option<&Path> {
-    let sel = app.ui.selected_path.as_deref().filter(|s| !matches!(*s, "work" | "layer"))?;
+    let sel = app.ui.selected_path.as_deref().filter(|s| *s != "work" && (*s != "layer" || crate::vector_ui::active_path_is_saved(app)))?;
     app.session.active()?.doc.paths.iter().find(|p| p.name == sel).map(|p| &p.path)
 }
 
 /// [`selected_saved_path`] with its index in the document's `paths`: the saved path Path
 /// Selection and Direct Selection edit (#8478).
 pub(crate) fn selected_saved_path_index(app: &PhotocraftApp) -> Option<(usize, Path)> {
-    let sel = app.ui.selected_path.as_deref().filter(|s| !matches!(*s, "work" | "layer"))?;
+    let sel = app.ui.selected_path.as_deref().filter(|s| *s != "work" && (*s != "layer" || crate::vector_ui::active_path_is_saved(app)))?;
     app.session.active()?.doc.paths.iter().enumerate().find(|(_, p)| p.name == sel).map(|(i, p)| (i, p.path.clone()))
 }
 
@@ -140,11 +140,7 @@ fn overlay_selection(app: &PhotocraftApp, tool: BezierTool) -> PathSelection {
     if app.ui.tool != Tool::ConvertPoint || tool != BezierTool::Convert {
         return selection;
     }
-    let Some(index) = app.ui.direct_selection.escape_hidden else { return selection };
-    let Some(path) = app.session.active().and_then(|state| state.doc.paths.get(index)) else { return selection };
-    if app.ui.selected_path.as_deref() != Some(path.name.as_str()) {
-        return selection;
-    }
+    let Some(index) = crate::direct_select::escape_hidden_path(app) else { return selection };
 
     let saved = PathRef::Saved(index).key();
     // A fresh anchor selection takes precedence. A different path's segment uses the same
