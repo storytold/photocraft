@@ -213,13 +213,17 @@ impl VariablesState {
     }
 
     /// The state with every variable name, in the definitions and in the data sets' values, cut to the characters
-    /// the engine stores (#26717). A value for a name no variable has any more is dropped first, so a cut name can't
-    /// meet a stale value that only shares its first characters.
+    /// the engine stores (#26717). A value for a name no variable has is kept, unless its cut name is a variable's
+    /// cut name: then it would stand in for that variable's own value, so it is dropped.
     fn with_stored_names(&self) -> VariablesState {
         let cut = |name: &str| name.chars().take(photocraft_engine::variables_cmds::MAX_NAME_CHARS).collect::<String>();
         let mut state = self.clone();
+        let current: Vec<(&str, String)> = self.defs.iter().map(|def| (def.name.as_str(), cut(&def.name))).collect();
         for set in &mut state.data_sets {
-            set.values.retain(|value| self.defs.iter().any(|def| def.name == value.variable));
+            set.values.retain(|value| {
+                let defined = current.iter().any(|(name, _)| *name == value.variable);
+                defined || !current.iter().any(|(_, stored)| *stored == cut(&value.variable))
+            });
         }
         for def in &mut state.defs {
             def.name = cut(&def.name);
@@ -319,9 +323,7 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
     let type_entries = entries(TYPES);
     let method_entries = entries(METHODS);
     let mut remove = None;
-    let mut alert = None;
-    // A layer change waits for the names to be valid, another type's name included (#26717).
-    let problem = state.name_problem();
+    let mut relayer = None;
     for (i, def) in state.defs.iter_mut().enumerate() {
         with_env(
             ui,
@@ -330,10 +332,7 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
                 Row::new().show(ui, |ui, _| {
                     TextField::new(label(tl!("Name")), Bind::bound(&mut def.name)).show(ui);
                     if let Some(layer) = Select::new(label(tl!("Layer")), Bind::given(def.layer), &layer_entries).show(ui).value() {
-                        match &problem {
-                            None => def.layer = *layer,
-                            Some(why) => alert = Some(why.clone()),
-                        }
+                        relayer = Some((i, *layer));
                     }
                     if let Some(ty) = Select::new(label(tl!("Type")), Bind::given(def.ty.clone()), &type_entries).show(ui).value() {
                         def.ty.clone_from(ty);
@@ -349,6 +348,15 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
                 });
             },
         );
+    }
+    // A layer change waits for the names to be valid, another type's name included, as they stand after this
+    // pass's edits (#26717).
+    let mut alert = None;
+    if let Some((i, layer)) = relayer {
+        match state.name_problem() {
+            None => state.defs[i].layer = layer,
+            Some(why) => alert = Some(why),
+        }
     }
     if let Some(i) = remove {
         state.defs.remove(i);

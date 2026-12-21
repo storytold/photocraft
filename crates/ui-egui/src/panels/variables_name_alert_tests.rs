@@ -168,3 +168,20 @@ fn a_stale_value_does_not_shadow_the_current_one_after_the_cut() {
     assert_eq!(set.values.len(), 1, "{:?}", set.values);
     assert_eq!(set.values[0].value, photocraft_doc::variables::Value::Visibility(false), "the current variable's value is kept");
 }
+
+/// A value for a name no variable has right now (removed for the moment, say) is kept, so defining the name again
+/// finds it; only a value that would stand in for a current variable after the cut is dropped.
+#[test]
+fn a_value_for_an_undefined_name_is_kept() {
+    let (mut app, layer) = app_with_dialog();
+    let value = |variable: &str| SetValue { variable: variable.into(), kind: "visibility".into(), value: Cell::Flag(false) };
+    let state = VariablesState {
+        defs: vec![def("headline", layer, "visibility")],
+        data_sets: vec![DataSetRow { name: "One".into(), values: vec![value("headline"), value("later")] }],
+        ..Default::default()
+    };
+    save(&mut app, &state, None).unwrap();
+    let set = &app.session.active().unwrap().doc.variables.data_sets[0];
+    let names: Vec<_> = set.values.iter().map(|v| v.variable.as_str()).collect();
+    assert_eq!(names, ["headline", "later"]);
+}
