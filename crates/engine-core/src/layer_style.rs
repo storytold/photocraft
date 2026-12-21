@@ -127,7 +127,7 @@ pub fn check_gradient_params(p: &Value, cmd: &str) -> Result<()> {
 /// starts as) a colour: a colour glow has no transparency stops, so the command refuses them
 /// instead of reporting success and dropping them. `stored_gradient` is true when the glow being
 /// edited already holds a gradient, which takes the stops on its own.
-fn check_glow_opacity_stops(kind: &str, p: &Value, stored_gradient: bool, cmd: &str) -> Result<()> {
+pub(crate) fn check_glow_opacity_stops(kind: &str, p: &Value, stored_gradient: bool, cmd: &str) -> Result<()> {
     let non_empty = p.get("opacityStops").is_some_and(|v| v.as_array().is_none_or(|a| !a.is_empty()));
     if matches!(kind, "outerGlow" | "innerGlow") && !stored_gradient && non_empty && p.get("stops").is_none() {
         return Err(bad(cmd, "\"opacityStops\" needs \"stops\" on a colour glow"));
