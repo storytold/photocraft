@@ -231,6 +231,7 @@ const FILE_HANDLING_KEY_ORDER: &[&str] = &[
     "doNotAppendCopy",
     "ignoreExifProfileTag",
     "askBeforeSavingLayeredTiff",
+    "disablePsdCompression",
     "maximizePsdCompatibility",
     "recentFileCount",
     "lowercaseExtension",
@@ -744,6 +745,7 @@ fn file_handling_page(rules: &mut BTreeMap<String, SettingRule>) {
     row(rules, "doNotAppendCopy", &|r| r.group(SAVING));
     row(rules, "ignoreExifProfileTag", &|r| r.label("Ignore EXIF Profile Tag").group(COMPATIBILITY));
     row(rules, "askBeforeSavingLayeredTiff", &|r| r.label("Ask Before Saving Layered TIFF Files").group(COMPATIBILITY));
+    row(rules, "disablePsdCompression", &|r| r.group(COMPATIBILITY));
     row(rules, "maximizePsdCompatibility", &|r| {
         r.label("Maximize PSD and PSB File Compatibility").choices(&[("never", "Never"), ("always", "Always"), ("ask", "Ask")]).group(COMPATIBILITY)
     });
