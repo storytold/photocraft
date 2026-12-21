@@ -91,8 +91,9 @@ impl ScriptWindow {
     }
 
     /// File `name` on control `target`, with the values the user changed, while the run waits.
-    /// The first event of a pass is kept, except that a click outranks a `change` before it: an
-    /// edit field loses focus to the button clicked, and the edit travels with the click's values.
+    /// The first event of a pass is kept, except that a click or a close outranks a `change` before
+    /// it: an edit field loses focus to the button clicked (or the close box), and the edit
+    /// travels with that event's values.
     fn fire(&mut self, name: &str, target: u32) {
         if self.can_fire(name) {
             self.pending = Some((name.to_owned(), target));
@@ -100,9 +101,9 @@ impl ScriptWindow {
     }
 
     /// Whether event `name` can be the window's event now: it waits, and no other event owns it
-    /// (a click may still replace a change, which goes with it in the values).
+    /// (a click or a close may still replace a change, which goes with it in the values).
     fn can_fire(&self, name: &str) -> bool {
-        self.live && self.pending.as_ref().is_none_or(|(p, _)| name == "click" && p == "change")
+        self.live && self.pending.as_ref().is_none_or(|(p, _)| matches!(name, "click" | "close") && p == "change")
     }
 
     /// A click of the window's default button while the run waits, for automation's confirm.
@@ -774,6 +775,24 @@ mod tests {
         bare.escape();
         let close = bare.take_event().unwrap();
         assert_eq!((&close["event"], &close["id"]), (&json!("close"), &json!(3)));
+    }
+
+    /// A close replaces a change filed before it in the same pass (an edited field that lost focus
+    /// to the close box): the script receives the close, with the edit in the values.
+    #[test]
+    fn a_close_replaces_a_change_before_it() {
+        let ctx = egui::Context::default();
+        let tree = json!({"id": 3, "type": "window", "children": [{"id": 6, "type": "dropdownlist", "items": ["a", "b"]}]});
+        let mut w = ScriptWindow::new(1, 3, "Script: t".into(), tree);
+        w.set_json_field(&ctx, "6", json!(1)).unwrap();
+        w.escape();
+        let event = w.take_event().unwrap();
+        assert_eq!((&event["event"], &event["id"]), (&json!("close"), &json!(3)));
+        assert_eq!(event["values"][0]["value"], json!(1), "the edit goes with the close");
+        w.wait(w.tree.clone(), w.title.clone());
+        w.escape();
+        w.set_json_field(&ctx, "6", json!(0)).unwrap();
+        assert_eq!(w.take_event().unwrap()["event"], "close", "a change doesn't replace a close");
     }
 
     /// The values automation lists are the window's, with what the user changed.
