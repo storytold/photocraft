@@ -1517,6 +1517,18 @@ fn open_identity_keeps_same_poll_results_in_the_profile_queue() {
     control.assert_untouched(&app);
 }
 
+/// Cancel on a profile prompt stops the whole open request: files still queued behind the job
+/// limit do not start later (#23908).
+#[test]
+fn cancelling_the_open_prompt_drops_files_queued_past_the_job_limit() {
+    let mut app = identity_app();
+    for name in ["late1.png", "late2.png"] {
+        app.jobs.pending_opens.push_back(super::PendingOpen { path: name.into(), order: None });
+    }
+    assert_eq!(crate::open_prompt::answer(&mut app, None).unwrap()["cancelled"], 2);
+    assert!(app.jobs.pending_opens.is_empty(), "nothing is left to start once slots free");
+}
+
 #[test]
 fn asynchronous_place_completion_displays_result_warnings() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());

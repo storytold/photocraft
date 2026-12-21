@@ -62,11 +62,11 @@ pub(super) fn step_pause(app: &PhotocraftApp) -> Option<Duration> {
 
 /// Park `action` after its step `i` (`ran` steps of it so far): it continues from the next step
 /// after `wait`. Returns the `paused` value the runner reports.
-pub(super) fn pace(app: &mut PhotocraftApp, action: &str, i: usize, id: &str, ran: u64, wait: Duration) -> Value {
+pub(super) fn pace(app: &mut PhotocraftApp, action: &super::runner::PlayRef, i: usize, id: &str, ran: u64, wait: Duration) -> Value {
     let rev = app.session.actions().list.revision();
     let gate = app.session.authorize;
     let pb = &mut app.paused_playbacks;
-    let token = pb.pause(action.to_string(), i.saturating_add(1), gate);
+    let token = pb.pause(action.clone(), i.saturating_add(1), gate);
     if let Some(entry) = pb.paused.get_mut(&token) {
         entry.timed = true;
         entry.ran = ran;

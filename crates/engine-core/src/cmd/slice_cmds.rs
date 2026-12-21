@@ -292,7 +292,7 @@ fn new_slice(s: &mut Session, p: &Value) -> Result<Value> {
     if rect.is_empty() {
         return Err(bad(cmd, "the slice is outside the canvas"));
     }
-    let id = s.edit("Slice", |doc, _| {
+    let id = s.edit("New Slice", |doc, _| {
         let id = doc.slices.next_id().ok_or_else(exhausted_id)?;
         let mut sl = Slice { id, rect, ..Default::default() };
         apply_options(&mut sl, p, cmd)?;
@@ -669,3 +669,7 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "slice_cmds/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "slice_cmds/history_name_tests.rs"]
+mod history_name_tests;

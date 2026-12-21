@@ -170,9 +170,13 @@ pub(crate) fn translate_vectors_wrapped(doc: &Document, l: &mut Layer, dx: f64, 
 
 /// Moves a shape by `(dx, dy)`. A whole-pixel move shifts the rendered pixels as they are, so a
 /// shape from a PSD keeps Photoshop's anti-aliasing (as moved type does). The render is cut at
-/// the canvas, so a shape reaching past it renders again, as does a fractional move.
+/// the canvas, so a shape reaching past it renders again, as does a fractional move, and so does
+/// a shape painted with an unlinked pattern: that pattern stays where the document tiles it while
+/// the shape moves over it.
 pub(crate) fn shift_shape(doc: &Document, sh: &mut ShapeLayer, dx: f64, dy: f64) {
     transform_shape(sh, &Affine::translate(dx, dy));
+    let unlinked = |f: &Fill| matches!(f, Fill::Pattern { link: false, .. });
+    let fixed_paint = sh.fill.as_ref().is_some_and(unlinked) || sh.stroke.as_ref().is_some_and(|s| unlinked(&s.paint));
     let whole = |v: f64| (v.fract() == 0.0 && v.abs() <= f64::from(i32::MAX)).then_some(v as i32);
     let canvas = doc.bounds();
     let inside = sh.cache.as_ref().is_some_and(|c| {
@@ -188,7 +192,7 @@ pub(crate) fn shift_shape(doc: &Document, sh: &mut ShapeLayer, dx: f64, dy: f64)
             && (y1 + stroke_pad) < canvas.y1 as f64
     });
     match (&mut sh.cache, whole(dx), whole(dy)) {
-        (Some(c), Some(dx), Some(dy)) if inside && stays_inside => *c = crate::layer_multi_cmds::shift_surface(c, dx, dy),
+        (Some(c), Some(dx), Some(dy)) if inside && stays_inside && !fixed_paint => *c = crate::layer_multi_cmds::shift_surface(c, dx, dy),
         _ => refresh_shape(doc, sh),
     }
 }
@@ -559,14 +563,15 @@ fn default_name(kind: &str) -> &'static str {
 }
 
 /// The label of a shape addition (`addTo`): Add Shape, or the tool's own step named by
-/// `addHistoryName`. The Polygon (#13320) and Triangle (#16975) tools can name their
-/// press-modifier additions "Polygon Tool" and "Triangle Tool", respectively.
+/// `addHistoryName`. The Polygon (#13320), Triangle (#16975) and Ellipse (#26360) tools can name
+/// their press-modifier additions "Polygon Tool", "Triangle Tool" and "Ellipse Tool", respectively.
 fn addition_history_name(p: &Value, cmd: &str) -> Result<&'static str> {
     match p.get("addHistoryName") {
         None | Some(Value::Null) => Ok("Add Shape"),
         Some(v) if v.as_str() == Some("Polygon Tool") => Ok("Polygon Tool"),
         Some(v) if v.as_str() == Some("Triangle Tool") => Ok("Triangle Tool"),
-        Some(_) => Err(bad(cmd, "`addHistoryName` must be \"Polygon Tool\" or \"Triangle Tool\"")),
+        Some(v) if v.as_str() == Some("Ellipse Tool") => Ok("Ellipse Tool"),
+        Some(_) => Err(bad(cmd, "`addHistoryName` must be \"Polygon Tool\", \"Triangle Tool\" or \"Ellipse Tool\"")),
     }
 }
 
@@ -580,7 +585,7 @@ fn aligned_param(cmd: &str, p: &Value) -> Result<Option<bool>> {
 }
 
 /// Creates a shape layer, or adds path components to the shape identified by `addTo`.
-/// Line Tool and Custom Shape Tool additions keep the tool's History name. Polygon and Triangle press-modifier additions take
+/// Line Tool and Custom Shape Tool additions keep the tool's History name. Polygon, Triangle and Ellipse press-modifier additions take
 /// the one `addHistoryName` names ([`addition_history_name`]). Other shape additions use Add Shape.
 pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.create";
@@ -877,7 +882,7 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     if label != "Edit Shape"
         && p.get("coalesce").is_some_and(|k| !k.is_null())
         && let Some(st) = s.active_mut()
-        && st.history.undo_label() == Some("Edit Shape")
+        && st.history.undo_label().unwrap_or(st.history.current_label()) == "Edit Shape"
     {
         st.history.set_current_label(label);
     }
