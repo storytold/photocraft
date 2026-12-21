@@ -555,6 +555,10 @@ mod tests;
 mod path_selection_enter_escape_tests;
 
 #[cfg(test)]
+#[path = "path_selection_transform_selected_tests.rs"]
+mod path_selection_transform_selected_tests;
+
+#[cfg(test)]
 #[path = "path_selection_nudge_tests.rs"]
 mod path_selection_nudge_tests;
 

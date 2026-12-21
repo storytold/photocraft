@@ -185,7 +185,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "path.transform",
             "Free Transform Path",
             [],
-            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","layer":id? (with layer target),"vectorMask":bool=false (with the layer target: its vector mask's path, not a shape layer's path),"anchors":[[subpath,knot]×…] (Free Transform Points: only these anchors, each with its own handles, follow the map, and translate/scale/angle and the Distort/Warp frame use their bounds; one "Transform Points" step),"matrix":[a,b,c,d,e,f] | "quad":[[x,y]×4] (Distort/Perspective: where the frame's corners go, clockwise from top-left) | "style"|"mesh"|"warp":… (Warp, as edit.transform.warp) | "translateX":px?,"translateY":px?,"scaleX":factor?,"scaleY":factor?,"angle":degrees?,"rect":[x0,y0,x1,y1]? (the quad's or warp's frame; default = the bounds of what is transformed)} (numeric transforms pivot on those bounds' center)"##,
+            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","layer":id? (with layer target),"vectorMask":bool=false (with the layer target: its vector mask's path, not a shape layer's path),"anchors":[[subpath,knot]×…] (Free Transform Points: only these anchors, each with its own handles, follow the map, and translate/scale/angle and the Distort/Warp frame use their bounds; one "Transform Points" step),"subpaths":[subpath,…] (Free Transform Path on whole components: the first subpath of each, as path.deleteComponents; every anchor of them follows the map, bounds as for anchors; not with `anchors`; one "Transform Path" step),"matrix":[a,b,c,d,e,f] | "quad":[[x,y]×4] (Distort/Perspective: where the frame's corners go, clockwise from top-left) | "style"|"mesh"|"warp":… (Warp, as edit.transform.warp) | "translateX":px?,"translateY":px?,"scaleX":factor?,"scaleY":factor?,"angle":degrees?,"rect":[x0,y0,x1,y1]? (the quad's or warp's frame; default = the bounds of what is transformed)} (numeric transforms pivot on those bounds' center)"##,
             has_doc,
             path_transform
         ),
@@ -447,6 +447,9 @@ mod ellipse_tool_history_name_tests;
 
 #[cfg(test)]
 mod combine_shapes_history_names_tests;
+
+#[cfg(test)]
+mod path_transform_components_tests;
 
 #[cfg(test)]
 mod polygon_history_names_tests;

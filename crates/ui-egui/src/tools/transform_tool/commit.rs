@@ -128,7 +128,29 @@ pub fn commit(app: &mut PhotocraftApp) {
                 }
             },
         }
-        if let Err(e) = app.run(if symmetry { "paint.transformSymmetry" } else { "path.transform" }, p) {
+        // The preview showed the components captured when the box opened: transform nothing else.
+        if let Some(captured) = preview.as_ref().and_then(|pv| pv.path.as_ref())
+            && !crate::vector_ui::free_transform_selection_unchanged(app, target, captured)
+        {
+            return keep_open(app, t, preview, tl!("The path changed while Free Transform was open; cancel it and start again.").into());
+        }
+        let components = !symmetry && p.get("subpaths").is_some();
+        // The selection of the components the box transformed rides through the command, as Path Selection's own
+        // edits do: set aside so the run's revision does not drop it, put back and re-signed below.
+        let selection = components.then(|| std::mem::take(&mut app.ui.direct_selection));
+        let done = app.run(if symmetry { "paint.transformSymmetry" } else { "path.transform" }, p);
+        if let Some(selection) = selection
+            && (done.is_ok() || crate::direct_select::still_valid(app, &selection))
+        {
+            crate::direct_select::keep_after_command(app, selection);
+            if done.is_ok()
+                && let Some(r) = app.ui.direct_selection.target
+            {
+                // The geometry changed: the transformed components stay selected on the path as it now stands.
+                app.ui.direct_selection.signature = crate::direct_select::path_of(app, &r).map(|p| crate::path_components::selection_signature(&p));
+            }
+        }
+        if let Err(e) = done {
             keep_open(app, t, preview, e);
         }
         return;
