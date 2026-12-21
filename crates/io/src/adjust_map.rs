@@ -97,10 +97,15 @@ fn parse_curves(d: &[u8]) -> Option<Adjustment> {
 }
 
 fn desc_num(d: &Descriptor, key: &str) -> Option<f32> {
+    desc_num64(d, key).map(|v| v as f32)
+}
+
+/// A number of the descriptor at full precision, for a caller that bounds it before it narrows to `f32`.
+fn desc_num64(d: &Descriptor, key: &str) -> Option<f64> {
     match d.get(key)? {
-        Value::Integer(v) => Some(*v as f32),
-        Value::Double(v) => Some(*v as f32),
-        Value::UnitFloat { value, .. } => Some(*value as f32),
+        Value::Integer(v) => Some(f64::from(*v)),
+        Value::Double(v) => Some(*v),
+        Value::UnitFloat { value, .. } => Some(*value),
         _ => None,
     }
 }
@@ -643,6 +648,10 @@ fn parse_color_balance(d: &[u8]) -> Option<Adjustment> {
 /// Photoshop's default Black & White mix (reds, yellows, greens, cyans, blues, magentas) and tint.
 const BW_DEFAULT: [f32; 6] = [40.0, 60.0, 40.0, 60.0, 20.0, 80.0];
 const BW_KEYS: [&str; 6] = ["Rd  ", "Yllw", "Grn ", "Cyn ", "Bl  ", "Mgnt"];
+/// The bound on a Black & White weight, the same one the engine keeps (`BW_WEIGHT_LIMIT` in
+/// engine-core): the reader caps to it and the writer stores a weight beyond the 16-bit range as a
+/// double, so a weight survives a save and open unchanged.
+const BW_WEIGHT_LIMIT: f32 = 1e6;
 const BW_TINT: [f32; 3] = [225.0 / 255.0, 211.0 / 255.0, 179.0 / 255.0];
 
 /// An `RGBC` colour (0..255 doubles) read in f64 so `write`'s encoding comes back bit-exact;
@@ -672,8 +681,11 @@ fn parse_black_white(d: &[u8]) -> Option<Adjustment> {
     let desc = versioned(d)?;
     let mut weights = BW_DEFAULT;
     for (w, k) in weights.iter_mut().zip(BW_KEYS) {
-        if let Some(v) = desc_num(&desc, k) {
-            *w = v.clamp(-200.0, 300.0);
+        // Kept as stored, outside the panel's -200..300 too (#25567).
+        // Bounded as a double first: 1e300 is finite and must read as the limit, not overflow `f32` to infinity.
+        if let Some(v) = desc_num64(&desc, k).filter(|v| v.is_finite()) {
+            let limit = f64::from(BW_WEIGHT_LIMIT);
+            *w = v.clamp(-limit, limit) as f32;
         }
     }
     let tint = desc_bool(&desc, "useTint").unwrap_or(false).then(|| crate::blocks::get_desc(&desc, "tintColor").and_then(desc_rgb).unwrap_or(BW_TINT));

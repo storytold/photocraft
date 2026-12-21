@@ -50,7 +50,10 @@ use info::file_info;
 pub use info::{CAMERA_FIELDS, camera_data, copyright_marked, file_info_preview, read_file_info, starting_xmp, write_file_info};
 #[cfg(test)]
 use info::{exposure_text, find_element};
-pub use open::{PLACE_EMBEDDED, RAW_LAYOUT_KEYS, open_bytes_as, open_bytes_as_with_options, place_bytes, place_refusal, raw_defaults, raw_layout_param};
+pub use open::{
+    PLACE_EMBEDDED, PLACE_IMAGE, PLACE_LINKED, RAW_LAYOUT_KEYS, open_bytes_as, open_bytes_as_with_options, place_bytes, place_label, place_refusal,
+    raw_defaults, raw_layout_param,
+};
 pub(crate) use open::{PlaceInput, apply_place, import, import_with_options, tag_exr_colorspace};
 use open::{approve_memory, close_all, close_others, open_as, place, revert};
 pub(crate) use open::{batch_open_notice, batch_open_params, remember_batch_open};
@@ -60,7 +63,7 @@ use open_as_smart_object::open_as_smart_object;
 pub use paths::destination_identity;
 use paths::is_file;
 pub use paths::join;
-pub(crate) use paths::openable_name;
+pub use paths::openable_name;
 pub use paths::sanitize;
 pub use paths::stem;
 pub use paths::{
@@ -444,7 +447,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Load Files into Stack…",
             &["File", "Scripts"],
             None,
-            r##"{"paths":[str]|folder,"align":bool=false (Auto-Align Layers on them first),"createSmartObject":bool=false} → new document with one layer per file (inside one smart object with createSmartObject)"##,
+            r##"{"paths":[str]|folder,"align":bool=false (Auto-Align Layers on them first),"createSmartObject":bool=false} → new document with one layer per file (inside one smart object with createSmartObject). Photographic metadata comes from the bottom layer's source file"##,
             native,
             load_files_into_stack
         ),
@@ -558,6 +561,14 @@ mod layers_to_files_adjustment_tests;
 #[cfg(test)]
 #[path = "file_cmds/place_job_tests.rs"]
 mod place_job_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/place_history_names_tests.rs"]
+mod place_history_names_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/place_linked_history_names_tests.rs"]
+mod place_linked_history_names_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/open_as_smart_object_tests.rs"]

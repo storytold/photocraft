@@ -19,8 +19,7 @@
 //! Shapes come from the layer's alpha (after its mask). A stroke's outer edge, and precise glows /
 //! chiselled bevels, use an exact Euclidean transform: a 5 × 5 chamfer's level sets are polygons,
 //! which a wide stroke shows as flat facets (#3646). Inside stroke edges and spread / choke keep the
-//! cheaper chamfer, except that strokes measure the pixels near partly covered edge pixels to the
-//! edge their coverage places, in exact length (#15729). Soft falloffs are two box blurs (a tent).
+//! cheaper chamfer. Soft falloffs are two box blurs (a tent).
 
 use photocraft_color::blend::BlendMode;
 use photocraft_doc::Pattern;
@@ -60,7 +59,8 @@ use distance::{
 use paint::dissolves;
 pub use paint::{
     GradientMapping, aa_shift, anti_aliased_contour, bevel_contour_lut, glow_gradient_gain, glow_lut, glow_paint_lut, gradient_t, gradient_units, hash_noise,
-    measured_glow_jitter, overlay_gradient_t, precise_outer_glow_alpha_distance_scale, ranged_lut, sample_gradient, satin_aa_shift, satin_lut, spread_split,
+    inner_glow_pixel_area, measured_glow_jitter, overlay_gradient_t, precise_outer_glow_alpha_distance_scale, ranged_lut, sample_gradient, satin_aa_shift,
+    satin_lut, spread_split,
 };
 #[cfg(test)]
 use paint::{glow_map, lut_at, noise, offset, outer_glow_noise, shadow_map};
@@ -89,13 +89,6 @@ pub fn spans_frame(layer: &Layer) -> bool {
         })
 }
 
-/// How far (px) beyond a stroke's width the shape's alpha can still change its maps in a way that
-/// shows. A stroke's distance fields fit the edge direction of the partly covered seeds near the
-/// nearest one from the edge pixels around them, and those read their own neighbourhood, so one
-/// edge pixel's alpha reaches a little past the stroke's own width (measured: up to 2 px beyond
-/// the width and the bare 2 px of [`margin`], by under 0.04 of coverage).
-const STROKE_EDGE_FIT_REACH: f32 = 3.0;
-
 /// Pixels an effect stack can reach beyond the layer's shape.
 pub fn margin(layer: &Layer) -> i32 {
     map_margin(layer, true)
@@ -113,7 +106,7 @@ fn map_margin(layer: &Layer, include_distant: bool) -> i32 {
             Effect::DropShadow(s) if !include_distant && distant_drop_shadow(s) => 0.0,
             Effect::DropShadow(s) | Effect::InnerShadow(s) => s.distance + s.size,
             Effect::OuterGlow(g) | Effect::InnerGlow(g) => g.size,
-            Effect::Stroke(s) => s.size + STROKE_EDGE_FIT_REACH,
+            Effect::Stroke(s) => s.size,
             Effect::Satin(s) => satin_distance(s) + s.size,
             Effect::BevelEmboss(b) => b.size + b.soften,
             _ => 0.0,
@@ -617,6 +610,8 @@ mod outer_glow_precise_edge_tests;
 #[cfg(test)]
 mod outer_glow_softer_edge_tests;
 #[cfg(test)]
+mod outer_glow_softer_flat_edge_tests;
+#[cfg(test)]
 mod stroke_emboss_outside_tests;
 
 #[cfg(test)]
@@ -650,14 +645,14 @@ mod gradient_overlay_dither_tests;
 mod inner_glow_noise_tests;
 
 #[cfg(test)]
-mod stroke_curve_tests;
-#[cfg(test)]
 mod stroke_fill_tests;
 #[cfg(test)]
 mod stroke_partial_alpha_tests;
 #[cfg(test)]
 mod stroke_shape_burst_tests;
 
+#[cfg(test)]
+mod inner_glow_anti_alias_tests;
 #[cfg(test)]
 mod inner_glow_gradient_render_tests;
 

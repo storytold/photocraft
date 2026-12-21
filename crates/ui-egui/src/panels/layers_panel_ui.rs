@@ -125,17 +125,28 @@ fn report(app: &mut PhotocraftApp, result: Result<(), String>) {
 /// The rows of the Layers panel menu, above the framework's own rows (Filter Options, Panel Options…, Collapse All Groups,
 /// Clip Thumbnails to Layer Bounds). Animation Options is not offered: PhotoCraft has no frame-unification buttons.
 pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    rows_for(app, false)
+}
+
+/// All layer commands offered across document and selection states.
+pub(crate) fn shortcut_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    rows_for(app, true)
+}
+
+fn rows_for(app: &PhotocraftApp, all: bool) -> Vec<PanelRow> {
     // A pending crop's panel menu has nothing for its rows, only Tab Group (#17661).
-    if crate::layer_row_ui::CropRows::of(app).is_some() {
+    if !all && crate::layer_row_ui::CropRows::of(app).is_some() {
         return crop_rows();
     }
     let command = |id: &str| PanelRow::Command(CommandRef::new(id));
     // Transparent Indexed documents have an Index layer rather than an opaque Background.
-    if app.session.active().is_some_and(|st| {
-        st.doc.mode == photocraft_doc::ColorMode::Indexed
-            && st.active_layer.is_some_and(|id| !crate::layer_menu_ui::menu_background(&st.doc, id) && st.doc.layer(id).is_some_and(|l| !l.is_group()))
-            && st.selected_layers().len() == 1
-    }) {
+    if !all
+        && app.session.active().is_some_and(|st| {
+            st.doc.mode == photocraft_doc::ColorMode::Indexed
+                && st.active_layer.is_some_and(|id| !crate::layer_menu_ui::menu_background(&st.doc, id) && st.doc.layer(id).is_some_and(|l| !l.is_group()))
+                && st.selected_layers().len() == 1
+        })
+    {
         let mut rows = vec![
             command("layer.quickExportAsPng"),
             command("layer.exportAs"),
@@ -163,7 +174,7 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         Some(key) => PanelRow::Shortcut(row, key.into()),
         None => PanelRow::Command(row),
     };
-    let mut rows = if background_active { vec![command("layer.new.layerFromBackground"), PanelRow::Separator] } else { Vec::new() };
+    let mut rows = if all || background_active { vec![command("layer.new.layerFromBackground"), PanelRow::Separator] } else { Vec::new() };
     rows.extend([
         command("layer.new.layer"),
         command("layer.new.group"),
@@ -172,32 +183,43 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         command("layer.new.groupFromLayers"),
     ]);
     // Ungroup Layers, exports, Merge, Merge Visible and Create/Release Clipping Mask (#18480).
-    if group_active {
+    if all || group_active {
         rows.push(command("layer.ungroupLayers"));
     }
-    if !adjustment {
+    if all || !adjustment {
         rows.push(command("layer.quickExportAsPng"));
         rows.push(command("layer.exportAs"));
     }
     rows.push(PanelRow::Separator);
-    if merge_live {
+    if all || merge_live {
         rows.push(command(merge_id));
+    }
+    if all {
+        rows.push(command("layer.releaseClippingMask"));
+        rows.push(command("layer.new.artboardFromLayers"));
     }
     rows.extend([
         command("layer.mergeVisible"),
         command("layer.flattenImage"),
         PanelRow::Separator,
         // One Create / Release entry, as the Layer menu's: it reads Release while Create's key would release.
-        if clip_releases { keyed(CommandRef::new("layer.releaseClippingMask"), "layer.createClippingMask") } else { command("layer.createClippingMask") },
+        if !all && clip_releases {
+            keyed(CommandRef::new("layer.releaseClippingMask"), "layer.createClippingMask")
+        } else {
+            command("layer.createClippingMask")
+        },
         PanelRow::Separator,
         keyed(CommandRef::from(LayersMenuCommand::LockLayersDialog), LOCK_LAYERS),
         command("layer.renameLayer"),
-        if any_hidden { keyed(CommandRef::new("layer.showLayers"), "layer.hideLayers") } else { command("layer.hideLayers") },
+        if !all && any_hidden { keyed(CommandRef::new("layer.showLayers"), "layer.hideLayers") } else { command("layer.hideLayers") },
         PanelRow::Separator,
     ]);
+    if all {
+        rows.push(command("layer.showLayers"));
+    }
     // The reference's Harmonize (#19634) follows the Hide block on one pixel layer or smart object (not the Background).
     let single = st.is_some_and(|st| st.selected_layers().len() == 1);
-    if !background_active && active.is_some_and(|l| crate::layer_menu_ui::offers_blend_into_scene(l, !single)) {
+    if all || (!background_active && active.is_some_and(|l| crate::layer_menu_ui::offers_blend_into_scene(l, !single))) {
         rows.extend([command(photocraft_engine::layer_menu_cmds::blend_into_scene::ID), PanelRow::Separator]);
     }
     rows.extend([command("layer.new.artboard"), PanelRow::Separator]);

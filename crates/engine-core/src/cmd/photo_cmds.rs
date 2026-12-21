@@ -1130,15 +1130,70 @@ pub const PHOTOMERGE_UNALIGNED: &str = "Some images could not be automatically a
 /// The gap between two sources in [`unaligned_merge`]'s canvas, in pixels.
 const UNALIGNED_GAP: usize = 10;
 
-/// Photomerge when no image could be aligned (#14095): the reference's unaligned layout. The canvas is as wide as the
-/// sources side by side with a 10 px gap between each two and as tall as the tallest, and every source is a layer of
-/// its own at 0,0, the first on top. The images are not blended: there is no overlap to blend over.
+/// Blend the unaligned stack without changing source pixels. The last source wins where it
+/// is opaque (#16709). Earlier sources still contribute where later ones leave holes or
+/// partial coverage. Scan one row at a time: the wide side-by-side canvas need not be rendered.
+fn blend_unaligned_layers(doc: &mut Document, srcs: &[Source], fmt: PixelFormat, budget: usize, ctx: &crate::jobs::JobCtx) -> Result<()> {
+    let source_bytes = unplaced_source_bytes(srcs.iter().map(|s| (s.w, s.h)), fmt.bytes_per_pixel());
+    let mask_bytes = unplaced_source_bytes(srcs.iter().map(|s| (s.w, s.h)), 1);
+    let width = srcs.iter().map(|s| s.w).max().unwrap_or(0);
+    let channels = fmt.channels();
+    // Source samples, the mask row and coverage flags; masks themselves use whole gray tiles.
+    let row_bytes = width.saturating_mul(channels + 2).saturating_mul(std::mem::size_of::<f32>());
+    let needed = source_bytes.saturating_add(mask_bytes).saturating_add(row_bytes);
+    if needed > budget {
+        return Err(crate::allocation::error(
+            "Photomerge",
+            &format!(
+                "unaligned blend needs about {}, which exceeds the {} budget; use fewer or smaller images, or raise \"memoryBudget\"",
+                bytes_text(needed),
+                bytes_text(budget)
+            ),
+        ));
+    }
+    let mut masks: Vec<_> = srcs.iter().map(|_| LayerMask::hide_all()).collect();
+    let mut covered = vec![false; width];
+    let mut mask_row = vec![0.0; width];
+    let mut pixels = Vec::with_capacity(width * channels);
+    for y in 0..doc.size.height as usize {
+        ctx.check()?;
+        covered.fill(false);
+        for (src, mask) in srcs.iter().zip(&mut masks).rev() {
+            if y >= src.h || covered[..src.w].iter().all(|&opaque| opaque) {
+                continue;
+            }
+            let row = Rect::new(0, y as i32, src.w as i32, y as i32 + 1);
+            src.surf.read_region_into(row, &mut pixels);
+            for (x, opaque) in covered[..src.w].iter_mut().enumerate() {
+                mask_row[x] = if *opaque { 0.0 } else { 1.0 };
+                *opaque |= !fmt.alpha || pixels[x * channels + channels - 1] >= 1.0;
+            }
+            mask.surface.try_write_region(row, &mask_row[..src.w])?;
+        }
+    }
+    for (layer, mask) in doc.layers.iter_mut().zip(masks.into_iter().rev()) {
+        layer.mask = Some(mask);
+    }
+    ctx.check()
+}
+
+struct UnalignedOptions {
+    layout: Layout,
+    blend: bool,
+    keep_unblended: bool,
+    budget: usize,
+}
+
+/// Photomerge when no image could be aligned (#14095): the unaligned layout. The canvas is as
+/// wide as the sources side by side with a 10 px gap between each two and as tall as the
+/// tallest, and every source is a layer of its own at 0,0, the first on top.
 fn unaligned_merge(
     srcs: &[Source],
     fmt: PixelFormat,
     icc: Option<std::sync::Arc<Vec<u8>>>,
     doc_name: String,
-    layout: Layout,
+    opt: UnalignedOptions,
+    ctx: &crate::jobs::JobCtx,
 ) -> Result<(Document, Value, Option<Document>)> {
     let cw = srcs.iter().map(|s| s.w).sum::<usize>() + UNALIGNED_GAP * srcs.len().saturating_sub(1);
     let ch = srcs.iter().map(|s| s.h).max().unwrap_or(0);
@@ -1155,22 +1210,29 @@ fn unaligned_merge(
     for src in srcs.iter().rev() {
         doc.layers.push(Layer::new(src.name.clone(), LayerContent::Raster(src.surf.clone())));
     }
+    let unblended = (opt.blend && opt.keep_unblended).then(|| doc.clone());
+    if opt.blend {
+        ctx.progress(0.6, "Photomerge: blending images");
+        blend_unaligned_layers(&mut doc, srcs, fmt, opt.budget, ctx)?;
+    }
+    ctx.check()?;
+    ctx.progress(1.0, "");
     let names: Vec<String> = srcs.iter().map(|s| s.name.clone()).collect();
     let info = json!({
         "document": Value::Null,
-        "layout": layout.name(),
+        "layout": opt.layout.name(),
         "aligned": false,
         "placed": [],
         "failed": names,
         "warning": PHOTOMERGE_UNALIGNED,
-        // Neither the blend nor the Content-Aware Fill runs on this layout, whatever was asked.
-        "blended": false,
+        // The fallback can blend its overlapping sources, but does not fill the side-by-side canvas.
+        "blended": opt.blend,
         "filled": false,
         "width": cw as u32,
         "height": ch as u32,
         "layers": doc.layers.len(),
     });
-    Ok((doc, info, None))
+    Ok((doc, info, unblended))
 }
 
 fn photomerge(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1188,7 +1250,8 @@ fn photomerge(s: &mut Session, p: &Value) -> Result<Value> {
     let budget = photomerge_memory_budget(p);
     // Auto-Blend Layers' first snapshot keeps the aligned layers (#14094). Without a first
     // snapshot (History Options) nothing would hold them, so they are not kept through the blend.
-    let keep_aligned = blend && !fill && s.prefs().history_options.automatically_create_first_snapshot;
+    let first_snapshot = s.prefs().history_options.automatically_create_first_snapshot;
+    let keep_aligned = blend && !fill && first_snapshot;
     let (mut srcs, fmt, icc) = load_sources(s, p, cmd, Some(budget))?;
     if srcs.len() < 2 {
         return Err(bad(cmd, "Photomerge needs two or more images"));
@@ -1209,7 +1272,8 @@ fn photomerge(s: &mut Session, p: &Value) -> Result<Value> {
             let Some(al) = register(&images, layout, None, geometric, focal35) else {
                 // A cancelled inline call must not open a panorama (CodeRabbit on #16071): the later checks are skipped here.
                 ctx.check()?;
-                return unaligned_merge(&srcs, fmt, icc, doc_name, layout);
+                let opt = UnalignedOptions { layout, blend, keep_unblended: first_snapshot, budget };
+                return unaligned_merge(&srcs, fmt, icc, doc_name, opt, ctx);
             };
             let t_reg = t0.ms() / 1000.0;
             ctx.check()?;
@@ -1349,8 +1413,8 @@ fn photomerge(s: &mut Session, p: &Value) -> Result<Value> {
             ))
         },
         move |s, (doc, mut info, unblended): (Document, Value, Option<Document>)| {
-            // The unaligned layout is neither blended nor filled: its History step is named for what was done.
-            let (blend, fill) = if info["aligned"] == json!(false) { (false, false) } else { (blend, fill) };
+            // The unaligned layout can blend, but never fills: name History for what happened.
+            let (blend, fill) = if info["aligned"] == json!(false) { (blend, false) } else { (blend, fill) };
             info["document"] = json!(open_photomerge_result(s, doc, unblended, blend, fill));
             Ok(info)
         },
@@ -1376,8 +1440,8 @@ fn unblended_layers(doc: &Document, aligned: Vec<Surface>, placed: &[usize], sou
 /// Opens a Photomerge result with the History and the targeted layers Photoshop leaves (#14094).
 /// The History panel holds the first snapshot and one state named after the merge's last step:
 /// "Fill" with the fill option, else "Auto-Blend Layers" with Blend Images Together on and "Move"
-/// with it off. The Auto-Blend snapshot holds `unblended`, the aligned layers before blending
-/// ([`unblended_layers`]), so going back to it undoes the blend. Blend on targets every source
+/// with it off. The Auto-Blend snapshot holds `unblended`, the layers before blending
+/// (aligned or unaligned), so going back to it undoes the blend. Blend on targets every source
 /// layer, Blend off only the bottom one (the last source); the fill result keeps today's target,
 /// its top layer.
 fn open_photomerge_result(s: &mut Session, doc: Document, unblended: Option<Document>, blend: bool, fill: bool) -> usize {

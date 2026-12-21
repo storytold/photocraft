@@ -67,6 +67,8 @@ pub mod rulers;
 mod rulers_corner_menu_tests;
 #[cfg(test)]
 mod rulers_guide_outside_canvas_tests;
+#[cfg(test)]
+mod rulers_label_step_tests;
 pub mod sampling;
 #[cfg(test)]
 mod sampling_multichannel_alpha_tests;
@@ -84,7 +86,7 @@ pub(super) mod tile_overlay;
 pub mod tool_feedback;
 pub(crate) mod tools;
 mod transform_controls;
-pub(crate) use transform_controls::PlacedBoxMemo;
+pub(crate) use transform_controls::{CONTROLS_LOCKED, PlacedBoxMemo};
 pub(crate) mod viewport_pages;
 mod window_drop;
 pub(crate) mod zoom_all_windows;
@@ -121,10 +123,10 @@ pub(crate) use sampling::composite_color;
 pub(crate) use strokes::live_retouch_points;
 pub(crate) use strokes::multiple_color_target;
 pub use strokes::paint_target;
-pub(crate) use strokes::paint_target_for_document;
 #[cfg(test)]
 pub(crate) use strokes::strokes_live;
 pub(crate) use strokes::{CommittedStroke, LiveStroke, unsmoothed_line};
+pub(crate) use strokes::{paint_target_for_document, paint_target_with_mask_target};
 #[cfg(test)]
 use tabs::{main_canvas_document, move_target_after_filter};
 #[cfg(test)]
