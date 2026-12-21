@@ -1,8 +1,9 @@
 //! Image › Trap. Trapping is a CMYK prepress step (see `photocraft_algo::trap`). Photoshop requires
-//! a flattened CMYK image; we trap the active pixel layer's inks over the canvas. One history step.
+//! a flattened CMYK image; we trap the active pixel layer's inks over the canvas, or a Multichannel
+//! document's ink channels. One history step.
 
-use photocraft_color::ColorMode;
-use photocraft_doc::LayerContent;
+use photocraft_color::{ColorMode, SampleType};
+use photocraft_doc::{Document, LayerContent};
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
@@ -20,22 +21,58 @@ fn check_visibility(st: &photocraft_engine_core::DocState) -> std::result::Resul
     Ok(())
 }
 
-fn enabled(s: &Session) -> std::result::Result<(), String> {
-    match s.active() {
-        Some(d) if d.doc.mode == ColorMode::Cmyk => check_visibility(d),
-        Some(_) => Err("Trap needs a CMYK document (Image › Mode › CMYK Color)".into()),
-        None => Err("no document".into()),
+/// The four process inks a Multichannel document converted from CMYK holds.
+const PROCESS_INKS: [&str; 4] = ["Cyan", "Magenta", "Yellow", "Black"];
+
+fn has_process_inks(doc: &Document) -> bool {
+    doc.channels.iter().filter(|c| c.spot.is_some()).map(|c| c.name.as_str()).eq(PROCESS_INKS)
+}
+
+/// Trap runs on 8-bit CMYK and on 8-bit Multichannel made from CMYK (#26679); other
+/// Multichannel documents were not measured and stay refused.
+fn trappable(st: &photocraft_engine_core::DocState) -> std::result::Result<(), String> {
+    let doc = &st.doc;
+    match doc.mode {
+        ColorMode::Cmyk | ColorMode::Multichannel if doc.depth != SampleType::U8 => Err("Trap needs an 8-bit image".into()),
+        ColorMode::Cmyk => check_visibility(st),
+        ColorMode::Multichannel if has_process_inks(doc) => Ok(()),
+        _ => Err("Trap needs an 8-bit CMYK document (Image › Mode › CMYK Color)".into()),
     }
+}
+
+fn enabled(s: &Session) -> std::result::Result<(), String> {
+    s.active().map_or(Err("no document".into()), trappable)
+}
+
+fn trap_inks(s: &mut Session, width: usize) -> Result<()> {
+    s.edit("Trap", |doc, _| {
+        let bounds = doc.bounds();
+        if bounds.is_empty() {
+            return Ok(());
+        }
+        let (w, h) = (bounds.width() as usize, bounds.height() as usize);
+        let mut inks: Vec<_> = doc.channels.iter_mut().filter(|c| c.spot.is_some()).collect();
+        let planes: Vec<Vec<f32>> = inks.iter().map(|c| c.surface.read_region(bounds)).collect();
+        let n = inks.len();
+        let mut data: Vec<f32> = (0..w * h).flat_map(|i| planes.iter().map(move |p| p[i])).collect();
+        photocraft_algo::trap::trap(&mut data, w, h, n, width);
+        for (c, ink) in inks.iter_mut().enumerate() {
+            let plane: Vec<f32> = data.iter().skip(c).step_by(n).copied().collect();
+            ink.surface.write_region(bounds, &plane);
+        }
+        Ok(())
+    })
 }
 
 fn trap(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "image.trap";
     let width = p.get("width").and_then(Value::as_f64).unwrap_or(1.0).round().max(0.0) as usize;
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    if st.doc.mode != ColorMode::Cmyk {
-        return Err(EngineError::BadParams { cmd: cmd.into(), msg: "Trap needs a CMYK document".into() });
+    trappable(st).map_err(|msg| EngineError::BadParams { cmd: cmd.into(), msg })?;
+    if st.doc.mode == ColorMode::Multichannel {
+        trap_inks(s, width)?;
+        return Ok(json!({"trapped": true, "width": width}));
     }
-    check_visibility(st).map_err(|msg| EngineError::BadParams { cmd: cmd.into(), msg })?;
     s.edit("Trap", |doc, active| {
         let id = active.ok_or(EngineError::NoDocument)?;
         crate::commands::check_pixels_unlocked(doc, id)?;
@@ -66,7 +103,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Trap…",
         menu: &["Image"],
         shortcut: None,
-        params: r#"{width:px>=1=1} → {trapped,width}: spread inks at colour edges (CMYK only)"#,
+        params: r#"{width:px>=1=1} → {trapped,width}: spread inks at colour edges (8-bit CMYK, or Multichannel made from CMYK)"#,
         enabled,
         journal: true,
         run: |s, p| trap(s, p),
@@ -76,6 +113,10 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "trap_hidden_layer_tests.rs"]
 mod hidden_layer_tests;
+
+#[cfg(test)]
+#[path = "trap_modes_tests.rs"]
+mod modes_tests;
 
 #[cfg(test)]
 mod tests {
