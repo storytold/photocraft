@@ -34,6 +34,12 @@ pub(super) fn placement(anchor: (f64, f64), link: bool, phase: (f32, f32), scale
     Placement { origin, cs: (a.cos(), a.sin()), inv_scale }
 }
 
+/// A Pattern Fill uses the CPU placement's origin and axes, including its quarter-turn adjustment.
+pub(super) fn fill_placement(frame: Rect, link: bool, phase: (f32, f32), scale: f32, angle: f32) -> Placement {
+    let (origin, cs, inv_scale) = photocraft_compose::pattern::Placement::fill(frame, link, phase, scale, angle).parts();
+    Placement { origin, cs, inv_scale }
+}
+
 /// `Placement::overlay`: a Pattern Overlay's placement, read from compose so the shader samples
 /// the same tile coordinates as `effects::paint_pattern` (#14961).
 pub(super) fn overlay_placement(anchor: (f64, f64), link: bool, phase: (f32, f32), scale: f32, angle: f32) -> Placement {
@@ -394,7 +400,9 @@ pub(super) fn adjustment_program_in(
             }
             (15, p, Some(vec![row]))
         }
-        Adjustment::ColorLookup { lut: Some(table), size, tetrahedral, dither, .. } if lut3d_len(*size).is_some_and(|len| table.len() >= len) => {
+        Adjustment::ColorLookup { lut: Some(table), size, tetrahedral, dither, .. }
+            if lut3d_len(*size).is_some_and(|len| table.len() >= len) && !photocraft_compose::adjust::color_lookup_unapplied(adj, Some(depth), mode) =>
+        {
             // The flattened table (n³ RGB triplets) spans as many 4096-wide rows as it needs.
             let n = *size as usize;
             let rows = lut3d_len(*size)

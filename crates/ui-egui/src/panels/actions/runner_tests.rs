@@ -2194,7 +2194,7 @@ fn a_shortcut_played_action_failing_on_exposure_keeps_its_step_line() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 8, "height": 8, "mode": "cmyk", "depth": 8, "background": "white"})).unwrap();
     add_action(&mut app, new_action("Expose", vec![("image.adjustments.exposure".into(), json!({"exposure": -1}))]));
-    assign_shortcut(&mut app, "Expose", "F9").unwrap();
+    assign_shortcut(&mut app, 0, "F9").unwrap();
     let ctx = app.ctx().clone();
     let catalog = "\tExposure needs an RGB or Grayscale document (this one is {mode})\tL'exposition exige un document RVB (celui-ci est {mode})\n";
     let cases = [
@@ -2202,7 +2202,7 @@ fn a_shortcut_played_action_failing_on_exposure_keeps_its_step_line() {
         (crate::i18n::fixture_lang("fr", catalog), "L'exposition exige un document RVB (celui-ci est CMYK Color)"),
     ];
     for (lang, expected) in cases {
-        crate::i18n::with_language(lang, || crate::shortcut_dispatch::dispatch(&mut app, &ctx, &shortcut_id("Expose")));
+        crate::i18n::with_language(lang, || crate::shortcut_dispatch::dispatch(&mut app, &ctx, &format!("{SHORTCUT_PREFIX}Expose")));
         assert_eq!(app.ui.status, format!("Step 1 (image.adjustments.exposure) failed: {expected}"));
     }
 }
@@ -2281,11 +2281,11 @@ fn a_shortcut_played_action_failing_on_global_light_keeps_its_step_line() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
     add_action(&mut app, new_action("Light", vec![("layer.layerStyle.globalLight".into(), json!({"angle": 10, "altitude": 50}))]));
-    assign_shortcut(&mut app, "Light", "F9").unwrap();
+    assign_shortcut(&mut app, 0, "F9").unwrap();
     let ctx = app.ctx().clone();
     let catalog = "\tthe document has only the Background layer\tle document n'a que le calque d'arrière-plan\n";
     for lang in [crate::i18n::Lang::EN, crate::i18n::fixture_lang("fr", catalog)] {
-        crate::i18n::with_language(lang, || crate::shortcut_dispatch::dispatch(&mut app, &ctx, &shortcut_id("Light")));
+        crate::i18n::with_language(lang, || crate::shortcut_dispatch::dispatch(&mut app, &ctx, &format!("{SHORTCUT_PREFIX}Light")));
         assert!(app.ui.status.starts_with("Step 1 (layer.layerStyle.globalLight) failed: "), "{}", app.ui.status);
         assert!(app.ui.status.ends_with("only the Background layer") || app.ui.status.ends_with("calque d'arrière-plan"), "{}", app.ui.status);
     }
@@ -2304,9 +2304,9 @@ fn a_users_key_plays_an_action_automation_wrote_under_its_gate() {
     let mut planted = new_action("Backup", vec![("file.openAs".into(), json!({"path": "/outside/secret.png"}))]);
     planted.automation = true;
     add_action(&mut app, planted);
-    assign_shortcut(&mut app, "Backup", "F9").unwrap();
+    assign_shortcut(&mut app, 0, "F9").unwrap();
     let ctx = app.ctx().clone();
-    crate::shortcut_dispatch::dispatch(&mut app, &ctx, &shortcut_id("Backup"));
+    crate::shortcut_dispatch::dispatch(&mut app, &ctx, &format!("{SHORTCUT_PREFIX}Backup"));
     assert!(app.session.documents().is_empty());
     assert!(app.ui.status.contains("disabled"), "the refusal is reported: {}", app.ui.status);
     assert!(app.session.authorize.is_none(), "the kept gate is removed after playback");
@@ -2574,4 +2574,28 @@ fn a_recorded_artboard_from_layers_step_keeps_its_background_through_its_editor(
     let stored = &app.session.actions().list.actions()[0].steps[0].params;
     assert_eq!((stored["background"].as_str(), stored["color"].as_str()), (Some("custom"), Some("#00ff00")), "Record Again keeps the stored step's values");
     assert_eq!(only_artboard_background(&app), green, "Record Again makes the custom artboard");
+}
+
+/// A Conditional Mode Change step dialog of a paused action converts the document on OK. When the action was edited
+/// while the dialog was open, the action does not resume, but the conversion stays and its settings are remembered.
+/// Playback opens no such dialog by itself today, so the pause is made the way `pause_for_dialog` makes it.
+#[test]
+fn a_conditional_mode_change_step_remembers_its_settings_when_the_action_fails_to_resume() {
+    use crate::dialogs::conditional_mode_change_dialog::COMMAND;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    let action = new_action("Convert", vec![(COMMAND.into(), json!({"from": "rgb", "to": "lab"})), ("layer.new.layer".into(), json!({"name": "after"}))]);
+    add_action(&mut app, action.clone());
+    let dialog = open_recorded_editor(&mut app, COMMAND, &json!({"from": "rgb", "to": "lab"})).unwrap();
+    let token = app.paused_playbacks.pause("Convert".into(), 1, None);
+    let paused = app.paused_playbacks.paused.get_mut(&token).unwrap();
+    paused.dialog = Some(dialog);
+    paused.played = vec![action];
+    assert!(!app.session.prefs().dialogs.contains_key(COMMAND));
+    edit_actions(&mut app, |list| list[0].steps[1].params = json!({"name": "edited"}));
+    let error = answer_ok(&mut app, dialog.value()).unwrap_err();
+    assert!(error.contains("changed while it was paused"), "{error}");
+    assert_eq!(app.session.active().unwrap().doc.mode, photocraft_color::ColorMode::Lab, "the document was converted");
+    assert!(!layer_names(&app).contains(&"after".to_string()) && !layer_names(&app).contains(&"edited".to_string()), "the action did not resume");
+    assert_eq!(app.session.prefs().dialogs.get(COMMAND), Some(&json!({"from": ["rgb"], "to": "lab"})));
 }

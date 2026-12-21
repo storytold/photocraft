@@ -295,6 +295,9 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, hint: Option<&'static str>) 
             crate::brush_picker::clone_source_toggle(ui, app);
         } else {
             crate::brush_picker::settings_toggle(ui, app);
+            if tool == Tool::CloneStamp {
+                crate::brush_picker::clone_source_toggle(ui, app);
+            }
         }
         Divider::vertical().show(ui);
     }
@@ -683,6 +686,10 @@ mod pattern_stamp_opacity_flow_tests;
 mod clone_stamp_fields_tests;
 
 #[cfg(test)]
+#[path = "../clone_stamp_bar_controls_tests.rs"]
+mod clone_stamp_bar_controls_tests;
+
+#[cfg(test)]
 #[path = "art_history_bar_controls_tests.rs"]
 mod art_history_bar_controls_tests;
 
@@ -693,6 +700,10 @@ mod art_history_mode_threshold_tests;
 #[cfg(test)]
 #[path = "../healing_mode_menu_tests.rs"]
 mod healing_mode_menu_tests;
+
+#[cfg(test)]
+#[path = "../healing_source_bar_tests.rs"]
+mod healing_source_bar_tests;
 
 #[cfg(test)]
 #[path = "../options_bar_search_button_tests.rs"]
