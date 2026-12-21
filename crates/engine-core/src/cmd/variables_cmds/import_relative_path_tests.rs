@@ -68,6 +68,16 @@ fn an_absolute_path_and_a_missing_file_are_stored_as_written() {
     assert_eq!(Path::new(stored(&mut s, "Photo").as_str().unwrap()), elsewhere);
 }
 
+/// A `file:` URL names a file already, so it is not joined onto the folder.
+#[test]
+fn a_file_url_is_stored_as_written() {
+    let mut s = session_with_variables();
+    let dir = tempfile::tempdir().unwrap();
+    let url = "file:///home/me/img.png";
+    import_data_sets_text_in(&mut s, &format!("Photo,Title,Badge\n{url},t,true\n"), Some(dir.path()), &json!({})).unwrap();
+    assert_eq!(stored(&mut s, "Photo"), url);
+}
+
 #[test]
 fn text_with_no_file_behind_it_keeps_a_relative_name() {
     let mut s = session_with_variables();

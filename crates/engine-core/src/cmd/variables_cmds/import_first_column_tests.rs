@@ -80,6 +80,25 @@ fn empty_first_column_value_is_numbered() {
     assert_eq!(sets(&s)[0].0, "Data Set 1");
 }
 
+/// The names of the document's data sets.
+fn names(s: &Session) -> Vec<String> {
+    sets(s).into_iter().map(|(n, _)| n).collect()
+}
+
+#[test]
+fn a_repeated_first_column_value_does_not_repeat_a_name() {
+    let mut s = session_with_variables();
+    import_data_sets_text(&mut s, "Title,Badge\nAlpha,x\nAlpha,y\nBeta,z\n", &json!({"useFirstColumnForNames": true})).unwrap();
+    assert_eq!(names(&s), ["Alpha", "Data Set 2", "Beta"]);
+}
+
+#[test]
+fn an_empty_cell_after_a_numbered_name_takes_the_next_free_number() {
+    let mut s = session_with_variables();
+    import_data_sets_text(&mut s, "Label,Title,Badge\nData Set 2,a,x\n,b,y\n,c,z\n", &json!({"useFirstColumnForNames": true})).unwrap();
+    assert_eq!(names(&s), ["Data Set 2", "Data Set 3", "Data Set 4"]);
+}
+
 #[test]
 fn wrong_typed_flag_is_an_error_not_a_panic() {
     let mut s = session_with_variables();

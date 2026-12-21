@@ -506,11 +506,18 @@ fn read_data_sets(vars: &Variables, text: &str, folder: Option<&std::path::Path>
             return Err(ImportProblem::MissingValue(place).into());
         }
         // "Data Set N" counts places in the list after the import, so appended sets continue it.
-        let numbered = || format!("Data Set {}", kept.len() + place);
-        let name = if first_column_names {
-            cells.first().filter(|c| !c.trim().is_empty() && !kept.iter().any(|d| d.name == **c)).cloned().unwrap_or_else(numbered)
-        } else {
-            numbered()
+        // A name is free when neither the kept sets nor the sets already built from this file use it.
+        let taken = |name: &str, sets: &[DataSet]| kept.iter().chain(sets).any(|d| d.name == name);
+        let numbered = |sets: &[DataSet]| {
+            let mut n = kept.len() + place;
+            while taken(&format!("Data Set {n}"), sets) {
+                n += 1;
+            }
+            format!("Data Set {n}")
+        };
+        let name = match cells.first().filter(|c| first_column_names && !c.trim().is_empty() && !taken(c, &sets)) {
+            Some(name) => name.clone(),
+            None => numbered(&sets),
         };
         let mut values = Vec::new();
         for (var, cell) in named.iter().zip(cells.iter().skip(start)) {
@@ -578,10 +585,13 @@ impl std::fmt::Display for ImportProblem {
 
 /// A Pixel Replacement value of a data file in `folder`: a relative path is joined onto the
 /// folder (itself made absolute first, so the stored path never depends on the working
-/// directory); an absolute one, an empty one or one with no folder to join is kept as written.
+/// directory); an absolute one, a `file:` or other URL, a path in a form this platform does not
+/// read as relative, an empty one or one with no folder to join is kept as written.
 fn beside_file(value: &str, folder: Option<&std::path::Path>) -> String {
+    // Without a document, the stored-path rules call exactly the plain relative paths this.
+    let relative = matches!(crate::doc_path::resolve_in(value, None), Err(crate::doc_path::NotFollowed::NoDocumentFolder));
     match folder {
-        Some(folder) if !value.is_empty() && !std::path::Path::new(value).is_absolute() => {
+        Some(folder) if !value.is_empty() && relative && !std::path::Path::new(value).is_absolute() => {
             let folder = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
             folder.join(value).to_string_lossy().into_owned()
         }
