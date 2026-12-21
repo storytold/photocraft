@@ -1561,7 +1561,7 @@ impl OpenedBatchRun {
         }
         let owns_history = self.history.is_some() || (s.action_history.is_none() && s.prefs().actions.create_single_history_state);
         if let Some(history) = &self.history {
-            history.resume(s)?;
+            history.resume_batch(s)?;
         } else if owns_history {
             crate::actions_cmds::begin_document_history(s, &self.action_name);
         }

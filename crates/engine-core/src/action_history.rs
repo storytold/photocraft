@@ -276,7 +276,18 @@ pub struct ActionHistoryContinuation {
 impl ActionHistoryContinuation {
     /// Resume before the dialog's edit; intervening edits must never join the original play.
     pub fn resume(&self, s: &mut Session) -> Result<()> {
-        if s.action_history.is_some() || s.active().map(|st| st.doc.id) != self.active {
+        self.resume_with_tab(s, None)
+    }
+
+    /// Batch drives its original tabs by identity. A picker may have left a newly opened
+    /// document active. Restore the captured tab only after validating the entire scope.
+    pub(crate) fn resume_batch(&self, s: &mut Session) -> Result<()> {
+        let tab = self.active.and_then(|id| s.docs.iter().position(|st| st.doc.id == id));
+        self.resume_with_tab(s, tab)
+    }
+
+    fn resume_with_tab(&self, s: &mut Session, tab: Option<usize>) -> Result<()> {
+        if s.action_history.is_some() || (tab.is_none() && s.active().map(|st| st.doc.id) != self.active) {
             return Err(EngineError::Other("the paused action's document is no longer current".into()));
         }
         for before in &self.documents {
@@ -289,6 +300,11 @@ impl ActionHistoryContinuation {
         }
         if self.resumed.swap(true, Ordering::SeqCst) {
             return Err(EngineError::Other("the paused action was already resumed".into()));
+        }
+        if let Some(index) = tab
+            && s.active_index() != Some(index)
+        {
+            s.set_active(index);
         }
         if let Some(group) = &self.group {
             for before in &group.before {

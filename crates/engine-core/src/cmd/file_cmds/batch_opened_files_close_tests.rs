@@ -475,6 +475,49 @@ fn opened_files_recorded_close_waits_for_a_real_save() {
 }
 
 #[test]
+fn opened_files_save_resumes_after_a_tab_change_without_processing_new_tabs() {
+    let (dir, _workspace) = tmp("switch-save");
+    let mut s = crate::session();
+    let new = |s: &mut crate::Session, name: &str| {
+        s.execute("file.new", json!({"name":name,"width":8,"height":6})).unwrap();
+    };
+    new(&mut s, "First");
+    new(&mut s, "Second");
+    s.execute("actions.setHistory", json!({"singleState":true})).unwrap();
+    s.set_batch_failure_questions(true);
+    s.set_batch_save_questions(Some(Vec::new()));
+    s.execute("file.automate.batch", json!({"source":"open","steps":[["layer.new.layer",{}]],"output":dir})).unwrap();
+    new(&mut s, "Late");
+    let first = join(&dir, "First.psd");
+    let second = join(&dir, "Second.psd");
+    s.answer_opened_batch_save(Ok(Some(first.clone()))).unwrap().unwrap();
+    assert!(s.opened_batch_save_path().is_some());
+    assert!(s.set_active(2));
+    let result = s.answer_opened_batch_save(Ok(Some(second.clone()))).unwrap().unwrap();
+    assert_eq!(result["files"], json!([first, second]));
+    assert_eq!(open_names(&s), ["Late"]);
+    assert_eq!(s.active().unwrap().doc.layers.len(), 1);
+}
+
+#[test]
+fn opened_files_continue_rejects_an_edit_during_save_without_switching_tabs() {
+    let (dir, _workspace) = tmp("edit-save");
+    let mut s = crate::session();
+    s.execute("file.new", json!({"name":"First","width":8,"height":6})).unwrap();
+    s.execute("actions.setHistory", json!({"singleState":true})).unwrap();
+    s.set_batch_failure_questions(true);
+    s.set_batch_save_questions(Some(Vec::new()));
+    s.execute("file.automate.batch", json!({"source":"open","steps":[],"output":dir})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("file.new", json!({"name":"Late","width":8,"height":6})).unwrap();
+    s.answer_opened_batch_save(Ok(None)).unwrap().unwrap();
+    assert!(s.answer_opened_batch(true).unwrap().is_err());
+    assert_eq!(s.active().unwrap().doc.name, "Late");
+    s.answer_opened_batch(false).unwrap().unwrap();
+    assert_eq!(open_names(&s), ["First", "Late"]);
+}
+
+#[test]
 fn opened_files_picker_rechecks_documents_opened_during_save() {
     let (dir, _workspace) = tmp("late-open");
     let input = png(&dir, "late.png", 8, 6, "#ff0000");
