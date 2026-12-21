@@ -1177,7 +1177,7 @@ fn move_item(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// `actions.delete`: delete an action, or with `step` one of its steps (which marks the action
 /// as automation's when an automation gate is installed).
-fn delete(s: &mut Session, p: &Value) -> Result<Value> {
+pub(crate) fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     not_playing(s, "actions.delete")?;
     let idx = resolve_call(s.actions().list.actions(), p, "actions.delete")?;
     if let Some(step) = p.get("step") {

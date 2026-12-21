@@ -240,6 +240,7 @@ pub(crate) mod params {
         ParamFamily { check: Some(crate::crop_presets::check), ..ParamFamily::new(crate::crop_presets::owns, crate::crop_presets::run) },
         crate::actions::dialogs::NEW_SET_FAMILY,
         crate::actions::dialogs::INSERT_STOP_FAMILY,
+        crate::actions::dialogs::SET_OPTIONS_FAMILY,
         crate::actions::playback::FAMILY,
         crate::actions::menu_item::FAMILY,
         crate::smart_svg_ui::family(),
@@ -646,6 +647,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::jobs_ui::answer,
     crate::gpu_status::answer,
     crate::actions::library::answer,
+    crate::actions::dialogs::answer_delete_sets,
     crate::workspace_ui::answer_reset_par,
 ];
 
