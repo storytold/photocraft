@@ -2408,8 +2408,9 @@ impl Session {
         let target = match doc {
             // A job past its commit has done its work outside the session (a save wrote its
             // file); a closed document doesn't undo that, so its result still applies, to no
-            // document.
-            Some(d) if job.ctx.committed() && !self.documents().iter().any(|st| st.doc.id == *d) => None,
+            // document. A Data Sets as Files export has written its files by the time it returns
+            // `Ok`, so it counts the same.
+            Some(d) if (job.ctx.committed() || job.command == "file.export.dataSetsAsFiles") && !self.documents().iter().any(|st| st.doc.id == *d) => None,
             Some(d) => {
                 let i =
                     self.documents().iter().position(|st| st.doc.id == *d).ok_or_else(|| EngineError::Other(format!("`{label}`: the document was closed")))?;
