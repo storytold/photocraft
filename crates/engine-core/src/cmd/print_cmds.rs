@@ -1946,6 +1946,226 @@ fn one_copy(mut q: Value, overrides: &Value, cmyk: bool) -> (Value, Value) {
 
 // ---------- Package ----------
 
+/// How deep Package follows embedded smart objects inside embedded smart objects before it leaves the rest as it is.
+const MAX_EMBEDDED_DEPTH: usize = 8;
+
+/// The linked files `file.package` has collected so far: each is copied once into `links_dir`.
+struct Links<'a> {
+    /// Where the package's `Links` folder will be once the package is installed.
+    links_dir: &'a str,
+    /// Where the copies are written meanwhile: the `Links` folder of the build folder.
+    build_links: &'a str,
+    /// The open document's file, which relative links are read from.
+    document: Option<&'a std::path::Path>,
+    /// (lower-case name, file) of the links the open document already has in the package's own `Links`: they keep
+    /// their names.
+    own: &'a [(String, std::path::PathBuf)],
+    /// Whether the session's policy refuses to read a link's file.
+    refused: &'a dyn Fn(&str) -> bool,
+    /// (the link's path, its copy's path once installed)
+    copied: Vec<(String, String)>,
+    /// Links that could not be copied, or whose use inside embedded contents could not be pointed at the copy.
+    missing: Vec<String>,
+    /// Warnings from writing embedded contents back.
+    warnings: Vec<String>,
+    /// What `relink_embedded` made of contents already seen in this run, by the bytes' `Arc` pointer, the name and
+    /// the depth. The entry keeps the source `Arc` alive, so its address can't be taken by other bytes.
+    embedded_done: std::collections::HashMap<(usize, String, usize), EmbeddedDone>,
+}
+
+/// What `relink_embedded` made of embedded contents: the new bytes (`None`: they stay as they were) and the links, at
+/// any depth, that it pointed at copies (the paths they had).
+type Relinked = (Option<std::sync::Arc<Vec<u8>>>, Vec<String>);
+
+/// The source bytes of embedded contents and what was made of them.
+type EmbeddedDone = (std::sync::Arc<Vec<u8>>, Relinked);
+
+impl Links<'_> {
+    /// The path of the copy of the file `path` links to, copying it first when it has none yet; `None` when it can't
+    /// be copied, which is then listed as missing.
+    fn copy(&mut self, path: &str) -> Result<Option<String>> {
+        if let Some((_, t)) = self.copied.iter().find(|(src, _)| src == path) {
+            return Ok(Some(t.clone()));
+        }
+        if self.missing.iter().any(|m| m == path) {
+            return Ok(None);
+        }
+        // A path that is not followed is packaged as missing, like a file that is gone.
+        let Ok(file) = crate::doc_path::resolve_in(path, self.document) else {
+            self.missing.push(path.to_string());
+            return Ok(None);
+        };
+        // A name no earlier copy has, ignoring case (macOS and Windows folders do): a
+        // renamed copy can't take the name of another link either, nor the name a link
+        // already in the folder's `Links` keeps.
+        let (links_dir, build_links, own) = (self.links_dir, self.build_links, self.own);
+        let base = file_name(path);
+        let taken = |copied: &[(String, String)], n: &str| {
+            copied.iter().any(|(_, t)| file_name(t).to_lowercase() == n.to_lowercase())
+                || own.iter().any(|(name, f)| *name == n.to_lowercase() && *f != file)
+                || std::path::Path::new(&join(build_links, n)).exists()
+                || std::fs::read_dir(build_links)
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .any(|entry| entry.file_name().to_string_lossy().to_lowercase() == n.to_lowercase())
+        };
+        let mut fname = base.clone();
+        // A clash is `<stem>_<n>.<ext>` (`<name>_<n>` without an extension), n = 1, 2, ...
+        let (clash_stem, clash_ext) = match std::path::Path::new(&base).extension().and_then(|e| e.to_str()) {
+            Some(e) if base.len() > e.len() + 1 => (&base[..base.len() - e.len() - 1], format!(".{e}")),
+            _ => (base.as_str(), String::new()),
+        };
+        let mut n = 1usize;
+        while taken(&self.copied, &fname) {
+            fname = format!("{clash_stem}_{n}{clash_ext}");
+            n += 1;
+        }
+        let t = join(links_dir, &fname);
+        // The path lives in the document, not in the params: a file the session's policy
+        // refuses is packaged as missing, as smart-object renders refuse to read it. Both
+        // spellings are gated, the stored link path as well as the resolved one, and by the
+        // command the renderer reads the file with too. `file.package` sees its own params
+        // (a gate may approve it by `dir`) with the link's `path` added.
+        if (self.refused)(path) || (self.refused)(&file.to_string_lossy()) {
+            self.missing.push(path.to_string());
+            return Ok(None);
+        }
+        // Only a file PhotoCraft can place is copied; anything else is packaged as missing.
+        match read_file(&file.to_string_lossy()).ok().filter(|bytes| crate::file_cmds::import(&fname, bytes).is_ok()) {
+            Some(bytes) => {
+                write_file(&join(build_links, &fname), &bytes)?;
+                self.copied.push((path.to_string(), t.clone()));
+                Ok(Some(t))
+            }
+            None => {
+                self.missing.push(path.to_string());
+                Ok(None)
+            }
+        }
+    }
+
+    /// The contents of an embedded smart object with the links inside them (at any depth, each file once) copied and
+    /// pointed at their copies; `None` when nothing inside links to a file, the contents can't be read or written
+    /// back, or `depth` is past [`MAX_EMBEDDED_DEPTH`]: the bytes then stay as they were (#14081).
+    ///
+    /// Contents shared by several layers (one `Arc`) are handled once per run, and every layer gets the same new bytes.
+    /// When the contents can't be re-rendered or written back, the links inside them are listed as missing: the
+    /// packaged contents still point at them.
+    fn relink_embedded(&mut self, name: &str, bytes: &std::sync::Arc<Vec<u8>>, depth: usize) -> Result<Relinked> {
+        let key = (std::sync::Arc::as_ptr(bytes) as usize, name.to_string(), depth);
+        if let Some((_, done)) = self.embedded_done.get(&key) {
+            return Ok(done.clone());
+        }
+        let (new, used) = self.relink_embedded_once(name, bytes, depth)?;
+        let done = (new.map(std::sync::Arc::new), used);
+        self.embedded_done.insert(key, (bytes.clone(), done.clone()));
+        Ok(done)
+    }
+
+    fn relink_embedded_once(&mut self, name: &str, bytes: &[u8], depth: usize) -> Result<(Option<Vec<u8>>, Vec<String>)> {
+        if depth >= MAX_EMBEDDED_DEPTH {
+            return Ok((None, Vec::new()));
+        }
+        // Only a native `.pcraft` file can hold a link to a file: the other formats' imports make none (a PSD's
+        // placed files are keyed by an id with their payload in the file), so they are not decoded.
+        if photocraft_formats::detect(name, bytes) != Some(photocraft_formats::Format::Pcraft) {
+            return Ok((None, Vec::new()));
+        }
+        let Ok(mut inner) = crate::file_cmds::import(name, bytes) else { return Ok((None, Vec::new())) };
+        // The links this contents re-point, at any depth: they stay where they were when it is left as it is.
+        let mut used: Vec<String> = Vec::new();
+        // (layer, its copy, the link's path)
+        let mut relinks: Vec<(photocraft_doc::LayerId, String, String)> = Vec::new();
+        // (layer, the link's old base name, the base name its copy got), for copies renamed by a clash.
+        let mut renames: Vec<(photocraft_doc::LayerId, String, String)> = Vec::new();
+        let mut nested: Vec<(photocraft_doc::LayerId, String, std::sync::Arc<Vec<u8>>)> = Vec::new();
+        for (_, _, l) in inner.walk() {
+            let LayerContent::Smart(so) = &l.content else { continue };
+            match &so.source {
+                SmartSource::Linked { path } => {
+                    if photocraft_io::linked::embedded_payload(&inner.metadata, path).is_some() {
+                        continue;
+                    }
+                    if let Some(target) = self.copy(path)? {
+                        if file_name(path) != file_name(&target) {
+                            renames.push((l.id, stem(path), stem(&target)));
+                        }
+                        relinks.push((l.id, target, path.clone()));
+                    }
+                }
+                SmartSource::Embedded { file_name, bytes } => {
+                    let (new, inside) = self.relink_embedded(file_name, bytes, depth + 1)?;
+                    if let Some(new) = new {
+                        nested.push((l.id, file_name.clone(), new));
+                    }
+                    used.extend(inside);
+                }
+            }
+        }
+        used.extend(relinks.iter().map(|(_, _, src)| src.clone()));
+        if relinks.is_empty() && nested.is_empty() {
+            return Ok((None, used));
+        }
+        for (id, file_name, new) in nested {
+            if let Some(layer) = inner.layer_mut(id)
+                && let LayerContent::Smart(so) = &mut layer.content
+            {
+                so.source = SmartSource::Embedded { file_name, bytes: new };
+            }
+        }
+        // A layer named after its link's old file name takes the copy's new name, as at the top level.
+        for (id, old, new) in &renames {
+            if let Some(layer) = inner.layer_mut(*id)
+                && let Some(rest) = layer.name.strip_prefix(old.as_str())
+            {
+                layer.name = format!("{new}{rest}");
+            }
+        }
+        let mut t = Session::new();
+        t.add_document(inner, None);
+        // Relinked to the copies where they are now (relinking reads them), then pointed at where they will be: the
+        // same bytes. Contents that can't be re-rendered at a copy, or written back in their own format, stay as
+        // they were.
+        let relinked = relinks.iter().all(|(id, path, _)| {
+            let built = join(self.build_links, &file_name(path));
+            t.execute("layer.smartObjects.relinkToFile", json!({"layer": id.0, "path": built})).is_ok()
+        });
+        let written = if relinked {
+            t.active().and_then(|d| {
+                // Only the native format is decoded here, and it keeps the links.
+                let mut doc = (*d.doc).clone();
+                for (id, path, _) in &relinks {
+                    if let Some(layer) = doc.layer_mut(*id)
+                        && let LayerContent::Smart(so) = &mut layer.content
+                    {
+                        so.source = SmartSource::Linked { path: path.clone() };
+                    }
+                }
+                crate::file_cmds::encode(&doc, name, None).ok()
+            })
+        } else {
+            None
+        };
+        match written {
+            Some((bytes, warnings)) => {
+                self.warnings.extend(warnings);
+                Ok((Some(bytes), used))
+            }
+            None => {
+                // Left as it is, the contents still reach every link inside them, at any depth.
+                for src in &used {
+                    if !self.missing.contains(src) {
+                        self.missing.push(src.clone());
+                    }
+                }
+                Ok((None, used))
+            }
+        }
+    }
+}
+
 /// An existing package folder (#14075): without `overwrite` an error naming it, before anything is
 /// written; with it `true`, and the new package later replaces it as a whole (it is not merged
 /// into it). A file or a symbolic link in its place is refused, not removed.
@@ -2078,11 +2298,11 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
     let links_dir = join(folder, "Links");
     let build_links = join(build, "Links");
     // Copy every linked file once; relink the copy of the document to the copies.
-    let mut copied: Vec<(String, String)> = Vec::new();
     let mut relinks: Vec<(photocraft_doc::LayerId, String)> = Vec::new();
     // (layer, the link's old base name, the base name its copy got), for copies renamed by a clash.
     let mut renames: Vec<(photocraft_doc::LayerId, String, String)> = Vec::new();
-    let mut missing = Vec::new();
+    // Embedded smart objects whose contents hold links of their own (#14081): the layer and its new contents.
+    let mut embedded: Vec<(photocraft_doc::LayerId, String, std::sync::Arc<Vec<u8>>)> = Vec::new();
     // Packaged into the open package's own folder, a link already in its `Links` keeps its name:
     // the open document's link then still finds the same file once the folder is replaced, and a
     // different file with that name takes a numbered one instead. (lower-case name, file)
@@ -2110,79 +2330,46 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
             b.display()
         )));
     }
+    let mut links = Links {
+        links_dir: &links_dir,
+        build_links: &build_links,
+        document: document.map(std::path::Path::new),
+        own: &own,
+        refused,
+        copied: Vec::new(),
+        missing: Vec::new(),
+        warnings: Vec::new(),
+        embedded_done: std::collections::HashMap::new(),
+    };
     for (_, _, l) in doc.walk() {
         let LayerContent::Smart(so) = &l.content else { continue };
-        let SmartSource::Linked { path } = &so.source else { continue };
+        let path = match &so.source {
+            SmartSource::Linked { path } => path,
+            SmartSource::Embedded { file_name, bytes } => {
+                if let (Some(new), _) = links.relink_embedded(file_name, bytes, 0)? {
+                    embedded.push((l.id, file_name.clone(), new));
+                }
+                continue;
+            }
+        };
         // PSD stores embedded placed files as Linked sources keyed by their UUID. Their payload
         // remains in the document's global blocks, so they are not filesystem links to collect.
         if photocraft_io::linked::embedded_payload(&doc.metadata, path).is_some() {
             continue;
         }
-        if missing.contains(path) {
-            continue;
-        }
-        let target = match copied.iter().find(|(src, _)| src == path) {
-            Some((_, t)) => t.clone(),
-            None => {
-                // A path that is not followed is packaged as missing, like a file that is gone.
-                let Ok(file) = crate::doc_path::resolve_in(path, document.map(std::path::Path::new)) else {
-                    missing.push(path.clone());
-                    continue;
-                };
-                // A name no earlier copy has, ignoring case (macOS and Windows folders do): a
-                // renamed copy can't take the name of another link either, nor the name a link
-                // already in the folder's `Links` keeps.
-                let base = file_name(path);
-                let taken = |n: &str| {
-                    copied.iter().any(|(_, t)| file_name(t).to_lowercase() == n.to_lowercase())
-                        || own.iter().any(|(name, f)| *name == n.to_lowercase() && *f != file)
-                        || std::path::Path::new(&join(&build_links, n)).exists()
-                        || std::fs::read_dir(&build_links)
-                            .ok()
-                            .into_iter()
-                            .flatten()
-                            .flatten()
-                            .any(|entry| entry.file_name().to_string_lossy().to_lowercase() == n.to_lowercase())
-                };
-                let mut fname = base.clone();
-                // A clash is `<stem>_<n>.<ext>` (`<name>_<n>` without an extension), n = 1, 2, ...
-                let (clash_stem, clash_ext) = match std::path::Path::new(&base).extension().and_then(|e| e.to_str()) {
-                    Some(e) if base.len() > e.len() + 1 => (&base[..base.len() - e.len() - 1], format!(".{e}")),
-                    _ => (base.as_str(), String::new()),
-                };
-                let mut n = 1usize;
-                while taken(&fname) {
-                    fname = format!("{clash_stem}_{n}{clash_ext}");
-                    n += 1;
-                }
-                let t = join(&links_dir, &fname);
-                // The path lives in the document, not in the params: a file the session's policy
-                // refuses is packaged as missing, as smart-object renders refuse to read it. Both
-                // spellings are gated, the stored link path as well as the resolved one, and by the
-                // command the renderer reads the file with too. `file.package` sees its own params
-                // (a gate may approve it by `dir`) with the link's `path` added.
-                if refused(path.as_str()) || refused(&file.to_string_lossy()) {
-                    missing.push(path.clone());
-                    continue;
-                }
-                // Only a file PhotoCraft can place is copied; anything else is packaged as missing.
-                match read_file(&file.to_string_lossy()).ok().filter(|bytes| crate::file_cmds::import(&fname, bytes).is_ok()) {
-                    Some(bytes) => {
-                        write_file(&join(&build_links, &fname), &bytes)?;
-                        copied.push((path.clone(), t.clone()));
-                        t
-                    }
-                    None => {
-                        missing.push(path.clone());
-                        continue;
-                    }
-                }
-            }
-        };
+        let Some(target) = links.copy(path)? else { continue };
         if file_name(path) != file_name(&target) {
             renames.push((l.id, stem(path), stem(&target)));
         }
         relinks.push((l.id, target));
+    }
+    let Links { copied, missing, warnings: embedded_warnings, .. } = links;
+    for (id, name, bytes) in embedded {
+        if let Some(layer) = doc.layer_mut(id)
+            && let LayerContent::Smart(so) = &mut layer.content
+        {
+            so.source = SmartSource::Embedded { file_name: name, bytes };
+        }
     }
     // A layer named after its link's old file name takes the copy's new name (the packaged copy
     // only; the open document keeps its names).
@@ -2212,7 +2399,8 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
         }
     }
     let file = format!("{}.{ext}", crate::file_cmds::sanitize(name));
-    let warnings = crate::file_cmds::save_doc(&pdoc, &join(build, &file), None)?;
+    let mut warnings = embedded_warnings;
+    warnings.extend(crate::file_cmds::save_doc(&pdoc, &join(build, &file), None)?);
     let out = join(folder, &file);
     Ok(json!({"folder": folder, "document": out, "links": copied.iter().map(|(_, t)| t).collect::<Vec<_>>(), "missing": missing, "warnings": warnings}))
 }
@@ -2504,6 +2692,10 @@ mod package_folder_name_tests;
 #[cfg(test)]
 #[path = "print_cmds/package_layer_rename_tests.rs"]
 mod package_layer_rename_tests;
+
+#[cfg(test)]
+#[path = "print_cmds/package_nested_links_tests.rs"]
+mod package_nested_links_tests;
 
 #[cfg(test)]
 #[path = "print_cmds/package_overwrite_tests.rs"]
