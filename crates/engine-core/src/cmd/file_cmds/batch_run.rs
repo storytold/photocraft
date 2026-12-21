@@ -1883,6 +1883,7 @@ impl OpenedBatch {
             let position = s.documents().iter().position(|state| state.doc.id.0 == *id).ok_or(EngineError::NoDocument)?;
             s.set_active(position);
             let ask_save = self.busy_paths.is_some() && self.planned.is_some() && s.active().is_some_and(|state| state.path.is_none());
+            let mut deferred_close = false;
             let mut saved: Option<(Arc<Document>, u64)> = None;
             for (step, (command, params)) in steps.iter().enumerate() {
                 // A recorded Save is a step too: Batch writes the output for it.
@@ -1920,6 +1921,9 @@ impl OpenedBatch {
                                     EngineError::Other("Batch cannot run more steps after closing a document that still needs a save location".into()).into()
                                 );
                             }
+                            // A real Close would have removed the tab. Keep it for Cancel,
+                            // but do not export edits the action discarded after Save.
+                            deferred_close = true;
                             break;
                         }
                     }
@@ -1934,7 +1938,7 @@ impl OpenedBatch {
             // The snapshot and the revision it carries: a successful write below preserved exactly
             // this document at exactly this revision, and no other.
             let (doc, revision) = match saved {
-                Some((saved, _)) if s.active().is_some_and(|state| state.doc.id == saved.id) => {
+                Some((saved, _)) if !deferred_close && s.active().is_some_and(|state| state.doc.id == saved.id) => {
                     let state = s.active().ok_or(EngineError::NoDocument)?;
                     (state.doc.clone(), state.revision)
                 }

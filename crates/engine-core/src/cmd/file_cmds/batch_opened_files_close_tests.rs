@@ -475,6 +475,23 @@ fn opened_files_recorded_close_waits_for_a_real_save() {
 }
 
 #[test]
+fn opened_files_deferred_discard_writes_the_saved_snapshot_and_keeps_later_edits_open() {
+    let (dir, _workspace) = tmp("discard-after-save");
+    let mut s = crate::session();
+    s.execute("file.new", json!({"name":"First","width":8,"height":6,"background":"#ff0000"})).unwrap();
+    s.set_batch_failure_questions(true);
+    s.set_batch_save_questions(Some(Vec::new()));
+    let steps = json!([["file.saveAs",{}],["image.adjustments.invert",{}],["file.close",{"save":"discard"}]]);
+    s.execute("file.automate.batch", json!({"source":"open","steps":steps,"output":dir})).unwrap();
+    let path = join(&dir, "saved.psd");
+    s.answer_opened_batch_save(Ok(Some(path.clone()))).unwrap().unwrap();
+    assert_eq!(top_left(&path), [1.0, 0.0, 0.0, 1.0]);
+    let tab = s.active().unwrap();
+    assert!(tab.is_dirty());
+    assert_eq!(photocraft_compose::render(&tab.doc, Rect::new(0, 0, 1, 1)).px[0], [0.0, 1.0, 1.0, 1.0]);
+}
+
+#[test]
 fn opened_files_save_resumes_after_a_tab_change_without_processing_new_tabs() {
     let (dir, _workspace) = tmp("switch-save");
     let mut s = crate::session();
