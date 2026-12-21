@@ -343,8 +343,8 @@ const LAYER: ColumnKey = ColumnKey::new("layer");
 /// View state belongs to this opening of the dialog, never to the data sent to the engine.
 struct ValueTable {
     sort: ColumnSort,
-    /// Definition index, independent of both display order and the set's value order.
-    selected: Option<usize>,
+    /// The same key the data set uses, even after Define removes an earlier variable.
+    selected: Option<String>,
     /// The editor writes through to the form, but the table keeps the pre-edit summary until blur.
     editing: Option<String>,
 }
@@ -401,11 +401,12 @@ impl ItemSource<usize> for ValueRows<'_> {}
 
 impl ValueTable {
     fn show(&mut self, ui: &mut egui::Ui, defs: &[VarDef], layers: &[(u64, String, bool)], set: &mut DataSetRow, cur: usize) {
+        let previous = self.selected.as_deref().and_then(|name| defs.iter().position(|def| def.name == name));
         let mut rows = ValueRows(Vec::with_capacity(defs.len()));
         for (index, def) in defs.iter().enumerate() {
             let Some(cell) = set.values.iter().find(|v| v.variable == def.name) else { continue };
             let layer = layers.iter().find(|l| l.0 == def.layer).map_or("", |l| l.1.as_str());
-            let preview = self.editing.as_ref().filter(|_| self.selected == Some(index));
+            let preview = self.editing.as_ref().filter(|_| previous == Some(index));
             let value = preview.cloned().unwrap_or_else(|| value_summary(&cell.value, &def.ty));
             rows.0.push(ValueRow { index, def, value, layer });
         }
@@ -419,7 +420,7 @@ impl ValueTable {
             }
         });
         let Some(first) = rows.0.first() else { return };
-        let mut selected = self.selected.filter(|i| *i < defs.len()).unwrap_or(first.index);
+        let mut selected = previous.unwrap_or(first.index);
         let columns = vec![
             ColumnSpec::new(NAME, label(tl!("Name")), ColumnWidth::fill(1.0)).sortable(),
             ColumnSpec::new(VALUE, label(tl!("Value")), ColumnWidth::fill(1.0)).sortable(),
@@ -441,7 +442,7 @@ impl ValueTable {
                 };
                 ListRow::new(label(&row.def.name))
                     .icon(IconSpec::svg(IconId::new(icon)))
-                    .accessible_name(format!("{}, {kind}", row.def.name))
+                    .accessible_name(crate::i18n::fmt(tl!("{name}, {kind}"), &[("kind", kind), ("name", &row.def.name)]))
                     .cells(cx.cells())
                     .cell(VALUE, label(&row.value))
                     .cell(LAYER, label(row.layer))
@@ -463,14 +464,16 @@ impl ValueTable {
             }
         }
         // Resolve the pick against the rows the user saw before a blur can reorder the Value column.
-        self.selected = Some(selected);
         let was_editing = self.editing.take().is_some();
         let Some(row) = rows.0.into_iter().find(|r| r.index == selected) else { return };
+        if previous != Some(selected) {
+            self.selected = Some(row.def.name.clone());
+        }
         let Some(cell) = set.values.iter_mut().find(|v| v.variable == row.def.name) else { return };
         let mut editing = false;
         with_env(
             ui,
-            |env| env.id_salt = Some(egui::Id::unique((cur, selected))),
+            |env| env.id_salt = Some(egui::Id::unique((cur, &row.def.name))),
             |ui| {
                 Row::new().show(ui, |ui, _| {
                     Text::new(label(&row.def.name)).show(ui);
@@ -482,7 +485,8 @@ impl ValueTable {
                         }
                         Cell::Text(text) => {
                             let edit = TextField::new(label(&row.def.name), Bind::bound(text)).show(ui);
-                            editing = edit.response.has_focus() && !edit.submitted && !edit.escaped && !edit.text_lost_focus;
+                            // Escape can cancel typing while leaving the editor focused.
+                            editing = edit.response.has_focus() && !edit.submitted && !edit.text_lost_focus;
                         }
                     }
                 });
@@ -549,7 +553,8 @@ impl StackDialog for VariablesDialog {
     /// of the frame does not file it again.
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<VariablesAnswer>> {
         let VariablesDialog { state, layers, apply, opening, table } = self;
-        let mut form = FormDialog::new(label(tl!("Variables")), Bind::bound(state));
+        let mut reset = false;
+        let mut form = FormDialog::new(label(tl!("Variables")), Bind::bound(state)).on_reset(|_| reset = true);
         if let Some(opening) = opening.take() {
             form = form.opening(opening);
         }
@@ -577,6 +582,9 @@ impl StackDialog for VariablesDialog {
             }
             true
         });
+        if reset || asked.is_some() || state.page != Page::DataSets {
+            table.editing = None;
+        }
         if asked.is_some() {
             *apply = asked;
         }

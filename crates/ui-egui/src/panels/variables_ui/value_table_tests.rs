@@ -101,6 +101,10 @@ fn sorting_uses_the_displayed_cells_and_never_reorders_saved_values() {
     sorted(&h, "Value", Ascending, ["Photo", "Title", "Badge"]);
     assert!(has_cell(&h, "Visible") && has_cell(&h, "Beta"));
     assert!(!has_cell(&h, r"C:\...\img-a.png"));
+    h.get_by_label("Previous Data Set").click();
+    h.run_steps(3);
+    sorted(&h, "Value", Ascending, ["Title", "Photo", "Badge"]);
+    assert!(has_cell(&h, "Alpha") && !has_cell(&h, "Beta"));
     assert_eq!(h.state().state.data_sets_params(), original);
     sorted(&page(), "Name", Ascending, ["Badge", "Photo", "Title"]);
 }
@@ -125,6 +129,34 @@ fn leaving_the_editor_refreshes_the_summary_without_changing_the_selected_row() 
     h.run_steps(3);
     assert!(has_cell(&h, "Zulu") && !has_cell(&h, "Alpha"));
     assert_eq!(h.get_by_role_and_label(Role::TextInput, "Title").accesskit_node().value().as_deref(), Some("Zulu"));
+}
+
+#[test]
+fn escape_without_blur_keeps_the_summary_frozen() {
+    let mut h = page();
+    edit_title(&mut h);
+    h.key_down(Key::Escape);
+    h.step();
+    assert!(h.get_by_role_and_label(Role::TextInput, "Title").is_focused());
+    // Check the Escape pass itself, before the next pass could start a new edit.
+    assert_eq!(h.state().table.editing.as_deref(), Some("Alpha"));
+    h.key_up(Key::Escape);
+    h.run_steps(2);
+    assert!(has_cell(&h, "Alpha"));
+}
+
+#[test]
+fn removing_an_earlier_definition_keeps_the_surviving_variable_selected() {
+    let mut h = page();
+    click_header(&mut h, "Name"); // Badge stays selected but is no longer the default first row.
+    assert_eq!(h.get_by_role_and_label(Role::ListItem, "Badge, Visibility").accesskit_node().is_selected(), Some(true));
+    // The same removal as on Define: Photo now occupies Badge's old index.
+    h.state_mut().state.defs.remove(0);
+    h.run_steps(3);
+    assert_eq!(h.get_by_role_and_label(Role::ListItem, "Badge, Visibility").accesskit_node().is_selected(), Some(true));
+    h.get_by_role_and_label(Role::CheckBox, "Visible").click();
+    h.run_steps(3);
+    assert_eq!(h.state().state.data_sets[0].values[2].value, Cell::Flag(true));
 }
 
 #[test]
