@@ -171,3 +171,42 @@ fn invalid_later_destination_does_not_write_an_earlier_format() -> Result<(), Bo
     assert_eq!(fs::read(output.join("PSD"))?, b"existing file");
     Ok(())
 }
+
+#[cfg(any(unix, windows))]
+#[test]
+fn same_location_does_not_reprocess_generated_images_through_folder_links() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = tempfile::tempdir()?;
+    // A reserved name above the chosen source root must not suppress its inputs.
+    let root = fixture.path().join("PSD").join("source");
+    source(&root, "a.ppm")?;
+    source(&root, "ALPHA/b.ppm")?;
+    let params = json!({"input":root,"includeSubfolders":true,"saveInSameLocation":true,"jpeg":{}});
+    assert_eq!(run(params.clone())?, ["JPEG/a.jpg", "ALPHA/JPEG/b.jpg"].map(|name| root.join(name)));
+    source(&root, "JPEG/archive/previous.ppm")?;
+
+    let make_link = |name: &str, target: &str| -> io::Result<()> {
+        let link = root.join(name);
+        let target = root.join(target);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link)?;
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_dir(&target, &link).is_err() {
+            let result = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command",
+                    "$ErrorActionPreference = 'Stop'; New-Item -ItemType Junction -Path $env:PHOTOCRAFT_TEST_LINK -Value $env:PHOTOCRAFT_TEST_TARGET | Out-Null"])
+                .env("PHOTOCRAFT_TEST_LINK", &link)
+                .env("PHOTOCRAFT_TEST_TARGET", &target)
+                .output()?;
+            if !result.status.success() {
+                return Err(io::Error::other(String::from_utf8_lossy(&result.stderr)));
+            }
+        }
+        Ok(())
+    };
+    make_link("copies", "JPEG")?;
+    make_link("archive", "JPEG/archive")?;
+    // A reserved alias must not make its ordinary target disappear from the walk.
+    make_link("TIFF", "ALPHA")?;
+    assert_eq!(run(params)?, ["JPEG/a_1.jpg", "ALPHA/JPEG/b_1.jpg"].map(|name| root.join(name)));
+    Ok(())
+}

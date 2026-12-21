@@ -170,7 +170,7 @@ fn list_file_paths_tree_limited(
         None
     };
     let mut seen = std::collections::HashSet::new();
-    seen.insert(root_canon);
+    seen.insert(root_canon.clone());
     let mut out = Vec::new();
     // Depth first with an explicit stack (no recursion): (folder, relative folder, depth).
     let mut stack = vec![(root.to_path_buf(), PathBuf::new(), 0)];
@@ -210,7 +210,7 @@ fn list_file_paths_tree_limited(
             }
             // Check eligibility before reserving the identity. Generated format
             // folders are not source inputs and cannot consume a dedup entry.
-            if skip_formats && ["JPEG", "PSD", "TIFF"].iter().any(|format| name.to_string_lossy().eq_ignore_ascii_case(format)) {
+            if skip_formats && is_generated_format_subdir(&root_canon, &name, &c) {
                 continue;
             }
             if !seen.insert(c) {
@@ -220,6 +220,13 @@ fn list_file_paths_tree_limited(
         }
     }
     Ok(out)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn is_generated_format_subdir(root: &Path, visible_name: &std::ffi::OsStr, canonical: &Path) -> bool {
+    let is_format_folder = |name: &std::ffi::OsStr| ["JPEG", "PSD", "TIFF"].iter().any(|format| name.to_string_lossy().eq_ignore_ascii_case(format));
+    // An alias may reach a generated folder (or a folder inside it) by a different name.
+    is_format_folder(visible_name) || canonical.strip_prefix(root).is_ok_and(|relative| relative.iter().any(is_format_folder))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
