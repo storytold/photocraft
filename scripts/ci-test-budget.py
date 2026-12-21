@@ -312,7 +312,10 @@ def _threshold(raw: str) -> float:
 def _report_path(raw: str) -> Path:
     """The report file `raw` names, refused unless it lies under the current directory."""
     root = Path.cwd().resolve()
-    path = (root / raw).resolve()
+    try:
+        path = (root / raw).resolve()
+    except RuntimeError as err:  # a symlink loop, before Python 3.13
+        raise ValueError(f"cannot resolve the path: {err}") from err
     if not path.is_relative_to(root):
         raise ValueError("the file is outside the current directory")
     return path
