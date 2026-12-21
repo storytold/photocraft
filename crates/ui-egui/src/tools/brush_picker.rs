@@ -347,8 +347,13 @@ fn restore_before_pick(app: &mut PhotocraftApp, ctx: &egui::Context, preset: Opt
         }
         None => json!({ "reset": true }),
     };
+    // A pick that failed left the highlight on: off while the brush goes back, so no clearing is announced.
+    let shown = app.ui.presets_ui.selected.remove("toolPresets");
     if let Err(e) = app.run("tools.setBrush", params) {
         app.ui.status = e;
+        if let Some(name) = shown {
+            app.ui.presets_ui.selected.insert("toolPresets".into(), name);
+        }
         return;
     }
     // The preset brings its own values; the brush the user had goes over them, a 0 % opacity from the HUD drag included

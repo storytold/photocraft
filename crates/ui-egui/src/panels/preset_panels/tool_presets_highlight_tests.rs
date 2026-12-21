@@ -72,6 +72,40 @@ fn picking_a_different_tip_clears_the_shared_highlight_but_option_edits_keep_it(
 }
 
 #[test]
+fn stepping_importing_or_defining_a_brush_clears_the_highlight() {
+    let image = photocraft_codecs::Image::from_u8(8, 8, photocraft_codecs::ChannelLayout::Rgba, [0, 0, 0, 255].repeat(64)).unwrap();
+    let png = photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).unwrap();
+    let stamp = json!({"data": photocraft_paint::tile::b64_encode(&png), "fileName": "Stamp.png"});
+    let mut kept = stamp.clone();
+    kept["select"] = json!(false);
+
+    let mut app = app(true);
+    app.run("edit.fill", json!({"contents": "black"})).unwrap();
+    pick(&mut app);
+    app.run("brush.presets.importImage", kept).unwrap();
+    assert_eq!(visible_tool_preset(&app).as_deref(), Some(BRUSH), "an import that picks no brush keeps the highlight");
+    let mut still_highlighted = Vec::new();
+    for (id, params) in [
+        ("tools.nextBrush", json!({})),
+        ("tools.previousBrush", json!({})),
+        ("tools.lastBrush", json!({})),
+        ("tools.firstBrush", json!({})),
+        ("brush.presets.importImage", stamp),
+        ("edit.defineBrushPreset", json!({"name": "Defined"})),
+    ] {
+        // Next and Previous step from the current brush, and do nothing without one.
+        app.run("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
+        pick(&mut app);
+        app.session.tools.current_preset = Some("Chalk".into());
+        app.run(id, params).unwrap();
+        if app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id) {
+            still_highlighted.push(id);
+        }
+    }
+    assert!(still_highlighted.is_empty(), "{still_highlighted:?}");
+}
+
+#[test]
 fn toolbar_and_shortcuts_clear_the_highlight() {
     for only in [false, true] {
         let mut app = app(only);

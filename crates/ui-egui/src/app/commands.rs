@@ -214,6 +214,24 @@ impl PhotocraftApp {
         self.run_command_typed(id, params).map_err(|error| error.to_string())
     }
 
+    /// Commands that can make another brush tip or preset current: a pick, a step through the presets, an import, a
+    /// brush defined from the image. Others that touch the current preset, such as a rename, pick no tip.
+    fn command_can_pick_brush_tip(id: &str) -> bool {
+        matches!(
+            id,
+            "tools.setBrush"
+                | "tools.previousBrush"
+                | "tools.nextBrush"
+                | "tools.firstBrush"
+                | "tools.lastBrush"
+                | "brush.presets.setCurrent"
+                | "brush.presets.importAbr"
+                | "brush.presets.importImage"
+                | "brush.defineFromSelection"
+                | "edit.defineBrushPreset"
+        )
+    }
+
     fn run_command_typed(&mut self, id: &str, params: Value) -> EngineResult<Value> {
         self.run_command_typed_with_target(id, params, None)
     }
@@ -230,7 +248,7 @@ impl PhotocraftApp {
         let resets_pencil_chain = Self::command_resets_pencil_chain(id, &params);
         // The tip grid names the brush separately from its settings. The picker sends both
         // together. A brush option edit alone keeps the shared Tool Presets highlight.
-        let previous_tip = (matches!(id, "brush.presets.setCurrent" | "tools.setBrush")
+        let previous_tip = (Self::command_can_pick_brush_tip(id)
             && self.ui.presets_ui.selected.contains_key("toolPresets")
             && crate::paint_mouse::has_brush_picker(self.ui.tool))
         .then(|| {
