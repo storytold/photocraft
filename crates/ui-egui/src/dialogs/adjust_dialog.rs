@@ -865,6 +865,19 @@ fn open_hosted(app: &mut PhotocraftApp, command: &str, recorded: Value, smart: O
             }
             reset
         });
+    } else if kind == "selectiveColor" {
+        let setup = Arc::clone(&setup);
+        let reset = reset_target(kind.clone(), None);
+        dialog = dialog.reset_with(move |current, opened| {
+            let defaults = reset(current, opened);
+            if let AdjustValue::SelectiveColor { value } = &defaults.value
+                && let Ok(shared) = setup.lock()
+                && let Ok(mut presets) = shared.selective.lock()
+            {
+                presets.reset(*value);
+            }
+            defaults
+        });
     } else {
         dialog = dialog.reset_with(reset_target(kind.clone(), (kind == "gradientMap").then(|| setup.clone())));
     }
@@ -1170,9 +1183,8 @@ fn load_selective_preset(app: &mut PhotocraftApp, id: DialogId, picked: craft::h
         return Err(tl!("The Selective Color preset is too large.").to_string());
     }
     let loaded = app.run("selectiveColor.presets.load", json!({"data": photocraft_engine::paint::tile::b64_encode(&bytes)}))?;
-    if !apply_params(app, id, &loaded["settings"]) {
-        return Err(tl!("Could not apply the Selective Color settings.").to_string());
-    }
+    let dialog = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id).ok_or("the Selective Color dialog closed")?;
+    dialog.value_mut().value = AdjustValue::SelectiveColor { value: adjust_editors::selective_preset_value(&loaded["settings"]) };
     Ok(loaded)
 }
 
@@ -1306,6 +1318,14 @@ fn preset_report(app: &mut PhotocraftApp, r: Result<Value, String>) {
     }
 }
 
+/// A retarget changes the channel and histogram setup, not the dialog's preset
+/// selection or a pending Delete confirmation.
+fn replace_target_setup(open: &OpenAdjust, next: EditorSetup) {
+    if let Ok(mut shared) = open.setup.lock() {
+        *shared = EditorSetup { selective: Arc::clone(&shared.selective), ..next };
+    }
+}
+
 /// Follows the target while the dialog is open: seeds the value again once an unresolved target resolves, and rebuilds
 /// what the editor reads (histograms, channels) when the layer or isolated plane changed (automation retargets it).
 fn follow_target(app: &mut PhotocraftApp, id: DialogId) {
@@ -1340,9 +1360,7 @@ fn follow_target(app: &mut PhotocraftApp, id: DialogId) {
         let kind = open.kind.clone();
         let setup = build_setup(app, &kind, &seeded.target, seeded.mode, false);
         let Some(open) = app.adjust_open.as_mut() else { return };
-        if let Ok(mut shared) = open.setup.lock() {
-            *shared = setup;
-        }
+        replace_target_setup(open, setup);
         (open.mode, open.target, open.unresolved, open.picker_base, open.picked) = (seeded.mode, seeded.target, false, None, None);
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id) {
             dialog.seed(DialogValue { value: seeded.value, cx: seeded.cx });
@@ -1356,9 +1374,7 @@ fn follow_target(app: &mut PhotocraftApp, id: DialogId) {
     let (kind, smart_mode) = (open.kind.clone(), curve_mode(app, &open.kind, &target));
     let setup = build_setup(app, &kind, &target, smart_mode, false);
     let Some(open) = app.adjust_open.as_mut() else { return };
-    if let Ok(mut shared) = open.setup.lock() {
-        *shared = setup;
-    }
+    replace_target_setup(open, setup);
     if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id) {
         let mut shown = dialog.value().clone();
         shown.cx = value_cx(smart_mode, target.channel.clone(), shown.cx.base.clone());

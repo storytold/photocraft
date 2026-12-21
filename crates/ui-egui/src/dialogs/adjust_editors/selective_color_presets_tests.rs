@@ -35,6 +35,23 @@ fn file_and_preferences_keep_every_signed_row_and_the_method() {
 }
 
 #[test]
+fn optional_nulls_keep_defaults_but_unknown_keys_never_change_the_list() {
+    let mut session = Session::new();
+    let save = json!({"name": "Ink", "settings": settings(), "record": null, "path": null});
+    let saved = session.execute("selectiveColor.presets.save", save.clone()).unwrap();
+    assert_eq!(session.presets().selective_color_presets.len(), 1);
+    let load = json!({"data": saved["data"], "path": null});
+    session.execute("selectiveColor.presets.load", load.clone()).unwrap();
+    let before = session.presets().selective_color_presets.clone();
+    for (action, mut params) in [("save", save), ("load", load), ("delete", json!({"name": "Ink"}))] {
+        params["recrod"] = json!(false);
+        let error = session.execute(&format!("selectiveColor.presets.{action}"), params).unwrap_err().to_string();
+        assert!(error.contains("unknown parameter `recrod`"), "{error}");
+    }
+    assert_eq!(session.presets().selective_color_presets, before);
+}
+
+#[test]
 fn a_bad_file_or_path_request_never_changes_the_list() {
     let mut session = Session::new();
     let saved = session.execute("selectiveColor.presets.save", json!({"name": "Ink", "settings": settings()})).unwrap();
@@ -92,8 +109,11 @@ fn choose(h: &mut Dialog, label: &str) {
 fn the_picker_rejects_a_truncated_file_then_restores_all_ranges() {
     let files = Arc::new(ScriptedFiles::held());
     let mut h = dialog(files.clone());
-    let original = adjust_dialog::open_params(h.state()).unwrap();
-    let params = json!({"name": "Ink", "settings": settings(), "record": false});
+    let mut original = adjust_dialog::open_params(h.state()).unwrap();
+    let mut fractional = settings();
+    fractional["neutrals"][2] = json!(-12.3456789);
+    original["neutrals"] = fractional["neutrals"].clone();
+    let params = json!({"name": "Ink", "settings": fractional, "record": false});
     let preview = h.state_mut().session.execute("selectiveColor.presets.save", params).unwrap();
     let bytes = b64_decode(preview["data"].as_str().unwrap()).unwrap();
     pick(&mut h, "Default");
@@ -110,6 +130,9 @@ fn the_picker_rejects_a_truncated_file_then_restores_all_ranges() {
         if valid {
             current(&h, "Ink");
             assert_eq!(adjust_dialog::open_params(h.state()).unwrap(), original);
+            pick(&mut h, "Default");
+            pick(&mut h, "Ink");
+            assert_eq!(adjust_dialog::open_params(h.state()).unwrap(), original);
         } else {
             assert!(h.state().ui.status_error);
             current(&h, "Default");
@@ -117,6 +140,33 @@ fn the_picker_rejects_a_truncated_file_then_restores_all_ranges() {
             assert!(h.state().session.presets().selective_color_presets.is_empty());
         }
     }
+}
+
+#[test]
+fn editing_back_to_zero_is_custom_until_the_dialog_is_reset() {
+    let mut h = dialog(Arc::new(ScriptedFiles::held()));
+    let id = adjust_dialog::open_value(h.state()).unwrap().id;
+    assert!(adjust_dialog::apply_params(h.state_mut(), id, &json!({"method": "relative"})));
+    h.run_steps(3);
+    current(&h, "Custom");
+
+    // Alt changes the dialog's Cancel button to Reset.
+    use egui::{Event, Modifiers, PointerButton};
+    h.event(Event::ModifiersChanged(Modifiers::ALT));
+    h.run_steps(2);
+    let pos = h.get_by_label("Reset").rect().center();
+    h.event(Event::PointerMoved(pos));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::ALT });
+        h.run_steps(1);
+    }
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(3);
+    current(&h, "Default");
+    h.get_by_role_and_label(Role::RadioButton, "Absolute").click();
+    h.run_steps(3);
+    current(&h, "Custom");
 }
 
 #[test]
@@ -157,6 +207,12 @@ fn a_failed_write_is_not_listed_and_delete_requires_yes_and_keeps_the_edits() {
     assert_eq!(adjust_dialog::open_params(h.state()).unwrap(), before);
     for (answer, remaining) in [("No", 1), ("Yes", 0)] {
         choose(&mut h, "Delete Current Preset");
+        if answer == "No" {
+            let old = adjust_dialog::open_value(h.state()).unwrap().target.layer;
+            h.state_mut().session.execute("layer.new.layer", json!({})).unwrap();
+            h.run_steps(3);
+            assert_ne!(adjust_dialog::open_value(h.state()).unwrap().target.layer, old);
+        }
         h.get_by_role_and_label(Role::Button, answer).click();
         h.run_steps(4);
         assert_eq!(h.state().session.presets().selective_color_presets.len(), remaining);

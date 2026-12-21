@@ -86,7 +86,7 @@ fn record(s: &mut Session, preset: Preset) {
 }
 
 fn save(s: &mut Session, p: &Value) -> Result<Value> {
-    if p.get("path").is_some() {
+    if !p["path"].is_null() {
         return Err(bad(SAVE, "save returns base64 data, it does not write a path"));
     }
     let name = p["name"].as_str().ok_or_else(|| bad(SAVE, "give a preset name"))?;
@@ -95,7 +95,7 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     let bytes = serde_json::to_vec_pretty(&file).map_err(|e| bad(SAVE, e.to_string()))?;
     let out = json!({"name": file.preset.name, "data": photocraft_paint::tile::b64_encode(&bytes)});
     match p.get("record") {
-        None | Some(Value::Bool(true)) => record(s, file.preset),
+        None | Some(Value::Null | Value::Bool(true)) => record(s, file.preset),
         Some(Value::Bool(false)) => {}
         _ => return Err(bad(SAVE, "record must be true or false")),
     }
@@ -103,7 +103,7 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn load(s: &mut Session, p: &Value) -> Result<Value> {
-    if p.get("path").is_some() || !p["data"].is_string() {
+    if !p["path"].is_null() || !p["data"].is_string() {
         return Err(bad(LOAD, "give base64 data instead of a path"));
     }
     let (bytes, _) = file_bytes_limited(p, LOAD, EXT, MAX_FILE_BYTES)?;
@@ -143,7 +143,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Save Selective Color Preset…",
             menu: &[],
             shortcut: None,
-            params: "{name, settings: complete image.adjustments.selectiveColor parameters (method and nine CMYK rows), record?: false to preview only} → {name, data: base64 .pcsc}",
+            params: r#"{"name":str,"settings":json,"record":bool?,"path":null?} → {name, data: base64 .pcsc} (settings: method and all nine CMYK rows for image.adjustments.selectiveColor; record defaults to true, false previews only)"#,
             enabled: always,
             run: save,
             journal: true,
@@ -153,7 +153,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Load Selective Color Preset…",
             menu: &[],
             shortcut: None,
-            params: "{data: base64 .pcsc} → {name, settings: image.adjustments.selectiveColor parameters}",
+            params: r#"{"data":base64,"path":null?} → {name, settings: image.adjustments.selectiveColor parameters} (.pcsc bytes)"#,
             enabled: always,
             run: load,
             journal: true,
@@ -163,7 +163,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Delete Selective Color Preset",
             menu: &[],
             shortcut: None,
-            params: "{name} → {deleted, count} (remove from the list only, keep the file)",
+            params: r#"{"name":str} → {deleted, count} (remove from the list only, keep the file)"#,
             enabled: always,
             run: delete,
             journal: true,

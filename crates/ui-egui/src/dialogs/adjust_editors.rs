@@ -20,7 +20,7 @@ use craft::draw::ui::gradient::{GradientGroup, GradientItem, GradientMap, Gradie
 use craft::imaging::ui::adjust::{
     AdjustDialogCx, AdjustField, AdjustSliders, AdjustWords, BlackWhite, BrightnessContrast, BrightnessContrastEditor, ChannelMixer, ChannelMixerEditor,
     ColorBalance, ColorBalanceEditor, ColorBalanceTone, CurvesPanel, HueSaturation, HueSaturationEditor, Levels, LevelsClip, LevelsPanel, PhotoFilter,
-    PhotoFilterEditor, SelectiveColor, SelectiveColorEditor, ThresholdEditor, ToneChannels, ToneCurves, ToneSpace,
+    PhotoFilterEditor, SelectiveColor, SelectiveColorEditor, SelectiveMethod, ThresholdEditor, ToneChannels, ToneCurves, ToneSpace,
 };
 use craft::imaging::ui::histogram::{ChannelColor, HistogramData};
 use craft::theme::Srgba;
@@ -364,6 +364,13 @@ pub(crate) struct SelectivePresets {
 }
 
 impl SelectivePresets {
+    /// A dialog Reset is explicit. An edit back to the same numbers is still Custom.
+    pub(crate) fn reset(&mut self, value: SelectiveColor) {
+        self.choice = Choice::Default;
+        self.last = Some(value);
+        self.confirming = false;
+    }
+
     pub(crate) fn follow(&mut self, session: &photocraft_engine::Session) {
         let revision = session.presets().revision();
         if self.revision != Some(revision) {
@@ -389,11 +396,7 @@ impl SelectivePresets {
             Choice::Default => value.ranges = [[0.0; 4]; 9],
             Choice::Saved(name) => {
                 let Some(preset) = self.list.iter().find(|p| &p.name == name) else { return };
-                let Ok(AdjustValue::SelectiveColor { value: loaded }) = values::from_params("selectiveColor", &preset.settings, &values::ValueCx::default())
-                else {
-                    return;
-                };
-                *value = loaded;
+                *value = selective_preset_value(&preset.settings);
             }
             Choice::Custom => {}
         }
@@ -413,7 +416,10 @@ impl SelectivePresets {
         self.observe(value);
         let mut entries = vec![Entry::new(Choice::Default, tl!("Default")), Entry::separator()];
         entries.extend(self.list.iter().map(|p| Entry::new(Choice::Saved(p.name.clone()), Label::from(p.name.clone()))));
-        entries.extend([Entry::separator(), Entry::new(Choice::Custom, tl!("Custom"))]);
+        if !self.list.is_empty() {
+            entries.push(Entry::separator());
+        }
+        entries.push(Entry::new(Choice::Custom, tl!("Custom")));
         let mut ask = None;
         let label = tl!("Preset");
         Field::new(label).show(ui, |ui, _| {
@@ -450,6 +456,14 @@ impl SelectivePresets {
         }
         ask
     }
+}
+
+/// Presets are already validated, complete settings. Keep the editor's f64 values
+/// until OK, without an intermediate conversion through the renderer's f32 rows.
+pub(crate) fn selective_preset_value(settings: &Value) -> SelectiveColor {
+    let method = if settings["method"] == "absolute" { SelectiveMethod::Absolute } else { SelectiveMethod::Relative };
+    let ranges = photocraft_engine::adjust_cmds::RANGES.map(|key| std::array::from_fn(|i| settings[key][i].as_f64().unwrap_or_default()));
+    SelectiveColor::new(ranges, method)
 }
 
 fn reset_legacy_toggle(value: BrightnessContrast, previous_legacy: bool, reset: bool) -> BrightnessContrast {
