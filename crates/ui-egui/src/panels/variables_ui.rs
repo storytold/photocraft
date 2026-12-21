@@ -212,6 +212,20 @@ impl VariablesState {
         None
     }
 
+    /// The state with every variable name, in the definitions and in the data sets' values, cut to the characters
+    /// the engine stores (#26717).
+    fn with_stored_names(&self) -> VariablesState {
+        let cut = |name: &str| name.chars().take(photocraft_engine::variables_cmds::MAX_NAME_CHARS).collect::<String>();
+        let mut state = self.clone();
+        for def in &mut state.defs {
+            def.name = cut(&def.name);
+        }
+        for value in state.data_sets.iter_mut().flat_map(|set| set.values.iter_mut()) {
+            value.variable = cut(&value.variable);
+        }
+        state
+    }
+
     /// Keeps `cur` within the rows.
     fn clamp(&mut self) {
         self.cur = self.cur.min(self.data_sets.len().saturating_sub(1));
@@ -302,6 +316,8 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
     let method_entries = entries(METHODS);
     let mut remove = None;
     let mut alert = None;
+    // A layer change waits for the names to be valid, another type's name included (#26717).
+    let problem = state.name_problem();
     for (i, def) in state.defs.iter_mut().enumerate() {
         with_env(
             ui,
@@ -310,9 +326,9 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
                 Row::new().show(ui, |ui, _| {
                     TextField::new(label(tl!("Name")), Bind::bound(&mut def.name)).show(ui);
                     if let Some(layer) = Select::new(label(tl!("Layer")), Bind::given(def.layer), &layer_entries).show(ui).value() {
-                        match photocraft_engine::variables_cmds::checked_name(&def.name) {
-                            Ok(_) => def.layer = *layer,
-                            Err(why) => alert = Some(why.to_string()),
+                        match &problem {
+                            None => def.layer = *layer,
+                            Some(why) => alert = Some(why.clone()),
                         }
                     }
                     if let Some(ty) = Select::new(label(tl!("Type")), Bind::given(def.ty.clone()), &type_entries).show(ui).value() {
@@ -410,7 +426,8 @@ impl StackDialog for VariablesDialog {
     /// of the frame does not file it again.
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<VariablesAnswer>> {
         let VariablesDialog { state, layers, apply, opening, alert } = self;
-        let mut form = FormDialog::new(label(tl!("Variables")), Bind::bound(state));
+        // OK keeps the dialog open until its answer is known: a refused name stays on screen under its alert (#26717).
+        let mut form = FormDialog::new(label(tl!("Variables")), Bind::bound(state)).accept_stays_open(true);
         if let Some(opening) = opening.take() {
             form = form.opening(opening);
         }
@@ -454,7 +471,9 @@ impl StackDialog for VariablesDialog {
         if raised.is_some() {
             *alert = raised;
         }
-        match (shown.accepted, shown.closed) {
+        // OK keeps the form open (`accept_stays_open`), so it comes as OK's pick; the dialog answers it here.
+        let ok = shown.accepted.or_else(|| (shown.picked == Some(0)).then(|| state.clone()));
+        match (ok, shown.closed) {
             // OK with a name the reference refuses stays open on its alert (#26717).
             (Some(accepted), _) if accepted.name_problem().is_some() => {
                 *alert = accepted.name_problem();
@@ -515,8 +534,10 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
     Some(Ok(json!({"dialog": opened.value().to_string()})))
 }
 
-/// Saves the edited definitions and data sets, then applies `index` when given.
+/// Saves the edited definitions and data sets, then applies `index` when given. A name longer than the engine keeps is
+/// cut in the data sets' values as in the definitions, so the values still find their variable (#26717).
 fn save(app: &mut PhotocraftApp, state: &VariablesState, index: Option<usize>) -> Result<(), String> {
+    let state = state.with_stored_names();
     app.run("image.variables.define", state.defs_params())?;
     app.run("image.variables.dataSets", state.data_sets_params())?;
     if let Some(index) = index {

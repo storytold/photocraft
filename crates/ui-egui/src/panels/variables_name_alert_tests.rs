@@ -70,3 +70,71 @@ fn valid_names_pass_the_check() {
     assert!(press_ok(&mut app, vec![def("headline", layer, "visibility")]), "OK goes through");
     assert!(alerts(&app).is_empty());
 }
+
+type H = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
+
+/// The app rendered through the dialog host, the Variables dialog holding `defs`.
+fn rendered(defs: impl FnOnce(u64) -> Vec<VarDef>) -> H {
+    let (mut app, layer) = app_with_dialog();
+    app.framework.dialogs.get_mut::<VariablesDialog>().unwrap().state.defs = defs(layer);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1200.0, 900.0))
+        .with_max_steps(64)
+        .with_step_dt(1.0 / 60.0)
+        .with_context(app.ctx().clone())
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
+    h.run_steps(4);
+    h
+}
+
+/// A rendered OK press with valid names closes the dialog and saves them.
+#[test]
+fn ok_with_valid_names_closes_and_saves() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let mut h = rendered(|layer| vec![def("headline", layer, "visibility")]);
+    h.get_by_role(Role::Dialog).get_by_label("OK").click();
+    h.run_steps(4);
+    assert!(h.state().framework.dialogs.get::<VariablesDialog>().is_none(), "the dialog closed");
+    let names: Vec<_> = h.state().session.active().unwrap().doc.variables.defs.iter().map(|d| d.name.clone()).collect();
+    assert_eq!(names, ["headline"]);
+}
+
+/// A rendered OK press with a refused name: the alert shows, and once it is dismissed the Variables window is still
+/// on screen with nothing saved, so the name can be corrected.
+#[test]
+fn ok_with_a_refused_name_keeps_the_window_on_screen() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let mut h = rendered(|layer| vec![def("1abc", layer, "visibility")]);
+    h.get_by_role(Role::Dialog).get_by_label("OK").click();
+    h.run_steps(4);
+    assert_eq!(alerts(h.state()), [INVALID_NAME]);
+    h.get_by_role(Role::AlertDialog).get_by_label("OK").click();
+    h.run_steps(4);
+    assert!(alerts(h.state()).is_empty(), "the alert is dismissed");
+    assert!(h.state().framework.dialogs.get::<VariablesDialog>().is_some(), "the dialog is still open");
+    assert!(h.query_by_role(Role::Dialog).is_some(), "and its window is on screen");
+    assert!(h.state().session.active().unwrap().doc.variables.defs.is_empty(), "nothing is saved");
+}
+
+/// A name longer than the engine keeps is cut in the data sets' values as in the definition, so OK saves values that
+/// still find their variable.
+#[test]
+fn a_long_name_is_cut_in_the_data_sets_too() {
+    let (mut app, layer) = app_with_dialog();
+    let long: String = std::iter::repeat_n('v', 300).collect();
+    let state = VariablesState {
+        defs: vec![def(&long, layer, "visibility")],
+        data_sets: vec![DataSetRow {
+            name: "One".into(),
+            values: vec![SetValue { variable: long.clone(), kind: "visibility".into(), value: Cell::Flag(false) }],
+        }],
+        ..Default::default()
+    };
+    save(&mut app, &state, None).unwrap();
+    let vars = &app.session.active().unwrap().doc.variables;
+    assert_eq!(vars.defs[0].name.chars().count(), 255);
+    assert_eq!(vars.data_sets[0].values[0].variable, vars.defs[0].name, "the value names the stored variable");
+}
