@@ -7,7 +7,7 @@
 //! edge (255 = no glow, 0 = full black glow): top = column x 200 from y 74 up, left = row y 150
 //! from x 99 left, bottom = column x 200 from y 225 down, right = row y 150 from x 300 right.
 //!
-//! Today `glow_map` never reads `Glow::anti_alias`, so both settings give one map and every edge
+//! Without Anti-aliased every edge
 //! reads 6 24 65 128 195 233 248 252 254 255 - the issue's "what happens today" line. With Anti-aliased
 //! the reference application reaches one pixel further at the top and left (its reported bounds
 //! grow from 91,66 to 90,65) and one less at the bottom and right: top and left read
@@ -139,23 +139,11 @@ fn reach(m: &Map) -> [i64; 4] {
     edge
 }
 
-/// The samples the issue's 3-level bar does not reach, each with the bar this test accepts for it:
-/// the four pixels #15302 still lists as missing the bar, at top/left 2 and 4 px out and
-/// bottom/right 2 and 3 px out, plus their mirrored edges. Measured at this head (map R levels):
-/// top/left 2 px out 47.6 against 51 (3.4 off), top/left 4 px out 171.8 against 175 (3.2),
-/// bottom/right 2 px out 81.9 against 86 (4.1), bottom/right 3 px out 148.4 against 153 (4.6); the
-/// worst compliant sample sits 2.8 off. #15302 (a different blur profile) owns closing them. Every
-/// other sample keeps the issue's 3, so a new drift elsewhere cannot hide behind this list.
-const ACCEPTED_OUTLIERS: [(&str, usize, f32); 8] =
-    [("top", 2, 5.0), ("top", 4, 5.0), ("left", 2, 5.0), ("left", 4, 5.0), ("bottom", 2, 5.0), ("bottom", 3, 5.0), ("right", 2, 5.0), ("right", 3, 5.0)];
-
-/// Assert each edge's ramp against `want`: within `tol` levels, except for the samples named in
-/// `outliers`, each with its own accepted bar.
-fn assert_edges(m: &Map, want: &[&[f32]; 4], tol: f32, outliers: &[(&str, usize, f32)], what: &str) {
+/// Check every sample against the same three-level tolerance (#15302).
+fn assert_edges(m: &Map, want: &[&[f32]; 4], what: &str) {
     for ((side, got), w) in ["top", "left", "bottom", "right"].iter().zip(ramps(m)).zip(want) {
         for (d, (got, want)) in got.iter().zip(*w).enumerate() {
-            let bar = outliers.iter().find(|(o, o_d, _)| *o == *side && *o_d == d).map_or(tol, |(_, _, bar)| *bar);
-            assert!((got - want).abs() <= bar, "{what}, {side} edge, {d} px out: {got:.1} vs measured {want} (within {bar})");
+            assert!((got - want).abs() <= 3.0, "{what}, {side} edge, {d} px out: {got:.1} vs measured {want} (within 3)");
         }
     }
 }
@@ -172,7 +160,7 @@ fn bit_hash(m: &Map) -> u64 {
 /// The largest gap between the map and its point mirror through the document centre. The shape
 /// sits centred in the document, so a map built from it without an offset is its own mirror (up to
 /// float rounding in the blur, which the contour LUT can magnify to a few 1e-4); the sub-pixel
-/// source offset is what breaks it, by a whole pixel of reach.
+/// sampling offset is what breaks it, by a whole pixel of reach.
 fn mirror_gap(m: &Map) -> f32 {
     let (w, h) = (DOC_W as i64, DOC_H as i64);
     let mut gap = 0.0f32;
@@ -184,19 +172,12 @@ fn mirror_gap(m: &Map) -> f32 {
     gap
 }
 
-/// Done when: on the issue's test document, Size 10 Gaussian with Anti-aliased gives the measured
-/// top/left and bottom/right profiles within the issue's 3 levels - at every sample but the four
-/// #15302 lists: 3.4 off at top/left 2 px out, 3.2 at top/left 4 px out, 4.1 at bottom/right 2 px
-/// out and 4.6 at bottom/right 3 px out. Those sit on the steepest part of the Gaussian contour,
-/// where the 50 % Range turns one percent of contour error into two to three levels, and #15302
-/// (a different blur profile) owns closing them; [`ACCEPTED_OUTLIERS`] names them and nothing else,
-/// so every other sample is pinned at 3.
 #[test]
 fn anti_aliased_gaussian_gives_both_measured_profiles() {
     let tl: &[f32] = &[2.0, 17.0, 51.0, 108.0, 175.0, 223.0, 245.0, 252.0, 254.0, 255.0];
     let br: &[f32] = &[11.0, 37.0, 86.0, 153.0, 210.0, 240.0, 251.0, 254.0, 255.0];
     let want: [&[f32]; 4] = [tl, tl, br, br];
-    assert_edges(&map(10.0, 0.0, gaussian(), true, GlowTechnique::Softer), &want, 3.0, &ACCEPTED_OUTLIERS, "Size 10 Gaussian, Anti-aliased");
+    assert_edges(&map(10.0, 0.0, gaussian(), true, GlowTechnique::Softer), &want, "Size 10 Gaussian, Anti-aliased");
 }
 
 /// The asymmetry the issue measures (its bounds grow by one pixel at the left and top, from
@@ -294,18 +275,14 @@ fn anti_aliased_size_two_spread_half_keeps_todays_map() {
     assert_eq!(bit_hash(&on), bit_hash(&off), "the Size 2 Spread 50 % outer glow map moved with Anti-aliased on (its blur width is 1, the identity)");
 }
 
-/// The parity finding: with Spread above 0 the CPU dilates the offset map and recomputes its
-/// chamfer distance on it (`blur::dilate`), while the GPU dilates with a whole-pixel `StrokeOutside`
-/// field of the unshifted shape and no field shift at all (`fx::builders::spread_blur`), so the two
-/// compositors part by exactly the third of a pixel the offset adds. #14951 measured Spread 0, so
-/// every Spread that dilates keeps today's map. The boundary is the map both compositors can build
-/// alike: no dilation (`spread_split`'s radius 0) and a blur wider than the identity.
+/// Spread that dilates keeps the same map on both compositors. The original source shift
+/// would have put the CPU and GPU distance fields at different positions (#15302).
 #[test]
 fn anti_aliased_spread_keeps_todays_map() {
     assert_eq!(
         bit_hash(&map(10.0, 0.5, gaussian(), true, GlowTechnique::Softer)),
         bit_hash(&map(10.0, 0.5, gaussian(), false, GlowTechnique::Softer)),
-        "Anti-aliased moved the Size 10 Spread 50 % map, where CPU and GPU cannot be made equal"
+        "Anti-aliased moved the Size 10 Spread 50 % map"
     );
     // Spread 5 % dilates too (spread_split(10, 0.05) = (1, 9.5)) and stays on today's map.
     assert_eq!(
