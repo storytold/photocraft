@@ -138,3 +138,33 @@ fn a_long_name_is_cut_in_the_data_sets_too() {
     assert_eq!(vars.defs[0].name.chars().count(), 255);
     assert_eq!(vars.data_sets[0].values[0].variable, vars.defs[0].name, "the value names the stored variable");
 }
+
+/// Names are checked as typed, before the cut: a character the reference refuses past the 255th still refuses the
+/// name, and nothing is saved.
+#[test]
+fn a_refused_character_past_the_cut_is_still_refused() {
+    let (mut app, layer) = app_with_dialog();
+    let name: String = std::iter::repeat_n('v', 255).chain([' ', 'x']).collect();
+    let state = VariablesState { defs: vec![def(&name, layer, "visibility")], ..Default::default() };
+    assert_eq!(save(&mut app, &state, None), Err(INVALID_NAME.to_string()));
+    assert!(app.session.active().unwrap().doc.variables.defs.is_empty());
+}
+
+/// A value left over for a name no variable has is dropped, so it can't take the place of the current variable's
+/// value when both names cut to the same 255 characters.
+#[test]
+fn a_stale_value_does_not_shadow_the_current_one_after_the_cut() {
+    let (mut app, layer) = app_with_dialog();
+    let current: String = std::iter::repeat_n('v', 300).collect();
+    let stale: String = std::iter::repeat_n('v', 280).collect();
+    let value = |variable: &str, on: bool| SetValue { variable: variable.into(), kind: "visibility".into(), value: Cell::Flag(on) };
+    let state = VariablesState {
+        defs: vec![def(&current, layer, "visibility")],
+        data_sets: vec![DataSetRow { name: "One".into(), values: vec![value(&stale, true), value(&current, false)] }],
+        ..Default::default()
+    };
+    save(&mut app, &state, None).unwrap();
+    let set = &app.session.active().unwrap().doc.variables.data_sets[0];
+    assert_eq!(set.values.len(), 1, "{:?}", set.values);
+    assert_eq!(set.values[0].value, photocraft_doc::variables::Value::Visibility(false), "the current variable's value is kept");
+}

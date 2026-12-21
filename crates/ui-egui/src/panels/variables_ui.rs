@@ -213,10 +213,14 @@ impl VariablesState {
     }
 
     /// The state with every variable name, in the definitions and in the data sets' values, cut to the characters
-    /// the engine stores (#26717).
+    /// the engine stores (#26717). A value for a name no variable has any more is dropped first, so a cut name can't
+    /// meet a stale value that only shares its first characters.
     fn with_stored_names(&self) -> VariablesState {
         let cut = |name: &str| name.chars().take(photocraft_engine::variables_cmds::MAX_NAME_CHARS).collect::<String>();
         let mut state = self.clone();
+        for set in &mut state.data_sets {
+            set.values.retain(|value| self.defs.iter().any(|def| def.name == value.variable));
+        }
         for def in &mut state.defs {
             def.name = cut(&def.name);
         }
@@ -537,6 +541,10 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
 /// Saves the edited definitions and data sets, then applies `index` when given. A name longer than the engine keeps is
 /// cut in the data sets' values as in the definitions, so the values still find their variable (#26717).
 fn save(app: &mut PhotocraftApp, state: &VariablesState, index: Option<usize>) -> Result<(), String> {
+    // The names are checked as typed, before the cut: a space past the 255th character is still refused.
+    if let Some(problem) = state.name_problem() {
+        return Err(problem);
+    }
     let state = state.with_stored_names();
     app.run("image.variables.define", state.defs_params())?;
     app.run("image.variables.dataSets", state.data_sets_params())?;
