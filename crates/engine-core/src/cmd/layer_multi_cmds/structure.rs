@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use photocraft_doc::Locks;
 
@@ -74,6 +74,51 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layers": sel.len()}))
 }
 
+/// The given layers in Layers panel order: top sibling first, with a group above its children.
+pub fn layers_top_down(doc: &Document, ids: &[LayerId]) -> Vec<LayerId> {
+    let ids: HashSet<_> = ids.iter().copied().collect();
+    let mut rows: Vec<_> = doc.walk().into_iter().filter(|(_, _, layer)| ids.contains(&layer.id)).collect();
+    rows.sort_by_key(|(path, _, _)| path.iter().map(|index| std::cmp::Reverse(*index)).collect::<Vec<_>>());
+    rows.into_iter().map(|(_, _, layer)| layer.id).collect()
+}
+
+pub(crate) fn rename_name_index(doc: &Document) -> HashMap<&str, Vec<LayerId>> {
+    let mut names: HashMap<_, Vec<_>> = HashMap::new();
+    for (_, _, layer) in doc.walk() {
+        names.entry(layer.name.as_str()).or_default().push(layer.id);
+    }
+    names
+}
+
+fn rename_target(doc: &Document, names: &HashMap<&str, Vec<LayerId>>, value: &Value, playing: bool) -> Result<LayerId> {
+    const ID: &str = "layer.renameLayer";
+    if let Some(id) = value.as_u64().map(LayerId) {
+        if playing {
+            return Err(bad(ID, "this recorded Rename Layers step uses document-local ids; re-record it to play it safely"));
+        }
+        return doc.layer(id).map(|layer| layer.id).ok_or(EngineError::NoLayer(id));
+    }
+    let (name, occurrence) = match value {
+        Value::String(name) => (name.as_str(), None),
+        Value::Object(reference) if reference.len() == 2 => {
+            let name = reference.get("name").and_then(Value::as_str).ok_or_else(|| bad(ID, "a layer reference needs a name"))?;
+            let occurrence = reference
+                .get("occurrence")
+                .and_then(Value::as_u64)
+                .and_then(|index| usize::try_from(index).ok())
+                .ok_or_else(|| bad(ID, "a layer reference needs a non-negative occurrence"))?;
+            (name, Some(occurrence))
+        }
+        _ => return Err(bad(ID, "`layers` lists layer ids, unique names, or names with occurrences")),
+    };
+    let matching = names.get(name).map_or(&[][..], Vec::as_slice);
+    let &id = matching.get(occurrence.unwrap_or(0)).ok_or_else(|| bad(ID, format!("no matching layer named {name:?}")))?;
+    if occurrence.is_none() && matching.len() > 1 {
+        return Err(bad(ID, format!("layer name {name:?} is ambiguous")));
+    }
+    Ok(id)
+}
+
 /// Renames one layer, or with `layers` each listed layer (#11828). With `number` each name gets a
 /// space and a zero-padded count, in the order listed: "Frame 001", "Frame 002", ...
 pub(super) fn rename_layer(s: &mut Session, p: &Value) -> Result<Value> {
@@ -81,23 +126,28 @@ pub(super) fn rename_layer(s: &mut Session, p: &Value) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).ok_or_else(|| bad(ID, "missing `name`"))?.to_string();
     let ids = match p.get("layers") {
         None | Some(Value::Null) => vec![crate::commands::layer_param(s, p)?],
+        Some(Value::String(mode)) if mode == "selected" => {
+            let state = s.active().ok_or(EngineError::NoDocument)?;
+            layers_top_down(&state.doc, state.selected_layers())
+        }
         Some(Value::Array(list)) => {
             let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+            let names = if list.iter().all(Value::is_u64) { HashMap::new() } else { rename_name_index(doc) };
             let mut ids = Vec::with_capacity(list.len());
+            let mut seen = HashSet::with_capacity(list.len());
             for v in list {
-                let id = LayerId(v.as_u64().ok_or_else(|| bad(ID, "`layers` lists layer ids"))?);
-                doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-                if !ids.contains(&id) {
+                let id = rename_target(doc, &names, v, s.recording.playing > 0)?;
+                if seen.insert(id) {
                     ids.push(id);
                 }
             }
-            if ids.is_empty() {
-                return Err(bad(ID, "`layers` is empty"));
-            }
             ids
         }
-        Some(_) => return Err(bad(ID, "`layers` must be a list of layer ids")),
+        Some(_) => return Err(bad(ID, "`layers` must be a list or \"selected\"")),
     };
+    if ids.is_empty() {
+        return Err(bad(ID, "`layers` has no targets"));
+    }
     let number = match p.get("number") {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
@@ -243,7 +293,9 @@ fn group_layers_with(s: &mut Session, p: &Value, ids: &[LayerId], from_layers: b
             // supply their inherited locks, including when the new group is nested below them.
             let insertion_path = doc.insertion_path(top).ok_or(EngineError::NoLayer(top))?;
             let (_, destination) = insertion_path.split_last().ok_or(EngineError::NoLayer(top))?;
-            for id in selected_roots {
+            // Every layer that travels, the ones clipped to a base included: they leave the same
+            // ancestors, so they carry the same departed locks (#18846).
+            for &id in &ids {
                 let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
                 let (_, parents) = path.split_last().ok_or(EngineError::NoLayer(id))?;
                 let shared = parents.iter().zip(destination).take_while(|(old, new)| old == new).count();
@@ -255,7 +307,9 @@ fn group_layers_with(s: &mut Session, p: &Value, ids: &[LayerId], from_layers: b
                 }
             }
         }
-        let name = opts.name.clone().unwrap_or_else(|| doc.next_layer_name("Group"));
+        // Group from Layers counts up from the highest "Group N" like New Group (#25801); Group
+        // Layers keeps the first free number (not measured).
+        let name = opts.name.clone().unwrap_or_else(|| if from_layers { doc.next_numbered_layer_name("Group") } else { doc.next_layer_name("Group") });
         let mut group = Layer::group(name, vec![]);
         if let LayerContent::Group(g) = &mut group.content {
             g.expanded = expanded;
@@ -283,11 +337,14 @@ fn group_layers_with(s: &mut Session, p: &Value, ids: &[LayerId], from_layers: b
     Ok(json!({ "layer": gid.0 }))
 }
 
+/// Layer › Merge Layers (⌘E). The selected layers are composited on a worker from the desktop
+/// app ([`Session::start`]), with the document locked, as Merge Down and Merge Group are: on a
+/// 1.1-gigapixel storyboard each took up to 1.7 s on the UI thread.
 pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
     let sel = selected(s);
     if sel.len() < 2 {
         // ⌘E on a lone clip base is Merge Clipping Mask (#18481); on a lone group, Photoshop's Merge Group (#3832); on a
-        // layer, Merge Down.
+        // layer, Merge Down. Called here rather than run as commands of their own, so they composite on a worker too.
         if let Some(&id) = sel.first()
             && s.active().is_some_and(|d| merges_clipping_mask(&d.doc, id))
         {
@@ -296,70 +353,93 @@ pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
         if let Some(&id) = sel.first()
             && s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Group(_)))
         {
-            return s.execute("layer.mergeGroup", json!({ "layer": id.0 }));
+            return super::super::ops::merge_group(s, id);
         }
-        return s.execute("layer.mergeDown", json!({}));
+        let id = crate::commands::layer_param(s, &json!({}))?;
+        return super::super::ops::merge_down(s, id);
     }
-    let mid = s.edit("Merge Layers", |doc, active| {
-        let ids = top_level(doc, &sel);
-        let lowest_id = *ids.first().ok_or_else(|| EngineError::Other("Merge Layers needs two or more layers".into()))?;
-        let is_background = doc.is_background(lowest_id);
-
-        let mut solo = doc.clone();
-        solo.layers = ids.iter().filter_map(|id| doc.layer(*id)).filter(|l| l.visible).cloned().collect();
-        if solo.layers.is_empty() {
-            return Err(EngineError::Other("the selected layers are all hidden".into()));
-        }
-
-        if is_background {
-            let base = doc.layer(lowest_id).ok_or(EngineError::NoLayer(lowest_id))?.clone();
+    let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    let ids = top_level(&doc, &sel);
+    let lowest_id = *ids.first().ok_or_else(|| EngineError::Other("Merge Layers needs two or more layers".into()))?;
+    let top_id = *ids.last().ok_or_else(|| EngineError::Other("Merge Layers needs two or more layers".into()))?;
+    if !ids.iter().filter_map(|id| doc.layer(*id)).any(|l| l.visible) {
+        return Err(EngineError::Other("the selected layers are all hidden".into()));
+    }
+    let is_background = doc.is_background(lowest_id);
+    let label = "Merge Layers";
+    let merged_ids = ids.clone();
+    crate::jobs::run(
+        s,
+        label,
+        true,
+        move |ctx| {
+            ctx.progress(0.0, label);
+            let mut solo = (*doc).clone();
+            solo.layers = merged_ids.iter().filter_map(|id| doc.layer(*id)).filter(|l| l.visible).cloned().collect();
+            let kept: Vec<_> = solo.layers.iter().map(|l| l.id).collect();
+            solo.mark_from_artboard(&doc, kept);
             let fmt = doc.pixel_format();
-            let mut merged = Layer::raster(base.name.clone(), fmt);
-            merged.locks = base.locks;
-            merged.label = base.label;
-            merged.id = lowest_id;
-            merged.blend = base.blend;
-            merged.opacity = 1.0;
-            *crate::pixels_mut(&mut merged)? = crate::pixels::composite_layers(&solo, fmt, None);
-            for id in &ids[1..] {
-                doc.remove(*id);
+            if is_background {
+                crate::pixels::composite_layers(&solo, fmt, None)
+            } else {
+                crate::pixels::composite_layers_uncropped(&solo, PixelFormat::new(fmt.mode, fmt.sample, true))
             }
-            *doc.layer_mut(lowest_id).ok_or(EngineError::NoLayer(lowest_id))? = merged;
-            *active = Some(lowest_id);
-            Ok(lowest_id)
-        } else {
-            let top_id = *ids.last().ok_or_else(|| EngineError::Other("Merge Layers needs two or more layers".into()))?;
-            let top = doc.layer(top_id).ok_or(EngineError::NoLayer(top_id))?.clone();
-            let fmt = doc.pixel_format();
-            let fmt = PixelFormat::new(fmt.mode, fmt.sample, true);
-            let mut merged = Layer::raster(top.name.clone(), fmt);
-            merged.locks = top.locks;
-            merged.label = top.label;
-            // Clipped layers of one chain merge into a layer still clipped to their base. Clipped
-            // layers of different chains don't: the result, at the top one's slot, would clip the
-            // lower chain's pixels to the upper chain's base.
-            let base = crate::clip_group::base_of(doc, top_id);
-            merged.clipped = base.is_some() && solo.layers.iter().all(|l| l.clipped && crate::clip_group::base_of(doc, l.id) == base);
-            *crate::pixels_mut(&mut merged)? = crate::pixels::composite_layers_uncropped(&solo, fmt);
-            // The result keeps the top layer's identity, as the reference does, so the History
-            // Brush and Fill › History match it to the top layer in older states (#17802). Merges
-            // with a hidden, clipped or group layer were not measured and keep a fresh id.
-            let plain = ids.iter().filter_map(|id| doc.layer(*id)).all(|l| l.visible && !l.clipped && !matches!(l.content, LayerContent::Group(_)));
-            if plain {
-                merged.id = top_id;
-            }
-            let mid = merged.id;
-            // Hidden selected layers are discarded, as in Photoshop.
-            for id in &ids[..ids.len() - 1] {
-                doc.remove(*id);
-            }
-            *doc.layer_mut(top_id).ok_or(EngineError::NoLayer(top_id))? = merged;
-            *active = Some(mid);
-            Ok(mid)
-        }
-    })?;
-    reselect(s, vec![mid], Some(mid));
-    Ok(json!({ "layer": mid.0 }))
+        },
+        move |s, pixels| {
+            let mid = s.edit(label, |doc, active| {
+                // The document was locked while the job ran, so the layers are the ones merged.
+                if top_level(doc, &sel) != ids {
+                    return Err(EngineError::Other("the layers changed while they were merged".into()));
+                }
+                if is_background {
+                    let base = doc.layer(lowest_id).ok_or(EngineError::NoLayer(lowest_id))?.clone();
+                    let mut merged = Layer::raster(base.name.clone(), doc.pixel_format());
+                    merged.locks = base.locks;
+                    merged.label = base.label;
+                    merged.id = lowest_id;
+                    merged.blend = base.blend;
+                    merged.opacity = 1.0;
+                    *crate::pixels_mut(&mut merged)? = pixels;
+                    for id in &ids[1..] {
+                        doc.remove(*id);
+                    }
+                    *doc.layer_mut(lowest_id).ok_or(EngineError::NoLayer(lowest_id))? = merged;
+                    *active = Some(lowest_id);
+                    Ok(lowest_id)
+                } else {
+                    let top = doc.layer(top_id).ok_or(EngineError::NoLayer(top_id))?.clone();
+                    let fmt = doc.pixel_format();
+                    let mut merged = Layer::raster(top.name.clone(), PixelFormat::new(fmt.mode, fmt.sample, true));
+                    merged.locks = top.locks;
+                    merged.label = top.label;
+                    // Clipped layers of one chain merge into a layer still clipped to their base. Clipped
+                    // layers of different chains don't: the result, at the top one's slot, would clip the
+                    // lower chain's pixels to the upper chain's base.
+                    let base = crate::clip_group::base_of(doc, top_id);
+                    merged.clipped = base.is_some()
+                        && ids.iter().filter_map(|id| doc.layer(*id)).filter(|l| l.visible).all(|l| l.clipped && crate::clip_group::base_of(doc, l.id) == base);
+                    *crate::pixels_mut(&mut merged)? = pixels;
+                    // The result keeps the top layer's identity, as the reference does, so the History
+                    // Brush and Fill › History match it to the top layer in older states (#17802). Merges
+                    // with a hidden, clipped or group layer were not measured and keep a fresh id.
+                    let plain = ids.iter().filter_map(|id| doc.layer(*id)).all(|l| l.visible && !l.clipped && !matches!(l.content, LayerContent::Group(_)));
+                    if plain {
+                        merged.id = top_id;
+                    }
+                    let mid = merged.id;
+                    // Hidden selected layers are discarded, as in Photoshop.
+                    for id in &ids[..ids.len() - 1] {
+                        doc.remove(*id);
+                    }
+                    *doc.layer_mut(top_id).ok_or(EngineError::NoLayer(top_id))? = merged;
+                    *active = Some(mid);
+                    Ok(mid)
+                }
+            })?;
+            reselect(s, vec![mid], Some(mid));
+            Ok(json!({ "layer": mid.0 }))
+        },
+    )
 }
 
 /// `⌘E` on `id` alone is Merge Clipping Mask: a visible pixel-bearing top-level layer with layers clipped to it. A base
@@ -403,7 +483,7 @@ fn merge_clipping_mask(s: &mut Session, base_id: LayerId) -> Result<Value> {
             crate::pixels::composite_layers(&solo, format, None)
         } else {
             crate::pixels::composite_layers_uncropped(&solo, PixelFormat::new(format.mode, format.sample, true))
-        };
+        }?;
         let mut merged = Layer::new(base.name.clone(), LayerContent::Raster(pixels));
         merged.id = base_id;
         merged.blend = base.blend;

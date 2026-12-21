@@ -37,6 +37,8 @@ visibility and per-filter blending. PSD only supports the filters mapped by
 `crates/io/src/smart_map.rs`: Invert and Smart Sharpen currently lack live PSD
 mappings. PSD export can warn and omit unmapped live filters. This interface
 change does not extend the PSD mapping table or unknown-descriptor support.
+Filter layers (`docs/filter-layers.md`) follow the same policy: PSD export
+leaves them out with a warning.
 
 Preview reuses the native filter worker and reduced document pipeline. Some
 filters require full-resolution previews. Committing edits and toggling filter

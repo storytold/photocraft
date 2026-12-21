@@ -6,7 +6,11 @@
 //! (`{"scattering": {"enabled": true}}`). Strokes are deterministic: the jitter seed is the `seed`
 //! param or a hash of the points, so a journaled command replays to identical pixels.
 
+use std::ops::ControlFlow;
+
 use crate::preset_store::PresetStoreExt;
+use photocraft_compose::{Buffer, RenderBandsError};
+use photocraft_doc::Document;
 use photocraft_geom::Rect;
 use photocraft_paint::mixer::MixerSettings;
 use photocraft_paint::replace::{Limits, ReplaceMode, ReplaceSettings, Sampling, ToleranceControl, apply_color_replacement, color_replacement_effect};
@@ -22,11 +26,11 @@ use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 pub use crate::brush_defs::{MAX_DEFINED_TIP, MAX_TIP};
-use crate::brush_defs::{sampled_brush, validate_brush};
+use crate::brush_defs::{sampled_brush, sampled_paint, validate_brush};
 use crate::cmd::has_paintable;
 use crate::commands::{CommandSpec, is_mask_target, paint_surface};
 use crate::preset_store::forget_deleted_preset;
-use crate::{EngineError, Result, Session};
+use crate::{DocState, EngineError, Result, Session};
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
@@ -61,18 +65,26 @@ fn always(_: &Session) -> std::result::Result<(), String> {
 /// Largest stroke coordinate accepted (a few times the largest document side, 300 000 px).
 pub(crate) const MAX_COORD: f64 = 1_000_000.0;
 
-/// Parse `points`: arrays `[x, y, pressure?, tiltX?, tiltY?, rotation?, timeMs?, wheel?, pressurePresent?]` or
+/// Parse `points`: arrays `[x, y, pressure?, tiltX?, tiltY?, rotation?, timeMs?, wheel?, pressurePresent?, rotationPresent?]` or
 /// objects `{"x":…, "y":…, "pressure":…, "tiltX":…, …, "time":…}`.
-/// The optional presence marker is 0/1 in arrays or `pressurePresent: false/true` in objects.
+/// Presence markers are 0/1 in arrays or booleans in objects; rotation also accepts -1 (array) or null (object) for unknown.
 pub fn parse_points(p: &Value, cmd: &str) -> Result<Vec<StrokePoint>> {
     let arr = p.get("points").and_then(Value::as_array).ok_or_else(|| bad(cmd, "missing `points`"))?;
     // Invalid pressure or provenance must not silently become a mouse sample or be discarded.
     if arr.iter().any(|v| match v {
-        Value::Array(a) => a.get(2).is_some_and(|v| v.as_f64().is_none()) || a.get(8).is_some_and(|v| !matches!(v.as_f64(), Some(0.0 | 1.0))),
-        Value::Object(o) => o.get("pressure").is_some_and(|v| v.as_f64().is_none()) || o.get("pressurePresent").is_some_and(|v| v.as_bool().is_none()),
+        Value::Array(a) => {
+            [2, 5].iter().any(|&i| a.get(i).is_some_and(|v| v.as_f64().is_none()))
+                || a.get(8).is_some_and(|v| !matches!(v.as_f64(), Some(0.0 | 1.0)))
+                || a.get(9).is_some_and(|v| !matches!(v.as_f64(), Some(-1.0 | 0.0 | 1.0)))
+        }
+        Value::Object(o) => {
+            ["pressure", "rotation"].iter().any(|k| o.get(*k).is_some_and(|v| v.as_f64().is_none()))
+                || o.get("pressurePresent").is_some_and(|v| v.as_bool().is_none())
+                || o.get("rotationPresent").is_some_and(|v| !v.is_null() && v.as_bool().is_none())
+        }
         _ => false,
     }) {
-        return Err(bad(cmd, "point pressure must be numeric and its presence marker must be 0 or 1 in arrays or boolean in objects"));
+        return Err(bad(cmd, "point axes must be numeric; presence is 0/1 (array) or boolean (object), with rotation -1/null for unknown"));
     }
     let pts: Vec<StrokePoint> = arr
         .iter()
@@ -89,6 +101,12 @@ pub fn parse_points(p: &Value, cmd: &str) -> Result<Vec<StrokePoint>> {
                 sp.tilt_x = g(3).unwrap_or(0.0) as f32;
                 sp.tilt_y = g(4).unwrap_or(0.0) as f32;
                 sp.rotation = g(5).unwrap_or(0.0) as f32;
+                // Legacy mouse arrays padded rotation with zero to reach pressurePresent.
+                sp.rotation_present = match a.get(9) {
+                    Some(_) if g(9) == Some(-1.0) => None,
+                    Some(_) => g(9).map(|v| v == 1.0),
+                    None => Some(g(5).is_some() && !(g(8) == Some(0.0) && sp.rotation == 0.0)),
+                };
                 sp.time = g(6).unwrap_or(0.0);
                 sp.wheel = g(7).unwrap_or(1.0) as f32;
                 Some(sp)
@@ -298,14 +316,15 @@ fn is_measured_rgb_mask_erase_target(s: &Session, target: crate::channel_cmds::T
 
 /// The target layer (`None` for a channel), brush and zoom of a stroke. On a mask or channel the
 /// eraser paints the background colour (Photoshop).
-fn stroke_target(s: &Session, p: &Value, brush: BrushSettings) -> Result<(Option<photocraft_doc::LayerId>, BrushSettings, f32)> {
+fn stroke_target(s: &Session, p: &Value, brush: BrushSettings, ink_erase: bool) -> Result<(Option<photocraft_doc::LayerId>, BrushSettings, f32)> {
     use crate::channel_cmds::{Target, target_of};
 
     let target = target_of(p);
+    // An Eraser stroke on a Multichannel document's inks has no layer to name: an imported one has none.
     let channel = matches!(target, Target::Alpha(_) | Target::QuickMask);
-    let colors = crate::color_channels::target(s, p)?;
+    let colors = crate::color_channels::stroke_target(s, p)?;
     let gray = is_mask_target(p) || channel || colors.is_some();
-    let id = if channel { None } else { Some(layer_id(s, p)?) };
+    let id = if channel || ink_erase { None } else { Some(layer_id(s, p)?) };
     let is_eraser = brush.erase && !clear_mode(p);
     let mut brush = if gray && brush.erase { target.erase_with_background(s, brush) } else { brush };
     if gray && is_eraser && is_measured_rgb_mask_erase_target(s, target, id) {
@@ -399,7 +418,10 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     let bg = crate::color_cmds::swatch_in_doc(s, raw_bg);
     let fg = brush.color;
     let symmetry = s.active().and_then(|st| st.symmetry.clone());
-    let (id, brush, zoom) = stroke_target(s, p, brush)?;
+    let ink_erase = ink_erase_grey(s, p, &brush, raw_bg)?;
+    // A colour-component target (`{"color":i}`, `{"colors":[..]}`, or the Channels panel's selection) names the inks to erase.
+    let ink_colors = if ink_erase.is_some() { crate::color_channels::stroke_target(s, p)? } else { None };
+    let (id, brush, zoom) = stroke_target(s, p, brush, ink_erase.is_some())?;
     let cmyk = doc_cmyk_space(s);
     let mut auto_erase_background = None;
     // The live stroke the canvas already rendered for exactly these params: take its pixels
@@ -425,6 +447,9 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     let erase_bg = if bitmap_erase { bitmap_erase_bg(s, raw_bg) } else { bg };
     let dmg = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
         s.edit(label, |doc, _| {
+            if let Some(grey) = ink_erase {
+                return Ok(erase_inks(doc, &brush, grey, &pts, zoom, ink_colors));
+            }
             if let Some(l) = live {
                 let (surf, _) = crate::channel_cmds::target_surface(doc, id, p)?;
                 *surf = l.surface;
@@ -434,6 +459,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             let mut table = paint_color_table(doc, p);
             let bitmap_eraser = is_bitmap_eraser(doc, p, &brush) && !short_low_flow;
             let canvas = doc.bounds();
+            let mode = doc.mode;
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             let clip = paintable_area(canvas, surf);
             let mut brush = brush;
@@ -443,6 +469,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             if let Some(c) = bitmap_fg {
                 brush.color = c;
             }
+            threshold_indexed_erase(mode, table.as_ref(), lock, &mut brush);
             if bitmap_eraser {
                 brush.aliased = true;
             }
@@ -528,6 +555,74 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     Ok(r)
 }
 
+/// The grey an Eraser stroke writes into every ink channel of an 8-bit Multichannel document, whose
+/// image lives in its channels with no pixels of its own (#17684), or `None` for any other stroke.
+/// The reference writes the background colour's one grey (RGB 0,200,0 gives 153: its Dot Gain 20% grey,
+/// not Fill's Gray Gamma 2.2) into each ink. With Symmetry on it is refused (it would not be mirrored). Any other stroke on such a document is refused, with the same words as every
+/// command that edits the image there; a stroke on one targeted channel is an ordinary channel stroke.
+fn ink_erase_grey(s: &Session, p: &Value, brush: &BrushSettings, background: [f32; 4]) -> Result<Option<[f32; 4]>> {
+    use crate::channel_cmds::{Target, target_of};
+    let Some(st) = s.active() else { return Ok(None) };
+    if target_of(p) != Target::Pixels || !st.doc.is_multichannel_inks_only() || st.doc.depth != photocraft_color::SampleType::U8 {
+        return Ok(None);
+    }
+    if !brush.erase || clear_mode(p) {
+        return Err(EngineError::Other("the image of a Multichannel document is in its channels; target a channel to edit it".into()));
+    }
+    // The ink path draws each dab once; it does not mirror them, so say so instead of ignoring the setting.
+    if st.symmetry.is_some() {
+        return Err(EngineError::Other("the Eraser can't paint with Symmetry in a Multichannel document; turn Symmetry off or target one channel".into()));
+    }
+    // Build-up deposits while the pointer is held, which needs a live stroke; the ink path has none and would drop the held time.
+    if brush.build_up {
+        return Err(EngineError::Other("the Eraser can't use Build-up in a Multichannel document; turn Build-up off or target one channel".into()));
+    }
+    Ok(Some(ink_erase_tone(s, background)))
+}
+
+/// The background colour as the Eraser's Multichannel tone: converted into the Dot Gain 20% grey the
+/// reference measures (RGB 128,128,128 gives 105, 255,0,0 gives 107, 0,0,255 gives 51). A failed
+/// conversion keeps the colour.
+fn ink_erase_tone(s: &Session, c: [f32; 4]) -> [f32; 4] {
+    use crate::color_cmds::ColorExt;
+    let dst = std::sync::Arc::new(craft_cms::Builtin::DotGain20Compat.profile().clone());
+    let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+    let Ok(t) = craft_cms::cached(&s.color().working(photocraft_color::ColorMode::Rgb), &dst, opts) else { return c };
+    let mut out = [0.0f32; 16];
+    if t.eval(&[c[0], c[1], c[2]], &mut out).is_err() || !out[0].is_finite() {
+        return c;
+    }
+    let g = out[0].clamp(0.0, 1.0);
+    [g, g, g, c[3]]
+}
+
+/// An Eraser stroke in a Multichannel document: `grey` (a tone) painted into every ink channel,
+/// which stores density, blended per channel as the dab covers it. With a colour-component selection
+/// only those inks change. Returns the damage.
+fn erase_inks(
+    doc: &mut photocraft_doc::Document,
+    brush: &BrushSettings,
+    grey: [f32; 4],
+    pts: &[StrokePoint],
+    zoom: f32,
+    colors: Option<crate::color_channels::ColorChannels>,
+) -> Rect {
+    let sel = doc.selection.clone();
+    let canvas = doc.bounds();
+    let ink = 1.0 - grey[0];
+    // The tone is a density, not a colour to vary: Color Dynamics would turn it into a hue.
+    let brush = BrushSettings { erase: false, color: [ink, ink, ink, grey[3]], color_cmyk: None, color_dynamics: Default::default(), ..brush.clone() };
+    let mut dmg = Rect::EMPTY;
+    for (k, surf) in photocraft_engine_core::multichannel_cmds::inks_mut(doc).enumerate() {
+        if colors.is_some_and(|c| !c.contains(k)) {
+            continue;
+        }
+        let clip = paintable_area(canvas, surf);
+        dmg = dmg.union(&render_stroke_clipped(surf, &brush, pts, sel.as_ref(), false, zoom, Some(clip)));
+    }
+    dmg
+}
+
 /// Pencil Auto Erase: a stroke that starts on a pixel of the foreground colour paints the
 /// background colour instead (Photoshop). The match is exact (#11966): the foreground as the
 /// layer would store it (its mode and depth) against the pixel, its alpha aside, so one level
@@ -575,6 +670,12 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     use photocraft_color::{ColorMode, SampleType, convert::rgb_to_gray};
 
     let mut brush = pencil_shape(with_blend_mode(s, resolve_brush(s, p, "paint.pencil")?, p, true), p)?;
+    // Brush Settings shows Transfer as on for the Pencil while Pressure for Opacity is on (#20502), so its
+    // jitters and other controls apply with the stored check off too (#23682). The Eraser's Pencil mode and
+    // the Brush keep the stored check, which their panel shows.
+    if brush.pressure_opacity && !brush.erase {
+        brush.transfer.enabled = true;
+    }
     let block = flag(p, "block", false);
     if block {
         brush.smoothing.enabled = false;
@@ -583,7 +684,7 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     if is_mask_target(p) || crate::channel_cmds::is_channel_target(p) {
         return Ok(brush);
     }
-    let colors = crate::color_channels::target(s, p)?;
+    let colors = crate::color_channels::stroke_target(s, p)?;
     if colors.is_none() {
         brush.color = pencil_gray_in_doc(s, brush.color);
     } else if colors.is_some_and(|set| set.len() == 1)
@@ -681,7 +782,14 @@ pub(crate) fn pencil_shape(mut brush: BrushSettings, p: &Value) -> Result<BrushS
     }
     brush.aliased = true;
     if num(p, "hardness").is_none() {
+        // The tip's Hardness still drops a few rim pixels in 8-bit RGB (#17699).
+        brush.pencil_rim_hardness = Some(brush.hardness);
         brush.hardness = 1.0;
+    }
+    // Erase to History was not measured with a lower hardness and keeps the hard rim, also when
+    // the hardness comes with the command (as the Eraser's options bar sends it).
+    if flag(p, "eraseToHistory", false) {
+        brush.pencil_rim_hardness = Some(1.0);
     }
     if num(p, "flow").is_none() {
         brush.flow = 1.0;
@@ -861,6 +969,14 @@ pub fn paint_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let brush = mask_gray_in_doc(s, p, with_brush_blend_mode(s, resolve_brush(s, p, "paint.stroke")?, p));
     let label = if brush.erase && !clear_mode(p) { "Eraser" } else { "Brush Tool" };
     if flag(p, "fill", false) {
+        // The command's guard admits a Multichannel document for the Eraser. A fill has no ink
+        // behaviour, so it is refused there, not painted onto the empty layer (the reference is unmeasured).
+        if ink_erase_grey(s, p, &brush, s.tools.background)?.is_some() {
+            return Err(bad(
+                "paint.stroke",
+                "\"fill\" can't erase the channels of a Multichannel document; erase with a stroke, or select the region and delete it",
+            ));
+        }
         return fill_region(s, p, label, brush, pts);
     }
     let warning = spacing_warning(&brush, &pts);
@@ -888,7 +1004,7 @@ fn fill_region(s: &mut Session, p: &Value, label: &str, brush: BrushSettings, pt
     if pts.len() < 3 {
         return Err(bad("paint.stroke", "\"fill\" needs at least three points (a closed region)"));
     }
-    let (id, mut brush, _zoom) = stroke_target(s, p, brush)?;
+    let (id, mut brush, _zoom) = stroke_target(s, p, brush, false)?;
     // Indexed and Bitmap fill by Threshold, as their strokes do: full or nothing, hard-edged, and
     // the filled pixels kept in the table (black or white in Bitmap).
     let doc_threshold = threshold_mode(s, p);
@@ -1050,7 +1166,7 @@ impl LiveStroke {
     pub fn begin_with(s: &Session, cmd: &str, p: &Value) -> Result<Self> {
         let captured = crate::channel_cmds::inject_target(s, cmd, p.clone());
         let p = &captured;
-        has_paintable(s).map_err(EngineError::Other)?;
+        crate::cmd::has_paintable_or_ink_erase(s).map_err(EngineError::Other)?;
         let pts = parse_points(p, cmd)?;
         let pencil = match cmd {
             "paint.stroke" => false,
@@ -1059,7 +1175,11 @@ impl LiveStroke {
         };
         let brush = if pencil { pencil_brush(s, p)? } else { mask_gray_in_doc(s, p, with_brush_blend_mode(s, resolve_brush(s, p, cmd)?, p)) };
         let (seed, fg) = (brush.seed, brush.color);
-        let (layer, mut brush, zoom) = stroke_target(s, p, brush)?;
+        // An Eraser stroke on a Multichannel document's inks has no layer to preview on; it is drawn on release.
+        if ink_erase_grey(s, p, &brush, s.tools.background)?.is_some() {
+            return Err(EngineError::Other("an Eraser stroke in a Multichannel document has no live preview".into()));
+        }
+        let (layer, mut brush, zoom) = stroke_target(s, p, brush, false)?;
         let st = s.active().ok_or(EngineError::NoDocument)?;
         let base = (st.doc.id, st.revision);
         let mut doc = (*st.doc).clone();
@@ -1070,6 +1190,7 @@ impl LiveStroke {
             brush.erase && doc.mode == photocraft_color::ColorMode::Bitmap && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
         let bitmap_eraser = is_bitmap_eraser(&doc, p, &brush);
         let canvas = doc.bounds();
+        let mode = doc.mode;
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, layer, p)?;
         let clip = paintable_area(canvas, surf);
         if bitmap_eraser {
@@ -1090,6 +1211,7 @@ impl LiveStroke {
         if let Some(c) = bitmap_fg {
             brush.color = c;
         }
+        threshold_indexed_erase(mode, table.as_ref(), lock, &mut brush);
         erase_locked(&mut brush, lock, bitmap_bg.unwrap_or(bg), bg_inks);
         let auto_erase_background = if pencil && flag(p, "autoErase", false) {
             let fg = bitmap_fg.unwrap_or_else(|| table.as_ref().map_or(fg, |t| table_color(t, fg)));
@@ -1132,7 +1254,7 @@ impl LiveStroke {
             mirror_distinct,
             union_live: None,
             pre,
-            colors: crate::color_channels::target(s, p)?,
+            colors: crate::color_channels::stroke_target(s, p)?,
             sel,
             lock,
             bitmap_bw: bitmap_erase && lock,
@@ -1292,6 +1414,9 @@ fn pct(p: &Value, k: &str, d: f32) -> f32 {
     num(p, k).unwrap_or(d).clamp(0.0, 100.0) / 100.0
 }
 
+/// The lowest Load and Flow of the Mixer Brush: 1 %, as the reference application's options bar holds them (#11951).
+const MIN_MIXER_FRACTION: f32 = 0.01;
+
 pub(in crate::cmd) mod live_damage;
 pub mod mixer_live;
 fn mixer_brush(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1322,10 +1447,11 @@ fn mixer_load(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(serde_json::to_value(&s.tools.mixer).unwrap_or_default())
 }
 
-/// `brush.mixer.clean`: Clean Brush empties the Mixer Brush. The next stroke starts empty unless
-/// a different color is chosen first. Returns the paint the brush now carries.
+/// `brush.mixer.clean`: Clean Brush empties the Mixer Brush. The next strokes start empty, also
+/// with Load the brush after each stroke on (#15327), until a different color is chosen, Load
+/// Brush runs or the canvas is sampled. Returns the paint the brush now carries.
 fn mixer_clean(s: &mut Session, _: &Value) -> Result<Value> {
-    s.tools.mixer.clean();
+    s.tools.mixer.clean_brush();
     s.tools.mixer.color = Some(s.tools.foreground);
     Ok(serde_json::to_value(&s.tools.mixer).unwrap_or_default())
 }
@@ -1435,7 +1561,12 @@ fn color_replacement_setup(s: &Session, p: &Value) -> Result<(Stroke, ReplaceSet
         background: s.tools.background,
     };
     let id = layer_id(s, p)?;
-    Ok((Stroke { brush, points: pts }, rs, id))
+    let stroke = Stroke { brush, points: pts };
+    // The working copy is dense over the stroke's bounds (#8666).
+    crate::retouch_cmds::reject_huge_stroke(cmd, &stroke)?;
+    // `apply_dab_stroke` reads the full rendered dab rectangle, which the point estimate undercounts.
+    crate::retouch_cmds::reject_huge_extent(cmd, &stroke, 0, crate::retouch_cmds::MAX_STROKE_PIXELS)?;
+    Ok((stroke, rs, id))
 }
 
 /// The History state (and recorded step) name of a Color Replacement edit.
@@ -1534,6 +1665,8 @@ fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
         Some(patch) => merge_brush(&s.tools.brush, patch, cmd)?,
         None => (*s.tools.brush).clone(),
     };
+    // A preset is a brush that `tools.setBrush` will load later: refuse what it would refuse, before anything is stored.
+    validate_brush(&brush, cmd)?;
     // The New Brush Preset dialog's boxes; without them the preset captures what it always did.
     let captures = PresetCaptures { size: flag(p, "captureSize", true), tool_settings: flag(p, "toolSettings", true), color: flag(p, "color", false) };
     if captures.color {
@@ -1578,6 +1711,7 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
         Some(patch) => merge_brush(&s.tools.brush, patch, cmd)?,
         None => (*s.tools.brush).clone(),
     };
+    validate_brush(&brush, cmd)?;
     let occurrence = if explicit_name { 0 } else { s.tools.current_preset_occurrence };
     let previous_entry = s.tools.remembered_preset_entry();
     let pr = std::sync::Arc::make_mut(&mut *s.tools.presets)
@@ -1611,6 +1745,10 @@ fn presets_set_current(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "name": name }))
 }
 
+fn brush_source_area(d: &DocState) -> Rect {
+    d.doc.selection.as_ref().map_or_else(|| d.doc.bounds(), |sel| sel.content_bounds().intersect(&d.doc.bounds()))
+}
+
 fn has_selection_and_pixels(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document")?;
     if crate::pattern_cmds::layer_mask_targeted(s) {
@@ -1618,12 +1756,14 @@ fn has_selection_and_pixels(s: &Session) -> std::result::Result<(), String> {
     }
     // The area the command reads (selection, else canvas) is limited, not just the painted
     // extent, like Photoshop (#14275).
-    let area = d.doc.selection.as_ref().map_or_else(|| d.doc.bounds(), |sel| sel.content_bounds().intersect(&d.doc.bounds()));
+    let area = brush_source_area(d);
     if area.width().max(area.height()) > MAX_DEFINED_TIP {
         return Err(format!("the area is larger than {MAX_DEFINED_TIP} px"));
     }
     Ok(())
 }
+
+mod native_gradient_projection;
 
 /// Where Define Brush Preset reads the tip from (#18233): the merged colour image, one colour channel of it, or a
 /// grey plane (an alpha or spot channel, or the Quick Mask).
@@ -1655,49 +1795,193 @@ fn tip_source(d: &crate::DocState) -> TipSource<'_> {
 /// The empty sampled area error shared by Define Brush Preset and its script command.
 pub const EMPTY_BRUSH_AREA: &str = "Could not complete the command because the selected area is empty.";
 
-fn define_from_selection(s: &mut Session, p: &Value) -> Result<Value> {
-    define_from_selection_with_renderer(s, p, |doc, area, sink| photocraft_compose::try_render_bands(doc, area, 0, sink))
+/// Whether Define Brush Preset would find any paint in the visible composite and selection.
+pub fn brush_source_is_empty(s: &Session) -> Result<bool> {
+    has_selection_and_pixels(s).map_err(EngineError::Other)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let area = brush_source_area(d);
+    if area.is_empty() {
+        return Ok(true);
+    }
+    brush_source_len(d, area, false, 0)?;
+    let mut has_paint = false;
+    read_brush_densities(
+        s,
+        area,
+        None,
+        false,
+        |_, density| {
+            if sampled_paint(density) {
+                has_paint = true;
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        },
+        |doc, area, sink| photocraft_compose::try_render_bands(doc, area, 64, sink),
+    )?;
+    Ok(!has_paint)
 }
 
+enum BrushSampleStop {
+    Done,
+    Error(EngineError),
+}
+
+type BrushBandResult = std::result::Result<(), BrushSampleStop>;
+type BrushRenderResult = std::result::Result<(), RenderBandsError<BrushSampleStop>>;
+
+fn define_from_selection(s: &mut Session, p: &Value) -> Result<Value> {
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let native = if matches!(tip_source(d), TipSource::Composite) {
+        let doc = &d.doc;
+        let area = doc.selection.as_ref().map_or_else(|| doc.bounds(), |sel| sel.content_bounds().intersect(&doc.bounds()));
+        let remaining = crate::allocation::MAX_DENSE_BYTES.saturating_sub(brush_capture_working_bytes(doc, area, true));
+        let remaining = usize::try_from(remaining).map_err(|_| crate::allocation::error("defining a brush from the selection", "working budget overflowed"))?;
+        native_gradient_projection::prepare(s, remaining)?
+    } else {
+        None
+    };
+    let native_gray = native.is_some();
+    let preparation_bytes = native.as_ref().map_or(0, |prepared| prepared.preparation_bytes as u64);
+    define_from_selection_with_renderer_budget(s, p, native_gray, preparation_bytes, |doc, area, sink| {
+        if let Some(prepared) = &native {
+            photocraft_compose::gray_bands::render_with_gradients(doc, area, 0, &prepared.transform, &prepared.gradients, sink).map_err(|e| match e {
+                photocraft_compose::gray_bands::Error::Allocation(e) => RenderBandsError::Allocation(e),
+                photocraft_compose::gray_bands::Error::Sink(e) => RenderBandsError::Sink(e),
+                photocraft_compose::gray_bands::Error::Source(e) => RenderBandsError::Sink(BrushSampleStop::Error(bad("brush.defineFromSelection", e))),
+            })
+        } else {
+            photocraft_compose::try_render_bands(doc, area, 0, sink)
+        }
+    })
+}
+
+fn brush_capture_working_bytes(doc: &photocraft_doc::Document, area: Rect, native_gray: bool) -> u64 {
+    let len = u64::from(area.width()).saturating_mul(u64::from(area.height()));
+    let mask_bytes = doc.selection.as_ref().map_or(0, |sel| (sel.channels() as u64).saturating_mul(4));
+    let band_rows = area.height().min(photocraft_compose::band_rows_for(area.width(), 0) as u32);
+    let band_pixel_bytes = if native_gray {
+        let rgba = std::mem::size_of::<[f32; 4]>() as u64;
+        let cmyka = std::mem::size_of::<[f32; 5]>() as u64;
+        let coverage = std::mem::size_of::<f32>() as u64;
+        let tile = photocraft_compose::RENDER_TILE as u32;
+        // The tile backdrop stays live while native samples and their projected RGBA are read.
+        // A tiled band also retains the separate output that receives the finished tiles.
+        let separate_band = if area.width() > tile || band_rows > tile { rgba } else { 0 };
+        2 * rgba + cmyka + coverage + separate_band
+    } else {
+        16
+    };
+    let band_bytes = u64::from(area.width()).saturating_mul(u64::from(band_rows)).saturating_mul(band_pixel_bytes);
+    len.saturating_mul(4u64.saturating_add(mask_bytes)).saturating_add(band_bytes)
+}
+
+/// Reads the trimmed tip Define Brush Preset would store.
+pub fn sample_selection_brush(s: &Session) -> Result<BrushSettings> {
+    has_selection_and_pixels(s).map_err(|msg| bad("brush.defineFromSelection", msg))?;
+    sample_selection_brush_with_renderer(s, false, 0, |doc, area, sink| photocraft_compose::try_render_bands(doc, area, 0, sink)).map(|(brush, _, _)| brush)
+}
+
+#[cfg(test)]
 fn define_from_selection_with_renderer(
     s: &mut Session,
     p: &Value,
-    render: impl FnOnce(
-        &photocraft_doc::Document,
-        photocraft_geom::Rect,
-        &mut dyn FnMut(photocraft_compose::Buffer) -> Result<()>,
-    ) -> std::result::Result<(), photocraft_compose::RenderBandsError<EngineError>>,
+    render: impl FnOnce(&Document, Rect, &mut dyn FnMut(Buffer) -> BrushBandResult) -> BrushRenderResult,
 ) -> Result<Value> {
-    use crate::color_cmds::ColorExt;
-    use photocraft_color::ColorMode;
+    let native_gray = s.active().is_some_and(|d| matches!(tip_source(d), TipSource::Composite) && photocraft_compose::gray_bands::supports(&d.doc));
+    define_from_selection_with_renderer_budget(s, p, native_gray, 0, render)
+}
 
+fn define_from_selection_with_renderer_budget(
+    s: &mut Session,
+    p: &Value,
+    native_gray: bool,
+    preparation_bytes: u64,
+    render: impl FnOnce(&Document, Rect, &mut dyn FnMut(Buffer) -> BrushBandResult) -> BrushRenderResult,
+) -> Result<Value> {
+    let name = name_param(p, "brush.defineFromSelection")?;
+    let (brush, tw, th) = sample_selection_brush_with_renderer(s, native_gray, preparation_bytes, render)?;
+    // Defining a tip adds a preset, even when its name already exists.
+    s.tools.pending_preset_entry = None;
+    s.tools.current_preset_occurrence = s.tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(&name)).count();
+    let preset = BrushPreset {
+        name: name.clone(),
+        brush,
+        builtin: false,
+        group: String::new(),
+        folder: Vec::new(),
+        captures: PresetCaptures { tool_settings: false, ..Default::default() },
+    };
+    // The new tip becomes the current brush, but the options bar keeps its Mode, Opacity, Flow, pressure
+    // toggles and Smoothing, and any locked section, as picking the preset later does (#23118).
+    let current = preset.picked_over(&s.tools.brush);
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(preset);
+    s.brush_presets_changed();
+    *s.tools.brush = current;
+    s.tools.current_preset = Some(name.clone());
+    s.tools.brush_changed();
+    Ok(json!({ "name": name, "width": tw, "height": th }))
+}
+
+/// The tip sampled from the selection. `native_gray`: `render` gives the composite's grey values
+/// directly (native CMYK/Lab), so no working-grey conversion follows.
+fn sample_selection_brush_with_renderer(
+    s: &Session,
+    native_gray: bool,
+    preparation_bytes: u64,
+    render: impl FnOnce(&Document, Rect, &mut dyn FnMut(Buffer) -> BrushBandResult) -> BrushRenderResult,
+) -> Result<(BrushSettings, u32, u32)> {
     let cmd = "brush.defineFromSelection";
-    let name = name_param(p, cmd)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let sel = d.doc.selection.as_ref();
-    let area = sel.map_or_else(|| d.doc.bounds(), |sel| sel.content_bounds().intersect(&d.doc.bounds()));
+    let area = brush_source_area(d);
     if area.is_empty() {
         return Err(bad(cmd, "the selection is empty"));
     }
-    // Paint amount = darkness × alpha × selection (black = full paint, like Photoshop).
-    let (w, h) = (area.width() as usize, area.height() as usize);
+    let len = brush_source_len(d, area, native_gray, preparation_bytes)?;
+    let mut v = crate::allocation::filled(len, 0.0, "defining a brush from the selection")?;
+    // A selection mask, when present, is a second buffer of the same size; it must fail gracefully too
+    // (review of #5469), so read it through the fallible allocator.
+    let selection = d.doc.selection.as_ref().map(|mask| crate::allocation::read_region(mask, area, "defining a brush from the selection")).transpose()?;
+    read_brush_densities(
+        s,
+        area,
+        selection.as_deref(),
+        native_gray,
+        |i, density| {
+            v[i] = density;
+            ControlFlow::Continue(())
+        },
+        render,
+    )?;
+    let (mut brush, tw, th) = sampled_brush(cmd, &v, area.width() as usize, area.height() as usize).map_err(|error| match error {
+        EngineError::BadParams { ref msg, .. } if msg == "the pixels contain no paint (all white or transparent)" => {
+            EngineError::Other(EMPTY_BRUSH_AREA.into())
+        }
+        other => other,
+    })?;
+    // Defined tips start at 10%; image imports retain the shared helper's 25%.
+    brush.spacing = 0.10;
+    Ok((brush, tw, th))
+}
+
+fn brush_source_len(d: &DocState, area: Rect, native_gray: bool, preparation_bytes: u64) -> Result<usize> {
     // The sampled tip is one f32 buffer over the source area; a large area must fail
     // gracefully instead of aborting the process on allocation, so reserve it fallibly. The
     // multiply is checked too: on a 32-bit target (wasm32) it can overflow where the rest of
     // this command is already fallible.
-    let len = w.checked_mul(h).ok_or_else(|| crate::allocation::error("defining a brush from the selection", "requested size overflowed"))?;
+    let len = (area.width() as usize)
+        .checked_mul(area.height() as usize)
+        .ok_or_else(|| crate::allocation::error("defining a brush from the selection", "requested size overflowed"))?;
     // Sparse canvases can span huge areas. Density and selection remain live while the
-    // compositor holds one RGBA band, not a full-canvas RGBA plane; account for that
-    // actual maximum band before allocating any sampling buffers.
-    let mask_bytes = sel.map_or(0, |sel| (sel.channels() as u64).saturating_mul(4));
-    let band_rows = area.height().min(photocraft_compose::band_rows_for(area.width(), 0) as u32);
-    let band_bytes = u64::from(area.width()).saturating_mul(u64::from(band_rows)).saturating_mul(16);
-    let source_tip = tip_source(d);
-    let plane_bytes = match source_tip {
+    // compositor holds one band, not a full-canvas RGBA plane; account for that actual
+    // maximum band and a channel plane before allocating any sampling buffers.
+    let plane_bytes = match tip_source(d) {
         TipSource::Plane(ch) => (ch.surface.channels() as u64).saturating_mul(4),
         _ => 0,
     };
-    let dense_bytes = (len as u64).saturating_mul(4u64.saturating_add(mask_bytes).saturating_add(plane_bytes)).saturating_add(band_bytes);
+    let dense_bytes =
+        brush_capture_working_bytes(&d.doc, area, native_gray).saturating_add((len as u64).saturating_mul(plane_bytes)).saturating_add(preparation_bytes);
     if dense_bytes > crate::allocation::MAX_DENSE_BYTES {
         return Err(EngineError::Other(format!(
             "defining a brush from the selection would need {} MB of working memory for a {} x {} px area (limit {} MB); the document was not changed",
@@ -1707,7 +1991,49 @@ fn define_from_selection_with_renderer(
             crate::allocation::MAX_DENSE_BYTES >> 20
         )));
     }
-    let mut v = crate::allocation::filled(len, 0.0, "defining a brush from the selection")?;
+    Ok(len)
+}
+
+/// The selection coverage of one source row: `(samples, stride)`, from the dense copy or the one-row buffer.
+fn selected_row<'a>(
+    mask_row: &'a mut Option<(&Surface, Vec<f32>)>,
+    dense_selection: Option<&'a [f32]>,
+    stride: usize,
+    area: Rect,
+    y: i32,
+) -> Option<(&'a [f32], usize)> {
+    if let Some((mask, coverage)) = mask_row {
+        mask.sample_row_strided(y, area.x0, 1, 0, coverage);
+        Some((coverage.as_slice(), 1))
+    } else {
+        let start = (y - area.y0) as usize * area.width() as usize;
+        dense_selection.map(|samples| (&samples[start * stride..], stride))
+    }
+}
+
+/// Read the nonzero selected densities, stopping when the visitor has enough.
+/// The probe has no dense selection copy, so it reads one mask row at a time.
+fn read_brush_densities(
+    s: &Session,
+    area: Rect,
+    dense_selection: Option<&[f32]>,
+    native_gray: bool,
+    mut visit: impl FnMut(usize, f32) -> ControlFlow<()>,
+    render: impl FnOnce(&Document, Rect, &mut dyn FnMut(Buffer) -> BrushBandResult) -> BrushRenderResult,
+) -> Result<()> {
+    use crate::color_cmds::ColorExt;
+    use photocraft_color::ColorMode;
+
+    let cmd = "brush.defineFromSelection";
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let w = area.width() as usize;
+    let mask = d.doc.selection.as_ref();
+    let mut mask_row = match (mask, dense_selection) {
+        (Some(mask), None) => Some((mask, crate::allocation::filled(w, 0.0, "defining a brush from the selection")?)),
+        _ => None,
+    };
+    let stride = mask.map_or(1, Surface::channels);
+    let source_tip = tip_source(d);
     let plane = match source_tip {
         // A tile that cannot be read back from the scratch disk is not a lack of memory: say what failed.
         TipSource::Plane(ch) => match ch.surface.try_read_region(area) {
@@ -1721,116 +2047,116 @@ fn define_from_selection_with_renderer(
         },
         _ => None,
     };
-    let sc = sel.map_or(1, |sel| sel.channels());
-    // A selection mask, when present, is a second buffer of the same size; it must fail gracefully too
-    // (review of #5469), so read it through the fallible allocator.
-    let sv = sel.map(|sel| crate::allocation::read_region(sel, area, "defining a brush from the selection")).transpose()?;
-    // The compositor keeps RGB document encoding; other document models produce
-    // the existing RGB numeric view (including the document-profile CMYK conversion).
-    let source =
-        if d.doc.mode == ColorMode::Rgb { s.color().document_profile(&d.doc) } else { crate::color_cmds::working_profile(photocraft_color::ColorMode::Rgb) };
-    // RGB captures use Image > Mode > Grayscale's working space and conversion settings.
-    // Other colour models still arrive in the compositor's existing RGB view.
-    let (destination, intent, bpc) = if d.doc.mode == ColorMode::Rgb {
-        (s.color().working(ColorMode::Grayscale), s.color().settings.intent(), s.color().settings.bpc)
-    } else {
-        (std::sync::Arc::new(craft_cms::Builtin::SGray.profile().clone()), craft_cms::Intent::RelativeColorimetric, true)
-    };
-    let options = craft_cms::TransformOptions { intent, bpc, ..Default::default() };
-    let gray = craft_cms::cached(&source, &destination, options).map_err(|e| bad(cmd, format!("cannot convert brush source to gray: {e}")))?;
-    let mut converted = [0.0f32; 16];
-    // Keep the allocation boundary fallible before entering compositor-owned scratch storage.
-    crate::allocation::checkpoint("defining a brush from the selection")?;
     let color_channel = match source_tip {
         TipSource::Color(k) => Some(k),
         _ => None,
     };
+    let make_gray = || {
+        // The compositor keeps RGB document encoding; other document models produce
+        // the existing RGB numeric view (including the document-profile CMYK conversion).
+        let source = if d.doc.mode == ColorMode::Rgb {
+            s.color().document_profile(&d.doc)
+        } else {
+            crate::color_cmds::working_profile(photocraft_color::ColorMode::Rgb)
+        };
+        // RGB captures use Image > Mode > Grayscale's working space and conversion settings.
+        // Other colour models still arrive in the compositor's existing RGB view.
+        let (destination, intent, bpc) = if d.doc.mode == ColorMode::Rgb {
+            (s.color().working(ColorMode::Grayscale), s.color().settings.intent(), s.color().settings.bpc)
+        } else {
+            (std::sync::Arc::new(craft_cms::Builtin::SGray.profile().clone()), craft_cms::Intent::RelativeColorimetric, true)
+        };
+        let options = craft_cms::TransformOptions { intent, bpc, ..Default::default() };
+        craft_cms::cached(&source, &destination, options).map_err(|e| bad(cmd, format!("cannot convert brush source to gray: {e}")))
+    };
+    let gray_document = d.doc.mode == ColorMode::Grayscale;
+    let mut gray = if matches!(source_tip, TipSource::Composite) && !native_gray && !gray_document { Some(make_gray()?) } else { None };
+    let mut converted = [0.0f32; 16];
+    // Keep the allocation boundary fallible before entering compositor-owned scratch storage.
+    crate::allocation::checkpoint("defining a brush from the selection")?;
     let rendered = if let Some((grey, gc)) = &plane {
         // The channel as greyscale, dark = density; the image content is ignored.
-        (|| -> Result<()> {
-            for (i, d) in v.iter_mut().enumerate() {
-                let selected = sv.as_ref().map_or(1.0, |sv| sv[i * sc]);
-                // Known-zero contributions leave the freshly zeroed density alone.
-                if selected == 0.0 {
-                    continue;
+        (|| -> std::result::Result<(), BrushSampleStop> {
+            for row in 0..area.height() as usize {
+                let y = area.y0 + row as i32;
+                let selected_row = selected_row(&mut mask_row, dense_selection, stride, area, y);
+                for x in 0..w {
+                    let i = row * w + x;
+                    let selected = selected_row.map_or(1.0, |(samples, stride)| samples[x * stride]);
+                    // Known-zero contributions leave the freshly zeroed density alone.
+                    if selected == 0.0 {
+                        continue;
+                    }
+                    // A non-finite sample would otherwise become an artificial hole in the tip.
+                    if !grey[i * gc].is_finite() {
+                        return Err(BrushSampleStop::Error(bad(cmd, "brush source contains a non-finite channel value")));
+                    }
+                    if visit(i, ((1.0 - grey[i * gc]) * selected).clamp(0.0, 1.0)).is_break() {
+                        return Err(BrushSampleStop::Done);
+                    }
                 }
-                // A non-finite sample would otherwise become an artificial hole in the tip.
-                if !grey[i * gc].is_finite() {
-                    return Err(bad(cmd, "brush source contains a non-finite channel value"));
-                }
-                *d = ((1.0 - grey[i * gc]) * selected).clamp(0.0, 1.0);
             }
             Ok(())
         })()
         .map_err(photocraft_compose::RenderBandsError::Sink)
     } else {
-        render(&d.doc, area, &mut |band| -> Result<()> {
+        render(&d.doc, area, &mut |band| {
             for (row, pixels) in band.px.chunks_exact(w).enumerate() {
-                let y = (band.rect.y0 - area.y0) as usize + row;
+                let y = band.rect.y0 + row as i32;
+                let start = (y - area.y0) as usize * w;
+                let selected_row = selected_row(&mut mask_row, dense_selection, stride, area, y);
                 for (x, c) in pixels.iter().enumerate() {
-                    let selected = sv.as_ref().map_or(1.0, |sv| sv[(y * w + x) * sc]);
-                    // Known-zero contributions leave the freshly zeroed density alone.
-                    if selected == 0.0 {
-                        continue;
-                    }
-                    if c[3] == 0.0 {
+                    let selected = selected_row.map_or(1.0, |(samples, stride)| samples[x * stride]);
+                    if selected == 0.0 || c[3] == 0.0 {
                         continue;
                     }
                     // A sampled profile curve can clamp infinity to a finite endpoint;
                     // reject contributing invalid source values before the CMS can hide them.
                     if c.iter().any(|channel| !channel.is_finite()) {
-                        return Err(bad(cmd, "brush source contains a non-finite colour channel"));
+                        return Err(BrushSampleStop::Error(bad(cmd, "brush source contains a non-finite colour channel")));
                     }
-                    if let Some(k) = color_channel {
+                    let density = if let Some(k) = color_channel {
                         // One colour channel shown as greyscale: no working-grey conversion.
                         let value = c[k] * c[3] + (1.0 - c[3]);
-                        v[y * w + x] = ((1.0 - value) * selected).clamp(0.0, 1.0);
-                        continue;
+                        ((1.0 - value) * selected).clamp(0.0, 1.0)
+                    } else {
+                        // Composite over white before the nonlinear gray conversion. The
+                        // selection scales the resulting density once; alpha is already in it.
+                        let over_white = [c[0], c[1], c[2]].map(|channel| channel * c[3] + (1.0 - c[3]));
+                        // Native CMYK/Lab was converted before blending. Ordinary Gray pixels are
+                        // numeric too, but RGB metadata (such as a coloured artboard) can still
+                        // contribute chromatic pixels to a Grayscale document's composite.
+                        let numeric_gray = native_gray || (gray_document && c[0] == c[1] && c[1] == c[2]);
+                        let value = if numeric_gray {
+                            over_white[0]
+                        } else {
+                            let transform = match &gray {
+                                Some(transform) => transform,
+                                None => gray.insert(make_gray().map_err(BrushSampleStop::Error)?),
+                            };
+                            transform
+                                .eval(&over_white, &mut converted)
+                                .map_err(|e| BrushSampleStop::Error(bad(cmd, format!("cannot convert brush source to gray: {e}"))))?;
+                            converted[0]
+                        };
+                        if !value.is_finite() {
+                            return Err(BrushSampleStop::Error(bad(cmd, "brush source converted to a non-finite gray value")));
+                        }
+                        ((1.0 - value) * selected).clamp(0.0, 1.0)
+                    };
+                    if visit(start + x, density).is_break() {
+                        return Err(BrushSampleStop::Done);
                     }
-                    // Composite over white before the nonlinear gray conversion. The
-                    // selection scales the resulting density once; alpha is already in it.
-                    let over_white = [c[0], c[1], c[2]].map(|channel| channel * c[3] + (1.0 - c[3]));
-                    gray.eval(&over_white, &mut converted).map_err(|e| bad(cmd, format!("cannot convert brush source to gray: {e}")))?;
-                    if !converted[0].is_finite() {
-                        return Err(bad(cmd, "brush source converted to a non-finite gray value"));
-                    }
-                    v[y * w + x] = ((1.0 - converted[0]) * selected).clamp(0.0, 1.0);
                 }
             }
             Ok(())
         })
     };
     match rendered {
-        Ok(()) => {}
-        Err(photocraft_compose::RenderBandsError::Sink(error)) => return Err(error),
-        Err(photocraft_compose::RenderBandsError::Allocation(error)) => {
-            return Err(crate::allocation::error("defining a brush from the selection", &error.to_string()));
-        }
+        Ok(()) | Err(RenderBandsError::Sink(BrushSampleStop::Done)) => Ok(()),
+        Err(RenderBandsError::Sink(BrushSampleStop::Error(error))) => Err(error),
+        Err(RenderBandsError::Allocation(error)) => Err(crate::allocation::error("defining a brush from the selection", &error.to_string())),
     }
-    let (mut brush, tw, th) = sampled_brush(cmd, &v, w, h).map_err(|error| match error {
-        EngineError::BadParams { ref msg, .. } if msg == "the pixels contain no paint (all white or transparent)" => {
-            EngineError::Other(EMPTY_BRUSH_AREA.into())
-        }
-        other => other,
-    })?;
-    // Defined tips start at 10%; image imports retain the shared helper's 25%.
-    brush.spacing = 0.10;
-    // Defining a tip adds a preset, even when its name already exists.
-    s.tools.pending_preset_entry = None;
-    s.tools.current_preset_occurrence = s.tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(&name)).count();
-    std::sync::Arc::make_mut(&mut *s.tools.presets).push(BrushPreset {
-        name: name.clone(),
-        brush: brush.clone(),
-        builtin: false,
-        group: String::new(),
-        folder: Vec::new(),
-        captures: PresetCaptures { tool_settings: false, ..Default::default() },
-    });
-    s.brush_presets_changed();
-    *s.tools.brush = brush;
-    s.tools.current_preset = Some(name.clone());
-    s.tools.brush_changed();
-    Ok(json!({ "name": name, "width": tw, "height": th }))
 }
 
 pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1838,8 +2164,19 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
     let mut b = (*s.tools.brush).clone();
     let mut picked = None;
     let mut picked_color = None;
+    // Which of the presets sharing `preset`'s name: 0 the first (#25070, the picker's Escape puts back the one it had).
+    let occurrence = match p.get("presetOccurrence") {
+        None | Some(Value::Null) => 0,
+        Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, "`presetOccurrence` must be a whole number"))?,
+    };
     if let Some(name) = p.get("preset").and_then(Value::as_str) {
-        let preset = find_preset(s, name, cmd)?;
+        let preset = s
+            .tools
+            .presets
+            .iter()
+            .filter(|p| p.name.eq_ignore_ascii_case(name))
+            .nth(occurrence)
+            .ok_or_else(|| bad(cmd, format!("no brush preset named `{name}`")))?;
         b = preset.picked_over(&s.tools.brush);
         picked_color = preset.captures.color.then_some(preset.brush.color);
         picked = Some(name.to_string());
@@ -1854,7 +2191,7 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut patch = p.clone();
     if let Some(o) = patch.as_object_mut() {
-        for k in ["preset", "reset", "coalesce", "allowZeroOpacity"] {
+        for k in ["preset", "presetOccurrence", "reset", "coalesce", "allowZeroOpacity"] {
             o.remove(k);
         }
         if let Some(inner) = o.remove("brush") {
@@ -1872,6 +2209,19 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
     if brings_opacity && !allow_zero_opacity {
         b.opacity = b.opacity.max(0.01);
     }
+    // The Mixer Brush's Load and Flow take 1-100 % too (#11951): a call that brings either keeps at least 1 %, and a
+    // value stored before stays as it was until a call sets it.
+    let brings_mixer = |k: &str| {
+        p.get("preset").is_some()
+            || p.get("mixer").and_then(|m| m.get(k)).is_some()
+            || p.get("brush").and_then(|i| i.get("mixer")).and_then(|m| m.get(k)).is_some()
+    };
+    if brings_mixer("load") {
+        b.mixer.load = b.mixer.load.max(MIN_MIXER_FRACTION);
+    }
+    if brings_mixer("flow") {
+        b.mixer.flow = b.mixer.flow.max(MIN_MIXER_FRACTION);
+    }
     // Loading a stored tip can fail. Finish preparing the brush before changing its identity or
     // foreground colour, so a failed pick leaves the entire current brush state intact.
     s.load_brush_tips(&mut b).map_err(|e| bad(cmd, e))?;
@@ -1883,7 +2233,7 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
         s.tools.pending_preset_entry = None;
     } else if let Some(name) = picked {
         s.tools.current_preset = Some(name);
-        s.tools.current_preset_occurrence = 0;
+        s.tools.current_preset_occurrence = occurrence;
         s.tools.pending_preset_entry = None;
         // A preset saved with Include Color brings its colour as the foreground (Photoshop).
         if let Some(c) = picked_color {
@@ -1964,8 +2314,20 @@ pub fn restored_settings(s: &Session, v: &Value) -> Option<BrushSettings> {
         return None;
     }
     let mut b = merge_brush(&BrushSettings::default(), v, "brush.restore").ok()?;
+    // A size or spacing (main or dual tip) remembered below its range reads back at its minimum; one above it, or not a number, does not read back.
+    if b.size < 1.0 {
+        b.size = 1.0;
+    }
+    if b.spacing < crate::brush_defs::MIN_SPACING {
+        b.spacing = crate::brush_defs::MIN_SPACING;
+    }
+    if b.dual_brush.spacing < crate::brush_defs::MIN_SPACING {
+        b.dual_brush.spacing = crate::brush_defs::MIN_SPACING;
+    }
+    if b.dual_brush.size <= 0.0 {
+        b.dual_brush.size = crate::brush_defs::MIN_BRUSH_SIZE;
+    }
     validate_brush(&b, "brush.restore").ok()?;
-    b.size = b.size.clamp(1.0, photocraft_paint::MAX_BRUSH_SIZE);
     for f in [&mut b.hardness, &mut b.opacity, &mut b.flow, &mut b.smoothing.amount] {
         *f = if f.is_nan() { 1.0 } else { f.clamp(0.0, 1.0) };
     }
@@ -2110,7 +2472,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "paint.pencil",
             "Pencil",
             r##"{"points":[[x,y,pressure?,tiltX?,tiltY?,rotation?,timeMs?,wheel?],…],"brush":{…}?,"preset":name?,"size":0.5..5000 px?,"opacity":0..1?,"color":"#rrggbb"?=foreground,"mode":"normal|multiply|screen|…|behind (paints beneath existing pixels)|clear (erases with this brush)"="normal","erase":bool?,"block":bool=false (a hard 16×16 screen-px square, 16/zoom doc px, from 7 screen px before each point to 9 after, each edge rounded; size, opacity, flow, hardness and dynamics ignored: the Eraser's Block mode),"zoom":view zoom=1,"autoErase":bool=false,"autoEraseBackground":bool? (reuse an Auto Erase choice from an earlier segment),"seed":u64?,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
-            has_paintable,
+            crate::cmd::has_paintable_or_ink_erase,
             pencil,
             true
         ),
@@ -2188,7 +2550,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "tools.setBrush",
             "Set Brush",
-            r##"{"preset":name?,"reset":bool?,…BrushSettings fields (camelCase, deep-merged; pose.overrideTiltX/Y:bool; pose.overrideTilt:legacy combined alias; opacity floors at 0.01)}"##,
+            r##"{"preset":name?,"presetOccurrence":n?=0 (which of the presets named `preset`, 0 the first),"reset":bool?,…BrushSettings fields (camelCase, deep-merged; pose.overrideTiltX/Y:bool; pose.overrideTilt:legacy combined alias; opacity floors at 0.01)}"##,
             always,
             set_brush,
             true
@@ -2236,6 +2598,26 @@ fn bitmap_threshold_color(s: &Session, c: [f32; 4]) -> [f32; 4] {
         .unwrap_or_else(|| bitmap_gray_fallback(c, dot_gain_20));
     let bw = if gray <= cutoff { 0.0 } else { 1.0 };
     [bw, bw, bw, c[3]]
+}
+
+/// Indexed Color Eraser uses a 50 % opacity threshold: at or above, full paint of the nearest
+/// background palette entry with a hard tip; below, nothing. Soft edges become a hard disc (#17683).
+/// Only where the Eraser paints the background colour (`lock`: the Background or a layer that
+/// cannot take transparency) on layer pixels (`table`). A transparent palette entry, masks and
+/// channels, RGB/CMYK/Lab/Grayscale and Flow below 100 % (*not measured*) keep today's behaviour.
+fn threshold_indexed_erase(mode: photocraft_color::ColorMode, table: Option<&photocraft_doc::ColorTable>, lock: bool, brush: &mut BrushSettings) {
+    let opaque_table = table.is_some_and(|t| t.transparent.is_none());
+    if mode != photocraft_color::ColorMode::Indexed || !brush.erase || !lock || !opaque_table || brush.flow < 1.0 {
+        return;
+    }
+    if brush.opacity < 0.5 {
+        brush.opacity = 0.0;
+    } else {
+        brush.opacity = 1.0;
+    }
+    brush.hardness = 1.0;
+    // No anti-aliased edge: partial coverage would snap to other palette entries (#17683).
+    brush.aliased = true;
 }
 
 /// The colour table painting on `p`'s target must stay inside: an Indexed Color document's, or
@@ -2342,8 +2724,16 @@ mod brush_bitmap_threshold_tests;
 mod pencil_color_channel_grey_tests;
 
 #[cfg(test)]
+#[path = "../eraser_multichannel_tests.rs"]
+mod eraser_multichannel_tests;
+
+#[cfg(test)]
 #[path = "../eraser_block_sweep_tests.rs"]
 mod eraser_block_sweep_tests;
+
+#[cfg(test)]
+#[path = "../pencil_rim_hardness_tests.rs"]
+mod pencil_rim_hardness_tests;
 
 #[cfg(test)]
 #[path = "../eraser_block_smoothing_tests.rs"]
@@ -2407,6 +2797,10 @@ mod filter_mask_stroke_tests;
 #[cfg(test)]
 mod define_brush_duplicate_name_tests;
 #[cfg(test)]
+#[path = "../eraser_indexed_threshold_tests.rs"]
+mod eraser_indexed_threshold_tests;
+
+#[cfg(test)]
 mod define_brush_size_limit_tests;
 
 #[cfg(test)]
@@ -2419,6 +2813,21 @@ mod define_brush_mask_target_tests;
 #[cfg(test)]
 #[path = "../eraser_color_channel_tests.rs"]
 mod eraser_color_channel_tests;
+
+#[cfg(test)]
+mod define_brush_adjustment_icon_tests;
+
+#[cfg(test)]
+mod define_brush_native_gray_tests;
+
+#[cfg(test)]
+mod define_brush_native_gray_fallback_tests;
+
+#[cfg(test)]
+mod define_brush_native_style_gray_tests;
+
+#[cfg(test)]
+mod define_brush_native_gradient_gray_tests;
 
 #[cfg(test)]
 #[path = "brush_indexed_threshold_opacity_tests.rs"]
@@ -2462,6 +2871,57 @@ mod preset_tool_options_tests {
         let b = &s.tools.brush;
         assert_eq!((b.mode, b.opacity, b.flow, b.pressure_size, b.pressure_opacity), (photocraft_color::BlendMode::Multiply, 0.5, 0.6, true, false));
         assert_eq!(s.active().unwrap().history.past_len(), history);
+    }
+
+    #[test]
+    fn defining_a_brush_keeps_smoothing_and_locked_sections() {
+        // The review of photocraft#23118's fix: Smoothing and a locked section stay the tool's when the
+        // defined tip becomes the current brush, as when the preset is picked later.
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+        s.edit("setup", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(4, 4, 8, 8), &[0.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 2, "y": 2, "width": 10, "height": 10})).unwrap();
+        let mut current = (*s.tools.brush).clone();
+        current.smoothing.amount = 0.4;
+        current.smoothing.pulled_string = true;
+        current.texture.enabled = true;
+        current.locks.texture = true;
+        *s.tools.brush = current.clone();
+        s.execute("brush.defineFromSelection", json!({"name": "Defined"})).unwrap();
+        let b = &s.tools.brush;
+        assert!(matches!(&*b.tip, photocraft_paint::TipShape::Sampled(_)), "the defined tip is the current brush");
+        assert_eq!(b.smoothing, current.smoothing, "Smoothing stays the tool's");
+        assert_eq!((b.locks.texture, b.texture.enabled), (true, true), "the locked Texture section stays");
+        assert_eq!(b.size, s.tools.presets.iter().find(|p| p.name == "Defined").unwrap().brush.size, "the new tip keeps its own size");
+    }
+
+    #[test]
+    fn defining_a_brush_keeps_tool_options_at_once() {
+        // photocraft#23118: the defined tip becomes the current brush the moment it is made, and the
+        // options bar keeps its Mode, Opacity, Flow and pressure toggles then too.
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+        s.edit("setup", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(4, 4, 8, 8), &[0.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 2, "y": 2, "width": 10, "height": 10})).unwrap();
+        let toggled = !s.tools.brush.pressure_size;
+        s.execute("tools.setBrush", json!({"mode": "Multiply", "opacity": 0.5, "flow": 0.6, "pressureSize": toggled})).unwrap();
+        let before = s.tools.brush.clone();
+        s.execute("brush.defineFromSelection", json!({"name": "Defined"})).unwrap();
+        let b = &s.tools.brush;
+        assert!(matches!(&*b.tip, photocraft_paint::TipShape::Sampled(_)), "the defined tip is the current brush");
+        assert_eq!(
+            (b.mode, b.opacity, b.flow, b.pressure_size, b.pressure_opacity),
+            (before.mode, before.opacity, before.flow, before.pressure_size, before.pressure_opacity),
+            "the options bar keeps its tool settings"
+        );
     }
 
     #[test]

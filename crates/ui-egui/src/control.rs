@@ -131,13 +131,20 @@ pub fn handle(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest
 }
 
 #[cfg(test)]
+mod control_port_fixes_tests;
+#[cfg(test)]
 mod crop_overlay_orientation_tests;
 #[cfg(test)]
+mod engine_refusals_tests;
+#[cfg(test)]
 mod pointer_color_picker_sample_tests;
+#[cfg(test)]
+mod prefs_dialog_tests;
 #[cfg(test)]
 mod tests;
 
 pub(super) const METHODS: &[&str] = &[
+    "agents.settings",
     "app.open",
     "app.quit",
     "app.save",

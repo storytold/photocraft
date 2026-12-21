@@ -42,6 +42,16 @@ fn grayscale_gradient_map_at_8_and_16_bits_falls_back_to_the_cpu() {
 }
 
 #[test]
+fn raw_develop_layers_fall_back_to_the_cpu() {
+    // The planner has no RAW Develop kernel (#1755): lowering it as the identity would hide the layer's look.
+    let mut settings = photocraft_algo::camera_raw::CameraRaw::default();
+    settings.exposure = 1.0;
+    let mut doc = Document::new("raw", Size::new(4, 4), ColorMode::Rgb, SampleType::U8);
+    doc.layers.push(Layer::new("develop", LayerContent::Adjustment(Adjustment::RawDevelop { settings: Box::new(settings) })));
+    assert!(plan(&doc).unwrap_err().0.contains("RAW Develop"));
+}
+
+#[test]
 fn lab_channel_adjustments_defer_to_the_cpu_in_lab_documents() {
     let lab_rules = [
         Adjustment::Invert,
@@ -255,6 +265,7 @@ fn shape_burst_stroke_defers_to_the_cpu() {
             position: StrokePosition::Outside,
             paint: FxPaint::Gradient(Gradient { style, ..Gradient::default() }),
             overprint: false,
+            fill: Default::default(),
         })
     };
     l.effects.items.push(stroke(GradientStyle::Linear));
@@ -263,6 +274,39 @@ fn shape_burst_stroke_defers_to_the_cpu() {
     d.layers[1].effects.items[0] = stroke(GradientStyle::ShapeBurst);
     let err = plan(&d).unwrap_err();
     assert!(err.0.contains("Shape Burst"), "{err}");
+}
+
+/// Below 1 / MAX_TAPS a pattern samples a box-blurred copy of its tile, which only the CPU
+/// compositor holds, so the GPU defers it and both show the same pixels (#11304); larger scales
+/// stay on the GPU.
+#[test]
+fn patterns_below_the_tap_cap_defer_to_the_cpu() {
+    use photocraft_doc::{Effect, FxCommon, Pattern};
+    let mut d = Document::with_background("t", Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut tile = photocraft_raster::Surface::new(d.pixel_format());
+    tile.fill_rect(Rect::new(0, 0, 4, 4), &[0.0, 0.0, 0.0, 1.0]);
+    let pat = Pattern::new("lines", tile, 4, 4);
+    let (name, id) = (pat.name.clone(), pat.id.clone());
+    d.patterns.push(pat);
+    let overlay = |scale| Effect::PatternOverlay {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        name: name.clone(),
+        id: id.clone(),
+        scale,
+        angle: 0.0,
+        link: true,
+        phase: (0.0, 0.0),
+    };
+    let mut l = Layer::raster("overlaid", d.pixel_format());
+    l.surface_mut().unwrap().fill_rect(Rect::new(2, 2, 5, 5), &[1.0, 0.0, 0.0, 1.0]);
+    l.effects.items.push(overlay(0.25));
+    d.layers.push(l);
+    assert!(plan(&d).is_ok(), "a pattern at 25 % stays on the GPU");
+    d.layers[1].effects.items[0] = overlay(0.05);
+    assert!(plan(&d).unwrap_err().0.contains("pattern drawn at"), "an overlay at 5 % goes to the CPU");
+    d.layers[1].effects.items.clear();
+    d.layers.push(Layer::new("fill", LayerContent::Fill(Fill::Pattern { name, id, scale: 0.05, angle: 0.0, link: true, phase: (0.0, 0.0) })));
+    assert!(plan(&d).unwrap_err().0.contains("pattern drawn at"), "a pattern fill at 5 % goes to the CPU");
 }
 
 #[test]
@@ -754,4 +798,19 @@ fn planning_reads_cached_rows_instead_of_rebuilding_them() {
         let (_, _, rows) = adjustment_program(a, Transfer::Srgb, SampleType::U8, ColorMode::Rgb);
         assert!(rows.as_ref() == Some(&planted), "{}: the plan rebuilt rows the cache held", a.label());
     }
+}
+
+#[test]
+fn cmyk_viewport_uses_cpu_for_ink_blends() {
+    let mut doc = Document::new("CMYK", Size::new(4, 4), ColorMode::Cmyk, SampleType::U8);
+    doc.layers.push(Layer::raster("base", doc.pixel_format()));
+    let mut top = Layer::raster("ink", doc.pixel_format());
+    top.blend = BlendMode::Multiply;
+    doc.layers.push(top);
+    assert!(plan(&doc).is_err());
+    doc.layers[1].visible = false;
+    assert!(plan(&doc).is_ok());
+    doc.layers[1].visible = true;
+    doc.layers[1].blend = BlendMode::Hue;
+    assert!(plan(&doc).is_ok());
 }

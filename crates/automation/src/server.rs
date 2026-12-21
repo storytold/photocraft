@@ -2,7 +2,7 @@
 //! are not valid in every client's tool-name grammar).
 
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -100,6 +100,10 @@ pub struct ReplaceSmartObjectParams {
     /// The Smart Object layer: an id or a name (default: the active layer).
     #[serde(default)]
     pub layer: Option<Value>,
+    /// How the new contents are placed against the frame they replace: `contents` (the default),
+    /// `cover`, `contain` or `none`, as in `layer.smartObjects.replaceContents`.
+    #[serde(default)]
+    pub fit: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -162,6 +166,15 @@ pub struct ImportDataSetsParams {
     /// Field delimiter (default `,`).
     #[serde(default)]
     pub delimiter: Option<String>,
+    /// Text encoding: `auto` (default), `latin1`, `macRoman`, `utf8` or `utf16` (little-endian).
+    #[serde(default, deserialize_with = "present_string")]
+    pub encoding: Option<String>,
+}
+
+/// An optional string that, once given, is a string: an explicit `null` is refused, as `file.import.variableDataSets`
+/// refuses it, instead of reading as left out.
+fn present_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    <String as serde::Deserialize>::deserialize(d).map(Some)
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -180,6 +193,10 @@ pub struct NewParams {
     /// white | black | transparent | #rrggbb
     #[serde(default)]
     pub background: Option<String>,
+    /// Pixels per inch, 1 to 30000 (default 72). Sets the print size and the ppi written to
+    /// exported files; the pixel dimensions stay as given.
+    #[serde(default)]
+    pub resolution: Option<f64>,
     #[serde(default)]
     pub name: Option<String>,
 }
@@ -392,7 +409,8 @@ pub struct UiSetParams {
     /// Fields for the control method `ui.set`: tool, moveShowTransform (bool, the Move tool's
     /// Show Transform Controls option), panels, dock, dockTabs, dockWidth, colorPanel
     /// ({background: bool} picks which swatch the Color panel edits), maskTarget,
-    /// vectorMaskTarget, filterMaskTarget (paint the active smart object's filter mask), selectionMode, zoom, center, rotation (view angle in degrees), fit, theme (pro, proMedium, studio,
+    /// vectorMaskTarget, filterMaskTarget (paint the active smart object's filter mask), selectionMode, zoom, center, rotation (view angle in degrees),
+    /// rotateAllWindows (bool, the Rotate View tool's Rotate All Windows option), fit, theme (pro, proMedium, studio,
     /// studioLight, classic, solarizedDark, adwaita, adwaitaDark, breezeLight, breezeDark, softLight, softDark), brushSection, brushTab,
     /// brushesView, brushPicker ([x, y] opens the Brush Preset picker there, null closes it),
     /// brushPickerName, brushPickerStroke, brushPickerTip (the picker card's parts, at least one
@@ -644,6 +662,16 @@ fn place_options(p: &PlaceParams) -> Value {
     Value::Object(opts)
 }
 
+fn is_tiff_path(path: &str) -> bool {
+    Path::new(path).extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("tif") || ext.eq_ignore_ascii_case("tiff"))
+}
+
+fn apply_tiff_layers_choice(params: &mut Value, tiff_layers: bool, is_tiff: bool) {
+    if is_tiff || tiff_layers {
+        params["tiffLayers"] = json!(tiff_layers);
+    }
+}
+
 impl PhotocraftMcp {
     pub fn headless() -> Self {
         Self::with_backend(Backend::Headless(Arc::new(Mutex::new(Headless::new()))))
@@ -674,6 +702,14 @@ impl PhotocraftMcp {
         }
         for route in tool_router.map.values_mut() {
             let mut schema = (*route.attr.input_schema).clone();
+            if route.attr.name == "doc_export" {
+                // The handler requires a path, but shares the optional-path save parameters.
+                schema["properties"]["path"] = json!({
+                    "type": "string",
+                    "description": "Export destination beneath the configured automation write root: relative (forward slashes) or absolute within that root. The extension selects the format by default."
+                });
+                schema.insert("required".into(), json!(["path"]));
+            }
             strict_schema(&mut schema);
             route.attr.input_schema = Arc::new(schema);
         }
@@ -729,7 +765,16 @@ impl PhotocraftMcp {
     }
 
     fn gui_unavailable(&self, name: &str) -> Result<CallToolResult, McpError> {
-        let message = if matches!(&*self.backend, Backend::Live(_)) {
+        let message = if let Backend::Live(live) = &*self.backend
+            && live.confined()
+        {
+            format!(
+                "`{name}` needs the PhotoCraft desktop app, and this MCP session is running headless: the open window keeps \
+                 agents to folders outside this session's automation roots. Save any headless work you want to keep before \
+                 restarting. Choose agent folders inside the roots (Preferences › AI Integrations), or give roots that hold \
+                 them, then restart this MCP session."
+            )
+        } else if matches!(&*self.backend, Backend::Live(_)) {
             format!(
                 "`{name}` needs the PhotoCraft desktop app, and this MCP session is running headless. \
                  Save any headless work you want to keep before restarting. \
@@ -846,7 +891,7 @@ impl PhotocraftMcp {
             return to_result(r);
         }
         match &*self.backend {
-            Backend::Live(live) => match live.window_folders().await {
+            Backend::Live(live) => match live.agent_folders().await {
                 Ok(folders) => Ok(ok_json(&craft::control::agents::folders_answer(&folders))),
                 Err(e) => Ok(fail(e)),
             },
@@ -860,7 +905,9 @@ impl PhotocraftMcp {
         }
     }
 
-    #[tool(description = "Open an image or document file and make it active. Returns index, size and import warnings.")]
+    #[tool(
+        description = "Open an image or document file and make it active. Returns index, size and import warnings. A file that is already open is not read again: its document, unsaved edits included, is made active and returned with alreadyOpen: true. The only open option, approve_high_memory, has nothing left to approve for such a file and is ignored. After Save As to a layered file, the document counts as that new file and the original path opens afresh. This reuse is the headless server's; with a bridge to the desktop app, the app opens the file as its own Open does."
+    )]
     async fn doc_open(&self, Parameters(p): Parameters<OpenParams>) -> Result<CallToolResult, McpError> {
         let path = PathBuf::from(&p.path);
         let approve = p.approve_high_memory;
@@ -887,12 +934,15 @@ impl PhotocraftMcp {
     }
 
     #[tool(
-        description = "Replace a Smart Object's contents with the file at `path` beneath the read root, keeping its transform and filters (the capability-scoped Replace Contents). `layer` is the Smart Object's id or name (default: the active layer)."
+        description = "Replace a Smart Object's contents with the file at `path` beneath the read root, keeping its filters (the capability-scoped Replace Contents). `layer` is the Smart Object's id or name (default: the active layer). `fit` places the new contents against the frame they replace: `contents` (default, fills it), `cover`, `contain` or `none` (keeps the transform as it is)."
     )]
     async fn doc_replace_smart_object(&self, Parameters(p): Parameters<ReplaceSmartObjectParams>) -> Result<CallToolResult, McpError> {
         let mut opts = serde_json::Map::new();
         if let Some(v) = p.layer {
             opts.insert("layer".into(), v);
+        }
+        if let Some(v) = p.fit {
+            opts.insert("fit".into(), Value::String(v));
         }
         let opts = Value::Object(opts);
         let (path, index) = (p.path, p.index);
@@ -954,12 +1004,15 @@ impl PhotocraftMcp {
         if let Some(v) = p.delimiter {
             opts.insert("delimiter".into(), json!(v));
         }
+        if let Some(v) = p.encoding {
+            opts.insert("encoding".into(), json!(v));
+        }
         let opts = Value::Object(opts);
         let (path, index) = (p.path, p.index);
         self.headless_op(move |h| h.import_data_sets(index, &path, &opts)).await.map_or_else(|| Ok(disabled_tool(HEADLESS_FILE_TOOL_ERROR.into())), to_result)
     }
 
-    #[tool(description = "Create a new document (defaults: 1920x1080 RGB 8-bit white).")]
+    #[tool(description = "Create a new document (defaults: 1920x1080 RGB 8-bit white, 72 ppi).")]
     async fn doc_new(&self, Parameters(p): Parameters<NewParams>) -> Result<CallToolResult, McpError> {
         let mut params = serde_json::Map::new();
         if let Some(v) = p.width {
@@ -977,6 +1030,9 @@ impl PhotocraftMcp {
         if let Some(v) = p.background {
             params.insert("background".into(), v.into());
         }
+        if let Some(v) = p.resolution {
+            params.insert("resolution".into(), v.into());
+        }
         if let Some(v) = p.name {
             params.insert("name".into(), v.into());
         }
@@ -991,7 +1047,7 @@ impl PhotocraftMcp {
         self.save_impl(p).await
     }
 
-    #[tool(description = "Export the document to another format (same as doc_save with an explicit path). \
+    #[tool(description = "Export the document to an explicit path. The extension selects the format unless overridden with `format` in headless mode. \
         The desktop app uses the path extension and the active document. `format`, `index`, `pcraftFullComposite`, `dpxBits` and `pdfSpotPlates` require headless mode.")]
     async fn doc_export(&self, Parameters(p): Parameters<SaveParams>) -> Result<CallToolResult, McpError> {
         if p.path.is_none() {
@@ -1355,6 +1411,7 @@ impl PhotocraftMcp {
             Some((c, None)) => return Ok(invalid_parameters(format!("`ddsCompression` must be none, bc1, bc2 or bc3, got {c:?}"))),
         };
         if let Some(b) = self.bridge_client() {
+            let tiff_path = p.path.as_deref().is_some_and(is_tiff_path);
             // The desktop save takes the active document and the format from the path. Refuse
             // options it cannot apply instead of silently exporting a different result.
             let unsupported: Vec<&str> = [
@@ -1396,9 +1453,7 @@ impl PhotocraftMcp {
             if p.tiff_pyramid {
                 params["tiffPyramid"] = json!(true);
             }
-            if p.tiff_layers {
-                params["tiffLayers"] = json!(true);
-            }
+            apply_tiff_layers_choice(&mut params, p.tiff_layers, tiff_path);
             if let Some(maximize) = p.maximize_compatibility {
                 params["maximizeCompatibility"] = json!(maximize);
             }
@@ -1445,6 +1500,8 @@ impl PhotocraftMcp {
 }
 
 mod conventions;
+/// What the server tells MCP clients about its tools when they connect.
+pub use conventions::INSTRUCTIONS as MCP_INSTRUCTIONS;
 mod progress;
 mod transport;
 
@@ -1458,6 +1515,38 @@ pub fn render_document_png(doc: &photocraft_doc::Document, max_side: u32) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_save_preserves_explicit_flat_and_layered_tiff_choices() {
+        let omitted: SaveParams = serde_json::from_value(json!({})).unwrap();
+        let flat: SaveParams = serde_json::from_value(json!({"tiffLayers": false})).unwrap();
+        let layered: SaveParams = serde_json::from_value(json!({"tiffLayers": true})).unwrap();
+        assert!(serde_json::from_value::<SaveParams>(json!({"tiffLayers": null})).is_err());
+
+        let mut omitted_tiff = json!({"path": "art.tif"});
+        apply_tiff_layers_choice(&mut omitted_tiff, omitted.tiff_layers, is_tiff_path("art.tif"));
+        assert_eq!(omitted_tiff["tiffLayers"], json!(false), "omission keeps the documented flat TIFF default");
+
+        let mut explicit_flat_tiff = json!({"path": "art.TIFF"});
+        apply_tiff_layers_choice(&mut explicit_flat_tiff, flat.tiff_layers, is_tiff_path("art.TIFF"));
+        assert_eq!(explicit_flat_tiff["tiffLayers"], json!(false), "explicit false requests a flat TIFF");
+
+        let mut explicit_layered_tiff = json!({"path": "art.tif"});
+        apply_tiff_layers_choice(&mut explicit_layered_tiff, layered.tiff_layers, is_tiff_path("art.tif"));
+        assert_eq!(explicit_layered_tiff["tiffLayers"], json!(true), "explicit true requests a layered TIFF");
+
+        let mut omitted_non_tiff = json!({"path": "art.png"});
+        apply_tiff_layers_choice(&mut omitted_non_tiff, omitted.tiff_layers, is_tiff_path("art.png"));
+        assert!(omitted_non_tiff.get("tiffLayers").is_none(), "omission does not add TIFF options to another format");
+
+        let mut explicit_non_tiff = json!({"path": "art.png"});
+        apply_tiff_layers_choice(&mut explicit_non_tiff, layered.tiff_layers, is_tiff_path("art.png"));
+        assert_eq!(explicit_non_tiff["tiffLayers"], json!(true), "existing explicit option forwarding is preserved");
+
+        let mut implicit_native_save = json!({});
+        apply_tiff_layers_choice(&mut implicit_native_save, omitted.tiff_layers, false);
+        assert!(implicit_native_save.get("tiffLayers").is_none(), "an implicit native save leaves TIFF options untouched");
+    }
 
     #[test]
     fn command_rows_keep_bare_and_wrapped_replies_compatible() {
@@ -1606,7 +1695,7 @@ mod tests {
     async fn a_wait_dropped_before_its_job_starts_cancels_the_job() {
         let mcp = PhotocraftMcp::headless();
         mcp.headless_op(|h| {
-            h.command_run("file.new", json!({"width": 6000, "height": 6000}))?;
+            h.command_run("file.new", json!({"width": 4096, "height": 4096}))?;
             h.command_run("filter.noise.addNoise", json!({"amount": 50}))
         })
         .await
@@ -1615,15 +1704,22 @@ mod tests {
         let before = mcp.headless_op(|h| h.inspect(None)).await.unwrap().unwrap();
         let Backend::Headless(session) = &*mcp.backend else { panic!("headless") };
         let (session, (locked, is_locked)) = (session.clone(), std::sync::mpsc::channel());
+        let (release, released) = std::sync::mpsc::channel();
         let holder = std::thread::spawn(move || {
             let _held = session.lock().unwrap();
             locked.send(()).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            released.recv().unwrap();
         });
         is_locked.recv().unwrap();
         let mut waiter = Waiter::new(None);
-        let waited = mcp.headless_wait("filter.blur.gaussianBlur".into(), json!({"radius": 1000}), &mut waiter, (0, 1));
-        assert!(tokio::time::timeout(std::time::Duration::from_millis(50), waited).await.is_err(), "the start waits for the lock");
+        // Poll the start once to queue its blocking task, then drop the future while the lock
+        // is still held. The blur uses an admissible radius, as in the wire tests (#14716).
+        tokio::select! {
+            biased;
+            _ = mcp.headless_wait("filter.blur.gaussianBlur".into(), json!({"radius": 4}), &mut waiter, (0, 1)) => panic!("the start waits for the lock"),
+            () = std::future::ready(()) => {}
+        }
+        release.send(()).unwrap();
         holder.join().unwrap();
         let t = std::time::Instant::now();
         loop {

@@ -22,8 +22,16 @@ fn text_of(app: &PhotocraftApp, id: LayerId) -> &photocraft_doc::TextLayer {
 
 fn begin_edit(app: &mut PhotocraftApp, id: LayerId) {
     app.ui.tool = crate::state::Tool::Type;
-    app.ui.text_edit =
-        Some(crate::state::TextEdit { layer: id.0, document: None, caret: 0, anchor: 0, session: "styled-clip-test".into(), created: false, mask: false });
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: id.0,
+        document: None,
+        caret: 0,
+        anchor: 0,
+        session: "styled-clip-test".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
 }
 
 fn undo_label(app: &PhotocraftApp) -> Option<String> {
@@ -109,9 +117,9 @@ fn copy_renames_the_open_type_edit_history_step() {
     let id = app.run("type.create", json!({"text": "Ab", "font": "Inter", "size": 18, "x": 10, "y": 40})).unwrap()["layer"].as_u64().unwrap();
     begin_edit(&mut app, LayerId(id));
     assert!(LayerHost::new(&mut app, LayerId(id)).replace(2..2, "c", EditKind::Typed).is_some());
-    assert_eq!(undo_label(&app).as_deref(), Some("Edit Type"));
+    assert_eq!(undo_label(&app).as_deref(), Some("Edit Type Layer"));
     super::remember_selection(&mut app, TextSelection::new(0, 2));
-    assert_eq!(undo_label(&app).as_deref(), Some("Edit Type"));
+    assert_eq!(undo_label(&app).as_deref(), Some("Edit Type Layer"));
     assert_eq!(app.ui.styled_text_clipboard.clone().expect("stored").text, "Ab");
 }
 
@@ -210,7 +218,7 @@ fn copy_stores_character_runs_of_a_whole_layer() {
 #[test]
 fn copied_run_props_keep_alpha_and_clear_the_language() {
     let style = photocraft_doc::text::CharStyle { color: photocraft_color::Color::rgba(1.0, 0.0, 0.0, 0.5), language: None, ..Default::default() };
-    let run = super::run_props(0, 1, &style);
+    let run = super::run_props(0, 1, &style, None);
     let color = run["color"].as_array().expect("colour as float channels");
     assert!((color[3].as_f64().unwrap() - 0.5).abs() < 1e-6, "alpha kept: {color:?}");
     assert!(run["language"].is_null(), "an absent language is sent as null");
@@ -226,6 +234,7 @@ fn paste_of_a_run_with_an_out_of_limit_size_still_inserts() {
     app.ui.styled_text_clipboard = Some(crate::state::StyledTextClipboard {
         text: "Hello".into(),
         runs: vec![(5, photocraft_doc::text::CharStyle { size_pt: 5000.0, tracking: 20_000.0, underline: true, ..Default::default() })],
+        character_styles: Vec::new(),
     });
     begin_edit(&mut app, LayerId(target));
     assert!(LayerHost::new(&mut app, LayerId(target)).replace(4..4, "Hello", EditKind::Pasted).is_some(), "the paste goes through");
@@ -234,6 +243,72 @@ fn paste_of_a_run_with_an_out_of_limit_size_still_inserts() {
     let styles: Vec<_> = t.char_runs().into_iter().map(|r| r.style).collect();
     assert!(styles.iter().all(|s| s.size_pt == 24.0), "the size comes from the caret's style: {styles:?}");
     assert!(styles.iter().any(|s| s.underline), "the in-limit parts of the copied style apply");
+}
+
+#[test]
+fn styled_paste_replaces_caret_features_and_resolves_the_copied_named_style() {
+    use photocraft_doc::text::{FontFeature, FontVariation, TextRun};
+    use photocraft_doc::text_styles::CharacterStyleDef;
+    use std::sync::Arc;
+
+    let mut app = app();
+    let source = LayerId(app.run("type.create", json!({"text": "AB", "x": 20, "y": 80})).unwrap()["layer"].as_u64().unwrap());
+    let sheet = CharacterStyleDef { id: 7, name: "Copy style".into(), attrs: json!({"tracking": 55.0}).as_object().unwrap().clone() };
+    let plain = {
+        let doc = Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
+        doc.text_styles.character.push(sheet.clone());
+        let LayerContent::Text(source) = &mut doc.layer_mut(source).unwrap().content else { panic!("expected type") };
+        let plain = source.runs[0].style.clone();
+        let rich = photocraft_doc::text::CharStyle {
+            font_style: "Source face".into(),
+            postscript_name: Some("SourceFace".into()),
+            features: vec![FontFeature { tag: "ss02".into(), value: 1 }],
+            variations: vec![FontVariation { axis: "wdth".into(), value: 75.0 }, FontVariation { axis: "wght".into(), value: f32::INFINITY }],
+            rotate_roman: true,
+            style_sheet: Some(7),
+            ..plain.clone()
+        };
+        source.runs = vec![TextRun { len: 1, style: plain.clone() }, TextRun { len: 1, style: rich }];
+        plain
+    };
+    begin_edit(&mut app, source);
+    super::remember_selection(&mut app, TextSelection::new(0, 2));
+
+    for matched in [None, Some(19)] {
+        app.run("file.new", json!({"width": 400, "height": 200})).unwrap();
+        let target = LayerId(app.run("type.create", json!({"text": "Z", "x": 20, "y": 80})).unwrap()["layer"].as_u64().unwrap());
+        {
+            let doc = Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
+            doc.text_styles.character.push(CharacterStyleDef { id: 7, name: sheet.name.clone(), attrs: Default::default() });
+            if let Some(id) = matched {
+                doc.text_styles.character.push(CharacterStyleDef { id, ..sheet.clone() });
+            }
+            let LayerContent::Text(target) = &mut doc.layer_mut(target).unwrap().content else { panic!("expected type") };
+            let style = &mut target.runs[0].style;
+            style.font_style = "Caret face".into();
+            style.features = vec![FontFeature { tag: "ss01".into(), value: 1 }];
+            style.variations = vec![FontVariation { axis: "wght".into(), value: 650.0 }];
+            style.rotate_roman = true;
+            style.style_sheet = Some(7);
+        }
+        begin_edit(&mut app, target);
+        assert!(LayerHost::new(&mut app, target).replace(1..1, "AB", EditKind::Pasted).is_some());
+        let text = text_of(&app, target);
+        assert_eq!(text.text, "ZAB");
+        let [caret, a, b] = text.char_runs().try_into().expect("one run per character");
+        assert_eq!(caret.style.features[0].tag, "ss01");
+        assert_eq!(a.style.font_style, plain.font_style);
+        assert_eq!(a.style.postscript_name, plain.postscript_name);
+        assert!(a.style.features.is_empty() && a.style.variations.is_empty());
+        assert!(!a.style.rotate_roman);
+        assert_eq!(a.style.style_sheet, None);
+        assert_eq!(b.style.font_style, "Source face");
+        assert_eq!(b.style.postscript_name.as_deref(), Some("SourceFace"));
+        assert_eq!(b.style.features.iter().map(|feature| feature.tag.as_str()).collect::<Vec<_>>(), ["ss02"]);
+        assert_eq!(b.style.variations, [FontVariation { axis: "wdth".into(), value: 75.0 }]);
+        assert!(b.style.rotate_roman);
+        assert_eq!(b.style.style_sheet, matched);
+    }
 }
 
 /// A Paste with parameters (`as`) while editing type reaches the engine, not the editor's plain Paste.
@@ -245,4 +320,89 @@ fn parameterised_paste_while_editing_type_is_not_swallowed_by_the_editor() {
     let ctx = egui::Context::default();
     let result = crate::menus::invoke(&mut app, &ctx, "edit.paste", json!({"as": "shape"}));
     assert_ne!(result, Ok(serde_json::Value::Null), "the editor's Paste returns Null without running the command");
+}
+
+/// Another clipboard item has already been pasted. Recopying the original words as plain
+/// text must not resurrect the old formatting (#23679).
+#[test]
+fn plain_paste_does_not_revive_a_previous_styled_copy() {
+    use crate::type_tool::commit_tests::{edit_active, frames};
+
+    let mut app = app();
+    let source = LayerId(app.run("type.create", json!({"text":"Hi","size":36,"underline":true,"x":20,"y":60})).unwrap()["layer"].as_u64().unwrap());
+    begin_edit(&mut app, source);
+    super::remember_selection(&mut app, TextSelection::new(0, 2));
+    app.ui.text_edit = None;
+    let target = LayerId(app.run("type.create", json!({"text":"Base","size":18,"x":20,"y":120})).unwrap()["layer"].as_u64().unwrap());
+    app.sync_views();
+    edit_active(&mut app);
+    let ed = app.ui.text_edit.as_mut().unwrap();
+    (ed.anchor, ed.caret) = (4, 4);
+    let app = frames(app, vec![egui::Event::Paste(" other ".into()), egui::Event::Paste("Hi".into())]);
+    let t = text_of(&app, target);
+    assert_eq!(t.text, "Base other Hi");
+    assert!(t.char_runs().iter().all(|r| !r.style.underline), "the last paste took formatting from an obsolete copy");
+}
+
+/// The host observes a new clipboard item even if its plain text is identical.
+#[test]
+fn only_the_original_clipboard_item_pastes_with_its_runs() {
+    use crate::type_tool::commit_tests::{edit_active, frames};
+    use std::{cell::Cell, rc::Rc};
+
+    struct Clipboard {
+        owned: Rc<Cell<bool>>,
+        writable: bool,
+    }
+    impl crate::TypeClipboard for Clipboard {
+        fn copy(&mut self, text: &str) -> bool {
+            assert_eq!(text, "Hi");
+            self.owned.set(self.writable);
+            self.writable
+        }
+        fn owns_paste(&mut self) -> bool {
+            self.owned.get()
+        }
+    }
+
+    for (event, writable) in [(egui::Event::Copy, true), (egui::Event::Cut, true), (egui::Event::Copy, false)] {
+        let mut app = app();
+        let owned = Rc::new(Cell::new(false));
+        let has_text = owned.clone();
+        app.services.clipboard_has_text = Some(Box::new(move || has_text.get()));
+        app.services.type_clipboard = Some(Box::new(Clipboard { owned: owned.clone(), writable }));
+        app.run("type.create", json!({"text":"Hi!", "underline":true, "x":20, "y":60})).unwrap();
+        app.sync_views();
+        app.ui.tool = crate::state::Tool::Type;
+        edit_active(&mut app);
+        let ed = app.ui.text_edit.as_mut().unwrap();
+        (ed.anchor, ed.caret) = (0, 2);
+        assert!(!super::plain_paste_enabled(&app));
+        let mut app = frames(app, vec![event]);
+        assert_eq!(owned.get(), writable);
+        if writable {
+            assert!(super::plain_paste_enabled(&app), "the Paste menu must see the new text");
+        }
+        crate::type_tool::commit(&mut app);
+        let target = LayerId(app.run("type.create", json!({"text":"Base","underline":false,"x":20,"y":120})).unwrap()["layer"].as_u64().unwrap());
+        app.sync_views();
+        edit_active(&mut app);
+        let ed = app.ui.text_edit.as_mut().unwrap();
+        (ed.anchor, ed.caret) = (4, 4);
+        let paste = egui::Event::Paste("Hi".into());
+        let mut app = frames(app, vec![paste.clone(), paste.clone()]);
+        let result = text_of(&app, target);
+        assert_eq!(result.text, "BaseHiHi");
+        let underlined: usize = result.char_runs().iter().filter(|r| r.style.underline).map(|r| r.len).sum();
+        assert_eq!(underlined, if writable { 4 } else { 0 });
+
+        // A plain copy of the same characters replaces the Type copy. Paste at a plain caret.
+        owned.set(false);
+        let ed = app.ui.text_edit.as_mut().unwrap();
+        (ed.anchor, ed.caret) = (1, 1);
+        let app = frames(app, vec![paste]);
+        let result = text_of(&app, target);
+        assert_eq!(result.text, "BHiaseHiHi");
+        assert!(!result.char_runs()[0].style.underline && result.char_runs()[0].len >= 3);
+    }
 }

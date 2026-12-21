@@ -57,9 +57,12 @@ fn destructive_adjustments_all_depths_and_modes_one_undo_step() {
     for (id, params) in &cases {
         for depth in DEPTHS {
             for mode in MODES {
-                // CMYK and Lab documents grey HDR Toning (#14735, hdr_toning_enabled_tests).
+                // CMYK and Lab documents grey HDR Toning (#14735, hdr_toning_enabled_tests), and
+                // 32-bit RGB greys Shadows/Highlights (#26564, shadows_highlights_availability_tests).
                 let mut s = session(depth, mode);
-                if id.ends_with("hdrToning") && matches!(mode, "cmyk" | "lab") {
+                let refused =
+                    (id.ends_with("hdrToning") && matches!(mode, "cmyk" | "lab")) || (id.ends_with("shadowsHighlights") && depth == 32 && mode == "rgb");
+                if refused {
                     let steps = s.active().unwrap().history.past_len();
                     assert!(s.execute(id, params.clone()).is_err(), "{id} {depth} {mode}: refused");
                     assert_eq!(s.active().unwrap().history.past_len(), steps, "{id} {depth} {mode}: no history step");
@@ -100,6 +103,34 @@ fn shadows_highlights_rejects_unknown_keys_before_editing_pixels() {
     assert!(changed(before, pixel(&s)) > 1e-3);
     assert_eq!(s.active().unwrap().active_layer.unwrap().0, other_layer);
     assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+}
+
+#[test]
+fn levels_rejects_unknown_keys_before_editing_pixels() {
+    let mut s = session(8, "rgb");
+    let id = "image.adjustments.levels";
+    let before = pixels(&s);
+    let steps = s.active().unwrap().history.past_len();
+
+    let error = s.execute(id, json!({"gamaa": 2, "inBlack": 24})).unwrap_err();
+    assert!(error.to_string().contains("unknown parameter `gamaa`"), "{error}");
+    assert_eq!(pixels(&s), before);
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+
+    s.execute(id, json!({"gamma": 2, "inBlack": 24, "red": {"gamma": 1.5}})).unwrap();
+    assert_ne!(pixels(&s), before);
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+
+    for (mode, params) in [
+        ("gray", json!({"gray": {"gamma": 1.5}})),
+        ("cmyk", json!({"black": {"gamma": 1.5}})),
+        ("lab", json!({"lightness": {"gamma": 1.5}, "a": {"outWhite": 200}})),
+    ] {
+        let mut s = session(8, mode);
+        let steps = s.active().unwrap().history.past_len();
+        s.execute(id, params).unwrap_or_else(|e| panic!("{mode}: {e}"));
+        assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+    }
 }
 
 #[test]
@@ -203,6 +234,31 @@ fn selective_color_rejects_a_misspelled_channel_before_editing() {
     paint(&mut legacy, red);
     legacy.execute(cmd, json!({"relative":false,"colors":"reds","magenta":40,"black":60})).unwrap();
     assert_eq!(rgba(&s, 1, 1), rgba(&legacy, 1, 1));
+}
+
+#[test]
+fn photo_filter_layers_remember_only_the_last_preserve_luminosity_edit() {
+    fn create(s: &mut Session, params: Value) -> ([f32; 3], f32, bool) {
+        let result = s.execute("layer.newAdjustmentLayer.photoFilter", params).unwrap();
+        let id = photocraft_doc::LayerId(result["layer"].as_u64().unwrap());
+        match &doc(s).layer(id).unwrap().content {
+            LayerContent::Adjustment(Adjustment::PhotoFilter { color, density, preserve_luminosity }) => (*color, *density, *preserve_luminosity),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    let mut s = session(8, "rgb");
+    let (color, density, on) = create(&mut s, json!({}));
+    assert!(on);
+    s.execute("layer.setAdjustment", json!({"preserveLuminosity": false, "filter": "blue", "density": 70})).unwrap();
+    assert_eq!(create(&mut s, json!({})), (color, density, false));
+    assert!(create(&mut s, json!({"preserveLuminosity": true})).2);
+    assert!(s.execute("layer.setAdjustment", json!({"preserveLuminosity": true, "filter": "unknown"})).is_err());
+    s.execute("layer.setAdjustment", json!({"density": 40})).unwrap();
+    assert!(!create(&mut s, json!({})).2, "explicit creation, failed and unrelated edits leave the preference alone");
+    assert!(create(&mut session(8, "rgb"), json!({})).2, "a fresh session starts checked");
+    s.execute("layer.setAdjustment", json!({"preserveLuminosity": true})).unwrap();
+    assert_eq!(create(&mut s, json!({})), (color, density, true));
 }
 
 #[test]
@@ -887,9 +943,9 @@ fn replace_color_localized_clusters_only_change_the_colour_near_the_sample() {
     s.execute("image.adjustments.replaceColor", local).unwrap();
     assert!(changed(rgba(&s, 3, 16), left) > 0.05);
     assert_eq!(rgba(&s, 44, 16), right);
-    // Clusters need a place to be near.
-    let err = s.execute("image.adjustments.replaceColor", json!({"localized": true})).unwrap_err();
-    assert!(err.to_string().contains("points"), "{err}");
+    // Without clicked points, localized clusters apply with the sample colour (#26047);
+    // malformed points are still refused.
+    s.execute("image.adjustments.replaceColor", json!({"localized": true})).unwrap();
     let err = s.execute("image.adjustments.replaceColor", json!({"points": [[1]]})).unwrap_err();
     assert!(err.to_string().contains("bad point"), "{err}");
 }

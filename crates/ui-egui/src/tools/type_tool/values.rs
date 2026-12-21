@@ -17,12 +17,12 @@ use craft::text::ui::character::{
 use craft::text::ui::type_bar::TypeBarChange;
 use craft::text::ui::type_options::{TextAntiAlias, TextOrientation};
 use craft::ui::runtime::env::UnitKind;
-use photocraft_doc::text::{CharStyle, Digits, ParagraphStyle};
+use photocraft_doc::text::{CharStyle, Digits, ListMarker, ParagraphStyle};
 
 use super::defaults::{apply, default_styles, formatting_params, open_color_picker, shown_scale, target, target_doc, target_text};
 use super::fonts;
 use super::options_bar::{kerning_at, styles_at};
-use super::panel::{OPENTYPE_BUTTONS, toggle_opentype};
+use super::panel::{opentype_command, toggle_opentype};
 use super::{LayerId, PhotocraftApp, byte_of, json, text_layer};
 use crate::panels::type_panels_ui::style_options::{character_values as style_character_values, digit_name, paragraph_values as style_paragraph_values};
 
@@ -41,6 +41,16 @@ pub(crate) fn doc_unit(app: &PhotocraftApp) -> DocUnit {
 /// The Character controls' rows: the default set with Superscript and Subscript, which set the engine's `baseline`.
 pub(crate) fn character_rows() -> CharacterRows {
     CharacterRows::default() | CharacterRows::SUPERSCRIPT
+}
+
+/// Whether the Character panel's text is being edited (#17961): `true` with a caret or a range in a type layer's text,
+/// `false` while type layers are only selected (the kerning list greys its numbers then), `None` with no type target,
+/// where the panel edits the next layer's defaults and every row stays as it was.
+pub(crate) fn editing_text(app: &PhotocraftApp) -> Option<bool> {
+    if app.ui.text_edit.is_some() {
+        return Some(true);
+    }
+    target(app).map(|_| false)
 }
 
 /// A value that is `None` where the selection mixes.
@@ -64,13 +74,31 @@ fn covering<S>(runs: impl Iterator<Item = (usize, S)>, a: usize, b: usize) -> Ve
 /// The character and paragraph styles the controls describe: the selected characters, the caret's style, every run
 /// of the selected type layers, else the tool defaults. Neither list is empty.
 fn target_styles(app: &PhotocraftApp) -> (Vec<CharStyle>, Vec<ParagraphStyle>) {
+    let (chars, paras, _) = target_styles_and_roman(app);
+    (chars, paras)
+}
+
+/// The target's character and paragraph styles, and whether the vertical type among them turns its roman text along
+/// the column; `None` where only horizontal type is targeted. Of selected type layers, only the vertical ones count.
+type TargetStyles = (Vec<CharStyle>, Vec<ParagraphStyle>, Option<bool>);
+
+fn target_styles_and_roman(app: &PhotocraftApp) -> TargetStyles {
     runs_at_target(app).unwrap_or_else(|| {
-        let (c, p) = default_styles(app);
-        (vec![c], vec![p])
+        let (mut c, p) = default_styles(app);
+        if let Some(size) = super::options_bar::new_type_size(app) {
+            c.size_pt = size;
+        }
+        let roman = roman_at_target(app, std::slice::from_ref(&c));
+        (vec![c], vec![p], roman)
     })
 }
 
-fn runs_at_target(app: &PhotocraftApp) -> Option<(Vec<CharStyle>, Vec<ParagraphStyle>)> {
+/// Whether all of `chars` turn their roman text, for a target of one orientation; `None` for horizontal type.
+fn roman_at_target(app: &PhotocraftApp, chars: &[CharStyle]) -> Option<bool> {
+    target_text(app).is_none_or(|t| t.orientation == photocraft_doc::text::Orientation::Vertical).then(|| chars.iter().all(|style| style.rotate_roman))
+}
+
+fn runs_at_target(app: &PhotocraftApp) -> Option<TargetStyles> {
     let (layer, range) = target(app)?;
     let st = target_doc(app)?;
     if app.ui.text_edit.is_some() {
@@ -78,8 +106,15 @@ fn runs_at_target(app: &PhotocraftApp) -> Option<(Vec<CharStyle>, Vec<ParagraphS
             let t = text_layer(&st.doc, LayerId(layer))?;
             let (a, b) = (byte_of(&t.text, a), byte_of(&t.text, b));
             let chars = covering(t.char_runs().into_iter().map(|r| (r.len, r.style)), a, b);
-            let paras = covering(t.paragraph_runs().into_iter().map(|r| (r.len, r.style)), a, b);
-            return (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras));
+            // The whole text also reaches the empty paragraph after a trailing line break, which has no bytes to
+            // cover, as styling the whole text does (`type.setStyle`).
+            let paras = if a == 0 && b == t.text.len() && b > 0 {
+                t.paragraph_runs().into_iter().map(|r| r.style).collect()
+            } else {
+                covering(t.paragraph_runs().into_iter().map(|r| (r.len, r.style)), a, b)
+            };
+            let roman = roman_at_target(app, &chars);
+            return (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras, roman));
         }
         let (mut c, p) = styles_at(app)?;
         // At a caret the kerning is the pair before it.
@@ -87,16 +122,26 @@ fn runs_at_target(app: &PhotocraftApp) -> Option<(Vec<CharStyle>, Vec<ParagraphS
             c.kerning = mode;
             c.kern = kern;
         }
-        return Some((vec![c], vec![p]));
+        let roman = roman_at_target(app, std::slice::from_ref(&c));
+        return Some((vec![c], vec![p], roman));
     }
     let texts: Vec<_> = st.selected_layers().iter().copied().filter_map(|id| text_layer(&st.doc, id)).collect();
     if texts.is_empty() {
         let (c, p) = styles_at(app)?;
-        return Some((vec![c], vec![p]));
+        let roman = roman_at_target(app, std::slice::from_ref(&c));
+        return Some((vec![c], vec![p], roman));
     }
-    let chars: Vec<CharStyle> = texts.iter().flat_map(|t| t.char_runs().into_iter().map(|r| r.style)).collect();
+    let mut chars: Vec<CharStyle> = Vec::new();
+    let mut roman = None;
+    for t in &texts {
+        let runs = t.char_runs();
+        if t.orientation == photocraft_doc::text::Orientation::Vertical {
+            roman = Some(roman.unwrap_or(true) && runs.iter().all(|r| r.style.rotate_roman));
+        }
+        chars.extend(runs.into_iter().map(|r| r.style));
+    }
     let paras: Vec<ParagraphStyle> = texts.iter().flat_map(|t| t.paragraph_runs().into_iter().map(|r| r.style)).collect();
-    (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras))
+    (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras, roman))
 }
 
 /// The Character panel's Digits choices: the engine's `digits` name of each style and its label.
@@ -114,16 +159,19 @@ pub(crate) fn digit_entries() -> Vec<(String, String)> {
         (Digits::Telugu, tl!("Telugu")),
         (Digits::Kannada, tl!("Kannada")),
         (Digits::Malayalam, tl!("Malayalam")),
+        (Digits::ArabicIndic, tl!("Arabic-Indic")),
+        (Digits::Persian, tl!("Persian")),
     ]
     .into_iter()
     .map(|(d, label)| (digit_name(d).to_string(), label.to_string()))
     .collect()
 }
 
-/// The Character panel's Language choices: the BCP 47 tag the type command's `language` key takes and the language's
-/// name in the interface language, in alphabetical order of the name.
-pub(crate) fn language_entries() -> Vec<(String, String)> {
-    let mut entries: Vec<(String, String)> = [
+/// The Character panel's languages, 59 as in the reference application (#20244): the BCP 47 tag the type command's
+/// `language` key takes and the language's name in the interface language. A language with several variants lists
+/// first the one new text takes when the interface is in that language ([`locale_language`]).
+fn languages() -> [(&'static str, &'static str); 59] {
+    [
         ("ar", tl!("Arabic")),
         ("bg", tl!("Bulgarian")),
         ("bn", tl!("Bengali")),
@@ -131,10 +179,13 @@ pub(crate) fn language_entries() -> Vec<(String, String)> {
         ("cs", tl!("Czech")),
         ("da", tl!("Danish")),
         ("de-DE", tl!("German")),
+        ("de-1901", tl!("German (Traditional Spelling)")),
         ("de-CH", tl!("German (Switzerland)")),
+        ("de-CH-1901", tl!("German (Switzerland, Traditional Spelling)")),
         ("el", tl!("Greek")),
         ("en-US", tl!("English (US)")),
         ("en-GB", tl!("English (UK)")),
+        ("en-CA", tl!("English (Canada)")),
         ("es", tl!("Spanish")),
         ("et", tl!("Estonian")),
         ("fa", tl!("Persian")),
@@ -147,6 +198,7 @@ pub(crate) fn language_entries() -> Vec<(String, String)> {
         ("hr", tl!("Croatian")),
         ("hu", tl!("Hungarian")),
         ("id", tl!("Indonesian")),
+        ("is", tl!("Icelandic")),
         ("it", tl!("Italian")),
         ("ja", tl!("Japanese")),
         ("ka", tl!("Georgian")),
@@ -180,19 +232,101 @@ pub(crate) fn language_entries() -> Vec<(String, String)> {
         ("zh-Hans", tl!("Chinese (Simplified)")),
         ("zh-Hant", tl!("Chinese (Traditional)")),
     ]
-    .into_iter()
-    .map(|(tag, name)| (tag.to_string(), name.to_string()))
-    .collect();
+}
+
+/// The Character panel's Language choices: [`languages`] as `(tag, name)` pairs, in alphabetical order of the name.
+pub(crate) fn language_entries() -> Vec<(String, String)> {
+    let mut entries: Vec<(String, String)> = languages().into_iter().map(|(tag, name)| (tag.to_string(), name.to_string())).collect();
     entries.sort_by_cached_key(|(_, name)| name.to_lowercase());
     entries
 }
 
+/// [`character_values`], with the state of the Character panel menu's Standard Vertical Roman Alignment (#16375) from
+/// the same styles: whether the targeted vertical type's roman text is turned, `None` where no vertical type is targeted.
+pub(crate) fn character_values_and_roman(app: &PhotocraftApp) -> (CharacterValues, Option<bool>) {
+    let (chars, _, roman) = target_styles_and_roman(app);
+    let missing = fonts_missing(app, &chars);
+    (shown_character_values(app, &chars, missing), roman)
+}
+
+/// The language new text takes when the interface is in `code` (an `interface.language` code such as `en`, `pt-br` or
+/// `sr-latn`): the listed tag equal to it, else the first listed variant of its language (`en` reads `en-US`).
+/// `None` for a language the list does not have.
+pub(super) fn locale_language(code: &str) -> Option<&'static str> {
+    fn primary(tag: &str) -> &str {
+        tag.split('-').next().unwrap_or(tag)
+    }
+    let tags = languages().map(|(tag, _)| tag);
+    tags.iter().find(|tag| tag.eq_ignore_ascii_case(code)).or_else(|| tags.iter().find(|tag| primary(tag).eq_ignore_ascii_case(primary(code)))).copied()
+}
+
 /// The character values at the target: equal values shown, differing ones mixed. Sizes show as the layer appears
 /// (a 12 pt layer scaled 200 % reads 24 pt).
+///
+/// Several selected type layers whose font styles differ show a blank family, as the reference application does, also
+/// where they share one family (#17900). One layer with several styles keeps its family, as do layers that differ
+/// only in size (not measured).
 pub(crate) fn character_values(app: &PhotocraftApp) -> CharacterValues {
     let (chars, _) = target_styles(app);
     let missing = fonts_missing(app, &chars);
-    shown_character_values(app, &chars, missing)
+    let mut v = shown_character_values(app, &chars, missing);
+    if v.style.is_none() && several_type_layers(app) {
+        v.family = None;
+    }
+    v
+}
+
+/// Outside a text edit, more than one type layer of the active document is selected: the controls then describe all
+/// their runs together.
+fn several_type_layers(app: &PhotocraftApp) -> bool {
+    app.ui.text_edit.is_none()
+        && app.session.active().is_some_and(|st| st.selected_layers().iter().filter(|id| text_layer(&st.doc, **id).is_some()).nth(1).is_some())
+}
+
+/// [`shown_scale`] as the target would read with an open, changed box over several layers applied: the length of the
+/// vertical axis of the box's map times the layer's transform. Two 60 pt type layers whose box is skewed by 23.26
+/// degrees read 65.31 pt, as in the reference application (#25390). It follows the box however it changed, by a handle
+/// or by the options bar's fields, in every mode (#26497): two 40 pt layers in Free Transform read 46.19 pt with an H
+/// skew of 30 degrees typed in, 92.38 pt with W and H at 200% as well, and the same with a 30 degree angle and a V skew
+/// of 20 degrees added, as the reference application reads them. A Skew corner on type slides its whole edge, so a
+/// corner and an edge skew leave the same box and read alike. `None` with no such box, for a target the box does not
+/// move, for one layer's box (not measured) and for a box that is not a parallelogram map of the layers' frame (warp,
+/// distort, perspective, a placed object, a selection, mask, channel or path).
+fn shown_scale_in_box(app: &PhotocraftApp) -> Option<f32> {
+    let t = app.ui.transform.as_ref()?;
+    if t.layers.len() < 2 || t.selection || t.target.is_some() || t.path.is_some() || t.placed.is_some() || t.session.warp().is_some() {
+        return None;
+    }
+    if t.untouched() {
+        return None;
+    }
+    let (id, _) = target(app)?;
+    if !t.layers.contains(&id) {
+        return None;
+    }
+    let layer = text_layer(&app.session.active()?.doc, LayerId(id))?;
+    let (r, [a, b, opposite, d]) = (t.session.rect(), t.session.quad());
+    let (w, h) = (r.x1 - r.x0, r.y1 - r.y0);
+    if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    // A distorted or perspective box has no single map of the layers: they read as today.
+    let slack = 1e-4 * w.max(h);
+    if (a.x + opposite.x - b.x - d.x).abs() > slack || (a.y + opposite.y - b.y - d.y).abs() > slack {
+        return None;
+    }
+    // The box's map, from the corners at the top left, top right and bottom left: where it sends a unit step across
+    // and a unit step down.
+    let (across, down) = (((b.x - a.x) / w, (b.y - a.y) / w), ((d.x - a.x) / h, (d.y - a.y) / h));
+    let [_, _, c, e, _, _] = layer.transform.m;
+    let k = (across.0 * c + down.0 * e).hypot(across.1 * c + down.1 * e) as f32;
+    (k.is_finite() && k > 1e-3).then_some(k)
+}
+
+/// [`shown_scale_in_box`], for the versions of the panels that show the size: a box changed by the options bar's fields
+/// or by a drag changes it without a command or a document edit (#26497).
+pub(crate) fn box_size_key(app: &PhotocraftApp) -> Option<u32> {
+    shown_scale_in_box(app).map(f32::to_bits)
 }
 
 fn shown_character_values(app: &PhotocraftApp, chars: &[CharStyle], missing: bool) -> CharacterValues {
@@ -206,7 +340,9 @@ fn shown_character_values(app: &PhotocraftApp, chars: &[CharStyle], missing: boo
     let first = values.next().unwrap_or_default();
     let mut v = values.fold(first, |a, b| a.mixed_with(&b));
     let k = shown_scale(app);
-    v.size = v.size.map(|s| s * k);
+    // While a box over several layers is open, the size follows it (#25390); the leading was not measured there.
+    let size_k = shown_scale_in_box(app).unwrap_or(k);
+    v.size = v.size.map(|s| s * size_k);
     v.leading = v.leading.map(|l| match l {
         Leading::Fixed(p) => Leading::Fixed(p * k),
         other => other,
@@ -218,7 +354,7 @@ fn shown_character_values(app: &PhotocraftApp, chars: &[CharStyle], missing: boo
     v
 }
 
-/// The values the options bar shows: [`character_values`], with the style of the target's first run where the runs'
+/// The values the options bar shows: the runs' values folded as for [`character_values`] (the family kept), with the style of the target's first run where the runs'
 /// styles differ (the family field stays blank for mixed families), as Photoshop's bar names the layer by its first run.
 pub(crate) fn bar_character_values(app: &PhotocraftApp) -> CharacterValues {
     let (chars, _) = target_styles(app);
@@ -273,6 +409,35 @@ pub(super) fn paragraph_panel_values(app: &PhotocraftApp) -> ParagraphValues {
         }
     }
     values
+}
+
+/// The kind of list a Paragraph panel list button stands for (#26175).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ListKind {
+    Bulleted,
+    Numbered,
+}
+
+/// The list the Paragraph panel shows pressed: the kind every targeted paragraph has, else none. Selected type layers
+/// show the bottommost one's paragraphs, as the reference application does (a bulleted bottom layer under an unlisted
+/// one shows Bulleted pressed, the other way round nothing); an edit shows the paragraphs its selection touches.
+pub(super) fn paragraph_panel_list(app: &PhotocraftApp) -> Option<ListKind> {
+    let (_, mut paras) = target_styles(app);
+    if app.ui.text_edit.is_none()
+        && let Some(st) = app.session.active()
+        // The normalized selection is already ordered from bottom to top.
+        && let Some(bottom) = st.selected_layers().iter().find_map(|&id| text_layer(&st.doc, id))
+    {
+        paras = bottom.paragraph_runs().into_iter().map(|r| r.style).collect();
+    }
+    let kind = |p: &ParagraphStyle| {
+        p.list.as_ref().map(|l| match l.marker {
+            ListMarker::Bullet { .. } => ListKind::Bulleted,
+            ListMarker::Numbered { .. } => ListKind::Numbered,
+        })
+    };
+    let first = kind(paras.first()?);
+    paras.iter().all(|p| kind(p) == first).then_some(first).flatten()
 }
 
 /// Any of the formatted text is point text (no box): justification has no line width to fill.
@@ -358,16 +523,15 @@ impl TargetFace {
     }
 }
 
-/// The face of the target's family, `None` while the selection mixes families, the font scan runs or the face
-/// has no axes.
+/// The face of the target's family, `None` while the selection mixes families, the font scan runs, a job holds the
+/// font engine or the face has no axes.
 pub(crate) fn face_axes(app: &PhotocraftApp) -> Option<TargetFace> {
     let (chars, _) = target_styles(app);
     let first = chars.first()?;
     if chars.iter().any(|c| c.font_family != first.font_family) {
         return None;
     }
-    let engine = photocraft_text::try_shared()?;
-    let faces = engine.lock().unwrap_or_else(PoisonError::into_inner).fonts.faces(&first.font_family);
+    let faces = fonts::faces_unless_busy(&first.font_family)?;
     let face = faces.iter().find(|f| f.italic == first.italic && !f.font_axes.is_empty()).or_else(|| faces.iter().find(|f| !f.font_axes.is_empty()))?;
     Some(TargetFace { axes: face.font_axes.clone(), instances: face.instances.clone(), weight: Some(f32::from(first.weight)), italic: first.italic })
 }
@@ -517,7 +681,11 @@ fn bar_step(change: &TypeBarChange) -> Option<Step> {
 }
 
 /// The tool defaults a style change also sets, so new type follows the last choice.
+/// A size change also overrides automatic sizing for this open document, even when editing a layer.
 fn remember_defaults(app: &mut PhotocraftApp, props: &serde_json::Value) {
+    if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
+        super::options_bar::remember_size_choice(app, size as f32);
+    }
     let o = &mut app.ui.tool_options;
     if let Some(v) = props.get("font").and_then(serde_json::Value::as_str) {
         o.type_font = v.into();
@@ -571,7 +739,7 @@ fn run(app: &mut PhotocraftApp, pending: Vec<Pending>) {
             }
             Step::Kerning(v) => apply_kerning(app, v, key),
             Step::OpenType { tag, on } => {
-                if let Some((_, id, _)) = OPENTYPE_BUTTONS.iter().find(|(t, _, _)| *t == tag) {
+                if let Some(id) = opentype_command(tag) {
                     // The toggle takes the state the button showed.
                     toggle_opentype(app, id, !on);
                 }
@@ -583,9 +751,12 @@ fn run(app: &mut PhotocraftApp, pending: Vec<Pending>) {
 
 /// Applies the Character controls' events in order, one history step per gesture.
 pub(crate) fn apply_character_events(app: &mut PhotocraftApp, events: &[EditEvent<CharacterChange>]) {
+    super::options_bar::begin_size_gestures(app, events);
     let mut pending = Vec::new();
-    collect(&mut pending, events, character_step);
+    let accepted: Vec<_> = events.iter().filter(|event| super::options_bar::gesture_matches_document(app, event)).cloned().collect();
+    collect(&mut pending, &accepted, character_step);
     run(app, pending);
+    super::options_bar::finish_size_gestures(app, events);
 }
 
 /// Applies the Paragraph controls' events in order, one history step per gesture.
@@ -597,9 +768,12 @@ pub(crate) fn apply_paragraph_events(app: &mut PhotocraftApp, events: &[EditEven
 
 /// Applies the type bar's and the Type Options section's events in order, one history step per gesture.
 pub(crate) fn apply_bar_events(app: &mut PhotocraftApp, events: &[EditEvent<TypeBarChange>]) {
+    super::options_bar::begin_size_gestures(app, events);
     let mut pending = Vec::new();
-    collect(&mut pending, events, bar_step);
+    let accepted: Vec<_> = events.iter().filter(|event| super::options_bar::gesture_matches_document(app, event)).cloned().collect();
+    collect(&mut pending, &accepted, bar_step);
     run(app, pending);
+    super::options_bar::finish_size_gestures(app, events);
 }
 
 /// One Character change; callers with several events of a pass use [`apply_character_events`].
@@ -623,24 +797,31 @@ pub(crate) fn apply_bar(app: &mut PhotocraftApp, event: &EditEvent<TypeBarChange
 /// Feeds the font hover preview from the control whose preview starts, moves or ends in this pass; a control whose
 /// preview did not change reports nothing and never ends the preview another control shows (#5152). A served family
 /// previews once the lead has rested on it.
-pub(crate) fn follow_family(app: &mut PhotocraftApp, preview: Preview<String>, rested: Option<&str>) {
+pub(crate) fn follow_family(app: &mut PhotocraftApp, owner: crate::type_font_preview::PreviewOwner, preview: Preview<String>, rested: Option<&str>) {
     match preview {
-        Preview::Shows(family) => crate::type_font_preview::follow(app, Some(&family), rested),
-        Preview::Ended => crate::type_font_preview::follow(app, None, None),
+        Preview::Shows(family) => crate::type_font_preview::follow_from(app, Some(owner), Some(&family), rested),
+        Preview::Ended => crate::type_font_preview::follow_from(app, Some(owner), None, None),
         _ => {
             if let Some(family) = rested {
-                crate::type_font_preview::follow(app, Some(family), Some(family));
+                crate::type_font_preview::follow_from(app, Some(owner), Some(family), Some(family));
             }
         }
     }
 }
 
-/// Opens the text colour picker for a colour well click; `None` (a mixed swatch) starts from the foreground.
+/// The colour a mixed well opens the picker at: white, the reference application's start for a target whose
+/// characters differ (#19548). The picked colour then replaces the mixed one on every targeted character.
+const MIXED_PICKER_START: [f32; 3] = [1.0, 1.0, 1.0];
+
+/// Opens the text colour picker for a colour well click; `None` (a mixed swatch) starts at [`MIXED_PICKER_START`].
 pub(crate) fn pick_color(app: &mut PhotocraftApp, rgb: Option<[f32; 3]>) {
-    let f = app.session.tools.foreground;
-    let _ = open_color_picker(app, rgb.unwrap_or([f[0], f[1], f[2]]));
+    let _ = open_color_picker(app, rgb.unwrap_or(MIXED_PICKER_START));
 }
 
 #[cfg(test)]
 #[path = "character_panel_super_sub_tests.rs"]
 mod character_panel_super_sub_tests;
+
+#[cfg(test)]
+#[path = "character_mixed_fields_tests.rs"]
+mod character_mixed_fields_tests;
