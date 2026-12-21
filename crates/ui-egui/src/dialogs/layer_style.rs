@@ -1531,6 +1531,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                             params.0.remove("fx");
                         }
                         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(id) {
+                            // A new instance starts from the row's RGB, as after the next open: the inks stay with
+                            // the effect they were typed for.
+                            params.0.retain(|key, _| !is_ink_record(key));
                             dialog.set_defaults(kind, params);
                         }
                     }

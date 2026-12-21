@@ -87,6 +87,8 @@ fn set_effect(app: &mut PhotocraftApp, id: DialogId, page: &str, value: &Value) 
             "on" => turn = Some(flag(key, v)?),
             "fx" => return Err("`fx` is the effect the dialog loaded; it is read only".into()),
             "enabled" => return Err(format!("`{field}` sets the effect's check box as `on`, not `enabled`")),
+            // The inks beside a colour row come from the Color Picker only; the row itself takes RGB.
+            _ if super::is_ink_record(key) => return Err(format!("`{field}` has no value `{key}`")),
             _ => {
                 let checked = check(&spec, &modes, &held, key, v).map_err(|refused| refused.unwrap_or_else(|| format!("`{field}` has no value `{key}`")))?;
                 params.insert(key.clone(), checked);

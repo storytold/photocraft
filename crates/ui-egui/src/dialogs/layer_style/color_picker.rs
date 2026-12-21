@@ -152,13 +152,15 @@ pub(super) fn preview_style(app: &PhotocraftApp) -> Option<LayerStyle> {
     let style = app.framework.dialogs.get_by_id::<HostedLayerStyle>(parent)?.draft().style.clone();
     let Some(Child::Picker { id, key, opening }) = child_of(app, parent) else { return Some(style) };
     let Some(current) = app.framework.dialogs.get_by_id::<ColorPickerDialog>(*id).and_then(ColorPickerDialog::current) else { return Some(style) };
-    if current.color == *opening {
+    let inks = typed_inks(app, &current);
+    let held = recorded(app, parent, key);
+    // Inks can change while the RGB they convert to stays the same.
+    if current.color == *opening && inks.is_none_or(|inks| held.is_some_and(|(held, _)| same_inks(held, inks))) {
         return Some(style);
     }
     // The preview shows the inks OK will store, not what the picker's RGB converts to.
-    let alpha = recorded(app, parent, key).map_or(1.0, |(_, alpha)| alpha);
     let mut draft = LayerStyleDraft::new(style);
-    set_inked_color(&mut draft, key, current.color, typed_inks(app, &current), alpha);
+    set_inked_color(&mut draft, key, current.color, inks, held.map_or(1.0, |(_, alpha)| alpha));
     Some(draft.style)
 }
 
