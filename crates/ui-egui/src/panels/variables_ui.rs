@@ -377,9 +377,12 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
             |ui| {
                 Row::new().show(ui, |ui, _| {
                     if TextField::new(label(tl!("Name")), Bind::bound(&mut def.name)).show(ui).value().is_some() {
-                        // Escape puts the suggestion back: that text is still untouched.
-                        def.suggested = !def.offered.is_empty() && def.name == def.offered;
+                        def.suggested = false;
                         binding_changed = true;
+                    }
+                    // Escape reports no value, it only puts the suggestion back: that text is untouched again.
+                    if !def.offered.is_empty() && def.name == def.offered {
+                        def.suggested = true;
                     }
                     if let Some(layer) = Select::new(label(tl!("Layer")), Bind::given(def.layer), &layer_entries).show(ui).value() {
                         def.layer = *layer;
