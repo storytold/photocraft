@@ -26,7 +26,7 @@ fn a_dissolved_offset_keeps_the_input_and_repeats_its_speckles_after_reopening()
     let result = pixels(smart(doc, id).unwrap().cache.as_ref().unwrap());
     let orange = [255, 128, 0, 255];
     let mut painted = 0;
-    for row in result.chunks_exact(300) {
+    for row in result.as_chunks::<300>().0 {
         assert!(row[..200].iter().all(|&p| p == orange));
         for &p in &row[200..] {
             assert!(p == orange || p == [0; 4], "partial pixel {p:?}");
@@ -40,6 +40,19 @@ fn a_dissolved_offset_keeps_the_input_and_repeats_its_speckles_after_reopening()
     let reopened = photocraft_format::load_from_bytes(&bytes).unwrap();
     let rerendered = apply_smart_filters(&placed, smart(&reopened, id).unwrap(), reopened.bounds()).unwrap();
     assert!(pixels(&rerendered) == result);
+}
+
+#[test]
+fn full_strength_dissolve_keeps_filtered_alpha_and_input_only_pixels() {
+    let mut base = Surface::new(PixelFormat::RGBA32F);
+    let mut filtered = Surface::new(PixelFormat::RGBA32F);
+    base.fill_rect(Rect::new(0, 0, 2, 1), &[0.0, 0.0, 1.0, 0.5]);
+    filtered.fill_rect(Rect::new(1, 0, 3, 1), &[1.0, 0.0, 0.0, 0.25]);
+
+    let result = blend_surfaces(&base, &filtered, BlendMode::Dissolve, 1.0);
+    assert_eq!(result.rgba(0, 0), base.rgba(0, 0));
+    assert_eq!(result.rgba(1, 0), filtered.rgba(1, 0));
+    assert_eq!(result.rgba(2, 0), filtered.rgba(2, 0));
 }
 
 #[test]

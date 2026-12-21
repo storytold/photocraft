@@ -146,11 +146,18 @@ pub(super) fn blend_surfaces(base: &Surface, top: &Surface, mode: BlendMode, opa
     let composite_coverage = mode != BlendMode::Normal && fmt.alpha && b.chunks_exact(n).zip(t.chunks_exact(n)).any(|(bp, tp)| bp.last() != tp.last());
     if mode == BlendMode::Dissolve {
         // Sample in document coordinates so the pattern doesn't follow the filter bounds.
-        // With shared coverage only the colour changes. Otherwise the filtered alpha
-        // contributes to the chance of painting a fully opaque pixel.
+        // With shared coverage only the colour changes. At partial strength, changed
+        // coverage contributes to the chance of painting a fully opaque pixel.
         let mut mixed = b;
         let positions = (area.y0..area.y1).flat_map(|y| (area.x0..area.x1).map(move |x| (x, y)));
         for ((bp, tp), (x, y)) in mixed.chunks_exact_mut(n).zip(t.chunks_exact(n)).zip(positions) {
+            if opacity >= 1.0 {
+                // Keep the filtered alpha at full strength, leaving input-only pixels alone.
+                if !composite_coverage || tp[n - 1] > 0.0 {
+                    bp.copy_from_slice(tp);
+                }
+                continue;
+            }
             let strength = if composite_coverage { opacity * tp[n - 1] } else { opacity };
             if photocraft_color::dissolve_paints(x, y, strength) {
                 bp.copy_from_slice(tp);
