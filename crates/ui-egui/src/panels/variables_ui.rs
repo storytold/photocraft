@@ -151,7 +151,8 @@ impl VariablesState {
     pub fn from_doc(doc: &photocraft_doc::Document, page: Page) -> Self {
         let v = &doc.variables;
         let (live, stale): (Vec<_>, Vec<_>) = v.defs.iter().partition(|d| doc.layer(d.layer).is_some());
-        let stale: Vec<&str> = stale.iter().map(|d| d.name.as_str()).filter(|name| !live.iter().any(|d| d.name == *name)).collect();
+        let live_names: std::collections::HashSet<&str> = live.iter().map(|d| d.name.as_str()).collect();
+        let stale: std::collections::HashSet<&str> = stale.iter().map(|d| d.name.as_str()).filter(|name| !live_names.contains(name)).collect();
         let defs = live
             .into_iter()
             .map(|d| {

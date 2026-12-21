@@ -153,3 +153,23 @@ fn define_drops_a_renamed_variable_held_for_a_missing_layer() {
     .unwrap();
     assert_eq!(names(&s), ["b"]);
 }
+
+#[test]
+fn define_drops_the_values_of_a_variable_held_for_a_missing_layer() {
+    let (mut s, a, b, hidden) = session();
+    lose(&mut s, a);
+    s.execute(
+        "image.variables.define",
+        json!({"defs": [{"name": "a", "layer": a.0, "type": "visibility"}, {"name": "b", "layer": b.0, "type": "visibility"}]}),
+    )
+    .unwrap();
+    assert!(!set_values(&s).contains(&"a".to_string()), "{:?}", set_values(&s));
+    // A later variable of the same name starts with no values from the old one.
+    s.execute(
+        "image.variables.define",
+        json!({"defs": [{"name": "b", "layer": b.0, "type": "visibility"}, {"name": "a", "layer": hidden.0, "type": "visibility"}]}),
+    )
+    .unwrap();
+    assert!(!set_values(&s).contains(&"a".to_string()), "{:?}", set_values(&s));
+    assert!(set_values(&s).contains(&"b".to_string()));
+}

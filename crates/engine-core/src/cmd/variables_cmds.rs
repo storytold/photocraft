@@ -148,9 +148,19 @@ pub(crate) fn drop_unbound(doc: &mut Document, bound: &HashSet<LayerId>) {
     if gone.is_empty() {
         return;
     }
-    let kept: HashSet<&str> = doc.variables.defs.iter().map(|d| d.name.as_str()).collect();
-    let gone: HashSet<String> = gone.into_iter().map(|d| d.name).filter(|name| !kept.contains(name.as_str())).collect();
-    for set in &mut doc.variables.data_sets {
+    drop_values_of(&mut doc.variables, gone.into_iter().map(|d| d.name).collect());
+}
+
+/// Removes from every data set the values of the variables named in `gone`, but a name a variable in `vars.defs` still
+/// has keeps its values.
+fn drop_values_of(vars: &mut Variables, mut gone: HashSet<String>) {
+    for d in &vars.defs {
+        gone.remove(&d.name);
+    }
+    if gone.is_empty() {
+        return;
+    }
+    for set in &mut vars.data_sets {
         set.values.retain(|v| !gone.contains(&v.variable));
     }
 }
@@ -178,7 +188,13 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
         }
         defs.push(VariableDef { name: name.to_string(), layer, kind });
     }
-    set_vars(s, |v| v.defs = defs)?;
+    // The values of a variable held for a deleted layer go with it, so a later variable of that name does not take
+    // them up (#26707).
+    let stale: HashSet<String> = doc.variables.defs.iter().filter(|d| doc.layer(d.layer).is_none()).map(|d| d.name.clone()).collect();
+    set_vars(s, |v| {
+        v.defs = defs;
+        drop_values_of(v, stale);
+    })?;
     list(s)
 }
 
