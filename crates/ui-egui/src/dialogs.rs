@@ -1117,6 +1117,8 @@ pub mod liquify_ui;
 pub mod live_shape_prompt;
 pub(crate) mod manage_missing_fonts;
 pub mod mask_trash_prompt;
+#[cfg(test)]
+mod match_color_source_lists_tests;
 pub(crate) mod match_font_ui;
 pub mod merge_channels_ui;
 pub(crate) mod mode_change_vibrance;

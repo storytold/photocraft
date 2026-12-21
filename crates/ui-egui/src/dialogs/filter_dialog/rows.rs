@@ -470,12 +470,20 @@ fn match_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
     let documents = app.session.documents();
     if !params.iter().any(|p| p.key == "source") {
         let mut options = vec![("-1".to_owned(), Label::from(tl!("None")))];
-        options.extend(documents.iter().enumerate().map(|(i, st)| (i.to_string(), Label::from(st.doc.name.clone()))));
+        // Only RGB documents can be a source; each keeps its engine index as its id, so leaving the others out never
+        // shifts which document `source` names.
+        options.extend(
+            documents
+                .iter()
+                .enumerate()
+                .filter(|(_, st)| st.doc.mode == photocraft_doc::ColorMode::Rgb)
+                .map(|(i, st)| (i.to_string(), Label::from(st.doc.name.clone()))),
+        );
         params.push(Param::new("source", Label::from(tl!("Source")), ParamKind::choice(options, Some("-1".into()))));
     }
-    // A layer belongs to the document that was chosen: another source returns the layer to Merged.
+    // A layer belongs to the document that was chosen: another source shows that document's active layer.
     if let Some(source) = row(params, "source") {
-        *source = source.clone().resets(["sourceLayer"]);
+        *source = source.clone().resets(["sourceLayer"]).on_change(source_active_layer);
     }
     let layers: Arc<Vec<Vec<(i64, String)>>> = Arc::new(
         documents
@@ -492,8 +500,7 @@ fn match_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
             let source = fields.text("source").map(str::to_owned);
             let listed = source.as_deref().and_then(|s| s.parse::<usize>().ok()).and_then(|i| layers.get(i));
             let shown = layer_ref(fields).filter(|id| listed.is_some_and(|l| l.iter().any(|(known, _)| known == id))).unwrap_or(-1);
-            let mut entries = vec![Entry::new(-1i64, Label::from(tl!("Merged")))];
-            entries.extend(listed.into_iter().flatten().map(|(id, layer)| Entry::new(*id, Label::from(layer.clone()))));
+            let entries = source_layer_entries(listed.map_or(&[], Vec::as_slice));
             let out = Select::new(name.clone(), Bind::given(shown), &entries).enabled(listed.is_some()).show(ui);
             match out.value().copied() {
                 Some(-1) => drop(fields.remove("sourceLayer")),
@@ -504,6 +511,27 @@ fn match_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
         })
         .enabled_when_in("source", (0..count).map(|i| i.to_string())),
     );
+}
+
+/// Match Color's Layer list: Merged, a separator, then the source's layers top to bottom (#25773).
+pub(crate) fn source_layer_entries(layers: &[(i64, String)]) -> Vec<Entry<i64>> {
+    let mut entries = vec![Entry::new(-1i64, Label::from(tl!("Merged"))), Entry::separator()];
+    entries.extend(layers.iter().map(|(id, layer)| Entry::new(*id, Label::from(layer.clone()))));
+    entries
+}
+
+/// A new Match Color source starts at that document's active layer, which `refresh_match_color_sources` lists under
+/// `__sourceActive` by document index; a document with no active layer, and None, leave Layer on Merged.
+fn source_active_layer(fields: &mut DialogFields) {
+    let index = fields.text("source").and_then(|s| s.parse::<usize>().ok());
+    let active = match (index, fields.get("__sourceActive")) {
+        (Some(i), Some(FieldValue::Json(serde_json::Value::Array(ids)))) => ids.get(i).and_then(serde_json::Value::as_i64),
+        _ => None,
+    };
+    match active {
+        Some(id) => fields.set("sourceLayer", id),
+        None => drop(fields.remove("sourceLayer")),
+    }
 }
 
 /// The source layer a form holds: the row's own choice, or the id a caller set through the row's key.

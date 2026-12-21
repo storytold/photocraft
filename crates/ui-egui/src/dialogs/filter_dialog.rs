@@ -507,7 +507,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             if documents.contains(&p.key) {
                 let mut options = vec![("-1".to_owned(), Label::from(tl!("None").to_string()))];
-                options.extend(names.iter().enumerate().map(|(i, name)| (i.to_string(), Label::from(name.clone()))));
+                // Match Color's Source offers only RGB documents (#25773); each keeps its engine index as its id.
+                let rgb_only = command == MATCH_COLOR && p.key == "source";
+                let listed = |i: usize| !rgb_only || app.session.documents().get(i).is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Rgb);
+                options.extend(names.iter().enumerate().filter(|(i, _)| listed(*i)).map(|(i, name)| (i.to_string(), Label::from(name.clone()))));
                 return Param::new(p.key, p.label, ParamKind::choice(options, Some("-1".into()))).not_remembered();
             }
             if uses_angle_dial(command, &p.key)
@@ -1691,7 +1694,10 @@ pub(crate) fn refresh_match_color_sources(session: &photocraft_engine::Session, 
         return;
     }
     let documents = session.documents();
-    let state = json!(documents.iter().map(|st| (st.doc.id.0, st.revision, &st.doc.name)).collect::<Vec<_>>());
+    // The scratch generation is read before the layers are scanned: a tile that failed to read looks empty, and the list
+    // is rebuilt once it reads again.
+    let scratch = crate::scratch_reads::generation();
+    let state = json!((scratch, documents.iter().map(|st| (st.doc.id.0, st.revision, &st.doc.name, st.active_layer.map(|l| l.0))).collect::<Vec<_>>()));
     if fields.get("__sourceState") == Some(&state) {
         return;
     }
@@ -1729,7 +1735,39 @@ pub(crate) fn refresh_match_color_sources(session: &photocraft_engine::Session, 
     fields.insert("__docs".into(), json!(names));
     fields.insert("__sourceDocuments".into(), json!(ids));
     fields.insert("__sourceLayers".into(), json!(layers));
+    // Each document's active layer, by index: choosing it as Source selects that layer (#25773).
+    // Only a layer the engine can sample on its own: a group, adjustment or filter layer renders fully transparent and
+    // makes Match Color refuse ("no opaque pixels"), so such a document starts on Merged instead.
+    let mut active: Vec<Value> =
+        documents.iter().map(|st| json!(st.active_layer.filter(|id| st.doc.layer(*id).is_some_and(|l| samples_on_its_own(&st.doc, l))).map(|l| l.0))).collect();
+    active.resize(ids.len(), Value::Null);
+    fields.insert("__sourceActive".into(), json!(active));
     fields.insert("__sourceState".into(), state);
+}
+
+/// Whether Match Color can sample `layer` alone: it has pixels of its own (not a group, adjustment or filter layer, and
+/// not an empty pixel layer), and it is shown, or is the hidden plain pixel layer the engine renders anyway (`stats_pixels`).
+fn samples_on_its_own(doc: &Document, layer: &photocraft_doc::Layer) -> bool {
+    use photocraft_doc::LayerContent;
+    match layer.content {
+        LayerContent::Group(_) | LayerContent::Adjustment(_) | LayerContent::Filter(_) => false,
+        LayerContent::Raster(ref surface) => {
+            // An empty one renders fully transparent too, and Match Color refuses it ("no opaque pixels"); so does one
+            // whose pixels lie off the canvas, which is all the sample reads, and one shown at no opacity or no fill.
+            let has_pixels = surface.rgba(0, 0)[3] > 0.0 || !surface.covered_bounds().intersect(&doc.bounds()).is_empty();
+            // Effects show at no fill, so a layer with some still has something to sample.
+            has_pixels
+                && layer.opacity > 0.0
+                && (layer.fill_opacity > 0.0 || photocraft_compose::effects::has_effects(layer))
+                && (layer.visible
+                    || (layer.mask.is_none()
+                        && layer.vector_mask.is_none()
+                        && layer.effects.items.is_empty()
+                        && doc.path_of(layer.id).is_some_and(|path| path.split_last().is_some_and(|(_, parents)| doc.shown_at(parents)))))
+        }
+        // A fill, type or shape layer shown at no opacity renders transparent too.
+        _ => layer.visible && layer.opacity > 0.0,
+    }
 }
 
 /// Assign Profile offers only the profiles the document's colour mode can take (#4951): the
