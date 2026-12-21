@@ -726,11 +726,12 @@ fn histograms_since(app: &mut PhotocraftApp, source: HistSource, space: ToneSpac
     app.perf.span("histogram", crate::gpu_canvas::now_ms() - t0);
     let masks = mask_fingerprint(&st.doc, source);
     let tiles = fingerprint_tiles(&st.doc, source);
-    // Auto must never commit settings from partial bins. A failed derived mask returns
-    // no channels. Source tiles can also fail and recover during the same count.
+    // Never cache an unreliable count. Properties can retry on the next frame, so keep
+    // partial adjustment-mask samples away from Auto. Image > Adjustments instead takes
+    // one snapshot of its target: an unrelated tile failure must not erase those bins.
     if hist.ch.is_empty() || st.doc.scratch_health().is_err() || crate::scratch_reads::generation() != scratch {
         app.tone_hist = None;
-        return Arc::default();
+        return if matches!(source, HistSource::BelowLayer(_)) { Arc::default() } else { hist };
     }
     app.tone_hist = Some(ToneHist { doc: doc_id, layer, rev, scratch, hist: hist.clone(), masks, _tiles: tiles });
     hist
@@ -1514,6 +1515,20 @@ mod tests {
         let recovered = histograms(&mut app, source, ToneSpace::Rgb);
         assert!(!Arc::ptr_eq(&failed, &recovered));
         assert!(Arc::ptr_eq(&recovered, &histograms(&mut app, source, ToneSpace::Rgb)));
+    }
+
+    #[test]
+    fn a_document_scratch_transition_keeps_the_dialogs_healthy_layer_snapshot() {
+        let s = split_doc(64, 64, 32, None);
+        let source = HistSource::Layer(s.active().unwrap().active_layer.unwrap());
+        let mut app = PhotocraftApp::new(s, crate::Services::default());
+        let scratch = crate::scratch_reads::generation();
+        crate::scratch_reads::tests::simulate_read_error_transition();
+        let snapshot = histograms_since(&mut app, source, ToneSpace::Rgb, HistScope::WholeInput, scratch);
+        assert_eq!(snapshot[0][0], 32 * 64, "the dialog keeps the painted half of its target");
+        let retry = histograms(&mut app, source, ToneSpace::Rgb);
+        assert!(!Arc::ptr_eq(&snapshot, &retry), "a later request must recount");
+        assert_eq!(retry.ch, snapshot.ch);
     }
 
     #[test]
