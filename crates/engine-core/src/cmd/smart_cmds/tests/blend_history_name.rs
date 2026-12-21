@@ -1,3 +1,4 @@
+use photocraft_geom::Rect;
 use serde_json::json;
 
 #[test]
@@ -5,7 +6,12 @@ fn blending_names_the_edited_filter_and_leaves_scripted_visibility_alone() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("edit.fill", json!({"contents": "color", "color": "#305080"})).unwrap();
+    s.edit("setup", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surface.fill_rect(Rect::new(0, 0, 32, 24), &[0.2, 0.3, 0.5, 1.0]);
+        Ok(())
+    })
+    .unwrap();
     s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     s.execute("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
     s.execute("filter.other.offset", json!({"horizontal": 4, "undefinedAreas": "transparent"})).unwrap();
