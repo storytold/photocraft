@@ -318,7 +318,8 @@ fn a_rename_and_duplicate_names_keep_the_exact_definition_selected() {
     h.run_steps(3);
     // Rename Badge to an existing name. The first row in name order is now Photo, not Title.
     h.state_mut().state.defs[1].name = "Title".into();
-    h.get_by_role_and_label(Role::Tab, "Data Sets").click();
+    // The Define page refuses to be left with a duplicate name (#26717), so the automation field switches the page.
+    h.state_mut().set_json_field(&egui::Context::default(), "page", json!("dataSets")).unwrap();
     h.run_steps(3);
     let badge = h.get_by_role_and_label(Role::ListItem, "Title, Visibility");
     assert_eq!(badge.accesskit_node().is_selected(), Some(true));

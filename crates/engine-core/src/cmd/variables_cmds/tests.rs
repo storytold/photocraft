@@ -216,7 +216,7 @@ fn csv_import_preserves_unicode_headers_names_and_text() {
             "image.variables.define",
             json!({"defs": [
                 {"name": "показать", "layer": badge.0, "type": "visibility"},
-                {"name": "заголовок café", "layer": title.0, "type": "textReplacement"},
+                {"name": "заголовок_café", "layer": title.0, "type": "textReplacement"},
             ]}),
         )
         .unwrap();
@@ -224,7 +224,7 @@ fn csv_import_preserves_unicode_headers_names_and_text() {
         std::fs::write(
             &csv,
             format!(
-                "DataSet{delimiter}показать{delimiter}заголовок café\r\nНабор 日本語{delimiter}true{delimiter}Café\r\n\"Строка \"\"été\"\"\"{delimiter}false{delimiter}\"{}\"\r\n",
+                "DataSet{delimiter}показать{delimiter}заголовок_café\r\nНабор 日本語{delimiter}true{delimiter}Café\r\n\"Строка \"\"été\"\"\"{delimiter}false{delimiter}\"{}\"\r\n",
                 text.replace('"', "\"\"")
             ),
         )
@@ -233,7 +233,7 @@ fn csv_import_preserves_unicode_headers_names_and_text() {
         assert_eq!(r["imported"], 2);
         let rows = s.execute("variables.list", json!({})).unwrap();
         assert_eq!(rows["dataSets"][0]["name"], "Набор 日本語");
-        assert_eq!(rows["dataSets"][0]["values"][1]["variable"], "заголовок café");
+        assert_eq!(rows["dataSets"][0]["values"][1]["variable"], "заголовок_café");
         assert_eq!(rows["dataSets"][1]["values"][1]["value"], text);
         s.execute("image.applyDataSet", json!({"name": "Набор 日本語"})).unwrap();
         assert_eq!(text_of(&s, title), "Café");
