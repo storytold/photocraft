@@ -1404,8 +1404,17 @@ fn turned_crop_source(old: Size, new: Size, angle: f64, target: Rect) -> Rect {
 }
 
 /// Image → Trim.
+/// Whether Trim refuses Transparent pixels in `doc`: a visible Background covers the canvas, so the reference
+/// application greys the choice and refuses it from a script (#26687).
+pub fn trim_transparent_refused(doc: &photocraft_doc::Document) -> bool {
+    doc.background().is_some_and(|background| background.visible)
+}
+
 fn trim(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
+    if p.get("basedOn").and_then(Value::as_str).unwrap_or("transparent") == "transparent" && trim_transparent_refused(&d.doc) {
+        return Err(bad("image.trim", "the parameters are not valid at this time: Transparent pixels is unavailable while a Background layer is visible"));
+    }
     let canvas = d.doc.bounds();
     let buf = flatten_whole(&d.doc, "image.trim")?;
     let bounds = |r: Rect| json!({ "x": r.x0, "y": r.y0, "width": r.width(), "height": r.height() });
@@ -2065,6 +2074,9 @@ mod canvas_size_relative_percent_tests;
 
 #[cfg(test)]
 mod canvas_size_selection_tests;
+
+#[cfg(test)]
+mod trim_background_tests;
 
 #[cfg(test)]
 #[path = "image_cmds/duplicate_history_tests.rs"]

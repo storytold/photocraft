@@ -1,0 +1,91 @@
+//! #26687: Trim based on Transparent pixels is refused while a Background layer is visible, as in the reference
+//! application: an opaque Background leaves nothing to trim, so the command changes nothing and adds no step. With
+//! the Background hidden, or none, it trims to the visible content as before.
+
+use photocraft_geom::Rect;
+use serde_json::json;
+
+use crate::Session;
+
+/// 400 x 300 px, white Background, a layer with a red 100 x 80 rectangle at (50,40) and a green 60 x 50 one at (200,150).
+fn doc() -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    for (rect, color) in [(Rect::new(50, 40, 150, 120), [1.0, 0.0, 0.0, 1.0]), (Rect::new(200, 150, 260, 200), [0.0, 1.0, 0.0, 1.0])] {
+        paint(&mut s, rect, color);
+    }
+    s
+}
+
+/// Paints `rect` of the active layer in `rgba`.
+pub(super) fn paint(s: &mut Session, rect: Rect, rgba: [f32; 4]) {
+    s.edit("Paint", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let format = surface.format();
+        let pixel = photocraft_raster::from_rgba(&format, rgba);
+        let count = usize::try_from(rect.width() * rect.height()).unwrap();
+        let pixels: Vec<_> = std::iter::repeat_n(pixel, count).flatten().collect();
+        surface.write_region(rect, &pixels);
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn size(s: &Session) -> (u32, u32) {
+    let d = &s.active().unwrap().doc;
+    (d.size.width, d.size.height)
+}
+
+fn steps(s: &Session) -> usize {
+    s.active().unwrap().history.entries().len()
+}
+
+fn background_id(s: &Session) -> u64 {
+    s.active().unwrap().doc.background().expect("a Background").id.0
+}
+
+#[test]
+fn transparent_pixels_is_refused_while_a_background_is_visible() {
+    let mut s = doc();
+    let before = steps(&s);
+    let err = s.execute("image.trim", json!({"basedOn": "transparent"})).unwrap_err().to_string();
+    assert!(err.contains("the parameters are not valid at this time"), "{err}");
+    assert_eq!(size(&s), (400, 300), "nothing trimmed");
+    assert_eq!(steps(&s), before, "no History step");
+    // The default is Transparent pixels, so an empty call is refused too.
+    assert!(s.execute("image.trim", json!({})).is_err());
+    assert_eq!(size(&s), (400, 300));
+}
+
+#[test]
+fn the_pixel_colour_choices_still_trim_with_a_background() {
+    let mut s = doc();
+    // The Background is white everywhere the rectangles are not, so the top-left colour trims to them.
+    s.execute("image.trim", json!({"basedOn": "topLeft"})).unwrap();
+    assert_eq!(size(&s), (210, 160));
+}
+
+#[test]
+fn transparent_pixels_trims_with_the_background_hidden_or_gone() {
+    let mut s = doc();
+    let id = background_id(&s);
+    s.execute("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+    s.execute("image.trim", json!({"basedOn": "transparent"})).unwrap();
+    assert_eq!(size(&s), (210, 160), "hidden Background");
+
+    let mut s = doc();
+    let id = background_id(&s);
+    s.execute("layer.delete", json!({"layer": id})).unwrap();
+    s.execute("image.trim", json!({"basedOn": "transparent"})).unwrap();
+    assert_eq!(size(&s), (210, 160), "no Background");
+}
+
+#[test]
+fn refusal_follows_the_documents_background() {
+    let mut s = doc();
+    assert!(super::trim_transparent_refused(&s.active().unwrap().doc));
+    let id = background_id(&s);
+    s.execute("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+    assert!(!super::trim_transparent_refused(&s.active().unwrap().doc));
+}

@@ -583,6 +583,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 }
                 p = rows::separate_installed(command, p);
             }
+            p = trim_based_on(app, command, p);
             // Warp Text's Style menu: an icon beside each style, in the reference's groups (#3656).
             if command == warp_text_styles::COMMAND && p.key == warp_text_styles::KEY {
                 p = warp_text_styles::style_row(p);
@@ -1290,6 +1291,13 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
         // The current model's list still decides compatibility, including removed installed profiles.
         fields.set("profile", field);
     }
+    // Trim opens on Top left pixel color where Transparent pixels is greyed, also when that was the remembered
+    // choice; the four sides keep their stored values (#26687).
+    if command == "image.trim" && trim_transparent_refused(app) {
+        let saved = MemoryStage::peek_saved::<Option<DialogFields>>(app.ctx(), &SaveKey::named(super::params::memory_scope(command)));
+        let based = saved.as_ref().and_then(|saved| saved.text("basedOn")).filter(|based| *based != "transparent").unwrap_or("topLeft");
+        fields.set("basedOn", based.to_owned());
+    }
     // Photoshop titles the Scale Effects… dialog with the longer name (#14996).
     let title = if command == SCALE_EFFECTS {
         Label::from(tl!("Scale Layer Effects"))
@@ -1319,6 +1327,19 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
         reconcile_match_color(app);
     }
     Ok(id)
+}
+
+/// Trim greys Transparent pixels while a Background layer is visible, by the engine's own rule (#26687).
+fn trim_based_on(app: &PhotocraftApp, command: &str, p: Param) -> Param {
+    if command == "image.trim" && p.key == "basedOn" && trim_transparent_refused(app) {
+        return p.disabled_options(["transparent".to_owned()]);
+    }
+    p
+}
+
+/// Whether the active document's Trim refuses Transparent pixels: a visible Background ([`photocraft_engine::image_cmds::trim_transparent_refused`]).
+fn trim_transparent_refused(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| photocraft_engine::image_cmds::trim_transparent_refused(&st.doc))
 }
 
 /// Define Brush Preset's Name row: it opens focused with its whole text selected, so typing replaces the default name
@@ -2689,6 +2710,9 @@ mod tests;
 #[cfg(test)]
 #[path = "trim_alt_reset_tests.rs"]
 mod trim_alt_reset_tests;
+#[cfg(test)]
+#[path = "trim_background_tests.rs"]
+mod trim_background_tests;
 
 #[cfg(test)]
 mod hdr_toning_reopen_tests;
