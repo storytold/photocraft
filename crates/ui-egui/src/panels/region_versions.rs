@@ -881,6 +881,7 @@ mod tests {
     /// while its version holds and would keep the zeros. The other regions do not show the swatch and hold.
     #[test]
     fn a_scratch_read_error_transition_moves_only_the_options_bar_version() {
+        let _catalog = steady_fonts();
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         app.ui.tool = Tool::PatternStamp;
         let before = (options_bar(&app), panel(&app, "layers"), panel(&app, "brushes"), status_bar(&app));
