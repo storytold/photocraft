@@ -19,7 +19,7 @@ use craft::imaging::ui::adjust::{AdjustDialogCx, ColorBalanceTone, CurvesPanel, 
 use craft::theme::Srgba;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Sampler as _, Show as _, pressed};
-use craft::ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, HeldAnswer, HeldOk, StackDialog};
+use craft::ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, HeldAnswer, HeldOk, PromptAnswer, PromptChoice, StackDialog, StandardPrompt};
 use craft::ui::patterns::form_dialogs::FormDialog;
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::Label;
@@ -212,6 +212,10 @@ pub(crate) struct DialogValue {
     /// The parameters the dialog was opened with, addressing included, and the value's conversion context.
     #[serde(skip)]
     pub(crate) cx: ValueCx,
+    /// The form enables Reset by comparing with the opening value. Custom and
+    /// named presets can have exactly the same settings as Default.
+    #[serde(skip)]
+    selective_nondefault: bool,
 }
 
 impl DialogValue {
@@ -813,6 +817,7 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
         stale: false,
         reported_clipping: Arc::new(Mutex::new(None)),
         curves_current: (kind == "curves").then(|| app.session.presets().curves_preset.clone()).flatten(),
+        selective: Default::default(),
         white_balance: None,
     }
 }
@@ -838,13 +843,20 @@ fn shared_editor(
         if setup.tone == Some(ColorBalanceTone::Midtones) {
             announce(ui.ctx(), tl!("Color Balance reset. Midtones selected.").to_string(), Politeness::Polite);
         }
+        let selective = (kind == "selectiveColor").then(|| Arc::clone(&setup.selective));
         // The editor keeps its range picker in widget memory. Give each normal opening
         // a fresh scope so it starts on Reds, but keep that scope through Alt-Reset.
         let draw = |ui: &mut egui::Ui| adjust_editors::dialog_editor(&kind, setup)(ui, &mut value.value, cx);
-        match selective_opening {
+        let ask = match selective_opening {
             Some(pass) => ui.push_id(pass, draw).inner,
             None => draw(ui),
+        };
+        if let Some(selective) = selective
+            && let Ok(presets) = selective.lock()
+        {
+            value.selective_nondefault = !presets.is_default();
         }
+        ask
     }
 }
 
@@ -873,7 +885,7 @@ fn reset_target(kind: String, gradient_map: Option<Arc<Mutex<EditorSetup>>>) -> 
         };
         let cx = value_cx(mode, isolated, params.clone());
         let value = values::from_params(&kind, &params, &cx).unwrap_or_else(|_| opened.value.clone());
-        DialogValue { value, cx: reset_context }
+        DialogValue { value, cx: reset_context, selective_nondefault: false }
     }
 }
 
@@ -900,7 +912,7 @@ fn open_hosted(
     let gray = gray_context(app, &kind, &seeded.target);
     let dynamic = app.session.prefs().interface.dynamic_color_sliders;
     let selective_opening = (remember_choices && kind == "selectiveColor").then(|| app.ctx().cumulative_pass_nr());
-    let value = DialogValue { value: seeded.value, cx: seeded.cx };
+    let value = DialogValue { value: seeded.value, cx: seeded.cx, selective_nondefault: false };
     let mut dialog = FrameworkDialog::new(
         format!("photocraft.adjust.{kind}"),
         super::filter_dialog::title_of(spec.label),
@@ -923,15 +935,28 @@ fn open_hosted(
             }
             reset
         });
-    } else if selective_opening.is_some() {
-        // Only a normal opening keeps Method on Reset. The editor owns the range picker.
-        dialog = dialog.reset_with(|live, opened| {
-            let mut reset = opened.clone();
-            if let AdjustValue::SelectiveColor { mut value } = live.value {
-                value.ranges = Default::default();
-                reset.value = AdjustValue::SelectiveColor { value };
+    } else if kind == "selectiveColor" {
+        let setup = Arc::clone(&setup);
+        let reset = reset_target(kind.clone(), None);
+        dialog = dialog.reset_with(move |current, opened| {
+            let defaults = if selective_opening.is_some() {
+                // A normal opening keeps the live Method. Other openings use the engine default.
+                let mut defaults = opened.clone();
+                if let AdjustValue::SelectiveColor { mut value } = current.value {
+                    value.ranges = Default::default();
+                    defaults.value = AdjustValue::SelectiveColor { value };
+                }
+                defaults
+            } else {
+                reset(current, opened)
+            };
+            if let AdjustValue::SelectiveColor { value } = &defaults.value
+                && let Ok(shared) = setup.lock()
+                && let Ok(mut presets) = shared.selective.lock()
+            {
+                presets.reset(*value);
             }
-            reset
+            defaults
         });
     } else {
         dialog = dialog.reset_with(reset_target(kind.clone(), (kind == "gradientMap").then(|| setup.clone())));
@@ -1114,6 +1139,10 @@ fn answer_asks(app: &mut PhotocraftApp, id: DialogId) {
                 let r = curves_preset_ask(app, id, row);
                 preset_report(app, r);
             }
+            AdjustAsk::SelectivePreset(row, selected) => {
+                let r = selective_preset_ask(app, id, row, selected);
+                preset_report(app, r);
+            }
             AdjustAsk::PickColor(request) => {
                 crate::color_picker_ui::open_for_request(app, id, request);
             }
@@ -1154,6 +1183,147 @@ fn preset_curves(app: &PhotocraftApp) -> Option<Value> {
         }
     }
     Some(params)
+}
+
+/// A child on the same stack as the adjustment, so only the prompt receives
+/// input until it closes. Its answer belongs to this dialog's result pump.
+struct DeleteSelectivePreset(StandardPrompt);
+
+impl StackDialog for DeleteSelectivePreset {
+    type Result = PromptAnswer;
+
+    fn id(&self) -> DialogId {
+        self.0.id()
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, stack: &DialogStack) -> Option<DialogResult<PromptAnswer>> {
+        StackDialog::show(&mut self.0, ui, stack)
+    }
+}
+
+fn take_selective_delete(app: &mut PhotocraftApp) {
+    let Some(DialogResult::Ok(mut answer)) = app.framework.dialogs.take::<DeleteSelectivePreset>() else { return };
+    if answer.choice != PromptChoice::Proceed {
+        return;
+    }
+    let Some((name, revision)) = answer.take_tag::<(String, craft::tracked::Revision)>() else { return };
+    let Some(open) = open_value(app) else { return };
+    let selected = open.setup.lock().is_ok_and(|setup| setup.selective.lock().is_ok_and(|presets| presets.is_selected(&name)));
+    // Even an identical replacement with the same name is a different preset.
+    let result = if selected && app.session.presets().revision() == revision {
+        app.run("selectiveColor.presets.delete", json!({"name": name}))
+    } else {
+        Err(tl!("The presets changed. Please request deletion again.").to_string())
+    };
+    preset_report(app, result);
+}
+
+fn selective_preset_ask(
+    app: &mut PhotocraftApp,
+    id: DialogId,
+    row: CurvesPresetAsk,
+    selected: Option<(String, craft::tracked::Revision)>,
+) -> Result<Value, String> {
+    use craft::host::PickRequest;
+    use photocraft_engine::presets::selective_color::EXT;
+
+    let request = match row {
+        CurvesPresetAsk::Delete => {
+            let (name, revision) = selected.ok_or("no preset selected")?;
+            let message = crate::i18n::fmt(tl!("Remove “{name}” from the preset list and keep the current settings?"), &[("name", &name)]);
+            let prompt = StandardPrompt::custom(message)
+                .instance("remove-selective-preset")
+                .title(tl!("Selective Color"))
+                .button(PromptChoice::Proceed, tl!("Yes"))
+                .button(PromptChoice::Cancel, tl!("No"))
+                .tag((name, revision));
+            app.framework.dialogs.open_child(DeleteSelectivePreset(prompt), id);
+            return Ok(Value::Null);
+        }
+        CurvesPresetAsk::Save => {
+            PickRequest::save("selectiveColor").title(tl!("Save Preset")).file_name(format!("{}.{EXT}", tl!("Untitled"))).suggested_extension(EXT)
+        }
+        CurvesPresetAsk::Load => PickRequest::open("selectiveColor").title(tl!("Load")),
+    };
+    if app.automation_input || app.session.authorize.is_some() {
+        return Err(tl!("Use Selective Color preset data for automation.").to_string());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let request = match app.services.settings.as_ref().and_then(|(store, _)| store.dir()).map(|root| root.join("Presets")) {
+        Some(dir) if dir.join("Selective Color").is_dir() => request.directory(dir.join("Selective Color")),
+        Some(dir) if dir.is_dir() => request.directory(dir),
+        _ => request,
+    };
+    let open = app.adjust_open.as_ref().filter(|open| open.id == id).ok_or("the Selective Color dialog closed")?;
+    let setup = Arc::clone(&open.setup);
+    app.ask_file(request.filter(tl!("Selective Color Settings"), &[EXT]), move |app, picked| {
+        // The picker can return after a close and reopen, even with the same dialog id.
+        if !app.adjust_open.as_ref().is_some_and(|open| open.id == id && Arc::ptr_eq(&open.setup, &setup)) {
+            return Ok(Value::Null);
+        }
+        if app.automation_input || app.session.authorize.is_some() {
+            return Err(tl!("Use Selective Color preset data for automation.").to_string());
+        }
+        let dialog = hosted(app, id).ok_or("the Selective Color dialog closed")?;
+        let result = if row == CurvesPresetAsk::Save {
+            let settings = values::to_params(&dialog.value().value, &ValueCx::default(), true);
+            save_selective_preset(app, picked, settings)?
+        } else {
+            load_selective_preset(app, id, picked)?
+        };
+        if let Some(dialog) = hosted(app, id)
+            && let AdjustValue::SelectiveColor { value } = &dialog.value().value
+            && let Some(name) = result["name"].as_str()
+            && let Ok(shared) = setup.lock()
+            && let Ok(mut presets) = shared.selective.lock()
+        {
+            presets.follow(&app.session);
+            presets.saved(name.to_owned(), *value);
+        }
+        Ok(result)
+    })
+}
+
+fn save_selective_preset(app: &mut PhotocraftApp, picked: craft::host::Picked, settings: Value) -> Result<Value, String> {
+    let path = crate::file_dialog::path_strings(&picked).into_iter().next().ok_or(crate::file_dialog::CANCELLED)?;
+    // Unlike an export-only command, the picker always adds the preset after writing.
+    if photocraft_engine::presets::selective_color::is_full(&app.session) {
+        return Err(tl!("The Selective Color preset list is full.").to_string());
+    }
+    let name = std::path::Path::new(&path).file_stem().and_then(|s| s.to_str()).ok_or("missing preset name")?;
+    let preview = app.run("selectiveColor.presets.save", json!({"name": name, "settings": settings, "record": false}))?;
+    let bytes = preview["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode).ok_or("missing preset data")?;
+    let write = app.services.write.as_mut().ok_or("no writer configured")?;
+    write(&path, &bytes)?;
+    // The dropdown stores the settings independently of the exported file.
+    let preset = app.run("selectiveColor.presets.load", json!({"data": preview["data"]}))?;
+    if app.services.write_unconfirmed {
+        app.ui.status_error = false;
+        app.ui.status = tl!("Preset added to the list. Download requested. Check your browser to confirm the file was saved.").to_string();
+    }
+    Ok(preset)
+}
+
+fn load_selective_preset(app: &mut PhotocraftApp, id: DialogId, picked: craft::host::Picked) -> Result<Value, String> {
+    use craft::host::Picked;
+    use photocraft_engine::presets::selective_color::MAX_FILE_BYTES;
+
+    let bytes = match picked {
+        Picked::Contents(files) => files.into_iter().next().ok_or(crate::file_dialog::CANCELLED)?.1,
+        #[cfg(not(target_arch = "wasm32"))]
+        Picked::Paths(paths) => {
+            let path = paths.first().ok_or(crate::file_dialog::CANCELLED)?;
+            photocraft_format::read_file_limited(path, MAX_FILE_BYTES).map_err(|e| format!("{}: {e}", path.display()))?
+        }
+        _ => return Err(tl!("Could not read the Selective Color settings.").to_string()),
+    };
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(tl!("The Selective Color preset is too large.").to_string());
+    }
+    let loaded = app.run("selectiveColor.presets.load", json!({"data": photocraft_engine::paint::tile::b64_encode(&bytes)}))?;
+    let dialog = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id).ok_or("the Selective Color dialog closed")?;
+    dialog.value_mut().value = AdjustValue::SelectiveColor { value: adjust_editors::selective_preset_value(&loaded["settings"]) };
+    Ok(loaded)
 }
 
 /// Save Preset…: ask where to write, get the preset's bytes from `curves.presets.save` without
@@ -1286,6 +1456,14 @@ fn preset_report(app: &mut PhotocraftApp, r: Result<Value, String>) {
     }
 }
 
+/// A retarget changes the channel and histogram setup, not the dialog's preset
+/// selection or a pending Delete confirmation.
+fn replace_target_setup(open: &OpenAdjust, next: EditorSetup) {
+    if let Ok(mut shared) = open.setup.lock() {
+        *shared = EditorSetup { selective: Arc::clone(&shared.selective), ..next };
+    }
+}
+
 /// Follows the target while the dialog is open: seeds the value again once an unresolved target resolves, and rebuilds
 /// what the editor reads (histograms, channels) when the layer or isolated plane changed (automation retargets it).
 fn follow_target(app: &mut PhotocraftApp, id: DialogId) {
@@ -1306,6 +1484,12 @@ fn follow_target(app: &mut PhotocraftApp, id: DialogId) {
     {
         shared.curves_current.clone_from(&app.session.presets().curves_preset);
     }
+    if open.kind == "selectiveColor"
+        && let Ok(shared) = open.setup.lock()
+        && let Ok(mut presets) = shared.selective.lock()
+    {
+        presets.follow(&app.session);
+    }
     if open.unresolved {
         if resolved.is_err() {
             return;
@@ -1314,12 +1498,10 @@ fn follow_target(app: &mut PhotocraftApp, id: DialogId) {
         let kind = open.kind.clone();
         let setup = build_setup(app, &kind, &seeded.target, seeded.mode, false);
         let Some(open) = app.adjust_open.as_mut() else { return };
-        if let Ok(mut shared) = open.setup.lock() {
-            *shared = setup;
-        }
+        replace_target_setup(open, setup);
         (open.mode, open.target, open.unresolved, open.picker_base, open.picked) = (seeded.mode, seeded.target, false, None, None);
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id) {
-            dialog.seed(DialogValue { value: seeded.value, cx: seeded.cx });
+            dialog.seed(DialogValue { value: seeded.value, cx: seeded.cx, selective_nondefault: false });
         }
         return;
     }
@@ -1330,12 +1512,12 @@ fn follow_target(app: &mut PhotocraftApp, id: DialogId) {
     let (kind, smart_mode) = (open.kind.clone(), curve_mode(app, &open.kind, &target));
     let setup = build_setup(app, &kind, &target, smart_mode, false);
     let Some(open) = app.adjust_open.as_mut() else { return };
-    if let Ok(mut shared) = open.setup.lock() {
-        *shared = setup;
-    }
+    replace_target_setup(open, setup);
     if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id) {
         let mut shown = dialog.value().clone();
         shown.cx = value_cx(smart_mode, target.channel.clone(), shown.cx.base.clone());
+        // The shared preset selection survives the retarget and is read again on the next pass.
+        shown.selective_nondefault = false;
         dialog.seed(shown);
     }
     (open.mode, open.target, open.picker_base, open.picked) = (smart_mode, target, None, None);
@@ -1407,6 +1589,7 @@ fn answer_held(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) {
 /// host's Cancel into the Actions step abandoned. A Cancel that arrives while the dialog is still open is the one an
 /// opening of the same kind replaced: that step ended when the new dialog opened.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    take_selective_delete(app);
     if let Some(id) = app.adjust_open.as_ref().map(|open| open.id)
         && hosted(app, id).is_some()
     {

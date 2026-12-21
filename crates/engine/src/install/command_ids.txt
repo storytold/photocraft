@@ -1107,3 +1107,7 @@ curves.presets.list
 curves.presets.save
 curves.presets.load
 curves.presets.delete
+selectiveColor.presets.list
+selectiveColor.presets.save
+selectiveColor.presets.load
+selectiveColor.presets.delete
