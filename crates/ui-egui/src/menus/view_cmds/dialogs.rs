@@ -802,50 +802,67 @@ fn image_processor_section(number: &'static str, title: impl Into<Label>) -> Par
     .on_set(|_, _, _| Err("Section headings are read-only".into()))
 }
 
+/// Buttons join a surrounding radio group's arrow navigation. Keep the picker beside the
+/// group in its own column, aligned with the last radio, so Tab can reach it independently.
+fn image_processor_folder_picker(ui: &mut egui::Ui, fields: &DialogFields, folder: bool) {
+    use craft::ui::contract::Sizing;
+    use craft::ui::display::Elide;
+    use craft::ui::layout_components::Row;
+
+    Stack::new()
+        .fill()
+        .footer(|ui, _| {
+            Row::new().fill_width().show(ui, |ui, _| {
+                if clicked(&Button::new(tl!("Select Folder…")).enabled(folder).tooltip(tl!("Select the images to process")).show(ui)) {
+                    image_processor_ui::request_source_folder(ui.ctx());
+                }
+                let path = fields
+                    .text("input")
+                    .filter(|s| !s.is_empty())
+                    .map_or_else(|| Label::from(tl!("No images have been selected")), |path| Label::from(path.to_owned()));
+                Text::new(path).enabled(folder).elide(Elide::Middle).sizing(Sizing::FillWidth).show(ui);
+            });
+        })
+        .show(ui, |_, _| {});
+}
+
 /// Keep the radios in one keyboard group even with the subfolder check between them.
 fn image_processor_source(subfolders: Label) -> Param {
     use craft::ui::choice::{Radio, RadioGroup};
-    use craft::ui::contract::Sizing;
-    use craft::ui::display::Elide;
     use craft::ui::layout_components::Row;
 
     Param::custom("source", Label::Empty, move |ui, fields, cx| {
         let current = fields.text("source").unwrap_or("folder").to_owned();
         let folder = current == "folder";
         let has_open = image_processor_ui::has_open_documents(ui.ctx());
-        let group = RadioGroup::new(tl!("Image source"), Bind::given(current.clone())).show(ui, |ui, _| {
-            Stack::new().show(ui, |ui, _| {
-                Radio::new("open".to_owned()).label(tl!("Use Open Images")).enabled(has_open).show(ui);
-                let check = Checkbox::new(Bind::given(fields.bool("includeSubfolders").unwrap_or(false)))
-                    .label(subfolders.clone())
-                    .enabled(folder)
-                    .tooltip(tl!("Process all the folders within the source folder"));
-                let check = if let Some(key) = cx.part_key("includeSubfolders") { check.automation_key(key) } else { check };
-                let shown = check.show(ui);
-                cx.gesture(&shown.events);
-                if let Some(&on) = shown.value() {
-                    fields.set("includeSubfolders", on);
-                }
-                Row::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
-                    Radio::new("folder".to_owned()).label(tl!("Use a folder")).show(ui);
-                    if clicked(&Button::new(tl!("Select Folder…")).enabled(folder).tooltip(tl!("Select the images to process")).show(ui)) {
-                        image_processor_ui::request_source_folder(ui.ctx());
+        Stack::new()
+            .fill_width()
+            .show(ui, |ui, _| {
+                Row::new().fill_width().show(ui, |ui, _| {
+                    let group = RadioGroup::new(tl!("Image source"), Bind::given(current.clone())).show(ui, |ui, _| {
+                        Radio::new("open".to_owned()).label(tl!("Use Open Images")).enabled(has_open).show(ui);
+                        let check = Checkbox::new(Bind::given(fields.bool("includeSubfolders").unwrap_or(false)))
+                            .label(subfolders.clone())
+                            .enabled(folder)
+                            .tooltip(tl!("Process all the folders within the source folder"));
+                        let check = if let Some(key) = cx.part_key("includeSubfolders") { check.automation_key(key) } else { check };
+                        let shown = check.show(ui);
+                        cx.gesture(&shown.events);
+                        if let Some(&on) = shown.value() {
+                            fields.set("includeSubfolders", on);
+                        }
+                        Radio::new("folder".to_owned()).label(tl!("Use a folder")).show(ui);
+                    });
+                    if let Some(picked) = group.output.value() {
+                        fields.set("source", FieldValue::Text(picked.clone()));
                     }
-                    let path = fields
-                        .text("input")
-                        .filter(|s| !s.is_empty())
-                        .map_or_else(|| Label::from(tl!("No images have been selected")), |path| Label::from(path.to_owned()));
-                    Text::new(path).enabled(folder).elide(Elide::Middle).sizing(Sizing::FillWidth).show(ui);
+                    image_processor_folder_picker(ui, fields, folder);
                 });
                 if current == "current" {
                     Text::new(tl!("Using the current document from loaded settings.")).show(ui);
                 }
-            });
-        });
-        if let Some(picked) = group.output.value() {
-            fields.set("source", FieldValue::Text(picked.clone()));
-        }
-        group.output.response.clone()
+            })
+            .output
     })
     .full_width()
     .opens_with("folder")

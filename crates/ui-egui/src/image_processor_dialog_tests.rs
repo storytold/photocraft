@@ -94,6 +94,31 @@ fn the_first_form_uses_a_folder_and_four_numbered_native_sections() -> Result<()
 }
 
 #[test]
+fn arrows_stay_on_source_radios_and_tab_reaches_the_folder_picker() -> Result<(), String> {
+    use egui::Key;
+
+    let (mut h, _, files) = harness(true)?;
+    h.get_by_role_and_label(Role::RadioButton, "Use a folder").focus();
+    h.run_steps(3);
+    for (key, role, label) in [
+        (Key::ArrowUp, Role::RadioButton, "Use Open Images"),
+        (Key::ArrowDown, Role::RadioButton, "Use a folder"),
+        (Key::ArrowDown, Role::RadioButton, "Use a folder"),
+        (Key::Tab, Role::CheckBox, "Include All sub-folders"),
+        (Key::Tab, Role::Button, "Select Folder…"),
+    ] {
+        h.key_press(key);
+        h.run_steps(3);
+        assert!(h.get_by_role_and_label(role, label).is_focused(), "{key:?} should focus {label}");
+    }
+    assert!(checked(&h, "Use a folder"));
+    h.key_press(Key::Space);
+    h.run_steps(4);
+    assert_eq!(files.requests().pop().ok_or("missing keyboard folder request")?.kind, PickKind::Folder);
+    Ok(())
+}
+
+#[test]
 fn the_source_controls_explain_the_folder_and_subfolder_choices_on_hover() -> Result<(), String> {
     let (mut h, _, _) = harness(true)?;
     for (role, label, help) in [
