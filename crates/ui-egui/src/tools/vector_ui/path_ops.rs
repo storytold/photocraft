@@ -472,8 +472,9 @@ pub(crate) fn free_transform_selection_unchanged(app: &PhotocraftApp, params: &V
     if params.get("subpaths").is_none() && params.get("anchors").is_none() {
         return true;
     }
-    // The path the commit edits is the one the params name, whichever path Path Selection targets now.
-    let Some(now) = path_named_by(app, params).or_else(|| target_path(app).map(|(_, path)| path)) else { return false };
+    // The path the commit edits is the one the params name, whichever path Path Selection targets now; one that is
+    // gone means the selection did not survive.
+    let Some(now) = path_named_by(app, params) else { return false };
     let subpaths = |path: &Path| free_transform_point_anchors(params, path).map(|a| a.into_iter().map(|[s, _]| s).collect::<std::collections::BTreeSet<_>>());
     let (Some(then), Some(current)) = (subpaths(captured), subpaths(&now)) else { return false };
     then == current && then.iter().all(|&s| captured.subpaths.get(s) == now.subpaths.get(s))

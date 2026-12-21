@@ -88,6 +88,19 @@ fn committing_scales_the_selected_subpath_and_leaves_the_others() {
     assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Transform Path"));
 }
 
+/// The transformed component stays selected after Enter, so a second Free Transform frames it alone, not the whole path.
+#[test]
+fn a_second_free_transform_frames_only_the_transformed_subpath() {
+    let mut app = square_selected();
+    open_box(&mut app);
+    scale_box(&mut app, 0.5);
+    crate::transform_tool::commit(&mut app);
+    assert!(app.ui.transform.is_none(), "the box closed: {}", app.ui.status);
+    assert!(crate::path_components::selected(&app).is_some(), "the square is still selected");
+    open_box(&mut app);
+    assert_eq!(box_rect(&app), [150.0, 350.0, 250.0, 450.0], "the second box frames the square alone");
+}
+
 #[test]
 fn with_no_component_selected_the_whole_path_transforms() {
     let mut app = app();
