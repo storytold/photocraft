@@ -21,6 +21,14 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
 
+fn trim_enabled(s: &Session) -> std::result::Result<(), String> {
+    let active = s.active().ok_or("no document open")?;
+    if active.doc.mode == ColorMode::Bitmap {
+        return Err("not available in Bitmap mode".into());
+    }
+    Ok(())
+}
+
 /// 16 and 32 Bits/Channel: the reference application greys both for an Indexed Color document.
 fn bit_depth_enabled(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
@@ -1400,6 +1408,11 @@ fn trim(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let canvas = d.doc.bounds();
     let buf = flatten_whole(&d.doc, "image.trim")?;
+    let bounds = |r: Rect| json!({ "x": r.x0, "y": r.y0, "width": r.width(), "height": r.height() });
+    let [left, top, right, bottom] = ["left", "top", "right", "bottom"].map(|k| p.get(k).and_then(Value::as_bool).unwrap_or(true));
+    if !(left || top || right || bottom) {
+        return Ok(bounds(canvas));
+    }
     let based = p.get("basedOn").and_then(Value::as_str).unwrap_or("transparent");
     let w = canvas.width() as usize;
     let reference = match based {
@@ -1424,20 +1437,20 @@ fn trim(s: &mut Session, p: &Value) -> Result<Value> {
             b = if b.is_empty() { Rect::new(x, y, x + 1, y + 1) } else { b.union(&Rect::new(x, y, x + 1, y + 1)) };
         }
     }
+    // No qualifying pixels is a no-op. Detected content spanning the canvas still records Trim.
     if b.is_empty() {
-        return Err(EngineError::Other("nothing to trim to".into()));
+        return Ok(bounds(canvas));
     }
-    let side = |k: &str| p.get(k).and_then(Value::as_bool).unwrap_or(true);
     let r = Rect::new(
-        if side("left") { b.x0 } else { canvas.x0 },
-        if side("top") { b.y0 } else { canvas.y0 },
-        if side("right") { b.x1 } else { canvas.x1 },
-        if side("bottom") { b.y1 } else { canvas.y1 },
+        if left { b.x0 } else { canvas.x0 },
+        if top { b.y0 } else { canvas.y0 },
+        if right { b.x1 } else { canvas.x1 },
+        if bottom { b.y1 } else { canvas.y1 },
     );
     s.set_sampler_map(photocraft_geom::Affine::translate(-f64::from(r.x0), -f64::from(r.y0)));
     let extension = s.tools.background;
     s.edit("Trim", |doc, _| crop_doc(doc, "image.trim", r, true, extension))?;
-    Ok(json!({ "x": r.x0, "y": r.y0, "width": r.width(), "height": r.height() }))
+    Ok(bounds(r))
 }
 
 /// Image → Mode → colour model, through the CMS (see [`crate::color_cmds::convert_mode`]).
@@ -1854,7 +1867,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Trim…",
             ["Image"],
             r##"{"basedOn":"transparent|topLeft|bottomRight"="transparent","top":bool=true,"bottom":bool=true,"left":bool=true,"right":bool=true}"##,
-            has_doc,
+            trim_enabled,
             trim
         ),
         spec!(
@@ -1936,6 +1949,10 @@ mod image_size_drops_selection_tests;
 mod canvas_size_noop_history_tests;
 
 #[cfg(test)]
+#[path = "image_cmds/trim_noop_tests.rs"]
+mod trim_noop_tests;
+
+#[cfg(test)]
 mod canvas_size_gray_tests;
 
 #[cfg(test)]
@@ -1965,3 +1982,6 @@ mod crop_imported_shape_cache_tests;
 #[cfg(test)]
 #[path = "image_size_layer_edge_tests.rs"]
 mod image_size_layer_edge_tests;
+
+#[cfg(test)]
+mod trim_bitmap_tests;

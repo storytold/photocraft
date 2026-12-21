@@ -185,6 +185,12 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     {
         return Some(r);
     }
+    // Shadows/Highlights refuses some modes, a hidden pixel layer and several layers (#26564).
+    if id == crate::adjust_cmds::SHADOWS_HIGHLIGHTS_ID
+        && let Some(r) = crate::adjust_cmds::shadows_highlights_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     // Brightness/Contrast refuses a hidden pixel layer, judged on the call's own params so that a
     // channel target or a `"layer"` they name counts, not only the active layer (#14359).
     if id == crate::adjust_cmds::BRIGHTNESS_CONTRAST_ID

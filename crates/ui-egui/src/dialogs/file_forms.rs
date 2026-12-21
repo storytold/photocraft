@@ -286,11 +286,13 @@ pub(crate) fn droplet_path_request(key: Option<&str>, action: Option<&str>) -> O
 
 /// File › Scripts › Script Events Manager.
 pub(crate) fn open_script_events(app: &mut PhotocraftApp) -> DialogId {
+    use photocraft_engine::automate_cmds::EVENTS;
+
     let enabled = app.session.prefs().script_events.enabled;
-    let events: Vec<&str> = photocraft_engine::automate_cmds::EVENTS.iter().map(|e| e.0).collect();
+    let events = EVENTS.iter().map(|(id, label)| ((*id).to_owned(), Label::from(tl!(label)))).collect();
     let rows = vec![
         Param::new("enabled", tl!("Enabled"), ParamKind::bool(enabled)),
-        Param::new("event", tl!("Event"), ParamKind::choice(ids(&events), Some("openDocument".into()))),
+        Param::new("event", tl!("Event"), ParamKind::choice(events, Some(EVENTS[0].0.into()))).not_remembered(),
         Param::new("script", tl!("Script"), ParamKind::text("")),
         Param::new("name", tl!("Name"), ParamKind::text("")),
     ];
@@ -437,6 +439,9 @@ mod paths_export_save_dialog_tests;
 #[cfg(test)]
 #[path = "droplet_output_choose_tests.rs"]
 mod droplet_output_choose_tests;
+#[cfg(test)]
+#[path = "script_events_event_list_tests.rs"]
+mod script_events_event_list_tests;
 
 #[cfg(test)]
 mod tests;

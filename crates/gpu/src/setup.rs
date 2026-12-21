@@ -405,8 +405,9 @@ impl Compositor {
     /// Half-float accumulation keeps Color Burn, Color Dodge, Vivid Light and Hard Mix with
     /// Transparency Shapes Layer off on the CPU: below full Fill their formulas divide by a quantity
     /// the content's alpha is part of (`plan::fill_divides`), so the precision the slots lose shows.
-    /// A layer with effects takes its alpha through the effect passes instead, which this does not
-    /// refuse.
+    /// A layer with effects is refused the same way when its premerge pass carries that flag (an
+    /// enabled effect with Transparency Shapes Layer off and Blend Interior Effects as Group off),
+    /// because the premerge feeds the content's relative alpha through the same Fill formula.
     ///
     /// It also keeps Darker Color and Lighter Color on 8-bit RGB documents on the CPU: they compare
     /// luminosities rounded to a whole level (`level_lum`), and a backdrop read back from half

@@ -509,6 +509,8 @@ mod gradient_map_grayscale_tests;
 #[cfg(test)]
 mod levels_degenerate_input_tests;
 #[cfg(test)]
+mod threshold_luminance_ties_tests;
+#[cfg(test)]
 mod tone_tests;
 
 #[cfg(test)]
