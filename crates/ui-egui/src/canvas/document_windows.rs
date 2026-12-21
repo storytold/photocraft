@@ -831,9 +831,10 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 // An animated zoom draws the eases between the old zoom and the asked one: the window fits the
                 // camera the canvas comes to rest at, not the first eased frame.
                 let settled = settled(drawn.zoom, ui.ctx().pixels_per_point(), after.zoom);
-                // A Bird's Eye View on this canvas shows Fit for a moment: that zoom is not the user's, so it neither
-                // wraps the window nor becomes the zoom the window last drew; the zoom it returns to is `seen` again.
-                let overview = super::tools::birds_eye_view_on(app, host).is_some();
+                // A Bird's Eye View on this canvas shows Fit for a moment, also after another tool's letter took its
+                // gesture over: that zoom is not the user's, so it neither wraps the window nor becomes the zoom the
+                // window last drew while the gesture runs; the zoom it returns to is `seen` again.
+                let overview = super::tools::overview_held_on(app, host);
                 if settled && !overview && wants_wrap(preference, wrap_baseline(seen, refit), &start, &after) {
                     DocumentWindow::wrap_in(cx, canvas, wrapped_canvas(&drawn, doc_size, canvas));
                 }

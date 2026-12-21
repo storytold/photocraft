@@ -33,7 +33,7 @@ pub(crate) fn uses_default(app: &PhotocraftApp, tool: Tool) -> bool {
 /// The letter that picks `tool` through the tool keys (group memory, Shift cycling, spring-loading): its
 /// default while unchanged, or a single letter the user gave it and another tool as well, either assigned or
 /// as the default of a tool of its group (#14208). A key only `tool` has stays an ordinary shortcut that
-/// selects just that tool (#4086).
+/// selects just that tool (#4086); only the Hand's own key also records its hold (`shortcut_dispatch::run_fired`).
 pub(crate) fn letter(app: &PhotocraftApp, tool: Tool) -> Option<char> {
     if uses_default(app, tool) {
         return (tool.key() != '\0').then_some(tool.key());

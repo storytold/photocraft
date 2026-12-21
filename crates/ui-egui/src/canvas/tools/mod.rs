@@ -162,11 +162,28 @@ impl Default for CanvasTools {
 /// another tool takes over the gesture (a tool letter pressed mid-drag), so it counts only for a gesture the Hand's own
 /// press began, and while the Hand family is the tool running it.
 fn running_overview(app: &PhotocraftApp) -> Option<(u64, CanvasHost, craft::ui::canvas::BirdsEyeView)> {
+    if family(app.ui.tool) != Family::Hand {
+        return None;
+    }
+    held_overview(app)
+}
+
+/// The overview the Hand's own press began on a gesture still running, whichever tool is selected now: another
+/// tool's letter pressed mid-drag takes the gesture over (`running_overview` ends), but the canvas keeps drawing
+/// the overview's Fit until that gesture ends.
+fn held_overview(app: &PhotocraftApp) -> Option<(u64, CanvasHost, craft::ui::canvas::BirdsEyeView)> {
     let (doc, host) = app.canvas_tools.gesture_on?;
-    if !app.canvas_tools.overview_gesture || family(app.ui.tool) != Family::Hand {
+    if !app.canvas_tools.overview_gesture {
         return None;
     }
     Some((doc, host, app.canvas_tools.hand.birds_eye_view()?))
+}
+
+/// Whether the canvas `host` still draws an overview's Fit as the temporary zoom of the gesture it owns, also after
+/// another tool took the gesture over ([`birds_eye_view_on`] reports none then).
+pub(crate) fn overview_held_on(app: &PhotocraftApp, host: CanvasHost) -> bool {
+    let Some(id) = app.session.documents().get(host.idx).map(|state| state.doc.id.0) else { return false };
+    held_overview(app).is_some_and(|(started, owner, _)| started == id && owner == host)
 }
 
 /// The live overview of document `idx`, whichever of its canvases owns the gesture.

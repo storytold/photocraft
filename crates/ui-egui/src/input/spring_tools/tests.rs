@@ -390,3 +390,35 @@ fn birds_eye_floating_status_keeps_raw_zoom_for_only_the_gesture_host() {
     assert_eq!(floating_status_zoom(h.state(), host, 0.875), 0.875, "after release the status follows the shown view");
     assert!(!h.state().session.active().unwrap().history.can_undo());
 }
+
+#[test]
+fn a_key_only_the_hand_has_records_its_hold_for_the_overview_and_other_unique_keys_stand() {
+    for start in [Tool::Brush, Tool::Hand] {
+        let mut h = harness_sized(start, 3000, 2000);
+        h.state_mut().session.prefs.edit(|p| {
+            p.shortcuts.insert(crate::tool_shortcuts::id(Tool::Hand), "J".into());
+            p.shortcuts.insert(crate::tool_shortcuts::id(Tool::Eraser), "K".into());
+        });
+        h.run_steps(2);
+        assert_eq!(crate::tool_shortcuts::letter(h.state(), Tool::Hand), None, "no other tool shares the Hand's key");
+        let at = screen(&mut h, 1500.0, 1000.0);
+        down(&mut h, Key::J);
+        assert_eq!(h.state().ui.tool, Tool::Hand);
+        assert!(h.state().ui.spring.is_some(), "the Hand's own key records the hold, from {start:?}");
+        button(&mut h, at, true, Modifiers::NONE);
+        h.run_steps(2);
+        assert!(crate::canvas::tools::birds_eye_view(h.state(), 0).is_some(), "J then mouse enters the overview from {start:?}");
+        up(&mut h, Key::J);
+        button(&mut h, at, false, Modifiers::NONE);
+        h.run_steps(3);
+        assert!(crate::canvas::tools::birds_eye_view(h.state(), 0).is_none());
+        assert_eq!(h.state().ui.tool, start, "the previous tool returns after the mouse");
+        assert_eq!(h.state().ui.spring, None);
+    }
+    let mut h = harness(Tool::Brush);
+    h.state_mut().session.prefs.edit(|p| p.shortcuts.insert(crate::tool_shortcuts::id(Tool::Eraser), "K".into()));
+    h.run_steps(2);
+    down(&mut h, Key::K);
+    assert_eq!(h.state().ui.tool, Tool::Eraser);
+    assert_eq!(h.state().ui.spring, None, "another tool's own key still selects it for good");
+}

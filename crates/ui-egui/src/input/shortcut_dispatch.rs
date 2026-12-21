@@ -875,6 +875,18 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
                         pick_tool(app, letter, step, true, f.time);
                         crate::spring_tools::held_by(app, id, letter);
                     }
+                    // The Hand's own key is no ordinary shortcut in one respect: its hold is recorded, because the
+                    // canvas needs the key-before-mouse order for Bird's Eye View. Any other tool's own key stands.
+                    None if tool == Tool::Hand && f.source == FireSource::Key && !crate::spring_tools::is_held(app) => {
+                        let (before, choose_object) = (app.ui.tool, app.ui.tool_options.adjustment_brush_choose_object);
+                        crate::tool_memory::select(app, tool);
+                        crate::spring_tools::pressed(app, Tool::Hand.key(), before, true, f.time);
+                        if app.ui.spring.is_some() {
+                            // A held letter that springs back is no switch that stands (`tool_memory::switch_stands`).
+                            app.ui.tool_options.adjustment_brush_choose_object = choose_object;
+                        }
+                        crate::spring_tools::held_by(app, id, Tool::Hand.key());
+                    }
                     None => crate::tool_memory::select(app, tool),
                 },
                 FirePhase::Release => crate::spring_tools::command_released(app, id, crate::tool_shortcuts::letter(app, tool).unwrap_or(tool.key()), f.time),
