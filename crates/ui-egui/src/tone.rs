@@ -217,7 +217,10 @@ pub fn compute_histograms_at(doc: &Document, source: HistSource, space: ToneSpac
         HistSource::BelowLayer(_) | HistSource::Layer(_) | HistSource::UpTo(_) => {
             // Luminosity rides along as one more histogram after the space's channels.
             h.push([0; 256]);
-            level = composite_bins(doc, source, space, scope, max_level, &mut h, &mut pixels);
+            let Some(counted) = composite_bins(doc, source, space, scope, max_level, &mut h, &mut pixels) else {
+                return Histograms::default();
+            };
+            level = counted;
             if let Some(l) = h.pop() {
                 lum = l;
             }
@@ -264,7 +267,15 @@ fn proxy_factor(doc: &Document, level: u32) -> u32 {
 /// composited in bands and counted exactly, which costs what the thumbnail did (it reduced the
 /// same full composite). Larger ones count a nearest-neighbour proxy composite of about the old
 /// thumbnail's work: it only holds values the layers have.
-fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: HistScope, max_level: u32, h: &mut [[u32; 256]], pixels: &mut u64) -> u32 {
+fn composite_bins(
+    doc: &Document,
+    source: HistSource,
+    space: ToneSpace,
+    scope: HistScope,
+    max_level: u32,
+    h: &mut [[u32; 256]],
+    pixels: &mut u64,
+) -> Option<u32> {
     let mut d = doc.clone();
     match source {
         HistSource::BelowLayer(hide) => {
@@ -307,21 +318,27 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
         _ => d.bounds(),
     };
     if region.is_empty() {
-        return level;
+        return Some(level);
     }
     // On the proxy every mask is reduced the way its pixels are, so band and mask agree: the
     // combined and pixel masks with the proxy's own nearest-neighbour sampling, and the vector
     // mask (which the proxy leaves as it is) read at exactly the document pixels the proxy sampled.
     // A pixel mask that reveals everything is skipped, unless an enabled vector mask multiplies it.
-    let combined = below
-        .filter(|l| photocraft_compose::masks::has_feather(l))
-        .and_then(|l| photocraft_compose::masks::combined_mask(l, doc.bounds()))
-        .map(|s| if k > 1 { photocraft_compose::proxy::downsample(&s, k) } else { s });
+    let combined = below.filter(|l| photocraft_compose::masks::has_feather(l)).and_then(|l| photocraft_compose::masks::combined_mask(l, doc.bounds()));
+    // The cached feathered mask is outside the document. Check it before a proxy can
+    // copy unreadable tiles as ordinary zeros, even if the failure predates this count.
+    if let Some(mask) = &combined {
+        mask.scratch_health().ok()?;
+    }
+    let combined = combined.map(|s| if k > 1 { photocraft_compose::proxy::downsample(&s, k) } else { s });
     let min = reveal_min(doc.depth);
     let dissolve = below.filter(|l| l.blend == BlendMode::Dissolve).map(|l| l.opacity * l.fill_opacity);
-    let normal_quantum = below
-        .filter(|l| l.blend == BlendMode::Normal && matches!(doc.pixel_format().mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Grayscale))
-        .and_then(|_| photocraft_compose::adjustment_quantum(doc.depth));
+    let boundary = below
+        .filter(|l| {
+            matches!(l.blend, BlendMode::Normal | BlendMode::Multiply)
+                && matches!(doc.pixel_format().mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Grayscale)
+        })
+        .and_then(|l| photocraft_compose::adjustment_quantum(doc.depth).map(|q| (l.blend, q)));
     let pixel = match (source, &combined) {
         (HistSource::BelowLayer(id), None) => d
             .layer(id)
@@ -373,7 +390,7 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
                     let y = (band.rect.y0 + (i / w) as i32).saturating_mul(k as i32);
                     photocraft_compose::adjustment_dissolves(opacity * value, x, y)
                 } else {
-                    reveals(value, min) || (value >= FEATHER_RESIDUE && normal_quantum.is_some_and(|q| could_cross_sample_step(&band.px[i], value, q)))
+                    reveals(value, min) || (value >= FEATHER_RESIDUE && boundary.is_some_and(|(mode, q)| could_cross_sample_step(&band.px[i], value, mode, q)))
                 }
             };
             if let Some(pass) = &mut sel_pass {
@@ -418,7 +435,7 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
         }
         Ok(())
     });
-    level
+    Some(level)
 }
 
 /// The vector mask's values for the proxy pixels in `rect`: each is the value at the document
@@ -454,15 +471,14 @@ fn reveal_min(depth: photocraft_doc::SampleType) -> f32 {
     photocraft_compose::adjustment_quantum(depth).map_or(FEATHER_RESIDUE, |q| 0.5 / q)
 }
 
-/// A faint Normal blend can cross a sample boundary when the backdrop is fractional. Measure the
-/// range of possible output instead of depending on the adjustment's current settings.
-/// Other continuous blends use the half-step cutoff alone. This can miss a faint Multiply
-/// crossing a rounding boundary, but its actual reach depends on the adjusted pixel, which
-/// an input histogram does not compute.
-fn could_cross_sample_step(px: &[f32; 4], coverage: f32, quantum: f32) -> bool {
-    px[..3].iter().any(|value| {
+/// A faint blend can cross a sample boundary on a fractional backdrop. For normalized
+/// input, Normal can blend toward any value in [0, 1], Multiply only toward [0, backdrop].
+/// Count possible crossings without making the input depend on the adjustment settings.
+fn could_cross_sample_step(px: &[f32; 4], coverage: f32, mode: BlendMode, quantum: f32) -> bool {
+    px[..3].iter().any(|&value| {
         let low = value * (1.0 - coverage);
-        ((low + coverage) * quantum + 0.5).floor() != (low * quantum + 0.5).floor()
+        let high = if mode == BlendMode::Multiply { value } else { low + coverage };
+        (high * quantum + 0.5).floor() != (low * quantum + 0.5).floor()
     })
 }
 
@@ -649,7 +665,7 @@ fn mask_fingerprint(doc: &Document, source: HistSource) -> u64 {
             let key = photocraft_compose::masks::mask_key(l, doc.bounds());
             let mut h = std::collections::hash_map::DefaultHasher::new();
             let opacity = (l.blend == BlendMode::Dissolve).then(|| (l.opacity * l.fill_opacity).to_bits());
-            (key, l.blend == BlendMode::Normal, opacity).hash(&mut h);
+            (key, l.blend == BlendMode::Normal, l.blend == BlendMode::Multiply, opacity).hash(&mut h);
             h.finish()
         }
         // The plane is counted over the canvas, so the canvas is part of what was counted.
@@ -681,9 +697,12 @@ pub fn histograms(app: &mut PhotocraftApp, source: HistSource, space: ToneSpace)
 /// Selection changes keep the pixels (#125), so a masked histogram must also match the
 /// current selection before it can be reused across revisions.
 pub(crate) fn histograms_with_scope(app: &mut PhotocraftApp, source: HistSource, space: ToneSpace, scope: HistScope) -> Arc<Histograms> {
-    let Some(st) = app.session.active() else { return Arc::new(Histograms::default()) };
+    histograms_since(app, source, space, scope, crate::scratch_reads::generation())
+}
+
+fn histograms_since(app: &mut PhotocraftApp, source: HistSource, space: ToneSpace, scope: HistScope, scratch: u64) -> Arc<Histograms> {
+    let Some(st) = app.session.active() else { return Arc::default() };
     let (doc_id, rev) = (st.doc.id, st.revision);
-    let scratch = crate::scratch_reads::generation();
     let sel = if scope == HistScope::Selection { selection_key(&st.doc) } else { 0 };
     let want = tag(source, space, scope, sel);
     let layer = match source {
@@ -707,17 +726,13 @@ pub(crate) fn histograms_with_scope(app: &mut PhotocraftApp, source: HistSource,
     app.perf.span("histogram", crate::gpu_canvas::now_ms() - t0);
     let masks = mask_fingerprint(&st.doc, source);
     let tiles = fingerprint_tiles(&st.doc, source);
-    // Scratch reads can yield placeholder zeros and recover without a document revision.
-    // Reject both an already unreadable input and a transition during the count.
-    app.tone_hist = (st.doc.scratch_health().is_ok() && crate::scratch_reads::generation() == scratch).then(|| ToneHist {
-        doc: doc_id,
-        layer,
-        rev,
-        scratch,
-        hist: hist.clone(),
-        masks,
-        _tiles: tiles,
-    });
+    // Auto must never commit settings from partial bins. A failed derived mask returns
+    // no channels. Source tiles can also fail and recover during the same count.
+    if hist.ch.is_empty() || st.doc.scratch_health().is_err() || crate::scratch_reads::generation() != scratch {
+        app.tone_hist = None;
+        return Arc::default();
+    }
+    app.tone_hist = Some(ToneHist { doc: doc_id, layer, rev, scratch, hist: hist.clone(), masks, _tiles: tiles });
     hist
 }
 
@@ -1499,6 +1514,42 @@ mod tests {
         let recovered = histograms(&mut app, source, ToneSpace::Rgb);
         assert!(!Arc::ptr_eq(&failed, &recovered));
         assert!(Arc::ptr_eq(&recovered, &histograms(&mut app, source, ToneSpace::Rgb)));
+    }
+
+    #[test]
+    fn a_scratch_transition_during_a_count_leaves_auto_no_samples_until_retry() {
+        let (s, id) = masked_adjustment(64, 64, 32, true);
+        let mut app = PhotocraftApp::new(s, crate::Services::default());
+        let source = HistSource::BelowLayer(id);
+        let scratch = crate::scratch_reads::generation();
+        crate::scratch_reads::tests::simulate_read_error_transition();
+        let interrupted = histograms_since(&mut app, source, ToneSpace::Rgb, HistScope::WholeInput, scratch);
+        assert_eq!(interrupted[0], [0; 256]);
+        assert_eq!(interrupted.pixel_count, 0);
+        let retry = histograms(&mut app, source, ToneSpace::Rgb);
+        assert_eq!(retry[0][255], 32 * 64);
+    }
+
+    #[test]
+    fn a_faint_multiply_mask_can_round_a_fractional_backdrop_down() {
+        let (mut s, id) = masked_adjustment(64, 64, 32, true);
+        s.edit("fractional-backdrop", |doc, _| {
+            let paint = doc.layers.iter_mut().rev().find(|l| l.id != id).unwrap();
+            paint.opacity = 1.0 - (63.5 + 0.01) / 255.0;
+            let mut mask = photocraft_doc::LayerMask::hide_all();
+            mask.density = 0.999;
+            let adjustment = doc.layer_mut(id).unwrap();
+            adjustment.blend = BlendMode::Multiply;
+            adjustment.mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+        let doc = &s.active().unwrap().doc;
+        let output = photocraft_compose::render(doc, doc.bounds());
+        assert_eq!(output.px[0][0], 63.0 / 255.0, "Multiply rounds the backdrop down");
+        let hist = compute_histograms(doc, HistSource::BelowLayer(id), ToneSpace::Rgb, HistScope::WholeInput);
+        assert_eq!(hist[0][64], 32 * 64, "count the input, not the blended result");
+        assert_eq!(hist.pixel_count, 32 * 64);
     }
 
     #[test]
