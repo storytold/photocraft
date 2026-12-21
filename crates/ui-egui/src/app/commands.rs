@@ -292,6 +292,22 @@ impl PhotocraftApp {
         }
     }
 
+    fn check_image_processor_source(&self, id: &str, params: &Value) -> EngineResult<()> {
+        use crate::dialogs::image_processor_ui;
+        if id != image_processor_ui::COMMAND {
+            return Ok(());
+        }
+        // A second run must not export the unconfirmed RAW preview.
+        if image_processor_ui::first_raw::has_pending(self) {
+            return Err(EngineError::Other(tl!("Finish the current RAW dialog before starting Image Processor.").into()));
+        }
+        // Document exports need committed pixels. Folder processing can run during Free Transform.
+        if image_processor_ui::waits_for_transform(self, params.get("source").and_then(Value::as_str)) {
+            return Err(EngineError::Other(tl!("Commit or cancel the transform first").into()));
+        }
+        Ok(())
+    }
+
     fn run_command_at_depth(&mut self, id: &str, params: Value, target: Option<DocId>) -> EngineResult<Value> {
         self.sync_document_snap();
         self.sync_document_show();
@@ -346,17 +362,7 @@ impl PhotocraftApp {
         if let Some(result) = smart_svg_ui::intercept(self, id, &params) {
             return result.map_err(EngineError::Other);
         }
-        // This run's RAW preview is temporary, not an input of another current/open-document run.
-        if id == crate::dialogs::image_processor_ui::COMMAND && crate::dialogs::image_processor_ui::first_raw::has_pending(self) {
-            return Err(EngineError::Other(tl!("Finish the current RAW dialog before starting Image Processor.").into()));
-        }
-        // Document exports read committed pixels, not the pending Free Transform preview.
-        // Check on execution (also dialog OK and automation), leaving Folder processing usable.
-        if id == crate::dialogs::image_processor_ui::COMMAND
-            && crate::dialogs::image_processor_ui::waits_for_transform(self, params.get("source").and_then(Value::as_str))
-        {
-            return Err(EngineError::Other(tl!("Commit or cancel the transform first").into()));
-        }
+        self.check_image_processor_source(id, &params)?;
         if let Some(r) = transform_tool::intercept(self, id, &params) {
             return r.map_err(EngineError::Other);
         }
