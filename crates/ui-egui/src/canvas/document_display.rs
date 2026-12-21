@@ -995,23 +995,7 @@ fn canvas_controls(
     // One contextual task bar per window: the active document's tile carries it, not the tile drawn last, and of two
     // views of that document only the front one's (#16893).
     if app.session.active_index() == Some(host.idx) && super::document_windows::front_key(app, host.idx).is_some_and(|front| front.view == host.view) {
-        let mut drawn = crate::crop_task_bar::show(app, ui, bar_area);
-        if primary {
-            drawn |= crate::transform_task_bar::show(app, ui, bar_area);
-            drawn |= crate::shape_task_bar::show(app, ui, bar_area);
-            drawn |= crate::tools::gradient_task_bar::show(app, ui, bar_area);
-            drawn |= crate::tools::type_tool::task_bar::show(app, ui, bar_area);
-            drawn |= crate::tools::adjustment_brush::task_bar(app, ui, bar_area);
-            // The bar after Remove Background takes the mask bar's place (#19674), which takes the image bar's (#16753).
-            let cutout = crate::tools::cutout_task_bar::show(app, ui, bar_area);
-            drawn |= cutout || crate::tools::mask_task_bar::show(app, ui, bar_area);
-        }
-        drawn |= crate::frame_tool::task_bar::show(ui, app, bar_area);
-        drawn |= crate::tools::selection_task_bar::show(app, ui, bar_area);
-        // The image bar is the fallback: a pass where another bar drew (one that ended in it, say) shows none.
-        if !drawn {
-            crate::tools::place_action_bar::draw(app, ui, bar_area);
-        }
+        contextual_task_bar(app, ui, bar_area, primary);
     }
     crate::vector_ui::shapes::show_preview(app, ui, rect, &space.view);
     let active = app.session.active_index() == Some(host.idx);
@@ -1024,6 +1008,31 @@ fn canvas_controls(
         *turned = Some(shown);
     }
     live
+}
+
+fn contextual_task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, bar_area: Rect, primary: bool) {
+    let mut drawn = crate::crop_task_bar::show(app, ui, bar_area);
+    if primary {
+        let transform = crate::transform_task_bar::show(app, ui, bar_area);
+        // Cancel and Done can close the box inside show. The newly eligible bar shares its id and must wait a pass (#26590).
+        if transform && app.ui.transform.is_none() {
+            return;
+        }
+        drawn |= transform;
+        drawn |= crate::shape_task_bar::show(app, ui, bar_area);
+        drawn |= crate::tools::gradient_task_bar::show(app, ui, bar_area);
+        drawn |= crate::tools::type_tool::task_bar::show(app, ui, bar_area);
+        drawn |= crate::tools::adjustment_brush::task_bar(app, ui, bar_area);
+        // The bar after Remove Background takes the mask bar's place (#19674), which takes the image bar's (#16753).
+        let cutout = crate::tools::cutout_task_bar::show(app, ui, bar_area);
+        drawn |= cutout || crate::tools::mask_task_bar::show(app, ui, bar_area);
+    }
+    drawn |= crate::frame_tool::task_bar::show(ui, app, bar_area);
+    drawn |= crate::tools::selection_task_bar::show(app, ui, bar_area);
+    // The image bar is the fallback: a pass where another bar drew (one that ended in it, say) shows none.
+    if !drawn {
+        crate::tools::place_action_bar::draw(app, ui, bar_area);
+    }
 }
 
 #[cfg(test)]
