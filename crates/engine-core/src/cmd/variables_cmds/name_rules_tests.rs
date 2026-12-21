@@ -1,4 +1,4 @@
-//! #26717: variable names follow the reference application's rules. A name starts with a letter,
+//! #26717: variable names follow the name rules. A name starts with a letter,
 //! an underscore or a colon and holds only letters, digits, period, hyphen, underscore and colon;
 //! it is not empty; it is cut to 255 characters; and a variable of another type can't share it.
 //! A refused define leaves the document's variables unchanged.
@@ -31,7 +31,7 @@ fn define(s: &mut Session, defs: Value) -> Result<Value> {
 }
 
 #[test]
-fn names_the_reference_accepts_are_kept_unchanged() {
+fn valid_names_are_kept_unchanged() {
     for name in ["_x", ":x", "x", "a.b-c_d:e", "Ä", "Ärger1"] {
         let (mut s, a, _) = session();
         define(&mut s, json!([{"name": name, "layer": a.0, "type": "visibility"}])).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -40,7 +40,7 @@ fn names_the_reference_accepts_are_kept_unchanged() {
 }
 
 #[test]
-fn invalid_names_are_refused_with_the_reference_message() {
+fn invalid_names_are_refused_with_the_name_rules_message() {
     for name in ["1abc", ".a", "-a", "a b", "a$b"] {
         let (mut s, a, b) = session();
         define(&mut s, json!([{"name": "kept", "layer": b.0, "type": "visibility"}])).unwrap();
@@ -82,10 +82,7 @@ fn a_name_used_by_another_type_is_refused() {
     .unwrap_err()
     .to_string();
     assert!(err.contains(&different_type("PixelVariable1")), "{err}");
-    assert_eq!(
-        different_type("PixelVariable1"),
-        "The variable name \u{201c}PixelVariable1\u{201d} is already in use by a variable of a different type. Please choose a different name."
-    );
+    assert_eq!(different_type("PixelVariable1"), "Another variable of a different type is already called \u{201c}PixelVariable1\u{201d}.");
     assert!(names(&s).is_empty());
 }
 

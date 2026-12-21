@@ -193,19 +193,25 @@ impl VariablesState {
         json!({"dataSets": self.data_sets})
     }
 
-    /// The reference's alert for the first variable name it would refuse, `None` when every name
-    /// is valid (#26717): the same rules `image.variables.define` applies, so OK can stop the
-    /// dialog before the engine refuses its definitions.
+    /// The alert, in the UI language, for the first variable name `image.variables.define` would
+    /// refuse, `None` when every name is valid (#26717): the same rules the command applies, so OK
+    /// can stop the dialog before the engine refuses its definitions.
     pub fn name_problem(&self) -> Option<String> {
-        use photocraft_engine::variables_cmds::{checked_name, different_type};
+        use photocraft_engine::variables_cmds::{EMPTY_NAME, checked_name};
         let mut seen: Vec<(String, &str)> = Vec::with_capacity(self.defs.len());
         for def in &self.defs {
             let name = match checked_name(&def.name) {
                 Ok(name) => name,
-                Err(why) => return Some(why.to_string()),
+                Err(EMPTY_NAME) => return Some(tl!("Enter a name for the variable.").to_string()),
+                Err(_) => {
+                    return Some(
+                        tl!("A variable name must start with a letter, an underscore or a colon, and may contain only letters, digits, periods, hyphens, underscores and colons.")
+                            .to_string(),
+                    );
+                }
             };
             if seen.iter().any(|(other, ty)| *other == name && *ty != def.ty) {
-                return Some(different_type(&name));
+                return Some(crate::i18n::fmt(tl!("Another variable of a different type is already called “{name}”."), &[("name", &name)]));
             }
             seen.push((name, &def.ty));
         }
@@ -274,7 +280,7 @@ pub struct VariablesDialog {
     /// The values the dialog opened with, which Alt+Reset restores; handed to the form on its first pass.
     opening: Option<VariablesState>,
     /// A name alert the dialog raised (on OK, or on leaving the Define page or changing a variable's
-    /// layer with a name the reference refuses); [`take`] shows it over the dialog (#26717).
+    /// layer with a refused name); [`take`] shows it over the dialog (#26717).
     alert: Option<String>,
 }
 
@@ -316,7 +322,7 @@ impl DisplayOrder<usize> for Pages {
 impl ItemSource<usize> for Pages {}
 
 /// Edits the definitions; returns the name alert a layer change raised (#26717): a variable keeps
-/// its layer while its name is one the reference refuses.
+/// its layer while its name is refused.
 fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut VariablesState) -> Option<String> {
     Text::new(label(tl!("Variables bind a layer's visibility, text or pixels to a named data slot."))).show(ui);
     let layer_entries: Vec<Entry<u64>> = layers.iter().map(|(id, name, _)| Entry::new(*id, label(name))).collect();
@@ -486,7 +492,7 @@ impl StackDialog for VariablesDialog {
         // OK keeps the form open (`accept_stays_open`), so it comes as OK's pick; the dialog answers it here.
         let ok = shown.accepted.or_else(|| (shown.picked == Some(0)).then(|| state.clone()));
         match (ok, shown.closed) {
-            // OK with a name the reference refuses stays open on its alert (#26717).
+            // OK with a refused name stays open on its alert (#26717).
             (Some(accepted), _) if accepted.name_problem().is_some() => {
                 *alert = accepted.name_problem();
                 None

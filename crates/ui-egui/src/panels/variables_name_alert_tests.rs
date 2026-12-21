@@ -1,6 +1,6 @@
-//! #26717: the Variables dialog checks names as the reference does. OK with a name it refuses keeps
-//! the dialog open and shows the reference's alert (titled "Variables", with one OK button); the
-//! document's variables are unchanged. Valid names go through.
+//! #26717: the Variables dialog checks names by the rules `image.variables.define` applies. OK with a
+//! refused name keeps the dialog open and shows an alert (titled "Variables", with one OK button) whose
+//! English text is the engine's refusal; the document's variables are unchanged. Valid names go through.
 
 use super::*;
 use photocraft_engine::variables_cmds::{EMPTY_NAME, INVALID_NAME, different_type};
@@ -41,7 +41,7 @@ fn press_ok(app: &mut PhotocraftApp, defs: Vec<VarDef>) -> bool {
 }
 
 #[test]
-fn a_refused_name_keeps_the_dialog_open_with_the_reference_alert() {
+fn a_refused_name_keeps_the_dialog_open_with_its_alert() {
     for (name, message) in [("1abc", INVALID_NAME), ("a b", INVALID_NAME), ("", EMPTY_NAME)] {
         let (mut app, layer) = app_with_dialog();
         assert!(!press_ok(&mut app, vec![def(name, layer, "visibility")]), "{name:?}: OK is refused");
@@ -57,6 +57,22 @@ fn a_name_used_by_another_type_is_refused_in_the_dialog() {
     let defs = vec![def("PixelVariable1", layer, "pixelReplacement"), def("PixelVariable1", layer, "visibility")];
     assert!(!press_ok(&mut app, defs));
     assert_eq!(alerts(&app), [different_type("PixelVariable1")]);
+}
+
+/// The alerts go through the translation system with the English text as the key; the other-type alert keeps
+/// the name in its placeholder.
+#[test]
+fn the_name_alerts_are_translated() {
+    let catalog: &'static str = format!(
+        "\t{EMPTY_NAME}\tNom vide\n\t{INVALID_NAME}\tNom refusé\n\tAnother variable of a different type is already called \u{201c}{{name}}\u{201d}.\tAutre type : {{name}}\n"
+    )
+    .leak();
+    let french = crate::i18n::fixture_lang("fr", catalog);
+    let problem = |defs: Vec<VarDef>| crate::i18n::with_language(french, || VariablesState { defs, ..Default::default() }.name_problem());
+    assert_eq!(problem(vec![def("", 1, "visibility")]).as_deref(), Some("Nom vide"));
+    assert_eq!(problem(vec![def("a b", 1, "visibility")]).as_deref(), Some("Nom refusé"));
+    let clash = problem(vec![def("v", 1, "pixelReplacement"), def("v", 2, "visibility")]);
+    assert_eq!(clash.as_deref(), Some("Autre type : v"));
 }
 
 #[test]
@@ -139,7 +155,7 @@ fn a_long_name_is_cut_in_the_data_sets_too() {
     assert_eq!(vars.data_sets[0].values[0].variable, vars.defs[0].name, "the value names the stored variable");
 }
 
-/// Names are checked as typed, before the cut: a character the reference refuses past the 255th still refuses the
+/// Names are checked as typed, before the cut: a refused character past the 255th still refuses the
 /// name, and nothing is saved.
 #[test]
 fn a_refused_character_past_the_cut_is_still_refused() {

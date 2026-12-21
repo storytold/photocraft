@@ -130,21 +130,22 @@ fn set_vars(s: &mut Session, f: impl FnOnce(&mut Variables)) -> Result<()> {
     Ok(())
 }
 
-/// The reference's alert for a variable name that starts or continues with a character it refuses (#26717).
-pub const INVALID_NAME: &str = "Variable names must begin with a letter, underscore(_), or colon (:). Names cannot contain spaces or special characters, except for period (.), hyphen (-), underscore(_), and colon (:).";
-/// The reference's alert for an empty variable name (#26717).
-pub const EMPTY_NAME: &str = "Variable names cannot be empty.";
+/// The refusal of a variable name that starts with, or holds, a character [`checked_name`] does not allow (#26717).
+pub const INVALID_NAME: &str =
+    "A variable name must start with a letter, an underscore or a colon, and may contain only letters, digits, periods, hyphens, underscores and colons.";
+/// The refusal of an empty variable name (#26717).
+pub const EMPTY_NAME: &str = "Enter a name for the variable.";
 /// The most characters a variable name keeps; a longer one is cut (#26717).
 pub const MAX_NAME_CHARS: usize = 255;
 
-/// The reference's alert for a variable name a variable of another type already has (#26717).
+/// The refusal of a variable name that a variable of another type already has (#26717).
 pub fn different_type(name: &str) -> String {
-    format!("The variable name \u{201c}{name}\u{201d} is already in use by a variable of a different type. Please choose a different name.")
+    format!("Another variable of a different type is already called \u{201c}{name}\u{201d}.")
 }
 
-/// `name` as the reference stores it, or the alert that refuses it (#26717): it must start with a
-/// letter (any script), an underscore or a colon, and hold only letters, digits, period, hyphen,
-/// underscore and colon. A valid name longer than [`MAX_NAME_CHARS`] characters is cut to them.
+/// `name` as it is stored, or the refusal of it (#26717): it must start with a letter (any
+/// script), an underscore or a colon, and hold only letters, digits, period, hyphen, underscore
+/// and colon. A valid name longer than [`MAX_NAME_CHARS`] characters is cut to them.
 pub fn checked_name(name: &str) -> std::result::Result<String, &'static str> {
     let mut chars = name.chars();
     let Some(first) = chars.next() else { return Err(EMPTY_NAME) };
