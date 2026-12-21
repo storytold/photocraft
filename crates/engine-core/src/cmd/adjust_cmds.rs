@@ -633,8 +633,13 @@ pub(crate) fn color_balance_enabled_with(s: &Session, p: &Value) -> Option<std::
                 return Some(Err(COLOR_BALANCE_UNAVAILABLE.into()));
             }
             let layer = crate::commands::layer_param(s, p).ok();
+            let target = layer.and_then(|id| d.doc.layer(id));
+            if p.get("layer").is_some_and(|value| !value.is_null()) && target.is_none() {
+                // Let dispatch report the invalid explicit target instead of judging the active layer.
+                return Some(Ok(()));
+            }
             let measured = matches!(d.doc.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab | ColorMode::Indexed);
-            let hidden = measured && layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_)));
+            let hidden = measured && target.is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_)));
             Some(if hidden { Err(COLOR_BALANCE_UNAVAILABLE.into()) } else { adjustable_layer_ok(s, layer) })
         }
     }
@@ -655,7 +660,7 @@ pub(crate) fn color_balance_refusal_on_landing(s: &Session, p: &Value, landed: O
     }
     let id = crate::commands::layer_param(s, p)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    let layer = d.doc.layer(id).ok_or_else(|| EngineError::UnknownLayer { id, known: crate::commands::layer_listing(&d.doc) })?;
     if let LayerContent::Raster(surface) = &layer.content
         && !has_visible_pixels(landed.unwrap_or(surface), d.doc.bounds())?
     {

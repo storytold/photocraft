@@ -382,3 +382,39 @@ fn an_empty_piece_on_a_populated_owner_can_settle_and_undo() {
     assert!(s.undo());
     assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc));
 }
+
+#[test]
+fn color_balance_reports_the_missing_numbered_layer_instead_of_no_active_layer() {
+    let mut s = session();
+    let id = photocraft_doc::LayerId(999);
+    let before = s.active().unwrap();
+    let doc = before.doc.clone();
+    let history = steps(&s);
+    let mut p = params();
+    p["layer"] = json!(id.0);
+    let err = s.execute(CB, p).unwrap_err();
+    assert!(matches!(err, crate::EngineError::UnknownLayer { id: missing, ref known } if missing == id && known.contains("Paint")), "{err}");
+    assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc));
+    assert_eq!(steps(&s), history);
+}
+
+#[test]
+fn color_balance_keeps_a_floating_piece_when_the_named_target_is_missing() {
+    let (mut s, paint, _) = floating_color_balance_fixture();
+    let before = s.active().unwrap();
+    let doc = before.doc.clone();
+    let revision = before.revision;
+    let history = before.history.past_len();
+    let parts = crate::float_cmds::floating(before).unwrap().parts.clone();
+    let mut p = params();
+    p["layer"] = json!("Missing paint layer");
+    let err = s.execute(CB, p).unwrap_err();
+    assert!(err.to_string().contains("no layer named \"Missing paint layer\""), "{err}");
+    let after = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&doc, &after.doc));
+    assert_eq!(after.revision, revision);
+    assert_eq!(after.history.past_len(), history);
+    let piece = crate::float_cmds::floating(after).expect("refusing the adjustment must not settle the floating piece");
+    assert_eq!((piece.layer, piece.offset), (paint, (8, 2)));
+    assert!(std::sync::Arc::ptr_eq(&parts, &piece.parts));
+}

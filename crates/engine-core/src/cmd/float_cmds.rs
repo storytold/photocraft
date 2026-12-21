@@ -531,10 +531,8 @@ pub(crate) fn before_dispatch(s: &mut Session, id: &str, spec: &CommandSpec, par
         let run_params = s.admit(id, spec, params)?;
         // Check Color Balance's whole target before a refused command can settle
         // the piece. Only a moved pixel piece on that target changes its raster.
-        if id == crate::adjust_cmds::COLOR_BALANCE_ID
-            && crate::channel_cmds::target_of(&run_params) == crate::channel_cmds::Target::Pixels
-            && let Ok(layer) = crate::commands::layer_param(s, &run_params)
-        {
+        if id == crate::adjust_cmds::COLOR_BALANCE_ID && crate::channel_cmds::target_of(&run_params) == crate::channel_cmds::Target::Pixels {
+            let layer = crate::commands::layer_param(s, &run_params)?;
             let landed = s
                 .active()
                 .and_then(floating)
