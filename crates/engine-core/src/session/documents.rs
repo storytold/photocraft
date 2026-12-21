@@ -76,6 +76,23 @@ impl Session {
         }
     }
 
+    /// Rename a pathless document without activating it or recording a successful save.
+    /// A file on disk keeps its identity until a successful Save As.
+    pub fn rename_pathless_document(&mut self, id: photocraft_doc::DocId, name: String) -> bool {
+        if name.trim().is_empty() || name.contains(['/', '\\']) || name.chars().any(char::is_control) || matches!(name.as_str(), "." | "..") {
+            return false;
+        }
+        let Some(state) = self.tracked(id) else { return false };
+        if state.path.is_some() || state.doc.name == name {
+            return false;
+        }
+        let Some(state) = self.document_mut(id) else { return false };
+        std::sync::Arc::make_mut(state.doc_mut()).name = name;
+        state.bump_revision(false);
+        self.documents_generation = self.documents_generation.wrapping_add(1);
+        true
+    }
+
     /// The open document with this id, active or not.
     pub fn document_mut(&mut self, id: photocraft_doc::DocId) -> Option<&mut DocState> {
         self.docs.iter_mut().find(|d| d.doc.id == id).map(|st| &mut **st)
