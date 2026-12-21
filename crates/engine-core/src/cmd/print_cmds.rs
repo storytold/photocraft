@@ -2303,7 +2303,14 @@ struct PackageFile<'a> {
 
 /// Writes the package of `doc` into `build`, linked to the paths it will have once `build` is
 /// moved to `folder`.
-fn build_package(mut doc: Document, document: Option<&str>, package_file: &PackageFile, folder: &str, build: &str, refused: &dyn Fn(&str) -> bool) -> Result<Value> {
+fn build_package(
+    mut doc: Document,
+    document: Option<&str>,
+    package_file: &PackageFile,
+    folder: &str,
+    build: &str,
+    refused: &dyn Fn(&str) -> bool,
+) -> Result<Value> {
     let PackageFile { name, ext, save } = *package_file;
     let links_dir = join(folder, "Links");
     let build_links = join(build, "Links");
