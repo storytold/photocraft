@@ -30,6 +30,9 @@ pub struct DocState {
     /// Anchor of range selection (the last plainly or command-clicked layer).
     pub layer_anchor: Option<LayerId>,
     pub path: Option<String>,
+    /// Original filename supplied when this document was admitted from bytes, when it has no path.
+    /// Transient session metadata, not part of the document or its history.
+    pub source_filename: Option<String>,
     /// An Affinity document (or its preview) must not acquire the native source as its Save path.
     pub source_read_only: bool,
     /// Counts the edit steps: save state ([`Self::is_dirty`]) and damage measure from it. Views key on the `Tracked`
@@ -55,8 +58,8 @@ pub struct DocState {
     /// Channels panel: targeted channel and eye toggles (view state, not history).
     pub channel_view: channel_cmds::ChannelView,
     /// The channel views undo brings back, by the step they belong to: the ids of the history
-    /// states New Channel or Calculations started from and made (#14683), and the view a step left when redo brings it back. View state, not history.
-    pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView, Option<channel_cmds::ChannelView>)>,
+    /// states New Channel or Calculations started from and made (#14683), and the change to the view redo makes again. View state, not history.
+    pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView, Option<channel_cmds::RedoView>)>,
     /// The painting symmetry of the history states a step that changed it started from or made:
     /// Delete Path of the symmetry's source (#17384), New Symmetry Path and Transform Path of the
     /// symmetry (#17381), a canvas or artboard edit that moved it, and an action's single state.
@@ -65,7 +68,8 @@ pub struct DocState {
     /// The history state the latest [`crate::Session::edit`] started from (the current one when it
     /// coalesced or recorded no state), for [`symmetry_cmds::edit_moved`].
     pub(crate) edit_from: Option<u64>,
-    /// Select › Isolate Layers: the Layers panel lists only these layers (empty = off; view state).
+    /// Select › Isolate Layers and the Layers panel filter's Selected type (#10882): the layers selected when it was
+    /// turned on, which that type lists (empty = off; view state).
     pub isolated_layers: Vec<LayerId>,
     /// Painting symmetry preset or sampled path (tool state, not document pixels).
     pub symmetry: Option<symmetry_cmds::PaintingSymmetry>,
@@ -254,6 +258,7 @@ impl DocState {
             history,
             layer_anchor: active_layer,
             path,
+            source_filename: None,
             source_read_only: false,
             revision: 1,
             saved_revision: 1,

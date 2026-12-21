@@ -495,6 +495,8 @@ fn selected_pixels(depth: u32) -> (Box<PhotocraftApp>, photocraft_doc::LayerId) 
     app.ui.tool_options.move_auto_select = true;
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
+    // The selection's contextual task bar (#16752) hangs under the selection and would take the presses below.
+    app.ui.panels.context_task_bar = false;
     let id = app.session.active().unwrap().active_layer.unwrap();
     (app, id)
 }
@@ -660,6 +662,26 @@ fn two_boards() -> (Box<PhotocraftApp>, photocraft_doc::LayerId, photocraft_doc:
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
     (app, red, a, b)
+}
+
+#[test]
+fn auto_select_click_between_artboards_clears_the_layer_but_a_drag_still_selects() {
+    let (mut app, red, _, _) = two_boards();
+    let gap = [110.0, 40.0];
+    let steps = app.session.active().unwrap().history.past_len();
+    drag(&mut app, gap, gap, egui::Modifiers::NONE);
+    assert_eq!(app.session.active().unwrap().selected_layers(), vec![red], "Auto-Select off");
+    app.ui.tool_options.move_auto_select = true;
+    drag(&mut app, gap, gap, egui::Modifiers::SHIFT);
+    assert_eq!(app.session.active().unwrap().selected_layers(), vec![red], "Shift keeps the selection");
+    drag(&mut app, gap, gap, egui::Modifiers::NONE);
+    let st = app.session.active().unwrap();
+    assert!(st.selected_layers().is_empty() && st.active_layer.is_none());
+    assert_eq!(app.ui.tool, Tool::Move);
+    assert_eq!(st.history.past_len(), steps);
+
+    drag(&mut app, gap, [15.0, 15.0], egui::Modifiers::NONE);
+    assert_eq!(app.session.active().unwrap().selected_layers(), vec![red], "the marquee picks the square");
 }
 
 /// #10218: a layer dragged with the Move tool from one artboard onto another joins that board

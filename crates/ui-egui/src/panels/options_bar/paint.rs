@@ -336,6 +336,8 @@ struct PaintProps<'a> {
     eraser: Option<EraserMode>,
     /// The stored flag stays in `values`; an unavailable checkbox only changes presentation.
     erase_to_history_enabled: bool,
+    /// An unavailable checkbox still shows the stored check mark (a layer the source lacks, #17692).
+    erase_to_history_keeps_check: bool,
     /// The symmetry menu, for the Brush, Pencil and Eraser.
     symmetry: Option<crate::symmetry_ui::MenuInput>,
     /// The Brush's and Pencil's Mode entries the active layer, document and target can't paint with (#11815, #17638).
@@ -388,6 +390,7 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
         values: paint_values(app, tool, &app.session.tools.brush),
         eraser: (tool == Tool::Eraser).then(|| eraser_mode_of(&app.ui.tool_options.eraser_mode)),
         erase_to_history_enabled: tool != Tool::Eraser || crate::eraser_ui::history_available(app),
+        erase_to_history_keeps_check: tool == Tool::Eraser && crate::eraser_ui::history_keeps_check(app),
         symmetry: matches!(tool, Tool::Brush | Tool::Pencil | Tool::Eraser).then(|| crate::symmetry_ui::menu_input(app, ui)),
         disabled_modes: disabled_modes(&modes, brush_mode_menu::limits_layer_mask_modes(app, tool)),
         threshold: modes.threshold,
@@ -413,9 +416,10 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
                 let result = app.run("brush.mixer.clean", json!({}));
                 report(app, result);
             }
-            // Eraser, Pencil and Brush alert when a typed value is outside the range.
+            // Every paint bar alerts when a typed value is outside the range; the Mixer Brush's Wet, Load,
+            // Mix, Flow, Smoothing and Angle as measured (#11948, #11951).
             PaintEvent::OutOfRange(range) => {
-                if matches!(tool, Tool::Eraser | Tool::Pencil | Tool::Brush) {
+                if matches!(tool, Tool::Eraser | Tool::Pencil | Tool::Brush | Tool::MixerBrush) {
                     open_range_alert(app, ui, &range);
                 }
             }
@@ -431,12 +435,17 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
 fn paint_view(props: &mut PaintProps<'_>, ui: &mut egui::Ui) {
     let before = props.values.clone();
     let modes = if matches!(props.tool, PaintTool::Brush | PaintTool::Pencil) { mode_entries(&props.disabled_modes, props.threshold) } else { Vec::new() };
-    let mut bar = PaintBar::new(props.tool, &mut props.values).modes(&modes).erase_to_history_enabled(props.erase_to_history_enabled);
-    // The Brush's Opacity and Flow take only digits, `-` and `%` as typed (#17610), and its Opacity
+    // The percent fields take the options bar's arrow keys (#16807).
+    let mut bar = PaintBar::new(props.tool, &mut props.values)
+        .modes(&modes)
+        .erase_to_history_enabled(props.erase_to_history_enabled)
+        .erase_to_history_keeps_check(props.erase_to_history_keeps_check)
+        .bar_fields();
+    // Brush Opacity also accepts a leading `+` (#16813). Flow keeps the #17610 filter. Opacity
     // is where Enter on the canvas puts the keyboard (#17611).
     let brush = props.tool == PaintTool::Brush;
     if brush {
-        bar = bar.whole_percent_typing(true).opacity_key(BRUSH_OPACITY);
+        bar = bar.whole_percent_typing(true).opacity_leading_plus_absolute(true).opacity_key(BRUSH_OPACITY);
     }
     if let Some(eraser) = props.eraser.as_mut() {
         bar = bar.eraser_mode(eraser);
@@ -491,6 +500,10 @@ fn paint_view(props: &mut PaintProps<'_>, ui: &mut egui::Ui) {
 #[path = "../../eraser_history_canvas_size_tests.rs"]
 mod eraser_history_canvas_size_tests;
 
+#[cfg(test)]
+#[path = "../../eraser_history_missing_layer_tests.rs"]
+mod eraser_history_missing_layer_tests;
+
 /// Puts a command's error on the status line.
 fn report(app: &mut PhotocraftApp, result: Result<serde_json::Value, String>) {
     if let Err(e) = result {
@@ -528,6 +541,10 @@ mod brush_options_bar_typing_filter_tests;
 mod brush_enter_focus_tests;
 
 #[cfg(test)]
+#[path = "../options_bar_click_caret_tests.rs"]
+mod options_bar_click_caret_tests;
+
+#[cfg(test)]
 #[path = "../../brush_angle_field_tests.rs"]
 mod brush_angle_field_tests;
 
@@ -538,6 +555,14 @@ mod brush_options_bar_angle_alerts_tests;
 #[cfg(test)]
 #[path = "../../pencil_angle_field_tests.rs"]
 mod pencil_angle_field_tests;
+
+#[cfg(test)]
+#[path = "../../mixer_bar_fields_tests.rs"]
+mod mixer_bar_fields_tests;
+
+#[cfg(test)]
+#[path = "../../mixer_bar_brush_controls_tests.rs"]
+mod mixer_bar_brush_controls_tests;
 
 #[cfg(test)]
 mod apply_values_tests {
