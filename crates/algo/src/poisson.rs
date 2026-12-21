@@ -18,6 +18,8 @@
 //! Buffers are planar-per-call but interleaved at the API: `w × h × ch` normalised floats in any
 //! colour model (channels are solved independently, in parallel on native targets).
 
+use std::collections::{HashMap, HashSet};
+
 /// Convergence threshold (max per-sweep update) for the SOR sweeps.
 const TOL: f32 = 2e-5;
 /// SOR sweeps (cap) and relaxation factor on every level above the coarsest: tuned so a 96×72 disc
@@ -230,8 +232,6 @@ pub fn seamless_clone(w: usize, h: usize, ch: usize, src: &[f32], dst: &[f32], m
 /// [`TRIM_FACTOR`] times the median boundary mismatch is not trusted by [`seamless_clone_trimmed`].
 const TRIM_FLOOR: f32 = 0.1;
 const TRIM_FACTOR: f32 = 3.0;
-/// The most surroundings colours [`seamless_clone_trimmed`] compares a source pixel with.
-const PALETTE_SIZE: usize = 256;
 
 /// [`seamless_clone`] for a source that may be wrong along part of the boundary, such as a
 /// translated patch whose window runs off the textured area into a different background. A few
@@ -263,22 +263,41 @@ pub fn seamless_clone_trimmed(w: usize, h: usize, ch: usize, src: &[f32], dst: &
     // Inside the region the destination is what is being removed, not the surroundings: a source
     // pixel with a colour the surroundings have is not foreign however far it is from the spot, and
     // a destination pixel with none is taken from the surroundings carried in instead.
-    let mut palette: Vec<&[f32]> = Vec::new();
-    let mut complete = true;
+    // The distinct surroundings colours, binned in a grid of cells `limit` wide over the first three
+    // channels: a colour within `limit` of another lies in the same or a neighbouring cell, so a
+    // lookup compares with the few colours nearby instead of the whole boundary.
+    let close = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max) <= limit;
+    let binned = ch.min(3);
+    let cell = |px: &[f32]| {
+        let mut c = [0i32; 3];
+        for (slot, v) in c.iter_mut().zip(px.iter().take(binned)) {
+            *slot = (v / limit).floor() as i32;
+        }
+        c
+    };
+    let mut grid: HashMap<[i32; 3], Vec<usize>> = HashMap::new();
+    let mut seen: HashSet<Vec<u32>> = HashSet::new();
     for &i in &boundary {
         let px = &dst[i * ch..(i + 1) * ch];
-        if palette.contains(&px) {
-            continue;
-        }
-        if palette.len() < PALETTE_SIZE {
-            palette.push(px);
-        } else {
-            complete = false;
-            break;
+        if seen.insert(px.iter().map(|v| v.to_bits()).collect()) {
+            grid.entry(cell(px)).or_default().push(i);
         }
     }
-    let close = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max) <= limit;
-    let off_palette = |px: &[f32]| !palette.iter().any(|p| close(p, px)) && (complete || !boundary.iter().any(|&i| close(&dst[i * ch..(i + 1) * ch], px)));
+    let span = |n: usize| if n < binned { -1..=1 } else { 0..=0 };
+    let off_palette = |px: &[f32]| {
+        let c = cell(px);
+        for a in span(0) {
+            for b in span(1) {
+                for d in span(2) {
+                    let key = [c[0].saturating_add(a), c[1].saturating_add(b), c[2].saturating_add(d)];
+                    if grid.get(&key).is_some_and(|near| near.iter().any(|&i| close(&dst[i * ch..(i + 1) * ch], px))) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    };
     let mut foreign = vec![false; w * h];
     let mut queue: Vec<usize> = boundary.iter().copied().filter(|&i| mismatch(i) > limit).collect();
     queue.iter().for_each(|&i| foreign[i] = true);
