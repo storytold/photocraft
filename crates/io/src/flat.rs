@@ -212,7 +212,10 @@ fn bmp_with_one_plane(bytes: &[u8]) -> Option<Vec<u8>> {
     if bytes.get(at..at + 2)? != [0, 0] {
         return None;
     }
-    let mut fixed = bytes.to_vec();
+    // Reserved fallibly, as the import's other buffers are: a copy that doesn't fit is the decoder's error, not an abort.
+    let mut fixed = Vec::new();
+    fixed.try_reserve_exact(bytes.len()).ok()?;
+    fixed.extend_from_slice(bytes);
     fixed[at] = 1;
     Some(fixed)
 }
