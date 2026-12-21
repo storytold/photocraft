@@ -37,7 +37,7 @@ fn assert_menu(app: &PhotocraftApp, label: &str) {
     let t = app.ui.transform.as_ref().unwrap();
     let pv = app.transform_preview.as_ref().unwrap();
     let inherited = Words::english();
-    let words = box_menu_words(t, &pv.doc).map_or_else(|| inherited.clone(), |rows| inherited.overlay(&rows));
+    let words = box_menu_words(t, pv).map_or_else(|| inherited.clone(), |rows| inherited.overlay(&rows));
     let actual = t.session.menu(&words.set::<TransformMenuWords>());
     let before = t.session.menu(&inherited.set::<TransformMenuWords>());
     assert_eq!(actual.len(), before.len());
@@ -54,6 +54,22 @@ fn shape_and_selected_path_change_only_the_first_label() {
     for kind in ["shape", "path"] {
         assert_menu(&app(kind), "Free Transform Path");
     }
+}
+
+#[test]
+fn selected_path_anchors_keep_the_inherited_box_label() {
+    let mut app = app("path");
+    cancel(&mut app);
+    app.ui.tool = Tool::DirectSelection;
+    crate::canvas::testing::click(&mut app, [20.0, 20.0], egui::Modifiers::NONE);
+    crate::canvas::testing::click(&mut app, [80.0, 60.0], egui::Modifiers::SHIFT);
+    assert_eq!(app.ui.direct_selection.anchors, vec![[0, 0], [0, 2]]);
+
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    let preview = app.transform_preview.as_ref().unwrap();
+    assert_eq!(preview.path_points.as_deref(), Some(&[[0, 0], [0, 2]][..]));
+    assert_menu(&app, "Free Transform");
 }
 
 #[test]
@@ -101,7 +117,7 @@ fn shape_scopes_do_not_relabel_mask_selection_or_multiple_layer_boxes() {
 fn word_override_is_local_to_the_box_and_preserves_other_translations() {
     use craft::ui::runtime::env::Env;
     let app = app("shape");
-    let rows = box_menu_words(app.ui.transform.as_ref().unwrap(), &app.transform_preview.as_ref().unwrap().doc).unwrap();
+    let rows = box_menu_words(app.ui.transform.as_ref().unwrap(), app.transform_preview.as_ref().unwrap()).unwrap();
     let inherited = std::sync::Arc::new(Words::new(|word| match word.id {
         "transformMenu.freeTransform" => Some("Inherited transform".into()),
         "transformMenu.rotate" => Some("Inherited rotate".into()),

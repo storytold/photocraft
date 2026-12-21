@@ -763,7 +763,7 @@ fn command_list_filter_finds_the_marquees_by_keyword() {
     assert!(rect["keywords"].as_str().is_some_and(|k| k.contains("Elliptical Marquee")), "{rect}");
     // Commands without keywords don't get an empty field, and the filter still reads id and label.
     assert!(rows.iter().find(|c| c["id"] == "file.new").unwrap().get("keywords").is_none());
-    assert_eq!(found("gaussian blur"), ["filter.blur.gaussianBlur"]);
+    assert_eq!(found("gaussian blur"), ["filter.blur.gaussianBlur", "layer.newFilterLayer.blur.gaussianBlur"]);
     assert!(found("no command is called this").is_empty());
 }
 
@@ -819,6 +819,9 @@ fn move_to_refuses_to_nest_past_the_group_depth_cap() {
     for _ in 0..photocraft_doc::MAX_GROUP_DEPTH - 1 {
         s.execute("layer.groupLayers", json!({"layer": deep})).unwrap();
     }
+    // Group Layers starts open with one layer; close the top group so `Leaf` lands at the root.
+    let top = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.setExpanded", json!({"layer": top.0, "expanded": false})).unwrap();
     // `Deep` sits inside MAX - 1 groups. Moving a two-level group (G2 > G1 > Leaf) beside it
     // would put `Leaf` at MAX + 1.
     let path = s.active().unwrap().doc.path_of(photocraft_doc::LayerId(deep)).unwrap();
@@ -931,7 +934,7 @@ fn move_selected_layers_keeps_selected_group_children_and_supports_above_below()
     let b = s.execute("layer.new.layer", json!({"name": "B"})).unwrap()["layer"].as_u64().unwrap();
     let c = s.execute("layer.new.layer", json!({"name": "C"})).unwrap()["layer"].as_u64().unwrap();
     let group = s.execute("layer.new.group", json!({"name": "G"})).unwrap()["layer"].as_u64().unwrap();
-    // Made from C, not from G: like Photoshop a new group goes inside an open active group.
+    // Made from C, not from G, so Target sits at the top level beside G.
     s.execute("layer.select", json!({"layer": c})).unwrap();
     let target = s.execute("layer.new.group", json!({"name": "Target"})).unwrap()["layer"].as_u64().unwrap();
     s.execute("layer.moveTo", json!({"layer": b, "target": group, "position": "into"})).unwrap();

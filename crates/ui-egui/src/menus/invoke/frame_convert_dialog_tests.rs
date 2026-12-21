@@ -65,7 +65,12 @@ fn rect_dialog_opens_with_its_name_size_and_plain_fields() {
 fn text_dialog_uses_the_existing_transform_bounds() {
     let (h, id, layer) = dialog(true);
     let st = h.state().session.active().unwrap();
-    let bounds = photocraft_engine::transform_cmds::transform_frame(&st.doc, st.doc.layer(layer).unwrap());
+    let layer = st.doc.layer(layer).unwrap();
+    // The frame is sized from the glyph outline, so the defaults are the ink's bounds, not the
+    // text box Free Transform frames: OK with them leaves the outline as it is (#20036).
+    let bounds = photocraft_engine::transform_cmds::transform_bounds(&st.doc, layer);
+    let text_box = photocraft_engine::transform_cmds::transform_frame(&st.doc, layer);
+    assert!(text_box.height() > bounds.height(), "the text box is taller than the ink");
     assert_eq!(fields(h.state(), id).text("name"), Some("Text"));
     assert_eq!(fields(h.state(), id).number("width"), Some(f64::from(bounds.width().max(1))));
     assert_eq!(fields(h.state(), id).number("height"), Some(f64::from(bounds.height().max(1))));
@@ -215,6 +220,40 @@ fn frame_from_layers_menu_and_named_row_requests_open_before_a_single_confirmed_
 }
 
 #[test]
+fn frame_from_layers_checks_the_target_before_opening_the_dialog() {
+    const FROM_LAYERS: &str = "layer.new.frameFromLayers";
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    PhotocraftApp::setup_context(&ctx, Default::default());
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Pixel layer"})).unwrap();
+    let pixels = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.group", json!({"name": "Group"})).unwrap();
+    let group = app.session.active().unwrap().active_layer.unwrap();
+    let frame = app.run("layer.new.frame", json!({"x": 4, "y": 4, "width": 20, "height": 20})).unwrap()["layer"].as_u64().unwrap();
+    let before = history(&app);
+
+    app.session.set_active_layer(Some(pixels));
+    for (target, expected) in [(group.0, "a group can't be framed"), (frame, "the layer is already a frame")] {
+        let err = crate::menus::invoke(&mut app, &ctx, FROM_LAYERS, json!({"layer": target})).unwrap_err();
+        assert!(err.contains(expected), "{err}");
+        assert!(app.framework.dialogs.is_empty());
+        assert_eq!(app.session.active().unwrap().selected_layers(), &[pixels]);
+        assert_eq!(history(&app), before);
+    }
+
+    app.session.set_active_layer(Some(group));
+    let err = crate::menus::invoke(&mut app, &ctx, FROM_LAYERS, json!({})).unwrap_err();
+    assert!(err.contains("a group can't be framed"), "{err}");
+    assert!(app.framework.dialogs.is_empty());
+
+    let reply = crate::menus::invoke(&mut app, &ctx, FROM_LAYERS, json!({"layer": pixels.0})).unwrap();
+    assert_eq!(reply["dialog"], top(&app).value().to_string());
+    assert_eq!(app.session.active().unwrap().selected_layers(), &[group]);
+    assert_eq!(history(&app), before);
+}
+
+#[test]
 fn frame_dialog_refuses_another_document_and_accepts_the_original_again() {
     for command in [COMMAND, "layer.new.frameFromLayers"] {
         for pointer in [false, true] {
@@ -251,5 +290,39 @@ fn frame_dialog_refuses_another_document_and_accepts_the_original_again() {
             assert!(h.state().framework.dialogs.is_empty());
             assert_eq!(history(h.state()), before + 1, "returning to the original document can still confirm once");
         }
+    }
+}
+
+/// #21724: Frame from Layers confirmed at the size it opened with records no size, so the step
+/// fits the layers it plays on and saves to .atn; a size the user typed is still recorded.
+#[test]
+fn frame_from_layers_records_its_size_only_when_changed() {
+    use photocraft_engine::actions_cmds::ActionsExt;
+
+    const FROM_LAYERS: &str = "layer.new.frameFromLayers";
+    for changed in [false, true] {
+        let (mut h, id, _) = dialog(false);
+        let ctx = h.ctx.clone();
+        crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+        h.state_mut().run("layer.rasterize.shape", json!({})).unwrap();
+        h.state_mut().run("actions.record", json!({})).unwrap();
+        let (_, action) = h.state().session.recording.target.unwrap();
+        crate::menus::invoke(h.state_mut(), &ctx, FROM_LAYERS, json!({})).unwrap();
+        h.run_steps(3);
+        if changed {
+            let id = top(h.state());
+            set(h.state_mut(), id, "width", json!(160)).unwrap();
+        }
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        h.state_mut().run("actions.stop", json!({})).unwrap();
+        let action = h.state().session.actions().list.action(action).unwrap();
+        let step = action.steps.iter().find(|step| step.command == FROM_LAYERS).unwrap();
+        if changed {
+            assert_eq!(step.params["width"].as_f64(), Some(160.0), "{}", step.params);
+            continue;
+        }
+        assert!(step.params.get("width").is_none() && step.params.get("height").is_none(), "{}", step.params);
+        photocraft_engine::atn_cmds::export("Set", &[action], &[], false).expect("the step saves to .atn");
     }
 }

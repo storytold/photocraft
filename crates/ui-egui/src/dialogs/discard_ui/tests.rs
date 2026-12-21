@@ -48,11 +48,11 @@ fn a_save_document_script_that_edits_the_document_keeps_the_prompt_up() {
         }];
     });
     let doc = doc_id(&app, 0);
-    assert!(!save(&mut app, &ctx, doc), "the script's layer was never written");
+    assert!(!save(&mut app, &ctx, doc, false).unwrap(), "the script's layer was never written");
     assert!(app.session.documents()[0].is_dirty());
     // Without the script the same save releases the prompt.
     app.session.edit_prefs(|prefs| prefs.script_events.enabled = false);
-    assert!(save(&mut app, &ctx, doc));
+    assert!(save(&mut app, &ctx, doc, false).unwrap());
 }
 
 #[test]
@@ -319,6 +319,37 @@ fn apply_to_all_is_only_offered_while_several_documents_are_left() {
     make_dirty(&mut app, 1);
     let h = prompt_for(app, "file.revert", craft::host::target::Os::Windows);
     assert!(question_fields(&h).get("applyToAll").is_none(), "a revert never offers it");
+}
+
+#[test]
+fn confirming_revert_reloads_the_tab_the_prompt_was_opened_for() {
+    let mut app = app_with_docs(2);
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("saved.png");
+    // Export our synthetic document, then edit both tabs so discarding either is observable.
+    let bytes = photocraft_io::export(&app.session.documents()[0].doc, "saved.png", &Default::default()).unwrap().bytes;
+    std::fs::write(&path, bytes).unwrap();
+    make_dirty(&mut app, 1);
+    make_dirty(&mut app, 0);
+    app.session.active_mut().unwrap().path = Some(path.to_string_lossy().into_owned());
+    let target = doc_id(&app, 0);
+    let other = app.session.documents()[1].doc.clone();
+    let dirty_layers = app.session.documents()[0].doc.layers.len();
+
+    let mut h = prompt_for(app, "file.revert", craft::host::target::Os::Windows);
+    h.state_mut().session.set_active(1);
+    answer(&mut h, "dontSave", false);
+
+    let app = h.state();
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert!(app.discard.is_none());
+    let documents = app.session.documents();
+    assert_eq!(documents.len(), 2);
+    assert_eq!(documents[0].doc.id, target);
+    assert!(!documents[0].is_dirty());
+    assert!(documents[0].doc.layers.len() < dirty_layers);
+    assert!(Arc::ptr_eq(&documents[1].doc, &other), "the newly active tab is untouched");
+    assert!(documents[1].is_dirty());
 }
 
 /// A save that was cancelled or failed brings its document back: asking again beats retrying forever.
@@ -644,7 +675,11 @@ fn a_synthetic_save_press_on_the_hosted_prompt_is_refused_and_reported() {
         Ok(())
     }));
     app.services.automation_command =
-        Some(Box::new(|id: &str, _: &Value| if id == "file.save" { Err(format!("automation command `{id}` is disabled")) } else { Ok(()) }));
+        Some(Box::new(
+            |id: &str, _: &Value| {
+                if id == "file.save" { Err(photocraft_engine::EngineError::Other(format!("automation command `{id}` is disabled"))) } else { Ok(()) }
+            },
+        ));
     let mut h = prompt_for(app, "file.close", craft::host::target::Os::Windows);
     // S as synthetic input: the window host injects it, and the passes carrying it act for the
     // automation client.
@@ -686,12 +721,21 @@ fn window_close_commands(app: &mut PhotocraftApp) -> Vec<egui::ViewportCommand> 
     out.viewport_output.remove(&egui::ViewportId::ROOT).map(|o| o.commands).unwrap_or_default()
 }
 
-/// One frame with the window's close button pressed; whether the guard cancelled the close.
+/// One frame with the window's close button pressed; whether the guard held the close. A held close cancels it and
+/// raises the window, so the prompt shows. On macOS a close that goes through is cancelled too, to hand it to the
+/// platform's own quit (`craft_quit`, chosen at build time, so a test can't pin it away), and does not raise the window.
 fn press_window_close(app: &mut PhotocraftApp) -> bool {
     let commands = &window_close_commands(app);
     let cancelled = commands.iter().any(|c| matches!(c, egui::ViewportCommand::CancelClose));
-    assert_eq!(commands.iter().any(|c| matches!(c, egui::ViewportCommand::Focus)), cancelled);
-    cancelled
+    let raised = commands.iter().any(|c| matches!(c, egui::ViewportCommand::Focus));
+    if cfg!(target_os = "macos") {
+        assert!(!raised || cancelled, "a window raised for a prompt is also kept open");
+        assert!(cancelled, "a macOS close is cancelled, to hand a close that goes through to the platform's quit");
+        raised
+    } else {
+        assert_eq!(raised, cancelled);
+        cancelled
+    }
 }
 
 #[test]

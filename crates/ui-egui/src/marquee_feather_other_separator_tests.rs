@@ -212,3 +212,13 @@ fn a_lone_zero_before_the_other_mark_reads_as_on_main() {
     // Other leading digits still group.
     check(COMMA, Tool::RectMarquee, "1.000", 1000.0);
 }
+
+/// A zero before a period that groups, as the reader reads it: in a comma region `0.125,5` is 125.5 and `0.125.000` is
+/// 125000, clamped to 1000 px. Only a zero whose period is the number's one mark keeps main's 0.
+#[test]
+fn a_zero_before_a_grouping_period_groups() {
+    check(COMMA, Tool::RectMarquee, "0.125,5", 125.5);
+    check(COMMA, Tool::RectMarquee, "0.125.000", 1000.0);
+    check(COMMA, Tool::RectMarquee, "0.125", 0.0);
+    check(DOT, Tool::RectMarquee, "0,125", 0.1);
+}

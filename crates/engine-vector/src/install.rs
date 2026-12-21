@@ -19,6 +19,8 @@ const TABLES: &[Table] = &[
     ("type_caret_cmds", crate::type_caret_cmds::specs),
     ("align_cmds", crate::align_cmds::specs),
     ("layer_css_cmds", crate::layer_css_cmds::specs),
+    ("layer_svg_cmds", crate::layer_svg_cmds::specs),
+    ("shape_attributes_cmds", crate::shape_attributes_cmds::specs),
     ("layer_xmp_cmds", crate::layer_xmp_cmds::specs),
     ("comps_cmds", crate::comps_cmds::specs),
     ("notes_cmds", crate::notes_cmds::specs),
@@ -36,6 +38,7 @@ pub fn command_tables() -> &'static [Table] {
 pub fn register(install: &mut Install) {
     let hooks = &mut install.hooks;
     hooks.recorded_steps.push(("layerComp.apply", |s, _, p, _| Some(crate::comps_cmds::recorded_apply(s, p.clone()))));
+    hooks.recorded_steps.push(("file.export.layerCompsToFiles", |_, _, p, _| crate::comps_cmds::recorded_export(p)));
 }
 
 /// Install core's commands and this crate's for the process. Later calls return the first call's result.

@@ -97,7 +97,13 @@ fn row_presentation(row: Row, context: &RowPresentationContext<'_>, mask_visible
             (context.view.target == ChannelTarget::Composite && !context.quick && !context.mask_targeted)
                 || context.view.color_selection(context.colors).is_some_and(|c| c.contains(k)),
         ),
-        Row::Alpha(i) => (context.doc.channels[i].name.clone(), context.view.alpha_shown(i), context.view.target == ChannelTarget::Alpha(i)),
+        Row::Alpha(i) => {
+            let channel = &context.doc.channels[i];
+            // The engine's real target: one row, or every ink while a Multichannel document has all
+            // its inks targeted, as the colour rows are while the composite is (#19850).
+            let targeted = context.view.target == ChannelTarget::Alpha(i) || (context.view.all_inks && !context.quick && channel.spot.is_some());
+            (channel.name.clone(), context.view.alpha_shown(i), targeted)
+        }
         Row::QuickMask => ("Quick Mask".to_string(), !context.view.quick_mask_hidden, context.view.target == ChannelTarget::Composite),
         Row::LayerMask => (context.masked.map_or_else(String::new, mask_row_name), mask_visible, context.mask_targeted),
     };
@@ -175,9 +181,59 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<ChannelRow<Row>> {
             let mut row = ChannelRow::new(key, row_kind(key, &context), name);
             row.visible = visible;
             row.targeted = selected;
+            // In Quick Mask the footer greys Save Selection and lets Delete leave Quick Mask (#19852).
+            row.quick_mask_footer = key == Row::QuickMask;
+            // In an RGB document without alpha channels the Quick Mask row shows the number after the colour rows,
+            // Ctrl+6 (#17800). Other modes and alpha channels before it were not measured: no number there.
+            if key == Row::QuickMask && doc.mode == photocraft_doc::ColorMode::Rgb && doc.channels.is_empty() {
+                row.shortcut_number = u8::try_from(3 + names.len()).ok();
+            }
             row
         })
         .collect()
+}
+
+/// With Use Legacy Channel Shortcuts on, the key column shows the legacy keys (#18436): RGB `Ctrl+~`, Red `Ctrl+1` …,
+/// Alpha 1 `Ctrl+4`; Grayscale Gray `Ctrl+1`, Alpha 1 `Ctrl+2`. `None` while the default keys apply, which the panel
+/// numbers itself.
+pub(crate) fn legacy_shortcut_labels(app: &PhotocraftApp, rows: &[ChannelRow<Row>]) -> Option<Vec<Option<String>>> {
+    let layout = crate::shortcut_dispatch::legacy_channel_layout(app)?;
+    let colors = rows.iter().filter(|row| matches!(row.key, Row::Color(_))).count();
+    let label = |row: &ChannelRow<Row>| {
+        let slot = match row.key {
+            Row::Composite => 2,
+            Row::Color(k) => 3 + k,
+            Row::Alpha(i) => 3 + colors + i,
+            Row::QuickMask | Row::LayerMask => return None,
+        };
+        channel_chord_text(&photocraft_engine::prefs::legacy_channel_key(layout, slot)?)
+    };
+    Some(rows.iter().map(label).collect())
+}
+
+/// In Multichannel there is no composite row. Number inks, saved channels and Quick Mask
+/// from slot 3, skipping a layer mask and stopping at the last bound digit.
+fn shortcut_labels(app: &PhotocraftApp, rows: &[ChannelRow<Row>]) -> Option<Vec<Option<String>>> {
+    let st = app.session.active()?;
+    if !channel_cmds::uses_multichannel_shortcuts(&st.doc) {
+        return legacy_shortcut_labels(app, rows);
+    }
+    let mut slots = 3..=9;
+    let label = |row: &ChannelRow<Row>| match row.key {
+        Row::Alpha(_) | Row::QuickMask => channel_chord_text(&slots.next()?.to_string()),
+        _ => None,
+    };
+    Some(rows.iter().map(label).collect())
+}
+
+/// The chord text of the channel key `key` (a digit or `` ` ``) on this platform. The reference application
+/// names the key left of 1 by its shifted glyph: `Ctrl+~`.
+fn channel_chord_text(key: &str) -> Option<String> {
+    let chord = craft::keymap::Chord::new(Mods::CMD, craft::keymap::Key::parse(key)?).display(craft::keymap::Platform::current());
+    match key {
+        "`" => chord.strip_suffix('`').map(|mods| format!("{mods}~")),
+        _ => Some(chord),
+    }
 }
 
 /// The layer whose mask the temporary mask row shows.
@@ -206,7 +262,13 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let events = {
         let Some(st) = app.session.active() else { return };
         let source = ChannelThumbs::new(app, st);
-        let mut panel = ChannelsPanel::new(&rows).thumbnails(&thumbnails, &source);
+        // A Multichannel document's inks are its image, not extra spot plates: their names are upright, like alpha
+        // channel names (#19850). Spot channels of other modes stay italic.
+        let upright_inks = st.doc.mode == photocraft_doc::ColorMode::Multichannel;
+        let mut panel = ChannelsPanel::new(&rows).thumbnails(&thumbnails, &source).upright_spot_labels(upright_inks);
+        if let Some(labels) = shortcut_labels(app, &rows) {
+            panel = panel.shortcut_labels(labels);
+        }
         if let Some(key) = rename {
             panel = panel.start_rename(key);
         }
@@ -331,7 +393,11 @@ fn drop_action(row: Row, name: &str, mask_layer: Option<u64>, on: ChannelsFooter
     match (on, row) {
         (ChannelsFooterButton::Delete, Row::Alpha(i)) => Some(("channel.delete".into(), json!({ "channel": i }))),
         // `PhotocraftApp::run` asks "Apply mask to layer before removing?", like dropping the mask's Layers thumbnail.
-        (ChannelsFooterButton::Delete, Row::LayerMask) => Some(crate::mask_trash_prompt::drop_action(mask_layer?, crate::mask_thumbs_ui::MaskKind::Pixel)),
+        (ChannelsFooterButton::Delete, Row::LayerMask) => {
+            Some(crate::mask_trash_prompt::drop_action(mask_layer?, crate::mask_thumbs_ui::MaskKind::Pixel, false))
+        }
+        // Delete on the Quick Mask row leaves Quick Mask, as the Quick Mask button does (#19852).
+        (ChannelsFooterButton::Delete, Row::QuickMask) => Some(("select.editInQuickMaskMode".into(), json!({ "on": false }))),
         (ChannelsFooterButton::Delete, _) => None,
         // The engine would name a mask's copy after the composite; Photoshop says "Layer 1 Mask copy".
         (ChannelsFooterButton::New, Row::LayerMask) => Some(("channel.duplicate".into(), json!({ "channel": "mask", "name": format!("{name} copy") }))),
@@ -346,7 +412,8 @@ fn drop_action(row: Row, name: &str, mask_layer: Option<u64>, on: ChannelsFooter
 fn run_drop(app: &mut PhotocraftApp, key: Row, button: ChannelsFooterButton) {
     let name = rows(app).into_iter().find(|r| r.key == key).map(|r| r.name).unwrap_or_default();
     if let Some((cmd, params)) = drop_action(key, &name, masked_layer(app), button) {
-        let _ = app.run(&cmd, params);
+        // Leaving Quick Mask goes where the Quick Mask button goes, so an empty mask warns "No pixels are selected.".
+        let _ = if cmd == super::QUICK_MASK { super::run_quick_mask(app, params) } else { app.run(&cmd, params) };
     }
 }
 
@@ -375,7 +442,7 @@ fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command: ChannelsCo
             return;
         }
         ChannelsCommands::ExitQuickMask => {
-            let _ = app.run("select.editInQuickMaskMode", json!({ "on": false }));
+            let _ = super::run_quick_mask(app, json!({ "on": false }));
             return;
         }
         _ => {}
@@ -497,9 +564,29 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
 mod tests;
 
 #[cfg(test)]
+#[path = "channels_legacy_keys_tests.rs"]
+mod channels_legacy_keys_tests;
+
+#[cfg(test)]
 #[path = "channels_indexed_rows_tests.rs"]
 mod channels_indexed_rows_tests;
 
 #[cfg(test)]
+#[path = "channels_multichannel_rows_tests.rs"]
+mod channels_multichannel_rows_tests;
+
+#[cfg(test)]
 #[path = "channels_multichannel_thumbnail_tests.rs"]
 mod channels_multichannel_thumbnail_tests;
+
+#[cfg(test)]
+#[path = "channels_quick_mask_footer_tests.rs"]
+mod channels_quick_mask_footer_tests;
+
+#[cfg(test)]
+#[path = "channels_quick_mask_shortcut_tests.rs"]
+mod channels_quick_mask_shortcut_tests;
+
+#[cfg(test)]
+#[path = "channels_multichannel_shortcuts_tests.rs"]
+mod channels_multichannel_shortcuts_tests;

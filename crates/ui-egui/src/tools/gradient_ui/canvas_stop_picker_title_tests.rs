@@ -7,12 +7,13 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::canvas::testing::{double_click, frame, press, release};
+use crate::gradient_ui::testing::above;
 use crate::state::Tool;
 use photocraft_doc::LayerId;
 use photocraft_engine::gradient_fill_cmds as cmds;
 
-/// A 200×120 document with a Gradient Fill layer drawn from (20, 60) to (180, 60) and a third stop added on the
-/// line a third of the way along; returns the app and that stop's point.
+/// A 200×120 document with a Gradient Fill layer drawn from (20, 60) to (180, 60) and a third stop added a third of
+/// the way along; returns the app and that stop's point.
 fn app_with_three_stops() -> (Box<PhotocraftApp>, [f64; 2]) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 120})).unwrap();
@@ -20,10 +21,11 @@ fn app_with_three_stops() -> (Box<PhotocraftApp>, [f64; 2]) {
     let m = Modifiers::NONE;
     press(&mut app, [20.0, 60.0], m);
     release(&mut app, [180.0, 60.0], m);
-    // A click a third of the way along adds a stop (half-way is the midpoint diamond's).
+    // A click beside the line a third of the way along adds a stop there (#17497).
     let on_line = [20.0 + 160.0 / 3.0, 60.0];
-    press(&mut app, on_line, m);
-    release(&mut app, on_line, m);
+    let beside = above(&mut app, on_line, 15.0);
+    press(&mut app, beside, m);
+    release(&mut app, beside, m);
     assert_eq!(get(&mut app)["stops"].as_array().unwrap().len(), 3, "the click added a stop");
     // Past the double-click time, so the next press is a fresh click.
     for _ in 0..60 {

@@ -415,13 +415,68 @@ fn shapes_place_as_shape_layers() {
 }
 
 #[test]
+fn placing_a_lone_join_contour_on_a_shape_uses_the_requested_operation() {
+    use photocraft_doc::vector::{Path, PathOp, Subpath};
+
+    let mut s = session(8);
+    let mut contour = Subpath::polygon(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+    contour.op = PathOp::Join;
+    let path = crate::vector_cmds::path_json(&Path::new(vec![contour]));
+    s.execute("shape.presets.new", json!({"name": "Joined box", "path": path})).unwrap();
+    for (op, expected) in [("combine", PathOp::Combine), ("subtract", PathOp::Subtract), ("intersect", PathOp::Intersect)] {
+        let created = s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 30, 30]})).unwrap();
+        let id = LayerId(created["layer"].as_u64().unwrap());
+        s.execute("shape.presets.place", json!({"preset": "Joined box", "rect": [20, 20, 30, 20], "addTo": id.0, "op": op})).unwrap();
+        let layer = s.active().unwrap().doc.layer(id).unwrap();
+        let LayerContent::Shape(shape) = &layer.content else { panic!("not a shape layer") };
+        assert_eq!(shape.path.subpaths.len(), 2);
+        assert_eq!(shape.path.subpaths[1].op, expected);
+    }
+}
+
+#[test]
+fn moving_a_shape_by_position_moves_the_named_row_only() {
+    use crate::presets::{Group, shapes::ShapePreset};
+
+    let mut s = session(8);
+    let shape = |name: &str, id: &str| ShapePreset { name: name.into(), path: Default::default(), id: Some(id.into()) };
+    s.presets_mut().shapes = vec![
+        Group::new("Source", vec![shape("Heart", "first"), shape("Box", "other"), shape("Heart", "second")]),
+        Group::new("Destination", vec![shape("Heart", "third")]),
+    ];
+    let before = s.presets().shapes.clone();
+    for bad in [
+        json!({"action": "move", "preset": "Heart", "position": 2, "to": "Destination"}),
+        json!({"action": "move", "preset": "Heart", "group": "Source", "position": 1, "to": "Destination"}),
+        json!({"action": "move", "preset": "Heart", "group": "Source", "position": 9, "to": "Destination"}),
+        json!({"action": "move", "preset": "Heart", "group": "Source", "position": 2.5, "to": "Destination"}),
+    ] {
+        assert!(s.execute("shape.presets.edit", bad).is_err());
+        assert_eq!(s.presets().shapes, before, "an invalid source does not mutate either group");
+    }
+
+    let reorder = json!({"action": "move", "preset": "Heart", "group": "Source", "position": 2, "to": "Source", "index": 1});
+    assert_eq!(s.execute("shape.presets.edit", reorder).unwrap(), json!({"group": "Source", "position": 1}));
+    assert_eq!(s.presets().shapes[0].items.iter().map(|shape| shape.id.as_deref().unwrap()).collect::<Vec<_>>(), ["first", "second", "other"]);
+
+    let move_to = json!({"action": "move", "preset": "Heart", "group": "Source", "position": 1, "to": "Destination"});
+    assert_eq!(s.execute("shape.presets.edit", move_to).unwrap(), json!({"group": "Destination", "position": 1}));
+    assert_eq!(s.presets().shapes[0].items[0].id.as_deref(), Some("first"));
+    assert_eq!(s.presets().shapes[1].items[0].id.as_deref(), Some("third"));
+    assert_eq!(s.presets().shapes[1].items[1].id.as_deref(), Some("second"));
+
+    let old_move = json!({"action": "move", "preset": "Heart", "group": "Destination", "to": "Source"});
+    assert_eq!(s.execute("shape.presets.edit", old_move).unwrap(), json!({"group": "Source"}));
+    assert_eq!(s.presets().shapes[0].items.last().unwrap().id.as_deref(), Some("third"));
+}
+
+#[test]
 fn custom_shapes_join_the_shapes_panel() {
     let mut s = session(8);
     s.execute("shape.create", json!({"kind": "star", "rect": [0, 0, 30, 30]})).unwrap();
     s.execute("edit.defineCustomShape", json!({"name": "My Star"})).unwrap();
     let v = s.execute("shape.presets.list", json!({})).unwrap();
-    let last = v["groups"].as_array().unwrap().last().unwrap().clone();
-    assert_eq!(last["name"], super::shapes::CUSTOM_GROUP);
+    assert_eq!(v["shapes"][0]["name"], "My Star", "a defined shape sits at the top level (#14296)");
     s.execute("shape.presets.place", json!({"preset": "My Star"})).unwrap();
     s.execute("shape.presets.edit", json!({"action": "rename", "preset": "My Star", "name": "Star 2"})).unwrap();
     s.execute("shape.presets.edit", json!({"action": "delete", "preset": "Star 2"})).unwrap();
@@ -488,6 +543,69 @@ fn tool_presets_keep_finite_hdr_colors_and_leave_absent_colors_unchanged() {
     }
 }
 
+#[test]
+fn deferred_tool_preset_brush_base_is_not_recorded_in_actions() {
+    use crate::actions_cmds::ActionsExt;
+
+    let mut s = crate::session();
+    let preset = s.execute("tool.presets.new", json!({"name": "Recorded Brush", "tool": "brush", "options": {"brush": {"size": 73.0}}})).unwrap();
+    s.execute("actions.record", json!({"name": "Select Brush"})).unwrap();
+    let brush_base = serde_json::to_value(photocraft_paint::BrushSettings::default()).unwrap();
+    s.execute("tool.presets.select", json!({"preset": preset["name"], "deferBrush": true, "brushBase": brush_base})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    let step = &s.actions().list.actions()[0].steps[0];
+    assert_eq!(step.command, "tool.presets.select");
+    assert_eq!(step.params["deferBrush"], true);
+    assert!(step.params.get("brushBase").is_none(), "transient destination brush leaked into the action: {}", step.params);
+    assert!(s.journal.last().is_some_and(|(id, params)| id == "tool.presets.select" && params.get("brushBase").is_none()));
+}
+
+#[test]
+fn deferred_tool_preset_preflight_keeps_a_loaded_destination_tip_typed() {
+    use std::sync::Arc;
+
+    let mut s = crate::session();
+    let preset = s
+        .execute("tool.presets.new", json!({"name": "Partial Eraser", "tool": "eraser", "options": {"brush": {"size": 73.0}, "foreground": [0.2, 0.4, 0.6]}}))
+        .unwrap();
+    let tile = photocraft_paint::GrayTile::from_fn(2, 2, |x, y| if x == y { 1.0 } else { 0.0 });
+    let destination = photocraft_paint::BrushSettings {
+        tip: photocraft_paint::TipShape::Stored(photocraft_paint::StoredTile {
+            key: "removed-library-tip".into(),
+            width: 2,
+            height: 2,
+            preview: Arc::new(tile.preview(2)),
+            full: Some(Arc::new(tile)),
+        })
+        .into(),
+        ..Default::default()
+    };
+    let before = (*s.tools.brush).clone();
+    let color = s.tools.foreground;
+
+    assert!(s.stage_tool_preset_brush_base(preset["name"].as_str().unwrap(), destination.clone()));
+    s.execute("tool.presets.select", json!({"preset": preset["name"], "deferBrush": true})).unwrap();
+
+    assert_eq!(*s.tools.brush, before, "deferred preflight does not install into the outgoing tool");
+    assert_eq!(s.tools.foreground, [0.2, 0.4, 0.6, 1.0]);
+    assert!(s.staged_tool_preset_brush_base.is_none());
+
+    s.execute("tools.setColors", json!({"foreground": [0.8, 0.1, 0.3, 1.0]})).unwrap();
+    let mut missing = destination;
+    if let photocraft_paint::TipShape::Stored(tile) = &mut *missing.tip {
+        tile.full = None;
+        tile.key = "not-in-the-preset-store".into();
+    }
+    assert!(s.stage_tool_preset_brush_base(preset["name"].as_str().unwrap(), missing));
+    let rejected = s.execute("tool.presets.select", json!({"preset": preset["name"], "deferBrush": true})).unwrap_err();
+    assert!(rejected.to_string().contains("not-in-the-preset-store"));
+    assert_eq!(s.tools.foreground, [0.8, 0.1, 0.3, 1.0], "an unavailable required tip leaves the committed color unchanged");
+    assert_eq!(*s.tools.brush, before);
+    assert_ne!(s.tools.foreground, color);
+    assert!(s.staged_tool_preset_brush_base.is_none());
+}
+
 /// Crop presets are `crop` tool presets: saved, listed, persisted and deleted like the others.
 #[test]
 fn crop_presets_are_tool_presets_that_persist() {
@@ -519,7 +637,6 @@ fn tool_preset_names_and_params_are_checked() {
     let n = s.presets().tool_presets.len();
     let long = "x".repeat(crate::brush_preset_cmds::MAX_NAME + 1);
     for bad in [
-        json!({"name": long, "tool": "crop"}),
         json!({"name": 7, "tool": "crop"}),
         json!({"name": ["a"], "tool": "crop"}),
         json!({"tool": 3}),
@@ -533,10 +650,17 @@ fn tool_preset_names_and_params_are_checked() {
     assert_eq!(s.presets().tool_presets.len(), n);
     // An empty or blank name falls back to the tool's; the longest name fits.
     assert_eq!(s.execute("tool.presets.new", json!({"name": "   ", "tool": "crop"})).unwrap()["name"], "crop");
-    let max = "é".repeat(crate::brush_preset_cmds::MAX_NAME);
+    let max = "é".repeat(super::tools::MAX_TOOL_PRESET_NAME);
     assert_eq!(s.execute("tool.presets.new", json!({"name": max, "tool": "crop"})).unwrap()["name"], json!(max));
-    assert!(s.execute("tool.presets.edit", json!({"action": "rename", "preset": "crop", "name": long})).is_err());
-    assert!(s.execute("tool.presets.edit", json!({"action": "rename", "preset": "crop", "name": "  "})).is_err());
+    // A longer name is cut, when a preset is made and when it is renamed; a blank rename is refused.
+    let made = s.execute("tool.presets.new", json!({"name": long, "tool": "crop"})).unwrap();
+    assert!(made["name"].as_str().is_some_and(|name| name.chars().count() < long.chars().count() && long.starts_with(name)), "{made}");
+    let longer = "y".repeat(300);
+    let renamed = s.execute("tool.presets.edit", json!({"action": "rename", "preset": "crop", "name": longer})).unwrap();
+    let renamed = renamed["name"].as_str().unwrap_or_default().to_owned();
+    assert!(renamed.len() < longer.len() && longer.starts_with(&renamed), "{renamed}");
+    assert!(s.presets().tool_presets.iter().any(|preset| preset.name == renamed), "the preset holds the cut name");
+    assert!(s.execute("tool.presets.edit", json!({"action": "rename", "preset": renamed, "name": "  "})).is_err());
     // The store is capped.
     while s.presets().tool_presets.len() < super::tools::MAX_PRESETS {
         let i = s.presets().tool_presets.len();
@@ -618,39 +742,31 @@ fn shape_fill(s: &Session, id: LayerId) -> Option<Fill> {
     }
 }
 
-/// #5568: clicking a gradient with a shape layer selected fills the shape with it in one undo
-/// step; a gradient fill keeps its angle, style, scale and reverse.
+/// #17722 (was #5568): clicking a gradient with a shape layer selected leaves the shape alone;
+/// only the Gradient tool's gradient changes.
 #[test]
-fn gradient_preset_click_fills_the_selected_shape_layer() {
+fn gradient_preset_click_leaves_the_selected_shape_layer_alone() {
     let mut s = session(8);
     let id = LayerId(s.execute("shape.create", json!({"rect": [8, 8, 40, 30], "fill": "#336699"})).unwrap()["layer"].as_u64().unwrap());
-    let before = shape_fill(&s, id);
-    let r = s.execute("gradient.presets.select", json!({"preset": "Red_01"})).unwrap();
-    assert_eq!(r["layer"], json!(id.0));
-    let Some(Fill::Gradient { stops, angle, style, .. }) = shape_fill(&s, id) else { panic!("not a gradient") };
-    // Red_01 starts at #7f0000; a new gradient fill is linear at 90°.
-    assert_eq!(stops[0].1.to_rgba8(), [0x7f, 0, 0, 0xff]);
-    assert_eq!((angle, style), (90.0, photocraft_doc::GradientStyle::Linear));
-    s.execute("edit.undo", json!({})).unwrap();
+    let (before, past) = (shape_fill(&s, id), s.active().unwrap().history.past_len());
+    s.execute("gradient.presets.select", json!({"preset": "Red_01"})).unwrap();
     assert_eq!(shape_fill(&s, id), before);
-
-    s.execute("shape.edit", json!({"layer": id.0, "fill": {"gradient": {"angle": 30, "style": "radial", "scale": 80, "reverse": true}}})).unwrap();
-    s.execute("gradient.presets.select", json!({"preset": "Green_01"})).unwrap();
-    let Some(Fill::Gradient { angle, style, scale, reverse, .. }) = shape_fill(&s, id) else { panic!("not a gradient") };
-    assert_eq!((angle, style, scale, reverse), (30.0, photocraft_doc::GradientStyle::Radial, 0.8, true));
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+    assert_eq!(s.presets().gradient.name, "Red_01");
 }
 
-/// A locked shape refuses the click before anything changes, the Gradient tool's gradient included.
+/// #17722: a fully locked layer takes nothing from the click, and the click is not an error; the
+/// Gradient tool's gradient is still set.
 #[test]
-fn gradient_preset_click_on_a_locked_shape_changes_nothing() {
+fn gradient_preset_click_on_a_locked_shape_changes_nothing_in_the_document() {
     let mut s = session(8);
     let id = LayerId(s.execute("shape.create", json!({"rect": [8, 8, 40, 30], "fill": "#336699"})).unwrap()["layer"].as_u64().unwrap());
-    let (before, gradient) = (shape_fill(&s, id), s.presets().gradient.name.clone());
     s.execute("layer.lockLayers", json!({"all": true})).unwrap();
-    let err = s.execute("gradient.presets.select", json!({"preset": "Red_01"})).unwrap_err().to_string();
-    assert!(err.contains("locked"), "{err}");
+    let (before, past) = (shape_fill(&s, id), s.active().unwrap().history.past_len());
+    s.execute("gradient.presets.select", json!({"preset": "Red_01"})).unwrap();
     assert_eq!(shape_fill(&s, id), before);
-    assert_eq!(s.presets().gradient.name, gradient);
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+    assert_eq!(s.presets().gradient.name, "Red_01");
 }
 
 #[test]
@@ -911,4 +1027,55 @@ fn settling_at_launch_keeps_another_instances_library_change() {
     after.set_saved_prefs(open().get().clone());
     assert!(after.presets().shapes.is_empty(), "b's shapes survive a's save");
     assert_ne!(after.prefs().general.beep_when_done, crate::session().prefs().general.beep_when_done, "and so does a's preference");
+}
+
+/// Tool Presets › Convert to Brush Preset (#17817), in the presets' test module.
+#[path = "tool_preset_convert_tests.rs"]
+mod tool_preset_convert_tests;
+
+/// An applied style preset sits in Photoshop's canonical list order whatever order the preset
+/// stored its effects in (drop shadow last).
+#[test]
+fn an_applied_style_preset_lands_in_canonical_order() {
+    let mut s = session(8);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    // Saved shadow-first, overlay-last: the reverse of the canonical list.
+    s.execute("style.presets.new", json!({"name": "Shuffled", "effects": [["dropShadow", {}], ["colorOverlay", {"color": "#ff8000"}]]})).unwrap();
+    s.execute("style.presets.apply", json!({"preset": "Shuffled"})).unwrap();
+    let d = s.active().unwrap();
+    let l = d.doc.layer(d.active_layer.unwrap()).unwrap();
+    assert_eq!(l.effects.items.iter().map(photocraft_doc::Effect::label).collect::<Vec<_>>(), ["Color Overlay", "Drop Shadow"]);
+}
+
+/// A style preset saved with a pattern stroke that has no pattern yet (a stroke just switched to Pattern) applies
+/// with the first library pattern, as `layer.layerStyle.stroke` does, copied into the document (#16766, #24408
+/// review): the stroke paints instead of naming no pattern.
+#[test]
+fn an_applied_style_preset_gives_a_pattern_stroke_without_a_pattern_the_library_one() {
+    use photocraft_doc::{Effect, FxPaint};
+    let mut s = session(8);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("style.presets.new", json!({"name": "Patterned", "effects": [["stroke", {"size": 4, "fillType": "pattern"}]]})).unwrap();
+    s.execute("style.presets.apply", json!({"preset": "Patterned"})).unwrap();
+    let d = s.active().unwrap();
+    let l = d.doc.layer(d.active_layer.unwrap()).unwrap();
+    let [Effect::Stroke(st)] = l.effects.items.as_slice() else { panic!("one stroke: {:?}", l.effects.items) };
+    let FxPaint::Pattern { id, .. } = &st.paint else { panic!("a pattern stroke: {:?}", st.paint) };
+    assert!(!id.is_empty(), "the stroke names a pattern");
+    assert!(d.doc.patterns.iter().any(|p| &p.id == id), "the pattern goes into the document");
+}
+
+/// With no usable pattern to give it, such a preset still applies, with a stroke that paints nothing (#24408 review).
+#[test]
+fn an_applied_style_preset_with_a_pattern_stroke_applies_without_any_pattern() {
+    use photocraft_doc::{Effect, FxPaint};
+    let mut s = session(8);
+    s.patterns.items.clear();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("style.presets.new", json!({"name": "Patterned", "effects": [["stroke", {"size": 4, "fillType": "pattern"}]]})).unwrap();
+    s.execute("style.presets.apply", json!({"preset": "Patterned"})).unwrap();
+    let d = s.active().unwrap();
+    let l = d.doc.layer(d.active_layer.unwrap()).unwrap();
+    let [Effect::Stroke(st)] = l.effects.items.as_slice() else { panic!("one stroke: {:?}", l.effects.items) };
+    assert!(matches!(&st.paint, FxPaint::Pattern { name, id, .. } if name.is_empty() && id.is_empty()), "the stroke keeps its paint: {:?}", st.paint);
 }
