@@ -10,7 +10,37 @@ use crate::PhotocraftApp;
 
 /// The options bar for the Eyedropper tool.
 pub fn options(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    EyedropperBar::new(&mut app.ui.tool_options.eyedropper).show(ui);
+    let mut options = app.ui.tool_options.eyedropper;
+    EyedropperBar::new(&mut options).show(ui);
+    if options != app.ui.tool_options.eyedropper {
+        app.ui.tool_options.eyedropper = options;
+    }
+}
+
+/// The Info panel's hint for the Eyedropper with `mods` held (#17728): `on_sampler` when the pointer is on a colour
+/// sampler, `dragging_sampler` while a Shift drag moves one. Ctrl is the temporary Move tool's (#17729).
+pub(crate) fn info_hint(mods: craft::keymap::Mods, on_sampler: bool, dragging_sampler: bool) -> &'static str {
+    let mac = cfg!(target_os = "macos");
+    match (mods.shift, mods.alt) {
+        (true, false) if on_sampler || dragging_sampler => {
+            if mac {
+                tl!("Drag to move the color sampler; Option deletes it.")
+            } else {
+                tl!("Drag to move the color sampler; Alt deletes it.")
+            }
+        }
+        (true, true) if on_sampler => tl!("Click to delete the color sampler."),
+        (true, _) => tl!("Click to place a new color sampler."),
+        (false, true) => tl!("Click to choose a new background color."),
+        (false, false) if mac => tl!("Click to choose a new foreground color; Shift, Option and Command add options."),
+        (false, false) => tl!("Click to choose a new foreground color; Shift, Alt and Ctrl add options."),
+    }
+}
+
+/// The Info panel's hint while Ctrl is over a colour sampler or carries one (#11749): the press moves the sampler, not
+/// the layer.
+pub(crate) fn sampler_carry_hint() -> &'static str {
+    tl!("Drag to move the color sampler.")
 }
 
 #[cfg(test)]
@@ -28,7 +58,7 @@ mod tests {
     }
 
     /// An app with a 40×40 white document whose top-left 3×3 pixels are black.
-    fn app() -> PhotocraftApp {
+    fn app() -> Box<PhotocraftApp> {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 40, "height": 40, "background": "white"})).unwrap();
         app.run("tools.setColors", json!({"foreground": [0.0, 0.0, 0.0, 1.0]})).unwrap();
@@ -80,17 +110,19 @@ mod tests {
     }
 
     /// View › Pattern Preview: a click on one of the copies round the document samples the document
-    /// where that copy shows it; with Pattern Preview off, a click past the edge picks nothing.
+    /// where that copy shows it; with Pattern Preview off, a click past the edge picks the pasteboard (#11755).
     #[test]
     fn pattern_preview_clicks_on_the_copies_sample_the_document() {
         let mut app = app();
         app.ui.tool_options.eyedropper.size = size(1);
-        let red = [1.0, 0.0, 0.0, 1.0];
-        app.run("tools.setColors", json!({"foreground": red})).unwrap();
+        app.run("tools.setColors", json!({"foreground": [1.0, 0.0, 0.0, 1.0]})).unwrap();
         // Right of the 40×40 document: the copy's black top-left corner.
         click(&mut app, 41.5, 1.5, egui::Modifiers::NONE);
-        assert_eq!(fg(&app), red, "off the image without Pattern Preview");
+        let [r, g, b] = crate::canvas::sampling::pasteboard_rgb(&app);
+        assert_eq!(fg(&app), [r, g, b, 1.0], "off the image without Pattern Preview: the pasteboard");
         app.ui.view.pattern_preview = true;
+        // The copies cover the pasteboard, so a click there is on the image, not the pasteboard (#11755).
+        assert!(!crate::canvas::sampling::off_image(&app, [41.5, 1.5]), "a copy is not the pasteboard");
         click(&mut app, 41.5, 1.5, egui::Modifiers::NONE);
         assert_eq!(fg(&app), [0.0, 0.0, 0.0, 1.0], "the copy to the right");
         click(&mut app, -38.5, 20.5, egui::Modifiers::NONE);

@@ -6,7 +6,7 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::state::{Tool, ToolOptions};
 
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     let mut s = photocraft_engine::Session::new();
     s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
     let mut app = PhotocraftApp::new(s, crate::Services::default());
@@ -76,7 +76,7 @@ fn rows() -> Vec<Row> {
                 assert!(o.zoom_scrubby, "Scrubby Zoom goes back to on");
             },
             after_reset_all: |o| {
-                assert!(o.zoom_in, "Reset All Tools gives Zoom In");
+                assert!(!o.zoom_in, "Reset All Tools keeps Zoom Out");
                 assert!(o.zoom_scrubby);
             },
         },
@@ -89,12 +89,12 @@ fn reset_tool_keeps_each_tools_kept_options_and_reset_all_keeps_none() {
         let mut app = app();
         app.ui.tool = row.tool;
         (row.customize)(&mut app.ui.tool_options);
-        app.ui.selection_mode = 2;
+        app.ui.set_selection_mode(2);
         let ctx = app.ctx().clone();
         crate::menus::invoke(&mut app, &ctx, crate::tool_reset::RESET, json!({})).unwrap();
         (row.after_reset_tool)(&app.ui.tool_options);
         if row.tool != Tool::Zoom {
-            assert_eq!(app.ui.selection_mode, 0, "{}: Reset Tool resets the selection mode", row.name);
+            assert_eq!(app.ui.selection_mode(), 0, "{}: Reset Tool resets the selection mode", row.name);
         }
 
         let mut app = app_with(&row);
@@ -104,7 +104,7 @@ fn reset_tool_keeps_each_tools_kept_options_and_reset_all_keeps_none() {
 }
 
 /// A fresh app with `row`'s options customized.
-fn app_with(row: &Row) -> PhotocraftApp {
+fn app_with(row: &Row) -> Box<PhotocraftApp> {
     let mut app = app();
     app.ui.tool = row.tool;
     (row.customize)(&mut app.ui.tool_options);

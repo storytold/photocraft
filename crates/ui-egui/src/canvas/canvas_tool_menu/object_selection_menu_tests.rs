@@ -1,7 +1,7 @@
 //! #12866: the Object Selection tool's canvas menu lists the reference application's rows: with a
 //! selection, no Distort or Perspective and Delete and Fill Selection after the fills; with none,
 //! the layer menu, its rows greyed as measured over the Background, a type and a shape layer. The
-//! marquees', lassos' and Magic Wand's menus are unchanged.
+//! marquees', lassos' (measured in #19566) and Magic Wand's menus are their own.
 
 use egui::Modifiers;
 use egui_kittest::Harness;
@@ -9,12 +9,12 @@ use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 
 use super::tests::{app, harness, labels, open_here, right_click};
-use super::{COUNT_MENU, NO_SELECTION_MENU, SELECTION_MENU, available, rows};
+use super::{COUNT_MENU, MEASURED_SELECTION_MENU, NO_SELECTION_MENU, SELECTION_MENU, available, rows};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
 /// A pixel layer filled red, active, with `select` run first when given.
-fn pixel_layer(select: &[(&str, Value)]) -> PhotocraftApp {
+fn pixel_layer(select: &[(&str, Value)]) -> Box<PhotocraftApp> {
     let mut app = app();
     app.run("layer.new.layer", json!({})).unwrap();
     app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
@@ -26,7 +26,7 @@ fn pixel_layer(select: &[(&str, Value)]) -> PhotocraftApp {
 }
 
 /// Right-click the middle of the canvas: the open menu's entries as `ui.inspect` lists them.
-fn right_click_entries(h: &mut Harness<'static, PhotocraftApp>) -> Vec<Value> {
+fn right_click_entries(h: &mut Harness<'static, Box<PhotocraftApp>>) -> Vec<Value> {
     let center = h.state().last_canvas_rect.center();
     right_click(h, center, Modifiers::NONE);
     let inspected = crate::control::inspect(h.state(), &h.ctx);
@@ -175,10 +175,12 @@ fn the_other_selection_tools_keep_their_menus() {
         Tool::Lasso,
         Tool::PolygonLasso,
         Tool::MagneticLasso,
-        Tool::MagicWand,
+        // The Magic Wand has its own menus (#11783, wand_menu_tests).
     ];
     for tool in tools {
-        for (selection, menu) in [(true, SELECTION_MENU), (false, NO_SELECTION_MENU)] {
+        // The marquees and lassos show the measured selection table since #19566; the wand keeps its own.
+        let selected = if tool == Tool::MagicWand { SELECTION_MENU } else { MEASURED_SELECTION_MENU };
+        for (selection, menu) in [(true, selected), (false, NO_SELECTION_MENU)] {
             let mut app = app();
             if selection {
                 app.run("select.all", json!({})).unwrap();

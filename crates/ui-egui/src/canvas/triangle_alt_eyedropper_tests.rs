@@ -24,7 +24,7 @@ const ALT: Mods = Mods { alt: true, ..Mods::NONE };
 
 /// The issue's test document: 800 × 600, white Background, a red (220,30,30) pixel layer at
 /// 100,100 to 300,250 (active), black foreground, the Triangle tool in Shape mode.
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
@@ -108,6 +108,7 @@ fn an_alt_drag_keeps_the_colour_under_the_release_point() {
 #[test]
 fn a_gradient_or_no_fill_becomes_the_sampled_solid_fill() {
     let gradient = Fill::Gradient {
+        aspect_ratio: 1.0,
         stops: vec![(0.0, Color::BLACK), (1.0, Color::WHITE)],
         angle: 90.0,
         scale: 1.0,
@@ -118,6 +119,7 @@ fn a_gradient_or_no_fill_becomes_the_sampled_solid_fill() {
         offset: (0.0, 0.0),
         dither: false,
         align: true,
+        interpolation: None,
     };
     for (fill, fill_gradient) in [(true, Some(gradient)), (false, None)] {
         let mut app = app();

@@ -1,5 +1,6 @@
 //! Load Actions… and Save Actions…: the `.atn` file dialogs of the Actions panel.
 
+use photocraft_engine::actions_cmds::ActionsExt;
 use serde_json::{Value, json};
 
 use craft::host::{PickRequest, Picked};
@@ -40,14 +41,11 @@ pub(super) fn load_source(app: &mut PhotocraftApp, name: &str, params: Value) ->
     } else {
         loaded
     };
-    // Show what arrived: select the first loaded action, expanded.
-    let first = r["actions"][0].as_str().and_then(|first| {
-        let list = &app.session.actions.list;
-        list.actions().iter().position(|a| a.name == first).map(|i| (i, first.to_string()))
-    });
-    if let Some((i, first)) = first {
+    // Show what arrived: select the first loaded action, expanded (by its row: another set may have
+    // an action of its name).
+    if let Some(i) = r["indices"][0].as_u64().and_then(|i| usize::try_from(i).ok()) {
         app.ui.actions.panel.selected = Some(ActionSelection::Action(i));
-        app.ui.actions.panel.expanded.insert(first);
+        app.ui.actions.panel.set_expanded(&app.session.actions().list, i, true);
     }
     // Showing the panel cannot fail for the Actions panel; a missing group has nothing to reveal.
     let _ = show_panel(app, "actions", Some(true));
@@ -56,6 +54,12 @@ pub(super) fn load_source(app: &mut PhotocraftApp, name: &str, params: Value) ->
 
 /// Load every chosen action file in order, retaining failures and unsupported-step warnings.
 pub(super) fn load_dialog(app: &mut PhotocraftApp) -> Result<Value, String> {
+    // The panel menu greys this row while a recording or a paced playback holds the library (see
+    // [`super::menu::states`]); a keyboard, shortcut or control-channel route says so before the
+    // picker opens, since `actions.load` only refuses after it has read the chosen file.
+    if app.session.recording.target.is_some() || app.session.recording.playing > 0 || super::playback::pending(app) {
+        return Err(tl!("Stop recording or playback before changing the Actions library.").into());
+    }
     let mut request = PickRequest::open_many("actions").filter("Actions", &["atn"]);
     if let Some(dir) = crate::file_dialog::last_used_dir(&app.ui.recent_files) {
         request = request.directory(dir);
@@ -65,8 +69,9 @@ pub(super) fn load_dialog(app: &mut PhotocraftApp) -> Result<Value, String> {
         let files: Vec<(String, Option<Vec<u8>>)> = match picked {
             Picked::Paths(paths) => paths.into_iter().map(|path| (path.to_string_lossy().into_owned(), None)).collect(),
             Picked::Contents(files) => files.into_iter().map(|(name, bytes)| (name, Some(bytes))).collect(),
-            Picked::Cancelled => return Err(crate::file_dialog::CANCELLED.into()),
-            Picked::Unavailable(why) => return Err(why),
+            Picked::Saved { .. } => return Err(crate::file_dialog::UNEXPECTED.into()),
+            Picked::Cancelled | Picked::Downloaded(_) => return Err(crate::file_dialog::CANCELLED.into()),
+            Picked::Unavailable(why) | Picked::Failed(why) => return Err(why),
         };
         let count = files.len();
         if count == 0 {

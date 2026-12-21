@@ -5,7 +5,7 @@
 //! [`show`]; `show` hands them to the window's toast queue, which owns the cards, their timers and
 //! the hover pause. [`Live`] remembers which queued toast belongs to which notice.
 
-use craft::theme::variant::Tone;
+pub use craft::theme::variant::Tone;
 use craft::ui::notices::{NoticeCenter, NoticeEnd, PostedNotice};
 use craft::ui::runtime::toast::ToastId;
 use serde::{Deserialize, Serialize};
@@ -280,6 +280,7 @@ mod tests {
             ..Default::default()
         };
         let mut app = PhotocraftApp::new(Session::new(), services(true));
+        app.run("file.new", serde_json::json!({"width": 32, "height": 24})).unwrap();
         let ctx = app.ctx().clone();
         for _ in 0..2 {
             let r = crate::menus::invoke(&mut app, &ctx, "edit.paste", serde_json::json!({})).unwrap();
@@ -293,6 +294,8 @@ mod tests {
         assert!(guidance.contains(&format!("under XWayland: `{command}`")), "{guidance}");
 
         let mut empty = PhotocraftApp::new(Session::new(), services(false));
+        empty.run("file.new", serde_json::json!({"width": 32, "height": 24})).unwrap();
+        let ctx = empty.ctx().clone();
         crate::menus::invoke(&mut empty, &ctx, "edit.paste", serde_json::json!({})).unwrap();
         assert_eq!(empty.ui.status, "Nothing to paste: the clipboard holds no image");
         assert!(empty.ui.notices.iter().all(|notice| notice.title != CLIPBOARD_UNREADABLE));
