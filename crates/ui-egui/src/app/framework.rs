@@ -379,6 +379,9 @@ fn base_root() -> RootEnv {
     // Menus keep the same gutter at both edges: check marks in the start one, submenu arrows in the end one past the
     // shortcuts (#25001).
     root.values.set(craft::ui::menu::MenuGutters::Both);
+    // The window behind a modal dialog stays as it is, the reference application's: no dim fading in over a window
+    // whose controls all turned grey at once, which read as a blink (#26844).
+    root.values.set(craft::ui::style::ModalBackdrop::Clear);
     root
 }
 
