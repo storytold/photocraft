@@ -1,7 +1,7 @@
 //! File Info's read-only GPS Data (#13834): the photo's camera and subject location, read from the EXIF
-//! GPS directory with the `exif:GPS*` XMP properties as the fallback for files without an EXIF block.
+//! GPS directory, with the `exif:GPS*` XMP properties filling each row the EXIF block lacks.
 //!
-//! The result is an object of display strings, present keys only, in the order of [`GPS_FIELDS`].
+//! The result is an object of display strings, present keys only; the keys are those of [`GPS_FIELDS`].
 //! Everything read from a file is bounded: text is cut to a line, numbers must be finite and in their
 //! tag's range, and a value that does not fit its tag (a zero denominator, a wrong count, a letter
 //! where a number belongs) leaves its row empty.
@@ -114,6 +114,12 @@ fn numbers(text: &str) -> Option<Vec<f64>> {
     list.filter(|list| !list.is_empty())
 }
 
+/// Whether a row is what the shared tag reader prints for an undefined-type value it cannot show as
+/// text: `(N bytes)`, or the byte values as a bare number list.
+fn is_reader_summary(row: &str) -> bool {
+    (row.starts_with('(') && row.ends_with(" bytes)")) || numbers(row).is_some()
+}
+
 /// Where the values come from: the GPS rows of the EXIF block and the XMP packet.
 struct Source<'a> {
     rows: Vec<(u16, String)>,
@@ -148,13 +154,20 @@ impl Source<'_> {
         (chars.next().is_none() && letter.is_ascii_alphabetic()).then_some(letter)
     }
 
-    /// Free text; an EXIF row loses the eight-byte character-set prefix of the undefined-type strings, the
-    /// XMP text is kept as it is.
+    /// Free text. The EXIF rows of the undefined-type strings (processing method, area information) lose
+    /// their character-set prefix, and a row that is only the shared reader's summary of a value it could
+    /// not print (`(72 bytes)` or a list of byte values) counts as absent. A row left without text falls
+    /// back to the XMP property; XMP text is kept as it is.
     fn text(&self, tag: u16, name: &str) -> Option<String> {
-        if let Some(row) = self.row(tag) {
+        let undefined = matches!(tag, tag::PROCESSING_METHOD | tag::AREA_INFORMATION);
+        let row = self.row(tag).filter(|row| !(undefined && is_reader_summary(row)));
+        if let Some(row) = row {
             let text: String = row.chars().filter(|c| *c != '\0').collect();
-            let text = ["ASCII", "UNICODE", "JIS"].into_iter().find_map(|charset| text.strip_prefix(charset)).unwrap_or(&text);
-            return Some(text.trim().to_owned());
+            let text = if undefined { ["ASCII", "UNICODE", "JIS"].into_iter().find_map(|charset| text.strip_prefix(charset)).unwrap_or(&text) } else { &text };
+            let text = text.trim();
+            if !text.is_empty() {
+                return Some(text.to_owned());
+            }
         }
         let text = self.prop(name)?;
         Some(text.chars().filter(|c| *c != '\0').collect::<String>().trim().to_owned())
@@ -203,7 +216,12 @@ impl Source<'_> {
     /// Metres above or below sea level.
     fn altitude(&self) -> Option<String> {
         let metres = self.number(tag::ALTITUDE, "GPSAltitude").filter(|m| (0.0..1e9).contains(m))?;
-        let below = self.number(tag::ALTITUDE_REF, "GPSAltitudeRef").is_some_and(|reference| reference == 1.0);
+        // The shared reader prints a reference byte of 0 as an empty row, so a row that is present decides
+        // (empty means above sea level) and the XMP copy is read only when the EXIF block lacks the tag.
+        let below = match self.rows.iter().find(|(t, _)| *t == tag::ALTITUDE_REF) {
+            Some((_, text)) => numbers(text.trim()).is_some_and(|list| list == [1.0]),
+            None => self.number(tag::ALTITUDE_REF, "GPSAltitudeRef").is_some_and(|reference| reference == 1.0),
+        };
         Some(format!("{} m{}", short(metres, 2), if below { " below sea level" } else { "" }))
     }
 
@@ -338,32 +356,27 @@ fn dms(value: f64, positive: char, negative: char) -> String {
 
 /// `2024-05-01` from EXIF's `2024:05:01` (or an already dashed date); none for anything else.
 fn date_of(text: &str) -> Option<String> {
-    let b = text.trim().as_bytes();
-    let digits = |range: std::ops::Range<usize>| b.get(range).is_some_and(|d| d.iter().all(u8::is_ascii_digit));
-    let separator = |at: usize| matches!(b.get(at), Some(b':' | b'-'));
-    let number = |range: std::ops::Range<usize>| text.trim().get(range).and_then(|part| part.parse::<u32>().ok());
-    (b.len() == 10
-        && digits(0..4)
-        && separator(4)
-        && digits(5..7)
-        && separator(7)
-        && digits(8..10)
-        && (1..=12).contains(&number(5..7)?)
-        && (1..=31).contains(&number(8..10)?))
-    .then(|| {
-        let text = text.trim();
-        format!("{}-{}-{}", &text[0..4], &text[5..7], &text[8..10])
-    })
+    let text = text.trim();
+    let b = text.as_bytes();
+    if b.len() != 10 || !b[..4].iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let format = match b[4] {
+        b':' => "%Y:%m:%d",
+        b'-' => "%Y-%m-%d",
+        _ => return None,
+    };
+    chrono::NaiveDate::parse_from_str(text, format).ok().map(|date| date.format("%Y-%m-%d").to_string())
 }
 
-/// XMP's `2024-05-01T10:30:00Z` as `2024-05-01 10:30:00`; the fraction and the zone are dropped.
+/// XMP's `2024-05-01T12:30:05+02:00` as `2024-05-01 10:30:05`: a stamp with a zone is converted to UTC, one
+/// without is taken as UTC already; the fraction is dropped.
 fn iso_stamp(text: &str) -> Option<String> {
+    const SHOWN: &str = "%Y-%m-%d %H:%M:%S";
     let text = text.trim();
-    let (date, time) = text.split_once('T').or_else(|| text.split_once(' '))?;
-    let date = date_of(date)?;
-    let time: String = time.chars().take_while(|c| c.is_ascii_digit() || *c == ':').collect();
-    let b = time.as_bytes();
-    let valid = b.len() == 8 && b.iter().enumerate().all(|(i, c)| if i == 2 || i == 5 { *c == b':' } else { c.is_ascii_digit() });
-    let in_range = valid && time[0..2].parse::<u32>().ok()? < 24 && time[3..5].parse::<u32>().ok()? < 60 && time[6..8].parse::<u32>().ok()? <= 60;
-    in_range.then(|| format!("{date} {time}"))
+    let text = if text.contains('T') { text.to_owned() } else { text.replacen(' ', "T", 1) };
+    if let Ok(stamp) = chrono::DateTime::parse_from_rfc3339(&text) {
+        return Some(stamp.with_timezone(&chrono::Utc).format(SHOWN).to_string());
+    }
+    chrono::NaiveDateTime::parse_from_str(&text, "%Y-%m-%dT%H:%M:%S%.f").ok().map(|stamp| stamp.format(SHOWN).to_string())
 }

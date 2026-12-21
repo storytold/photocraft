@@ -228,6 +228,46 @@ fn the_xmp_fills_a_missing_time_stamp_part_and_keeps_its_own_text() {
 }
 
 #[test]
+fn an_exif_altitude_reference_of_zero_wins_over_the_xmp_copy() {
+    let xmp = r#"<r:Description xmlns:exif="x" exif:GPSAltitude="25/2" exif:GPSAltitudeRef="1"/>"#;
+    let above = exif_with_gps(&[(0x0005, V::Byte(&[0])), (0x0006, V::Rational(&[(25, 2)]))]);
+    assert_eq!(gps_data(Some(&above), Some(xmp))["altitude"], json!("12.5 m"));
+    let without_reference = exif_with_gps(&[(0x0006, V::Rational(&[(25, 2)]))]);
+    assert_eq!(gps_data(Some(&without_reference), Some(xmp))["altitude"], json!("12.5 m below sea level"));
+}
+
+#[test]
+fn undefined_text_the_reader_cannot_print_leaves_the_row_to_the_xmp_or_empty() {
+    let long = [b"ASCII\0\0\0".as_slice(), "n".repeat(70).as_bytes()].concat();
+    let list = exif_with_gps(&[(0x001b, V::Undefined(b"JIS\0\0\0\0\x01")), (0x001c, V::Undefined(&long))]);
+    assert_eq!(gps_data(Some(&list), None), json!({}));
+    let xmp = r#"<r:Description xmlns:exif="x" exif:GPSAreaInformation="Venice" exif:GPSProcessingMethod="GPS"/>"#;
+    let filled = gps_data(Some(&list), Some(xmp));
+    assert_eq!(filled["areaInformation"], json!("Venice"));
+    assert_eq!(filled["processingMethod"], json!("GPS"));
+}
+
+#[test]
+fn the_character_set_prefix_is_stripped_only_from_the_undefined_text_rows() {
+    let datum = wrapped(&[(0x0012, V::Ascii("JIS hall"))]);
+    assert_eq!(datum["mapDatum"], json!("JIS hall"));
+    // A row that is only the header falls back to the XMP text.
+    let header_only = exif_with_gps(&[(0x001c, V::Undefined(b"ASCII\0\0\0"))]);
+    let xmp = r#"<r:Description xmlns:exif="x" exif:GPSAreaInformation="Venice"/>"#;
+    assert_eq!(gps_data(Some(&header_only), Some(xmp))["areaInformation"], json!("Venice"));
+}
+
+#[test]
+fn an_xmp_time_stamp_shows_in_gmt_and_impossible_dates_are_refused() {
+    let xmp = |stamp: &str| format!(r#"<r:Description xmlns:exif="x" exif:GPSTimeStamp="{stamp}"/>"#);
+    assert_eq!(gps_data(None, Some(&xmp("2024-05-01T12:30:05+02:00")))["timeStamp"], json!("2024-05-01 10:30:05"));
+    assert_eq!(gps_data(None, Some(&xmp("2024-05-01T23:30:05-02:00")))["timeStamp"], json!("2024-05-02 01:30:05"));
+    assert_eq!(gps_data(None, Some(&xmp("2024-05-01T10:30:05")))["timeStamp"], json!("2024-05-01 10:30:05"));
+    assert!(gps_data(None, Some(&xmp("2024-02-31T10:30:05Z"))).get("timeStamp").is_none());
+    assert!(wrapped(&[(0x001d, V::Ascii("2024:02:31"))]).get("timeStamp").is_none());
+}
+
+#[test]
 fn file_info_returns_the_gps_values_of_the_document() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
