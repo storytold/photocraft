@@ -14,13 +14,17 @@ use super::PhotocraftApp;
 const HOME_CARD_ZOOM: f32 = 1.65;
 
 /// The Home screen in the document area. The recent list is File › Open Recent's: as many files as Preferences › File
-/// Handling › Recent File List Contains keeps (#12234). It is empty on the web, which has no paths to reopen, and with
-/// Show Home Recent Files off.
+/// Handling › Recent File List Contains keeps (#12234). Browser hosts can supply entries by key.
 pub(super) fn start_screen(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let show_recent = !cfg!(target_arch = "wasm32") && app.session.prefs().interface.show_home_recent_files;
     let cap = app.recent_cap();
     let recent = if show_recent { crate::home_recent_ui::recent_files(app, cap) } else { Vec::new() };
+    #[cfg(target_arch = "wasm32")]
+    let recent = match app.services.web_recent.as_deref() {
+        Some(host) if cap > 0 && app.session.prefs().interface.show_home_recent_files => crate::home_recent_ui::web_entries(host, cap),
+        _ => recent,
+    };
     let thumbs = crate::home_recent_ui::thumbnails(&ctx);
     // The source reads the app, so the page binds copies of the view and the sort and they are written back after.
     let (mut view, mut sort) = (app.ui.chrome.home_recent_view, app.ui.chrome.home_recent_sort);
@@ -45,6 +49,12 @@ pub(super) fn start_screen(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     app.ui.chrome.home_recent_view = view;
     app.ui.chrome.home_recent_sort = sort;
     for action in actions {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(host) = app.services.web_recent.as_deref_mut()
+            && crate::home_recent_ui::web_action(host, &action, &recent, app.automation_input)
+        {
+            continue;
+        }
         // The recent list's own actions and Open; New is the New Document dialog's, Show in Folder the platform's.
         if let StartAction::RevealRecent(path) = &action {
             reveal(app, path);

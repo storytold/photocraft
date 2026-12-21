@@ -17,6 +17,52 @@ use egui::ColorImage;
 
 use crate::PhotocraftApp;
 
+/// A browser-backed Home entry. The key is opaque to the UI and distinct from the display name.
+pub struct WebRecentItem {
+    pub key: String,
+    pub name: String,
+    pub opened: i64,
+}
+
+/// Browser hosts supply the newest entries first. Removing entries only changes the list.
+pub trait WebRecent {
+    fn entries(&self, limit: usize) -> Vec<WebRecentItem>;
+    fn open(&mut self, key: &str);
+    fn remove(&mut self, key: &str);
+    fn clear(&mut self);
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn web_entries(host: &dyn WebRecent, cap: usize) -> Vec<RecentFile> {
+    host.entries(cap).into_iter().take(cap).map(|item| RecentFile::new(item.key, item.name).opened(item.opened)).collect()
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn web_action(host: &mut dyn WebRecent, action: &StartAction, entries: &[RecentFile], automated: bool) -> bool {
+    let path = match action {
+        StartAction::OpenRecent(path) | StartAction::RemoveRecent(path) => path,
+        StartAction::ClearRecent => {
+            if !automated {
+                host.clear();
+            }
+            return true;
+        }
+        StartAction::RevealRecent(_) => return true,
+        _ => return false,
+    };
+    if !automated
+        && entries.iter().any(|entry| entry.path == *path)
+        && let Some(key) = path.to_str()
+    {
+        if matches!(action, StartAction::OpenRecent(_)) {
+            host.open(key);
+        } else {
+            host.remove(key);
+        }
+    }
+    true
+}
+
 /// Minimum time between two live-document thumbnail compositions for the same path: composing runs on the UI
 /// thread, so an edited document's preview moves at most once per interval.
 #[cfg(all(not(target_arch = "wasm32"), not(test)))]
@@ -580,6 +626,37 @@ fn open_recent_gate(app: &PhotocraftApp, path: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_recents_use_the_visible_key_and_do_not_route_synthetic_clicks() {
+        #[derive(Default)]
+        struct Browser(Vec<String>);
+        impl WebRecent for Browser {
+            fn entries(&self, _limit: usize) -> Vec<WebRecentItem> {
+                ["new", "old"].map(|key| WebRecentItem { key: key.into(), name: "Draft".into(), opened: 1 }).into()
+            }
+            fn open(&mut self, key: &str) {
+                self.0.push(key.into());
+            }
+            fn remove(&mut self, key: &str) {
+                self.0.retain(|entry| entry != key);
+            }
+            fn clear(&mut self) {
+                self.0.clear();
+            }
+        }
+        let mut host = Browser::default();
+        let entries = web_entries(&host, 1);
+        let open = StartAction::OpenRecent("new".into());
+        assert!(web_action(&mut host, &open, &entries, true));
+        assert!(web_action(&mut host, &StartAction::OpenRecent("old".into()), &entries, false));
+        assert!(host.0.is_empty());
+        assert!(web_action(&mut host, &open, &entries, false));
+        assert_eq!(host.0, ["new"]);
+        assert!(web_action(&mut host, &StartAction::RemoveRecent("new".into()), &entries, false));
+        assert!(host.0.is_empty());
+        assert!(!web_action(&mut host, &StartAction::Open, &entries, false));
+    }
     use photocraft_engine::color_cmds::ColorExt;
 
     #[cfg(not(target_arch = "wasm32"))]
