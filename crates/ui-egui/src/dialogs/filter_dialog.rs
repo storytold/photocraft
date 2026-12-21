@@ -1750,7 +1750,7 @@ fn samples_on_its_own(doc: &Document, layer: &photocraft_doc::Layer) -> bool {
             // Effects show at no fill, so a layer with some still has something to sample.
             has_pixels
                 && layer.opacity > 0.0
-                && (layer.fill_opacity > 0.0 || !layer.effects.items.is_empty())
+                && (layer.fill_opacity > 0.0 || photocraft_compose::effects::has_effects(layer))
                 && (layer.visible
                     || (layer.mask.is_none()
                         && layer.vector_mask.is_none()

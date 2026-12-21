@@ -199,7 +199,7 @@ fn a_source_whose_active_layer_is_empty_starts_on_merged() {
 #[test]
 fn a_source_whose_active_layer_cannot_show_a_pixel_starts_on_merged() {
     let mut session = photocraft_engine::Session::new();
-    for name in ["off canvas", "no opacity", "no fill", "no fill with an effect", "a fill at no opacity", "a fill", "plain"] {
+    for name in ["off canvas", "no opacity", "no fill", "no fill with an effect", "no fill with effects off", "a fill at no opacity", "a fill", "plain"] {
         let mut doc = Document::with_background(name, Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE);
         let mut layer = if name.starts_with("a fill") {
             Layer::new("solid", photocraft_doc::LayerContent::Fill(photocraft_doc::Fill::Solid(Color::rgb(1.0, 0.0, 0.0))))
@@ -215,12 +215,14 @@ fn a_source_whose_active_layer_cannot_show_a_pixel_starts_on_merged() {
         if name.starts_with("no fill") {
             layer.fill_opacity = 0.0;
         }
-        if name == "no fill with an effect" {
+        if name == "no fill with an effect" || name == "no fill with effects off" {
             let overlay = photocraft_doc::Effect::ColorOverlay {
                 common: photocraft_doc::FxCommon::new(photocraft_doc::BlendMode::Normal, 1.0),
                 color: Color::rgb(0.0, 0.0, 1.0),
             };
             layer.effects.items.push(overlay);
+            // The layer's effects switch is off: nothing draws, so nothing can be sampled.
+            layer.effects.enabled = name == "no fill with an effect";
         }
         let layer_id = layer.id;
         doc.layers.push(layer);
@@ -230,7 +232,7 @@ fn a_source_whose_active_layer_cannot_show_a_pixel_starts_on_merged() {
     session.add_document(Document::with_background("target", Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE), None);
     let mut app = PhotocraftApp::new(session, Default::default());
     let id = crate::filter_dialog::open(&mut app, MATCH_COLOR).unwrap();
-    for name in ["off canvas", "no opacity", "no fill", "a fill at no opacity"] {
+    for name in ["off canvas", "no opacity", "no fill", "no fill with effects off", "a fill at no opacity"] {
         let index = index_of(&app, name).to_string();
         set(&mut app, id, "source", json!(index));
         assert!(field(&app, id, "sourceLayer").is_null(), "{name}: the layer cannot be sampled, so Layer stays on Merged");
