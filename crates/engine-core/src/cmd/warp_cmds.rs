@@ -26,9 +26,9 @@ fn has_layer(s: &Session) -> std::result::Result<(), String> {
     s.active().and_then(|d| d.active_layer).map(|_| ()).ok_or_else(|| "no active layer".into())
 }
 
-/// Edit › Transform › Warp takes one layer: not several, not one that linked layers move with, and not a group or an
-/// artboard, the targets the menu greys (#18500, #25371). Not measured, so as before: a smart object, type or shape
-/// layer among several selected layers, and a linked partner that is hidden or locked.
+/// Edit › Transform › Warp takes one layer: not several (whatever their kind), not one that linked layers move with
+/// (visible or not, locked or not), and not a group or an artboard, the targets the menu greys (#18500, #25370,
+/// #25371).
 fn one_warp_target(s: &Session) -> std::result::Result<(), String> {
     const ONE_LAYER: &str = "Warp works on one layer at a time: select a single layer";
     has_layer(s)?;
@@ -39,17 +39,10 @@ fn one_warp_target(s: &Session) -> std::result::Result<(), String> {
         return Err("Warp doesn't work on a group".into());
     }
     let targets = crate::transform_cmds::selection_targets(st);
-    if targets.len() > 1 {
-        let unmeasured =
-            |id: &LayerId| doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Smart(_) | LayerContent::Text(_) | LayerContent::Shape(_)));
-        return if targets.iter().any(unmeasured) { Ok(()) } else { Err(ONE_LAYER.into()) };
-    }
-    if targets.first() != st.active_layer.as_ref() {
+    if targets.len() > 1 || targets.first() != st.active_layer.as_ref() {
         return Err(ONE_LAYER.into());
     }
-    let plain = |id: &LayerId| doc.path_of(*id).is_some_and(|path| doc.shown_at(&path) && doc.locks_at(&path) == Locks::default());
-    let mut partners = crate::transform_cmds::box_targets(doc, &targets).into_iter().filter(|id| !targets.contains(id)).peekable();
-    if partners.peek().is_some() && partners.all(|id| plain(&id)) {
+    if crate::transform_cmds::box_targets(doc, &targets).iter().any(|id| !targets.contains(id)) {
         return Err(ONE_LAYER.into());
     }
     Ok(())
@@ -977,3 +970,7 @@ mod warp_artboard_refused_tests;
 #[cfg(test)]
 #[path = "warp_several_targets_refused_tests.rs"]
 mod warp_several_targets_refused_tests;
+
+#[cfg(test)]
+#[path = "warp_mixed_targets_refused_tests.rs"]
+mod warp_mixed_targets_refused_tests;

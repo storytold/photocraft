@@ -33,6 +33,8 @@ pub mod multichannel;
 pub mod native;
 pub mod native_lab;
 pub mod pattern;
+#[cfg(test)]
+mod pattern_rotation_origin_tests;
 pub mod proxy;
 pub mod psblend;
 pub mod scripted_pattern;
@@ -91,11 +93,11 @@ pub use fx_cache::{
 use fx_cache::{effect_maps, effect_region, fx_region_bytes};
 pub use prefix::{PREFIX_CACHE_BYTES, PrefixCache};
 pub use reduced::{
-    PROXY_THUMBNAIL_PIXELS, render_reduced, render_reduced_by, render_reduced_damage, render_reduced_rect, thumbnail, thumbnail_buffer, thumbnail_proxy,
-    thumbnail_size,
+    PROXY_THUMBNAIL_PIXELS, render_reduced, render_reduced_by, render_reduced_damage, render_reduced_rect, render_sampled_by, thumbnail, thumbnail_buffer,
+    thumbnail_proxy, thumbnail_size,
 };
 #[cfg(test)]
-use reduced::{ReducedStats, render_reduced_in_bands, render_reduced_with};
+use reduced::{ReducedStats, render_reduced_in_bands, render_reduced_with, render_sampled_with};
 use render::in_blend_space;
 #[cfg(test)]
 use render::render_tiled_with;
@@ -286,3 +288,6 @@ mod advanced_tests;
 
 #[cfg(test)]
 mod exposure_dark_toe_tests;
+
+#[cfg(test)]
+mod color_lookup_layer_cmyk_lab_tests;
