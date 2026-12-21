@@ -149,11 +149,48 @@ fn whole_image_adjustments(layers: &[Layer]) -> Vec<&photocraft_doc::Adjustment>
         .collect()
 }
 
+/// Most pixels the render that finds the haze colours composites (256 MiB of `f32` RGBA): past it
+/// they are found on a proxy of the document, so a huge canvas costs neither the memory nor
+/// the time of a full-size composite. Every tile and band still uses the same colours.
+const HAZE_PIXELS: u64 = 16 << 20;
+
+/// The whole factor that brings `limit` down to [`HAZE_PIXELS`]; 1 when it fits.
+fn haze_factor(limit: Rect) -> u32 {
+    let area = u64::from(limit.width()) * u64::from(limit.height());
+    let k = area.div_ceil(HAZE_PIXELS).isqrt();
+    // The root is rounded down, and each side rounds up when divided.
+    if area <= HAZE_PIXELS { 1 } else { u32::try_from(k + 1).unwrap_or(u32::MAX) }
+}
+
+/// The haze colour of each of `doc`'s [`whole_image_adjustments`], from one render of `limit` in
+/// `cx`'s modes: each layer there sees its whole input. `None` for a layer the render never
+/// reached (hidden by its mask, say).
+fn found_haze<'a, A: BufferAlloc>(
+    doc: &'a Document,
+    limit: Rect,
+    cx: &Ctx,
+    patterns: &'a pattern::PreparedPatterns<'a>,
+    alloc: &A,
+) -> Result<Vec<Option<[f32; 3]>>, A::Error> {
+    let recorder = Ctx {
+        haze: super::ctx::HazeColours::recording(),
+        mode: cx.mode,
+        transfer: cx.transfer,
+        curve_levels: cx.curve_levels,
+        doc: cx.doc.map(|_| doc),
+        ..Ctx::for_doc(doc, patterns)
+    };
+    recorder.set_fx_clip(limit);
+    render_tile(doc, limit, 0, limit, &recorder, None, alloc)?;
+    let found = recorder.haze.colours.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner).unwrap_or_default();
+    Ok(whole_image_adjustments(&doc.layers).into_iter().map(|a| found.get(&(std::ptr::from_ref(a) as usize)).copied()).collect())
+}
+
 /// Finds the haze colour of every Dehaze layer of `doc` for a render cut at `limit` (the canvas
 /// and the whole rect being rendered) into `cx`: the brightest colour of each layer's whole
-/// input, the same for every tile and band. One render of all of `limit` records them (each
-/// layer there sees its whole input); the last such result is kept for the next render of the
-/// same document and area.
+/// input, the same for every tile and band. One render of all of `limit` finds them
+/// ([`found_haze`]), reduced past [`HAZE_PIXELS`]; the last such result is kept for the next
+/// render of the same document and area.
 fn prepare_haze<A: BufferAlloc>(doc: &Document, limit: Rect, cx: &Ctx, alloc: &A) -> Result<(), A::Error> {
     let adjustments = whole_image_adjustments(&doc.layers);
     if adjustments.is_empty() || cx.haze.prepared() {
@@ -168,12 +205,18 @@ fn prepare_haze<A: BufferAlloc>(doc: &Document, limit: Rect, cx: &Ctx, alloc: &A
     let colours = match remembered {
         Some(colours) => colours,
         None => {
-            let recorder = Ctx { haze: super::ctx::HazeColours::recording(), ..Ctx::for_doc(doc, cx.patterns) };
-            let recorder = Ctx { mode: cx.mode, transfer: cx.transfer, curve_levels: cx.curve_levels, doc: cx.doc, ..recorder };
-            recorder.set_fx_clip(limit);
-            render_tile(doc, limit, 0, limit, &recorder, None, alloc)?;
-            let found = recorder.haze.colours.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner).unwrap_or_default();
-            let colours: Vec<Option<[f32; 3]>> = adjustments.iter().map(|a| found.get(&address(a)).copied()).collect();
+            let k = haze_factor(limit);
+            let colours = if k == 1 {
+                found_haze(doc, limit, cx, cx.patterns, alloc)?
+            } else {
+                // The proxy keeps the layers, so its Dehaze layers come in the same order.
+                let small = super::proxy::proxy_document(doc, k);
+                let patterns = pattern::PreparedPatterns::new(&small.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(&small);
+                let s = i32::try_from(k).unwrap_or(i32::MAX);
+                let up = |v: i32| v.div_euclid(s) + i32::from(v.rem_euclid(s) != 0);
+                let area = Rect::new(limit.x0.div_euclid(s), limit.y0.div_euclid(s), up(limit.x1), up(limit.y1));
+                found_haze(&small, area, cx, &patterns, alloc)?
+            };
             *HAZE_MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((key, limit, cx.mode, colours.clone()));
             colours
         }

@@ -153,3 +153,24 @@ fn a_part_far_from_the_brightest_area_still_dehazes_against_it() {
     let plain = checkered(SampleType::U8, Some(Adjustment::ClarityDehaze { clarity: 0.0, dehaze: 60.0 }));
     assert!(max_diff(&render(&plain, far), &part(&whole, far)) > 0.02, "the white corner counts");
 }
+
+#[test]
+fn a_canvas_too_large_to_composite_at_once_dehazes_against_its_brightest_area() {
+    // Past the limit the haze colour is found on a reduced copy: 17 MP here, white over the left end.
+    let far = Rect::new(18900, 800, 18964, 864);
+    let dehazed = |white: bool| {
+        let mut doc = Document::new("large", Size::new(19000, 900), ColorMode::Rgb, SampleType::U8);
+        let mut layer = Layer::raster("photo", doc.pixel_format());
+        let surface = layer.surface_mut().unwrap();
+        surface.fill_rect(Rect::new(0, 0, 19000, 900), &[0.5, 0.5, 0.5, 1.0]);
+        if white {
+            surface.fill_rect(Rect::new(0, 0, 300, 900), &[1.0; 4]);
+        }
+        doc.layers.push(layer);
+        let before = render(&doc, far);
+        doc.layers.push(Layer::new("Dehaze", LayerContent::Adjustment(Adjustment::ClarityDehaze { clarity: 0.0, dehaze: 60.0 })));
+        max_diff(&render(&doc, far), &before)
+    };
+    assert!(dehazed(true) > 0.02, "the far grey is hazier than the white area and deepens");
+    assert!(dehazed(false) < 1e-2, "without it the grey is the haze colour itself and stays");
+}
