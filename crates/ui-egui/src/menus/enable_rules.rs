@@ -917,6 +917,8 @@ mod merge_layers_selection_tests {
         assert!(disabled(&app, "layer.mergeLayers"), "Background alone cannot merge down even with another layer above");
     }
 }
+
+#[cfg(test)]
 #[path = "transform_hidden_layer_enabled_tests.rs"]
 mod transform_hidden_layer_enabled_tests;
 
