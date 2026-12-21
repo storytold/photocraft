@@ -530,6 +530,7 @@ fn file_info_iptc_uses_one_accessible_draft_with_basic_and_commits_it_once() {
         }
     }
     h.get_by_role_and_label(Role::Group, "IPTC Contact").get_by_role_and_label(Role::MultilineTextInput, "E-Mail(s)");
+    h.get_by_role_and_label(Role::Group, "IPTC Contact").get_by_role_and_label(Role::TextInput, "Creator's Job Title");
     h.get_by_role_and_label(Role::TextInput, "Creator").focus();
     h.run_steps(2);
     assert_eq!(dialog(&mut h)["fields"]["author"], "Initial creator");

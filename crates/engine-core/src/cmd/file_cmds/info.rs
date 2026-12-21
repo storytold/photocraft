@@ -799,17 +799,20 @@ pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
         {
             return Err(bad(format!("{key} contains a character that cannot be stored in XMP")));
         }
-        if key == "dateCreated" {
-            let date = iptc::normalize_date(value.as_str().unwrap_or_default()).ok_or_else(|| bad("Date Created expects a valid date or time".into()))?;
-            edits.insert(key.to_owned(), json!(date));
-        } else {
-            edits.insert(key.to_owned(), value.clone());
-        }
+        edits.insert(key.to_owned(), value.clone());
     }
     if !edits.is_empty() {
         let xmp = s.active().ok_or(EngineError::NoDocument)?.doc.metadata.xmp.clone();
         let packet = nonblank_packet(xmp.as_deref());
         let parsed = packet.and_then(iptc::parse);
+        if let Some(value) = edits.get_mut("dateCreated") {
+            // Replaying the reader's exact text is not a date edit. Imported spellings may
+            // be outside our input grammar or carry precision that normalization would change.
+            if parsed.as_ref().and_then(iptc::stored_date).as_ref() != Some(value) {
+                let date = iptc::normalize_date(value.as_str().unwrap_or_default()).ok_or_else(|| bad("Date Created expects a valid date or time".into()))?;
+                *value = json!(date);
+            }
+        }
         if parsed.as_ref().is_some_and(iptc::ambiguous_subject) {
             let cur = read_file_info(xmp.as_deref());
             // An unchanged dialog can submit a blank list as text rather than an array.

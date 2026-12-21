@@ -295,9 +295,18 @@ fn display_seq(value: &Value) -> String {
     value.as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("; ")
 }
 
+pub(super) fn stored_date(doc: &Document<'_>) -> Option<Value> {
+    let field = IMAGE_FIELDS.iter().find(|field| field.3 == Date)?;
+    present_field(*field, document_descriptions(doc))
+}
+
 pub(super) fn read(packet: &str, out: &mut Map<String, Value>) {
     let doc = parse(packet);
-    if let Some(doc) = &doc {
+    // Keep the legacy Basic values used by print and export when no document subject
+    // can be selected. Ambiguous packets remain read-only, including for IPTC fields.
+    if let Some(doc) = &doc
+        && !ambiguous_subject(doc)
+    {
         for field in basic_fields() {
             let value = field_value(field, document_descriptions(doc));
             let value = if field.3 == Seq { json!(display_seq(&value)) } else { value };

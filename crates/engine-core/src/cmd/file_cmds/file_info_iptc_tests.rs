@@ -292,3 +292,41 @@ fn file_info_iptc_replays_local_minute_precision_without_adding_seconds_or_zone(
     assert_eq!(active.history.entries().len(), history + 1);
     assert_eq!(read_file_info(active.doc.metadata.xmp.as_deref())["dateCreated"], stamp);
 }
+
+#[test]
+fn file_info_iptc_replaying_a_stored_date_preserves_its_exact_text() {
+    for stamp in ["2019:11:25 10:00:00", "2024-05-06T07:08:09.12", "2024-05-06T10:11:12+0100"] {
+        let mut session = crate::session();
+        session.execute("file.new", json!({"width":8,"height":8})).unwrap();
+        let packet = write_file_info(None, &json!({"dateCreated":stamp,"title":"Original"}));
+        session
+            .edit("Imported metadata", |doc, _| {
+                doc.metadata.xmp = Some(packet.clone().into());
+                Ok(())
+            })
+            .unwrap();
+        let before = session.active().unwrap().history.entries().len();
+        let mut reply = session.execute("file.fileInfo", json!({})).unwrap();
+        assert_eq!(reply["dateCreated"], stamp);
+        session.execute("file.fileInfo", reply.clone()).unwrap();
+        assert_eq!(session.active().unwrap().history.entries().len(), before);
+        assert_eq!(session.active().unwrap().doc.metadata.xmp.as_deref(), Some(packet.as_str()));
+        reply["title"] = json!("Edited");
+        let result = session.execute("file.fileInfo", reply).unwrap();
+        assert_eq!(result["title"], "Edited");
+        assert_eq!(result["dateCreated"], stamp);
+        assert_eq!(session.active().unwrap().history.entries().len(), before + 1);
+    }
+}
+
+#[test]
+fn file_info_iptc_ambiguous_subjects_keep_legacy_basic_reads_but_refuse_writes() {
+    let packet = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/">
+      <rdf:Description rdf:about="urn:example:first"><dc:title>Harbor</dc:title></rdf:Description>
+      <rdf:Description rdf:about="urn:example:other"><dc:rights>Notice</dc:rights></rdf:Description>
+    </rdf:RDF>"#;
+    let read = read_file_info(Some(packet));
+    assert_eq!(read["title"], "Harbor");
+    assert_eq!(read["copyright"], "Notice");
+    assert_eq!(write_file_info(Some(packet), &json!({"title":"Edited"})), packet);
+}

@@ -73,11 +73,11 @@ pub(super) fn rows() -> Vec<Param> {
     let text = |key, title| Param::new(key, title, ParamKind::text(""));
     let memo = |key, title| text(key, title).multiline(3);
     vec![
-        Param::content_line("iptcIntro", tl!("This page edits photo metadata defined by IPTC Core."))
-            .help_link("https://iptc.org/std/photometadata/specification/IPTC-PhotoMetadata"),
+        Param::content_line("iptcIntro", tl!("The IPTC Core standard defines every field on this page (http://www.iptc.org/photometadata)."))
+            .help_link("https://www.iptc.org/photometadata"),
         Param::section(tl!("IPTC Contact")),
         text("author", tl!("Creator")),
-        text("authorTitle", tl!("Creator’s Job Title")),
+        text("authorTitle", tl!("Creator's Job Title")),
         memo("contactAddress", tl!("Address")),
         text("contactCity", tl!("City")),
         text("contactState", tl!("State/Province")),
@@ -90,7 +90,7 @@ pub(super) fn rows() -> Vec<Param> {
         date_row(),
         text("intellectualGenre", tl!("Intellectual Genre")),
         memo("sceneCodes", tl!("IPTC Scene Code")),
-        Param::content_line("sceneCodesNote", tl!("Look up scene codes in the IPTC vocabulary. Put a comma or semicolon between codes."))
+        Param::content_line("sceneCodesNote", tl!("Find scene codes at http://www.newscodes.org. Separate codes with commas or semicolons."))
             .help_link("https://cv.iptc.org/newscodes/scene/"),
         text("sublocation", tl!("Sublocation")),
         text("city", tl!("City")),
@@ -99,18 +99,18 @@ pub(super) fn rows() -> Vec<Param> {
         text("countryCode", tl!("ISO Country Code")),
         Param::content_line(
             "countryCodeNote",
-            tl!("To distinguish where the photo was taken from what it depicts, use Location Created and Location Shown in the Image in IPTC Extension."),
+            tl!("This location can describe the scene or the camera position. To record both, use Location Shown and Location Created in IPTC Extension."),
         ),
         Param::section(tl!("IPTC Content")),
         memo("headline", tl!("Headline")),
         memo("description", tl!("Description")),
         memo("keywords", tl!("Keywords")),
         memo("altText", tl!("Alt Text")),
-        Param::content_line("altTextNote", tl!("Give assistive technology users a short description of what the image conveys.")),
+        Param::content_line("altTextNote", tl!("(Accessibility) Briefly describe what the image conveys for people who use assistive technology.")),
         memo("extendedDescription", tl!("Extended Description")),
-        Param::content_line("extendedDescriptionNote", tl!("Add visual details or context that the short Alt Text leaves out.")),
+        Param::content_line("extendedDescriptionNote", tl!("(Accessibility) Expand on the Alt Text with details about the image and its context.")),
         memo("subjectCodes", tl!("IPTC Subject Code")),
-        Param::content_line("subjectCodesNote", tl!("Find subject codes in the IPTC vocabulary. Put a comma or semicolon between codes."))
+        Param::content_line("subjectCodesNote", tl!("Find subject codes at http://www.newscodes.org. Separate codes with commas or semicolons."))
             .help_link("https://cv.iptc.org/newscodes/subjectcode/"),
         text("descriptionWriter", tl!("Description Writer")),
         Param::section(tl!("IPTC Status")),
