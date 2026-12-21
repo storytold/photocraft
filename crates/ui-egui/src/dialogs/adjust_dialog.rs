@@ -227,8 +227,8 @@ pub(crate) struct OpenAdjust {
     pub(crate) setup: Arc<Mutex<EditorSetup>>,
     /// The recorded parameters the value was seeded from, for seeding again when an unresolved target resolves.
     recorded: Value,
-    /// Whether this interactive Color Balance opening saves Preview as a user preference.
-    remember_color_balance_preview: bool,
+    /// Only normal openings of Color Balance and Selective Color remember these interactive choices.
+    remember_choices: bool,
     /// The captured parameters a Smart Filter edit lays over the recorded ones through the engine's normal form.
     normalized: Option<Value>,
 }
@@ -535,6 +535,15 @@ pub(crate) fn add_point(app: &mut PhotocraftApp, at: [f64; 2], every_channel: bo
 const KEEPS_LAST: &[(&str, &str)] = &[("photoFilter", "preserveLuminosity"), ("colorBalance", "preserveLuminosity")];
 const COLOR_BALANCE_PREVIEW: &str = "ui.colorBalancePreview";
 
+// Selective Color keeps these two choices only for this session (#26546). The full saved settings still serve Open Last.
+fn selective_method() -> egui::Id {
+    egui::Id::unique("selective-color-method")
+}
+
+fn selective_preview() -> egui::Id {
+    egui::Id::unique("selective-color-preview")
+}
+
 /// The saved-tier key of the settings last confirmed in the dialog of `kind`.
 pub fn last_key(kind: &str) -> SaveKey {
     SaveKey::named(format!("photocraft.adjust.last.{kind}"))
@@ -550,15 +559,24 @@ fn last_confirmed(app: &PhotocraftApp, kind: &str) -> Option<Value> {
 pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
     let id = open_with_params_checked(app, command, &json!({})).map_err(|reason| reason.unwrap_or_else(|| refusal(app, command)))?;
     if let Some(open) = &mut app.adjust_open {
-        open.remember_color_balance_preview = open.kind == "colorBalance";
+        open.remember_choices = matches!(open.kind.as_str(), "colorBalance" | "selectiveColor");
     }
     let kind = command.strip_prefix(PREFIX).unwrap_or_default();
     let last = last_confirmed(app, kind);
-    let kept: Map<String, Value> = KEEPS_LAST
+    let mut kept: Map<String, Value> = KEEPS_LAST
         .iter()
         .filter(|(k, _)| *k == kind)
         .filter_map(|(_, key)| last.as_ref()?.get(*key).filter(|v| v.is_boolean()).map(|v| ((*key).to_owned(), v.clone())))
         .collect();
+    if kind == "selectiveColor" {
+        let ctx = app.ctx().clone();
+        if let Some(method) = ctx.data(|data| data.get_temp::<craft::imaging::ui::adjust::SelectiveMethod>(selective_method())) {
+            kept.insert("method".into(), json!(method));
+        }
+        if let Some(preview) = ctx.data(|data| data.get_temp::<bool>(selective_preview())) {
+            app.framework.dialogs.set_json_field(&ctx, id, "preview", json!(preview))?;
+        }
+    }
     if !kept.is_empty()
         && let Some(Value::Object(mut params)) = open_params(app)
     {
@@ -801,6 +819,11 @@ fn shared_editor(
 /// and the opening value second.
 fn reset_target(kind: String, gradient_map: Option<Arc<Mutex<EditorSetup>>>) -> impl Fn(&DialogValue, &DialogValue) -> DialogValue + Send + 'static {
     move |live, opened| {
+        // The range picker belongs to the editor. Reset only the nine rows, leaving it and Method alone.
+        if let AdjustValue::SelectiveColor { mut value } = live.value {
+            value.ranges = Default::default();
+            return DialogValue { value: AdjustValue::SelectiveColor { value }, cx: opened.cx.clone() };
+        }
         let (mode, isolated) = (opened.cx.mode, opened.cx.isolated.clone());
         let mut reset_context = opened.cx.clone();
         let params = if let Some(setup) = &gradient_map {
@@ -892,7 +915,7 @@ fn open_hosted(app: &mut PhotocraftApp, command: &str, recorded: Value, smart: O
         picked: None,
         setup,
         recorded,
-        remember_color_balance_preview: false,
+        remember_choices: false,
         normalized,
     });
     Ok(id)
@@ -1294,6 +1317,11 @@ fn run_confirmed(app: &mut PhotocraftApp, ctx: &egui::Context, open: &OpenAdjust
         crate::actions::run_step_dialog(app, open.id, &command, run_params)?;
     }
     remember(app, ctx, open, &value.cx, &params);
+    if open.remember_choices
+        && let AdjustValue::SelectiveColor { value } = &value.value
+    {
+        ctx.data_mut(|data| data.insert_temp(selective_method(), value.method));
+    }
     Ok(())
 }
 
@@ -1333,13 +1361,17 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some(id) = app.adjust_open.as_ref().map(|open| open.id)
         && hosted(app, id).is_some()
     {
-        if app.adjust_open.as_ref().is_some_and(|open| open.remember_color_balance_preview)
+        if let Some(open) = app.adjust_open.as_ref().filter(|open| open.remember_choices)
             && let Some(preview) = hosted(app, id).map(|dialog| dialog.is_previewing())
-            && preview != app.session.prefs().dialogs.get(COLOR_BALANCE_PREVIEW).and_then(Value::as_bool).unwrap_or(true)
         {
-            app.session.prefs.edit(|prefs| {
-                prefs.dialogs.insert(COLOR_BALANCE_PREVIEW.into(), json!(preview));
-            });
+            if open.kind == "selectiveColor" {
+                ctx.data_mut(|data| data.insert_temp(selective_preview(), preview));
+            } else if open.kind == "colorBalance" && preview != app.session.prefs().dialogs.get(COLOR_BALANCE_PREVIEW).and_then(Value::as_bool).unwrap_or(true)
+            {
+                app.session.prefs.edit(|prefs| {
+                    prefs.dialogs.insert(COLOR_BALANCE_PREVIEW.into(), json!(preview));
+                });
+            }
         }
         answer_asks(app, id);
         follow_target(app, id);
@@ -1367,3 +1399,7 @@ mod tests;
 #[cfg(test)]
 #[path = "photo_filter_reset_tests.rs"]
 mod photo_filter_reset_tests;
+
+#[cfg(test)]
+#[path = "selective_color_remembered_tests.rs"]
+mod selective_color_remembered_tests;
