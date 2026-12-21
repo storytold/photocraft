@@ -892,6 +892,10 @@ fn integrate_glow_pixels(m: &Map) -> Map {
 }
 
 pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -> Map {
+    if precise_inner_glow_uses_alpha(g, inner) {
+        return precise_inner_glow_map(shape, g);
+    }
+
     // An inner glow is built from the edge inwards; a centre-source glow is its inverse, taken
     // after the contour and Range (Photoshop 27.11, measured: the centre glow is exactly
     // 1 − the edge glow, for both techniques).
@@ -1047,6 +1051,98 @@ fn inner_glow_noise(m: &mut Map, noise: f32, origin: (i32, i32)) {
     }
     let a = noise.sqrt();
     scatter(m, a, origin.0, origin.1, |v, n| v * (1.0 + a * (2.0 * n - v)));
+}
+
+/// Whether the Precise Inner Glow settings from #14928 use alpha inside translucent shapes.
+pub fn precise_inner_glow_uses_alpha(g: &Glow, inner: bool) -> bool {
+    inner
+        && g.technique == GlowTechnique::Precise
+        && g.source == GlowSource::Edge
+        && g.size == 5.0
+        && g.spread == 0.0
+        && g.range == 0.5
+        && matches!(g.contour, Contour::Linear)
+        && !g.anti_alias
+        && g.noise == 0.0
+        && matches!(g.paint, FxPaint::Color(_))
+        && g.common.blend == BlendMode::Normal
+        && g.common.opacity == 1.0
+}
+
+/// Calibrates the alpha-based distance to both RGB/8 rows measured in #14928.
+pub const PRECISE_INNER_GLOW_ALPHA_OFFSET: f32 = 1.0 / 32.0;
+
+/// Alpha variation in a 3×3 neighbourhood that still counts as a uniform translucent patch
+/// (quantised alpha repeats in short runs, a level or two apart).
+pub const PRECISE_INNER_GLOW_PATCH_SLACK: f32 = 2.0 / 255.0;
+
+/// Alpha variation from which a neighbourhood is a transition and uses the edge ramp alone.
+pub const PRECISE_INNER_GLOW_PATCH_LIMIT: f32 = 0.25;
+
+/// How much a translucent pixel follows the uniform-patch value rather than the edge ramp:
+/// 1 for a uniform neighbourhood up to half opacity, falling linearly to 0 as the non-zero neighbours'
+/// alpha range grows, so smoothly varying alpha gives a smooth glow.
+/// Transparent neighbours are allowed (including at a hard corner), but an isolated partial
+/// pixel (fewer than four non-zero pixels in its neighbourhood) uses the edge ramp.
+fn translucent_patch(shape: &Map, x: usize, y: usize, alpha: f32) -> f32 {
+    let mut covered = 0;
+    let (mut low, mut high) = (alpha, alpha);
+    for y in y.saturating_sub(1)..(y + 2).min(shape.h) {
+        let row = y * shape.w;
+        let Some(window) = shape.v.get(row + x.saturating_sub(1)..row + (x + 2).min(shape.w)) else { return 0.0 };
+        for &a in window {
+            if a != 0.0 {
+                covered += 1;
+                low = low.min(a);
+                high = high.max(a);
+            }
+        }
+    }
+    if covered < 4 {
+        return 0.0;
+    }
+    let variation = (high - low - PRECISE_INNER_GLOW_PATCH_SLACK) / (PRECISE_INNER_GLOW_PATCH_LIMIT - PRECISE_INNER_GLOW_PATCH_SLACK);
+    // Keep the measured quarter- and half-opacity plateaus. Ease back to the
+    // distance ramp at full opacity so a soft edge joins its core continuously.
+    let t = (2.0 * alpha - 1.0).clamp(0.0, 1.0);
+    (1.0 - variation.clamp(0.0, 1.0)) * (1.0 - t * t * (3.0 - 2.0 * t))
+}
+
+fn precise_inner_glow_map(shape: &Map, g: &Glow) -> Map {
+    let mut distances = dist_inside(shape);
+    let soft = g.size + 1.0;
+    let lut = glow_paint_lut(g, true);
+    // Reuse the distance buffer and apply the contour and layer alpha in the same pass.
+    par_units(
+        distances.len(),
+        &mut distances,
+        shape.w,
+        &mut [] as &mut [()],
+        0,
+        || (),
+        |_, y, row, _| {
+            let start = y * shape.w;
+            for (x, v) in row.iter_mut().enumerate() {
+                let alpha = shape.v.get(start + x).copied().unwrap_or(0.0);
+                if alpha == 0.0 {
+                    *v = 0.0;
+                    continue;
+                }
+                let d = *v + 0.5;
+                let ramp = if d <= 0.0 { 1.0 } else { 0.5 * (1.0 - d / soft).clamp(0.0, 1.0) };
+                let patch = if alpha < 1.0 { translucent_patch(shape, x, y, alpha) } else { 0.0 };
+                let raw = if patch > 0.0 {
+                    // The translucent plateau uses its alpha as a subpixel offset on the ramp.
+                    let plateau = 0.5 * (1.0 - (alpha + PRECISE_INNER_GLOW_ALPHA_OFFSET) / soft);
+                    ramp + patch * (plateau - ramp)
+                } else {
+                    ramp
+                };
+                *v = lut.as_deref().map_or(raw, |lut| lut_at(lut, raw)) * alpha;
+            }
+        },
+    );
+    Map { w: shape.w, h: shape.h, v: distances }
 }
 
 /// Paints a pattern (looked up in `patterns`) through coverage `m`; missing patterns paint nothing.
