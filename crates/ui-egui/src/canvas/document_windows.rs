@@ -1239,7 +1239,8 @@ fn fit_tab_row(app: &mut PhotocraftApp, ctx: &egui::Context, window: u64, row: f
     // A window not yet fitted has no row in its rect: every floating window starts with one document (Float in Window,
     // a tab torn off, Float All, New Window for Document) and gains a tab only through `join_active_window`.
     let (fitted, mut owed, left) = ctx.data(|d| d.get_temp::<(f32, f32, f32)>(key)).unwrap_or((0.0, 0.0, 0.0));
-    // A window resized since it was fitted owes nothing. Checked on every pass, so a resize there and back counts too.
+    // A window whose height changed since it was fitted owes nothing; a new width alone keeps what it owes. Checked on
+    // every pass, so a height that changes there and back counts too.
     let height = app.ui.document_windows.floating.iter().find(|(group, _)| group.id == window).map(|(_, rect)| rect.height());
     if owed > 0.0 && height.is_some_and(|height| (height - left).abs() >= 0.5) {
         owed = 0.0;

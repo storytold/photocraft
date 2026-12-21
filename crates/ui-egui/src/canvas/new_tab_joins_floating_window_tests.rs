@@ -530,7 +530,7 @@ fn docking_a_window_of_tabs_while_one_of_its_tabs_closes_fronts_the_shown_docume
 }
 
 /// #26017: a tab row that changes height on a window at its smallest height (a Large Tabs preview) and changes back
-/// leaves the window as it was. A resize in between, even one there and back, ends that, and a row that appears always
+/// leaves the window as it was. A change of its height in between, even one there and back, ends that, and a row that appears always
 /// grows the window.
 #[test]
 fn a_tab_row_resized_at_the_smallest_height_and_back_leaves_the_window_as_it_was() {
