@@ -272,18 +272,19 @@ fn escape_attribute(value: &str) -> String {
     xml_escape(value).replace('\r', "&#13;").replace('\n', "&#10;").replace('\t', "&#9;")
 }
 
-fn insert_timecode_value(packet: &str, node: Node<'_, '_>, container: Node<'_, '_>, value: &str) -> Result<Option<(Range<usize>, String)>> {
+fn insert_timecode_value(packet: &str, node: Node<'_, '_>, container: Node<'_, '_>, value: &str) -> Result<(Range<usize>, String)> {
     if container != node || node.attribute((RDF, "parseType")) == Some("Resource") {
-        return insert_child(packet, container, element("timeValue", value)).map(Some).ok_or_else(|| bad("alternateTimecode", "invalid timecode resource"));
+        return insert_child(packet, container, element("timeValue", value)).ok_or_else(|| bad("alternateTimecode", "invalid timecode resource"));
     }
-    let Some(format) = node.attributes().find(|attr| attr.namespace() == Some(DM) && attr.name() == "timeFormat") else {
-        return Ok(None);
-    };
+    let format = node
+        .attributes()
+        .find(|attr| attr.namespace() == Some(DM) && attr.name() == "timeFormat")
+        .ok_or_else(|| bad("alternateTimecode", "the existing timecode is not a supported XMP structure"))?;
     // An abbreviated RDF resource keeps its fields as attributes on this property.
     let range = format.range();
     let (prefix, _) = packet[range.clone()].split_once(':').ok_or_else(|| bad("alternateTimecode", "invalid time format attribute"))?;
     let value = escape_attribute(value);
-    Ok(Some((range.start..range.start, format!("{prefix}:timeValue=\"{value}\" "))))
+    Ok((range.start..range.start, format!("{prefix}:timeValue=\"{value}\" ")))
 }
 
 fn place_timecode(packet: &str, desc: Node<'_, '_>, edit: &Edit, found: &mut bool, replacements: &mut Vec<(Range<usize>, String)>) -> Result<()> {
@@ -309,11 +310,8 @@ fn place_timecode(packet: &str, desc: Node<'_, '_>, edit: &Edit, found: &mut boo
             };
             replacements.push((span, replacement));
         }
-        if !*found
-            && !edit.value.is_empty()
-            && let Some(replacement) = insert_timecode_value(packet, node, container, &edit.value)?
-        {
-            replacements.push(replacement);
+        if !*found && !edit.value.is_empty() {
+            replacements.push(insert_timecode_value(packet, node, container, &edit.value)?);
             *found = true;
         }
     }

@@ -176,3 +176,24 @@ fn file_info_media_fills_the_existing_shorthand_alternate_timecode() {
     assert!(s.undo());
     assert_eq!(document(&s).metadata.xmp.as_deref(), Some(before.as_str()));
 }
+
+fn assert_file_info_refuses_an_unsupported_alternate_timecode(node: &str) {
+    // Synthetic packet: keep unrelated properties and make the old timecode form explicit.
+    let before = packet().replace(&format!("<dm:altTimecode><r:Description {TIMECODE_FORMAT} dm:timeValue='00:09:00:03'/></dm:altTimecode>"), node);
+    let mut s = with_packet(Some(&before));
+    let history = s.active().unwrap().history.past_len();
+    let result = s.execute("file.fileInfo", json!({"alternateTimecode": "00:19:12:02", "artist": "Must not be saved"}));
+    assert!(matches!(result, Err(EngineError::BadParams { msg, .. }) if msg.starts_with("alternateTimecode:")));
+    assert_eq!(document(&s).metadata.xmp.as_deref(), Some(before.as_str()));
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+}
+
+#[test]
+fn file_info_media_refuses_an_existing_empty_alternate_timecode() {
+    assert_file_info_refuses_an_unsupported_alternate_timecode("<dm:altTimecode/>");
+}
+
+#[test]
+fn file_info_media_refuses_an_existing_literal_alternate_timecode() {
+    assert_file_info_refuses_an_unsupported_alternate_timecode("<dm:altTimecode>01:02:03:04</dm:altTimecode>");
+}
