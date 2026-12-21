@@ -440,7 +440,13 @@ pub(crate) fn pick_preview_foreground(app: &mut PhotocraftApp, at: [f64; 2], mod
     let zoom = f64::from(app.current_zoom());
     // The canvas's previewed document while the dialog previews, else the document as it is.
     let shown = super::adjust_preview::display_doc(app, idx).map(|(doc, _)| doc);
-    let cpu = if shown.is_none() { cpu_preview(app) } else { None };
+    // No Adjustments leaves the previewed filter out. On the CPU path the filter is baked into the preview's pixels,
+    // not held in an adjustment layer the sample could skip, so that sample reads the stored document instead.
+    let leaves_out_adjustments = matches!(
+        which,
+        photocraft_engine::sample_cmds::SampleLayers::AllNoAdjustments | photocraft_engine::sample_cmds::SampleLayers::CurrentAndBelowNoAdjustments
+    );
+    let cpu = if shown.is_none() && !leaves_out_adjustments { cpu_preview(app) } else { None };
     let Some(st) = app.session.active() else { return false };
     let mut doc = shown.unwrap_or_else(|| st.doc.clone());
     let size = options.size.pixels();

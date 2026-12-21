@@ -154,6 +154,7 @@ fn a_current_layer_pick_includes_the_previewed_adjustment() {
 #[test]
 fn a_current_and_below_pick_includes_the_previewed_adjustment() {
     let mut app = app();
+    let stored = pixel(&app, 5, 5);
     app.ui.tool_options.eyedropper.source = craft::color_ui::ui::SampleSource::CurrentAndBelow;
     open(&mut app);
     click(&mut app, [5.5, 5.5], Modifiers::NONE);
@@ -161,7 +162,38 @@ fn a_current_and_below_pick_includes_the_previewed_adjustment() {
     assert!(is_measured(picked), "Current & Below picks the previewed colour: {picked:?}");
     app.ui.tool_options.eyedropper.source = craft::color_ui::ui::SampleSource::CurrentAndBelowNoAdjustments;
     click(&mut app, [5.5, 5.5], Modifiers::NONE);
-    assert!(!is_measured(foreground(&app)), "No Adjustments keeps the stored colour");
+    let kept = foreground(&app);
+    assert!(near(kept, stored), "No Adjustments keeps the stored colour {stored:?}, not {kept:?}");
+}
+
+/// CodeRabbit: where the filter is baked into a CPU preview (here a Blend If layer), No Adjustments reads the stored
+/// document, as it does on the layer path; the sources that include the filter still read the preview.
+#[test]
+fn a_no_adjustments_pick_ignores_the_cpu_preview() {
+    let mut app = app();
+    {
+        let st = app.session.active_mut().unwrap();
+        let id = st.active_layer.unwrap();
+        let doc = std::sync::Arc::make_mut(st.doc_mut());
+        let mut ranges = [photocraft_doc::BlendRange::FULL; 2];
+        ranges[0].black = [10, 10];
+        doc.layer_mut(id).unwrap().blend_if.ranges =
+            vec![ranges, [photocraft_doc::BlendRange::FULL; 2], [photocraft_doc::BlendRange::FULL; 2], [photocraft_doc::BlendRange::FULL; 2]];
+    }
+    let stored = pixel(&app, 5, 5);
+    open(&mut app);
+    let ctx = app.ctx().clone();
+    crate::canvas::ensure_filter_preview(&mut app, 0, &ctx);
+    assert!(app.filter_preview.as_ref().is_some_and(|p| p.result.is_some()), "the canvas shows the CPU preview");
+    for source in [craft::color_ui::ui::SampleSource::CurrentAndBelowNoAdjustments, craft::color_ui::ui::SampleSource::AllNoAdjustments] {
+        app.ui.tool_options.eyedropper.source = source;
+        click(&mut app, [5.5, 5.5], Modifiers::NONE);
+        let kept = foreground(&app);
+        assert!(near(kept, stored), "No Adjustments reads the stored colour {stored:?}, not {kept:?}");
+    }
+    app.ui.tool_options.eyedropper.source = craft::color_ui::ui::SampleSource::CurrentAndBelow;
+    click(&mut app, [5.5, 5.5], Modifiers::NONE);
+    assert!(is_measured(foreground(&app)), "Current & Below still picks the CPU preview");
 }
 
 /// CodeRabbit: a sample's box in a reduced CPU preview is mapped per axis (the preview is ceil(W / k) by ceil(H / k)),
