@@ -25,12 +25,14 @@ const CHANNEL_RESOURCES: [u16; 4] = [1006, 1045, 1053, crate::channel_map::DISPL
 /// would be lost. An Indexed document's Quick Mask is written as Photoshop writes it: an 8-bit
 /// extra channel after the index plane, named in the channel resources and marked by 1022.
 /// A file past `size_limit` bytes is written as PSB (see `psd_export::fit_psd_size`); `None` keeps
-/// the version whatever the size.
+/// the version whatever the size. `uncompressed` writes the channels raw (Disable Compression of PSD and
+/// PSB Files); else they are RLE.
 pub(crate) fn document_to_psd(
     doc: &Document,
     force_psb: bool,
     size_limit: Option<u64>,
     patterns: Option<&[photocraft_doc::PsdGlobalBlock]>,
+    uncompressed: bool,
 ) -> Result<Option<(PsdFile, Vec<String>)>, crate::IoError> {
     if !doc.channels.is_empty() || (doc.quick_mask.is_some() && doc.mode != ColorMode::Indexed) {
         return Ok(None);
@@ -59,7 +61,7 @@ pub(crate) fn document_to_psd(
     }
     let channels = 1 + u16::from(quick_mask.is_some());
     let header = Header::new(version, doc.size.width, doc.size.height, channels, depth, mode);
-    let image_data = ImageData::encode(Compression::Rle, &plane, &header)
+    let image_data = ImageData::encode(if uncompressed { Compression::Raw } else { Compression::Rle }, &plane, &header)
         .or_else(|_| ImageData::encode(Compression::Raw, &plane, &header))
         .unwrap_or(ImageData::new(Compression::Raw, plane));
     let mut resources = vec![
@@ -193,7 +195,7 @@ mod tests {
     }
 
     fn round_trip(doc: &Document) -> (PsdFile, Document) {
-        let (file, _) = document_to_psd(doc, false, None, None).unwrap().unwrap();
+        let (file, _) = document_to_psd(doc, false, None, None, false).unwrap().unwrap();
         let bytes = file.to_bytes().unwrap();
         let file = PsdFile::from_bytes(&bytes).unwrap();
         let back = crate::import("test.psd", &bytes).unwrap().document;
@@ -245,17 +247,17 @@ mod tests {
         assert_eq!(back.color_table, doc.color_table);
         for count in [0, 257] {
             doc.color_table = Some(ColorTable { colors: vec![[0, 0, 0]; count], transparent: None });
-            assert!(document_to_psd(&doc, false, None, None).unwrap().is_none(), "{count}");
+            assert!(document_to_psd(&doc, false, None, None, false).unwrap().is_none(), "{count}");
         }
         doc.color_table = None;
-        assert!(document_to_psd(&doc, false, None, None).unwrap().is_none());
+        assert!(document_to_psd(&doc, false, None, None, false).unwrap().is_none());
     }
 
     #[test]
     fn indexed_import_bounds_malformed_count_and_transparency_resources() {
         let mut doc = document(1, 1, SampleType::U8, ColorMode::Indexed, &[0.0, 0.0, 0.0, 1.0]);
         doc.color_table = Some(ColorTable { colors: vec![[0, 0, 0], [255, 255, 255]], transparent: None });
-        let (original, _) = document_to_psd(&doc, false, None, None).unwrap().unwrap();
+        let (original, _) = document_to_psd(&doc, false, None, None, false).unwrap().unwrap();
         for (count, expected) in [(vec![0, 0], 1), (vec![1, 1], 256), (vec![255, 255], 256), (vec![0], 256)] {
             let mut file = original.clone();
             file.resources.retain(|r| r.id != COLOR_TABLE_COUNT);

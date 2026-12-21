@@ -4,8 +4,8 @@
 
 use crate::common;
 use craft_psd::{Compression, PsdFile};
-use photocraft_color::{ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{AlphaChannel, Document, Layer, LayerContent, LayerMask};
+use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
+use photocraft_doc::{AlphaChannel, ColorTable, Document, Layer, LayerContent, LayerMask};
 use photocraft_geom::Size;
 use photocraft_io::{ExportOptions, export, import};
 
@@ -97,5 +97,33 @@ fn a_placeholder_block_that_also_holds_an_alpha_channel_is_written_raw() {
         let opts = ExportOptions { psd_maximize_compatibility: false, psd_disable_compression: true, ..Default::default() };
         let file = PsdFile::from_bytes(&export(&doc, "uncompressed.psd", &opts).unwrap().bytes).unwrap();
         assert_eq!(file.image_data.compression, Compression::Raw, "{depth:?}: the block holds real channel pixels");
+    }
+}
+
+/// Multichannel, Indexed and Bitmap saves go through their own layerless writers: their merged image follows the
+/// setting too (CodeRabbit on #26302), and RLE stays with the setting off.
+#[test]
+fn a_multichannel_indexed_or_bitmap_save_writes_its_merged_image_raw() {
+    let flat = |mode: ColorMode| {
+        let mut doc = Document::with_background("flat", Size::new(61, 37), ColorMode::Rgb, SampleType::U8, Color::rgba(1.0, 1.0, 1.0, 1.0));
+        doc.mode = mode;
+        if mode == ColorMode::Indexed {
+            doc.color_table = Some(ColorTable { colors: vec![[0, 0, 0], [255, 255, 255]], transparent: None });
+        }
+        doc
+    };
+    let mut multichannel = Document::new("inks", Size::new(61, 37), ColorMode::Multichannel, SampleType::U8);
+    let gray = PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false);
+    multichannel.channels.push(AlphaChannel::new("Cyan", common::pattern(gray, multichannel.bounds(), 9, false)));
+    for doc in [multichannel, flat(ColorMode::Indexed), flat(ColorMode::Bitmap)] {
+        let merged = |disable: bool| {
+            let opts = ExportOptions { psd_disable_compression: disable, ..Default::default() };
+            let file = PsdFile::from_bytes(&export(&doc, "layerless.psd", &opts).unwrap().bytes).unwrap();
+            (file.header.color_mode, file.image_data.compression)
+        };
+        let (mode, on) = merged(true);
+        assert_eq!(on, Compression::Raw, "{:?}: on", doc.mode);
+        let (off_mode, off) = merged(false);
+        assert_eq!((off_mode, off), (mode, Compression::Rle), "{:?}: off keeps RLE", doc.mode);
     }
 }

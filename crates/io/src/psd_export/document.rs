@@ -68,9 +68,9 @@ fn document_to_psd_sized_with_patterns(
 ) -> Result<(PsdFile, Vec<String>), crate::IoError> {
     let layerless_limit = opts.size_limit_psb.then_some(size_limit);
     if doc.mode == ColorMode::Multichannel {
-        return crate::multichannel_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns);
+        return crate::multichannel_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns, opts.uncompressed_channels);
     }
-    if let Some(mut file) = crate::palette_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns)? {
+    if let Some(mut file) = crate::palette_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns, opts.uncompressed_channels)? {
         // An Indexed document's RGB profile is written there too; Include ICC Profile off leaves it out.
         if !opts.embed_icc {
             file.0.resources.retain(|r| r.id != ids::ICC_PROFILE);

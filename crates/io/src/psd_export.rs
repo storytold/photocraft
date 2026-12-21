@@ -120,7 +120,8 @@ pub struct PsdExportOptions {
     /// Write layer and mask channels raw, with no compression (Preferences › File Handling ›
     /// Disable Compression of PSD and PSB Files). A rendered merged image follows `merged_compression`, except the
     /// white placeholder of a save with Maximize Compatibility off, which keeps the default; one written back by
-    /// `keep_opened_merged` is decoded and written raw.
+    /// `keep_opened_merged` is decoded and written raw. The merged image of a Multichannel, Bitmap or Indexed
+    /// save (their own layerless writers) is written raw too.
     pub uncompressed_channels: bool,
 }
 
