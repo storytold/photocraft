@@ -328,7 +328,12 @@ pub(crate) fn blur_row(kind: BlurKind, bounds: [f64; 4], canvas: [f64; 4], on_ob
         // fractions of it; the field `pinSpace` says which this dialog is for.
         let bounds = if object_space(fields) { bounds } else { canvas };
         if !seeded(fields, kind) {
-            write_pins(&BlurPins::new(kind, bounds, start), |k, v| fields.set(k, v));
+            // The selected pin's visible fields describe the start pin, not the remembered ones of the last opening,
+            // which `pins_of` would otherwise move onto it.
+            let start = BlurPins::new(kind, bounds, start);
+            let mut set = |k, v| fields.set(k, v);
+            write_pins(&start, &mut set);
+            write_selected_geometry(&start, &mut set);
         }
         // A new filter on a Smart Object states that its pins are fractions of the object.
         if on_object && !fields.contains(PIN_SPACE) {

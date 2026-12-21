@@ -243,6 +243,75 @@ fn numeric_blur_fields_update_the_selected_pin_payload() {
     assert_eq!(pins_of(&spin_fields, BlurKind::Spin, bounds).pins[0].amount, 37.0);
 }
 
+/// A harness with a 400x300 document and `command`'s Blur Gallery dialog open and drawn, `remembered` as the values
+/// its last opening left.
+fn open_gallery(command: &str, remembered: DialogFields) -> (Harness<'static, Box<PhotocraftApp>>, craft::ui::dialog::DialogId) {
+    let mut h = Harness::builder().with_size(vec2(1500.0, 950.0)).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+        app.background_jobs = false;
+        app
+    });
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    let key = craft::ui::runtime::memory::SaveKey::named(crate::dialogs::params::memory_scope(command));
+    craft::ui::runtime::memory::set_saved_value(&ctx, &key, Some(remembered));
+    crate::menus::invoke(h.state_mut(), &ctx, command, json!({})).unwrap();
+    h.run_steps(4);
+    let id = h.state().framework.dialogs.stack().top().expect("the filter dialog is open");
+    (h, id)
+}
+
+/// The report: Field Blur's Blur row changed the field but not the pin, so the preview and OK kept the default.
+#[test]
+fn the_blur_row_sets_the_selected_pins_amount() {
+    let (mut h, id) = open_gallery(COMMAND, DialogFields::new());
+    let dialog = h.state_mut().framework.dialogs.get_mut_by_id::<HostedParamDialog>(id).unwrap();
+    let start = crate::filter_dialog::command_params(COMMAND, dialog.fields())["pins"][0]["blur"].as_f64().unwrap();
+    dialog.set_field("blur", FieldValue::Number(start + 60.0));
+    h.run_steps(3);
+    let fields = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().clone();
+    let sent = crate::filter_dialog::command_params(COMMAND, &fields);
+    assert_eq!(sent["pins"][0]["blur"].as_f64(), Some(start + 60.0), "the preview and OK take the row's amount");
+}
+
+/// A new dialog's pin starts in the middle with the start amount: the Center fields the last opening remembered are
+/// not moved onto it.
+#[test]
+fn a_new_dialog_does_not_move_its_pin_to_the_remembered_centre() {
+    let mut remembered = DialogFields::new();
+    remembered.set("centerX", FieldValue::Number(0.1));
+    remembered.set("centerY", FieldValue::Number(0.9));
+    let (h, id) = open_gallery(COMMAND, remembered);
+    let fields = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().clone();
+    let pin = pins_of(&fields, BlurKind::Field, [0.0, 0.0, 400.0, 300.0]).pins[0];
+    assert_eq!((pin.x, pin.y), (0.5, 0.5), "the pin opens in the middle");
+}
+
+/// Selecting another pin, as the panel and the overlay do, keeps each pin's own values: the fields edited for the
+/// pin selected before stay with it and the newly selected pin's values move into them.
+#[test]
+fn selecting_another_pin_keeps_each_pins_own_amount_and_centre() {
+    let bounds = [0.0, 0.0, 400.0, 300.0];
+    let mut pins = BlurPins::new(BlurKind::Field, bounds, BlurPin::new(0.2, 0.3, 10.0));
+    pins.pins.push(BlurPin::new(0.7, 0.6, 25.0));
+    let mut fields = DialogFields::new();
+    write_pins(&pins, |k, v| fields.set(k, v));
+    write_selected_geometry(&pins, |k, v| fields.set(k, v));
+    // The rows edit the first pin.
+    fields.set("blur", FieldValue::Number(80.0));
+    fields.set("centerX", FieldValue::Number(0.4));
+    // A click selects the second one.
+    let mut pins = pins_of(&fields, BlurKind::Field, bounds);
+    pins.selected = Some(1);
+    write_pins(&pins, |k, v| fields.set(k, v));
+    write_selected_geometry(&pins, |k, v| fields.set(k, v));
+    let after = pins_of(&fields, BlurKind::Field, bounds);
+    assert_eq!(after.pins[0], BlurPin::new(0.4, 0.3, 80.0), "the first pin keeps the edit");
+    assert_eq!(after.pins[1], BlurPin::new(0.7, 0.6, 25.0), "the second pin keeps its own values");
+}
+
 /// A smart object over the (100,50)-(300,150) block of a 400x300 document, left as the active layer.
 fn make_object(app: &mut PhotocraftApp) {
     app.run("layer.new.layer", json!({})).unwrap();

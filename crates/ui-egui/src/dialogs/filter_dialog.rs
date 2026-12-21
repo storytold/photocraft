@@ -1527,12 +1527,9 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     if command == rows::RADIAL_BLUR
         && let Some([x, y]) = fields.point("center")
     {
-        // The point editor stores percentages, while older/control clients can provide
-        // normalized fractions. Accept both forms.
-        let fraction = |value: f64| if value.abs() <= 1.0 { value } else { value / 100.0 };
         map.remove("center");
-        map.insert("centerX".into(), json!(fraction(x)));
-        map.insert("centerY".into(), json!(fraction(y)));
+        map.insert("centerX".into(), json!(x / 100.0));
+        map.insert("centerY".into(), json!(y / 100.0));
     }
     // A preset picked after Load… replaces the loaded table: its colours and transparent entry are not sent with
     // the preset, in the preview or at OK (#24019).
