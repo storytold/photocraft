@@ -374,10 +374,10 @@ mod panel_defaults {
     }
 
     #[test]
-    fn selected_text_edits_leave_panel_defaults_and_other_characters_untouched() {
+    fn selected_text_edits_set_the_defaults_and_leave_other_characters_untouched() {
         let mut app = new_app();
         defaults_apply(&mut app, json!({"tracking": 80, "fauxBold": true}));
-        let defaults = app.ui.tool_options.type_style_defaults.clone();
+        let mut defaults = app.ui.tool_options.type_style_defaults.clone();
         let id = LayerId(app.run("type.create", json!({"text": "AéBC", "size": 24})).unwrap()["layer"].as_u64().unwrap());
         app.ui.text_edit = Some(edit_of(id.0, 2, 1, "panel-default-selection"));
         defaults_apply(&mut app, json!({"tracking": 15}));
@@ -386,10 +386,127 @@ mod panel_defaults {
         assert_eq!(runs.iter().map(|r| (r.len, r.style.tracking)).collect::<Vec<_>>(), [(1, 0.0), (2, 15.0), (2, 0.0)]);
         assert!(photocraft_engine::type_extra_cmds::feature_on(&runs[1].style, "frac"));
         assert!(!photocraft_engine::type_extra_cmds::feature_on(&runs[0].style, "frac"));
+        // #12463: the selection's new settings are new type's too; the other defaults are kept.
+        defaults.insert("tracking".into(), json!(15));
+        defaults.insert("features".into(), json!({"frac": true}));
         assert_eq!(app.ui.tool_options.type_style_defaults, defaults);
         app.run("edit.undo", json!({})).unwrap();
         assert_eq!(text(&app, id).char_runs().len(), 1, "selection edits keep their typing-session coalescing");
         assert_eq!(text(&app, id).char_runs()[0].style.tracking, 0.0);
+    }
+
+    /// The new type layer the Type tool's last gesture made.
+    fn created(app: &PhotocraftApp) -> TextLayer {
+        let ed = app.ui.text_edit.as_ref().expect("a new type session");
+        assert!(ed.created, "the gesture made new type");
+        text(app, LayerId(ed.layer))
+    }
+
+    fn new_style_from_options(app: &PhotocraftApp) -> photocraft_doc::text::CharStyle {
+        let mut fresh = new_app();
+        fresh.ui.tool_options = app.ui.tool_options.clone();
+        drag_create(&mut fresh, [600.0, 400.0], [1000.0, 700.0]);
+        created(&fresh).char_runs()[0].style.clone()
+    }
+
+    /// #12463: settings the Character panel gives a selected type layer format it and are new
+    /// type's too. The new type is made in a fresh app that has only the tool options, so it
+    /// starts from them and not from this layer.
+    #[test]
+    fn character_panel_changes_on_a_selected_type_layer_reach_the_next_new_type() {
+        let mut app = new_app();
+        let id = LayerId(app.run("type.create", json!({"text": "Brand", "x": 60, "y": 120, "size": 24})).unwrap()["layer"].as_u64().unwrap());
+        app.run("layer.select", json!({"layer": id.0, "mode": "replace"})).unwrap();
+        let mut h = panel_harness(app);
+        number(&mut h, "Tracking", "80");
+        h.get_by_label("Faux Bold").click();
+        h.run();
+        let c = text(h.state(), id).char_runs()[0].style.clone();
+        assert!(c.tracking == 80.0 && c.faux_bold, "the selected layer takes the settings");
+        let mut app = new_app();
+        app.ui.tool_options = h.state().ui.tool_options.clone();
+        drag_create(&mut app, [600.0, 400.0], [1000.0, 700.0]);
+        let t = created(&app);
+        let c = &t.char_runs()[0].style;
+        assert_eq!(c.tracking, 80.0, "new type keeps the tracking");
+        assert!(c.faux_bold, "new type keeps Faux Bold");
+    }
+
+    #[test]
+    fn opentype_menu_changes_reach_the_next_new_type() {
+        use photocraft_engine::type_extra_cmds::feature_on;
+        const FAMILY: &str = "OpenType Menu Defaults Mono";
+        photocraft_text::shared().lock().unwrap().register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
+        let mut app = new_app();
+        let id = LayerId(app.run("type.create", json!({"text": "A 1/2 B", "font": FAMILY, "size": 24})).unwrap()["layer"].as_u64().unwrap());
+        app.run("layer.select", json!({"layer": id.0, "mode": "replace"})).unwrap();
+        let ctx = app.ctx().clone();
+
+        crate::menus::invoke(&mut app, &ctx, "type.openType.fractions", json!({})).unwrap();
+        assert!(feature_on(&text(&app, id).char_runs()[0].style, "frac"));
+        app.ui.text_edit = Some(edit_of(id.0, 3, 0, "opentype-menu-selection"));
+        crate::menus::invoke(&mut app, &ctx, "type.openType.ordinals", json!({"on": true})).unwrap();
+        let runs = text(&app, id).char_runs();
+        assert!(feature_on(&runs[0].style, "ordn"));
+        assert!(!feature_on(&runs[1].style, "ordn"));
+        app.ui.text_edit = None;
+
+        let next = new_style_from_options(&app);
+        assert!(feature_on(&next, "frac") && feature_on(&next, "ordn"), "both menu changes reach new type");
+
+        crate::menus::invoke(&mut app, &ctx, "type.openType.fractions", json!({})).unwrap();
+        let next = new_style_from_options(&app);
+        assert!(!feature_on(&next, "frac"), "turning Fractions off is remembered too");
+        assert!(feature_on(&next, "ordn"), "another feature's default is retained");
+    }
+
+    #[test]
+    fn opentype_numerals_menu_replaces_the_default_figure_style() {
+        use photocraft_engine::type_extra_cmds::{NumeralsStyle, numerals_style_of};
+        let mut app = new_app();
+        app.run("type.create", json!({"text": "Type", "size": 24})).unwrap();
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, "type.openType.numerals.tabularLining", json!({})).unwrap();
+        assert_eq!(numerals_style_of(&new_style_from_options(&app)), Some(NumeralsStyle::TabularLining));
+        crate::menus::invoke(&mut app, &ctx, "type.openType.numerals.default", json!({})).unwrap();
+        assert_eq!(numerals_style_of(&new_style_from_options(&app)), Some(NumeralsStyle::Default));
+    }
+
+    /// #12463: a 0 % vertical scale the engine ignores on a type layer does not replace the
+    /// vertical scale kept for new type.
+    #[test]
+    fn a_zero_vertical_scale_on_a_type_layer_keeps_the_scale_kept_for_new_type() {
+        let mut app = new_app();
+        let id = LayerId(app.run("type.create", json!({"text": "Brand", "x": 60, "y": 120, "size": 24})).unwrap()["layer"].as_u64().unwrap());
+        app.run("layer.select", json!({"layer": id.0, "mode": "replace"})).unwrap();
+        defaults_apply(&mut app, json!({"verticalScale": 120}));
+        defaults_apply(&mut app, json!({"verticalScale": 0}));
+        assert_eq!(app.ui.tool_options.type_style_defaults.get("verticalScale"), Some(&json!(120)));
+        assert_eq!(text(&app, id).char_runs()[0].style.vertical_scale, 1.2, "the layer keeps its scale");
+    }
+
+    /// #12463: a weight given to selected characters is the next new type's weight. Their colour
+    /// and paragraph settings are not: new type takes the foreground colour and its own paragraph.
+    #[test]
+    fn a_weight_given_to_selected_characters_is_new_types_but_colour_and_paragraphs_are_not() {
+        let mut app = new_app();
+        app.session.tools.foreground = [0.2, 0.4, 0.6, 1.0];
+        let id = LayerId(app.run("type.create", json!({"text": "Brand", "x": 60, "y": 120, "size": 24})).unwrap()["layer"].as_u64().unwrap());
+        app.ui.text_edit = Some(edit_of(id.0, 3, 0, "weight-selection"));
+        defaults_apply(&mut app, json!({"variations": {"wght": 650}, "color": "#ff0000", "startIndent": 12}));
+        let t = text(&app, id);
+        let c = &t.char_runs()[0].style;
+        assert!(c.variations.iter().any(|v| v.axis == "wght" && v.value == 650.0), "the selected characters take the weight");
+        assert_eq!(c.color.to_rgba8(), [255, 0, 0, 255], "and the colour");
+        assert!(t.paragraph_runs()[0].style.start_indent_pt > 0.0, "and their paragraph the indent");
+        app.ui.text_edit = None;
+        drag_create(&mut app, [600.0, 400.0], [1000.0, 700.0]);
+        let t = created(&app);
+        let c = &t.char_runs()[0].style;
+        assert!(c.variations.iter().any(|v| v.axis == "wght" && v.value == 650.0), "new type keeps the weight");
+        assert_eq!(c.color.to_rgba8(), [51, 102, 153, 255], "new type takes the foreground colour");
+        assert_eq!(t.paragraph_runs()[0].style.start_indent_pt, 0.0, "the indent stayed with its paragraph");
+        assert!(!app.ui.tool_options.type_style_defaults.contains_key("color"));
     }
 
     /// The swatch's colour request opens the picker with the foreground; Cancel changes nothing.
@@ -729,7 +846,15 @@ fn size_drag_is_live_and_one_history_step_per_drag() {
     let mut last = 20.0;
     for d in 0..2 {
         let name = field_name(&h, egui::accesskit::Role::SpinButton, "Font size");
-        let field = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, &name).rect().center();
+        // Only an options bar field's label or icon scrubs; a drag on its body selects text (#16814, measured, later
+        // than this test): the drag starts on the size icon, left of the field's text.
+        let body = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, &name).rect();
+        let text = h.query_all_by_role(egui::accesskit::Role::TextInput).map(|n| n.rect()).find(|r| body.contains(r.center())).unwrap_or(body);
+        let field = if text.left() - body.left() > 10.0 {
+            egui::pos2((body.left() + text.left()) / 2.0, body.center().y)
+        } else {
+            egui::pos2(body.left() - 8.0, body.center().y)
+        };
         h.hover_at(field);
         h.run_steps(1);
         press(&mut h, field, true);
@@ -1477,7 +1602,7 @@ fn postscript_only_style_shows_actual_subfamily() {
 
 /// Whether `check` holds within a few seconds. The type panels don't wait for the shared font
 /// engine (`fonts::faces_unless_busy`), and under `cargo test` other tests' threads use it too.
-fn font_engine_free_within(mut check: impl FnMut() -> bool) -> bool {
+pub(super) fn font_engine_free_within(mut check: impl FnMut() -> bool) -> bool {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         if check() {
@@ -1666,9 +1791,9 @@ mod multi_layer_formatting {
         let mut h = controls(app, false);
         h.get_by_role_and_label(Role::ComboBox, "Font family").click();
         h.run();
-        h.event(egui::Event::Text("JetBrains".into()));
-        h.run();
-        h.key_press(egui::Key::ArrowDown);
+        // The whole family name typed and Enter: the family alone. A face row picked from the search would set
+        // its style too (#17345).
+        h.event(egui::Event::Text("JetBrains Mono".into()));
         h.run();
         h.key_press(egui::Key::Enter);
         h.run();
@@ -2017,6 +2142,96 @@ fn move_tool_double_click_on_type_edits_it() {
     assert!(h.state().ui.text_edit.is_none());
 }
 
+/// Where the renderer draws text-space point (`x`, `y`) of warped layer `id`: bent by its warp, then placed by its
+/// transform, in document units.
+fn drawn(app: &mut PhotocraftApp, id: LayerId, x: f32, y: f32) -> Point {
+    let (l, aff, _) = layout(app, id).unwrap();
+    let t = text_layer(&app.session.active().unwrap().doc, id).unwrap();
+    let warp = photocraft_text::render::layout_deform(&l, t).expect("the layer is warped");
+    let (wx, wy) = warp.apply(f64::from(x), f64::from(y));
+    aff.apply(Point::new(wx, wy))
+}
+
+/// #9701: type bent by Warp Text (an arc, as circular text is made) is edited where it is drawn. A Move-tool
+/// double-click on a glyph the arc moves off its unbent place puts the caret on that glyph, not on the one whose
+/// unbent place is under the pointer, and the glyph's selection is drawn around the glyph shown.
+#[test]
+fn move_tool_double_click_on_arc_warped_type_edits_the_glyph_drawn_there() {
+    use craft::text::ui::editor::TextEditorHost as _;
+    let mut app = new_app();
+    let id = LayerId(app.run("type.create", json!({"text": "ABCDEFGHIJKL", "size": 100, "x": 200, "y": 450})).unwrap()["layer"].as_u64().unwrap());
+    app.run("type.warpText", json!({"style": "arc", "bend": 100})).unwrap();
+    app.ui.tool = crate::state::Tool::Move;
+    let mut h = fast_harness(app);
+    // Each glyph's drawn point, and the caret the unbent lines would put there: the glyphs the arc moves furthest.
+    let (l, aff, text) = layout(h.state_mut(), id).unwrap();
+    let inverse = aff.inverse().unwrap();
+    let mut moved = Vec::new();
+    for k in 0..text.chars().count() {
+        let b = text.char_indices().nth(k).unwrap().0;
+        let c = l.clusters.iter().find(|c| c.range.start == b).unwrap().clone();
+        let (baseline, ascent) = (l.lines[c.line].baseline, l.lines[c.line].ascent);
+        let at = drawn(h.state_mut(), id, c.x + c.advance * 0.2, baseline - ascent * 0.35);
+        let centre = drawn(h.state_mut(), id, c.x + c.advance * 0.5, baseline - ascent * 0.5);
+        let unbent = inverse.apply(at);
+        let read = photocraft_text::hit_char(&l, &text, unbent.x as f32, unbent.y as f32).0;
+        if read != k {
+            moved.push((read.abs_diff(k), k, at, centre));
+        }
+    }
+    assert!(!moved.is_empty(), "the arc moves some glyph off its unbent place");
+    moved.sort_by_key(|m| std::cmp::Reverse(m.0));
+    for &(_, k, at, centre) in moved.iter().take(2) {
+        let p = canvas_at(h.state(), at.x, at.y);
+        double_click(&mut h, p);
+        assert_eq!(h.state().ui.tool, crate::state::Tool::Type, "glyph {k}: the Type tool takes over");
+        assert_eq!(h.state().ui.text_edit.as_ref().map(|e| e.layer), Some(id.0));
+        assert_eq!(selection(&h), (k, k), "the caret sits on the double-clicked glyph {k}");
+        let quads = super::host::LayerHost::new(h.state_mut(), id).selection_quads(k..k + 1);
+        let around = |q: &[craft::behavior::kurbo::Point; 4]| {
+            let (x0, x1) = q.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.x), b.max(p.x)));
+            let (y0, y1) = q.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)));
+            centre.x >= x0 && centre.x <= x1 && centre.y >= y0 && centre.y <= y1
+        };
+        assert!(quads.iter().any(around), "glyph {k}: its selection is drawn around it at ({}, {}): {quads:?}", centre.x, centre.y);
+        commit_edit(h.state_mut());
+        h.state_mut().ui.tool = crate::state::Tool::Move;
+        // Past egui's double-click delay, so the next press starts a new double-click.
+        h.run_steps(30);
+    }
+}
+
+/// #9701: with warped type open for editing, a press on any glyph is the editor's, also where the warp draws it
+/// outside the unbent text box and its move reach: the edit stays open and the caret goes to that glyph.
+#[test]
+fn clicks_on_arc_warped_glyphs_move_the_caret_while_the_edit_is_open() {
+    let mut app = new_app();
+    let id = LayerId(app.run("type.create", json!({"text": "ABCDEFGHIJKL", "size": 100, "x": 200, "y": 450})).unwrap()["layer"].as_u64().unwrap());
+    app.run("type.warpText", json!({"style": "arc", "bend": 100})).unwrap();
+    app.ui.tool = crate::state::Tool::Move;
+    let mut h = fast_harness(app);
+    let (l, _, text) = layout(h.state_mut(), id).unwrap();
+    let points: Vec<Point> = text
+        .char_indices()
+        .map(|(b, _)| {
+            let c = l.clusters.iter().find(|c| c.range.start == b).unwrap();
+            let ln = &l.lines[c.line];
+            drawn(h.state_mut(), id, c.x + c.advance * 0.2, ln.baseline - ln.ascent * 0.35)
+        })
+        .collect();
+    let p = canvas_at(h.state(), points[5].x, points[5].y);
+    double_click(&mut h, p);
+    assert_eq!(h.state().ui.text_edit.as_ref().map(|e| e.layer), Some(id.0), "the double-click opens the edit");
+    for (k, at) in points.iter().enumerate() {
+        // Past egui's double-click delay, so each press is a single click.
+        h.run_steps(30);
+        let p = canvas_at(h.state(), at.x, at.y);
+        click(&mut h, p);
+        assert_eq!(h.state().ui.text_edit.as_ref().map(|e| e.layer), Some(id.0), "glyph {k}: the edit stays open");
+        assert_eq!(selection(&h), (k, k), "the caret sits on the clicked glyph {k}");
+    }
+}
+
 fn selection_bounds(app: &PhotocraftApp) -> Option<photocraft_geom::Rect> {
     app.session.active().unwrap().doc.selection.as_ref().map(|m| m.content_bounds())
 }
@@ -2050,7 +2265,7 @@ fn type_mask_commits_the_glyphs_as_the_selection_in_one_step() {
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.layers.len(), layers, "no layer is left behind");
     assert_eq!(st.history.entries().len(), steps + 1);
-    assert_eq!(st.history.entries().last().map(String::as_str), Some("Type Mask"));
+    assert_eq!(st.history.entries().last().map(String::as_str), Some("Type Mask Tool"), "#12071");
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(selection_bounds(&app), None, "one undo restores the selection");
     assert_eq!(app.session.active().unwrap().doc.layers.len(), layers);
@@ -2059,6 +2274,24 @@ fn type_mask_commits_the_glyphs_as_the_selection_in_one_step() {
     type_with(&mut app, Tool::VerticalTypeMask, "HELLO");
     let v = selection_bounds(&app).unwrap();
     assert!(v.height() > 2 * v.width(), "{v:?}");
+}
+
+/// #12071: while a Type Mask is being typed, History lists no "New Type Layer" for its hidden
+/// working layer; the session's one state is already the mask's.
+#[test]
+fn a_type_mask_being_typed_lists_no_new_type_layer() {
+    use crate::canvas::{ToolEvent, tool_event};
+    use crate::state::Tool;
+    for tool in [Tool::HorizontalTypeMask, Tool::VerticalTypeMask] {
+        let mut app = new_app();
+        app.ui.tool = tool;
+        tool_event(&mut app, ToolEvent::Down { x: 200.0, y: 300.0, pressure: 1.0 }, Modifiers::NONE);
+        tool_event(&mut app, ToolEvent::Up { x: 200.0, y: 300.0 }, Modifiers::NONE);
+        type_text(&mut app, "Mask");
+        assert!(app.ui.text_edit.as_ref().is_some_and(|e| e.mask), "{tool:?}: editing a mask");
+        let entries = app.session.active().unwrap().history.entries();
+        assert!(!entries.iter().any(|e| e == "New Type Layer"), "{tool:?}: {entries:?}");
+    }
 }
 
 /// #1055: Cancel throws a Type Mask session away: the selection and the layers stay as they were.
