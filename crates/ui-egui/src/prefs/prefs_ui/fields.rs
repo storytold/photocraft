@@ -659,7 +659,8 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
 
     tweak(&mut rules, super::custom_rows::SPRING_TIMING, |r| r.label("Timing Sensitivity").custom_rows().shown_when("tools.springLoadedToolShortcuts", "true"));
 
-    tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label("Reset Preferences On Quit / Reset All Warning Dialogs").custom_rows());
+    let reset_label = if cfg!(target_arch = "wasm32") { "Reset All Warning Dialogs" } else { "Reset Preferences On Quit / Reset All Warning Dialogs" };
+    tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label(reset_label).custom_rows());
     general_page(&mut rules);
     // Preferences › Notifications (#17388): the page's one switch, and the two lines that stand beside it.
     // The intro and the System alerts row have no setting behind them, so the window draws their label and

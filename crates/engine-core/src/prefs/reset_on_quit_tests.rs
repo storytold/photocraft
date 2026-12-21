@@ -17,6 +17,7 @@ fn reset_on_quit_only_changes_saved_settings_after_the_mark() {
         p.sections.insert(PIXEL_ASPECT_RATIOS_SECTION.into(), json!({"deleted": [], "saved": [{"name": "Cinema", "ratio": 1.5}]}));
         p.sections.insert("test.dialog".into(), json!({"width": 300}));
         p.shortcut_sets.insert("Custom Keys".into(), Default::default());
+        p.user_dictionary.push("Photocraft".into());
         p.menu_sets.insert("Custom Menus".into(), Default::default());
         p.workspace_extras.insert("Custom Workspace".into(), json!({"toolbar": p.toolbar}));
         p.raw_defaults.workflow_presets.push(RawWorkflowPreset { name: "Custom RAW".into(), ..Default::default() });
@@ -39,6 +40,7 @@ fn reset_on_quit_only_changes_saved_settings_after_the_mark() {
     expected.prefs.file_handling.recent_opened = before.prefs.file_handling.recent_opened;
     expected.prefs.shortcut_sets = before.prefs.shortcut_sets;
     expected.prefs.menu_sets = before.prefs.menu_sets;
+    expected.prefs.user_dictionary = before.prefs.user_dictionary;
     expected.prefs.workspace_extras = before.prefs.workspace_extras;
     expected.prefs.raw_defaults.workflow_presets = before.prefs.raw_defaults.workflow_presets;
     let ratios = before.prefs.sections[PIXEL_ASPECT_RATIOS_SECTION].clone();

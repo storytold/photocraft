@@ -239,6 +239,8 @@ pub fn finish_preferences_on_quit(s: &mut Session) -> Result<bool> {
             let shortcut_sets = p.shortcut_sets.clone();
             let menu_sets = p.menu_sets.clone();
             let workflow_presets = p.raw_defaults.workflow_presets.clone();
+            // The words the user added are their own content, not a setting.
+            let user_dictionary = std::mem::take(&mut p.user_dictionary);
             let pixel_aspect_ratios = p.sections.remove(PIXEL_ASPECT_RATIOS_SECTION);
             p.reset(None)?;
             // The default limit would drop the files past it from the kept list at the next open.
@@ -250,6 +252,7 @@ pub fn finish_preferences_on_quit(s: &mut Session) -> Result<bool> {
             p.file_handling.recent_opened = recent_opened;
             p.shortcut_sets = shortcut_sets;
             p.menu_sets = menu_sets;
+            p.user_dictionary = user_dictionary;
             p.raw_defaults.workflow_presets = workflow_presets;
             Ok::<(), String>(())
         })
@@ -486,7 +489,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Reset Preferences On Quit",
             menu: &[],
             shortcut: None,
-            params: "{} → {scheduled:true}",
+            params: "{} → {scheduled:true} (applied when the desktop app running this session quits)",
             enabled: always,
             run: reset_on_quit,
             journal: false,
