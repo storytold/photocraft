@@ -570,7 +570,7 @@ fn brushes_panel_events_run_their_commands() {
             PresetEvent::rename(folder("Kit", &["Inks"]), " Pens "),
             ("brush.presets.renameGroup", json!({"group": "Kit", "folder": ["Inks"], "newName": "Pens"})),
         ),
-        ("delete a preset", PresetEvent::Delete(preset("B1")), ("brush.presets.delete", json!({"name": "B1"}))),
+        ("delete a preset", PresetEvent::Delete(preset("B1")), ("brush.presets.delete", json!({"name": "B1", "occurrence": 0}))),
         ("delete a folder", PresetEvent::Delete(folder("Kit", &["Dry"])), ("brush.presets.deleteGroup", json!({"group": "Kit", "folder": ["Dry"]}))),
         (
             "move to a group",
