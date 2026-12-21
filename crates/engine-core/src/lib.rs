@@ -22,6 +22,7 @@ mod crop_fill;
 mod damage;
 pub mod display_color;
 pub mod doc_path;
+pub mod filter_layer;
 pub mod filters;
 pub mod filters_ext;
 mod group_options;
@@ -38,6 +39,7 @@ pub mod link_watch;
 pub mod malloc_tuning;
 pub mod memory;
 pub mod memory_gate;
+pub mod menu_sets;
 pub mod new_layer;
 mod param_check;
 pub use param_check::{check_command_parameter_keys, is_incomplete};
@@ -82,6 +84,7 @@ pub mod error;
 mod install;
 pub mod registry;
 mod session;
+mod type_info_context;
 
 pub use actions_record::ActionRecording;
 pub use cmd as commands;
@@ -113,6 +116,7 @@ pub use cmd::frame_cmds;
 pub use cmd::fx_view_cmds;
 pub use cmd::fx_visibility_cmds;
 pub use cmd::gallery_cmds;
+pub use cmd::generative_cmds;
 pub use cmd::gradient_fill_cmds;
 pub use cmd::group_view_cmds;
 pub use cmd::history_cmds;
@@ -157,6 +161,7 @@ pub use cmd::transform_cmds;
 pub use cmd::type_cmds;
 pub use cmd::type_edit_steps;
 pub use cmd::type_extra_cmds;
+pub use cmd::type_match_font_cmds;
 pub use cmd::type_spell_cmds;
 pub use cmd::variables_cmds;
 pub use cmd::vector_cmds;
@@ -207,6 +212,9 @@ pub fn active_layer_of(s: &Session) -> std::result::Result<&photocraft_doc::Laye
     d.active_layer.and_then(|id| d.doc.layer(id)).ok_or_else(|| "no active layer".into())
 }
 
+/// A package folder's name for a document name ([`Session::package_folder_name`]).
+pub type PackageFolderName = std::sync::Arc<dyn Fn(&str) -> String + Send + Sync>;
+
 #[derive(Default)]
 pub struct Session {
     /// The open documents, each in a `Tracked`: views key on its revision, which every write moves.
@@ -237,6 +245,9 @@ pub struct Session {
     /// more than once). Calling `DocState::set_active_layer` directly bypasses it.
     active_layer_changes: u64,
     pub tools: ToolState,
+    /// Typed, one-shot destination brush for the desktop's deferred tool-preset preflight. This
+    /// keeps loaded tile resources out of JSON command parameters.
+    pub(crate) staged_tool_preset_brush_base: Option<(String, photocraft_paint::BrushSettings)>,
     /// Log of executed commands (for action recording and debugging).
     pub journal: Vec<(String, Value)>,
     /// Text layer changed by the last journal entry, for folding Type tool keystrokes.
@@ -248,6 +259,8 @@ pub struct Session {
     /// the tools still edit and show their text on that working layer there, and their commit
     /// decides what it becomes. No command, action, script or automation request sets it.
     pub type_tool_working_layer: bool,
+    /// Lazily allocated query-only scope for a live Type Mask's synchronous script reads.
+    type_info_context: Option<type_info_context::State>,
     /// The outer action's original document/history states, independent of command transactions.
     action_history: Option<action_history::ActionHistory>,
     /// Weak leases expire when every copy of a suspended continuation is abandoned.
@@ -324,6 +337,12 @@ pub struct Session {
     /// `None` when there is no automation policy to keep (headless sessions gate everything
     /// with `authorize`).
     pub automation_gate: Option<fn(&str, &serde_json::Value) -> Result<()>>,
+    /// The name File › Package gives the package folder of a document named by its argument: the
+    /// app installs its interface translation of "{name} Folder" (#13098). `None` writes the
+    /// English "<name> Folder", as scripts and the CLI do. It is a closure, not a function, so it
+    /// carries the language it was made for: Batch hands it to its background worker thread, where
+    /// the app's per-thread current language would be English.
+    pub package_folder_name: Option<PackageFolderName>,
     /// Background jobs (see [`jobs`]).
     jobs: jobs::Jobs,
     /// The installed crates' session slots ([`Session::slot_or_default`]).
@@ -345,6 +364,11 @@ pub struct Session {
     /// Each open document's linked smart objects' files that were not there when last looked at
     /// ([`LinkWatchExt::missing_links`](crate::link_watch::LinkWatchExt::missing_links)). Written only when the set changes, so its revision says when the list did.
     link_missing: craft_tracked::Tracked<std::collections::HashSet<(u64, String)>>,
+    /// Each open document's linked files whose stamp the document recorded differs from the one
+    /// last seen, as of the last look or open: only its revision is read, so the Layers panel
+    /// rebuilds when a look alone changes which layers are out of date
+    /// ([`LinkWatchExt::out_of_date_links`](crate::link_watch::LinkWatchExt::out_of_date_links)).
+    link_out_of_date: craft_tracked::Tracked<std::collections::HashSet<(u64, String)>>,
     /// A finished live stroke offered to the `paint.stroke` / `paint.pencil` that commits it
     /// (`photocraft_engine_paint::brush_cmds::LiveStrokeExt` and `retouch_cmds::LiveRetouchExt` offer it).
     pub live_commit: Option<state::LiveCommit>,
@@ -389,9 +413,17 @@ mod group_layers_starts_open_tests;
 #[cfg(test)]
 mod group_modes_gray_lab16_tests;
 #[cfg(test)]
+mod group_modes_rgb32_lab8_tests;
+#[cfg(test)]
 mod locked_group_child_message_tests;
 #[cfg(test)]
+mod new_group_name_counter_tests;
+#[cfg(test)]
+mod new_group_open_group_tests;
+#[cfg(test)]
 mod new_layer_name_counter_tests;
+#[cfg(test)]
+mod quick_mask_exit_all_white_tests;
 #[cfg(test)]
 mod quick_mask_history_name_tests;
 
@@ -406,3 +438,10 @@ mod dense_budget_tests;
 mod new_layer_cmyk_neutral_tests;
 
 pub mod command_hints;
+#[cfg(test)]
+mod menu_sets_tests;
+
+#[cfg(test)]
+mod black_white_layer_unclamped_weights_tests;
+#[cfg(test)]
+mod guide_color_at_creation_tests;

@@ -569,6 +569,11 @@ pub fn fill_from_desc(key: &[u8; 4], d: &Descriptor) -> Option<Fill> {
             let pct = |o: &Descriptor, k: &str| num(o.get(k)).map_or(0.0, |v| v as f32 / 100.0);
             let offset = get_desc(d, "Ofst").map_or((0.0, 0.0), |o| (pct(o, "Hrzn"), pct(o, "Vrtc")));
             Some(Fill::Gradient {
+                // Plain IEEE double, not a percentage. See the immutable encoding evidence in the tests.
+                aspect_ratio: match d.get("gradientAspectRatio") {
+                    Some(Value::Double(v)) if v.is_finite() && (1.0..=20.0).contains(v) => *v as f32,
+                    _ => 1.0,
+                },
                 stops,
                 angle,
                 scale,
@@ -602,12 +607,18 @@ pub fn write_fill(f: &Fill) -> ([u8; 4], Vec<u8>) {
 pub fn fill_to_desc(f: &Fill) -> ([u8; 4], Descriptor) {
     match f {
         Fill::Solid(c) => (*b"SoCo", Descriptor::new("null").with("Clr ", Value::Descriptor(color_to_desc_with_pc_alpha(c)))),
-        Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation } => {
+        Fill::Gradient { aspect_ratio, stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation } => {
             let prc = |v: f32| Value::UnitFloat { unit: *b"#Prc", value: f64::from(v * 100.0) };
             let mut d = Descriptor::new("null")
                 .with("Angl", Value::UnitFloat { unit: *b"#Ang", value: f64::from(*angle) })
                 .with("Type", gradient_style_value(*style))
                 .with("Scl ", prc(*scale));
+            // GdFl uses a dimensionless `doub` for gradientAspectRatio; absent means 1.
+            // Invalid model input must not write a non-finite value into the descriptor.
+            let ratio = if aspect_ratio.is_finite() && (1.0..=20.0).contains(aspect_ratio) { *aspect_ratio } else { 1.0 };
+            if ratio != 1.0 {
+                d = d.with("gradientAspectRatio", Value::Double(f64::from(ratio)));
+            }
             // Photoshop's own gradient while the render stops are still it baked (#13557).
             match interpolation.as_ref().filter(|src| crate::gradient_bake::interpolation_matches(src, stops, opacity_stops)) {
                 Some(src) => {
@@ -709,6 +720,18 @@ pub fn parse_placed_warp(key: &[u8; 4], data: &[u8]) -> Option<photocraft_geom::
     let d = data.get(8..).and_then(parse_prefix_versioned)?;
     // A split (quilt) warp is stored under `quiltWarp`; `warp` then holds no usable mesh.
     warp_of(get_desc(&d, "quiltWarp").or_else(|| get_desc(&d, "warp"))?).flatten()
+}
+
+/// Whether a `SoLd`/`SoLE` block stores a warp that [`parse_placed_warp`] can't read (an
+/// unmeasured cylinder, an unknown style, a broken mesh), so the layer's stored pixels are warped
+/// but a re-render from the source would draw it flat (#10518). `false` for no warp, `warpNone`,
+/// a readable warp and any other block.
+pub fn placed_warp_unreadable(key: &[u8; 4], data: &[u8]) -> bool {
+    if key != b"SoLd" && key != b"SoLE" {
+        return false;
+    }
+    let Some(d) = data.get(8..).and_then(parse_prefix_versioned) else { return false };
+    get_desc(&d, "quiltWarp").or_else(|| get_desc(&d, "warp")).is_some_and(|w| warp_of(w).is_none())
 }
 
 /// A `warp` or `quiltWarp` descriptor (the `SoLd` key, or the whole descriptor after a `PlLd`

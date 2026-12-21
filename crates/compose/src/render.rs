@@ -320,15 +320,27 @@ fn render_tiled_within<A: BufferAlloc + Sync>(
     // effect maps then cover the margins too.
     let margin = spatial_margin(doc);
     let limit = doc.bounds().union(&whole);
+    // An RGB prefix has already lost the original ink channels. Reuse the tile scheduler,
+    // but composite the whole stack on inks before converting to display RGB. (No spatial
+    // adjustment composites on inks, so there is no margin then.)
+    let inks = cx.mode == doc.mode && cmyk::blends_on_inks(doc);
     // What they read from the whole image is found once, before any tile.
     photocraft_color::convert::with_cmyk_space(cmyk, || in_blend_space(lab, hdr, eight_bit, || prepare_haze(doc, limit, cx, alloc)))?;
     let area = margin_area(limit, rect, margin);
     cx.set_fx_clip(area);
     // The prefix cache holds tiles without a margin, so it sits out such a render (and every
     // layer's effect maps are prepared below, not only those above a cached composite).
-    let prefix = if margin > 0 { None } else { cache.and_then(|c| c.prepare(doc).map(|p| (c, p))) };
+    // A filter layer at the top level reads the root layers beneath it past each tile, so it
+    // recomposites them; resuming from a cached composite would leave the cached ones out.
+    let prefix = cache.filter(|_| !inks && margin == 0).and_then(|c| c.prepare(doc).map(|p| (c, p))).filter(|_| !super::filter_layer::root_filter(&doc.layers));
     let run = |t: Rect| {
-        photocraft_color::convert::with_cmyk_space(cmyk, || in_blend_space(lab, hdr, eight_bit, || render_tile(doc, t, margin, limit, cx, prefix, alloc)))
+        photocraft_color::convert::with_cmyk_space(cmyk, || {
+            if inks {
+                cmyk::display_tile(doc, t, cx, alloc)
+            } else {
+                in_blend_space(lab, hdr, eight_bit, || render_tile(doc, t, margin, limit, cx, prefix, alloc))
+            }
+        })
     };
     if i64::from(rect.width()) <= i64::from(tile) && i64::from(rect.height()) <= i64::from(tile) {
         return run(rect);
@@ -410,11 +422,12 @@ pub(crate) fn eight_bit_rgb(doc: &Document) -> bool {
 }
 
 /// Runs `f` with this thread's document blend flags set ([`psblend::LAB_MIX`], [`psblend::HDR`],
-/// [`psblend::EIGHT_BIT`]),
+/// [`psblend::EIGHT_BIT`]) and no filter layer input being composited on it
+/// ([`super::filter_layer::from_top`]),
 /// then restores the values they had (also on unwind): a nested rayon job can run another tile
 /// on this thread mid-composite, and clearing the flags there broke the outer tile (#1112).
 pub(crate) fn in_blend_space<R>(lab: bool, hdr: bool, eight_bit: bool, f: impl FnOnce() -> R) -> R {
-    psblend::with_lab_mix(lab, || psblend::with_hdr(hdr, || psblend::with_eight_bit(eight_bit, f)))
+    super::filter_layer::from_top(|| psblend::with_lab_mix(lab, || psblend::with_hdr(hdr, || psblend::with_eight_bit(eight_bit, f))))
 }
 
 /// The document's own CMYK profile for reading its CMYK pixels (`None`: not a CMYK document,
@@ -650,6 +663,8 @@ pub fn render_layer(layer: &Layer, rect: Rect) -> Buffer {
             cmyk_shapes: Default::default(),
             fx_maps: Default::default(),
             fx_clip: Default::default(),
+            paged_fx: Default::default(),
+            paged_stroke_bounds: Default::default(),
             fx_over_budget: false,
             tone_luts: prepare_tones(std::slice::from_ref(layer), 0),
             curve_levels: true,

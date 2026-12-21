@@ -46,8 +46,13 @@ fn footer_menu_keeps_adjustments_and_fills_grouped_with_their_icons() {
     let app = PhotocraftApp::new(session, crate::Services::default());
     let tree = super::layers_tree::PhotoLayers::new(&app, app.session.active().unwrap(), &Default::default(), false, None);
     let footer = tree.footer();
-    let commands: Vec<_> = photocraft_engine::command_specs().iter().filter_map(|spec| spec.id.strip_prefix("layer.newAdjustmentLayer.")).collect();
-    // Every catalog kind's command, and Clarity and Dehaze, which the catalog doesn't have yet (#22746).
+    // Every catalog kind's command, and Clarity and Dehaze, which the catalog doesn't have yet (#22746). RAW Develop
+    // layers are made by command only until the RAW Develop window edits them (#1755), so the footer leaves them out.
+    let commands: Vec<_> = photocraft_engine::command_specs()
+        .iter()
+        .filter_map(|spec| spec.id.strip_prefix("layer.newAdjustmentLayer."))
+        .filter(|key| *key != "rawDevelop")
+        .collect();
     assert_eq!(commands.len(), AdjustmentKind::ALL.len() + 1);
     let (adjustments, rest) = footer.adjustment_menu.split_at(commands.len());
     let (separator, fills) = rest.split_first().expect("divider before the fills");
@@ -63,6 +68,8 @@ fn footer_menu_keeps_adjustments_and_fills_grouped_with_their_icons() {
         assert_eq!(entry.icon_spec(), Some(&IconSpec::svg(icon)));
     }
     assert!(separator.is_separator());
+    // The divider between the two groups must be visible on the menu surface (#18699), not the faint default rule.
+    assert!(separator.is_emphasized_separator(), "the adjustments/fills divider is the emphasized separator");
     let expected_fills = [("solidColor", "circle_filled"), ("gradient", "gradient"), ("pattern", "grid")];
     assert_eq!(fills.len(), expected_fills.len());
     for (entry, (key, icon)) in fills.iter().zip(expected_fills) {

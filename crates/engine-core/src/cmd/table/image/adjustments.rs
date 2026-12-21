@@ -1,3 +1,5 @@
+use photocraft_color::ColorMode;
+
 use crate::cmd::{CommandSpec, NEW_LAYER_PATH, Value, adjust_mode, destructive_adjust, doc_mode, has_doc, is_mask_target, new_adjustment};
 
 /// The adjustment layers and the Image › Adjustments commands, generated from one table.
@@ -69,19 +71,19 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         (
             "clarityDehaze",
-            "Clarity and Dehaze…",
+            "Clarity and dehaze…",
             r##"{"clarity":-100..100=0,"dehaze":-100..100=0} (clarity: midtone local contrast, negative softens; dehaze: removes haze, negative adds it; an adjustment layer only, no Image > Adjustments command)"##,
         ),
     ];
     /// Kinds that exist only as an adjustment layer (#22746): Clarity and Dehaze reads the pixels
     /// around each pixel, which the tile-by-tile destructive path does not give it.
     const LAYER_ONLY: &[&str] = &["clarityDehaze"];
-    /// Composed layer options (`path`, `opacity`, `name`, `mode`, `clipToPrevious`) belong immediately
+    /// Composed layer options (`path`, `opacity`, `name`, `mode`, `clipToPrevious`, `layerColor`) belong immediately
     /// after the adjustment's input object. Notes after that object (`(stops …)`) must not come first:
     /// the schema reader would treat the options as prose and reject `opacity` as unknown (#15255).
     fn with_new_layer_options(params: &'static str) -> &'static str {
         let composed = format!(
-            r#" + {{{NEW_LAYER_PATH},"opacity":0..1=1,"name":str?=the adjustment's name + number,"mode":blend mode name="normal" (not Pass Through),"clipToPrevious":bool=false}}"#
+            r#" + {{{NEW_LAYER_PATH},"opacity":0..1=1,"name":str?=the adjustment's name + number,"mode":blend mode name="normal" (not Pass Through),"clipToPrevious":bool=false,"layerColor":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none"}}"#
         );
         Box::leak(insert_composed_params(params, &composed).into_boxed_str())
     }
@@ -105,9 +107,92 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Layer", "New Adjustment Layer"],
             shortcut: None,
             params: with_new_layer_options(params),
-            enabled: has_doc,
+            enabled: match kind {
+                "brightnessContrast" | "levels" | "curves" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        _ => Ok(()),
+                    }
+                },
+                "photoFilter" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+                        _ => Ok(()),
+                    }
+                },
+                // Color Balance needs colour channels: greyed in Grayscale, refused in Indexed, Bitmap and Multichannel (#25598).
+                "colorBalance" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+                        _ => Ok(()),
+                    }
+                },
+                // Vibrance is made in 8- and 16-bit RGB only (#26728): greyed and refused in 32-bit RGB, Grayscale, CMYK,
+                // Lab, Indexed Color, Bitmap and Multichannel. Duotone keeps today's behaviour (not measured).
+                "vibrance" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Rgb if s.active().is_some_and(|d| d.doc.depth == photocraft_color::SampleType::F32) => {
+                            Err("not available in 32-bit documents".into())
+                        }
+                        ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
+                        ColorMode::Cmyk => Err("not available in CMYK mode".into()),
+                        ColorMode::Lab => Err("not available in Lab mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+                        _ => Ok(()),
+                    }
+                },
+                // Channel Mixer is greyed and refused in Grayscale and Lab (#25590).
+                "channelMixer" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
+                        ColorMode::Lab => Err("not available in Lab mode".into()),
+                        _ => Ok(()),
+                    }
+                },
+                "invert" => invert_layer_enabled,
+                // Exposure is greyed and refused in CMYK, Lab, Bitmap and Indexed Color (#25639).
+                "exposure" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Cmyk => Err("not available in CMYK mode".into()),
+                        ColorMode::Lab => Err("not available in Lab mode".into()),
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        _ => Ok(()),
+                    }
+                },
+                _ => has_doc,
+            },
             run: |s, p| {
                 let kind = p.get("__kind").and_then(Value::as_str).unwrap_or("invert").to_string();
+                if kind == "invert" {
+                    invert_layer_enabled(s).map_err(|why| crate::EngineError::Disabled("layer.newAdjustmentLayer.invert".into(), why))?;
+                }
+                let mut gradient_params = p.clone();
+                if kind == "gradientMap"
+                    && doc_mode(s) == photocraft_color::ColorMode::Rgb
+                    && s.active().is_some_and(|st| st.doc.depth == photocraft_doc::SampleType::U8)
+                    && !s.tools.mask_targeted
+                {
+                    crate::adjust_params::supply_gradient_map_source(&mut gradient_params, || {
+                        crate::adjust_params::gradient_map_default_source(crate::adjust_params::gradient_map_swatches(&s.tools))
+                    });
+                }
+                let p = &gradient_params;
                 let filled;
                 let p = if kind == "colorLookup" {
                     filled = lookup_defaults(p);
@@ -116,10 +201,16 @@ pub fn specs() -> Vec<CommandSpec> {
                     p
                 };
                 let eyedropped = if matches!(kind.as_str(), "levels" | "curves") { crate::adjust_params::eyedropper_from_params(s, &kind, p)? } else { None };
-                let adj = match eyedropped {
+                let mut adj = match eyedropped {
                     Some(adj) => adj,
                     None => crate::adjust_params::from_command_params(&kind, p, None, doc_mode(s))?,
                 };
+                if let photocraft_doc::Adjustment::PhotoFilter { preserve_luminosity, .. } = &mut adj
+                    && p.get("preserveLuminosity").is_none_or(Value::is_null)
+                    && let Some(last) = s.edit_state.photo_filter_preserve_luminosity
+                {
+                    *preserve_luminosity = last;
+                }
                 let warnings = crate::adjust_params::warnings(&kind, p);
                 let result = new_adjustment(s, adj, p, &format!("layer.newAdjustmentLayer.{kind}"))?;
                 Ok(crate::adjust_params::with_warnings(result, warnings))
@@ -152,15 +243,21 @@ pub fn specs() -> Vec<CommandSpec> {
             // some modes, a hidden or fill layer and a layer mask (#14406); Color Lookup some
             // modes, a hidden pixel layer and a layer mask (#14429); Hue/Saturation some modes,
             // a hidden layer and a layer mask (#14749).
+            // Black & White also checks its resolved pixel target's mode and visibility (#14401).
             enabled: match kind {
+                "blackWhite" => crate::adjust_cmds::black_white_enabled,
                 "brightnessContrast" => crate::adjust_cmds::brightness_contrast_enabled,
                 "channelMixer" => crate::adjust_cmds::channel_mixer_target_enabled,
+                "exposure" => crate::adjust_cmds::exposure_enabled,
                 "colorLookup" => crate::adjust_cmds::color_lookup_enabled,
                 "hueSaturation" => crate::adjust_cmds::hue_saturation_target_enabled,
                 _ => crate::adjust_cmds::has_adjustable,
             },
             run: |s, p| {
                 let kind = p.get("__kind").and_then(Value::as_str).unwrap_or("invert").to_string();
+                if kind == "blackWhite" {
+                    crate::adjust_cmds::black_white_refusal(s, p)?;
+                }
                 if kind == "brightnessContrast" {
                     crate::adjust_cmds::brightness_contrast_empty_refusal(s, p)?;
                 }
@@ -244,7 +341,6 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                 }
                 let adj = crate::adjust_params::image_adjustment(adj);
-                let label = adj.label().to_string();
                 // Color Lookup's refusals (#14429) come after params parsing, so a wrong-typed
                 // param still reports BadParams first, and before any write - the smart filter
                 // path included.
@@ -254,14 +350,35 @@ pub fn specs() -> Vec<CommandSpec> {
                 let warnings = crate::adjust_params::warnings(&kind, p);
                 // A smart object records the adjustment as a smart filter (Photoshop), which
                 // re-runs from the source instead of baking into a copy of the pixels.
-                if crate::adjust_cmds::adjust_as_smart_filter(s, &kind, &label, recorded.as_ref().unwrap_or(p))? {
+                // The filter takes the layer name ("Color and vibrance"), while pixels keep "Vibrance".
+                if crate::adjust_cmds::adjust_as_smart_filter(s, &kind, adj.layer_label(), recorded.as_ref().unwrap_or(p))? {
                     return Ok(crate::adjust_params::with_warnings(Value::Null, warnings));
                 }
+                let label = adj.label().to_string();
                 Ok(crate::adjust_params::with_warnings(destructive_adjust(s, &label, adj, p)?, warnings))
             },
             journal: true,
         });
     }
+    // RAW Develop as an adjustment layer (#1755): the RAW Develop Filter's settings, kept with the layer. It has no
+    // Image › Adjustments twin; the destructive form is `filter.cameraRaw`.
+    const RAW_DEVELOP: &str = r##"{"temperature":-100..100=0,"tint":-100..100=0,"exposure":-5..5=0,"contrast":-100..100=0,"highlights":-100..100=0,"shadows":-100..100=0,"whites":-100..100=0,"blacks":-100..100=0,"texture":-100..100=0,"clarity":-100..100=0,"dehaze":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=0,"curveHighlights":-100..100=0,"curveLights":-100..100=0,"curveDarks":-100..100=0,"curveShadows":-100..100=0,"curveSplits":[25,50,75],"pointCurve":[[in,out]],"pointCurveRed":[[in,out]],"pointCurveGreen":[[in,out]],"pointCurveBlue":[[in,out]],"hslHue":[8],"hslSat":[8],"hslLum":[8],"gradeShadows":{"hue":deg,"sat":0..100,"lum":-100..100},"gradeMidtones":{},"gradeHighlights":{},"gradeGlobal":{},"gradeBlending":0..100=50,"gradeBalance":-100..100=0,"shadowTint":-100..100=0,"calibrationHue":[red,green,blue] -100..100,"calibrationSat":[red,green,blue] -100..100,"sharpenAmount":0..150=0,"sharpenRadius":0.5..3=1,"sharpenDetail":0..100=25,"sharpenMasking":0..100=0,"noiseLuminance":0..100=0,"noiseLuminanceDetail":0..100=50,"noiseColor":0..100=0,"noiseColorDetail":0..100=50,"grainAmount":0..100=0,"grainSize":0..100=25,"grainRoughness":0..100=50,"vignetteAmount":-100..100=0,"vignetteMidpoint":0..100=50,"vignetteRoundness":-100..100=0,"vignetteFeather":0..100=50,"vignetteHighlights":0..100=0,"vignetteStyle":"highlightPriority|colorPriority|paintOverlay"} (the RAW Develop Filter's settings; Dehaze, Shadows, Highlights, Whites, Blacks, Texture, Clarity, Sharpening and Noise Reduction are kept but not applied yet, and the result warns)"##;
+    v.push(CommandSpec {
+        id: "layer.newAdjustmentLayer.rawDevelop",
+        label: "RAW Develop…",
+        // In no menu until the RAW Develop window can edit the layer.
+        menu: &[],
+        shortcut: None,
+        params: with_new_layer_options(RAW_DEVELOP),
+        enabled: crate::lens_cmds::raw_mode,
+        run: |s, p| {
+            let adj = crate::adjust_params::from_command_params("rawDevelop", p, None, doc_mode(s))?;
+            let warnings = crate::adjust_params::warnings("rawDevelop", p);
+            let result = new_adjustment(s, adj, p, "layer.newAdjustmentLayer.rawDevelop")?;
+            Ok(crate::adjust_params::with_warnings(result, warnings))
+        },
+        journal: true,
+    });
     v
 }
 
@@ -284,3 +401,48 @@ fn lookup_defaults(p: &Value) -> Value {
     }
     p
 }
+
+/// Invert layers are unavailable in RGB 32-bit and single-channel indexed, bitmap and multichannel documents.
+fn invert_layer_enabled(s: &crate::Session) -> std::result::Result<(), String> {
+    use photocraft_color::{ColorMode, SampleType};
+    let doc = &s.active().ok_or("no document open")?.doc;
+    if matches!(doc.mode, ColorMode::Bitmap | ColorMode::Indexed | ColorMode::Multichannel) || (doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32) {
+        return Err("The command \"Make\" is not currently available.".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "../../brightness_contrast_layer_bitmap_tests.rs"]
+mod brightness_contrast_layer_bitmap_tests;
+
+#[cfg(test)]
+#[path = "../../curves_layer_bitmap_tests.rs"]
+mod curves_layer_bitmap_tests;
+
+#[cfg(test)]
+#[path = "../../color_balance_layer_modes_tests.rs"]
+mod color_balance_layer_modes_tests;
+
+#[cfg(test)]
+#[path = "../../channel_mixer_layer_modes_tests.rs"]
+mod channel_mixer_layer_modes_tests;
+
+#[cfg(test)]
+#[path = "../../exposure_layer_mode_refusal_tests.rs"]
+mod exposure_layer_mode_refusal_tests;
+
+#[cfg(test)]
+#[path = "../../levels_layer_bitmap_tests.rs"]
+mod levels_layer_bitmap_tests;
+
+#[cfg(test)]
+#[path = "../../vibrance_layer_mode_greying_tests.rs"]
+mod vibrance_layer_mode_greying_tests;
+
+#[cfg(test)]
+#[path = "../../invert_layer_mode_refusal_tests.rs"]
+mod invert_layer_mode_refusal_tests;
+#[cfg(test)]
+#[path = "../../adjust_cmds/vibrance_smart_filter_name_tests.rs"]
+mod vibrance_smart_filter_name_tests;

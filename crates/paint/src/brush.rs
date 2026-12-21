@@ -232,6 +232,9 @@ pub enum PatternStyle {
     Paper,
     /// Halftone-like dots.
     Dots,
+    /// A dried watercolour wash: lighter backrun blooms rimmed by darker dried lines over a gentle
+    /// mottle, with fine paper tooth and granulation specks.
+    Wash,
 }
 
 /// A texture pattern: a procedural generator or an explicit grayscale tile (tiled infinitely).
@@ -599,6 +602,12 @@ pub struct BrushSettings {
     #[doc(hidden)]
     #[serde(skip)]
     pub pencil_pressure_floor_disabled: bool,
+    /// Transient Pencil preparation: the tip's Hardness from before the Pencil made it hard. It
+    /// only picks the measured rim of the aliased round tip (#17699); `None` takes `hardness`.
+    /// Never persisted in a brush preset or exposed as a user setting.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub pencil_rim_hardness: Option<f32>,
     /// Shortcut for Transfer › Opacity › Pen Pressure.
     #[serde(alias = "pressure_opacity")]
     pub pressure_opacity: bool,
@@ -679,6 +688,7 @@ impl Default for BrushSettings {
             // Off, as the reference application leaves it after Reset Tool (#11809).
             pressure_size: false,
             pencil_pressure_floor_disabled: false,
+            pencil_rim_hardness: None,
             pressure_opacity: false,
             color: [0.0, 0.0, 0.0, 1.0],
             color_cmyk: None,

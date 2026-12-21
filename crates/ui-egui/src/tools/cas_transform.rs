@@ -95,6 +95,13 @@ pub(crate) struct Live {
     serial: u64,
 }
 
+impl Live {
+    /// Which finished preview the box shows, new for each result: the Navigator redraws when it changes (#17186).
+    pub(crate) fn shown_serial(&self) -> Option<u64> {
+        self.shown.as_ref().map(|_| self.serial)
+    }
+}
+
 impl Drop for Live {
     fn drop(&mut self) {
         // A closed box stops its preview at the next seam.
@@ -375,6 +382,35 @@ mod tests {
             assert!(result.is_err(), "{cmd}");
             assert!(app.ui.transform.is_none());
             assert!(std::sync::Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
+        }
+    }
+
+    /// #17186: the Navigator replays its last run while its version holds; a finished preview changes what it draws
+    /// over the box without a move, so the version changes on the frame the result arrives.
+    #[test]
+    fn a_finished_preview_moves_the_navigator_version() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let ctx = app.ctx().clone();
+        app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("select.rect", json!({"x": 8, "y": 8, "width": 40, "height": 24})).unwrap();
+        app.run("edit.fill", json!({"color": "#c03020"})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        app.sync_views();
+        crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
+        app.ui.transform.as_mut().unwrap().edit_box(|b| b.quad = [Point::new(8.0, 8.0), Point::new(32.0, 8.0), Point::new(32.0, 32.0), Point::new(8.0, 32.0)]);
+        let shown = |app: &PhotocraftApp| app.transform_preview.as_ref().and_then(|pv| pv.content_aware.as_ref()).is_some_and(|l| l.shown.is_some());
+        let version = |app: &PhotocraftApp| crate::panels::region_versions::panel(app, "navigator");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let before = version(&app);
+            tick(&mut app, &ctx);
+            if shown(&app) {
+                assert_ne!(before, version(&app), "the result that arrived this frame changes the Navigator's version");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "no live preview");
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
     }
 

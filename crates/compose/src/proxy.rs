@@ -87,7 +87,7 @@ fn shrink_layer(l: &mut Layer, k: u32) {
         LayerContent::Text(t) => t.cache = t.cache.as_ref().map(|s| downsample(s, k)),
         LayerContent::Shape(sh) => sh.cache = sh.cache.as_ref().map(|s| downsample(s, k)),
         LayerContent::Smart(so) => shrink_smart(so, k),
-        LayerContent::Adjustment(_) | LayerContent::Fill(_) => {}
+        LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Filter(_) => {}
     }
 }
 
@@ -134,14 +134,16 @@ pub fn proxy_document(doc: &Document, k: u32) -> Document {
 }
 
 /// Whether a proxy composite is a faithful reduction of `doc`: layer effects (whose sizes are in
-/// document pixels) and nonempty vector masks (paths in document coordinates) would not scale
-/// with it. Empty vector masks have constant coverage, including inversion and density.
-/// Nonempty paths can still anchor fill layouts even when their mask density is zero. Neither
-/// would a spatial adjustment layer's reach (Clarity and Dehaze, in document pixels).
+/// document pixels), filter layers (whose filters' sizes are too) and nonempty vector masks (paths
+/// in document coordinates) would not scale with it. Empty vector masks have constant coverage,
+/// including inversion and density. Nonempty paths can still anchor fill layouts even when their
+/// mask density is zero. Neither would a spatial adjustment layer's reach (Clarity and Dehaze, in
+/// document pixels).
 pub fn proxy_faithful(doc: &Document) -> bool {
     // Hidden layers (and what they hold) are not composited, so they don't count.
     crate::visible_layers(&doc.layers).iter().all(|l| {
         !crate::effects::has_effects(l)
+            && !crate::filter_layer::is_filter(l)
             && l.vector_mask.as_ref().is_none_or(|v| !v.enabled || v.path.is_empty())
             && !matches!(&l.content, LayerContent::Adjustment(a) if crate::adjust::spatial_reach(a) > 0)
     })

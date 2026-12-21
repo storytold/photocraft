@@ -383,6 +383,13 @@ pub enum Adjustment {
         clarity: f32,
         dehaze: f32,
     },
+    /// RAW Develop as an adjustment layer (#1755): the RAW Develop Filter's settings, applied to
+    /// the composite below and editable later. Boxed: the settings are far larger than any other
+    /// adjustment's.
+    RawDevelop {
+        #[plain_data(assume = "craft-imaging's RAW Develop settings: numbers, point curves as vectors and a fieldless enum")]
+        settings: Box<craft::imaging::raw::RawDevelopSettings>,
+    },
     /// A PSD adjustment we can't evaluate yet; preserved raw for round-trip, shared between
     /// document snapshots (#4535).
     Unsupported {
@@ -413,17 +420,19 @@ impl Adjustment {
             Adjustment::Threshold { .. } => "Threshold",
             Adjustment::GradientMap { .. } => "Gradient Map",
             Adjustment::SelectiveColor { .. } => "Selective Color",
-            Adjustment::ClarityDehaze { .. } => "Clarity and Dehaze",
+            Adjustment::ClarityDehaze { .. } => "Clarity and dehaze",
+            Adjustment::RawDevelop { .. } => "RAW Develop",
             Adjustment::Unsupported { .. } => "Adjustment",
         }
     }
 
-    /// The name a new layer of this kind gets (before its number): the label, except that the
-    /// reference application names a Clarity and Dehaze layer "Clarity and dehaze 1".
-    pub fn layer_name(&self) -> &str {
+    /// The name a new adjustment layer of this kind takes ("Color and vibrance 1") and the
+    /// history state that makes it ("New Color and vibrance Layer"): the reference application
+    /// calls the Vibrance layer Color and vibrance; every other kind uses [`Self::label`] (#17622).
+    pub fn layer_label(&self) -> &str {
         match self {
-            Adjustment::ClarityDehaze { .. } => "Clarity and dehaze",
-            _ => self.label(),
+            Adjustment::Vibrance { .. } => "Color and vibrance",
+            other => other.label(),
         }
     }
 

@@ -4,12 +4,12 @@
 use craft::behavior::{IconId, NumberCodec};
 use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked};
+use craft::ui::contract::{Bind, Entry, FieldLayout, GlyphLabel, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
-use craft::ui::runtime::env::Env;
+use craft::ui::runtime::env::{Env, UnitKind};
 use craft::ui::text::{NumberField, RangeAlert, TextWords};
 use photocraft_doc::{ColorMode, SampleType};
 
@@ -129,6 +129,9 @@ fn art_history_angle_pressure(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Opt
         let out = number(tl!("Angle"), Bind::bound(&mut brush.angle), -180.0..=180.0)
             .whole()
             .unit("°")
+            // The field draws the degree symbol, so a typed "30°" is read back as 30 instead of being
+            // refused; past the range it still clamps and the bar shows its own alert (#18225).
+            .unit_kind(UnitKind::Degrees)
             .icon(IconSpec::svg(IconId::new("rotate_cw")))
             .tooltip(tl!("Set the brush angle"))
             .show(ui);
@@ -152,18 +155,21 @@ fn art_history_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, angle: &mut f32
     let range = -180.0..=180.0;
     let mut value = Some(f64::from(*angle));
     let shown = Field::new(tl!("Angle"))
-        .side(SideLabel::new().scrub(true).icon(IconSpec::svg(IconId::new("rotate_cw"))).layout(FieldLayout::Inside))
+        // An inside label draws a glyph only: `SideLabel::icon` decorates a text leaf that `FieldLayout::Inside` never
+        // shows, so the icon would get no slot to scrub from (#18226).
+        .side(SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::icon(IconId::new("rotate_cw")))).scrub(true).layout(FieldLayout::Inside))
         .sizing(Sizing::Content)
         .show(ui, |ui, _| {
             NumberField::new(tl!("Angle"), Bind::bound(&mut value))
                 .range(range.clone())
                 .step(1.0)
-                .codec(NumberCodec::new(Env::of(ui).units().reader(None), 0))
+                .codec(NumberCodec::new(Env::of(ui).units().reader(Some(UnitKind::Degrees)), 0))
                 .whole_only(true)
                 .truncate_typed()
                 .cancel_rejected_submit()
                 .unit("°")
-                .scrub_by_label()
+                // Only the icon scrubs; a drag on the field selects its text (#16814).
+                .label_scrub_only()
                 .tooltip(tl!("Set the brush angle"))
                 .show(ui)
         })

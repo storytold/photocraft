@@ -131,7 +131,7 @@ pub(crate) fn damage_since(
         } else {
             r.union(&c.relayout)
         };
-        return Some(if r.is_empty() { r } else { r.inflate(effect_reach(&st.doc.layers)) });
+        return Some(if r.is_empty() { r } else { r.inflate(stroke_reach(&st.doc)) });
     }
     // `seen` is within the span the document's damage covers.
     let in_span = seen.0 >= damage_from && seen.0 < now.0;
@@ -240,7 +240,13 @@ pub(crate) fn damage_since(
     }
     let l = live_stroke(app, idx).filter(|l| seen.0 == now.0 && l.display_key() == now.1)?;
     let r = l.since(seen.1 ^ display_key)?;
-    Some(if r.is_empty() { r } else { r.inflate(effect_reach(&l.doc().layers)) })
+    Some(if r.is_empty() { r } else { r.inflate(stroke_reach(l.doc())) })
+}
+
+/// How far beyond a brush stroke's dabs the composite of `doc` can change: the [`effect_reach`],
+/// and what the filter layers read past them.
+fn stroke_reach(doc: &Document) -> i32 {
+    effect_reach(&doc.layers).saturating_add(photocraft_compose::filter_layer::spread(doc))
 }
 
 /// Document `doc`'s canvas caches showed a preview that the edit just committed reproduces
@@ -282,9 +288,9 @@ fn effects_only_reach(layers: &[photocraft_doc::Layer]) -> i32 {
         .iter()
         .filter(|l| l.visible)
         .map(|l| {
-            let fx = if photocraft_compose::effects::has_effects(l) { photocraft_compose::effects::margin(l) } else { 0 };
             // Effects are drawn from the masked layer, so they reach past the feather's halo.
-            let own = fx.saturating_add(photocraft_compose::masks::pixel_feather_reach(l));
+            let own = (if photocraft_compose::effects::has_effects(l) { photocraft_compose::effects::bounds_margin(l) } else { 0 })
+                .saturating_add(photocraft_compose::masks::pixel_feather_reach(l));
             let inner = match &l.content {
                 LayerContent::Group(g) => effects_only_reach(&g.children),
                 _ => 0,

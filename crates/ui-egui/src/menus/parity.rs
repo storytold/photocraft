@@ -15,7 +15,10 @@ use crate::menus::is_live;
 /// load. [`is_live`] also counts a dozen desktop-only sources; those make an item live in the menu,
 /// not headless. Without a mark, an id the desktop serves as a panel, workspace or pointer tool is
 /// `no` with `reach: window` ([`desktop_window`]); any other is `unknown`.
-pub const HEADLESS: &[(&str, &str, &str, &str)] = &[];
+pub const HEADLESS: &[(&str, &str, &str, &str)] = &[
+    ("type.convertTextShape", "no", "window", "Type menu convert slot; engine convert ids stay for automation"),
+    ("layer.newAdjustmentLayer.grain", "no", "engine-gap", "no Grain adjustment kind yet; the row is greyed (#17622)"),
+];
 
 /// Why a non-engine id needs a desktop window, when the desktop serves it as a panel, a workspace
 /// or a pointer tool.
@@ -207,7 +210,12 @@ mod tests {
     fn parity_does_not_regress() {
         let p = compute();
         assert!(p.total > 500, "catalog shrank: {}", p.total);
-        assert!(p.live >= FLOOR, "menu parity regressed: {} live < floor {FLOOR}", p.live);
+        // These two controls left the menu to match the reference (#18526). Keep
+        // counting their live commands against the historical floor.
+        let off_menu =
+            crate::view_cmds::OVERLAY_COMMANDS_WITHOUT_MENU_ROWS.iter().filter(|(id, _)| is_live(id) && !CATALOG.iter().any(|entry| entry.3 == *id)).count();
+        let live = p.live + off_menu;
+        assert!(live >= FLOOR, "menu parity regressed: {live} live < floor {FLOOR}");
     }
 
     #[test]
