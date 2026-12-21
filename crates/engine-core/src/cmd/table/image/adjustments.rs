@@ -129,6 +129,23 @@ pub fn specs() -> Vec<CommandSpec> {
                         _ => Ok(()),
                     }
                 },
+                // Vibrance is made in 8- and 16-bit RGB only (#26728): greyed and refused in 32-bit RGB, Grayscale, CMYK,
+                // Lab, Indexed Color, Bitmap and Multichannel. Duotone keeps today's behaviour (not measured).
+                "vibrance" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Rgb if s.active().is_some_and(|d| d.doc.depth == photocraft_color::SampleType::F32) => {
+                            Err("not available in 32-bit documents".into())
+                        }
+                        ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
+                        ColorMode::Cmyk => Err("not available in CMYK mode".into()),
+                        ColorMode::Lab => Err("not available in Lab mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+                        _ => Ok(()),
+                    }
+                },
                 _ => has_doc,
             },
             run: |s, p| {
@@ -354,6 +371,10 @@ mod color_balance_layer_modes_tests;
 #[cfg(test)]
 #[path = "../../levels_layer_bitmap_tests.rs"]
 mod levels_layer_bitmap_tests;
+
+#[cfg(test)]
+#[path = "../../vibrance_layer_mode_greying_tests.rs"]
+mod vibrance_layer_mode_greying_tests;
 
 #[cfg(test)]
 #[path = "../../adjust_cmds/vibrance_smart_filter_name_tests.rs"]
