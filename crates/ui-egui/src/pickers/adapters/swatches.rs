@@ -15,17 +15,18 @@ use egui::{Color32, CornerRadius, Rect};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
-use crate::pickers::browser::asset_browser::{
-    BrowserAction, BrowserAdapter, BrowserCapabilities, BrowserOptions, GroupView, ItemPaintState, ItemView, standard_group_context_menu,
-    standard_item_context_menu,
-};
+use photocraft_engine::color_cmds::ColorExt;
+use photocraft_engine::presets::PresetsExt;
+
+use crate::pickers::browser::asset_browser::{BrowserAction, BrowserAdapter, BrowserCapabilities, BrowserOptions, GroupView, ItemPaintState, ItemView};
 use crate::pickers::browser::browser_actions::run;
-use crate::pickers::browser::context_menu::SelectionMenuModel;
+use crate::pickers::browser::context_menu::{standard_group_context_menu, standard_item_context_menu};
 use crate::pickers::browser::identity::{PickerIdentityKey, PickerNodeIdentity, PickerProjectionKeys, ProjectionNodeRef};
-use crate::pickers::browser::labels::{PickerAsset, menu_labels};
 use crate::pickers::footer::FooterOptions;
 use crate::pickers::shell::{CreationWorkflow, ShellOptions, picker_shell};
-use crate::pickers::state::{PickerDisplayMode, PresetUi};
+use crate::pickers::state::PickerDisplayMode;
+#[cfg(test)]
+use crate::pickers::state::PresetUi;
 
 /// The browser's panel key (selection, group state and thumbnail size live under it).
 pub const PANEL: &str = "swatches";
@@ -78,13 +79,20 @@ fn c32(c: [f32; 3]) -> Color32 {
 
 /// Display colours of every swatch, rebuilt when the library or the working spaces change.
 fn colors(app: &PhotocraftApp, ctx: &egui::Context) -> SharedSwatchColorTable {
-    let c = &app.session.color.settings;
-    let key = egui::Id::new(("swatch-colors", app.session.presets.rev, &c.working_rgb, &c.working_cmyk, &c.working_gray));
+    let c = &app.session.color().settings;
+    let key = egui::Id::new(("swatch-colors", app.session.presets().revision(), &c.working_rgb, &c.working_cmyk, &c.working_gray));
     if let Some(v) = ctx.data(|d| d.get_temp::<SharedSwatchColorTable>(key)) {
         return v;
     }
     let conv = photocraft_engine::presets::swatches::SwatchConv::new(&app.session);
-    let v: SharedSwatchColorTable = Arc::new(app.session.presets.swatches.iter().map(|g| g.items.iter().map(|s| c32(conv.rgb(&s.color))).collect()).collect());
+    let v: SharedSwatchColorTable = Arc::new(
+        app.session
+            .presets()
+            .swatches
+            .iter()
+            .map(|g| g.entries.iter().map(|s| s.color().map(|color| c32(conv.rgb(color))).unwrap_or(Color32::GRAY)).collect())
+            .collect(),
+    );
     ctx.data_mut(|d| {
         // Only the newest table is kept.
         if let Some(old) = d.get_temp::<egui::Id>(egui::Id::new("swatch-colors-key")) {
@@ -107,18 +115,18 @@ pub fn use_swatch(app: &mut PhotocraftApp, name: &str, background: bool) {
 
 /// The Swatches panel body.
 pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let library = app.session.presets.swatches.clone();
+    let library = app.session.presets().swatches.clone();
     let groups: Vec<GroupView> = library
         .iter()
         .map(|g| GroupView {
             label: String::new(),
             name: g.name.clone(),
             root_only: false,
-            items: g.items.iter().map(|s| ItemView { key: s.name.clone(), name: s.name.clone(), group_path: Vec::new() }).collect(),
+            items: g.entries.iter().map(|s| ItemView { key: s.name.clone(), name: s.name.clone(), group_path: Vec::new() }).collect(),
         })
         .collect();
     let projection_keys = swatch_projection_keys(&groups);
-    let mut st = std::mem::take(&mut app.ui.presets_ui);
+    let mut st = std::mem::take(&mut app.ui.asset_browser_ui);
     let table = colors(app, ui.ctx());
     // Swatches are applied by clicking; dragging a swatch onto the canvas has no action. Keep
     // hierarchy reordering enabled without advertising a dead canvas-drop destination.
@@ -190,7 +198,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             st.search_visible.remove(PANEL);
         }
     }
-    app.ui.presets_ui = st;
+    app.ui.asset_browser_ui = st;
     let mods = ui.input(|i| i.modifiers);
     for e in events {
         handle(app, e, mods.alt || mods.command || mods.ctrl);
@@ -200,7 +208,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 fn handle(app: &mut PhotocraftApp, e: BrowserAction, background: bool) {
     match e {
         BrowserAction::SelectItem { group, group_path, key } => {
-            app.ui.presets_ui.set_selected_item(PANEL, &group, &group_path, &key);
+            app.ui.asset_browser_ui.set_selected_item(PANEL, &group, &group_path, &key);
             use_swatch(app, &key, background);
         }
         // Swatches don't drop onto the canvas.
@@ -238,11 +246,11 @@ fn handle(app: &mut PhotocraftApp, e: BrowserAction, background: bool) {
         BrowserAction::CopyItem { group, key, text } => {
             let insertion_index = app
                 .session
-                .presets
+                .presets()
                 .swatches
                 .iter()
                 .find(|g| g.name == group)
-                .and_then(|g| g.items.iter().position(|item| item.name == key))
+                .and_then(|g| g.entries.iter().position(|item| item.name == key))
                 .map(|index| index + 1);
             match app.run("swatches.copy", json!({"group": group, "swatch": key, "name": text})) {
                 Ok(result) => {
@@ -250,8 +258,8 @@ fn handle(app: &mut PhotocraftApp, e: BrowserAction, background: bool) {
                         if let Some(position) = insertion_index {
                             let _ = app.run("swatches.move", json!({"group":group, "swatch":name, "to":group, "position":position}));
                         }
-                        app.ui.presets_ui.clear_browser_selection(PANEL);
-                        app.ui.presets_ui.set_selected_item(PANEL, &group, &[], name);
+                        app.ui.asset_browser_ui.clear_browser_selection(PANEL);
+                        app.ui.asset_browser_ui.set_selected_item(PANEL, &group, &[], name);
                     }
                 }
                 Err(error) => {
@@ -278,7 +286,7 @@ fn handle(app: &mut PhotocraftApp, e: BrowserAction, background: bool) {
 #[cfg(test)]
 fn new_swatch(app: &mut PhotocraftApp, state: &mut PresetUi) {
     let group =
-        state.selected.get(PANEL).and_then(|k| app.session.presets.swatches.iter().find(|g| g.items.iter().any(|s| &s.name == k)).map(|g| g.name.clone()));
+        state.selected.get(PANEL).and_then(|k| app.session.presets().swatches.iter().find(|g| g.entries.iter().any(|s| &s.name == k)).map(|g| g.name.clone()));
     let p = group.as_ref().map_or_else(|| json!({}), |g| json!({"group": g}));
     if let Some(r) = run(app, "swatches.add", p) {
         let name = r["name"].as_str().unwrap_or_default().to_string();
@@ -329,15 +337,15 @@ pub fn import_bytes(app: &mut PhotocraftApp, name: &str, bytes: &[u8], replace: 
         }
         None => imported,
     };
-    app.ui.panels.color = true;
+    let _ = crate::panel_docking::show_panel(app, "color", Some(true));
     Ok(r)
 }
 
 fn import_dialog(app: &mut PhotocraftApp, replace: bool) -> Result<Value, String> {
-    app.pick_file_bytes_filtered(&["aco", "ase"], move |app, name, bytes| {
+    app.pick_file_bytes_filtered(&["aco", "act", "ase"], move |app, name, bytes| {
         let ext = std::path::Path::new(&name).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-        if !matches!(ext.as_str(), "aco" | "ase") {
-            return Err("Choose a swatch file (.aco or .ase).".into());
+        if !matches!(ext.as_str(), "aco" | "act" | "ase") {
+            return Err("Choose a swatch file (.aco, .act or .ase).".into());
         }
         import_bytes(app, &name, &bytes, replace)
     })
@@ -363,39 +371,12 @@ fn export_dialog(app: &mut PhotocraftApp, format: &str, selected: Option<&[Strin
     })
 }
 
-/// Swatches domain actions for the shared picker menu. The shared shell owns the section boundary.
-pub fn panel_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, state: &mut PresetUi) {
-    let empty = app.session.presets.swatches.iter().all(|g| g.items.is_empty());
-    let selection = state.browser_selection_snapshot.get(PANEL).cloned().unwrap_or_default();
-    let mut act: Option<&str> = None;
-    let labels = menu_labels(PickerAsset::Swatch);
-    if crate::menu_keys::menu_item_button(ui, &labels.append, true).clicked() {
-        act = Some("append");
-    }
-    if crate::menu_keys::menu_item_button(ui, &labels.import, true).clicked() {
-        act = Some("import");
-    }
-    if crate::menu_keys::menu_item_button(ui, &labels.export_selected, !SelectionMenuModel::new(PickerAsset::Swatch, &selection).export_items.is_empty())
-        .clicked()
+/// Export the selected swatches from the dock's command-backed panel menu.
+pub(crate) fn export_selected_dialog(app: &mut PhotocraftApp, names: &[String]) {
+    if let Err(error) = export_dialog(app, "aco", Some(names))
+        && error != crate::file_dialog::CANCELLED
     {
-        act = Some("selected");
-    }
-    if crate::menu_keys::menu_item_button(ui, tl!("Export Swatches for Exchange…"), !empty).clicked() {
-        act = Some("ase");
-    }
-    let Some(a) = act else { return };
-    ui.close();
-    let r = match a {
-        "append" => app.run("swatches.reset", json!({"append": true})),
-        "import" => import_dialog(app, false),
-        "selected" => export_dialog(app, "aco", Some(&SelectionMenuModel::new(PickerAsset::Swatch, &selection).export_items)),
-        "ase" => export_dialog(app, "ase", None),
-        _ => return,
-    };
-    if let Err(e) = r
-        && e != "cancelled"
-    {
-        app.ui.status = e;
+        app.ui.status = error;
         app.ui.status_error = true;
     }
 }
@@ -415,7 +396,7 @@ pub fn add_from_picker(app: &mut PhotocraftApp, f: &serde_json::Map<String, Valu
         app.ui.status_error = false;
         let template = "Added swatch {name}";
         app.ui.status = crate::i18n::fmt(tl!(template), &[("name", &name)]);
-        app.ui.presets_ui.selected.insert(PANEL.into(), name);
+        app.ui.asset_browser_ui.selected.insert(PANEL.into(), name);
     }
 }
 
@@ -456,7 +437,7 @@ mod tests {
     /// The first swatch's actual rendered bounds keep the target stable across shell controls and
     /// layout insets.
     fn first_cell(h: &Harness<'_, PhotocraftApp>) -> egui::Pos2 {
-        let first_name = h.state().session.presets.swatches.first().and_then(|group| group.items.first()).map(|item| item.name.as_str()).unwrap();
+        let first_name = h.state().session.presets().swatches.first().and_then(|group| group.entries.first()).map(|item| item.name.as_str()).unwrap();
         h.get_by_label(first_name).rect().center()
     }
 
@@ -466,9 +447,9 @@ mod tests {
         let seeded_id = egui::Id::new("swatches-test-groups-seeded");
         let seeded = ui.ctx().data(|data| data.get_temp::<bool>(seeded_id).unwrap_or(false));
         if !seeded {
-            if app.ui.presets_ui.layout.expanded_groups.is_empty() {
-                app.ui.presets_ui.layout.expanded_groups.extend(
-                    app.session.presets.swatches.iter().map(|group| format!("{PANEL}/{}", crate::pickers::state::escape_hierarchy_key_part(&group.name))),
+            if app.ui.asset_browser_ui.layout.expanded_groups.is_empty() {
+                app.ui.asset_browser_ui.layout.expanded_groups.extend(
+                    app.session.presets().swatches.iter().map(|group| format!("{PANEL}/{}", crate::pickers::state::escape_hierarchy_key_part(&group.name))),
                 );
             }
             // The harness calls this helper every frame; remember the one-time test setup so
@@ -486,27 +467,27 @@ mod tests {
     #[test]
     fn swatches_touch_without_a_gap() {
         let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        let second = app.session.presets.swatches.first().and_then(|g| g.items.get(1)).map(|s| s.name.clone()).unwrap();
+        let second = app.session.presets().swatches.first().and_then(|g| g.entries.get(1)).map(|s| s.name.clone()).unwrap();
         let mut h = Harness::builder().with_size(vec2(300.0, 300.0)).build_ui_state(|ui, app: &mut PhotocraftApp| panel_after_font_setup(ui, app), app);
         PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ProMedium);
         h.run_steps(2);
-        assert_eq!(h.state().ui.presets_ui.selected.get(PANEL), None);
-        let first_rect = h.get_by_label(h.state().session.presets.swatches[0].items[0].name.as_str()).rect();
+        assert_eq!(h.state().ui.asset_browser_ui.selected.get(PANEL), None);
+        let first_rect = h.get_by_label(h.state().session.presets().swatches[0].entries[0].name.as_str()).rect();
         let second_rect = h.get_by_label(&second).rect();
         assert!((second_rect.left() - first_rect.right()).abs() <= 0.5, "adjacent swatches share an edge: first={first_rect:?}, second={second_rect:?}");
         click(&mut h, egui::pos2(second_rect.left() + 1.0, second_rect.center().y), Modifiers::NONE);
-        assert_eq!(h.state().ui.presets_ui.selected.get(PANEL), Some(&second), "the second swatch, not a gap");
+        assert_eq!(h.state().ui.asset_browser_ui.selected.get(PANEL), Some(&second), "the second swatch, not a gap");
     }
 
     #[test]
     fn tiny_thumbnail_uses_eleven_pixel_swatches() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.ui.presets_ui.display_modes.insert(PANEL.into(), PickerDisplayMode::TinyThumbnail);
+        app.ui.asset_browser_ui.display_modes.insert(PANEL.into(), PickerDisplayMode::TinyThumbnail);
         let mut harness = Harness::builder().with_size(vec2(300.0, 300.0)).build_ui_state(|ui, app: &mut PhotocraftApp| panel_after_font_setup(ui, app), app);
         PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
         harness.run_steps(2);
         assert_eq!(
-            harness.state().ui.presets_ui.custom_item_sizes.get(PANEL),
+            harness.state().ui.asset_browser_ui.custom_item_sizes.get(PANEL),
             Some(&egui::vec2(12.0, 12.0)),
             "Tiny Thumbnail allocates 12px square cells so the top/left edges leave 11px of colour"
         );
@@ -579,36 +560,36 @@ mod tests {
         click(&mut h, p, Modifiers::ALT);
         assert_eq!(h.state().session.tools.background, [0.0, 0.0, 0.0, 1.0], "Black");
         assert_eq!(h.state().session.tools.foreground, [0.0, 0.0, 0.0, 1.0], "foreground untouched (default black)");
-        assert_eq!(h.state().ui.presets_ui.selected.get(PANEL).map(String::as_str), Some("Black"));
+        assert_eq!(h.state().ui.asset_browser_ui.selected.get(PANEL).map(String::as_str), Some("Black"));
         // The footer's trash deletes the selection.
-        let n = h.state().session.presets.swatches[0].items.len();
-        let group = h.state().session.presets.swatches[0].name.clone();
+        let n = h.state().session.presets().swatches[0].entries.len();
+        let group = h.state().session.presets().swatches[0].name.clone();
         handle(h.state_mut(), BrowserAction::DeleteItem { group, group_path: Vec::new(), key: "Black".into() }, false);
-        assert_eq!(h.state().session.presets.swatches[0].items.len(), n - 1);
+        assert_eq!(h.state().session.presets().swatches[0].entries.len(), n - 1);
     }
 
     #[test]
     fn new_swatch_from_the_foreground_and_picker() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.session.tools.foreground = [0.5, 0.25, 1.0, 1.0];
-        app.ui.presets_ui.selected.insert(PANEL.into(), "Dark Red".into());
-        let mut state = app.ui.presets_ui.clone();
+        app.ui.asset_browser_ui.selected.insert(PANEL.into(), "Dark Red".into());
+        let mut state = app.ui.asset_browser_ui.clone();
         new_swatch(&mut app, &mut state);
-        let dark = app.session.presets.swatches.iter().find(|g| g.name == "Dark").unwrap();
-        assert_eq!(dark.items.last().unwrap().name, "Color Swatch 1", "into the selected swatch's group");
+        let dark = app.session.presets().swatches.iter().find(|g| g.name == "Dark").unwrap();
+        assert_eq!(dark.entries.last().unwrap().name, "Color Swatch 1", "into the selected swatch's group");
         assert!(state.item_renaming.is_some(), "renamed in place");
         let mut f = serde_json::Map::new();
         f.insert("color".into(), json!("#00ffff"));
         f.insert("__cmyk".into(), json!([1.0, 0.0, 0.0, 0.0]));
         add_from_picker(&mut app, &f);
-        let s = app.session.presets.swatches[0].items.last().unwrap();
+        let s = app.session.presets().swatches[0].entries.last().unwrap();
         assert_eq!(s.color, photocraft_engine::presets::swatches::SwatchColor::Cmyk([1.0, 0.0, 0.0, 0.0]));
     }
 
     #[test]
     fn shared_browser_action_dispatch_creates_a_swatch_in_the_selected_group() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.ui.presets_ui.selected.insert(PANEL.into(), "Dark Red".into());
+        app.ui.asset_browser_ui.selected.insert(PANEL.into(), "Dark Red".into());
         let handled = crate::pickers::browser::browser_actions::generic(
             &mut app,
             PANEL,
@@ -619,17 +600,17 @@ mod tests {
         );
 
         assert!(handled);
-        let group = app.session.presets.swatches.iter().find(|group| group.name == "Dark").unwrap();
-        let selected = group.items.iter().position(|item| item.name == "Dark Red").unwrap();
-        assert_eq!(group.items.get(selected + 1).map(|item| item.name.as_str()), Some("Color Swatch 1"));
-        assert_eq!(app.ui.presets_ui.selected.get(PANEL).map(String::as_str), Some("Color Swatch 1"));
-        assert!(app.ui.presets_ui.item_renaming.is_some());
+        let group = app.session.presets().swatches.iter().find(|group| group.name == "Dark").unwrap();
+        let selected = group.entries.iter().position(|item| item.name == "Dark Red").unwrap();
+        assert_eq!(group.entries.get(selected + 1).map(|item| item.name.as_str()), Some("Color Swatch 1"));
+        assert_eq!(app.ui.asset_browser_ui.selected.get(PANEL).map(String::as_str), Some("Color Swatch 1"));
+        assert!(app.ui.asset_browser_ui.item_renaming.is_some());
     }
 
     #[test]
     fn shared_group_actions_use_the_swatches_adapter_command_contract() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        let mut state = app.ui.presets_ui.clone();
+        let mut state = app.ui.asset_browser_ui.clone();
 
         assert!(crate::pickers::browser::browser_actions::generic_with_state(
             &mut app,
@@ -640,7 +621,7 @@ mod tests {
             &BrowserAction::CreateGroup("Adapter Group".into()),
             json!({}),
         ));
-        assert!(app.session.presets.swatches.iter().any(|group| group.name == "Adapter Group"));
+        assert!(app.session.presets().swatches.iter().any(|group| group.name == "Adapter Group"));
 
         assert!(crate::pickers::browser::browser_actions::generic_with_state(
             &mut app,
@@ -651,7 +632,7 @@ mod tests {
             &BrowserAction::RenameGroup("Adapter Group".into(), "Renamed Group".into()),
             json!({}),
         ));
-        assert!(app.session.presets.swatches.iter().any(|group| group.name == "Renamed Group"));
+        assert!(app.session.presets().swatches.iter().any(|group| group.name == "Renamed Group"));
 
         assert!(crate::pickers::browser::browser_actions::generic_with_state(
             &mut app,
@@ -662,7 +643,7 @@ mod tests {
             &BrowserAction::DeleteGroup("Renamed Group".into()),
             json!({}),
         ));
-        assert!(!app.session.presets.swatches.iter().any(|group| group.name == "Renamed Group"));
+        assert!(!app.session.presets().swatches.iter().any(|group| group.name == "Renamed Group"));
         assert!(app.session.journal.iter().any(|(command, params)| command == "swatches.newGroup" && params == &json!({"name":"Adapter Group"})));
         assert!(
             app.session
@@ -676,14 +657,14 @@ mod tests {
     #[test]
     fn creating_a_swatch_with_a_group_selected_appends_to_that_group() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.ui.presets_ui.browser_selection_snapshot.insert(
+        app.ui.asset_browser_ui.browser_selection_snapshot.insert(
             PANEL.into(),
             crate::pickers::browser::selection::BrowserSelection {
                 targets: vec![crate::pickers::browser::selection::SelectionTarget::Group("Dark".into())],
                 ..Default::default()
             },
         );
-        let previous_len = app.session.presets.swatches.iter().find(|group| group.name == "Dark").unwrap().items.len();
+        let previous_len = app.session.presets().swatches.iter().find(|group| group.name == "Dark").unwrap().entries.len();
 
         assert!(crate::pickers::browser::browser_actions::generic(
             &mut app,
@@ -694,16 +675,16 @@ mod tests {
             json!({})
         ));
 
-        let group = app.session.presets.swatches.iter().find(|group| group.name == "Dark").unwrap();
-        assert_eq!(group.items.len(), previous_len + 1);
-        assert_eq!(app.ui.presets_ui.selected_group.get(PANEL).map(String::as_str), Some("Dark"));
-        assert_eq!(app.ui.presets_ui.selected.get(PANEL).map(String::as_str), Some("Color Swatch 1"));
+        let group = app.session.presets().swatches.iter().find(|group| group.name == "Dark").unwrap();
+        assert_eq!(group.entries.len(), previous_len + 1);
+        assert_eq!(app.ui.asset_browser_ui.selected_group.get(PANEL).map(String::as_str), Some("Dark"));
+        assert_eq!(app.ui.asset_browser_ui.selected.get(PANEL).map(String::as_str), Some("Color Swatch 1"));
     }
 
     #[test]
     fn creating_a_named_swatch_uses_the_confirmed_popup_name_and_selected_group() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        let mut state = app.ui.presets_ui.clone();
+        let mut state = app.ui.asset_browser_ui.clone();
         state.browser_selection_snapshot.insert(
             PANEL.into(),
             crate::pickers::browser::selection::BrowserSelection {
@@ -722,22 +703,22 @@ mod tests {
             json!({}),
         ));
 
-        let group = app.session.presets.swatches.iter().find(|group| group.name == "Dark").unwrap();
-        assert!(group.items.iter().any(|item| item.name == "Named Palette Entry"));
+        let group = app.session.presets().swatches.iter().find(|group| group.name == "Dark").unwrap();
+        assert!(group.entries.iter().any(|item| item.name == "Named Palette Entry"));
         assert_eq!(state.selected.get(PANEL).map(String::as_str), Some("Named Palette Entry"));
     }
 
     #[test]
     fn copying_a_swatch_inserts_after_its_source_and_replaces_the_selection() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.ui.presets_ui.select_browser_node(PANEL, crate::pickers::browser::path_identity_model::PickerId::item("Dark", "Dark Red"), false);
+        app.ui.asset_browser_ui.select_browser_node(PANEL, crate::pickers::browser::path_identity_model::PickerId::item("Dark", "Dark Red"), false);
         handle(&mut app, BrowserAction::CopyItem { group: "Dark".into(), key: "Dark Red".into(), text: "Dark Red Copy".into() }, false);
 
-        let group = app.session.presets.swatches.iter().find(|group| group.name == "Dark").unwrap();
-        let source = group.items.iter().position(|item| item.name == "Dark Red").unwrap();
-        assert_eq!(group.items.get(source + 1).map(|item| item.name.as_str()), Some("Dark Red Copy"));
-        assert_eq!(app.ui.presets_ui.selected.get(PANEL).map(String::as_str), Some("Dark Red Copy"));
-        assert!(app.ui.presets_ui.browser_selection.get(PANEL).is_none_or(|selected| selected.is_empty()));
+        let group = app.session.presets().swatches.iter().find(|group| group.name == "Dark").unwrap();
+        let source = group.entries.iter().position(|item| item.name == "Dark Red").unwrap();
+        assert_eq!(group.entries.get(source + 1).map(|item| item.name.as_str()), Some("Dark Red Copy"));
+        assert_eq!(app.ui.asset_browser_ui.selected.get(PANEL).map(String::as_str), Some("Dark Red Copy"));
+        assert!(app.ui.asset_browser_ui.browser_selection.get(PANEL).is_none_or(|selected| selected.is_empty()));
     }
 
     #[test]
@@ -768,10 +749,10 @@ mod tests {
         let frame = |app: &mut PhotocraftApp| app.poll_file_dialog(&egui::Context::default(), None);
         import_dialog(&mut app, false).unwrap();
         frame(&mut app);
-        assert_eq!(app.session.presets.swatches.last().unwrap().name, "Ocean");
+        assert_eq!(app.session.presets().swatches.last().unwrap().name, "Ocean");
         import_dialog(&mut app, true).unwrap();
         frame(&mut app);
-        assert_eq!(app.session.presets.swatches.len(), 1, "replace");
+        assert_eq!(app.session.presets().swatches.len(), 1, "replace");
         export_dialog(&mut app, "ase", None).unwrap();
         frame(&mut app);
         let out = written.lock().unwrap();
@@ -791,15 +772,19 @@ mod tests {
         let names: Vec<String> = headers.iter().map(|(n, _)| n.clone()).collect();
         let (first, first_r) = &headers[0];
         let (last, _) = headers.last().unwrap();
-        let last_card = h.state().session.presets.swatches.iter().find(|group| &group.name == last).and_then(|group| group.items.last()).unwrap().name.clone();
+        let last_card =
+            h.state().session.presets().swatches.iter().find(|group| &group.name == last).and_then(|group| group.entries.last()).unwrap().name.clone();
         let last_card_rect = h.get_by_label(&last_card).rect();
         // Dropping in the explicit root-end area still reorders groups without targeting a group.
         drag(&mut h, first_r.center(), egui::pos2(first_r.center().x, last_card_rect.bottom() + 8.0));
-        let order = h.state().ui.presets_ui.layout.display_order(PANEL, &names);
+        let order = h.state().ui.asset_browser_ui.layout.display_order(PANEL, &names);
         assert_eq!(order.len(), names.len());
         assert_eq!(names.get(*order.last().unwrap()).map(String::as_str), Some(first.as_str()), "the dragged group moved to the end: {order:?}");
-        assert_eq!(h.state().ui.presets_ui.layout.hierarchy_order[PANEL][""].last(), Some(&crate::pickers::state::HierarchyOrderEntry::Group(first.clone())));
-        assert!(serde_json::to_value(&h.state().ui.presets_ui).unwrap().get("groupOrder").is_none());
+        assert_eq!(
+            h.state().ui.asset_browser_ui.layout.hierarchy_order[PANEL][""].last(),
+            Some(&crate::pickers::state::HierarchyOrderEntry::Group(first.clone()))
+        );
+        assert!(serde_json::to_value(&h.state().ui.asset_browser_ui).unwrap().get("groupOrder").is_none());
     }
 
     #[test]
@@ -815,9 +800,9 @@ mod tests {
         // The header body is the drop-onto target; its top and bottom edge bands are sibling boundaries.
         drag(&mut h, moving_rect.center(), target_rect.center());
 
-        assert_eq!(h.state().ui.presets_ui.layout.parent_of(PANEL, moving_group), Some(target_group.as_str()));
+        assert_eq!(h.state().ui.asset_browser_ui.layout.parent_of(PANEL, moving_group), Some(target_group.as_str()));
         assert_eq!(
-            h.state().ui.presets_ui.layout.hierarchy_order[PANEL][target_group].first(),
+            h.state().ui.asset_browser_ui.layout.hierarchy_order[PANEL][target_group].first(),
             Some(&crate::pickers::state::HierarchyOrderEntry::Group(moving_group.clone()))
         );
     }
@@ -825,9 +810,9 @@ mod tests {
     #[test]
     fn dropping_a_card_on_the_top_of_a_group_moves_it_into_that_group() {
         let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        let source_group = app.session.presets.swatches[0].name.clone();
-        let card = app.session.presets.swatches[0].items[0].name.clone();
-        let target_group = app.session.presets.swatches.last().unwrap().name.clone();
+        let source_group = app.session.presets().swatches[0].name.clone();
+        let card = app.session.presets().swatches[0].entries[0].name.clone();
+        let target_group = app.session.presets().swatches.last().unwrap().name.clone();
         let mut h = Harness::builder().with_size(vec2(300.0, 4000.0)).build_ui_state(|ui, app: &mut PhotocraftApp| panel_after_font_setup(ui, app), app);
         PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ProMedium);
         h.run_steps(2);
@@ -841,9 +826,9 @@ mod tests {
         // A card and a group use the same drop-onto-group target semantics through the header body.
         drag(&mut h, source_rect.center(), target_rect.center());
 
-        let presets = &h.state().session.presets.swatches;
-        assert!(!presets.iter().find(|group| group.name == source_group).unwrap().items.iter().any(|item| item.name == card));
-        assert_eq!(presets.iter().find(|group| group.name == target_group).unwrap().items.first().map(|item| item.name.as_str()), Some(card.as_str()));
+        let presets = &h.state().session.presets().swatches;
+        assert!(!presets.iter().find(|group| group.name == source_group).unwrap().entries.iter().any(|item| item.name == card));
+        assert_eq!(presets.iter().find(|group| group.name == target_group).unwrap().entries.first().map(|item| item.name.as_str()), Some(card.as_str()));
     }
 
     #[test]
@@ -857,14 +842,14 @@ mod tests {
         let (target_group, _) = &headers[0];
         let (moving_group, moving_rect) = headers.last().unwrap();
         let target_item =
-            h.state().session.presets.swatches.iter().find(|group| &group.name == target_group).and_then(|group| group.items.first()).unwrap().name.clone();
-        let root_order_before = h.state().ui.presets_ui.layout.display_order(PANEL, &headers.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>());
+            h.state().session.presets().swatches.iter().find(|group| &group.name == target_group).and_then(|group| group.entries.first()).unwrap().name.clone();
+        let root_order_before = h.state().ui.asset_browser_ui.layout.display_order(PANEL, &headers.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>());
 
         // Aim at the left half of the first swatch so the group is inserted before that card.
         let target = first_cell(&h) - vec2(5.0, 0.0);
         drag(&mut h, moving_rect.center(), target);
 
-        let state = &h.state().ui.presets_ui;
+        let state = &h.state().ui.asset_browser_ui;
         assert_eq!(state.layout.parent_of(PANEL, moving_group), Some(target_group.as_str()));
         assert_eq!(state.layout.hierarchy_order[PANEL][target_group].first(), Some(&crate::pickers::state::HierarchyOrderEntry::Group(moving_group.clone())));
         assert_eq!(state.layout.hierarchy_order[PANEL][target_group].get(1), Some(&crate::pickers::state::HierarchyOrderEntry::Item(target_item)));
@@ -875,9 +860,9 @@ mod tests {
     #[test]
     fn dragging_a_card_before_another_reorders_the_same_sibling_sequence() {
         let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        let group_name = app.session.presets.swatches[0].name.clone();
-        let first = app.session.presets.swatches[0].items[0].name.clone();
-        let second = app.session.presets.swatches[0].items[1].name.clone();
+        let group_name = app.session.presets().swatches[0].name.clone();
+        let first = app.session.presets().swatches[0].entries[0].name.clone();
+        let second = app.session.presets().swatches[0].entries[1].name.clone();
         let mut h = Harness::builder().with_size(vec2(300.0, 4000.0)).build_ui_state(|ui, app: &mut PhotocraftApp| panel_after_font_setup(ui, app), app);
         PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ProMedium);
         h.run_steps(2);
@@ -885,9 +870,9 @@ mod tests {
         let first_cell = first_cell(&h);
         drag(&mut h, first_cell + vec2(DEFAULT_SIZE, 0.0), first_cell - vec2(5.0, 0.0));
 
-        assert_eq!(h.state().session.presets.swatches[0].items[0].name, second);
+        assert_eq!(h.state().session.presets().swatches[0].entries[0].name, second);
         assert_eq!(
-            h.state().ui.presets_ui.layout.hierarchy_order[PANEL][&group_name][0..2],
+            h.state().ui.asset_browser_ui.layout.hierarchy_order[PANEL][&group_name][0..2],
             [crate::pickers::state::HierarchyOrderEntry::Item(second), crate::pickers::state::HierarchyOrderEntry::Item(first),]
         );
     }

@@ -4,12 +4,10 @@ use egui::{Color32, ColorImage, Pos2, Rect, Sense, Stroke, TextureHandle, pos2, 
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
-use crate::pickers::browser::asset_browser::{
-    BrowserAction, BrowserAdapter, BrowserCapabilities, BrowserOptions, GroupView, ItemPaintState, ItemView, standard_group_context_menu,
-    standard_item_context_menu,
-};
+use crate::pickers::browser::asset_browser::{BrowserAction, BrowserAdapter, BrowserCapabilities, BrowserOptions, GroupView, ItemPaintState, ItemView};
 use crate::pickers::browser::browser_actions::{generic, run};
 use crate::pickers::browser::browser_interaction::canvas_drop_rect;
+use crate::pickers::browser::context_menu::{standard_group_context_menu, standard_item_context_menu};
 use crate::pickers::footer::FooterOptions;
 use crate::pickers::preset_previews::{cached_texture, content_fingerprint};
 use crate::pickers::shell::{CreationWorkflow, ShellOptions, picker_shell};
@@ -43,7 +41,7 @@ pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let custom_source_index = (!app.session.edit_state.custom_shapes.is_empty()).then_some(src.len().saturating_sub(1));
     let projection_keys = flat_preset_projection_keys(&groups, "shapes", custom_source_index);
     let canvas = canvas_drop_rect(app);
-    let mut st = std::mem::take(&mut app.ui.presets_ui);
+    let mut st = std::mem::take(&mut app.ui.asset_browser_ui);
     let ctx = ui.ctx().clone();
     let events = {
         let mut commit_item_move = |source_group: &str, key: &str, destination_group: &str, index: usize| {
@@ -89,21 +87,22 @@ pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             },
         )
     };
-    app.ui.presets_ui = st;
+    app.ui.asset_browser_ui = st;
     let fill = shape_fill(app);
     for e in events {
         match &e {
             BrowserAction::SelectItem { group, group_path, key } => {
-                app.ui.presets_ui.set_selected_item("shapes", group, group_path, key);
-                app.ui.presets_ui.custom_shape = key.clone();
+                app.ui.asset_browser_ui.set_selected_item("shapes", group, group_path, key);
+                app.ui.asset_browser_ui.custom_shape = key.clone();
                 app.ui.tool = Tool::CustomShape;
             }
             BrowserAction::Drop(k, pos) => {
+                app.ui.asset_browser_ui.custom_shape = k.clone();
                 app.ui.presets_ui.custom_shape = k.clone();
                 let mut p = json!({"preset": k, "fill": fill});
-                if let (Some(c), Some(d)) = (crate::canvas::doc_point_at(app, *pos), app.session.active()) {
+                if let (Some(c), Some(d)) = (crate::canvas::document_display::doc_point_at(app, *pos), app.session.active()) {
                     let side = (d.doc.size.width.min(d.doc.size.height) as f64 * 0.3).max(8.0);
-                    p["rect"] = json!([c[0] - side / 2.0, c[1] - side / 2.0, side, side]);
+                    p["rect"] = json!([c.x - side / 2.0, c.y - side / 2.0, side, side]);
                 }
                 run(app, "shape.presets.place", p);
             }
@@ -125,7 +124,7 @@ pub fn shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     ui.label(egui::RichText::new(tl!("Shape:")).color(t.text_dim).size(12.0));
     let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
-    let cur = app.ui.presets_ui.shape().to_string();
+    let cur = app.ui.asset_browser_ui.shape().to_string();
     let ctx = ui.ctx().clone();
     let (r, resp) = ui.allocate_exact_size(vec2(36.0, 22.0), Sense::click());
     ui.painter().rect_filled(r, 3.0, t.field);
@@ -139,7 +138,7 @@ pub fn shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             t.text,
         );
     }
-    crate::icons::paint(ui, Rect::from_center_size(pos2(r.right() - 8.0, r.center().y), vec2(10.0, 10.0)), "chevron-down", 9.0, t.text_dim);
+    crate::pickers::ui_helpers::paint_icon(ui, Rect::from_center_size(pos2(r.right() - 8.0, r.center().y), vec2(10.0, 10.0)), "chevron-down", t.text_dim);
     let resp = resp.on_hover_text(&cur);
     egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         ui.set_width(232.0);
@@ -165,6 +164,7 @@ pub fn shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                         let tex = shape_texture(&ctx, sh);
                         ui.painter().image(tex.id(), cr.shrink(4.0), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), t.text);
                         if cresp.on_hover_text(&sh.name).clicked() {
+                            app.ui.asset_browser_ui.custom_shape = sh.name.clone();
                             app.ui.presets_ui.custom_shape = sh.name.clone();
                             ui.close();
                         }
@@ -177,7 +177,7 @@ pub fn shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 
 /// Custom Shape tool drag: places the selected shape in the dragged rect (⇧ keeps proportions).
 pub fn finish_custom_shape(app: &mut PhotocraftApp, rect: [f64; 4], keep: bool, fill: Value, stroke: Value) {
-    let name = app.ui.presets_ui.shape().to_string();
+    let name = app.ui.asset_browser_ui.shape().to_string();
     let r = run(app, "shape.presets.place", json!({"preset": name, "rect": rect, "keepAspect": keep, "fill": fill, "stroke": stroke}));
     if r.is_none() && !photocraft_engine::presets::shapes::all_groups(&app.session).iter().any(|g| g.items.iter().any(|s| s.name == name)) {
         let template = "No custom shape \"{name}\": pick one in the options bar or Window › Shapes";
@@ -188,7 +188,8 @@ pub fn finish_custom_shape(app: &mut PhotocraftApp, rect: [f64; 4], keep: bool, 
 #[cfg(test)]
 mod tests {
     use super::flat_preset_projection_keys;
-    use crate::pickers::browser::asset_browser::{GroupView, ItemView};
+    use crate::pickers::browser::asset_browser::{BrowserAction, BrowserAdapter, BrowserCapabilities, BrowserOptions, GroupView, ItemPaintState, ItemView};
+    use crate::pickers::browser::context_menu::{standard_group_context_menu, standard_item_context_menu};
     use crate::pickers::browser::identity::ProjectionNodeRef;
 
     #[test]

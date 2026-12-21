@@ -6,14 +6,22 @@ use egui::{Color32, ColorImage, Pos2, Rect, Sense, Stroke, TextureHandle, pos2, 
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use photocraft_engine::presets::PresetsExt;
+
+#[allow(dead_code)]
+fn menu_item_button(ui: &mut egui::Ui, label: impl Into<egui::WidgetText>, enabled: bool) -> egui::Response {
+    ui.add_enabled(enabled, egui::Button::new(label))
+}
+
 use crate::pickers::browser::asset_browser::{
-    BrowserAction, BrowserAdapter, BrowserCapabilities, BrowserOptions, GroupView, ItemPaintState, ItemView, begin_item_rename, browser, delete_item_actions,
-    item_context_targets, move_item_actions,
+    BrowserAction, BrowserAdapter, BrowserCapabilities, BrowserOptions, GroupView, ItemPaintState, ItemView, browser,
 };
 use crate::pickers::browser::browser_actions::{generic, run};
 use crate::pickers::browser::browser_interaction::canvas_drop_rect;
+use crate::pickers::browser::context_menu::{
+    begin_item_rename, delete_item_actions, item_context_targets, move_item_actions, standard_group_context_menu, standard_item_context_menu,
+};
 use crate::pickers::browser::identity::{PickerIdentityKey, PickerNodeIdentity, PickerProjectionKeys, ProjectionNodeRef};
-use crate::pickers::browser::labels::{PickerAsset, menu_labels};
 use crate::pickers::footer::FooterOptions;
 use crate::pickers::preset_previews::{c32, cached_texture, sample_fingerprint};
 use crate::pickers::shell::{CreationWorkflow, ShellOptions, picker_shell};
@@ -86,13 +94,13 @@ pub(crate) fn pattern_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, selecte
     let name = current.map_or(String::new(), |p| p.display_name().to_string());
     let resp = resp.on_hover_text(&name);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tl!("Patterns")));
-    let groups = pattern_group_views(pats, &app.session.presets.pattern_groups);
+    let groups = pattern_group_views(pats, &app.session.presets().pattern_groups);
     let picked = egui::Popup::menu(&resp)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             // Preserve six swatches across; picker actions now live in the owning panel menu.
             ui.set_width(6.0 * (SWATCH + 4.0));
-            compact_pattern_browser(ui, pats, &groups, selected, "compact-pattern-picker", 240.0, &mut app.ui.presets_ui)
+            compact_pattern_browser(ui, pats, &groups, selected, "compact-pattern-picker", 240.0, &mut app.ui.asset_browser_ui)
         })
         .and_then(|r| r.inner);
     apply_compact_pattern_actions(app, "compact-pattern-picker", take_compact_pattern_actions(&ctx, "compact-pattern-picker"));
@@ -139,9 +147,9 @@ pub(crate) fn pattern_group_views(patterns: &[photocraft_doc::Pattern], groups: 
 pub(crate) fn patterns_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     photocraft_engine::presets::patterns::sync(&mut app.session);
     let lib = app.session.patterns.items.clone();
-    let groups = pattern_group_views(&lib, &app.session.presets.pattern_groups);
+    let groups = pattern_group_views(&lib, &app.session.presets().pattern_groups);
     let projection_keys = pattern_projection_keys(&groups);
-    let mut st = std::mem::take(&mut app.ui.presets_ui);
+    let mut st = std::mem::take(&mut app.ui.asset_browser_ui);
     let canvas = canvas_drop_rect(app);
     let ctx = ui.ctx().clone();
     let events = {
@@ -166,8 +174,8 @@ pub(crate) fn patterns_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             // Cross-group membership uses the Pattern domain command; sibling/group order is saved
             // in the canonical picker layout state.
             capabilities: BrowserCapabilities::default(),
-            item_context_menu: Some(crate::pickers::browser::asset_browser::standard_item_context_menu),
-            group_context_menu: Some(crate::pickers::browser::asset_browser::standard_group_context_menu),
+            item_context_menu: Some(standard_item_context_menu),
+            group_context_menu: Some(standard_group_context_menu),
             nested_group_context_menu: None,
             #[cfg(test)]
             test_move_observer: None,
@@ -195,15 +203,15 @@ pub(crate) fn patterns_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             },
         )
     };
-    app.ui.presets_ui = st;
+    app.ui.asset_browser_ui = st;
     for event in events {
         match &event {
             BrowserAction::SelectItem { group, group_path, key } => {
-                app.ui.presets_ui.set_selected_item("patterns", group, group_path, key);
+                app.ui.asset_browser_ui.set_selected_item("patterns", group, group_path, key);
                 run(app, "pattern.presets.select", json!({"pattern": key}));
             }
             BrowserAction::Drop(key, _) => {
-                app.ui.presets_ui.set_selected("patterns", key);
+                app.ui.asset_browser_ui.set_selected("patterns", key);
                 run(app, "pattern.presets.apply", json!({"pattern": key}));
             }
             BrowserAction::Import => crate::preset_files_ui::import_patterns_dialog(app),
@@ -219,38 +227,12 @@ pub(crate) fn patterns_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// Contribute the Patterns-specific actions to the shared docking header menu.
-pub(crate) fn panel_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, state: &crate::pickers::state::PresetUi) {
-    let labels = menu_labels(PickerAsset::Pattern);
-    if crate::menu_keys::menu_item_button(ui, &labels.append, true).clicked() {
-        run(app, "pattern.presets.reset", json!({"append": true}));
-        ui.close();
-    }
-    if crate::menu_keys::menu_item_button(ui, &labels.import, true).clicked() {
-        crate::preset_files_ui::import_patterns_dialog(app);
-        ui.close();
-    }
-    let selection = state.browser_selection_snapshot.get("patterns").cloned().unwrap_or_default();
-    let menu = crate::pickers::browser::context_menu::SelectionMenuModel::new(PickerAsset::Pattern, &selection);
-    if crate::menu_keys::menu_item_button(ui, &labels.export_selected, !menu.export_items.is_empty()).clicked() {
-        export_selected_patterns_dialog(app, &menu.export_items);
-        ui.close();
-    }
-    let can_export = !app.session.patterns.items.is_empty() && !cfg!(target_arch = "wasm32");
-    if crate::menu_keys::menu_item_button(ui, &labels.export_all, can_export).clicked() {
-        ui.close();
-        export_patterns_dialog(app);
-    }
-}
-
-/// Export the complete pattern library through the native `.PAT` command and save dialog.
-/// The engine's path-based exporter is unavailable on the web, so its menu entry is disabled there.
-fn export_patterns_dialog(app: &mut PhotocraftApp) {
-    export_patterns(app, None);
-}
-
-fn export_selected_patterns_dialog(app: &mut PhotocraftApp, names: &[String]) {
+pub(crate) fn export_selected_patterns_dialog(app: &mut PhotocraftApp, names: &[String]) {
     export_patterns(app, Some(names.to_vec()));
+}
+
+pub(crate) fn export_patterns_dialog(app: &mut PhotocraftApp) {
+    export_patterns(app, None);
 }
 
 fn export_patterns(app: &mut PhotocraftApp, selected: Option<Vec<String>>) {
@@ -288,12 +270,10 @@ pub(crate) fn compact_item_context_menu(
     let crate::pickers::browser::asset_browser::ItemContextMenuArgs { panel, item, group, group_names, selected_items } = args;
     let targets = item_context_targets(item, group, selected_items);
     let count = targets.len();
-    if crate::menu_keys::menu_item_button(ui, tl!("Rename…"), true).clicked() {
+    if menu_item_button(ui, tl!("Rename…"), true).clicked() {
         begin_item_rename(st, panel, &targets);
         compact_context_menu_close_later(ui, panel);
-    } else if crate::menu_keys::menu_item_button(ui, &if count > 1 { format!("{} ({count})", tl!("Delete")) } else { tl!("Delete").to_string() }, true)
-        .clicked()
-    {
+    } else if menu_item_button(ui, &if count > 1 { format!("{} ({count})", tl!("Delete")) } else { tl!("Delete").to_string() }, true).clicked() {
         ev.extend(delete_item_actions(&targets));
         compact_context_menu_close_later(ui, panel);
     } else {
@@ -301,7 +281,7 @@ pub(crate) fn compact_item_context_menu(
         ui.menu_button(tl!("Move to"), |ui| {
             for name in group_names {
                 let already_in_target = targets.iter().all(|(source_group, _)| source_group == name);
-                if !already_in_target && crate::menu_keys::menu_item_button(ui, name, true).clicked() {
+                if !already_in_target && menu_item_button(ui, name, true).clicked() {
                     move_to = Some(name.clone());
                 }
             }
@@ -314,7 +294,7 @@ pub(crate) fn compact_item_context_menu(
 }
 
 pub(crate) fn compact_group_context_menu(ui: &mut egui::Ui, st: &mut PresetUi, panel: &str, group: &GroupView, ev: &mut Vec<BrowserAction>) {
-    if crate::menu_keys::menu_item_button(ui, tl!("Rename Group…"), true).clicked() {
+    if menu_item_button(ui, tl!("Rename Group…"), true).clicked() {
         st.inline_group_renaming = Some(crate::pickers::state::InlineGroupRenameState {
             panel: panel.to_owned(),
             group: group.name.clone(),
@@ -323,7 +303,7 @@ pub(crate) fn compact_group_context_menu(ui: &mut egui::Ui, st: &mut PresetUi, p
             focused: false,
         });
         compact_context_menu_close_later(ui, panel);
-    } else if crate::menu_keys::menu_item_button(ui, tl!("Delete Group"), true).clicked() {
+    } else if menu_item_button(ui, tl!("Delete Group"), true).clicked() {
         ev.push(BrowserAction::DeleteGroup(group.name.clone()));
         compact_context_menu_close_later(ui, panel);
     }
@@ -422,12 +402,12 @@ pub(crate) fn apply_compact_pattern_actions(app: &mut PhotocraftApp, panel: &'st
             BrowserAction::DeleteItem { key, .. } => Some(key.as_str()),
             _ => None,
         };
-        let selected_before = deleted_key.and_then(|_| app.ui.presets_ui.selected.get(panel).cloned());
+        let selected_before = deleted_key.and_then(|_| app.ui.asset_browser_ui.selected.get(panel).cloned());
         if generic(app, panel, "pattern.presets", crate::pickers::adapters::GenericBrowserAdapter::Patterns, &event, json!({}))
             && let (Some(key), Some(selected)) = (deleted_key, selected_before)
             && selected != key
         {
-            app.ui.presets_ui.selected.insert(panel.into(), selected);
+            app.ui.asset_browser_ui.selected.insert(panel.into(), selected);
         }
     }
 }

@@ -5,7 +5,7 @@
 //! As in Photoshop, clicking a swatch sets the foreground colour (and recolours selected type or
 //! fills the selected shape layers with a shape, Pen or path selection tool);
 //! Alt- or Ctrl/Cmd-clicking sets the background colour. The panel menu adds New Swatch, New Group,
-//! Import/Replace (`.aco`, `.act`, `.ase`), Export (`.aco`) and Export for Exchange (`.ase`) and Reset. The panel
+//! Import (`.aco`, `.act`, `.ase`), selected export (`.aco`), Export as Action (`.act`) and Export for Exchange (`.ase`). The panel
 //! reports `SwatchEdit`s; [`apply_edit`] maps each to one `swatches.*` engine command.
 
 use photocraft_engine::color_cmds::ColorExt;
@@ -294,9 +294,18 @@ fn answer_file(app: &mut PhotocraftApp, request: PresetFileRequest) {
     }
 }
 
-/// The Swatches entries of the panel menu ("…").
+/// The Swatches-specific creation and file entries of the panel menu ("…"). Shared selection,
+/// display, visibility, append-default, and selected-export rows are composed by `picker_panel_menu`.
 pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
     SwatchesMenu::rows()
+        .into_iter()
+        .filter(|row| {
+            !matches!(row, PanelRow::Command(command)
+                if command == &CommandRef::from(SwatchesCommand::Replace)
+                    || command == &CommandRef::from(SwatchesCommand::Export)
+                    || command == &CommandRef::from(SwatchesCommand::Reset))
+        })
+        .collect()
 }
 
 /// The state of each Swatches command: both exports wait for a swatch.

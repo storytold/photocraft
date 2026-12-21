@@ -59,19 +59,15 @@ impl GenericBrowserAdapter {
     }
 
     pub(crate) fn supports_import(self) -> bool {
-        matches!(self, Self::Gradients | Self::Patterns | Self::Swatches)
+        matches!(self, Self::Gradients | Self::Patterns | Self::Styles | Self::Shapes | Self::Swatches)
     }
 
     pub(crate) fn supports_export_selected(self) -> bool {
-        self.supports_import()
+        matches!(self, Self::Gradients | Self::Patterns | Self::Styles | Self::Swatches)
     }
 
     pub(crate) fn supports_exchange_export(self) -> bool {
         self.is_swatches()
-    }
-
-    pub(crate) fn shows_export_all_placeholder(self) -> bool {
-        matches!(self, Self::Styles)
     }
 
     /// Whether the New Preset entry is present and whether it is enabled. Shapes intentionally
@@ -421,14 +417,12 @@ mod generic_action_tests {
 
         let styles = GenericBrowserAdapter::for_kind(crate::pickers::kind::PickerKind::Style).unwrap();
         assert!(styles.supports_append_default());
-        assert!(!styles.supports_import());
-        assert!(!styles.supports_export_selected());
-        assert!(styles.shows_export_all_placeholder());
+        assert!(styles.supports_import());
+        assert!(styles.supports_export_selected());
         assert_eq!(styles.creation_dialog(), super::CreationDialog::StyleFromLayer);
 
         let shapes = GenericBrowserAdapter::for_kind(crate::pickers::kind::PickerKind::Shape).unwrap();
         assert_eq!(shapes.new_preset_menu(), (false, true));
-        assert!(!shapes.shows_export_all_placeholder());
 
         let patterns = GenericBrowserAdapter::for_kind(crate::pickers::kind::PickerKind::Pattern).unwrap();
         assert_eq!(patterns.new_preset_menu(), (true, false));

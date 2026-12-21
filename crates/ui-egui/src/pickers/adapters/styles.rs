@@ -4,16 +4,15 @@ use egui::{Color32, ColorImage, Pos2, Rect, TextureHandle, pos2};
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::pickers::browser::asset_browser::{
-    BrowserAction, BrowserAdapter, BrowserCapabilities, BrowserOptions, GroupView, ItemPaintState, ItemView, standard_group_context_menu,
-    standard_item_context_menu,
-};
+use crate::pickers::browser::asset_browser::{BrowserAction, BrowserAdapter, BrowserCapabilities, BrowserOptions, GroupView, ItemPaintState, ItemView};
 use crate::pickers::browser::browser_actions::{generic, run};
 use crate::pickers::browser::browser_interaction::canvas_drop_rect;
+use crate::pickers::browser::context_menu::{standard_group_context_menu, standard_item_context_menu};
 use crate::pickers::footer::FooterOptions;
 use crate::pickers::preset_previews::{cached_texture, content_fingerprint};
 use crate::pickers::shell::{CreationWorkflow, ShellOptions, picker_shell};
 use crate::theme::Tokens;
+use photocraft_engine::presets::PresetsExt;
 
 use super::flat_presets::flat_preset_projection_keys;
 
@@ -72,65 +71,73 @@ fn show_new_style_dialog(ui: &mut egui::Ui, app: &PhotocraftApp) -> Option<Style
     let preview_style = layer.as_ref().map(|layer| photocraft_engine::presets::styles::StylePreset {
         name: "__new-style-preview".into(),
         effects: if include_effects { layer.effects.items.clone() } else { Vec::new() },
-        effects_included: include_effects,
-        effects_enabled: include_effects.then_some(layer.effects.enabled),
-        effects_reference: include_effects.then_some(layer.effects.reference),
-        blending_included: include_blending,
         blend: include_blending.then_some(layer.blend),
         fill_opacity: include_blending.then_some(layer.fill_opacity),
         opacity: include_blending.then_some(layer.opacity),
-        excluded_channels: include_blending.then_some(layer.excluded_channels),
-        blend_if: include_blending.then(|| layer.blend_if.clone()),
-        advanced: include_blending.then_some(layer.advanced),
     });
     let preview = preview_style.as_ref().map(|style| style_texture(app, &ctx, style));
     let mut decision = None;
-    crate::pickers::browser::popup_dialogs::show_popup_dialog(&ctx, request_id.with("modal"), tl!("New Style Preset"), egui::vec2(440.0, 100.0), |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
-            let (preview_rect, _) = ui.allocate_exact_size(egui::vec2(88.0, 88.0), egui::Sense::hover());
-            let tokens = Tokens::get(ui.ctx());
-            ui.painter().rect_filled(preview_rect, tokens.radius_sm, tokens.field);
-            if let Some(texture) = &preview {
-                ui.painter().image(texture.id(), preview_rect.shrink(2.0), Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
-            }
-            ui.allocate_ui_with_layout(egui::vec2(260.0, ui.available_height()), egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(tl!("Name:"));
-                    let output = egui::TextEdit::singleline(&mut name).desired_width(ui.available_width()).cursor_at_end(true).show(ui);
-                    if !ctx.data(|data| data.get_temp::<bool>(name_id.with("focused")).unwrap_or(false)) {
-                        output.response.request_focus();
-                        let mut state = output.state;
-                        state
-                            .cursor
-                            .set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(name.chars().count()))));
-                        state.store(&ctx, output.response.id);
-                        ctx.data_mut(|data| data.insert_temp(name_id.with("focused"), true));
+    egui::Window::new(tl!("New Style Preset"))
+        .id(request_id.with("modal"))
+        .collapsible(false)
+        .resizable(false)
+        .movable(false)
+        .fixed_size(egui::vec2(440.0, 100.0))
+        .show(&ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                let (preview_rect, _) = ui.allocate_exact_size(egui::vec2(88.0, 88.0), egui::Sense::hover());
+                let tokens = Tokens::get(ui.ctx());
+                ui.painter().rect_filled(preview_rect, tokens.radius_sm, tokens.field);
+                if let Some(texture) = &preview {
+                    ui.painter().image(texture.id(), preview_rect.shrink(2.0), Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
+                }
+                ui.allocate_ui_with_layout(egui::vec2(260.0, ui.available_height()), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(tl!("Name:"));
+                        let output = egui::TextEdit::singleline(&mut name).desired_width(ui.available_width()).cursor_at_end(true).show(ui);
+                        if !ctx.data(|data| data.get_temp::<bool>(name_id.with("focused")).unwrap_or(false)) {
+                            output.response.request_focus();
+                            let mut state = output.state;
+                            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(0),
+                                egui::text::CCursor::new(name.chars().count()),
+                            )));
+                            state.store(&ctx, output.response.id);
+                            ctx.data_mut(|data| data.insert_temp(name_id.with("focused"), true));
+                        }
+                    });
+                    ui.checkbox(&mut include_effects, tl!("Include Layer effects"));
+                    ui.checkbox(&mut include_blending, tl!("Include Layer Blending options"));
+                    if layer.is_none() {
+                        ui.label(egui::RichText::new(tl!("Select a layer to create a Style preset.")).color(tokens.text_dim));
                     }
                 });
-                ui.checkbox(&mut include_effects, tl!("Include Layer effects"));
-                ui.checkbox(&mut include_blending, tl!("Include Layer Blending options"));
-                if layer.is_none() {
-                    ui.label(egui::RichText::new(tl!("Select a layer to create a Style preset.")).color(tokens.text_dim));
-                }
-            });
-            ui.add_space(4.0);
-            ui.vertical(|ui| {
-                let ok = ui.add_enabled(
-                    !name.trim().is_empty() && (include_effects || include_blending) && layer.is_some(),
-                    egui::Button::new(tl!("OK")).min_size(egui::vec2(72.0, 24.0)),
-                );
-                if ok.clicked() {
-                    decision = Some(true);
-                }
-                let cancel = ui.add_sized(egui::vec2(72.0, 24.0), egui::Button::new(tl!("Cancel")));
-                if cancel.clicked() {
-                    decision = Some(false);
-                }
-                crate::pickers::browser::popup_dialogs::apply_dialog_keyboard(&ctx, &mut decision, &ok, &cancel);
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    let ok = ui.add_enabled(
+                        !name.trim().is_empty() && (include_effects || include_blending) && layer.is_some(),
+                        egui::Button::new(tl!("OK")).min_size(egui::vec2(72.0, 24.0)),
+                    );
+                    if ok.clicked() {
+                        decision = Some(true);
+                    }
+                    let cancel = ui.add_sized(egui::vec2(72.0, 24.0), egui::Button::new(tl!("Cancel")));
+                    if cancel.clicked() {
+                        decision = Some(false);
+                    }
+                    if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                        decision = Some(false);
+                    } else if ui.input(|input| input.key_pressed(egui::Key::Enter))
+                        && !name.trim().is_empty()
+                        && (include_effects || include_blending)
+                        && layer.is_some()
+                    {
+                        decision = Some(true);
+                    }
+                });
             });
         });
-    });
 
     match decision {
         Some(true) => {
@@ -177,7 +184,7 @@ pub(crate) fn style_texture(app: &PhotocraftApp, ctx: &egui::Context, st: &photo
 }
 
 pub fn styles_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let src = app.session.presets.styles.clone();
+    let src = app.session.presets().styles.clone();
     let groups: Vec<GroupView> = src
         .iter()
         .map(|g| GroupView {
@@ -189,7 +196,7 @@ pub fn styles_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .collect();
     let projection_keys = flat_preset_projection_keys(&groups, "styles", None);
     let canvas = canvas_drop_rect(app);
-    let mut st = std::mem::take(&mut app.ui.presets_ui);
+    let mut st = std::mem::take(&mut app.ui.asset_browser_ui);
     let ctx = ui.ctx().clone();
     let t = Tokens::get(&ctx);
     let mut texes: Vec<Vec<TextureHandle>> = Vec::new();
@@ -241,7 +248,7 @@ pub fn styles_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             },
         )
     };
-    app.ui.presets_ui = st;
+    app.ui.asset_browser_ui = st;
     let mut events = events;
     if events.iter().any(|event| matches!(event, BrowserAction::New)) {
         events.retain(|event| !matches!(event, BrowserAction::New));
@@ -263,7 +270,7 @@ pub fn styles_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     for e in events {
         match &e {
             BrowserAction::SelectItem { group, group_path, key } => {
-                app.ui.presets_ui.set_selected_item("styles", group, group_path, key);
+                app.ui.asset_browser_ui.set_selected_item("styles", group, group_path, key);
                 run(app, "style.presets.apply", json!({"preset": key, "add": shift}));
             }
             BrowserAction::Drop(k, pos) => {
@@ -271,6 +278,8 @@ pub fn styles_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 let _ = pos;
                 run(app, "style.presets.apply", json!({"preset": k}));
             }
+            BrowserAction::Import => crate::preset_files_ui::import_styles_dialog(app),
+            BrowserAction::ExportSelected(names) => crate::preset_files_ui::export_styles_dialog(app, Some(names.clone())),
             _ => {
                 generic(app, "styles", "style.presets", crate::pickers::adapters::GenericBrowserAdapter::Styles, &e, json!({"name": "Style"}));
             }

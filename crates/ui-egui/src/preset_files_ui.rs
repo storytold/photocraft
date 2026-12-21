@@ -2,7 +2,8 @@
 //! Import Brushes…, the Preset Manager's Load…): Photoshop brushes (`.abr`) go to the brush
 //! library through `brush.presets.importAbr`, gradients (`.grd`) to the Gradients panel through
 //! `gradient.presets.importGrd`, layer styles (`.asl`) to the Styles panel through
-//! `style.presets.importAsl`, swatches (`.aco`, `.act`, `.ase`) to the Swatches panel through
+//! `style.presets.importAsl`, shapes (`.csh`) to the Shapes panel through
+//! `shape.presets.importCsh`, swatches (`.aco`, `.act`, `.ase`) to the Swatches panel through
 //! `swatches.import`, patterns (`.pat`) to the Patterns panel through `pattern.import`, keyboard
 //! shortcut sets (`.kys`) to Edit › Keyboard Shortcuts through
 //! [`crate::kys_import`], instead of opening as documents. Import Brushes… also takes an image
@@ -17,7 +18,7 @@ use crate::panel_docking::show_panel;
 /// the Swatches panel through [`crate::swatches_ui::import_bytes`]).
 /// `.psp` is Photoshop's live `Keyboard Shortcuts.psp` (the same XML as a `.kys`); other `.psp`
 /// settings files are refused with a clear message.
-pub const PRESET_EXTS: &[&str] = &["abr", "grd", "asl", "pat", "aco", "act", "ase", "kys", "psp"];
+pub const PRESET_EXTS: &[&str] = &["abr", "grd", "asl", "pat", "csh", "aco", "act", "ase", "kys", "psp"];
 
 fn ext(name: &str) -> String {
     std::path::Path::new(name).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
@@ -74,6 +75,81 @@ pub(crate) fn import_gradients_dialog(app: &mut PhotocraftApp) {
     }
 }
 
+/// Import from a Patterns panel through the same preset command as File › Open.
+pub(crate) fn import_patterns_dialog(app: &mut PhotocraftApp) {
+    let result = app.pick_file_bytes_filtered(&["pat"], |app, name, bytes| {
+        open(app, &name, &bytes).ok_or_else(|| tl!("Choose a pattern file (.pat).").to_string())??;
+        Ok(Value::Null)
+    });
+    if let Err(error) = result
+        && error != crate::file_dialog::CANCELLED
+    {
+        app.ui.status = error;
+        app.ui.status_error = true;
+    }
+}
+
+/// Import an `.asl` through the same command used by File › Open.
+pub(crate) fn import_styles_dialog(app: &mut PhotocraftApp) {
+    let result = app.pick_file_bytes_filtered(&["asl"], |app, name, bytes| {
+        if ext(&name) != "asl" {
+            return Err(tl!("Choose a layer styles file (.asl).").into());
+        }
+        open(app, &name, &bytes).ok_or_else(|| tl!("Choose a layer styles file (.asl).").to_string())??;
+        Ok(Value::Null)
+    });
+    if let Err(error) = result
+        && error != crate::file_dialog::CANCELLED
+    {
+        app.ui.status = error;
+        app.ui.status_error = true;
+    }
+}
+
+/// Import a `.csh` through the Shapes engine command, using the same file/path handling as File › Open.
+pub(crate) fn import_shapes_dialog(app: &mut PhotocraftApp) {
+    let result = app.pick_file_bytes_filtered(&["csh"], |app, name, bytes| {
+        if ext(&name) != "csh" {
+            return Err(tl!("Choose a custom shapes file (.csh).").into());
+        }
+        open(app, &name, &bytes).ok_or_else(|| tl!("Choose a custom shapes file (.csh).").to_string())??;
+        Ok(Value::Null)
+    });
+    if let Err(error) = result
+        && error != crate::file_dialog::CANCELLED
+    {
+        app.ui.status = error;
+        app.ui.status_error = true;
+    }
+}
+
+/// Export all styles, or just the selected style names, through the engine's ASL workflow.
+pub(crate) fn export_styles_dialog(app: &mut PhotocraftApp, selected: Option<Vec<String>>) {
+    let params = selected.map_or_else(|| json!({}), |styles| json!({"styles": styles}));
+    let result = app.pick_save("Styles.asl", move |app, path| {
+        let mut params = params;
+        params["path"] = json!(path);
+        let result = app.run("style.presets.exportAsl", params)?;
+        let count = result.get("count").and_then(Value::as_u64).unwrap_or(0);
+        let warnings: Vec<String> = result.get("warnings").and_then(|w| serde_json::from_value(w.clone()).ok()).unwrap_or_default();
+        app.ui.status_error = false;
+        let template = crate::i18n::trn(crate::i18n::current(), count, "Exported {n} style to {file}", "Exported {n} styles to {file}");
+        let message = crate::i18n::fmt(&template, &[("n", &count.to_string()), ("file", &crate::file_open::display_name(&path))]);
+        app.ui.status = match warnings.first() {
+            Some(warning) => {
+                crate::i18n::fmt(tl!("{message} (notes: {n}; {warning})"), &[("message", &message), ("n", &warnings.len().to_string()), ("warning", warning)])
+            }
+            None => message,
+        };
+        Ok(result)
+    });
+    if let Err(error) = result
+        && error != crate::file_dialog::CANCELLED
+    {
+        app.ui.status = error;
+        app.ui.status_error = true;
+    }
+}
 /// Command params for the file: a real path keeps the journal small; browser files arrive as bytes.
 fn source(name: &str, bytes: &[u8]) -> Value {
     #[cfg(not(target_arch = "wasm32"))]
@@ -91,6 +167,7 @@ pub fn open(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Option<Result<
         "grd" => ("gradient.presets.importGrd", "gradients"),
         "asl" => ("style.presets.importAsl", "styles"),
         "pat" => ("pattern.import", "patterns"),
+        "csh" => ("shape.presets.importCsh", "shapes"),
         "aco" | "act" | "ase" => return Some(crate::swatches_ui::import_bytes(app, name, bytes, false).map(|_| ())),
         "kys" | "psp" => return Some(crate::kys_import::open_bytes(app, name, bytes).map(|_| ())),
         _ => return None,
@@ -142,6 +219,7 @@ pub(crate) fn run_import(app: &mut PhotocraftApp, cmd: &str, what: &str, stem: &
             "brushes" => ("Imported {n} brush from {file}", "Imported {n} brushes from {file}"),
             "styles" => ("Imported {n} style from {file}", "Imported {n} styles from {file}"),
             "patterns" => ("Imported {n} pattern from {file}", "Imported {n} patterns from {file}"),
+            "shapes" => ("Imported {n} shape from {file}", "Imported {n} shapes from {file}"),
             _ => ("Imported {n} gradient from {file}", "Imported {n} gradients from {file}"),
         };
         let imported = crate::i18n::fmt(&crate::i18n::trn(crate::i18n::current(), n, one, other), &[("file", stem)]);
@@ -163,6 +241,9 @@ pub(crate) fn run_import(app: &mut PhotocraftApp, cmd: &str, what: &str, stem: &
         }
         if what == "styles" {
             let _ = show_panel(app, "styles", Some(true));
+        }
+        if what == "shapes" {
+            let _ = show_panel(app, "shapes", Some(true));
         }
     })
 }

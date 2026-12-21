@@ -13,9 +13,8 @@ use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::list::ThumbAspect;
 use craft::ui::menu::{Menu, PanelRow};
 use craft::ui::patterns::presets::{
-    CellShape, DefaultOpen, PresetBrowser, PresetCommands, PresetEvent, PresetExport, PresetFileRequest, PresetFiles, PresetFns, PresetFooterEvent,
-    PresetFooterOptions, PresetListStyle, PresetMenuAction, PresetPanelMenu, PresetPicker, PresetReorder, PresetRow, PresetSource, PresetState, PresetView,
-    ThumbFn, ThumbInfo,
+    CellShape, DefaultOpen, PresetBrowser, PresetEvent, PresetFns, PresetFooterEvent, PresetFooterOptions, PresetListStyle, PresetPicker, PresetReorder,
+    PresetRow, PresetSource, PresetState, PresetView, ThumbFn, ThumbInfo,
 };
 use craft::ui::primitives::textures::TextureCache;
 use craft::ui::primitives::{ContentPainterCx, FacePaint, IconSpec};
@@ -855,131 +854,6 @@ pub fn styles_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 fn style_folders(app: &PhotocraftApp) -> Vec<Folder> {
     let groups = &app.session.presets().styles;
     groups.iter().map(|group| Folder::new(group.name.clone(), group.items.iter().map(|style| (style.name.clone(), style.name.clone())).collect())).collect()
-}
-
-/// The pick purpose of the style library files, which keeps their last folder.
-const STYLE_FILES: &str = "styles";
-
-/// The Styles files: Load… reads a style library (`.asl`); Save… writes `export`, offered while there are styles.
-fn style_files(any: bool, export: Option<PresetExport>) -> PresetFiles<'static, PresetKey> {
-    PresetFiles::new(STYLE_FILES, tl!("Style Library"), &["asl"]).export(move |_| export.clone()).can_export(move |_| any)
-}
-
-/// What the Styles panel menu is built from: whether any style exists, the selected style and the browser's view.
-fn styles_menu_facts(app: &PhotocraftApp) -> (bool, Option<PresetKey>, PresetView) {
-    let any = app.session.presets().styles.iter().any(|group| !group.items.is_empty());
-    let selected = app.ui.presets_ui.selected.get(STYLES.id).cloned().map(PresetKey::Item);
-    let view = app.ui.presets_ui.browsers.get(STYLES.id).map_or(PresetView::Grid, |state| state.view);
-    (any, selected, view)
-}
-
-/// The rows of the Styles panel menu: the framework's `PresetPanelMenu` rows. Save… writes the selected style, else
-/// every style.
-pub(crate) fn styles_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
-    let (any, selected, view) = styles_menu_facts(app);
-    let files = style_files(any, None);
-    PresetPanelMenu::new(view).new_group(true).files(&files).selected(selected.as_ref()).rows()
-}
-
-/// The state of each command `styles_rows` offers, read from the same rows so the two lists cannot drift.
-pub(crate) fn styles_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
-    let (any, selected, view) = styles_menu_facts(app);
-    let files = style_files(any, None);
-    let menu = PresetPanelMenu::new(view).new_group(true).files(&files).selected(selected.as_ref());
-    menu.rows()
-        .into_iter()
-        .filter_map(|row| {
-            let PanelRow::Command(command) = row else { return None };
-            let id = PresetCommands::from_ref(&command)?;
-            let mut state = CommandState::new().enabled(menu.enabled(id));
-            if let Some(on) = menu.checked(id) {
-                state = state.checked(on);
-            }
-            Some((command, state))
-        })
-        .collect()
-}
-
-/// [`styles_states`], derived from what it reads: the presets the styles live in, the selected style and the browser's
-/// view.
-pub(crate) fn styles_source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<crate::app::framework::SourceStates> {
-    let view = app.ui.presets_ui.browsers.get(STYLES.id).map_or(PresetView::Grid, |state| state.view);
-    let facts = (app.session.presets().revision(), app.ui.presets_ui.selected.get(STYLES.id), view);
-    crate::app::framework::derived_states(app, name, &facts, || styles_states(app))
-}
-
-/// Runs a Styles panel menu command; `false` when `cmd` is not one of its commands.
-pub(crate) fn styles_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd: &CommandRef) -> bool {
-    let Some(command) = PresetCommands::from_ref(cmd) else { return false };
-    let (any, selected, view) = styles_menu_facts(app);
-    let files = style_files(any, None);
-    let menu = PresetPanelMenu::new(view).new_group(true).files(&files).selected(selected.as_ref());
-    let action = match command {
-        PresetCommands::Save => export_styles(app, selected.as_ref()).and_then(|(export, count)| {
-            style_files(any, Some(export)).request(PresetCommands::Save, selected.as_ref()).map(|request| (PresetMenuAction::File(request), count))
-        }),
-        command => menu.run_command(command).map(|action| (action, 0)),
-    };
-    let Some((action, count)) = action else { return true };
-    let result = match action {
-        PresetMenuAction::View(view) => {
-            app.ui.presets_ui.browsers.entry(STYLES.id.to_string()).or_default().view = view;
-            Ok(Value::Null)
-        }
-        PresetMenuAction::NewGroup => {
-            let names = names_of(&style_folders(app));
-            apply(app, ctx, STYLES, &names, &[], vec![PresetEvent::Footer(PresetFooterEvent::NewGroup)]);
-            Ok(Value::Null)
-        }
-        PresetMenuAction::File(request) => style_file(app, request, count),
-        _ => Ok(Value::Null),
-    };
-    if let Err(error) = result
-        && error != "cancelled"
-    {
-        app.ui.status = error;
-        app.ui.status_error = true;
-    }
-    true
-}
-
-/// The `.asl` of the `selected` style, else of every style, through `style.presets.exportAsl`, suggested as the
-/// style's name (or "Styles") without path-illegal characters; with the number of styles it holds.
-fn export_styles(app: &mut PhotocraftApp, selected: Option<&PresetKey>) -> Option<(PresetExport, u64)> {
-    let name = match selected {
-        Some(PresetKey::Item(name)) => Some(name.as_str()),
-        _ => None,
-    };
-    let reply = run(app, "style.presets.exportAsl", name.map_or_else(|| json!({}), |name| json!({"styles": [name]})))?;
-    let bytes = reply["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode)?;
-    let stem: String = name.unwrap_or("Styles").chars().filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')).collect();
-    let stem = if stem.trim().is_empty() { "Styles" } else { stem.trim() };
-    Some((PresetExport::new(format!("{stem}.asl"), bytes), reply["count"].as_u64().unwrap_or(0)))
-}
-
-/// Runs a Styles file request: Load… imports the picked style library, Save… writes the export (`count` styles) where
-/// the user picks.
-fn style_file(app: &mut PhotocraftApp, request: PresetFileRequest, count: u64) -> Result<Value, String> {
-    match request {
-        PresetFileRequest::Open { extensions, .. } => {
-            let extensions: Vec<&str> = extensions.iter().map(String::as_str).collect();
-            app.pick_file_bytes_filtered(&extensions, |app, name, bytes| match crate::preset_files_ui::open(app, &name, &bytes) {
-                Some(result) => result.map(|()| Value::Null),
-                None => Err(crate::i18n::fmt(tl!("{file} is not a style library (.asl)"), &[("file", &crate::file_open::display_name(&name))])),
-            })
-        }
-        PresetFileRequest::Save { file_name, bytes, .. } => app.pick_save(&file_name, move |app, path| {
-            let write = app.services.write.as_mut().ok_or("no writer configured")?;
-            write(&path, &bytes)?;
-            app.ui.status_error = false;
-            app.ui.status = crate::i18n::fmt(
-                &crate::i18n::trn(crate::i18n::current(), count, "Exported {n} style to {file}", "Exported {n} styles to {file}"),
-                &[("file", &crate::file_open::display_name(&path))],
-            );
-            Ok(json!({"path": path, "count": count}))
-        }),
-        _ => Ok(Value::Null),
-    }
 }
 
 fn names_of(folders: &[Folder]) -> Vec<String> {

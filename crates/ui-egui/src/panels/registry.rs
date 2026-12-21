@@ -133,7 +133,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         rows: super::picker_panel_menu::swatches_rows,
         states: super::picker_panel_menu::swatches_states,
         run: super::picker_panel_menu::swatches_run,
-        ..panel("swatches", || tl!("Swatches").to_string(), "swatch_book", LEAST, super::swatches_ui::panel)
+        ..panel("swatches", || tl!("Swatches").to_string(), "swatch_book", LEAST, crate::pickers::panels::swatches_panel)
     },
     PanelEntry {
         rows: super::picker_panel_menu::gradients_rows,
@@ -145,7 +145,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         rows: super::picker_panel_menu::patterns_rows,
         states: super::picker_panel_menu::patterns_states,
         run: super::picker_panel_menu::patterns_run,
-        ..panel("patterns", || tl!("Patterns").to_string(), "grid", LEAST, super::preset_panels::patterns_panel)
+        ..panel("patterns", || tl!("Patterns").to_string(), "grid", LEAST, crate::pickers::panels::patterns_panel)
     },
     PanelEntry {
         heights: Some(PROPERTIES_HEIGHTS),
@@ -240,13 +240,13 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         rows: super::picker_panel_menu::styles_rows,
         states: super::picker_panel_menu::styles_states,
         run: super::picker_panel_menu::styles_run,
-        ..floating("styles", || tl!("Styles").to_string(), "sparkles", [300.0, 420.0], |app, ui| scrolled(app, ui, super::preset_panels::styles_panel))
+        ..floating("styles", || tl!("Styles").to_string(), "sparkles", [300.0, 420.0], |app, ui| scrolled(app, ui, crate::pickers::panels::styles_panel))
     },
     PanelEntry {
         rows: super::picker_panel_menu::shapes_rows,
         states: super::picker_panel_menu::shapes_states,
         run: super::picker_panel_menu::shapes_run,
-        ..floating("shapes", || tl!("Shapes").to_string(), "square", [300.0, 420.0], super::preset_panels::shapes_panel)
+        ..floating("shapes", || tl!("Shapes").to_string(), "square", [300.0, 420.0], crate::pickers::panels::shapes_panel)
     },
     PanelEntry {
         rows: super::preset_browser::tool_presets_rows,

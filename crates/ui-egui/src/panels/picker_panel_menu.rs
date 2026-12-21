@@ -2,16 +2,16 @@
 //!
 //! The dock owns the popup and appends its Float/Close/Close Tab Group rows. Picker controls are
 //! ordinary panel commands, so they render in that popup rather than opening a second popup from
-//! the panel body. Dialog-backed asset actions are deliberately not included in this migration.
-
-use craft::ui::menu::PanelRow;
-use craft::ui::runtime::commands::{CommandRef, CommandState};
+//! the panel body. File-backed actions use the same preset import/export workflows as File › Open.
 
 use crate::PhotocraftApp;
 use crate::app::framework::SourceStates;
+use crate::pickers::adapters::generic_browser::{GenericBrowserAdapter, GenericBrowserMenuPolicy};
 use crate::pickers::browser::context_menu::SelectionMenuModel;
 use crate::pickers::browser::labels::{PickerAction, PickerAsset, label};
 use crate::pickers::state::PickerDisplayMode;
+use craft::ui::menu::PanelRow;
+use craft::ui::runtime::commands::{CommandRef, CommandState};
 
 fn command_id(panel: &str, action: &str) -> String {
     format!("pickerPanel.{panel}.{action}")
@@ -38,31 +38,122 @@ fn display_label(mode: PickerDisplayMode) -> &'static str {
 
 fn rows(panel: &str, mut domain_rows: Vec<PanelRow>) -> Vec<PanelRow> {
     let mut rows = Vec::new();
-    if panel == "gradients" {
-        rows.extend([
-            PanelRow::Command(CommandRef::new(command_id(panel, "newPreset"))),
-            PanelRow::Command(CommandRef::new(command_id(panel, "newGroup"))),
-            PanelRow::Command(CommandRef::new(command_id(panel, "renameSelection"))),
-            PanelRow::Command(CommandRef::new(command_id(panel, "deleteSelection"))),
-            PanelRow::Separator,
-        ]);
+    let new_rows = if panel == "swatches" {
+        let mut new_rows = Vec::new();
+        domain_rows.retain(|row| {
+            if matches!(row, PanelRow::Separator) {
+                return false;
+            }
+            // `CommandSet` derives IDs from the snake_case variant names.
+            let is_new = matches!(row, PanelRow::Command(command) if command.id == "swatches.new_swatch" || command.id == "swatches.new_group");
+            if is_new {
+                new_rows.push(row.clone());
+            }
+            // Import is placed with the shared Append Default / Export Selected actions below.
+            !is_new && !matches!(row, PanelRow::Command(command) if command.id == "swatches.import")
+        });
+        new_rows
+    } else {
+        browser_new_action_rows(panel)
+    };
+    if panel == "swatches" {
+        // PhotoCraft is pinned to a published craft-libs revision, so impose the desired order
+        // here rather than relying on the newer SwatchesMenu row order in the sibling checkout.
+        let mut exchange = None;
+        let mut color_table = None;
+        domain_rows.retain(|row| {
+            let PanelRow::Command(command) = row else { return true };
+            if command.id == "swatches.export_exchange" {
+                exchange = Some(row.clone());
+                false
+            } else if command.id == "swatches.export_act" {
+                color_table = Some(row.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if let Some(row) = exchange {
+            domain_rows.push(row);
+        }
+        if let Some(row) = color_table {
+            domain_rows.push(row);
+        }
     }
+    rows.extend(new_rows.iter().cloned());
+    let selection_rows = browser_selection_action_rows(panel);
+    if !new_rows.is_empty() && !selection_rows.is_empty() {
+        rows.push(PanelRow::Separator);
+    }
+    rows.extend(selection_rows);
+    rows.push(PanelRow::Separator);
     rows.extend(display_modes(panel).into_iter().map(|mode| PanelRow::Command(CommandRef::new(command_id(panel, &format!("display.{}", mode_key(mode)))))));
     rows.push(PanelRow::Separator);
+    rows.push(PanelRow::Command(CommandRef::new(command_id(panel, "wrapList"))));
+    rows.push(PanelRow::Separator);
     rows.extend([
-        PanelRow::Command(CommandRef::new(command_id(panel, "wrapList"))),
         PanelRow::Command(CommandRef::new(command_id(panel, "searchVisible"))),
         PanelRow::Command(CommandRef::new(command_id(panel, "recentsVisible"))),
     ]);
-    if !domain_rows.is_empty() {
-        rows.push(PanelRow::Separator);
-        if panel == "gradients" {
+    if panel == "gradients" {
+        if !domain_rows.is_empty() {
+            rows.push(PanelRow::Separator);
             rows.extend([
                 PanelRow::Command(CommandRef::new(command_id(panel, "appendDefault"))),
                 PanelRow::Command(CommandRef::new(command_id(panel, "import"))),
             ]);
+            rows.append(&mut domain_rows);
         }
-        rows.append(&mut domain_rows);
+    } else {
+        let actions = domain_action_rows(panel);
+        if !actions.is_empty() || !domain_rows.is_empty() {
+            rows.push(PanelRow::Separator);
+            rows.extend(actions);
+            rows.append(&mut domain_rows);
+        }
+    }
+    rows
+}
+
+/// Creation actions that used to be drawn by a second, in-panel menu button.
+fn browser_new_action_rows(panel: &str) -> Vec<PanelRow> {
+    let Some(kind) = crate::pickers::kind::PickerKind::from_panel(panel) else { return Vec::new() };
+    let Some(adapter) = GenericBrowserAdapter::for_kind(kind) else { return Vec::new() };
+    let (new_preset_visible, _) = adapter.new_preset_menu();
+    let mut rows = Vec::new();
+    if new_preset_visible && panel != "swatches" {
+        rows.push(PanelRow::Command(CommandRef::new(command_id(panel, "newPreset"))));
+    }
+    // Swatches gets group creation from its native panel menu; Styles uses the shared browser action.
+    if panel != "swatches" {
+        rows.push(PanelRow::Command(CommandRef::new(command_id(panel, "newGroup"))));
+    }
+    rows
+}
+
+/// Selection actions, kept in their own section after the New entries.
+fn browser_selection_action_rows(panel: &str) -> Vec<PanelRow> {
+    if crate::pickers::kind::PickerKind::from_panel(panel).is_none() {
+        return Vec::new();
+    }
+    vec![PanelRow::Command(CommandRef::new(command_id(panel, "renameSelection"))), PanelRow::Command(CommandRef::new(command_id(panel, "deleteSelection")))]
+}
+
+/// Import/export/default-library actions that follow the shared view and visibility controls.
+fn domain_action_rows(panel: &str) -> Vec<PanelRow> {
+    let Some(kind) = crate::pickers::kind::PickerKind::from_panel(panel) else { return Vec::new() };
+    if GenericBrowserAdapter::for_kind(kind).is_none() {
+        return Vec::new();
+    }
+    let mut rows = vec![PanelRow::Command(CommandRef::new(command_id(panel, "appendDefault")))];
+    if panel == "swatches" {
+        rows.push(PanelRow::Command(CommandRef::new("swatches.import")));
+    } else {
+        rows.push(PanelRow::Command(CommandRef::new(command_id(panel, "import"))));
+    }
+    rows.push(PanelRow::Command(CommandRef::new(command_id(panel, "exportSelected"))));
+    if panel == "patterns" {
+        rows.push(PanelRow::Command(CommandRef::new(command_id(panel, "exportAll"))));
     }
     rows
 }
@@ -116,12 +207,70 @@ fn common_states(app: &PhotocraftApp, panel: &str) -> SourceStates {
             ),
             (CommandRef::new(command_id(panel, "import")), CommandState::new().title(label(PickerAction::Import, PickerAsset::Gradient).into_owned())),
         ]);
+    } else {
+        states.extend(browser_action_states(app, panel));
+    }
+    states
+}
+
+fn browser_action_states(app: &PhotocraftApp, panel: &str) -> SourceStates {
+    let Some(kind) = crate::pickers::kind::PickerKind::from_panel(panel) else { return Vec::new() };
+    let Some(adapter) = GenericBrowserAdapter::for_kind(kind) else { return Vec::new() };
+    let Some(policy) = GenericBrowserMenuPolicy::for_kind(kind) else { return Vec::new() };
+    let selection = app.ui.asset_browser_ui.browser_selection_snapshot.get(panel).cloned().unwrap_or_default();
+    let menu = SelectionMenuModel::new(PickerAsset::from_kind(kind), &selection);
+    let asset = PickerAsset::from_kind(kind);
+    let mut states = Vec::new();
+    let (new_preset_visible, new_preset_enabled) = adapter.new_preset_menu();
+    if new_preset_visible && panel != "swatches" {
+        states.push((
+            CommandRef::new(command_id(panel, "newPreset")),
+            CommandState::new().title(label(PickerAction::NewPreset, asset).into_owned()).enabled(new_preset_enabled),
+        ));
+    }
+    if panel != "swatches" {
+        states.push((CommandRef::new(command_id(panel, "newGroup")), CommandState::new().title(label(PickerAction::NewGroup, asset).into_owned())));
+    }
+    states.extend([
+        (CommandRef::new(command_id(panel, "renameSelection")), CommandState::new().title(menu.rename_label).enabled(menu.rename_action.is_some())),
+        (CommandRef::new(command_id(panel, "deleteSelection")), CommandState::new().title(menu.delete.label).enabled(menu.delete.enabled)),
+        (
+            CommandRef::new(command_id(panel, "appendDefault")),
+            CommandState::new().title(label(PickerAction::AppendDefault, asset).into_owned()).enabled(policy.supports_append_default()),
+        ),
+    ]);
+    if panel != "swatches" {
+        states.push((
+            CommandRef::new(command_id(panel, "import")),
+            CommandState::new().title(label(PickerAction::Import, asset).into_owned()).enabled(policy.supports_import()),
+        ));
+    }
+    states.push((
+        CommandRef::new(command_id(panel, "exportSelected")),
+        CommandState::new()
+            .title(label(PickerAction::ExportSelected, asset).into_owned())
+            .enabled(policy.supports_export_selected() && !menu.export_items.is_empty()),
+    ));
+    if panel == "patterns" {
+        states.push((
+            CommandRef::new(command_id(panel, "exportAll")),
+            CommandState::new()
+                .title(label(PickerAction::ExportAll, asset).into_owned())
+                .enabled(!cfg!(target_arch = "wasm32") && !app.session.patterns.items.is_empty()),
+        ));
     }
     states
 }
 
 fn with_states(app: &PhotocraftApp, panel: &str, base: Option<std::sync::Arc<SourceStates>>) -> std::sync::Arc<SourceStates> {
     let mut states = base.map_or_else(Vec::new, |states| (*states).clone());
+    if panel == "swatches" {
+        for (command, state) in &mut states {
+            if command.id == "swatches.export_act" {
+                *state = state.clone().title(tl!("Export Swatches as Color Table…"));
+            }
+        }
+    }
     if panel == "gradients" {
         states.retain(|(command, _)| command.id != "gradient.presets.exportGrd");
     }
@@ -135,12 +284,49 @@ fn run(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bo
     if crate::pickers::kind::PickerKind::from_panel(panel).is_none() {
         return false;
     }
-    if panel == "gradients" && action == "appendDefault" {
+    if action == "appendDefault" && panel == "gradients" {
         crate::panels::preset_browser::request_append_default_gradients(app);
         return true;
     }
     if panel == "gradients" && action == "import" {
         crate::preset_files_ui::import_gradients_dialog(app);
+        return true;
+    }
+    if panel != "gradients"
+        && matches!(action, "newPreset" | "newGroup" | "renameSelection" | "deleteSelection" | "appendDefault" | "import" | "exportSelected" | "exportAll")
+    {
+        let Some(kind) = crate::pickers::kind::PickerKind::from_panel(panel) else { return false };
+        let Some(adapter) = GenericBrowserAdapter::for_kind(kind) else { return false };
+        let asset = PickerAsset::from_kind(kind);
+        let selection = app.ui.asset_browser_ui.browser_selection_snapshot.get(panel).cloned().unwrap_or_default();
+        let menu = SelectionMenuModel::new(asset, &selection);
+        match action {
+            "newPreset" if panel == "styles" => crate::pickers::adapters::styles::request_new_style_dialog(ctx),
+            "newPreset" => return true, // Patterns deliberately expose this entry disabled.
+            "newGroup" => crate::pickers::browser::popup_dialogs::request_new_group(ctx, panel),
+            "renameSelection" => {
+                if let Some(rename) = menu.rename_action {
+                    crate::pickers::browser::popup_dialogs::request_rename_selection(ctx, panel, rename);
+                }
+            }
+            "deleteSelection" => crate::pickers::browser::popup_dialogs::request_delete_selection(ctx, panel, menu.delete.actions),
+            "appendDefault" => {
+                let command = format!("{}.reset", adapter.command_prefix());
+                let _ = crate::pickers::browser::browser_actions::run(app, &command, serde_json::json!({"append":true}));
+            }
+            "import" if panel == "patterns" => crate::preset_files_ui::import_patterns_dialog(app),
+            "import" if panel == "styles" => crate::preset_files_ui::import_styles_dialog(app),
+            "import" if panel == "shapes" => crate::preset_files_ui::import_shapes_dialog(app),
+            "import" => return true,
+            "exportSelected" if panel == "patterns" => crate::pickers::adapters::patterns::export_selected_patterns_dialog(app, &menu.export_items),
+            "exportSelected" if panel == "swatches" => crate::pickers::adapters::swatches::export_selected_dialog(app, &menu.export_items),
+            "exportSelected" if panel == "styles" => crate::preset_files_ui::export_styles_dialog(app, Some(menu.export_items)),
+            "exportSelected" => return true,
+            "exportAll" if panel == "patterns" => crate::pickers::adapters::patterns::export_patterns_dialog(app),
+            "exportAll" => return true,
+            _ => return false,
+        }
+        ctx.request_repaint();
         return true;
     }
     let state = &mut app.ui.asset_browser_ui;
@@ -243,15 +429,7 @@ panel_hooks!(
     gradients_states,
     gradients_run
 );
-panel_hooks!(
-    "styles",
-    super::preset_browser::styles_rows,
-    super::preset_browser::styles_source_states,
-    super::preset_browser::styles_run,
-    styles_rows,
-    styles_states,
-    styles_run
-);
+panel_hooks!("styles", no_rows, no_states, no_run, styles_rows, styles_states, styles_run);
 panel_hooks!("patterns", no_rows, no_states, no_run, patterns_rows, patterns_states, patterns_run);
 panel_hooks!("shapes", no_rows, no_states, no_run, shapes_rows, shapes_states, shapes_run);
 panel_hooks!("brushes", no_rows, super::brush_panel::export::source_states, super::brush_panel::export::run_fired, brushes_rows, brushes_states, brushes_run);
@@ -279,6 +457,7 @@ mod tests {
             [
                 "pickerPanel.gradients.newPreset",
                 "pickerPanel.gradients.newGroup",
+                "|",
                 "pickerPanel.gradients.renameSelection",
                 "pickerPanel.gradients.deleteSelection",
                 "|",
@@ -289,6 +468,7 @@ mod tests {
                 "pickerPanel.gradients.display.largeList",
                 "|",
                 "pickerPanel.gradients.wrapList",
+                "|",
                 "pickerPanel.gradients.searchVisible",
                 "pickerPanel.gradients.recentsVisible",
                 "|",
