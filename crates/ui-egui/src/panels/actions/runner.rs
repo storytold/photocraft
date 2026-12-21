@@ -302,7 +302,12 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
         photocraft_engine::render_cmds::current_flame_values(id, object);
     }
     let seeded = crate::menus::seed_frame_size(app, id, &mut values);
-    let dialog = crate::bitmap_dialog::opening_recorded_step(app, |app| open_step_editor(app, id, &values))?;
+    let dialog = if id == crate::dialogs::shadows_highlights_dialog::COMMAND {
+        // Insert Menu Item has no recorded settings and still uses the ordinary opening.
+        crate::filter_dialog::open_recorded_shadows(app)?
+    } else {
+        crate::bitmap_dialog::opening_recorded_step(app, |app| open_step_editor(app, id, &values))?
+    };
     if let Some(seeded) = seeded {
         crate::menus::keep_frame_opened_size(app, id, seeded);
     }
