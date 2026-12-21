@@ -773,6 +773,8 @@ pub struct Services {
     /// every quit ends the process inside AppKit's terminate (`craft::quit`), after `on_exit`, so
     /// code after `eframe::run_native` never runs there.
     pub at_exit: Option<AtExitFn>,
+    /// Optional family shortcuts for the floating type picker, above its normal catalogue.
+    pub font_shortcuts: Option<crate::type_tool::task_bar::FontShortcuts>,
 }
 
 impl Services {
