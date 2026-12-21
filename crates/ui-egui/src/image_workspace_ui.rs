@@ -657,9 +657,10 @@ fn download(app: &mut PhotocraftApp) -> Result<serde_json::Value, String> {
         } else {
             format!("{path}.png")
         };
-        crate::app::ensure_memory_to_save(&doc, &path)?;
+        let settings = crate::services::ExportSettings::default();
+        crate::app::ensure_memory_to_save(&doc, &path, &settings)?;
         let export = app.services.export.as_ref().ok_or("No exporter is available.")?;
-        let (bytes, warnings) = export(&doc, &path, &crate::services::ExportSettings::default())?;
+        let (bytes, warnings) = export(&doc, &path, &settings)?;
         let write = app.services.write.as_mut().ok_or("No writer is available.")?;
         write(&path, &bytes)?;
         crate::notices::io_warnings(app, tl!("Exported image"), &warnings);
