@@ -880,7 +880,9 @@ pub(super) fn make_to(id: &str, p: &Value) -> Option<Descriptor> {
             desc("null").with("null", class_ref("contentLayer")).with("Usng", D::Descriptor(desc("contentLayer").with("Type", D::Descriptor(t))))
         }
         "layer.newFillLayer.pattern" => {
-            if p.get("path").is_some() {
+            // The currently supported pattern descriptor carries only pattern placement.
+            // A recorded creation with layer properties must not silently lose them on export.
+            if p.get("path").is_some() || ["name", "labelColor", "mode", "opacity", "clipped"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null())) {
                 return None;
             }
             let t = pattern_desc(p)?;

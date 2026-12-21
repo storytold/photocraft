@@ -79,6 +79,15 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Va
 }
 
 pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> EngineResult<Value> {
+    invoke_with_origin(app, ctx, id, params, false)
+}
+
+/// The Layers panel footer opens fill controls directly while retaining the menu's admission checks.
+pub(crate) fn invoke_from_layers_panel(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
+    invoke_with_origin(app, ctx, id, params, true).map_err(|error| error.to_string())
+}
+
+fn invoke_with_origin(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value, from_layers_panel: bool) -> EngineResult<Value> {
     if crate::perspective_crop_ui::blocks_menu(app, id) {
         return Err(EngineError::Automation {
             code: AutomationErrorCode::CommandDisabled,
@@ -127,7 +136,7 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     }
     let revealed = crate::layer_reveal::mark(app);
     let history = crate::panels::history::mark(app);
-    let result = invoke_unguarded_typed(app, ctx, id, params);
+    let result = invoke_unguarded_typed(app, ctx, id, params, from_layers_panel);
     crate::layer_reveal::file(app, revealed);
     crate::panels::history::file(app, history);
     let r = result?;
@@ -607,7 +616,7 @@ pub(crate) fn wia_no_device_text(result: &Value) -> Option<(&'static str, &'stat
 
 /// Dispatch UI actions and dialogs, falling back to the engine for other commands.
 pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
-    invoke_unguarded_typed(app, ctx, id, params).map_err(|error| error.to_string())
+    invoke_unguarded_typed(app, ctx, id, params, false).map_err(|error| error.to_string())
 }
 
 fn no_document(message: &str) -> EngineError {
@@ -654,7 +663,13 @@ fn filter_layer_options(app: &mut PhotocraftApp) -> Option<EngineResult<Value>> 
     })
 }
 
-fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> EngineResult<Value> {
+/// A menu creation has a New Layer step; the panel footer starts at Pattern Fill.
+fn open_pattern_fill_dialog(app: &mut PhotocraftApp, from_layers_panel: bool) -> EngineResult<Value> {
+    let dialog = if from_layers_panel { crate::pattern_fill_ui::open_new(app) } else { crate::new_layer_ui::open_pattern(app) };
+    dialog.map(dialog_reply).map_err(EngineError::Other)
+}
+
+fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value, from_layers_panel: bool) -> EngineResult<Value> {
     #[cfg(test)]
     DISPATCHED.with(|log| log.borrow_mut().push(id.to_owned()));
     let disabled = |message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message };
@@ -839,11 +854,8 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         "select.colorRange" if params.as_object().is_none_or(|o| o.is_empty()) => {
             crate::color_range_ui::open(app).map(dialog_reply).map_err(EngineError::Other)
         }
-        // Layer › New Fill Layer › Pattern… from the menu: the Pattern Fill dialog (with params:
-        // the engine directly).
-        photocraft_engine::pattern_fill_cmds::CREATE if params.as_object().is_none_or(|o| o.is_empty()) => {
-            crate::pattern_fill_ui::open_new(app).map(dialog_reply).map_err(EngineError::Other)
-        }
+        // Explicit parameters continue straight to the engine.
+        photocraft_engine::pattern_fill_cmds::CREATE if params.as_object().is_none_or(|o| o.is_empty()) => open_pattern_fill_dialog(app, from_layers_panel),
         // Edit › Fill… from the menu or its shortcuts: the Fill dialog (with params: the engine).
         crate::fill_ui::COMMAND if params.as_object().is_none_or(|o| o.is_empty()) => {
             // Admission follows the effective mask/channel target, just like enablement and run.
