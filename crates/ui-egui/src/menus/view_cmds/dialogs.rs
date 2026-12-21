@@ -2095,9 +2095,7 @@ fn data_sets_ran(app: &mut PhotocraftApp, outcome: Result<Value, String>, run: D
         app.jobs.data_sets.push((job, run));
         return;
     }
-    if outcome.is_ok() {
-        keep_prompt_params_out_of_the_journal(app, run.journal, run.resumed);
-    }
+    keep_prompt_params_out_of_the_journal(app, run.journal, run.resumed);
     match outcome {
         Ok(reply) => data_sets_went_on(app, run.doc, run.params, run.skipped, &reply),
         Err(error) => crate::notices::error(app, error),

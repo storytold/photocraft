@@ -773,7 +773,7 @@ fn export_as_files(s: &mut Session, p: &Value) -> Result<Value> {
         true,
         move |ctx| {
             ctx.progress(0.0, label);
-            let n = export.len();
+            let n = export.total();
             // The directory appears only once the batch has been planned, as it always did, so a
             // batch rejected for colliding names still leaves no directory behind.
             let mut made_dir = false;
@@ -1047,19 +1047,20 @@ impl DataSetExport {
         Ok(Self { original, vars, sets, names, format, save, missing, start })
     }
 
-    /// How many files the export writes at most (the sets from `start` on).
-    fn len(&self) -> usize {
-        self.sets.len() - self.start
+    /// How many data sets the batch plans in all, including those before `start`.
+    fn total(&self) -> usize {
+        self.sets.len()
     }
 
-    /// Exports each data set from `start` in turn: `before_each` gets its place in the export and
+    /// Exports each data set from `start` in turn: `before_each` gets its 0-based place in the batch
+    /// (the same position as `{index}`, so a resumed run continues from `start`) and
     /// its name first (a job checks for a cancel and reports progress there), then `write` its file
     /// name and bytes.
     fn run(&self, mut before_each: impl FnMut(usize, &str) -> Result<()>, mut write: impl FnMut(&str, &[u8]) -> Result<()>) -> Result<DataSetsExportReport> {
         let prefix = format!("{}: ", self.format);
         let mut report = DataSetsExportReport::default();
         for (n, (set, name)) in self.sets.iter().zip(&self.names).enumerate().skip(self.start) {
-            before_each(n - self.start, &set.name)?;
+            before_each(n, &set.name)?;
             let mut doc = (*self.original).clone();
             match apply_to_doc(&mut doc, &self.vars, set) {
                 Ok(()) => {}

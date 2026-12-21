@@ -2353,7 +2353,8 @@ impl Session {
         let (outcome, error) = match r {
             Err(EngineError::Cancelled) => (JobOutcome::Cancelled, None),
             Err(e) => (JobOutcome::Failed(e.to_string()), Some(e)),
-            Ok(_) if job.ctx.cancelled() && !reports_partial(&job.command) => (JobOutcome::Cancelled, None),
+            // The data-sets export stops only between sets, so an `Ok` after a cancel means every file was written.
+            Ok(_) if job.ctx.cancelled() && !reports_partial(&job.command) && job.command != "file.export.dataSetsAsFiles" => (JobOutcome::Cancelled, None),
             Ok(payload) => match self.apply_job(&job, apply, payload) {
                 Ok(mut v) => {
                     // A batch may take its final cancellation snapshot before the worker
