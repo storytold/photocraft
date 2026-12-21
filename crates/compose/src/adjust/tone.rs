@@ -27,6 +27,27 @@ pub(crate) fn apply_tone(buf: &mut Buffer, space: ToneSpace, luts: &[Vec<f32>; 4
     }
 }
 
+/// Expand the three RGB rows used by a destructive integer Levels or Curves edit
+/// directly to stored 16-bit samples. Equal channel rows share one allocation.
+pub fn rgb16_tone_tables(adj: &Adjustment) -> [std::sync::Arc<[u16]>; 3] {
+    let rows = tone_luts_depth(adj, None);
+    let mut built: Vec<(&[f32], std::sync::Arc<[u16]>)> = Vec::new();
+    std::array::from_fn(|c| {
+        let row = rows[c].as_slice();
+        if let Some((_, table)) = built.iter().find(|(other, _)| *other == row) {
+            return table.clone();
+        }
+        let table: std::sync::Arc<[u16]> = (0..=u16::MAX)
+            .map(|sample| {
+                let value = lut(row, f32::from(sample) / 65535.0);
+                (value.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16
+            })
+            .collect();
+        built.push((row, table.clone()));
+        table
+    })
+}
+
 /// Per-channel LUTs of a Levels or Curves adjustment: each channel's record first, then the
 /// master (composite) record, as Photoshop does (psd-tools levels_rgb.psd and curves_rgb.psd,
 /// #975). Four rows: the three `per_channel` channels then black
@@ -94,6 +115,8 @@ fn tone_luts_qc(adj: &Adjustment, quantum: Option<f32>, curve_levels: bool) -> [
 /// [`levels_float`], sampled on 0..1 and kept in 0..1 for LUT consumers. Float RGB rendering
 /// evaluates the formula directly instead, so samples and results outside that domain survive.
 pub fn tone_luts_depth(adj: &Adjustment, depth: Option<SampleType>) -> [Vec<f32>; 4] {
+    #[cfg(test)]
+    TABLE_BUILDS.with(|count| count.set(count.get() + 1));
     tone_luts_depth_in(adj, depth, true)
 }
 
@@ -631,4 +654,22 @@ pub fn contour_curve_lut(points: &[CurvePoint], corners: &[bool]) -> Vec<f32> {
         start = i;
     }
     if out.is_empty() { curve_lut(points) } else { out }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static TABLE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn prepared_tones_share_one_build_across_regions() {
+    for adj in [Adjustment::identity_levels(), Adjustment::identity_curves()] {
+        let before = TABLE_BUILDS.with(|count| count.get());
+        let apply = super::prepare_apply(&adj, super::Transfer::Srgb, None, ColorMode::Rgb);
+        let mut buf = Buffer { rect: photocraft_geom::Rect::from_xywh(0, 0, 1, 1), px: vec![[0.5; 4]] };
+        for _ in 0..3 {
+            apply(&mut buf);
+        }
+        assert_eq!(TABLE_BUILDS.with(|count| count.get()) - before, 1);
+    }
 }

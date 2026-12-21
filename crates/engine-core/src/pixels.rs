@@ -1,5 +1,7 @@
 //! Destructive pixel operations on layers (Image → Adjustments, flips, fills).
 
+mod tone16;
+
 use photocraft_compose::{Buffer, adjust};
 use photocraft_doc::{Adjustment, Document, Layer, LayerContent};
 use photocraft_geom::{Rect, TILE_SIZE};
@@ -139,6 +141,9 @@ pub(crate) fn check_adjustment_tile_budget(area: Rect, stored: usize, format: &p
 /// than four full-layer copies, and the result is the same as one pass over the whole region.
 pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surface>, mode: photocraft_color::ColorMode) -> Result<(), String> {
     use rayon::prelude::*;
+    if tone16::apply(s, adj, selection, mode)? {
+        return Ok(());
+    }
     let r = s.content_bounds();
     if r.is_empty() {
         return Ok(());
@@ -172,6 +177,7 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
             false
         });
     }
+    let apply = region_adjustment(adj, fmt.sample, mode, adjust::Transfer::for_document(mode, fmt.sample));
     let done: Vec<_> = taken
         .into_par_iter()
         .flat_map_iter(|(tc, tile)| {
@@ -179,7 +185,7 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
             let mut one = Surface::new(fmt);
             one.put_tiles([(tc, tile)]);
             let tr = tc.rect().intersect(&r);
-            let out = adjusted(&one, tr, adj, selection, mode);
+            let out = adjusted_region(&one, tr, adj, selection, mode, &apply);
             one.write_region(tr, &out);
             photocraft_raster::scratch::give(out);
             one.take_tiles(tc.rect())
@@ -217,6 +223,7 @@ pub(crate) fn adjust_mask_with_transfer(
     // RGB32 Curves extend their endpoint slopes. Other native planes retain scalar tone rules,
     // rather than treating a replicated grayscale buffer as a complete Lab or CMYK colour.
     let mode = if rgb_document { photocraft_color::ColorMode::Rgb } else { photocraft_color::ColorMode::Grayscale };
+    let apply = region_adjustment(adj, s.format().sample, mode, transfer);
     if let Some(sel) = selection
         && sel.default_pixel().first().is_some_and(|v| *v > 0.0)
     {
@@ -226,11 +233,11 @@ pub(crate) fn adjust_mask_with_transfer(
         let unit = Rect::from_xywh(0, 0, 1, 1);
         let blank = Surface::with_default(fmt, &s.default_pixel());
         let mask_default = Surface::with_default(sel.format(), &sel.default_pixel());
-        let mut out = Surface::with_default(fmt, &adjusted_with_transfer(&blank, unit, adj, Some(&mask_default), mode, transfer));
+        let mut out = Surface::with_default(fmt, &adjusted_region(&blank, unit, adj, Some(&mask_default), mode, &apply));
         let stored: std::collections::BTreeSet<_> = s.tiles().map(|(c, _)| *c).chain(sel.tiles().map(|(c, _)| *c)).collect();
         for coord in stored {
             let r = coord.rect();
-            out.try_write_region(r, &adjusted_with_transfer(s, r, adj, selection, mode, transfer)).map_err(|e| e.to_string())?;
+            out.try_write_region(r, &adjusted_region(s, r, adj, selection, mode, &apply)).map_err(|e| e.to_string())?;
         }
         out.prune();
         *s = out;
@@ -254,7 +261,7 @@ pub(crate) fn adjust_mask_with_transfer(
             tile_rects(r).collect()
         };
         for t in &tiles {
-            let out = adjusted_with_transfer(s, *t, adj, Some(sel), mode, transfer);
+            let out = adjusted_region(s, *t, adj, Some(sel), mode, &apply);
             s.write_region(*t, &out);
             photocraft_raster::scratch::give(out);
         }
@@ -265,12 +272,12 @@ pub(crate) fn adjust_mask_with_transfer(
     }
     let fmt = s.format();
     let unit = Rect::from_xywh(0, 0, 1, 1);
-    let mut out = Surface::with_default(fmt, &adjusted_with_transfer(&Surface::with_default(fmt, &s.default_pixel()), unit, adj, None, mode, transfer));
+    let mut out = Surface::with_default(fmt, &adjusted_region(&Surface::with_default(fmt, &s.default_pixel()), unit, adj, None, mode, &apply));
     // Everything the mask doesn't store reads as its default, which `out` already holds adjusted.
     // So only the stored tiles are adjusted, not the (possibly huge) rectangle around them.
     let stored: Vec<Rect> = s.tiles().map(|(c, _)| c.rect()).collect();
     for r in stored {
-        let data = adjusted_with_transfer(s, r, adj, None, mode, transfer);
+        let data = adjusted_region(s, r, adj, None, mode, &apply);
         out.write_region(r, &data);
         photocraft_raster::scratch::give(data);
     }
@@ -279,18 +286,31 @@ pub(crate) fn adjust_mask_with_transfer(
     Ok(())
 }
 
-/// `s`'s pixels over `r` (untouched ones included) with `adj` applied through the selection, encoded.
-fn adjusted(s: &Surface, r: Rect, adj: &Adjustment, selection: Option<&Surface>, mode: photocraft_color::ColorMode) -> Vec<f32> {
-    adjusted_with_transfer(s, r, adj, selection, mode, adjust::Transfer::for_document(mode, s.format().sample))
+fn region_adjustment(
+    adj: &Adjustment,
+    sample: photocraft_color::SampleType,
+    mode: photocraft_color::ColorMode,
+    transfer: adjust::Transfer,
+) -> impl Fn(&mut Buffer) + Sync {
+    // 32-bit documents get the float behaviour of an adjustment layer there (Levels doesn't clip);
+    // integer depths keep the unrounded, clipped curves, except that 16-bit Posterize and
+    // Threshold use the 16-bit rules an adjustment layer measures against Photoshop, so the
+    // command matches its live preview (an adjustment layer) and Photoshop.
+    let depth = match (sample, adj) {
+        (photocraft_color::SampleType::F32, _) => Some(sample),
+        (photocraft_color::SampleType::U16, Adjustment::Posterize { .. } | Adjustment::Threshold { .. }) => Some(sample),
+        _ => None,
+    };
+    adjust::prepare_apply(adj, transfer, depth, mode)
 }
 
-fn adjusted_with_transfer(
+fn adjusted_region(
     s: &Surface,
     r: Rect,
     adj: &Adjustment,
     selection: Option<&Surface>,
     mode: photocraft_color::ColorMode,
-    transfer: adjust::Transfer,
+    apply: &impl Fn(&mut Buffer),
 ) -> Vec<f32> {
     let fmt = s.format();
     let own_channels = adjust::stored_channel_adjustment(adj) || (mode == photocraft_color::ColorMode::Cmyk && adjust::cmyk_mixer(adj));
@@ -311,23 +331,29 @@ fn adjusted_with_transfer(
     let raw = s.read_region(r);
     let mut px = photocraft_raster::scratch::take_cap(raw.len() / n.max(1));
     px.extend(raw.chunks_exact(n).map(|p| to_rgba(&fmt, p)));
-    photocraft_raster::scratch::give(raw);
     let mut buf = Buffer { rect: r, px };
+    if selection.is_none() && fmt.sample != photocraft_color::SampleType::F32 {
+        // Integer inputs are finite. Encoding discards the sign of zero.
+        apply(&mut buf);
+        let mut out = raw;
+        if fmt.mode == photocraft_color::ColorMode::Rgb && fmt.alpha {
+            out.copy_from_slice(buf.px.as_flattened());
+            return out;
+        }
+        for (dest, &rgba) in out.chunks_exact_mut(n).zip(&buf.px) {
+            let mut encoded = [0.0; 8];
+            photocraft_raster::from_rgba_into(&fmt, rgba, &mut encoded);
+            dest.copy_from_slice(&encoded[..n]);
+        }
+        return out;
+    }
+    photocraft_raster::scratch::give(raw);
     let orig = buf.clone();
-    // 32-bit documents get the float behaviour of an adjustment layer there (Levels doesn't clip);
-    // integer depths keep the unrounded, clipped curves, except that 16-bit Posterize and
-    // Threshold use the 16-bit rules an adjustment layer measures against Photoshop, so the
-    // command matches its live preview (an adjustment layer) and Photoshop.
-    let depth = match (fmt.sample, adj) {
-        (photocraft_color::SampleType::F32, _) => Some(fmt.sample),
-        (photocraft_color::SampleType::U16, Adjustment::Posterize { .. } | Adjustment::Threshold { .. }) => Some(fmt.sample),
-        _ => None,
-    };
-    adjust::apply_in(adj, &mut buf, transfer, depth, mode);
+    apply(&mut buf);
     mix_through_selection(&fmt, r, &orig.px, &buf.px, selection)
 }
 
-/// [`adjusted`] for an adjustment Photoshop applies to a Lab or CMYK layer's own channels: `op`
+/// [`adjusted_region`] for an adjustment Photoshop applies to a Lab or CMYK layer's own channels: `op`
 /// changes one pixel's colour channels, exact on the stored values with no trip through RGB, and
 /// the selection mixes those values (alpha untouched).
 fn adjusted_channels(s: &Surface, r: Rect, selection: Option<&Surface>, op: impl Fn(&mut [f32])) -> Vec<f32> {
@@ -359,7 +385,7 @@ fn adjusted_channels(s: &Surface, r: Rect, selection: Option<&Surface>, op: impl
     raw
 }
 
-/// [`adjusted`] for Hue/Saturation or Color Balance on a CMYK layer (`adjust::apply_cmy`): on its
+/// [`adjusted_region`] for Hue/Saturation or Color Balance on a CMYK layer (`adjust::apply_cmy`): on its
 /// stored C, M and Y, black kept, the whole region at once; the selection mixes the stored inks.
 fn adjusted_cmy(s: &Surface, r: Rect, adj: &Adjustment, selection: Option<&Surface>) -> Vec<f32> {
     let fmt = s.format();
