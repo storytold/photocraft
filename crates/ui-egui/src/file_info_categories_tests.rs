@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use egui::accesskit::Role;
-use egui::{Modifiers, vec2};
+use egui::{Modifiers, Rect, Shape, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
@@ -156,12 +156,13 @@ fn camera_value_node(node: &egui_kittest::kittest::AccessKitNode<'_>, label: &st
         (node.role() == Role::MultilineTextInput && node.is_hidden()) || node.children().any(value_input)
     }
 
-    // The selectable value part owns both this label and its folded text input.
+    // The selectable value part owns both this label and its folded text input. The framework's row is a labelled group
+    // (a generic container in older ones) around the caption, the value and the input.
     // A side caption has only its label; stay inside the immediate part container.
     node.role() == Role::Label
         && node.label().as_deref() == Some(label)
         && node.value().is_some()
-        && node.parent().is_some_and(|part| part.role() == Role::GenericContainer && part.children().any(value_input))
+        && node.parent().is_some_and(|part| matches!(part.role(), Role::GenericContainer | Role::Group) && part.children().any(value_input))
 }
 
 fn camera_value(h: &H, label: &str) -> String {
@@ -181,6 +182,23 @@ fn first_line_in_view(h: &H, label: &str) -> Option<usize> {
     let top = f64::from(value.rect().top());
     let input = value.accesskit_node().parent()?.children().find_map(input)?;
     input.children().position(|run| run.bounding_box().is_some_and(|line| line.y1 > top + 0.5))
+}
+
+/// The bounds of the History galley if some of it is painted inside the scroll viewport.
+fn painted_history_bounds(h: &H, history: &str) -> Rect {
+    fn find(shape: &Shape, clip: Rect, history: &str) -> Option<Rect> {
+        match shape {
+            Shape::Text(text) if text.galley.text() == history => {
+                let bounds = text.visual_bounding_rect();
+                bounds.intersect(clip).is_positive().then_some(bounds)
+            }
+            Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, clip, history)),
+            Shape::PaintChunk(shapes) => shapes.iter().find_map(|part| find(&part.shape, clip.intersect(part.clip_rect), history)),
+            _ => None,
+        }
+    }
+
+    h.output().shapes.iter().find_map(|part| find(&part.shape, part.clip_rect, history)).expect("the History viewport paints part of the selectable value")
 }
 
 #[test]
@@ -215,6 +233,7 @@ fn file_info_history_shows_selectable_text_and_keeps_it_through_ok() {
             let text = h.get_by(|node| camera_value_node(node, "History")).rect();
             let footer = h.get_by_role_and_label(Role::Button, "OK").rect();
             let top_line = first_line_in_view(&h, "History").expect("the History text has lines");
+            let painted_before = painted_history_bounds(&h, &history);
             h.hover_at(text.left_top() + vec2(10.0, 10.0));
             for _ in 0..4 {
                 h.event(egui::Event::MouseWheel {
@@ -228,6 +247,8 @@ fn file_info_history_shows_selectable_text_and_keeps_it_through_ok() {
             }
             let scrolled_to = first_line_in_view(&h, "History").expect("the History text has lines");
             assert!(scrolled_to > top_line, "the History field really scrolled: line {top_line} -> {scrolled_to}");
+            let painted_after = painted_history_bounds(&h, &history);
+            assert!(painted_after.top() < painted_before.top(), "the wheel moves the painted History: {painted_before:?} to {painted_after:?}");
             assert_eq!(h.get_by_role_and_label(Role::Button, "OK").rect(), footer);
         }
         let rejected = call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "history", "value": "replacement"}));
@@ -448,15 +469,24 @@ fn command_control_held_ok_keeps_captured_document_and_retries_after_both_author
     h.run_steps(4);
     h.get_by_role_and_label(Role::Dialog, "first");
     let before: Vec<_> = h.state().session.documents().iter().map(|state| (state.doc.clone(), state.revision, state.history.entries())).collect();
-    h.state_mut().services.automation_command = Some(Box::new(|id, _| if id == "file.fileInfo" { Err("command denied".into()) } else { Ok(()) }));
+    h.state_mut().services.automation_command = Some(Box::new(|id, _| {
+        if id == "file.fileInfo" {
+            Err(photocraft_engine::EngineError::Automation {
+                code: photocraft_engine::error::AutomationErrorCode::PathNotAuthorized,
+                message: "command denied".into(),
+            })
+        } else {
+            Ok(())
+        }
+    }));
     let denied = call(&mut h, "ui.dialog.confirm", json!({"dialog":"top"}));
-    assert_eq!(denied["ok"], false, "{denied}");
+    assert_eq!(denied, json!({"ok":false, "error":"command denied", "errorCode":"path_not_authorized"}));
     assert_eq!(dialog(&mut h)["fields"]["title"], "Captured title");
     h.state_mut().services.automation_command = None;
     h.state_mut().services.automation_authorize =
         Some(|id, _| if id == "file.fileInfo" { Err(photocraft_engine::EngineError::Other("engine denied".into())) } else { Ok(()) });
     let failed = call(&mut h, "ui.dialog.confirm", json!({"dialog":"top"}));
-    assert_eq!(failed["ok"], false, "{failed}");
+    assert_eq!(failed, json!({"ok":false, "error":"engine denied", "errorCode":"internal_error"}));
     assert_eq!(dialog(&mut h)["fields"]["title"], "Captured title");
     for (state, (doc, revision, history)) in h.state().session.documents().iter().zip(&before) {
         assert!(Arc::ptr_eq(doc, &state.doc));

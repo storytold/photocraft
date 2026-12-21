@@ -6,6 +6,7 @@ use craft::keymap::CommandRef;
 use craft::menu::{Gate, ModalRules, PendingRule};
 use craft::ui::contract::MemoProps;
 use craft::ui::runtime::commands::{CommandGate, CommandSet as _, EditCommands};
+use craft::ui::runtime::derived::derived;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -21,40 +22,74 @@ pub mod native_menu;
 pub mod parity;
 pub mod plugin_ui;
 mod state;
+#[cfg(test)]
+mod type_convert_editing_greyed_tests;
+#[cfg(test)]
+mod type_menu_convert_slot_tests;
 pub mod view_cmds;
 pub mod workspace_ui;
 
 pub(crate) use bar::help_entries;
 pub use bar::menu_bar;
 pub use invoke::invoke;
-pub(crate) use invoke::{invoke_unguarded, panel_alias};
-pub(crate) use items::holdings;
+pub(crate) use invoke::{frame_convert_row, invoke_typed, invoke_unguarded, panel_alias, paste_clipboard_text_into_type_edit};
 pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
+pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, show_all_path};
 #[cfg(test)]
 pub(crate) use items::{fresh_bar, model_id};
 #[cfg(test)]
 use state::translated_menu_label;
 pub use state::{fade_label, is_enabled};
-pub(crate) use state::{retain_transform_modes, reveal_label};
+pub(crate) use state::{remember_type_convert, retain_transform_modes, reveal_label, targeted_custom_shape_path};
 
 /// What may run from the menus now: the gate (a dialog, the shortcut recorder) and the per-command
-/// rules (a full-window workspace, a pending crop). Both bars, the runtime's command gate and
+/// rules (a full-window workspace or a pending crop). Both bars, the runtime's command gate and
 /// [`allows`] read this one function.
 pub(crate) fn menu_gate(app: &PhotocraftApp) -> (Gate, ModalRules) {
-    let gate = Gate::default().modal(app.dialog_open() || crate::prefs_ui::shortcuts_open(app)).recording_shortcut(crate::prefs_ui::recording(app));
-    let workspace = app.smart_svg.modal_open() || crate::distort_ui::modal_workspace(app).is_some();
-    let pending = crate::crop_ui::pending(app);
-    let perspective = crate::perspective_crop_ui::menu_document(app);
-    let rule = (pending || perspective.is_some()).then(|| {
-        Arc::new(move |c: &CommandRef| {
-            (!pending || crate::crop_ui::available_while_pending(&c.id))
-                && perspective.is_none_or(|active| crate::perspective_crop_ui::menu_available(&c.id, active))
-        }) as PendingRule
-    });
-    // The active document's Window entry stays available during Perspective Crop.
-    let revision = u64::from(workspace) | u64::from(pending) << 1 | perspective.map_or(0, |active| (active as u64 + 1) << 2);
-    let rules = ModalRules::default().in_dialogs(crate::shortcuts::NAV_COMMANDS.iter().copied()).workspace(workspace).pending(rule).with_revision(revision);
-    (gate, rules)
+    let inputs = MenuGateInputs::of(app);
+    (inputs.gate, inputs.rules())
+}
+
+/// The modal state shared by the command gate and the browser's Search shortcut.
+#[derive(MemoProps)]
+struct MenuGateInputs {
+    gate: Gate,
+    workspace: bool,
+    pending_crop: bool,
+    perspective_document: Option<usize>,
+}
+
+impl MenuGateInputs {
+    fn of(app: &PhotocraftApp) -> Self {
+        Self {
+            gate: Gate::default().modal(app.dialog_open() || crate::prefs_ui::shortcuts_open(app)).recording_shortcut(crate::prefs_ui::recording(app)),
+            workspace: app.smart_svg.modal_open() || crate::distort_ui::modal_workspace(app).is_some(),
+            pending_crop: crate::crop_ui::pending(app),
+            perspective_document: crate::perspective_crop_ui::menu_document(app),
+        }
+    }
+
+    fn rules(&self) -> ModalRules {
+        let pending = self.pending_crop;
+        let perspective = self.perspective_document;
+        let rule = (pending || perspective.is_some()).then(|| {
+            Arc::new(move |c: &CommandRef| {
+                (!pending || crate::crop_ui::available_while_pending(&c.id))
+                    && perspective.is_none_or(|active| crate::perspective_crop_ui::menu_available(&c.id, active))
+            }) as PendingRule
+        });
+        // The active document's Window entry stays available during Perspective Crop.
+        let revision = u64::from(self.workspace) | u64::from(pending) << 1 | perspective.map_or(0, |active| (active as u64 + 1) << 2);
+        ModalRules::default().in_dialogs(crate::shortcuts::NAV_COMMANDS.iter().copied()).workspace(self.workspace).pending(rule).with_revision(revision)
+    }
+}
+
+pub(crate) fn search_allowed(app: &PhotocraftApp) -> bool {
+    let inputs = MenuGateInputs::of(app);
+    *derived(app.ctx(), egui::Id::unique("photocraft-search-allowed"), &inputs, || {
+        // Search is an app command. The screen-mode aliases and framework refusals in `gated` do not apply.
+        inputs.gate.allows_under(&inputs.rules(), &CommandRef::new(crate::shortcuts::SEARCH_COMMAND))
+    })
 }
 
 /// The runtime's gate over commands. Only PhotoCraft's catalogue commands are gated here: framework
@@ -66,14 +101,16 @@ pub(crate) fn menu_gate(app: &PhotocraftApp) -> (Gate, ModalRules) {
 pub(crate) fn command_gate(app: &PhotocraftApp) -> CommandGate {
     let (gate, rules) = menu_gate(app);
     // The refusals follow the rows' rules, so they are derived from the facts the menu model is built from.
-    let refused = craft::ui::runtime::derived::derived(app.ctx(), egui::Id::unique("photocraft-refused-commands"), &facts::MenuFacts::of(app), || refused(app));
-    let fill_history = crate::caf_ui::owns_history_shortcuts(app) && !crate::prefs_ui::recording(app);
+    let refused = derived(app.ctx(), egui::Id::unique("photocraft-refused-commands"), &facts::MenuFacts::of(app), || refused(app));
+    // Under a dialog, Undo and Redo are the framework's edit commands that a dialog or workspace with a history of its
+    // own declares (`take_step`); the runtime's declared rule delivers them to it, or refuses them when none declares
+    // them, so they never reach the document's history (#18553). Edit › Undo in the menus still reads `allows`.
+    let dialog_steps = app.dialog_open() && !crate::prefs_ui::recording(app);
     let perspective = crate::perspective_crop_ui::menu_document(app).is_some();
     let dialog = app.dialog_open();
-    CommandGate::new(GateProps { gate, rules, refused, fill_history, perspective, dialog }, |props, command| {
-        // The workspace declares these same IDs. Let the runtime route them to its history while the app menu stays blocked.
-        (props.fill_history && matches!(command.id.as_str(), "edit.undo" | "edit.redo"))
-            || (props.dialog && EditCommands::ALL.iter().any(|edit| edit.id() == command.id.as_str()))
+    CommandGate::new(GateProps { gate, rules, refused, dialog_steps, perspective, dialog }, |props, command| {
+        (props.dialog_steps && is_dialog_step(command))
+            || (props.dialog && !is_dialog_step(command) && EditCommands::ALL.iter().any(|edit| edit.id() == command.id.as_str()))
             || gated(&props.gate, &props.rules, &props.refused, props.perspective, command)
     })
 }
@@ -84,14 +121,24 @@ struct GateProps {
     gate: Gate,
     rules: ModalRules,
     refused: Arc<Vec<CommandRef>>,
-    fill_history: bool,
+    dialog_steps: bool,
     perspective: bool,
     /// A dialog is open: the framework's edit commands are the focused text field's or refused by the runtime.
     dialog: bool,
 }
 
+/// Whether `command` is the framework's Undo or Redo, which a dialog's own history takes.
+fn is_dialog_step(command: &CommandRef) -> bool {
+    command.params.is_null() && [EditCommands::Undo, EditCommands::Redo].iter().any(|step| command.id == step.id())
+}
+
 /// [`command_gate`]'s test for one command, for callers that hold no gate.
 pub(crate) fn allows(app: &PhotocraftApp, command: &CommandRef) -> bool {
+    // A pending crop greys the catalogue rows that have no command yet too (Clarity and dehaze…, Grain…, #17622): the
+    // gate passes ids nothing runs, so the crop's rule is asked here (#1918).
+    if !is_live(&command.id) && crate::crop_ui::blocks(app, &command.id) && crate::menu_catalog::CATALOG.iter().any(|entry| entry.3 == command.id) {
+        return false;
+    }
     let (gate, rules) = menu_gate(app);
     let perspective = crate::perspective_crop_ui::menu_document(app).is_some();
     gated(&gate, &rules, &refused(app), perspective, command)
@@ -108,7 +155,7 @@ fn gated(gate: &Gate, rules: &ModalRules, refused: &[CommandRef], perspective: b
     !(is_live(&command.id) || recent) || gate.allows_under(rules, command)
 }
 
-pub(crate) use state::zoom_out_at_minimum;
+pub(crate) use state::{clipboard_kinds, forget_clipboard_kinds, forget_clipboard_kinds_after_copy, zoom_out_at_minimum};
 
 /// The framework commands PhotoCraft's state turns off now: the shell's screen modes its View › Screen Mode rows
 /// grey (no full screen without a document, #9349; none while type is edited), and the canvas colour keys of the
@@ -147,10 +194,25 @@ mod appearance_menu_trials;
 mod open_recent_position_tests;
 
 #[cfg(test)]
+mod open_recent_numbering_tests;
+
+#[cfg(test)]
+mod layer_style_check_marks_tests;
+
+#[cfg(test)]
 mod quick_mask_check_tests;
 
 #[cfg(test)]
+mod menu_colors_greyed_rows_tests;
+
+#[cfg(test)]
 mod export_submenu_separator_tests;
+
+#[cfg(test)]
+mod smart_objects_separator_tests;
+
+#[cfg(test)]
+mod view_show_extras_dash_tests;
 
 #[cfg(test)]
 mod arrange_menu_order_tests;
@@ -169,10 +231,22 @@ mod type_point_overflow_prompt_tests;
 mod arrange_menu_icons_tests;
 
 #[cfg(test)]
+mod combine_shapes_menu_entries_tests;
+
+#[cfg(test)]
 mod bar_cursor_tests;
+
+#[cfg(test)]
+mod press_drag_release_tests;
+
+#[cfg(test)]
+mod bar_mnemonic_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod zoom_out_at_minimum_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod proof_keys_in_dialog_tests;
 
 #[cfg(test)]
 mod wia_no_device_tests;
@@ -203,8 +277,14 @@ mod open_recent_tests {
         *app.ui.recent_files = vec!["/tmp/a.png".into(), "/dir/b.psd".into()];
         let rows = menu_rows(&app);
         let labels: Vec<&str> = rows.iter().filter(|r| r.command.id.starts_with("file.openRecent.")).map(|r| r.label.as_str()).collect();
-        assert_eq!(labels, vec!["a.png", "b.psd"]);
+        assert_eq!(labels, vec!["0 a.png", "1 b.psd"]);
         assert!(rows.iter().any(|r| r.command.id == "file.clearRecent" && r.path == ["File", "Open Recent"]));
+
+        let keymap = crate::prefs_ui::shortcuts::draft_keymap(&app);
+        assert!(!keymap.catalog().iter().any(|def| def.command.id.starts_with("file.openRecent.")));
+        assert!(keymap.catalog().iter().any(|def| def.command.id == "file.open"));
+        // The Menus tab reads the menu rows, which keep the slots, so one hidden earlier can be shown again.
+        assert!(crate::menus::base_rows(&app).iter().any(|r| r.command.id == "file.openRecent.0"));
 
         // Clear Recent Files empties the list.
         let ctx = app.ctx().clone();
@@ -260,23 +340,36 @@ mod quick_export_label_tests {
 
     #[test]
     fn file_quick_export_menu_reflects_selected_format_without_renaming_layer_export() {
-        if !crate::i18n::needs_catalogs() {
-            return;
-        }
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let de = crate::i18n::fixture_lang("de", "@id\tfile.export.quickExportAsPng\tSchnellexport als PNG\n");
         for (value, expected) in [("png", "PNG"), ("jpg", "JPG"), ("gif", "GIF"), ("webp", "WebP"), ("exr", "EXR")] {
             app.run("prefs.set", json!({"values": {"export.quickExportFormat": value}})).unwrap();
             let rows = menu_rows(&app);
             let quick: Vec<_> = rows.iter().filter(|r| r.command.id == "file.export.quickExportAsPng").collect();
             assert_eq!(quick.len(), 1, "the catalogue and UI command must not create duplicate items");
             let shown_format = if cfg!(target_arch = "wasm32") { "PNG" } else { expected };
-            assert_eq!(quick[0].label, format!("Quick Export as {shown_format}"));
-            let id = crate::i18n::Lang::from_code("id").unwrap();
-            let localized = translated_menu_label(id, &quick[0].command.id, &quick[0].label);
-            assert_eq!(localized, crate::i18n::tr_id(id, "file.export.quickExportAsPng", "Quick Export as PNG").replace("PNG", shown_format));
+            let ellipsis = if cfg!(target_arch = "wasm32") { "" } else { "…" };
+            assert_eq!(quick[0].label, format!("Quick Export as {shown_format}{ellipsis}"));
+            let localized = translated_menu_label(de, &quick[0].command.id, &quick[0].label);
+            assert_eq!(localized, format!("Schnellexport als {shown_format}{ellipsis}"));
             let layer = row(&rows, "layer.quickExportAsPng").unwrap();
             assert_eq!(layer.label, "Quick Export as PNG", "layer export always creates PNG");
         }
+    }
+
+    /// CodeRabbit on #15076: the web's Quick Export never writes a palette PNG (it exports through the Export
+    /// As path with PNG settings), so its label stays PNG with Smaller File on; desktop names the format.
+    /// (The browser flag is passed in, as this is not a wasm build.)
+    #[test]
+    fn the_web_label_stays_png_and_desktop_names_the_format() {
+        use photocraft_engine::prefs::QuickExportFormat as F;
+        let name = items::quick_export_format_name;
+        for (format, smaller) in [(F::Png, true), (F::Png, false), (F::Jpg, true), (F::Jpg, false)] {
+            assert_eq!(name(true, format, smaller), "PNG", "{format:?} {smaller}");
+        }
+        assert_eq!(name(false, F::Png, true), "PNG-8");
+        assert_eq!(name(false, F::Jpg, true), "JPG", "Smaller File is a PNG option");
+        assert_eq!([name(false, F::Gif, false), name(false, F::Webp, false), name(false, F::Exr, false)], ["GIF", "WebP", "EXR"]);
     }
 }
 
@@ -383,3 +476,6 @@ mod perspective_crop_menu_states_tests;
 
 #[cfg(test)]
 mod view_snap_per_document_tests;
+
+#[cfg(test)]
+mod view_show_per_document_tests;

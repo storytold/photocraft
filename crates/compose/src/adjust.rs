@@ -12,6 +12,7 @@ use crate::Buffer;
 
 mod channels;
 mod color;
+pub mod raw_develop;
 pub mod temperature_tint;
 mod tone;
 pub mod vibrance_modern;
@@ -92,6 +93,18 @@ impl Transfer {
     }
 }
 
+/// Where Exposure's encode in RGB documents turns from the 2.2 power into a straight line, and
+/// that line's slope, which meets the power at the turn. Fitted on Photoshop's 8-bit Exposure
+/// ramps (#14635), not derived: a pure power is up to 2 levels off in the darkest results.
+const EXPOSURE_TOE: f32 = 2.44e-4;
+const EXPOSURE_TOE_SLOPE: f32 = 93.4;
+
+/// Linear light → an RGB document's tone, for Exposure only: `x ^ (1/2.2)` with a linear toe
+/// below [`EXPOSURE_TOE`]. compose.wgsl's `exposure_encode` does the same.
+fn exposure_encode(v: f32) -> f32 {
+    if v < EXPOSURE_TOE { v.max(0.0) * EXPOSURE_TOE_SLOPE } else { v.powf(1.0 / 2.2) }
+}
+
 /// Applies an adjustment assuming an sRGB document.
 pub fn apply(adj: &Adjustment, buf: &mut Buffer) {
     apply_with(adj, buf, Transfer::Srgb);
@@ -143,8 +156,13 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
             // through the document tone curve (fitted on the corpus).
             let m = 2f32.powf(*exposure);
             let g = gamma.max(0.01);
-            let transfer = transfer.for_exposure();
             let hdr = depth == Some(SampleType::F32);
+            // The toe would darken inputs 1..4 of an identity Exposure, which Photoshop leaves as they are.
+            if !hdr && m == 1.0 && *offset == 0.0 && g == 1.0 {
+                return;
+            }
+            let transfer = transfer.for_exposure();
+            let toe = transfer == Transfer::Gamma(2.2);
             map_rgb(buf, |c| {
                 c.map(|v| {
                     if hdr {
@@ -155,7 +173,7 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                     }
                     let lin = (transfer.decode(v) * m + offset).max(0.0);
                     let lin = if g == 1.0 { lin } else { lin.powf(1.0 / g) };
-                    transfer.encode(lin).clamp(0.0, 1.0)
+                    if toe { exposure_encode(lin) } else { transfer.encode(lin) }.clamp(0.0, 1.0)
                 })
             })
         }
@@ -321,6 +339,12 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                 p[..3].copy_from_slice(&o);
             }
         }
+        // Without the document's canvas (a lone buffer, a colour preview) the buffer is the frame;
+        // the compositor passes the canvas (`Ctx::apply_adjustment`).
+        Adjustment::RawDevelop { settings } => {
+            let frame = buf.rect;
+            raw_develop::apply(settings, buf, frame, depth, mode);
+        }
         // Not evaluated: identity (still round-trips through PSD).
         Adjustment::ColorLookup { .. } | Adjustment::Unsupported { .. } => {}
     }
@@ -334,10 +358,24 @@ pub fn adjust_color(adj: &Adjustment, color: [f32; 4]) -> [f32; 4] {
     buf.px[0]
 }
 
+/// Whether a Color Lookup's 3D LUT changes nothing: it is an RGB table, and the reference application leaves the
+/// pixels of an 8-bit CMYK or Lab document as they are while the layer keeps the LUT (#25617). 16-bit and 32-bit
+/// CMYK and Lab documents are not measured and keep applying it. The GPU plan and the Properties panel read the same
+/// rule.
+pub fn color_lookup_unapplied(adj: &Adjustment, depth: Option<SampleType>, mode: ColorMode) -> bool {
+    matches!(adj, Adjustment::ColorLookup { .. }) && matches!(mode, ColorMode::Cmyk | ColorMode::Lab) && depth == Some(SampleType::U8)
+}
+
 /// Applies an adjustment in a document of colour `mode`: [`apply_depth`], except that in Lab
 /// and CMYK documents the adjustments Photoshop evaluates on the document's own channels do so
-/// (see [`lab_channel_adjustment`] and [`cmyk_channel_adjustment`]).
+/// (see [`lab_channel_adjustment`] and [`cmyk_channel_adjustment`]), and an 8-bit document's Color Lookup 3D LUT
+/// changes nothing there ([`color_lookup_unapplied`]).
 pub fn apply_in(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, depth: Option<SampleType>, mode: ColorMode) {
+    // A Color Lookup layer's 3D LUT is an RGB table: an 8-bit CMYK or Lab document keeps the layer and
+    // its LUT but leaves the pixels as they are, as the reference application does (#25617).
+    if color_lookup_unapplied(adj, depth, mode) {
+        return;
+    }
     if mode == ColorMode::Lab && lab_channel_adjustment(adj) {
         apply_lab(adj, buf, depth);
     } else if mode == ColorMode::Cmyk && cmyk_channel_adjustment(adj) {
@@ -412,6 +450,31 @@ mod lookup_tests {
         }
     }
 
+    /// Photoshop 22.4.3, measured (#13448): amounts other than ±50 %, an ink combined with Black,
+    /// and relative changes beyond 100 %. Absolute changes are clamped to the ink's room, Black
+    /// compounds with the ink (a + k + a·k), and relative changes are clamped per range.
+    #[test]
+    fn selective_color_matches_photoshop_away_from_half() {
+        // (relative, range index, [cyan, magenta, yellow, black] %, input, Photoshop's output)
+        let measured = [
+            (false, 7, [100.0f32, 0.0, 0.0, 0.0], [128u8, 143, 16], [64u8, 143, 16]),
+            (false, 7, [-100.0, 0.0, 0.0, 0.0], [128, 0, 0], [191, 0, 0]),
+            (false, 7, [25.0, 0.0, 0.0, 0.0], [64, 128, 64], [16, 128, 64]),
+            (false, 7, [50.0, 0.0, 0.0, 50.0], [128, 143, 16], [64, 79, 8]),
+            (false, 0, [100.0, 0.0, 0.0, 0.0], [128, 0, 0], [64, 0, 0]),
+            (true, 7, [100.0, 0.0, 0.0, 0.0], [80, 112, 0], [45, 112, 0]),
+            (true, 0, [0.0, -100.0, 0.0, -100.0], [128, 0, 0], [192, 128, 128]),
+        ];
+        for (relative, range, inks, input, want) in measured {
+            let mut adj = [[0.0f32; 4]; 9];
+            adj[range] = inks;
+            let got = selective_color(input.map(|v| v as f32 / 255.0), relative, &adj).map(|v| v * 255.0);
+            for i in 0..3 {
+                assert!((got[i] - want[i] as f32).abs() <= 1.5, "relative {relative} range {range} {inks:?} on {input:?}: {got:?} vs {want:?}");
+            }
+        }
+    }
+
     #[test]
     fn selective_color_zero_is_identity_and_ranges_are_local() {
         let zero = [[0.0f32; 4]; 9];
@@ -443,6 +506,10 @@ mod lookup_tests {
 mod curves_channel_composite_tests;
 #[cfg(test)]
 mod gradient_map_grayscale_tests;
+#[cfg(test)]
+mod levels_degenerate_input_tests;
+#[cfg(test)]
+mod threshold_luminance_ties_tests;
 #[cfg(test)]
 mod tone_tests;
 

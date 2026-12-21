@@ -56,14 +56,23 @@ static I18N: LazyLock<I18n> = LazyLock::new(|| {
     i18n
 });
 
+fn new_framework_i18n() -> craft::i18n::I18n {
+    let offered: Vec<&str> = LANGUAGES.iter().map(|l| l.code).collect();
+    craft::i18n::I18n::new(CRAFT_I18N, &offered).0
+}
+
 /// The same catalogs for the craft framework's components, which take their words from the
 /// framework's own craft-i18n through the `Host`.
 pub(crate) fn framework_i18n() -> &'static std::sync::Arc<craft::i18n::I18n> {
-    static FRAMEWORK: LazyLock<std::sync::Arc<craft::i18n::I18n>> = LazyLock::new(|| {
-        let offered: Vec<&str> = LANGUAGES.iter().map(|l| l.code).collect();
-        std::sync::Arc::new(craft::i18n::I18n::new(CRAFT_I18N, &offered).0)
-    });
+    static FRAMEWORK: LazyLock<std::sync::Arc<craft::i18n::I18n>> = LazyLock::new(|| std::sync::Arc::new(new_framework_i18n()));
     &FRAMEWORK
+}
+
+#[cfg(test)]
+pub(crate) fn framework_i18n_in_number_region(tag: &str) -> craft::i18n::I18n {
+    let i18n = new_framework_i18n();
+    i18n.set_region(&craft::i18n::Region::from_tag(tag), craft::i18n::Digits::Latin);
+    i18n
 }
 
 /// One UI language PhotoCraft offers, when its catalogs are embedded: what the app needs beyond
@@ -341,6 +350,10 @@ fn candidates(tag: &str) -> Vec<String> {
         // The only Norwegian catalog is Bokmål; the macrolanguage code and Nynorsk use it rather
         // than English.
         out.insert(out.len() - 1, "nb".to_string());
+    }
+    if primary == "iw" && !out.iter().any(|c| c == "he") {
+        // Legacy ISO 639-1 code for Hebrew maps to `he`.
+        out.push("he".to_string());
     }
     out
 }

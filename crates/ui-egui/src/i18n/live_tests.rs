@@ -67,6 +67,8 @@ fn requested_languages_resolve_regional_preferences() {
         ("sr-RS", "sr-latn"),
         ("az-Latn-AZ", "az"),
         ("bs-BA", "bs"),
+        ("he-IL", "he"),
+        ("iw-IL", "he"),
     ] {
         assert_eq!(Lang::from_pref(tag), lang(code), "{tag}");
     }
@@ -213,7 +215,7 @@ fn first_launch_renders_the_system_language_without_overwriting_auto() {
     if !needs_catalogs() {
         return;
     }
-    let cases: [(&[&str], &str); 14] = [
+    let cases: [(&[&str], &str); 16] = [
         (&["en-US"], "en"),
         (&["zh-CN"], "zh-hans"),
         (&["ja-JP"], "ja"),
@@ -226,6 +228,8 @@ fn first_launch_renders_the_system_language_without_overwriting_auto() {
         (&["da-DK"], "da"),
         (&["nb-NO"], "nb"),
         (&["az-AZ"], "az"),
+        (&["he-IL"], "he"),
+        (&["iw-IL"], "he"),
         (&[], "en"),
         (&["sw-KE", "is-IS"], "en"),
     ];
@@ -309,6 +313,8 @@ fn tool_rail_tooltip_and_flyout_follow_the_selected_language() {
     with_language(Lang::EN, || {
         let mut h = harness();
         h.state_mut().ui.tool = crate::state::Tool::RectMarquee;
+        // The plain label is what this test reads; Rich Tooltips (on by default, #17389) would show the tool's card.
+        h.state_mut().run("prefs.set", json!({"path": "notifications.richTooltips", "value": false})).unwrap();
         for code in ["en", "ja", "zh-hans", "en"] {
             h.state_mut().run("prefs.set", json!({"path": "interface.language", "value": code})).unwrap();
             h.run_steps(3);

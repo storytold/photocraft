@@ -5,59 +5,88 @@
 
 use craft::behavior::{IconId, NumberCodec, PaintedCursor};
 use craft::theme::variant::Tone;
-use craft::theme::{ModeChoice, Size, ThemeId};
-use craft::theme_store::ui::AppearancePage;
-use craft::theme_store::{SelectionChange, SuiteView};
+use craft::theme::{ModeChoice, Size, TextSize, ThemeId};
+use craft::theme_store::{AppearanceAction, AppearanceDraft, SelectionChange, SuiteView, Target};
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
-use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _};
-use craft::ui::display::{Picture, PictureSize, Text};
+use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::display::{Icon, Picture, PictureSize, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::{Row, Stack};
+use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::preferences::PathSetting;
+use craft::ui::patterns::preferences::appearance::AppearanceGroup;
 use craft::ui::pickers::Select;
+use craft::ui::primitives::IconSpec;
 use craft::ui::primitives::painted_image;
 use craft::ui::runtime::cursor::CursorBitmap;
-use craft::ui::runtime::env::{Env, Label, Word, system_appearance};
+use craft::ui::runtime::env::{Env, Label, Word};
 use craft::ui::runtime::requests::ColorRequest;
 use craft::ui::sections::{GroupBox, Section};
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, TextField, TextWords};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
-use super::fields::{PrefPages, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, choice_label};
+use super::fields::{
+    NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, QUIET_MODE, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, RICH_TOOLTIPS, choice_label,
+};
 use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, PreferencesWords, SettingsDraft};
 use photocraft_engine::prefs::{BrushTipOutlineWeight, RawSharpen, RawSharpenAmount};
 
 pub(super) mod artboard_guides;
+#[path = "path_control_color_rows.rs"]
+pub(super) mod path_control_color_rows;
 
 const MEMORY_PERCENT: &str = "performance.memoryUsagePercent";
 const MEMORY_MB: &str = "performance.memoryUsageMb";
+pub(super) const HISTORY_STATES: &str = "performance.historyStates";
+pub(super) const CACHE_LEVELS: &str = "performance.cacheLevels";
 const RENDERING_MODE: &str = "performance.renderingMode";
 const USE_GPU: &str = "performance.useGpu";
 const GPU_BACKEND: &str = "performance.gpuBackend";
 const GPU_ADAPTER: &str = "performance.gpuAdapter";
-const SCRATCH_DISKS: &str = "scratchDisks.disks";
+pub(super) const SCRATCH_DISKS: &str = "scratchDisks.disks";
 const APPEARANCE_MODE: &str = "interface.appearanceMode";
 const LIGHT_THEME: &str = "interface.lightTheme";
 const DARK_THEME: &str = "interface.darkTheme";
 const FAVORITE_THEMES: &str = "interface.favoriteThemes";
 const DENSITY: &str = "interface.density";
+const UI_FONT_SIZE: &str = "interface.uiFontSize";
 const RAW_XMP_SIDECARS: &str = "rawDefaults.writeXmpSidecars";
 const RAW_IGNORE_XMP_SIDECARS: &str = "rawDefaults.ignoreXmpSidecars";
 const RAW_RESOLUTION: &str = "rawDefaults.resolution";
+const RAW_RESOLUTION_UNIT: &str = "rawDefaults.resolutionUnit";
 const RAW_COLOR_SPACE: &str = "rawDefaults.colorSpace";
+pub(super) const SPRING_TIMING: &str = "tools.springLoadedTimingMs";
+pub(super) const GAMUT_OPACITY: &str = "transparencyAndGamut.gamutWarningOpacity";
 const RAW_SHARPEN_FOR: &str = "rawDefaults.sharpenFor";
 const RAW_SHARPEN_AMOUNT: &str = "rawDefaults.sharpenAmount";
 const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
 const GRID_UNIT: &str = "guidesGridAndSlices.gridUnit";
 const GRID_SUBDIVISIONS: &str = "guidesGridAndSlices.subdivisions";
+const COLUMN_WIDTH: &str = "unitsAndRulers.columnWidth";
+const GUTTER: &str = "unitsAndRulers.gutter";
+const PRINT_RESOLUTION: &str = "unitsAndRulers.printResolution";
+const SCREEN_RESOLUTION: &str = "unitsAndRulers.screenResolution";
+const HOVER_LINE: &str = "guidesGridAndSlices.hoverLineColor";
+const HOVER_WIDTH: &str = "guidesGridAndSlices.hoverLineWidth";
+const HOVER_PANEL: &str = "guidesGridAndSlices.hoverPanelColor";
+pub(super) const GRID_COLORS: &str = "transparencyAndGamut.gridColors";
+const GRID_CUSTOM_LIGHT: &str = "transparencyAndGamut.customLight";
+const GRID_CUSTOM_DARK: &str = "transparencyAndGamut.customDark";
+/// Interface › Canvas Color, and the colour its Custom entry applies.
+pub(super) const CANVAS_COLOR: &str = "interface.canvasColor";
+pub(super) const CANVAS_CUSTOM: &str = "interface.canvasCustomColor";
 /// The page agents' settings live on, drawn whole by [`craft::automation::ui::agents::AgentsPage`].
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const AGENTS_PAGE: &str = "integrations";
+/// Let Agents Connect on the Agents page: without the suite's `AI-MCP` flag, the person's consent to agents.
+#[cfg(not(target_arch = "wasm32"))]
+const CONNECT_AGENTS: &str = "integrations.connectAgents";
 /// The scratch disk entry that names the system's temporary folder rather than a path.
 const SYSTEM_TEMP: &str = "(system temp)";
 
@@ -65,7 +94,7 @@ const SYSTEM_TEMP: &str = "(system temp)";
 /// of the dialog host (`PrefsCustom::new`), because the dialog runs inside the host and has no app to read.
 #[derive(Clone)]
 pub(super) struct PrefsCustom {
-    suite: SuiteView,
+    suite: Option<SuiteView>,
     picker_open: bool,
     // Shared only by clones for this Preferences pass; never a global pending picker request.
     pending_color: Arc<Mutex<Option<ColorRequest>>>,
@@ -73,9 +102,14 @@ pub(super) struct PrefsCustom {
     gpu_info: Vec<String>,
     adapters: Vec<String>,
     installed_ram: Option<u64>,
+    /// The path tools' gear colour, which Path Options shows when no entry has it.
+    path_color: Option<[u8; 3]>,
     /// The agent link's state, for the Agents page.
     #[cfg(not(target_arch = "wasm32"))]
     agent_status: craft::automation::agents::AgentLinkStatus,
+    /// This build has an agent link; without one (nightly builds) Let Agents Connect would do nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    has_agent_link: bool,
     /// The suite's `AI-MCP` flag: the Agents page points to the ArtCraft Launcher's switch.
     #[cfg(not(target_arch = "wasm32"))]
     mcp_flag: bool,
@@ -92,15 +126,18 @@ impl PrefsCustom {
         let mut gpu_info = app.perf.gpu_info.lines();
         gpu_info.extend(gpu_memory_lines(app));
         PrefsCustom {
-            suite: app.framework.suite().view(),
+            suite: app.framework.appearance_view(),
             picker_open,
             pending_color: Arc::default(),
             lang: crate::i18n::Lang::from_pref(&app.session.prefs().interface.language),
             gpu_info,
             adapters: app.perf.gpu_info.adapters.clone(),
             installed_ram: crate::gpu_canvas::physical_memory().filter(|n| *n > 0),
+            path_color: app.ui.tool_options.path_options.color,
             #[cfg(not(target_arch = "wasm32"))]
             agent_status: app.services.agent_link.as_ref().map(|link| link.status().clone()).unwrap_or_default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            has_agent_link: app.services.agent_link.is_some(),
             #[cfg(not(target_arch = "wasm32"))]
             mcp_flag: app.services.agent_switch.as_ref().is_some_and(|switch| switch.mcp_flag()),
         }
@@ -117,25 +154,59 @@ impl CustomSettings<PrefPages> for PrefsCustom {
                 }
             }
             artboard_guides::SHOW_INACTIVE => artboard_guides::rows(ui, draft, &self.pending_color),
+            artboard_guides::GUIDE_COLOR | artboard_guides::SMART_GUIDE_COLOR | artboard_guides::GRID_COLOR | artboard_guides::SLICE_COLOR => {
+                artboard_guides::color_rows(ui, key, draft, &self.pending_color)
+            }
             MEMORY_PERCENT => memory_percent_row(ui, draft),
             MEMORY_MB => self.memory_mb_row(ui, draft),
+            HISTORY_STATES | CACHE_LEVELS => performance_count_row(ui, draft, key),
             RENDERING_MODE => rendering_mode_row(ui, draft),
+            super::fields::EXPORT_LOCATION => export_location_row(ui, draft),
             RAW_XMP_SIDECARS => raw_xmp_sidecars_row(ui, draft),
             GPU_BACKEND => self.gpu_rows(ui, draft),
             SCRATCH_DISKS => scratch_disks_row(ui, draft),
             "fileHandling.recentFiles" | "type.favoriteFonts" => self.clear_row(ui, key, draft),
             "tools.pressureCurve" => pressure_curve_row(ui, draft),
-            "tools.tabletInput" => tablet_input_row(ui, draft),
+            // The Notifications page's intro line (#17388): one caption, no control and no second
+            // label, and the same translate-then-draw path as every other line in this file, so a
+            // non-English interface shows its own words instead of the English literal.
+            NOTIFICATIONS_INTRO => help(ui, tl!("Set your notification preferences.")),
+            // The System alerts row has no control, but the ticket asks for the info glyph beside its
+            // static label. A labelled `Icon` is an image in the accessibility tree and takes no focus,
+            // so it never becomes a tab stop.
+            NOTIFICATIONS_SYSTEM_ALERTS => {
+                Icon::new(IconSpec::svg(IconId::new("info"))).label(tl!("System alerts (always active)")).show(ui);
+            }
+            QUIET_MODE => quiet_mode_row(ui, draft),
+            RICH_TOOLTIPS => rich_tooltips_row(ui, draft),
             APPEARANCE_MODE => self.appearance_row(ui, draft),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
+            SPRING_TIMING => spring_timing_row(ui, draft),
+            GAMUT_OPACITY => gamut_warning_opacity_row(ui, draft),
             RECENT_FONTS => recent_fonts_row(ui, draft),
             RAW_COLOR_SPACE => raw_color_space_row(ui, draft),
             RAW_SHARPEN_FOR => raw_sharpen_for_row(ui, draft),
             RAW_SHARPEN_AMOUNT => raw_sharpen_amount_row(ui, draft),
+            super::fields::TYPE_ENGINE_NOTE => type_engine_note(ui),
             super::fields::raw_workflow_presets::WORKFLOW_PRESET => super::fields::raw_workflow_presets::row(ui, draft),
             GRIDLINE_EVERY => gridline_every_row(ui, draft),
             GRID_UNIT => grid_unit_row(ui, draft, self.lang),
             GRID_SUBDIVISIONS => grid_subdivisions_row(ui, draft),
+            COLUMN_WIDTH => units_rulers_number_row(ui, draft, COLUMN_WIDTH, tl!("Column width"), prefs::UnitsAndRulers::default().column_width),
+            GUTTER => units_rulers_number_row(ui, draft, GUTTER, tl!("Gutter"), prefs::UnitsAndRulers::default().gutter),
+            PRINT_RESOLUTION => {
+                units_rulers_number_row(ui, draft, PRINT_RESOLUTION, tl!("Print resolution"), prefs::UnitsAndRulers::default().print_resolution)
+            }
+            SCREEN_RESOLUTION => {
+                units_rulers_number_row(ui, draft, SCREEN_RESOLUTION, tl!("Screen resolution"), prefs::UnitsAndRulers::default().screen_resolution)
+            }
+            HOVER_LINE => hover_line_row(ui, draft, &self.pending_color),
+            CANVAS_COLOR => canvas_color_row(ui, draft, &self.pending_color),
+            HOVER_WIDTH => hover_width_row(ui, draft, self.lang),
+            HOVER_PANEL => hover_panel_row(ui, draft),
+            GRID_COLORS => grid_colors_row(ui, draft),
+            path_control_color_rows::PATH_COLOR => path_control_color_rows::path_row(ui, draft, self.path_color),
+            path_control_color_rows::CONTROL_COLOR => path_control_color_rows::control_row(ui, draft),
             _ => {}
         }
         false
@@ -147,6 +218,11 @@ impl CustomSettings<PrefPages> for PrefsCustom {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if page == AGENTS_PAGE {
+            // With the flag the ArtCraft Launcher's switch decides, and the page says so. A build with no agent link
+            // (nightly) can't accept agents, so it has no box to tick.
+            if !self.mcp_flag && self.has_agent_link {
+                connect_agents_row(ui, draft, &self.agent_status);
+            }
             craft::automation::ui::agents::AgentsPage::new(AGENTS_PAGE, draft, &self.agent_status).mcp_flag(self.mcp_flag).show(ui);
         }
         false
@@ -154,6 +230,79 @@ impl CustomSettings<PrefPages> for PrefsCustom {
 
     fn nested_open(&self) -> bool {
         self.picker_open
+    }
+}
+
+/// Preferences › Type's note about the text engine (#17392): an info glyph and a sentence in the Text Engine group, with
+/// no control, so it takes no focus and writes nothing.
+fn type_engine_note(ui: &mut egui::Ui) {
+    Row::new().show(ui, |ui, _| {
+        Icon::new(IconSpec::svg(IconId::new("info"))).label(tl!("Text Engine")).show(ui);
+        Text::new(tl!(
+            "PhotoCraft sets every type layer with one text engine: it shapes complex scripts and mixes right-to-left with left-to-right text on the same line."
+        ))
+        .show(ui);
+    });
+}
+
+/// Let Agents Connect, over the Agents page's own rows: without the suite's `AI-MCP` flag nothing else lets agents in
+/// (Allow Agent Control can only refuse them). Off by default; OK or Apply starts or stops the agent link at once.
+#[cfg(not(target_arch = "wasm32"))]
+fn connect_agents_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, status: &craft::automation::agents::AgentLinkStatus) {
+    let on: bool = draft.get(CONNECT_AGENTS).unwrap_or(false);
+    let mut next = on;
+    Field::new(tl!("Let Agents Connect")).id_salt("connect-agents").layout(craft::ui::contract::FieldLayout::After).show(ui, |ui, _| {
+        Checkbox::new(Bind::bound(&mut next)).show(ui);
+    });
+    if next != on {
+        draft.set(CONNECT_AGENTS, &next);
+    }
+    help(ui, tl!("AI apps such as Claude can open, edit and save documents in this window. Only programs on this computer can connect."));
+    // The page draws its own status line only with the flag, so say here why the link is not up (Allow Agent Control
+    // off, a busy Control Port, an unwritable token file) or where it listens. Nothing while the box is unticked, or
+    // ticked but not applied yet. With the launch options (`--control`) the box does not decide, ticked or not.
+    if next || status.launch_flags {
+        let env = Env::of(ui);
+        let words = env.words::<craft::automation::ui::agents::AgentsWords>();
+        let app = env.view().host().map_or("", |host| host.app().name);
+        if status.launch_flags {
+            Text::new(words.managed.clone()).shade(Shade::Muted).show(ui);
+        } else if let Some(problem) = &status.problem {
+            Notice::new(Tone::Bad, Label::from(words.problem(problem, app))).layout(NoticeLayout::Inline).show(ui);
+        } else if let Some(port) = status.port {
+            Text::new(words.listening.fill(&[("port", &port.to_string())])).show(ui);
+        }
+    }
+}
+
+/// Enable quiet mode (#17390): off by default, no description line. Turning it on or off changes only its own key:
+/// Rich Tooltips keeps its saved value in the draft, so it comes back as it was ([`rich_tooltips_row`]). The row
+/// under it changes state away from the focus, so the change is announced.
+fn quiet_mode_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let was = draft.get(QUIET_MODE).unwrap_or(false);
+    let mut on = was;
+    Checkbox::new(Bind::bound(&mut on)).label(tl!("Enable quiet mode")).show(ui);
+    if on != was {
+        draft.set(QUIET_MODE, &on);
+        let note = if on { tl!("Rich Tooltips is off while quiet mode is on.") } else { tl!("Rich Tooltips is back to its own setting.") };
+        craft::ui::runtime::access::announce(ui.ctx(), note, craft::ui::runtime::access::Politeness::Polite);
+    }
+}
+
+/// Rich Tooltips (#17389), indented under Enable quiet mode: on by default, with its description line. While quiet
+/// mode is on it reads unchecked and greyed, and its saved value stays in the draft untouched.
+fn rich_tooltips_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let quiet = draft.get(QUIET_MODE).unwrap_or(false);
+    let saved = draft.get(RICH_TOOLTIPS).unwrap_or(true);
+    let mut on = saved && !quiet;
+    Row::new().indent(1).show(ui, |ui, _| {
+        Stack::new().show(ui, |ui, _| {
+            Checkbox::new(Bind::bound(&mut on)).label(tl!("Rich Tooltips")).enabled(!quiet).show(ui);
+            help(ui, tl!("Hovering a tool in the toolbar shows a card with its name, its shortcut and what it does."));
+        });
+    });
+    if !quiet && on != saved {
+        draft.set(RICH_TOOLTIPS, &on);
     }
 }
 
@@ -188,12 +337,36 @@ fn help(ui: &mut egui::Ui, text: &str) {
 
 /// A select over `(id, label)` options; the id picked this pass.
 fn choose(ui: &mut egui::Ui, label: &str, salt: &'static str, current: String, options: &[(String, String)]) -> Option<String> {
+    choose_with_tip(ui, label, salt, current, options, None)
+}
+
+/// [`choose`] with `tip` as the select's hover text.
+fn choose_with_tip(ui: &mut egui::Ui, label: &str, salt: &'static str, current: String, options: &[(String, String)], tip: Option<&str>) -> Option<String> {
     let entries: Vec<Entry<String>> = options.iter().map(|(id, name)| Entry::new(id.clone(), name.clone())).collect();
     let mut picked = None;
     Field::new(label.to_string()).id_salt(salt).show(ui, |ui, _| {
-        picked = Select::new(label.to_string(), Bind::given(current.clone()), &entries).id_salt(salt).show(ui).value().cloned();
+        let select = Select::new(label.to_string(), Bind::given(current.clone()), &entries).id_salt(salt);
+        let select = match tip {
+            Some(tip) => select.tooltip(tip.to_string()),
+            None => select,
+        };
+        picked = select.show(ui).value().cloned();
     });
     picked
+}
+
+/// Export › Quick Export Location as the reference application's two radio buttons (#13783). The stored values stay
+/// `ask` and `sameFolder`.
+fn export_location_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let mut v: String = draft.get(super::fields::EXPORT_LOCATION).unwrap_or_else(|| "ask".to_string());
+    let before = v.clone();
+    ui.vertical(|ui| {
+        ui.radio_value(&mut v, "ask".to_string(), tl!("Ask where to export each time"));
+        ui.radio_value(&mut v, "sameFolder".to_string(), tl!("Export files to an assets folder next to the current document"));
+    });
+    if v != before {
+        draft.set(super::fields::EXPORT_LOCATION, &v);
+    }
 }
 
 /// The reference offers embedded DNG XMP, sidecars, or ignoring sidecars. Embedded DNG writing
@@ -272,6 +445,120 @@ pub(super) fn range_alert_id() -> egui::Id {
     egui::Id::unique("photocraft.preferences.range-alert")
 }
 
+/// Timing Sensitivity edits only the draft. The slider and the number share the same whole millisecond range.
+fn spring_timing_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let (lo, hi) = prefs::Tools::SPRING_LOADED_TIMING_MS.into_inner();
+    let range = f64::from(lo)..=f64::from(hi);
+    let current = draft.get(SPRING_TIMING).unwrap_or_else(|| prefs::Tools::default().spring_loaded_timing_ms);
+    let label = tl!("Timing Sensitivity");
+    Field::new(label).show(ui, |ui, _| {
+        Row::new().show(ui, |ui, _| {
+            let shown = NumberField::new(label, Bind::given(Some(f64::from(current))))
+                .range(range.clone())
+                .step(1.0)
+                .max_decimals(0)
+                .whole_only(true)
+                .snap_typed(true)
+                .popup_slider(range.clone())
+                .show(ui);
+            Text::new(tl!("milliseconds")).show(ui);
+            if let Some(alert) = &shown.out_of_range {
+                let env = Env::of(ui);
+                let (low, high) = (env.units().number(f64::from(lo), 0..=0), env.units().number(f64::from(hi), 0..=0));
+                let message = env.words::<TextWords>().range_integer.fill(&[("low", low.as_str()), ("high", high.as_str())]);
+                ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: tl!("Preferences").into(), message, ..Default::default() }));
+                // Whole-number fields round typed fractions. Timing Sensitivity keeps the previous value instead.
+                if alert.typed.fract() != 0.0 {
+                    return;
+                }
+            }
+            if let Some(next) = shown.edit.events.landed().copied().flatten() {
+                draft.set(SPRING_TIMING, &(next.round() as u32));
+            }
+        });
+    });
+}
+
+/// Keeps only ASCII digits (and a leading minus sign so negative entries trigger the range alert
+/// instead of silently turning positive). Entries with no digits return `None` so the field
+/// restores its previous value without an alert.
+fn parse_gamut_opacity(text: &str) -> Option<f64> {
+    let trimmed = text.trim();
+    let negative = trimmed.starts_with(['-', '\u{2212}']);
+    let digits: String = trimmed.chars().filter(char::is_ascii_digit).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let signed = if negative { format!("-{digits}") } else { digits };
+    match signed.parse::<f64>() {
+        Ok(value) if value.is_finite() => Some(value),
+        // Digit strings too long for f64 are still out-of-range numbers, not non-numeric text.
+        Ok(_) => Some(if negative { -1.0 } else { f64::from(u32::MAX) }),
+        Err(_) => None,
+    }
+}
+
+/// Transparency & Gamut › Gamut warning opacity: a `1..=100` integer with a popup slider and a
+/// modal Preferences range alert when a typed entry falls outside `1..=100`.
+fn gamut_warning_opacity_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let Some((lo, hi)) = prefs::range(GAMUT_OPACITY) else { return };
+    let stored: u32 = draft.get(GAMUT_OPACITY).unwrap_or_else(|| prefs::TransparencyAndGamut::default().gamut_warning_opacity);
+    let env = Env::of(ui);
+    let codec = NumberCodec::new(env.units().reader(None), 0).parse_with(parse_gamut_opacity);
+    let label = Word::keyed("setting.transparencyAndGamut.gamutWarningOpacity", "Gamut warning opacity");
+    let shown =
+        NumberField::new(label, Bind::given(Some(f64::from(stored)))).range(lo..=hi).step(1.0).codec(codec).whole_only(true).popup_slider(lo..=hi).show(ui);
+    if let Some(next) = shown.edit.events.landed().copied().flatten() {
+        let next = next.round().clamp(lo, hi) as u32;
+        if next != stored {
+            draft.set(GAMUT_OPACITY, &next);
+        }
+    }
+    if shown.out_of_range.is_some() {
+        let (low, high) = (env.units().number_ungrouped(lo, 0..=0), env.units().number_ungrouped(hi, 0..=0));
+        let message = env.words::<TextWords>().range_integer.fill(&[("low", low.as_str()), ("high", high.as_str())]);
+        let title = env.words::<PreferencesWords>().title.as_str().to_owned().into();
+        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title, message, ..Default::default() }));
+    }
+}
+
+/// Leave the reference application's "Preferences" alert for a whole number typed past `lo` … `hi` (#25960): "An
+/// integer between `lo` and `hi` is required. Closest value inserted.", with the error icon and one OK. A fraction
+/// whose whole part is in the range (2.5 for Cache Levels) raises none: it was not measured, and the field rounds it
+/// as before.
+fn whole_range_alert(ui: &egui::Ui, typed: f64, lo: f64, hi: f64) {
+    if (lo..=hi).contains(&typed.trunc()) {
+        return;
+    }
+    let env = Env::of(ui);
+    let (low, high) = (env.units().number_ungrouped(lo, 0..=0), env.units().number_ungrouped(hi, 0..=0));
+    let message = env.words::<TextWords>().range_integer.fill(&[("low", low.as_str()), ("high", high.as_str())]);
+    let title = env.words::<PreferencesWords>().title.as_str().to_owned().into();
+    ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title, message, error_icon: true }));
+}
+
+/// Performance › History States and Cache Levels: whole numbers within their saved range. A value typed past it keeps
+/// the closest end and leaves [`whole_range_alert`]'s message, as the reference application does (#25960).
+fn performance_count_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str) {
+    let Some((lo, hi)) = prefs::range(key) else { return };
+    let defaults = prefs::Performance::default();
+    let (label, fallback) = match key {
+        HISTORY_STATES => (Word::keyed("setting.performance.historyStates", "History states"), defaults.history_states),
+        _ => (Word::keyed("setting.performance.cacheLevels", "Cache levels"), defaults.cache_levels),
+    };
+    let stored: u32 = draft.get(key).unwrap_or(fallback);
+    let codec = NumberCodec::new(Env::of(ui).units().reader(None), 0);
+    let shown = NumberField::new(label, Bind::given(Some(f64::from(stored)))).range(lo..=hi).step(1.0).codec(codec).whole_only(true).show(ui);
+    if let Some(next) = shown.edit.events.landed().copied().flatten()
+        && next as u32 != stored
+    {
+        draft.set(key, &(next.clamp(lo, hi).round() as u32));
+    }
+    if let Some(alert) = &shown.out_of_range {
+        whole_range_alert(ui, alert.typed, lo, hi);
+    }
+}
+
 fn recent_fonts_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let Some((lo, hi)) = prefs::range(RECENT_FONTS) else { return };
     let stored: u32 = draft.get(RECENT_FONTS).unwrap_or_else(|| prefs::TypePrefs::default().recent_fonts);
@@ -282,8 +569,14 @@ fn recent_fonts_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         // This field drops grouping periods even when they precede fewer than three digits.
         codec = codec.parse_with(move |text| reader.read(&text.replace('.', ""), Some(f64::from(stored))).ok());
     }
-    let label = Word::keyed("setting.type.recentFonts", "Recent fonts");
-    let shown = NumberField::new(label, Bind::given(Some(f64::from(stored)))).range(lo..=hi).step(1.0).codec(codec).whole_only(true).show(ui);
+    let label = Word::keyed("setting.type.recentFonts", "Number of Recent Fonts to Display");
+    let shown = NumberField::new(label, Bind::given(Some(f64::from(stored))))
+        .range(lo..=hi)
+        .step(1.0)
+        .codec(codec)
+        .whole_only(true)
+        .tooltip(tl!("How many of the fonts you used last the font menu lists at its top."))
+        .show(ui);
     if let Some(next) = shown.edit.events.landed().copied().flatten()
         && next as u32 != stored
     {
@@ -309,16 +602,25 @@ fn raw_resolution_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     // The reader's expressions and relative input stay; only the comma goes before it reads.
     let reader = env.units().reader(None);
     let codec = NumberCodec::new(reader.clone(), 0).parse_with(move |text| reader.read(&text.replace(',', ""), Some(start)).ok());
-    let shown = NumberField::new(tl!("Resolution"), Bind::given(Some(start))).range(lo..=hi).step(1.0).codec(codec).show(ui);
-    if let Some(next) = shown.edit.events.landed().cloned().flatten() {
-        draft.set(RAW_RESOLUTION, &(next.round().clamp(lo, hi) as u32));
-    }
-    if shown.out_of_range.is_some() {
-        // The sentence of a value with a unit: the reference words this field's alert with "A value".
-        let (low, high) = (env.units().number(lo, 0..=0), env.units().number(hi, 0..=0));
-        let message = env.words::<TextWords>().range_value.fill(&[("low", low.as_str()), ("high", high.as_str())]);
-        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: "PhotoCraft".into(), message, ..Default::default() }));
-    }
+    let unit = draft.get::<prefs::RawResolutionUnit>(RAW_RESOLUTION_UNIT).unwrap_or_default();
+    let units =
+        [Entry::new(prefs::RawResolutionUnit::PixelsPerInch, tl!("pixels/inch")), Entry::new(prefs::RawResolutionUnit::PixelsPerCentimeter, tl!("pixels/cm"))];
+    Row::new().show(ui, |ui, _| {
+        let shown = NumberField::new(tl!("Resolution"), Bind::given(Some(start))).range(lo..=hi).step(1.0).codec(codec.clone()).show(ui);
+        if let Some(next) = shown.edit.events.landed().cloned().flatten() {
+            draft.set(RAW_RESOLUTION, &(next.round().clamp(lo, hi) as u32));
+        }
+        if shown.out_of_range.is_some() {
+            // The sentence of a value with a unit: the reference words this field's alert with "A value".
+            let (low, high) = (env.units().number(lo, 0..=0), env.units().number(hi, 0..=0));
+            let message = env.words::<TextWords>().range_value.fill(&[("low", low.as_str()), ("high", high.as_str())]);
+            ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: "PhotoCraft".into(), message, ..Default::default() }));
+        }
+        let picked = Select::new(tl!("Resolution Unit"), Bind::given(unit), &units).sizing(Sizing::Content).show(ui);
+        if let Some(next) = picked.events.committed() {
+            draft.set(RAW_RESOLUTION_UNIT, next);
+        }
+    });
 }
 
 /// None is the saved off state. Show Screen as the disabled choice and start there when turned on.
@@ -406,7 +708,7 @@ fn grid_decimals(unit: prefs::Unit) -> usize {
 fn gridline_every_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let grid: prefs::GuidesGridAndSlices = draft.get("guidesGridAndSlices").unwrap_or_default();
     let range = prefs::gridline_range(grid.grid_unit);
-    if let Some(value) = grid_number(ui, tl!("Gridline every"), grid.gridline_every, range, grid_decimals(grid.grid_unit)) {
+    if let Some(value) = grid_number(ui, tl!("Gridline Every"), grid.gridline_every, range, grid_decimals(grid.grid_unit)) {
         draft.set(GRIDLINE_EVERY, &value);
     }
 }
@@ -437,7 +739,27 @@ fn grid_subdivisions_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     }
 }
 
-fn grid_number(ui: &mut egui::Ui, label: &str, value: f64, (lo, hi): (f64, f64), decimals: usize) -> Option<f64> {
+fn units_rulers_number_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str, label: &str, default: f64) {
+    let Some(range) = prefs::range(key) else { return };
+    let stored = draft.get(key).unwrap_or(default);
+    if let Some(value) = ranged_number(ui, label, stored, range, 3, 0..=3) {
+        let value = if value == 0.0 { 0.0 } else { value };
+        draft.set(key, &value);
+    }
+}
+
+fn grid_number(ui: &mut egui::Ui, label: &str, value: f64, range: (f64, f64), decimals: usize) -> Option<f64> {
+    ranged_number(ui, label, value, range, decimals, decimals..=decimals)
+}
+
+fn ranged_number(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: f64,
+    (lo, hi): (f64, f64),
+    decimals: usize,
+    alert_decimals: std::ops::RangeInclusive<usize>,
+) -> Option<f64> {
     let env = Env::of(ui);
     let units = env.units();
     let integer = decimals == 0;
@@ -450,12 +772,238 @@ fn grid_number(ui: &mut egui::Ui, label: &str, value: f64, (lo, hi): (f64, f64),
     if shown.out_of_range.is_some() {
         let text = env.words::<TextWords>();
         let template = if integer { &text.range_integer } else { &text.range_number };
-        let low = units.number_ungrouped(lo, decimals..=decimals);
-        let high = units.number_ungrouped(hi, decimals..=decimals);
+        let low = units.number_ungrouped(lo, alert_decimals.clone());
+        let high = units.number_ungrouped(hi, alert_decimals);
         let message = template.fill(&[("low", &low), ("high", &high)]);
         ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: tl!("Preferences").into(), message, ..Default::default() }));
     }
     shown.edit.events.landed().cloned().flatten()
+}
+
+/// The colours the two Hover layer bounds dropdowns list. `artboard_guides` keeps its own copy
+/// private and adds Custom…, which Panel Color must not offer, so the list lives here too.
+const HOVER_COLORS: [(&str, &str); 9] = [
+    ("Light Blue", "#4a84ff"),
+    ("Light Red", "#ff4a4a"),
+    ("Green", "#4aff4a"),
+    ("Medium Blue", "#4a4aff"),
+    ("Yellow", "#ffff4a"),
+    ("Magenta", "#ff4aff"),
+    ("Cyan", "#4affff"),
+    ("Light Gray", "#e6e6e6"),
+    ("Black", "#000000"),
+];
+
+/// Hover layer bounds › width: the five values the reference's combo lists.
+pub(crate) const HOVER_WIDTH_PRESETS: [f64; 5] = [0.5, 0.75, 1.0, 2.0, 3.0];
+
+/// The colour choices of both Hover layer bounds dropdowns.
+pub(crate) fn hover_color_entries(with_custom: bool) -> Vec<Entry<Option<&'static str>>> {
+    let mut entries = Vec::new();
+    if with_custom {
+        entries.push(Entry::new(None, tl!("Custom…")));
+        entries.push(Entry::separator());
+    }
+    entries.extend(HOVER_COLORS.iter().map(|(label, hex)| Entry::new(Some(*hex), tl!(label))));
+    entries
+}
+
+/// Hover layer bounds › Line Color: the colour dropdown with Custom… and the current swatch.
+fn hover_line_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Option<ColorRequest>>) {
+    let hex: String = draft.get(HOVER_LINE).unwrap_or_default();
+    let rgb = prefs::parse_hex(&hex);
+    let selected = HOVER_COLORS.iter().find(|(_, color)| prefs::parse_hex(color) == rgb).map(|(_, color)| *color);
+    Row::new().show(ui, |ui, _| {
+        let choice = Select::new(tl!("Line Color"), Bind::given(selected), &hover_color_entries(true)).id_salt(HOVER_LINE).show(ui).events.committed().cloned();
+        if let Some(Some(color)) = choice {
+            draft.set(HOVER_LINE, &color);
+        }
+        if let Some([r, g, b]) = rgb {
+            let swatch = Swatch::new(tl!("Line Color"), craft::theme::Srgba::from(craft::theme::Rgba::rgb(r, g, b))).picker(HOVER_LINE).show(ui);
+            // Custom… opens the picker at the current Line Color, as the swatch does.
+            let request = swatch
+                .pick_color
+                .or_else(|| (choice == Some(None)).then(|| ColorRequest::new(HOVER_LINE, craft::theme::Srgba::from(craft::theme::Rgba::rgb(r, g, b)))));
+            if let Some(request) = request {
+                *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request);
+            }
+        }
+    });
+}
+
+/// The Canvas Color dropdown's colour entries, in order (#25946).
+const CANVAS_COLORS: [(&str, &str); 6] =
+    [("default", "Default"), ("black", "Black"), ("darkGray", "Dark Gray"), ("mediumGray", "Medium Gray"), ("lightGray", "Light Gray"), ("custom", "Custom")];
+
+/// Interface › Canvas Color (#25946): the colour entries, a separator and Select Custom Color…, which opens the
+/// window's Color Picker at the remembered custom colour. Its OK sets Custom with the picked colour (`dialogs::take`);
+/// Custom applies the remembered colour without opening the picker.
+fn canvas_color_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Option<ColorRequest>>) {
+    let current: String = draft.get(CANVAS_COLOR).unwrap_or_default();
+    let selected = CANVAS_COLORS.iter().find(|(value, _)| *value == current).map(|(value, _)| *value);
+    let mut entries: Vec<Entry<Option<&'static str>>> = CANVAS_COLORS.iter().map(|(value, label)| Entry::new(Some(*value), tl!(label))).collect();
+    entries.push(Entry::separator());
+    entries.push(Entry::new(None, tl!("Select Custom Color…")));
+    Row::new().show(ui, |ui, _| {
+        match Select::new(tl!("Canvas Color"), Bind::given(selected), &entries).id_salt(CANVAS_COLOR).show(ui).events.committed().cloned() {
+            Some(Some(value)) => draft.set(CANVAS_COLOR, &value),
+            Some(None) => {
+                let hex: String = draft.get(CANVAS_CUSTOM).unwrap_or_default();
+                let [r, g, b] = prefs::parse_hex(&hex).unwrap_or([0x60, 0x90, 0xc0]);
+                let request = ColorRequest::new(CANVAS_CUSTOM, craft::theme::Srgba::from(craft::theme::Rgba::rgb(r, g, b))).title(tl!("Custom Canvas Color"));
+                *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request);
+            }
+            None => {}
+        }
+    });
+}
+
+/// Hover layer bounds › Panel Color: the colour dropdown without Custom… and without a swatch.
+fn hover_panel_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let hex: String = draft.get(HOVER_PANEL).unwrap_or_default();
+    let rgb = prefs::parse_hex(&hex);
+    let selected = HOVER_COLORS.iter().find(|(_, color)| prefs::parse_hex(color) == rgb).map(|(_, color)| *color);
+    let entries = hover_color_entries(false);
+    let choice = Select::new(tl!("Panel Color"), Bind::given(selected), &entries).id_salt(HOVER_PANEL).show(ui).events.committed().cloned();
+    if let Some(Some(color)) = choice {
+        draft.set(HOVER_PANEL, &color);
+    }
+}
+
+/// Grid Colors entries in the reference order (#25986); `None` marks the two separators.
+fn grid_color_entries() -> Vec<Entry<prefs::CheckerColors>> {
+    use prefs::CheckerColors as C;
+    [
+        Some((C::Custom, tl!("Custom…"))),
+        None,
+        Some((C::Light, tl!("Light"))),
+        Some((C::Medium, tl!("Medium"))),
+        Some((C::Dark, tl!("Dark"))),
+        None,
+        Some((C::Red, tl!("Red"))),
+        Some((C::Orange, tl!("Orange"))),
+        Some((C::Green, tl!("Green"))),
+        Some((C::Blue, tl!("Blue"))),
+        Some((C::Purple, tl!("Purple"))),
+    ]
+    .into_iter()
+    .map(|entry| entry.map_or_else(Entry::separator, |(value, label)| Entry::new(value, label)))
+    .collect()
+}
+
+/// Transparency & Gamut › Grid Colors (#25986): Custom…, a separator, Light / Medium / Dark, a
+/// separator, and the five colour presets, each with a small checker icon in its two colours.
+fn grid_colors_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let current: prefs::CheckerColors = draft.get(GRID_COLORS).unwrap_or_default();
+    let defaults = prefs::TransparencyAndGamut::default();
+    let custom_light: String = draft.get(GRID_CUSTOM_LIGHT).unwrap_or(defaults.custom_light);
+    let custom_dark: String = draft.get(GRID_CUSTOM_DARK).unwrap_or(defaults.custom_dark);
+    let custom = prefs::TransparencyAndGamut { grid_colors: prefs::CheckerColors::Custom, custom_light, custom_dark, ..Default::default() }.colors();
+    let entries = grid_color_entries();
+    let picked = Select::new(tl!("Grid colors"), Bind::given(current), &entries)
+        .id_salt(GRID_COLORS)
+        .picture(move |choice, cx, rect| {
+            let pair = if *choice == prefs::CheckerColors::Custom {
+                custom
+            } else {
+                prefs::TransparencyAndGamut { grid_colors: *choice, ..Default::default() }.colors()
+            };
+            paint_checker_icon(cx, rect, pair);
+        })
+        .show(ui)
+        .events
+        .committed()
+        .copied();
+    if let Some(picked) = picked
+        && picked != current
+    {
+        draft.set(GRID_COLORS, &picked);
+    }
+}
+
+/// Paints a small checkerboard icon in `[light, dark]` inside `rect`, framed with the theme's well.
+fn paint_checker_icon(cx: &craft::ui::primitives::ContentPainterCx<'_>, rect: egui::Rect, [light, dark]: [[u8; 3]; 2]) {
+    let inner = cx.plot_frame(rect);
+    if !inner.is_finite() || inner.width() <= 0.0 || inner.height() <= 0.0 {
+        return;
+    }
+    const CELLS: usize = 4;
+    let light = egui::Color32::from_rgb(light[0], light[1], light[2]);
+    let dark = egui::Color32::from_rgb(dark[0], dark[1], dark[2]);
+    let (w, h) = (inner.width() / CELLS as f32, inner.height() / CELLS as f32);
+    let mut shapes = Vec::with_capacity(CELLS * CELLS);
+    for row in 0..CELLS {
+        for col in 0..CELLS {
+            let x0 = inner.left() + col as f32 * w;
+            let y0 = inner.top() + row as f32 * h;
+            let x1 = if col + 1 == CELLS { inner.right() } else { x0 + w };
+            let y1 = if row + 1 == CELLS { inner.bottom() } else { y0 + h };
+            let color = if (row + col).is_multiple_of(2) { light } else { dark };
+            shapes.push(egui::Shape::rect_filled(egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1)), 0.0, color));
+        }
+    }
+    cx.data_shapes(shapes);
+}
+
+/// One width end as the reference words it in the alert: "0.5000 Pixels".
+fn hover_width_end(lang: crate::i18n::Lang, units: &craft::ui::runtime::env::Units, n: f64) -> String {
+    format!("{} {}", units.number_ungrouped(n, 4..=4), crate::i18n::tr(lang, &choice_label("pixels")))
+}
+
+/// Hover layer bounds › width: the editable combo of the five measured values, held to 0.5-3 px. A
+/// typed number outside the range lands on the closest end and says so; text that is no number
+/// keeps the stored value and says that too.
+fn hover_width_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, lang: crate::i18n::Lang) {
+    let (lo, hi) = prefs::HOVER_WIDTH_RANGE;
+    let stored: f64 = draft.get(HOVER_WIDTH).unwrap_or_else(|| prefs::GuidesGridAndSlices::default().hover_line_width);
+    let env = Env::of(ui);
+    let units = env.units();
+    let presets: Vec<Entry<craft::ui::text::NumberPick>> =
+        HOVER_WIDTH_PRESETS.iter().map(|n| Entry::new(craft::ui::text::NumberPick::Number(*n), format!("{n} px"))).collect();
+    // Enter over text that is no number stays the field's, which refuses it with the alert below (#20995); over a
+    // number it commits and goes on to OK, as in any field of the window.
+    let unparsed_id = egui::Id::unique("photocraft.prefs.hover_width_unparsed");
+    let holds_text = ui.data(|data| data.get_temp::<bool>(unparsed_id)).unwrap_or(false);
+    let mut field = NumberField::new(tl!("width"), Bind::given(Some(stored)))
+        .range(lo..=hi)
+        .step(0.25)
+        .presets(&presets)
+        .codec(NumberCodec::new(units.reader(None), 2))
+        .unit(tl!("px"))
+        .cancel_rejected_submit();
+    if holds_text {
+        field = field.submits();
+    }
+    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let shown = field.show(ui);
+    ui.data_mut(|data| data.insert_temp(unparsed_id, shown.edit.unparsed));
+    // That Enter lets the text go (`cancel_rejected_submit`): the field shows the stored value again.
+    let refused_enter = holds_text && enter && !shown.edit.unparsed && !shown.edit.text_lost_focus;
+    if let Some(next) = shown.edit.events.landed().cloned().flatten() {
+        draft.set(HOVER_WIDTH, &next.clamp(lo, hi));
+    }
+    let ends = || (hover_width_end(lang, &units, lo), hover_width_end(lang, &units, hi));
+    if shown.out_of_range.is_some() {
+        let (low, high) = ends();
+        let message = env.words::<TextWords>().range_value.fill(&[("low", &low), ("high", &high)]);
+        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: tl!("Preferences").into(), message, ..Default::default() }));
+    } else {
+        // Text that is no number ends with the field restoring the stored value, as the Angle field's
+        // alert does: the pass that leaves the field reports the end, not the pass that typed.
+        let id = shown.edit.response.id.with("hover_width_invalid_entry");
+        let was_unparsed = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
+        // A refused Enter has said so already: the focus loss its cancel brings says nothing more.
+        ui.data_mut(|data| data.insert_temp(id, shown.edit.unparsed && !shown.rejected));
+        // Enter on such text is refused (`rejected`): the field cancels the edit and shows the stored value again.
+        if (was_unparsed && shown.edit.text_lost_focus) || (shown.edit.unparsed && shown.edit.submitted) || shown.rejected || refused_enter {
+            let (low, high) = ends();
+            let message = crate::i18n::fmt(
+                tl!("Invalid numeric entry. A number between {low} and {high} is required. Restored last valid value."),
+                &[("low", &low), ("high", &high)],
+            );
+            ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: tl!("Preferences").into(), message, ..Default::default() }));
+        }
+    }
 }
 
 /// A checkbox enabling a 1–95 % field; off stores no value.
@@ -485,8 +1033,12 @@ impl PrefsCustom {
         let stored: u64 = draft.get(MEMORY_MB).unwrap_or(8192);
         let mut mb = Some(stored as f64);
         Text::new(tl!("Memory Usage").to_string()).role(TypeRole::BodyStrong).show(ui);
-        NumberField::new(tl!("Per-document RAM limit (MB)"), Bind::bound(&mut mb)).range(256.0..=1_048_576.0).unit(" MB").show(ui);
-        let mb = mb.unwrap_or(stored as f64).clamp(256.0, 1_048_576.0).round() as u64;
+        let (lo, hi) = prefs::range(MEMORY_MB).unwrap_or((256.0, 1_048_576.0));
+        let shown = NumberField::new(tl!("Per-document RAM limit (MB)"), Bind::bound(&mut mb)).range(lo..=hi).unit(" MB").show(ui);
+        if let Some(alert) = &shown.out_of_range {
+            whole_range_alert(ui, alert.typed, lo, hi);
+        }
+        let mb = mb.unwrap_or(stored as f64).clamp(lo, hi).round() as u64;
         if mb != stored {
             draft.set(MEMORY_MB, &mb);
         }
@@ -560,9 +1112,12 @@ impl PrefsCustom {
         }
     }
 
-    /// The Appearance page over the suite. Its selection goes into the draft's own keys, so OK and Apply commit it like
-    /// any row and Cancel drops it; `Framework::sync_theme` sends the saved keys to the suite.
+    /// The shared Appearance group over the suite. Its selection goes into the draft's own keys, so OK and Apply commit
+    /// it like any row and Cancel drops it; `Framework::sync_theme` sends the saved keys to the suite's choice, which
+    /// every Craft app follows. So Apply to stays at All Apps, and what PhotoCraft can't do yet (a choice of its own,
+    /// Contrast and Motion, importing or removing a theme file) leaves the draft alone and says so under the group.
     fn appearance_row(&self, ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+        let Some(view) = &self.suite else { return };
         let theme = |key: &str| draft.get::<String>(key).and_then(|s| ThemeId::parse(&s).ok());
         let mode = match draft.get::<String>(APPEARANCE_MODE).as_deref() {
             Some("light") => ModeChoice::Light,
@@ -573,48 +1128,105 @@ impl PrefsCustom {
             Some("comfortable") => Size::Comfortable,
             _ => Size::Compact,
         };
-        let shown =
-            SelectionChange { mode: Some(mode), theme_light: theme(LIGHT_THEME), theme_dark: theme(DARK_THEME), size: Some(size), ..Default::default() };
-        let mut change = shown.clone();
-        let favorites: Vec<ThemeId> = draft.get::<Vec<String>>(FAVORITE_THEMES).unwrap_or_default().iter().filter_map(|s| ThemeId::parse(s).ok()).collect();
-        // Unknown OS answer previews light, which is what Auto resolves to then.
-        let system_dark = system_appearance(ui.ctx()).appearance.mode == Some(craft::theme::Mode::Dark);
-        let out = AppearancePage::new(&self.suite, Bind::bound(&mut change)).favorites(&favorites).text_size(false).system_dark(system_dark).show(ui);
-        if change != shown {
-            if change.mode != shown.mode {
-                let name = match change.mode {
-                    Some(ModeChoice::Light) => "light",
-                    Some(ModeChoice::Dark) => "dark",
-                    _ => "auto",
-                };
-                draft.set(APPEARANCE_MODE, &name);
-            }
-            if change.theme_light != shown.theme_light
-                && let Some(id) = &change.theme_light
-            {
-                draft.set(LIGHT_THEME, &id.as_str());
-            }
-            if change.theme_dark != shown.theme_dark
-                && let Some(id) = &change.theme_dark
-            {
-                draft.set(DARK_THEME, &id.as_str());
-            }
-            if change.size != shown.size
-                && let Some(size) = change.size
-            {
-                draft.set(DENSITY, &if size == Size::Comfortable { "comfortable" } else { "compact" });
-            }
+        let text_size = match draft.get::<String>(UI_FONT_SIZE).as_deref() {
+            Some("tiny") => TextSize::Tiny,
+            Some("medium") => TextSize::Medium,
+            Some("large") => TextSize::Large,
+            _ => TextSize::Small,
+        };
+        let shown = SelectionChange {
+            mode: Some(mode),
+            theme_light: theme(LIGHT_THEME),
+            theme_dark: theme(DARK_THEME),
+            size: Some(size),
+            text_size: Some(text_size),
+            ..Default::default()
+        };
+        let mut edit = AppearanceDraft { target: Target::AllApps, same_as_all_apps: false, change: shown.clone() };
+        // The stars show PhotoCraft's favourites: the draft's.
+        let favorites: BTreeSet<ThemeId> =
+            draft.get::<Vec<String>>(FAVORITE_THEMES).unwrap_or_default().iter().filter_map(|s| ThemeId::parse(s).ok()).collect();
+        let starred;
+        let view = if view.snapshot.accepted.favorites == favorites {
+            view
+        } else {
+            let mut snapshot = (*view.snapshot).clone();
+            snapshot.accepted.favorites = favorites;
+            starred = SuiteView { snapshot: Arc::new(snapshot), ..view.clone() };
+            &starred
+        };
+        // UI Font Size is a Presentation row, as in the reference application, so the group leaves its own out (#26502).
+        let out = AppearanceGroup::new(view, Bind::bound(&mut edit)).text_size(false).show(ui);
+        let mut note = (edit.target != Target::AllApps || edit.same_as_all_apps).then_some(AppearanceNote::OwnChoice);
+        let change = edit.change;
+        if change.mode != shown.mode {
+            let name = match change.mode {
+                Some(ModeChoice::Light) => "light",
+                Some(ModeChoice::Dark) => "dark",
+                _ => "auto",
+            };
+            draft.set(APPEARANCE_MODE, &name);
         }
-        if let Some(id) = out.favorite_toggled {
-            let mut saved: Vec<String> = draft.get(FAVORITE_THEMES).unwrap_or_default();
-            if let Some(at) = saved.iter().position(|f| f == id.as_str()) {
-                saved.remove(at);
-            } else {
-                saved.push(id.as_str().to_owned());
+        if change.theme_light != shown.theme_light
+            && let Some(id) = &change.theme_light
+        {
+            draft.set(LIGHT_THEME, &id.as_str());
+        }
+        if change.theme_dark != shown.theme_dark
+            && let Some(id) = &change.theme_dark
+        {
+            draft.set(DARK_THEME, &id.as_str());
+        }
+        if change.size != shown.size
+            && let Some(size) = change.size
+        {
+            draft.set(DENSITY, &if size == Size::Comfortable { "comfortable" } else { "compact" });
+        }
+        if change.contrast.is_some() || change.motion.is_some() {
+            note = Some(AppearanceNote::ContrastMotion);
+        }
+        match out.action {
+            Some(AppearanceAction::Favorite(id, on)) => {
+                let mut saved: Vec<String> = draft.get(FAVORITE_THEMES).unwrap_or_default();
+                saved.retain(|f| f != id.as_str());
+                if on {
+                    saved.push(id.as_str().to_owned());
+                }
+                draft.set(FAVORITE_THEMES, &saved);
             }
-            draft.set(FAVORITE_THEMES, &saved);
+            Some(AppearanceAction::Import) => note = Some(AppearanceNote::Import),
+            Some(AppearanceAction::Remove(_)) => note = Some(AppearanceNote::Remove),
+            None => {}
+        }
+        let note_id = egui::Id::unique("photocraft.appearance.note");
+        if let Some(note) = note {
+            ui.data_mut(|data| data.insert_temp(note_id, note));
+        } else if out.changed {
+            ui.data_mut(|data| data.remove::<AppearanceNote>(note_id));
+        }
+        if let Some(note) = ui.data(|data| data.get_temp::<AppearanceNote>(note_id)) {
+            let text = match note {
+                AppearanceNote::OwnChoice => tl!("PhotoCraft can't keep an appearance of its own yet: these settings apply to all Craft apps."),
+                AppearanceNote::ContrastMotion => tl!("PhotoCraft doesn't follow Contrast and Motion yet."),
+                AppearanceNote::Import => tl!("PhotoCraft can't import theme files yet."),
+                AppearanceNote::Remove => tl!("PhotoCraft can't remove theme files yet."),
+            };
+            Notice::new(Tone::Warn, Label::from(text.to_string())).layout(NoticeLayout::Inline).show(ui);
         }
     }
+}
+
+/// What the Appearance group asked for that PhotoCraft can't do yet, said under the group until the next change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AppearanceNote {
+    /// Apply to: PhotoCraft, or Use the Same as All Apps.
+    OwnChoice,
+    /// A Contrast or Motion pick.
+    ContrastMotion,
+    /// Import Theme….
+    Import,
+    /// Remove… on an installed theme.
+    Remove,
 }
 
 /// One user-facing choice; legacy flags remain compatible with older settings.
@@ -642,6 +1254,11 @@ fn rendering_mode_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     help(ui, tl!("Applies at next launch."));
 }
 
+/// An enabled disk may be unticked only while another entry stays enabled, so spilling is not switched off by accident.
+fn scratch_disk_may_untick(disks: &[Value]) -> bool {
+    disks.iter().filter(|d| d.get("enabled").and_then(Value::as_bool).unwrap_or(false)).count() > 1
+}
+
 /// Per disk a checkbox and a path, an Add disk button, and the warning when the scratch directory reports no free space.
 fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let disks: Vec<Value> = draft.get(SCRATCH_DISKS).unwrap_or_default();
@@ -652,7 +1269,7 @@ fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         Row::new().show(ui, |ui, _| {
             let mut next = on;
             Checkbox::new(Bind::bound(&mut next)).label(tl!("Enabled")).id_salt(("disk-enabled", i)).show(ui);
-            if next != on {
+            if next != on && (next || scratch_disk_may_untick(&disks)) {
                 draft.set(&format!("{SCRATCH_DISKS}[{i}].enabled"), &next);
             }
             // The system's temporary folder is named, not browsed for.
@@ -699,28 +1316,18 @@ fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
 /// The pen's pressure response.
 fn pressure_curve_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let mut points: Vec<[f32; 2]> = draft.get("tools.pressureCurve").unwrap_or_default();
-    let events = crate::pressure_curve_ui::editor(ui, tl!("Pressure Curve"), &mut points);
+    let tips = crate::pressure_curve_ui::CurveTips {
+        graph: tl!("How hard you press the pen maps to how strongly the brush paints. Drag the points to reshape the curve."),
+        presets: [
+            tl!("Brush strength follows pen pressure evenly."),
+            tl!("A light touch already paints strongly."),
+            tl!("It takes a firm press to paint at full strength."),
+        ],
+    };
+    let events = crate::pressure_curve_ui::editor_with_tips(ui, tl!("Pressure Curve"), &mut points, Some(&tips));
     if let Some(next) = events.value() {
         draft.set("tools.pressureCurve", next);
     }
-}
-
-/// The tablet input choice, with the WinTab note; Windows only.
-fn tablet_input_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
-    if !cfg!(target_os = "windows") {
-        return;
-    }
-    let current: String = draft.get("tools.tabletInput").unwrap_or_default();
-    if let Some(next) = choose(ui, tl!("Tablet Input"), "tablet-input", current, &choices_of("tools.tabletInput")) {
-        draft.set("tools.tabletInput", &next);
-    }
-    help(
-        ui,
-        tl!(
-            "WinTab reads pressure, tilt, rotation and the eraser end from the tablet driver. Turn off Windows Ink in your tablet's software utility (for example Wacom Center) before using it."
-        ),
-    );
-    help(ui, tl!("Applies at next launch."));
 }
 
 const CURSOR_PAINTING: &str = "cursors.painting";
@@ -732,6 +1339,45 @@ const CURSOR_OTHER: &str = "cursors.other";
 const CURSOR_COLOR: &str = "cursors.brushPreviewColor";
 const CURSOR_LEASH: &str = "cursors.showBrushLeashWhileSmoothing";
 const CURSOR_LEASH_COLOR: &str = "cursors.brushLeashColor";
+
+/// The labels and help text [`cursors_rows`] draws. Cursors is a custom page, so the framework builds no rows for it
+/// and Search finds it only through these words (and its title). Keep them in step with the rows; they are looked up
+/// by their English text, as `tl!` does, so a translated query finds the page too.
+pub(super) const CURSORS_SEARCH_WORDS: &[Word] = &[
+    Word::plain("Painting Cursors"),
+    Word::plain("Painting Cursor"),
+    Word::plain("Standard"),
+    Word::plain("Precise"),
+    Word::plain("Normal Brush Tip"),
+    Word::plain("Full Size Brush Tip"),
+    Word::plain("Painting tools show their tool icon as the pointer."),
+    Word::plain("Painting tools show a crosshair as the pointer."),
+    Word::plain("The brush outline marks where the brush paints at half strength."),
+    Word::plain("The brush outline marks the whole area the brush covers."),
+    Word::plain("Brush Tip Outline"),
+    Word::plain("Thin"),
+    Word::plain("Normal"),
+    Word::plain("Bold"),
+    Word::plain("Extra Bold"),
+    Word::plain("How thick the brush outline is drawn on the canvas."),
+    Word::plain("Show Crosshair in Brush Tip"),
+    Word::plain("Draws a crosshair at the center of the brush outline."),
+    Word::plain("Show Only Crosshair While Painting"),
+    Word::plain("Shows just a crosshair during a stroke, which keeps large brushes responsive."),
+    Word::plain("No Cursor While Painting"),
+    Word::plain("Hides the cursor during a stroke, which keeps large brushes responsive."),
+    Word::plain("Show Brush Leash While Smoothing"),
+    Word::plain("While smoothing makes the stroke trail behind the pointer, a line joins the stroke to the pointer."),
+    Word::plain("Brush Leash Color"),
+    Word::plain("The color of the line that joins a smoothed stroke to the pointer."),
+    Word::plain("Other Cursors"),
+    Word::plain("Other Cursor"),
+    Word::plain("Other tools show their tool icon as the pointer."),
+    Word::plain("Other tools show a crosshair as the pointer."),
+    Word::plain("Brush Preview"),
+    Word::plain("Brush Preview Color"),
+    Word::plain("The color of the preview shown while you edit a brush."),
+];
 
 /// Draws only settings already implemented by the engine. Disabled/forced checks are presentation,
 /// never writes to the stored crosshair preference when Standard or Precise is selected.
@@ -872,16 +1518,17 @@ fn brush_tip_outline_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     }
 }
 
-// These previews read only the radio choice and (for rings) the stored centre-mark choice.
+// These previews read the radio choice and (for rings) the draft centre mark and outline weight.
 // Painting-time cursor suppression and leash settings do not describe a preset preview.
 fn painting_preview(draft: &SettingsDraft) -> PaintedCursor {
     let painting: String = draft.get(CURSOR_PAINTING).unwrap_or_else(|| "normalTip".into());
     let centre: bool = draft.get(CURSOR_CROSSHAIR).unwrap_or(false);
+    let weight = crate::brush_cursor::outline_weight(draft.get::<BrushTipOutlineWeight>(CURSOR_OUTLINE).unwrap_or_default());
     match painting.as_str() {
         "standard" => PaintedCursor::tool(crate::icons::tool_icon(crate::state::Tool::Brush), egui::vec2(12.0, 12.0), None),
         "precise" => PaintedCursor::PreciseCrosshair,
-        "fullSizeTip" => PaintedCursor::circle(10.0).marked(centre, None),
-        _ => PaintedCursor::circle(5.0).marked(centre, None),
+        "fullSizeTip" => PaintedCursor::circle(10.0).marked(centre, None).weighted(weight),
+        _ => PaintedCursor::circle(5.0).marked(centre, None).weighted(weight),
     }
 }
 
@@ -912,7 +1559,7 @@ fn cursor_preview(ui: &mut egui::Ui, cursor: PaintedCursor, painting: bool) {
     // Picture caches the result by content, including theme/direction-dependent cursor art.
     let image = || cursor_preview_image(bitmap.as_ref(), scale, painting);
     // Decorative within its named group: Picture uses a nonempty label as a tooltip.
-    Picture::new("", hash.finish(), &image).id_salt(("cursor-preview", painting)).extent(PictureSize::DevicePixels).checker(false).show(ui);
+    Picture::new("", hash.finish(), image).id_salt(("cursor-preview", painting)).extent(PictureSize::DevicePixels).checker(false).show(ui);
 }
 
 /// Original procedural sample strokes, overlaid with the same rasterised PaintedCursor art as
@@ -956,6 +1603,10 @@ fn cursor_preview_image(bitmap: Option<&CursorBitmap>, scale: f32, painting: boo
 }
 
 #[cfg(test)]
+#[path = "../scratch_disks_last_active_tests.rs"]
+mod scratch_disks_last_active_tests;
+
+#[cfg(test)]
 #[path = "cursors_preview_tests.rs"]
 mod cursors_preview_tests;
 
@@ -964,8 +1615,24 @@ mod cursors_preview_tests;
 mod cursors_page_layout_tests;
 
 #[cfg(test)]
+#[path = "cursors_search_tests.rs"]
+mod cursors_search_tests;
+
+#[cfg(test)]
 mod raw_resolution_alert_tests;
 
 #[cfg(test)]
 #[path = "recent_fonts_range_tests.rs"]
 mod recent_fonts_range_tests;
+
+#[cfg(test)]
+#[path = "type_page_labels_tests.rs"]
+mod type_page_labels_tests;
+
+#[cfg(test)]
+#[path = "performance_range_alert_tests.rs"]
+mod performance_range_alert_tests;
+
+#[cfg(test)]
+#[path = "select_custom_canvas_color_tests.rs"]
+mod select_custom_canvas_color_tests;
