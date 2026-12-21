@@ -88,3 +88,26 @@ fn spot_healing_rejects_unsupported_modes_before_editing() {
     assert_eq!(surface(&session).read_region(bounds), before);
     assert_eq!(session.active().unwrap().history.past_len(), steps);
 }
+
+#[test]
+fn spot_healing_refuses_bad_mode_without_dropping_the_piece() {
+    let mut session = fixture();
+    session.execute("select.rect", json!({"x": 34, "y": 34, "width": 12, "height": 12})).unwrap();
+    session.execute("select.float", json!({"dx": 2, "dy": 1})).unwrap();
+    let state = session.active().unwrap();
+    let piece = state.floating.as_ref().expect("fixture has a floating selection").clone();
+    let bounds = state.doc.bounds();
+    let before = surface(&session).read_region(bounds);
+    let steps = state.history.past_len();
+    for mode in [json!("overlay"), json!(42)] {
+        assert!(matches!(session.execute("paint.spotHealing", stroke(Some(mode))), Err(EngineError::BadParams { .. })));
+        let state = session.active().unwrap();
+        let still = state.floating.as_ref().expect("a refused stroke must not drop the selection");
+        assert_eq!(still.offset, piece.offset);
+        assert!(std::sync::Arc::ptr_eq(&still.parts, &piece.parts));
+        assert_eq!(state.history.past_len(), steps);
+        assert_eq!(surface(&session).read_region(bounds), before);
+    }
+    session.execute("paint.spotHealing", stroke(Some(json!("normal")))).unwrap();
+    assert!(session.active().unwrap().floating.is_none(), "an admitted stroke still drops the piece");
+}

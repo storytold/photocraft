@@ -893,24 +893,8 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, option
 pub const SPOT_INDEXED_REFUSAL: &str =
     "Could not use the spot healing brush because it does not work with Indexed Color images (convert image to RGB Color mode to edit).";
 
-pub(super) fn spot_healing(s: &mut Session, p: &Value) -> Result<Value> {
-    const CMD: &str = "paint.spotHealing";
-    if s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Indexed) {
-        return Err(EngineError::Other(SPOT_INDEXED_REFUSAL.into()));
-    }
-    let (stroke, id) = parse_brush(s, p, CMD)?;
-    reject_huge_stroke(CMD, &stroke)?;
-    let kind = match string(p, "type", "contentAware") {
-        "contentAware" => SpotType::ContentAware,
-        "createTexture" => SpotType::CreateTexture,
-        "proximityMatch" => SpotType::ProximityMatch,
-        o => return Err(bad(CMD, format!("unknown type `{o}` (contentAware|createTexture|proximityMatch)"))),
-    };
-    let mode = match p.get("mode") {
-        None => "normal",
-        Some(value) => value.as_str().ok_or_else(|| bad(CMD, "mode must be a string"))?,
-    };
-    let mode = match mode {
+fn spot_mode_named(name: &str) -> Option<SpotMode> {
+    Some(match name {
         "normal" => SpotMode::Blend(BlendMode::Normal),
         "replace" => SpotMode::Replace,
         "multiply" => SpotMode::Blend(BlendMode::Multiply),
@@ -919,7 +903,43 @@ pub(super) fn spot_healing(s: &mut Session, p: &Value) -> Result<Value> {
         "lighten" => SpotMode::Blend(BlendMode::Lighten),
         "color" => SpotMode::Blend(BlendMode::Color),
         "luminosity" => SpotMode::Blend(BlendMode::Luminosity),
-        other => return Err(bad(CMD, format!("unknown blend mode `{other}`"))),
+        _ => return None,
+    })
+}
+
+/// Whether this is a canonical Spot Healing mode (also used to restore the tool's saved choice).
+pub fn spot_healing_mode_supported(name: &str) -> bool {
+    spot_mode_named(name).is_some()
+}
+
+const SPOT_CMD: &str = "paint.spotHealing";
+
+fn spot_healing_mode(s: &Session, p: &Value) -> Result<SpotMode> {
+    if s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Indexed) {
+        return Err(EngineError::Other(SPOT_INDEXED_REFUSAL.into()));
+    }
+    let name = match p.get("mode") {
+        None => "normal",
+        Some(value) => value.as_str().ok_or_else(|| bad(SPOT_CMD, "mode must be a string"))?,
+    };
+    spot_mode_named(name).ok_or_else(|| bad(SPOT_CMD, format!("unknown blend mode `{name}`")))
+}
+
+/// Refuse unsupported modes before dispatch commits a floating selection.
+pub(crate) fn spot_healing_admit(s: &Session, p: &Value) -> Result<()> {
+    spot_healing_mode(s, p).map(|_| ())
+}
+
+pub(super) fn spot_healing(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = SPOT_CMD;
+    let mode = spot_healing_mode(s, p)?;
+    let (stroke, id) = parse_brush(s, p, CMD)?;
+    reject_huge_stroke(CMD, &stroke)?;
+    let kind = match string(p, "type", "contentAware") {
+        "contentAware" => SpotType::ContentAware,
+        "createTexture" => SpotType::CreateTexture,
+        "proximityMatch" => SpotType::ProximityMatch,
+        o => return Err(bad(CMD, format!("unknown type `{o}` (contentAware|createTexture|proximityMatch)"))),
     };
     let options = SpotOptions { kind, mode, sample_all: sample_all_layers(p) };
     let dmg = run_stroke(s, "Spot Healing Brush", id, p, |pre, surf, sel, lock| spot_heal_surface(surf, pre, &stroke, options, sel, lock))?;

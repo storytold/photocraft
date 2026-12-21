@@ -376,6 +376,8 @@ use dab::dab_cmd;
 pub use heal::history_mode as history_brush_mode;
 #[cfg(test)]
 use heal::proximity_source_patch;
+pub(crate) use heal::spot_healing_admit;
+pub use heal::spot_healing_mode_supported;
 pub use heal::{
     HISTORY_BRUSH_CANVAS_SIZE, HISTORY_BRUSH_GROUP, HISTORY_BRUSH_LACKS_LAYER, HISTORY_BRUSH_LOCKED, HISTORY_BRUSH_MISSING_CHANNEL,
     HISTORY_BRUSH_MISSING_LAYER, HISTORY_BRUSH_NO_SOURCE, history_brush_greyed_modes, history_brush_refusal,
