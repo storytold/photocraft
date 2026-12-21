@@ -23,6 +23,15 @@ pub fn active_path_name(app: &PhotocraftApp) -> Option<String> {
     selected.or(work).or_else(|| rows.iter().find(|r| r.kind == PathRow::Layer).map(key))
 }
 
+/// Is the active path a saved path called "layer", not the active layer's own path (#23869)? The selection is a
+/// bare name, so the Paths panel records which of the two it picked; every other way to select "layer" clears that.
+pub fn active_path_is_saved(app: &PhotocraftApp) -> bool {
+    app.ui.selected_path_saved
+        && app.ui.selected_path.as_deref() == Some("layer")
+        && active_path_name(app).as_deref() == Some("layer")
+        && app.session.active().is_some_and(|st| st.doc.paths.iter().any(|p| p.name == "layer"))
+}
+
 /// The commands that create a fill or adjustment layer and take a `"path"` as its vector mask.
 pub fn takes_path_mask(id: &str) -> bool {
     id.starts_with("layer.newFillLayer.") || id.starts_with("layer.newAdjustmentLayer.")
@@ -72,6 +81,9 @@ pub fn path_to_selection(app: &mut PhotocraftApp, params: Value) -> Result<Value
         .ok_or_else(|| tl!("No path to make a selection from: draw one with the Pen tool or select one in the Paths panel.").to_string())?;
     let mut p = params.as_object().cloned().unwrap_or_default();
     p.insert("name".into(), json!(name));
+    if active_path_is_saved(app) {
+        p.insert("saved".into(), json!(true));
+    }
     let r = app.run("path.toSelection", Value::Object(p))?;
     deselect_loaded_path(app, &name);
     Ok(r)
@@ -139,10 +151,11 @@ pub fn shape_source_path(app: &PhotocraftApp) -> Option<String> {
 /// path is the target path afterwards. A shape layer's path or vector mask (`"layer"`) stays the active
 /// path, so layer targeting is unchanged.
 pub(crate) fn deselect_loaded_path(app: &mut PhotocraftApp, name: &str) {
-    if name == "layer" {
+    if name == "layer" && !active_path_is_saved(app) {
         return;
     }
     app.ui.selected_path = None;
+    app.ui.selected_path_saved = false;
     // Whichever path was loaded, nothing is the target path afterwards: a shown Work Path would
     // otherwise become the active path (a second ⌘↩ or the canvas menu's Delete Path acting on it).
     app.ui.hidden_work_path = app.session.active().and_then(|st| st.doc.work_path.clone().map(|p| (st.doc.id.0, p)));
@@ -183,6 +196,7 @@ pub(super) fn selected_document_geometry(app: &PhotocraftApp) -> Option<(String,
     let st = app.session.active()?;
     match app.ui.selected_path.as_deref()? {
         "work" => st.doc.work_path.as_ref().map(|p| ("work".into(), p)),
+        "layer" if active_path_is_saved(app) => st.doc.paths.iter().find(|p| p.name == "layer").map(|p| ("layer".into(), &p.path)),
         "layer" => None,
         name => st.doc.paths.iter().find(|p| p.name == name).map(|p| (p.name.clone(), &p.path)),
     }
@@ -315,7 +329,7 @@ fn target_path_ref(app: &PhotocraftApp) -> Option<(PathRef, &Path)> {
                 return Some((PathRef::Work, path));
             }
         }
-        Some(name) if name != "layer" => {
+        Some(name) if name != "layer" || active_path_is_saved(app) => {
             if let Some((index, saved)) = st.doc.paths.iter().enumerate().find(|(_, saved)| saved.name == name) {
                 return Some((PathRef::Saved(index), &saved.path));
             }
@@ -977,7 +991,9 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
             d.shift = pointer.mods.shift;
         }
         if let Some(d) = &self.tool.drag {
-            let snap = self.snap_at(d, d.last, cx);
+            // The snap follows where the drag ends, as the live outline and the release do (a ⇧ press on a selected
+            // component ends where it started, so nothing pulls).
+            let snap = self.snap_at(d, path_selection_end(d, d.last), cx);
             if let Some(d) = &mut self.tool.drag {
                 d.snap = snap;
             }
@@ -1002,9 +1018,16 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
     /// #13287: with components of the saved path targeted in the Paths panel selected, a bare Enter deselects the
     /// components and also untargets the path (its row and outline go), with no History step. With no component of
     /// that path selected, or a modifier held, Enter passes on. Esc is the window's idle Esc (`shortcuts::escape_keys`),
-    /// after its pixel deselect.
+    /// after its pixel deselect. The arrow keys nudge the selected components ([`path_selection_nudge`], #10920).
     fn key(&mut self, key: &craft::ui::canvas::ToolKey, cx: &mut craft::ui::canvas::ToolContext<'_>) -> bool {
-        if !matches!(key, craft::ui::canvas::ToolKey::Submit) || cx.mods != craft::keymap::Mods::NONE || self.tool.drag.is_some() {
+        if self.tool.drag.is_some() {
+            return false;
+        }
+        if let craft::ui::canvas::ToolKey::Nudge { direction, mods, .. } = key {
+            let (direction, mods, now) = ([f64::from(direction.x), f64::from(direction.y)], *mods, cx.time);
+            return self.scope.with_app(|app| path_selection_nudge(app, direction, mods, now));
+        }
+        if !matches!(key, craft::ui::canvas::ToolKey::Submit) || cx.mods != craft::keymap::Mods::NONE {
             return false;
         }
         self.scope.with_app(|app| {
@@ -1041,10 +1064,14 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
 /// keeps the longer leg, and the 45° point, which keeps the shorter one: the reference application
 /// moves (+60,+25) by (60,0) and (+60,+50) by (50,50) (#13285). Where it switches between them is
 /// not measured, nor is ⇧ let go again (the drag then moves freely, as before). ⇧ held at the
-/// press keeps adding or removing components (`path_components::press`) and its drag moves freely
-/// as before, although the reference application moves nothing then. A drag that did not start on
-/// a component selected before the press is not measured either and moves freely, as before.
+/// press on a component selected before it still adds or removes components
+/// (`path_components::press`), but its drag moves nothing, as in the reference application (#13707):
+/// the drag ends where it started, so the release is a click and adds no History step. A drag that
+/// did not start on a component selected before the press is not measured and moves freely, as before.
 pub(crate) fn path_selection_end(d: &PathSelectionDrag, end: [f64; 2]) -> [f64; 2] {
+    if d.mods.shift && d.on_selected {
+        return d.start;
+    }
     if !d.locked() {
         return end;
     }
@@ -1211,36 +1238,79 @@ pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64
         }
         return;
     }
-    let Some((target, path)) = target_path(app) else { return };
-    // All its components selected: the move keeps them selected, so the next drag acts alike.
-    let kept = crate::path_components::selected(app).is_some() && !matches!(target, PathRef::TypePath(_) | PathRef::Pen);
-    let selection = kept.then(|| std::mem::take(&mut app.ui.direct_selection));
+    let Some((_, id, params)) = whole_path_move(app, [dx, dy], true) else { return };
+    // Components selected on it (all of them): the move keeps them selected, so the next drag acts alike.
+    let selection = crate::path_components::selected(app).is_some().then(|| std::mem::take(&mut app.ui.direct_selection));
+    let moved = app.run(id, params);
+    if let Some(selection) = selection {
+        crate::path_components::keep_selection_after_move(app, selection, moved.is_ok());
+    }
+}
+
+/// The path Path Selection edits ([`target_path`]) and the command that moves all of it by `d`; a
+/// `drag` (not an arrow-key nudge) records the reference's "Drag Paths" step where it names one.
+/// `None` without such a path, and for a Type Path.
+pub(super) fn whole_path_move(app: &PhotocraftApp, [dx, dy]: [f64; 2], drag: bool) -> Option<(PathRef, &'static str, Value)> {
+    let (target, path) = target_path(app)?;
     let moved_json = || photocraft_engine::vector_cmds::path_json(&path.transform(&Affine::translate(dx, dy)));
-    let moved = match target {
+    let drag_name = drag && crate::path_components::drags_as_paths(app, target);
+    match target {
         // The targeted vector mask's pixels move through its own command; a shape layer's through the shape's.
         PathRef::Layer(id) if targeted_vector_mask(app).is_some_and(|(mask, _)| mask == id) => {
-            app.run("layer.vectorMask.edit", json!({"layer": id, "path": moved_json()}))
+            Some((target, "layer.vectorMask.edit", json!({"layer": id, "path": moved_json()})))
         }
         PathRef::Layer(id) => {
             let mut params = json!({"layer": id, "move": [dx, dy]});
-            if crate::path_components::drags_as_paths(app, target) {
+            if drag_name {
                 params["stepName"] = json!(crate::path_components::DRAG_PATHS);
             }
-            app.run("shape.edit", params)
+            Some((target, "shape.edit", params))
         }
         PathRef::Work | PathRef::Saved(_) => {
             let mut params = target.params(app);
             params["path"] = moved_json();
-            if crate::path_components::drags_as_paths(app, target) {
+            if drag_name {
                 params["historyName"] = json!(crate::path_components::DRAG_PATHS);
             }
-            app.run("path.set", params)
+            Some((target, "path.set", params))
         }
-        PathRef::TypePath(_) | PathRef::Pen => return,
-    };
-    if let Some(selection) = selection {
-        crate::path_components::keep_selection_after_move(app, selection, moved.is_ok());
+        PathRef::TypePath(_) | PathRef::Pen => None,
     }
+}
+
+/// Path Selection's arrow keys (#10920), as in Photoshop: with components selected on the path it
+/// edits, an arrow moves what a drag would, 1 px (⇧ 10 px) along the arrow, through the same
+/// command: the selected components, or the whole path with all of them selected, which keeps a
+/// live rectangle or ellipse live. A run of nudges of the same components is one History state
+/// (`nudge_bundle`) and they stay selected. `direction` is the arrow's unit screen vector and `now`
+/// the egui time of the press. Not Path Selection's (false) with no component selected there,
+/// during a transform or text edit, or with ⌘, Ctrl or ⌥ held.
+fn path_selection_nudge(app: &mut PhotocraftApp, direction: [f64; 2], mods: craft::keymap::Mods, now: f64) -> bool {
+    if app.ui.tool != Tool::PathSelection || app.ui.transform.is_some() || app.ui.text_edit.is_some() || mods.cmd || mods.ctrl || mods.alt {
+        return false;
+    }
+    let step = if mods.shift { 10.0 } else { 1.0 };
+    let d = direction.map(|v| v.round() * step);
+    if d.iter().any(|v| !v.is_finite()) || d == [0.0, 0.0] {
+        return false;
+    }
+    let Some((r, _, heads)) = crate::path_components::selected(app) else { return false };
+    app.nudge_bundle.now = now;
+    // Nudges of other components, or of another path, are another run.
+    let what = format!("path components:{}:{heads:?}", r.key());
+    let nudge = |app: &mut PhotocraftApp, id: &str, params: Value| crate::nudge_bundle::run(app, &what, id, params);
+    let moved = match crate::path_components::move_selected_with(app, d, nudge) {
+        Some(moved) => moved,
+        None => match whole_path_move(app, d, false) {
+            Some((target, id, params)) if target == r => crate::path_components::run_move(app, r, |app| nudge(app, id, params)),
+            _ => return false,
+        },
+    };
+    if let Err(e) = moved {
+        app.ui.status = e;
+        app.ui.status_error = true;
+    }
+    true
 }
 
 #[cfg(test)]

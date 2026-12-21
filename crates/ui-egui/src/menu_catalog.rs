@@ -97,8 +97,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Edit", "Paste Special"], "Paste Outside", None, "edit.pasteSpecial.pasteOutside"),
     (&["Edit"], "Clear", None, "edit.clear"),
     (&["Edit"], "---", None, "---"),
-    (&["Edit"], "Search…", Some("Cmd+F"), "edit.search"),
-    (&["Edit"], "---", None, "---"),
+    (&["Edit"], "Search", Some("Cmd+F"), "edit.search"),
     (&["Edit"], "Check Spelling…", None, "edit.checkSpelling"),
     (&["Edit"], "Find and Replace Text…", None, "edit.findAndReplaceText"),
     (&["Edit"], "---", None, "---"),
@@ -156,6 +155,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Edit"], "Keyboard Shortcuts…", Some("Cmd+Alt+Shift+K"), "edit.keyboardShortcuts"),
     (&["Edit"], "Menus…", Some("Cmd+Alt+Shift+M"), "edit.menus"),
     (&["Edit"], "Toolbar…", None, "edit.toolbar"),
+    (&["Edit"], "Customize Save Dialog File Formats…", None, photocraft_engine::prefs::save_formats::COMMAND),
     (&["Edit"], "---", None, "---"),
     (&["Edit", "Preferences"], "General…", Some("Cmd+K"), "edit.preferences.general"),
     (&["Edit", "Preferences"], "---", None, "---"),
@@ -178,7 +178,6 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Edit", "Preferences"], "Enhanced Controls…", None, "edit.preferences.enhancedControls"),
     (&["Edit", "Preferences"], "---", None, "---"),
     (&["Edit", "Preferences"], "RAW Defaults…", None, "edit.preferences.rawDefaults"),
-    (&["Edit"], "Customize Save Dialog File Formats…", None, photocraft_engine::prefs::save_formats::COMMAND),
     (&["Image", "Mode"], "Bitmap", None, "image.mode.bitmap"),
     (&["Image", "Mode"], "Grayscale", None, "image.mode.grayscale"),
     (&["Image", "Mode"], "Duotone", None, "image.mode.duotone"),
@@ -461,6 +460,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer", "Combine Shapes"], "Subtract Front Shape", None, "layer.combineShapes.subtractFrontShape"),
     (&["Layer", "Combine Shapes"], "Unite Shapes at Overlap", None, "layer.combineShapes.intersectShapeAreas"),
     (&["Layer", "Combine Shapes"], "Subtract Shapes at Overlap", None, "layer.combineShapes.excludeOverlappingShapes"),
+    (&["Layer"], "Round Corners…", None, "shape.roundCorners"),
     (&["Layer"], "---", None, "---"),
     (&["Layer", "Align"], "Top Edges", None, "layer.align.topEdges"),
     (&["Layer", "Align"], "Vertical Centers", None, "layer.align.verticalCenters"),
@@ -896,3 +896,11 @@ mod type_menu_groups_tests;
 #[cfg(test)]
 #[path = "menu_catalog/convert_to_frame_entry_tests.rs"]
 mod convert_to_frame_entry_tests;
+
+#[cfg(test)]
+#[path = "menu_catalog/customize_save_formats_position_tests.rs"]
+mod customize_save_formats_position_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "edit_menu_search_entry_tests.rs"]
+mod edit_menu_search_entry_tests;

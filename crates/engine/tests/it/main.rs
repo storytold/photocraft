@@ -208,11 +208,14 @@ mod pdn;
 mod pen_path_append;
 mod pencil_grayscale_foreground;
 mod pencil_indexed_opacity_threshold;
+#[path = "../../src/photo_filter_layer_enabled_modes_tests.rs"]
+mod photo_filter_layer_enabled_modes_tests;
 mod photoshop_oracles;
 mod pixel_lock_edits;
 mod place_steps_measure;
 mod precheck;
 mod prefs_usage;
+mod psd_kept_merged_history;
 mod quick_mask_swatch_pair_fill;
 mod rasterize_psd_reopen;
 mod rasterize_selected_layers;

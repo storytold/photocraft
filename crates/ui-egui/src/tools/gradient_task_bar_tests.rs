@@ -334,3 +334,44 @@ fn a_legacy_subgroup_gradient_picked_for_a_fill_layer_applies_its_stops() {
     let legacy = presets.iter().flat_map(|group| &group.subgroups).flat_map(|sub| &sub.items).filter(|p| p.name == "Warm Spectrum").count();
     assert_eq!(legacy, 1, "the legacy Warm Spectrum keeps its name");
 }
+
+#[test]
+fn fill_picker_rename_and_delete_keep_the_qualified_ring() {
+    use egui_kittest::kittest::NodeT;
+    use photocraft_engine::presets::{Group, gradients::GradientPreset};
+
+    let (mut h, _) = harness(Tool::Gradient);
+    let top = GradientPreset::new("Shared", &["000000", "ffffff"]);
+    let legacy = GradientPreset::new("Shared", &["ff0000", "0000ff"]);
+    let mut group = Group::new("User", vec![top.clone()]);
+    group.subgroups = vec![Group::new("Legacy", vec![legacy])];
+    h.state_mut().session.presets_mut().gradients = vec![group];
+    h.run_steps(3);
+    h.get_by_label("Gradient presets").click();
+    h.run_steps(3);
+    h.query_all_by_label("Legacy").next().expect("subgroup").click();
+    h.run_steps(3);
+    let folder = h.query_all_by_label("Legacy").next().unwrap().rect();
+    h.query_all_by_label("Shared")
+        .filter(|node| node.rect().top() > folder.top())
+        .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .expect("subgroup preset")
+        .click();
+    h.run_steps(3);
+    let choose = |h: &mut AppHarness, label: &str| {
+        h.get_by_label("Gradient Options").click();
+        h.run_steps(3);
+        h.query_all_by_label(label).find(|n| matches!(n.accesskit_node().role(), egui::accesskit::Role::MenuItem)).expect("gear action").click();
+        h.run_steps(4);
+    };
+    choose(&mut h, "Rename Gradient…");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("Renamed".into()));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(h.state().session.presets().gradients[0].subgroups[0].items[0].name, "Renamed");
+    choose(&mut h, "Delete Gradient…");
+    let groups = &h.state().session.presets().gradients;
+    assert_eq!(groups[0].items[0], top);
+    assert!(groups[0].subgroups[0].items.is_empty());
+}
