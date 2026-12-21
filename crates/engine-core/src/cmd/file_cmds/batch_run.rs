@@ -443,7 +443,7 @@ pub(super) fn process_document_copies(
             Ok(())
         };
         let notices = std::cell::RefCell::new(Vec::new());
-        let input = InputPolicy { prepare: &prepare, notices: &notices, export_notice_sources: false };
+        let input = InputPolicy { prepare: &prepare, notices: &notices, export_notice_sources: false, recorded_destination: false };
         let run = |scratch: &mut Session, out: &str| f(scratch, out).map_err(FileFailure::from);
         let options = ProcessOptions { format: Some(&ext), written: Some(&written), ctx: None, input: Some(&input), unique: false };
         match process_one(f64::from(s.prefs().raw_defaults.resolution), &path, &out, save, options, &run) {
@@ -461,6 +461,7 @@ struct InputPolicy<'a> {
     prepare: PrepareInput<'a>,
     notices: &'a std::cell::RefCell<Vec<Value>>,
     export_notice_sources: bool,
+    recorded_destination: bool,
 }
 
 struct ProcessOptions<'a> {
@@ -522,7 +523,11 @@ fn process_one(
         }
         let warnings = if let Some(format) = options.format {
             let ext = if format == "same" { same_format(path) } else { format.trim_start_matches('.').to_ascii_lowercase() };
-            if let Some(ctx) = options.ctx { save_batch_doc(&d.doc, out, &ext, save, ctx)? } else { save_doc_as(&d.doc, out, &ext, save)? }
+            if let Some(ctx) = options.ctx {
+                save_batch_doc(&d.doc, out, &ext, save, ctx, options.input.is_some_and(|input| input.recorded_destination))?
+            } else {
+                save_doc_as(&d.doc, out, &ext, save)?
+            }
         } else {
             save_doc(&d.doc, out, save)?
         };
@@ -578,11 +583,31 @@ fn save_unique_output(out: &str, _bytes: &[u8]) -> Result<PublishedOutput> {
 
 /// Encode before the Batch write checkpoint. Esc accepted during an action or encode therefore
 /// leaves the current destination untouched; the worker owns the write once the checkpoint passes.
-fn save_batch_doc(doc: &Document, out: &str, format: &str, save: SaveOpts, ctx: &crate::jobs::JobCtx) -> Result<Vec<String>> {
+fn save_batch_doc(doc: &Document, out: &str, format: &str, save: SaveOpts, ctx: &crate::jobs::JobCtx, recorded_destination: bool) -> Result<Vec<String>> {
     let cancelled = || ctx.cancelled() || ctx.batch_interrupt_requested();
     let ctl = photocraft_raster::Interrupt::cancel_only(&cancelled);
     let (bytes, warnings) = encode_with_interrupt(doc, format, save, &ctl)?;
     ctx.batch_before_write()?;
+    // The user did not choose this destination in Batch. Never replace an existing file,
+    // even if it appeared after planning or aliases the current input.
+    #[cfg(not(target_arch = "wasm32"))]
+    if recorded_destination {
+        let path = Path::new(out);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|error| EngineError::Other(format!("{out}: {error}")))?;
+        }
+        return match photocraft_format::write_export_noreplace(path, &bytes) {
+            Ok(()) => Ok(warnings),
+            Err(error) if error.published => {
+                let mut warnings = warnings;
+                warnings.push(error.to_string());
+                Ok(warnings)
+            }
+            Err(error) => Err(EngineError::Other(format!("{out}: {error}"))),
+        };
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = recorded_destination;
     write_file(out, &bytes)?;
     Ok(warnings)
 }
@@ -939,6 +964,35 @@ pub(crate) fn batch_save_point(id: &str) -> bool {
     matches!(id, "file.save" | "file.saveAs" | "file.saveACopy")
 }
 
+/// The one direct, writable Save As in the enabled steps, shared by the form and runner.
+/// A call, conditional or script can supply other saves we cannot infer from direct steps.
+pub fn batch_save_as<'a>(steps: impl IntoIterator<Item = (&'a str, &'a Value)>) -> Option<(String, &'a Value)> {
+    let mut save = None;
+    for (id, params) in steps {
+        if matches!(id, "actions.play" | "actions.conditional" | "file.automate.batch" | "file.automate.createDroplet" | "file.scripts.browse") {
+            return None;
+        }
+        if batch_save_point(id) {
+            if id != "file.saveAs" || save.is_some() {
+                return None;
+            }
+            save = Some(params);
+        }
+    }
+    let params = save?;
+    let ext = match params.get("path").and_then(Value::as_str).filter(|path| !path.is_empty()) {
+        Some(path) => extension(path)?,
+        None => params.get("extension")?.as_str()?.to_ascii_lowercase(),
+    };
+    if ext.contains(['/', '\\', ':']) {
+        return None;
+    }
+    // Document writers live outside the raster codec table.
+    let writable = matches!(ext.as_str(), "psd" | "psb" | "pcraft" | "ora" | "pdf")
+        || photocraft_formats::from_extension(&ext).and_then(photocraft_formats::Format::raster_codec).is_some_and(|codec| codec.caps().write);
+    writable.then_some((ext, params))
+}
+
 /// Whether Batch and droplets keep a recorded step: save points mark the result, while other
 /// shell-only saves and view steps (zoom, fit) don't change the output (#2752).
 pub(crate) fn batch_keeps_step(id: &str) -> bool {
@@ -1079,8 +1133,13 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     // Preserve the current Save snapshots and view-step policy while adding named actions.
     steps.retain(|(id, _)| batch_keeps_step(id) && id != "file.export.quickExport");
     let mut override_save = false;
+    // Omitted in legacy commands: they never asked to write an action-supplied path.
+    let mut save_as = None;
     if let Some(value) = p.get("overrideSaveAs").filter(|v| !v.is_null()) {
         override_save = value.as_bool().ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: "overrideSaveAs must be a boolean".into() })?;
+        if source == "folder" && !save_and_close {
+            save_as = batch_save_as(steps.iter().map(|(id, params)| (id.as_str(), params)));
+        }
         let has_save = steps.iter().any(|(id, _)| batch_save_point(id));
         if save_and_close && override_save {
             return Err(EngineError::BadParams { cmd: cmd.into(), msg: "Save and Close does not represent Override Save As".into() });
@@ -1089,7 +1148,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         // nothing (#23111). Opened Files keeps refusing it: the reference measurement covers the
         // folder source only.
         let folder_saves_nothing = override_save && !has_save && source == "folder";
-        if !save_and_close && override_save != has_save && !folder_saves_nothing {
+        if !save_and_close && override_save != has_save && !folder_saves_nothing && save_as.is_none() {
             return Err(EngineError::BadParams {
                 cmd: cmd.into(),
                 msg: if override_save {
@@ -1123,7 +1182,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::BadParams { cmd: cmd.into(), msg: "Save and Close cannot overwrite a source already open in this session".into() });
     }
     let check_folder_format = include_non_images && p.get("input").or_else(|| p.get("files")).is_some_and(Value::is_string);
-    let format = p.get("format").and_then(Value::as_str).unwrap_or("same").to_string();
+    let mut format = p.get("format").and_then(Value::as_str).unwrap_or("same").to_string();
     // A batch inside a played action charges its inputs × steps (at least one each: an input is read,
     // decoded and saved even with no steps) to the playback tree it is in and
     // hands the count on, so nested batches cannot multiply past the limit. A top-level named
@@ -1186,7 +1245,8 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         let progress = started.drive(s, questions, owns_history);
         return Ok(s.keep_opened_batch(progress));
     }
-    let check_duplicates = recorded_output_guard(p);
+    let recorded_destination = save_as.is_some() && !override_save;
+    let check_duplicates = recorded_destination || recorded_output_guard(p);
     // A folder input the opener will refuse fails before its action starts, so it takes no serial.
     let counts = |input: &BatchInput| {
         #[cfg(not(target_arch = "wasm32"))]
@@ -1196,15 +1256,40 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         let _ = (input, check_folder_format);
         true
     };
-    let names = if save_and_close { None } else { batch_naming::plan_counting(&inputs, &output, &format, p, &counts)? };
     let mut save = SaveOpts::from_params(s, p, cmd)?;
+    let authorize = s.authorize.or(kept);
+    let mut recorded_names = None;
+    if let Some((ext, params)) = save_as {
+        if recorded_destination {
+            // Authorize before resolving any path supplied by the action. Playback still checks
+            // the step itself, including when Batch redirects it to its own output folder.
+            if let Some(gate) = authorize {
+                gate("file.saveAs", params)?;
+            }
+            // A Save As that kept the suggested filename records just a folder and extension.
+            recorded_names = Some(if let Some(path) = params.get("path").and_then(Value::as_str).filter(|path| !path.is_empty()) {
+                vec![path.to_owned(); inputs.len()]
+            } else {
+                let folder = params
+                    .get("folder")
+                    .and_then(Value::as_str)
+                    .filter(|folder| !folder.trim().is_empty())
+                    .ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: "The action's Save As needs a recorded path or folder".into() })?;
+                inputs.iter().map(|input| join(folder, &format!("{}.{ext}", stem(&input.path)))).collect()
+            });
+        }
+        // A redirected save may have an explicit Batch File Type. At the recorded destination
+        // always write the recorded format, never different bytes under that extension.
+        if recorded_destination || p.get("format").and_then(Value::as_str).is_none() {
+            format = ext;
+        }
+        save = SaveOpts::from_params(s, params, "file.saveAs")?;
+    }
+    let names = if save_and_close || recorded_destination { recorded_names } else { batch_naming::plan_counting(&inputs, &output, &format, p, &counts)? };
     if save_and_close {
         save.tiff_layers = save_close_tiff_layers;
         save.preserve_alpha = true;
     }
-    // Scratch sessions answer to the caller's gate, or to the kept gate of an action automation
-    // wrote: a gate can only be added here, never removed.
-    let authorize = s.authorize.or(kept);
     // Scratch sessions know automation's gate too, so an action the steps play (`actions.play`)
     // that automation wrote keeps it there as in this session (#11578).
     let automation_gate = s.automation_gate;
@@ -1297,7 +1382,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 Ok(())
             };
-            let input = InputPolicy { prepare: &prepare, notices: &notices, export_notice_sources };
+            let input = InputPolicy { prepare: &prepare, notices: &notices, export_notice_sources, recorded_destination };
             let run = |scratch: &mut Session, out: &str| -> std::result::Result<bool, FileFailure> {
                 let source_id = scratch.active().map(|state| state.doc.id);
                 let source_path = scratch
@@ -1425,7 +1510,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                     match saved {
                         Some(doc) if scratch.active().is_none_or(|d| d.doc.id != doc.id) => {
                             validate_result(scratch, &doc)?;
-                            let warnings = save_batch_doc(&doc, out, &encode_format, save, ctx)?;
+                            let warnings = save_batch_doc(&doc, out, &encode_format, save, ctx, recorded_destination)?;
                             record_export_warnings(scratch, out, export_notice_sources.then_some(source_path.as_str()), warnings);
                             Ok(true)
                         }
@@ -2004,17 +2089,18 @@ mod output_encoding_tests {
         let save = SaveOpts::default();
         // Without a pending stop, the format error arrives before the final write checkpoint.
         let format = "not-a-supported-output-format";
-        assert!(matches!(save_batch_doc(&doc, path, format, save, &JobCtx::new()), Err(EngineError::Other(_))));
+        assert!(matches!(save_batch_doc(&doc, path, format, save, &JobCtx::new(), false), Err(EngineError::Other(_))));
 
         let esc = JobCtx::new();
         assert!(esc.request_batch_interrupt());
-        assert!(matches!(save_batch_doc(&doc, path, format, save, &esc), Err(EngineError::Cancelled)));
+        assert!(matches!(save_batch_doc(&doc, path, format, save, &esc, false), Err(EngineError::Cancelled)));
         assert!(esc.batch_take_interrupt());
         assert!(!esc.cancelled());
 
         let job = JobCtx::new();
         job.cancel();
-        assert!(matches!(save_batch_doc(&doc, path, format, save, &job), Err(EngineError::Cancelled)));
+        assert!(matches!(save_batch_doc(&doc, path, format, save, &job, false), Err(EngineError::Cancelled)));
+        assert!(matches!(save_batch_doc(&doc, path, format, save, &job, true), Err(EngineError::Cancelled)));
         assert!(!output.exists());
     }
 }
