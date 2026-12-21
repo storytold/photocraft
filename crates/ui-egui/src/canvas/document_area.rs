@@ -360,7 +360,8 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
             if let Some(tile) = &tile
                 && tile.status.height() > 0.0
             {
-                let zoom = format!("{}%", super::fmt_zoom(v.zoom * 100.0));
+                // While a Bird's Eye View runs on this tile, its status keeps the captured zoom, as its title does.
+                let zoom = format!("{}%", super::fmt_zoom(tools::display_zoom(app, host).unwrap_or(v.zoom) * 100.0));
                 Bar::new("", BarKind::Status).id_salt(("tile-status", key)).show_at(ui, tile.status, |ui, _| {
                     Text::new(zoom.clone()).elide(Elide::End).show(ui);
                 });

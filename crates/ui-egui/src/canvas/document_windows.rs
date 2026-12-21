@@ -831,7 +831,10 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 // An animated zoom draws the eases between the old zoom and the asked one: the window fits the
                 // camera the canvas comes to rest at, not the first eased frame.
                 let settled = settled(drawn.zoom, ui.ctx().pixels_per_point(), after.zoom);
-                if settled && wants_wrap(preference, wrap_baseline(seen, refit), &start, &after) {
+                // A Bird's Eye View on this canvas shows Fit for a moment: that zoom is not the user's, so it neither
+                // wraps the window nor becomes the zoom the window last drew; the zoom it returns to is `seen` again.
+                let overview = super::tools::birds_eye_view_on(app, host).is_some();
+                if settled && !overview && wants_wrap(preference, wrap_baseline(seen, refit), &start, &after) {
                     DocumentWindow::wrap_in(cx, canvas, wrapped_canvas(&drawn, doc_size, canvas));
                 }
                 // Only the pass that drew the document records its zoom: one that drew nothing, as a window
@@ -842,7 +845,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 let os = WindowHost::of(ui.ctx());
                 let has_geometry = os.facts(ui.ctx().viewport_id()).is_some_and(|facts| facts.outer.is_some() && facts.scale.is_some());
                 let settled = settled && reported(os.viewports_available(), has_geometry);
-                if records_zoom(settled, &start, &after) {
+                if !overview && records_zoom(settled, &start, &after) {
                     ui.ctx().data_mut(|d| {
                         d.insert_temp(zoom_key, (key, after.zoom));
                         d.remove::<ViewKey>(refit_key);
