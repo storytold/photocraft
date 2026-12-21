@@ -6,7 +6,7 @@ use super::{
     DocId, ExportSettings, FormatChoices, PhotocraftApp, SAVE_OPTIONS_OPEN, SaveKind, Value, file_open, jobs_ui, json, notices, open_prompt, plain_raster,
     preset_files_ui, saved_revision_after_write,
 };
-use crate::{camera_raw_ui, dds_options_ui, jpeg_options_ui, targa_options_ui, tiff_options_ui};
+use crate::{dds_options_ui, jpeg_options_ui, targa_options_ui, tiff_options_ui};
 
 impl PhotocraftApp {
     /// Record `path` as the most-recently-opened file (File › Open Recent): de-duplicated, newest
@@ -162,7 +162,6 @@ impl PhotocraftApp {
         // A developed raw has no embedded profile to ask about.
         let developed = warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE));
         let question = self.session.color().open_question(&doc).filter(|_| !developed);
-        let wants_raw = camera_raw_ui::wants_open_dialog(self, &warnings);
         open_prompt::arrive(
             self,
             open_prompt::Held {
@@ -172,7 +171,8 @@ impl PhotocraftApp {
                 name: name.to_string(),
                 path: path.map(str::to_string),
                 warnings: warnings.clone(),
-                bytes: (wants_raw && path.is_none()).then(|| std::sync::Arc::new(bytes.to_vec())),
+                // Even an inline open can wait behind a prompt while the file or opening preferences change.
+                bytes: developed.then(|| std::sync::Arc::new(bytes.to_vec())),
                 slot,
                 order,
                 question,
@@ -220,13 +220,14 @@ impl PhotocraftApp {
         self.sync_document_show();
         let mut opts = photocraft_engine::jobs::import_options(self.session.prefs());
         opts.psd_high_memory_approved = approved;
-        let (mut doc, warnings) = if let Some(import) = self.services.automation_import {
+        let (mut doc, mut warnings) = if let Some(import) = self.services.automation_import {
             import(name, bytes, &opts)?
         } else {
             let import = self.services.import.as_ref().ok_or_else(|| EngineError::Other("no importer configured".into()))?;
             import(name, bytes, &opts).map_err(EngineError::Other)?
         };
         photocraft_engine::file_cmds::raw_defaults(&self.session, &warnings, &mut doc);
+        photocraft_engine::file_cmds::apply_raw_opening_preset(&self.session, name, bytes, &mut doc, &mut warnings)?;
         // The caller records the path it read from.
         self.session.add_document(doc, None);
         if let Some(st) = self.session.active_mut() {

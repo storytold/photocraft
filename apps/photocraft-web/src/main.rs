@@ -30,6 +30,9 @@ mod paste_queue;
 #[cfg(any(target_arch = "wasm32", test))]
 mod preset_bridge;
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod raw_preferences;
+
 #[cfg(target_arch = "wasm32")]
 mod indexed_presets;
 

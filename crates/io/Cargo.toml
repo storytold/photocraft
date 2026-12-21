@@ -54,6 +54,7 @@ thiserror = { workspace = true }
 # photocraft-raster already links; naming it adds no crate to the graph.
 rayon = { workspace = true }
 ttf-parser = "0.25.1"
+serde = { workspace = true }
 serde_json = { workspace = true }
 blake3 = { version = "1.8", default-features = false, features = ["pure"] }
 # pdn.rs inflates Paint.NET's gzip pixel chunks.

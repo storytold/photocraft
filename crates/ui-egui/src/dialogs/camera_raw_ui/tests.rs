@@ -929,6 +929,7 @@ fn auto_tone_of_a_never_shown_raw_matches_the_dialogs() {
         decoded: None,
         developed_with: method,
         demosaic: method,
+        camera_matching: false,
         crop: None,
         initial_auto: None,
         marks: Default::default(),
@@ -976,6 +977,7 @@ fn cancel_closes_the_raw_and_the_preference_skips_the_dialog() {
                 bytes: None,
                 developed_with: Default::default(),
                 demosaic: Default::default(),
+                camera_matching: false,
                 decoded: None,
                 crop: None,
                 initial_auto: None,
@@ -1792,15 +1794,16 @@ fn a_pathless_raw_open_that_is_cancelled_frees_its_bytes() {
     assert!(app.session.documents().is_empty());
 }
 
-/// A raw opened from a path can be read again: nothing is kept.
+/// A supplied path may have been replaced by the time a queued raw needs its sensor data.
 #[test]
-fn a_raw_opened_with_a_path_keeps_nothing() {
+fn a_raw_opened_with_a_path_hands_the_original_buffer_to_camera_raw() {
     let (mut app, dng) = raw_app();
     app.background_jobs = true;
     let ctx = egui::Context::default();
     app.open_bytes_from("IMG_0001.dng", &dng, Some("/photos/IMG_0001.dng")).unwrap();
-    assert!(app.jobs.open_bytes.is_empty(), "no copy while the job runs");
-    drain_opens(&mut app, &ctx);
+    finish_background_opens(&mut app, &ctx);
+    let raw = take_queued(&mut app).expect("a raw open queues the dialog");
+    assert_eq!(raw.bytes.as_deref(), Some(&dng));
     assert!(app.jobs.open_bytes.is_empty());
 }
 
