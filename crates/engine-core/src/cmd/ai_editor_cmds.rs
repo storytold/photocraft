@@ -16,6 +16,7 @@ const MAX_VERSIONS: usize = 8;
 struct Source {
     id: DocId,
     closed: bool,
+    captured: std::sync::Weak<Document>,
 }
 
 /// Transient session data: never serialized into the source document or its undo history.
@@ -129,7 +130,7 @@ fn enter(s: &mut Session) -> Result<Value> {
     let source = s.active().map(|state| Arc::clone(&state.doc));
     let reuse = s.image_workspace.as_ref().is_some_and(|editor| match (&source, &editor.source) {
         (None, _) => true,
-        (Some(doc), Some(old)) => old.id == doc.id && !old.closed,
+        (Some(doc), Some(old)) => old.id == doc.id && !old.closed && old.captured.ptr_eq(&Arc::downgrade(doc)),
         _ => false,
     });
     if reuse {
@@ -147,21 +148,28 @@ fn enter(s: &mut Session) -> Result<Value> {
     // existing render authorization; an isolated session must not widen filesystem access.
     working.authorize = s.authorize;
     let source_path = s.active().and_then(|state| state.path.clone());
-    let source_id = source.as_ref().map(|doc| doc.id);
+    let origin = source.as_ref().map(|doc| Source { id: doc.id, closed: false, captured: Arc::downgrade(doc) });
     if let Some(source) = source {
+        if let Some(reason) = crate::file_cmds::place_refusal(&source) {
+            return Err(EngineError::Other(reason.into()));
+        }
         let mut doc = (*source).clone();
         doc.selection = None;
+        // The normal Flatten Image command mattes onto white. Preserve the native
+        // alpha channel here, including for a partially transparent single layer.
+        let fmt = doc.pixel_format();
+        let _authorization = crate::jobs::render_authorization_scope(working.authorize);
+        let _document = crate::doc_path::scope(source_path.as_deref().map(std::path::Path::new));
+        doc.scratch_health().map_err(EngineError::Other)?;
+        let generation = photocraft_raster::spill::read_error_generation();
+        let pixels = crate::pixels::composite_layers(&doc, fmt, None)?;
+        photocraft_raster::spill::check_since(generation).map_err(EngineError::Other)?;
+        doc.layers = vec![photocraft_doc::Layer::new("Image", photocraft_doc::LayerContent::Raster(pixels))].into();
         working.add_document(doc, source_path);
-        // This is the actual format-aware flatten path, not an RGBA8 preview copied back.
-        working.execute("layer.flattenImage", json!({}))?;
-        // Capturing the composite is the starting point, not an editor undo operation.
-        if let Some(state) = working.active_mut() {
-            state.history.clear();
-        }
     }
     let mut editor = Editor {
         active: true,
-        source: source_id.map(|id| Source { id, closed: false }),
+        source: origin,
         published: working.active().map(|state| Arc::clone(&state.doc)),
         working: Box::new(working),
         versions: Vec::new(),
@@ -233,11 +241,15 @@ fn leave(s: &mut Session) -> Result<Value> {
 /// Called only after the canonical placement has actually applied successfully. A cancelled
 /// older job cannot retire a different workspace, even if its source document ID is reused.
 fn published(s: &mut Session, identity: &Arc<()>, token: &Arc<()>, result: Arc<Document>) {
+    let current = s.active().map(|state| Arc::downgrade(&state.doc));
     if let Some(editor) = &mut s.image_workspace
         && Arc::ptr_eq(&editor.identity, identity)
         && editor.pending.as_ref().is_some_and(|pending| Arc::ptr_eq(&pending.token, token))
     {
         editor.active = !editor.document().is_some_and(|current| Arc::ptr_eq(current, &result));
+        if let (Some(source), Some(current)) = (&mut editor.source, current) {
+            source.captured = current;
+        }
         editor.published = Some(result);
         editor.applied = Some(Arc::clone(token));
         editor.pending = None;
@@ -316,7 +328,12 @@ fn publish(s: &mut Session, result: Arc<Document>, destination: Option<usize>, i
     } else {
         let mut doc = (*result).clone();
         doc.id = DocId::fresh();
-        doc.name = "Untitled".into();
+        doc.name = crate::file_cmds::untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n));
+        if let Some(layer) = doc.layers.first_mut() {
+            layer.name = "Background".into();
+            layer.locks.transparency = true;
+            layer.locks.position = true;
+        }
         doc.resolution_dpi = 72.0;
         s.add_document(doc, None);
         published(s, &identity, &token, result);
@@ -372,6 +389,8 @@ pub(crate) fn refusal(s: &Session, id: &str) -> Option<&'static str> {
         || id.starts_with("file.scripts")
         || id.starts_with("file.import")
         || id.starts_with("prefs.")
+        || id.starts_with("edit.preferences")
+        || id.starts_with("jobs.")
         || id.starts_with("app.")
         || id.starts_with("help.")
         || id.starts_with("window.")
@@ -475,11 +494,14 @@ pub fn specs() -> Vec<CommandSpec> {
             let editor = s.image_workspace.as_mut().ok_or_else(|| EngineError::Other("No image in the image workspace.".into()))?;
             let selected = editor.versions.get(index).cloned().ok_or_else(|| EngineError::Other("No such workspace version.".into()))?;
             if index != editor.selected_version {
-                editor.working.edit("Select Workspace Version", move |doc, active| {
+                editor.working.edit("Select Workspace Version", |doc, active| {
                     *doc = (*selected).clone();
                     *active = doc.layers.last().map(|layer| layer.id);
                     Ok(())
                 })?;
+                // Restore the snapshot identity as well as its contents, so dirty
+                // checks and subsequent undo/redo recognize an existing version.
+                *editor.working.active_mut().ok_or(EngineError::NoDocument)?.doc_mut() = selected;
                 editor.selected_version = index;
             }
             Ok(info(s))

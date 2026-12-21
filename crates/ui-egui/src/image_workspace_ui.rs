@@ -26,6 +26,8 @@ pub struct State {
     pub straighten: bool,
     pub ratio: usize,
     #[serde(skip)]
+    versions_open: bool,
+    #[serde(skip)]
     frame_undo: Vec<Frame>,
     #[serde(skip)]
     frame_redo: Vec<Frame>,
@@ -53,6 +55,7 @@ impl Default for State {
             zoom: 0.0,
             straighten: false,
             ratio: 0,
+            versions_open: false,
             frame_undo: Vec::new(),
             frame_redo: Vec::new(),
             gesture_before: None,
@@ -132,6 +135,7 @@ const RATIOS: [(&str, f64); 15] = [
 struct Preview {
     key: (u64, u64, usize),
     image: egui::TextureHandle,
+    owner: std::sync::Weak<photocraft_doc::Document>,
 }
 
 fn run(app: &mut PhotocraftApp, id: &str, params: serde_json::Value) -> bool {
@@ -166,6 +170,7 @@ fn show_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if !app.session.image_workspace_active() {
         return;
     }
+    navigation(app, ui);
     let Some(doc) = app.session.image_workspace_document().cloned() else {
         ui.label(tl!("Choose an image from Home, then open this workspace."));
         return;
@@ -181,86 +186,131 @@ fn show_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         app.ui.image_workspace.frame_redo.clear();
         app.ui.image_workspace.gesture_before = None;
     }
-    edit_bar(app, ui);
-    frame_fields(app, ui, &doc);
-    frame_options(app, ui, &doc);
-    zoom_bar(app, ui);
     let versions = app.session.image_workspace_versions().to_vec();
-    canvas(app, ui, &doc, key, versions.len() > 1);
-    version_strip(app, ui, &versions);
+    let row = ui.spacing().interact_size.y.max(28.0) + ui.spacing().item_spacing.y;
+    let height = (ui.available_height() - row * 3.5).max(1.0);
+    let (area, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
+    let rail = area.width().min(112.0);
+    let mut modes = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("image-modes")
+            .max_rect(egui::Rect::from_min_size(egui::pos2(area.left(), area.center().y - row), egui::vec2(rail, row * 2.0))),
+    );
+    if ToggleButton::new(tl!("Crop and expand"), Bind::given(!app.ui.image_workspace.versions_open)).show(&mut modes).value().is_some() {
+        app.ui.image_workspace.versions_open = false;
+    }
+    if ToggleButton::new(tl!("Versions"), Bind::given(app.ui.image_workspace.versions_open)).show(&mut modes).value().is_some() {
+        app.ui.image_workspace.versions_open = true;
+    }
+    let mut image = ui.new_child(egui::UiBuilder::new().id_salt("image-canvas").max_rect(area.shrink2(egui::vec2(rail.min(area.width() * 0.25), 0.0))));
+    canvas(app, &mut image, &doc, key);
+    if app.ui.image_workspace.versions_open {
+        version_strip(app, ui, &versions);
+    } else {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            edit_bar(app, ui);
+            frame_options(app, ui, &doc);
+            frame_fields(app, ui, &doc);
+        });
+    }
+}
+
+fn home(app: &mut PhotocraftApp) {
+    if run(app, "workspace.image.leave", json!({})) {
+        if app.session.image_workspace_publishing() {
+            app.ui.image_workspace.pending_home = app.session.image_workspace_publication_receipt();
+        } else if !app.session.image_workspace_active() {
+            app.ui.chrome.reveal_home(app.session.documents().len());
+        }
+    }
+}
+
+// Equal side slots keep the central control on the window centre regardless of label lengths.
+fn bar(ui: &mut egui::Ui) -> [egui::Ui; 3] {
+    let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y.max(32.0));
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    std::array::from_fn(|i| {
+        let width = size.x / 3.0;
+        let slot = egui::Rect::from_min_size(rect.min + egui::vec2(width * i as f32, 0.0), egui::vec2(width, size.y));
+        let layout = match i {
+            0 => egui::Layout::left_to_right(egui::Align::Center),
+            1 => egui::Layout::top_down(egui::Align::Center),
+            _ => egui::Layout::right_to_left(egui::Align::Center),
+        };
+        ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(layout))
+    })
 }
 
 fn header(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let _ = Row::new().show(ui, |ui, _| {
-        if Button::new(tl!("Return to document")).enabled(!app.session.image_workspace_publishing()).show(ui).clicked() {
-            run(app, "workspace.image.leave", json!({}));
+    let [mut left, mut center, mut right] = bar(ui);
+    let enabled = !app.session.image_workspace_publishing();
+    if Button::new(tl!("Home")).enabled(enabled).show(&mut left).clicked() {
+        home(app);
+    }
+    if Button::new(tl!("Return to document")).enabled(enabled).show(&mut left).clicked() {
+        run(app, "workspace.image.leave", json!({}));
+    }
+    center.heading(tl!("Image workspace"));
+    if Button::new(tl!("Download PNG")).enabled(app.session.image_workspace_document().is_some()).show(&mut right).clicked() {
+        let ctx = ui.ctx().clone();
+        if let Err(error) = crate::menus::invoke(app, &ctx, "workspace.image.download", json!({})) {
+            crate::notices::error(app, error);
         }
-        ui.heading(tl!("Image workspace"));
-        ui.add_enabled_ui(app.session.image_workspace_document().is_some(), |ui| {
-            if Button::new(tl!("Download PNG")).show(ui).clicked() {
-                let ctx = ui.ctx().clone();
-                if let Err(error) = crate::menus::invoke(app, &ctx, "workspace.image.download", json!({})) {
-                    crate::notices::error(app, error);
-                }
-            }
-        });
-        if Button::new(tl!("Edit new")).enabled(!app.session.image_workspace_publishing()).show(ui).clicked() && run(app, "workspace.image.leave", json!({})) {
-            if app.session.image_workspace_publishing() {
-                app.ui.image_workspace.pending_home = app.session.image_workspace_publication_receipt();
-            } else if !app.session.image_workspace_active() {
-                app.ui.chrome.reveal_home(app.session.documents().len());
+    }
+}
+
+fn navigation(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let [mut left, mut center, mut right] = bar(ui);
+    if Button::new(tl!("Edit new")).enabled(!app.session.image_workspace_publishing()).show(&mut left).clicked() {
+        home(app);
+    }
+    zoom_bar(app, &mut center);
+    for (label, id, undo) in [(tl!("Redo"), "workspace.image.redo", false), (tl!("Undo"), "workspace.image.undo", true)] {
+        let state = &app.ui.image_workspace;
+        let pending = if undo { !state.frame_undo.is_empty() } else { !state.frame_redo.is_empty() };
+        if Button::new(label).enabled(!app.session.image_workspace_publishing() && (pending || app.session.is_enabled(id))).show(&mut right).clicked() {
+            let handled = if undo { app.ui.image_workspace.undo_frame() } else { app.ui.image_workspace.redo_frame() };
+            if !handled {
+                run(app, id, json!({}));
             }
         }
-    });
+    }
 }
 
 fn edit_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let before = app.ui.image_workspace.frame();
     let _ = Row::new().show(ui, |ui, _| {
         for (label, id, params) in [
-            (tl!("Undo"), "workspace.image.undo", json!({})),
-            (tl!("Redo"), "workspace.image.redo", json!({})),
             (tl!("Turn left"), "workspace.image.rotate", json!({"direction":"left"})),
             (tl!("Turn right"), "workspace.image.rotate", json!({"direction":"right"})),
             (tl!("Flip horizontally"), "workspace.image.flip", json!({"axis":"horizontal"})),
             (tl!("Flip vertically"), "workspace.image.flip", json!({"axis":"vertical"})),
         ] {
-            let pending = match id {
-                "workspace.image.undo" => !app.ui.image_workspace.frame_undo.is_empty(),
-                "workspace.image.redo" => !app.ui.image_workspace.frame_redo.is_empty(),
-                _ => false,
-            };
-            ui.add_enabled_ui(pending || app.session.is_enabled(id), |ui| {
-                if Button::new(label).show(ui).clicked() {
-                    let handled = match id {
-                        "workspace.image.undo" => app.ui.image_workspace.undo_frame(),
-                        "workspace.image.redo" => app.ui.image_workspace.redo_frame(),
-                        _ => false,
-                    };
-                    if !handled {
-                        run(app, id, params.clone());
-                    }
-                }
-            });
+            if Button::new(label).enabled(app.session.is_enabled(id)).show(ui).clicked() {
+                run(app, id, params);
+            }
         }
+        if Button::new(tl!("Straighten")).show(ui).clicked() {
+            app.ui.image_workspace.straighten = true;
+        }
+        number(ui, tl!("Angle"), &mut app.ui.image_workspace.angle, -180.0..=180.0);
     });
+    app.ui.image_workspace.remember_frame(before);
 }
 
 fn frame_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Document) {
     let before_fields = app.ui.image_workspace.frame();
     let _ = Row::new().show(ui, |ui, _| {
-        for (label, index, range) in [
-            (tl!("Left"), 0, -300000.0..=300000.0),
-            (tl!("Top"), 1, -300000.0..=300000.0),
-            (tl!("Width"), 2, 1.0..=300000.0),
-            (tl!("Height"), 3, 1.0..=300000.0),
-        ] {
+        for (label, index, range) in [(tl!("Width"), 2, 1.0..=300000.0), (tl!("Height"), 3, 1.0..=300000.0)] {
             number(ui, label, &mut app.ui.image_workspace.crop[index], range);
         }
-        if let Some((_, ratio)) = RATIOS.get(app.ui.image_workspace.ratio).filter(|(_, ratio)| *ratio > 0.0) {
-            if app.ui.image_workspace.crop[2] != before_fields.crop[2] {
-                app.ui.image_workspace.crop[3] = (app.ui.image_workspace.crop[2] / ratio).clamp(1.0, 300000.0);
-            } else if app.ui.image_workspace.crop[3] != before_fields.crop[3] {
-                app.ui.image_workspace.crop[2] = (app.ui.image_workspace.crop[3] * ratio).clamp(1.0, 300000.0);
+        let state = &mut app.ui.image_workspace;
+        if let Some((_, ratio)) = RATIOS.get(state.ratio).filter(|(_, ratio)| *ratio > 0.0) {
+            let [_, _, width, height] = state.crop;
+            if width != before_fields.crop[2] || height != before_fields.crop[3] {
+                let [w, h] = geometry::constrain(width, height, *ratio, width != before_fields.crop[2]);
+                state.crop[2] = w;
+                state.crop[3] = h;
             }
         }
         if Button::new(tl!("Swap dimensions")).show(ui).clicked() {
@@ -268,7 +318,6 @@ fn frame_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc
             app.ui.image_workspace.crop = [x + (w - h) * 0.5, y + (h - w) * 0.5, h, w];
             app.ui.image_workspace.ratio = RATIOS.iter().position(|(_, ratio)| (*ratio - h / w).abs() < f64::EPSILON * 8.0).unwrap_or(0);
         }
-        number(ui, tl!("Angle"), &mut app.ui.image_workspace.angle, -180.0..=180.0);
         let changed = app.ui.image_workspace.crop != [0.0, 0.0, f64::from(doc.size.width), f64::from(doc.size.height)] || app.ui.image_workspace.angle != 0.0;
         if Button::new(tl!("Apply crop")).enabled(changed).show(ui).clicked() {
             let [x, y, width, height] = app.ui.image_workspace.crop;
@@ -290,27 +339,21 @@ fn frame_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc
 fn frame_options(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Document) {
     let before_ratio = app.ui.image_workspace.frame();
     let _ = Row::new().show(ui, |ui, _| {
-        let entries: Vec<_> = RATIOS.iter().enumerate().map(|(index, (label, _))| Entry::new(index, tl!(label).to_owned())).collect();
-        if let Some(index) = Select::new(tl!("Aspect ratio"), Bind::given(app.ui.image_workspace.ratio), &entries).show(ui).events.committed().copied()
+        let mut chosen = None;
+        for (index, (label, _)) in RATIOS.iter().take(5).enumerate() {
+            if ToggleButton::new(tl!(label), Bind::given(app.ui.image_workspace.ratio == index)).show(ui).value().is_some() {
+                chosen = Some(index);
+            }
+        }
+        let entries: Vec<_> = RATIOS.iter().enumerate().skip(5).map(|(index, (label, _))| Entry::new(index, tl!(label).to_owned())).collect();
+        let more = Select::new(tl!("More"), Bind::given(app.ui.image_workspace.ratio), &entries).unlisted_label(tl!("More").to_owned()).show(ui);
+        if let Some(index) = chosen.or_else(|| more.events.committed().copied())
             && let Some((_, ratio)) = RATIOS.get(index)
         {
             app.ui.image_workspace.ratio = index;
             if *ratio > 0.0 {
-                let w = f64::from(doc.size.width);
-                let h = f64::from(doc.size.height);
-                let cw = w.min(h * ratio);
-                let ch = h.min(w / ratio);
-                app.ui.image_workspace.crop = [(w - cw) * 0.5, (h - ch) * 0.5, cw, ch];
+                app.ui.image_workspace.crop = geometry::centered(doc.size.width, doc.size.height, *ratio);
             }
-        }
-        if Button::new(tl!("Fit")).show(ui).clicked() {
-            app.ui.image_workspace.view.apply(ViewCommands::FitOnScreen);
-        }
-        if Button::new("100%").show(ui).clicked() {
-            app.ui.image_workspace.view.apply(ViewCommands::ActualPixels);
-        }
-        if Button::new(tl!("Straighten")).show(ui).clicked() {
-            app.ui.image_workspace.straighten = true;
         }
         ui.label(if app.ui.image_workspace.straighten { tl!("Drag along an edge to straighten it.") } else { tl!("Drag a frame handle to crop or expand.") });
     });
@@ -343,7 +386,7 @@ fn zoom_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     });
 }
 
-fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Document, key: (u64, u64, usize), has_versions: bool) {
+fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Document, key: (u64, u64, usize)) {
     let display = match app.session.color().canvas_display(doc) {
         Ok(display) => display,
         Err(error) => {
@@ -365,6 +408,9 @@ fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Docu
     let ratio = RATIOS.get(state.ratio).map(|(_, ratio)| *ratio).filter(|ratio| *ratio > 0.0);
     let mut ended = false;
     let mut canvas = FullWindowCanvas::new(Bind::bound(&mut state.view), &source).controls(|ui, at| {
+        if state.versions_open {
+            return;
+        }
         let mut overlay = CropOverlay::new(tl!("Crop frame"), Bind::bound(&mut next)).id_salt(key).guide((CropGuide::Thirds, 0)).guide_show(GuideShow::Always);
         if let Some(ratio) = ratio {
             overlay = overlay.ratio(ratio);
@@ -387,11 +433,16 @@ fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Docu
     if let Some(checker) = checker {
         canvas = canvas.checkerboard(checker);
     }
-    let strip_height = if has_versions { ui.spacing().interact_size.y + 64.0 + ui.spacing().item_spacing.y * 2.0 } else { 0.0 };
-    let room = ui.available_size();
-    ui.allocate_ui(egui::vec2(room.x, (room.y - strip_height).max(1.0)), |ui| {
-        canvas.show(ui);
-    });
+    canvas.show(ui);
+    // Use the measured 800 x 600 device-pixel fit box when it fits in the
+    // available canvas. The native fit still wins in a smaller window.
+    if state.view.is_fit() {
+        let limit = geometry::fit_limit(doc.size.width, doc.size.height);
+        if state.view.device_zoom() > limit {
+            state.view.set_device_zoom(limit);
+            ui.ctx().request_repaint();
+        }
+    }
     state.crop = [next.rect.x0, next.rect.y0, next.rect.width(), next.rect.height()];
     state.angle = next.angle;
     if dragging {
@@ -405,8 +456,11 @@ fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Docu
         state.straighten = false;
     }
     if discard {
+        let before = state.frame();
         state.crop = [0.0, 0.0, f64::from(doc.size.width), f64::from(doc.size.height)];
         state.angle = 0.0;
+        state.ratio = 0;
+        state.remember_frame(before);
     }
     #[cfg(test)]
     {
@@ -421,7 +475,7 @@ fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Docu
 }
 
 fn version_strip(app: &mut PhotocraftApp, ui: &mut egui::Ui, versions: &[std::sync::Arc<photocraft_doc::Document>]) {
-    if versions.len() > 1 {
+    if !versions.is_empty() {
         let _ = Row::new().show(ui, |ui, _| {
             for (index, version) in versions.iter().enumerate() {
                 ui.vertical(|ui| {
@@ -436,12 +490,16 @@ fn version_strip(app: &mut PhotocraftApp, ui: &mut egui::Ui, versions: &[std::sy
                     let key = (version.id.0, display.key, std::sync::Arc::as_ptr(version) as usize);
                     let cached = ui.ctx().data(|data| data.get_temp::<Preview>(id));
                     let preview = match cached {
-                        Some(cached) if cached.key == key => cached,
+                        Some(cached) if cached.key == key && cached.owner.ptr_eq(&std::sync::Arc::downgrade(version)) => cached,
                         _ => {
                             let buffer = photocraft_compose::thumbnail_buffer(version, 64);
                             let pixels = display.to_rgba8(&buffer);
                             let image = egui::ColorImage::from_rgba_unmultiplied([pixels.width as usize, pixels.height as usize], &pixels.pixels);
-                            let value = Preview { key, image: ui.ctx().load_texture("workspace-version-preview", image, egui::TextureOptions::LINEAR) };
+                            let value = Preview {
+                                key,
+                                owner: std::sync::Arc::downgrade(version),
+                                image: ui.ctx().load_texture("workspace-version-preview", image, egui::TextureOptions::LINEAR),
+                            };
                             ui.ctx().data_mut(|data| data.insert_temp(id, value.clone()));
                             value
                         }
@@ -463,7 +521,18 @@ fn version_strip(app: &mut PhotocraftApp, ui: &mut egui::Ui, versions: &[std::sy
 /// changes a source layer or its History; Save is the user's explicit apply decision.
 pub(crate) fn intercept_close(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) -> bool {
     use craft::ui::dialog::{HostedUnsavedChangesDialog, UnsavedChangesDialog};
-    if !matches!(id, "file.closeAll" | "file.exit") || !app.session.image_workspace_active() || !app.session.image_workspace_dirty() {
+    if id == "file.exit" && app.window_lost {
+        return false;
+    }
+    if !matches!(id, "file.closeAll" | "file.exit") || !app.session.image_workspace_active() {
+        return false;
+    }
+    // The ordinary source prompt may issue file.close. Release the workspace
+    // gate first, without publishing a retained image into an empty session.
+    if !app.session.image_workspace_dirty() {
+        if !app.session.documents().is_empty() {
+            return !run(app, "workspace.image.leave", json!({}));
+        }
         return false;
     }
     if app.ui.image_workspace.pending_close.is_none() {
@@ -557,6 +626,9 @@ pub(crate) fn invoke(app: &mut PhotocraftApp, id: &str, params: &serde_json::Val
             app.ui.image_workspace.zoom = app.ui.image_workspace.view.device_zoom();
             return Some(Ok(json!({"zoom":app.ui.image_workspace.zoom})));
         }
+    }
+    if id == "workspace.image.enter" && app.ui.text_edit.as_ref().is_some_and(|edit| edit.mask) {
+        return Some(Err(tl!("Finish the type mask before changing workspace.").into()));
     }
     if id == "workspace.image.enter" && app.dialog_open() {
         return Some(Err(tl!("Close the dialog before changing workspace.").into()));
@@ -679,4 +751,43 @@ pub(crate) fn refusal(app: &PhotocraftApp, id: &str) -> Option<&'static str> {
                 | "file.printOneCopy"
         );
     document_command.then(|| app.session.image_workspace_command_refusal(id)).flatten()
+}
+
+mod geometry {
+    pub(super) fn fit_limit(width: u32, height: u32) -> f64 {
+        (800.0 / f64::from(width.max(1))).min(600.0 / f64::from(height.max(1)))
+    }
+
+    pub(super) fn centered(width: u32, height: u32, ratio: f64) -> [f64; 4] {
+        let (w, h) = (f64::from(width), f64::from(height));
+        let (cw, ch) = (w.min(h * ratio), h.min(w / ratio));
+        [(w - cw) * 0.5, (h - ch) * 0.5, cw, ch]
+    }
+
+    // Bound the edited side by both fields' limits before deriving the other.
+    pub(super) fn constrain(width: f64, height: f64, ratio: f64, width_changed: bool) -> [f64; 2] {
+        if width_changed {
+            let w = width.clamp(ratio.max(1.0), (300000.0 * ratio).min(300000.0));
+            [w, w / ratio]
+        } else {
+            let h = height.clamp((1.0 / ratio).max(1.0), (300000.0 / ratio).min(300000.0));
+            [h * ratio, h]
+        }
+    }
+
+    #[test]
+    fn measured_fits_and_centered_crop() {
+        assert_eq!(fit_limit(800, 600), 1.0);
+        assert_eq!(fit_limit(400, 300), 2.0);
+        assert_eq!(fit_limit(500, 400), 1.5);
+        assert_eq!(centered(500, 400, 1.0), [50.0, 0.0, 400.0, 400.0]);
+    }
+
+    #[test]
+    fn extreme_ratios_stay_valid_at_both_field_limits() {
+        assert_eq!(constrain(8.0, 100000.0, 8.0, false), [300000.0, 37500.0]);
+        assert_eq!(constrain(100000.0, 8.0, 0.125, true), [37500.0, 300000.0]);
+        assert_eq!(constrain(1.0, 8.0, 8.0, true), [8.0, 1.0]);
+        assert_eq!(constrain(8.0, 1.0, 0.125, false), [1.0, 8.0]);
+    }
 }

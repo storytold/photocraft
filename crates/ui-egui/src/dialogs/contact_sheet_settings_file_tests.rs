@@ -378,8 +378,8 @@ fn reset_asks_first_and_yes_restores_the_defaults_with_no_folder() {
         h.run_steps(3);
         let shown = ["input", "columns", "units"].map(|key| field(&h, id, key));
         if yes {
-            assert_eq!(shown, [json!(""), json!(5), json!("inches")], "Yes restores the defaults");
-            assert_eq!(field(&h, id, "width"), json!(8.0), "the size is not converted");
+            assert_eq!(shown, [json!(""), json!(5), json!("cm")], "Yes restores the defaults");
+            assert_eq!(field(&h, id, "width"), json!(20.32), "the size is not converted");
         } else {
             assert_eq!(shown, [json!("/tmp/sheets"), json!(3), json!("pixels")], "No changes nothing");
         }
@@ -429,4 +429,55 @@ fn a_face_named_like_its_family_loads_with_its_style() {
     let read = read(&xml, &current).expect("a settings file");
     assert_eq!(read.get("font"), Some(&json!(family)));
     assert_eq!(read.get("fontStyle"), Some(&json!(style)));
+}
+
+#[test]
+fn legacy_and_explicit_resolution_units_load_and_create_the_expected_sheet() {
+    for (resolution, res_units, expected) in [(300, "", (600, 900, 300.0)), (100, r#" resUnits="pixels/cm""#, (508, 762, 254.0))] {
+        let files = std::sync::Arc::new(ScriptedFiles::held());
+        let services = crate::Services { files: Some(files.clone()), ..Default::default() };
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+        app.background_jobs = false;
+        let (mut h, id) = opened_over(app);
+        assert_eq!(field(&h, id, RES_UNIT), json!("cm"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("preset.xml");
+        let xml = format!(
+            r#"<ContactSheetIISettings><document units="inches" width="2" height="3" resolution="{resolution}"{res_units}/><caption enabled="false"/></ContactSheetIISettings>"#
+        );
+        std::fs::write(&settings, xml).unwrap();
+        let ctx = h.ctx.clone();
+        super::super::footer(h.state_mut(), &ctx, id, "load");
+        files.answer(Picked::Paths(vec![settings])).expect("Load opens its file picker");
+        h.state_mut().poll_file_dialog();
+        h.run_steps(3);
+        assert!(alerts(&h).is_empty());
+        assert_eq!(field(&h, id, RES_UNIT), json!("cm"), "legacy interpretation does not change display units");
+        assert_eq!(field(&h, id, "resolution").as_f64(), Some(f64::from(expected.2)));
+
+        let images = super::super::contact_sheet_layout_tests::image_folder();
+        set(&mut h, id, "input", json!(images.path()));
+        crate::dialogs::testing::confirm(h.state_mut(), id).expect("the loaded settings run");
+        h.run_steps(4);
+        let doc = &h.state().session.active().unwrap().doc;
+        assert_eq!((doc.size.width, doc.size.height, doc.resolution_dpi), expected);
+    }
+}
+
+#[test]
+fn explicit_unknown_or_missing_numeric_resolution_preserves_the_existing_fallback() {
+    let current = fresh();
+    let unknown = r#"<ContactSheetIISettings><document resUnits="pixels/mile" resolution="100"/></ContactSheetIISettings>"#;
+    let read_unknown = read(unknown, &current).unwrap();
+    assert_eq!(read_unknown[RES_UNIT], json!("cm"));
+    assert_eq!(read_unknown["resolution"].as_f64(), Some(254.0));
+    for xml in [
+        r#"<ContactSheetIISettings><document resUnits="pixels/inch"/></ContactSheetIISettings>"#,
+        r#"<ContactSheetIISettings><document resUnits="pixels/inch" resolution="1,5"/></ContactSheetIISettings>"#,
+    ] {
+        let loaded = read(xml, &current).unwrap();
+        assert_eq!(loaded[RES_UNIT], json!("in"));
+        assert_eq!(loaded["resolution"], current["resolution"]);
+    }
 }

@@ -90,6 +90,10 @@ struct SessionFacts {
     undo_label: Option<&'static str>,
     /// The installed plug-ins' revision: a plug-in's menu item needs it installed.
     plugins: u64,
+    /// The shared font engine once its scan is done, by its generation: Type › OpenType rows read the features of the
+    /// run's face, which are unknown before the scan ends and change when fonts are registered (#18314); and whether a
+    /// row left to the engine waits for a job to release it, so the model is built again once it is free.
+    fonts: (Option<u64>, u64),
 }
 
 /// The preferences the rows show.
@@ -125,22 +129,31 @@ struct UiRuleFacts<'a> {
     /// Symmetry › Transform.
     symmetry: bool,
     /// The modal state the rows read: open dialogs, the discard prompt, a distort workspace, the shortcut recorder,
-    /// a brush resize.
-    modal: (usize, bool, Option<&'static str>, bool, bool),
+    /// a brush resize, a running Save All.
+    modal: (usize, bool, Option<&'static str>, bool, bool, bool),
     selected_guide: bool,
     zoom_out_at_minimum: bool,
     /// Save, Paste and Place Embedded ask which services this platform has: export, the clipboard image and files.
     services: (bool, bool, bool),
+    /// Paste's rows read what the OS clipboard holds: (text, image beside text), probed on focus gain and own copies.
+    clipboard_kinds: (bool, bool),
     /// Help's manual update check needs an updater for this launch.
     updates_available: bool,
+    /// Window › Agent shows with the suite's AI-MCP flag.
+    agent_offered: bool,
     /// The locked workspace greys the panel commands that move, float or close panels.
     workspaces_locked: bool,
-    /// Window › Arrange: the docked and floating document windows.
-    document_windows: (usize, usize),
+    /// Window › Arrange: the docked and floating document windows, and the views they show (a second window of a
+    /// document joins a group without adding one, and 4-up and 6-up count it, #19909).
+    document_windows: (usize, usize, usize),
     /// File › Automate › Batch: an action is selected in the Actions panel.
     batch_action: bool,
     /// Edit › Copy: path components are selected, so it copies them.
     components_selected: bool,
+    /// View › Show: Target Path needs a path targeted (the Paths panel's pick moves no document revision) and Mesh and
+    /// Selection Edges follow the pin warp session.
+    path_targeted: bool,
+    pin_warp: bool,
 }
 
 /// The shell's state the rows show beside the rules: ticks, labels and the lists they name.
@@ -151,6 +164,9 @@ struct ShownFacts<'a> {
     move_transform_controls: bool,
     extras: crate::state::Extras,
     view: &'a crate::view_cmds::ViewOptions,
+    /// View › Pixel Aspect Ratio lists the saved ratios as items of their own (#9950).
+    /// Each saved ratio's name and the bits of its factor.
+    custom_pars: Vec<(&'a str, u32)>,
     artboard_names_hidden: bool,
     /// The options, status, menu and contextual task bars.
     bars: (bool, bool, bool, bool),
@@ -165,6 +181,10 @@ struct ShownFacts<'a> {
     /// Edit › Free Transform's Path label: it follows the targeted path and the anchors selected on it, UI state no
     /// document revision moves with (#19685).
     free_transform_path: bool,
+    /// View › Pixel Aspect Ratio's list: the deleted factory entries and the saved ratios, folded into one value.
+    pixel_aspects: u64,
+    /// The menu shown with every row for this open (#14333).
+    show_all: Option<&'a str>,
 }
 
 impl<'a> MenuFacts<'a> {
@@ -192,6 +212,7 @@ impl<'a> MenuFacts<'a> {
                 move_transform_controls: ui.tool_options.move_show_transform,
                 extras: ui.extras,
                 view: &ui.view,
+                custom_pars: ui.shell.custom_pars.iter().map(|c| (c.name.as_str(), c.ratio.to_bits())).collect(),
                 artboard_names_hidden: prefs.artboard_names_hidden,
                 bars: (ui.panels.options_bar, ui.panels.status_bar, ui.panels.menu_bar, ui.panels.context_task_bar),
                 palette: ui.palette.open,
@@ -201,6 +222,8 @@ impl<'a> MenuFacts<'a> {
                 recent_files: &ui.recent_files,
                 workspaces: &app.workspaces,
                 free_transform_path: super::items::free_transform_reads_path(app),
+                pixel_aspects: crate::workspace_ui::pixel_aspect_list_key(app),
+                show_all: app.menu_show_all.full.as_deref(),
             },
         }
     }
@@ -251,6 +274,7 @@ impl<'a> RuleFacts<'a> {
                 actions: (s.actions().list.revision(), s.recording.target, s.recording.playing),
                 undo_label: super::state::undo_menu_label(app),
                 plugins: photocraft_plugins::registry::revision(),
+                fonts: (photocraft_text::try_shared().map(|_| photocraft_text::fonts::shared_generation()), crate::view_cmds::opentype_deferral()),
             },
             ui: UiRuleFacts {
                 tool: ui.tool as u64,
@@ -275,15 +299,20 @@ impl<'a> RuleFacts<'a> {
                     crate::distort_ui::modal_workspace(app),
                     crate::prefs_ui::recording(app),
                     app.brush_resize.active(),
+                    app.save_all.is_some(),
                 ),
                 selected_guide: crate::guide_select::selected(app).is_some(),
                 zoom_out_at_minimum: super::state::zoom_out_at_minimum(app),
                 services: (app.services.export.is_some(), app.services.clipboard_get_image.is_some(), app.services.files.is_some()),
+                clipboard_kinds: super::state::clipboard_kinds(app),
                 updates_available: app.updates_rt.available(),
+                agent_offered: crate::agent_panel::offered(app),
                 workspaces_locked: app.workspaces.set.locked,
-                document_windows: (ui.document_windows.docked.len(), ui.document_windows.floating.len()),
+                document_windows: (ui.document_windows.docked.len(), ui.document_windows.floating.len(), crate::canvas::tabs::view_count(app)),
                 batch_action: crate::actions::selected_action(app).is_some(),
                 components_selected: crate::path_components::copies(app),
+                path_targeted: crate::view_cmds::active_path_targeted(app),
+                pin_warp: app.distort.puppet.is_some(),
             },
         }
     }

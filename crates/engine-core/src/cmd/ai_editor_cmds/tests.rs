@@ -68,6 +68,9 @@ fn closed_source_identity_cannot_retarget_reopened_saved_document() {
     assert_eq!(s.documents().len(), 2);
     assert!(Arc::ptr_eq(&s.documents()[0].doc, &reopened));
     assert_ne!(s.active().unwrap().doc.id, saved.id);
+    assert_eq!(s.active().unwrap().doc.name, "Untitled-1");
+    assert!(s.active().unwrap().doc.background().is_some());
+    assert_eq!(s.active().unwrap().doc.resolution_dpi, 72.0);
     assert_eq!(s.active().unwrap().doc.size.width, 8);
 }
 
@@ -305,7 +308,7 @@ fn actual_failed_apply_retains_draft_and_retries_after_target_changes() {
 }
 
 #[test]
-fn layered_capture_is_the_real_composite_and_same_source_reentry_keeps_it() {
+fn layered_capture_refreshes_after_a_source_edit() {
     let mut s = source(8);
     s.edit("Authored translucent overlay", |doc, active| {
         let mut layer =
@@ -328,6 +331,9 @@ fn layered_capture_is_the_real_composite_and_same_source_reentry_keeps_it() {
     assert!(Arc::ptr_eq(&source, &s.active().unwrap().doc));
     assert_eq!(s.active().unwrap().history.past_len(), history);
     s.execute(LEAVE, json!({})).unwrap();
+    s.execute(ENTER, json!({})).unwrap();
+    assert!(Arc::ptr_eq(&captured, s.image_workspace_document().unwrap()));
+    s.execute(LEAVE, json!({})).unwrap();
     s.edit("Hide source overlay", |doc, _| {
         doc.layers.last_mut().unwrap().visible = false;
         Ok(())
@@ -335,7 +341,48 @@ fn layered_capture_is_the_real_composite_and_same_source_reentry_keeps_it() {
     .unwrap();
     let hidden = s.active().unwrap().doc.clone();
     s.execute(ENTER, json!({})).unwrap();
-    assert!(Arc::ptr_eq(&captured, s.image_workspace_document().unwrap()));
+    let refreshed = s.image_workspace_document().unwrap();
+    assert!(!Arc::ptr_eq(&captured, refreshed));
+    assert_eq!(photocraft_compose::render(refreshed, refreshed.bounds()).to_rgba8(), photocraft_compose::render(&hidden, hidden.bounds()).to_rgba8());
     assert!(Arc::ptr_eq(&hidden, &s.active().unwrap().doc));
     assert_eq!(s.image_workspace_versions().len(), 1);
+}
+
+#[test]
+fn choosing_capture_and_redoing_it_does_not_publish_or_duplicate_versions() {
+    let mut s = source(8);
+    s.execute(ENTER, json!({})).unwrap();
+    s.execute("workspace.image.rotate", json!({})).unwrap();
+    s.execute("workspace.image.version", json!({"index":0})).unwrap();
+    assert!(!s.image_workspace_dirty());
+    s.execute("workspace.image.undo", json!({})).unwrap();
+    s.execute("workspace.image.redo", json!({})).unwrap();
+    assert_eq!(s.image_workspace_versions().len(), 2);
+    assert_eq!(s.execute(LEAVE, json!({})).unwrap()["changed"], false);
+}
+
+#[test]
+fn transparent_and_partial_alpha_survive_capture_flip_and_png_download() {
+    let mut s = source(16);
+    s.edit("Transparent fixture", |doc, active| {
+        let mut layer = photocraft_doc::Layer::raster("Alpha", doc.pixel_format());
+        crate::pixels_mut(&mut layer)?.write_pixel(0, 0, &[0.2, 0.4, 0.8, 0.5]);
+        *active = Some(layer.id);
+        doc.layers = vec![layer].into();
+        Ok(())
+    })
+    .unwrap();
+    s.execute(ENTER, json!({})).unwrap();
+    let alpha = |doc: &Document| photocraft_compose::render(doc, doc.bounds()).px.iter().map(|p| (p[3] * 255.0).round() as u8).collect::<Vec<_>>();
+    let mut expected = vec![0; 12 * 8];
+    expected[0] = 128;
+    assert_eq!(alpha(s.image_workspace_document().unwrap()), expected);
+    s.execute("workspace.image.flip", json!({"axis":"horizontal"})).unwrap();
+    expected.swap(0, 11);
+    assert_eq!(alpha(s.image_workspace_document().unwrap()), expected);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("alpha.png");
+    s.execute("workspace.image.download", json!({"path":path})).unwrap();
+    let result = photocraft_io::import("alpha.png", &std::fs::read(path).unwrap()).unwrap().document;
+    assert_eq!(alpha(&result), expected);
 }

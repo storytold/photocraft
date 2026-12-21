@@ -157,13 +157,16 @@ fn native_zoom_keys_only_change_the_workspace_view() {
     let mut h = harness(true);
     enter(&mut h);
     let source_views = h.state().ui.views.clone();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Num1);
+    h.run_steps(4);
+    assert!((h.state().ui.image_workspace.view.device_zoom() - 1.0).abs() < 1e-6);
     h.key_press_modifiers(Modifiers::COMMAND, Key::Num2);
     h.run_steps(4);
     assert!((h.state().ui.image_workspace.view.device_zoom() - 2.0).abs() < 1e-6);
     assert_eq!(h.state().ui.views, source_views);
     h.key_press_modifiers(Modifiers::COMMAND, Key::Num0);
     h.run_steps(4);
-    assert!(h.state().ui.image_workspace.view.is_fit());
+    assert!((h.state().ui.image_workspace.view.device_zoom() - 2.0).abs() < 1e-6);
     assert_eq!(h.state().ui.views, source_views);
 }
 
@@ -475,4 +478,47 @@ fn cancelled_or_discarded_queued_close_apply_cannot_close_its_source() {
         assert!(!h.state().allow_close);
         assert_eq!(h.state().session.image_workspace_active(), !discard);
     }
+}
+
+#[test]
+fn measured_entry_zoom_and_square_crop_refit_the_workspace() {
+    for (width, height, expected) in [(800, 600, 1.0), (400, 300, 2.0), (500, 400, 1.5)] {
+        let mut h = harness(false);
+        h.state_mut().session.execute("file.new", json!({"width":width,"height":height,"background":"#204080"})).unwrap();
+        h.run_steps(6);
+        enter(&mut h);
+        assert!((h.state().ui.image_workspace.view.device_zoom() - expected).abs() < 1e-6);
+        if width == 500 {
+            h.get_by_label("1:1").click();
+            h.run_steps(4);
+            assert_eq!(h.state().ui.image_workspace.crop, [50.0, 0.0, 400.0, 400.0]);
+            h.get_by_label("Apply crop").click();
+            h.run_steps(6);
+            assert_eq!(h.state().ui.image_workspace.ratio, 0);
+            assert_eq!(h.state().ui.image_workspace.crop, [0.0, 0.0, 400.0, 400.0]);
+            assert!((h.state().ui.image_workspace.view.device_zoom() - 1.5).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn clean_workspace_releases_close_all_for_the_dirty_source() {
+    let mut h = harness(true);
+    h.state_mut().session.execute("image.imageRotation.flipCanvasHorizontal", json!({})).unwrap();
+    enter(&mut h);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "file.closeAll", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(!h.state().session.image_workspace_active());
+    answer_close(&mut h, "dontSave");
+    assert!(h.state().session.documents().is_empty());
+}
+
+#[test]
+fn lost_window_does_not_wait_for_an_invisible_workspace_dialog() {
+    let mut h = harness(true);
+    enter(&mut h);
+    h.state_mut().session.execute("workspace.image.rotate", json!({})).unwrap();
+    h.state_mut().window_lost = true;
+    assert!(!crate::image_workspace_ui::intercept_close(h.state_mut(), "file.exit", &json!({})));
 }
