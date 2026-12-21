@@ -888,6 +888,45 @@ fn reset_values(params: &[Param], opening: &DialogFields) -> DialogFields {
     reset
 }
 
+// Explicit defaults belong to the dialog, independently of OK, Cancel and the older last-OK memory.
+const SHADOWS_DEFAULTS: &str = "photocraft.shadows_highlights_defaults";
+
+fn apply_shadows_defaults(ctx: &egui::Context, params: &[Param], fields: &mut DialogFields) {
+    if let Some(saved) = MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &SaveKey::new(SHADOWS_DEFAULTS)) {
+        for (key, value) in ParamDialog::remembered(params, &saved).iter() {
+            fields.set(key, value.clone());
+        }
+    }
+}
+
+/// Only the ten schema rows participate. In particular, the editing target stays with this opening.
+fn shadows_defaults_row(params: Vec<Param>) -> Param {
+    use craft::ui::buttons::Button;
+    use craft::ui::runtime::memory::set_saved_value;
+
+    Param::custom("__shadowsDefaults", Label::Empty, move |ui, fields, _| {
+        let shift = ui.input(|i| i.modifiers.shift);
+        let label = if shift { tl!("Reset defaults") } else { tl!("Save as defaults") };
+        let button = Button::new(label).show(ui);
+        if button.clicked() {
+            let saved = if shift {
+                for param in &params {
+                    if let Some(value) = param.kind.default_value() {
+                        fields.set(param.key.clone(), value);
+                    }
+                }
+                None
+            } else {
+                Some(ParamDialog::remembered(&params, fields))
+            };
+            set_saved_value(ui.ctx(), &SaveKey::new(SHADOWS_DEFAULTS), saved);
+        }
+        button.response
+    })
+    .full_width()
+    .not_remembered()
+}
+
 /// Fade's Opacity and Mode, what its Reset decides on.
 type FadeKey = (Option<f64>, Option<FieldValue>);
 
@@ -1280,10 +1319,30 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
     {
         fields.set("opacity", opacity);
     }
+    if command == SHADOWS_HIGHLIGHTS {
+        let ctx = app.ctx().clone();
+        let mut fields = reset.clone();
+        apply_shadows_defaults(&ctx, &params, &mut fields);
+        let mut rows = params.clone();
+        rows.push(shadows_defaults_row(params.clone()));
+        let build = builder(app, command, title, rows, reset.clone(), preview, false);
+        return Ok(crate::dialogs::params::open_param_unsaved(app, command, fields, captured, move |fields| {
+            // Alt+Reset follows saves and clears made while this very dialog is open.
+            let mut target = reset.clone();
+            apply_shadows_defaults(&ctx, &params, &mut target);
+            // The footer compares with the original opening, even when Reset now restores different
+            // values. Keep it available if the user edits back to that opening. params_of drops __ keys.
+            fields.remove("__shadowsResetChanged");
+            if !fields.changed() && *fields != target {
+                fields.set("__shadowsResetChanged", FieldValue::Bool(true));
+            }
+            build(fields).reset_to(target)
+        }));
+    }
     let build = builder(app, command, title, params, reset, preview, false);
-    let id = if assign_memory.is_some() || matches!(command, HDR_TONING | SHADOWS_HIGHLIGHTS | SCALE_EFFECTS) {
-        // Assign Profile owns its per-model pick. HDR Toning (#14737), Shadows/Highlights (#26565)
-        // and Scale Effects (#14994) reopen at their defaults even if an older version saved values.
+    let id = if assign_memory.is_some() || matches!(command, HDR_TONING | SCALE_EFFECTS) {
+        // Assign Profile owns its per-model pick. HDR Toning (#14737) and Scale Effects (#14994)
+        // reopen at their defaults even if an older version saved values.
         crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
     } else {
         crate::dialogs::params::open_param(app, command, fields, captured, build)
@@ -2541,6 +2600,10 @@ mod hdr_toning_reopen_tests;
 
 #[cfg(test)]
 mod shadows_highlights_reopen_tests;
+
+#[cfg(test)]
+#[path = "shadows_highlights_defaults_tests.rs"]
+mod shadows_highlights_defaults_tests;
 
 #[cfg(test)]
 mod multi_channel_dialog_tests {
