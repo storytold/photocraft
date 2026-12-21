@@ -8,18 +8,23 @@
 //! The dialog's state is [`VariablesState`], serialised in the shape of the engine command params,
 //! so [`VariablesState::defs_params`] and [`VariablesState::data_sets_params`] pass it straight through.
 
-use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange};
+use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, Selection, SelectionChange};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, CollectionEvent, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{
+    Bind, CollectionEvent, ColumnEvent, ColumnSort, ColumnSpec, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+};
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Row;
+use craft::ui::list::ListRow;
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::form_dialogs::FormDialog;
 use craft::ui::pickers::Select;
+use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{Label, with_env};
+use craft::ui::table::{Table, sort_rows};
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use craft::ui::text::TextField;
 use serde::{Deserialize, Serialize};
@@ -30,6 +35,8 @@ use crate::PhotocraftApp;
 
 #[cfg(test)]
 mod default_name_tests;
+#[cfg(test)]
+mod value_table_tests;
 
 /// The page of the dialog that shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,6 +242,7 @@ pub struct VariablesAnswer {
 /// The Variables dialog, hosted on the framework's dialog host.
 pub struct VariablesDialog {
     state: VariablesState,
+    table: ValueTable,
     /// Layers available to bind, top to bottom: (id, display name, is-text).
     layers: Vec<(u64, String, bool)>,
     /// The row an Apply click asked for; [`take`] runs it once.
@@ -245,7 +253,7 @@ pub struct VariablesDialog {
 
 impl VariablesDialog {
     fn new(state: VariablesState, layers: Vec<(u64, String, bool)>) -> Self {
-        VariablesDialog { opening: Some(state.clone()), state, layers, apply: None }
+        VariablesDialog { opening: Some(state.clone()), state, layers, apply: None, table: ValueTable::default() }
     }
 }
 
@@ -334,8 +342,171 @@ fn default_data_set_name(sets: &[DataSetRow]) -> String {
     }
 }
 
+const NAME: ColumnKey = ColumnKey::new("name");
+const VALUE: ColumnKey = ColumnKey::new("value");
+const LAYER: ColumnKey = ColumnKey::new("layer");
+
+/// View state belongs to this opening of the dialog, never to the data sent to the engine.
+struct ValueTable {
+    sort: ColumnSort,
+    /// The same key the data set uses, even after Define removes an earlier variable.
+    selected: Option<String>,
+    /// The editor writes through to the form, but the table keeps the pre-edit summary until blur.
+    editing: Option<String>,
+}
+
+impl Default for ValueTable {
+    fn default() -> Self {
+        Self { sort: ColumnSort::ascending(NAME), selected: None, editing: None }
+    }
+}
+
+fn value_summary(value: &Cell, ty: &str) -> String {
+    match value {
+        Cell::Flag(true) => tl!("Visible").to_string(),
+        Cell::Flag(false) => tl!("Invisible").to_string(),
+        Cell::Text(path) if ty == "pixelReplacement" => {
+            // Paths in an imported set can use either separator on any platform.
+            if let (Some(first), Some(last)) = (path.find(['/', '\\']), path.rfind(['/', '\\']))
+                && first < last
+            {
+                format!("{}...{}", &path[..=first], &path[last..])
+            } else {
+                path.clone()
+            }
+        }
+        Cell::Text(text) => text.split(['\r', '\n']).next().unwrap_or_default().to_string(),
+    }
+}
+
+struct ValueRow<'a> {
+    index: usize,
+    def: &'a VarDef,
+    value: String,
+    layer: &'a str,
+}
+
+struct ValueRows<'a>(Vec<ValueRow<'a>>);
+
+impl DisplayOrder<usize> for ValueRows<'_> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn key(&self, at: usize) -> usize {
+        self.0[at].index
+    }
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        self.0.iter().position(|row| row.index == *key)
+    }
+    fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+        self.0.get(at).map(|row| Cow::Borrowed(row.def.name.as_str()))
+    }
+}
+
+impl ItemSource<usize> for ValueRows<'_> {}
+
+impl ValueTable {
+    fn show(&mut self, ui: &mut egui::Ui, defs: &[VarDef], layers: &[(u64, String, bool)], set: &mut DataSetRow, cur: usize) {
+        let previous = self.selected.as_deref().and_then(|name| defs.iter().position(|def| def.name == name));
+        let mut rows = ValueRows(Vec::with_capacity(defs.len()));
+        for (index, def) in defs.iter().enumerate() {
+            let Some(cell) = set.values.iter().find(|v| v.variable == def.name) else { continue };
+            let layer = layers.iter().find(|l| l.0 == def.layer).map_or("", |l| l.1.as_str());
+            let preview = self.editing.as_ref().filter(|_| previous == Some(index));
+            let value = preview.cloned().unwrap_or_else(|| value_summary(&cell.value, &def.ty));
+            rows.0.push(ValueRow { index, def, value, layer });
+        }
+        sort_rows(&mut rows.0, Some(&self.sort), |a, b, column| {
+            if *column == VALUE {
+                a.value.cmp(&b.value)
+            } else if *column == LAYER {
+                a.layer.cmp(b.layer)
+            } else {
+                a.def.name.cmp(&b.def.name)
+            }
+        });
+        let Some(first) = rows.0.first() else { return };
+        let mut selected = previous.unwrap_or(first.index);
+        let columns = vec![
+            ColumnSpec::new(NAME, label(tl!("Name")), ColumnWidth::fill(1.0)).sortable(),
+            ColumnSpec::new(VALUE, label(tl!("Value")), ColumnWidth::fill(1.0)).sortable(),
+            ColumnSpec::new(LAYER, label(tl!("Layer")), ColumnWidth::fill(1.0)).sortable(),
+        ];
+        let table = Table::<usize>::new(label(tl!("Data Set Values")), columns)
+            .plain_header_menu(true)
+            .select(SelectMode::Single)
+            .selection(Bind::given(Selection::single(selected)))
+            .sort(Some(self.sort.clone()))
+            .min_rows(4)
+            .max_rows(8)
+            .show_items(ui, &rows, &mut |_, cx| {
+                let row = &rows.0[cx.at];
+                let (icon, kind) = match row.def.ty.as_str() {
+                    "visibility" => ("eye", tl!("Visibility")),
+                    "pixelReplacement" => ("image", tl!("Pixel Replacement")),
+                    _ => ("type", tl!("Text Replacement")),
+                };
+                ListRow::new(label(&row.def.name))
+                    .icon(IconSpec::svg(IconId::new(icon)))
+                    .accessible_name(crate::i18n::fmt(tl!("{name}, {kind}"), &[("kind", kind), ("name", &row.def.name)]))
+                    .cells(cx.cells())
+                    .cell(VALUE, label(&row.value))
+                    .cell(LAYER, label(row.layer))
+            });
+        for event in table.events {
+            match event {
+                CollectionEvent::Column(ColumnEvent::Sort { key, descending, .. }) => {
+                    self.sort = ColumnSort::new(key, descending);
+                    ui.ctx().request_repaint();
+                }
+                CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
+                    if let Some(key) = keys.last() {
+                        selected = *key;
+                    }
+                }
+                CollectionEvent::ContextMenu(request) => selected = request.key,
+                CollectionEvent::Activate(key) => selected = key,
+                _ => {}
+            }
+        }
+        // Resolve the pick against the rows the user saw before a blur can reorder the Value column.
+        let was_editing = self.editing.take().is_some();
+        let Some(row) = rows.0.into_iter().find(|r| r.index == selected) else { return };
+        if previous != Some(selected) {
+            self.selected = Some(row.def.name.clone());
+        }
+        let Some(cell) = set.values.iter_mut().find(|v| v.variable == row.def.name) else { return };
+        let mut editing = false;
+        with_env(
+            ui,
+            |env| env.id_salt = Some(egui::Id::unique((cur, &row.def.name))),
+            |ui| {
+                Row::new().show(ui, |ui, _| {
+                    Text::new(label(&row.def.name)).show(ui);
+                    match &mut cell.value {
+                        Cell::Flag(on) => {
+                            if Checkbox::new(Bind::bound(on)).label(label(tl!("Visible"))).show(ui).value().is_some() {
+                                ui.ctx().request_repaint();
+                            }
+                        }
+                        Cell::Text(text) => {
+                            let edit = TextField::new(label(&row.def.name), Bind::bound(text)).show(ui);
+                            // The text part holds egui focus for the field, even across Enter or Escape.
+                            editing = craft::ui::runtime::focus::is_focused(ui.ctx(), edit.response.id);
+                        }
+                    }
+                });
+            },
+        );
+        self.editing = editing.then_some(row.value);
+        if was_editing && !editing {
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
 /// Edits one data set; returns the row an Apply click asked for.
-fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState) -> Option<usize> {
+fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState, layers: &[(u64, String, bool)], table: &mut ValueTable) -> Option<usize> {
     if state.defs.is_empty() {
         Text::new(label(tl!("Define at least one variable first."))).show(ui);
         return None;
@@ -343,6 +514,7 @@ fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState) -> Option<usize
     state.fill_values();
     state.clamp();
     let total = state.data_sets.len();
+    let previous = state.cur;
     Row::new().show(ui, |ui, _| {
         if IconButton::new(IconId::new("chevron_left")).label(label(tl!("Previous Data Set"))).enabled(state.cur > 0).show(ui).clicked() {
             state.cur -= 1;
@@ -367,29 +539,12 @@ fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState) -> Option<usize
         }
     });
     let cur = state.cur;
-    let defs = state.defs.clone();
+    if previous != cur || total != state.data_sets.len() {
+        table.editing = None;
+    }
     let set = state.data_sets.get_mut(cur)?;
     TextField::new(label(tl!("Name")), Bind::bound(&mut set.name)).show(ui);
-    for (i, def) in defs.iter().enumerate() {
-        let Some(value) = set.values.iter_mut().find(|v| v.variable == def.name) else { continue };
-        with_env(
-            ui,
-            |env| env.id_salt = Some(egui::Id::unique(i)),
-            |ui| {
-                Row::new().show(ui, |ui, _| {
-                    Text::new(label(&def.name)).show(ui);
-                    match &mut value.value {
-                        Cell::Flag(on) => {
-                            Checkbox::new(Bind::bound(on)).label(label(tl!("Visible"))).show(ui);
-                        }
-                        Cell::Text(text) => {
-                            TextField::new(label(&def.name), Bind::bound(text)).show(ui);
-                        }
-                    }
-                });
-            },
-        );
-    }
+    table.show(ui, &state.defs, layers, set, cur);
     Button::new(label(tl!("Apply"))).show(ui).clicked().then_some(cur)
 }
 
@@ -403,8 +558,9 @@ impl StackDialog for VariablesDialog {
     /// An Apply click files its row in `apply` for [`take`]. A click is the pass's own input, so a second pass
     /// of the frame does not file it again.
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<VariablesAnswer>> {
-        let VariablesDialog { state, layers, apply, opening } = self;
-        let mut form = FormDialog::new(label(tl!("Variables")), Bind::bound(state));
+        let VariablesDialog { state, layers, apply, opening, table } = self;
+        let mut reset = false;
+        let mut form = FormDialog::new(label(tl!("Variables")), Bind::bound(state)).on_reset(|_| reset = true);
         if let Some(opening) = opening.take() {
             form = form.opening(opening);
         }
@@ -428,10 +584,13 @@ impl StackDialog for VariablesDialog {
             } else if state.page == Page::Define {
                 define_page(ui, layers, state);
             } else {
-                asked = data_sets_page(ui, state);
+                asked = data_sets_page(ui, state, layers, table);
             }
             true
         });
+        if reset || asked.is_some() || state.page != Page::DataSets {
+            table.editing = None;
+        }
         if asked.is_some() {
             *apply = asked;
         }
@@ -460,6 +619,7 @@ impl StackDialog for VariablesDialog {
             _ => return Err(format!("the Variables dialog has no field `{field}`")),
         }
         self.state.clamp();
+        self.table.editing = None;
         Ok(())
     }
 }
