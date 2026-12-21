@@ -27,15 +27,17 @@ pub(super) struct Shown {
     pub(super) wants_time: bool,
     /// The Brush's smoothing string (`photocraft_engine::brush_cmds::LiveStroke::smoothing_string`).
     pub(super) smoothing_string: Option<([f64; 2], [f64; 2])>,
+    /// The Brush's pulled string (`photocraft_engine::brush_cmds::LiveStroke::pulled_string`).
+    pub(super) pulled_string: Option<([f64; 2], f64)>,
 }
 
 impl Shown {
     fn of(stroke: &EngineStroke) -> Self {
-        let smoothing_string = match stroke {
-            EngineStroke::Brush(l) => l.smoothing_string(),
-            _ => None,
+        let (smoothing_string, pulled_string) = match stroke {
+            EngineStroke::Brush(l) => (l.smoothing_string(), l.pulled_string()),
+            _ => (None, None),
         };
-        Self { doc: stroke.doc().clone(), wants_time: stroke.wants_time(), smoothing_string }
+        Self { doc: stroke.doc().clone(), wants_time: stroke.wants_time(), smoothing_string, pulled_string }
     }
 }
 

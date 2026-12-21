@@ -5,6 +5,7 @@
 use crate::app::framework::BuildApp as _;
 use egui::{Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::Harness;
+use photocraft_engine::smartselect_cmds::SmartSelectExt;
 use photocraft_geom::Rect;
 use serde_json::json;
 
@@ -27,7 +28,7 @@ fn harness_with_step_dt(tool: Tool, step_dt: f32) -> Harness<'static, Box<Photoc
             if !ctx.fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 return;
             }
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
         },
         app,
     );
@@ -95,7 +96,7 @@ fn object_selection_keeps_the_mode_from_the_mouse_press() {
                 let doc = st.doc.clone();
                 let target = st.active_layer;
                 let region = photocraft_engine::smartselect_cmds::find_object(&doc, target, false, 220.0, 150.0).expect("the red disc is detectable");
-                h.state_mut().session.object_finder.insert(&doc, target, std::sync::Arc::new(region));
+                h.state_mut().session.object_finder_mut().insert(&doc, target, std::sync::Arc::new(region));
                 if at_press.alt {
                     h.state_mut().run("select.all", json!({})).unwrap();
                 } else {
@@ -324,12 +325,15 @@ fn close_dialogs(app: &mut PhotocraftApp) {
 }
 
 /// Photoshop's "Could not use the move tool because the layer is locked." when a Move-tool drag
-/// (the Move tool, or ⌘ with a marquee) starts on a layer it can't move: the Background with no
+/// (the Move tool, or ⌘ with a marquee) starts on a layer it can't move: a Background below another layer with no
 /// selection, a position-locked layer; a plain click says nothing, and the drag never starts.
 #[test]
-fn move_on_the_background_without_a_selection_shows_photoshops_lock_message() {
+fn move_on_a_background_below_another_layer_shows_photoshops_lock_message() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 80, "height": 60})).unwrap();
+    let background = app.session.active().unwrap().doc.background().unwrap().id;
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("layer.select", json!({"layer": background})).unwrap();
     app.sync_views();
     app.ui.tool = Tool::Move;
     app.ui.tool_options.move_auto_select = false;
