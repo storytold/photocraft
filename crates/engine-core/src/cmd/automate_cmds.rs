@@ -303,6 +303,8 @@ pub fn fire_event(s: &mut Session, event: &str) -> usize {
 pub(crate) fn after_command(s: &mut Session, id: &str) {
     crate::slice_cmds::refresh(s);
     let event = match id {
+        // A document a script makes is not the user's New Document.
+        "file.new" if s.recording.script_depth > 0 => return,
         "file.new" => "newDocument",
         "file.close" | "file.closeAll" | "file.closeOthers" => "closeDocument",
         _ => return,
@@ -1464,3 +1466,7 @@ mod contact_sheet_caption_font_tests;
 #[cfg(test)]
 #[path = "automate_cmds/browse_record_step_tests.rs"]
 mod browse_record_step_tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/script_made_doc_tests.rs"]
+mod script_made_doc_tests;

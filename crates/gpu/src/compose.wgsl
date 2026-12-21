@@ -464,19 +464,23 @@ fn t_encode(v: f32, g: f32) -> f32 {
     return pow(max(v, 0.0), 1.0 / g);
 }
 
-// compose::adjust::vibrance_lin: Photoshop's Vibrance slider (v in [-1, 1]) as an HSV change in
-// linear light that keeps the hue; b0 = boost fit (c0, c1, p, q), b1 = (r0, ra, rt).
+// Match compose::adjust::vibrance_lin (#26731). VIBRANCE_BOOST packs the ordinary shadow
+// coefficients in b0.xyz and the skin coefficients in b0.w and b1.xyz.
 fn vibrance_lin(c: vec3<f32>, v: f32, b0: vec4<f32>, b1: vec3<f32>) -> vec3<f32> {
     let mx = max(max(c.r, c.g), c.b);
     let mn = min(min(c.r, c.g), c.b);
     if (mx <= 0.0 || mx - mn <= 1e-9) { return c; }
     let t = 1.0 - mn / mx;
-    let shape = t * (1.0 - t) * (2.0 - t + t * t) * mx * max(1.0 - mx, 0.0);
+    let x = 1.0 - t;
+    let z = max(1.0 - mx, 0.0);
+    let shape = t * x * (2.0 - t + t * t) * mx * z;
     var t2: f32;
     var v2: f32;
     if (v < 0.0) {
         let a = -v;
-        t2 = t * (1.0 - a / 4.0) * (1.0 - a + a * t * (1.0 + t) / 2.0);
+        let shadow = max(1.0 - mx * 16.0, 0.0);
+        let reduced = t * (1.0 - a / 4.0) * (1.0 - a + a * t * (1.0 + t) / 2.0);
+        t2 = reduced * (1.0 + v * shadow * shadow);
         v2 = mx - a * shape;
     } else {
         let d = mx - mn;
@@ -489,10 +493,10 @@ fn vibrance_lin(c: vec3<f32>, v: f32, b0: vec4<f32>, b1: vec3<f32>) -> vec3<f32>
         if (h <= 30.0) { w = 1.0; }
         else if (h < 45.0) { w = (45.0 - h) / 15.0; }
         else if (h >= 300.0) { w = (h - 300.0) / 60.0; }
-        let a = v * (1.0 - w) + 0.64 * pow(v, 1.6) * w;
-        let boost = (b0.x * a + b0.y * a * a) * pow(t, b0.z) * pow(1.0 - t, b0.w)
-            * exp((b1.x + b1.y * a + b1.z * (1.0 - t)) * max(1.0 - mx, 0.0));
-        t2 = min(t * (1.0 + boost), 1.0);
+        let ordinary = 0.85 * t + x * (0.14 + z * (0.17 + v * (b0.x - b0.y * t + b0.z * z)));
+        let skin = 0.83 * t + x * (t * (b0.w * v - b1.x) + z * (b1.y * v + b1.z * t));
+        let boost = max(ordinary + w * (skin - ordinary), 0.0);
+        t2 = min(t + v * t * x * boost, 1.0);
         v2 = mx + v / 4.0 * shape;
     }
     let m2 = v2 * (1.0 - t2);
@@ -729,13 +733,14 @@ fn adjust(c: vec3<f32>) -> vec3<f32> {
         case 1: { return 1.0 - c; }                                            // Invert
         case 2: {                                                              // Threshold (compose::adjust::threshold_white)
             // p0.x = 8-bit level; p0.y = 1: 8-bit levels, 2: 16-bit samples against p0.z, 0: float.
-            // Sums of 30 R + 59 G + 11 B over whole samples are exact in f32.
+            // The weighted sums over whole samples are exact in f32.
             var white = lum(c) * 255.0 >= p0.x;
             if p0.y > 0.5 {
                 let q = select(32768.0, 255.0, p0.y < 1.5);
                 let v = floor(clamp(c, vec3(0.0), vec3(1.0)) * q + 0.5);
-                let s = 30.0 * v.r + 59.0 * v.g + 11.0 * v.b;
-                white = select(s >= 100.0 * p0.z, s > 100.0 * p0.x - 50.0, p0.y < 1.5);
+                let s8 = 4915.0 * v.r + 9667.0 * v.g + 1802.0 * v.b;
+                let s16 = 30.0 * v.r + 59.0 * v.g + 11.0 * v.b;
+                white = select(s16 >= 100.0 * p0.z, s8 >= 16384.0 * p0.x - 8192.0, p0.y < 1.5);
             }
             return vec3(select(0.0, 1.0, white));
         }

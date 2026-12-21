@@ -569,7 +569,7 @@ impl Default for Interface {
             favorite_themes: Vec::new(),
             density: UiDensity::Compact,
             canvas_color: CanvasColor::Default,
-            canvas_custom_color: "#282828".into(),
+            canvas_custom_color: "#6090c0".into(),
             full_screen_with_menus_canvas_color: CanvasColor::Default,
             full_screen_with_menus_canvas_custom_color: "#282828".into(),
             full_screen_canvas_color: CanvasColor::Black,

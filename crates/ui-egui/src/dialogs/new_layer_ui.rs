@@ -37,11 +37,6 @@ pub(crate) fn color_param() -> Param {
     })
 }
 
-/// The opacity row of New Group, in percent.
-pub(crate) fn opacity_param() -> Param {
-    Param::new("opacity", tl!("Opacity:"), ParamKind::number(Some(0.0), Some(100.0), 100.0, 1.0, 0)).unit(UnitKind::Percent)
-}
-
 /// New Layer's opacity row (#17373): a whole-percent field whose arrow opens a 0-100 % slider, as in the reference
 /// application. The arrow is no Tab stop. Its keys step as the reference application's do (#19639): Shift+arrow adds
 /// or takes ten from the value as it is, Alt+arrow steps by one (Alt+Down opens no slider), Page Up and Page Down do
