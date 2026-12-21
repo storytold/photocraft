@@ -263,6 +263,13 @@ fn an_xmp_time_stamp_shows_in_gmt_and_impossible_dates_are_refused() {
     assert_eq!(gps_data(None, Some(&xmp("2024-05-01T12:30:05+02:00")))["timeStamp"], json!("2024-05-01 10:30:05"));
     assert_eq!(gps_data(None, Some(&xmp("2024-05-01T23:30:05-02:00")))["timeStamp"], json!("2024-05-02 01:30:05"));
     assert_eq!(gps_data(None, Some(&xmp("2024-05-01T10:30:05")))["timeStamp"], json!("2024-05-01 10:30:05"));
+    // XMP may leave out the seconds, or the whole time.
+    assert_eq!(gps_data(None, Some(&xmp("2024-05-01T10:30Z")))["timeStamp"], json!("2024-05-01 10:30:00"));
+    assert_eq!(gps_data(None, Some(&xmp("2024-05-01T12:30+02:00")))["timeStamp"], json!("2024-05-01 10:30:00"));
+    assert_eq!(gps_data(None, Some(&xmp("2024-05-01T10:30")))["timeStamp"], json!("2024-05-01 10:30:00"));
+    assert_eq!(gps_data(None, Some(&xmp("2024-05-01")))["timeStamp"], json!("2024-05-01"));
+    assert!(gps_data(None, Some(&xmp("2024-02-31"))).get("timeStamp").is_none());
+    assert!(gps_data(None, Some(&xmp("2024-02-31T10:30Z"))).get("timeStamp").is_none());
     assert!(gps_data(None, Some(&xmp("2024-02-31T10:30:05Z"))).get("timeStamp").is_none());
     assert!(wrapped(&[(0x001d, V::Ascii("2024:02:31"))]).get("timeStamp").is_none());
 }

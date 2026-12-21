@@ -278,8 +278,10 @@ impl Source<'_> {
         }
         // The XMP form is one ISO date and time, as `2024-05-01T10:30:00Z`; it fills what the EXIF lacks.
         let xmp = self.prop("GPSTimeStamp").and_then(|stamp| iso_stamp(&stamp));
-        let (xmp_date, xmp_time) = match xmp.as_deref().and_then(|stamp| stamp.split_once(' ')) {
-            Some((d, t)) => (Some(d.to_owned()), Some(t.to_owned())),
+        let (xmp_date, xmp_time) = match xmp.as_deref().map(|stamp| stamp.split_once(' ')) {
+            Some(Some((d, t))) => (Some(d.to_owned()), Some(t.to_owned())),
+            // A date alone, with no time.
+            Some(None) => (xmp.clone(), None),
             None => (None, None),
         };
         match (date.or(xmp_date), time.or(xmp_time)) {
@@ -378,5 +380,15 @@ fn iso_stamp(text: &str) -> Option<String> {
     if let Ok(stamp) = chrono::DateTime::parse_from_rfc3339(&text) {
         return Some(stamp.with_timezone(&chrono::Utc).format(SHOWN).to_string());
     }
-    chrono::NaiveDateTime::parse_from_str(&text, "%Y-%m-%dT%H:%M:%S%.f").ok().map(|stamp| stamp.format(SHOWN).to_string())
+    if let Ok(stamp) = chrono::NaiveDateTime::parse_from_str(&text, "%Y-%m-%dT%H:%M:%S%.f") {
+        return Some(stamp.format(SHOWN).to_string());
+    }
+    // XMP may leave out the seconds (`2024-05-01T10:30Z`) or the whole time (`2024-05-01`).
+    if let Ok(stamp) = chrono::DateTime::parse_from_str(&text, "%Y-%m-%dT%H:%M%#z") {
+        return Some(stamp.with_timezone(&chrono::Utc).format(SHOWN).to_string());
+    }
+    if let Ok(stamp) = chrono::NaiveDateTime::parse_from_str(&text, "%Y-%m-%dT%H:%M") {
+        return Some(stamp.format(SHOWN).to_string());
+    }
+    chrono::NaiveDate::parse_from_str(&text, "%Y-%m-%d").ok().map(|date| date.format("%Y-%m-%d").to_string())
 }
