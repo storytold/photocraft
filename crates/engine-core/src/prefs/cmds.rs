@@ -25,7 +25,6 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "objectSelection.notFound",
     "adjustmentBrush.notFound",
     "layer.layerMask.replace",
-    "select.subjectModel.offer",
     "view.screenMode.fullScreen.notice",
     "spotHealing.altClick",
     "layer.vectorMask.trash",
@@ -42,6 +41,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "batch.overrideOpenMessage",
     "edit.menus.switchSet",
     "layer.smartObjects.convertToLayers.retainTransforms",
+    "fileHandling.doNotAppendCopy.warning",
 ];
 /// A restored warning starts with its checkbox checked the first time the dialog is shown.
 pub const WARNING_DIALOG_RESTORED: &str = "checkByDefault";

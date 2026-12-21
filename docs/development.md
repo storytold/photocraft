@@ -318,7 +318,7 @@ The Linux AppImage includes the same CLI. Select it with a leading `--cli`:
 
 ```sh
 ./photocraft-<version>-linux-x86_64.AppImage --cli --help
-./photocraft-<version>-linux-x86_64.AppImage --cli mcp
+./photocraft-<version>-linux-x86_64.AppImage --cli mcp --automation-read-root <project> --automation-write-root <project>
 ln -s photocraft-<version>-linux-x86_64.AppImage photocraft-cli
 ./photocraft-cli commands --filter blur
 ```
@@ -358,10 +358,10 @@ At startup the desktop lists recovery metadata, then decodes one document at a t
 
 `photocraft-cli mcp` serves MCP on stdio using `crates/automation`, which is built on `rmcp`:
 
-- **Headless:** `photocraft-cli mcp --headless --automation-read-root <project> --automation-read-root <library> --automation-write-root <project>`. This is the setup for agents (client configuration: [MCP conventions](mcp.md#set-up)); use `--headless` in scripts, tests and agent sessions so the session never reaches a window. It drives an in-process engine session with ordered read directories and one write directory.
-- **Live app:** start `photocraft --control 7878 --control-token-file <private-path> --automation-read-root <project> --automation-read-root <library> --automation-write-root <project>`, then run `photocraft-cli mcp --bridge 127.0.0.1:7878 --control-token-file <private-path>`. The desktop process owns the roots; root flags on the bridging CLI are a usage error. See `docs/control-protocol.md#mcp-bridge`.
+- **Headless:** `photocraft-cli mcp --headless --automation-read-root <project> --automation-read-root <library> --automation-write-root <project>`. Without `--bridge`, `mcp` refuses to start unless both kinds of root are given. This is the setup for agents (client configuration: [MCP conventions](mcp.md#set-up)); use `--headless` in scripts, tests and agent sessions so the session never reaches a window. It drives an in-process engine session with ordered read directories and one write directory.
+- **Live app:** start `photocraft --control 7878 --control-token-file <private-path> --automation-read-root <project> --automation-read-root <library> --automation-write-root <project>`, then run `photocraft-cli mcp --bridge 127.0.0.1:7878 --control-token-file <private-path>`. The desktop process owns the roots and keeps the bridge's requests inside them, so the bridging CLI needs none; root flags on it are a usage error. See `docs/control-protocol.md#mcp-bridge`.
 
-For headless MCP clients, pass absolute paths to deliberately chosen trusted workspace directories in the launch arguments. Desktop `PHOTOCRAFT_AUTOMATION_READ_ROOT` and `PHOTOCRAFT_AUTOMATION_WRITE_ROOT` environment variables do **not** grant headless CLI access. Omitting a root flag deliberately denies that direction of access.
+For headless MCP clients, pass absolute paths to deliberately chosen trusted workspace directories in the launch arguments. Desktop `PHOTOCRAFT_AUTOMATION_READ_ROOT` and `PHOTOCRAFT_AUTOMATION_WRITE_ROOT` environment variables do **not** grant headless CLI access. Both kinds of root are required: without `--bridge`, `mcp` refuses to start (usage error) when either is missing, rather than starting with that direction of access denied.
 
 Read flags accumulate in order, including mixed `--automation-read-root <dir>` and
 `--automation-read-root=<dir>` syntax; duplicate read roots are allowed. A headless relative read

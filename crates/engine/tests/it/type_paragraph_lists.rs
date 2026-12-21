@@ -151,3 +151,23 @@ fn emptying_the_last_list_item_keeps_its_list() {
     let last = t.paragraph_runs().into_iter().last().unwrap();
     assert_eq!(last.style.list, Some(ListStyle::default()), "the emptied item is still a bullet");
 }
+
+/// A list set on the whole layer reaches the empty paragraph after a trailing line break, so the layer reads as one
+/// list and the same button ends it again (#26175). A range that ends before that paragraph leaves it alone.
+#[test]
+fn a_whole_layer_list_reaches_the_empty_last_paragraph() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 400, "height": 240, "background": "white"})).unwrap();
+    let id = s.execute("type.create", json!({"text": "One\nTwo\n", "x": 20, "y": 80, "size": 24, "font": "Inter"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("type.setStyle", json!({"layer": id, "list": "bullet"})).unwrap();
+    let runs = text(&s, id).paragraph_runs();
+    assert_eq!(runs.last().map(|r| r.len), Some(0), "the empty last paragraph has its own run: {runs:?}");
+    assert!(runs.iter().all(|r| r.style.list == Some(ListStyle::default())), "{runs:?}");
+
+    s.execute("type.setStyle", json!({"layer": id, "range": [4, 7], "list": "numbered"})).unwrap();
+    let runs = text(&s, id).paragraph_runs();
+    assert_eq!(runs.last().and_then(|r| r.style.list.clone()), Some(ListStyle::default()), "{runs:?}");
+
+    s.execute("type.setStyle", json!({"layer": id, "list": "none"})).unwrap();
+    assert!(text(&s, id).paragraph_runs().iter().all(|r| r.style.list.is_none()));
+}

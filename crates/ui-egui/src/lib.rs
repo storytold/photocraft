@@ -24,6 +24,7 @@ macro_rules! tl {
         $crate::i18n::t($s)
     };
 }
+mod agent_panel;
 mod brush_mode_menu;
 pub mod canvas;
 mod channel_titles;
@@ -191,7 +192,6 @@ pub use dialogs::snapshot_dialog;
 pub(crate) use dialogs::solid_fill_ui;
 pub use dialogs::stack_dialog;
 pub use dialogs::stroke_ui;
-pub use dialogs::subject_model_prompt;
 pub use dialogs::targa_options_ui;
 pub use dialogs::tiff_options_ui;
 pub use dialogs::vp_ui;
@@ -253,6 +253,8 @@ pub use prefs::prefs_ui;
 use prefs::pressure_curve_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub use services::AgentAutomationFn;
+#[cfg(not(target_arch = "wasm32"))]
+pub use services::AgentToolsService;
 pub(crate) use services::SAVE_OPTIONS_OPEN;
 #[cfg(test)]
 pub(crate) use services::saved_revision_after_write;
@@ -459,6 +461,8 @@ pub struct PhotocraftApp {
     /// screenshots, and the screenshot queue (`app/control.rs`).
     #[cfg(not(target_arch = "wasm32"))]
     control: Option<craft::automation::ControlChannel>,
+    /// Window › Agent's conversation and agent thread (`agent_panel`).
+    agent: agent_panel::Agent,
     /// A waited automation request for View Full Screen, taken by its notice when that command opens it.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) full_screen_wait_reply: Option<std::sync::mpsc::Sender<ControlResponse>>,
@@ -894,6 +898,8 @@ mod brush_picker_double_click_tests;
 mod brush_picker_escape_preset_tests;
 #[cfg(test)]
 mod brush_picker_escape_tests;
+#[cfg(test)]
+mod brush_picker_fit_tests;
 #[cfg(test)]
 mod brush_picker_invalid_entry_tests;
 #[cfg(test)]
@@ -1471,6 +1477,8 @@ mod brush_shift_drag_axis_tests;
 #[cfg(test)]
 mod brush_shift_click_fast_stroke_tests;
 
+#[cfg(test)]
+mod brush_settings_eraser_modes_tests;
 #[cfg(test)]
 mod marquee_draw_snap_tests;
 #[cfg(test)]

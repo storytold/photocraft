@@ -337,7 +337,7 @@ fn processor_action(s: &Session, p: &Value) -> Result<Option<ProcessorAction>> {
     let (_, action, _) = crate::actions_cmds::playback_plan(s, &json!({"action": index})).map_err(rebrand)?;
     let nested = s.recording.playing > 0 || s.recording.batch_depth > 0;
     let mut playback_stack = s.recording.playback_stack.clone();
-    playback_stack.push(action.name.clone());
+    playback_stack.push(crate::actions_record::PlaybackFrame::of(index, &action));
     let recording = crate::ActionRecording {
         playing: s.recording.playing.saturating_add(1),
         playback_stack,
@@ -563,6 +563,12 @@ pub(super) fn load_files_into_stack(s: &mut Session, p: &Value) -> Result<Value>
     let mut stack = Document::new(doc_name, photocraft_doc::Size::new(w, h), base.mode, depth);
     stack.resolution_dpi = base.resolution_dpi;
     stack.icc_profile = base.icc_profile.clone();
+    // Keep the bottom source's photographic metadata with its other document settings (#26330).
+    // The stack has its own layers and pixels, so PSD passthrough resources and cached composites
+    // from the source do not belong to it.
+    stack.metadata.exif = base.metadata.exif.clone();
+    stack.metadata.xmp = base.metadata.xmp.clone();
+    stack.metadata.text = base.metadata.text.clone();
     let fmt = stack.pixel_format();
     // The first file on top, the last at the bottom (layers are stored bottom first).
     let mut first = None;

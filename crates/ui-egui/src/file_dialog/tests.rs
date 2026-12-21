@@ -683,6 +683,35 @@ fn scripts_browse_extendscript_picks_report_the_error() {
 }
 
 #[test]
+fn untitled_save_as_starts_in_the_last_open_or_save_folder_while_it_exists() {
+    let (mut first, _, _) = app();
+    let last = tempfile::tempdir().unwrap();
+    first.push_recent(&last.path().join("previous.psd").to_string_lossy());
+    let recent = first.session.prefs().file_handling.recent_files.clone();
+    let (mut app, files, _) = app();
+    app.session.prefs.edit(|p| p.file_handling.recent_files = recent);
+    app.sync_recent();
+    let ctx = app.ctx().clone();
+    let export = tempfile::tempdir().unwrap();
+    app.pick_export("export.png", |_, _| Ok(Value::Null)).unwrap();
+    answer(&files, chose(&export.path().join("export.png").to_string_lossy()));
+    app.poll_file_dialog();
+
+    menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
+    assert_eq!(last_request(&files).directory.as_deref(), Some(last.path()));
+    cancel(&files);
+    app.poll_file_dialog();
+    last.close().unwrap();
+    menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
+    assert!(last_request(&files).directory.is_none());
+    cancel(&files);
+    app.poll_file_dialog();
+
+    app.pick_export("export.png", |_, _| Ok(Value::Null)).unwrap();
+    assert_eq!(last_request(&files).directory.as_deref(), Some(export.path()));
+}
+
+#[test]
 fn save_and_export_dialogs_start_beside_the_document() {
     let (mut app, files, _) = app();
     let ctx = app.ctx().clone();
