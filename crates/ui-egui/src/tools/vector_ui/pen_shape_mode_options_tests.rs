@@ -263,8 +263,31 @@ fn a_pen_bar_stroke_width_edits_the_selected_shape_layer() {
     h.event(egui::Event::Text("5".into()));
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
-    let width = the_shape(&h).stroke.expect("the layer keeps its stroke").width;
-    assert!(width < 20.0, "the layer's stroke got thinner: {width}");
+    assert_eq!(the_shape(&h).stroke.expect("the layer keeps its stroke").width, 5.0, "the layer takes the typed width");
+}
+
+/// #26846 review: a locked selected layer refuses a Pen-bar edit, and the next shape's paint and
+/// stroke stay as they were, as with the full Color Picker.
+#[test]
+fn a_locked_selected_layer_leaves_the_pen_bar_defaults_alone() {
+    let mut h = bar_with_selected_shape();
+    h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
+    h.run_steps(2);
+    let options = h.state().ui.tool_options.clone();
+    chip(&h, "Fill:").click();
+    h.run_steps(4);
+    click_swatch(&mut h, "RGB Green");
+    field(&h, "Stroke width").click();
+    h.run_steps(1);
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("5".into()));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let sh = the_shape(&h);
+    assert_eq!(color_of(sh.fill.as_ref().expect("a fill")), [1.0, 0.0, 0.0, 1.0], "the locked layer keeps its fill");
+    assert_eq!(sh.stroke.expect("a stroke").width, 20.0, "the locked layer keeps its width");
+    let o = &h.state().ui.tool_options;
+    assert_eq!((o.shape_fill_color, o.stroke_width), (options.shape_fill_color, options.stroke_width), "the next shape's defaults are unchanged");
 }
 
 // ---------------------------------------------------------------------------------------------

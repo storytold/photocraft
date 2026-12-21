@@ -589,36 +589,51 @@ pub(crate) fn pen_stroke_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, ppi: 
         app.ui.tool_options.shape_stroke_width_unit = unit;
     }
     for event in &out.events {
-        let Some(change) = event.value() else { continue };
-        let edit = match change {
+        let Some(change) = proposal(event) else { continue };
+        // A cancelled gesture restoring what the cells already show reached no edit: run nothing.
+        if matches!(event, EditEvent::Cancel { .. }) && already_shown(change, ShapeKind::Custom, &look, &ShapeToolSettings::default()) {
+            continue;
+        }
+        let stroke_param = |p: &mut Value| {
+            if !has_stroke {
+                p["color"] = app.ui.tool_options.shape_stroke_gradient.as_ref().map_or_else(|| json!(bg), paint_param);
+            }
+        };
+        let (edit, new_width, new_style) = match change {
             ShapeChange::StrokeWidth(w) => {
-                app.ui.tool_options.stroke_width = *w as f32;
                 // A 0 px "change" (an arrow step clamped at the minimum) must not add a stroke.
-                (has_stroke || *w > 0.0).then(|| {
+                let edit = (has_stroke || *w > 0.0).then(|| {
                     let mut p = json!({"width": w});
-                    if !has_stroke {
-                        p["color"] = app.ui.tool_options.shape_stroke_gradient.as_ref().map_or_else(|| json!(bg), paint_param);
-                    }
+                    stroke_param(&mut p);
                     json!({"stroke": p})
-                })
+                });
+                (edit, Some(*w as f32), None)
             }
             ShapeChange::StrokeStyle { style, width: enabled, .. } => {
                 let options = StrokeOptions::from_style(style);
                 let mut p = options.params();
                 if let Some(w) = enabled {
                     p["width"] = json!(w);
-                    app.ui.tool_options.stroke_width = *w as f32;
                 }
-                if !has_stroke {
-                    p["color"] = app.ui.tool_options.shape_stroke_gradient.as_ref().map_or_else(|| json!(bg), paint_param);
-                }
-                app.ui.tool_options.shape_stroke = options;
-                Some(json!({"stroke": p}))
+                stroke_param(&mut p);
+                (Some(json!({"stroke": p})), enabled.map(|w| w as f32), Some(options))
             }
-            _ => None,
+            _ => continue,
         };
-        if let (Some(p), Some(s)) = (edit, &target) {
-            edit_selected(app, s, p, field_of(change), event);
+        // The next shape's stroke changes only when the selected layer took the edit (a locked
+        // layer refuses it), as the full Color Picker does.
+        let applied = match (edit, &target) {
+            (Some(p), Some(s)) => edit_selected(app, s, p, field_of(change), event),
+            _ => true,
+        };
+        if applied {
+            let o = &mut app.ui.tool_options;
+            if let Some(w) = new_width {
+                o.stroke_width = w;
+            }
+            if let Some(style) = new_style {
+                o.shape_stroke = style;
+            }
         }
     }
     if let Some(alert) = out.out_of_range {
@@ -686,10 +701,11 @@ pub(crate) fn pen_paint_swatches(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             let Some(change) = paint_change(paint, &gradient) else { continue };
             let committed = !matches!(event, EditEvent::Update { .. } | EditEvent::Cancel { .. });
             let original = inks[usize::from(is_stroke)].filter(|_| committed);
-            let mut applied = apply_tool_paint(app, is_stroke, &change, original);
-            if let Some(s) = &target {
-                applied &= edit_selected(app, s, paint_edit(is_stroke, &change, width, original), if is_stroke { "stroke" } else { "fill" }, event);
-            }
+            // The selected layer first: the next shape's paint changes only when the layer took
+            // the edit (a locked layer refuses it), as the full Color Picker does.
+            let field = if is_stroke { "stroke" } else { "fill" };
+            let edited = target.as_ref().is_none_or(|s| edit_selected(app, s, paint_edit(is_stroke, &change, width, original), field, event));
+            let applied = edited && apply_tool_paint(app, is_stroke, &change, original);
             if applied && committed {
                 match &change {
                     PaintChange::Color(c) => recent = Some([c[0], c[1], c[2]]),
