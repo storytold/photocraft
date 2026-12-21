@@ -1,7 +1,7 @@
 //! #13285: ⇧ pressed during a Path Selection drag locks the move as the reference application does:
 //! (+60,+25) moves the selected components by (60,0) and (+60,+50) by (50,50). The live outline
-//! shows the same offset the release applies. ⇧ held at the press keeps adding or removing
-//! components, as before; the reference application moves nothing then, which this leaves open.
+//! shows the same offset the release applies. ⇧ held at the press on a selected component keeps
+//! adding or removing components, and its drag moves nothing and adds no History state (#13707).
 //! A ⇧ drag of a component not selected before the press is not measured and moves freely.
 
 use egui::Modifiers;
@@ -109,17 +109,33 @@ fn shift_released_before_the_release_moves_freely() {
     assert_eq!(work(&app), before.transform(&Affine::translate(60.0, 25.0)));
 }
 
+fn history_len(app: &PhotocraftApp) -> usize {
+    app.session.active().unwrap().history.entries().len()
+}
+
+/// #13707: ⇧ held before the press on a selected component, then a drag, moves nothing and adds no
+/// History state.
+#[test]
+fn shift_at_the_press_on_a_selected_component_moves_nothing() {
+    let mut app = setup();
+    let (before, history) = (work(&app), history_len(&app));
+    let to = drag_to(&mut app, ON_SQUARE, [60.0, 25.0], Modifiers::SHIFT, Modifiers::SHIFT);
+    assert!(preview(&app).is_none_or(|shown| shown == before), "the live outline shows nothing moved");
+    tool_event(&mut app, ToolEvent::Up { x: to[0], y: to[1] }, Modifiers::SHIFT);
+    assert_eq!(work(&app), before, "neither component moved");
+    assert_eq!(history_len(&app), history, "no History state");
+}
+
 #[test]
 fn shift_at_the_press_still_removes_the_component() {
     let mut app = setup();
     let before = work(&app);
-    // ⇧-press on the selected triangle takes it out of the selection, so it stays where it is.
+    // ⇧-press on the selected triangle takes it out of the selection; the drag moves nothing.
     let to = drag_to(&mut app, ON_TRIANGLE, [60.0, 25.0], Modifiers::SHIFT, Modifiers::SHIFT);
-    let shown = preview(&app).expect("the drag previews the move");
     tool_event(&mut app, ToolEvent::Up { x: to[0], y: to[1] }, Modifiers::SHIFT);
-    let after = work(&app);
-    assert_eq!(after, shown, "the release lands where the live outline showed");
-    assert_eq!(after.subpaths[1], before.subpaths[1], "the triangle was deselected and stays");
+    assert_eq!(work(&app), before, "nothing moved");
+    let (.., heads) = crate::path_components::selected(&app).expect("the square stays selected");
+    assert_eq!(heads, vec![before.components()[0].start], "only the square is still selected");
 }
 
 /// Not measured, so as before: ⇧ during a drag that starts on a component not selected before the
@@ -175,4 +191,52 @@ fn the_axis_holds_until_the_shorter_leg_passes_half_the_longer() {
     assert_eq!(after, before.transform(&Affine::translate(60.0, 0.0)));
     let (before, after) = shift_drag([60.0, 31.0]);
     assert_eq!(after, before.transform(&Affine::translate(31.0, 31.0)));
+}
+
+#[test]
+fn a_modifier_only_shift_pass_keeps_the_path_readout_in_step_with_its_outline() {
+    use crate::canvas::testing;
+    use craft::ui::runtime::env::{Env, UnitKind};
+
+    let mut app = setup();
+    let before = work(&app);
+    let [x, y] = ON_SQUARE;
+    let end = [x + 60.0, y + 25.0];
+    tool_event(&mut app, ToolEvent::Down { x, y, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Move { x: x + 30.0, y: y + 12.5, pressure: 1.0 }, Modifiers::NONE);
+    let response = testing::tool_event_response(&mut app, ToolEvent::Move { x: end[0], y: end[1], pressure: 1.0 }, Modifiers::NONE);
+    let unit = Env::of_root(app.ctx()).units();
+    let free = unit.text(UnitKind::Pixels, 25.0, 1..=1);
+    let locked = unit.text(UnitKind::Pixels, 0.0, 1..=1);
+    let vertical = |app: &PhotocraftApp| {
+        app.canvas_tools.last_response.as_ref().and_then(|r| r.readout.as_ref()).and_then(|r| r.rows.get(1)).map(|(_, value)| value.clone())
+    };
+    let initial = response.readout.as_ref().and_then(|r| r.rows.get(1)).map(|(_, value)| value.clone());
+    assert_eq!(initial, Some(free.clone()), "the existing free gesture reports both axes");
+    assert_eq!(preview(&app).unwrap(), before.transform(&Affine::translate(60.0, 25.0)));
+
+    let modifier_only = |app: &mut PhotocraftApp, mods| {
+        let ctx = app.ctx().clone();
+        let mut frames = app.canvas_tools.frames.take().unwrap();
+        app.canvas_tools.last_response = None;
+        app.framework_before_input(&ctx);
+        frames.frame_without_input(vec![egui::Event::ModifiersChanged(mods)], |ui| {
+            crate::shortcut_dispatch::record_view_commands(app);
+            crate::shortcuts::handle(app, &ui.ctx().clone());
+            egui::CentralPanel::default().show(ui, |ui| testing::document_area(app, ui));
+            crate::dialogs::run(app, ui);
+            crate::shortcuts::escape_keys(app, &ui.ctx().clone());
+        });
+        app.canvas_tools.frames = Some(frames);
+    };
+    modifier_only(&mut app, Modifiers::SHIFT);
+    assert_eq!(preview(&app).unwrap(), before.transform(&Affine::translate(60.0, 0.0)), "the live outline locks on a modifier-only pass");
+    assert_eq!(work(&app), before, "a modifier-only pass does not write the document");
+    assert_eq!(vertical(&app), Some(locked), "the retained readout reports the same axis-locked offset before another pointer event");
+    modifier_only(&mut app, Modifiers::NONE);
+    assert_eq!(preview(&app).unwrap(), before.transform(&Affine::translate(60.0, 25.0)));
+    assert_eq!(vertical(&app), Some(free), "releasing Shift without moving restores the free readout");
+    assert_eq!(work(&app), before);
+    tool_event(&mut app, ToolEvent::Up { x: end[0], y: end[1] }, Modifiers::NONE);
+    assert_eq!(work(&app), before.transform(&Affine::translate(60.0, 25.0)));
 }

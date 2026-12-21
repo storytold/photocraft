@@ -10,6 +10,8 @@ use photocraft_doc::text::{TextShape, TextWarp};
 use photocraft_doc::vector::Subpath;
 use photocraft_geom::warp::{StyleWarp, WarpStyle};
 
+use crate::layout::{LineInfo, TextLayout};
+
 /// Warp styles in Photoshop's menu order: (PSD `warpStyle` value, short id used by commands).
 pub const STYLES: [(&str, &str); 15] = [
     ("warpArc", "arc"),
@@ -88,6 +90,104 @@ pub fn covers(t: &photocraft_doc::TextLayer, x: f64, y: f64) -> bool {
     !c.format().alpha || c.sample_channel(px, py, c.channels() - 1) > 0.0
 }
 
+/// Whether `t`'s hit is the pixels it shows ([`covers`]) rather than its laid-out lines, because those pixels can sit
+/// off the lines: text set on a path or warped, or imported type that still shows the pixels read from its file
+/// (#24476) where they lie off `laid` (its layout and text → document transform; none to be had counts as off), as
+/// when a font was substituted. Imported type whose layout agrees with its pixels keeps its line boxes, so a press
+/// between its letters still lands on it. The Type tool and `type.hitTest` pick layers by this one rule.
+pub fn hits_by_pixels(t: &photocraft_doc::TextLayer, laid: Option<(&crate::TextLayout, &photocraft_geom::Affine)>) -> bool {
+    deforms(t) || shown_off_layout(t, laid)
+}
+
+/// Whether `t` is imported type, not warped or on a path, that still shows the pixels read from its file where they lie
+/// off `laid` (its layout and text → document transform; none to be had counts as off). Its layout is then drawn
+/// nowhere, so neither its lines nor its bounds are a hit; only the pixels it shows and their bounds are (#24476).
+pub fn shown_off_layout(t: &photocraft_doc::TextLayer, laid: Option<(&crate::TextLayout, &photocraft_geom::Affine)>) -> bool {
+    if deforms(t) || t.cache_from_file == Some(false) {
+        return false;
+    }
+    // The bounds of the pixels that show: clear pixels a file keeps colour in do not count.
+    let Some(ink) = t.cache.as_ref().map(shown_ink).filter(|r| !r.is_empty()) else { return false };
+    let ink = [f64::from(ink.x0), f64::from(ink.y0), f64::from(ink.x1), f64::from(ink.y1)];
+    !laid.is_some_and(|(l, aff)| layout_matches_pixels(l, aff, &t.text, ink))
+}
+
+/// How many caches' shown-ink bounds [`shown_ink`] remembers on a thread.
+const SHOWN_INK_MEMO: usize = 64;
+
+thread_local! {
+    /// The covered bounds of recently classified caches, by their pixels' generation and the scratch read-error
+    /// generation they were scanned in, oldest first.
+    static SHOWN_INK: std::cell::RefCell<std::collections::VecDeque<((u64, u64), photocraft_geom::Rect)>> =
+        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Raster scans [`shown_ink`] made on this thread, for tests.
+    static SHOWN_INK_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The bounds of the pixels `c` shows ([`photocraft_raster::Surface::covered_bounds`]). The Type tool classifies every
+/// candidate layer several times a frame while an edit is open, and the scan can visit every stored tile, so the result
+/// is kept by the pixels' generation: unchanged pixels are scanned once. A tile whose scratch read fails reads as clear
+/// until it recovers, which moves [`photocraft_raster::spill::read_error_generation`] but not the pixels' generation, so
+/// the result is kept by both, and a scan during which that generation moved is not kept.
+fn shown_ink(c: &photocraft_raster::Surface) -> photocraft_geom::Rect {
+    let scratch = photocraft_raster::spill::read_error_generation();
+    let generation = (c.generation(), scratch);
+    if let Some(r) = SHOWN_INK.with_borrow(|memo| memo.iter().find(|(g, _)| *g == generation).map(|&(_, r)| r)) {
+        return r;
+    }
+    #[cfg(test)]
+    SHOWN_INK_SCANS.set(SHOWN_INK_SCANS.get() + 1);
+    let r = c.covered_bounds();
+    if photocraft_raster::spill::check_since(scratch).is_err() {
+        return r;
+    }
+    SHOWN_INK.with_borrow_mut(|memo| {
+        if memo.len() >= SHOWN_INK_MEMO {
+            memo.pop_front();
+        }
+        memo.push_back((generation, r));
+    });
+    r
+}
+
+/// Whether a layout's ink in the document and the bounds of the pixels shown for it (`ink`, x0, y0, x1, y1) agree to
+/// within half a line's thickness on every side: the font is the one the file was made with, or one of the same
+/// metrics, so the laid-out lines stand where the glyphs are drawn. The layout's ink is what it draws
+/// ([`crate::render::ink_rect`]): each glyph outline through the transform, with its baseline shift, and its underlines
+/// and strikethroughs. Blank paragraphs and spaces draw nothing, a rotated layer is measured by its outlines rather than
+/// the corners of its line boxes, and punctuation is measured by its glyphs rather than its lines' ascent and descent.
+fn layout_matches_pixels(l: &crate::TextLayout, aff: &photocraft_geom::Affine, text: &str, ink: [f64; 4]) -> bool {
+    let Some(thickness) = line_thickness(l, text) else { return false };
+    let r = crate::render::ink_rect(l, aff);
+    if r.is_empty() {
+        return false;
+    }
+    let laid = [f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)];
+    // A line's thickness in the document: its extent across the line (text space y, or x for vertical columns)
+    // through the transform, so a layer stretched along its lines keeps the tolerance of its height.
+    let [a, b, c, d, _, _] = aff.m;
+    let across = if l.vertical { a.hypot(b) } else { c.hypot(d) };
+    let tol = f64::from(thickness) * across / 2.0;
+    if !tol.is_finite() || tol <= 0.0 {
+        return false;
+    }
+    let within =
+        |inner: [f64; 4], outer: [f64; 4]| inner[0] >= outer[0] - tol && inner[2] <= outer[2] + tol && inner[1] >= outer[1] - tol && inner[3] <= outer[3] + tol;
+    within(ink, laid) && within(laid, ink)
+}
+
+/// The thickness (ascent + descent, text space) of the first line of `l` with a visible character, or of its first
+/// line when none has one (a paragraph of underlined spaces draws only its underline); `None` without lines.
+fn line_thickness(l: &crate::TextLayout, text: &str) -> Option<f32> {
+    let visible = |ln: &&crate::layout::LineInfo| text.get(ln.range.clone()).is_none_or(|s| s.chars().any(|ch| !ch.is_whitespace()));
+    let ln = l.lines.iter().find(visible).or_else(|| l.lines.first())?;
+    Some(ln.ascent + ln.descent)
+}
+
 impl Warp {
     /// Prepares `w` for text whose bounds are `[x0, y0, x1, y1]` (text space). `None` for
     /// `warpNone`, unknown styles, an all-zero warp or empty bounds.
@@ -120,6 +220,34 @@ impl Warp {
         if let Kind::Path(frame) = &mut warp.0 {
             frame.text_start = text_start;
             frame.vertical = vertical;
+        }
+        Some(warp)
+    }
+
+    /// Path text laid out as `layout`: its left edge after alignment and its orientation, and
+    /// with `lower_half` on a closed path (#19136) the lines after the first placed on the half
+    /// of the path opposite the start, running the other way so they read upright. `None` for
+    /// any shape but path text, or a path without length.
+    pub fn on_path_for_layout(shape: &TextShape, layout: &TextLayout) -> Option<Warp> {
+        let lower_half = matches!(shape, TextShape::Path { path, lower_half: true, .. } if path.closed) && !layout.vertical;
+        let left = |lines: &[LineInfo]| lines.iter().map(|l| f64::from(l.x0)).filter(|x| x.is_finite()).reduce(f64::min);
+        // The lines after the first need a second baseline below the first to go on a run of their own.
+        let lower = layout.lines.split_first().filter(|_| lower_half).and_then(|(first, rest)| {
+            let (upper, lower) = (f64::from(first.baseline), f64::from(rest.first()?.baseline));
+            // Halfway between the first two baselines: a glyph, a caret or a decoration belongs to
+            // the line whose baseline is nearer, whatever its own height (boxes of lines at
+            // ordinary leading overlap, so no y between them clears both).
+            let run = LowerRun { split: (upper + lower) / 2.0, shift: upper - lower, text_start: left(rest).unwrap_or(0.0) };
+            (upper.is_finite() && lower.is_finite() && lower > upper).then_some((first, run))
+        });
+        let text_start = match &lower {
+            // The first line has the upper half to itself.
+            Some((first, _)) => left(std::slice::from_ref(first)).unwrap_or(0.0),
+            None => layout.line_bounds().map_or(0.0, |bounds| f64::from(bounds[0])),
+        };
+        let mut warp = Self::on_path_oriented(shape, text_start, layout.vertical)?;
+        if let (Some((_, run)), Kind::Path(frame)) = (lower, &mut warp.0) {
+            frame.lower = Some(run);
         }
         Some(warp)
     }
@@ -167,6 +295,21 @@ impl Warp {
         Some(offset)
     }
 
+    /// Where a click at (`x`, `y`) lands in path text laid out as `layout`: a text-space x and,
+    /// for path text with `lower_half`, the index of the line the click is on (the lower run's x
+    /// runs the other way round the path). Other path text has no line: the x is that of
+    /// [`Warp::path_text_x_near_text`].
+    pub fn path_hit_near_text(&self, x: f64, y: f64, layout: &TextLayout) -> Option<(f64, Option<usize>)> {
+        let Kind::Path(frame) = &self.0 else { return None };
+        match frame.line_hit(x, y, &layout.lines) {
+            Some((offset, line)) => Some((offset, Some(line))),
+            None => {
+                let text_end = layout.line_bounds().map_or(0.0, |bounds| f64::from(bounds[2]));
+                self.path_text_x_near_text(x, y, text_end).map(|offset| (offset, None))
+            }
+        }
+    }
+
     /// Clip a decoration interval to an explicit path range.
     pub(crate) fn clip_decoration(&self, x0: f64, x1: f64) -> Option<(f64, f64)> {
         let Kind::Path(frame) = &self.0 else { return Some((x0, x1)) };
@@ -194,11 +337,39 @@ impl Warp {
         }
     }
 
-    /// How to place a glyph whose horizontal centre is at text-space `cx`.
+    /// The text-space point a Warp Text style draws at (`x`, `y`), or the nearest one its box reaches: where a
+    /// click on warped glyphs lands in the laid-out lines. `None` for type on a path, whose place along the path
+    /// is [`Warp::path_text_x`], and for a point that is not finite.
+    pub fn unapply(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        match &self.0 {
+            Kind::Style(s) if x.is_finite() && y.is_finite() => Some(s.unapply(x, y)),
+            _ => None,
+        }
+    }
+
+    /// Maps a text-space point of the line whose baseline is at text-space `baseline`, which may
+    /// differ from `y` (a caret's or a selection's top and bottom, a shifted underline): path text
+    /// with `lower_half` puts the point on the run of its line, so a mark that reaches into the
+    /// neighbouring line's box stays on its own line's run.
+    pub fn apply_on_line(&self, x: f64, y: f64, baseline: f64) -> (f64, f64) {
+        match &self.0 {
+            Kind::Style(s) => s.apply(x, y),
+            Kind::Path(p) => p.apply_on_line(x, y, baseline),
+        }
+    }
+
+    /// How to place a glyph whose horizontal centre is at text-space `cx`, on the first line.
     pub fn place_glyph(&self, cx: f64) -> Placement {
+        self.place_glyph_at(cx, f64::NEG_INFINITY)
+    }
+
+    /// How to place a glyph whose horizontal centre is at text-space `cx` on the line whose
+    /// baseline is at text-space `baseline`: path text with `lower_half` puts the lines after
+    /// the first on the lower half of the path (see [`Warp::on_path_for_layout`]).
+    pub fn place_glyph_at(&self, cx: f64, baseline: f64) -> Placement {
         match &self.0 {
             Kind::Style(_) => Placement::Bend,
-            Kind::Path(p) => p.frame(cx).map_or(Placement::Hidden, Placement::Frame),
+            Kind::Path(p) => p.frame_at(cx, baseline).map_or(Placement::Hidden, Placement::Frame),
         }
     }
 }
@@ -212,7 +383,7 @@ pub fn arc_length_at(path: &Subpath, flip: bool, x: f64, y: f64) -> Option<f64> 
 
 /// Effective explicit range in text-space units, limited by the path capacity.
 pub fn path_range_length(shape: &TextShape) -> Option<f64> {
-    let TextShape::Path { path, start, end: Some(end), flip } = shape else { return None };
+    let TextShape::Path { path, start, end: Some(end), flip, .. } = shape else { return None };
     let frame = PathFrame::new(path, *start, Some(*end), *flip)?;
     let capacity = if frame.closed { frame.length() } else { (frame.length() - frame.start).max(0.0) };
     Some(frame.range_length?.min(capacity))
@@ -267,6 +438,7 @@ impl PathGeometry {
                 range_length: self.frame.range_length,
                 text_start: self.frame.text_start,
                 vertical: self.frame.vertical,
+                lower: self.frame.lower,
             },
         }
     }
@@ -315,6 +487,23 @@ struct PathFrame {
     text_start: f64,
     range_length: Option<f64>,
     vertical: bool,
+    /// The lines after the first, on the half of a closed path opposite `start` (#19136).
+    lower: Option<LowerRun>,
+}
+
+/// Where path text with `lower_half` puts its lines after the first: along the stretch of path
+/// opposite the first line's (its point reflection through half the path length), travelled
+/// the other way, with tops toward the other side of the path.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LowerRun {
+    /// Text-space y halfway between the first two baselines: a line whose baseline is below it
+    /// is on the lower run. The lines' boxes overlap at ordinary leading, so a point is placed
+    /// by the baseline of its line, not by where its own y falls.
+    split: f64,
+    /// Added to a lower-run y so the second baseline sits on the path as the first one does.
+    shift: f64,
+    /// Left edge of the lower lines after alignment, where their one lap of capacity starts.
+    text_start: f64,
 }
 
 impl PathFrame {
@@ -360,6 +549,7 @@ impl PathFrame {
             text_start: 0.0,
             range_length: end.map(|end| if end.is_finite() && end >= start { f64::from(end) - f64::from(start) } else { 0.0 }),
             vertical: false,
+            lower: None,
         })
     }
 
@@ -480,6 +670,17 @@ impl PathFrame {
 
     /// Maps horizontal or vertical line-space coordinates onto the deformed path baseline.
     fn apply(&self, x: f64, y: f64) -> (f64, f64) {
+        self.apply_on_line(x, y, y)
+    }
+
+    /// [`PathFrame::apply`] for a point of the line whose baseline is at `baseline`.
+    fn apply_on_line(&self, x: f64, y: f64, baseline: f64) -> (f64, f64) {
+        if let Some(lower) = self.lower_run(baseline) {
+            let (p, t) = self.at(self.lower_arc(x));
+            let y = y + lower.shift;
+            // The lower run travels against the path: its tangent is `-t`.
+            return (p.0 + t.1 * y, p.1 - t.0 * y);
+        }
         if self.vertical {
             let (p, t) = self.at(self.start + y);
             (p.0 + t.1 * x, p.1 - t.0 * x)
@@ -487,6 +688,89 @@ impl PathFrame {
             let (p, t) = self.at(self.start + x);
             (p.0 - t.1 * y, p.1 + t.0 * y)
         }
+    }
+
+    /// The lower run a text-space point at `y` belongs to, if any: `y` is its line's baseline.
+    fn lower_run(&self, y: f64) -> Option<LowerRun> {
+        self.lower.filter(|lower| !self.vertical && y > lower.split)
+    }
+
+    /// Which of `lines` a click at (`x`, `y`) is on when some of them are on the lower run, and
+    /// the text-space x along that line (its nearer end when the click is beside it). The click's
+    /// offset across the path is compared with each line's ascent and descent around its baseline
+    /// (moved by `shift` on the lower run, so lines past the second reach outside the path), and
+    /// its place along the path with the line's extent; where boxes overlap, the line whose box
+    /// is centred nearer wins. `None` without a lower run.
+    fn line_hit(&self, x: f64, y: f64, lines: &[LineInfo]) -> Option<(f64, usize)> {
+        self.lower.filter(|_| !self.vertical)?;
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        let arc = self.project(x, y);
+        let (p, t) = self.at(arc);
+        let side = (x - p.0) * -t.1 + (y - p.1) * t.0;
+        let length = self.length();
+        let mut best: Option<((f64, f64), (f64, usize))> = None;
+        for (index, line) in lines.iter().enumerate() {
+            let baseline = f64::from(line.baseline);
+            let (text_x, text_y) = match self.lower_run(baseline) {
+                Some(lower) => (self.lower_arc(arc), -side - lower.shift),
+                None => (arc - self.start, side),
+            };
+            let (mut x0, mut x1) = (f64::from(line.x0), f64::from(line.x1));
+            if let Some(span) = self.range_length {
+                let span = span.clamp(0.0, length);
+                (x0, x1) = (x0.clamp(0.0, span), x1.clamp(0.0, span));
+            }
+            let (top, bottom) = (baseline - f64::from(line.ascent), baseline + f64::from(line.descent));
+            if ![x0, x1, top, bottom].iter().all(|v| v.is_finite()) {
+                continue;
+            }
+            let x1 = x1.max(x0);
+            let offset = (text_x - x0).rem_euclid(length) + x0;
+            let (offset, along) = if offset <= x1 {
+                (offset, 0.0)
+            } else if offset - x1 < x0 + length - offset {
+                (x1, offset - x1)
+            } else {
+                (x0, x0 + length - offset)
+            };
+            let across = (top - text_y).max(text_y - bottom).max(0.0);
+            let score = (along.hypot(across), (text_y - (top + bottom) / 2.0).abs());
+            if best.is_none_or(|(b, _)| score.0.total_cmp(&b.0).then(score.1.total_cmp(&b.1)).is_lt()) {
+                best = Some((score, (offset, index)));
+            }
+        }
+        best.map(|(_, hit)| hit)
+    }
+
+    /// Arc length, in the direction of travel, where text-space `x` of a lower line lands: the
+    /// first line's stretch `[start, start + span]` reflected through half the path length and
+    /// read backwards, so `x` runs the other way round the path.
+    fn lower_arc(&self, x: f64) -> f64 {
+        let span = self.range_length.map_or(0.0, |span| span.clamp(0.0, self.length()));
+        self.start + self.length() / 2.0 + span - x
+    }
+
+    /// The rigid map for a glyph centred at text-space `cx` on the line with baseline
+    /// `baseline`; `None` outside the path.
+    fn frame_at(&self, cx: f64, baseline: f64) -> Option<[f64; 6]> {
+        let Some(lower) = self.lower_run(baseline) else { return self.frame(cx) };
+        if !cx.is_finite() {
+            return None;
+        }
+        let length = self.length();
+        if let Some(span) = self.range_length {
+            if span <= 0.0 || cx < 0.0 || cx > span || cx >= length {
+                return None;
+            }
+        } else if !(lower.text_start..lower.text_start + length).contains(&cx) {
+            return None;
+        }
+        let (p, t) = self.at(self.lower_arc(cx));
+        // Turned to the reversed tangent `r = -t`, and moved by `shift` across the path.
+        let (r0, r1, dy) = (-t.0, -t.1, lower.shift);
+        Some([r0, r1, -r1, r0, p.0 - r0 * cx - r1 * dy, p.1 - r1 * cx + r0 * dy])
     }
 
     /// The rigid map for a glyph centred at text-space `cx`; `None` outside the path.
@@ -521,6 +805,156 @@ impl PathFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `text` laid out and drawn by our engine through `transform`, its pixels then taken for a file's: (layout, layer,
+    /// shown pixels).
+    fn drawn_at(
+        text: &str,
+        style: photocraft_doc::text::CharStyle,
+        transform: photocraft_geom::Affine,
+    ) -> (crate::TextLayout, photocraft_doc::TextLayer, photocraft_raster::Surface) {
+        let mut layer = photocraft_doc::TextLayer {
+            text: text.into(),
+            runs: vec![photocraft_doc::text::TextRun { len: text.len(), style }],
+            transform,
+            cache_from_file: Some(true),
+            ..Default::default()
+        };
+        let (layout, drawn) = crate::TextEngine::new().render(&layer, 72.0, photocraft_color::PixelFormat::RGBA8);
+        layer.cache = Some(drawn.surface.clone());
+        (layout, layer, drawn.surface)
+    }
+
+    /// `text` laid out and drawn by our engine, its pixels then taken for a file's: (layout, layer, shown pixels).
+    fn drawn_as_imported(text: &str, style: photocraft_doc::text::CharStyle) -> (crate::TextLayout, photocraft_doc::TextLayer, photocraft_raster::Surface) {
+        drawn_at(text, style, photocraft_geom::Affine::IDENTITY)
+    }
+
+    /// `layer` showing a block over the bounds of its pixels moved `dy` document pixels down.
+    fn shown_moved(layer: &photocraft_doc::TextLayer, dy: i32) -> photocraft_doc::TextLayer {
+        let r = layer.cache.as_ref().map_or(photocraft_geom::Rect::EMPTY, |c| c.covered_bounds());
+        let mut cache = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+        cache.fill_rect(r.translate(0, dy), &[1.0, 1.0, 1.0, 1.0]);
+        photocraft_doc::TextLayer { cache: Some(cache), ..layer.clone() }
+    }
+
+    /// Three quarters of the first line's thickness of `l`, in text pixels.
+    fn most_of_a_line(l: &crate::TextLayout) -> i32 {
+        l.lines.first().map_or(0, |ln| ((ln.ascent + ln.descent) * 0.75).ceil() as i32)
+    }
+
+    /// Imported type whose file pixels stand off its layout by more than half a line across the line is hit by those
+    /// pixels, also when the layer is stretched along its lines, which leaves a line's thickness in the document as it
+    /// was (#24476); pixels on the layout keep the line boxes, and so does type rendered by our engine.
+    #[test]
+    fn imported_pixels_off_the_layout_across_a_stretched_line_are_its_hit() {
+        let style = photocraft_doc::text::CharStyle { size_pt: 24.0, ..Default::default() };
+        let stretched = photocraft_geom::Affine { m: [4.0, 0.0, 0.0, 1.0, 0.0, 0.0] };
+        let (layout, on_layout, _) = drawn_at("Text", style, stretched);
+        assert!(!hits_by_pixels(&on_layout, Some((&layout, &stretched))), "pixels on the layout keep its line boxes");
+        let off = shown_moved(&on_layout, most_of_a_line(&layout));
+        assert!(hits_by_pixels(&off, Some((&layout, &stretched))), "pixels most of a line below the layout are its hit");
+        assert!(hits_by_pixels(&off, None), "with no layout the pixels are its hit");
+        let rendered = photocraft_doc::TextLayer { cache_from_file: Some(false), ..off };
+        assert!(!hits_by_pixels(&rendered, Some((&layout, &stretched))), "our own rendering is on the layout");
+    }
+
+    /// Imported type that ends with blank paragraphs keeps its line boxes when its glyphs stand on its layout: the empty
+    /// lines show no pixels, so they are no part of the comparison; glyphs shown off the layout are still its hit.
+    #[test]
+    fn trailing_blank_paragraphs_do_not_move_aligned_imported_type_off_its_layout() {
+        let style = photocraft_doc::text::CharStyle { size_pt: 24.0, ..Default::default() };
+        let (layout, aligned, _) = drawn_as_imported("Text\n\n  ", style);
+        let identity = photocraft_geom::Affine::IDENTITY;
+        assert!(layout.lines.len() > 1, "the blank paragraphs have lines of their own");
+        assert!(!hits_by_pixels(&aligned, Some((&layout, &identity))), "the glyphs stand on the first line, the rest is blank");
+        let off = shown_moved(&aligned, most_of_a_line(&layout));
+        assert!(hits_by_pixels(&off, Some((&layout, &identity))), "glyphs most of a line below it are still off the layout");
+    }
+
+    /// A rotated layer whose short first line stands over a long one is compared by where its glyphs are drawn, not by
+    /// the corners of the box around both lines, which a rotation swings out past them: aligned, it keeps its line boxes.
+    #[test]
+    fn rotated_lines_of_unequal_length_stay_on_their_layout() {
+        let style = photocraft_doc::text::CharStyle { size_pt: 24.0, ..Default::default() };
+        for turn in [-std::f64::consts::FRAC_PI_4, std::f64::consts::FRAC_PI_4] {
+            let rotated = photocraft_geom::Affine::translate(400.0, 400.0).then(&photocraft_geom::Affine::rotate(turn));
+            let (layout, layer, _) = drawn_at("i\nWWWWWWWWWWWW", style.clone(), rotated);
+            assert!(!hits_by_pixels(&layer, Some((&layout, &rotated))), "the rotated lines stand where their glyphs are drawn ({turn})");
+        }
+    }
+
+    /// Text raised by a baseline shift of more than its line's thickness is drawn above its line: pixels drawn there
+    /// are on its layout, and the same pixels moved most of a line further are not.
+    #[test]
+    fn a_baseline_shift_moves_the_layout_with_its_glyphs() {
+        let style = photocraft_doc::text::CharStyle { size_pt: 24.0, baseline_shift_pt: 60.0, ..Default::default() };
+        let (layout, raised, _) = drawn_as_imported("Text", style);
+        let identity = photocraft_geom::Affine::IDENTITY;
+        assert!(!hits_by_pixels(&raised, Some((&layout, &identity))), "the raised glyphs are on the layout");
+        let off = shown_moved(&raised, most_of_a_line(&layout));
+        assert!(hits_by_pixels(&off, Some((&layout, &identity))), "glyphs most of a line below them are off it");
+    }
+
+    /// Punctuation stands low on its line, far below the line's ascent: pixels where its glyphs are drawn are on its
+    /// layout, and the same pixels moved most of a line are not.
+    #[test]
+    fn punctuation_is_compared_by_its_glyphs_not_its_line() {
+        let style = photocraft_doc::text::CharStyle { size_pt: 24.0, ..Default::default() };
+        let (layout, dots, _) = drawn_as_imported("....", style);
+        let identity = photocraft_geom::Affine::IDENTITY;
+        assert!(!hits_by_pixels(&dots, Some((&layout, &identity))), "the dots are on the layout");
+        let off = shown_moved(&dots, most_of_a_line(&layout));
+        assert!(hits_by_pixels(&off, Some((&layout, &identity))), "dots most of a line below them are off it");
+    }
+
+    /// Spaces that lead a line move its glyphs along it without drawing: imported type whose glyphs stand where its
+    /// layout puts them after those spaces keeps its line boxes, as the same text without them does, while glyphs
+    /// standing a few spaces off their layout are still its hit.
+    #[test]
+    fn leading_spaces_do_not_move_aligned_imported_type_off_its_layout() {
+        let style = photocraft_doc::text::CharStyle { size_pt: 24.0, ..Default::default() };
+        let (plain_layout, plain, _) = drawn_as_imported("Text", style.clone());
+        let (spaced_layout, spaced, spaced_ink) = drawn_as_imported("        Text", style);
+        let identity = photocraft_geom::Affine::IDENTITY;
+        assert!(!hits_by_pixels(&plain, Some((&plain_layout, &identity))), "the text without spaces stands on its layout");
+        assert!(!hits_by_pixels(&spaced, Some((&spaced_layout, &identity))), "so does the same text after leading spaces");
+        let displaced = photocraft_doc::TextLayer { cache: Some(spaced_ink), ..plain };
+        assert!(hits_by_pixels(&displaced, Some((&plain_layout, &identity))), "glyphs drawn several spaces along from their layout are off it");
+    }
+
+    /// A paragraph of underlined spaces draws its underline, so it is part of the layout the shown pixels are compared
+    /// with: imported type ending with one keeps its line boxes.
+    #[test]
+    fn an_underlined_paragraph_of_spaces_is_part_of_the_layout() {
+        let style = photocraft_doc::text::CharStyle { size_pt: 24.0, underline: true, ..Default::default() };
+        let (_, _, alone) = drawn_as_imported("Text", style.clone());
+        let (layout, layer, ink) = drawn_as_imported("Text\n        ", style);
+        assert!(ink.covered_bounds().y1 > alone.covered_bounds().y1, "the underline under the spaces is drawn below the first line");
+        assert!(!hits_by_pixels(&layer, Some((&layout, &photocraft_geom::Affine::IDENTITY))), "the underlined spaces are on the layout");
+    }
+
+    /// The shown pixels' bounds are scanned once for unchanged pixels and again once they change.
+    #[test]
+    fn shown_ink_is_scanned_once_per_pixel_generation() {
+        use photocraft_color::PixelFormat;
+        use photocraft_geom::Rect;
+        use photocraft_raster::Surface;
+        let mut cache = Surface::new(PixelFormat::RGBA8);
+        cache.fill_rect(Rect::new(0, 0, 10, 10), &[1.0, 1.0, 1.0, 1.0]);
+        let layer = photocraft_doc::TextLayer { text: "Text".into(), cache: Some(cache), cache_from_file: Some(true), ..Default::default() };
+        let before = SHOWN_INK_SCANS.get();
+        for _ in 0..4 {
+            assert!(shown_off_layout(&layer, None));
+        }
+        assert_eq!(SHOWN_INK_SCANS.get() - before, 1, "unchanged pixels are scanned once");
+        let mut layer = layer;
+        let Some(cache) = layer.cache.as_mut() else { return };
+        cache.fill_rect(Rect::new(20, 20, 30, 30), &[1.0, 1.0, 1.0, 1.0]);
+        let Some(cache) = layer.cache.as_ref() else { return };
+        assert_eq!(shown_ink(cache), Rect::new(0, 0, 30, 30), "changed pixels are scanned again");
+        assert_eq!(SHOWN_INK_SCANS.get() - before, 2);
+    }
 
     /// Verifies sampling and perpendicular projection along linear and flipped path geometries, rejecting non-finite coordinates.
     #[test]

@@ -203,6 +203,116 @@ fn each_kind_writes_the_engines_pin_payload() {
     assert_eq!(pins_of(&fields, BlurKind::Field, bounds).pins, vec![BlurPin::new(0.1, 0.2, 7.0)]);
 }
 
+#[test]
+fn numeric_blur_fields_update_the_selected_pin_payload() {
+    let bounds = [0.0, 0.0, 400.0, 300.0];
+    let mut fields = DialogFields::new();
+    write_pins(&BlurPins::new(BlurKind::Iris, bounds, BlurPin::new(0.5, 0.5, 15.0)), |k, v| fields.set(k, v));
+    fields.set("selected", FieldValue::Int(0));
+    fields.set("blur", FieldValue::Number(80.0));
+    fields.set("centerX", FieldValue::Number(0.2));
+    fields.set("centerY", FieldValue::Number(0.8));
+    fields.set("radiusX", FieldValue::Number(0.1));
+    fields.set("radiusY", FieldValue::Number(0.2));
+
+    let pin = pins_of(&fields, BlurKind::Iris, bounds).pins[0];
+    assert_eq!((pin.x, pin.y, pin.amount), (0.2, 0.8, 80.0));
+    let shape = pin.iris.unwrap();
+    assert_eq!((shape.radius_x, shape.radius_y), (0.1, 0.2));
+
+    let payload = crate::filter_dialog::command_params(IRIS, &fields);
+    assert_eq!(
+        payload["pins"][0],
+        json!({
+            "x": 0.2,
+            "y": 0.8,
+            "blur": 80.0,
+            "radiusX": 0.1,
+            "radiusY": 0.2,
+            "angle": 0.0,
+            "roundness": 0.0,
+            "feather": 0.5,
+        })
+    );
+
+    let mut spin_fields = DialogFields::new();
+    let mut spin = BlurPins::new(BlurKind::Spin, bounds, BlurPin::new(0.5, 0.5, 15.0));
+    spin.pins[0].iris = Some(IrisShape::spin());
+    write_pins(&spin, |k, v| spin_fields.set(k, v));
+    spin_fields.set("blurAngle", FieldValue::Number(37.0));
+    assert_eq!(pins_of(&spin_fields, BlurKind::Spin, bounds).pins[0].amount, 37.0);
+}
+
+/// A harness with a 400x300 document and `command`'s Blur Gallery dialog open and drawn, `remembered` as the values
+/// its last opening left.
+fn open_gallery(command: &str, remembered: DialogFields) -> (Harness<'static, Box<PhotocraftApp>>, craft::ui::dialog::DialogId) {
+    let mut h = Harness::builder().with_size(vec2(1500.0, 950.0)).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+        app.background_jobs = false;
+        app
+    });
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    let key = craft::ui::runtime::memory::SaveKey::named(crate::dialogs::params::memory_scope(command));
+    craft::ui::runtime::memory::set_saved_value(&ctx, &key, Some(remembered));
+    crate::menus::invoke(h.state_mut(), &ctx, command, json!({})).unwrap();
+    h.run_steps(4);
+    let id = h.state().framework.dialogs.stack().top().expect("the filter dialog is open");
+    (h, id)
+}
+
+/// The report: Field Blur's Blur row changed the field but not the pin, so the preview and OK kept the default.
+#[test]
+fn the_blur_row_sets_the_selected_pins_amount() {
+    let (mut h, id) = open_gallery(COMMAND, DialogFields::new());
+    let dialog = h.state_mut().framework.dialogs.get_mut_by_id::<HostedParamDialog>(id).unwrap();
+    let start = crate::filter_dialog::command_params(COMMAND, dialog.fields())["pins"][0]["blur"].as_f64().unwrap();
+    dialog.set_field("blur", FieldValue::Number(start + 60.0));
+    h.run_steps(3);
+    let fields = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().clone();
+    let sent = crate::filter_dialog::command_params(COMMAND, &fields);
+    assert_eq!(sent["pins"][0]["blur"].as_f64(), Some(start + 60.0), "the preview and OK take the row's amount");
+}
+
+/// A new dialog's pin starts in the middle with the start amount: the Center fields the last opening remembered are
+/// not moved onto it.
+#[test]
+fn a_new_dialog_does_not_move_its_pin_to_the_remembered_centre() {
+    let mut remembered = DialogFields::new();
+    remembered.set("centerX", FieldValue::Number(0.1));
+    remembered.set("centerY", FieldValue::Number(0.9));
+    let (h, id) = open_gallery(COMMAND, remembered);
+    let fields = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().clone();
+    let pin = pins_of(&fields, BlurKind::Field, [0.0, 0.0, 400.0, 300.0]).pins[0];
+    assert_eq!((pin.x, pin.y), (0.5, 0.5), "the pin opens in the middle");
+}
+
+/// Selecting another pin, as the panel and the overlay do, keeps each pin's own values: the fields edited for the
+/// pin selected before stay with it and the newly selected pin's values move into them.
+#[test]
+fn selecting_another_pin_keeps_each_pins_own_amount_and_centre() {
+    let bounds = [0.0, 0.0, 400.0, 300.0];
+    // `BlurPins::new` places its start pin in the middle; both pins are set here.
+    let mut pins = BlurPins::new(BlurKind::Field, bounds, BlurPin::new(0.5, 0.5, 10.0));
+    pins.pins = vec![BlurPin::new(0.2, 0.3, 10.0), BlurPin::new(0.7, 0.6, 25.0)];
+    let mut fields = DialogFields::new();
+    write_pins(&pins, |k, v| fields.set(k, v));
+    write_selected_geometry(&pins, |k, v| fields.set(k, v));
+    // The rows edit the first pin.
+    fields.set("blur", FieldValue::Number(80.0));
+    fields.set("centerX", FieldValue::Number(0.4));
+    // A click selects the second one.
+    let mut pins = pins_of(&fields, BlurKind::Field, bounds);
+    pins.selected = Some(1);
+    write_pins(&pins, |k, v| fields.set(k, v));
+    write_selected_geometry(&pins, |k, v| fields.set(k, v));
+    let after = pins_of(&fields, BlurKind::Field, bounds);
+    assert_eq!(after.pins[0], BlurPin::new(0.4, 0.3, 80.0), "the first pin keeps the edit");
+    assert_eq!(after.pins[1], BlurPin::new(0.7, 0.6, 25.0), "the second pin keeps its own values");
+}
+
 /// A smart object over the (100,50)-(300,150) block of a 400x300 document, left as the active layer.
 fn make_object(app: &mut PhotocraftApp) {
     app.run("layer.new.layer", json!({})).unwrap();
@@ -282,6 +392,40 @@ fn editing_an_old_blur_gallery_filter_keeps_it_canvas_relative() {
         let dialog = app.framework.dialogs.get::<HostedParamDialog>().expect("the dialog is hosted");
         assert!(!object_space(dialog.fields()), "{command}: an old record is canvas-relative");
         assert!(dialog.fields().get(PIN_SPACE).is_some_and(|v| matches!(v, FieldValue::Text(t) if t == "canvas")), "{command}");
+    }
+}
+
+/// Reopening a saved filter, the rows edit the pin they recorded (the command keeps no `selected`); a record whose rows
+/// match no pin selects none, so its rows move nothing onto a pin.
+#[test]
+fn a_reopened_filter_edits_the_pin_its_rows_recorded() {
+    let full = json!([{"x": 0.2, "y": 0.3, "blur": 10.0}, {"x": 0.7, "y": 0.6, "blur": 25.0}]);
+    // A pin without `x` renders at the default centre, not at the recorded rows' one.
+    let partial = json!([{"x": 0.2, "y": 0.3, "blur": 10.0}, {"y": 0.6, "blur": 25.0}]);
+    let cases = [
+        (&full, json!({"centerX": 0.7, "centerY": 0.6, "blur": 25.0}), Some(1)),
+        (&full, json!({"centerX": 0.4, "centerY": 0.6, "blur": 25.0}), None),
+        (&partial, json!({"centerX": 0.7, "centerY": 0.6, "blur": 25.0}), None),
+    ];
+    for (pins, rows, edited) in cases {
+        let mut app = app_with(false);
+        make_object(&mut app);
+        let mut params = rows.as_object().cloned().unwrap();
+        params.insert("pins".into(), pins.clone());
+        app.run(COMMAND, serde_json::Value::Object(params)).unwrap();
+        let recorded = edit_smart(&mut app, |sm| sm.smart_filters[0].params.as_object().cloned().unwrap());
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        let target = crate::smart_filter_dialog::target(&app, layer, 0).unwrap();
+        let id = crate::filter_dialog::open_smart_edit(&mut app, COMMAND, &recorded, target).unwrap();
+        let dialog = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id).unwrap();
+        dialog.set_field("blur", FieldValue::Number(60.0));
+        let sent = crate::filter_dialog::command_params(COMMAND, dialog.fields());
+        let blurs: Vec<f64> = (0..2).map(|i| sent["pins"][i]["blur"].as_f64().unwrap()).collect();
+        let want = match edited {
+            Some(1) => vec![10.0, 60.0],
+            _ => vec![10.0, 25.0],
+        };
+        assert_eq!(blurs, want, "{rows}: the Blur row edits pin {edited:?}");
     }
 }
 

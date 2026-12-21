@@ -209,6 +209,41 @@ fn several_selected_layers_share_one_frame_that_transforms_them_all() {
 }
 
 #[test]
+fn move_controls_open_on_the_first_press_while_editing_a_new_overset_paragraph() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app.sync_views();
+    app.run("prefs.set", json!({"path": "type.setDefaultFontSizeAutomatically", "value": false})).unwrap();
+    app.ui.tool = Tool::Type;
+    app.ui.tool_options.type_size = 72.0;
+    testing::press(&mut app, [50.0, 75.0], egui::Modifiers::NONE);
+    testing::move_to(&mut app, [175.0, 113.0], egui::Modifiers::NONE);
+    testing::release(&mut app, [175.0, 113.0], egui::Modifiers::NONE);
+    let edit = app.ui.text_edit.clone().expect("a new paragraph is being edited");
+    assert!(edit.created);
+    app.run("type.edit", json!({"layer": edit.layer, "text": "Sample", "coalesce": edit.session})).unwrap();
+    let before = app.session.active().unwrap().doc.clone();
+    let layer = before.layer(photocraft_doc::LayerId(edit.layer)).unwrap();
+    assert!(photocraft_engine::transform_cmds::transform_bounds(&before, layer).is_empty());
+
+    // Start from the Move handle before the next frame commits the tool switch.
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    let expected = corners(frame(&app).unwrap());
+    assert!(app.ui.text_edit.is_some());
+    let ctx = app.ctx().clone();
+    assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Started, "{}", app.ui.status);
+    assert!(app.ui.text_edit.is_none());
+    let st = app.session.active().unwrap();
+    assert!(!std::sync::Arc::ptr_eq(&before, &st.doc));
+    assert!(std::sync::Arc::ptr_eq(&app.transform_preview.as_ref().unwrap().doc, &st.doc));
+    assert_eq!(app.transform_area.unwrap().revision, st.revision);
+    let transform = app.ui.transform.as_ref().unwrap();
+    assert_eq!(transform.layer, edit.layer);
+    assert_eq!(corners(transform.session.rect()), expected);
+}
+
+#[test]
 fn move_transform_controls_start_free_transform_for_vector_shapes() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
@@ -295,7 +330,7 @@ fn move_transform_controls_frame_a_selection_on_the_lone_background() {
 }
 
 /// #2585: Free Transform on a position-locked layer is refused before the box opens, with
-/// Photoshop's alert, from ⌘T and from the Move tool's transform controls alike. It used to
+/// Photoshop's alert from ⌘T, and the Move tool's transform controls show no box on it. It used to
 /// open, preview every drag and fail only at commit.
 #[test]
 fn free_transform_on_a_locked_layer_is_refused_up_front() {
@@ -317,13 +352,12 @@ fn free_transform_on_a_locked_layer_is_refused_up_front() {
     assert!(app.ui.transform.is_none() && app.transform_preview.is_none(), "no box opened");
     assert_eq!(messages(&app), [crate::transform_tool::LOCKED]);
     close_alerts(&mut app, &ctx);
-    // The Move tool's transform controls.
+    // The Move tool's transform controls show no box on it (#25466), so nothing can start there.
     app.ui.tool = Tool::Move;
     app.ui.tool_options.move_show_transform = true;
-    assert!(frame(&app).is_some());
+    assert!(frame(&app).is_none());
     assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Missed);
     assert!(app.ui.transform.is_none());
-    assert_eq!(messages(&app), [crate::transform_tool::LOCKED]);
 }
 
 #[test]

@@ -329,14 +329,14 @@ impl Tokens {
             text_dim: c(ColorToken::TextMuted),
             text_faint: c(ColorToken::TextFaint),
             icon: c(ColorToken::TextNormal),
-            accent: c(ColorToken::AccentSolid),
+            accent: c(ColorToken::AccentIndicator),
             accent_soft: c(ColorToken::AccentSoft),
             accent_border: c(ColorToken::AccentBorder),
             accent_text: c(ColorToken::AccentText),
             separator: c(ColorToken::LineDivider),
             shadow: c(ColorToken::SurfaceShadow),
-            primary_bg: c(ColorToken::AccentStrong),
-            primary_text: c(ColorToken::TextOnStrong),
+            primary_bg: c(ColorToken::AccentFill),
+            primary_text: c(ColorToken::TextOnAccentFill),
             danger: c(ColorToken::StatusBadSolid),
             warning: c(ColorToken::StatusWarnSolid),
             radius_sm: radius.sm,
@@ -346,7 +346,11 @@ impl Tokens {
             pro: false,
             tab_strip: c(ColorToken::SurfaceChrome),
             row_selected: c(ColorToken::StateSelected),
-            histogram_bg: c(ColorToken::DataBackdrop),
+            // A curve graph's tone backdrop: `text.muted` at half strength, as craft-imaging draws it.
+            histogram_bg: {
+                let [r, g, b, a] = t.color(ColorToken::TextMuted).with_alpha(0x80).0;
+                Color32::from_rgba_unmultiplied(r, g, b, a)
+            },
             histogram_level: 225,
             caption_close: c(ColorToken::CaptionCloseHover),
             caption_close_text: c(ColorToken::CaptionCloseText),
@@ -999,12 +1003,18 @@ fn ui_fonts(ctx: &egui::Context, ui_language: &str) -> UiFonts<'static> {
 
 /// Installs the craft runtime on `ctx` with the font stack (see [`install_fonts`]), the root
 /// window's `frame` decision (`None` where the platform has none, as on the web; the frame is part
-/// of this install, never set afterwards) and the settings folder `settings` its windows' placement
-/// is saved in (`None`: not saved). It runs once, from `PhotocraftApp::setup_window` or
-/// `setup_context`, when the window or headless context is created.
-pub fn install_runtime(ctx: &egui::Context, frame: Option<craft::window::policy::Decision>, settings: Option<&std::path::Path>) {
+/// of this install, never set afterwards), the settings folder `settings` its windows' placement
+/// is saved in (`None`: not saved) and the window system `windows` (`None`: the platform's own). It
+/// runs once, from `PhotocraftApp::setup_window` or `setup_context`, when the window or headless
+/// context is created.
+pub fn install_runtime(
+    ctx: &egui::Context,
+    frame: Option<craft::window::policy::Decision>,
+    settings: Option<&std::path::Path>,
+    windows: Option<std::sync::Arc<dyn craft::window::system::WindowSystem>>,
+) {
     let fonts = ui_fonts(ctx, crate::i18n::current().code());
-    crate::app::framework::install(ctx, &fonts, frame, settings);
+    crate::app::framework::install(ctx, &fonts, frame, settings, windows);
     install_font_stack(ctx, &fonts);
 }
 
@@ -1056,7 +1066,7 @@ fn ui_font_size(ctx: &egui::Context) -> UiFontSize {
     ctx.data(|d| d.get_temp::<UiFontSize>(ui_fonts_id())).unwrap_or_default()
 }
 
-fn font_scale(size: UiFontSize) -> f32 {
+pub(crate) fn font_scale(size: UiFontSize) -> f32 {
     match size {
         UiFontSize::Tiny => 10.0 / 12.0,
         UiFontSize::Small => 1.0,

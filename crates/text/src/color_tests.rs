@@ -639,3 +639,14 @@ fn colour_glyph_layers_in_the_text_colour_keep_its_cmyk_components() {
     assert!(solid.len() > 100, "{} pixels", solid.len());
     assert!(solid.iter().all(|p| p[0] < 0.01 && p[1] < 0.01 && p[2] < 0.01 && p[3] > 0.99), "{:?}", solid.first());
 }
+
+#[test]
+fn a_colour_glyph_render_is_not_known_without_painting_it() {
+    // The colour glyphs' budgets are spent while they paint, so `renders` must not promise ink for them.
+    let inter = fonts::INTER_REGULAR.as_slice();
+    let h = gid(inter, 'H');
+    let font = with_tables(inter, &[(*b"COLR", colr_v0(h, &[(h, 0)])), (*b"CPAL", cpal(&[RED]))]);
+    let renders = |l: &TextLayout| crate::render::renders(l, &Affine::IDENTITY, PixelFormat::RGBA8, None);
+    assert!(renders(&layout_with("H", inter.to_vec(), Color::BLACK)), "plain text is known to draw");
+    assert!(!renders(&layout_with("H", font, Color::BLACK)));
+}

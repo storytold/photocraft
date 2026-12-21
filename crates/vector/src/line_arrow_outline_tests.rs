@@ -83,6 +83,23 @@ fn a_head_narrower_than_the_shaft_is_still_one_outline() {
     one_outline(&p, &want, "narrow head");
 }
 
+/// CodeRabbit on #24818: the Weight field takes 0 to 1000 px, so a shaft under 0.1 px (0 is a
+/// shaft only its stroke shows) keeps its weight instead of growing to 0.1 px; the heads keep their size.
+#[test]
+fn a_shaft_under_a_tenth_of_a_pixel_keeps_its_weight() {
+    for weight in [0.0, 0.05] {
+        for (start, end) in [(false, true), (true, true)] {
+            let p = arrow_line((400.0, 300.0), (600.0, 300.0), weight, start, end, 5.0, 10.0, 0.0);
+            let pts: Vec<[f64; 2]> = p.subpaths.iter().flat_map(anchors).collect();
+            // Every anchor but the heads' outer corners (y 297.5 and 302.5) lies on the shaft.
+            for q in pts.iter().filter(|q| (q[1] - 300.0).abs() < 2.4) {
+                assert!((q[1] - 300.0).abs() <= weight / 2.0 + 1e-9, "weight {weight}, start {start}: {q:?} in {pts:?}");
+            }
+            assert_eq!(p.control_bounds().map(|b| (b.1, b.3)), Some((297.5, 302.5)), "weight {weight}: the heads keep their width");
+        }
+    }
+}
+
 #[test]
 fn a_line_without_arrowheads_keeps_its_four_anchors() {
     let p = arrow_line((400.0, 300.0), (600.0, 300.0), 4.0, false, false, 5.0, 10.0, 0.0);
