@@ -509,7 +509,7 @@ fn file_written(path: &str, location: Option<&str>, automation: bool) -> Option<
 pub(crate) fn save_running_to(app: &PhotocraftApp, path: &str, location: Option<&str>, automation: bool) -> Option<String> {
     let file = file_written(path, location, automation);
     let same = |s: &SaveJob| match (&file, &s.written) {
-        (Some(file), Some(running)) => photocraft_engine::file_cmds::same_resolved_destination(file, running),
+        (Some(file), Some(running)) => photocraft_engine::file_cmds::same_kept_destination(file, running),
         _ => s.path == path,
     };
     let name = crate::file_open::display_name(path);

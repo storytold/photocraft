@@ -306,7 +306,7 @@ fn identical_resolved_paths_conflict_on_a_case_sensitive_volume() {
 /// resolved again: a destination kept from when a save started stays the file that save writes,
 /// even after a link in its spelling is retargeted. Files not written yet still match by name
 /// under their folder's case rules.
-pub fn same_resolved_destination(a: impl AsRef<std::path::Path>, b: impl AsRef<std::path::Path>) -> bool {
+pub fn same_kept_destination(a: impl AsRef<std::path::Path>, b: impl AsRef<std::path::Path>) -> bool {
     let (a, b) = (a.as_ref(), b.as_ref());
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
