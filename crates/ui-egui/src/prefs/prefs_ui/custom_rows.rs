@@ -1193,7 +1193,6 @@ fn scratch_disk_may_untick(disks: &[Value]) -> bool {
     disks.iter().filter(|d| d.get("enabled").and_then(Value::as_bool).unwrap_or(false)).count() > 1
 }
 
-/// Per disk a checkbox and a path, an Add disk button, and the warning when the scratch directory reports no free space.
 /// The scratch disk row picked for the move arrows (#25983), kept with the pass that last drew the page, so the page
 /// opens with no row picked.
 fn scratch_disk_selection(ui: &egui::Ui) -> Option<usize> {
@@ -1204,6 +1203,11 @@ fn scratch_disk_selection(ui: &egui::Ui) -> Option<usize> {
 
 fn scratch_disk_selection_id() -> egui::Id {
     egui::Id::unique("photocraft.prefs.scratch_disk_selection")
+}
+
+/// Forgets the pick when Preferences opens, so a window opened again before the page is drawn starts with no row picked.
+pub(super) fn forget_scratch_disk_selection(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove_temp::<(Option<usize>, u64)>(scratch_disk_selection_id()));
 }
 
 fn set_scratch_disk_selection(ui: &egui::Ui, picked: Option<usize>) {
@@ -1219,50 +1223,58 @@ fn move_scratch_disk(disks: &mut [Value], from: usize, step: isize) -> Option<us
     Some(to)
 }
 
+/// Per disk a numbered pick, a checkbox and a path, two arrows right of the list that move the picked disk, an Add disk
+/// button, and the warning when the scratch directory reports no free space.
 fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let disks: Vec<Value> = draft.get(SCRATCH_DISKS).unwrap_or_default();
     let picked = scratch_disk_selection(ui).filter(|i| *i < disks.len());
-    let mut choice = picked.map(|i| i.to_string()).unwrap_or_default();
+    let mut clicked = None;
     let mut moved = None;
     Row::new().show(ui, |ui, _| {
         Stack::new().show(ui, |ui, _| {
-            RadioGroup::new(tl!("Scratch disk order"), Bind::bound(&mut choice)).show(ui, |ui, _| {
-                for (i, disk) in disks.iter().enumerate() {
-                    let on = disk.get("enabled").and_then(Value::as_bool).unwrap_or(false);
-                    let path = disk.get("path").and_then(Value::as_str).unwrap_or("").to_string();
-                    let path_key = format!("{SCRATCH_DISKS}[{i}].path");
-                    Row::new().show(ui, |ui, _| {
-                        // The row's place in the list, which is its priority; picking it is what the arrows move.
+            for (i, disk) in disks.iter().enumerate() {
+                let on = disk.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+                let path = disk.get("path").and_then(Value::as_str).unwrap_or("").to_string();
+                let path_key = format!("{SCRATCH_DISKS}[{i}].path");
+                Row::new().show(ui, |ui, _| {
+                    // The row's place in the list, which is its priority; picking it is what the arrows move. Each pick is
+                    // a group of its own around the radio alone: a group that held the whole row would take the Browse
+                    // button into its arrow-key group and out of the Tab order.
+                    let mut choice = if picked == Some(i) { i.to_string() } else { String::new() };
+                    RadioGroup::new(tl!("Scratch disk order"), Bind::bound(&mut choice)).show(ui, |ui, _| {
                         Radio::new(i.to_string()).label((i + 1).to_string()).show(ui);
-                        let mut next = on;
-                        Checkbox::new(Bind::bound(&mut next)).label(tl!("Enabled")).id_salt(("disk-enabled", i)).show(ui);
-                        if next != on && (next || scratch_disk_may_untick(&disks)) {
-                            draft.set(&format!("{SCRATCH_DISKS}[{i}].enabled"), &next);
-                        }
-                        // The system's temporary folder is named, not browsed for.
-                        if path.trim() == SYSTEM_TEMP {
-                            let mut typed = path.clone();
-                            TextField::new(tl!("Path"), Bind::bound(&mut typed)).id_salt(("disk-path", i)).show(ui);
-                            if typed != path {
-                                draft.set(&path_key, &typed);
-                            }
-                        } else {
-                            PathSetting::new(tl!("Path"), &path_key, draft, craft::host::PickRequest::folder("scratch")).show(ui);
-                        }
                     });
-                    // Which folder that names: on Linux a /tmp kept in memory gives way to one on disk. One line, cut in the
-                    // middle with the whole path in its tooltip: wrapped, a long path grew past the Disks field and put Add disk
-                    // out of reach.
-                    #[cfg(not(target_arch = "wasm32"))]
-                    if path.trim() == SYSTEM_TEMP {
-                        let dir = photocraft_engine::system_temp_dir().display().to_string();
-                        Text::new(crate::i18n::fmt(tl!("System temp folder: {path}"), &[("path", &dir)]))
-                            .role(TypeRole::Caption)
-                            .elide(craft::ui::display::Elide::Middle)
-                            .show(ui);
+                    if choice == i.to_string() && picked != Some(i) {
+                        clicked = Some(i);
                     }
+                    let mut next = on;
+                    Checkbox::new(Bind::bound(&mut next)).label(tl!("Enabled")).id_salt(("disk-enabled", i)).show(ui);
+                    if next != on && (next || scratch_disk_may_untick(&disks)) {
+                        draft.set(&format!("{SCRATCH_DISKS}[{i}].enabled"), &next);
+                    }
+                    // The system's temporary folder is named, not browsed for.
+                    if path.trim() == SYSTEM_TEMP {
+                        let mut typed = path.clone();
+                        TextField::new(tl!("Path"), Bind::bound(&mut typed)).id_salt(("disk-path", i)).show(ui);
+                        if typed != path {
+                            draft.set(&path_key, &typed);
+                        }
+                    } else {
+                        PathSetting::new(tl!("Path"), &path_key, draft, craft::host::PickRequest::folder("scratch")).show(ui);
+                    }
+                });
+                // Which folder that names: on Linux a /tmp kept in memory gives way to one on disk. One line, cut in the
+                // middle with the whole path in its tooltip: wrapped, a long path grew past the Disks field and put Add disk
+                // out of reach.
+                #[cfg(not(target_arch = "wasm32"))]
+                if path.trim() == SYSTEM_TEMP {
+                    let dir = photocraft_engine::system_temp_dir().display().to_string();
+                    Text::new(crate::i18n::fmt(tl!("System temp folder: {path}"), &[("path", &dir)]))
+                        .role(TypeRole::Caption)
+                        .elide(craft::ui::display::Elide::Middle)
+                        .show(ui);
                 }
-            });
+            }
         });
         // Right of the list: move the picked disk. Both stay greyed until a row is picked.
         Stack::new().show(ui, |ui, _| {
@@ -1273,9 +1285,10 @@ fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
             }
         });
     });
-    let mut picked = choice.parse::<usize>().ok().filter(|i| *i < disks.len());
+    let mut picked = clicked.or(picked);
     if let Some((from, step)) = moved {
-        let mut reordered = disks.clone();
+        // The list as the draft holds it now: a path or an Enabled tick written earlier in this pass stays.
+        let mut reordered: Vec<Value> = draft.get(SCRATCH_DISKS).unwrap_or_default();
         if let Some(to) = move_scratch_disk(&mut reordered, from, step) {
             draft.set(SCRATCH_DISKS, &reordered);
             picked = Some(to);
