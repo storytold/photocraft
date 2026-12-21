@@ -59,7 +59,6 @@ pub mod shortcut_sets;
 mod slots;
 pub mod snap;
 mod state;
-pub mod subject_model;
 pub use variables_cmds::{
     DATA_SET_ENCODINGS, DATA_SET_FILE_MISSING, DATA_SET_LAYER_LOCKED, DATA_SET_PARSE_FAILED, DataSetsExportReport, ImportProblem, StoppedDataSet,
     data_set_preview, data_sets_problem, decode_data_sets, export_data_sets_report_with, export_data_sets_with, import_data_sets_text,
@@ -155,7 +154,6 @@ pub use cmd::smart_cmds;
 pub use cmd::smartselect_cmds;
 pub use cmd::solid_fill_cmds;
 pub use cmd::style_asl_cmds;
-pub use cmd::subject_model_cmds;
 pub use cmd::swatch_cmds;
 pub use cmd::symmetry_cmds;
 pub use cmd::timeline_cmds;
@@ -213,6 +211,9 @@ pub fn active_layer_of(s: &Session) -> std::result::Result<&photocraft_doc::Laye
     let d = s.active().ok_or("no document open")?;
     d.active_layer.and_then(|id| d.doc.layer(id)).ok_or_else(|| "no active layer".into())
 }
+
+/// A package folder's name for a document name ([`Session::package_folder_name`]).
+pub type PackageFolderName = std::sync::Arc<dyn Fn(&str) -> String + Send + Sync>;
 
 #[derive(Default)]
 pub struct Session {
@@ -336,6 +337,12 @@ pub struct Session {
     /// `None` when there is no automation policy to keep (headless sessions gate everything
     /// with `authorize`).
     pub automation_gate: Option<fn(&str, &serde_json::Value) -> Result<()>>,
+    /// The name File › Package gives the package folder of a document named by its argument: the
+    /// app installs its interface translation of "{name} Folder" (#13098). `None` writes the
+    /// English "<name> Folder", as scripts and the CLI do. It is a closure, not a function, so it
+    /// carries the language it was made for: Batch hands it to its background worker thread, where
+    /// the app's per-thread current language would be English.
+    pub package_folder_name: Option<PackageFolderName>,
     /// Background jobs (see [`jobs`]).
     jobs: jobs::Jobs,
     /// The installed crates' session slots ([`Session::slot_or_default`]).
@@ -357,9 +364,6 @@ pub struct Session {
     /// Each open document's linked smart objects' files that were not there when last looked at
     /// ([`LinkWatchExt::missing_links`](crate::link_watch::LinkWatchExt::missing_links)). Written only when the set changes, so its revision says when the list did.
     link_missing: craft_tracked::Tracked<std::collections::HashSet<(u64, String)>>,
-    /// The subject model the app installed (see [`subject_model`]); `None` keeps Select Subject
-    /// and Remove Background on their built-in method.
-    subject_model: Option<subject_model::SharedSubjectModel>,
     /// Each open document's linked files whose stamp the document recorded differs from the one
     /// last seen, as of the last look or open: only its revision is read, so the Layers panel
     /// rebuilds when a look alone changes which layers are out of date
@@ -437,5 +441,7 @@ pub mod command_hints;
 #[cfg(test)]
 mod menu_sets_tests;
 
+#[cfg(test)]
+mod black_white_layer_unclamped_weights_tests;
 #[cfg(test)]
 mod guide_color_at_creation_tests;

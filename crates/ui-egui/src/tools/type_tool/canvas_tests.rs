@@ -402,6 +402,13 @@ mod panel_defaults {
         text(app, LayerId(ed.layer))
     }
 
+    fn new_style_from_options(app: &PhotocraftApp) -> photocraft_doc::text::CharStyle {
+        let mut fresh = new_app();
+        fresh.ui.tool_options = app.ui.tool_options.clone();
+        drag_create(&mut fresh, [600.0, 400.0], [1000.0, 700.0]);
+        created(&fresh).char_runs()[0].style.clone()
+    }
+
     /// #12463: settings the Character panel gives a selected type layer format it and are new
     /// type's too. The new type is made in a fresh app that has only the tool options, so it
     /// starts from them and not from this layer.
@@ -423,6 +430,46 @@ mod panel_defaults {
         let c = &t.char_runs()[0].style;
         assert_eq!(c.tracking, 80.0, "new type keeps the tracking");
         assert!(c.faux_bold, "new type keeps Faux Bold");
+    }
+
+    #[test]
+    fn opentype_menu_changes_reach_the_next_new_type() {
+        use photocraft_engine::type_extra_cmds::feature_on;
+        const FAMILY: &str = "OpenType Menu Defaults Mono";
+        photocraft_text::shared().lock().unwrap().register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
+        let mut app = new_app();
+        let id = LayerId(app.run("type.create", json!({"text": "A 1/2 B", "font": FAMILY, "size": 24})).unwrap()["layer"].as_u64().unwrap());
+        app.run("layer.select", json!({"layer": id.0, "mode": "replace"})).unwrap();
+        let ctx = app.ctx().clone();
+
+        crate::menus::invoke(&mut app, &ctx, "type.openType.fractions", json!({})).unwrap();
+        assert!(feature_on(&text(&app, id).char_runs()[0].style, "frac"));
+        app.ui.text_edit = Some(edit_of(id.0, 3, 0, "opentype-menu-selection"));
+        crate::menus::invoke(&mut app, &ctx, "type.openType.ordinals", json!({"on": true})).unwrap();
+        let runs = text(&app, id).char_runs();
+        assert!(feature_on(&runs[0].style, "ordn"));
+        assert!(!feature_on(&runs[1].style, "ordn"));
+        app.ui.text_edit = None;
+
+        let next = new_style_from_options(&app);
+        assert!(feature_on(&next, "frac") && feature_on(&next, "ordn"), "both menu changes reach new type");
+
+        crate::menus::invoke(&mut app, &ctx, "type.openType.fractions", json!({})).unwrap();
+        let next = new_style_from_options(&app);
+        assert!(!feature_on(&next, "frac"), "turning Fractions off is remembered too");
+        assert!(feature_on(&next, "ordn"), "another feature's default is retained");
+    }
+
+    #[test]
+    fn opentype_numerals_menu_replaces_the_default_figure_style() {
+        use photocraft_engine::type_extra_cmds::{NumeralsStyle, numerals_style_of};
+        let mut app = new_app();
+        app.run("type.create", json!({"text": "Type", "size": 24})).unwrap();
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, "type.openType.numerals.tabularLining", json!({})).unwrap();
+        assert_eq!(numerals_style_of(&new_style_from_options(&app)), Some(NumeralsStyle::TabularLining));
+        crate::menus::invoke(&mut app, &ctx, "type.openType.numerals.default", json!({})).unwrap();
+        assert_eq!(numerals_style_of(&new_style_from_options(&app)), Some(NumeralsStyle::Default));
     }
 
     /// #12463: a 0 % vertical scale the engine ignores on a type layer does not replace the

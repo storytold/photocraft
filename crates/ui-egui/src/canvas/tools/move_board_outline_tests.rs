@@ -115,3 +115,16 @@ fn a_layer_drag_outlines_no_board() {
     let outlines = outlines_while_dragging(&mut app, [650.0, 150.0], [0.0, 4.0]);
     assert!(outlines.is_empty(), "only boards in the drag are outlined: {outlines:?}");
 }
+
+#[test]
+fn a_hidden_board_that_lines_up_is_not_outlined() {
+    let (mut app, one, two, _) = boards();
+    // Board2 starts at Board1's top, so a drag along x keeps the tops exactly in line.
+    let outlined = outlines_while_dragging(&mut app, [800.0, 350.0], [10.0, 0.0]);
+    assert!(outlined.contains(&rect(&app, one)), "control: Board1 is outlined while it shows: {outlined:?}");
+    app.session.execute("layer.hideLayers", json!({"layer": one.0})).unwrap();
+    app.session.execute("layer.select", json!({"layer": two.0})).unwrap();
+    app.sync_views();
+    let outlines = outlines_while_dragging(&mut app, [800.0, 350.0], [10.0, 0.0]);
+    assert!(outlines.is_empty(), "Board1 is hidden, so it is no snap target and lining up with it is not outlined: {outlines:?}");
+}

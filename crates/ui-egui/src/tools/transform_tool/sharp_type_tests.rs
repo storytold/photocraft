@@ -57,6 +57,14 @@ fn ink_centre(alpha: &[f32], [w, h]: [usize; 2]) -> [f64; 2] {
     [sx / n / w as f64, sy / n / h as f64]
 }
 
+/// Runs the frame after a gesture, waits for the type being set again in the background, and runs
+/// the frame that shows it.
+fn settle(h: &mut Harness) {
+    h.run_steps(1);
+    sharp_type::land(h.state_mut());
+    h.run_steps(1);
+}
+
 #[test]
 fn scaled_up_type_previews_as_sharp_as_type_set_at_that_size() {
     // The reference: the same line set at eight times the size.
@@ -76,7 +84,7 @@ fn scaled_up_type_previews_as_sharp_as_type_set_at_that_size() {
     let stretched_soft = soft_share(before.iter().copied());
 
     h.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(8.0, 8.0));
-    h.run_steps(2);
+    settle(&mut h);
     let (after, after_size) = moving_alpha(h.state());
 
     assert!(after_size[0] * after_size[1] > 16 * before_size[0] * before_size[1], "the texels follow the box's scale: {before_size:?} -> {after_size:?}");
@@ -106,6 +114,135 @@ fn type_with_a_mask_keeps_its_texels() {
     h.run_steps(4);
     let before = h.state().transform_preview.as_ref().unwrap().textures.size();
     h.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(8.0, 8.0));
-    h.run_steps(2);
+    settle(&mut h);
     assert_eq!(h.state().transform_preview.as_ref().unwrap().textures.size(), before);
+}
+
+#[test]
+fn large_type_is_set_again_off_the_ui_frame() {
+    // #25135: setting the type again at a large scale takes long. The frame that sees the scaled
+    // box starts it in the background and keeps the stretched texels; they are replaced once it lands.
+    let mut h = harness(type_app(10.0));
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(preview_ready(h.state()));
+    let before = h.state().transform_preview.as_ref().unwrap().textures.size();
+
+    h.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(8.0, 8.0));
+    h.run_steps(1);
+    assert_eq!(h.state().transform_preview.as_ref().unwrap().textures.size(), before, "the frame keeps the stretched texels");
+    assert!(sharp_type::running(h.state()), "the type is being set again in the background");
+
+    // Frames as the app runs them install the result once the job is done: no test helper takes it.
+    let (mut after, mut drawn) = (before, true);
+    for _ in 0..1000 {
+        let version = crate::panels::region_versions::canvas(h.state());
+        h.run_steps(1);
+        after = h.state().transform_preview.as_ref().unwrap().textures.size();
+        if after != before {
+            drawn = crate::panels::region_versions::canvas(h.state()) != version;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(after[0] > before[0] && after[1] > before[1], "the landed texels follow the box's scale: {before:?} -> {after:?}");
+    assert!(drawn, "the canvas is drawn again to show them");
+    assert!(!sharp_type::running(h.state()), "nothing is set again once the texels match the box");
+    h.run_steps(2);
+    assert_eq!(h.state().transform_preview.as_ref().unwrap().textures.size(), after);
+}
+
+#[test]
+fn a_gesture_drops_the_type_being_set_again() {
+    // A new gesture changes the scale the type is wanted at: the job's texels are not shown.
+    let mut h = harness(type_app(10.0));
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(4);
+    let before = h.state().transform_preview.as_ref().unwrap().textures.size();
+    h.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(8.0, 8.0));
+    h.run_steps(1);
+    assert!(sharp_type::running(h.state()));
+    // Back to the size the texels hold: the running job is no longer wanted.
+    h.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(0.125, 0.125));
+    h.run_steps(1);
+    assert!(!sharp_type::running(h.state()), "the job is dropped");
+    h.run_steps(2);
+    assert_eq!(h.state().transform_preview.as_ref().unwrap().textures.size(), before, "its texels never replace the moving ones");
+}
+
+#[test]
+fn a_frame_does_not_wait_for_the_text_engine_while_type_is_set_again() {
+    // #25135: setting the type again holds the shared text engine for as long as it takes. The
+    // frames that run meanwhile must not wait for it.
+    let mut h = harness(type_app(10.0));
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(4);
+
+    // Another thread holds the text engine, as a long render does, until the frames have run or a
+    // while has passed.
+    let frame_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let holder = {
+        let frame_done = frame_done.clone();
+        std::thread::spawn(move || {
+            let _engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+            held_tx.send(()).unwrap();
+            for _ in 0..500 {
+                if frame_done.load(std::sync::atomic::Ordering::SeqCst) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            false
+        })
+    };
+    held_rx.recv().unwrap();
+    // The frame that sees the scaled box starts the job; the job cannot finish while the engine is
+    // held, so it is still running.
+    h.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(8.0, 8.0));
+    h.run_steps(1);
+    assert!(sharp_type::running(h.state()));
+    // A later frame, which polls the job, and the canvas drawn again in it (a pointer moving over it).
+    h.run_steps(1);
+    crate::transform_tool::sharpen_type(h.state_mut());
+    frame_done.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(holder.join().unwrap(), "the frames ran while the text engine was held");
+    sharp_type::land(h.state_mut());
+}
+
+#[test]
+fn a_dropped_job_stops_before_it_sets_the_type_again() {
+    // A job can wait for the text engine in its font checks while a gesture drops it; it must not
+    // then copy the document and set the type again only to throw the result away.
+    let mut h = harness(type_app(10.0));
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(4);
+    h.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(8.0, 8.0));
+    h.run_steps(1);
+
+    // A job that is never dropped asks once before it sets the type and once after.
+    let asked = std::cell::Cell::new(0);
+    let kept = sharp_type::render_now(h.state(), &|| {
+        asked.set(asked.get() + 1);
+        false
+    });
+    assert!(kept.expect("the scaled box wants the type set again").is_ok());
+    assert_eq!(asked.get(), 2, "the job asks whether it was dropped before setting the type again");
+
+    // A dropped job stops at the first question.
+    asked.set(0);
+    let dropped = sharp_type::render_now(h.state(), &|| {
+        asked.set(asked.get() + 1);
+        true
+    });
+    assert_eq!(dropped.expect("the scaled box wants the type set again").err().as_deref(), Some("canceled"));
+    assert_eq!(asked.get(), 1, "a dropped job sets nothing again");
 }

@@ -33,7 +33,7 @@ use craft::ui::runtime::env::{Env, Label, WheelScope, with_env};
 use craft::ui::runtime::requests::ColorRequest;
 use craft::ui::style::DataChannel;
 use egui::Ui;
-use photocraft_doc::LayerId;
+use photocraft_doc::{LayerId, SampleType};
 use photocraft_engine::adjust_params::HUE_RANGES;
 use photocraft_engine::presets::gradients::StopColor;
 use serde::{Deserialize, Serialize};
@@ -260,6 +260,9 @@ pub struct EditorSetup {
     /// The Vibrance Properties' White balance button (#18838): whether its eyedropper is armed; `None` greys the
     /// button (a document where Temperature and Tint do nothing). The Image › Adjustments dialog has no button.
     pub white_balance: Option<bool>,
+    /// The top of the Curves Input and Output fields' scale when it is not 0..=255 (#4657): 32768 in a 16-bit
+    /// document ([`curve_field_levels`]).
+    pub curve_field_levels: Option<u32>,
 }
 
 impl Default for EditorSetup {
@@ -275,6 +278,7 @@ impl Default for EditorSetup {
             reported_clipping: Arc::new(std::sync::Mutex::new(None)),
             curves_current: None,
             white_balance: None,
+            curve_field_levels: None,
         }
     }
 }
@@ -337,6 +341,12 @@ fn curves_preset_menu(ui: &mut Ui, setup: &EditorSetup) -> Option<CurvesPresetAs
         picked = Menu::new(name.clone()).opened_by(&button, Trigger::Click).pick(ui, &entries).picked;
     });
     picked
+}
+
+/// The top of the Curves Input and Output fields' scale in a document of `depth` (#4657): a 16-bit document reads its
+/// own 0..=32768 levels; 8-bit and 32-bit documents keep 0..=255.
+pub fn curve_field_levels(depth: SampleType) -> Option<u32> {
+    (depth == SampleType::U16).then_some(32768)
 }
 
 fn reset_legacy_toggle(value: BrightnessContrast, previous_legacy: bool, reset: bool) -> BrightnessContrast {
@@ -404,6 +414,9 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             }
             if setup.pickers_unavailable {
                 panel = panel.pickers_unavailable();
+            }
+            if let Some(top) = setup.curve_field_levels {
+                panel = panel.field_levels(top);
             }
             let out = panel.show(ui);
             let mut edit = out.edit.map(|curves| AdjustValue::Curves { curves });
@@ -731,6 +744,9 @@ mod ui_tests;
 
 #[cfg(test)]
 mod curve_point_keys_tests;
+
+#[cfg(test)]
+mod curve_field_levels_tests;
 
 #[cfg(test)]
 mod hue_saturation_reset_tests;

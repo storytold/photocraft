@@ -1,4 +1,4 @@
-use super::{RESET_ON_QUIT, RawWorkflowPreset, SavedPrefsExt, finish_preferences_on_quit};
+use super::{PIXEL_ASPECT_RATIOS_SECTION, RESET_ON_QUIT, RawWorkflowPreset, SavedPrefsExt, finish_preferences_on_quit};
 use crate::color_cmds::ColorExt;
 use serde_json::json;
 use std::sync::Arc;
@@ -14,6 +14,8 @@ fn reset_on_quit_only_changes_saved_settings_after_the_mark() {
     session.edit_prefs(|p| {
         p.file_handling.recent_files.push("example.psd".into());
         p.file_handling.recent_opened.insert("example.psd".into(), 1234);
+        p.sections.insert(PIXEL_ASPECT_RATIOS_SECTION.into(), json!({"deleted": [], "saved": [{"name": "Cinema", "ratio": 1.5}]}));
+        p.sections.insert("test.dialog".into(), json!({"width": 300}));
         p.shortcut_sets.insert("Custom Keys".into(), Default::default());
         p.menu_sets.insert("Custom Menus".into(), Default::default());
         p.workspace_extras.insert("Custom Workspace".into(), json!({"toolbar": p.toolbar}));
@@ -39,9 +41,30 @@ fn reset_on_quit_only_changes_saved_settings_after_the_mark() {
     expected.prefs.menu_sets = before.prefs.menu_sets;
     expected.prefs.workspace_extras = before.prefs.workspace_extras;
     expected.prefs.raw_defaults.workflow_presets = before.prefs.raw_defaults.workflow_presets;
+    let ratios = before.prefs.sections[PIXEL_ASPECT_RATIOS_SECTION].clone();
+    expected.prefs.sections.insert(PIXEL_ASPECT_RATIOS_SECTION.into(), ratios);
     expected.presets = before.presets;
     assert_eq!(session.saved_prefs(), expected);
     assert!(Arc::ptr_eq(&session.active().unwrap().doc, &doc));
     assert_eq!(session.active().unwrap().history.entries().len(), history_len);
     assert!(!finish_preferences_on_quit(&mut session).unwrap());
+}
+
+#[test]
+fn the_recent_file_limit_resets_only_when_the_kept_list_fits_the_default() {
+    let default = crate::session().prefs().file_handling.recent_file_count;
+    let raised = default + 10;
+    let after = |files: u32| {
+        let mut session = crate::session();
+        session.edit_prefs(|p| {
+            p.file_handling.recent_file_count = raised;
+            p.file_handling.recent_files = (0..files).map(|n| format!("{n}.psd")).collect();
+        });
+        session.execute(RESET_ON_QUIT, json!({})).unwrap();
+        assert!(finish_preferences_on_quit(&mut session).unwrap());
+        assert_eq!(session.prefs().file_handling.recent_files.len(), files as usize);
+        session.prefs().file_handling.recent_file_count
+    };
+    assert_eq!(after(default), default);
+    assert_eq!(after(default + 1), raised);
 }

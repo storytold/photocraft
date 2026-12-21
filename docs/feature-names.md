@@ -32,3 +32,14 @@ This is a naming record, not a legal determination.
 A filter that stands in the layer stack on its own, applied to the layers beneath it, is a **filter
 layer** (Layer › New Filter Layer, `docs/filter-layers.md`). The name describes the feature in
 plain words and uses no other product's name for it.
+
+## Agent (window.panel.agent)
+
+Window › Agent is the panel where the person's own command-line agent works on the open document
+with PhotoCraft's tools. The label is the shared panel's (craft-libs `craft-agent`), which FigCraft
+uses too.
+
+Check of 2026-12-20 (standards/naming.md rule 4): "Agent" is an ordinary descriptive word for a
+program that acts for the person. Several unrelated editors and development tools name a panel or
+mode that runs such a program "Agent" or "Agent panel" in this descriptive sense. No register search
+was run for this single common word. This is a naming record, not a legal determination.
