@@ -946,3 +946,92 @@ fn droplets_keep_automations_gate_on_actions_automation_wrote() {
     let err = runner.execute("file.automate.runDroplet", json!({"droplet": bad_flag, "input": [input]})).unwrap_err();
     assert!(err.to_string().contains("automation"), "{err}");
 }
+
+/// Marked droplets and scripts fail closed when neither a caller gate nor an automation policy is
+/// installed (#11578), across Folder, Save and Close, Destination None, `calledActions`,
+/// `file.scripts.browse`, and script events. Unmarked droplets and scripts keep running.
+#[test]
+fn marked_droplets_and_scripts_refuse_without_any_automation_policy() {
+    use crate::actions_cmds::Action;
+
+    let dir = tmp("droplet-no-policy");
+    let inputs = images(&dir, 1, 6, 4);
+    let input = &inputs[0];
+
+    let mut maker = crate::session();
+    let mut planted = Action::new("Planted", vec![ActionStep::new("image.adjustments.invert", json!({}))]);
+    planted.automation = true;
+    let wrapper = Action::new("Wrapper", vec![ActionStep::new("actions.play", json!({"action": "Planted"}))]);
+    let mine = Action::new("Mine", vec![ActionStep::new("image.adjustments.invert", json!({}))]);
+    maker.actions_mut().list = list_of(vec![planted, wrapper, mine]);
+
+    let planted_folder = maker
+        .execute(
+            "file.automate.createDroplet",
+            json!({"path": format!("{dir}/PlantedFolder"), "action": "Planted", "destination": "folder", "output": format!("{dir}/out-planted"), "format": "png", "shim": false}),
+        )
+        .unwrap()["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let planted_sc = maker
+        .execute("file.automate.createDroplet", json!({"path": format!("{dir}/PlantedSC"), "action": "Planted", "destination": "saveAndClose", "shim": false}))
+        .unwrap()["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let planted_none = maker
+        .execute("file.automate.createDroplet", json!({"path": format!("{dir}/PlantedNone"), "action": "Planted", "destination": "none", "shim": false}))
+        .unwrap()["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let wrapper_folder = maker
+        .execute(
+            "file.automate.createDroplet",
+            json!({"path": format!("{dir}/WrapperFolder"), "action": "Wrapper", "destination": "folder", "output": format!("{dir}/out-wrapper"), "format": "png", "shim": false}),
+        )
+        .unwrap()["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mine_folder = maker
+        .execute(
+            "file.automate.createDroplet",
+            json!({"path": format!("{dir}/MineFolder"), "action": "Mine", "destination": "folder", "output": format!("{dir}/out-mine"), "format": "png", "shim": false}),
+        )
+        .unwrap()["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mut bare = crate::session();
+    bare.attach_preset_store(crate::preset_store::open(Box::new(crate::preset_store::MemBackend::default())));
+    assert!(bare.authorize.is_none() && bare.automation_gate.is_none());
+
+    for droplet in [&planted_folder, &planted_sc, &planted_none, &wrapper_folder] {
+        let err = bare.execute("file.automate.runDroplet", json!({"droplet": droplet, "input": [input]})).unwrap_err();
+        assert!(err.to_string().contains("no automation policy"), "{droplet}: {err}");
+    }
+    assert!(!std::path::Path::new(&format!("{dir}/out-planted/img0.png")).exists());
+    assert!(!std::path::Path::new(&format!("{dir}/out-wrapper/img0.png")).exists());
+    assert!(bare.documents().is_empty(), "refused Destination None opens no document");
+
+    // Unmarked droplet still runs without an automation policy.
+    let ok = bare.execute("file.automate.runDroplet", json!({"droplet": mine_folder, "input": [input]})).unwrap();
+    assert_eq!(ok["errors"], json!([]), "{ok}");
+    assert!(std::path::Path::new(&format!("{dir}/out-mine/img0.png")).exists());
+
+    // `file.scripts.browse` refuses a marked droplet/script without a policy and runs an unmarked one.
+    bare.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    let err = bare.execute("file.scripts.browse", json!({"path": planted_folder})).unwrap_err();
+    assert!(err.to_string().contains("no automation policy"), "{err}");
+    let ok = bare.execute("file.scripts.browse", json!({"path": mine_folder})).unwrap();
+    assert_eq!(ok["ok"], json!(true), "{ok}");
+
+    // Script Events records a refusal instead of running a marked bound script without a policy.
+    bare.execute("file.scripts.scriptEventsManager", json!({"add": {"event": "newDocument", "script": planted_folder, "name": "PlantedEvent"}})).unwrap();
+    bare.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    let last = bare.file_menu.event_log.last().expect("event log entry");
+    assert!(last["error"].as_str().unwrap().contains("no automation policy"), "{last}");
+}

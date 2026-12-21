@@ -95,9 +95,13 @@ pub fn parse_action_automation(v: &Value, cmd: &str) -> Result<bool> {
 }
 
 /// The gate to install for a droplet or script marked as written by automation: automation's gate
-/// when no caller gate is installed, else `None` (#11578).
-fn kept_droplet_gate(s: &Session, automation: bool) -> Option<fn(&str, &Value) -> Result<()>> {
-    if automation && s.authorize.is_none() { s.automation_gate } else { None }
+/// when no caller gate is installed, else `None` (#11578). Refuses marked playback when neither
+/// a caller gate nor an automation policy is available so it never fails open.
+fn kept_droplet_gate(s: &Session, automation: bool, cmd: &str) -> Result<Option<fn(&str, &Value) -> Result<()>>> {
+    if !automation || s.authorize.is_some() {
+        return Ok(None);
+    }
+    s.automation_gate.map(Some).ok_or_else(|| bad(cmd, "this file was written by automation, but no automation policy is available to run it"))
 }
 
 /// Run `f` under `kept`, automation's gate for an action automation wrote, removing it again after.
@@ -211,6 +215,7 @@ fn browse(s: &mut Session, p: &Value) -> Result<Value> {
         _ => return Err(bad(cmd, "give \"path\" (a script file), \"script\" (its text) or \"steps\"")),
     };
     check_known(&steps, cmd)?;
+    let kept = kept_droplet_gate(s, automation, cmd)?;
     if s.recording.script_depth >= MAX_SCRIPT_DEPTH {
         return Err(bad(cmd, format!("scripts are nested more than {MAX_SCRIPT_DEPTH} deep")));
     }
@@ -226,7 +231,6 @@ fn browse(s: &mut Session, p: &Value) -> Result<Value> {
         s.recording.script_files.push((s.journal.len(), None));
         s.recording.script_files.len() - 1
     });
-    let kept = kept_droplet_gate(s, automation);
     let results = with_kept_gate(s, kept, |s| run_steps(s, &steps));
     // A recording the script stopped (or started over) has emptied the list.
     if let Some(range) = file_run.and_then(|at| s.recording.script_files.get_mut(at)) {
@@ -327,11 +331,13 @@ pub fn fire_event(s: &mut Session, event: &str) -> usize {
             _ => Ok((Vec::new(), false)),
         };
         let entry = match steps {
-            Ok((steps, automation)) => {
-                let kept = kept_droplet_gate(s, automation);
-                let results = with_kept_gate(s, kept, |s| run_steps(s, &steps));
-                json!({"event": event, "binding": b.name, "results": results})
-            }
+            Ok((steps, automation)) => match kept_droplet_gate(s, automation, "scriptEvent") {
+                Ok(kept) => {
+                    let results = with_kept_gate(s, kept, |s| run_steps(s, &steps));
+                    json!({"event": event, "binding": b.name, "results": results})
+                }
+                Err(e) => json!({"event": event, "binding": b.name, "error": e.to_string()}),
+            },
             Err(e) => json!({"event": event, "binding": b.name, "error": e.to_string()}),
         };
         s.file_menu.event_log.push(entry);
@@ -964,6 +970,10 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     // A droplet that logs errors writes the log itself, so its frame lines say Droplet (#13713).
     // Batch is deliberately not given `errorLog`: its own log rules (#13665) stay untouched.
     let error_log = opts.get("errorLog").and_then(Value::as_str).filter(|path| !path.trim().is_empty()).map(str::to_string);
+    // Refuse marked droplets (and droplets whose embedded calledActions contain marked actions)
+    // when neither a caller gate nor an automation policy is installed (#11578).
+    let has_automation = automation || parse_called_actions(v.get("calledActions"), cmd)?.is_some_and(|actions| actions.iter().any(|action| action.automation));
+    kept_droplet_gate(s, has_automation, cmd)?;
     // Destination None never reaches Batch (#13711): it keeps the opened documents here and writes
     // nothing but the error log, and a headless run of it is refused - see `run_droplet_open`. The
     // Errors choice applies to it as to the other destinations.
@@ -1127,6 +1137,7 @@ fn run_droplet_open(
     // the folder path forwards `calledActions` to Batch, so a Play Action step cannot fall back to
     // - or play a wrong same-named action of - the app's live list.
     let embedded = parse_called_actions(called, cmd)?.map(|actions| ActionList::from_file(ActionsFile::new(actions, Vec::new())));
+    let kept = kept_droplet_gate(s, automation, cmd)?;
     let previous_called = std::mem::replace(&mut s.actions_mut().called, embedded);
     // The folder run nests through Batch's own scratch sessions, each raised `batch_depth`; this
     // run plays in the caller's session, so it raises the depth itself and hands it back - a
@@ -1134,7 +1145,6 @@ fn run_droplet_open(
     // opening one document per level until the stack or memory runs out (#13711 review HIGH-1).
     let previous_depth = s.recording.batch_depth;
     s.recording.batch_depth = previous_depth.saturating_add(1);
-    let kept = kept_droplet_gate(s, automation);
     let mut errors = Vec::new();
     let mut stopped = None;
     for (index, input) in inputs.iter().enumerate() {
