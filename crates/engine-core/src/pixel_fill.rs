@@ -126,8 +126,8 @@ pub fn greyed_layer_modes(mode: ColorMode, depth: SampleType) -> &'static [Blend
     }
 }
 
-/// The blend modes New Group / New Group from Layers grey for `mode` at `depth` (#18278): Grayscale 8 and 32 and
-/// Lab 16. RGB 32 and Lab 8 are left to their own issue.
+/// The blend modes New Group / New Group from Layers grey for `mode` at `depth` (#18278, #25804): Grayscale 8 and 32,
+/// Lab 8 and 16, and RGB 32.
 /// Pass Through is never greyed. Separate from [`greyed_modes`] so Fill / Stroke / Fade stay as measured.
 pub fn group_greyed_modes(mode: ColorMode, depth: SampleType) -> &'static [BlendMode] {
     use BlendMode::*;
@@ -153,7 +153,10 @@ pub fn group_greyed_modes(mode: ColorMode, depth: SampleType) -> &'static [Blend
             HardMix,
             Exclusion,
         ],
-        (ColorMode::Lab, SampleType::U16) => &[Darken, ColorBurn, Lighten, ColorDodge, Difference, Exclusion, Subtract, Divide],
+        (ColorMode::Lab, SampleType::U8 | SampleType::U16) => &[Darken, ColorBurn, Lighten, ColorDodge, Difference, Exclusion, Subtract, Divide],
+        (ColorMode::Rgb, SampleType::F32) => {
+            &[ColorBurn, LinearBurn, Screen, ColorDodge, Overlay, SoftLight, HardLight, VividLight, LinearLight, PinLight, HardMix, Exclusion]
+        }
         _ => &[],
     }
 }
@@ -411,6 +414,125 @@ pub fn blend_into(surf: &mut Surface, area: Rect, source: &Source, sel: Option<&
     Ok(())
 }
 
+/// Fill's painting modes that work on the target's transparency instead of blending (#14646).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AlphaPaint {
+    /// Paint beneath the pixels: only their transparent part takes the source.
+    Behind,
+    /// Take the pixels' alpha away by the source's coverage.
+    Clear,
+}
+
+/// [`blend_into`] for Behind and Clear: per pixel the selection coverage times `opacity`, applied to the
+/// transparency of a target that has an alpha channel (others are left as they are).
+pub fn alpha_paint_into(surf: &mut Surface, area: Rect, source: &Source, sel: Option<&Surface>, paint: AlphaPaint, opacity: f32) -> Result<()> {
+    use rayon::prelude::*;
+    let fmt = surf.format();
+    if !fmt.alpha || opacity <= 0.0 {
+        return Ok(());
+    }
+    let count = area.tiles().count();
+    let done = crate::allocation::capacity(count, "painting pixels")?;
+    let tiles = surf
+        .try_take_tiles(area)
+        .map_err(|e| EngineError::Other(format!("not enough memory while preparing pixel tiles ({e}); the document was not changed")))?;
+    let done = std::sync::Mutex::new(done);
+    tiles.into_par_iter().try_for_each(|(tc, tile)| -> Result<()> {
+        let tr = tc.rect().intersect(&area);
+        let mask = sel.map(|m| Mask::of(m, tc));
+        if mask.as_ref().is_some_and(|m| m.empty(tr)) {
+            done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((tc, tile));
+            return Ok(());
+        }
+        let mut tile = match std::sync::Arc::try_unwrap(tile) {
+            Ok(tile) => tile,
+            Err(tile) => tile
+                .try_clone()
+                .map_err(|e| EngineError::Other(format!("not enough memory while painting a pixel tile ({e}); the document was not changed")))?,
+        };
+        let read;
+        let source = match source {
+            Source::Surface(src) => {
+                read = Source::Pixels(tr, read_tile_rgba(src, tr)?);
+                &read
+            }
+            other => other,
+        };
+        alpha_paint_tile(&mut tile.bytes_mut(), &fmt, tc.rect(), tr, source, mask.as_ref(), (paint, opacity));
+        done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((tc, std::sync::Arc::new(tile)));
+        Ok(())
+    })?;
+    let done = done.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+    surf.put_tiles(done);
+    Ok(())
+}
+
+/// Behind or Clear over `tr` of one tile's encoded pixels (alpha last), as the Brush paints them: Behind puts
+/// the source under what is there, so an opaque pixel keeps its colour; Clear takes the alpha away, and a pixel
+/// left fully transparent keeps no colour either.
+fn alpha_paint_tile(
+    bytes: &mut [u8],
+    fmt: &photocraft_color::PixelFormat,
+    origin: Rect,
+    tr: Rect,
+    source: &Source,
+    mask: Option<&Mask>,
+    (paint, opacity): (AlphaPaint, f32),
+) {
+    let n = fmt.channels();
+    let bpp = fmt.bytes_per_pixel();
+    if n == 0 || n > 8 {
+        return;
+    }
+    let a = n - 1;
+    let mut src = [0.0f32; 8];
+    // An opaque colour in the target's samples (a CMYK pick keeps its inks).
+    let flat = encode_color(fmt, source, &mut src).is_some();
+    for y in tr.y0..tr.y1 {
+        let row = (y - origin.y0) as usize * TILE_SIZE as usize;
+        for x in tr.x0..tr.x1 {
+            let k = (mask.map_or(1.0, |m| m.at(x, y)) * opacity).min(1.0);
+            if k <= 0.0 {
+                continue;
+            }
+            let i = (row + (x - origin.x0) as usize) * bpp;
+            let Some(pb) = bytes.get_mut(i..i + bpp) else { continue };
+            let mut px = [0.0f32; 8];
+            for (c, v) in px.iter_mut().enumerate().take(n) {
+                *v = photocraft_color::read_sample(pb, fmt.sample, c);
+            }
+            let da = px[a];
+            if paint == AlphaPaint::Clear {
+                px[a] = da * (1.0 - k);
+                if px[a] <= 0.0 {
+                    px = [0.0; 8];
+                }
+            } else {
+                if da >= 1.0 {
+                    continue;
+                }
+                let sa = if flat {
+                    1.0
+                } else {
+                    let c = source.at(x, y);
+                    from_rgba_into(fmt, [c[0], c[1], c[2], 1.0], &mut src);
+                    c[3]
+                };
+                let under = sa * k * (1.0 - da);
+                let alpha = da + under;
+                if alpha <= 0.0 {
+                    continue;
+                }
+                for (d, s) in px.iter_mut().zip(src).take(a) {
+                    *d = (*d * da + s * under) / alpha;
+                }
+                px[a] = alpha;
+            }
+            photocraft_raster::encode_pixel(fmt, &px[..n], pb);
+        }
+    }
+}
+
 /// Map the pixels of `r` that differ from `pre` to their nearest entry of `table`, with no dither,
 /// so a fill in an Indexed Color document never leaves the colour table. One tile at a time. With
 /// `keep_alpha` (Preserve Transparency, locked transparency) each pixel keeps its alpha and only its
@@ -628,7 +750,7 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
             let mut c = source.at(x, y);
             if mode == BlendMode::Dissolve {
                 // Dissolve: each pixel is either fully painted or untouched, with the coverage as odds.
-                k = if photocraft_color::dither_noise(x, y) < c[3] * k { 1.0 } else { 0.0 };
+                k = if photocraft_color::dissolve_paints(x, y, c[3] * k) { 1.0 } else { 0.0 };
                 c[3] = 1.0;
                 if k <= 0.0 {
                     continue;

@@ -82,10 +82,11 @@ fn thirty_degrees_places_the_square_edge_where_the_reference_does() {
 
 /// The top bounds of the turned square at 1, 10 and 45 degrees, pinned as they come out with the
 /// placement (the reference reads 178,128,229,179 / 194,153,252,211 / 212,212,283,283; the
-/// footprint that closes the gap is #16568).
+/// footprint that closes the gap is #16568). Since #17885 the columns run between the rounded
+/// corners, so 45 degrees matches and 1 degree has the reference's width one column to the left.
 #[test]
 fn the_top_bounds_are_pinned_as_they_come_out() {
-    for (angle, want) in [(1.0, [177, 128, 229, 179]), (10.0, [194, 153, 252, 212]), (45.0, [211, 211, 284, 284])] {
+    for (angle, want) in [(1.0, [177, 128, 228, 179]), (10.0, [194, 153, 252, 212]), (45.0, [212, 212, 283, 283])] {
         let b = top_bounds(&turned(angle, "bilinear"));
         assert_eq!([b.x0, b.y0, b.x1, b.y1], want, "{angle} degrees");
     }

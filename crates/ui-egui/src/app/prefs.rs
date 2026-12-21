@@ -58,47 +58,65 @@ impl PhotocraftApp {
     }
 
     /// Follows the theme selection the suite's folder holds, shared with the other Craft apps, in
-    /// place of the in-memory selection the app starts with. The desktop app calls it at startup.
+    /// place of the in-memory selection the app starts with. The desktop app calls it at startup;
+    /// `own` keeps the suite in a folder of the app's own (portable mode) instead of the shared one.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn open_suite(&mut self, ctx: &egui::Context) {
-        self.framework.open_suite(ctx);
+    pub fn open_suite(&mut self, ctx: &egui::Context, own: Option<&std::path::Path>) {
+        self.framework.open_suite(ctx, own);
     }
 }
 
 impl PhotocraftApp {
     /// Install the app's icons, fonts, image loaders and the theme. Call from the app creator
     /// (and again for a replacement Context) before the first `run_ui` so the very first frame
-    /// renders; otherwise `logic` does it and the first frame is skipped.
+    /// renders; otherwise `logic` does it and the first frame is skipped. A context set up here
+    /// does not watch the desktop's appearance: a window's context, a replacement one included,
+    /// goes through [`setup_window`](Self::setup_window).
     pub fn setup_context(ctx: &egui::Context, theme: theme::AppTheme) {
-        Self::setup(ctx, theme, None, None, None);
+        Self::setup(ctx, theme, None, None, None, None);
+    }
+
+    /// [`setup_context`](Self::setup_context) with the window system `windows`: a test desktop
+    /// that lists monitors.
+    #[cfg(test)]
+    pub(crate) fn setup_context_with(ctx: &egui::Context, theme: theme::AppTheme, windows: std::sync::Arc<dyn craft::window::system::WindowSystem>) {
+        Self::setup(ctx, theme, None, None, None, Some(windows));
     }
 
     /// [`setup_context`](Self::setup_context) for a window whose frame the platform decided
-    /// (`decision`): the runtime installs the frame's look with the fonts, and the dialogs that
-    /// open their own window keep their size and place in the settings folder `settings`.
+    /// (`decision`): the runtime installs the frame's look with the fonts and follows the
+    /// desktop's appearance settings, and the dialogs that open their own window keep their size and
+    /// place in the settings folder `settings`.
     pub fn setup_window(ctx: &egui::Context, theme: theme::AppTheme, decision: craft::window::policy::Decision, settings: Option<&std::path::Path>) {
-        Self::setup(ctx, theme, Some(decision), settings, None);
+        Self::setup(ctx, theme, Some(decision), settings, None, None);
     }
 
     /// Like [`setup_window`](Self::setup_window), with the saved language, font size and scale
-    /// applied before the first pass.
+    /// applied before the first pass, and the window system `windows` in place of the platform's
+    /// own, which lists no monitors. The desktop app gives one that lists the connected monitors
+    /// (`craft::ui::shell::embed::listed_monitors`): menus and dialogs then stay on the part of the
+    /// window its monitor shows, and the runtime reopens a floating panel's window on the monitor it
+    /// was left on, or, when that one is gone, moved onto a connected monitor (the nearest one, by
+    /// craft's `placement::place`) instead of off every screen (#13599).
     pub fn setup_window_with_preferences(
         ctx: &egui::Context,
         theme: theme::AppTheme,
         decision: craft::window::policy::Decision,
         settings: Option<&std::path::Path>,
         interface: &photocraft_engine::prefs::Interface,
+        windows: std::sync::Arc<dyn craft::window::system::WindowSystem>,
     ) {
-        Self::setup(ctx, theme, Some(decision), settings, Some(interface));
+        Self::setup(ctx, theme, Some(decision), settings, Some(interface), Some(windows));
     }
 
-    /// The one setup both entry points run.
+    /// The one setup every entry point runs.
     fn setup(
         ctx: &egui::Context,
         theme: theme::AppTheme,
         frame: Option<craft::window::policy::Decision>,
         settings: Option<&std::path::Path>,
         interface: Option<&photocraft_engine::prefs::Interface>,
+        windows: Option<std::sync::Arc<dyn craft::window::system::WindowSystem>>,
     ) {
         if let Some(interface) = interface {
             crate::i18n::set_context_language(ctx, &interface.language);
@@ -108,7 +126,7 @@ impl PhotocraftApp {
             ctx.options_mut(|options| options.zoom_factor = zoom);
         }
         crate::icons::register();
-        theme::install_runtime(ctx, frame, settings);
+        theme::install_runtime(ctx, frame, settings, windows);
         egui_extras::install_image_loaders(ctx);
         theme::apply(ctx, &theme);
         // egui's own ⌘+ / ⌘- / ⌘0 scale the whole interface; PhotoCraft zooms the canvas instead
@@ -134,7 +152,7 @@ mod tests {
         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(2.0);
         ctx.input_mut(|state| state.raw = input.clone());
         let interface = Interface { language: "ja".into(), ui_font_size: UiFontSize::Large, ui_scale: UiScale::P100, ..Default::default() };
-        PhotocraftApp::setup(&ctx, theme::AppTheme::default(), None, None, Some(&interface));
+        PhotocraftApp::setup(&ctx, theme::AppTheme::default(), None, None, Some(&interface), None);
         ctx.run_ui(input, |ui| {
             assert_eq!(crate::i18n::current(), crate::i18n::Lang::from_pref("ja"));
             assert_eq!(ui.ctx().pixels_per_point(), 1.0);

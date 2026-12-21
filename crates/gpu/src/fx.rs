@@ -28,7 +28,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use photocraft_compose::effects::FieldKind;
-use photocraft_doc::{Contour, Effect, GlobalLight, Layer, LayerContent, Pattern};
+use photocraft_doc::{Contour, Effect, GlobalLight, Layer, LayerContent, Pattern, Shadow};
 use photocraft_geom::{Rect, TileCoord};
 use photocraft_raster::{Surface, Tile};
 
@@ -330,7 +330,10 @@ pub(crate) fn program(e: &Effect, light: &GlobalLight, vector_shape: bool) -> Ma
 pub(crate) fn program_with(e: &Effect, light: &GlobalLight, stroke_shape: StrokeShape, patterns: &[Pattern], anchor: (f64, f64)) -> MapProgram {
     let mut b = B { stages: Vec::new(), fields: Vec::new() };
     let maps = match e {
-        Effect::DropShadow(s) | Effect::InnerShadow(s) => b.shadow(s, light, matches!(e, Effect::InnerShadow(_))),
+        Effect::DropShadow(s) | Effect::InnerShadow(s) => {
+            let angle = if s.use_global_light { light.angle } else { s.angle };
+            b.shadow(s, offset(angle, s.distance), matches!(e, Effect::InnerShadow(_)))
+        }
         Effect::OuterGlow(g) | Effect::InnerGlow(g) => b.glow(g, matches!(e, Effect::InnerGlow(_))),
         Effect::Satin(s) => b.satin(s),
         Effect::BevelEmboss(bv) => b.bevel(bv, light, patterns, anchor),
@@ -340,11 +343,42 @@ pub(crate) fn program_with(e: &Effect, light: &GlobalLight, stroke_shape: Stroke
     MapProgram { key: b.key(maps), maps, stages: b.stages, fields: b.fields }
 }
 
+/// Programs over a layer's ordinary shape, or one Drop Shadow's inverse-translated shape.
+pub(crate) fn layer_programs(
+    f: &crate::plan::FxLayer<'_>,
+    light: &GlobalLight,
+    stroke_shape: StrokeShape,
+    patterns: &[Pattern],
+    anchor: (f64, f64),
+) -> Vec<MapProgram> {
+    let mut enabled = f.layer.effects.items.iter().filter(|e| e.enabled());
+    if let Some((item, _)) = f.shadow {
+        return match enabled.nth(item) {
+            Some(Effect::DropShadow(s)) => vec![distant_shadow_program(s)],
+            _ => Vec::new(),
+        };
+    }
+    enabled
+        .map(|e| match e {
+            Effect::DropShadow(s) if photocraft_compose::effects::distant_drop_shadow(s) => MapProgram::empty(),
+            _ => program_with(e, light, stroke_shape, patterns, anchor),
+        })
+        .collect()
+}
+
+fn distant_shadow_program(shadow: &Shadow) -> MapProgram {
+    // Coordinate translation is already in the shape input. Keep the fractional AA and the
+    // spread, blur and contour stages in exactly the same program as a short Drop Shadow.
+    let mut b = B { stages: Vec::new(), fields: Vec::new() };
+    let maps = b.shadow(&photocraft_compose::effects::bounded_distant_shadow(shadow), (0.0, 0.0), false);
+    MapProgram { key: b.key(maps), maps, stages: b.stages, fields: b.fields }
+}
+
 // ---------------------------------------------------------------------------------------------
 // CPU inputs: shape and distance fields
 
 /// Row-major crop of the region-sized `shape` to `r` (inside `region`).
-fn crop(shape: &[f32], region: Rect, r: Rect) -> Vec<f32> {
+pub(crate) fn crop(shape: &[f32], region: Rect, r: Rect) -> Vec<f32> {
     let sw = region.width() as usize;
     let mut out = Vec::with_capacity(r.width() as usize * r.height() as usize);
     for y in r.y0..r.y1 {
@@ -476,6 +510,28 @@ pub(crate) fn paste(shape: &mut [f32], region: Rect, r: Rect, v: &[f32]) {
         let o = (r.y0 - region.y0) as usize * sw + row * sw + (r.x0 - region.x0) as usize;
         shape[o..o + w].copy_from_slice(src);
     }
+}
+
+/// The smallest rectangle inside `r` holding every pixel where `v` (row-major over `r`) differs
+/// from the region-sized `shape`; empty when they are the same. Bits are compared, so a value
+/// that is not a number never passes for unchanged.
+pub(crate) fn changed(shape: &[f32], region: Rect, r: Rect, v: &[f32]) -> Rect {
+    let (sw, w) = (region.width() as usize, r.width() as usize);
+    let mut d = Rect::EMPTY;
+    if w == 0 {
+        return d;
+    }
+    for (row, src) in v.chunks_exact(w).enumerate() {
+        let o = (r.y0 - region.y0) as usize * sw + row * sw + (r.x0 - region.x0) as usize;
+        let Some(old) = shape.get(o..o + w) else { return r };
+        let same = |i: &usize| src[*i].to_bits() == old[*i].to_bits();
+        let Some(first) = (0..w).find(|i| !same(i)) else { continue };
+        let last = (0..w).rev().find(|i| !same(i)).unwrap_or(first);
+        let y = r.y0 + row as i32;
+        let line = Rect::new(r.x0 + first as i32, y, r.x0 + last as i32 + 1, y + 1);
+        d = if d.is_empty() { line } else { d.union(&line) };
+    }
+    d
 }
 
 // ---------------------------------------------------------------------------------------------

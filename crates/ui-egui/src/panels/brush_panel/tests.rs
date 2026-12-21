@@ -11,7 +11,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::paint::{Control, GrayTile, MaskMode, Pattern, PatternStyle, TipShape};
 
-use super::brushes::{BrushKey, apply_events, parts_of, preset_rows, run_picks};
+use super::brushes::{BrushKey, apply_events, builtin_group, builtin_name, group_holds_builtin, parts_of, preset_rows, run_picks};
 use super::*;
 
 fn app() -> Box<PhotocraftApp> {
@@ -274,9 +274,10 @@ fn options_bar_edits_are_one_set_brush_per_gesture() {
     h.run_steps(3);
     assert_eq!(h.state().session.journal.len(), n, "showing the bar issues nothing");
     let initial_brush = (*h.state().session.tools.brush).clone();
-    // Drag the Opacity field left: many frames, one journal entry.
+    // Drag the Opacity label left: many frames, one journal entry. Only an options bar field's label scrubs; a drag
+    // on its body selects text (#16814, measured, later than this test).
     let label = caption_rect(&h, "Opacity");
-    let start = egui::pos2(label.right() + 40.0, label.center().y);
+    let start = label.center();
     h.hover_at(start);
     h.run();
     h.drag_at(start);
@@ -415,8 +416,9 @@ fn editing_the_options_bar_amount_reenables_smoothing() {
     h.state_mut().run("tools.setBrush", json!({"brush": {"smoothing": {"enabled": false, "amount": 0.4}}})).unwrap();
     h.run_steps(3);
     let n = h.state().session.journal.len();
+    // The label scrubs; the field's body is the text's (#16814).
     let label = caption_rect(&h, "Smoothing");
-    let at = egui::pos2(label.right() + 25.0, label.center().y);
+    let at = label.center();
     h.hover_at(at);
     h.run_steps(2);
     h.drag_at(at);
@@ -436,26 +438,28 @@ fn every_section_draws_without_issuing_commands() {
     // Brush Settings draws the selected section's controls, but only up to `CHECKBOX_ONLY_START`: a later section is
     // reset to 0 before drawing (`brush_settings.rs`, tested by `checkbox_only_rows_cannot_restore_an_empty_properties_pane`).
     // The Brushes panel does not read the section at all, so one run per view covers it (#15652).
+    // Restore the same fully enabled brush, including the sampled tip, before drawing each section.
+    let mut brush = BrushSettings::default();
+    for i in 0..SECTIONS.len() {
+        edit_section(i, &mut brush);
+    }
+    brush.tip = TipShape::Sampled(GrayTile::from_fn(50, 40, |x, y| ((x ^ y) & 1) as f32)).into();
     for (panel, view, sections) in
         [("brushSettings", None, 0..CHECKBOX_ONLY_START), ("brushes", Some(PresetView::List), 0..1), ("brushes", Some(PresetView::Grid), 0..1)]
     {
+        let mut h = harness(panel, sections.start);
+        if let Some(view) = view {
+            h.state_mut().ui.brushes_panel.view = view;
+        }
         for section in sections {
-            let mut h = harness(panel, section);
-            if let Some(view) = view {
-                h.state_mut().ui.brushes_panel.view = view;
-            }
-            // A brush with every section on and a sampled tip.
-            let mut b = BrushSettings::default();
-            for i in 0..SECTIONS.len() {
-                edit_section(i, &mut b);
-            }
-            b.tip = TipShape::Sampled(GrayTile::from_fn(50, 40, |x, y| ((x ^ y) & 1) as f32)).into();
-            *h.state_mut().session.tools.brush = b.clone();
+            h.state_mut().ui.brush_section = section;
+            *h.state_mut().session.tools.brush = brush.clone();
             let n = h.state().session.journal.len();
             h.run_steps(4);
+            assert_eq!(h.state().ui.brush_section, section, "{panel} {view:?} keeps the selected section");
             // Merely showing the panel must not rewrite the brush (no rounding drift, no commands).
             assert_eq!(h.state().session.journal.len(), n, "{panel} {view:?} section {section}");
-            assert_eq!(*h.state().session.tools.brush, b, "{panel} {view:?} section {section}");
+            assert_eq!(*h.state().session.tools.brush, brush, "{panel} {view:?} section {section}");
         }
     }
 }
@@ -507,6 +511,22 @@ fn preset_rows_nest_presets_in_panel_order() {
     assert_eq!(out[..10], ["0:Kit#6", "1:Top", "1:Inks#3", "2:Pen", "2:Fine#1", "3:Nib", "2:Quill", "1:Dry#1", "2:Chalk", "1:d#1"]);
     assert_eq!(out.iter().filter(|s| s.ends_with(":d#1")).count(), max, "paths are cut at the folder depth");
     assert_eq!(out.last().map(String::as_str), Some(format!("{}:Deep", max + 1).as_str()));
+}
+
+/// Two presets sharing a name (Define Brush Preset can append one) are two rows with keys of their own: one id for
+/// both rows broke the list (#25070), and a pick of the second selects that one, not the first.
+#[test]
+fn presets_sharing_a_name_have_their_own_rows_and_picks() {
+    let mut app = app();
+    *app.session.tools.presets = std::sync::Arc::new(vec![kit("Dup", "Kit", &[]), kit("Other", "Kit", &[]), kit("dup", "Kit", &[])]);
+    let keys: Vec<BrushKey> = rows_of(app, PresetView::List).into_iter().map(|r| r.key).filter(|k| k.preset_name().is_some()).collect();
+    let unique: std::collections::HashSet<&BrushKey> = keys.iter().collect();
+    assert_eq!(unique.len(), keys.len(), "every row has its own key: {keys:?}");
+    let second = keys.iter().find(|k| k.preset_name() == Some(("dup", 1))).expect("the second of the name is its own row").clone();
+    let mut app = self::app();
+    *app.session.tools.presets = std::sync::Arc::new(vec![kit("Dup", "Kit", &[]), kit("Other", "Kit", &[]), kit("dup", "Kit", &[])]);
+    apply_events(&mut app, vec![PresetEvent::select(second, Mods::default())], &keys);
+    assert_eq!(app.session.tools.current_preset_occurrence, 1, "the pick selects the second Dup");
 }
 
 fn fixture() -> Box<PhotocraftApp> {
@@ -714,6 +734,53 @@ fn f5_edits_a_brush_with_disabled_sections() {
 }
 
 #[test]
+fn eraser_flow_jitter_follows_the_mode() {
+    use egui::accesskit::Role;
+
+    let mut h = app_harness();
+    let app = h.state_mut();
+    app.ui.tool = crate::state::Tool::Eraser;
+    crate::paint_mouse::sync_tool_brush(app);
+    let before = (*app.session.tools.brush).clone();
+    let mut brush = before.clone();
+    edit_section(6, &mut brush);
+    brush.transfer.flow.fade_steps = 229;
+    commit(app, &before, &brush);
+    let saved = brush.transfer.flow;
+
+    h.key_press(egui::Key::F5);
+    h.run_steps(3);
+    h.get_all_by_label("Transfer").next().unwrap().click();
+    h.run_steps(3);
+
+    for (mode, label, erase_to_history) in [("pencil", "Pencil", false), ("pencil", "Pencil", true), ("block", "Block", false), ("brush", "Brush", false)] {
+        h.state_mut().ui.tool_options.erase_to_history = erase_to_history;
+        let disabled = mode != "brush";
+        h.get_by_role_and_label(Role::ComboBox, "Mode").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::ListBoxOption, label).click();
+        h.run_steps(3);
+        assert_eq!(h.state().ui.tool_options.eraser_mode, mode);
+        for value in [25.0, 30.0, 229.0] {
+            let field = h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().numeric_value() == Some(value)).unwrap();
+            assert_eq!(field.accesskit_node().is_disabled(), disabled, "{mode}: Flow Jitter field showing {value}");
+        }
+        let control = h
+            .query_all_by_role(Role::ComboBox)
+            .filter(|n| n.accesskit_node().label().is_some_and(|name| name.trim_end_matches(':') == "Control"))
+            .nth(1)
+            .expect("the Flow Jitter controller");
+        assert_eq!(control.accesskit_node().is_disabled(), disabled, "{mode}: Flow Jitter controller");
+        assert_eq!(h.state().session.tools.brush.transfer.flow, saved, "{mode}: saved Flow Jitter settings");
+    }
+
+    h.get_by_role_and_label(Role::SpinButton, "Flow Jitter").click();
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(2);
+    assert!(h.state().session.tools.brush.transfer.flow.jitter > saved.jitter, "Brush mode can edit the saved Flow Jitter");
+}
+
+#[test]
 fn update_current_brush_button_overwrites_the_picked_preset_in_place() {
     let mut h = harness("brushSettings", 0);
     // Nothing picked yet: the button is disabled and clicking it does nothing.
@@ -878,6 +945,32 @@ fn brush_settings_hamburger_menu_actions() {
     assert_eq!(scale(&app, crate::state::Tool::Eraser), 1.0, "a tool with Texture off keeps its own");
 }
 
+// #26185: the drawn Brush Settings panel menu enables the rows its states leave enabled, as the Tool Presets one does.
+#[test]
+fn the_drawn_brush_settings_menu_rows_are_live() {
+    use egui::accesskit::Role;
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut app = app();
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    crate::panels::panel_docking::show_panel(&mut app, "brushSettings", Some(true)).unwrap();
+    app.run("window.panel.move", json!({"panel": "brushSettings", "anchor": "layers", "zone": "tab"})).unwrap();
+    app.run("window.panel.activate", json!({"panel": "brushSettings"})).unwrap();
+    let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
+    h.run_steps(4);
+    let at = h.get_by_role_and_label(Role::TabPanel, "Brush Settings").get_by_role_and_label(Role::Button, "Panel Menu").rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(4);
+    for label in ["New Brush Preset…", "Clear Brush Controls"] {
+        assert!(!h.get_by_label(label).accesskit_node().is_disabled(), "{label} is enabled");
+    }
+    assert!(h.get_by_label("Reset All Locked Settings").accesskit_node().is_disabled(), "no section is locked");
+}
+
 /// Each event family of the section list, applied through the panel's own dispatch, runs its command
 /// and edits its state.
 #[test]
@@ -922,4 +1015,54 @@ fn panel_events_map_to_their_commands() {
     brush.locks.texture = true;
     apply_action(&mut app, &mut brush, BrushPanelAction::Reset);
     assert_eq!((brush.size, brush.locks.texture, brush.smoothing.amount), (BrushSettings::default().size, true, 0.65));
+}
+
+/// A new preset's suggested name never matches an existing preset in another case: saving matches
+/// names case-insensitively, so "Brush 1" next to "brush 1" would replace that preset.
+#[test]
+fn new_preset_name_skips_names_taken_in_another_case() {
+    let presets = [kit("brush 1", "", &[]), kit("BRUSH 2", "", &[]), kit("Brush 4", "", &[])];
+    let name = new_preset_name(&presets);
+    assert_eq!(name, "Brush 3");
+    assert!(paint::presets::find(&presets, &name).is_none());
+}
+
+/// Every built-in preset and group has a translation key, and the rows keep the English name as
+/// their key (what presets are found, stored and exported by), so files stay portable between
+/// languages whatever the label shows (#17446).
+#[test]
+fn builtin_brush_names_are_translatable_and_rows_keep_the_english_key() {
+    let presets = paint::presets::builtin();
+    for p in &presets {
+        assert!(builtin_name(&p.name).is_some(), "built-in preset {:?} has no translation key", p.name);
+    }
+    for g in paint::presets::GROUPS {
+        assert!(builtin_group(g).is_some(), "built-in group {g:?} has no translation key");
+    }
+    assert!(builtin_name("My Own Brush").is_none() && builtin_group("My Group").is_none(), "user names are shown as typed");
+    let mut app = app();
+    *app.session.tools.presets = std::sync::Arc::new(presets.clone());
+    let keys: Vec<String> = rows_of(app, PresetView::List)
+        .into_iter()
+        .filter_map(|r| match r.key {
+            BrushKey::Preset(name) | BrushKey::Duplicate { name, .. } => Some(name),
+            BrushKey::Folder { .. } => None,
+        })
+        .collect();
+    let english: Vec<&str> = presets.iter().map(|p| p.name.as_str()).collect();
+    for key in &keys {
+        assert!(english.contains(&key.as_str()), "row key {key:?} is not an English preset name");
+    }
+    assert_eq!(keys.len(), presets.len());
+}
+
+/// A user's group named like a built-in group is shown as typed (#17446): only a group that holds
+/// a built-in preset takes the translated group name.
+#[test]
+fn a_user_group_named_like_a_builtin_group_is_not_translated() {
+    let mut presets = vec![kit("Mine", "General Brushes", &[]), kit("Other", "Dry Media Brushes", &[])];
+    assert!(!group_holds_builtin(&presets, "General Brushes") && !group_holds_builtin(&presets, "Dry Media Brushes"));
+    presets.extend(paint::presets::builtin());
+    assert!(group_holds_builtin(&presets, "General Brushes"), "the built-in General Brushes group is translated");
+    assert!(!group_holds_builtin(&presets, "My Group"));
 }

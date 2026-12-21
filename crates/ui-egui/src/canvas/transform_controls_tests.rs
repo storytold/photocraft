@@ -209,6 +209,41 @@ fn several_selected_layers_share_one_frame_that_transforms_them_all() {
 }
 
 #[test]
+fn move_controls_open_on_the_first_press_while_editing_a_new_overset_paragraph() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app.sync_views();
+    app.run("prefs.set", json!({"path": "type.setDefaultFontSizeAutomatically", "value": false})).unwrap();
+    app.ui.tool = Tool::Type;
+    app.ui.tool_options.type_size = 72.0;
+    testing::press(&mut app, [50.0, 75.0], egui::Modifiers::NONE);
+    testing::move_to(&mut app, [175.0, 113.0], egui::Modifiers::NONE);
+    testing::release(&mut app, [175.0, 113.0], egui::Modifiers::NONE);
+    let edit = app.ui.text_edit.clone().expect("a new paragraph is being edited");
+    assert!(edit.created);
+    app.run("type.edit", json!({"layer": edit.layer, "text": "Sample", "coalesce": edit.session})).unwrap();
+    let before = app.session.active().unwrap().doc.clone();
+    let layer = before.layer(photocraft_doc::LayerId(edit.layer)).unwrap();
+    assert!(photocraft_engine::transform_cmds::transform_bounds(&before, layer).is_empty());
+
+    // Start from the Move handle before the next frame commits the tool switch.
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    let expected = corners(frame(&app).unwrap());
+    assert!(app.ui.text_edit.is_some());
+    let ctx = app.ctx().clone();
+    assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Started, "{}", app.ui.status);
+    assert!(app.ui.text_edit.is_none());
+    let st = app.session.active().unwrap();
+    assert!(!std::sync::Arc::ptr_eq(&before, &st.doc));
+    assert!(std::sync::Arc::ptr_eq(&app.transform_preview.as_ref().unwrap().doc, &st.doc));
+    assert_eq!(app.transform_area.unwrap().revision, st.revision);
+    let transform = app.ui.transform.as_ref().unwrap();
+    assert_eq!(transform.layer, edit.layer);
+    assert_eq!(corners(transform.session.rect()), expected);
+}
+
+#[test]
 fn move_transform_controls_start_free_transform_for_vector_shapes() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
@@ -295,7 +330,7 @@ fn move_transform_controls_frame_a_selection_on_the_lone_background() {
 }
 
 /// #2585: Free Transform on a position-locked layer is refused before the box opens, with
-/// Photoshop's alert, from ⌘T and from the Move tool's transform controls alike. It used to
+/// Photoshop's alert from ⌘T, and the Move tool's transform controls show no box on it. It used to
 /// open, preview every drag and fail only at commit.
 #[test]
 fn free_transform_on_a_locked_layer_is_refused_up_front() {
@@ -317,13 +352,12 @@ fn free_transform_on_a_locked_layer_is_refused_up_front() {
     assert!(app.ui.transform.is_none() && app.transform_preview.is_none(), "no box opened");
     assert_eq!(messages(&app), [crate::transform_tool::LOCKED]);
     close_alerts(&mut app, &ctx);
-    // The Move tool's transform controls.
+    // The Move tool's transform controls show no box on it (#25466), so nothing can start there.
     app.ui.tool = Tool::Move;
     app.ui.tool_options.move_show_transform = true;
-    assert!(frame(&app).is_some());
+    assert!(frame(&app).is_none());
     assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Missed);
     assert!(app.ui.transform.is_none());
-    assert_eq!(messages(&app), [crate::transform_tool::LOCKED]);
 }
 
 #[test]
@@ -358,6 +392,38 @@ fn the_background_among_several_joins_the_frame_and_its_handles_refuse() {
     app.session.execute("layer.select", json!({"layer": b.0, "mode": "add"})).unwrap();
     assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Started);
     assert_eq!(app.ui.transform.as_ref().unwrap().layers, [a.0, b.0]);
+}
+
+/// #20036: with point type and a pixel layer selected, the Move tool's box is the one Free
+/// Transform opens on them (their content frames joined), not the type's text box joined to the
+/// pixels.
+#[test]
+fn transform_controls_frame_point_type_among_layers_as_free_transform_does() {
+    use photocraft_engine::transform_cmds as tc;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 300, "height": 120, "background": "transparent"})).unwrap();
+    app.session.execute("type.create", json!({"x": 20, "y": 60, "text": "Hello", "size": 36})).unwrap();
+    let text = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("select.rect", json!({"x": 200, "y": 40, "width": 40, "height": 15})).unwrap();
+    app.session.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.session.execute("select.deselect", json!({})).unwrap();
+    let pixels = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.select", json!({"layer": text.0, "mode": "add"})).unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    let st = app.session.active().unwrap();
+    let opens = tc::transform_frame_of(&st.doc, &[text, pixels]);
+    let text_box = tc::transform_frame(&st.doc, st.doc.layer(text).unwrap());
+    let pixel_frame = tc::transform_frame(&st.doc, st.doc.layer(pixels).unwrap());
+    assert_ne!(text_box.union(&pixel_frame), opens, "the text box joined to the pixels is another box");
+    let shown = corners(frame(&app).expect("the box frames both"));
+    let opens = [opens.x0, opens.y0, opens.x1, opens.y1].map(f64::from);
+    assert_eq!(shown, opens, "the controls show the box Free Transform opens");
+    let ctx = app.ctx().clone();
+    assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Started);
+    assert_eq!(corners(app.ui.transform.as_ref().unwrap().session.rect()), shown, "and a press opens it");
 }
 
 /// A smart object's box keeps referencing the object's own bounds: after a rotation the Move tool's
