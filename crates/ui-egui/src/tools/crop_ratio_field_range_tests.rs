@@ -17,6 +17,7 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     session.add_document(doc, None);
     let mut app = PhotocraftApp::new(session, crate::Services::default());
     app.sync_views();
+    app.use_en_us_number_region_in_raw_ui();
     app.ui.tool = Tool::Crop;
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1600.0, 120.0)).build_ui_state(
         |ui, app: &mut Box<PhotocraftApp>| {
@@ -34,9 +35,7 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
 
 /// Types `text` into the first ratio field, then Tabs out of it.
 fn type_ratio_width(h: &mut Harness<'static, Box<PhotocraftApp>>, text: &str) {
-    // Typed with the system's decimal mark, as a user types it (a comma locale reads "0.125" as no number).
-    let mark = craft::i18n::Region::system().decimal.filter(|c| *c == ',').unwrap_or('.');
-    let text = &text.replace('.', &mark.to_string());
+    // The raw harness uses the app-scoped en-US number region.
     h.query_all_by_role(egui::accesskit::Role::SpinButton)
         .find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Width")))
         .expect("the ratio's Width field")

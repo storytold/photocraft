@@ -299,9 +299,22 @@ pub(crate) fn select(app: &mut PhotocraftApp, id: LayerId, target: Target) {
         report(app, Err(e));
     }
 }
+/// The first child of frame `id`: its content, if it has any.
+fn content_of(app: &PhotocraftApp, id: LayerId) -> Option<LayerId> {
+    app.session.active().and_then(|st| st.doc.layer(id)).and_then(|l| l.children()).and_then(|c| c.first()).map(|l| l.id)
+}
+/// The layer selecting `target` of frame `id` makes active.
+fn layer_for(app: &PhotocraftApp, id: LayerId, target: Target) -> LayerId {
+    if target == Target::Content { content_of(app, id).unwrap_or(id) } else { id }
+}
+/// The layer a `frameTarget` of `target` makes active when a frame is selected, and `None` when none is: then it
+/// only sets the tool's target and leaves the layer and the mask target as they are.
+pub(crate) fn selected_target_layer(app: &PhotocraftApp, target: Target) -> Option<LayerId> {
+    selected(app).map(|l| layer_for(app, l.id, target))
+}
 pub(crate) fn select_result(app: &mut PhotocraftApp, id: LayerId, target: Target) -> Result<(), String> {
-    let child = app.session.active().and_then(|st| st.doc.layer(id)).and_then(|l| l.children()).and_then(|c| c.first()).map(|l| l.id);
-    let layer = if target == Target::Content { child.unwrap_or(id) } else { id };
+    let child = content_of(app, id);
+    let layer = layer_for(app, id, target);
     app.run("layer.select", json!({"layer":layer.0}))?;
     app.ui.frame_tool.target = if child.is_none() { Target::Frame } else { target };
     app.ui.frame_tool.selected = Some(id.0);

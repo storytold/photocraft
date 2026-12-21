@@ -139,6 +139,8 @@ struct UiRuleFacts<'a> {
     clipboard_kinds: (bool, bool),
     /// Help's manual update check needs an updater for this launch.
     updates_available: bool,
+    /// Window › Agent shows with the suite's AI-MCP flag.
+    agent_offered: bool,
     /// The locked workspace greys the panel commands that move, float or close panels.
     workspaces_locked: bool,
     /// Window › Arrange: the docked and floating document windows, and the views they show (a second window of a
@@ -181,6 +183,8 @@ struct ShownFacts<'a> {
     free_transform_path: bool,
     /// View › Pixel Aspect Ratio's list: the deleted factory entries and the saved ratios, folded into one value.
     pixel_aspects: u64,
+    /// The menu shown with every row for this open (#14333).
+    show_all: Option<&'a str>,
 }
 
 impl<'a> MenuFacts<'a> {
@@ -219,6 +223,7 @@ impl<'a> MenuFacts<'a> {
                 workspaces: &app.workspaces,
                 free_transform_path: super::items::free_transform_reads_path(app),
                 pixel_aspects: crate::workspace_ui::pixel_aspect_list_key(app),
+                show_all: app.menu_show_all.full.as_deref(),
             },
         }
     }
@@ -301,6 +306,7 @@ impl<'a> RuleFacts<'a> {
                 services: (app.services.export.is_some(), app.services.clipboard_get_image.is_some(), app.services.files.is_some()),
                 clipboard_kinds: super::state::clipboard_kinds(app),
                 updates_available: app.updates_rt.available(),
+                agent_offered: crate::agent_panel::offered(app),
                 workspaces_locked: app.workspaces.set.locked,
                 document_windows: (ui.document_windows.docked.len(), ui.document_windows.floating.len(), crate::canvas::tabs::view_count(app)),
                 batch_action: crate::actions::selected_action(app).is_some(),

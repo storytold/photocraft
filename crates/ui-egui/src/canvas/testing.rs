@@ -74,8 +74,14 @@ pub(crate) fn tool_event_response(app: &mut PhotocraftApp, ev: ToolEvent, mods: 
             move_to(app, [x, y], mods);
         }
         ToolEvent::Up { x, y } => {
+            let pen = app.stylus.feed.get().is_some();
             release(app, [x, y], mods);
             app.stylus.feed.set(None);
+            if pen {
+                let response = app.canvas_tools.last_response.take().unwrap_or_default();
+                lift_pen(app, [x, y]);
+                return response;
+            }
         }
     }
     app.canvas_tools.last_response.take().unwrap_or_default()
@@ -91,6 +97,14 @@ fn pen(app: &PhotocraftApp, pressure: f32) {
     feed.set((pressure != 1.0).then(|| PenSample { pressure, ..PenSample::default() }));
 }
 
+/// Retires the pen readings of a finished gesture: an injected pass only reads the tablet's queue and leaves it for
+/// the next physical pointer pass, so without one the next stroke, a mouse's too, would pair with them. One physical
+/// move where the pen left, as the tablet's next report would bring.
+fn lift_pen(app: &mut PhotocraftApp, at: [f64; 2]) {
+    let pos = to_screen(app, at);
+    raw_frame(app, vec![egui::Event::PointerMoved(pos)]);
+}
+
 /// The context the canvas pass runs in: the app's own, which its code outside the pass reads too.
 pub(crate) fn ctx(app: &PhotocraftApp) -> egui::Context {
     app.ctx().clone()
@@ -100,6 +114,15 @@ pub(crate) fn ctx(app: &PhotocraftApp) -> egui::Context {
 /// ⌘⌥⌃ gestures need (off macOS the host reports Ctrl as ⌘ and never sets both).
 pub(crate) fn on_a_mac(app: &PhotocraftApp) {
     craft::ui::testing::windows::set_os(app.ctx(), craft::host::target::Os::Mac);
+}
+
+/// Makes the window the app shows not a Mac's, whatever the host: on a Mac host the shell otherwise runs as a Mac, whose
+/// menus are native (the in-window bar draws no titles) and whose key table differs. CI runs on Linux; for a test that
+/// needs the in-window menu bar or the non-Mac keys. It does nothing off macOS, so those hosts run what they ran before.
+pub(crate) fn not_a_mac(ctx: &egui::Context) {
+    if cfg!(target_os = "macos") {
+        craft::ui::testing::windows::set_os(ctx, craft::host::target::Os::Linux);
+    }
 }
 
 /// `mods` as the window host takes them: the macOS reading of egui's modifiers (⌘ is `mac_cmd`, or `command` on a
@@ -245,6 +268,32 @@ pub(crate) fn click(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
     shown(app);
     let pos = to_screen(app, at);
     WindowHost::of(&ctx(app)).inject_click(egui::ViewportId::ROOT, pos, PointerButton::Primary, 1, held(mods), false);
+    settle(app);
+}
+
+/// Presses the secondary button at `at` and leaves it down.
+pub(crate) fn secondary_press(app: &mut PhotocraftApp, at: [f64; 2]) {
+    shown(app);
+    let pos = to_screen(app, at);
+    WindowHost::of(&ctx(app)).inject_click(egui::ViewportId::ROOT, pos, PointerButton::Secondary, 1, Mods::NONE, true);
+    settle(app);
+}
+
+/// Presses the primary button at `at` and the secondary button at `secondary_at` in one frame, and leaves both down.
+pub(crate) fn press_both(app: &mut PhotocraftApp, at: [f64; 2], secondary_at: [f64; 2]) {
+    shown(app);
+    let (pos, secondary) = (to_screen(app, at), to_screen(app, secondary_at));
+    let host = WindowHost::of(&ctx(app));
+    host.inject_click(egui::ViewportId::ROOT, pos, PointerButton::Primary, 1, Mods::NONE, true);
+    host.inject_click(egui::ViewportId::ROOT, secondary, PointerButton::Secondary, 1, Mods::NONE, true);
+    settle(app);
+}
+
+/// Lets the secondary button go at `at`.
+pub(crate) fn secondary_release(app: &mut PhotocraftApp, at: [f64; 2]) {
+    shown(app);
+    let pos = to_screen(app, at);
+    WindowHost::of(&ctx(app)).inject_release(egui::ViewportId::ROOT, Some(pos), Released::Button(PointerButton::Secondary));
     settle(app);
 }
 

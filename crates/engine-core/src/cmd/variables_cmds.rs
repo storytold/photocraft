@@ -181,7 +181,7 @@ fn data_sets(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Apply one data set's values to the document (visibility, text, pixels). A history step.
-fn apply_to_doc(doc: &mut Document, vars: &Variables, set: &DataSet) -> Result<()> {
+fn apply_to_doc(doc: &mut Document, vars: &Variables, set: &DataSet, ctx: &crate::jobs::JobCtx) -> Result<()> {
     for dv in &set.values {
         let Some(def) = vars.def(&dv.variable) else { continue };
         match (&def.kind, &dv.value) {
@@ -210,7 +210,7 @@ fn apply_to_doc(doc: &mut Document, vars: &Variables, set: &DataSet) -> Result<(
                 }
             }
             (VarKind::PixelReplacement { method, align, clip }, VarValue::Pixels(path)) => {
-                replace_pixels(doc, def.layer, path, *method, *align, *clip)?;
+                replace_pixels(doc, def.layer, path, *method, *align, *clip, ctx)?;
             }
             _ => {} // value type doesn't match the variable kind: skip
         }
@@ -220,7 +220,7 @@ fn apply_to_doc(doc: &mut Document, vars: &Variables, set: &DataSet) -> Result<(
 
 /// Replace a pixel layer's or a smart object's content with an image file, scaled (method) and
 /// aligned.
-fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelMethod, align: PixelAlign, clip: bool) -> Result<()> {
+fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelMethod, align: PixelAlign, clip: bool, ctx: &crate::jobs::JobCtx) -> Result<()> {
     let target = doc.layer(layer).and_then(|l| l.surface()).map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds());
     if target.is_empty() {
         return Ok(());
@@ -291,7 +291,7 @@ fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelM
             match clipped.filter(|_| !target.contains_rect(&image)) {
                 None => {
                     let source = SmartSource::Embedded { file_name: name, bytes: Arc::new(bytes) };
-                    crate::smart_cmds::replace_placed_contents(doc, layer, source, Affine { m: [sx, 0.0, 0.0, sy, f64::from(dx), f64::from(dy)] })?;
+                    crate::smart_cmds::replace_placed_contents(doc, layer, source, Affine { m: [sx, 0.0, 0.0, sy, f64::from(dx), f64::from(dy)] }, ctx)?;
                 }
                 Some(cut) => {
                     // The clipped pixels in a document of their own bounds, placed back where they
@@ -309,7 +309,7 @@ fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelM
                     }
                     let bytes = crate::smart_cmds::encode_source(&contents)?;
                     let source = SmartSource::Embedded { file_name: contents.name, bytes: Arc::new(bytes) };
-                    crate::smart_cmds::replace_placed_contents(doc, layer, source, Affine::translate(f64::from(bounds.x0), f64::from(bounds.y0)))?;
+                    crate::smart_cmds::replace_placed_contents(doc, layer, source, Affine::translate(f64::from(bounds.x0), f64::from(bounds.y0)), ctx)?;
                 }
             }
         }
@@ -343,7 +343,8 @@ fn apply_data_set(s: &mut Session, p: &Value) -> Result<Value> {
         s.edit(label, |_, _| Ok(()))?;
         return Err(EngineError::Other(DATA_SET_LAYER_LOCKED.into()));
     }
-    match s.edit(label, |doc, _| apply_to_doc(doc, &vars, &set)) {
+    let ctx = s.inline_edit_ctx();
+    match s.edit(label, |doc, _| apply_to_doc(doc, &vars, &set, &ctx)) {
         // A missing replacement file applies nothing of the set (the edit is dropped whole), but
         // the attempt is still a history state that changes nothing, as for a locked layer (#14500).
         Err(EngineError::Other(m)) if m.starts_with(DATA_SET_FILE_MISSING) => {
@@ -371,7 +372,7 @@ pub fn data_set_preview(s: &Session, index: usize) -> Result<Document> {
         return Err(EngineError::Other(DATA_SET_LAYER_LOCKED.into()));
     }
     let mut doc = (*st.doc).clone();
-    apply_to_doc(&mut doc, &st.doc.variables, &set)?;
+    apply_to_doc(&mut doc, &st.doc.variables, &set, &s.inline_edit_ctx())?;
     Ok(doc)
 }
 
@@ -624,7 +625,7 @@ fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Resul
 
 /// What every refusal of a data file starts with; the rest says what is wrong (#13923). The UI
 /// shows the whole message as an alert.
-pub const DATA_SET_PARSE_FAILED: &str = "This file can't be imported as data sets.";
+pub const DATA_SET_PARSE_FAILED: &str = "Could not parse the file contents as a data set.";
 
 /// Why a data file does not fit the document's variables.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -651,12 +652,12 @@ impl ImportProblem {
     pub fn template(&self) -> (&'static str, Vec<(&'static str, String)>) {
         match self {
             Self::EmptyFile => ("The file is empty: it has no first line of variable names.", vec![]),
-            Self::TooManyNames => ("The first line lists more names than the document has variables.", vec![]),
-            Self::TooFewNames => ("The first line lists fewer names than the document has variables.", vec![]),
-            Self::UnknownName(name) => ("'{name}' in the first line is not a variable in this document.", vec![("name", name.clone())]),
+            Self::TooManyNames => ("There were too many variable names in the first line of the text file.", vec![]),
+            Self::TooFewNames => ("There were not enough variable names in the first line of the text file.", vec![]),
+            Self::UnknownName(name) => ("The name '{name}' is not a variable in the current document.", vec![("name", name.clone())]),
             Self::DuplicateName(name) => ("'{name}' appears more than once in the first line.", vec![("name", name.clone())]),
-            Self::MissingValue(set) => ("Data set {set} lacks a value for at least one variable.", vec![("set", set.to_string())]),
-            Self::ExtraValues(set) => ("Data set {set} has more values than the first line has names.", vec![("set", set.to_string())]),
+            Self::MissingValue(set) => ("Data set {set} was incomplete.", vec![("set", set.to_string())]),
+            Self::ExtraValues(set) => ("Too many values were listed for data set {set}.", vec![("set", set.to_string())]),
         }
     }
 }
@@ -997,7 +998,7 @@ pub fn export_data_sets_report_with(s: &Session, p: &Value, mut write: impl FnMu
     let mut report = DataSetsExportReport::default();
     for (n, (set, name)) in sets.iter().zip(&names).enumerate().skip(start) {
         let mut doc = (*original).clone();
-        match apply_to_doc(&mut doc, &vars, set) {
+        match apply_to_doc(&mut doc, &vars, set, &s.inline_edit_ctx()) {
             Ok(()) => {}
             // Only a replacement file that does not exist: one that can't be read or decoded is
             // still an error in every mode.

@@ -1,24 +1,19 @@
-//! The Stroke page's Fill Type (#16766): every stroke offers Color, Gradient and Pattern, as the reference
+//! The Stroke page's Fill Type (#16766, #21742): every stroke offers Color, Gradient and Pattern, as the reference
 //! application's does, new or loaded. A gradient fill has its stops, Reverse, Dither, Style (with Shape Burst, the
 //! stroke's own style), Align with Layer, Angle, Scale and Method; a pattern fill the pattern picker, Scale and Link
 //! with Layer.
 //!
-//! The framework's page draws a spec's rows as they are, so the Stroke spec carries the rows of one Fill Type: the
-//! dialog opens with the shown stroke's, and [`refresh`] swaps the spec when the shown Fill Type changes (the user
-//! picked another type, or selected a stroke of another type). Every stroke instance keeps all the values of every
-//! type in its parameters, so switching the type back shows what it had.
+//! The Stroke spec holds the rows of every type, each with a rule ([`EffectSpec::show_when`]) that shows it only while
+//! Fill Type holds its type. The framework's page checks the rules on every pass, so picking another type, or showing
+//! a stroke of another type, swaps the rows at once and the dialog keeps one set of field tables. Every stroke instance
+//! keeps all the values of every type in its parameters, so switching the type back shows what it had.
 
-use craft::imaging::layer_style::{
-    ChoiceOption, EffectField, EffectKind, EffectSpec, FieldKind, FieldUnit, LayerStyle, LayerStyleDraft, LayerStylePage, StyleParams, StyleValue,
-};
-use craft::imaging::ui::layer_style::HostedLayerStyle;
-use craft::ui::dialog::DialogId;
+use craft::imaging::layer_style::{ChoiceOption, EffectField, EffectKind, EffectSpec, FieldKind, FieldUnit, StyleParams, StyleValue};
 use photocraft_doc::Effect;
 use photocraft_doc::effects::{FxPaint, Gradient, GradientInterpolation, GradientStyle, StrokeFx};
 use serde_json::{Value, json};
 
 use super::gradient_field;
-use crate::PhotocraftApp;
 
 /// The command parameter holding the Fill Type.
 pub(super) const KEY: &str = "fillType";
@@ -29,6 +24,9 @@ pub(super) const COLOR: &str = "color";
 pub(super) const GRADIENT: &str = "gradient";
 /// A pattern: `pattern`, `patternScale`, `link`.
 pub(super) const PATTERN: &str = "pattern";
+
+/// The Fill Types in the select's order; the first is the one a stroke without a Fill Type shows.
+const TYPES: [&str; 3] = [COLOR, GRADIENT, PATTERN];
 
 /// The Stroke page's rows above Fill Type, whatever the type.
 const STRUCTURE: [&str; 5] = ["size", "position", "blend", "opacity", "overprint"];
@@ -45,12 +43,6 @@ pub(super) fn fill_type(params: &StyleParams) -> &'static str {
         Some(StyleValue::Text(fill)) if fill.as_str() == PATTERN => PATTERN,
         _ => COLOR,
     }
-}
-
-/// The Fill Type of the stroke the dialog's page shows; `None` on any other page.
-pub(super) fn shown(draft: &LayerStyleDraft) -> Option<&'static str> {
-    let LayerStylePage::Effect(id) = draft.page else { return None };
-    draft.style.effect(id).filter(|e| e.kind == EffectKind::Stroke).map(|e| fill_type(&e.params))
 }
 
 fn row(key: &'static str, label: &str, kind: FieldKind) -> EffectField {
@@ -97,89 +89,26 @@ fn fill_rows(fill: &str) -> Vec<EffectField> {
     }
 }
 
-/// `spec`, the Stroke page, with the rows of a `fill` stroke: Size to Overprint, Fill Type, then the type's own rows.
-/// The defaults stay as they are.
-pub(super) fn configure(spec: &mut EffectSpec, fill: &str) {
+/// `spec`, the Stroke page, with Size to Overprint, Fill Type, then the rows of every type, each shown only while
+/// Fill Type holds its type (a stroke without one shows Color's, the select's first option). The defaults stay as
+/// they are.
+pub(super) fn configure(mut spec: EffectSpec) -> EffectSpec {
     spec.fields.retain(|f| STRUCTURE.contains(&&*f.key));
     let types = choice(&[(COLOR, tl!("Color")), (GRADIENT, tl!("Gradient")), (PATTERN, tl!("Pattern"))]);
     spec.fields.push(row(KEY, tl!("Fill Type"), types));
-    spec.fields.extend(fill_rows(fill));
-}
-
-/// [`configure`] on the Stroke page of `specs`.
-pub(super) fn configure_all(specs: &mut [EffectSpec], fill: &str) {
-    if let Some(spec) = specs.iter_mut().find(|spec| spec.kind == EffectKind::Stroke) {
-        configure(spec, fill);
-    }
-}
-
-/// The Stroke page as a stroke with `params` shows it, for the colour picker's lookup of a row.
-pub(super) fn spec(params: &StyleParams) -> EffectSpec {
-    let mut spec = EffectSpec::photoshop(EffectKind::Stroke);
-    configure(&mut spec, fill_type(params));
-    spec
-}
-
-/// Where the Fill Type the Layer Style dialog `id`'s Stroke page has the rows of is kept.
-fn configured_key(id: DialogId) -> egui::Id {
-    egui::Id::unique("photocraft.layerStyle.strokeFill").with(id.value())
-}
-
-/// Notes that the Layer Style dialog `id` has the Stroke page of a `fill` stroke.
-fn remember(ctx: &egui::Context, id: DialogId, fill: &'static str) {
-    ctx.data_mut(|data| data.insert_temp(configured_key(id), fill));
-}
-
-/// The defaults made with Make Default in an open Layer Style dialog, by kind.
-pub(super) type MadeDefaults = Vec<(EffectKind, StyleParams)>;
-
-/// Where the [`MadeDefaults`] of the Layer Style dialog `id` are kept.
-pub(super) fn made_key(id: DialogId) -> egui::Id {
-    egui::Id::unique("photocraft.layerStyle.madeDefaults").with(id.value())
-}
-
-/// Notes that the Layer Style dialog `id` opened with the Stroke page of a `fill` stroke and no Make Default yet.
-pub(super) fn opened(ctx: &egui::Context, id: DialogId, fill: &'static str) {
-    ctx.data_mut(|data| data.remove::<MadeDefaults>(made_key(id)));
-    remember(ctx, id, fill);
-}
-
-/// Notes a Make Default of `kind` to `params` in the Layer Style dialog `id`, for [`refresh`] to replay.
-pub(super) fn made_default(ctx: &egui::Context, id: DialogId, kind: EffectKind, params: &StyleParams) {
-    ctx.data_mut(|data| {
-        let made = data.get_temp_mut_or_default::<MadeDefaults>(made_key(id));
-        made.retain(|(k, _)| *k != kind);
-        made.push((kind, params.clone()));
-    });
-}
-
-/// Once per pass: when the page shows a stroke whose Fill Type is not the one the Stroke page has the rows of, the
-/// dialog gets the Stroke page of that type. The specs are rebuilt as the dialog opened with them, with the defaults made
-/// in the dialog since replayed over them (a rebuild alone would put the last OK's values back over those); the draft,
-/// its history, the open child and every other setting of the dialog stay.
-pub(super) fn refresh(app: &mut PhotocraftApp, id: DialogId) {
-    let Some((fill, light)) = app.framework.dialogs.get_by_id::<HostedLayerStyle>(id).and_then(|d| Some((shown(d.draft())?, d.draft().style.global_light)))
-    else {
-        return;
-    };
-    let ctx = app.ctx().clone();
-    if ctx.data(|data| data.get_temp::<&'static str>(configured_key(id))) == Some(fill) {
-        return;
-    }
-    let mut specs = super::dialog_specs(app, light);
-    configure_all(&mut specs, fill);
-    for (kind, params) in ctx.data(|data| data.get_temp::<MadeDefaults>(made_key(id))).unwrap_or_default() {
-        if let Some(spec) = specs.iter_mut().find(|spec| spec.kind == kind) {
-            spec.defaults = params;
+    let mut rules = Vec::new();
+    for fill in TYPES {
+        for field in fill_rows(fill) {
+            rules.push((field.key.clone(), fill));
+            spec.fields.push(field);
         }
     }
-    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(id) else { return };
-    // The host takes its field tables only as it is built: the dialog is moved out, given them and moved back.
-    let placeholder = HostedLayerStyle::new(String::new(), LayerStyleDraft::new(LayerStyle::default()), Vec::new());
-    let hosted = std::mem::replace(dialog, placeholder);
-    *dialog = hosted.specs(specs);
-    remember(&ctx, id, fill);
-    ctx.request_repaint();
+    rules.into_iter().fold(spec, |spec, (field, fill)| spec.show_when(field, KEY, vec![StyleValue::Text(fill.to_owned())]))
+}
+
+/// The Stroke page as the dialog has it, for the colour picker's lookup of a row.
+pub(super) fn spec() -> EffectSpec {
+    configure(EffectSpec::photoshop(EffectKind::Stroke))
 }
 
 /// The page's factory values of the Gradient and Pattern rows, added to the engine's stroke defaults in `values`: the

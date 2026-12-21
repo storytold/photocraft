@@ -226,6 +226,9 @@ pub fn active_layer_of(s: &Session) -> std::result::Result<&photocraft_doc::Laye
 /// (ADR-0010); the notification keeps a mirror correct when the native path is used.
 pub type EditObserver = std::sync::Arc<dyn Fn(&str, &Arc<Document>, &Arc<Document>) + Send + Sync>;
 
+/// A package folder's name for a document name ([`Session::package_folder_name`]).
+pub type PackageFolderName = std::sync::Arc<dyn Fn(&str) -> String + Send + Sync>;
+
 #[derive(Default)]
 pub struct Session {
     /// The open documents, each in a `Tracked`: views key on its revision, which every write moves.
@@ -256,6 +259,9 @@ pub struct Session {
     /// more than once). Calling `DocState::set_active_layer` directly bypasses it.
     active_layer_changes: u64,
     pub tools: ToolState,
+    /// Typed, one-shot destination brush for the desktop's deferred tool-preset preflight. This
+    /// keeps loaded tile resources out of JSON command parameters.
+    pub(crate) staged_tool_preset_brush_base: Option<(String, photocraft_paint::BrushSettings)>,
     /// Log of executed commands (for action recording and debugging).
     pub journal: Vec<(String, Value)>,
     /// Text layer changed by the last journal entry, for folding Type tool keystrokes.
@@ -345,6 +351,12 @@ pub struct Session {
     /// `None` when there is no automation policy to keep (headless sessions gate everything
     /// with `authorize`).
     pub automation_gate: Option<fn(&str, &serde_json::Value) -> Result<()>>,
+    /// The name File › Package gives the package folder of a document named by its argument: the
+    /// app installs its interface translation of "{name} Folder" (#13098). `None` writes the
+    /// English "<name> Folder", as scripts and the CLI do. It is a closure, not a function, so it
+    /// carries the language it was made for: Batch hands it to its background worker thread, where
+    /// the app's per-thread current language would be English.
+    pub package_folder_name: Option<PackageFolderName>,
     /// Background jobs (see [`jobs`]).
     jobs: jobs::Jobs,
     /// The installed crates' session slots ([`Session::slot_or_default`]).
@@ -418,7 +430,13 @@ mod group_layers_starts_open_tests;
 #[cfg(test)]
 mod group_modes_gray_lab16_tests;
 #[cfg(test)]
+mod group_modes_rgb32_lab8_tests;
+#[cfg(test)]
 mod locked_group_child_message_tests;
+#[cfg(test)]
+mod new_group_name_counter_tests;
+#[cfg(test)]
+mod new_group_open_group_tests;
 #[cfg(test)]
 mod new_layer_name_counter_tests;
 #[cfg(test)]
@@ -440,5 +458,7 @@ pub mod command_hints;
 #[cfg(test)]
 mod menu_sets_tests;
 
+#[cfg(test)]
+mod black_white_layer_unclamped_weights_tests;
 #[cfg(test)]
 mod guide_color_at_creation_tests;

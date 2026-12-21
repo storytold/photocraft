@@ -82,9 +82,10 @@ fn pressing_the_shown_alignment_updates_every_selected_layer_in_one_undo_step() 
 }
 
 #[test]
-fn type_options_bar_keeps_its_mixed_indicator() {
+fn type_options_bar_shows_the_bottommost_alignment_for_mixed_layers() {
     let (mut app, layers) = fixture();
     select(&mut app, &layers);
     let h = bar(app);
-    assert!(HORIZONTAL.into_iter().all(|label| !lit(&h, label)));
+    let on: Vec<_> = HORIZONTAL.into_iter().filter(|label| lit(&h, label)).collect();
+    assert_eq!(on, [HORIZONTAL[0]], "the options bar shows the bottommost layer's alignment");
 }

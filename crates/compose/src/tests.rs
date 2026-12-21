@@ -1735,6 +1735,231 @@ fn drop_shadow_falls_away_from_light() {
 }
 
 #[test]
+fn distant_drop_shadows_paint_shadow_only_tiles_without_distance_padding() {
+    let ink = [0.0, 0.0, 0.0, 1.0];
+    for distance in [300, 500, 600, 1_000, 5_000] {
+        let mut d = doc_white(1_400.max(distance as u32 + 200), 200);
+        let mut sq = solid_layer("source", Rect::new(32, 50, 132, 150), [1.0, 0.0, 0.0, 1.0]);
+        sq.effects.items = vec![Effect::DropShadow(shadow(distance as f32, 180.0))];
+        d.layers.push(sq);
+        assert!(close4(px(&d, 82 + distance, 100), ink), "{distance}px shadow");
+        assert!(close4(px(&d, 82 + distance / 2, 100), [1.0; 4]), "{distance}px gap");
+    }
+
+    let mut d = doc_white(200, 200);
+    let mut sq = solid_layer("off-canvas source", Rect::new(-29_968, 50, -29_868, 150), [1.0, 0.0, 0.0, 1.0]);
+    sq.effects.items = vec![Effect::DropShadow(Shadow { use_global_light: true, ..shadow(30_000.0, 0.0) })];
+    d.global_light.angle = 180.0;
+    d.layers.push(sq);
+    assert!(close4(px(&d, 82, 100), ink));
+    assert!(close4(px(&d, 20, 100), [1.0; 4]));
+
+    let patterns = pattern::PreparedPatterns::new(&[], pattern::PREPARED_PATTERN_BYTES);
+    let cx = Ctx::for_doc(&d, &patterns);
+    let tile = Rect::new(64, 80, 96, 112);
+    let maps = crate::fx_cache::effect_maps_with(&d.layers[1], tile, &cx, &InfallibleBufferAlloc).unwrap();
+    assert!(maps.bytes() > 0 && maps.bytes() < 32 * 1024, "{} bytes for a 32px tile", maps.bytes());
+}
+
+#[test]
+fn distant_shadow_spread_agrees_between_overlapping_windows() {
+    let mut d = doc_white(1_160, 2_000);
+    let mut source = solid_layer("source", Rect::new(32, 100, 33, 101), [1.0, 0.0, 0.0, 1.0]);
+    source.surface_mut().unwrap().fill_rect(Rect::new(32, 1_900, 33, 1_901), &[1.0, 0.0, 0.0, 1.0]);
+    source.effects.items = vec![Effect::DropShadow(Shadow { size: 1_000.0, ..shadow(1_000.0, 180.0) })];
+    d.layers.push(source);
+
+    let wide = render(&d, Rect::new(1_032, 580, 1_033, 702));
+    assert!(close4(wide.px[0], [0.0, 0.0, 0.0, 1.0]), "inside the bounded spread");
+    let separate = px(&d, 1_032, 700);
+    assert!(close4(separate, [1.0; 4]), "outside the bounded spread");
+    assert!(close4(wide.px[120], separate), "independent window size must not change coverage");
+}
+
+#[test]
+fn distant_group_effect_pages_reuse_same_window_within_a_band() {
+    let mut d = doc_white(800, 120);
+    let mut source = solid_layer("source", Rect::new(30, 20, 110, 100), [1.0, 0.0, 0.0, 1.0]);
+    source.effects.items = vec![Effect::DropShadow(shadow(600.0, 180.0))];
+    let mut inner = Layer::group("inner", vec![source]);
+    inner.effects.items = vec![stroke(1.0, StrokePosition::Outside)];
+    let mut outer = Layer::group("outer", vec![inner]);
+    outer.effects.items = vec![stroke(1.0, StrokePosition::Outside)];
+    d.layers.push(outer);
+    let group = &d.layers[1];
+    let patterns = pattern::PreparedPatterns::new(&[], pattern::PREPARED_PATTERN_BYTES);
+    let cx = Ctx::for_doc(&d, &patterns);
+    let rect = Rect::new(630, 40, 640, 50);
+    cx.set_fx_clip(rect);
+    assert!(effect_region(group, rect, &cx).1);
+    let first = effect_maps(group, rect, &cx);
+    let again = effect_maps(group, rect, &cx);
+    assert!(std::sync::Arc::ptr_eq(&first, &again));
+    let wider = effect_maps(group, Rect::new(630, 40, 644, 54), &cx);
+    assert!(!std::sync::Arc::ptr_eq(&first, &wider));
+    cx.set_fx_clip(Rect::new(50, 40, 60, 50));
+    let after_band = effect_maps(group, rect, &cx);
+    assert!(!std::sync::Arc::ptr_eq(&first, &after_band));
+}
+
+#[test]
+fn opposing_distant_child_and_parent_shadows_sample_a_bounded_off_canvas_window() {
+    // The child's shadow travels left off-canvas, then the parent's shorter rightward shadow
+    // translates it back onto untouched canvas. This exercises nested effect sampling rather
+    // than only checking the parent's gradient frame or the requested-region helper.
+    let mut d = doc_white(200, 100);
+    let mut child = solid_layer("source", Rect::new(82, 40, 102, 60), [1.0, 0.0, 0.0, 1.0]);
+    child.effects.items = vec![Effect::DropShadow(shadow(600.0, 0.0))];
+    let mut parent = Layer::group("translated parent", vec![child]);
+    parent.effects.items = vec![Effect::DropShadow(shadow(550.0, 180.0))];
+    d.layers.push(parent);
+
+    assert!(close4(px(&d, 42, 50), [0.0, 0.0, 0.0, 1.0]), "the opposing translations carry the child shadow back onto untouched canvas");
+    assert!(close4(px(&d, 92, 50), [1.0, 0.0, 0.0, 1.0]), "the original child remains visible");
+    assert!(close4(px(&d, 65, 50), [1.0; 4]), "the translated shadow gap stays clear");
+
+    let mut without_child_effect = d.clone();
+    if let LayerContent::Group(group) = &mut without_child_effect.layers[1].content {
+        group.children[0].effects.items.clear();
+    }
+    assert!(close4(px(&without_child_effect, 42, 50), [1.0; 4]), "without the child effect no shadow returns to the canvas");
+
+    // The parent shadow requests this source-space window from its child. It is far outside
+    // the canvas, but the child's own map and shifted shadow stay proportional to that tile.
+    let patterns = pattern::PreparedPatterns::new(&d.patterns, pattern::PREPARED_PATTERN_BYTES);
+    let cx = Ctx::for_doc(&d, &patterns);
+    let child = match &d.layers[1].content {
+        LayerContent::Group(group) => &group.children[0],
+        _ => panic!("expected the parent layer to remain a group"),
+    };
+    let requested_source = Rect::new(-518, 40, -498, 60);
+    assert!(!cx.canvas.contains_rect(&requested_source));
+    let (region, clipped) = effect_region(child, requested_source, &cx);
+    assert!(clipped);
+    let request_halo = requested_source.inflate(effects::local_margin(child).saturating_mul(2));
+    assert!(region.width() <= request_halo.width());
+    assert!(region.height() <= request_halo.height());
+    let maps = crate::fx_cache::effect_maps_with(child, requested_source, &cx, &InfallibleBufferAlloc).unwrap();
+    assert!(maps.bytes() > 0, "the child shadow window must contain maps");
+    assert!(maps.bytes() < 32 * 1024, "the off-canvas child request built {} bytes", maps.bytes());
+}
+
+#[test]
+fn off_canvas_child_source_keeps_gradient_frame_for_translated_parent_shadow() {
+    fn document(canvas_width: u32) -> (Document, StrokeFx) {
+        let mut d = doc_white(canvas_width, 100);
+        let mut child = solid_layer("off-canvas source", Rect::new(1_300, 20, 1_320, 40), [1.0, 0.0, 0.0, 1.0]);
+        child.effects.items = vec![Effect::DropShadow(shadow(600.0, 0.0))];
+
+        let st = StrokeFx {
+            common: FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+            size: 4.0,
+            position: StrokePosition::Outside,
+            paint: FxPaint::Gradient(Gradient {
+                stops: vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))],
+                style: photocraft_doc::GradientStyle::Linear,
+                ..Gradient::default()
+            }),
+            overprint: false,
+            fill: Default::default(),
+        };
+        let mut group = Layer::group("styled parent", vec![child]);
+        group.effects.items = vec![Effect::Stroke(st.clone()), Effect::DropShadow(shadow(600.0, 0.0))];
+        d.layers.push(group);
+        (d, st)
+    }
+
+    fn sampled_stroke_frame(d: &Document, group: &Layer, st: &StrokeFx) -> Rect {
+        let windows = [Rect::new(680, 0, 740, 60), Rect::new(1_280, 0, 1_340, 60)];
+        assert!(windows[0].intersect(&windows[1]).is_empty(), "sample windows remain disjoint across the distant gap");
+        let mut shape = Rect::EMPTY;
+        for window in windows {
+            let samples = layer_shape(d, group, window);
+            let bounds = effects::stroke_shape_bounds(&samples, window);
+            assert!(!bounds.is_empty(), "each source/shadow window contains group alpha: {window:?}");
+            shape = if shape.is_empty() { bounds } else { shape.union(&bounds) };
+        }
+        effects::stroke_frame_from_bounds(shape, effects::stroke_widths(st).1, Rect::EMPTY)
+    }
+
+    // A plain group's gradient stroke is framed by the canvas (#24131), in the GPU lookup as in the
+    // CPU maps, whether or not the sampled contributors fit on it.
+    let (on_canvas, st) = document(1_400);
+    let group = &on_canvas.layers[1];
+    assert_eq!(stroke_frame(&on_canvas, group, &st), Some(on_canvas.bounds()));
+    assert_ne!(on_canvas.bounds(), sampled_stroke_frame(&on_canvas, group, &st), "the canvas, not the sampled contributors");
+
+    // The same source and child shadow are now split by the canvas edge. The parent shadow
+    // translates their combined shape back into view at x=100..120.
+    let (off_canvas, st) = document(800);
+    let group = &off_canvas.layers[1];
+    let sampled = sampled_stroke_frame(&off_canvas, group, &st);
+    assert!(sampled.x1 > off_canvas.bounds().x1, "the off-canvas raster reaches past the canvas: {sampled:?}");
+    assert_eq!(stroke_frame(&off_canvas, group, &st), Some(off_canvas.bounds()));
+    assert!(close4(px(&off_canvas, 110, 30), [0.0, 0.0, 0.0, 1.0]), "the translated parent shadow remains visible");
+}
+
+/// A plain group's gradient stroke has the same frame in a tile as in the whole canvas: a tile
+/// that sees the source but not its distant shadow keeps the canvas frame (#24131), not a frame laid
+/// out over what that tile samples.
+#[test]
+fn a_plain_groups_gradient_stroke_is_the_same_in_a_tile_as_in_the_whole_render() {
+    let mut d = doc_white(1_000, 100);
+    let mut child = solid_layer("source", Rect::new(700, 30, 720, 50), [1.0, 0.0, 0.0, 1.0]);
+    child.effects.items = vec![Effect::DropShadow(shadow(600.0, 0.0))];
+    let st = StrokeFx {
+        common: FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+        size: 4.0,
+        position: StrokePosition::Outside,
+        paint: FxPaint::Gradient(Gradient {
+            stops: vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))],
+            style: photocraft_doc::GradientStyle::Linear,
+            ..Gradient::default()
+        }),
+        overprint: false,
+        fill: Default::default(),
+    };
+    let mut group = Layer::group("plain group", vec![child]);
+    group.effects.items = vec![Effect::Stroke(st.clone())];
+    d.layers.push(group);
+    purge_effect_cache();
+    let patterns = pattern::PreparedPatterns::new(&d.patterns, pattern::PREPARED_PATTERN_BYTES);
+    let cx = Ctx::for_doc(&d, &patterns);
+    let group = &d.layers[1];
+    let frame = |rect: Rect| crate::fx_cache::effect_maps_with(group, rect, &cx, &InfallibleBufferAlloc).unwrap().stroke_frame(&st);
+    // A 256 px tile over the source only, not its shadow at x 100..120.
+    let tile = Rect::new(640, 0, 896, 100);
+    assert_eq!(frame(d.bounds()), Some(d.bounds()), "the whole render lays the gradient over the canvas");
+    assert_eq!(frame(tile), frame(d.bounds()), "the tile uses the same frame");
+    assert_eq!(stroke_frame(&d, group, &st), Some(d.bounds()), "and so does the GPU lookup");
+}
+
+#[test]
+fn group_shadow_includes_a_childs_displaced_shadow() {
+    let mut d = doc_white(800, 120);
+    let mut sq = solid_layer("source", Rect::new(30, 20, 110, 100), [1.0, 0.0, 0.0, 1.0]);
+    sq.effects.items = vec![Effect::DropShadow(shadow(600.0, 180.0))];
+    let mut group = Layer::group("styled group", vec![sq]);
+    group.effects.items = vec![Effect::DropShadow(shadow(20.0, 180.0))];
+    d.layers.push(group);
+    assert!(close4(px(&d, 720, 60), [0.0, 0.0, 0.0, 1.0]), "only the group casts this shadow");
+    assert!(close4(px(&d, 500, 60), [1.0; 4]));
+}
+
+#[test]
+fn distant_parent_shadow_samples_a_short_child_shadow_past_the_canvas() {
+    let mut d = doc_white(100, 100);
+    let mut child = solid_layer("child", Rect::new(700, 30, 720, 50), [1.0, 0.0, 0.0, 1.0]);
+    child.effects.items = vec![Effect::DropShadow(shadow(20.0, 180.0))];
+    let mut parent = Layer::group("parent", vec![child]);
+    parent.effects.items = vec![Effect::DropShadow(shadow(700.0, 0.0))];
+    d.layers.push(parent);
+
+    assert!(close4(px(&d, 30, 40), [0.0, 0.0, 0.0, 1.0]), "the parent samples the child shadow at x=730, beyond the canvas");
+    assert!(close4(px(&d, 50, 40), [1.0; 4]), "the translated child shadow has a bounded footprint");
+}
+
+#[test]
 fn group_effects_reach_past_children_effects() {
     // A child's outside stroke reaches further than its group's drop shadow: the group's shadow
     // follows the stroke, not the child's pixels alone (#3274).
@@ -4620,6 +4845,35 @@ fn one_colour_areas_reduce_like_composited_ones() {
                     assert_eq!(part.get(x, y), all.get(x, y), "{b:?} {w}x{h} band {band} {dmg:?} at {x},{y}");
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn one_colour_areas_sample_like_composited_ones() {
+    // #9831: a sampled read (View › Pixel Art Preview) composites one-colour tiles once per colour, as the averaged
+    // read does, and the rest only where it samples, with the same texels as compositing every row.
+    let d = sparse_doc(2000, 2100);
+    for (b, k) in [
+        (d.bounds(), 2),
+        (d.bounds(), 7),
+        (d.bounds(), 300),
+        (Rect::new(-300, -77, 2200, 2300), 5),
+        (Rect::new(13, 5, 2000, 2100), 3),
+        (Rect::new(250, 210, 251, 211), 4),
+    ] {
+        let mut full = ReducedStats::default();
+        let reference = render_sampled_with(&d, b, k, false, &mut full);
+        let mut stats = ReducedStats::default();
+        let sampled = render_sampled_with(&d, b, k, true, &mut stats);
+        assert!(stats.uniform, "{b:?} by {k}");
+        assert!(stats.composited <= full.composited, "{b:?} by {k}: {stats:?} against {full:?}");
+        if b.width() > 1000 {
+            assert!(stats.composited * 2 < full.composited, "{b:?} by {k}: {stats:?} against {full:?}");
+        }
+        assert_eq!(sampled.rect, reference.rect, "{b:?} by {k}");
+        for (i, (p, q)) in sampled.px.iter().zip(&reference.px).enumerate() {
+            assert!(p.iter().zip(q).all(|(a, b)| (a - b).abs() < 1e-6), "{b:?} by {k}, texel {i}: {p:?} vs {q:?}");
         }
     }
 }
