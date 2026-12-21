@@ -665,9 +665,16 @@ fn build_sheet(ctx: &egui::Context, doc: &photocraft_doc::Document, revision: u6
     marks.registration = l.marks.registration;
     marks.description = fields.bool("description").unwrap_or(false);
     marks.labels = fields.bool("labels").unwrap_or(false);
-    let sheet = PrintSheet::new(egui::vec2(pw as f32, ph as f32), image, picture(ctx, doc, revision, l.emulsion_down, l.negative), readout.into()).marks(marks);
+    let negative = preview_negative(l.negative, fields.text("colorHandling"));
+    let sheet = PrintSheet::new(egui::vec2(pw as f32, ph as f32), image, picture(ctx, doc, revision, l.emulsion_down, negative), readout.into()).marks(marks);
     // Negative prints the whole sheet inverted: white paper prints black.
-    Some(if l.negative { sheet.paper_color(egui::Color32::BLACK) } else { sheet })
+    Some(if negative { sheet.paper_color(egui::Color32::BLACK) } else { sheet })
+}
+
+/// Whether the preview shows the negative: Negative is ticked and the plates are not separations, which print as
+/// without it (`file.print` ignores Negative for them).
+fn preview_negative(negative: bool, color_handling: Option<&str>) -> bool {
+    negative && color_handling != Some("separations")
 }
 
 /// Serves the open Print dialog and files its answer; called once per frame by `file_ui::take`.
@@ -1017,7 +1024,33 @@ pub(crate) fn print_status(app: &mut PhotocraftApp, r: &Value) {
         let template = "Printed to {path}";
         crate::i18n::fmt(tl!(template), &[("path", r["pdf"].as_str().unwrap_or(""))])
     };
+    // What the print left undone (a native Negative inverts the image only) is told here, not only in the result.
+    if let Some(note) = r["note"].as_str().filter(|note| !note.is_empty()) {
+        app.ui.status = format!("{}. {note}", app.ui.status.trim_end_matches('.'));
+    }
     app.ui.status_error = false;
+}
+
+#[cfg(test)]
+mod negative_preview_tests {
+    /// Both bots on #26791: Separations print without Negative, so their preview must not show it either.
+    #[test]
+    fn separations_ignore_negative_in_the_preview() {
+        assert!(super::preview_negative(true, None));
+        assert!(super::preview_negative(true, Some("printerManages")));
+        assert!(!super::preview_negative(true, Some("separations")), "plates print as without Negative");
+        assert!(!super::preview_negative(false, Some("printerManages")));
+    }
+
+    /// CodeRabbit: the note a native Negative print returns reaches the status line, not only the command's result.
+    #[test]
+    fn a_print_note_reaches_the_status_line() {
+        let mut app = crate::PhotocraftApp::with_context(egui::Context::default(), photocraft_engine::Session::new(), Default::default());
+        super::print_status(&mut app, &serde_json::json!({"sent": true, "spooler": {"printer": "Office"}, "note": "Negative inverted the image only."}));
+        assert!(app.ui.status.contains("Negative inverted the image only."), "{}", app.ui.status);
+        super::print_status(&mut app, &serde_json::json!({"sent": true, "spooler": "queued"}));
+        assert!(!app.ui.status.contains("Negative"), "a print with no note shows none: {}", app.ui.status);
+    }
 }
 
 #[cfg(test)]
