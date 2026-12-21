@@ -335,7 +335,7 @@ pub(crate) mod params {
         app.framework.captured.get(key).cloned().unwrap_or(Value::Null)
     }
 
-    /// Frame forms keep their opening document. Other families retain their own targeting
+    /// Frame forms and the Paste dialog keep their opening document. Other families retain their own targeting
     /// policies: File Info, for example, can edit an inactive document.
     fn check_frame_document(app: &PhotocraftApp, key: &str) -> Result<(), Label> {
         let captured = captured(app, key);

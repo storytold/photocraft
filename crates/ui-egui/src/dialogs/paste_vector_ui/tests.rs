@@ -176,6 +176,45 @@ fn a_paste_into_a_locked_group_does_not_ask() {
     assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1, "the bitmap is pasted");
 }
 
+/// OK pastes what the dialog asked about: another app's newer SVG, or another document made active while the dialog
+/// is open, refuses the OK and pastes nothing; the dialog stays open (review on #24323).
+#[test]
+fn ok_refuses_a_changed_clipboard_or_document() {
+    use std::sync::{Arc, Mutex};
+    let svg = Arc::new(Mutex::new(SVG.to_vec()));
+    let read = svg.clone();
+    let services = crate::Services {
+        clipboard_get_svg: Some(Box::new(move || Ok(Some(read.lock().unwrap().clone())))),
+        clipboard_get_image: Some(Box::new(|| Ok(Some(bitmap())))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 20, "height": 16})).unwrap();
+    let ctx = app.ctx().clone();
+    let layers = layer_count(&app);
+
+    crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
+    let id = app.framework.dialogs.stack().top().unwrap();
+    *svg.lock().unwrap() = String::from_utf8_lossy(SVG).replace("#ff0000", "#0000ff").into_bytes();
+    assert!(crate::dialogs::confirm(&mut app, &ctx, id).is_err(), "the clipboard's SVG is not the one asked about");
+    assert!(app.framework.dialogs.is_open::<HostedParamDialog>(), "the dialog stays open");
+    assert_eq!(layer_count(&app), layers, "nothing is pasted");
+    *svg.lock().unwrap() = SVG.to_vec();
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert_eq!(layer_count(&app), layers + 1, "the same SVG pastes");
+
+    let first = app.session.active().unwrap().doc.id;
+    crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
+    let id = app.framework.dialogs.stack().top().unwrap();
+    app.run("file.new", json!({"width": 20, "height": 16})).unwrap();
+    let other = app.session.active().unwrap().doc.id;
+    let (layers_first, layers_other) = (app.session.documents().iter().find(|st| st.doc.id == first).unwrap().doc.layers.len(), layer_count(&app));
+    assert!(crate::dialogs::confirm(&mut app, &ctx, id).is_err(), "the active document is not the one asked about");
+    assert_eq!(app.session.active().unwrap().doc.id, other);
+    assert_eq!(layer_count(&app), layers_other, "nothing is pasted into the other document");
+    assert_eq!(app.session.documents().iter().find(|st| st.doc.id == first).unwrap().doc.layers.len(), layers_first);
+}
+
 /// The dialog drawn, as a user sees it after Edit › Paste of the rectangle.
 fn harness() -> (H, DialogId) {
     let mut app = setup(true);

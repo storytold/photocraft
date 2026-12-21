@@ -58,20 +58,30 @@ fn build() -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 
     }
 }
 
-/// Opens the Paste dialog.
+/// Opens the Paste dialog. It keeps the document and the clipboard SVG it asked about: OK pastes into that document
+/// (the held OK's document check, as for the frame dialogs) and only while the clipboard still holds that SVG
+/// ([`check`]), so another app's newer copy or a switch of document while it is open pastes nothing.
 pub fn open(app: &mut PhotocraftApp) -> DialogId {
-    params::open_param(app, COMMAND, DialogFields::new(), serde_json::Value::Null, build())
+    let document = app.session.active().map(|st| st.doc.id.0);
+    let captured = json!({ "frameDocument": document, "svg": app.os_svg_digest() });
+    params::open_param(app, COMMAND, DialogFields::new(), captured, build())
 }
 
-/// The held OK's check: runs the paste, so a refusal that depends on the choice (a locked group, Shape
-/// on art of several shapes, Path on clipped art) is the reason the dialog shows and keeps it open,
-/// instead of an alert after it closed. The step is recorded as `edit.paste` with `as` alone, so an action
+/// The held OK's check: refuses when the clipboard's SVG is no longer the one the dialog asked about, then runs the
+/// paste, so a refusal that depends on the choice (a locked group, Shape on art of several shapes, Path on clipped
+/// art) is the reason the dialog shows and keeps it open, instead of an alert after it closed. The step is recorded as `edit.paste` with `as` alone, so an action
 /// keeps it exportable as an action file step.
 ///
 /// The choice is remembered for the next opening only when the paste succeeded: a smart object paste that runs as a
 /// background job can still fail or be cancelled, so its choice waits for the job's end ([`on_job_event`]).
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     let mode = result.fields.text(KEY).unwrap_or(SMART).to_string();
+    // The clipboard may have changed while the dialog was open; the paste reads it again, so judge it first.
+    if let Some(offered) = params::captured(app, COMMAND).get("svg")
+        && offered.as_u64() != app.os_svg_digest()
+    {
+        return Err(Label::from(tl!("The clipboard changed. Close this dialog and choose Paste again to paste what it holds now.")));
+    }
     photocraft_engine::edit_cmds::explicit_paste_refusal(&app.session, &mode).map_err(|error| Label::from(error.to_string()))?;
     let outcome = app.run(COMMAND, json!({ KEY: mode })).map_err(Label::from)?;
     match crate::jobs_ui::pending_job(&outcome) {
