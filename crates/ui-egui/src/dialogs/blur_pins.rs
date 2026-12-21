@@ -70,6 +70,30 @@ pub(crate) fn seed_saved_space(fields: &mut DialogFields, command: &str, recorde
     }
     let space = recorded.get(PIN_SPACE).and_then(Value::as_str).unwrap_or("canvas");
     fields.set(PIN_SPACE, FieldValue::Text(space.to_owned()));
+    if let Some(index) = saved_selection(recorded) {
+        fields.set("selected", FieldValue::Int(index as i64));
+    }
+}
+
+/// The pin a saved filter's rows describe, so they edit it again on reopening: the command does not keep `selected`,
+/// but OK records the selected pin's values under the rows' keys as well. Only a pin whose every value is recorded
+/// there, and the same, counts; otherwise none is selected (as before a pin is clicked), since the rows would move
+/// their values, or the schema's defaults for missing ones, onto the pin.
+fn saved_selection(recorded: &serde_json::Map<String, Value>) -> Option<usize> {
+    let pins = recorded.get("pins")?.as_array()?;
+    pins.iter().position(|pin| {
+        pin.as_object().is_some_and(|pin| {
+            !pin.is_empty()
+                && pin.iter().all(|(key, value)| {
+                    let row = match key.as_str() {
+                        "x" => "centerX",
+                        "y" => "centerY",
+                        other => other,
+                    };
+                    matches!((recorded.get(row).and_then(Value::as_f64), value.as_f64()), (Some(a), Some(b)) if (a - b).abs() < 1e-6)
+                })
+        })
+    })
 }
 
 /// The placed content of the active Smart Object, as the engine resolves its filters' pins against it, kept for the

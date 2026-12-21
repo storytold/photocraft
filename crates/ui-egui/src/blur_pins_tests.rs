@@ -395,6 +395,33 @@ fn editing_an_old_blur_gallery_filter_keeps_it_canvas_relative() {
     }
 }
 
+/// Reopening a saved filter, the rows edit the pin they recorded (the command keeps no `selected`); a record whose rows
+/// match no pin selects none, so its rows move nothing onto a pin.
+#[test]
+fn a_reopened_filter_edits_the_pin_its_rows_recorded() {
+    let pins = json!([{"x": 0.2, "y": 0.3, "blur": 10.0}, {"x": 0.7, "y": 0.6, "blur": 25.0}]);
+    for (rows, edited) in [(json!({"centerX": 0.7, "centerY": 0.6, "blur": 25.0}), Some(1)), (json!({"centerX": 0.4, "centerY": 0.6, "blur": 25.0}), None)] {
+        let mut app = app_with(false);
+        make_object(&mut app);
+        let mut params = rows.as_object().cloned().unwrap();
+        params.insert("pins".into(), pins.clone());
+        app.run(COMMAND, serde_json::Value::Object(params)).unwrap();
+        let recorded = edit_smart(&mut app, |sm| sm.smart_filters[0].params.as_object().cloned().unwrap());
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        let target = crate::smart_filter_dialog::target(&app, layer, 0).unwrap();
+        let id = crate::filter_dialog::open_smart_edit(&mut app, COMMAND, &recorded, target).unwrap();
+        let dialog = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id).unwrap();
+        dialog.set_field("blur", FieldValue::Number(60.0));
+        let sent = crate::filter_dialog::command_params(COMMAND, dialog.fields());
+        let blurs: Vec<f64> = (0..2).map(|i| sent["pins"][i]["blur"].as_f64().unwrap()).collect();
+        let want = match edited {
+            Some(1) => vec![10.0, 60.0],
+            _ => vec![10.0, 25.0],
+        };
+        assert_eq!(blurs, want, "{rows}: the Blur row edits pin {edited:?}");
+    }
+}
+
 /// The bounds are not remembered when they could not be worked out: a linked source that is not there yet says nothing
 /// about the next pass, in which the file may be (no edit, so the document's revision is the same).
 #[test]
