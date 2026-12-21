@@ -560,13 +560,21 @@ fn resample_doc_with_noise(doc: &mut Document, cmd: &str, nw: u32, nh: u32, filt
     Ok(())
 }
 
+fn resize_noise_error(error: photocraft_algo::resize_noise::Error) -> EngineError {
+    use photocraft_algo::resize_noise::Error;
+    match error {
+        Error::Allocation(error) => error.into(),
+        Error::Cancelled => EngineError::Cancelled,
+        Error::InvalidAmount | Error::BudgetExceeded { .. } => bad("image.imageSize", error.to_string()),
+    }
+}
+
 fn resize_image_surface(source: &Surface, sx: f64, sy: f64, filter: Resample, canvas: Rect, noise: Option<(u8, usize)>) -> Result<Surface> {
     let resized = resize_surface_in_canvas(source, sx, sy, filter, canvas);
     match noise {
         Some((amount, budget)) => {
             let area = scaled_rect(source.content_bounds().union(&canvas), sx, sy);
-            photocraft_algo::resize_noise::reduce_noise(resized, area, amount, budget, &photocraft_raster::Interrupt::NONE)
-                .map_err(|error| bad("image.imageSize", error.to_string()))
+            photocraft_algo::resize_noise::reduce_noise(resized, area, amount, budget, &photocraft_raster::Interrupt::NONE).map_err(resize_noise_error)
         }
         None => Ok(resized),
     }

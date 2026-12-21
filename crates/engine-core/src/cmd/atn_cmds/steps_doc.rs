@@ -530,6 +530,17 @@ pub(super) fn image_size_from(d: &Descriptor) -> Mapped {
     if p.is_empty() {
         return Mapped::Unsupported { harmless: false };
     }
+    if let Some(noise) = d.get("Nose") {
+        // The command accepts only whole percentages. Keep an unsupported step
+        // intact instead of rounding it or silently playing it without smoothing.
+        let D::UnitFloat { unit: PCT, value } = noise else {
+            return Mapped::Unsupported { harmless: false };
+        };
+        if !(0.0..=100.0).contains(value) || value.fract() != 0.0 {
+            return Mapped::Unsupported { harmless: false };
+        }
+        p.insert("noise".into(), (*value as u8).into());
+    }
     // An omitted recorded flag preserves style sizes; native calls still default to scaling.
     let scale_styles = match d.get("scaleStyles") {
         None => false,
@@ -556,18 +567,6 @@ pub(super) fn image_size_to(_: &str, p: &Value) -> Option<Descriptor> {
     }
     // A resolution and nothing else: the one size change the descriptor cannot state on its own.
     let only_resolution = jnum(p, "resolution").is_some() && jnum(p, "width").is_none() && jnum(p, "height").is_none() && jnum(p, "percent").is_none();
-    // The descriptor mapper does not encode Reduce Noise. An Action can play on
-    // a different document, so absolute dimensions and DPI-based scaling can
-    // enlarge it even when the document open during export would shrink.
-    if jstr(p, "resample") == Some("preserveDetails")
-        && p.get("noise").and_then(Value::as_u64).is_some_and(|amount| (1..=100).contains(&amount))
-        && (jnum(p, "width").is_some()
-            || jnum(p, "height").is_some()
-            || jnum(p, "percent").is_some_and(|percent| percent > 100.0)
-            || (only_resolution && jbool(p, "keepPrintSize") == Some(true)))
-    {
-        return None;
-    }
     // Resolution only with Resample on imports as keep-print-size; a command without it cannot be told apart.
     if only_resolution && jstr(p, "resample").is_some_and(|r| r != "none") && jbool(p, "keepPrintSize") != Some(true) {
         return None;
@@ -633,6 +632,11 @@ pub(super) fn image_size_to(_: &str, p: &Value) -> Option<Descriptor> {
     let resample = jstr(p, "resample").or_else(|| (unit == PT || keep_print_size).then_some("bicubic"));
     if let Some(i) = resample.filter(|r| *r != "none") {
         d = d.with("Intr", enm("Intp", lookup_back(INTERPOLATION, i)?));
+    }
+    // The playback document determines whether the resize enlarges pixels.
+    if let Some(noise) = p.get("noise") {
+        let amount = noise.as_u64().filter(|&amount| amount <= 100)?;
+        d = d.with("Nose", pct(amount as f64));
     }
     // A recorded step without the key keeps style sizes, so only scaling needs the key: an
     // Image Size step recorded without it saves back unchanged.

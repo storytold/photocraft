@@ -443,3 +443,14 @@ fn positive_noise_resizes_stored_variations_like_displayed_pixels() {
     assert_ne!(remembered, plain.try_read_region(bounds).unwrap(), "the alternate variation also receives Reduce Noise");
     assert_eq!(remembered, surface(&session).try_read_region(bounds).unwrap());
 }
+
+#[test]
+fn noise_worker_failures_preserve_runtime_error_categories() {
+    use photocraft_algo::resize_noise::Error;
+    let allocation = photocraft_raster::AllocationError::NotEnoughMemory { bytes: 4096 };
+    assert!(matches!(resize_noise_error(Error::Allocation(allocation)), EngineError::Other(message) if message.contains("not enough memory")));
+    assert!(matches!(resize_noise_error(Error::Cancelled), EngineError::Cancelled));
+    for error in [Error::InvalidAmount, Error::BudgetExceeded { required: 2, limit: 1 }] {
+        assert!(matches!(resize_noise_error(error), EngineError::BadParams { .. }));
+    }
+}
