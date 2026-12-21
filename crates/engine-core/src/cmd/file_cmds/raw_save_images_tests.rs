@@ -220,3 +220,17 @@ fn same_location_writes_into_a_folder_whose_name_ends_in_a_backslash() {
     let report = save(json!([{"path": a}]), json!({"format": "png"})).unwrap();
     assert!(folder.join("a.png").is_file(), "the file is beside its original: {report}");
 }
+
+/// Save Images develops each raw in a scratch session of its own; a PSD it writes still follows the user's Disable
+/// Compression of PSD and PSB Files (#25917).
+#[test]
+fn a_psd_follows_disable_compression_of_psd_and_psb_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let [a] = raws(dir.path(), &["a.dng"]).try_into().unwrap();
+    let mut s = crate::session();
+    s.edit_prefs(|p| p.file_handling.disable_psd_compression = true);
+    let report = s.execute(RAW_SAVE_IMAGES, json!({"files": [{"path": a}], "options": {"format": "psd"}})).unwrap();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let file = craft_psd::PsdFile::from_bytes(&std::fs::read(dir.path().join("a.psd")).unwrap()).unwrap();
+    assert_eq!(file.image_data.compression, craft_psd::Compression::Raw, "the merged image is written raw");
+}
