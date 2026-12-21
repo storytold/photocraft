@@ -812,6 +812,7 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
 fn shared_editor(
     kind: String,
     setup: Arc<Mutex<EditorSetup>>,
+    selective_opening: Option<u64>,
 ) -> impl for<'b> Fn(&mut egui::Ui, &mut DialogValue, &mut AdjustDialogCx<'b>) -> Option<AdjustAsk> + Send + 'static {
     move |ui, value, cx| {
         let setup = {
@@ -828,7 +829,13 @@ fn shared_editor(
         if setup.tone == Some(ColorBalanceTone::Midtones) {
             announce(ui.ctx(), tl!("Color Balance reset. Midtones selected.").to_string(), Politeness::Polite);
         }
-        adjust_editors::dialog_editor(&kind, setup)(ui, &mut value.value, cx)
+        // The editor keeps its range picker in widget memory. Give each normal opening
+        // a fresh scope so it starts on Reds, but keep that scope through Alt-Reset.
+        let draw = |ui: &mut egui::Ui| adjust_editors::dialog_editor(&kind, setup)(ui, &mut value.value, cx);
+        match selective_opening {
+            Some(pass) => ui.push_id(pass, draw).inner,
+            None => draw(ui),
+        }
     }
 }
 
@@ -883,12 +890,13 @@ fn open_hosted(
     let setup = Arc::new(Mutex::new(build_setup(app, &kind, &seeded.target, seeded.mode, seeded.unresolved)));
     let gray = gray_context(app, &kind, &seeded.target);
     let dynamic = app.session.prefs().interface.dynamic_color_sliders;
+    let selective_opening = (remember_choices && kind == "selectiveColor").then(|| app.ctx().cumulative_pass_nr());
     let value = DialogValue { value: seeded.value, cx: seeded.cx };
     let mut dialog = FrameworkDialog::new(
         format!("photocraft.adjust.{kind}"),
         super::filter_dialog::title_of(spec.label),
         value,
-        shared_editor(kind.clone(), setup.clone()),
+        shared_editor(kind.clone(), setup.clone(), selective_opening),
     )
     .context(dynamic, gray)
     .json_form(json_form)
@@ -906,7 +914,7 @@ fn open_hosted(
             }
             reset
         });
-    } else if remember_choices && kind == "selectiveColor" {
+    } else if selective_opening.is_some() {
         // Only a normal opening keeps Method on Reset. The editor owns the range picker.
         dialog = dialog.reset_with(|live, opened| {
             let mut reset = opened.clone();
@@ -923,7 +931,7 @@ fn open_hosted(
     if let Some(canvas) = canvas {
         dialog = dialog.canvas(canvas);
     }
-    let preview_key = (remember_choices && kind == "selectiveColor").then(selective_preview);
+    let preview_key = selective_opening.map(|_| selective_preview());
     if let Some(key) = preview_key {
         dialog = dialog.preview(app.ctx().data(|data| data.get_temp::<bool>(key)).unwrap_or(true));
     } else if kind == "colorBalance" && smart.is_none() {

@@ -104,15 +104,21 @@ fn cancelling_before_the_next_frame_keeps_the_final_preview_choice() {
 fn open_last_and_recorded_dialogs_reset_method_to_the_engine_default() {
     for recorded in [false, true] {
         let mut h = harness();
-        if recorded {
-            super::open_with_params(h.state_mut(), COMMAND, &json!({"method": "absolute"})).unwrap();
+        let id = if recorded {
+            super::open_with_params(h.state_mut(), COMMAND, &json!({"method": "absolute"})).unwrap()
         } else {
-            super::open_last(h.state_mut(), COMMAND).unwrap();
+            let id = super::open_last(h.state_mut(), COMMAND).unwrap();
             h.run_steps(3);
             h.get_by_label("Absolute").click();
-        }
+            id
+        };
         h.run_steps(3);
         check_rows(&h, "absolute");
+        // Reset is disabled until the form differs from its opening value.
+        let AdjustValue::SelectiveColor { value } = &mut hosted_mut(h.state_mut(), id).value_mut().value else { panic!("expected Selective Color") };
+        value.ranges[0][0] = 25.0;
+        h.run_steps(3);
+        assert_eq!(open_params(h.state()).unwrap()["reds"][0], 25.0);
         press_reset(&mut h);
         check_rows(&h, "relative");
     }
