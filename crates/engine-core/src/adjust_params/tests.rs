@@ -226,8 +226,9 @@ fn bad_params_are_errors_not_panics() {
     // Out-of-range numbers clamp.
     let a = from_params("hueSaturation", &json!({"hue": 1e9, "saturation": -1e9}), None, ColorMode::Rgb).unwrap();
     assert!(matches!(a, Adjustment::HueSaturation { hue: 180.0, saturation: -100.0, .. }));
-    let a = from_params("levels", &json!({"inBlack": 250, "inWhite": 10}), None, ColorMode::Rgb).unwrap();
-    assert!(matches!(a, Adjustment::Levels { master, .. } if master.in_white > master.in_black));
+    // (Input black at or above white is a threshold instead, #25750.)
+    let a = from_params("levels", &json!({"inBlack": -50, "inWhite": 1e9}), None, ColorMode::Rgb).unwrap();
+    assert!(matches!(a, Adjustment::Levels { master, .. } if master.in_black == 0.0 && master.in_white == 1.0));
 }
 
 #[test]

@@ -206,10 +206,17 @@ fn sample_color_at_zoom(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize,
 /// What the Eyedropper picks at document point `at`: the targeted raster mask's value when the mask
 /// source applies, else the colour (grey unless the paint target is pixels).
 pub fn pick(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<[f32; 3]> {
+    let eyedropper = app.ui.tool == Tool::Eyedropper;
+    pick_for(app, at, size, source, eyedropper)
+}
+
+/// [`pick`] for a pick that is the Eyedropper's (`eyedropper`) whatever tool is selected, as Fill's pick is.
+/// Only the Eyedropper's pick reads a targeted mask.
+pub fn pick_for(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource, eyedropper: bool) -> Option<[f32; 3]> {
     if let Some(target) = inactive_source(app) {
         return scoped_pick(app, target, at, size, source).map(|(rgb, _)| rgb);
     }
-    if let Some((surface, canvas)) = eyedropper_mask_source(app, source) {
+    if let Some((surface, canvas)) = eyedropper.then(|| targeted_mask_source(app, source)).flatten() {
         return sample_gray_plane(surface, canvas, at, size.pixels());
     }
     sample_color(app, at, size, source)
@@ -272,7 +279,7 @@ pub(crate) fn composite_color_in_view(app: &mut PhotocraftApp, key: crate::state
     sample_color_at_zoom(app, [x, y], size, SampleSource::All, zoom)
 }
 
-/// The Color Picker's Multichannel spot sample: an encoded working Gray tone and its sRGB preview.
+/// The Color Picker's Multichannel spot or alpha channel sample: an encoded working Gray tone and its sRGB preview.
 pub(crate) fn multichannel_ink_gray(app: &PhotocraftApp, at: [f64; 2], size: SampleSize) -> Option<(f32, [f32; 3])> {
     use craft::cms::{Builtin, TransformOptions, cached};
     use photocraft_doc::ColorMode;
@@ -287,12 +294,13 @@ pub(crate) fn multichannel_ink_gray(app: &PhotocraftApp, at: [f64; 2], size: Sam
     }
     let ink = match state.channel_view.target {
         ChannelTarget::Composite => doc.channels.iter().find(|ch| ch.spot.is_some()),
-        ChannelTarget::Alpha(index) => doc.channels.get(index).filter(|ch| ch.spot.is_some()),
+        ChannelTarget::Alpha(index) => doc.channels.get(index),
         _ => None,
     }?;
     let rect = sample_rect_at(at[0], at[1], size.pixels(), Some(f64::from(app.current_zoom())), doc.bounds())?;
-    // Spot channels store ink density, with white document tone at zero ink.
-    let gray = (1.0 - mean_plane(&ink.surface, rect)?).clamp(0.0, 1.0);
+    // Spot channels store ink density, with white document tone at zero ink; an alpha channel stores its tone directly.
+    let plane = mean_plane(&ink.surface, rect)?;
+    let gray = if ink.spot.is_some() { 1.0 - plane } else { plane }.clamp(0.0, 1.0);
     let profile = app.session.color().working(ColorMode::Grayscale);
     let transform = cached(&profile, Builtin::Srgb.profile(), TransformOptions::default()).ok()?;
     let mut rgb = [0.0; 3];
@@ -302,9 +310,18 @@ pub(crate) fn multichannel_ink_gray(app: &PhotocraftApp, at: [f64; 2], size: Sam
 
 /// Only the Eyedropper's Current Layer and Current & Below modes pick the targeted raster mask.
 fn eyedropper_mask_source(app: &PhotocraftApp, source: SampleSource) -> Option<(&photocraft_raster::Surface, photocraft_geom::Rect)> {
+    if app.ui.tool != Tool::Eyedropper {
+        return None;
+    }
+    targeted_mask_source(app, source)
+}
+
+/// The targeted raster mask a Current Layer or Current & Below pick reads, whatever tool is selected (Fill's
+/// Eyedropper pick, #14654); [`eyedropper_mask_source`] adds the selected-tool check.
+fn targeted_mask_source(app: &PhotocraftApp, source: SampleSource) -> Option<(&photocraft_raster::Surface, photocraft_geom::Rect)> {
     use photocraft_engine::{channel_cmds::ChannelTarget, mask_view_cmds};
 
-    if app.ui.tool != Tool::Eyedropper || app.ui.vector_mask_target || !matches!(source, SampleSource::Current | SampleSource::CurrentAndBelow) {
+    if app.ui.vector_mask_target || !matches!(source, SampleSource::Current | SampleSource::CurrentAndBelow) {
         return None;
     }
     let st = app.session.active()?;

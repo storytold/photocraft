@@ -127,7 +127,9 @@ fn dragging_a_masked_adjustment_redraws_the_layers_its_mask_slides_over() {
         app.session.execute("select.rect", json!({"x": 8, "y": 8, "width": 8, "height": 8})).unwrap();
         app.session.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
         app.session.execute("select.rect", json!({"x": 24, "y": 0, "width": 32, "height": 64})).unwrap();
-        app.session.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+        // Invert is refused in RGB 32-bit, so there a Threshold (red turns black) takes its place.
+        let kind = if depth == 32 { "threshold" } else { "invert" };
+        app.session.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
         app.ui.tool = Tool::Move;
         app.ui.tool_options.move_auto_select = false;
         app.ui.extras.snap = false;
@@ -418,9 +420,18 @@ fn a_large_solid_layer_follows_the_pointer() {
     app.session.execute("file.new", json!({"width": 12000, "height": 12000, "depth": 16})).unwrap();
     app.sync_views();
     app.session.execute("layer.new.layer", json!({})).unwrap();
-    app.session.execute("select.all", json!({})).unwrap();
-    app.session.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-    app.session.execute("select.deselect", json!({})).unwrap();
+    // Seed the shared solid tiles before exercising the real drag.
+    app.session
+        .edit("paint", |doc, active| {
+            let bounds = doc.bounds();
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surface.fill_rect(bounds, &[1.0, 0.0, 0.0, 1.0]);
+            let first = surface.tile(photocraft_geom::TileCoord::new(0, 0)).unwrap();
+            let second = surface.tile(photocraft_geom::TileCoord::new(1, 0)).unwrap();
+            assert!(std::sync::Arc::ptr_eq(first, second), "interior tiles share their pixels");
+            Ok(())
+        })
+        .unwrap();
     app.ui.tool = Tool::Move;
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
@@ -486,6 +497,8 @@ fn selected_pixels(depth: u32) -> (Box<PhotocraftApp>, photocraft_doc::LayerId) 
     app.ui.tool_options.move_auto_select = true;
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
+    // The selection's contextual task bar (#16752) hangs under the selection and would take the presses below.
+    app.ui.panels.context_task_bar = false;
     let id = app.session.active().unwrap().active_layer.unwrap();
     (app, id)
 }
@@ -651,6 +664,26 @@ fn two_boards() -> (Box<PhotocraftApp>, photocraft_doc::LayerId, photocraft_doc:
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
     (app, red, a, b)
+}
+
+#[test]
+fn auto_select_click_between_artboards_clears_the_layer_but_a_drag_still_selects() {
+    let (mut app, red, _, _) = two_boards();
+    let gap = [110.0, 40.0];
+    let steps = app.session.active().unwrap().history.past_len();
+    drag(&mut app, gap, gap, egui::Modifiers::NONE);
+    assert_eq!(app.session.active().unwrap().selected_layers(), vec![red], "Auto-Select off");
+    app.ui.tool_options.move_auto_select = true;
+    drag(&mut app, gap, gap, egui::Modifiers::SHIFT);
+    assert_eq!(app.session.active().unwrap().selected_layers(), vec![red], "Shift keeps the selection");
+    drag(&mut app, gap, gap, egui::Modifiers::NONE);
+    let st = app.session.active().unwrap();
+    assert!(st.selected_layers().is_empty() && st.active_layer.is_none());
+    assert_eq!(app.ui.tool, Tool::Move);
+    assert_eq!(st.history.past_len(), steps);
+
+    drag(&mut app, gap, [15.0, 15.0], egui::Modifiers::NONE);
+    assert_eq!(app.session.active().unwrap().selected_layers(), vec![red], "the marquee picks the square");
 }
 
 /// #10218: a layer dragged with the Move tool from one artboard onto another joins that board

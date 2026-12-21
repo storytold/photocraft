@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use egui::accesskit::Role;
-use egui::{Modifiers, vec2};
+use egui::{Modifiers, Rect, Shape, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 use crate::app::framework::BuildApp as _;
 
-type H = Harness<'static, Box<PhotocraftApp>>;
+pub(super) type H = Harness<'static, Box<PhotocraftApp>>;
 
 const CATEGORIES: [(&str, &str); 12] = [
     ("basic", "Basic"),
@@ -85,7 +85,7 @@ fn extra_camera_exif() -> Vec<u8> {
     bytes
 }
 
-fn harness(size: egui::Vec2, camera: bool) -> H {
+pub(super) fn harness(size: egui::Vec2, camera: bool) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 48, "name": "first.psd"})).unwrap();
     if camera {
@@ -119,7 +119,7 @@ fn harness(size: egui::Vec2, camera: bool) -> H {
     h
 }
 
-fn call(h: &mut H, method: &str, params: Value) -> Value {
+pub(super) fn call(h: &mut H, method: &str, params: Value) -> Value {
     let ctx = h.ctx.clone();
     let (request, _rx) = crate::control::ControlRequest::new(method, params);
     match crate::control::handle(h.state_mut(), &ctx, &request) {
@@ -128,7 +128,7 @@ fn call(h: &mut H, method: &str, params: Value) -> Value {
     }
 }
 
-fn dialog(h: &mut H) -> Value {
+pub(super) fn dialog(h: &mut H) -> Value {
     let inspection = call(h, "ui.inspect", json!({}));
     let dialogs = inspection["result"]["dialogs"].as_array().unwrap();
     let matching: Vec<_> = dialogs.iter().filter(|dialog| dialog["key"] == "file.fileInfo").cloned().collect();
@@ -136,14 +136,14 @@ fn dialog(h: &mut H) -> Value {
     matching[0].clone()
 }
 
-fn open(h: &mut H) {
+pub(super) fn open(h: &mut H) {
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "file.fileInfo", json!({})).unwrap();
     h.run_steps(5);
     assert_eq!(dialog(h)["key"], "file.fileInfo");
 }
 
-fn set(h: &mut H, field: &str, value: Value) {
+pub(super) fn set(h: &mut H, field: &str, value: Value) {
     let reply = call(h, "ui.dialog.set", json!({"dialog": "top", "field": field, "value": value}));
     assert_eq!(reply["ok"], true, "{reply}");
     h.run_steps(3);
@@ -165,7 +165,7 @@ fn camera_value_node(node: &egui_kittest::kittest::AccessKitNode<'_>, label: &st
         && node.parent().is_some_and(|part| matches!(part.role(), Role::GenericContainer | Role::Group) && part.children().any(value_input))
 }
 
-fn camera_value(h: &H, label: &str) -> String {
+pub(super) fn camera_value(h: &H, label: &str) -> String {
     h.get_by(|node| camera_value_node(node, label)).accesskit_node().value().unwrap().to_owned()
 }
 
@@ -182,6 +182,23 @@ fn first_line_in_view(h: &H, label: &str) -> Option<usize> {
     let top = f64::from(value.rect().top());
     let input = value.accesskit_node().parent()?.children().find_map(input)?;
     input.children().position(|run| run.bounding_box().is_some_and(|line| line.y1 > top + 0.5))
+}
+
+/// The bounds of the History galley if some of it is painted inside the scroll viewport.
+fn painted_history_bounds(h: &H, history: &str) -> Rect {
+    fn find(shape: &Shape, clip: Rect, history: &str) -> Option<Rect> {
+        match shape {
+            Shape::Text(text) if text.galley.text() == history => {
+                let bounds = text.visual_bounding_rect();
+                bounds.intersect(clip).is_positive().then_some(bounds)
+            }
+            Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, clip, history)),
+            Shape::PaintChunk(shapes) => shapes.iter().find_map(|part| find(&part.shape, clip.intersect(part.clip_rect), history)),
+            _ => None,
+        }
+    }
+
+    h.output().shapes.iter().find_map(|part| find(&part.shape, part.clip_rect, history)).expect("the History viewport paints part of the selectable value")
 }
 
 #[test]
@@ -216,6 +233,7 @@ fn file_info_history_shows_selectable_text_and_keeps_it_through_ok() {
             let text = h.get_by(|node| camera_value_node(node, "History")).rect();
             let footer = h.get_by_role_and_label(Role::Button, "OK").rect();
             let top_line = first_line_in_view(&h, "History").expect("the History text has lines");
+            let painted_before = painted_history_bounds(&h, &history);
             h.hover_at(text.left_top() + vec2(10.0, 10.0));
             for _ in 0..4 {
                 h.event(egui::Event::MouseWheel {
@@ -229,6 +247,8 @@ fn file_info_history_shows_selectable_text_and_keeps_it_through_ok() {
             }
             let scrolled_to = first_line_in_view(&h, "History").expect("the History text has lines");
             assert!(scrolled_to > top_line, "the History field really scrolled: line {top_line} -> {scrolled_to}");
+            let painted_after = painted_history_bounds(&h, &history);
+            assert!(painted_after.top() < painted_before.top(), "the wheel moves the painted History: {painted_before:?} to {painted_after:?}");
             assert_eq!(h.get_by_role_and_label(Role::Button, "OK").rect(), footer);
         }
         let rejected = call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "history", "value": "replacement"}));

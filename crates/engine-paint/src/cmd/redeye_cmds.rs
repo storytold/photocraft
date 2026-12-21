@@ -183,7 +183,8 @@ fn count_changed(orig: &[[f32; 4]], px: &[[f32; 4]]) -> u32 {
 }
 
 fn apply_click(surf: &mut Surface, sel: Option<&Surface>, lock: bool, click: (i32, i32), pupil: f32, darken: f32, clip: Rect) -> Result<(Rect, u32)> {
-    let area = read_rect(click.0, click.1, redeye::SEARCH_RADIUS)?.intersect(&clip);
+    let radius = redeye::search_radius(clip.width(), clip.height());
+    let area = read_rect(click.0, click.1, radius.max(redeye::SEARCH_RADIUS))?.intersect(&clip);
     if area.is_empty() {
         return Ok((Rect::EMPTY, 0));
     }
@@ -191,7 +192,7 @@ fn apply_click(surf: &mut Surface, sel: Option<&Surface>, lock: bool, click: (i3
     let h = area.height() as usize;
     let mut px = rgba_region(surf, area);
     let orig = px.clone();
-    let n = redeye::apply(&mut px, w, h, click, (area.x0, area.y0), pupil, darken);
+    let n = redeye::apply_in_window(&mut px, (w, h), click, (area.x0, area.y0), radius, pupil, darken);
     if n == 0 {
         return Ok((area, 0));
     }

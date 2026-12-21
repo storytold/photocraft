@@ -9,7 +9,7 @@ use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 
 use super::tests::{app, harness, labels, open_here, right_click};
-use super::{NO_SELECTION_MENU, SELECTION_MENU, rows};
+use super::{MEASURED_SELECTION_MENU, NO_SELECTION_MENU, rows};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -118,7 +118,8 @@ fn the_other_selection_tools_keep_their_menus() {
         // The Magic Wand has its own menus (#11783, wand_menu_tests).
     ];
     for tool in tools {
-        for (selection, menu) in [(true, SELECTION_MENU), (false, NO_SELECTION_MENU)] {
+        // #19566 (later) gives these tools the measured selection table (canvas_selection_menu_order_tests).
+        for (selection, menu) in [(true, MEASURED_SELECTION_MENU), (false, NO_SELECTION_MENU)] {
             let mut app = app();
             if selection {
                 app.run("select.all", json!({})).unwrap();
