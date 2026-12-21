@@ -148,7 +148,7 @@ pub(crate) fn bicubic(t: f64) -> [f64; 4] {
 /// The result has the same format as `src`, with alpha added if `src` had none; pixels outside
 /// the warped quad are transparent.
 pub fn warp_surface(src: &Surface, src_rect: Rect, h: &Homography, interp: Interp) -> Result<Surface, photocraft_raster::AllocationError> {
-    warp(src, src_rect, h, interp, None, &Interrupt::NONE, None, None)
+    warp(src, src_rect, h, interp, None, &Interrupt::NONE, WarpMode::Transform { canvas: None })
 }
 
 /// [`warp_surface`] for content whose canvas is `canvas` (a smart object's source): a bicubic
@@ -161,7 +161,7 @@ pub fn warp_surface_in_canvas(
     interp: Interp,
     canvas: Rect,
 ) -> Result<Surface, photocraft_raster::AllocationError> {
-    warp(src, src_rect, h, interp, None, &Interrupt::NONE, None, Some(canvas))
+    warp(src, src_rect, h, interp, None, &Interrupt::NONE, WarpMode::Transform { canvas: Some(canvas) })
 }
 
 /// [`warp_surface_in_canvas`] keeping only the destination pixels inside `clip`.
@@ -173,7 +173,7 @@ pub fn warp_surface_in_canvas_clipped(
     canvas: Rect,
     clip: Rect,
 ) -> Result<Surface, photocraft_raster::AllocationError> {
-    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, None, Some(canvas))
+    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, WarpMode::Transform { canvas: Some(canvas) })
 }
 
 /// [`warp_surface_in_canvas`] reporting progress per destination tile; `Ok(None)` once `ctl` is
@@ -186,7 +186,7 @@ pub fn warp_surface_in_canvas_with(
     canvas: Rect,
     ctl: &Interrupt,
 ) -> Result<Option<Surface>, photocraft_raster::AllocationError> {
-    let out = warp(src, src_rect, h, interp, None, ctl, None, Some(canvas))?;
+    let out = warp(src, src_rect, h, interp, None, ctl, WarpMode::Transform { canvas: Some(canvas) })?;
     Ok((!ctl.cancelled()).then_some(out))
 }
 
@@ -198,7 +198,7 @@ pub fn warp_surface_with(
     interp: Interp,
     ctl: &Interrupt,
 ) -> Result<Option<Surface>, photocraft_raster::AllocationError> {
-    let out = warp(src, src_rect, h, interp, None, ctl, None, None)?;
+    let out = warp(src, src_rect, h, interp, None, ctl, WarpMode::Transform { canvas: None })?;
     Ok((!ctl.cancelled()).then_some(out))
 }
 
@@ -206,7 +206,7 @@ pub fn warp_surface_with(
 /// `clip` even when part of the source lies at or beyond the map's horizon (a Perspective Crop of a
 /// layer that reaches far past the crop quad), which would make the full warped extent unbounded.
 pub fn warp_surface_clipped(src: &Surface, src_rect: Rect, h: &Homography, interp: Interp, clip: Rect) -> Result<Surface, photocraft_raster::AllocationError> {
-    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, None, None)
+    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, WarpMode::Transform { canvas: None })
 }
 
 /// Perspective Crop's clipped warp. Bilinear reductions average the source pixels covered by each
@@ -218,7 +218,7 @@ pub fn warp_surface_clipped_for_crop(
     interp: Interp,
     clip: Rect,
 ) -> Result<Surface, photocraft_raster::AllocationError> {
-    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, Some(Resample::Bilinear), None)
+    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, WarpMode::Crop { method: Resample::Bilinear, canvas: None })
 }
 
 /// Crop-only Image Size methods. Existing direct samplers (including crop Bilinear reduction)
@@ -268,7 +268,7 @@ fn crop_method_warp(
             _ => method,
         }
     };
-    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, Some(method), canvas)
+    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, WarpMode::Crop { method, canvas })
 }
 
 /// Crop warp retaining the legacy canvas-edge Bicubic pre-reduction.
@@ -280,7 +280,7 @@ pub fn warp_surface_clipped_for_crop_in_canvas(
     clip: Rect,
     canvas: Rect,
 ) -> Result<Surface, photocraft_raster::AllocationError> {
-    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, Some(Resample::Bilinear), Some(canvas))
+    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, WarpMode::Crop { method: Resample::Bilinear, canvas: Some(canvas) })
 }
 
 /// Is `q` (TL, TR, BR, BL) a usable Perspective Crop quad: finite, strictly convex with every
@@ -661,6 +661,18 @@ fn sample_crop_bilinear(plan: CropBilinearPlan, at: &impl Fn(i32, i32, usize) ->
     Ok(())
 }
 
+/// Which entry point [`warp`] serves.
+#[derive(Clone, Copy)]
+enum WarpMode {
+    /// Free Transform and the other ordinary warps: Bilinear samples directly and the Bicubic
+    /// pre-reduction fades into transparency outside the layer. With the content's `canvas`
+    /// (a smart object's source), the pre-reduction repeats the canvas edge instead (#16932).
+    Transform { canvas: Option<Rect> },
+    /// Perspective Crop with its Image Size `method`. With the document's `canvas`, the Bicubic
+    /// pre-reduction repeats the canvas edge (#18072).
+    Crop { method: Resample, canvas: Option<Rect> },
+}
+
 /// Price a crop Keys footprint before visiting source pixels. The caller shares this
 /// source-visit budget across its destination tile, including deeply reduced sparse inputs.
 fn sample_crop_keys(
@@ -803,7 +815,6 @@ fn crop_keys_overlap(keys: CropKeys, position: [f64; 2], scale: [f64; 2], conten
 }
 
 /// A cancelled `ctl` skips the remaining tiles; the caller discards the result.
-#[allow(clippy::too_many_arguments)] // one argument per warp mode; every entry point passes its own
 fn warp(
     src: &Surface,
     src_rect: Rect,
@@ -811,9 +822,12 @@ fn warp(
     interp: Interp,
     clip: Option<Rect>,
     ctl: &Interrupt,
-    crop_method: Option<Resample>,
-    canvas: Option<Rect>,
+    mode: WarpMode,
 ) -> Result<Surface, photocraft_raster::AllocationError> {
+    let (crop_method, canvas) = match mode {
+        WarpMode::Transform { canvas } => (None, canvas),
+        WarpMode::Crop { method, canvas } => (Some(method), canvas),
+    };
     let crop_bilinear = crop_method == Some(Resample::Bilinear) && interp == Interp::Bilinear;
     let sx = (h.0[0] / h.0[8]).abs();
     let sy = (h.0[4] / h.0[8]).abs();

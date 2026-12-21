@@ -57,12 +57,38 @@ fn blend_modes(behind_enabled: bool, on_mask: bool, indexed: bool, document: &'s
         .into_iter()
         .map(|entry| match entry.value().copied() {
             Some(None) => entry.enabled(behind_enabled && !indexed),
-            Some(Some(mode)) if indexed => entry.enabled(matches!(mode, BlendMode::Normal | BlendMode::Dissolve)),
-            Some(Some(mode)) if (on_mask && COLOUR_MODES.contains(&mode)) || document.contains(&mode) => entry.enabled(false),
+            Some(Some(mode)) if indexed => entry.enabled(!greyed(mode, on_mask, indexed, document)),
+            Some(Some(mode)) if greyed(mode, on_mask, indexed, document) => entry.enabled(false),
             _ => entry,
         })
         .collect()
     })
+}
+
+/// Whether the Mode list greys `mode`: in Indexed Color all but Threshold (Normal) and Dissolve, else the colour modes on
+/// a layer mask and the `document` modes.
+fn greyed(mode: BlendMode, on_mask: bool, indexed: bool, document: &[BlendMode]) -> bool {
+    if indexed {
+        return !matches!(mode, BlendMode::Normal | BlendMode::Dissolve);
+    }
+    (on_mask && COLOUR_MODES.contains(&mode)) || document.contains(&mode)
+}
+
+/// Whether the Mode list greys `mode` for the document and the target: the current one, or the one a request leaves
+/// that also sets the Layers panel's mask target to `mask_target`, or targets the smart object's filter mask
+/// (`filter_mask`), which takes the target off a layer mask. `ui.set` refuses it, as the list does (#26504).
+pub(crate) fn mode_greyed(app: &PhotocraftApp, mode: BlendMode, mask_target: Option<bool>, filter_mask: bool, layer: Option<photocraft_doc::LayerId>) -> bool {
+    let target = if filter_mask {
+        serde_json::json!("filterMask")
+    } else {
+        mask_target.map_or_else(|| crate::canvas::paint_target(app), |m| crate::canvas::paint_target_with_mask_target(app, m, layer))
+    };
+    greyed(
+        mode,
+        target.as_str() == Some("mask"),
+        app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed),
+        document_greyed(app),
+    )
 }
 
 /// Whether Behind can paint here: it paints under a layer's pixels, so it is greyed on a mask, channel, Quick Mask,
@@ -183,11 +209,11 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             let mut blank = false;
             labelled(ui, tl!("Opacity"), |ui| {
                 let reader = Env::of(ui).units().reader(None);
-                // The codec displays existing fractional values; the field rounds typed commits.
+                // Keep the typed number available to the range report before rounding it.
                 let codec = NumberCodec::new(reader, 3).filtered_decimal();
-                let shown = NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity))))
-                    .range(1.0..=100.0)
-                    .commit_decimals(0)
+                let field = NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity)))).range(1.0..=100.0);
+                let field = if classic { field.whole_only(true) } else { field.commit_decimals(0) };
+                let shown = field
                     .unit("%")
                     // Only the label scrubs; a drag on the field selects its text (#16814).
                     .label_scrub_only()
@@ -216,13 +242,20 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                         app.ui.tool_options.fill_opacity = *before as f32;
                     }
                 }
-                // A value typed out of range is clamped, and the reference says so (#18640).
-                out_of_range = shown.out_of_range.clone();
+                // Classic rounds first. A fraction that rounds into the range needs no alert.
+                // The whole-only field reports fractions as well as values outside the range.
+                out_of_range = shown.out_of_range.clone().filter(|alert| !classic || !(1.0..=100.0).contains(&alert.typed.round()));
+                if classic && (out_of_range.is_some() || blank) {
+                    // The alert takes the keyboard. Do not return it to the opacity field on close.
+                    ui.memory_mut(|memory| memory.surrender_focus(shown.edit.response.id));
+                }
             });
-            if let Some(out_of_range) = out_of_range {
+            if classic && (out_of_range.is_some() || blank) {
+                // The Classic field uses the same message for an empty or out-of-range commit.
+                crate::dialogs::alerts::alert(app, tl!("An integer between 1% and 100% is required. Closest value inserted."));
+            } else if let Some(out_of_range) = out_of_range {
                 crate::tools::option_cells::range_alert(app, ui, &out_of_range);
             } else if blank {
-                // The reference reports the range for an empty field too (#18640).
                 crate::tools::option_cells::blank_range_alert(app, ui, 1.0..=100.0, "%");
             }
         }

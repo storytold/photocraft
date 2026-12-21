@@ -734,6 +734,7 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
     let mods = pointer::mods(ui.ctx());
     let [first, second] = match app.ui.tool {
         _ if !has_document => [None, None],
+        crate::state::Tool::Move if app.ui.transform.is_none() && mods.is_none() => temporary_move_hint(mods),
         crate::state::Tool::Brush if pointer::mods(ui.ctx()).is_none() => {
             let hint = if cfg!(target_os = "macos") {
                 tl!("Drag to paint with the foreground color. Shift, Option and Command change the brush options.")
@@ -741,6 +742,14 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
                 tl!("Drag to paint with the foreground color. Shift, Alt and Ctrl change the brush options.")
             };
             [Some(hint), None]
+        }
+        crate::state::Tool::SelectionBrush => {
+            let options = if cfg!(target_os = "macos") {
+                tl!("Shift, Option and Command change the selection options.")
+            } else {
+                tl!("Shift, Alt and Ctrl change the selection options.")
+            };
+            [Some(tl!("Click and drag to mark an area with the Selection Brush.")), Some(options)]
         }
         crate::state::Tool::Gradient => crate::gradient_ui::tool::info_hint(pointer::mods(ui.ctx())),
         crate::state::Tool::RotateView if hover_pixel(app).is_some() => {
@@ -822,8 +831,16 @@ mod info_rotate_view_hint_tests;
 mod info_tool_hint_tests;
 
 #[cfg(test)]
+#[path = "info_move_tool_hint_tests.rs"]
+mod info_move_tool_hint_tests;
+
+#[cfg(test)]
 #[path = "../info_brush_tool_hint_tests.rs"]
 mod info_brush_tool_hint_tests;
+
+#[cfg(test)]
+#[path = "../info_selection_brush_hint_tests.rs"]
+mod info_selection_brush_hint_tests;
 
 #[cfg(test)]
 #[path = "../info_panel_polygonal_lasso_hint_tests.rs"]

@@ -368,7 +368,7 @@ fn scrolling_away_survives_a_change_that_adds_no_state() {
 fn a_new_state_at_the_history_limit_still_scrolls_into_view() {
     let mut app = app();
     let st = app.session.active_mut().unwrap();
-    st.history.max_states = st.history.past_len();
+    st.history.max_states = st.history.entries().len();
     let past = app.session.active().unwrap().history.past_len();
     run_filed(&mut app, "layer.new.layer", json!({}));
     assert_eq!(app.session.active().unwrap().history.past_len(), past, "the oldest state was dropped");
@@ -398,11 +398,46 @@ fn a_new_state_at_the_history_limit_deselects_the_snapshot() {
     // At the limit, selecting the snapshot again by command adds a state with the same name and
     // drops the oldest: only the newest state tells the two apart.
     let st = app.session.active_mut().unwrap();
-    st.history.max_states = st.history.past_len();
+    st.history.max_states = st.history.entries().len();
     let past = st.history.past_len();
     app.run("history.selectSnapshot", json!({"snapshot": id})).unwrap();
     assert_eq!(app.session.active().unwrap().history.past_len(), past, "the oldest state was dropped");
     assert_eq!(selected_snapshot(&app), None, "a new state deselects the snapshot");
+}
+
+/// At History States = 1 (`past_len == 0`), repeated same-named edits still change `current_id`
+/// so History reveals the new current state, and same-named steps (or re-selecting a snapshot)
+/// still clear the previous snapshot selection.
+#[test]
+fn at_limit_one_same_named_step_reveals_and_deselects_snapshot() {
+    let mut app = app();
+    app.session.active_mut().unwrap().history.max_states = 1;
+    run_filed(&mut app, "layer.new.layer", json!({}));
+    assert_eq!(app.session.active().unwrap().history.past_len(), 0);
+    let _ = history::take(&mut app);
+
+    // Repeated same-named edit at limit 1 still triggers a history reveal.
+    run_filed(&mut app, "layer.new.layer", json!({}));
+    assert_eq!(app.session.active().unwrap().history.past_len(), 0);
+    assert_eq!(history::take(&mut app), Some(current_key(&app)), "same-named edit at limit 1 scrolls into view");
+
+    // Snapshot selection at limit 1 is cleared both by a same-named edit and by re-running
+    // `history.selectSnapshot` for the same snapshot.
+    app.run("history.newSnapshot", json!({"name": "New Layer"})).unwrap();
+    let id = app.session.active().unwrap().snapshots().last().unwrap().id;
+    app.run("history.selectSnapshot", json!({"snapshot": id})).unwrap();
+    select_snapshot(&mut app, id);
+    assert_eq!(selected_snapshot(&app), Some(id));
+
+    app.run("layer.new.layer", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().history.past_len(), 0);
+    assert_eq!(selected_snapshot(&app), None, "same-named edit at limit 1 clears snapshot selection");
+
+    app.run("history.selectSnapshot", json!({"snapshot": id})).unwrap();
+    select_snapshot(&mut app, id);
+    assert_eq!(selected_snapshot(&app), Some(id));
+    app.run("history.selectSnapshot", json!({"snapshot": id})).unwrap();
+    assert_eq!(selected_snapshot(&app), None, "re-selecting snapshot by command at limit 1 clears prior selection");
 }
 
 /// ⌥-click on the camera opens New Snapshot (#2966): the name and From; OK takes the snapshot. No snapshot is

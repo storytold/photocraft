@@ -1,5 +1,5 @@
 use super::bevel::{BevelPaint, TextureCtx, bevel_geom, bevel_maps, satin_map};
-use super::distance::{INSIDE_EPS, Metric, local_coverage, stroke_dist_outside, stroke_inside_distance, stroke_outside_exact};
+use super::distance::{INSIDE_EPS, Metric, dist_outside_by, local_coverage, stroke_inside_distance, stroke_outside_exact};
 use super::paint::{
     dissolves_in, glow_map, paint_burst, paint_color, paint_fx, paint_glow, paint_gradient, paint_gradient_overlay, paint_pattern, rgb, shadow_map,
     shape_burst_t,
@@ -178,13 +178,11 @@ pub(crate) fn build_maps_prepared(
     let has_stroke = items.iter().any(|e| matches!(e, Effect::Stroke(_)));
     let vector_shape = matches!(layer.content, photocraft_doc::LayerContent::Shape(_));
     // A stroke's outer edge keeps the 5 × 5 chamfer while its outside width is under
-    // `STROKE_CHAMFER_MAX` — Photoshop matches the chamfer's corner values at small offsets — and
-    // uses the exact Euclidean transform at or above it, where the chamfer's octagon facets a wide
-    // stroke (#3646). Either way, pixels near partly covered seeds are measured to the edge the
-    // coverage places, in exact length (`stroke_dist_outside`, `stroke_inside_distance`); the
-    // chamfer's steps only carry the distance elsewhere. Each outer field is built only when a
-    // stroke of that width is present; the compositor picks per stroke, so one layer may hold both
-    // a narrow and a wide stroke.
+    // `STROKE_CHAMFER_MAX` — Photoshop matches the chamfer's sub-pixel edge seeding at small
+    // offsets — and uses the exact Euclidean transform at or above it, where the chamfer's octagon
+    // facets a wide stroke (#3646). Inside stroke distances always keep the chamfer. Each outer
+    // field is built only when a stroke of that width is present; the compositor picks per stroke,
+    // so one layer may hold both a narrow and a wide stroke.
     let out_widths: Vec<f32> =
         items.iter().filter_map(|e| if let Effect::Stroke(st) = e { Some(stroke_widths(st).1) } else { None }).filter(|w| *w > 0.0).collect();
     let chamfer_out = out_widths.iter().any(|&w| !stroke_outside_exact(w));
@@ -192,8 +190,8 @@ pub(crate) fn build_maps_prepared(
     let (din, dout, dout_exact) = if has_stroke {
         (
             Some(stroke_inside_distance(&shape, matches!(layer.content, photocraft_doc::LayerContent::Raster(_)))),
-            chamfer_out.then(|| stroke_dist_outside(&shape, Metric::Chamfer)),
-            exact_out.then(|| stroke_dist_outside(&shape, Metric::Euclidean)),
+            chamfer_out.then(|| dist_outside_by(&shape, Metric::Chamfer)),
+            exact_out.then(|| dist_outside_by(&shape, Metric::Euclidean)),
         )
     } else {
         (None, None, None)
@@ -204,8 +202,8 @@ pub(crate) fn build_maps_prepared(
     let (vdout, vdout_exact, vcov) = if !out_widths.is_empty() && vector_shape && !outline {
         let lc = local_coverage(&shape);
         (
-            chamfer_out.then(|| stroke_dist_outside(&lc, Metric::Chamfer)),
-            exact_out.then(|| stroke_dist_outside(&lc, Metric::Euclidean)),
+            chamfer_out.then(|| dist_outside_by(&lc, Metric::Chamfer)),
+            exact_out.then(|| dist_outside_by(&lc, Metric::Euclidean)),
             estimates_edge(layer).then_some(lc.v),
         )
     } else {
@@ -306,7 +304,7 @@ fn stroke_band(shape: &Map, st: &photocraft_doc::StrokeFx) -> Map {
     let (in_w, out_w) = stroke_widths(st);
     let din = (in_w > 0.0).then(|| stroke_inside_distance(shape, false));
     let metric = if stroke_outside_exact(out_w) { Metric::Euclidean } else { Metric::Chamfer };
-    let dout = (out_w > 0.0).then(|| stroke_dist_outside(shape, metric));
+    let dout = (out_w > 0.0).then(|| dist_outside_by(shape, metric));
     let mut band = Map::new(shape.w, shape.h, 0.0);
     for (i, (b, a)) in band.v.iter_mut().zip(&shape.v).enumerate() {
         *b = if *a > INSIDE_EPS {
@@ -427,8 +425,15 @@ pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
     if premerge {
         // In the special eight, Fill joins the blend (`layer_pixels_with` left it out); elsewhere it is coverage.
         let fill = if fill_in_blend(layer) { layer.fill_opacity } else { 1.0 };
+        let alpha_as_fill = !layer.advanced.transparency_shapes && psblend::fill_is_special(layer.blend);
         for (lp, wp) in lay.px.iter_mut().zip(&work.px) {
-            *lp = psblend::composite_fill(layer.blend, *wp, *lp, 1.0, fill, gamma);
+            // The final merge applies the effect shape (the mask). At this stage alpha is
+            // relative to that shape, so the body's own alpha belongs inside the Fill equation.
+            *lp = if alpha_as_fill && lp[3] > 0.0 {
+                psblend::composite_fill(layer.blend, *wp, [lp[0], lp[1], lp[2], 1.0], 1.0, fill * lp[3], gamma)
+            } else {
+                psblend::composite_fill(layer.blend, *wp, *lp, 1.0, fill, gamma)
+            };
         }
     }
     let strokes: Vec<&photocraft_doc::StrokeFx> = pass.items.iter().filter_map(|e| if let Effect::Stroke(s) = e { Some(s) } else { None }).collect();

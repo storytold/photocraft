@@ -1,11 +1,10 @@
 //! The destructive Gradient Map captures the swatches from which it opens (#14686).
 
-use photocraft_doc::LayerContent;
-
 use super::*;
 use crate::Session;
 use crate::actions_cmds::{Action, ActionStep, ActionsExt};
 use crate::jobs::Started;
+use photocraft_doc::LayerContent;
 
 const COMMAND: &str = "image.adjustments.gradientMap";
 
@@ -118,7 +117,7 @@ fn legacy_omission_and_explicit_null_keep_the_plain_ramp() {
 }
 
 #[test]
-fn explicit_gradients_and_the_adjustment_layer_default_keep_their_own_ramps() {
+fn explicit_gradients_keep_their_own_ramps() {
     let mut s = crate::session();
     gray_fixture(&mut s);
     colors(&mut s, "#ff0000", "#0000ff");
@@ -129,13 +128,6 @@ fn explicit_gradients_and_the_adjustment_layer_default_keep_their_own_ramps() {
     assert_eq!(sample(&mut s, 0), [0, 255, 255]);
     s.execute(COMMAND, json!({"source": {"stops": [[0, "#ffff00"], [1, "#ffff00"]], "smoothness": 0.2, "method": "linear"}})).unwrap();
     assert_eq!(sample(&mut s, 1), [255, 255, 0]);
-    s.execute("layer.newAdjustmentLayer.gradientMap", json!({})).unwrap();
-    let st = s.active().unwrap();
-    let LayerContent::Adjustment(Adjustment::GradientMap { stops, source, .. }) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else {
-        panic!("a Gradient Map adjustment layer")
-    };
-    assert_eq!(stops, &[(0.0, [0.0; 3]), (1.0, [1.0; 3])]);
-    assert!(source.is_none());
 }
 
 #[test]

@@ -230,11 +230,25 @@ impl PhotocraftApp {
         let resets_pencil_chain = Self::command_resets_pencil_chain(id, &params);
         let journal_start = self.session.journal.len();
         let selected = crate::tool_feedback::has_selection(self);
+        // Package names its folder in the interface language (#13098). The name is made for the
+        // language now, so a Batch run's worker thread writes it too.
+        if self.run_depth == 0 {
+            self.session.package_folder_name = Some(crate::dialogs::file_ui::package_folder_name());
+        }
+        let language = self.session.prefs().interface.language.clone();
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params, target);
         self.run_depth -= 1;
         if id == "tools.swapColors" && r.is_ok() {
             crate::tool_memory::colors_swapped(self);
+        }
+        // A command that switched the interface language (Window › Language, `prefs.set`, the
+        // Preferences dialog) applies it now rather than on the next frame, and the package folder
+        // name follows it: an Open Document script that runs before the next command packages in
+        // the new language (#13098).
+        if self.session.prefs().interface.language != language {
+            crate::i18n::set_current(crate::i18n::Lang::from_pref(&self.session.prefs().interface.language));
+            self.session.package_folder_name = Some(crate::dialogs::file_ui::package_folder_name());
         }
         if r.as_ref().is_ok_and(|reply| resets_pencil_chain || (id == "file.scripts.browse" && self.script_resets_pencil_chain(reply, journal_start))) {
             self.last_pencil_auto_erase = None;
@@ -805,6 +819,12 @@ impl PhotocraftApp {
         // So does a document's Pattern Preview Tile Bounds choice, which a document reopened under its id doesn't take (#18315).
         self.ui.view.tile_bounds_hidden.retain(|(id, source)| documents.iter().any(|document| document.doc.id == *id && document.source() == *source));
         crate::menus::retain_transform_modes(self);
+        // The Navigator's texture for the layers over a Free Transform box lasts as long as the box (#17186).
+        let boxed = self.transform_preview.as_ref().map(|pv| pv.doc.id);
+        let ctx = self.ctx().clone();
+        for id in ids.iter().filter(|id| Some(**id) != boxed) {
+            crate::transform_tool::forget_navigator_above(&ctx, *id);
+        }
         crate::menus::remember_type_convert(self);
         // Where the document of view `i` is now. Views not tracked yet keep their index.
         let now = |i: usize| match self.view_docs.get(i) {
@@ -859,6 +879,9 @@ impl PhotocraftApp {
         let closed: Vec<DocId> = self.view_docs.iter().filter(|d| !ids.contains(d)).cloned().collect();
         if !closed.is_empty() {
             let ctx = self.ctx().clone();
+            for doc in &closed {
+                crate::transform_tool::forget_navigator_above(&ctx, *doc);
+            }
             crate::dialogs::cancel_for_closed(self, &ctx, &closed);
         }
         self.view_docs = ids;

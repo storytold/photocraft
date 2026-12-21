@@ -121,21 +121,26 @@ pub fn auto_select_target(doc: &Document, x: i32, y: i32, group: bool) -> Option
 }
 
 /// The Move tool's Auto-Select target, matching `layer.pickAt` with `moveAutoSelect` enabled.
-/// Both effective Position and All locks are skipped before resolving the group.
+/// Skip layers whose locks prevent the move before resolving the group.
 pub fn move_auto_select_target(doc: &Document, x: i32, y: i32, group: bool) -> Option<LayerId> {
     pick_target(doc, x, y, group, true)
 }
 
 /// Choose the topmost hit eligible for selection before resolving its group. An effective Lock
-/// All excludes a layer from selection here. Move Auto-Select also skips effective Position locks,
-/// a board's own Lock position aside: it pins only the board, not the layers on it (#18157).
+/// All excludes a layer from selection here. Move Auto-Select uses the same lock check as the
+/// move itself so it can pick an Indexed Color or Bitmap Background (#25482).
 /// A board is never picked: a press on a spot of a board where no selectable layer has pixels
 /// picks nothing, so the Move tool deselects every layer and moves nothing (#18150).
 fn pick_target(doc: &Document, x: i32, y: i32, group: bool, move_auto_select: bool) -> Option<LayerId> {
     let is_board = |id: LayerId| doc.layer(id).is_some_and(|l| l.artboard().is_some());
-    let hit = layers_hit(doc, x, y, true, true).into_iter().find(|id| {
-        let locks = crate::layer_multi_cmds::move_locks(doc, *id);
-        is_board(*id) || (!locks.all && (!move_auto_select || !locks.position))
+    let hit = layers_hit(doc, x, y, true, true).into_iter().find(|&id| {
+        if is_board(id) {
+            true
+        } else if move_auto_select {
+            !crate::layer_multi_cmds::locked_for_move(doc, id)
+        } else {
+            !crate::layer_multi_cmds::move_locks(doc, id).all
+        }
     })?;
     if is_board(hit) {
         return None;
@@ -381,7 +386,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Auto-Select Layer",
             menu: &[],
             shortcut: None,
-            params: r##"{"x":px,"y":px,"target":"layer|group"="layer","select":bool=true,"mode":"replace|toggle|add"="replace","moveAutoSelect":bool=false (also skip Position locks),"list":bool=false (return visible layers at the point, including text bounds, topmost first)} → {layer} | {layers}"##,
+            params: r##"{"x":px,"y":px,"target":"layer|group"="layer","select":bool=true,"mode":"replace|toggle|add"="replace","moveAutoSelect":bool=false (also skip Position locks except on Indexed Color and Bitmap Backgrounds),"list":bool=false (return visible layers at the point, including text bounds, topmost first)} → {layer} | {layers}"##,
             enabled: has_doc,
             journal: false,
             run: pick,
