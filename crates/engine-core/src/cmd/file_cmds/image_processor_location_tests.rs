@@ -97,6 +97,15 @@ fn explicit_destination_must_exist_before_processing() -> Result<(), Box<dyn std
     assert!(!output.exists());
 
     let input = root.path().join("missing-source");
+    for mut params in [json!({"keepFolderStructure":true}), json!({"saveInSameLocation":false,"output":""})] {
+        params["input"] = json!(input);
+        params["jpeg"] = json!(false);
+        let error = session.execute(COMMAND, params.clone()).unwrap_err();
+        assert!(error.to_string().contains("You must save to at least one file type."), "{error}");
+        params["jpeg"] = json!({});
+        let error = session.execute(COMMAND, params).unwrap_err();
+        assert!(error.to_string().contains("Please specify a destination folder."), "{error}");
+    }
     let result = session.execute(COMMAND, json!({"input":input,"output":output,"keepFolderStructure":true,"format":"jpg"}));
     assert!(matches!(result, Err(ref error) if error.to_string().contains("Please specify a destination folder.")), "{result:?}");
 
@@ -107,10 +116,34 @@ fn explicit_destination_must_exist_before_processing() -> Result<(), Box<dyn std
 }
 
 #[test]
+fn changed_route_after_preflight_preserves_the_previous_format_report() -> Result<(), Box<dyn std::error::Error>> {
+    use super::{ImageProcessorOutput, ProcessorInputs, image_processor_folder_inputs, processor_format, run_preflighted_formats};
+
+    let root = tempfile::tempdir()?;
+    let input = source(root.path(), "tile.ppm")?;
+    let output = ImageProcessorOutput::Folder { path: root.path().to_str().unwrap(), keep_structure: false };
+    let inputs = ProcessorInputs::Folder(image_processor_folder_inputs(&json!({"input":[input]}), output)?);
+    let session = crate::session();
+    let formats = [processor_format(&session, "jpeg", "jpg", &json!({}))?.unwrap(), processor_format(&session, "psd", "psd", &json!({}))?.unwrap()];
+    let formats = formats.into_iter().inspect(|format| {
+        if format.extension == "psd" {
+            fs::write(root.path().join("PSD"), b"occupied").unwrap();
+        }
+    });
+    let result = run_preflighted_formats(&session, &inputs, output, formats, None)?;
+    assert_eq!(serde_json::from_value::<Vec<PathBuf>>(result["files"].clone())?, [root.path().join("JPEG/tile.jpg")]);
+    assert_eq!(result["errors"][0]["format"], "psd");
+    Ok(())
+}
+
+#[test]
 fn malformed_location_flags_are_rejected_before_creating_any_output() -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir().unwrap();
     let input = source(root.path(), "tile.ppm")?;
     let output = root.path().join("out");
+    let legacy = root.path().join("legacy");
+    crate::session().execute(COMMAND, json!({"input":[input],"output":legacy,"saveInSameLocation":null,"keepFolderStructure":null}))?;
+    assert!(legacy.join("tile.jpg").is_file());
     for flag in ["saveInSameLocation", "keepFolderStructure"] {
         let mut p = json!({"input":[input],"output":output,"format":"jpg"});
         p[flag] = json!("true");

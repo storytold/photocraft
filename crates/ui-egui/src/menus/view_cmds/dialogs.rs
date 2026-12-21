@@ -121,6 +121,9 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
 /// form's builder runs at each): a row takes one `visible_when` condition, so a row shown by two values is shown by a
 /// shell key that combines them.
 fn derive(id: &str, fields: &mut DialogFields) {
+    if id == image_processor_ui::COMMAND && fields.bool("keepFolderStructure").is_none() {
+        fields.set("keepFolderStructure", false);
+    }
     if id == crate::dialogs::lens_batch_ui::COMMAND {
         crate::dialogs::lens_batch_ui::derive(fields);
     }
@@ -147,6 +150,12 @@ fn derive(id: &str, fields: &mut DialogFields) {
 /// Adjusts rows whose bounds follow another value in `fields` before each pass, OK and automation write.
 pub(super) fn rows_for_fields(id: &str, params: &[Param], fields: &DialogFields) -> Vec<Param> {
     let mut rows = params.to_vec();
+    if id == image_processor_ui::COMMAND
+        && fields.text("source") == Some("folder")
+        && let Some(row) = rows.iter_mut().find(|row| row.key == "output")
+    {
+        *row = row.clone().enabled_when("saveInSameLocation", false);
+    }
     if id == "file.automate.mergeToHdrPro" {
         // Gamma reaches 9.99 in Local Adaptation and 9 in Exposure and Gamma, where the engine clamps it (#14016).
         let max = if fields.text("method") == Some("exposureGamma") { 9.0 } else { 9.99 };
@@ -727,7 +736,9 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 ),
                 folder("input", tl!("Input Folder"), dir.clone()).visible_when("source", "folder"),
                 Param::new("includeSubfolders", tl!("Include All Subfolders"), ParamKind::bool(false)).visible_when("source", "folder"),
-                folder("output", tl!("Output Folder"), format!("{dir}/processed")),
+                Param::section(tl!("Select location to save processed images")).visible_when("source", "folder"),
+                image_processor_location().visible_when("source", "folder"),
+                folder("output", tl!("Output Folder"), if doc.is_some() { format!("{dir}/processed") } else { String::new() }),
                 Param::section(tl!("File Type")),
                 // One section per format: the checkbox that enables it, then its own options and size.
                 Param::new("jpeg/enabled", tl!("Save as JPEG"), ParamKind::bool(true)),
@@ -754,6 +765,43 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
         "select.saveSelection" | "select.loadSelection" | "image.applyImage" | "image.calculations" => channel_form(app, id),
         _ => None,
     }
+}
+
+/// One radio group keeps arrow navigation between the two choices, with the dependent checkbox between them.
+fn image_processor_location() -> Param {
+    use craft::ui::choice::{Radio, RadioGroup};
+    use craft::ui::contract::TooltipSpec;
+
+    Param::custom("saveInSameLocation", Label::Empty, |ui, fields, _| {
+        let same = fields.bool("saveInSameLocation").unwrap_or(true);
+        let mut keep = fields.bool("keepFolderStructure").unwrap_or(false);
+        let group = RadioGroup::new(tl!("Destination"), Bind::given(same)).show(ui, |ui, _| {
+            Stack::new().show(ui, |ui, _| {
+                Radio::new(true)
+                    .label(tl!("Save in Same Location"))
+                    .tooltip(TooltipSpec::new(tl!("Save the new documents next to the original documents")))
+                    .show(ui);
+                Checkbox::new(Bind::bound(&mut keep)).label(tl!("Keep folder structure")).enabled(!same).show(ui);
+                Radio::new(false).label(tl!("Folder")).show(ui);
+            });
+        });
+        if let Some(value) = group.output.value().copied() {
+            fields.set("saveInSameLocation", value);
+        }
+        fields.set("keepFolderStructure", keep);
+        group.output.response.clone()
+    })
+    .full_width()
+    .opens_with(true)
+    .companions(["keepFolderStructure"])
+    .on_set(|fields, key, value| {
+        if key == "keepFolderStructure" && fields.bool("saveInSameLocation") != Some(false) {
+            return Err(format!("{key} is disabled"));
+        }
+        let value = value.as_bool().ok_or_else(|| format!("{key} must be true or false"))?;
+        fields.set(key, value);
+        Ok(())
+    })
 }
 
 /// The Run Action rows of the Image Processor: a checkbox, then the Actions panel's sets and actions in panel order.

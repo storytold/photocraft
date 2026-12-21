@@ -208,20 +208,21 @@ const IMAGE_PROCESSOR_NO_FORMAT: &str = "You must save to at least one file type
 const IMAGE_PROCESSOR_NO_SOURCE: &str = "There were no source files that could be opened by PhotoCraft.";
 
 fn image_processor_output<'a>(p: &'a Value, source: &str) -> Result<ImageProcessorOutput<'a>> {
-    let explicit = p.get("saveInSameLocation").is_some() || p.get("keepFolderStructure").is_some();
-    if source != "folder" || !explicit {
+    let flag = |key: &str| p.get(key).filter(|value| !value.is_null());
+    if source != "folder" || (flag("saveInSameLocation").is_none() && flag("keepFolderStructure").is_none()) {
         return Ok(ImageProcessorOutput::Legacy(str_param(p, "output", IMAGE_PROCESSOR)?));
     }
-    let same_location = processor_bool(p, "saveInSameLocation", false)?;
-    let keep_structure = processor_bool(p, "keepFolderStructure", false)?;
-    if same_location {
+    let enabled = |key: &str| if flag(key).is_some() { processor_bool(p, key, false) } else { Ok(false) };
+    let keep_structure = enabled("keepFolderStructure")?;
+    if enabled("saveInSameLocation")? {
         let source_root = p.get("input").or_else(|| p.get("files")).and_then(Value::as_str);
         Ok(ImageProcessorOutput::SameLocation { source_root })
     } else {
-        let path = str_param(p, "output", IMAGE_PROCESSOR)?;
-        if path.is_empty() {
-            return Err(image_processor_param("output folder must not be empty"));
-        }
+        // Leave an unselected path for the destination check, after file types and before source discovery.
+        let path = match p.get("output") {
+            None => "",
+            Some(value) => value.as_str().ok_or_else(|| image_processor_param("output must be a string"))?,
+        };
         Ok(ImageProcessorOutput::Folder { path, keep_structure })
     }
 }
@@ -509,9 +510,6 @@ fn run_processor_formats_with(
     formats: impl IntoIterator<Item = ProcessorFormat>,
     action: Option<&ProcessorAction>,
 ) -> Result<Value> {
-    let mut files = Vec::new();
-    let mut errors = Vec::new();
-    let opened = Cell::new(false);
     let mut formats = formats.into_iter();
     let mut preflighted = Vec::new();
     if let ProcessorInputs::Folder(inputs) = inputs
@@ -524,7 +522,20 @@ fn run_processor_formats_with(
             preflighted.push(format);
         }
     }
-    for format in preflighted.into_iter().chain(formats) {
+    run_preflighted_formats(s, inputs, output, preflighted.into_iter().chain(formats), action)
+}
+
+fn run_preflighted_formats(
+    s: &Session,
+    inputs: &ProcessorInputs<'_>,
+    output: ImageProcessorOutput<'_>,
+    formats: impl Iterator<Item = ProcessorFormat>,
+    action: Option<&ProcessorAction>,
+) -> Result<Value> {
+    let mut files = Vec::new();
+    let mut errors = Vec::new();
+    let opened = Cell::new(false);
+    for format in formats {
         // The existing runners prepare fresh scratch documents for each output.
         let process = |scratch: &mut Session, out: &str| {
             if let ProcessorInputs::Folder(inputs) = inputs
@@ -547,7 +558,15 @@ fn run_processor_formats_with(
             Ok(false)
         };
         let mut result = match inputs {
-            ProcessorInputs::Folder(inputs) => process_image_processor_folder(s, inputs, output, format.extension, format.save, &opened, &process)?,
+            ProcessorInputs::Folder(inputs) => match process_image_processor_folder(s, inputs, output, format.extension, format.save, &opened, &process) {
+                Ok(report) => report,
+                // A directory can change after preflight. Keep the report of copies already on disk.
+                Err(error) if !files.is_empty() => {
+                    errors.push(json!({"format": format.extension, "error": format!("{}: {error}", format.extension)}));
+                    continue;
+                }
+                Err(error) => return Err(error),
+            },
             ProcessorInputs::Documents(documents) => process_document_copies(s, documents, output.directory(), format.extension, format.save, &process),
         };
         if let Some(Value::Array(written)) = result.get_mut("files").map(Value::take) {

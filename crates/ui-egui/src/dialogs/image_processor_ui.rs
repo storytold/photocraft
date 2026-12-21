@@ -21,6 +21,13 @@ const FORMATS: [&str; 3] = ["jpeg", "psd", "tiff"];
 
 /// Folds the `<format>/<option>` values into the `{jpeg: {..}, psd: {..}, tiff: {..}}` objects the command takes.
 pub(crate) fn nest(map: &mut Map<String, Value>) {
+    if map.get("source").and_then(Value::as_str) != Some("folder") {
+        map.remove("saveInSameLocation");
+        map.remove("keepFolderStructure");
+    } else if map.get("saveInSameLocation") == Some(&Value::Bool(true)) {
+        map.remove("output");
+        map.remove("keepFolderStructure");
+    }
     for format in FORMATS {
         let prefix = format!("{format}/");
         let keys: Vec<String> = map.keys().filter(|key| key.starts_with(&prefix)).cloned().collect();
@@ -57,7 +64,7 @@ pub(crate) fn waits_for_transform(app: &PhotocraftApp, source: Option<&str>) -> 
 }
 
 /// The `ParamFamily::check` of the dialog: OK is refused, and the dialog stays open, while a document source waits for
-/// the open Free Transform or no file type is ticked.
+/// the open Free Transform, no file type is ticked, or a selected destination is missing.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     if waits_for_transform(app, result.fields.text("source")) {
         return Err(Label::from(tl!("Commit or cancel the transform first")));
@@ -65,11 +72,19 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     if result.fields.bool("runAction") == Some(true) && result.fields.text("action").is_none_or(str::is_empty) {
         return Err(Label::from(tl!("Choose an action to run.")));
     }
-    if FORMATS.iter().any(|format| result.fields.bool(&format!("{format}/enabled")) == Some(true)) {
-        Ok(())
-    } else {
-        Err(Label::from(tl!("You must save to at least one file type.")))
+    if !FORMATS.iter().any(|format| result.fields.bool(&format!("{format}/enabled")) == Some(true)) {
+        return Err(Label::from(tl!("You must save to at least one file type.")));
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if result.fields.text("source") == Some("folder")
+        && result.fields.bool("saveInSameLocation") == Some(false)
+        && !result.fields.text("output").is_some_and(|path| std::path::Path::new(path).is_dir())
+    {
+        let message = tl!("Please specify a destination folder.");
+        crate::dialogs::alerts::alert(app, message);
+        return Err(Label::from(message));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]

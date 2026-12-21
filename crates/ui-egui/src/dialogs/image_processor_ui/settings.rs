@@ -31,7 +31,7 @@ const ELEMENTS: &[(&str, Option<&str>, Kind)] = &[
     ("includesub", Some("includeSubfolders"), Bool(false)),
     ("source", Some("input"), Text),
     ("open", None, Bool(false)),
-    ("saveinsame", None, Bool(false)),
+    ("saveinsame", Some("saveInSameLocation"), Bool(false)),
     ("dest", Some("output"), Text),
     ("jpeg", Some("jpeg/enabled"), Bool(true)),
     ("psd", Some("psd/enabled"), Bool(false)),
@@ -54,7 +54,7 @@ const ELEMENTS: &[(&str, Option<&str>, Kind)] = &[
     ("action", None, Text),
     ("info", None, Text),
     ("icc", None, Bool(true)),
-    ("keepstructure", None, Bool(true)),
+    ("keepstructure", Some("keepFolderStructure"), Bool(true)),
 ];
 
 fn invalid(tag: &str) -> String {
