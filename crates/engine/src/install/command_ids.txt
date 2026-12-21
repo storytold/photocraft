@@ -379,6 +379,7 @@ brush.mixer.sampleAllLayers
 paint.mixerLoad
 paint.colorReplacement
 brush.presets.list
+brush.presets.appendDefaults
 brush.presets.save
 brush.presets.update
 brush.presets.delete

@@ -25,6 +25,7 @@ use crate::PhotocraftApp;
 
 pub(crate) mod brushes;
 pub(crate) mod export;
+pub(crate) use export::export_selected_brushes;
 
 pub use crate::brush_preview::{preview_pixels, preview_sig};
 pub use photocraft_engine::brush_cmds::brush_patch;

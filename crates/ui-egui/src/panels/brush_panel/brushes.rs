@@ -1,22 +1,19 @@
-//! The Brushes panel (`brushes` registry body) on the framework's `BrushesPanel`, and the rows
-//! and the event mapping the Brush Preset picker shares: rows in the engine's panel order, and one
-//! mapping from preset events to `brush.presets.*` and `tools.setBrush`.
+//! Legacy brush row/source bridge retained for the options-bar picker. The Brushes panel and the
+//! canvas picker use the shared asset-browser adapter in `pickers::adapters::brushes`.
 
 use std::hash::Hash;
 use std::sync::Arc;
 
-use craft::behavior::{EditEvent, EditEvents, GesturePhase};
-use craft::draw::ui::brush_presets::{BrushCardParts, BrushPick, BrushRowPaint, BrushesPanel, brush_row};
+use craft::behavior::GesturePhase;
+use craft::draw::ui::brush_presets::{BrushCardParts, BrushPick, BrushRowPaint, brush_row};
 use craft::keymap::Mods;
-use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, PlainData, ReorderMove, Tracked, bind_tracked};
-use craft::ui::dialog::Alert;
-use craft::ui::patterns::presets::{PresetEvent, PresetFns, PresetRow, PresetSource, PresetState, PresetView};
+use craft::ui::contract::{MemoProps, PlainData, ReorderMove, Tracked};
+use craft::ui::contract::{Props as _, Show as _};
+use craft::ui::patterns::presets::{PresetEvent, PresetFns, PresetRow, PresetSource, PresetView};
 use craft::ui::primitives::textures::TextureCache;
 use craft::ui::primitives::{ContentPainterCx, FacePaint};
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::Env;
-use craft::ui::text::RangeAlert;
-use craft::ui::value_drag::SliderScale;
 use egui::{ColorImage, Pos2, Rect, pos2};
 use photocraft_engine::BrushSettings;
 use photocraft_engine::brush_key_cmds::panel_layout;
@@ -25,7 +22,7 @@ use photocraft_engine::paint::{BrushPreset, MAX_BRUSH_SIZE, TipShape};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{UNGROUPED, commit_keyed};
+use super::UNGROUPED;
 use crate::PhotocraftApp;
 use crate::brush_preview;
 use crate::theme::Tokens;
@@ -276,87 +273,58 @@ pub(crate) fn current_key(tools: &photocraft_engine::ToolState) -> Option<BrushK
     tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(name)).nth(nth).map(|p| BrushKey::preset(&p.name, nth))
 }
 
-/// Every input of the Brushes panel's view: the presets and the brush size it shows, and its own list state.
-#[derive(MemoProps)]
-struct BrushesProps<'a> {
-    presets: &'a Tracked<Arc<Vec<BrushPreset>>>,
-    current: Option<BrushKey>,
-    diameter: f64,
-    /// The current tool has a brush size; without one the Size row is greyed and empty.
-    sized: bool,
-    state: &'a mut Tracked<PresetState<BrushKey>>,
-    out: Outbox<'a, BrushesEvent>,
-}
-
-/// What a run of the Brushes panel's view reports.
-enum BrushesEvent {
-    /// The Size field's edits.
-    Size(EditEvents<f64>),
-    /// The picks, with every row's key in list order (a reorder is placed by them).
-    Picks(Vec<BrushPick<BrushKey>>, Vec<BrushKey>),
-    /// A size typed past 1..5000 and clamped: the range alert.
-    OutOfRange(RangeAlert),
-    /// Size text that is not a number, refused on Enter: the invalid-number alert.
-    NotANumber,
-}
-
-/// The `brushes` registry body: the Size field over the presets, in a list or a grid. A memoized view: it runs when the
-/// presets, the current preset, the size or its list state change, or when input reaches it.
+/// The `brushes` registry body: the existing size/settings controls above the shared brush asset browser.
 pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let mut sent = Vec::new();
-    let props = BrushesProps {
-        presets: &app.session.tools.presets,
-        current: current_key(&app.session.tools),
-        diameter: f64::from(app.session.tools.brush.size),
-        sized: crate::paint_mouse::has_brush_picker(app.ui.tool),
-        state: &mut app.ui.brushes_panel,
-        out: Outbox::new(&mut sent),
-    };
-    let _ = MemoView::new("brushes", props, show_panel).show(ui);
-    for event in sent {
-        match event {
-            BrushesEvent::Size(events) => {
-                for event in &events {
-                    set_size(app, event);
-                }
-            }
-            BrushesEvent::Picks(picks, keys) => run_picks(app, picks, &keys),
-            BrushesEvent::OutOfRange(alert) => crate::tools::option_cells::range_alert(app, ui, &alert),
-            BrushesEvent::NotANumber => {
-                let _ = crate::dialogs::alerts::show(app, Alert::new(tl!("PhotoCraft"), tl!("The value entered is not a valid number.")));
+    let tokens = Tokens::get(ui.ctx());
+    let before = (*app.session.tools.brush).clone();
+    let mut brush = before.clone();
+    let mut coalesce = None;
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(tl!("Size")).color(tokens.text_dim));
+        let slider_width = (ui.available_width() - 122.0).clamp(100.0, 260.0);
+        let mut logarithm = brush.size.max(1.0).ln();
+        let slider = ui.add_sized(egui::vec2(slider_width, 18.0), egui::Slider::new(&mut logarithm, 0.0..=MAX_BRUSH_SIZE.ln()).show_value(false));
+        if slider.changed() {
+            brush.size = logarithm.exp().round().clamp(1.0, MAX_BRUSH_SIZE);
+            if slider.dragged() {
+                coalesce = Some("brush-panel-size".to_owned());
             }
         }
+        let mut size = brush.size;
+        let value = ui.add(egui::DragValue::new(&mut size).range(1.0..=MAX_BRUSH_SIZE).suffix(" px"));
+        if value.changed() {
+            brush.size = size.round().clamp(1.0, MAX_BRUSH_SIZE);
+            if value.dragged() {
+                coalesce = Some("brush-panel-size".to_owned());
+            }
+        }
+        if craft::ui::buttons::IconButton::new(craft::behavior::IconId::new("sliders_horizontal"))
+            .label(tl!("Brush Settings"))
+            .tooltip(tl!("Brush Settings"))
+            .show(ui)
+            .clicked()
+            && let Err(error) = crate::menus::invoke(app, ui.ctx(), "window.panel.brushSettings", serde_json::json!({}))
+        {
+            app.ui.status = error;
+            app.ui.status_error = true;
+        }
+    });
+    super::commit_keyed(app, &before, &brush, coalesce);
+    ui.add_space(4.0);
+    if !app.ui.asset_browser_ui.display_modes.contains_key("brushes") {
+        let list_layout = app.ui.asset_browser_ui.display_mode("brushes").uses_list_layout();
+        app.ui.asset_browser_ui.sizes.insert("brushes".to_owned(), if list_layout { crate::pickers::browser::asset_browser::MIN_THUMB } else { 40.0 });
     }
-}
-
-/// The Brushes panel's view. As in the reference application, Delete and Backspace leave the presets alone and go on to
-/// the document (#17650): presets are deleted only through the row menu. A double click on a preset's or a group's
-/// name renames it in place (#17655).
-fn show_panel(props: &mut BrushesProps<'_>, ui: &mut egui::Ui) {
-    let source = brush_source(props.presets, parts_of(props.state.view));
-    let mut panel = BrushesPanel::new(tl!("Brushes"), &source, bind_tracked!(props.state), Bind::bound(&mut props.diameter), f64::from(MAX_BRUSH_SIZE))
-        .import(true)
-        .delete_keys(false)
-        .label_double_click_rename(true)
-        .size_available(props.sized)
-        .size_scale(SliderScale::custom(size_track_position, size_at_track))
-        .settings(true);
-
-    if let Some(current) = props.current.clone() {
-        panel = panel.selected(current);
-    }
-    let out = panel.show(ui);
-    props.out.send(BrushesEvent::Size(out.diameter.events));
-    if let Some(alert) = out.size_out_of_range {
-        props.out.send(BrushesEvent::OutOfRange(alert));
-    }
-    if out.size_rejected {
-        props.out.send(BrushesEvent::NotANumber);
-    }
-    if !out.picks.is_empty() {
-        let keys = source.rows(ui.ctx(), &Env::of(ui)).iter().map(|row| row.key.clone()).collect();
-        props.out.send(BrushesEvent::Picks(out.picks, keys));
-    }
+    let max_height = ui.available_height().clamp(180.0, 640.0);
+    let layout = crate::pickers::adapters::brushes::ListLayout { max_height, ..crate::pickers::adapters::brushes::PANEL_LIST };
+    let actions = crate::pickers::adapters::brushes::preset_list(
+        ui,
+        &app.session.tools.presets,
+        app.session.tools.current_preset.as_deref(),
+        &mut app.ui.asset_browser_ui,
+        layout,
+    );
+    crate::pickers::adapters::brushes::apply(app, actions);
 }
 
 /// The Size slider's track as the reference application measures it: (track fraction, pixels), close to linear up to
@@ -401,16 +369,6 @@ pub(crate) fn size_track_position(size: f64, min: f64, max: f64) -> f64 {
         }
     }
     1.0
-}
-
-/// One edit event of the Size field as a `tools.setBrush`: a gesture's events share a journal key,
-/// a `Set` is a step of its own, `Begin` changes nothing.
-fn set_size(app: &mut PhotocraftApp, event: &EditEvent<f64>) {
-    let Some(&size) = event.landed() else { return };
-    let before = (*app.session.tools.brush).clone();
-    let mut after = before.clone();
-    after.size = size as f32;
-    commit_keyed(app, &before, &after, crate::history_keys::coalesce("brush", event));
 }
 
 /// The one mapping from the framework's picks to commands, for the Brushes panel and the Brush

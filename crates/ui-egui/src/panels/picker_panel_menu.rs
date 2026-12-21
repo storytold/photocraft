@@ -284,6 +284,79 @@ fn run(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bo
     if crate::pickers::kind::PickerKind::from_panel(panel).is_none() {
         return false;
     }
+    if panel == "brushes" {
+        let selection = crate::pickers::adapters::brush_engine_adapter::active_brush_selection(&app.ui.asset_browser_ui, panel).unwrap_or_default();
+        let menu = SelectionMenuModel::new(PickerAsset::Brush, &selection);
+        match action {
+            "newPreset" => {
+                let destination = crate::pickers::adapters::brush_engine_adapter::new_preset_destination(
+                    &app.session.tools.presets,
+                    &mut app.ui.asset_browser_ui,
+                    panel,
+                    Some(&selection),
+                );
+                crate::brush_preset_dialog::open_at_panel(app, panel, None, Some(destination));
+                ctx.request_repaint();
+                return true;
+            }
+            "newGroup" => {
+                crate::pickers::browser::popup_dialogs::request_new_group(ctx, panel);
+                ctx.request_repaint();
+                return true;
+            }
+            "renameSelection" => {
+                if let Some(rename) = menu.rename_action {
+                    crate::pickers::browser::popup_dialogs::request_rename_selection(ctx, panel, rename);
+                }
+                ctx.request_repaint();
+                return true;
+            }
+            "deleteSelection" => {
+                crate::pickers::browser::popup_dialogs::request_delete_selection(ctx, panel, menu.delete.actions);
+                ctx.request_repaint();
+                return true;
+            }
+            "appendDefault" => {
+                crate::pickers::adapters::brush_engine_adapter::append_default_brush_library(app, panel);
+                ctx.request_repaint();
+                return true;
+            }
+            "import" => {
+                if let Err(error) = crate::preset_files_ui::import_brushes(app) {
+                    if error != crate::file_dialog::CANCELLED {
+                        app.ui.status = error;
+                        app.ui.status_error = true;
+                    }
+                }
+                ctx.request_repaint();
+                return true;
+            }
+            "exportSelected" => {
+                if let Err(error) = crate::brush_panel::export_selected_brushes(app, &menu.export_items)
+                    && error != crate::file_dialog::CANCELLED
+                {
+                    app.ui.status = error;
+                    app.ui.status_error = true;
+                }
+                ctx.request_repaint();
+                return true;
+            }
+            "showName" | "showStroke" | "showTip" => {
+                let view = &mut app.ui.asset_browser_ui.brush_picker;
+                match action {
+                    "showName" => view.show_name = !view.show_name,
+                    "showStroke" => view.show_stroke = !view.show_stroke,
+                    _ => view.show_tip = !view.show_tip,
+                }
+                if !view.show_name && !view.show_stroke && !view.show_tip {
+                    view.show_tip = true;
+                }
+                ctx.request_repaint();
+                return true;
+            }
+            _ => {}
+        }
+    }
     if action == "appendDefault" && panel == "gradients" {
         crate::panels::preset_browser::request_append_default_gradients(app);
         return true;
@@ -432,7 +505,59 @@ panel_hooks!(
 panel_hooks!("styles", no_rows, no_states, no_run, styles_rows, styles_states, styles_run);
 panel_hooks!("patterns", no_rows, no_states, no_run, patterns_rows, patterns_states, patterns_run);
 panel_hooks!("shapes", no_rows, no_states, no_run, shapes_rows, shapes_states, shapes_run);
-panel_hooks!("brushes", no_rows, super::brush_panel::export::source_states, super::brush_panel::export::run_fired, brushes_rows, brushes_states, brushes_run);
+pub(crate) fn brushes_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    let mut rows = rows("brushes", Vec::new());
+    rows.splice(
+        0..0,
+        [
+            PanelRow::Command(CommandRef::new(command_id("brushes", "newPreset"))),
+            PanelRow::Command(CommandRef::new(command_id("brushes", "newGroup"))),
+            PanelRow::Command(CommandRef::new(command_id("brushes", "showName"))),
+            PanelRow::Command(CommandRef::new(command_id("brushes", "showStroke"))),
+            PanelRow::Command(CommandRef::new(command_id("brushes", "showTip"))),
+            PanelRow::Separator,
+        ],
+    );
+    rows.extend([
+        PanelRow::Separator,
+        PanelRow::Command(CommandRef::new(command_id("brushes", "appendDefault"))),
+        PanelRow::Command(CommandRef::new(command_id("brushes", "import"))),
+        PanelRow::Command(CommandRef::new(command_id("brushes", "exportSelected"))),
+    ]);
+    let _ = app;
+    rows
+}
+
+pub(crate) fn brushes_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<SourceStates> {
+    let selection = crate::pickers::adapters::brush_engine_adapter::active_brush_selection(&app.ui.asset_browser_ui, "brushes").unwrap_or_default();
+    let menu = SelectionMenuModel::new(PickerAsset::Brush, &selection);
+    let view = &app.ui.asset_browser_ui.brush_picker;
+    let mut base = vec![
+        (CommandRef::new(command_id("brushes", "newPreset")), CommandState::new().title(label(PickerAction::NewPreset, PickerAsset::Brush).into_owned())),
+        (CommandRef::new(command_id("brushes", "newGroup")), CommandState::new().title(label(PickerAction::NewGroup, PickerAsset::Brush).into_owned())),
+        (CommandRef::new(command_id("brushes", "showName")), CommandState::new().title(tl!("Brush Name")).checked(view.show_name)),
+        (CommandRef::new(command_id("brushes", "showStroke")), CommandState::new().title(tl!("Brush Stroke")).checked(view.show_stroke)),
+        (CommandRef::new(command_id("brushes", "showTip")), CommandState::new().title(tl!("Brush Tip")).checked(view.show_tip)),
+        (CommandRef::new(command_id("brushes", "renameSelection")), CommandState::new().title(menu.rename_label).enabled(menu.rename_action.is_some())),
+        (CommandRef::new(command_id("brushes", "deleteSelection")), CommandState::new().title(menu.delete.label).enabled(menu.delete.enabled)),
+        (
+            CommandRef::new(command_id("brushes", "appendDefault")),
+            CommandState::new().title(label(PickerAction::AppendDefault, PickerAsset::Brush).into_owned()),
+        ),
+        (CommandRef::new(command_id("brushes", "import")), CommandState::new().title(label(PickerAction::Import, PickerAsset::Brush).into_owned())),
+        (
+            CommandRef::new(command_id("brushes", "exportSelected")),
+            CommandState::new().title(label(PickerAction::ExportSelected, PickerAsset::Brush).into_owned()).enabled(!menu.export_items.is_empty()),
+        ),
+    ];
+    base.extend(common_states(app, "brushes"));
+    let _ = name;
+    std::sync::Arc::new(base)
+}
+
+pub(crate) fn brushes_run(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    run(app, ctx, command)
+}
 
 #[cfg(all(test, feature = "picker-tests"))]
 mod tests {

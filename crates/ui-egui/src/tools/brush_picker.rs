@@ -7,17 +7,17 @@
 
 use std::sync::Arc;
 
-use craft::behavior::EditEvents;
+use craft::behavior::{Codec, EditEvents, NumberCodec};
 use craft::draw::ui::brush_presets::{
     BrushCardPart, BrushCardParts, BrushPick, BrushPickerSettings, BrushPickerState, BrushPickerValues, BrushPresetPicker, BrushPresetPickerOutput,
     GearSection, RecentBrush, RecentTool,
 };
 use craft::draw::ui::brush_settings::TipAngle;
 use craft::keymap::Mods;
-use craft::ui::buttons::{Button, ToggleButton};
+use craft::ui::buttons::{Button, IconButton, ToggleButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, Props as _, SaveKey, Show as _, TooltipSpec, Tracked, bind_tracked, tooltip};
-use craft::ui::patterns::presets::{PresetEvent, PresetSource};
+use craft::ui::patterns::presets::{CellShape, PresetBrowser, PresetEvent, PresetRow, PresetRowMenu, PresetSource, PresetState, PresetView};
 use craft::ui::runtime::env::Env;
 use craft::ui::text::RangeAlert;
 use craft::ui::value_drag::SliderScale;
@@ -121,10 +121,43 @@ pub(crate) fn note_recent(app: &mut PhotocraftApp) {
         .filter(|_| owns_brush)
         .map(|key| RecentBrush::new(key).size(f64::from(tools.brush.size)).tool(RecentTool::new(tool.id(), tl!(tool.label()), crate::icons::tool_icon(tool))));
     let exists = |key: &BrushKey| key.preset_name().is_some_and(|(name, nth)| tools.presets.iter().filter(|p| p.name == name).nth(nth).is_some());
+    let ctx = app.ctx().clone();
+    let pointer = ctx.pointer_hover_pos();
+    let on_recent_row =
+        ctx.data(|data| data.get_temp::<egui::Rect>(recent_row_rect_id()).is_some_and(|rect| pointer.is_some_and(|point| rect.contains(point))));
+    let mut held = ctx.data_mut(|data| data.get_temp::<Vec<RecentBrush<BrushKey>>>(recent_row_held_id()).unwrap_or_default());
+    if on_recent_row {
+        if let Some(entry) = current {
+            if let Some(last) = held
+                .last_mut()
+                .filter(|last| last.key == entry.key && last.tool.as_ref().map(|tool| tool.id.as_str()) == entry.tool.as_ref().map(|tool| tool.id.as_str()))
+            {
+                *last = entry;
+            } else {
+                held.push(entry);
+            }
+            ctx.data_mut(|data| data.insert_temp(recent_row_held_id(), held));
+        }
+        return;
+    }
     let mut state = (*app.ui.brush_picker_state).clone();
-    if state.note_recent(current, exists) {
+    let mut changed = false;
+    for entry in held.drain(..) {
+        changed |= state.note_recent(Some(entry), &exists);
+    }
+    changed |= state.note_recent(current, exists);
+    ctx.data_mut(|data| data.remove::<Vec<RecentBrush<BrushKey>>>(recent_row_held_id()));
+    if changed {
         *app.ui.brush_picker_state = state;
     }
+}
+
+fn recent_row_rect_id() -> egui::Id {
+    egui::Id::new("photocraft.brush-picker.recent-row-rect")
+}
+
+fn recent_row_held_id() -> egui::Id {
+    egui::Id::new("photocraft.brush-picker.recent-row-held")
 }
 
 /// Runs a pick of the recent row (#25077): switches to the entry's tool through its select command, so the tool's own
@@ -392,65 +425,123 @@ pub(crate) fn show_at(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
         close(app);
         return;
     }
-    let mut sent = Vec::new();
+    let ctx = ui.ctx().clone();
+    if !ctx.data(|data| data.get_temp::<BeforePick>(before_pick_id()).is_some()) {
+        remember_before_pick(app, &ctx);
+    }
     let tools = &app.session.tools;
-    let props = CanvasProps {
-        presets: &tools.presets,
-        tip: &tools.brush.tip,
-        face: BrushFace::of(&tools.brush),
-        current: current_key(tools),
-        state: &mut app.ui.brush_picker_state,
-        at,
-        compact: compact_input(app.ui.tool, &tools.brush, &app.ui.tool_options),
-        out: Outbox::new(&mut sent),
-    };
-    let _ = MemoView::new("brush-preset-canvas", props, canvas_view).show(ui);
-    for CanvasEvent { out, keys, compact, closed } in sent {
-        apply(app, ui, &keys, out);
-        if let Some(rows) = compact {
-            rows.apply(app, ui);
-        }
-        if closed {
+    let presets = tools.presets.clone();
+    let current = tools.current_preset.clone();
+    let current_key = current_key(tools);
+    let mut input = PickerInput::new(&tools.presets, &tools.brush.tip, BrushFace::of(&tools.brush), current_key, app.ui.brush_picker_state.parts);
+    let recent_source = brush_source(&presets, tip_only());
+    let mut compact = compact_input(app.ui.tool, &tools.brush, &app.ui.tool_options).map(|(tool, brush, tolerance)| CompactRows::new(tool, brush, tolerance));
+    let recent_entries = app.ui.brush_picker_state.recent.clone();
+    let show_recent = app.ui.brush_picker_state.recent_row;
+    let mut recent_pick = None;
+    let mut recent_pick_closes = false;
+    let mut browser_picks = Vec::new();
+    let mut open = true;
+    let picker =
+        input.picker(bind_tracked!(app.ui.brush_picker_state)).compact(true).open_at(egui::pos2(at[0], at[1]), Bind::bound(&mut open)).rows(|rows_ui| {
+            if let Some(rows) = compact.as_mut() {
+                rows.show(rows_ui);
+            }
+            if show_recent && !recent_entries.is_empty() {
+                let env = Env::of(rows_ui);
+                let all = recent_source.rows(rows_ui.ctx(), &env);
+                let sizes = NumberCodec::new(env.units().reader(None), 0);
+                let identity = |entry: &RecentBrush<BrushKey>| (entry.key.clone(), entry.tool.as_ref().map(|tool| tool.id.clone()));
+                let rows: Vec<PresetRow<(BrushKey, Option<String>)>> = recent_entries
+                    .iter()
+                    .filter_map(|entry| {
+                        let source_row = all.iter().find(|row| !row.is_group() && row.key == entry.key)?;
+                        let mut row = source_row.clone().with_key(identity(entry));
+                        row.depth = 0;
+                        if let Some(size) = entry.size.filter(|size| size.is_finite()) {
+                            row.caption = Some(sizes.format(&Some(size.round())));
+                        }
+                        if let Some(tool) = &entry.tool {
+                            let named = format!("{} · {}", row.label, tool.name);
+                            row.tooltip = Some(named.clone());
+                            row.badge = Some((tool.icon.clone(), tool.name.clone()));
+                            row.accessible_name = Some(format!("{} · {}", named, row.caption.clone().unwrap_or_default()));
+                        }
+                        Some(row)
+                    })
+                    .collect();
+                if rows.is_empty() {
+                    rows_ui.ctx().data_mut(|data| data.remove::<egui::Rect>(recent_row_rect_id()));
+                } else {
+                    let listed = PresetSource::listed(&rows);
+                    let mut recent_state = PresetState::new();
+                    let recent_id = egui::Id::new("photocraft.brush-picker.recent-browser");
+                    let recent_browser = PresetBrowser::new(tl!("Recent"), Bind::bound(&mut recent_state), &listed)
+                        .browser_id(recent_id)
+                        .view_lock(PresetView::Grid)
+                        .cell_shape(CellShape::Square)
+                        .row_menu(PresetRowMenu::Off)
+                        .max_rows(1)
+                        .room_height(96.0);
+                    let output = recent_browser.show(rows_ui);
+                    rows_ui.ctx().data_mut(|data| data.insert_temp(recent_row_rect_id(), output.response.rect));
+                    for event in output.events {
+                        let (key, tool, closes) = match event {
+                            PresetEvent::Select { key, .. } => (key.0, key.1, false),
+                            PresetEvent::Activate { key, .. } => (key.0, key.1, true),
+                            _ => continue,
+                        };
+                        if let Some(entry) = recent_entries.iter().find(|entry| entry.key == key && entry.tool.as_ref().map(|tool| tool.id.clone()) == tool) {
+                            recent_pick = Some(entry.clone());
+                            recent_pick_closes = closes;
+                        }
+                    }
+                }
+            } else {
+                rows_ui.ctx().data_mut(|data| data.remove::<egui::Rect>(recent_row_rect_id()));
+            }
+            rows_ui.horizontal(|ui| {
+                let gear =
+                    IconButton::new(craft::behavior::IconId::new("settings")).label(tl!("Brush Preset Options")).tooltip(tl!("Brush Preset Options")).show(ui);
+                if gear.clicked() {
+                    browser_picks.push(crate::pickers::adapters::brush_picker::Pick::OpenMenu(gear.response));
+                }
+                let new_preset = IconButton::new(craft::behavior::IconId::new("square_plus"))
+                    .label(tl!("Create new brush preset from the current settings"))
+                    .tooltip(tl!("Create new brush preset from the current settings"))
+                    .show(ui);
+                if new_preset.clicked() {
+                    browser_picks.push(crate::pickers::adapters::brush_picker::Pick::NewPreset);
+                }
+            });
+            browser_picks.extend(crate::pickers::adapters::brush_picker::browser_rows(
+                rows_ui,
+                &presets,
+                current.as_deref(),
+                &mut app.ui.asset_browser_ui,
+                rows_ui.available_height(),
+            ));
+        });
+    let output = picker.show(ui);
+    let keys = if output.picks.is_empty() && recent_pick.is_none() { Vec::new() } else { input.keys(ui) };
+    drop(input);
+    apply(app, ui, &keys, output);
+    if let Some(entry) = recent_pick {
+        run_recent(app, ui.ctx(), entry, &keys);
+        if recent_pick_closes {
             close(app);
         }
     }
-}
-
-/// Every input of the canvas picker: the presets, what it shows of the brush, the picker's view state, the point it
-/// opens at and, for a tool with the compact form, the tool and the brush and tolerance its rows edit.
-#[derive(MemoProps)]
-struct CanvasProps<'a> {
-    presets: &'a Tracked<Arc<Vec<BrushPreset>>>,
-    tip: &'a Tracked<TipShape>,
-    face: BrushFace,
-    current: Option<BrushKey>,
-    state: &'a mut Tracked<BrushPickerState<BrushKey>>,
-    at: [f32; 2],
-    compact: Option<CompactInput<'a>>,
-    out: Outbox<'a, CanvasEvent>,
-}
-
-/// What a run of the canvas picker reports: the picker's output with every row's key when it holds picks, the
-/// compact rows as the run left them, and whether the picker closed.
-struct CanvasEvent {
-    out: BrushPresetPickerOutput<BrushKey>,
-    keys: Vec<BrushKey>,
-    compact: Option<CompactRows>,
-    closed: bool,
-}
-
-/// The canvas picker's view.
-fn canvas_view(props: &mut CanvasProps<'_>, ui: &mut egui::Ui) {
-    let mut open = true;
-    let mut compact = props.compact.map(|(tool, brush, tolerance)| CompactRows::new(tool, brush, tolerance));
-    let mut input = PickerInput::new(props.presets, props.tip, props.face, props.current.clone(), props.state.parts);
-    let picker = input.picker(bind_tracked!(props.state)).open_at(egui::pos2(props.at[0], props.at[1]), Bind::bound(&mut open));
-    let out = with_rows(picker, compact.as_mut()).show(ui);
-    let keys = if out.picks.is_empty() { Vec::new() } else { input.keys(ui) };
-    // The popover writes its binding when it closes. Its output reports it closed in a run that shows no layer (the
-    // view's measuring run) too, so that is no close.
-    let closed = !open;
-    props.out.send(CanvasEvent { out, keys, compact, closed });
+    if let Some(rows) = compact {
+        rows.apply(app, ui);
+    }
+    crate::pickers::adapters::brush_picker::apply(app, browser_picks);
+    if ui.ctx().input(|input| input.key_pressed(egui::Key::Escape)) {
+        restore_before_pick(app, ui.ctx(), None);
+        close(app);
+    } else if !open || app.ui.brush_picker.is_none() {
+        close(app);
+    }
 }
 
 /// `picker` in its compact form with `rows` under the head, or as it is without them.
@@ -550,6 +641,10 @@ pub(crate) fn open(app: &mut PhotocraftApp, at: [f32; 2]) {
 /// Closes the canvas picker. A hold of its recent row ends, so a brush picked there takes its place in the row.
 pub(crate) fn close(app: &mut PhotocraftApp) {
     app.ui.brush_picker = None;
+    let _ = app.ctx().data_mut(|data| {
+        data.remove_temp::<BeforePick>(before_pick_id());
+        data.remove::<egui::Rect>(recent_row_rect_id());
+    });
     let mut state = (*app.ui.brush_picker_state).clone();
     if state.release_recent() {
         *app.ui.brush_picker_state = state;

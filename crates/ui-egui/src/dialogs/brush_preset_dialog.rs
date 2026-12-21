@@ -51,25 +51,53 @@ fn preset_names(app: &PhotocraftApp) -> Vec<String> {
 /// Open the dialog for the tool's brush, or for `brush` (the Brush Settings panel's copy, which
 /// may be ahead of the tool's by a frame). Returns the dialog's id.
 pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId {
+    open_at_panel_named(app, "brushes", brush, None, None)
+}
+
+/// Open the dialog with a browser insertion destination. The brush is saved first, then moved
+/// through the engine's normal preset command so group/folder ordering remains journaled.
+pub fn open_at(app: &mut PhotocraftApp, brush: Option<&BrushSettings>, destination: Option<(String, Vec<String>, usize)>) -> DialogId {
+    open_at_panel_named(app, "brushes", brush, destination, None)
+}
+
+pub fn open_at_panel(app: &mut PhotocraftApp, panel: &str, brush: Option<&BrushSettings>, destination: Option<(String, Vec<String>, usize)>) -> DialogId {
+    open_at_panel_named(app, panel, brush, destination, None)
+}
+
+pub fn open_at_panel_named(
+    app: &mut PhotocraftApp,
+    panel: &str,
+    brush: Option<&BrushSettings>,
+    destination: Option<(String, Vec<String>, usize)>,
+    initial_name: Option<&str>,
+) -> DialogId {
     let tools = &app.session.tools;
     let names = preset_names(app);
     let shown: BrushSettings = brush.unwrap_or(&tools.brush).clone();
     // The size in the name is the shown brush's, the number under the thumbnail and the size a
     // preset keeps: the Brush Settings panel's copy can be ahead of the tool's brush by a frame.
     let suggested = suggested_name(&tools.presets, tools.current_preset.as_deref(), shown.size);
-    let captured = match brush.and_then(|b| serde_json::to_value(b).ok()) {
+    let mut captured = match brush.and_then(|b| serde_json::to_value(b).ok()) {
         Some(b) => json!({ "brush": b }),
-        None => Value::Null,
+        None => json!({}),
     };
+    captured["__insertPanel"] = json!(panel);
+    if let Some((group, folder, index)) = destination {
+        captured["__insertGroup"] = json!(group);
+        captured["__insertFolder"] = json!(folder);
+        captured["__insertIndex"] = json!(index);
+    }
+    let initial_name = initial_name.map(str::to_owned);
     params::open_param(app, KEY, DialogFields::new(), captured, move |fields: &mut DialogFields| {
         // Before the first pass opens the values the name is the suggestion.
-        let typed = if fields.contains("name") { name(fields).to_string() } else { suggested.trim().to_string() };
+        let default_name = initial_name.as_deref().unwrap_or(suggested.trim());
+        let typed = if fields.contains("name") { name(fields).to_string() } else { default_name.to_string() };
         let why = problem(&names, &typed);
         let tip = shown.clone();
         // As the reference leaves the boxes (#19843): Capture Brush Size off, Include Tool Settings on.
         let rows = vec![
             Param::custom("tip", tl!("Tip"), move |ui, _fields, _cx| tip_row(ui, &tip)),
-            Param::new("name", tl!("Name:"), ParamKind::text(suggested.clone())),
+            Param::new("name", tl!("Name:"), ParamKind::text(default_name.to_owned())),
             Param::new("captureSize", tl!("Capture Brush Size in Preset"), ParamKind::bool(false)),
             Param::new("toolSettings", tl!("Include Tool Settings"), ParamKind::bool(true)),
             // Include Color belongs to the tool settings: only with them, as in Photoshop.
@@ -138,11 +166,37 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
         "toolSettings": tool_settings,
         "color": tool_settings && on(f, "color"),
     });
-    let brush = params::captured(app, KEY)["brush"].clone();
+    let captured = params::captured(app, KEY);
+    let brush = captured["brush"].clone();
     if brush != Value::Null {
         p["brush"] = brush;
     }
-    let outcome = app.run("brush.presets.save", p);
+    let outcome = app.run("brush.presets.save", p).and_then(|saved| {
+        let created_name = saved.get("name").and_then(Value::as_str).unwrap_or_else(|| name(f)).to_owned();
+        if let (Some(group), Some(folder), Some(index)) = (
+            captured.get("__insertGroup").and_then(Value::as_str),
+            captured.get("__insertFolder").and_then(Value::as_array),
+            captured.get("__insertIndex").and_then(Value::as_u64),
+        ) {
+            let folder = folder.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
+            app.run("brush.presets.move", json!({ "name": created_name, "group": group, "folder": folder, "index": index }))?;
+            let panel = captured.get("__insertPanel").and_then(Value::as_str).unwrap_or("brushes");
+            crate::pickers::adapters::brush_engine_adapter::expand_brush_destination(app, panel, group, &folder);
+        }
+        let panel = captured.get("__insertPanel").and_then(Value::as_str).unwrap_or("brushes");
+        if let Some(preset) = app.session.tools.presets.iter().find(|preset| preset.name == created_name).cloned() {
+            let key = crate::pickers::adapters::brush_engine_adapter::preview_identity(&preset);
+            let projection = crate::pickers::adapters::brush_engine_adapter::reconcile_and_project_brush_browser(
+                &app.session.tools.presets,
+                &mut app.ui.asset_browser_ui,
+                panel,
+            );
+            let group = crate::pickers::adapters::brush_engine_adapter::container_key_for_preset(&projection, &preset);
+            app.ui.asset_browser_ui.clear_browser_selection(panel);
+            app.ui.asset_browser_ui.set_selected_item(panel, &group, &preset.folder, &key);
+        }
+        Ok(saved)
+    });
     super::alerts::report(app, outcome);
 }
 

@@ -5,7 +5,6 @@ use craft::host::PickRequest;
 use craft::keymap::CommandRef;
 use craft::ui::contract::{Props as _, Show as _};
 use craft::ui::menu::MenuItem;
-use craft::ui::runtime::commands::CommandState;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -15,23 +14,6 @@ const COMMAND: &str = "brush.presets.exportAbr";
 /// The menu row: it is greyed out while no preset is selected.
 pub(crate) fn menu_row(ui: &mut egui::Ui) {
     MenuItem::command(CommandRef::new(COMMAND)).label(tl!("Export Selected Brushes…").to_owned()).show(ui);
-}
-
-pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<crate::app::framework::SourceStates> {
-    let enabled = app.session.tools.current_preset_index().is_some();
-    crate::app::framework::derived_states(app, name, &enabled, || vec![(CommandRef::new(COMMAND), CommandState::new().enabled(enabled))])
-}
-
-pub(crate) fn run_fired(app: &mut PhotocraftApp, _: &egui::Context, command: &CommandRef) -> bool {
-    if command.id != COMMAND {
-        return false;
-    }
-    // Without a choice the command writes the current preset, which a name can't always tell from others.
-    if let Err(error) = save(app, json!({})) {
-        app.ui.status = error;
-        app.ui.status_error = true;
-    }
-    true
 }
 
 /// Automation uses the export command with its workspace decision, never the save dialog's writer.
@@ -66,6 +48,14 @@ fn save(app: &mut PhotocraftApp, params: Value) -> Result<Value, String> {
         crate::notices::io_result_warnings(app, &exported, &done);
         Ok(json!({"path": path, "count": count, "warnings": exported["warnings"]}))
     })
+}
+
+/// Export the selected browser identities as an `.abr` file.
+pub(crate) fn export_selected_brushes(app: &mut PhotocraftApp, keys: &[String]) -> Result<Value, String> {
+    if keys.is_empty() {
+        return Err(tl!("Select at least one brush to export.").to_string());
+    }
+    save(app, json!({ "presets": keys }))
 }
 
 /// What a finished export says it did.
