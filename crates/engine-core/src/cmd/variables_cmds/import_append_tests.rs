@@ -91,3 +91,13 @@ fn wrong_typed_replace_is_an_error_not_a_panic() {
     assert!(import_data_sets_text(&mut s, THREE, &json!({"replace": "no"})).is_err());
     assert!(s.active().unwrap().doc.variables.data_sets.is_empty());
 }
+
+#[test]
+fn an_explicit_null_flag_is_an_error_not_the_default() {
+    for key in ["replace", "useFirstColumnForNames"] {
+        let mut s = session_with_variables();
+        let err = import_data_sets_text(&mut s, THREE, &json!({ key: null })).unwrap_err();
+        assert!(err.to_string().contains("must be a boolean"), "{key}: {err}");
+        assert!(s.active().unwrap().doc.variables.data_sets.is_empty());
+    }
+}

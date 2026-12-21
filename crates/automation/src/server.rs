@@ -163,12 +163,25 @@ pub struct ImportDataSetsParams {
     /// Document index from `session_list` (default: the active document).
     #[serde(default)]
     pub index: Option<usize>,
-    /// Field delimiter (default `,`).
+    /// Field delimiter. Without it, a tab in the header line selects tab-separated and anything else a comma.
     #[serde(default)]
     pub delimiter: Option<String>,
+    /// Name each data set after its first column (default false).
+    #[serde(default, rename = "useFirstColumnForNames", deserialize_with = "bool_not_null")]
+    #[schemars(with = "bool")]
+    pub use_first_column_for_names: Option<bool>,
+    /// Replace the document's existing data sets with the file's (default true); false appends.
+    #[serde(default, deserialize_with = "bool_not_null")]
+    #[schemars(with = "bool")]
+    pub replace: Option<bool>,
     /// Text encoding: `auto` (default), `latin1`, `macRoman`, `utf8` or `utf16` (little-endian).
     #[serde(default, deserialize_with = "present_string")]
     pub encoding: Option<String>,
+}
+
+/// An optional boolean that may be left out but not set to `null`: a present value must be a boolean.
+fn bool_not_null<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(d).map(Some)
 }
 
 /// An optional string that, once given, is a string: an explicit `null` is refused, as `file.import.variableDataSets`
@@ -1008,6 +1021,12 @@ impl PhotocraftMcp {
         let mut opts = serde_json::Map::new();
         if let Some(v) = p.delimiter {
             opts.insert("delimiter".into(), json!(v));
+        }
+        if let Some(v) = p.use_first_column_for_names {
+            opts.insert("useFirstColumnForNames".into(), json!(v));
+        }
+        if let Some(v) = p.replace {
+            opts.insert("replace".into(), json!(v));
         }
         if let Some(v) = p.encoding {
             opts.insert("encoding".into(), json!(v));
