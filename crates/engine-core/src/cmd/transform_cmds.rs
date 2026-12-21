@@ -597,11 +597,12 @@ pub fn transform_frame_of(doc: &Document, ids: &[LayerId]) -> Rect {
 }
 
 /// [`transform_frame_of`] for several layers (#25373): their whole bounds joined, which a selection
-/// does not clip, as the reference application's Free Transform opens its box over them.
+/// does not clip, as the reference application's Free Transform opens its box over them. A linked
+/// mask still cuts each layer to what it shows, so without a selection the two frames agree.
 pub fn whole_frame_of(doc: &Document, ids: &[LayerId]) -> Rect {
     ids.iter()
         .filter_map(|id| doc.layer(*id))
-        .map(|l| paragraph_frame(l).unwrap_or_else(|| whole_layer_bounds(doc, l)))
+        .map(|l| paragraph_frame(l).unwrap_or_else(|| shown_through_mask(l, whole_layer_bounds(doc, l))))
         .filter(|b| !b.is_empty())
         .fold(Rect::EMPTY, |a, b| a.union(&b))
 }

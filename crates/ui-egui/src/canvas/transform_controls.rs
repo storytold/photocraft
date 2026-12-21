@@ -130,7 +130,11 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
     }
     // The box Free Transform opens on them: a lone point type layer's text box, else the
     // content's frames joined (#20036). Several layers frame them whole, which a selection does not clip (#25373).
+    // A selection holding none of their pixels shows no box, as `begin` refuses it.
     let b = if ids.len() > 1 {
+        if photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids).is_empty() {
+            return None;
+        }
         photocraft_engine::transform_cmds::whole_frame_of(&st.doc, &ids)
     } else {
         photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids)

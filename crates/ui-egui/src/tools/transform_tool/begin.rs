@@ -537,7 +537,9 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
     let filtered =
         ids.iter().any(|&id| doc.layer(id).is_some_and(|l| l.visible && matches!(&l.content, LayerContent::Smart(sm) if has_rendered_smart_filters(sm))));
     let top = *ids.last().ok_or("no layer")?;
-    if b.is_empty() && !filtered {
+    // A selection that holds none of the layers' pixels leaves nothing to move, though the box would
+    // frame the layers whole: refused, as before #25373.
+    if (b.is_empty() || (ids.len() > 1 && tc::transform_frame_of(&doc, &ids).is_empty())) && !filtered {
         return Err("Could not transform: the layers are empty".into());
     }
     let session = app.ui.alloc_id();

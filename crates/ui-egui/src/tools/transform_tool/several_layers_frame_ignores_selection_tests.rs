@@ -101,3 +101,39 @@ fn a_floating_piece_on_a_linked_layer_shows_the_link_groups_box() {
     let (shown, opened) = controls_then_box(&mut app);
     assert_eq!(shown, opened);
 }
+
+/// Without a selection the box still frames what a linked mask shows: B's mask hides its right part
+/// from x 700, so the box ends there, as it did before the union ignored the selection.
+#[test]
+fn without_a_selection_a_linked_mask_still_trims_the_box() {
+    let mut app = document(&[0, 1]);
+    app.session.execute("select.deselect", json!({})).unwrap();
+    app.session.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    app.session
+        .edit("mask", |doc, b| {
+            let m = doc.layer_mut(b.unwrap()).unwrap().mask.as_mut().unwrap();
+            m.surface.fill_rect(Rect::new(700, 0, 1000, 700), &[0.0]);
+            m.linked = true;
+            Ok(())
+        })
+        .unwrap();
+    app.ui.tool = crate::state::Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    let (shown, opened) = controls_then_box(&mut app);
+    assert_eq!(opened, [100.0, 100.0, 700.0, 500.0]);
+    assert_eq!(shown, opened);
+}
+
+/// A selection that holds none of the layers' pixels leaves nothing to move: no box, as before.
+#[test]
+fn a_selection_missing_every_layer_opens_no_box() {
+    let mut app = document(&[0, 1]);
+    app.session.execute("select.rect", json!({"x": 350, "y": 100, "width": 100, "height": 100})).unwrap();
+    app.ui.tool = crate::state::Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    assert!(crate::canvas::transform_controls_frame(&app).is_none(), "the controls show no box");
+    let ctx = app.ctx().clone();
+    let _refused = crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({}));
+    crate::tools::transform_tool::preview::finish_preview(&mut app, &ctx, true);
+    assert!(app.ui.transform.is_none(), "Free Transform opens no box");
+}
