@@ -1730,7 +1730,7 @@ mod tests {
     fn a_faint_mask_counts_only_where_the_depth_shows_it() {
         for (bits, expected) in [(8, 0), (16, 64 * 64), (32, 64 * 64)] {
             let mut s = split_doc(64, 64, 32, Some(bits));
-            s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+            s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
             s.execute("layer.layerMask.revealAll", json!({})).unwrap();
             let id = s.active().unwrap().active_layer.unwrap();
             s.edit("faint", |doc, active| {
