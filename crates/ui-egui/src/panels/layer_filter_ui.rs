@@ -6,10 +6,13 @@
 //! Selected (#10882, [`selected`]), Artboard and Group (#10883). The filter row's on/off switch (#18186) is
 //! `UiState::layer_filter_off`: switched off, the panel lists every layer by [`listing`] and the criteria stay.
 
+use std::collections::HashSet;
+
 use craft::behavior::SelectionChange;
 use craft::layers::ui::filter::{EffectKind, FilterBy, FilterKind, LayerAttribute, LayerFilter, SmartKind};
+use craft::layers::ui::tree::LayerTree as _;
 use photocraft_color::BlendMode;
-use photocraft_doc::LabelColor;
+use photocraft_doc::{LabelColor, LayerId};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -139,6 +142,15 @@ pub fn set(app: &mut PhotocraftApp, filter: LayerFilter, off: bool) -> Result<()
     applied
 }
 
+/// The active document's layers the panel lists while its filter is on, which Select › All Layers takes (#27747);
+/// `None` while it lists every layer.
+pub(crate) fn listed_layers(app: &PhotocraftApp) -> Option<HashSet<LayerId>> {
+    let filter = listing(&app.ui);
+    let st = app.session.active().filter(|_| filter.active())?;
+    let tree = super::layers_tree::PhotoLayers::new(app, st, filter, false, None);
+    Some(st.doc.walk().into_iter().map(|(_, _, l)| l.id).filter(|id| tree.listed(id, filter)).collect())
+}
+
 /// Whether [`apply`]ing `filter` keeps the active layer active: a filter that hides it hands the
 /// selection to a listed layer, or clears it (#13157).
 pub(crate) fn keeps_active(app: &PhotocraftApp, filter: &LayerFilter, off: bool) -> bool {
@@ -191,6 +203,9 @@ mod per_document_tests;
 pub mod find;
 
 pub mod attribute;
+
+#[cfg(test)]
+mod all_layers_tests;
 
 pub mod selected;
 #[cfg(test)]

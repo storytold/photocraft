@@ -343,6 +343,10 @@ pub struct Session {
     /// carries the language it was made for: Batch hands it to its background worker thread, where
     /// the app's per-thread current language would be English.
     pub package_folder_name: Option<PackageFolderName>,
+    /// The layers the app's Layers panel lists while its filter is on, set for one `select.allLayers`, which takes
+    /// only these (#27747). It is no param, so the recorded step stays `{}` and follows the filter it is played under.
+    /// `None` without a panel or a filter: every layer.
+    pub listed_layers: Option<std::collections::HashSet<LayerId>>,
     /// Background jobs (see [`jobs`]).
     jobs: jobs::Jobs,
     /// The installed crates' session slots ([`Session::slot_or_default`]).
