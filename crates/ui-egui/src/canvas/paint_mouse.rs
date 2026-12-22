@@ -282,6 +282,22 @@ pub(crate) fn select_defined_brush(app: &mut PhotocraftApp, previous: (BrushSett
     app.session.tools.brush_changed();
 }
 
+/// The commands that flip a Mixer Brush switch (#11959).
+pub(crate) fn is_mixer_toggle(id: &str) -> bool {
+    matches!(id, "brush.mixer.autoLoad" | "brush.mixer.autoClean" | "brush.mixer.sampleAllLayers")
+}
+
+/// Run a Mixer Brush switch command: only while the Mixer Brush is selected, as the reference application does.
+/// With another tool its key changes neither tool's settings there (#13056); here the refusal says why.
+pub(crate) fn run_mixer_toggle(app: &mut PhotocraftApp, id: &str, params: serde_json::Value) -> photocraft_engine::Result<serde_json::Value> {
+    if app.ui.tool != Tool::MixerBrush {
+        return Err(photocraft_engine::EngineError::Other(tl!("Select the Mixer Brush to change its settings.").into()));
+    }
+    // An action or automation can pick the tool and run the switch before the next frame loads the tool's brush.
+    sync_tool_brush(app);
+    crate::jobs_ui::run_typed(app, id, params)
+}
+
 /// The brush `tool` had when it was last active.
 fn save_brush(app: &mut PhotocraftApp, tool: Tool, brush: BrushSettings) {
     match app.ui.tool_brushes.iter_mut().find(|(t, _)| *t == tool) {
@@ -731,6 +747,10 @@ mod eraser_default_pressure_size_tests;
 #[cfg(test)]
 #[path = "history_brush_default_pressure_size_tests.rs"]
 mod history_brush_default_pressure_size_tests;
+
+#[cfg(test)]
+#[path = "../mixer_toggle_other_tool_tests.rs"]
+mod mixer_toggle_other_tool_tests;
 
 #[cfg(test)]
 #[path = "build_up_first_use_tests.rs"]
