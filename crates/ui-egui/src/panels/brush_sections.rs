@@ -171,6 +171,8 @@ struct Pane<'a> {
     out: SectionOut,
     pressure_size: bool,
     pressure_opacity: bool,
+    /// The Eraser's Block mode erases a fixed square: the tip's Size and Spacing do not apply and show no value.
+    no_tip: bool,
 }
 
 impl Pane<'_> {
@@ -260,10 +262,17 @@ impl Pane<'_> {
         Some((tip.clone(), size, hardness, angle, roundness, spacing))
     }
 
-    /// A Size row over `size` pixels, 1 to `max`; `tip` supplies the original size of a sampled tip.
+    /// `field`, greyed and without a value (empty field, no slider thumb) while the tool has no tip. The stored value
+    /// stays and shows again with a tool or mode that has one.
+    fn tip_field<'f>(&self, field: SliderField<'f>) -> SliderField<'f> {
+        if self.no_tip { field.enabled(false).blank_when_disabled() } else { field }
+    }
+
+    /// A Size row over `size` pixels, 1 to `max`; `tip` supplies the original size of a sampled tip. Without a tip it
+    /// shows no value, as [`tip_field`](Self::tip_field) does.
     fn size(&mut self, ui: &mut Ui, size: &mut f32, max: f64, tip: &TipShape) {
         let mut diameter = f64::from(*size);
-        let mut row = BrushSizeField::new(tl!("Size"), Bind::bound(&mut diameter), max);
+        let mut row = BrushSizeField::new(tl!("Size"), Bind::bound(&mut diameter), max).available(!self.no_tip);
         if let Some((w, h)) = tip.bitmap_size() {
             row = row.restore(w.max(h) as f64);
         }
@@ -378,12 +387,12 @@ impl Pane<'_> {
             let s = Shown::percent(1.0, 1000.0);
             let mut shown = (f64::from(b.spacing) * s.factor).round().clamp(s.min, s.max);
             let reset = (f64::from(reset) * s.factor).round().clamp(s.min, s.max);
-            let edit = SliderField::new(tl!("Spacing"), Bind::bound(&mut shown).reset(reset), s.min..=s.max)
+            let field = SliderField::new(tl!("Spacing"), Bind::bound(&mut shown).reset(reset), s.min..=s.max)
                 .layout(SliderFieldLayout::Inline)
                 .step(1.0)
                 .unit_kind(UnitKind::Percent)
-                .enabled(b.spacing_enabled)
-                .show(ui);
+                .enabled(b.spacing_enabled);
+            let edit = self.tip_field(field).show(ui);
             if self.out.note(&edit) {
                 b.spacing = ((shown / s.factor) as f32).clamp(0.01, 10.0);
             }
@@ -532,7 +541,12 @@ impl Pane<'_> {
             (db.tip, db.size, db.hardness, db.angle, db.roundness, db.spacing) = (tip, size, hardness, angle, roundness, spacing);
         }
         self.size(ui, &mut db.size, MAX_DUAL_SIZE, &db.tip.clone());
-        self.field(ui, tl!("Spacing"), &mut db.spacing, dd.spacing, Shown::percent(1.0, 1000.0), true);
+        let s = Shown::percent(1.0, 1000.0);
+        let mut spacing = s.show(db.spacing);
+        let edit = self.tip_field(number_field(tl!("Spacing"), &mut spacing, s.show(dd.spacing), s, true)).show(ui);
+        if self.out.note(&edit) {
+            db.spacing = s.store(spacing);
+        }
         self.scatter(ui, &mut db.scatter, &mut db.both_axes, dd.scatter);
         self.whole(ui, tl!("Count"), &mut db.count, dd.count, 1.0..=16.0, None);
     }
@@ -621,11 +635,13 @@ pub(super) fn pressure_toggles_shown(tool: Tool) -> bool {
 /// last edit.
 pub(crate) fn section_body(app: &mut PhotocraftApp, ui: &mut Ui, b: &mut BrushSettings, i: usize, tool: Tool) -> SectionOut {
     let defaults = BrushSettings::default();
+    let no_tip = eraser_ui::block_mode(app, tool);
     let mut pane = Pane {
         app,
         out: SectionOut::default(),
         pressure_size: pressure_toggles_shown(tool) && b.pressure_size,
         pressure_opacity: pressure_toggles_shown(tool) && b.pressure_opacity,
+        no_tip,
     };
     match i {
         0 => pane.tip_shape(ui, b, &defaults),
