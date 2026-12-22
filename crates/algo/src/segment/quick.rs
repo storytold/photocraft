@@ -35,6 +35,8 @@
 
 use photocraft_geom::Rect;
 
+use crate::photo_util::{par_map, par_rows, par_rows2};
+
 use super::{FREE, HARD_FG, Region, RgbImage, Sampler};
 
 /// What a transparent pixel reads as for the cut: a colour far outside `0..=1`, so the edge from
@@ -313,7 +315,12 @@ fn select_working_using<const OPTIMIZED: bool>(
     let (w, h) = (img.w, img.h);
     let d = crate::selection::edt(seeds, w, h);
     let grow = (t.grow + t.grow_frac * radius).max(0.0);
-    let cost_fg: Vec<f32> = d.iter().map(|d| t.area * (1.0 + t.dist * (d - grow).max(0.0).powf(t.pow))).collect();
+    let mut cost_fg = d.clone();
+    par_rows(&mut cost_fg, w, 1, |_, row| {
+        for v in row {
+            *v = t.area * (1.0 + t.dist * (*v - grow).max(0.0).powf(t.pow));
+        }
+    });
     let fixed: Vec<u8> = d.iter().map(|d| if *d <= grow { HARD_FG } else { FREE }).collect();
     let (floor, sigma, k) = (t.floor, t.sigma.max(1e-4), t.k);
     let weight = move |d2: f32| floor + 1.0 / (1.0 + (d2.sqrt() / sigma).powf(k));
@@ -425,7 +432,7 @@ fn cut_levels<const OPTIMIZED: bool>(
     img: &RgbImage,
     fixed: &[u8],
     cost_fg: &[f32],
-    weight: &dyn Fn(f32) -> f32,
+    weight: &(dyn Fn(f32) -> f32 + Sync),
     scale: f32,
     direct_px: usize,
     cancel: &dyn Fn() -> bool,
@@ -439,45 +446,42 @@ fn cut_levels<const OPTIMIZED: bool>(
     let coarse_img = img.downsample(2);
     let mut cfix = vec![FREE; cw * ch];
     let mut ccost = vec![0.0f32; cw * ch];
-    for y in 0..h {
-        for x in 0..w {
-            let c = (y / 2) * cw + x / 2;
-            ccost[c] += cost_fg[y * w + x];
-            if fixed[y * w + x] == HARD_FG {
-                cfix[c] = HARD_FG;
+    par_rows2(&mut cfix, &mut ccost, cw, |cy, cfix, ccost| {
+        for y in cy * 2..(cy * 2 + 2).min(h) {
+            for x in 0..w {
+                ccost[x / 2] += cost_fg[y * w + x];
+                if fixed[y * w + x] == HARD_FG {
+                    cfix[x / 2] = HARD_FG;
+                }
             }
         }
-    }
+    });
     let coarse = cut_levels::<OPTIMIZED>(&coarse_img, &cfix, &ccost, weight, scale * 2.0, direct_px, cancel)?;
     if cancel() {
         return None;
     }
-    let proj: Vec<bool> = (0..w * h).map(|i| coarse[(i / w / 2) * cw + (i % w) / 2]).collect();
+    let proj: Vec<bool> = par_map(w * h, |i| coarse[(i / w / 2) * cw + (i % w) / 2]);
     // Band: within BAND of the projected boundary.
-    let edge: Vec<bool> = (0..w * h)
-        .map(|i| {
-            let (x, y) = (i % w, i / w);
-            let v = proj[i];
-            (x > 0 && proj[i - 1] != v) || (x + 1 < w && proj[i + 1] != v) || (y > 0 && proj[i - w] != v) || (y + 1 < h && proj[i + w] != v)
-        })
-        .collect();
+    let edge: Vec<bool> = par_map(w * h, |i| {
+        let (x, y) = (i % w, i / w);
+        let v = proj[i];
+        (x > 0 && proj[i - 1] != v) || (x + 1 < w && proj[i + 1] != v) || (y > 0 && proj[i - w] != v) || (y + 1 < h && proj[i + w] != v)
+    });
     if !edge.iter().any(|e| *e) {
         return Some((0..w * h).map(|i| proj[i] || fixed[i] == HARD_FG).collect());
     }
-    let near = crate::selection::edt(&edge, w, h);
-    let banded: Vec<u8> = (0..w * h)
-        .map(|i| {
-            if fixed[i] == HARD_FG {
-                HARD_FG
-            } else if near[i] <= BAND {
-                FREE
-            } else if proj[i] {
-                HARD_FG
-            } else {
-                super::HARD_BG
-            }
-        })
-        .collect();
+    let near = crate::selection::edt_bounded(&edge, w, h, BAND);
+    let banded: Vec<u8> = par_map(w * h, |i| {
+        if fixed[i] == HARD_FG {
+            HARD_FG
+        } else if near[i] <= BAND {
+            FREE
+        } else if proj[i] {
+            HARD_FG
+        } else {
+            super::HARD_BG
+        }
+    });
     super::grid_cut_impl::<OPTIMIZED>(img, cost_fg, &zeros, &banded, |d2| scale * weight(d2), cancel, false)
 }
 
@@ -525,7 +529,14 @@ pub fn upsample(low: &[bool], lw: usize, lh: usize, step: usize, w: usize, h: us
     let at = |x: i64, y: i64| -> f32 { if low[(y.clamp(0, lh as i64 - 1) as usize) * lw + x.clamp(0, lw as i64 - 1) as usize] { 1.0 } else { 0.0 } };
     let s = step as f32;
     let mut out = vec![0u8; w * h];
-    for y in 0..h {
+    par_rows(&mut out, w, 1, |y, out| {
+        // Most rows of a window are clear of the selection, and most of the others lie inside it.
+        let ly = (y / step).min(lh.saturating_sub(1));
+        let reach = ly.saturating_sub(1)..(ly + 2).min(lh);
+        let rows = low.get(reach.start * lw..reach.end * lw).unwrap_or_default();
+        if !rows.iter().any(|v| *v) {
+            return;
+        }
         let fy = (y as f32 + 0.5) / s - 0.5;
         let (iy, ty) = (fy.floor() as i64, fy - fy.floor());
         for x in 0..w {
@@ -536,9 +547,9 @@ pub fn upsample(low: &[bool], lw: usize, lh: usize, step: usize, w: usize, h: us
             let fx = (x as f32 + 0.5) / s - 0.5;
             let (ix, tx) = (fx.floor() as i64, fx - fx.floor());
             let v = (at(ix, iy) * (1.0 - tx) + at(ix + 1, iy) * tx) * (1.0 - ty) + (at(ix, iy + 1) * (1.0 - tx) + at(ix + 1, iy + 1) * tx) * ty;
-            out[y * w + x] = (v * 255.0).round() as u8;
+            out[x] = (v * 255.0).round() as u8;
         }
-    }
+    });
     out
 }
 
