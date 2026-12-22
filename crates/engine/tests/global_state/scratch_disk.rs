@@ -208,6 +208,10 @@ fn byte_adjustment_leaves_document_unchanged_when_one_tile_is_unreadable() {
     assert!(Arc::ptr_eq(&session.active().unwrap().doc, &retained));
     assert_eq!(session.active().unwrap().revision, revision);
     assert_eq!(session.active().unwrap().doc.layer(id).unwrap().surface().unwrap().pixel(10, 10), before_t0);
+    // The same adjustment as a smart filter reports the failure, rather than leaving the pixels unfiltered.
+    let (surface, canvas) = (retained.layer(id).unwrap().surface().unwrap(), retained.bounds());
+    let filtered = photocraft_engine::filters::apply_filter_to_surface("image.adjustments.invert", &serde_json::json!({}), surface, canvas, None, canvas);
+    assert!(filtered.is_err(), "a smart filter must not skip an unreadable tile");
 
     file.seek(SeekFrom::Start(0)).unwrap();
     file.write_all(&good).unwrap();

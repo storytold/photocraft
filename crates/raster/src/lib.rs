@@ -1056,10 +1056,15 @@ impl Surface {
                 }
             };
             if let Some(unique) = Arc::get_mut(tile) {
-                for block in unique.bytes_mut().as_chunks_mut::<N>().0.chunks_mut(4096) {
+                let mut bytes = unique.bytes_mut();
+                // Checked under the write guard: a later health check could see the tile recovered.
+                if bytes.0.is_none() {
+                    return Err("a spilled tile could not be read back".to_string());
+                }
+                for block in bytes.as_chunks_mut::<N>().0.chunks_mut(4096) {
                     apply(PixelBlock::InPlace(block));
                 }
-                unique.scratch_health()
+                Ok(())
             } else {
                 // Like Tile::clone, retain an unreadable backing so the transaction detects it.
                 let source = tile.try_bytes()?;
@@ -1077,6 +1082,12 @@ impl Surface {
                         apply(PixelBlock::Append(src, &mut bytes));
                     }
                     bytes.extend_from_slice(trailing_bytes);
+                }
+                // An unchanged tile (all clear, say) stays shared with history, so it is no edit damage.
+                if *bytes == *source {
+                    drop(source);
+                    scratch::give(bytes);
+                    return Ok(());
                 }
                 drop(source);
                 *tile = Arc::new(Tile::from_vec(bytes));

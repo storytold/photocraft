@@ -1771,3 +1771,20 @@ fn stored_pixel_map_preserves_shared_tiles_and_missing_space() {
     assert_eq!(surface.map_stored_pixels(swap), Ok(true));
     assert_eq!(surface, original);
 }
+
+/// A mapped tile whose bytes stay the same keeps the tile it shares with history (edit damage
+/// compares pointers), at every coordinate it backs; a tile that changes gets its own.
+#[test]
+fn mapping_keeps_unchanged_tiles_shared() {
+    let (a, b, c) = (TileCoord::new(0, 0), TileCoord::new(1, 0), TileCoord::new(2, 0));
+    let mut before = Surface::new(PixelFormat::RGBA8);
+    let clear = before.solid_tile(&[0.0; 4]);
+    let red = before.solid_tile(&[1.0, 0.0, 0.0, 1.0]);
+    before.put_tiles([(a, clear.clone()), (b, clear.clone()), (c, red)]);
+    let mut after = before.clone();
+    let invert = |[r, g, b, a]: [u8; 4]| if a == 0 { [r, g, b, a] } else { [!r, !g, !b, a] };
+    assert_eq!(after.map_stored_pixels(invert), Ok(true));
+    assert!([a, b].iter().all(|k| Arc::ptr_eq(after.tile(*k).unwrap(), &clear)));
+    assert_eq!(after.changed_rect(&before), Some(c.rect()));
+    assert_eq!(after.pixel(600, 0), vec![0.0, 1.0, 1.0, 1.0]);
+}
