@@ -730,7 +730,9 @@ pub fn specs() -> Vec<CommandSpec> {
             params: "{}",
             enabled: |s| {
                 has_filterable_layer(s)?;
-                last_filter(s).map(|_| ()).ok_or_else(|| "no filter applied yet".into())
+                let (id, _) = last_filter(s).ok_or("no filter applied yet")?;
+                // RAW Develop refuses more document modes than the other filters do.
+                if id == crate::lens_cmds::RAW { crate::lens_cmds::raw_mode(s) } else { Ok(()) }
             },
             run: |s, p| {
                 let (id, mut params) = last_filter(s).ok_or_else(|| EngineError::Other("no filter applied yet".into()))?;
@@ -754,7 +756,9 @@ pub fn specs() -> Vec<CommandSpec> {
 /// such as the Filter Gallery record the layer they ran on, and Last Filter applies to the
 /// current layer, as in Photoshop (#1270).
 pub fn last_filter(s: &Session) -> Option<(String, Value)> {
-    let (id, mut params) = s.journal.iter().rev().find(|(id, _)| params_for(id, &Value::Null).is_some() && id.starts_with("filter.")).cloned()?;
+    // RAW Develop has no `FilterParams`; Last Filter runs its own command (see `repeat_last_filter`).
+    let repeats = |id: &str| id == crate::lens_cmds::RAW || (params_for(id, &Value::Null).is_some() && id.starts_with("filter."));
+    let (id, mut params) = s.journal.iter().rev().find(|(id, _)| repeats(id)).cloned()?;
     if let Value::Object(m) = &mut params {
         m.remove("layer");
         m.remove("target");
@@ -786,3 +790,7 @@ pub(crate) fn repeat_last_filter(s: &Session, id: &str, params: &Value) -> Optio
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "filters_last_raw_develop_tests.rs"]
+mod last_raw_develop_tests;

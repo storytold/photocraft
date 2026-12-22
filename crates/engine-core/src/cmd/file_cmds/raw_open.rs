@@ -173,7 +173,10 @@ pub(super) fn finish(s: &mut Session, settings: CameraRaw) -> Result<Option<&'st
         }
     }
     if !params.is_empty() {
+        // Part of opening, not a filter the user ran: it must not become the Last Filter (#27219).
+        let mark = s.journal.len();
         s.execute("filter.cameraRaw", Value::Object(params))?;
+        s.journal.truncate(mark);
     }
     let notice = apply_raw_color_space(s, &defaults.color_space)?;
     if defaults.bit_depth == crate::prefs::RawDepth::Eight {
@@ -192,3 +195,7 @@ mod raw_defaults_sharpen_tests;
 #[cfg(test)]
 #[path = "raw_defaults_spaces_tests.rs"]
 mod raw_defaults_spaces_tests;
+
+#[cfg(test)]
+#[path = "raw_open_last_filter_tests.rs"]
+mod raw_open_last_filter_tests;
