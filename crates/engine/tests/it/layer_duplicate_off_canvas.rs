@@ -543,3 +543,12 @@ fn a_group_mask_places_an_unmasked_fill_in_a_subgroup_beside_a_hidden_layer() {
     s.execute("layer.vectorMask.add", json!({"layer": outer.0, "path": path})).unwrap();
     assert_eq!(copy(&mut s, &[outer], true)["offset"], json!([-170, -110]));
 }
+
+/// A filter layer draws nothing of its own either: a masked adjustment copied with one is placed as it is alone.
+#[test]
+fn a_filter_layer_does_not_stop_a_masked_adjustment_from_being_centred() {
+    let (mut s, _) = docs(&[]);
+    let filter = s.execute("layer.newFilterLayer.blur.gaussianBlur", json!({"radius": 2})).unwrap()["layer"].as_u64().unwrap();
+    let invert = masked_invert(&mut s, 250, 150, 40, 20);
+    assert_eq!(copy(&mut s, &[LayerId(filter), invert], true)["offset"], json!([-170, -110]));
+}

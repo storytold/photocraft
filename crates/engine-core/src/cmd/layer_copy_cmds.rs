@@ -407,10 +407,10 @@ pub(crate) fn translate_copies(copies: &mut Document, destination: &Document, dx
 }
 
 /// Whether `layer` helps decide where a copy lands. In a group, or copied together with other layers, an adjustment
-/// layer only follows them, wherever its mask lies; a group of nothing but adjustments has no place of its own.
+/// or filter layer only follows them, wherever its mask lies; a group of nothing else has no place of its own.
 fn counts_for_placement(layer: &Layer) -> bool {
     match &layer.content {
-        LayerContent::Adjustment(_) => false,
+        LayerContent::Adjustment(_) | LayerContent::Filter(_) => false,
         LayerContent::Group(g) => g.children.iter().any(counts_for_placement),
         _ => true,
     }
