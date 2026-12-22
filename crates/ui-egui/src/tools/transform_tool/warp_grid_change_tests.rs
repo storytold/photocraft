@@ -72,7 +72,7 @@ fn move_point(h: &mut H, index: usize) {
 fn pick(h: &mut H, row: &str) {
     h.get_by_role_and_label(Role::ComboBox, "Grid").click();
     h.run_steps(3);
-    h.query_all_by_label(row).filter(|n| n.accesskit_node().role() != Role::ComboBox).next_back().unwrap_or_else(|| panic!("a {row} row")).click();
+    h.query_all_by_label(row).rfind(|n| n.accesskit_node().role() != Role::ComboBox).unwrap_or_else(|| panic!("a {row} row")).click();
     h.run_steps(4);
 }
 
