@@ -2104,7 +2104,7 @@ fn warp_mode_drags_anchor_with_handles_splits_and_commits() {
     split(&mut app, "edit.transform.splitWarpCrosswise", None).unwrap();
     let split_m = warp_mesh(&app);
     assert_eq!(split_m.points.last().copied(), Some(Point::new(42.0, 38.0)), "the corner survives the cut");
-    assert!(split_m.us.iter().any(|u| (u - 1.0 / 3.0).abs() < 1e-6) && split_m.us.iter().any(|u| (u - 0.5).abs() < 1e-6));
+    assert!(split_m.columns() == 2 && split_m.rows() == 2 && split_m.us.iter().any(|u| (u - 0.5).abs() < 1e-6), "only the cut at the centre: {:?}", split_m.us);
     commit(&mut app);
     let st = app.session.active().unwrap();
     let b = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
@@ -2228,6 +2228,9 @@ fn an_armed_split_places_one_line_and_disarms() {
     assert_eq!(warp_mesh(&app).vs, before.vs, "no row");
     assert!(app.transform_preview.as_ref().unwrap().split.is_none(), "the mode ends after one split");
 }
+
+#[path = "warp_split_canvas_tests.rs"]
+mod warp_split_canvas_tests;
 
 /// A preset warp becomes a custom one only when an edit reaches the grid; a pass with no edit
 /// leaves it alone (no invisible undo step).

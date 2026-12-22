@@ -543,14 +543,10 @@ pub(super) fn show_warp(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview
     if w.on_type {
         return;
     }
-    // A preset style fitted as one patch: a split cuts it as it is.
-    let one_patch = w.mesh.us.len() == 2 && w.mesh.vs.len() == 2;
-    let preset = one_patch && !matches!(w.warp.style, WarpStyle::None | WarpStyle::Custom);
     let split = pv.split;
-    let mut grid = WarpGrid::new("Warp grid", Bind::given(w.mesh.clone()), t.session.rect()).id_salt((pv.session, pv.warp_grid.generation));
-    if preset {
-        grid = grid.preset();
-    }
+    // `preset`: a split cuts the mesh as it is. The Default grid's thirds are only guide lines, so a split of it adds
+    // its own line and nothing at the thirds (#27820); a grid of several patches has none to add.
+    let mut grid = WarpGrid::new("Warp grid", Bind::given(w.mesh.clone()), t.session.rect()).id_salt((pv.session, pv.warp_grid.generation)).preset();
     if let Some(split) = split {
         grid = grid.split(split);
     }

@@ -90,7 +90,7 @@ fn picking_the_only_added_split_restores_the_default_grid() {
     }
 }
 
-fn assert_inner_anchors_restore_default(command: &str, anchors: [(usize, usize); 2]) {
+fn assert_line_ends_restore_default(command: &str, anchors: [(usize, usize); 2]) {
     for (column, row) in anchors {
         let mut h = warp_harness();
         invoke(&mut h, command, json!({"at": [320, 320]}));
@@ -105,13 +105,13 @@ fn assert_inner_anchors_restore_default(command: &str, anchors: [(usize, usize);
 }
 
 #[test]
-fn inner_anchors_remove_the_only_horizontal_split() {
-    assert_inner_anchors_restore_default("edit.transform.splitWarpHorizontally", [(1, 1), (2, 1)]);
+fn either_end_removes_the_only_horizontal_split() {
+    assert_line_ends_restore_default("edit.transform.splitWarpHorizontally", [(0, 1), (1, 1)]);
 }
 
 #[test]
-fn inner_anchors_remove_the_only_vertical_split() {
-    assert_inner_anchors_restore_default("edit.transform.splitWarpVertically", [(1, 1), (1, 2)]);
+fn either_end_removes_the_only_vertical_split() {
+    assert_line_ends_restore_default("edit.transform.splitWarpVertically", [(1, 0), (1, 1)]);
 }
 
 #[test]
@@ -156,7 +156,7 @@ fn a_crossing_of_two_added_splits_uses_the_center() {
     invoke(&mut h, "edit.transform.splitWarpVertically", json!({"at": [344, 320]}));
     h.run_steps(3);
 
-    pick(&mut h, 2, 1);
+    pick(&mut h, 1, 1);
     assert_uses_center(&mut h);
 }
 
