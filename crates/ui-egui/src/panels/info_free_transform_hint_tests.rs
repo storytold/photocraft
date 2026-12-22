@@ -121,9 +121,9 @@ fn a_drag_is_named_while_it_runs() {
         ("edit.transform.skew", CORNER, TransformHint::Skew),
         ("edit.transform.skew", RIGHT_EDGE, TransformHint::Skew),
         ("edit.transform.distort", CORNER, TransformHint::Skew),
-        ("edit.transform.distort", RIGHT_EDGE, TransformHint::Skew),
+        ("edit.transform.perspective", RIGHT_EDGE, TransformHint::Skew),
         ("edit.transform.perspective", CORNER, TransformHint::Skew),
-        ("edit.transform.skew", OUTSIDE, TransformHint::Rotate),
+        ("edit.transform.perspective", OUTSIDE, TransformHint::Rotate),
     ] {
         let case = format!("{command} from {from:?}");
         open(&mut h, command);
