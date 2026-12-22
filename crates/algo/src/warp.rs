@@ -938,7 +938,7 @@ fn triangles(
                         }
                     }
                 }
-                Interp::Bicubic => {
+                Interp::Bicubic | Interp::BicubicSmoother | Interp::BicubicSharper | Interp::BicubicAutomatic => {
                     // Snap to the pixel grid when within float noise, so identity is exact.
                     let snap = |t: f64| if (t - t.round()).abs() < 1e-7 { t.round() } else { t };
                     let (u, v) = (snap(u), snap(v));
@@ -1515,7 +1515,7 @@ mod tests {
         for scale in [0.5, -0.5] {
             let start = if scale < 0.0 { 1.5 } else { 0.5 };
             let t = photocraft_geom::Affine { m: [scale, 0.0, 0.0, scale, start, start] };
-            for interp in [Interp::Nearest, Interp::Bilinear, Interp::Bicubic] {
+            for interp in [Interp::Nearest, Interp::Bilinear, Interp::Bicubic, Interp::BicubicSmoother, Interp::BicubicSharper, Interp::BicubicAutomatic] {
                 let placed = place_source_sampled(&src, r, &t, None, interp).unwrap();
                 assert_eq!(placed.covered_bounds(), Rect::new(1, 1, 2, 2), "{interp:?}, scale {scale}");
             }
@@ -1535,15 +1535,17 @@ mod tests {
             src.fill_rect(r, &[0.8, 0.6, 0.4, 1.0]);
             for quad in quads {
                 let map = crate::transform::Homography::rect_to_quad([0.0, 0.0, f64::from(w), f64::from(h)], quad).unwrap();
-                let out = place_source_projective(&src, r, &map, None).unwrap();
-                let bounds = out.content_bounds();
-                let drawn: f64 =
-                    (bounds.y0..bounds.y1).flat_map(|y| (bounds.x0..bounds.x1).map(move |x| (x, y))).map(|(x, y)| f64::from(out.pixel(x, y)[3])).sum();
-                let turn = |i: usize| (quad[i], quad[(i + 1) % 4]);
-                let area = (0..4).map(turn).map(|(p, q)| p[0] * q[1] - q[0] * p[1]).sum::<f64>().abs() / 2.0;
-                let outline = (0..4).map(turn).map(|(p, q)| (q[0] - p[0]).hypot(q[1] - p[1])).sum::<f64>();
-                let past = (drawn - area) / outline;
-                assert!(past.abs() < 0.05, "{w} x {h} in {quad:?}: drawn {past:.3} px past its edges");
+                for interp in [Interp::Bicubic, Interp::BicubicSmoother, Interp::BicubicSharper, Interp::BicubicAutomatic] {
+                    let out = crate::transform::warp_surface_in_canvas(&src, r, &map, interp, r).unwrap();
+                    let bounds = out.content_bounds();
+                    let drawn: f64 =
+                        (bounds.y0..bounds.y1).flat_map(|y| (bounds.x0..bounds.x1).map(move |x| (x, y))).map(|(x, y)| f64::from(out.pixel(x, y)[3])).sum();
+                    let turn = |i: usize| (quad[i], quad[(i + 1) % 4]);
+                    let area = (0..4).map(turn).map(|(p, q)| p[0] * q[1] - q[0] * p[1]).sum::<f64>().abs() / 2.0;
+                    let outline = (0..4).map(turn).map(|(p, q)| (q[0] - p[0]).hypot(q[1] - p[1])).sum::<f64>();
+                    let past = (drawn - area) / outline;
+                    assert!(past.abs() < 0.05, "{interp:?}, {w} x {h} in {quad:?}: drawn {past:.3} px past its edges");
+                }
             }
         }
     }
