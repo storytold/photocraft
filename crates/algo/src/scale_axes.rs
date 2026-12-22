@@ -606,11 +606,17 @@ fn average_rows(
     let read = (budget / line).max(1);
     // The averaged rows summed together: as many as one read covers.
     let group = (read / h.div_ceil(len.max(1)).max(1)).clamp(1, len.max(1));
+    if ctl.cancelled() {
+        return None;
+    }
     let mut px = zeros(line.checked_mul(len)?)?;
     for (g, out) in px.chunks_mut(line.checked_mul(group)?).enumerate() {
         let first = g * group;
         let count = out.len() / line;
         let (from, to) = (span(first, h, len).0, span(first + count - 1, h, len).1);
+        if ctl.cancelled() {
+            return None;
+        }
         let mut acc: Vec<f64> = Vec::new();
         let cells = sum_line.checked_mul(count)?;
         acc.try_reserve_exact(cells).ok()?;

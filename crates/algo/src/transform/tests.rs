@@ -486,3 +486,19 @@ fn a_tiny_skew_counts_by_how_far_it_moves_the_source() {
     let turned = Homography([cos, -sin, 0.0, sin, cos, 0.0, 0.0, 0.0, 1.0]);
     assert_eq!(axis_scales(&turned, Rect::new(0, 0, 8000, 8000)), Some((1.0, 1.0)));
 }
+
+/// An edge on a negative half pixel rounds up with every bicubic, as the reference application
+/// draws it: a layer from -13 to 11 halved about 0 covers -6 to 6, one from -11 to 0 covers -5 to 0.
+#[test]
+fn a_negative_half_pixel_edge_rounds_up_with_every_bicubic() {
+    for (x0, x1, want) in [(-11, 0, (-5, 0)), (-13, 11, (-6, 6)), (-31, -11, (-15, -5))] {
+        let r = Rect::new(x0, 40, x1, 60);
+        let mut src = Surface::new(photocraft_color::PixelFormat::RGBA8);
+        src.fill_rect(r, &[0.8, 0.1, 0.1, 1.0]);
+        let h = Homography([0.5, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+        for interp in [Interp::Bicubic, Interp::BicubicSmoother, Interp::BicubicSharper, Interp::BicubicAutomatic] {
+            let b = warp_surface(&src, r, &h, interp).unwrap().content_bounds();
+            assert_eq!((b.x0, b.x1), want, "{interp:?} from {x0}..{x1}");
+        }
+    }
+}

@@ -537,16 +537,17 @@ fn rotated_bounds(corners: &[(f64, f64); 4]) -> Option<Rect> {
 
 /// The pixel rectangle between the rounded corner extents, each side clamped to [`WARP_REACH`];
 /// `None` when a corner is not finite. An ordinary axis-aligned Free Transform scale uses these
-/// bounds with hard, opaque edge pixels (#25183).
+/// bounds with hard, opaque edge pixels (#25183). Halves round up, also below zero, as measured:
+/// an edge at -5.5 is drawn at -5.
 fn rounded_bounds(corners: &[(f64, f64); 4]) -> Option<Rect> {
     if !corners.iter().all(|c| c.0.is_finite() && c.1.is_finite()) {
         return None;
     }
     let lim = f64::from(WARP_REACH);
-    let bx0 = corners.iter().map(|c| c.0).fold(f64::MAX, f64::min).round().clamp(-lim, lim) as i32;
-    let by0 = corners.iter().map(|c| c.1).fold(f64::MAX, f64::min).round().clamp(-lim, lim) as i32;
-    let bx1 = corners.iter().map(|c| c.0).fold(f64::MIN, f64::max).round().clamp(-lim, lim) as i32;
-    let by1 = corners.iter().map(|c| c.1).fold(f64::MIN, f64::max).round().clamp(-lim, lim) as i32;
+    let bx0 = (corners.iter().map(|c| c.0).fold(f64::MAX, f64::min) + 0.5).floor().clamp(-lim, lim) as i32;
+    let by0 = (corners.iter().map(|c| c.1).fold(f64::MAX, f64::min) + 0.5).floor().clamp(-lim, lim) as i32;
+    let bx1 = (corners.iter().map(|c| c.0).fold(f64::MIN, f64::max) + 0.5).floor().clamp(-lim, lim) as i32;
+    let by1 = (corners.iter().map(|c| c.1).fold(f64::MIN, f64::max) + 0.5).floor().clamp(-lim, lim) as i32;
     Some(Rect::new(bx0, by0, bx1, by1))
 }
 
