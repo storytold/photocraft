@@ -638,6 +638,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::panels::preset_browser::answer_append_default_gradients,
     crate::panels::preset_panels::new_tool_preset::answer,
     crate::panels::preset_panels::tool_preset_sets::answer,
+    crate::prefs_ui::answer_preset_manager,
     crate::prefs_ui::shortcuts::answer,
     crate::panels::preset_browser::answer_tool_preset_name_alert,
     convert_tool_presets_dialog::answer,

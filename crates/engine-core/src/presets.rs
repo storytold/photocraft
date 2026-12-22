@@ -362,6 +362,9 @@ impl PresetsExt for Session {
         if st.tool_presets_sorted {
             tools::sort(&mut st.tool_presets);
         }
+        // The lists as the settings file gave them are the loaded ones a later change is measured against (#26029).
+        tools::mark_tool_presets_loaded(self);
+        crate::contour_lib_cmds::mark_contours_loaded(self);
     }
     fn load_presets_json(&mut self, v: Value) {
         let Value::Object(mut m) = v else { return };

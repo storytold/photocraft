@@ -1,15 +1,27 @@
 //! Edit › Presets › Preset Manager and Export/Import Presets, as hosted dialogs read back by `take`.
+//!
+//! The Preset Manager's gear menu (#26029) resets, replaces or appends the contours and the tool presets: Reset and the
+//! named sets ask whether to replace the list (OK), leave it (Cancel) or add the set after it (Append); Replace… opens
+//! the Load dialog, whose file takes the list's place. When the list differs from when it was last loaded or saved, OK
+//! and Replace… first ask whether to save it (Yes, No, Cancel); Yes opens the save dialog, and after Reset or a set,
+//! cancelling that still replaces the list. Every change runs an engine command, so the control channel and MCP do the
+//! same without the questions.
 
 use craft::ui::contract::{Bind, Entry};
-use craft::ui::dialog::DialogId;
+use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::patterns::presets::{HostedPresetManager, PresetEvent};
 use craft::ui::runtime::env::Label;
+use photocraft_engine::contour_lib_cmds::CONTOUR_SET;
+use photocraft_engine::presets::PresetsExt;
+use photocraft_engine::presets::tools::{PRINT_SIZE_SET, SET_EXTENSION, TYPE_SET, saved_sets};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::dialogs::alerts;
 use crate::dialogs::params::ParamFamily;
 use crate::panels::preset_browser;
+use crate::panels::preset_panels::tool_preset_sets;
 
 /// The Preset Manager: the preset kind picked by its id, and the preset by its index in that kind's list.
 type Manager = HostedPresetManager<String>;
@@ -17,13 +29,10 @@ type Manager = HostedPresetManager<String>;
 /// The command and dialog key of Export/Import Presets.
 const IO: &str = "edit.presets.exportImportPresets";
 
-/// The kinds the manager lists, with their ids in `edit.presets.presetManager`.
+/// The kinds the manager lists, with their ids in `edit.presets.presetManager`. Brushes, custom shapes and patterns
+/// are managed in their own panels.
 fn kinds() -> Vec<Entry<String>> {
-    vec![
-        Entry::new("brushes".to_string(), tl!("Brushes")),
-        Entry::new("customShapes".to_string(), tl!("Custom Shapes")),
-        Entry::new("patterns".to_string(), tl!("Patterns")),
-    ]
+    vec![Entry::new("contours".to_string(), tl!("Contours")), Entry::new("tools".to_string(), tl!("Tools"))]
 }
 
 /// The footer buttons of `kind`: Load… imports Photoshop brushes (.abr), so only Brushes has it.
@@ -41,12 +50,336 @@ fn load_names(app: &mut PhotocraftApp, kind: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Opens the Preset Manager on Brushes.
+/// Opens the Preset Manager, on Contours every time.
 pub(crate) fn open_manager(app: &mut PhotocraftApp) -> DialogId {
-    let mut manager = Manager::new(tl!("Preset Manager"), kinds(), "brushes".to_string());
-    manager.names(load_names(app, "brushes"));
-    manager.actions(actions_for("brushes"));
+    let mut manager = Manager::new(tl!("Preset Manager"), kinds(), "contours".to_string());
+    manager.names(load_names(app, "contours"));
+    manager.actions(actions_for("contours"));
+    manager.menu(menu_entries(app, "contours"));
     app.framework.dialogs.open(manager)
+}
+
+// ------------------------------------------------------------------ the gear menu (#26029)
+
+/// A list the gear menu resets, replaces or appends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum List {
+    Tools,
+    Contours,
+}
+
+impl List {
+    /// The list of the manager's `kind`; the other kinds have no gear menu entries.
+    fn of(kind: &str) -> Option<List> {
+        match kind {
+            "tools" => Some(List::Tools),
+            "contours" => Some(List::Contours),
+            _ => None,
+        }
+    }
+
+    /// Whether the list differs from when it was last loaded or saved, as its list command says.
+    fn changed(self, app: &mut PhotocraftApp) -> bool {
+        let id = match self {
+            List::Tools => "tool.presets.list",
+            List::Contours => "layer.layerStyle.contours.list",
+        };
+        app.session.execute(id, json!({})).ok().and_then(|v| v["changed"].as_bool()).unwrap_or(true)
+    }
+
+    /// The questions' title.
+    fn title(self) -> &'static str {
+        match self {
+            List::Tools => tl!("Tool Presets"),
+            List::Contours => tl!("Contours"),
+        }
+    }
+}
+
+/// What a Replace / Cancel / Append question puts into a list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SetSource {
+    /// The defaults (`tool.presets.reset`, `layer.layerStyle.contours.reset`).
+    Defaults,
+    /// A named set: its `loadSet` id and its translated name.
+    Named(&'static str, &'static str),
+    /// A tool preset set saved through Save Tool Presets…, by its path.
+    Saved(String),
+}
+
+/// What comes after the save question.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Then {
+    /// The source in place of the list.
+    Replace(SetSource),
+    /// The Load dialog, whose file takes the list's place (Replace…).
+    LoadInstead,
+}
+
+/// What a gear menu entry does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum MenuAction {
+    /// Reset or a set: the Replace / Cancel / Append question.
+    Ask(SetSource),
+    /// Replace…
+    Replace,
+}
+
+/// The tag of the Replace / Cancel / Append question.
+pub(crate) struct ManagerReplaceQuestion(pub(crate) List, pub(crate) SetSource);
+
+/// The tag of the Yes / No / Cancel save question.
+pub(crate) struct ManagerSaveQuestion(pub(crate) List, pub(crate) Then);
+
+/// The gear menu's rows for `list`, a separator as `None`: Reset… and Replace…, then the named sets, then (tool presets)
+/// the saved sets by name when there are any.
+fn menu_rows(app: &PhotocraftApp, list: List) -> Vec<Option<(Label, MenuAction)>> {
+    let item = |label: Label, action: MenuAction| Some((label, action));
+    match list {
+        List::Tools => {
+            let mut rows = vec![
+                item(tl!("Reset Tool Presets…").into(), MenuAction::Ask(SetSource::Defaults)),
+                item(tl!("Replace Tool Presets…").into(), MenuAction::Replace),
+                None,
+            ];
+            for (set, name) in [(PRINT_SIZE_SET, tl!("Crop and Marquee")), (TYPE_SET, tl!("Text"))] {
+                rows.push(item(name.into(), MenuAction::Ask(SetSource::Named(set, name))));
+            }
+            let saved = saved_sets(&app.session);
+            if !saved.is_empty() {
+                rows.push(None);
+            }
+            rows.extend(saved.into_iter().map(|(name, path)| item(name.into(), MenuAction::Ask(SetSource::Saved(path)))));
+            rows
+        }
+        List::Contours => vec![
+            item(tl!("Reset Contours…").into(), MenuAction::Ask(SetSource::Defaults)),
+            item(tl!("Replace Contours…").into(), MenuAction::Replace),
+            None,
+            item(tl!("Contours").into(), MenuAction::Ask(SetSource::Named(CONTOUR_SET, tl!("Contours")))),
+        ],
+    }
+}
+
+/// The gear menu of the manager's `kind`, each entry valued by its row in [`menu_rows`].
+pub(crate) fn menu_entries(app: &PhotocraftApp, kind: &str) -> Vec<Entry<usize>> {
+    let Some(list) = List::of(kind) else { return Vec::new() };
+    menu_rows(app, list)
+        .into_iter()
+        .enumerate()
+        .map(|(at, row)| match row {
+            Some((label, _)) => Entry::new(at, label),
+            None => Entry::separator(),
+        })
+        .collect()
+}
+
+/// Runs the gear menu entry at row `pick` of `kind`'s menu.
+fn run_menu(app: &mut PhotocraftApp, kind: &str, pick: usize) {
+    let Some(list) = List::of(kind) else { return };
+    let Some(Some((_, action))) = menu_rows(app, list).into_iter().nth(pick) else { return };
+    match action {
+        MenuAction::Ask(source) => ask_replace(app, list, source),
+        MenuAction::Replace => replace(app, list, Then::LoadInstead),
+    }
+}
+
+/// Opens `prompt`, or says why it could not open: another question is up.
+fn ask(app: &mut PhotocraftApp, prompt: StandardPrompt) {
+    if alerts::open_prompt(app, prompt).is_err() {
+        alerts::report_error(app, tl!("Answer the open question first, then try again."));
+    }
+}
+
+/// Reset or a set: asks whether to replace the list with `source` or append `source` to it.
+fn ask_replace(app: &mut PhotocraftApp, list: List, source: SetSource) {
+    let set = match &source {
+        SetSource::Defaults => None,
+        SetSource::Named(_, name) => Some((*name).to_owned()),
+        SetSource::Saved(path) => Some(photocraft_engine::presets::tools::saved_set_name(path)),
+    };
+    let message = match (list, set) {
+        (List::Tools, None) => tl!("Replace the current tool presets with the default tool presets?").to_owned(),
+        (List::Contours, None) => tl!("Replace the current contours with the default contours?").to_owned(),
+        (List::Tools, Some(set)) => crate::i18n::fmt(tl!("Replace the current tool presets with the tool presets from {set}?"), &[("set", &set)]),
+        (List::Contours, Some(set)) => crate::i18n::fmt(tl!("Replace the current contours with the contours from {set}?"), &[("set", &set)]),
+    };
+    let append = match list {
+        List::Tools => tl!("Append adds them after the current tool presets."),
+        List::Contours => tl!("Append adds them after the current contours."),
+    };
+    let prompt = StandardPrompt::custom(message)
+        .title(list.title().to_owned())
+        .paragraph(append.to_owned())
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .button(PromptChoice::Alternate, tl!("Append").to_owned())
+        .tag(ManagerReplaceQuestion(list, source));
+    ask(app, prompt);
+}
+
+/// OK in the replace question, and Replace…: asks to save the list first only when it changed since it was last loaded
+/// or saved.
+fn replace(app: &mut PhotocraftApp, list: List, then: Then) {
+    if list.changed(app) {
+        ask_save(app, list, then);
+    } else {
+        go_on(app, list, then);
+    }
+}
+
+/// Asks whether to save the current list before `then` replaces it.
+fn ask_save(app: &mut PhotocraftApp, list: List, then: Then) {
+    let message = match list {
+        List::Tools => tl!("Save the current tool presets before they are replaced?"),
+        List::Contours => tl!("Save the current contours before they are replaced?"),
+    };
+    let prompt = StandardPrompt::custom(message.to_owned())
+        .title(list.title().to_owned())
+        .button(PromptChoice::Proceed, tl!("Yes").to_owned())
+        .button(PromptChoice::Alternate, tl!("No").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .tag(ManagerSaveQuestion(list, then));
+    ask(app, prompt);
+}
+
+/// The `PROMPTS` entry of the gear menu's questions; `false` for another family's answer.
+pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    if let Some(ManagerReplaceQuestion(list, source)) = answer.take_tag::<ManagerReplaceQuestion>() {
+        match answer.choice {
+            PromptChoice::Proceed => replace(app, list, Then::Replace(source)),
+            PromptChoice::Alternate => take_in(app, list, &source, "append"),
+            _ => {}
+        }
+        return true;
+    }
+    if let Some(ManagerSaveQuestion(list, then)) = answer.take_tag::<ManagerSaveQuestion>() {
+        match answer.choice {
+            PromptChoice::Proceed => save_then(app, list, then),
+            PromptChoice::Alternate => go_on(app, list, then),
+            _ => {}
+        }
+        return true;
+    }
+    false
+}
+
+/// What follows the save question once it is answered.
+fn go_on(app: &mut PhotocraftApp, list: List, then: Then) {
+    match then {
+        Then::Replace(source) => take_in(app, list, &source, "replace"),
+        Then::LoadInstead => load_replacing(app, list),
+    }
+}
+
+/// Runs the command that puts `source` into `list` in `mode`; a refusal shows in an alert.
+fn take_in(app: &mut PhotocraftApp, list: List, source: &SetSource, mode: &str) {
+    let result = match (list, source) {
+        (List::Tools, SetSource::Defaults) => app.run("tool.presets.reset", json!({"mode": mode})),
+        (List::Tools, SetSource::Named(set, _)) => app.run("tool.presets.loadSet", json!({"set": set, "mode": mode})),
+        (List::Tools, SetSource::Saved(path)) => app.run("tool.presets.load", json!({"path": path, "mode": mode})),
+        (List::Contours, SetSource::Defaults) => app.run("layer.layerStyle.contours.reset", json!({"mode": mode})),
+        (List::Contours, SetSource::Named(set, _)) => app.run("layer.layerStyle.contours.loadSet", json!({"set": set, "mode": mode})),
+        (List::Contours, SetSource::Saved(path)) => app.run("layer.layerStyle.contours.load", json!({"path": path, "mode": mode})),
+    };
+    match result {
+        Ok(_) => refresh_manager(app),
+        Err(error) => {
+            alerts::alert(app, error);
+        }
+    }
+}
+
+/// Yes in the save question: the list as it is now goes into the file the save dialog names. A set or the defaults
+/// replace the list at once, so cancelling the save dialog still replaces it; Replace…'s Load dialog follows a written
+/// file. With nothing to save (no user contours) the list is replaced without a save dialog.
+fn save_then(app: &mut PhotocraftApp, list: List, then: Then) {
+    let (command, suggested) = match list {
+        List::Tools => ("tool.presets.save", tool_preset_sets::SUGGESTED_FILE),
+        List::Contours => ("layer.layerStyle.contours.save", "Contours.shc"),
+    };
+    let bytes = app.run(command, json!({})).ok().and_then(|reply| reply["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode));
+    let Some(bytes) = bytes else {
+        go_on(app, list, then);
+        return;
+    };
+    let load_after = match then {
+        Then::Replace(source) => {
+            take_in(app, list, &source, "replace");
+            false
+        }
+        Then::LoadInstead => true,
+    };
+    let picked = app.pick_save(suggested, move |app, path| {
+        let write = app.services.write.as_mut().ok_or("no writer configured")?;
+        write(&path, &bytes)?;
+        // A browser download is no file the app can load again: only a file on disk is listed.
+        if list == List::Tools && !app.services.write_unconfirmed {
+            app.run("tool.presets.save", json!({"path": path, "listOnly": true}))?;
+            refresh_manager(app);
+        }
+        let template = match list {
+            List::Tools => tl!("Saved tool presets to {file}"),
+            List::Contours => tl!("Saved contours to {file}"),
+        };
+        app.ui.status_error = false;
+        app.ui.status = crate::i18n::fmt(template, &[("file", &crate::file_open::display_name(&path))]);
+        if load_after {
+            load_replacing(app, list);
+        }
+        Ok(json!({"path": path}))
+    });
+    report_pick(app, picked);
+}
+
+/// Replace…'s Load dialog: the chosen file's tool presets or contours take the list's place; a file that is not one
+/// is refused in an alert and changes nothing.
+fn load_replacing(app: &mut PhotocraftApp, list: List) {
+    let (command, extension) = match list {
+        List::Tools => ("tool.presets.load", SET_EXTENSION),
+        List::Contours => ("layer.layerStyle.contours.load", "shc"),
+    };
+    let picked = app.pick_file_bytes_filtered(&[extension], move |app, name, bytes| {
+        let data = photocraft_engine::paint::tile::b64_encode(&bytes);
+        let file = crate::file_open::display_name(&name);
+        match app.run(command, json!({"data": data, "mode": "replace"})) {
+            Ok(reply) => {
+                refresh_manager(app);
+                let template = match list {
+                    List::Tools => tl!("Loaded tool presets from {file}"),
+                    List::Contours => tl!("Loaded contours from {file}"),
+                };
+                app.ui.status_error = false;
+                app.ui.status = crate::i18n::fmt(template, &[("file", &file)]);
+                Ok(reply)
+            }
+            Err(error) => {
+                alerts::alert(app, format!("{file}: {error}"));
+                Ok(Value::Null)
+            }
+        }
+    });
+    report_pick(app, picked);
+}
+
+/// A file dialog that could not open says why; one that opened reports through its own answer.
+fn report_pick(app: &mut PhotocraftApp, picked: Result<Value, String>) {
+    if let Err(error) = picked
+        && error != crate::file_dialog::CANCELLED
+    {
+        alerts::report_error(app, error);
+    }
+}
+
+/// Gives the open Preset Manager its kind's rows and gear menu as they are now.
+fn refresh_manager(app: &mut PhotocraftApp) {
+    let Some(kind) = app.framework.dialogs.get::<Manager>().map(|manager| manager.kind().clone()) else { return };
+    let names = load_names(app, &kind);
+    let menu = menu_entries(app, &kind);
+    if let Some(manager) = app.framework.dialogs.get_mut::<Manager>() {
+        manager.names(names);
+        manager.menu(menu);
+    }
 }
 
 /// The rows of Export/Import Presets.
@@ -92,15 +425,19 @@ fn take_manager(app: &mut PhotocraftApp) {
     let Some(manager) = app.framework.dialogs.get_mut::<Manager>() else { return };
     let taken = manager.take();
     let shown = manager.kind().clone();
-    if taken.kind.is_none() && taken.events.is_empty() && taken.actions.is_empty() {
+    if taken.kind.is_none() && taken.events.is_empty() && taken.actions.is_empty() && taken.menu.is_empty() {
         return;
     }
     let kind_changed = taken.kind.is_some();
     let kind = taken.kind.unwrap_or(shown);
-    // Events of a pass that also changed the kind name rows of the old list, which the new kind's rows replace.
+    // Events and gear menu picks of a pass that also changed the kind name rows of the old list, which the new kind's
+    // rows replace.
     if !kind_changed {
         for event in taken.events {
             run_event(app, &kind, event);
+        }
+        for pick in taken.menu {
+            run_menu(app, &kind, pick);
         }
     }
     // Load… is the first and only action, offered for Brushes.
@@ -108,8 +445,10 @@ fn take_manager(app: &mut PhotocraftApp) {
         let _ = app.open_dialog_file();
     }
     let names = load_names(app, &kind);
+    let menu = menu_entries(app, &kind);
     if let Some(manager) = app.framework.dialogs.get_mut::<Manager>() {
         manager.names(names);
+        manager.menu(menu);
         if kind_changed {
             manager.actions(actions_for(&kind));
         }
@@ -126,13 +465,39 @@ pub(crate) fn run_event(app: &mut PhotocraftApp, kind: &str, event: PresetEvent<
         _ => return,
     };
     let chosen = (kind == "customShapes").then(|| preset_browser::shapes_before_manager_edit(app, deleted));
+    // A tool preset's names before the edit: the Tool Presets panel keeps its selection by name.
+    let tools_before = (kind == "tools").then(|| tool_preset_names(app));
+    let at = request["index"].as_u64().and_then(|at| usize::try_from(at).ok());
     match app.run("edit.presets.presetManager", request) {
         Ok(_) => {
             if let Some(chosen) = chosen {
                 preset_browser::keep_chosen_shapes(app, chosen);
             }
+            if let (Some(before), Some(at)) = (tools_before, at) {
+                follow_tool_preset_selection(app, &before, at, deleted.is_some());
+            }
         }
         Err(error) => app.ui.status = error,
+    }
+}
+
+/// The names of the tool presets, in the Tool Presets panel's order.
+fn tool_preset_names(app: &PhotocraftApp) -> Vec<String> {
+    app.session.presets().tool_presets.iter().map(|preset| preset.name.clone()).collect()
+}
+
+/// After the Preset Manager renamed or deleted the tool preset at `at` of `before`, the Tool Presets panel's selection
+/// follows it as after the panel's own rename or delete: a rename moves it to the stored name (the one name the list
+/// did not have), a delete clears it.
+fn follow_tool_preset_selection(app: &mut PhotocraftApp, before: &[String], at: usize, deleted: bool) {
+    let id = preset_browser::TOOL_PRESETS.id;
+    if before.get(at).is_none_or(|name| app.ui.presets_ui.selected.get(id) != Some(name)) {
+        return;
+    }
+    if deleted {
+        app.ui.presets_ui.selected.remove(id);
+    } else if let Some(renamed) = tool_preset_names(app).into_iter().find(|name| !before.contains(name)) {
+        app.ui.presets_ui.selected.insert(id.into(), renamed);
     }
 }
 
@@ -166,3 +531,7 @@ fn confirm_io(app: &mut PhotocraftApp, f: &DialogFields) -> Result<Value, String
 #[cfg(test)]
 #[path = "preset_manager_shape_tests.rs"]
 mod preset_manager_shape_tests;
+
+#[cfg(test)]
+#[path = "preset_manager_sets_tests.rs"]
+mod preset_manager_sets_tests;
