@@ -1,0 +1,105 @@
+//! #27783: Reset (or any other way back to a flat grid) on a smart object that already has a warp removes the stored
+//! warp on commit. The session took the flat warp for "nothing changed" and dropped it.
+
+use photocraft_geom::Rect;
+use serde_json::json;
+
+use super::super::*;
+
+const SQUARE: [i32; 4] = [16, 16, 48, 48];
+
+/// A 64 x 64 document whose square is a smart object warped with `params`.
+fn warped(params: serde_json::Value) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 16, "y": 16, "width": 32, "height": 32})).unwrap();
+    app.run("edit.fill", json!({"color": "#c03020"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("edit.transform.warp", params).unwrap();
+    assert_ne!(bounds(&app), square(), "the stored warp shows");
+    app
+}
+
+fn arc() -> serde_json::Value {
+    json!({"style": "arc", "bend": 50, "rect": SQUARE})
+}
+
+/// The square with its top left corner dragged out, as a custom warp.
+fn dragged() -> serde_json::Value {
+    let rect = SQUARE.map(f64::from);
+    let mut mesh = BezierMesh::identity(rect, 1, 1);
+    mesh.points[0] = [6.0, 6.0];
+    json!({"warp": Warp::custom(mesh, rect), "rect": rect})
+}
+
+fn square() -> Rect {
+    Rect::new(SQUARE[0], SQUARE[1], SQUARE[2], SQUARE[3])
+}
+
+fn bounds(app: &PhotocraftApp) -> Rect {
+    let st = app.session.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds()
+}
+
+fn steps(app: &PhotocraftApp) -> Vec<String> {
+    app.session.active().unwrap().history.entries()
+}
+
+fn session_warp(app: &PhotocraftApp) -> Warp {
+    app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| w.warp.clone()).expect("Warp mode")
+}
+
+#[test]
+fn reset_removes_a_stored_warp() {
+    let ctx = egui::Context::default();
+    for params in [arc(), dragged()] {
+        let mut app = warped(params);
+        let (before, shown) = (steps(&app), bounds(&app));
+        begin_warp(&mut app, &ctx).unwrap();
+        reset_warp(&mut app);
+        commit(&mut app);
+        assert!(app.ui.transform.is_none(), "the session closes");
+        assert_eq!(bounds(&app), square(), "back to the unwarped square");
+        assert_eq!(steps(&app).len(), before.len() + 1, "one step");
+        assert_eq!(steps(&app).last().map(String::as_str), Some("Free Transform"));
+
+        begin_warp(&mut app, &ctx).unwrap();
+        let w = session_warp(&app);
+        assert!(w.style == WarpStyle::Custom && w.is_identity(), "Warp opens flat again");
+        cancel(&mut app);
+
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(bounds(&app), shown, "Undo brings the warp back");
+    }
+}
+
+/// Edits between entering Warp and going flat, and leaving Warp mode and coming back, don't lose that a warp is stored.
+#[test]
+fn a_flat_warp_after_other_edits_removes_it_too() {
+    let ctx = egui::Context::default();
+    let mut app = warped(arc());
+    begin_warp(&mut app, &ctx).unwrap();
+    leave_warp(&mut app);
+    enter_warp(&mut app, &ctx).unwrap();
+    for bend in [20.0, 0.0] {
+        let w = session_warp(&app);
+        super::super::warp::set_warp(&mut app, Warp { bend, ..w });
+    }
+    commit(&mut app);
+    assert_eq!(bounds(&app), square());
+}
+
+#[test]
+fn reset_without_a_stored_warp_still_changes_nothing() {
+    let ctx = egui::Context::default();
+    let mut app = warped(arc());
+    app.run("edit.undo", json!({})).unwrap();
+    let before = steps(&app);
+    begin_warp(&mut app, &ctx).unwrap();
+    reset_warp(&mut app);
+    assert!(app.ui.transform.as_ref().is_some_and(|t| t.untouched()));
+    cancel(&mut app);
+    assert_eq!((steps(&app), bounds(&app)), (before, square()));
+}

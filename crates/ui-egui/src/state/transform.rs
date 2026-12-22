@@ -46,6 +46,9 @@ pub struct SessionWarp {
     /// had on leaving: a smart object's stored warp, edited over its unwarped source (not the render's bounds),
     /// or a warp from a smart object's [`Placed`] box, made in document space.
     pub stored: bool,
+    /// The session edits a smart object's stored warp over its unwarped source, so a flat warp removes the stored one:
+    /// it is an edit, not an untouched session (#27783). Every later warp of the session keeps this.
+    pub replaces_stored: bool,
 }
 
 impl SessionWarp {
@@ -55,7 +58,7 @@ impl SessionWarp {
         let points = source.points.iter().map(|p| Point::new(p[0], p[1])).collect();
         let bounds = Rect::new(warp.bounds[0], warp.bounds[1], warp.bounds[2], warp.bounds[3]);
         let mesh = WarpMesh::new(source.us, source.vs, points).unwrap_or_else(|| WarpMesh::identity(bounds, 1, 1));
-        Self { warp, mesh, on_type, stored: false }
+        Self { warp, mesh, on_type, stored: false, replaces_stored: false }
     }
 }
 
@@ -63,6 +66,12 @@ impl SessionWarp {
     /// This warp over its own bounds ([`stored`](Self::stored)).
     pub fn stored(mut self) -> Self {
         self.stored = true;
+        self
+    }
+
+    /// This warp as an edit of the layer's stored warp ([`replaces_stored`](Self::replaces_stored)).
+    pub fn replacing_stored(mut self) -> Self {
+        self.replaces_stored = true;
         self
     }
 }
@@ -73,7 +82,7 @@ impl TransformWarp for SessionWarp {
     }
 
     fn is_identity(&self) -> bool {
-        !self.on_type && self.warp.is_identity()
+        !self.on_type && !self.replaces_stored && self.warp.is_identity()
     }
 }
 
