@@ -275,7 +275,7 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 // Its Transform fields only read while a transform box is open (#17887).
                 app.ui.transform.is_some(),
                 // Over several layers they follow the box, also while it is dragged (#19064).
-                app.ui.transform.as_ref().filter(|t| t.layers.len() > 1).and_then(|_| crate::transform_tool::bar_key(app)),
+                app.ui.transform.as_ref().filter(|t| !t.layers.is_empty()).and_then(|_| crate::transform_tool::bar_key(app)),
                 // A type layer's changed Free Transform box greys the Transform fields and shows its bounds (#20037).
                 crate::layer_props_ui::changed_type_box_key(app),
                 // The Character size of several type layers follows their changed box (#25390, #26497).

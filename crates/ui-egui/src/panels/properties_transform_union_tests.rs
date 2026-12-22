@@ -138,6 +138,18 @@ fn window_fields(h: &H) -> [f64; 4] {
     })
 }
 
+/// A running drag that has put the open box's corners at `quad`.
+fn drag(h: &mut H, quad: [[f64; 2]; 4]) {
+    let t = h.state_mut().ui.transform.as_mut().unwrap();
+    let before: BoxState = *t.session.state();
+    let mut after = before;
+    after.quad = quad.map(|[x, y]| Point::new(x, y));
+    let gesture = GestureId::new(19_064);
+    t.session.apply(TransformEdit::Box(EditEvent::begin(gesture, Mixed::Same(before), "Drag".into(), None)), 0.0);
+    t.session.apply(TransformEdit::Box(EditEvent::update(gesture, after)), 0.0);
+    h.run_steps(4);
+}
+
 /// #19064: the values are the bounds of the layers in the box, not of the box, whose dragged corners may hold no layer.
 /// Skew and Perspective show the values measured in the reference application. Its Distort reads 645 and 155 where the
 /// mapped left edge is at 153.85: that pixel comes and goes with the corner's height, so no rounding of the edges gives it.
@@ -152,17 +164,37 @@ fn the_values_are_the_bounds_of_the_layers_in_a_changed_box() {
     ] {
         open(&mut h, id);
         assert_eq!(window_fields(&h), union, "{id}: an unchanged box shows the union");
-        let t = h.state_mut().ui.transform.as_mut().unwrap();
-        let before: BoxState = *t.session.state();
-        let mut after = before;
-        after.quad = quad.map(|[x, y]| Point::new(x, y));
-        let gesture = GestureId::new(19_064);
-        t.session.apply(TransformEdit::Box(EditEvent::begin(gesture, Mixed::Same(before), "Drag".into(), None)), 0.0);
-        t.session.apply(TransformEdit::Box(EditEvent::update(gesture, after)), 0.0);
-        h.run_steps(4);
+        drag(&mut h, quad);
         assert_eq!(window_fields(&h), want, "{id}: during the drag");
         crate::transform_tool::cancel(h.state_mut());
         h.run_steps(4);
         assert_eq!(window_fields(&h), union, "{id}: after Cancel");
     }
+}
+
+/// A corner dragged past the opposite one puts parts of the layers behind the box's horizon, where they map far off.
+#[test]
+fn a_box_dragged_inside_out_shows_its_own_bounds() {
+    let mut h = window();
+    open(&mut h, "edit.transform.distort");
+    drag(&mut h, [[850.0, 600.0], [800.0, 100.0], [800.0, 500.0], [100.0, 500.0]]);
+    assert_eq!(window_fields(&h), [750.0, 500.0, 100.0, 100.0]);
+}
+
+/// A group selected together with a layer in it moves as one root: the values still follow the drag, and are the bounds
+/// of the layers in the group.
+#[test]
+fn a_group_selected_with_its_child_follows_the_box() {
+    let mut h = window();
+    let child = h.state().session.active().unwrap().active_layer.unwrap().0;
+    h.state_mut().run("layer.groupLayers", json!({})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer": child, "mode": "add"})).unwrap();
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.transform.skew", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.state().session.active().unwrap().selected_layers().len(), 2, "the group and its child are selected");
+    assert_eq!(h.state().ui.transform.as_ref().expect("the box is open").layers.len(), 1, "the group carries its child");
+    drag(&mut h, [[200.0, 100.0], [900.0, 100.0], [800.0, 500.0], [100.0, 500.0]]);
+    assert_eq!(window_fields(&h), [700.0, 400.0, 150.0, 100.0]);
 }
