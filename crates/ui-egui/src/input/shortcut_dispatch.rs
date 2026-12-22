@@ -568,6 +568,7 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
         .filter(|(id, key)| id.starts_with(crate::actions::SHORTCUT_PREFIX) && !key.is_empty())
         .filter_map(|(_, key)| Chord::parse(key).ok())
         .collect();
+    let given = given_keys(prefs, rows);
     for (tool, mut keys) in own_keys {
         keys.retain(|key| !held_by_action(&taken, key));
         overrides.insert(crate::tool_shortcuts::select_only_id(tool), keys);
@@ -584,7 +585,7 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
         keys.extend(prefs.alternates(id, main.as_deref()));
         // A command whose own key the user cleared has no Ctrl+Alt variant either.
         let cleared = main.is_none();
-        keys.retain(|key| !held_by_action(&taken, key));
+        keys.retain(|key| !held_by_action(&taken, key) && !given_to_another(&given, id, key));
         // Ctrl+Alt with Zoom In / Zoom Out inverts Resize Windows to Fit for that one zoom (#18196). Each variant goes
         // with the key it varies, and gives way to a command the user gave that chord (#21635): neither shows in
         // Keyboard Shortcuts, so the editor could not warn of the clash.
@@ -605,18 +606,22 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
         overrides.insert(bridged.command().key(), keys);
     }
     // A key an action holds is the action's alone (it is checked before every command's key, as in Photoshop): the
-    // command that has it by default keeps its other keys.
-    if !taken.is_empty() {
+    // command that has it by default keeps its other keys. So is a key the user gave another command, as when the
+    // default came with an update: the command that comes first in the catalog would win otherwise.
+    if !taken.is_empty() || !given.is_empty() {
         for row in rows {
             let id = row.command.id.as_str();
             if id.starts_with(crate::actions::SHORTCUT_PREFIX) || is_bridged(id) {
                 continue;
             }
+            // The toolbar's tools share their letters, also one the user gave.
+            let given: &[(&str, Chord)] = if matches!(row.kind, CommandKind::Tool { .. }) { &[] } else { &given };
             let main = crate::shortcuts::effective_shortcut(app, id, crate::shortcuts::default_shortcut(id).as_deref());
             let mut keys: Vec<String> = main.iter().cloned().collect();
             keys.extend(prefs.alternates(id, main.as_deref()));
-            if keys.iter().any(|key| held_by_action(&taken, key)) {
-                keys.retain(|key| !held_by_action(&taken, key));
+            let lost = |key: &String| held_by_action(&taken, key) || given_to_another(given, id, key);
+            if keys.iter().any(lost) {
+                keys.retain(|key| !lost(key));
                 overrides.insert(id, keys);
             }
         }
@@ -729,6 +734,23 @@ fn user_chords_except(prefs: &photocraft_engine::prefs::Preferences, id: &str) -
     let main = prefs.shortcuts.iter().filter(|(other, _)| other.as_str() != id).map(|(_, key)| key.as_str());
     let alternates = prefs.alternate_shortcuts.iter().filter(|(other, _)| other.as_str() != id).flat_map(|(_, keys)| keys.iter().map(String::as_str));
     main.chain(alternates).filter(|key| !key.is_empty()).filter_map(|key| Chord::parse(key).ok()).collect()
+}
+
+/// The keys the user gave in Keyboard Shortcuts (main and further keys), each with its command: one of `rows` or one the
+/// runtime defines. An entry for any other id takes no key away: it binds nothing, or only inside a workspace.
+fn given_keys<'a>(prefs: &'a photocraft_engine::prefs::Preferences, rows: &[CommandDef]) -> Vec<(&'a str, Chord)> {
+    let known = |id: &str| is_bridged(id) || rows.iter().any(|row| row.command.id == id);
+    let main = prefs.shortcuts.iter().map(|(id, key)| (id.as_str(), key.as_str()));
+    let further = prefs.alternate_shortcuts.iter().flat_map(|(id, keys)| keys.iter().map(move |key| (id.as_str(), key.as_str())));
+    let given: Vec<(&str, Chord)> = main.chain(further).filter_map(|(id, key)| Some((id, Chord::parse(key).ok()?))).collect();
+    given.into_iter().filter(|(id, _)| known(id)).collect()
+}
+
+/// Whether `key`, a key of command `id`, is one the user `given` another command and not `id` itself.
+fn given_to_another(given: &[(&str, Chord)], id: &str, key: &str) -> bool {
+    let Ok(chord) = Chord::parse(key) else { return false };
+    let mut holders = given.iter().filter(|(_, held)| *held == chord).map(|(holder, _)| *holder).peekable();
+    holders.peek().is_some() && holders.all(|holder| holder != id)
 }
 
 fn held_by_action(taken: &[Chord], key: &str) -> bool {
@@ -1420,6 +1442,10 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "delete_key_background_fill_tests.rs"]
 mod delete_key_background_fill_tests;
+
+#[cfg(test)]
+#[path = "user_key_over_default_tests.rs"]
+mod user_key_over_default_tests;
 
 #[cfg(test)]
 #[path = "quick_mask_free_transform_tests.rs"]
