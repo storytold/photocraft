@@ -71,7 +71,7 @@ fn black_to_white_ramps_match_reference_midpoints() {
     }
 }
 
-/// The Smooth retune bends the ramp between stops; it leaves the stops' own levels where Classic puts them.
+/// Smooth bends the ramp between stops; it leaves the stops' own levels where Classic puts them.
 #[test]
 fn smooth_ramps_keep_their_stop_levels() {
     for hex in ["#808080", "#ff0000"] {
@@ -126,5 +126,101 @@ fn eight_and_sixteen_bit_masks_keep_today() {
         let mut red = mask_doc("rgb", depth);
         let r = flat(&mut red, "#ff0000", true);
         assert!((r - 107.0 / 255.0).abs() <= 0.01, "rgb{depth} red: {r}");
+    }
+}
+
+/// Black → white at x = 100, 130, …, 700 in the reference application: the 16-bit mask divided by
+/// 65535, which its 32-bit mask repeats within 0.0001.
+const SMOOTH: [f32; 21] = [
+    0.0000, 0.0007, 0.0080, 0.0284, 0.0510, 0.0801, 0.1153, 0.1560, 0.2013, 0.2505, 0.3021, 0.3577, 0.4195, 0.4865, 0.5584, 0.6340, 0.7120, 0.7907, 0.8673,
+    0.9392, 1.0000,
+];
+const PERCEPTUAL: [f32; 21] = [
+    0.0000, 0.0000, 0.0039, 0.0187, 0.0384, 0.0636, 0.0963, 0.1367, 0.1845, 0.2399, 0.3021, 0.3701, 0.4430, 0.5189, 0.5973, 0.6756, 0.7522, 0.8252, 0.8919,
+    0.9509, 1.0000,
+];
+const LINEAR: [f32; 21] = [
+    0.0000, 0.1294, 0.2055, 0.2737, 0.3380, 0.3995, 0.4584, 0.5152, 0.5693, 0.6213, 0.6710, 0.7179, 0.7623, 0.8036, 0.8421, 0.8774, 0.9095, 0.9380, 0.9626,
+    0.9834, 1.0000,
+];
+
+fn drag(depth: u32, gray: Option<&str>, extra: Value) -> Vec<f32> {
+    let mut s = mask_doc("rgb", depth);
+    if let Some(gray) = gray {
+        s.execute("edit.colorSettings", json!({"workingGray": gray})).unwrap();
+    }
+    let p = paint(&mut s, extra);
+    (100..=700).map(|x| sample_x(&s, &p, x)).collect()
+}
+
+/// The largest distance of `got` from `want`, whose values are evenly spread over the drag.
+fn worst(got: &[f32], want: &[f32]) -> f32 {
+    let step = (got.len() - 1) / (want.len() - 1);
+    want.iter().enumerate().map(|(i, w)| (got[i * step] - w).abs()).fold(0.0, f32::max)
+}
+
+#[test]
+fn deep_masks_store_the_whole_measured_ramp_in_both_modes_and_depths() {
+    for (method, want) in [("smooth", &SMOOTH), ("perceptual", &PERCEPTUAL), ("linear", &LINEAR)] {
+        for classic in [true, false] {
+            let row = |depth| drag(depth, None, json!({"colors": ["#000000", "#ffffff"], "method": method, "classic": classic}));
+            let (deep, float) = (row(16), row(32));
+            for (depth, got) in [(16, &deep), (32, &float)] {
+                let off = worst(got, want);
+                assert!(off <= TOL, "{method}, classic {classic}, {depth} bit: {off} off the measured row");
+                assert!(got.windows(2).all(|w| w[0] <= w[1]), "{method} {depth} bit falls somewhere");
+            }
+            for (x, (a, b)) in deep.iter().zip(&float).enumerate() {
+                assert!((a - b).abs() <= 0.0002, "{method} at x {}: 16 bit {a}, 32 bit {b}", x + 100);
+            }
+        }
+    }
+}
+
+/// The dark end keeps its shape at either end of the drag.
+#[test]
+fn white_to_black_is_black_to_white_backwards() {
+    let mut got = drag(32, None, json!({"colors": ["#ffffff", "#000000"], "method": "smooth"}));
+    got.reverse();
+    let off = worst(&got, &SMOOTH);
+    assert!(off <= 2.0 * TOL, "{off} off the mirrored row");
+}
+
+/// Primaries are the same number as sRGB or as linear light, so both depths store one level; the
+/// reference application's 8-bit mask stores green at 211 (#17548).
+#[test]
+fn a_green_stop_is_the_16_bit_level_as_a_fraction() {
+    let green = |depth| drag(depth, None, json!({"colors": ["#00ff00", "#00ff00"], "method": "smooth"}))[300];
+    assert!((green(16) - green(32)).abs() <= 0.0002, "16 bit {}, 32 bit {}", green(16), green(32));
+    assert!((green(32) - 211.0 / 255.0).abs() <= 0.5 / 255.0 + TOL, "green {}", green(32));
+}
+
+/// Measured with the Gray Gamma 2.2 working space at x = 100, 160, …, 700. None of the values the
+/// ramp is built from come from these colours or this gray space.
+#[test]
+fn grey_and_colour_ramps_follow_the_measured_rows_in_another_gray_space() {
+    let rows = [
+        (16, ["#000000", "#808080"], [0.0000, 0.0157, 0.0475, 0.0904, 0.1404, 0.1935, 0.2508, 0.3143, 0.3808, 0.4451, 0.4980]),
+        (16, ["#808080", "#ffffff"], [0.4980, 0.5342, 0.5806, 0.6321, 0.6853, 0.7375, 0.7907, 0.8470, 0.9038, 0.9571, 1.0000]),
+        (32, ["#000000", "#808080"], [0.0000, 0.0230, 0.0697, 0.1327, 0.2061, 0.2839, 0.3681, 0.4614, 0.5589, 0.6532, 0.7310]),
+        (32, ["#808080", "#ffffff"], [0.7310, 0.7514, 0.7773, 0.8057, 0.8346, 0.8627, 0.8910, 0.9207, 0.9503, 0.9779, 1.0000]),
+        (32, ["#ff0000", "#0000ff"], [0.5049, 0.4916, 0.4743, 0.4547, 0.4339, 0.4126, 0.3898, 0.3639, 0.3356, 0.3061, 0.2795]),
+        (32, ["#ff0000", "#ffffff"], [0.5049, 0.5411, 0.5873, 0.6384, 0.6911, 0.7426, 0.7950, 0.8503, 0.9060, 0.9581, 1.0000]),
+    ];
+    for (depth, colors, want) in rows {
+        let off = worst(&drag(depth, Some("gray-gamma-2.2"), json!({"colors": colors, "method": "smooth"})), &want);
+        assert!(off <= TOL, "{colors:?} {depth} bit: {off} off the measured row");
+    }
+}
+
+/// Stops away from the ends, a hard step and a faded end keep the colours' levels.
+#[test]
+fn inner_stops_hard_steps_and_fades_keep_their_levels() {
+    let inner = drag(32, None, json!({"stops": [[0.25, "#000000"], [0.5, "#000000"], [0.5, "#ffffff"], [0.75, "#ffffff"]], "method": "smooth"}));
+    assert!(inner[..298].iter().all(|v| *v <= TOL) && inner[303..].iter().all(|v| *v >= 1.0 - TOL), "hard step is not hard");
+
+    let ramp = |end: u32| drag(32, None, json!({"stops": [[0, "#000000"], [1, "#ffffff"]], "transparency": [[0, 100], [1, end]], "method": "smooth"}));
+    for (x, (opaque, faded)) in ramp(100).into_iter().zip(ramp(99)).enumerate() {
+        assert!((opaque - faded).abs() <= 0.01 + TOL, "x {}: opaque {opaque}, faded {faded}", x + 100);
     }
 }

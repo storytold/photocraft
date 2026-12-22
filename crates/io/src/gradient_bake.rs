@@ -52,7 +52,10 @@ fn enc(c: f32) -> f32 {
 }
 
 fn to_oklab(rgb: [f32; 3]) -> [f32; 3] {
-    let [r, g, b] = rgb.map(lin);
+    linear_to_oklab(rgb.map(lin))
+}
+
+fn linear_to_oklab([r, g, b]: [f32; 3]) -> [f32; 3] {
     let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
     let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
     let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
@@ -64,6 +67,11 @@ fn to_oklab(rgb: [f32; 3]) -> [f32; 3] {
 }
 
 fn from_oklab(p: [f32; 3]) -> [f32; 3] {
+    oklab_to_linear(p).map(enc)
+}
+
+/// Linear sRGB of an Oklab colour, outside 0..=1 when sRGB can't show it.
+fn oklab_to_linear(p: [f32; 3]) -> [f32; 3] {
     let l = (p[0] + 0.396_337_78 * p[1] + 0.215_803_76 * p[2]).powi(3);
     let m = (p[0] - 0.105_561_346 * p[1] - 0.063_854_17 * p[2]).powi(3);
     let s = (p[0] - 0.089_484_18 * p[1] - 1.291_485_5 * p[2]).powi(3);
@@ -72,7 +80,6 @@ fn from_oklab(p: [f32; 3]) -> [f32; 3] {
         -1.268_438 * l + 2.609_757_4 * m - 0.341_319_38 * s,
         -0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s,
     ]
-    .map(enc)
 }
 
 fn into_space(m: Method, rgb: [f32; 3]) -> [f32; 3] {
@@ -727,6 +734,61 @@ pub fn bake_smooth_opacity(stops: Vec<(f32, f32)>, midpoints: &[f32]) -> Vec<(f3
 pub fn bake_smooth_mask_opacity(stops: Vec<(f32, f32)>, midpoints: &[f32]) -> Vec<(f32, f32)> {
     const MASK_POWER: f32 = 1.75;
     bake_smooth_opacity_with(stops, midpoints, |o| o.powf(1.0 / MASK_POWER), |l| l.powf(MASK_POWER))
+}
+
+/// First half of Smooth's progress across a segment on a deep layer mask, at u = 0, 1/40, …, 1/2
+/// (#19361). The second half mirrors it: measured white → black is black → white backwards, and
+/// black → grey, grey → white and red → white give the same curve within 0.0003. [`SMOOTH_EASE`]
+/// was read from 8-bit pixels and is up to 0.003 off this.
+const DEEP_MASK_SMOOTH_EASE: [f32; 21] = [
+    0.0000, 0.0165, 0.0356, 0.0565, 0.0791, 0.1027, 0.1271, 0.1527, 0.1785, 0.2051, 0.2319, 0.2589, 0.2863, 0.3136, 0.3411, 0.3682, 0.3953, 0.4223, 0.4486,
+    0.4748, 0.5000,
+];
+
+fn deep_mask_smooth_ease(u: f32) -> f32 {
+    let u = u.clamp(0.0, 1.0);
+    let x = u.min(1.0 - u) * 40.0;
+    let i = (x.floor() as usize).min(19);
+    let (a, b) = (DEEP_MASK_SMOOTH_EASE.get(i).copied().unwrap_or(0.0), DEEP_MASK_SMOOTH_EASE.get(i + 1).copied().unwrap_or(0.5));
+    let e = a + (b - a) * (x - i as f32);
+    if u <= 0.5 { e } else { 1.0 - e }
+}
+
+/// Luminance (D50 Y of linear sRGB) of a gradient's colours for a 16- or 32-bit layer mask
+/// (#19361): `stops` are linear sRGB, `method` interpolates them at 100 % Smoothness with halfway
+/// midpoints, and the caller turns Y into a grey level. The colours stay unclipped on the way:
+/// red → white leaves the sRGB gamut and clipping it there moves the level by 0.016.
+pub fn bake_deep_mask_luminance(stops: &[(f32, [f32; 3])], method: Method) -> Vec<(f32, f32)> {
+    const LUMINANCE: [f32; 3] = [0.2225, 0.7169, 0.0606];
+    /// Samples over the whole gradient, shared out by segment length.
+    const STEPS: f32 = 256.0;
+    let luminance = |c: [f32; 3]| (c[0] * LUMINANCE[0] + c[1] * LUMINANCE[1] + c[2] * LUMINANCE[2]).clamp(0.0, 1.0);
+    let mut sorted: Vec<(f32, [f32; 3])> = stops.iter().map(|(t, c)| (unit(*t), c.map(unit))).collect();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let oklab = matches!(method, Method::Smooth | Method::Perceptual);
+    let points: Vec<(f32, [f32; 3])> = sorted.iter().map(|(t, c)| (*t, if oklab { linear_to_oklab(*c) } else { *c })).collect();
+    let mut out = Vec::new();
+    for (ends, colours) in points.windows(2).zip(sorted.windows(2)) {
+        let ([(t0, p0), (t1, p1)], [(_, first), _]) = (ends, colours) else { continue };
+        // The stop itself, exactly: at coincident stops this is what makes the hard step.
+        out.push((*t0, luminance(*first)));
+        let steps = ((t1 - t0) * STEPS).ceil() as usize;
+        for k in 1..steps {
+            let u = k as f32 / steps as f32;
+            let t = t0 + (t1 - t0) * u;
+            let p = if method == Method::Smooth {
+                let e = deep_mask_smooth_ease(u);
+                std::array::from_fn(|c| p0[c] + (p1[c] - p0[c]) * e)
+            } else {
+                eval(&points, &[], 1.0, t, method)
+            };
+            out.push((t, luminance(if oklab { oklab_to_linear(p) } else { p })));
+        }
+    }
+    if let Some((t, c)) = sorted.last() {
+        out.push((*t, luminance(*c)));
+    }
+    out
 }
 
 fn bake_smooth_opacity_with(

@@ -1,0 +1,164 @@
+//! A Smooth, Perceptual or Linear gradient on a 16- or 32-bit layer mask of an RGB document (#19361).
+//!
+//! The method interpolates the colours as light and the mask stores the working gray's level of each
+//! colour's luminance. The two depths differ only in how they read a stop: a 16-bit document takes
+//! RGB 128 as an sRGB number (it stores 0.4137), a 32-bit document as linear light (0.6725). Black,
+//! white and the primaries are the same number either way, so their ramps are the same in both.
+
+use std::sync::Arc;
+
+use photocraft_color::convert::{rgb_to_gray, srgb_to_linear};
+use photocraft_color::{ColorMode, SampleType};
+use photocraft_io::GradientMethod;
+use photocraft_io::gradient_bake::{bake_deep_mask_luminance, bake_smooth_mask_opacity};
+use serde_json::Value;
+
+use super::gradients;
+use crate::{Result, Session};
+
+/// Mask level at lightness `Y^(1/3)` = 0, 1/40, …, 1 with the default Dot Gain 20 % gray, measured
+/// on black → white ramps (Smooth and Perceptual agree within 0.0003). `craft-cms` gives levels
+/// 0.001 lower in the middle and up to 0.004 higher in the darkest tenth.
+const DOT_GAIN_20_LEVEL: [f32; 41] = [
+    0.0000, 0.0003, 0.0020, 0.0068, 0.0161, 0.0276, 0.0377, 0.0492, 0.0621, 0.0760, 0.0912, 0.1076, 0.1250, 0.1435, 0.1631, 0.1838, 0.2054, 0.2281, 0.2518,
+    0.2764, 0.3021, 0.3286, 0.3561, 0.3845, 0.4139, 0.4441, 0.4752, 0.5072, 0.5401, 0.5738, 0.6084, 0.6439, 0.6802, 0.7173, 0.7552, 0.7940, 0.8336, 0.8740,
+    0.9152, 0.9572, 1.0000,
+];
+
+/// How the Gradient tool is set for this drag.
+#[derive(Clone, Copy)]
+pub(super) struct Tool {
+    pub classic: bool,
+    pub use_transparency: bool,
+}
+
+/// Luminance to mask level.
+enum Levels {
+    DotGain20,
+    /// Another gray working space, from linear light.
+    Space(Arc<craft_cms::Transform>),
+}
+
+impl Levels {
+    fn new(s: &Session) -> Option<Self> {
+        use crate::color_cmds::ColorExt;
+        if s.color().settings.working_gray == craft_cms::Builtin::DotGain20Compat.id() {
+            return Some(Self::DotGain20);
+        }
+        let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+        let light = Arc::new(craft_cms::Builtin::LinearSrgb.profile().clone());
+        craft_cms::cached(&light, &s.color().working(ColorMode::Grayscale), opts).ok().map(Self::Space)
+    }
+
+    fn level(&self, y: f32) -> f32 {
+        let y = y.clamp(0.0, 1.0);
+        match self {
+            Self::DotGain20 => {
+                let x = y.cbrt() * 40.0;
+                let i = (x as usize).min(39);
+                let at = |i: usize| DOT_GAIN_20_LEVEL.get(i).copied().unwrap_or(1.0);
+                at(i) + (at(i + 1) - at(i)) * (x - i as f32)
+            }
+            Self::Space(to_gray) => {
+                let mut out = [0.0f32; 16];
+                match to_gray.eval(&[y; 3], &mut out) {
+                    Ok(_) if out[0].is_finite() => out[0].clamp(0.0, 1.0),
+                    _ => y,
+                }
+            }
+        }
+    }
+
+    /// The luminance stored as `level` ([`Self::level`] only rises, so halving finds it).
+    fn luminance(&self, level: f32) -> f32 {
+        if level <= 0.0 {
+            return 0.0;
+        }
+        if level >= 1.0 {
+            return 1.0;
+        }
+        let (mut low, mut high) = (0.0f32, 1.0f32);
+        for _ in 0..24 {
+            let mid = (low + high) * 0.5;
+            if self.level(mid) < level { low = mid } else { high = mid }
+        }
+        (low + high) * 0.5
+    }
+}
+
+/// The mask levels of the drag's gradient as dense stops, or `None` when the method has no measured
+/// ramp here (Classic, Stripes). `merged` are the command's stops with their opacity joined in.
+pub(super) fn stops(
+    s: &Session,
+    p: &Value,
+    method: GradientMethod,
+    tool: Tool,
+    merged: &gradients::Stops,
+    ends: [[f32; 4]; 2],
+) -> Result<Option<gradients::Stops>> {
+    if !matches!(method, GradientMethod::Smooth | GradientMethod::Perceptual | GradientMethod::Linear) {
+        return Ok(None);
+    }
+    let (Some(st), Some(levels)) = (s.active(), Levels::new(s)) else { return Ok(None) };
+    let float = st.doc.depth == SampleType::F32;
+    let (colours, opacity) = source(s, p, ends)?;
+    let light: Vec<(f32, [f32; 3])> = colours.iter().map(|(t, c)| (*t, stop_light(&levels, [c[0], c[1], c[2]], float, tool.classic))).collect();
+    let mut ramp = bake_deep_mask_luminance(&light, method);
+    let (Some(&first), Some(&last)) = (ramp.first(), ramp.last()) else { return Ok(None) };
+
+    let translucent = tool.use_transparency && opacity.iter().any(|(_, o)| *o < 1.0);
+    let fade: Option<Vec<(f32, f32)>> = (method == GradientMethod::Smooth && translucent && colours.iter().all(|(_, c)| c[3] >= 1.0)).then(|| {
+        let mids = vec![0.5; opacity.len().saturating_sub(1)];
+        // The 32-bit fade keeps the curve it had.
+        if float { photocraft_io::bake_gradient_smooth_opacity(opacity, &mids) } else { bake_smooth_mask_opacity(opacity, &mids) }
+    });
+    let fade: gradients::Stops = match fade {
+        Some(fade) => fade.into_iter().map(|(t, o)| (t, [0.0, 0.0, 0.0, o])).collect(),
+        None => merged.clone(),
+    };
+    // The opacity also changes before the first colour stop and after the last one.
+    let grid = |k: usize| k as f32 / 96.0;
+    ramp.splice(0..0, (0..96).map(grid).take_while(|t| *t < first.0).map(|t| (t, first.1)));
+    ramp.extend((1..=96).map(grid).filter(|t| *t > last.0).map(|t| (t, last.1)));
+    Ok(Some(
+        ramp.into_iter()
+            .map(|(t, y)| {
+                let g = levels.level(y);
+                (t, [g, g, g, photocraft_algo::paint::sample_stops(&fade, t)[3]])
+            })
+            .collect(),
+    ))
+}
+
+/// The gradient's colour stops and its opacity stops, apart and not yet converted.
+fn source(s: &Session, p: &Value, ends: [[f32; 4]; 2]) -> Result<(gradients::Stops, Vec<(f32, f32)>)> {
+    if let Some((colours, opacity)) = gradients::tool_fill_stops(s, p)? {
+        let colours = colours.into_iter().map(|(t, c)| (t, c.to_rgb())).map(|(t, [r, g, b])| (t, [r, g, b, 1.0])).collect();
+        return Ok((colours, opacity));
+    }
+    // The legacy `colors` list, evenly spaced.
+    let colours: Vec<[f32; 4]> = match p.get("colors").and_then(Value::as_array) {
+        Some(list) => list.iter().map(|v| super::color(Some(v), ends[0])).collect(),
+        None => ends.to_vec(),
+    };
+    let last = colours.len().saturating_sub(1).max(1) as f32;
+    let colours = colours.into_iter().enumerate().map(|(i, c)| (i as f32 / last, c)).collect();
+    Ok((colours, gradients::transparency_param(p, "paint.gradient")?.unwrap_or_default()))
+}
+
+/// A colour stop as linear light. Gradient mode stores a fixed level for a stop (16-bit: its luma,
+/// 32-bit: a colour's HSL lightness), so there the stop is the grey light that gives this level.
+fn stop_light(levels: &Levels, rgb: [f32; 3], float: bool, classic: bool) -> [f32; 3] {
+    let rgb = rgb.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
+    let grey = (rgb[0] - rgb[1]).abs() <= 1e-5 && (rgb[1] - rgb[2]).abs() <= 1e-5;
+    match (float, classic) {
+        (true, _) if classic || grey => rgb,
+        (true, _) => {
+            let high = rgb[0].max(rgb[1]).max(rgb[2]);
+            let low = rgb[0].min(rgb[1]).min(rgb[2]);
+            [levels.luminance((high + low) * 0.5); 3]
+        }
+        (false, true) => rgb.map(srgb_to_linear),
+        (false, false) => [levels.luminance(rgb_to_gray(rgb)); 3],
+    }
+}
