@@ -182,11 +182,13 @@ fn shown_through_mask(layer: &Layer, bounds: Rect) -> Rect {
 }
 
 /// The text box Free Transform frames on a lone point type layer, as in Photoshop (#20036): from
-/// the origin's x to the end of the advance width and from the line's top to its bottom, through
-/// the layer's matrix. A matrix that keeps the box axis-aligned counts: a scale or mirror, and the
-/// half and quarter turns the flip and rotate presets leave, so repeating a preset turns about
-/// the same box. `None` (the content's frame) for what was not measured: several lines, vertical,
-/// warped, rotated or skewed type, and a layer with a frame.
+/// the origin's x to the end of the advance width and from the line's top to its bottom
+/// ([`photocraft_text::TextLayout::type_box`], #20136), through the layer's matrix, each side on
+/// the nearest pixel so none is more than half a pixel from the measured box. A matrix that keeps
+/// the box axis-aligned counts: a scale or mirror, and the half and quarter turns the flip and
+/// rotate presets leave, so repeating a preset turns about the same box. `None` (the content's
+/// frame) for what was not measured: several lines, vertical, warped, rotated or skewed type, and
+/// a layer with a frame.
 fn point_type_frame(doc: &Document, layer: &Layer) -> Option<Rect> {
     rounded_point_box(point_type_box(doc, layer)?)
 }
@@ -225,7 +227,9 @@ fn point_layout_for_policy(
 }
 
 fn rounded_point_box([x0, y0, x1, y1]: [f64; 4]) -> Option<Rect> {
-    let r = [x0.floor(), y0.floor(), x1.ceil(), y1.ceil()];
+    // Tiny type still gets a box a pixel wide and high.
+    let (left, top) = (x0.round(), y0.round());
+    let r = [left, top, x1.round().max(left + 1.0), y1.round().max(top + 1.0)];
     if !r.iter().all(|v| v.is_finite() && v.abs() < f64::from(i32::MAX / 2)) {
         return None;
     }
@@ -233,7 +237,7 @@ fn rounded_point_box([x0, y0, x1, y1]: [f64; 4]) -> Option<Rect> {
     (!r.is_empty()).then_some(r)
 }
 
-/// [`point_type_frame`] before it is rounded out to whole pixels: `[x0, y0, x1, y1]`.
+/// [`point_type_frame`] before it is rounded to whole pixels: `[x0, y0, x1, y1]`.
 fn point_type_box(doc: &Document, layer: &Layer) -> Option<[f64; 4]> {
     let t = plain_point_type(layer)?;
     let layout = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).layout(t, doc.resolution_dpi);
@@ -255,10 +259,7 @@ fn plain_point_type(layer: &Layer) -> Option<&photocraft_doc::TextLayer> {
 
 fn measured_point_box(t: &photocraft_doc::TextLayer, layout: photocraft_text::TextLayout) -> Option<[f64; 4]> {
     let [a, b, c, d, e, f] = t.transform.m;
-    if layout.vertical || layout.lines.len() != 1 {
-        return None;
-    }
-    let [x0, y0, x1, y1] = layout.bounds()?.map(f64::from);
+    let [x0, y0, x1, y1] = layout.type_box()?.map(f64::from);
     // Two opposite corners fix the box: the matrix keeps its sides on the axes.
     let map = |x: f64, y: f64| (a * x + c * y + e, b * x + d * y + f);
     let ((px, py), (qx, qy)) = (map(x0, y0), map(x1, y1));

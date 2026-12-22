@@ -33,8 +33,8 @@ pub(crate) use bar::help_entries;
 pub use bar::menu_bar;
 pub use invoke::invoke;
 pub(crate) use invoke::{
-    drop_unchanged_frame_size, frame_convert_row, invoke_typed, invoke_unguarded, keep_frame_opened_size, panel_alias, paste_clipboard_text_into_type_edit,
-    seed_frame_size,
+    dialog_reply, drop_unchanged_frame_size, frame_convert_row, invoke_typed, invoke_unguarded, keep_frame_opened_size, panel_alias,
+    paste_clipboard_text_into_type_edit, seed_frame_size,
 };
 pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
 pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, show_all_path};
@@ -165,7 +165,7 @@ fn gated(gate: &Gate, rules: &ModalRules, refused: &[CommandRef], perspective: b
     !(is_live(&command.id) || recent) || gate.allows_under(rules, command)
 }
 
-pub(crate) use state::{clipboard_kinds, forget_clipboard_kinds, forget_clipboard_kinds_after_copy, zoom_out_at_minimum};
+pub(crate) use state::{clipboard_kinds, clipboard_text_may_be_newer, forget_clipboard_kinds, forget_clipboard_kinds_after_copy, zoom_out_at_minimum};
 
 /// The framework commands PhotoCraft's state turns off now: the shell's screen modes its View › Screen Mode rows
 /// grey (no full screen without a document, #9349; none while type is edited), and the canvas colour keys of the
