@@ -551,7 +551,14 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             out
         }
         ("posterize", AdjustValue::Posterize { values }) => {
-            let fields = AdjustField::posterize(&Env::of(ui).words::<AdjustWords>());
+            let mut fields = AdjustField::posterize(&Env::of(ui).words::<AdjustWords>());
+            // The Properties panel's row reads "Levels:", as in the reference (#25888). The shared word stays "Levels":
+            // it also names the Levels adjustment.
+            if !context.is_dialog() {
+                for field in &mut fields {
+                    field.label = tl!("Levels:").to_string().into();
+                }
+            }
             let out = AdjustSliders::new("Posterize", &fields, Bind::bound(values)).context(context).show(ui);
             lifted(out.events, |values| AdjustValue::Posterize { values })
         }
