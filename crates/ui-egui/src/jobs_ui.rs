@@ -81,12 +81,32 @@ pub(crate) struct OpenBatch {
     failures: Vec<String>,
 }
 
+/// The source of a queued background open waiting for a job slot (#23908).
+#[derive(Clone, Debug)]
+pub(crate) enum PendingOpenSource {
+    Path(String),
+    Bytes { name: String, bytes: std::sync::Arc<[u8]> },
+}
+
 /// A file whose background open was refused at the job limit, waiting for a slot: started by
 /// [`PhotocraftApp::drain_pending_opens`] as running jobs end, in the order given (#23908).
 #[derive(Clone, Debug)]
 pub(crate) struct PendingOpen {
-    pub(crate) path: String,
+    pub(crate) source: PendingOpenSource,
+    pub(crate) slot: Option<usize>,
     pub(crate) order: Option<OpenOrder>,
+}
+
+impl PendingOpen {
+    /// Queues a filesystem path to open when a background job slot frees.
+    pub(crate) fn path(path: String, slot: Option<usize>, order: Option<OpenOrder>) -> Self {
+        Self { source: PendingOpenSource::Path(path), slot, order }
+    }
+
+    /// Queues in-memory dropped file bytes to open when a background job slot frees.
+    pub(crate) fn bytes(name: String, bytes: std::sync::Arc<[u8]>, slot: Option<usize>, order: Option<OpenOrder>) -> Self {
+        Self { source: PendingOpenSource::Bytes { name, bytes }, slot, order }
+    }
 }
 
 /// The engine's refusal when every background job slot is taken (`engine-core` jobs): the marker

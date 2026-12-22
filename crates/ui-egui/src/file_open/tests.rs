@@ -965,6 +965,22 @@ fn batch_opens_past_the_job_limit_queue_instead_of_failing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn dropped_bytes_past_the_job_limit_queue_instead_of_failing() {
+    let mut app = app_with_canvas();
+    let ctx = app.ctx().clone();
+    app.background_jobs = true;
+    let before = app.session.documents().len();
+    let bytes = png_bytes(800, 800);
+    let files: Vec<OsFile> = (0..20).map(|i| dropped(format!("b{i:02}.png"), Ok(bytes.clone()))).collect();
+    app.open_dropped(&ctx, files, DropTo::Window);
+    assert!(!app.jobs.pending_opens.is_empty(), "excess dropped byte files must wait in pending_opens");
+    tick_until(&mut app, &ctx, |app| app.jobs.pending_opens.is_empty() && app.jobs.opens.is_empty());
+    assert_eq!(app.session.documents().len(), before + 20, "every queued dropped byte file opened");
+    let messages = open_error_messages(&app);
+    assert!(messages.is_empty(), "no dropped byte file should report an open failure: {messages:?}");
+}
+
 /// Cancelling the place says so, places nothing and goes on with the queue.
 #[test]
 fn cancelling_a_background_place_continues_the_queue() {

@@ -1953,7 +1953,7 @@ fn open_identity_keeps_same_poll_results_in_the_profile_queue() {
 fn cancelling_the_open_prompt_drops_files_queued_past_the_job_limit() {
     let mut app = identity_app();
     for name in ["late1.png", "late2.png"] {
-        app.jobs.pending_opens.push_back(super::PendingOpen { path: name.into(), order: None });
+        app.jobs.pending_opens.push_back(super::PendingOpen::path(name.into(), None, None));
     }
     assert_eq!(crate::open_prompt::answer(&mut app, None).unwrap()["cancelled"], 2);
     assert!(app.jobs.pending_opens.is_empty(), "nothing is left to start once slots free");
