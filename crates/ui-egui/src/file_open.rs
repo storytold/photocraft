@@ -685,13 +685,14 @@ impl PhotocraftApp {
             to = self.drop_to(ctx, at);
         }
         let target = self.canvas_drop_target(to);
-        let artboard = matches!(target, CanvasDropTarget::Artboard(_)).then_some(target);
+        // `Canvas` stays `None`: bytes tagged with it come from the Place dialog and are not split into pages.
+        let destination = (target != CanvasDropTarget::Canvas).then_some(target);
         let canvas = matches!(to, DropTo::Canvas { .. });
         let places: Vec<bool> = names.iter().map(|n| canvas && to.route(n) == DropRoute::Place).collect();
         if places.contains(&true) && self.ui.transform.is_some() && !self.place_refused() {
             crate::transform_tool::commit(self);
         }
-        (places, artboard)
+        (places, destination)
     }
 
     fn canvas_drop_target(&self, to: DropTo) -> CanvasDropTarget {

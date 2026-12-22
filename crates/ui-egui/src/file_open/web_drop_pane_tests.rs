@@ -122,3 +122,17 @@ fn a_web_drop_is_on_the_tab_strip_only_where_the_strip_shows() {
     h.state_mut().services.cursor_pos = Some(Box::new(move |_: &egui::Context| Some(canvas.center())));
     assert!(!h.state_mut().dropped_on_tab_strip(&ctx), "a point of the canvas");
 }
+
+/// A drop over a frame carries that frame to the web shell, as a desktop drop fills it.
+#[test]
+fn a_web_drop_over_a_frame_carries_the_frame() {
+    let mut h = harness();
+    let frame = h.state_mut().run("layer.new.frame", json!({"x": 80, "y": 60, "width": 100, "height": 80})).unwrap()["layer"].as_u64().unwrap();
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    for (at, want) in [([130.0, 100.0], Some(crate::file_open::CanvasDropTarget::Frame(photocraft_doc::LayerId(frame)))), ([20.0, 200.0], None)] {
+        let at = crate::canvas::testing::to_screen(h.state(), at);
+        h.state_mut().services.cursor_pos = Some(Box::new(move |_: &egui::Context| Some(at)));
+        assert_eq!(h.state_mut().dropped_on_canvas(&ctx, &["photo.png".to_string()]), (vec![true], want));
+    }
+}
