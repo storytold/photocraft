@@ -284,9 +284,9 @@ jobs:
       - name: Delete the old rolling entries before the save
         uses: storytold/craft-common-actions/actions/cache-prune@main
         with:
-          clear-rolling-on-save: '^gate / build \(artcraft-k8s-main\)$'
+          clear-rolling-on-save: '^gate / build \(.*\)$'
           rolling-family: v2-rust-gate-crates-Linux-x64
-          cache-save: ${{ github.ref_name == github.event.repository.default_branch }}
+          cache-save: ${{ github.ref_name == (github.event.repository.default_branch || 'main') }}
           tolerated-steps: Trim the cache entry to this build
           watch-minutes: 110
 
