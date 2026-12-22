@@ -172,7 +172,7 @@ fn the_buttons_read_crop_cancel_dont_crop_on_every_platform_and_enter_crops() {
 /// Every other prompt keeps its platform's order: the fixed order is this prompt's alone.
 #[test]
 fn another_prompt_keeps_its_platform_order() {
-    let accepting_first = |os: Os| {
+    let order = |os: Os| {
         let mut h = harness(false, os);
         let prompt = StandardPrompt::custom("Another question?")
             .button(PromptChoice::Proceed, "Yes")
@@ -181,11 +181,13 @@ fn another_prompt_keeps_its_platform_order() {
         let _ = crate::dialogs::alerts::open_prompt(h.state_mut(), prompt);
         h.run_steps(3);
         let x = |label: &str| h.get_by_role_and_label(Role::Button, label).rect().center().x;
-        (x("Yes") < x("No"), x("Yes") < x("Cancel"))
+        let mut row = ["Yes", "No", "Cancel"].map(|label| (label, x(label)));
+        row.sort_by(|a, b| a.1.total_cmp(&b.1));
+        row.map(|(name, _)| name)
     };
-    assert_eq!(accepting_first(Os::Windows), (true, true), "Windows: the accepting button first");
+    assert_eq!(order(Os::Windows), ["Yes", "No", "Cancel"], "Windows: the accepting button first, Cancel last");
     for os in [Os::Mac, Os::Linux] {
-        assert_eq!(accepting_first(os), (false, false), "{os:?}: the accepting button last");
+        assert_eq!(order(os), ["No", "Cancel", "Yes"], "{os:?}: the accepting button last, Cancel before it");
     }
 }
 
