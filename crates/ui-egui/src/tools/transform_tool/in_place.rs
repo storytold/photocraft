@@ -11,7 +11,8 @@
 //!
 //! The composite is drawn over the document under the box with Normal blending. Where that
 //! document is partly transparent, a change of its colours alone (an adjustment in the group) can't
-//! be drawn that way and shows after the commit only.
+//! be drawn that way and shows after the commit only. The scaled pixels are the preview's 8-bit
+//! texels, so 32-bit values over 1.0 meet the layers under them as 1.0 until the commit.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -20,7 +21,7 @@ use craft::draw::ui::transform::Interpolation;
 use craft::imaging::ui::transform_preview::{PreviewTextures, StylePlan, StyledContent, StyledPreview, StyledSource};
 use egui::ColorImage;
 use photocraft_algo::transform::Homography;
-use photocraft_color::BlendMode;
+use photocraft_color::{BlendMode, ColorMode};
 use photocraft_doc::{Document, Layer, LayerContent, LayerId};
 use photocraft_geom::{Affine, Rect};
 use photocraft_raster::Surface;
@@ -29,6 +30,9 @@ use super::begin::rect_to_quad_affine;
 use super::preview::{composite_at, hide_ids, over_under, par_rows, plain};
 use crate::PhotocraftApp;
 
+/// The rows [`write_scaled`] samples before it writes them.
+const BAND_ROWS: i32 = 256;
+
 /// What a box keeps to composite its content in place.
 pub(super) struct InPlace {
     /// The canvas's composite, and the Navigator's at its own scale.
@@ -36,6 +40,8 @@ pub(super) struct InPlace {
     pub(super) navigator: StyledPreview,
     /// The documents the composites are made from, for the canvas's scale and the Navigator's.
     stacks: Mutex<Vec<Arc<Stack>>>,
+    /// Whether the commit refuses the box, for the box it was last asked for.
+    too_large: Mutex<Option<(u64, bool)>>,
 }
 
 impl InPlace {
@@ -44,7 +50,21 @@ impl InPlace {
             canvas: StyledPreview::new(format!("transform-{session}-in-place")),
             navigator: StyledPreview::new(format!("transform-{session}-in-place-navigator")),
             stacks: Mutex::default(),
+            too_large: Mutex::default(),
         }
+    }
+
+    /// Whether the commit refuses to move group `id` from `rect` to `quad` for its size, which has to
+    /// be asked of the full-size document. `key` stands for the document and the box.
+    fn too_large(&self, key: u64, doc: &Document, id: LayerId, rect: [f64; 4], quad: [[f64; 2]; 4]) -> bool {
+        let mut kept = self.too_large.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, refused)) = kept.filter(|(k, _)| *k == key) {
+            return refused;
+        }
+        let refused = Homography::rect_to_quad(rect, quad)
+            .is_some_and(|h| photocraft_engine::transform_cmds::transform_too_large(doc, id, &h, rect_to_quad_affine(rect, quad)));
+        *kept = Some((key, refused));
+        refused
     }
 }
 
@@ -52,6 +72,8 @@ impl InPlace {
 struct Stack {
     revision: u64,
     k: u32,
+    /// Whether the document can be reduced; one that can't is kept at full size for every scale.
+    reducible: bool,
     /// The document with the content where it was: a group as it is, a scaled layer without the
     /// area Content-Aware Scale vacates. The layers drawn over the box are left out.
     doc: Document,
@@ -95,8 +117,8 @@ impl<'a> InPlaceSource<'a> {
         let st = app.session.active().filter(|st| st.doc.id == pv.doc.id)?;
         let id = LayerId(t.layer);
         let layer = st.doc.layer(id).filter(|l| l.visible)?;
-        let quad = t.quad_array();
-        let (x0, y0, x1, y1) =
+        let mut quad = t.quad_array();
+        let (mut x0, mut y0, mut x1, mut y1) =
             quad.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |(x0, y0, x1, y1), [x, y]| (x0.min(*x), y0.min(*y), x1.max(*x), y1.max(*y)));
         if ![x0, y0, x1, y1].iter().all(|v| v.is_finite()) {
             return None;
@@ -113,12 +135,24 @@ impl<'a> InPlaceSource<'a> {
             scaled.and(live.shown_serial()).hash(&mut hasher);
             (Change::Scaled { textures: scaled.unwrap_or(&pv.textures), to }, false)
         } else {
-            if !blends_through(layer) || pv.clip.as_ref().is_some_and(super::clip::ClipPreview::grouped) {
+            if !blends_through(layer, st.doc.mode) || pv.clip.as_ref().is_some_and(super::clip::ClipPreview::grouped) {
                 return None;
             }
             let nearest = t.session.interpolation() == Interpolation::NearestNeighbor;
             nearest.hash(&mut hasher);
-            (Change::Group { rect: t.rect_array(), quad, nearest }, draws_everywhere(layer))
+            let rect = t.rect_array();
+            let mut key = hasher.clone();
+            quad.map(|p| p.map(f64::to_bits)).hash(&mut key);
+            // What the commit refuses stays where it is.
+            let refused = pv.in_place.too_large(key.finish(), &st.doc, id, rect, quad);
+            if refused {
+                quad = corners(rect);
+                [x0, y0, x1, y1] = rect;
+            } else if rect_to_quad_affine(rect, quad).is_none() {
+                // A frame in the group can't take perspective: then the group stays too.
+                (x0, y0, x1, y1) = (x0.min(rect[0]), y0.min(rect[1]), x1.max(rect[2]), y1.max(rect[3]));
+            }
+            (Change::Group { rect, quad, nearest }, draws_everywhere(layer))
         };
         quad.map(|p| p.map(f64::to_bits)).hash(&mut hasher);
         let canvas = st.doc.bounds();
@@ -154,7 +188,7 @@ impl<'a> InPlaceSource<'a> {
         let k = if scale.is_finite() && scale > 0.0 { (1.0 / scale + 1e-6).floor().clamp(1.0, 4096.0) as u32 } else { 1 };
         let mut stacks = self.kept.stacks.lock().unwrap_or_else(PoisonError::into_inner);
         stacks.retain(|s| s.revision == self.doc_revision);
-        if let Some(s) = stacks.iter().find(|s| s.k == k) {
+        if let Some(s) = stacks.iter().find(|s| s.k == k || !s.reducible) {
             return Arc::clone(s);
         }
         let mut doc = match &self.change {
@@ -167,7 +201,8 @@ impl<'a> InPlaceSource<'a> {
             }
         };
         // Reduced, shapes are drawn from their pixels: the path would draw them at full size.
-        let reduced = k > 1 && crate::canvas::channel_view::proxy_matches(&doc) && !has_soft_shape(&doc.layers);
+        let reducible = crate::canvas::channel_view::proxy_matches(&doc) && !has_path_drawn_shape(&doc.layers);
+        let reduced = reducible && k > 1;
         if let (Change::Group { .. }, Some(group)) = (&self.change, doc.layer_mut(self.layer)) {
             as_pixels(group, reduced);
         }
@@ -179,15 +214,12 @@ impl<'a> InPlaceSource<'a> {
             doc = photocraft_compose::proxy::proxy_document(&doc, k);
             under = photocraft_compose::proxy::proxy_document(&under, k);
         }
-        let stack = Arc::new(Stack { revision: self.doc_revision, k: if reduced { k } else { 1 }, doc, under });
+        let stack = Arc::new(Stack { revision: self.doc_revision, k: if reduced { k } else { 1 }, reducible, doc, under });
         // The canvas's scale changes between a drag and rest, and the Navigator has its own.
         if stacks.len() >= 3 {
             stacks.remove(0);
         }
-        // A document that can't be reduced is kept at full size for every scale.
-        if !stacks.iter().any(|s| s.k == stack.k) {
-            stacks.push(Arc::clone(&stack));
-        }
+        stacks.push(Arc::clone(&stack));
         stack
     }
 
@@ -197,13 +229,12 @@ impl<'a> InPlaceSource<'a> {
         let k = f64::from(stack.k);
         match &self.change {
             Change::Group { rect, quad, nearest } => {
-                let still = *quad == [[rect[0], rect[1]], [rect[2], rect[1]], [rect[2], rect[3]], [rect[0], rect[3]]];
+                let still = *quad == corners(*rect);
                 if let Some(h) = Homography::rect_to_quad(*rect, *quad).filter(|_| !still) {
                     let [a, b, c, d, e, f, g, i, w] = h.0;
                     let h = Homography([a, b, c / k, d, e, f / k, g * k, i * k, w]);
                     let affine = rect_to_quad_affine(*rect, *quad).map(|Affine { m: [a, b, c, d, x, y] }| Affine { m: [a, b, c, d, x / k, y / k] });
-                    // What the commit refuses (a frame in perspective, a result past the memory
-                    // budget) stays where it is.
+                    // What the commit refuses (a frame in perspective) stays where it is.
                     if photocraft_engine::transform_cmds::preview_transform(&mut doc, self.layer, &h, affine, *nearest).is_err() {
                         doc = stack.doc.clone();
                     }
@@ -241,6 +272,8 @@ impl StyledSource for InPlaceSource<'_> {
         let stack = self.stack(plan.scale);
         // Work pixels per pixel of the reduced document.
         let scale = plan.scale * f64::from(stack.k);
+        // A zoom of 1/3 is a rounding error off a whole step (it gives 1.00000003): full size.
+        let scale = if (scale - 1.0).abs() < 1e-6 { 1.0 } else { scale };
         let edge = |v: i32, up: bool| {
             let v = f64::from(v) / scale;
             (if up { (v - 1e-6).ceil() } else { (v + 1e-6).floor() }) as i32
@@ -253,9 +286,24 @@ impl StyledSource for InPlaceSource<'_> {
 }
 
 /// Whether `layer` is a Pass Through group whose content composites differently over the layers
-/// under it than on its own: a blend mode or an adjustment in it reaches them.
-fn blends_through(layer: &Layer) -> bool {
-    layer.blend == BlendMode::PassThrough && matches!(&layer.content, LayerContent::Group(g) if !g.children.iter().all(plain))
+/// under it than on its own: something in it takes them into account.
+fn blends_through(layer: &Layer, mode: ColorMode) -> bool {
+    layer.blend == BlendMode::PassThrough && matches!(&layer.content, LayerContent::Group(g) if g.children.iter().any(|c| meets_layers_below(c, mode)))
+}
+
+/// Whether `layer` or something in it depends on what is under it: a blend mode, an adjustment or
+/// filter layer, Blend If, or advanced blending (a knockout, restricted channels).
+fn meets_layers_below(layer: &Layer, mode: ColorMode) -> bool {
+    layer.visible
+        && (!plain(layer)
+            || layer.excluded_channels != 0
+            || !layer.advanced.is_default()
+            || photocraft_compose::blend_if_active(layer, mode)
+            || match &layer.content {
+                LayerContent::Filter(_) => true,
+                LayerContent::Group(g) => g.children.iter().any(|c| meets_layers_below(c, mode)),
+                _ => false,
+            })
 }
 
 /// Whether Content-Aware Scale's result drawn over the document without the scaled area, under the
@@ -295,11 +343,21 @@ fn draws_everywhere(layer: &Layer) -> bool {
         }
 }
 
-/// Whether a visible shape in `layers` has a density or feather, which its pixels leave out.
-fn has_soft_shape(layers: &[Layer]) -> bool {
-    layers.iter().filter(|l| l.visible).any(|l| match &l.content {
-        LayerContent::Shape(s) => s.has_soft_mask(),
-        LayerContent::Group(g) => has_soft_shape(&g.children),
+/// The corners of `rect` (`[x0, y0, x1, y1]`), as a box's quad lists them.
+fn corners([x0, y0, x1, y1]: [f64; 4]) -> [[f64; 2]; 4] {
+    [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+}
+
+/// Whether a visible shape in `layers` is drawn from its path, which a reduced document keeps at full
+/// size: its pixels leave out a density or feather, and its fill and stroke are drawn apart when the
+/// Fill opacity is lowered or a layer is clipped to it.
+fn has_path_drawn_shape(layers: &[Layer]) -> bool {
+    layers.iter().enumerate().filter(|(_, l)| l.visible).any(|(i, l)| match &l.content {
+        LayerContent::Shape(s) => {
+            let clipped_to = || layers.iter().skip(i + 1).take_while(|c| c.clipped).any(|c| c.visible);
+            s.has_soft_mask() || (s.stroke.is_some() && (l.fill_opacity < 1.0 || clipped_to()))
+        }
+        LayerContent::Group(g) => has_path_drawn_shape(&g.children),
         _ => false,
     })
 }
@@ -346,23 +404,29 @@ fn write_scaled(surface: &mut Surface, textures: &PreviewTextures, to: Rect, k: 
     };
     let width = r.width() as usize;
     let columns: Vec<_> = (r.x0..r.x1).map(|x| at(x, to.x0, to.width(), iw, uv[0])).collect();
-    let mut out = vec![0.0f32; width * r.height() as usize * n];
-    par_rows(&mut out, width * n, |row, line| {
-        let (y0, y1, fy) = at(r.y0 + row as i32, to.y0, to.height(), ih, uv[1]);
-        for (px, &(x0, x1, fx)) in line.chunks_exact_mut(n).zip(&columns) {
-            let texel = |x: usize, y: usize| image.pixels.get(y * iw + x).map_or([0.0; 4], |c| c.to_array().map(|v| f32::from(v) / 255.0));
-            let (a, b, c, d) = (texel(x0, y0), texel(x1, y0), texel(x0, y1), texel(x1, y1));
-            let p = [0, 1, 2, 3].map(|i| {
-                let (top, bottom) = (a[i] + (b[i] - a[i]) * fx, c[i] + (d[i] - c[i]) * fx);
-                top + (bottom - top) * fy
-            });
-            let straight = |v: f32| if p[3] > 0.0 { (v / p[3]).clamp(0.0, 1.0) } else { 0.0 };
-            let mut encoded = [0.0f32; 8];
-            photocraft_raster::from_rgba_into(&format, [straight(p[0]), straight(p[1]), straight(p[2]), p[3]], &mut encoded);
-            for (o, v) in px.iter_mut().zip(encoded) {
-                *o = v;
+    // In bands: a document that can't be reduced is written at full size.
+    let mut top = r.y0;
+    while top < r.y1 {
+        let band = Rect::new(r.x0, top, r.x1, top.saturating_add(BAND_ROWS).min(r.y1));
+        let mut out = vec![0.0f32; width * band.height() as usize * n];
+        par_rows(&mut out, width * n, |row, line| {
+            let (y0, y1, fy) = at(band.y0 + row as i32, to.y0, to.height(), ih, uv[1]);
+            for (px, &(x0, x1, fx)) in line.chunks_exact_mut(n).zip(&columns) {
+                let texel = |x: usize, y: usize| image.pixels.get(y * iw + x).map_or([0.0; 4], |c| c.to_array().map(|v| f32::from(v) / 255.0));
+                let (a, b, c, d) = (texel(x0, y0), texel(x1, y0), texel(x0, y1), texel(x1, y1));
+                let p = [0, 1, 2, 3].map(|i| {
+                    let (top, bottom) = (a[i] + (b[i] - a[i]) * fx, c[i] + (d[i] - c[i]) * fx);
+                    top + (bottom - top) * fy
+                });
+                let straight = |v: f32| if p[3] > 0.0 { (v / p[3]).clamp(0.0, 1.0) } else { 0.0 };
+                let mut encoded = [0.0f32; 8];
+                photocraft_raster::from_rgba_into(&format, [straight(p[0]), straight(p[1]), straight(p[2]), p[3]], &mut encoded);
+                for (o, v) in px.iter_mut().zip(encoded) {
+                    *o = v;
+                }
             }
-        }
-    });
-    surface.write_region(r, &out);
+        });
+        surface.write_region(band, &out);
+        top = band.y1;
+    }
 }

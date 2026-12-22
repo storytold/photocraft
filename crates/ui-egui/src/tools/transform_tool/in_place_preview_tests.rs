@@ -2,7 +2,7 @@
 //! stack. Each case compares what the open box shows with the document after the commit.
 
 use photocraft_color::BlendMode;
-use photocraft_doc::{Adjustment, Document, Layer, LayerContent, LayerId, LayerMask};
+use photocraft_doc::{Adjustment, BlendRange, Document, FilterLayer, Layer, LayerContent, LayerId, LayerMask};
 use photocraft_geom::Rect;
 use serde_json::json;
 
@@ -94,6 +94,37 @@ fn a_pass_through_group_blends_with_the_layers_under_it() {
     }
 }
 
+/// A zoom of 1/3 is no whole step in `f32`, and shows the composite all the same.
+#[test]
+fn a_box_far_from_the_origin_previews_at_a_third() {
+    let mut app = document();
+    add(&mut app, group(BlendMode::Multiply, Vec::new()));
+    open_box(&mut app);
+    move_box(&mut app, 90.0, 85.0);
+    assert!(styled_composite(&app, 1.0 / 3.0).is_some());
+    compare(&mut app, 1.0 / 3.0);
+}
+
+/// Blend If and a filter layer take the layers under the group into account without a blend mode.
+#[test]
+fn blend_if_and_a_filter_layer_in_the_group_reach_the_layers_under_it() {
+    let mut app = document();
+    let mut g = group(BlendMode::Normal, Vec::new());
+    // Shown over white only, not over the orange square.
+    let over_white = BlendRange { black: [200, 200], white: [255, 255] };
+    g.children_mut().unwrap()[0].blend_if.set(0, [BlendRange::FULL, over_white]);
+    add(&mut app, g);
+    open_box(&mut app);
+    move_box(&mut app, 40.0, 40.0);
+    compare(&mut app, 1.0);
+
+    let mut app = document();
+    let blur = FilterLayer { command: "filter.blur.gaussianBlur".into(), params: json!({"radius": 4.0}) };
+    add(&mut app, group(BlendMode::Normal, vec![Layer::new("blur", LayerContent::Filter(blur))]));
+    open_box(&mut app);
+    assert!(styled_composite(&app, 1.0).is_some());
+}
+
 #[test]
 fn a_turned_and_scaled_group_previews_as_committed() {
     let mut app = document();
@@ -156,6 +187,46 @@ fn a_group_of_normal_layers_keeps_the_moving_texture() {
     edit(&mut app, child, |l| l.blend = BlendMode::Multiply);
     follow_edits(&mut app);
     compare(&mut app, 1.0);
+}
+
+/// A stroked shape whose fill and stroke are drawn apart (a lowered Fill, a layer clipped to it) keeps
+/// its size in the reduced composite.
+#[test]
+fn a_stroked_shape_keeps_its_size_zoomed_out() {
+    for clip in [false, true] {
+        let mut app = document();
+        let shape = json!({"kind": "rect", "rect": [90, 60, 60, 60], "fill": "#22aa44", "stroke": {"width": 8, "color": "#aa2222"}});
+        app.session.execute("shape.create", shape).unwrap();
+        let id = app.session.active().unwrap().doc.layers.last().unwrap().id;
+        if clip {
+            let mut l = pixels("clipped", Rect::new(90, 60, 150, 90), [0.9, 0.9, 0.2, 1.0]);
+            l.clipped = true;
+            add(&mut app, l);
+        } else {
+            edit(&mut app, id, |l| l.fill_opacity = 0.5);
+        }
+        add(&mut app, group(BlendMode::Multiply, Vec::new()));
+        open_box(&mut app);
+        move_box(&mut app, 60.0, 50.0);
+        compare(&mut app, 0.5);
+    }
+}
+
+/// A move the commit refuses for its reach leaves the group where it is, zoomed out too, where the
+/// reduced group's corner is still within the reach.
+#[test]
+fn a_move_the_commit_refuses_shows_the_group_in_place() {
+    for zoom in [1.0, 0.5] {
+        let mut app = document();
+        add(&mut app, group(BlendMode::Multiply, Vec::new()));
+        let points = [(30, 30), (50, 50), (100, 100), (180, 20)];
+        let before = points.map(|(x, y)| document_at(&app, x, y));
+        open_box(&mut app);
+        move_box(&mut app, 1_500_000.0, 0.0);
+        assert_eq!(preview_points(&app, zoom, &points), before, "zoom {zoom}");
+        commit(&mut app);
+        assert_eq!(points.map(|(x, y)| document_at(&app, x, y)), before, "the commit refuses it");
+    }
 }
 
 /// Opens Content-Aware Scale's box on the active layer, narrows it to half its width from the

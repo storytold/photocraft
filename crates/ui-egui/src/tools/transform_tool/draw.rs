@@ -271,8 +271,11 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
     // Content that shows only in its place in the stack (#17296): the area it changes is composited.
     if let Some(source) = InPlaceSource::new(app) {
         if let Some(area) = source.quad() {
+            // Without a composite the framework draws the moving pixels over `area`, which is not
+            // their place: nothing is drawn then. A composite is drawn at full opacity regardless.
             let mut preview = TransformPreview::new("Free Transform preview", &pv.textures)
                 .map(PreviewMap::quad(area))
+                .opacity(0.0)
                 .clip(canvas)
                 .dragging(t.session.dragging())
                 .styled(&source.kept.canvas, &source);
