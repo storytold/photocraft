@@ -9,8 +9,9 @@ use egui_kittest::Harness;
 use photocraft_doc::{Fill, LayerContent, LayerId};
 use serde_json::json;
 
+use super::available;
 use super::line_menu_tests::greyed;
-use super::tests::{app, harness, right_click, screen_of};
+use super::tests::{app, harness, open_here, pen_clicks, right_click, screen_of};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 use craft::behavior::kurbo::{Point, Rect};
@@ -89,6 +90,21 @@ fn over_a_pixel_layer_only_the_stroke_rows_are_greyed() {
         let mut h = harness(pixel_layer(app(), tool));
         assert!(h.state().session.path_fill_clipboard.is_none());
         assert_eq!(greyed_style_rows(&mut h, tool), ["Copy Complete Stroke", "Paste Complete Stroke"], "{tool:?}");
+    }
+}
+
+/// With a Pen path still being drawn over the pixel layer, which wasn't measured, the fill rows stay
+/// greyed: a click can't leave the unfinished path behind.
+#[test]
+fn over_a_pixel_layer_with_a_path_being_drawn_the_fill_rows_are_greyed() {
+    let mut app = pixel_layer(app(), Tool::Line);
+    pen_clicks(&mut app, &[(2.0, 2.0), (20.0, 2.0), (20.0, 20.0)]);
+    app.ui.tool = Tool::Line;
+    assert!(super::pen_pending(&app), "the Pen's path is still being drawn");
+    assert!(open_here(&mut app, Tool::Line, [16.0, 16.0]));
+    let menu = app.ui.canvas_tool_menu.clone().unwrap();
+    for command in ["path.style.copyFill", "path.style.pasteFill"] {
+        assert!(!available(&app, &menu, command), "{command}");
     }
 }
 

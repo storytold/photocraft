@@ -1992,9 +1992,10 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
             return app.session.active().is_some();
         }
         // Copy Fill and Paste Fill are measured enabled over a pixel layer as well (#13705, #13706),
-        // copied fill or not; Copy Complete Stroke and Paste Complete Stroke grey there.
+        // copied fill or not; Copy Complete Stroke and Paste Complete Stroke grey there. While a Pen
+        // path is being drawn, which wasn't measured, they stay greyed like the other style rows.
         if matches!(command, "path.style.copyFill" | "path.style.pasteFill") && active_is_pixel_layer(app) {
-            return true;
+            return !pen_pending(app);
         }
         if shape_layer_row(command) {
             return crate::menus::is_enabled(app, command);
