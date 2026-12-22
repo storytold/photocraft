@@ -4,6 +4,27 @@ pub(super) fn cmyk_of(fmt: &PixelFormat) -> bool {
     fmt.mode == ColorMode::Cmyk
 }
 
+/// The most bytes the merged image's planes and the document's extra channels may take together.
+/// PSB's own largest canvas (300 000 px a side) needs several times this at one byte a sample.
+const MAX_PLANES_BYTES: u64 = 64 << 30;
+
+/// Refuses a save whose dense merged image and extra-channel planes (one `canvas` per channel)
+/// could not be held, before any layer or plane is built: a sparse document with a huge canvas
+/// stores little, but its merged image is dense.
+pub(super) fn check_planes_fit(doc: &Document, fmt: &PixelFormat) -> Result<(), crate::IoError> {
+    let planes = (fmt.mode.color_channels() + 1 + doc.channels.len()) as u64;
+    let needed = doc.size.area().saturating_mul(fmt.sample.bytes() as u64).saturating_mul(planes);
+    if needed > MAX_PLANES_BYTES {
+        return Err(crate::IoError::Unsupported(format!(
+            "this {} × {} px document's merged image needs about {:.0} GB, more than a save writes",
+            doc.size.width,
+            doc.size.height,
+            needed as f64 / 1e9
+        )));
+    }
+    crate::memory::check_fits(doc.size.width, doc.size.height, needed, crate::memory::available())
+}
+
 /// The merged image's planes (colour channels, then alpha), big-endian, matted against white
 /// when `matte`; with whether any pixel needs the alpha channel and whether any is below 1.
 /// `ctl` gets the fraction of rows done after each band; once it is cancelled the rest of the
@@ -209,6 +230,15 @@ pub(super) fn placeholder_planes(doc: &Document, fmt: &PixelFormat) -> Vec<u8> {
 mod tests {
     use super::*;
     use photocraft_doc::{Layer, LayerContent};
+
+    #[test]
+    fn a_canvas_too_large_for_dense_planes_is_refused_before_any_is_allocated() {
+        let doc = Document::new("big", photocraft_geom::Size::new(300_000, 300_000), ColorMode::Rgb, SampleType::U8);
+        let e = check_planes_fit(&doc, &doc.pixel_format()).unwrap_err().to_string();
+        assert!(e.contains("more than a save writes"), "{e}");
+        let small = Document::new("small", photocraft_geom::Size::new(64, 64), ColorMode::Rgb, SampleType::U8);
+        assert!(check_planes_fit(&small, &small.pixel_format()).is_ok());
+    }
     use photocraft_raster::Surface;
 
     fn previous_merged_planes(doc: &Document, fmt: &PixelFormat, cmyk: bool, matte: bool) -> (Vec<u8>, bool, bool) {

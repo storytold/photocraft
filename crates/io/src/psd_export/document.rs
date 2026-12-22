@@ -1,6 +1,5 @@
 use craft_psd::resources::encode_resource_name;
 
-use super::PSD_MAX_FILE_SIZE;
 use super::estimate::{MERGED_RENDERED, MERGED_WEIGHT, fit_psd_size, psd_version, sign_global_blocks};
 use super::merged::{cmyk_of, merged_planes, placeholder_planes};
 use super::resources::{
@@ -13,6 +12,7 @@ use super::{
     PixelFormat, PsdExportOptions, PsdFile, PsdMode, ResolutionInfo, SampleType, TaggedBlock, deinterleave, ids, psd_background, psd_depth, psd_mode, q255,
     version_info_resource,
 };
+use super::{NestedWork, PSD_MAX_FILE_SIZE};
 
 /// Converts a document to a PSD file model (see [`document_to_psd_with`]).
 /// Pattern export failures return an error because this API cannot report omissions as warnings.
@@ -23,7 +23,8 @@ pub fn document_to_psd(doc: &Document) -> Result<PsdFile, crate::IoError> {
 
 fn document_to_psd_with_pattern_limit(doc: &Document, limit: u64) -> Result<PsdFile, crate::IoError> {
     let patterns = crate::pattern_map::export_global_blocks_with_limit(doc, limit).map_err(crate::IoError::Unsupported)?;
-    Ok(document_to_psd_sized_with_patterns(doc, &PsdExportOptions::default(), 0, &Interrupt::NONE, PSD_MAX_FILE_SIZE, Some(&patterns))?.0)
+    Ok(document_to_psd_sized_with_patterns(doc, &PsdExportOptions::default(), 0, &Interrupt::NONE, PSD_MAX_FILE_SIZE, Some(&patterns), NestedWork::default())?
+        .0)
 }
 
 /// Converts a document to a PSD/PSB file model, returning warnings about
@@ -43,8 +44,14 @@ pub(crate) fn document_to_psd_interruptible(doc: &Document, opts: &PsdExportOpti
 }
 
 /// [`document_to_psd_with`] for a document embedded `depth` smart objects deep.
-pub(super) fn document_to_psd_nested(doc: &Document, opts: &PsdExportOptions, depth: u32, ctl: &Interrupt) -> Result<(PsdFile, Vec<String>), crate::IoError> {
-    document_to_psd_sized(doc, opts, depth, ctl, PSD_MAX_FILE_SIZE)
+pub(super) fn document_to_psd_nested(
+    doc: &Document,
+    opts: &PsdExportOptions,
+    depth: u32,
+    ctl: &Interrupt,
+    nested: NestedWork,
+) -> Result<(PsdFile, Vec<String>), crate::IoError> {
+    document_to_psd_sized_with_patterns(doc, opts, depth, ctl, PSD_MAX_FILE_SIZE, None, nested)
 }
 
 /// Export with a caller-selected PSD size limit; the test suite lowers it to exercise promotion.
@@ -55,7 +62,7 @@ pub(super) fn document_to_psd_sized(
     ctl: &Interrupt,
     size_limit: u64,
 ) -> Result<(PsdFile, Vec<String>), crate::IoError> {
-    document_to_psd_sized_with_patterns(doc, opts, depth, ctl, size_limit, None)
+    document_to_psd_sized_with_patterns(doc, opts, depth, ctl, size_limit, None, NestedWork::default())
 }
 
 fn document_to_psd_sized_with_patterns(
@@ -65,6 +72,7 @@ fn document_to_psd_sized_with_patterns(
     ctl: &Interrupt,
     size_limit: u64,
     patterns: Option<&[photocraft_doc::PsdGlobalBlock]>,
+    nested: NestedWork,
 ) -> Result<(PsdFile, Vec<String>), crate::IoError> {
     let layerless_limit = opts.size_limit_psb.then_some(size_limit);
     if doc.mode == ColorMode::Multichannel {
@@ -77,8 +85,7 @@ fn document_to_psd_sized_with_patterns(
         }
         return Ok(file);
     }
-    let fmt = doc.pixel_format();
-    export_supported_document(doc, opts, depth, ctl, fmt, size_limit, patterns)
+    export_supported_document(doc, opts, depth, ctl, size_limit, patterns, nested)
 }
 
 fn export_supported_document(
@@ -86,10 +93,11 @@ fn export_supported_document(
     opts: &PsdExportOptions,
     depth: u32,
     ctl: &Interrupt,
-    fmt: PixelFormat,
     size_limit: u64,
     patterns: Option<&[photocraft_doc::PsdGlobalBlock]>,
+    nested: NestedWork,
 ) -> Result<(PsdFile, Vec<String>), crate::IoError> {
+    let fmt = doc.pixel_format();
     // A Duotone is written over its grey plate with its inks: the block it was imported with,
     // verbatim, while the inks are unedited, else one made from them (`duotone_map`). Photoshop
     // has only 8-bit Duotone: it refuses to open a 16-bit one.
@@ -100,6 +108,7 @@ fn export_supported_document(
         .map(|d| d.psd_raw.as_deref().map_or_else(|| crate::duotone_map::write(d), <[u8]>::to_vec));
     let sample = fmt.sample;
     let cc = fmt.mode.color_channels();
+    super::merged::check_planes_fit(doc, &fmt)?;
     let big = doc.size.width > 30_000 || doc.size.height > 30_000;
     let version = psd_version(doc, opts.force_psb);
     let mut ex = Ex {
@@ -108,6 +117,7 @@ fn export_supported_document(
         dpi: doc.resolution_dpi,
         document: opts.document_path.clone(),
         read_linked_files: opts.read_linked_files,
+        nested,
         text_styles: doc.text_styles.clone(),
         text_index: Default::default(),
         mask_fmt: PixelFormat::new(ColorMode::Grayscale, sample, false),

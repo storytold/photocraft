@@ -770,6 +770,7 @@ fn writer(doc: &Document) -> Ex<'static> {
         dpi: 72.0,
         document: None,
         read_linked_files: false,
+        nested: Default::default(),
         text_styles: Default::default(),
         text_index: Default::default(),
         mask_fmt: PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false),
@@ -963,8 +964,11 @@ fn a_linked_fifo_is_not_read() {
         svgz_as_vector: false,
     };
     doc.layers.push(Layer::new("Linked", LayerContent::Smart(smart)));
+    let dir2 = dir.clone();
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || tx.send(document_to_psd_with(&doc, &PsdExportOptions::default()).unwrap().1));
+    std::thread::spawn(move || {
+        tx.send(document_to_psd_with(&doc, &PsdExportOptions { document_path: Some(dir2.join("doc.pcraft")), ..Default::default() }).unwrap().1)
+    });
     let warnings = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("the export blocked reading the FIFO");
     let _ = std::fs::remove_dir_all(&dir);
     assert!(warnings.iter().any(|w| w.contains("smart object written as pixels") && w.contains("not a regular file")), "{warnings:?}");
@@ -1262,4 +1266,66 @@ fn embed_icc_off_writes_no_profile_resource_for_an_indexed_document() {
         assert_eq!((off.header.color_mode, off.header.version == Version::Psb), (PsdMode::Indexed, force_psb));
         assert!(!off.resources.iter().any(|r| r.id == ids::ICC_PROFILE), "psb {force_psb}: off");
     }
+}
+
+/// A save embeds a linked file only from the document's own folder tree: a path stored in the
+/// document is not a grant to read anything else on the computer.
+#[cfg(unix)]
+#[test]
+fn linked_files_are_embedded_only_from_the_document_folder() {
+    let root = std::env::temp_dir().join(format!("pc-psd-link-scope-{}", std::process::id()));
+    let (folder, elsewhere) = (root.join("art"), root.join("private"));
+    std::fs::create_dir_all(folder.join("sub")).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let doc_path = folder.join("poster.pcraft");
+    let inside = folder.join("sub").join("logo.png");
+    let outside = elsewhere.join("secret.png");
+    std::fs::write(&inside, b"x").unwrap();
+    std::fs::write(&outside, b"x").unwrap();
+    std::os::unix::fs::symlink(&outside, folder.join("alias.png")).unwrap();
+    let ok = inside_document_folder(&inside, Some(&doc_path));
+    let refused = [
+        inside_document_folder(&outside, Some(&doc_path)),
+        inside_document_folder(&folder.join("alias.png"), Some(&doc_path)),
+        inside_document_folder(&folder.join("sub").join("..").join("..").join("private").join("secret.png"), Some(&doc_path)),
+        inside_document_folder(&inside, None),
+    ];
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(ok.is_ok(), "{ok:?}");
+    for r in refused {
+        assert!(r.is_err(), "{r:?}");
+    }
+}
+
+/// A fill whose rendering could not be held is saved without pixels and a warning; nothing of the
+/// canvas size is allocated.
+#[test]
+fn a_fill_over_a_huge_canvas_is_not_rendered() {
+    let mut doc = document(300_000, 300_000);
+    let fill = photocraft_doc::Fill::Solid(photocraft_color::Color::rgb(1.0, 0.0, 0.0));
+    let layer = Layer::new("Fill", LayerContent::Fill(fill.clone()));
+    doc.layers.push(layer.clone());
+    let mut ex = writer(&doc);
+    let px = ex.fill_pixels(&layer, &fill);
+    assert_eq!(px.tiles().count(), 0);
+    assert!(ex.warnings.iter().any(|w| w.contains("fill was saved without pixels")), "{:?}", ex.warnings);
+}
+
+/// Work done for nested documents is charged to the whole save, and a source already being
+/// converted above is not converted again.
+#[test]
+fn a_nested_document_that_contains_itself_is_refused() {
+    let doc = document(4, 4);
+    let mut ex = writer(&doc);
+    ex.smart.depth = 0;
+    let bytes = photocraft_format::save_to_bytes(&doc, &Default::default()).unwrap();
+    let hash = smart::embed_source_hash(&bytes);
+    ex.nested.ancestors.push(hash);
+    let e = ex.embed(SmartContentsId::fresh(), "self.pcraft", &bytes, false).unwrap_err();
+    assert!(e.contains("contains itself"), "{e}");
+    let mut ex = writer(&doc);
+    ex.smart.depth = 0;
+    ex.nested.spent.store(NESTED_BUDGET, std::sync::atomic::Ordering::Relaxed);
+    let e = ex.embed(SmartContentsId::fresh(), "a.pcraft", &bytes, false).unwrap_err();
+    assert!(e.contains("more than a save converts"), "{e}");
 }
