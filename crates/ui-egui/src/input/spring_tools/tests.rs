@@ -18,15 +18,20 @@ fn harness(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
 }
 
 fn harness_sized(tool: Tool, width: u32, height: u32) -> Harness<'static, Box<PhotocraftApp>> {
-    let mut h = Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(DT).with_max_steps(64).build_eframe(move |cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": width, "height": height})).unwrap();
-        app.sync_views();
-        app.ui.extras.rulers = false;
-        app.ui.tool = tool;
-        app
-    });
+    harness_scaled(tool, width, height, 1.0)
+}
+
+fn harness_scaled(tool: Tool, width: u32, height: u32, pixels_per_point: f32) -> Harness<'static, Box<PhotocraftApp>> {
+    let mut h =
+        Harness::builder().with_size(vec2(1000.0, 700.0)).with_pixels_per_point(pixels_per_point).with_step_dt(DT).with_max_steps(64).build_eframe(move |cc| {
+            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+            let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+            app.run("file.new", json!({"width": width, "height": height})).unwrap();
+            app.sync_views();
+            app.ui.extras.rulers = false;
+            app.ui.tool = tool;
+            app
+        });
     h.run_steps(6);
     let v = &mut h.state_mut().ui.views[0];
     v.zoom = 1.0;
@@ -235,6 +240,84 @@ fn birds_eye_h_hold_from_brush_or_hand_keeps_old_display_zoom_and_restores_after
         assert_eq!(h.state().ui.tool, tool);
         assert!(!h.state().session.active().unwrap().history.can_undo());
         assert!(overview.fitted().zoom < overview.original().zoom);
+    }
+}
+
+/// #18847: below the fit zoom the press shows the fit zoom without a frame, and the release returns to the old zoom
+/// with the centre moved by the pointer's distance at the fit zoom.
+#[test]
+fn birds_eye_below_fit_shows_fit_without_a_frame_and_moves_by_the_fitted_distance() {
+    const DRAG: f32 = 100.0;
+    for tool in [Tool::Brush, Tool::Hand] {
+        let mut h = harness_sized(tool, 3000, 2000);
+        // Without Overscroll the canvas keeps a document that is wholly in view centred.
+        h.state_mut().session.prefs.edit(|prefs| prefs.tools.overscroll = true);
+        h.state_mut().ui.views[0].zoom = 0.1;
+        h.run_steps(2);
+        let original = h.state().ui.views[0].clone();
+        let at = screen(&mut h, 1500.0, 1000.0);
+        down(&mut h, Key::H);
+        button(&mut h, at, true, Modifiers::NONE);
+        h.run_steps(2);
+        let fit = h.state().ui.views[0].zoom;
+        assert!(fit > original.zoom, "{tool:?}: the press shows the fit zoom, not {fit}");
+        let title = crate::canvas::tabs::tab_title_at(h.state(), 0, fit * 100.0);
+        assert!(title.contains("10%"), "captured zoom stays in title: {title}");
+        let state = crate::control::inspect(h.state(), h.state().ctx());
+        assert_eq!(state["birdsEyeView"]["active"], true);
+        assert!(state["birdsEyeView"]["frame"].is_null(), "no frame is drawn, so none is reported");
+
+        let to = at + vec2(DRAG, 0.0);
+        h.event(Event::PointerMoved(to));
+        h.run_steps(2);
+        assert_eq!(h.state().ui.views[0].zoom, fit, "{tool:?}: the fit zoom stays during the drag");
+        button(&mut h, to, false, Modifiers::NONE);
+        h.run_steps(3);
+        up(&mut h, Key::H);
+        let restored = &h.state().ui.views[0];
+        assert_eq!(restored.zoom, original.zoom);
+        let moved = restored.center[0] - original.center[0];
+        assert!((moved - DRAG / fit).abs() < 1.0, "{tool:?}: moved {moved} image px instead of {}", DRAG / fit);
+        assert!((restored.center[1] - original.center[1]).abs() < 1.0);
+        assert!(!h.state().session.active().unwrap().history.can_undo(), "a view change is no history state");
+    }
+}
+
+/// #18847: at exactly the fit zoom H and a drag still pan 1:1. The app keeps the zoom in `f32` device pixels, so the
+/// fit zoom it reads back may be off by a rounding step on either side.
+#[test]
+fn birds_eye_at_the_fit_zoom_still_pans_with_the_pointer() {
+    const DRAG: f32 = 30.0;
+    for (width, height) in [(3000, 2000), (2999, 1777), (1237, 2111)] {
+        for pixels_per_point in [1.0, 1.25, 1.5] {
+            let mut h = harness_scaled(Tool::Hand, width, height, pixels_per_point);
+            assert_eq!(h.ctx.pixels_per_point(), pixels_per_point);
+            h.state_mut().session.prefs.edit(|prefs| {
+                prefs.tools.overscroll = true;
+                prefs.tools.enable_flick_panning = false;
+                prefs.general.animated_zoom = false;
+            });
+            h.run_steps(2);
+            let ctx = h.ctx.clone();
+            crate::menus::invoke(h.state_mut(), &ctx, "view.fitOnScreen", json!({})).unwrap();
+            h.run_steps(4);
+            let before = h.state().ui.views[0].clone();
+            let at = screen(&mut h, width as f32 / 2.0, height as f32 / 2.0);
+            down(&mut h, Key::H);
+            button(&mut h, at, true, Modifiers::NONE);
+            h.run_steps(1);
+            assert!(crate::canvas::tools::birds_eye_view(h.state(), 0).is_none(), "{width}x{height} at {pixels_per_point}: no overview at the fit zoom");
+            let to = at + vec2(DRAG, 0.0);
+            h.event(Event::PointerMoved(to));
+            h.run_steps(2);
+            button(&mut h, to, false, Modifiers::NONE);
+            h.run_steps(3);
+            up(&mut h, Key::H);
+            let after = &h.state().ui.views[0];
+            assert_eq!(after.zoom, before.zoom);
+            let moved = (before.center[0] - after.center[0]) * before.zoom / pixels_per_point;
+            assert!((moved - DRAG).abs() <= 1.0, "{width}x{height} at {pixels_per_point}: panned {moved} points instead of {DRAG}");
+        }
     }
 }
 
