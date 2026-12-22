@@ -61,7 +61,8 @@ fn layers_panel_mode_list_shows_one_glyph_per_group() {
         }
         let [.., component, last] = groups.as_slice() else { panic!("{own_mode:?}: the list keeps its groups") };
         assert_eq!(last.len(), 1, "{own_mode:?} sits in a group of its own");
-        assert_ne!(component, last, "{own_mode:?} does not share the Component group's glyph");
+        assert!(component.first().is_some_and(Option::is_some) && last.first().is_some_and(Option::is_some), "{own_mode:?}: both groups show a glyph");
+        assert_ne!(component.first(), last.first(), "{own_mode:?} does not share the Component group's glyph");
     }
 }
 
