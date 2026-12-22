@@ -68,7 +68,7 @@ fn a_click_on_the_pasteboard_adds_a_state() {
 
 #[test]
 fn a_pasteboard_click_that_commits_a_valid_value_only_commits() {
-    for field in ["Angle", "Area", "Tolerance"] {
+    for field in ["Angle", "Area", "Tolerance", "Opacity"] {
         let mut h = harness();
         let n = steps(&h);
         draft(&mut h, field, "30");
@@ -77,12 +77,58 @@ fn a_pasteboard_click_that_commits_a_valid_value_only_commits() {
         let value = match field {
             "Angle" => h.state().session.tools.brush.angle,
             "Area" => o.art_history_area,
+            "Opacity" => (h.state().session.tools.brush.opacity * 100.0).round(),
             _ => o.art_history_tolerance,
         };
         assert_eq!((value, steps(&h), alerts(&h)), (30.0, n, 0), "{field}");
         click_doc(&mut h, PASTEBOARD);
         assert_eq!(steps(&h), n + 1, "{field}: the next click is a stroke");
     }
+}
+
+/// A state added by that click would discard the steps undone before it.
+#[test]
+fn a_pasteboard_click_that_commits_a_value_keeps_the_undone_steps() {
+    let mut h = harness();
+    h.state_mut().run("edit.fill", json!({"color": "#2030c0"})).unwrap();
+    assert!(h.state_mut().session.undo());
+    draft(&mut h, "Opacity", "30");
+    click_doc(&mut h, PASTEBOARD);
+    assert!(h.state_mut().session.redo());
+}
+
+/// The press and the release reach the app in one pass.
+#[test]
+fn a_fast_pasteboard_click_that_commits_a_value_only_commits() {
+    let mut h = harness();
+    let n = steps(&h);
+    draft(&mut h, "Angle", "30");
+    let pos = crate::canvas::testing::to_screen(h.state(), PASTEBOARD);
+    h.hover_at(pos);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    }
+    h.run_steps(4);
+    assert_eq!((h.state().session.tools.brush.angle, steps(&h)), (30.0, n));
+}
+
+#[test]
+fn a_drag_from_the_pasteboard_that_commits_a_value_still_paints_the_image() {
+    let mut h = harness();
+    let n = steps(&h);
+    draft(&mut h, "Angle", "30");
+    let at = |h: &H, x: f64| crate::canvas::testing::to_screen(h.state(), [x, 24.0]);
+    let (from, to) = (at(&h, PASTEBOARD[0]), at(&h, 32.0));
+    h.hover_at(from);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(egui::Event::PointerMoved(to));
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(4);
+    assert_eq!((h.state().session.tools.brush.angle, steps(&h)), (30.0, n + 1));
 }
 
 #[test]

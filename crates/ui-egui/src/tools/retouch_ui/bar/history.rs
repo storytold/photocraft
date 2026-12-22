@@ -101,17 +101,15 @@ pub(super) fn art_history(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<
         .whole()
         .unit("px")
         .tooltip(tl!("Painting area diameter"))
-        .show(ui);
-    note_commit(ui, area.events.committed().is_some() && area.out_of_range.is_none());
-    let area = area.out_of_range;
+        .show(ui)
+        .out_of_range;
     let tolerance = number(tl!("Tolerance"), bind_tracked!(app.ui.tool_options => art_history_tolerance), 0.0..=100.0)
         .whole()
         .unit("%")
         .popup_slider()
         .tooltip(tl!("Painting tolerance"))
-        .show(ui);
-    note_commit(ui, tolerance.events.committed().is_some() && tolerance.out_of_range.is_none());
-    let tolerance = tolerance.out_of_range;
+        .show(ui)
+        .out_of_range;
     // Angle and Pressure for Size follow Tolerance (#12629); an Angle typed past its range gets
     // the bar's own alert.
     let angle = art_history_angle_pressure(ui, app);
@@ -141,7 +139,6 @@ fn art_history_angle_pressure(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Opt
             .icon(IconSpec::svg(IconId::new("rotate_cw")))
             .tooltip(tl!("Set the brush angle"))
             .show(ui);
-        note_commit(ui, out.events.committed().is_some() && out.out_of_range.is_none());
         (out.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e)), out.out_of_range)
     };
     let pressure = ToggleButton::new(tl!("Always use pressure for size"), Bind::given(brush.pressure_size))
@@ -213,26 +210,7 @@ fn art_history_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, angle: &mut f32
         let message = words.range_integer.fill(&[("low", end(*range.start()).as_str()), ("high", end(*range.end()).as_str())]);
         crate::dialogs::alerts::alert(app, message);
     }
-    note_commit(ui, shown.out_of_range.is_none() && edit.events.committed().is_some_and(Option::is_some));
     (key, shown.out_of_range)
-}
-
-fn commit_press_id() -> egui::Id {
-    egui::Id::unique("art_history_commit_press")
-}
-
-/// Remember the press that committed a `valid` value in one of the tool's fields, for [`press_committed`].
-fn note_commit(ui: &egui::Ui, valid: bool) {
-    if valid && let Some(press) = ui.input(|input| input.pointer.press_start_time()) {
-        ui.data_mut(|data| data.insert_temp(commit_press_id(), press));
-    }
-}
-
-/// Whether the press now down committed a valid value typed in the Art History Brush's Area, Tolerance or Angle
-/// field. On the pasteboard such a press only commits (#27170).
-pub(crate) fn press_committed(ctx: &egui::Context) -> bool {
-    let press = ctx.input(|input| input.pointer.press_start_time());
-    press.is_some() && press == ctx.data(|data| data.get_temp::<f64>(commit_press_id()))
 }
 
 /// The reference's alert for an Art History Brush Area typed past 0..500 px (#12630).

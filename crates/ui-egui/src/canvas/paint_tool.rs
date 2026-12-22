@@ -211,6 +211,40 @@ fn drop_stroke(app: &mut PhotocraftApp, state: &mut PaintState) {
     crate::rasterize_prompt::forget_brush_new_layer_step(app);
 }
 
+fn press_in_field_id() -> egui::Id {
+    egui::Id::unique("press_while_a_field_was_edited")
+}
+
+/// Notes, before the pass handles its input, whether a primary press arrives while a text field has the keyboard:
+/// such a press ends the field's edit.
+pub(crate) fn note_press(ctx: &egui::Context, raw_input: &egui::RawInput) {
+    if raw_input.events.iter().any(|e| matches!(e, egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. })) {
+        let editing = ctx.text_edit_focused();
+        ctx.data_mut(|data| data.insert_temp(press_in_field_id(), editing));
+    }
+}
+
+/// Whether an Art History Brush gesture only ended the edit of a typed value: its press left a text field and it never
+/// reached the image. When the value brought up an alert, the gesture still counts as a stroke (#27170).
+fn only_ends_an_edit(app: &PhotocraftApp, stroke: &PaintStroke) -> bool {
+    if stroke.tool != Tool::ArtHistoryBrush
+        || !app.ctx().data(|data| data.get_temp::<bool>(press_in_field_id())).unwrap_or(false)
+        || !app.framework.dialogs.open_dialogs().is_empty()
+    {
+        return false;
+    }
+    // The box around the points: a fast drag can cross the image without a point on it.
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for p in &stroke.points {
+        lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+        hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+    }
+    app.session.active().is_some_and(|st| {
+        let b = st.doc.bounds();
+        hi[0] < f64::from(b.x0) || hi[1] < f64::from(b.y0) || lo[0] >= f64::from(b.x1) || lo[1] >= f64::from(b.y1)
+    })
+}
+
 /// Does a `tool` stroke change while the pointer is held still: a live stroke's airbrush or
 /// smoothing catching up, or an Art History Brush press, which keeps starting new strokes while
 /// held (`retouch_ui::art_history_points`, #12625)?
@@ -564,14 +598,6 @@ impl CanvasTool for PaintTool<'_> {
         scope.with_app(|app| {
             let at = if alt_samples(app.ui.tool, pointer.mods) { doc_point(cx, pointer.pos) } else { brush_doc_point(app, cx, pointer, app.ui.tool, false) };
             let Some(at) = at else { return ToolAction::Ignored };
-            // A press on the pasteboard that ends an edit in the Art History Brush's bar only commits it (#27170).
-            if app.ui.tool == Tool::ArtHistoryBrush
-                && pointer.button == PointerButton::Primary
-                && crate::retouch_ui::bar::history::press_committed(app.ctx())
-                && app.session.active().is_some_and(|st| !st.doc.bounds().contains(at[0].floor() as i32, at[1].floor() as i32))
-            {
-                return ToolAction::Done;
-            }
             begin(app, state, pointer, at, cx)
         })
     }
@@ -694,6 +720,10 @@ impl CanvasTool for PaintTool<'_> {
                 stroke.points.insert(0, line.from);
                 stroke.line = true;
                 stroke.background_mouse_line = line.mouse;
+            }
+            if only_ends_an_edit(app, &stroke) {
+                drop_stroke(app, state);
+                return;
             }
             super::strokes::finish(app, stroke);
             app.trail = None;
