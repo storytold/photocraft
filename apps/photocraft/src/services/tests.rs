@@ -844,7 +844,7 @@ fn copied_files_and_images_come_before_svg_text() {
     let mut text_read = false;
     let svg_text = |read: &mut bool| {
         *read = true;
-        Ok(image_from_svg_text(COPIED_RECTANGLE))
+        Ok(Some(COPIED_RECTANGLE.to_owned()))
     };
     let got = test_clipboard_image(&mut text_read, |_| Ok(Some(vec![png.clone()])), |_| Ok(Some(blue.clone())), svg_text);
     assert_eq!(got.unwrap().map(|(w, h, _)| (w, h)), Some((3, 2)), "the copied file");
@@ -868,7 +868,7 @@ fn a_failed_clipboard_read_is_an_error_and_the_text_is_not_read() {
     let mut text_read = false;
     let svg_text = |read: &mut bool| {
         *read = true;
-        Ok(image_from_svg_text(COPIED_RECTANGLE))
+        Ok(Some(COPIED_RECTANGLE.to_owned()))
     };
     let got = test_clipboard_image(&mut text_read, |_| busy(), |_| Ok(None), svg_text);
     assert_eq!(got, Err("the clipboard is busy".to_string()), "the file list's error");

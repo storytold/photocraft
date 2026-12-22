@@ -778,6 +778,11 @@ fn tagged_clipboard_image() -> Option<ClipboardImage> {
         return None;
     }
     let png = clipboard.read(&[PNG]).ok()??;
+    // The clipboard API does not pin both reads to one offer. Recheck the marker so an
+    // owner change that removes it during the read still takes the ordinary bitmap path.
+    if !clipboard.has(&[CRAFT_OBJECTS.mime]) {
+        return None;
+    }
     image_from_tagged_png(&png.data)
 }
 
