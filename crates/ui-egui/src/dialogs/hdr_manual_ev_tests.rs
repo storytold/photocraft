@@ -445,3 +445,26 @@ fn an_ev_entry_without_its_ev_reads_as_zero_wherever_it_is_read() {
     assert_eq!(fields.number(EV), Some(0.0));
     assert_eq!(evs_by_position(&fields, 2), Some(vec![2.0, 0.0]), "after the step");
 }
+
+/// A `set` write whose entry holds a wrong-typed value or an unknown `by` is refused, naming the position and the key,
+/// and changes nothing: read as the defaults, it would merge EV 0 with no error (#22989 review).
+#[test]
+fn a_set_entry_with_a_wrong_typed_value_is_refused() {
+    let mut fields = DialogFields::new();
+    fields.set(AT, FieldValue::Int(0));
+    fields.set(SEEN, FieldValue::Json(json!([true, true])));
+    fields.set(SET, FieldValue::Json(json!([Value::Null, Value::Null])));
+    for (bad, names) in [
+        (json!([Value::Null, {BY: EV_MODE, EV: "2"}]), "set[1].ev"),
+        (json!([{BY: "EV"}, Value::Null]), "set[0].by"),
+        (json!([{BY: CAMERA, TIME: 60}, Value::Null]), "set[0].exposureTime"),
+        (json!([Value::Null, {F_STOP: 4.0}]), "set[1].fStop"),
+        (json!([Value::Null, {ISO: true}]), "set[1].iso"),
+        (json!([3, Value::Null]), "set[0]"),
+    ] {
+        let err = set_image(&mut fields, SET, bad.clone()).expect_err(&format!("{bad} is refused"));
+        assert!(err.contains(names), "{bad}: {err}");
+        assert_eq!(json_list(&fields, SET), vec![Value::Null, Value::Null], "{bad} changes nothing");
+    }
+    set_image(&mut fields, SET, json!([{BY: EV_MODE, EV: 2}, {BY: CAMERA, TIME: "1/30", F_STOP: "8.0", ISO: "400"}])).unwrap();
+}

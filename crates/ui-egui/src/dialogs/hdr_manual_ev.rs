@@ -283,6 +283,30 @@ fn rows(shown: Arc<Shown>, count: usize) -> Vec<Param> {
     ]
 }
 
+/// Checks one entry of a `set` write: null, or an object whose `by` is `camera` or `ev`, whose exposure time, f-stop
+/// and ISO are strings and whose EV is a number. A wrong-typed value would otherwise read as its default (EV 0) with no
+/// error, so it is refused with its position and key.
+fn check_set_entry(i: usize, entry: &Value) -> Result<(), String> {
+    if entry.is_null() {
+        return Ok(());
+    }
+    let Some(entry) = entry.as_object() else { return Err(format!("{SET}[{i}] must be an object or null")) };
+    if let Some(by) = entry.get(BY)
+        && !matches!(by.as_str(), Some(CAMERA | EV_MODE))
+    {
+        return Err(format!("{SET}[{i}].{BY} must be \"{CAMERA}\" or \"{EV_MODE}\""));
+    }
+    for key in [TIME, F_STOP, ISO] {
+        if entry.get(key).is_some_and(|v| !v.is_string()) {
+            return Err(format!("{SET}[{i}].{key} must be a string"));
+        }
+    }
+    if entry.get(EV).is_some_and(|v| v.as_f64().is_none()) {
+        return Err(format!("{SET}[{i}].{EV} must be a number"));
+    }
+    Ok(())
+}
+
 /// Automation's write to the image row: an `image` position steps there as **<** / **>** do ([`go`]), and a position
 /// past the images is refused; `seen` and `set` take a list with one entry per image. A `set` list's entry for the
 /// image shown goes into the fields, so OK and the next step keep it rather than the fields' older values. The image
@@ -297,6 +321,9 @@ fn set_image(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), S
     }
     match value {
         Value::Array(list) if list.len() == count => {
+            if key == SET {
+                list.iter().enumerate().try_for_each(|(i, entry)| check_set_entry(i, entry))?;
+            }
             let shown = (key == SET).then(|| list.get(at(fields)).filter(|v| !v.is_null()).cloned()).flatten();
             fields.set(key, FieldValue::Json(Value::Array(list)));
             if let Some(values) = shown {
