@@ -36,7 +36,6 @@ mod preview;
 mod sharp_type;
 mod warp;
 
-pub(crate) use begin::moving_layers;
 #[cfg(test)]
 pub(crate) use begin::moving_texel;
 pub(crate) use begin::{HeldNotice, show_held_notice};
@@ -45,9 +44,10 @@ pub use begin::{
     leave_warp, warps_active_layer, warps_type,
 };
 pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
+pub(crate) use begin::{moving_layers, several_box};
 use clip::ClipSource;
 pub(crate) use commit::{SAVE_FOR_WEB, TASK_BAR_CLICK, before_save, commit_for_save, committing, points_preset, unsaved_transform};
-pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
+pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event, reads_the_pixels};
 #[cfg(test)]
 pub(crate) use draw::styled_composite;
 #[cfg(test)]
