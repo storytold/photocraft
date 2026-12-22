@@ -1,7 +1,7 @@
 //! #13705, #13706: with the Line or the Ellipse tool in Shape mode, the canvas menu keeps Copy Fill
 //! and Paste Fill live over a pixel layer, as measured, and greys only Copy Complete Stroke and
-//! Paste Complete Stroke there. The Rectangle (#13341), Triangle (#13367) and Star (#16874) share the
-//! menu and measured the same rows. Over a shape layer the fill rows copy the layer's fill and paste it
+//! Paste Complete Stroke there. The Rectangle (#13341), Triangle (#13367), Polygon (#13323) and Star
+//! (#16874) share the menu and measured the same rows. Over a shape layer the fill rows copy the layer's fill and paste it
 //! onto another shape layer.
 
 use egui::Modifiers;
@@ -19,7 +19,7 @@ use craft::draw::ui::VectorMode;
 use craft::keymap::Mods;
 
 /// The shape tools whose Shape-mode menu is the shared shape menu.
-const TOOLS: [Tool; 5] = [Tool::Line, Tool::EllipseShape, Tool::Rectangle, Tool::Triangle, Tool::Star];
+const TOOLS: [Tool; 6] = [Tool::Line, Tool::EllipseShape, Tool::Rectangle, Tool::Triangle, Tool::Polygon, Tool::Star];
 
 /// The menu's Copy and Paste groups.
 const STYLE_ROWS: [&str; 4] = ["Copy Fill", "Copy Complete Stroke", "Paste Fill", "Paste Complete Stroke"];
@@ -37,6 +37,7 @@ fn draw(app: &mut PhotocraftApp, tool: Tool, rgb: [f32; 3], from: [f64; 2], to: 
         Tool::Line => ShapeGeometry::Line { from: Point::new(from[0], from[1]), to: Point::new(to[0], to[1]), weight },
         Tool::Rectangle => ShapeGeometry::Rect { rect, radii: [0.0; 4] },
         Tool::Triangle => ShapeGeometry::Triangle { rect, corner_radius: 0.0 },
+        Tool::Polygon => ShapeGeometry::Polygon { rect, sides: 5, star_ratio: 1.0 },
         Tool::Star => ShapeGeometry::Polygon { rect, sides: 5, star_ratio: 0.5 },
         _ => ShapeGeometry::Ellipse { rect },
     };
