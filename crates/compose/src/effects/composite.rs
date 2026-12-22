@@ -425,8 +425,15 @@ pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
     if premerge {
         // In the special eight, Fill joins the blend (`layer_pixels_with` left it out); elsewhere it is coverage.
         let fill = if fill_in_blend(layer) { layer.fill_opacity } else { 1.0 };
+        let alpha_as_fill = !layer.advanced.transparency_shapes && psblend::fill_is_special(layer.blend);
         for (lp, wp) in lay.px.iter_mut().zip(&work.px) {
-            *lp = psblend::composite_fill(layer.blend, *wp, *lp, 1.0, fill, gamma);
+            // The final merge applies the effect shape (the mask). At this stage alpha is
+            // relative to that shape, so the body's own alpha belongs inside the Fill equation.
+            *lp = if alpha_as_fill && lp[3] > 0.0 {
+                psblend::composite_fill(layer.blend, *wp, [lp[0], lp[1], lp[2], 1.0], 1.0, fill * lp[3], gamma)
+            } else {
+                psblend::composite_fill(layer.blend, *wp, *lp, 1.0, fill, gamma)
+            };
         }
     }
     let strokes: Vec<&photocraft_doc::StrokeFx> = pass.items.iter().filter_map(|e| if let Effect::Stroke(s) = e { Some(s) } else { None }).collect();

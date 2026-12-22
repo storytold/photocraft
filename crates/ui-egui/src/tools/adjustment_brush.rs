@@ -269,7 +269,8 @@ pub fn task_bar_eligible(app: &PhotocraftApp) -> bool {
 /// object" and the brush size, then the ⋯ menu. All three are the options bar's own state, so a
 /// change in one bar shows in the other. Returns whether it showed.
 pub fn task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
-    if !task_bar_eligible(app) {
+    // Shift+Tab hides the dock in this pass: the stored shell state lags a pass behind (#20092).
+    if !task_bar_eligible(app) || crate::view_cmds::chrome_hiding_in(app, ui) {
         return false;
     }
     let Some(st) = app.session.active() else { return false };

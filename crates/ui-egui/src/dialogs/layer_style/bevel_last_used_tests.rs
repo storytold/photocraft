@@ -2,6 +2,7 @@
 
 use craft::imaging::layer_style::{EffectKind, StyleValue};
 use egui_kittest::kittest::Queryable as _;
+use photocraft_doc::Effect;
 use serde_json::{Value, json};
 
 use super::tests::{app_with_layer, cancel, draft, edit, first_of, harness};
@@ -52,4 +53,22 @@ fn a_new_bevel_starts_from_the_last_confirmed_size_and_cancel_keeps_it() {
     h.get_by_label("Reset to Default").click();
     h.run_steps(3);
     assert_eq!(values(h.state(), id)["size"], factory, "Reset to Default still gives the default");
+}
+
+#[test]
+fn a_new_bevel_keeps_its_size_when_canonical_sort_moves_it_before_a_drop_shadow() {
+    let mut app = app_with_layer(32);
+    app.run("layer.layerStyle.dropShadow", json!({"opacity": 23, "distance": 41, "size": 47})).unwrap();
+
+    let id = open_bevel(&mut app);
+    set_size(&mut app, id, 12.0);
+    confirm(&mut app, id);
+
+    let state = app.session.active().unwrap();
+    let layer = state.doc.layer(state.active_layer.unwrap()).unwrap();
+    assert!(matches!(layer.effects.items.as_slice(), [Effect::BevelEmboss(_), Effect::DropShadow(_)]));
+
+    app.run("edit.undo", json!({})).unwrap();
+    let id = open_bevel(&mut app);
+    assert_eq!(values(&app, id)["size"], json!(12.0), "the new Bevel uses the remembered Bevel size");
 }

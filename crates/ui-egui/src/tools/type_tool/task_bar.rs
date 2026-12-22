@@ -69,7 +69,7 @@ fn target(app: &PhotocraftApp) -> Option<u64> {
 
 /// Returns true when the bar's conditions are met (guards `ui.inspect` too).
 pub fn eligible(app: &PhotocraftApp) -> bool {
-    target(app).is_some()
+    target(app).is_some() && !crate::view_cmds::chrome_hiding(app)
 }
 
 /// Screen rect that anchors the bar: type layer `layer`'s bounding box in document coordinates.
@@ -115,6 +115,10 @@ fn text_anchor(app: &mut PhotocraftApp, layer: u64) -> Option<[Point; 4]> {
 
 /// Shows the bar left-aligned under the target type layer, inside `area` (the canvas rect).
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
+    // Tab and Shift+Tab take this bar down with the chrome and the dock, as the other task bars (#20092).
+    if crate::view_cmds::chrome_hiding_in(app, ui) {
+        return false;
+    }
     let Some(layer) = target(app) else { return false };
     let Some(corners) = text_anchor(app, layer) else { return false };
     // Another text layer or document is a new context: an unpinned bar goes back to automatic placement.
