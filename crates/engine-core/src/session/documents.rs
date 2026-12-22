@@ -347,6 +347,7 @@ impl Session {
                 self.link_out_of_date.retain(|(d, _)| *d != id.0);
             }
             self.link_scan = None;
+            self.smart_origins.retain(|(doc, _, _, _)| *doc != id);
         }
         let d = self.docs.remove(index).into_inner();
         self.pcraft_caches.remove(&d.doc.id);
