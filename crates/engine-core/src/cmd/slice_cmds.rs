@@ -292,7 +292,7 @@ fn new_slice(s: &mut Session, p: &Value) -> Result<Value> {
     if rect.is_empty() {
         return Err(bad(cmd, "the slice is outside the canvas"));
     }
-    let id = s.edit("Slice", |doc, _| {
+    let id = s.edit("New Slice", |doc, _| {
         let id = doc.slices.next_id().ok_or_else(exhausted_id)?;
         let mut sl = Slice { id, rect, ..Default::default() };
         apply_options(&mut sl, p, cmd)?;
@@ -340,13 +340,28 @@ fn from_guides(s: &mut Session) -> Result<Value> {
 
 fn set_slice(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "slice.set";
-    if ["rect", "x", "y", "width", "height"].iter().any(|key| p.get(key).is_some()) && rect_param(p).is_none() {
+    let geometry = ["rect", "x", "y", "width", "height"];
+    let rect = rect_param(p);
+    if rect.is_none() && geometry.iter().any(|key| p.get(key).is_some()) {
         return Err(bad(cmd, "give a finite rectangle with positive dimensions and representable corners"));
     }
     let t = find(s, p, cmd)?;
+    // Slice Select sends just the address and new geometry. Compare against the stored
+    // slice, since the visible piece under the pointer can be smaller than the slice.
+    let geometry_only = p.as_object().is_some_and(|fields| fields.keys().all(|k| matches!(k.as_str(), "slice" | "number") || geometry.contains(&k.as_str())));
+    let label = if geometry_only
+        && let (Target::Stored(id), Some(after)) = (t, rect)
+        && let Some(sl) = s.active().and_then(|d| d.doc.slices.get(id))
+        && sl.origin == SliceOrigin::User
+        && sl.rect != after
+    {
+        if sl.rect.size() == after.size() { "Drag Slice" } else { "Resize Slices" }
+    } else {
+        "Slice Options"
+    };
     // Promoting an auto slice and its options are one user action (one history step), and
     // nothing is committed unless every option is valid and the slice stays on the canvas.
-    let id = s.edit("Slice Options", |doc, _| {
+    let id = s.edit(label, |doc, _| {
         let id = store(doc, t)?;
         let canvas = doc.bounds();
         let sl = doc.slices.get_mut(id).ok_or_else(|| bad(cmd, "slice vanished"))?;
@@ -480,7 +495,7 @@ fn divide(s: &mut Session, p: &Value) -> Result<Value> {
     let columns = across.edges(r.x0, r.width());
     let n = total as usize;
     // An auto slice is promoted inside the same step: one undo restores it.
-    let ids = s.edit("Divide Slice", |doc, _| {
+    let ids = s.edit("Divide Slices", |doc, _| {
         let id = store(doc, t)?;
         let src = doc.slices.get(id).cloned().ok_or_else(|| bad(cmd, "no such slice"))?;
         let pos = doc.slices.list.iter().position(|sl| sl.id == id).unwrap_or(0);
@@ -584,6 +599,20 @@ fn clear(s: &mut Session) -> Result<Value> {
 }
 
 pub fn specs() -> Vec<CommandSpec> {
+    macro_rules! slice_options_schema {
+        ($address:literal, $result:literal) => {
+            concat!(
+                "{",
+                $address,
+                r##""rect":[x,y,w,h]? (takes precedence) or "x":number?,"y":number?,"width":number?,"height":number? (supply these four together),"##,
+                r##""name":text?,"kind"|"type":"image|img|noImage|none|no-image|table"? (kind takes precedence),"url":text?,"target":text?,"##,
+                r##""message":text?,"alt":text?,"##,
+                r##""cellText":text?,"cellTextIsHtml":bool?,"horizontalAlign":n? (nonnegative, capped at 4),"verticalAlign":n? (nonnegative, capped at 4),"##,
+                r##""background":text? (none, empty, or six hex digits with optional #),"outsets":int[4]? (top, left, bottom, right; clamped to ±10000)} "##,
+                $result
+            )
+        };
+    }
     macro_rules! spec {
         ($id:expr, $label:expr, $menu:expr, $params:expr, $enabled:expr, $run:expr) => {
             CommandSpec { id: $id, label: $label, menu: $menu, shortcut: None, params: $params, enabled: $enabled, journal: true, run: $run }
@@ -594,7 +623,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "slice.new",
             "Slice Tool",
             &[],
-            r##"{"rect":[x,y,w,h] | "x","y","width","height", plus Slice Options ("name","kind":"image|noImage|table","url","target","message","alt","cellText","cellTextIsHtml","background":"none|#rrggbb")?} → {slice, number}"##,
+            slice_options_schema!("", "(requires a rectangle with positive dimensions) → {slice, number}"),
             unlocked,
             new_slice
         ),
@@ -605,17 +634,27 @@ pub fn specs() -> Vec<CommandSpec> {
             "slice.set",
             "Slice Options…",
             &[],
-            r##"{"slice":id | "number":n (an auto slice is promoted), "name"?,"kind":"image|noImage|table"?,"url"?,"target"?,"message"?,"alt"?,"cellText"?,"cellTextIsHtml"?,"horizontalAlign":0..4?,"verticalAlign":0..4?,"background":"none|#rrggbb"?,"outsets":[t,l,b,r]? (layer slices),"rect":[x,y,w,h]? (move/resize; a layer slice becomes a user slice)} → the slice"##,
+            slice_options_schema!(
+                r##""slice":id? or "number":n? (positive resolved slice number),"##,
+                "(give a slice ID or number; an auto slice is promoted, and changing geometry promotes a layer slice) → the slice"
+            ),
             unlocked,
             set_slice
         ),
-        spec!("slice.promote", "Promote", &[], r##"{"slice":id | "number":n} (auto or layer-based → user slice) → {slice}"##, unlocked, promote),
+        spec!(
+            "slice.promote",
+            "Promote",
+            &[],
+            r##"{"slice":id? or "number":n? (positive resolved slice number)} (give a slice ID or number; auto or layer-based becomes user slice) → {slice}"##,
+            unlocked,
+            promote
+        ),
         spec!("slice.delete", "Delete Slice", &[], r##"{"slice":id | "number":n | "slices":[id…]} → {deleted}"##, has_slices, delete),
         spec!(
             "slice.divide",
             "Divide Slice…",
             &[],
-            r##"{"slice":id | "number":n,"horizontal":n=1 (slices down) or "horizontalSize":px (slices px high, the last takes the rest),"vertical":n=1 (slices across) or "verticalSize":px (slices px wide, the last takes the rest); a count and a size on one axis is an error; at most 10000 parts} → {slices}"##,
+            r##"{"slice":id? or "number":n? (positive resolved slice number),"horizontal":n?=1 (slices down, clamped to 1–1000) or "horizontalSize":n? (height in pixels, at least 1),"vertical":n?=1 (slices across, clamped to 1–1000) or "verticalSize":n? (width in pixels, at least 1)} (give a slice ID or number; use either count or size per axis; the last sized part takes the rest; at most 10000 parts) → {slices,count}"##,
             unlocked,
             divide
         ),
@@ -645,3 +684,11 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "slice_cmds/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "slice_cmds/history_name_tests.rs"]
+mod history_name_tests;
+
+#[cfg(test)]
+#[path = "slice_cmds/select_history_names_tests.rs"]
+mod select_history_names_tests;

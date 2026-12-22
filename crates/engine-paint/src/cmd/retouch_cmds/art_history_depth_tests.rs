@@ -5,11 +5,11 @@
 use super::art_history_noop_state_tests::{pixels, steps, stroke};
 use super::*;
 
-const BITS16: &str =
+pub(super) const BITS16: &str =
     "Could not use the art history brush because it does not work with 16 bit per channel images (convert image to 8 bit per channel to edit).";
 const BITS32: &str =
     "Could not use the art history brush because it does not work with 32 bit per channel images (convert image to 8 or 16 bit per channel to edit).";
-const NOT_EDITABLE: &str = "Could not use the art history brush because the pixel data for this layer is not directly editable.";
+pub(super) const NOT_EDITABLE: &str = "Could not use the art history brush because the pixel data for this layer is not directly editable.";
 const MODE: &str = "Could not use the art history brush because the current color mode does not match that of the history state.";
 
 /// Rows Open (white), Fill (red): row 1 is the red state.
@@ -65,18 +65,15 @@ fn a_layered_16_bit_document_is_not_directly_editable() {
 
 #[test]
 fn a_depth_change_to_16_bits_after_the_source_is_not_directly_editable() {
-    for layered in [false, true] {
-        let mut s = filled(8, "rgb");
-        if layered {
-            s.execute("layer.new.layer", json!({})).unwrap();
-        }
-        s.execute("image.mode.bits16", json!({})).unwrap();
-        for tolerance in [0, 90] {
-            let case = format!("layered {layered} tolerance {tolerance}");
-            let row = last_row(&s) - 1;
-            let e = refused(&mut s, json!({"tolerance": tolerance, "state": row}), &case);
-            assert_eq!(e, NOT_EDITABLE, "{case}");
-        }
+    // A lone Background takes the 16-bit text instead (#18504); layered docs stay not-editable.
+    let mut s = filled(8, "rgb");
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("image.mode.bits16", json!({})).unwrap();
+    for tolerance in [0, 90] {
+        let case = format!("layered tolerance {tolerance}");
+        let row = last_row(&s) - 1;
+        let e = refused(&mut s, json!({"tolerance": tolerance, "state": row}), &case);
+        assert_eq!(e, NOT_EDITABLE, "{case}");
     }
 }
 

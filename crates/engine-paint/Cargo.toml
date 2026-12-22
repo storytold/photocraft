@@ -20,6 +20,7 @@ photocraft-geom = { workspace = true }
 photocraft-io = { workspace = true }
 photocraft-paint = { workspace = true }
 photocraft-raster = { workspace = true }
+photocraft-vector = { workspace = true }
 rayon = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -27,3 +28,4 @@ serde_json = { workspace = true }
 # Core's allocation failpoints, which the brush and fill tests arm.
 [dev-dependencies]
 photocraft-engine-core = { workspace = true, features = ["failpoints"] }
+photocraft-codecs = { workspace = true }

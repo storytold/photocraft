@@ -1,0 +1,259 @@
+//! #19841: Convert All puts one brush preset per brush-tool preset into a new group "Converted
+//! Tool Presets" at the end of the brush list, numbered on each further run; the tool presets stay
+//! and no history state is added.
+
+use serde_json::{Value, json};
+
+use crate::Session;
+use crate::presets::PresetsExt;
+use crate::presets::tools::CONVERTED_GROUP;
+
+/// The eight tools measured as convertible, in the order the presets are saved here.
+const CONVERTIBLE: &[&str] = &["blur", "cloneStamp", "dodge", "eraser", "historyBrush", "mixerBrush", "brush", "pencil"];
+
+fn session() -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    s
+}
+
+/// One preset per convertible tool (named after the tool), with a size of its own, and one of a
+/// tool that is not converted.
+fn save_presets(s: &mut Session) -> Vec<String> {
+    let mut names = Vec::new();
+    for (i, tool) in CONVERTIBLE.iter().enumerate() {
+        let size = 10.0 + i as f64;
+        let r = s.execute("tool.presets.new", json!({"name": format!("T {tool}"), "tool": tool, "options": {"brush": {"size": size}}})).unwrap();
+        names.push(r["name"].as_str().unwrap().to_string());
+    }
+    s.execute("tool.presets.new", json!({"name": "T sharpen", "tool": "sharpen", "options": {"brush": {"size": 5.0}}})).unwrap();
+    names
+}
+
+fn convert_all(s: &mut Session) -> Value {
+    s.execute("tool.presets.convertAll", json!({})).unwrap()
+}
+
+fn group_names(s: &Session, group: &str) -> Vec<String> {
+    s.tools.presets.iter().filter(|p| p.group == group).map(|p| p.name.clone()).collect()
+}
+
+#[test]
+fn convert_all_appends_the_brush_tool_presets_in_order_into_a_new_group_at_the_end() {
+    let mut s = session();
+    let names = save_presets(&mut s);
+    let before = s.tools.presets.len();
+    let tool_presets = s.presets().tool_presets.clone();
+    let history = s.active().unwrap().history.entries().len();
+
+    let r = convert_all(&mut s);
+    assert_eq!(r["group"], json!(CONVERTED_GROUP), "{r}");
+    assert_eq!(group_names(&s, CONVERTED_GROUP), names, "the tool presets' names, in their order");
+    assert_eq!(s.tools.presets.len(), before + names.len(), "one brush preset per brush-tool preset");
+    let tail: Vec<&str> = s.tools.presets[before..].iter().map(|p| p.group.as_str()).collect();
+    assert!(tail.iter().all(|g| *g == CONVERTED_GROUP), "the group is at the end of the list: {tail:?}");
+    assert!(s.tools.presets[..before].iter().all(|p| p.group != CONVERTED_GROUP), "the group is new");
+
+    let sources = tool_presets.iter().filter(|t| names.contains(&t.name));
+    for (tool_preset, brush_preset) in sources.zip(&s.tools.presets[before..]) {
+        let stored = tool_preset.options["brush"]["size"].as_f64().unwrap() as f32;
+        assert_eq!(brush_preset.brush.size, stored, "{} keeps its tool preset's brush", brush_preset.name);
+    }
+    assert_eq!(s.presets().tool_presets, tool_presets, "the tool presets stay");
+    assert_eq!(s.active().unwrap().history.entries().len(), history, "no history state is added");
+}
+
+#[test]
+fn each_further_run_converts_again_into_the_next_numbered_group() {
+    let mut s = session();
+    let names = save_presets(&mut s);
+    let mut groups = Vec::new();
+    for _ in 0..3 {
+        let before = s.tools.presets.len();
+        let r = convert_all(&mut s);
+        let group = r["group"].as_str().unwrap().to_string();
+        assert!(!groups.contains(&group), "each run makes a new group: {group} after {groups:?}");
+        assert_eq!(s.tools.presets.len(), before + names.len(), "{group}: same-named presets are converted again, not skipped");
+        assert_eq!(group_names(&s, &group).len(), names.len(), "{group} holds every converted preset");
+        groups.push(group);
+    }
+    let expected: Vec<String> = [CONVERTED_GROUP.to_string(), format!("{CONVERTED_GROUP} 2"), format!("{CONVERTED_GROUP} 3")].into();
+    assert_eq!(groups, expected, "the groups are numbered from 2");
+}
+
+#[test]
+fn a_taken_group_number_is_skipped() {
+    let mut s = session();
+    save_presets(&mut s);
+    convert_all(&mut s);
+    // A group "… 2" the user already has (here: the first run's group renamed).
+    s.execute("brush.presets.renameGroup", json!({"group": CONVERTED_GROUP, "newName": format!("{CONVERTED_GROUP} 2")})).unwrap();
+    let r = convert_all(&mut s);
+    assert_eq!(r["group"], json!(CONVERTED_GROUP), "the first free name is the unnumbered one again: {r}");
+    let r = convert_all(&mut s);
+    assert_eq!(r["group"], json!(format!("{CONVERTED_GROUP} 3")), "\"… 2\" is taken: {r}");
+}
+
+#[test]
+fn only_the_measured_brush_tools_convert() {
+    let mut s = session();
+    save_presets(&mut s);
+    s.execute("tool.presets.new", json!({"name": "My Healing", "tool": "healing", "options": {}})).unwrap();
+    s.execute("tool.presets.new", json!({"name": "My Background Eraser", "tool": "backgroundEraser", "options": {}})).unwrap();
+    convert_all(&mut s);
+    let converted = group_names(&s, CONVERTED_GROUP);
+    assert_eq!(converted.len(), CONVERTIBLE.len(), "{converted:?}");
+    for skipped in ["T sharpen", "My Healing", "My Background Eraser", "Healing 30 px", "Background Eraser Once 40 px"] {
+        assert!(!converted.iter().any(|n| n == skipped), "{skipped} is not converted: {converted:?}");
+    }
+}
+
+#[test]
+fn convert_all_is_greyed_with_only_the_default_presets() {
+    let mut s = session();
+    let before = s.tools.presets.len();
+    assert!(s.execute("tool.presets.convertAll", json!({})).is_err(), "no default preset is of a convertible tool");
+    assert_eq!(s.tools.presets.len(), before, "nothing is added");
+}
+
+#[test]
+fn a_preset_that_includes_colour_converts_with_it() {
+    let mut s = session();
+    let red = [1.0, 0.0, 0.0, 1.0];
+    s.tools.foreground = red;
+    s.execute("tool.presets.new", json!({"name": "Red", "tool": "brush", "includeColor": true})).unwrap();
+    s.tools.foreground = [0.0, 0.0, 1.0, 1.0];
+    convert_all(&mut s);
+    let p = s.tools.presets.iter().find(|p| p.group == CONVERTED_GROUP).unwrap();
+    assert!(p.captures.color, "picking it sets the foreground");
+    assert_eq!(p.brush.color, red, "the colour the tool preset stored, not the current one");
+}
+
+/// The brush preset Convert All made from the tool preset named `name`.
+fn converted(s: &Session, name: &str) -> photocraft_paint::BrushSettings {
+    s.tools.presets.iter().find(|p| p.group == CONVERTED_GROUP && p.name == name).expect("converted").brush.clone()
+}
+
+/// Selecting the preset replaces a bitmap texture with a procedural one; converting it must too,
+/// not fail on a pattern holding both kinds.
+#[test]
+fn a_preset_whose_texture_kind_differs_from_the_current_one_still_converts() {
+    let mut s = session();
+    let procedural = json!({"procedural": {"style": "dots", "size": 64, "seed": 7}});
+    s.execute("tool.presets.new", json!({"name": "Dots", "tool": "brush", "options": {"brush": {"texture": {"pattern": procedural}}}})).unwrap();
+    s.tools.brush.texture.pattern = photocraft_paint::Pattern::Tile(photocraft_paint::GrayTile::from_fn(4, 4, |x, _| x as f32 / 4.0));
+
+    let r = s.execute("tool.presets.convertAll", json!({}));
+    assert!(r.is_ok(), "differing texture kinds still convert: {r:?}");
+    assert!(converted(&s, "Dots").texture.pattern.bitmap().is_none(), "the saved procedural pattern replaces the current bitmap");
+}
+
+/// A preset that stores only a size scales an enabled Dual Brush with it when selected; the
+/// converted brush keeps the same proportion, and an explicit dual size still wins.
+#[test]
+fn a_size_only_preset_resizes_the_dual_brush_in_proportion() {
+    let mut s = session();
+    s.execute("tool.presets.new", json!({"name": "Big", "tool": "brush", "options": {"brush": {"size": 200.0}}})).unwrap();
+    s.execute("tool.presets.new", json!({"name": "Big fixed", "tool": "brush", "options": {"brush": {"size": 200.0, "dualBrush": {"size": 25.0}}}})).unwrap();
+    let brush = &mut *s.tools.brush;
+    brush.size = 100.0;
+    brush.dual_brush.enabled = true;
+    brush.dual_brush.size = 20.0;
+    let ratio = brush.dual_brush.size / brush.size;
+
+    convert_all(&mut s);
+    let big = converted(&s, "Big");
+    assert!(big.size > 100.0, "the preset's size applies");
+    assert!((big.dual_brush.size / big.size - ratio).abs() < 1e-6, "the dual size keeps its proportion: {} at {}", big.dual_brush.size, big.size);
+    assert_eq!(converted(&s, "Big fixed").dual_brush.size, 25.0, "an explicit dual size is kept");
+}
+
+/// A preset saved with the legacy combined `overrideTilt` turns on both tilt axes when selected;
+/// the converted brush does too, while an axis the preset names keeps its own value.
+#[test]
+fn a_legacy_override_tilt_applies_to_the_axes_the_preset_leaves_out() {
+    let mut s = session();
+    s.execute("tool.presets.new", json!({"name": "Tilt", "tool": "brush", "options": {"brush": {"pose": {"overrideTilt": true}}}})).unwrap();
+    s.execute("tool.presets.new", json!({"name": "Tilt X", "tool": "brush", "options": {"brush": {"pose": {"overrideTilt": true, "overrideTiltY": false}}}}))
+        .unwrap();
+    let pose = &mut s.tools.brush.pose;
+    (pose.override_tilt_x, pose.override_tilt_y) = (false, false);
+
+    convert_all(&mut s);
+    let tilt = converted(&s, "Tilt").pose;
+    assert!(tilt.override_tilt_x && tilt.override_tilt_y, "the legacy flag sets both axes: {tilt:?}");
+    let tilt_x = converted(&s, "Tilt X").pose;
+    assert!(tilt_x.override_tilt_x && !tilt_x.override_tilt_y, "an explicit axis wins over the legacy flag: {tilt_x:?}");
+}
+
+/// Choosing such a preset refuses a stored colour that is not 3 or 4 numbers, so Convert All
+/// refuses it too, names the preset, and leaves the brush presets as they were.
+#[test]
+fn a_malformed_stored_colour_is_refused_naming_the_preset() {
+    for bad in [json!(null), json!(5), json!([1.0, 0.0]), json!(["a", "b", "c"]), json!("#ff0000")] {
+        let mut s = session();
+        s.execute("tool.presets.new", json!({"name": "Odd one", "tool": "brush", "options": {"foreground": bad}})).unwrap();
+        let before = s.tools.presets.len();
+        let err = s.execute("tool.presets.convertAll", json!({})).unwrap_err().to_string();
+        assert!(err.contains("Odd one"), "{bad}: the error names the preset: {err}");
+        assert_eq!(s.tools.presets.len(), before, "{bad}: nothing is added");
+    }
+}
+
+#[test]
+fn an_invalid_stored_brush_error_names_the_preset() {
+    let mut s = session();
+    s.execute("tool.presets.new", json!({"name": "Huge", "tool": "brush", "options": {"brush": {"size": 1.0e9}}})).unwrap();
+    let err = s.execute("tool.presets.convertAll", json!({})).unwrap_err().to_string();
+    assert!(err.contains("Huge"), "{err}");
+}
+
+#[test]
+fn a_numbered_name_stays_within_the_brush_preset_name_limit() {
+    let mut s = session();
+    let long = "n".repeat(crate::brush_preset_cmds::MAX_NAME);
+    s.execute("tool.presets.new", json!({"name": long, "tool": "brush"})).unwrap();
+    convert_all(&mut s);
+    convert_all(&mut s);
+    convert_all(&mut s);
+    let names: Vec<String> = s.tools.presets.iter().map(|p| p.name.to_lowercase()).collect();
+    assert!(names.iter().all(|n| n.chars().count() <= crate::brush_preset_cmds::MAX_NAME), "every name fits");
+    let mut unique = names.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), names.len(), "names stay unique");
+}
+
+#[test]
+fn a_stored_zero_opacity_is_floored_as_choosing_the_preset_does() {
+    let mut s = session();
+    s.execute("tool.presets.new", json!({"name": "Ghost", "tool": "brush", "options": {"brush": {"opacity": 0.0}}})).unwrap();
+    convert_all(&mut s);
+    assert!(converted(&s, "Ghost").opacity > 0.0, "a 0 % brush paints nothing");
+}
+
+#[test]
+fn size_and_tool_settings_are_captured_only_when_the_tool_preset_stores_them() {
+    let mut s = session();
+    s.execute("tool.presets.new", json!({"name": "Size only", "tool": "brush", "options": {"brush": {"size": 30.0}}})).unwrap();
+    s.execute("tool.presets.new", json!({"name": "Flow only", "tool": "brush", "options": {"brush": {"flow": 0.5}}})).unwrap();
+    s.execute("tool.presets.new", json!({"name": "No brush", "tool": "brush", "options": {"brush": null}})).unwrap();
+    convert_all(&mut s);
+    let captures = |name: &str| s.tools.presets.iter().find(|p| p.group == CONVERTED_GROUP && p.name == name).unwrap().captures.clone();
+    let c = captures("Size only");
+    assert!(c.size && !c.tool_settings, "{c:?}");
+    let c = captures("Flow only");
+    assert!(!c.size && c.tool_settings, "{c:?}");
+    let c = captures("No brush");
+    assert!(!c.size && !c.tool_settings, "{c:?}");
+}
+
+#[test]
+fn a_tip_the_preset_does_not_store_is_kept() {
+    let mut s = session();
+    s.execute("tool.presets.new", json!({"name": "Plain", "tool": "brush", "options": {"brush": {"size": 12.0}}})).unwrap();
+    s.tools.brush.tip = photocraft_paint::TipShape::Sampled(photocraft_paint::GrayTile::from_fn(5, 3, |x, y| ((x + y) % 4) as f32 / 3.0)).into();
+    let tip = s.tools.brush.tip.clone();
+    convert_all(&mut s);
+    assert_eq!(converted(&s, "Plain").tip, tip, "the current sampled tip is carried over");
+}
