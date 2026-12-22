@@ -6,7 +6,7 @@ use super::refs::{Blending, bad, doc_index, mask_plane, names_missing_layer, res
 use super::targeting::{Target, is_channel_target, is_spot_target, target, target_of, target_surface};
 use super::view::{ChannelTarget, RedoView, keep_view_for_undo_and_redo, view_before_step};
 use super::{AlphaChannel, ColorMode, EngineError, Result, SelectionMode, Session, Value, json, sel};
-use photocraft_color::blend::blend_rgb;
+use photocraft_color::blend::{BlendMode, blend_rgb};
 
 // ---------------------------------------------------------------------------------------------
 // Apply Image / Calculations
@@ -194,14 +194,26 @@ pub(super) fn apply_image(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "image.calculations";
-    let blending = Blending::parse(p).map_err(|e| bad(cmd, e))?;
-    // Not offered by Calculations yet (a separate item); Apply Image only.
-    if blending.whole_pixel().is_some() {
-        return Err(bad(cmd, format!("unsupported blending `{}`", p.get("blending").and_then(Value::as_str).unwrap_or_default().to_ascii_lowercase())));
-    }
+    let mut blending = Blending::parse(p).map_err(|e| bad(cmd, e))?;
     let opacity = p.get("opacity").and_then(Value::as_f64).unwrap_or(100.0).clamp(0.0, 100.0) as f32 / 100.0;
-    let s1 = source(s, &source_spec(p, "source1", "source1").unwrap_or_else(|| json!({})), cmd, true)?.remove(0);
-    let s2 = source(s, &source_spec(p, "source2", "source2").unwrap_or_else(|| json!({})), cmd, true)?.remove(0);
+    let spec1 = source_spec(p, "source1", "source1").unwrap_or_else(|| json!({}));
+    let spec2 = source_spec(p, "source2", "source2").unwrap_or_else(|| json!({}));
+    let s1 = source(s, &spec1, cmd, true)?.remove(0);
+    let s2 = source(s, &spec2, cmd, true)?.remove(0);
+    // Darker Color and Lighter Color act like Normal only where that was measured (#14513): 8-bit
+    // RGB and grayscale sources. Any other source keeps refusing them.
+    if blending.whole_pixel().is_some() {
+        for spec in [&spec1, &spec2] {
+            let d = &s.documents().get(doc_index(s, spec, "document")?).ok_or(EngineError::NoDocument)?.doc;
+            // The document's own mode, not its pixel format's, which folds Indexed and
+            // Multichannel into RGB and Bitmap and Duotone into grayscale.
+            if !matches!(d.mode, ColorMode::Rgb | ColorMode::Grayscale) || d.depth != SampleType::U8 {
+                let name = p.get("blending").and_then(Value::as_str).unwrap_or_default().to_ascii_lowercase();
+                return Err(bad(cmd, format!("unsupported blending `{name}`")));
+            }
+        }
+        blending = Blending::Mode(BlendMode::Normal);
+    }
     let mask = mask_plane(s, p, cmd)?;
     // Source 1 is blended onto Source 2.
     let out: Vec<f32> =
