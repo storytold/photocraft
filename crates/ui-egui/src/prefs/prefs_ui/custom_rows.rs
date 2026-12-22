@@ -259,11 +259,16 @@ fn optimize_cache_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     Text::new(tl!("Optimize Cache Levels and Tile Size for:")).show(ui);
     Row::new().show(ui, |ui, _| {
         for (label, levels, tile, tip) in presets {
-            let set = draft.get::<u32>(CACHE_LEVELS) == Some(levels) && draft.get::<String>(CACHE_TILE_SIZE).as_deref() == Some(tile);
-            if Button::new(label).tooltip(tip).show(ui).clicked() && !set {
+            let new_levels = draft.get::<u32>(CACHE_LEVELS) != Some(levels);
+            let new_tile = draft.get::<String>(CACHE_TILE_SIZE).as_deref() != Some(tile);
+            if Button::new(label).tooltip(tip).show(ui).clicked() && (new_levels || new_tile) {
                 draft.set(CACHE_LEVELS, &levels);
                 draft.set(CACHE_TILE_SIZE, &tile);
-                let note = tl!("Cache Levels and Cache Tile Size changed.");
+                let note = match (new_levels, new_tile) {
+                    (true, false) => tl!("Cache Levels changed."),
+                    (false, _) => tl!("Cache Tile Size changed."),
+                    (true, true) => tl!("Cache Levels and Cache Tile Size changed."),
+                };
                 craft::ui::runtime::access::announce(ui.ctx(), note, craft::ui::runtime::access::Politeness::Polite);
             }
         }
