@@ -27,12 +27,19 @@ const WEB_FORMATS: [(WebFormat, &str); 6] = [
     (WebFormat::WebP, "webp"),
     (WebFormat::Wbmp, "wbmp"),
 ];
-const PALETTES: [(ColorTable, &str); 5] = [
+/// The Color Table list, in the reference application's order (#26482); the dialog puts a separator between the generated
+/// tables, Custom and the fixed tables. Exact is kept after Restrictive, as before (its place was not measured).
+const PALETTES: [(ColorTable, &str); 10] = [
     (ColorTable::Perceptual, "perceptual"),
     (ColorTable::Selective, "selective"),
     (ColorTable::Adaptive, "adaptive"),
     (ColorTable::Restrictive, "restrictive"),
     (ColorTable::Exact, "exact"),
+    (ColorTable::Custom, "custom"),
+    (ColorTable::BlackWhite, "blackWhite"),
+    (ColorTable::Grayscale, "grayscale"),
+    (ColorTable::SystemMac, "systemMac"),
+    (ColorTable::SystemWindows, "systemWindows"),
 ];
 const DITHERS: [(Dither, &str); 4] = [(Dither::None, "none"), (Dither::Diffusion, "diffusion"), (Dither::Pattern, "pattern"), (Dither::Noise, "noise")];
 const METADATA: [(WebMetadata, &str); 4] =
@@ -80,6 +87,9 @@ pub struct WebTable {
     source: Option<DocId>,
     /// Each shifted colour and the colour it becomes, in the order they were shifted.
     shifted: Vec<([u8; 3], [u8; 3])>,
+    /// The last table other than Custom the dialog showed: a hand edit switches the list to Custom, which is that
+    /// table with the shifts.
+    base: Option<ColorTable>,
 }
 
 impl WebTable {
@@ -115,6 +125,23 @@ impl WebTable {
         let mut marks = TableMarks::default();
         marks.shifted = self.shifted.clone();
         marks
+    }
+
+    /// Remembers `table` as the one a Custom table is edited from, unless it is Custom itself.
+    fn note_table(&mut self, table: ColorTable) {
+        if table != ColorTable::Custom {
+            self.base = Some(table);
+        }
+    }
+
+    /// `options` as the engine takes them: Custom is the table generated with the last other table the dialog showed
+    /// (the dialog's default before any), which the shifts edit as `colorTableEdits`.
+    fn engine_options(&self, options: &SaveForWebOptions) -> SaveForWebOptions {
+        let mut options = options.clone();
+        if options.color_table == ColorTable::Custom {
+            options.color_table = self.base.unwrap_or_else(|| SaveForWebOptions::default().color_table);
+        }
+        options
     }
 
     /// The shifts of dialog `id`; none for another dialog.
@@ -337,6 +364,7 @@ pub fn open_web(app: &mut PhotocraftApp) -> Option<DialogId> {
             .collect()
     };
     let mut dialog = HostedSaveForWeb::new(doc.name.clone(), PixelSize::new(doc.size.width, doc.size.height), original_texture(&ctx, &doc))
+        .color_tables(PALETTES.iter().map(|(table, _)| *table).collect())
         .options(options_of(&seed))
         .presets(presets)
         .slices(slices)
@@ -345,7 +373,7 @@ pub fn open_web(app: &mut PhotocraftApp) -> Option<DialogId> {
         dialog = dialog.animation(Animation::new(t.duration as u32, t.fps));
     }
     let id = app.framework.dialogs.open(dialog);
-    app.ui.web_table = WebTable { dialog: Some(id), source: Some(doc.id), shifted: Vec::new() };
+    app.ui.web_table = WebTable { dialog: Some(id), source: Some(doc.id), ..WebTable::default() };
     Some(id)
 }
 
@@ -376,7 +404,7 @@ fn encode(ctx: &egui::Context, app: &PhotocraftApp, source: DocId, wanted: &Want
     let fail = |message: String| WebVariant::failed(index, revision, message);
     let Some(st) = app.session.documents().iter().find(|st| st.doc.id == source) else { return fail("no document".into()) };
     let (doc, rev) = (st.doc.clone(), st.revision);
-    let p = params_of(&wanted.request.options, false);
+    let p = params_of(&app.ui.web_table.engine_options(&wanted.request.options), false);
     let (fw, fh) = match web_preview::dimensions(&doc, &p) {
         Ok(size) => size,
         Err(error) => return fail(error),
@@ -424,9 +452,10 @@ fn engine_ext(options: &SaveForWebOptions) -> String {
 pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let WebTable { dialog: Some(id), source: Some(source), .. } = app.ui.web_table else { return };
     if let Some(result) = app.framework.dialogs.take_by_id::<HostedSaveForWeb>(id) {
-        let shifted = std::mem::take(&mut app.ui.web_table).shifted;
-        if let DialogResult::Ok(result) = result {
-            finish(app, ctx, source, result, &shifted);
+        let table = std::mem::take(&mut app.ui.web_table);
+        if let DialogResult::Ok(mut result) = result {
+            result.options = table.engine_options(&result.options);
+            finish(app, ctx, source, result, &table.shifted);
         }
         return;
     }
@@ -442,6 +471,7 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let wanted = dialog.wanted_variants();
     let (color, path, frame) = (dialog.take_color_request(), dialog.pick_path(), dialog.frame());
     let current = dialog.current().clone();
+    app.ui.web_table.note_table(current.color_table);
     if let Some(request) = color {
         crate::color_picker_ui::open_for_request(app, id, request);
     }
@@ -479,7 +509,7 @@ fn pick_save(app: &mut PhotocraftApp, id: DialogId, source: DocId, key: String, 
     let asked = app.with_document(source, |app| {
         let doc = &app.session.active().ok_or("no document")?.doc;
         let slices = !doc.slices.is_empty();
-        let p = web_params(current, slices)?;
+        let p = web_params(&app.ui.web_table.engine_options(current), slices)?;
         checked_params(app, &p, &shifted)?;
         let base = photocraft_doc::slices::base_name(doc);
         let suggested = if slices && current.html { format!("{base}.html") } else { format!("{base}.{}", engine_ext(current)) };
