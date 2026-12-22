@@ -164,7 +164,7 @@ fn delete_removes_a_filter_row_listed_from_a_closed_group() {
         h.key_press(egui::Key::Delete);
         h.run_steps(4);
         assert!(h.state().session.active().unwrap().doc.layer(LayerId(a)).is_some(), "{filter}: the smart object stays");
-        assert_eq!(filters(&h, a).len(), 1, "{filter}: only the selected filter is gone");
+        assert_eq!(filters(&h, a), ["filter.other.offset"], "{filter}: the selected Gaussian Blur is gone and Offset remains");
     }
 }
 
