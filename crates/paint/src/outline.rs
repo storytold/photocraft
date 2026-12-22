@@ -61,10 +61,12 @@ pub fn effective_roundness(b: &BrushSettings) -> f32 {
 }
 
 /// The brush size when it is a fraction of a pixel off a whole one and below the bitmap's side:
-/// such a tip can be painted at another size than the setting ([`sampled_cursor_size`]).
+/// such a tip can be painted at another size than the setting ([`sampled_cursor_size`]). A 1x1
+/// bitmap has no reduced levels, so it is painted at the size as set.
 pub fn fractional_reduced_size(b: &BrushSettings) -> Option<f32> {
     let t = b.tip.bitmap().filter(|t| t.is_valid())?;
-    (b.size.is_finite() && b.size > 0.0 && b.size.fract() != 0.0 && b.size < t.width.max(t.height) as f32).then_some(b.size)
+    let side = t.width.max(t.height);
+    (side > 1 && b.size.is_finite() && b.size > 0.0 && b.size.fract() != 0.0 && b.size < side as f32).then_some(b.size)
 }
 
 /// The bitmap whose cursor may need a correction: an even axis is already aligned, but each odd

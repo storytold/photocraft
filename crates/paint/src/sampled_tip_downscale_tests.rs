@@ -155,3 +155,13 @@ fn reduced_grey_tips_and_float_documents_keep_their_sampling() {
         assert_eq!(new.dab_rect(&d, false), old.dab_rect(&d, false));
     }
 }
+
+#[test]
+fn a_one_pixel_tip_has_no_reduced_levels_and_reports_the_size_as_set() {
+    let shown = |side| {
+        let tip = TipShape::Sampled(crate::tile::GrayTile::from_fn(side, side, |_, _| 1.0)).into();
+        crate::outline::sampled_cursor_size(&BrushSettings { size: 0.75, tip, ..Default::default() }, Some(PixelFormat::RGBA8))
+    };
+    assert_eq!(shown(1), 0.75);
+    assert_eq!(shown(2), 1.0);
+}

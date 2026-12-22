@@ -48,6 +48,8 @@ struct SampledCursorKey {
     format: Option<photocraft_color::PixelFormat>,
     /// A size the renderer may round to whole pixels, so the diameter is rebuilt with it.
     fractional_size: Option<f32>,
+    /// The renderer's own gate reads the roundness as set, which can differ while the drawn one stays the same.
+    full_roundness: bool,
     aliased: bool,
     dual: bool,
     active_shape_dynamics: bool,
@@ -68,6 +70,7 @@ impl TipKey {
             sampled: photocraft_paint::outline::sampled_cursor_source(b).map(|_| SampledCursorKey {
                 format: paint_format(app),
                 fractional_size: photocraft_paint::outline::fractional_reduced_size(b),
+                full_roundness: b.roundness >= 1.0,
                 aliased: b.aliased,
                 dual: b.dual_brush.enabled,
                 active_shape_dynamics: b.shape_dynamics.is_active(),

@@ -133,6 +133,17 @@ fn a_thin_tip_rebuilds_its_outline_when_shrinking_makes_it_rounder() {
 }
 
 #[test]
+fn a_sub_pixel_tip_takes_the_registration_of_the_roundness_as_set() {
+    let mut app = app(8);
+    *app.session.tools.brush = BrushSettings { roundness: 0.5, ..patch(9, 9, 0.75) };
+    sync_tip(&mut app);
+    // Both settings are drawn at full roundness here, but only the second is painted reduced.
+    app.session.tools.brush.roundness = 1.0;
+    sync_tip(&mut app);
+    assert_eq!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, Some(PixelFormat::RGBA8)));
+}
+
+#[test]
 fn actual_target_depth_and_tool_route_isolate_the_cached_alignment() {
     let mut app = app(32);
     *app.session.tools.brush = patch(10, 9, 10.0);
