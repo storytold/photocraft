@@ -174,6 +174,28 @@ fn a_move_of_an_inverted_aligned_shape_keeps_the_drag() {
     assert!((got.0 - 11.25).abs() < 1e-9 && (got.1 - 20.25).abs() < 1e-9, "the shape moves 1 px right only: {got:?}");
 }
 
+/// An Align Edges shape that paints nothing (no fill, no stroke) isn't aligned by the renderer
+/// (`align_edges::aligned_path`), so a drag keeps the pointer's travel, as for an inverted path (#22806 review).
+#[test]
+fn a_move_of_an_aligned_shape_that_paints_nothing_keeps_the_drag() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.ui.tool = Tool::PathSelection;
+    let r = app.run("shape.create", json!({"kind": "rect", "rect": [10.25, 20.25, 30, 20], "fill": "#2050c0", "useAlignedRendering": true})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    app.session
+        .edit("Paint nothing", |doc, _| {
+            let LayerContent::Shape(sh) = &mut doc.layer_mut(id).unwrap().content else { panic!("a shape layer") };
+            sh.fill = None;
+            sh.stroke = None;
+            Ok(())
+        })
+        .unwrap();
+    drag(&mut app, [20.0, 30.0], [21.0, 30.0]);
+    let got = bounds(&app, id);
+    assert!((got.0 - 11.25).abs() < 1e-9 && (got.1 - 20.25).abs() < 1e-9, "the shape moves 1 px right only: {got:?}");
+}
+
 /// With a raster layer active and nothing targeted, the readout shows the aligned distance of the shape the release
 /// picks and moves.
 #[test]

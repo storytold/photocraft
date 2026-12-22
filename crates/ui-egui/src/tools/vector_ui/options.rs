@@ -182,11 +182,12 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
 
 /// The Path Selection bar, in the reference's order (#13808): the selected shape layer's cells (Fill, Stroke, stroke
 /// width, stroke type), then the Path operations button, then Align Edges, the gear and Constrain Path Dragging. With
-/// no shape layer selected, or with a saved path targeted, stroke width and stroke type show greyed and empty in
+/// no shape layer selected, or with a saved or work path targeted, stroke width and stroke type show greyed and empty in
 /// place of the shape's cells. Direct Selection draws the same bar (#13219) without the last three controls and the
 /// hint.
 fn path_selection_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, target: Option<photocraft_doc::LayerId>, open: &mut BarOpen) {
-    let saved_path = matches!(super::path_ops::target_path(app), Some((crate::direct_select::PathRef::Saved(_), _)));
+    // A saved or work path targeted over a shape layer: Path Selection edits that path, not the shape.
+    let saved_path = matches!(super::path_ops::target_path(app), Some((crate::direct_select::PathRef::Saved(_) | crate::direct_select::PathRef::Work, _)));
     let shape = target.filter(|_| !saved_path);
     if shape.is_some() {
         // Path Selection edits the selected shape layer: the Shape tools' Path mode isn't its to show or change.

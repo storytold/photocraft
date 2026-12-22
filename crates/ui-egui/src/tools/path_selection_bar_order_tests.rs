@@ -225,6 +225,21 @@ fn with_a_saved_path_targeted_w_and_h_are_greyed_and_empty_before_path_operation
     assert!(bar_field(&h, HT).rect().right() <= bar_node(&h, PATH_OPS).rect().left(), "H before Path operations");
 }
 
+/// The work path selected in the Paths panel over a live shape: Path Selection moves the work path, not the shape, so
+/// W and H are greyed and empty, as for a saved path (#22806 review).
+#[test]
+fn with_the_work_path_targeted_w_and_h_are_greyed_and_empty() {
+    let mut h = harness(Tool::PathSelection);
+    shape(&mut h);
+    let square = json!({"subpaths": [{"closed": true, "knots": [[100, 30], [150, 30], [150, 80], [100, 80]]}]});
+    h.state_mut().run("path.set", json!({"path": square})).unwrap();
+    assert!(h.state().session.active().unwrap().doc.work_path.is_some(), "a work path");
+    h.state_mut().ui.selected_path = Some("work".into());
+    h.run_steps(4);
+    assert_greyed_size_cells(&h, "work path targeted over a shape layer");
+    assert_greyed_stroke_cells(&h, "work path targeted over a shape layer");
+}
+
 /// A live shape locked with Lock All or Lock Image Pixels can't be scaled (`shape.edit` refuses it), so W, link and H
 /// are greyed, still showing its size; unlocked again they are live (CodeRabbit on #22806).
 #[test]

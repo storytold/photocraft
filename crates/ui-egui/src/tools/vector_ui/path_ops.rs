@@ -1186,8 +1186,9 @@ fn preview_kind(app: &PhotocraftApp, doc: &Document, target: PathRef, path: &Pat
     }
 }
 
-/// `offset` adjusted so the Path Selection tool's move of the whole targeted shape layer leaves
-/// its outline's left and top edges on whole pixels, when that layer has Align Edges on (#13279).
+/// `offset` adjusted so the Path Selection tool's move of the whole targeted shape layer leaves its painted box's left
+/// and top edges (the fill, grown to the stroke's outer edge) on whole pixels, as the renderer rounds them, when that
+/// layer has Align Edges on (#13279).
 /// Anything else (another tool, a move of some of its components, a vector mask, a saved or work path, Align
 /// Edges off) keeps `offset`, as before. Under the ⇧ lock (`locked`) only a moving axis lands on whole pixels: an axis
 /// the lock holds still keeps its zero offset, so a horizontal move stays horizontal. A 45° diagonal lock (both axes
@@ -1216,11 +1217,8 @@ fn aligned_offset_on(app: &PhotocraftApp, target: Option<(PathRef, &Path)>, offs
     // need to walk the outline on every drag frame.
     let Some(shape) = shape.filter(|_| !path.inverted) else { return offset };
     // The edges the renderer snaps: what the shape paints, its stroke's outer edge included (`align_edges`), so the
-    // painted edge moves as far as the drag. With nothing painted, the outline.
-    let Some((x0, y0)) = photocraft_vector::align_edges::painted_box(path, shape, photocraft_vector::DEFAULT_TOLERANCE)
-        .map(|b| (b.0, b.1))
-        .or_else(|| outline_bounds(path).map(|b| (b.x0, b.y0)))
-    else {
+    // painted edge moves as far as the drag. A shape that paints nothing isn't aligned by the renderer either.
+    let Some((x0, y0)) = photocraft_vector::align_edges::painted_box(path, shape, photocraft_vector::DEFAULT_TOLERANCE).map(|b| (b.0, b.1)) else {
         return offset;
     };
     // A lock with both axes moving is the 45° diagonal: snapping each axis on its own would break the line, so the
