@@ -803,18 +803,8 @@ impl Ctx<'_> {
         l.fill_cache = fill_cache;
         self.apply_common(&mut l, rec, None);
         self.generative_block(&mut l);
-        // Mask flag bit 3: the user mask was rendered from vector data. For
-        // shape/text/smart layers the cached pixels usually include that
-        // coverage, so applying it again would double-mask.
-        if rendered && selected_real_mask(rec).is_none() && rec.layer_mask().is_some_and(|m| m.flags & 8 != 0) {
-            let mask = l.mask.take();
-            // Photoshop 7-era shape layers store their fill over the whole layer: the shape is only in that mask (#21673).
-            let bounds = Rect::new(rec.rect.left, rec.rect.top, rec.rect.right, rec.rect.bottom);
-            if let (LayerContent::Shape(ShapeLayer { cache: Some(cache), .. }), Some(mask)) = (&mut l.content, mask.filter(|m| m.enabled && stored_shape))
-                && let Err(error) = clip_to_rendered_mask(cache, bounds, &mask.surface)
-            {
-                self.allocation_failed(format!("layer \"{}\": {error}", l.name));
-            }
+        if rendered {
+            self.drop_rendered_mask(&mut l, rec, stored_shape);
         }
         if !matches!(l.content, LayerContent::Shape(_)) {
             self.apply_vector_mask(&mut l, rec);
@@ -822,6 +812,22 @@ impl Ctx<'_> {
         render_feathered_fill(&mut l);
         self.pattern_phase_from_mask(&mut l);
         l
+    }
+
+    /// Mask flag bit 3: the user mask was rendered from vector data. For shape/text/smart layers
+    /// the cached pixels usually include that coverage, so applying it again would double-mask.
+    fn drop_rendered_mask(&mut self, l: &mut Layer, rec: &LayerRecord, stored_shape: bool) {
+        if selected_real_mask(rec).is_some() || rec.layer_mask().is_none_or(|m| m.flags & 8 == 0) {
+            return;
+        }
+        let mask = l.mask.take();
+        // Photoshop 7-era shape layers store their fill over the whole layer: the shape is only in that mask (#21673).
+        let bounds = Rect::new(rec.rect.left, rec.rect.top, rec.rect.right, rec.rect.bottom);
+        if let (LayerContent::Shape(ShapeLayer { cache: Some(cache), .. }), Some(mask)) = (&mut l.content, mask.filter(|m| m.enabled && stored_shape))
+            && let Err(error) = clip_to_rendered_mask(cache, bounds, &mask.surface)
+        {
+            self.allocation_failed(format!("layer \"{}\": {error}", l.name));
+        }
     }
 
     /// The file measures a pattern fill's phase from the document origin; the layer from the
