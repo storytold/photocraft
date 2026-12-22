@@ -213,6 +213,8 @@ impl SourceLoad {
     fn import_options(&self, s: &Session, name: &str, bytes: &[u8], available: usize, cmd: &str) -> Result<photocraft_io::ImportOptions> {
         use photocraft_io::ImportPreflight;
         let mut opts = crate::jobs::import_options(s.prefs());
+        // Photomerge loads its files upright, as Merge to HDR Pro does without a budget (#25913).
+        opts.ignore_rotation = false;
         if available == 0 {
             return Err(crate::allocation::error(
                 cmd,
@@ -1954,6 +1956,9 @@ mod tests;
 
 #[cfg(test)]
 mod photomerge_name_tests;
+
+#[cfg(test)]
+mod merge_orientation_tests;
 
 #[cfg(test)]
 mod photomerge_unaligned_tests;
