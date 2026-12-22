@@ -128,3 +128,29 @@ fn squashed_tips_keep_their_roundness_and_their_paint() {
         assert!(wide > 0, "size {size}, roundness {roundness} paints on a pixel boundary");
     }
 }
+
+/// A Dual Brush, a Texture and Wet Edges thin the coverage of a round tip. It stays partial paint: the
+/// 50 % switch would drop the pixels it covers by less than half.
+#[test]
+fn thinned_dabs_keep_their_partial_paint() {
+    let dual = |b: &mut BrushSettings| {
+        b.dual_brush.enabled = true;
+        b.dual_brush.size = 40.0;
+        b.dual_brush.tip = TipShape::Sampled(photocraft_paint::GrayTile::from_fn(8, 8, |_, _| 0.4));
+    };
+    let texture = |b: &mut BrushSettings| {
+        b.texture.enabled = true;
+        b.texture.depth = 1.0;
+        b.texture.contrast = -1.0;
+    };
+    let wet = |b: &mut BrushSettings| b.wet_edges = true;
+    type Thin = fn(&mut BrushSettings);
+    let cases: [(&str, Thin); 3] = [("dual brush", dual), ("texture", texture), ("wet edges", wet)];
+    for (case, thin) in cases {
+        let mut s = session("indexed");
+        thin(&mut s.tools.brush);
+        s.execute("paint.stroke", json!({"points": [[50, 40]], "size": 21, "color": "#000000", "opacity": 1.0, "seed": 19259})).unwrap();
+        let centre = surface(&s).rgba(50, 40);
+        assert!(centre != WHITE && centre != BLACK, "{case}: the centre is partly covered: {centre:?}");
+    }
+}
