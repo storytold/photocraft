@@ -68,9 +68,9 @@ pub fn bar_size(app: &PhotocraftApp) -> [i64; 2] {
     }
 }
 
-/// The name of the preset of size `w` x `h`, "" (Custom) for none. No two presets share a size.
+/// The name of the first preset of size `w` x `h`, "" (Custom) for none.
 pub fn preset_name(w: i64, h: i64) -> &'static str {
-    PRESETS.iter().find(|(_, pw, ph)| i64::from(*pw) == w && i64::from(*ph) == h).map_or("", |(n, _, _)| *n)
+    PRESETS.iter().find(|p| i64::from(p.width) == w && i64::from(p.height) == h).map_or("", |p| p.name)
 }
 
 /// `params` for `layer.new.artboard` plus the bar's background: `background`, and `color` for Other….
@@ -211,9 +211,15 @@ fn name_of(background: Shown) -> (&'static str, Option<String>) {
     }
 }
 
-/// The presets the bar lists.
-fn presets() -> Vec<ArtboardPreset> {
-    PRESETS.iter().map(|(name, w, h)| ArtboardPreset::new(*name, Size::new(f64::from(*w), f64::from(*h)))).collect()
+/// The presets the bar and the Properties section list, from the engine's list, with a separator before each group.
+pub(crate) fn presets() -> Vec<ArtboardPreset> {
+    PRESETS
+        .iter()
+        .map(|p| {
+            let preset = ArtboardPreset::new(p.name, Size::new(f64::from(p.width), f64::from(p.height)));
+            if p.starts_group { preset.separated() } else { preset }
+        })
+        .collect()
 }
 
 /// The value a size edit proposes. A gesture's `Update`s apply as they come and its `Commit` ends it; a `Set` is one step.
@@ -255,6 +261,15 @@ pub(crate) fn route(app: &mut PhotocraftApp, board: Option<LayerId>, size: EditE
     }
 }
 
+/// Preset `index` of [`PRESETS`] picked in Size for `board`: one `layer.artboard.set` step that resizes the board from
+/// the preset's name and stores the name on it (#25790). `false` for an index the list does not have.
+pub(crate) fn pick_preset(app: &mut PhotocraftApp, board: LayerId, index: usize) -> bool {
+    let Some(preset) = PRESETS.get(index) else { return false };
+    let r = app.run("layer.artboard.set", json!({"layer": board.0, "preset": preset.name}));
+    super::report(app, r);
+    true
+}
+
 /// Shows the bar's members for the selected board, or for the next board, and applies what they report.
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let boards = super::items(app);
@@ -269,9 +284,13 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         Some(item) => ArtboardBarTarget::Board(item),
         None => next,
     };
-    let out = ArtboardBar::new(target, &presets).show(ui);
     let id = selected.and_then(|i| boards.ids.get(i).copied());
-    route(app, id, out.size, out.background, out.pick_color);
+    // The board's stored preset, so Size shows it when two presets share the board's size.
+    let stored = id.and_then(|id| app.session.active()?.doc.layer(id)?.artboard().map(|a| a.preset.clone())).filter(|name| !name.is_empty());
+    let out = ArtboardBar::new(target, &presets).preset(stored.as_deref()).show(ui);
+    // The size events of a preset a board took are not sent: they would clear the name it stored.
+    let picked = id.zip(out.preset).is_some_and(|(board, index)| pick_preset(app, board, index));
+    route(app, id, if picked { EditEvents::new() } else { out.size }, out.background, out.pick_color);
 }
 
 /// The gear button and its menu: the four entries as check rows, Auto-nest Layers live, the others disabled.
