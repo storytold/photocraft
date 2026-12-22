@@ -94,7 +94,9 @@ fn pulled_string_mode_greys_the_catch_up_options() {
         h.get_by_label("Pulled String Mode").click();
         h.run_steps(3);
         for o in ["Stroke Catch-up", "Catch-up on Stroke End"] {
-            assert_eq!(h.get_by_label(o).accesskit_node().is_disabled(), pulled, "{o} with pulled string {pulled}");
+            let node = h.get_by_label(o).accesskit_node();
+            assert_eq!(node.is_disabled(), pulled, "{o} with pulled string {pulled}");
+            assert_eq!(node.toggled(), Some(egui::accesskit::Toggled::True), "{o} keeps its check mark with pulled string {pulled}");
         }
         assert!(!h.get_by_label("Adjust for Zoom").accesskit_node().is_disabled(), "Adjust for Zoom works in both");
         let s = &h.state().session.tools.brush.smoothing;
