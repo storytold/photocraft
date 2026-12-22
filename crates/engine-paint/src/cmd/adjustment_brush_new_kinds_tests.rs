@@ -68,7 +68,6 @@ fn color_vibrance_is_offered_in_8_and_16_bit_rgb() {
     assert!(enabled_in("colorVibrance", ColorMode::Rgb, SampleType::U16));
     assert!(!enabled_in("light", ColorMode::Rgb, SampleType::U8));
     assert!(!enabled_in("clarityDehaze", ColorMode::Rgb, SampleType::U8));
-    assert!(!enabled_in("grain", ColorMode::Rgb, SampleType::U8));
 }
 
 /// A stroke with the Color and vibrance entry makes a NEW adjustment layer at Vibrance +100; the
@@ -117,7 +116,7 @@ fn color_vibrance_greys_in_32_bit_rgb() {
     let e = s.execute(CMD, dab("colorVibrance")).unwrap_err();
     assert!(e.to_string().contains(GREY_MSG), "{e}");
     assert_eq!((layer_count(&s), past(&s)), (n, p), "a refused stroke changes nothing");
-    // Light, Clarity and grain keep today's behaviour; Levels still works at 32 bit.
+    // Light and Clarity keep today's behaviour; Levels still works at 32 bit.
     assert!(s.execute(CMD, dab("levels")).is_ok(), "levels still works at 32 bit");
 }
 
@@ -162,10 +161,10 @@ fn color_vibrance_greys_in_lab() {
     assert_eq!((layer_count(&s), past(&s)), (n, p));
 }
 
-/// Done-when 3: the three kinds PhotoCraft does not have yet stay greyed in every mode, and the
+/// Done-when 3: the kinds PhotoCraft does not have yet stay greyed in every mode, and the
 /// command still refuses them as "not available yet" - including the modes that grey colorVibrance.
 #[test]
-fn the_three_kinds_that_do_not_exist_stay_greyed_and_refused() {
+fn the_kinds_that_do_not_exist_stay_greyed_and_refused() {
     let modes = [
         (ColorMode::Rgb, SampleType::U8),
         (ColorMode::Rgb, SampleType::U16),
@@ -174,13 +173,13 @@ fn the_three_kinds_that_do_not_exist_stay_greyed_and_refused() {
         (ColorMode::Cmyk, SampleType::U8),
         (ColorMode::Lab, SampleType::U8),
     ];
-    for kind in ["light", "clarityDehaze", "grain"] {
+    for kind in ["light", "clarityDehaze"] {
         for (mode, depth) in modes {
             assert!(!enabled_in(kind, mode, depth), "{kind} greyed in {mode:?} {depth:?}");
         }
     }
     // Light keeps today's behaviour: greyed everywhere, refused as not available, never as greyed.
-    for kind in ["light", "clarityDehaze", "grain"] {
+    for kind in ["light", "clarityDehaze"] {
         let mut s = doc();
         s.execute("image.mode.bits32", json!({})).unwrap();
         let (n, p) = (layer_count(&s), past(&s));
@@ -278,7 +277,7 @@ fn existing_entries_keep_their_starting_values() {
     let Adjustment::Levels { .. } = starting_adjustment("levels", ColorMode::Rgb).unwrap() else { panic!("levels") };
     let Adjustment::Exposure { exposure, offset, gamma } = starting_adjustment("exposure", ColorMode::Rgb).unwrap() else { panic!("exposure") };
     assert_eq!((exposure, offset, gamma), (1.0, 0.0, 1.0));
-    for kind in ["light", "clarityDehaze", "grain"] {
+    for kind in ["light", "clarityDehaze"] {
         assert!(starting_adjustment(kind, ColorMode::Rgb).is_err(), "{kind} still has no starting values");
     }
 }

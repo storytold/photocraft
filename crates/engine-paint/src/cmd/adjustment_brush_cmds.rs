@@ -57,9 +57,8 @@ pub const ENTRIES: [Entry; 18] = [
     entry("gradientMap", "Gradient Map", false),
 ];
 
-/// Entries the brush can't paint yet: always greyed. Light and Clarity and dehaze have no adjustment kind; Grain has
-/// one (#1748), but no starting values here.
-const MISSING: [&str; 3] = ["light", "clarityDehaze", "grain"];
+/// Entries the brush can't paint yet: always greyed, because they have no adjustment kind.
+const MISSING: [&str; 2] = ["light", "clarityDehaze"];
 
 /// The adjustment id `adjust_params::from_params` knows for the entry `kind`. The entry ids follow
 /// the reference application's labels; "Color and vibrance" is today's Vibrance layer (#8667 will
@@ -94,6 +93,10 @@ pub fn enabled_in(kind: &str, mode: ColorMode, depth: SampleType) -> bool {
     {
         return false;
     }
+    // Grain is offered in 8 and 16 bit RGB only (#25442).
+    if kind == "grain" && (depth == SampleType::F32 || !matches!(mode, ColorMode::Rgb | ColorMode::Indexed)) {
+        return false;
+    }
     let greyed: &[&str] = match mode {
         ColorMode::Grayscale => &["hueSaturation", "colorBalance", "blackWhite", "photoFilter", "channelMixer", "colorLookup", "selectiveColor"],
         ColorMode::Cmyk => &["exposure", "blackWhite"],
@@ -125,6 +128,7 @@ pub fn starting_params(kind: &str) -> Option<Value> {
         // Measured Vibrance +100. Saturation, Temperature, Tint and Use Legacy are left out: the
         // Vibrance kind has no temperature, tint or legacy setting yet (#8667).
         "colorVibrance" => json!({"vibrance": 100}),
+        "grain" => json!({"amount": 50, "size": 25, "roughness": 50}),
         "hueSaturation" => json!({"hue": 0, "saturation": 30, "lightness": 0, "colorize": false}),
         "colorBalance" => json!({"shadows": [0, 0, 0], "midtones": [20, -15, 15], "highlights": [0, 0, 0], "preserveLuminosity": true}),
         "blackWhite" => json!({"reds": 40, "yellows": 60, "greens": 40, "cyans": 60, "blues": 20, "magentas": 80, "tint": false}),
@@ -149,6 +153,13 @@ fn bad(msg: impl Into<String>) -> EngineError {
 pub fn starting_adjustment(kind: &str, mode: ColorMode) -> Result<Adjustment> {
     let p = starting_params(kind).ok_or_else(|| bad(format!("`{kind}` is not available yet")))?;
     crate::adjust_params::from_params(params_kind(kind), &p, None, mode)
+}
+
+/// The adjustment of the layer being made: the starting one, a Grain one with the next seed.
+fn new_adjustment(kind: &str, mode: ColorMode) -> Result<Adjustment> {
+    let mut adj = starting_adjustment(kind, mode)?;
+    crate::adjust_params::assign_grain_seed(&mut adj);
+    Ok(adj)
 }
 
 /// The mask colours of the stroke: white adds the adjustment, black (Subtract) takes it away.
@@ -299,7 +310,7 @@ fn run_on_object(s: &mut Session, kind: &str, subtract: bool, pick: Pick) -> Res
             paint_object_mask(mask, region, subtract, canvas);
             return Ok((Some(id), covered));
         }
-        let adj = starting_adjustment(kind, mode)?;
+        let adj = new_adjustment(kind, mode)?;
         let entry = entry_of(kind).map_or(kind, |e| e.label);
         let mut l = Layer::new(doc.next_layer_name(entry), LayerContent::Adjustment(adj));
         // A live selection is left where it is: the issue measured the object's mask, not a merge
@@ -385,7 +396,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         r["created"] = json!(false);
         r
     } else {
-        let adj = starting_adjustment(kind, mode)?;
+        let adj = new_adjustment(kind, mode)?;
         let label = entry_of(kind).map_or(kind, |e| e.label);
         let (id, damage) = s.edit(NEW_LAYER_LABEL, |doc, active| {
             let mut l = Layer::new(doc.next_layer_name(label), LayerContent::Adjustment(adj));
@@ -429,7 +440,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Adjustment Brush",
         menu: &[],
         shortcut: None,
-        params: r#"{"kind":"levels|colorVibrance|curves|exposure|hueSaturation|colorBalance|blackWhite|photoFilter|channelMixer|colorLookup|selectiveColor|invert|posterize|threshold|gradientMap"="levels","subtract":bool=false (paint black: remove the adjustment),"points":[[x,y,pressure?],…],"point":[x,y] (the object the finder shows here, on the composite, an object inside another as part of it, a textured area as one object, a flat composite as the whole canvas: 255 inside it in the mask, 0 with subtract, hard-edged; no layer is made and only one state is recorded where no object is found),"rect":[x,y,w,h] (the same for the object Object Selection's rectangle search finds inside it; where none is found the result also carries the alert as "message"; "point" or "rect" takes the place of "points"),"size":px=tool size,"hardness":0..1,"opacity":0..1,"flow":0..1,"smoothing":0..1,"seed":u64?,"zoom":number=1} → {"layer"?,"created":bool,"object":bool?,"message"?,"damage"?} (with an adjustment layer of this kind active, the stroke or the object paints its mask; else it makes the layer above the active one, its mask black or the selection, and paints the stroke white)"#,
+        params: r#"{"kind":"colorVibrance|grain|levels|curves|exposure|hueSaturation|colorBalance|blackWhite|photoFilter|channelMixer|colorLookup|selectiveColor|invert|posterize|threshold|gradientMap"="levels","subtract":bool=false (paint black: remove the adjustment),"points":[[x,y,pressure?],…],"point":[x,y] (the object the finder shows here, on the composite, an object inside another as part of it, a textured area as one object, a flat composite as the whole canvas: 255 inside it in the mask, 0 with subtract, hard-edged; no layer is made and only one state is recorded where no object is found),"rect":[x,y,w,h] (the same for the object Object Selection's rectangle search finds inside it; where none is found the result also carries the alert as "message"; "point" or "rect" takes the place of "points"),"size":px=tool size,"hardness":0..1,"opacity":0..1,"flow":0..1,"smoothing":0..1,"seed":u64?,"zoom":number=1} → {"layer"?,"created":bool,"object":bool?,"message"?,"damage"?} (with an adjustment layer of this kind active, the stroke or the object paints its mask; else it makes the layer above the active one, its mask black or the selection, and paints the stroke white)"#,
         enabled,
         run,
         journal: true,

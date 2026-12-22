@@ -189,14 +189,14 @@ fn selecting_an_adjustment_layer_sets_the_dropdown() {
     assert_eq!((layers(&app), active(&app).name.as_str()), (n + 1, "Exposure 1"));
 }
 
-/// The brush can't paint Grain, so selecting a Grain layer leaves the chosen adjustment alone.
+/// The brush paints Grain (#25442), so selecting a Grain layer picks it.
 #[test]
-fn selecting_a_grain_layer_keeps_the_chosen_adjustment() {
+fn selecting_a_grain_layer_sets_the_dropdown() {
     let mut app = app();
     app.ui.tool_options.adjustment_brush_kind = "curves".into();
     app.run("layer.newAdjustmentLayer.grain", json!({"amount": 40})).unwrap();
     crate::adjustment_brush::follow_active_layer(&mut app);
-    assert_eq!(crate::adjustment_brush::kind(&app), "curves");
+    assert_eq!(crate::adjustment_brush::kind(&app), "grain");
 }
 
 #[test]
