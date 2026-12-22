@@ -449,6 +449,43 @@ mod color_sampler_step_tests {
         }
     }
 
+    /// A click on a History row goes to that state's samplers, over any number of steps, and leaves a saved document clean
+    /// when it crosses only sampler steps.
+    #[test]
+    fn selecting_a_state_brings_its_samplers_back() {
+        let mut s = session();
+        std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).file_encoding.source_images = Some(4);
+        let first = s.active().unwrap().history.past_len();
+        s.edit_color_samplers("New Color Sampler", vec![[3.5, 4.5]]).unwrap();
+        s.edit_color_samplers("New Color Sampler", vec![[3.5, 4.5], [8.5, 9.5]]).unwrap();
+        s.active_mut().unwrap().saved_to("saved.gif".into());
+        for (state, count) in [(first, 0), (first + 2, 2), (first + 1, 1)] {
+            s.execute("history.selectState", json!({"state": state})).unwrap();
+            assert_eq!(samplers(&s).len(), count);
+            let st = s.active().unwrap();
+            assert!(!st.is_dirty());
+            assert_eq!(st.doc.file_encoding.source_images, None, "one image since the save");
+        }
+        s.execute("image.canvasSize", json!({"width": 50, "height": 40, "anchor": "bottomRight"})).unwrap();
+        let moved = samplers(&s);
+        s.execute("history.selectState", json!({"state": first})).unwrap();
+        s.execute("history.selectState", json!({"state": first + 2})).unwrap();
+        assert_eq!(samplers(&s), moved, "the canvas-size step moved the point");
+    }
+
+    #[test]
+    fn deleting_a_sampler_step_after_a_save_keeps_the_document_clean() {
+        let mut s = session();
+        s.execute("history.options", json!({"allowNonLinearHistory": true})).unwrap();
+        std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).file_encoding.source_images = Some(4);
+        s.edit_color_samplers("New Color Sampler", vec![[3.5, 4.5]]).unwrap();
+        s.active_mut().unwrap().saved_to("saved.gif".into());
+        let current = s.active().unwrap().history.past_len();
+        s.execute("history.deleteState", json!({"state": current})).unwrap();
+        assert!(samplers(&s).is_empty());
+        assert!(!s.active().unwrap().is_dirty());
+    }
+
     /// Deleting the current state in non-linear history steps back to the one before it, with the painting symmetry
     /// that state keeps, as Undo does: for a sampler step (one shared document) and for an edit of the document.
     #[test]

@@ -168,12 +168,6 @@ pub(crate) fn delete_state(s: &mut Session, i: usize, current: usize) -> Result<
     let (mut d, layers) = st.history.drop_current().ok_or_else(|| EngineError::Other("the history can't step back right now".into()))?;
     if let Some(change) = samplers {
         st.color_samplers = change.before().to_vec();
-        if std::sync::Arc::ptr_eq(&d, &st.doc) {
-            crate::restore_target(st, layers);
-            crate::symmetry_cmds::restore_state_symmetry(st);
-            st.bump_view_revision(!st.is_dirty());
-            return Ok(());
-        }
     }
     // As Undo does: Save As changes file identity outside history.
     st.keep_file_identity(&mut d);
@@ -181,13 +175,12 @@ pub(crate) fn delete_state(s: &mut Session, i: usize, current: usize) -> Result<
         crate::carry_visibility(&st.doc, &mut d, &changed);
     }
     let damage = crate::layer_multi_cmds::step_damage(&d, &st.doc);
-    *st.doc_mut() = d;
+    let view_only = std::sync::Arc::ptr_eq(&d, &st.doc);
+    let before = std::mem::replace(st.doc_mut(), d);
+    let keep_clean = st.keeps_clean(&before);
     crate::restore_target(st, layers);
     crate::symmetry_cmds::restore_state_symmetry(st);
-    st.revision += 1;
-    st.record_unknown_damage();
-    st.last_damage = damage;
-    st.record_damage();
+    st.finish_history_move(view_only, keep_clean, damage);
     Ok(())
 }
 
