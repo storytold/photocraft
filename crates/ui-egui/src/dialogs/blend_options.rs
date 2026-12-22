@@ -94,11 +94,13 @@ pub(crate) fn blending_rows(app: &PhotocraftApp, forced: Option<bool>, threshold
         // and a typed fraction is rounded half up with the same alert, its Enter leaving the dialog open (#17483).
         // The other separator is dropped and a second decimal symbol ends the number (#17484). A typed letter never
         // reaches the text: the field takes digits, the decimal mark and minus only (#19862).
+        // The alert names its bounds without the % that stays beside the field (#16899).
         Param::new("opacity", tl!("Opacity:"), ParamKind::number(Some(1.0), Some(100.0), 100.0, 1.0, 0))
             .unit(UnitKind::Percent)
             .whole_only()
             .numeric_only()
-            .codec(opacity_codec),
+            .codec(opacity_codec)
+            .alert_without_unit(),
         preserve,
     ]
 }
