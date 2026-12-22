@@ -241,11 +241,12 @@ fn a_style_toggle_in_an_empty_mask_still_leaves_no_layer_behind() {
     }
 }
 
-/// #27923: Save and Load Default Type Styles record no step, so they leave the empty mask open.
+/// #27923: Save and Load Default Type Styles record no step, so they leave the empty mask open,
+/// and ending it, by Cancel or by another command, keeps the loaded styles.
 #[test]
 fn default_type_styles_leave_an_empty_mask_open() {
-    for (tool, paragraph) in cases() {
-        let what = format!("{tool:?}, paragraph={paragraph}");
+    for ((tool, paragraph), cancel) in cases().flat_map(|case| [(case, true), (case, false)]) {
+        let what = format!("{tool:?}, paragraph={paragraph}, cancel={cancel}");
         let mut app = new_app(tool);
         app.run("type.characterStyle.new", json!({"name": "Big", "attrs": {"size": 48}, "fromSelection": false})).unwrap();
         app.run("type.saveDefaultTypeStyles", json!({})).unwrap();
@@ -258,7 +259,14 @@ fn default_type_styles_leave_an_empty_mask_open() {
         assert_eq!(r["loaded"], true, "{what}: {r}");
         app.run("type.saveDefaultTypeStyles", json!({})).unwrap();
         assert!(app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "{what}: the mask stays open");
-        super::cancel(&mut app);
-        assert_eq!(layers(&app), before, "{what}: cancelling still takes the working layer away");
+        if cancel {
+            super::cancel(&mut app);
+            assert_eq!(layers(&app), before, "{what}: cancelling still takes the working layer away");
+        } else {
+            app.run("layer.new.layer", json!({})).unwrap();
+            assert!(app.ui.text_edit.is_none() && layers(&app).iter().all(|(_, text)| !text), "{what}: the working layer goes");
+        }
+        let styles = &app.session.active().unwrap().doc.text_styles.character;
+        assert_eq!(styles.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Big"], "{what}: the loaded style stays");
     }
 }

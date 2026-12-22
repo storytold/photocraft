@@ -943,6 +943,19 @@ fn cancel_mask(app: &mut PhotocraftApp, ed: &TextEdit) {
     }
 }
 
+/// Undo the session ([`undo_session_steps`]) and keep the type styles loaded during it, which are no
+/// step of its own (#27923).
+fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
+    let styles = app.session.active().map(|st| st.doc.text_styles.clone());
+    undo_session_steps(app, ed);
+    if let Some(styles) = styles
+        && let Err(e) = photocraft_engine::type_extra_cmds::keep_type_styles(&mut app.session, &styles)
+    {
+        app.ui.status = e.to_string();
+        app.ui.status_error = true;
+    }
+}
+
 /// Undo the session's history step, if it is still the latest. A Type Mask session can own more
 /// than one: its ⇧⌘ character toggles are steps of their own ([`session_step_key`]) after the
 /// "New Type Layer" step that made the working layer (#12089). They go newest first, back to the
@@ -950,7 +963,7 @@ fn cancel_mask(app: &mut PhotocraftApp, ed: &TextEdit) {
 /// step that left the working layer as it was is another command's (a Properties edit of the layer
 /// that stayed active): the undo stops there, so Cancel keeps that edit, and [`cancel_mask`]
 /// deletes the working layer instead.
-fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
+fn undo_session_steps(app: &mut PhotocraftApp, ed: &TextEdit) {
     if ed.mask {
         if !latest_step_matches(app, &ed.session) {
             return;

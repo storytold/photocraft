@@ -42,4 +42,13 @@ fn loading_during_a_text_edit_adds_styles_and_keeps_the_text_and_the_edit() {
     assert_eq!(st.history.entries().len(), steps);
     assert_eq!(st.doc.text_styles.character[0].name, "Big");
     assert_ne!(app.ui.status, nothing);
+
+    // Cancelling the edit takes the typing back, not the load.
+    let ed = app.ui.text_edit.as_ref().unwrap();
+    let (layer, key) = (ed.layer, ed.session.clone());
+    app.run("type.edit", json!({"layer": layer, "text": "Changed", "coalesce": key})).unwrap();
+    crate::type_tool::cancel(app);
+    let doc = &app.session.active().unwrap().doc;
+    assert_eq!(doc.layers, before.layers);
+    assert_eq!(doc.text_styles.character.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Big"]);
 }

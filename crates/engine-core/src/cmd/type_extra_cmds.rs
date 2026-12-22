@@ -1668,6 +1668,15 @@ fn load_defaults(s: &mut Session) -> Result<Value> {
     Ok(out)
 }
 
+/// Puts the named styles of `styles` the active document lacks back into its lists, without a history state: Load
+/// records none, so undoing a text edit it ran in would take the loaded styles back too (#27923).
+pub fn keep_type_styles(s: &mut Session, styles: &TextStyles) -> Result<()> {
+    let own = &s.active().ok_or(EngineError::NoDocument)?.doc.text_styles;
+    let lost = styles.character.iter().any(|d| own.character.iter().all(|o| o.name != d.name))
+        || styles.paragraph.iter().any(|d| own.paragraph.iter().all(|o| o.name != d.name));
+    if lost { s.edit_with("Load Default Type Styles", false, |doc, _| add_new_styles(&mut doc.text_styles, styles)) } else { Ok(()) }
+}
+
 /// Adds the styles of `from` whose names `to` lacks, under fresh ids.
 fn add_new_styles(to: &mut TextStyles, from: &TextStyles) -> Result<()> {
     let full = || EngineError::Other("no free text style id".into());
