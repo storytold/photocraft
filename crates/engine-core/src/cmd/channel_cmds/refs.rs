@@ -534,7 +534,8 @@ impl ResolvedSource {
 // Blending (Apply Image / Calculations)
 
 /// Apply Image / Calculations blending: the separable layer modes, Darker Color and Lighter Color,
-/// plus Add and Subtract with scale and offset.
+/// plus Add and Subtract with scale and offset. Calculations treats Darker Color and Lighter Color
+/// as Normal, and only for 8-bit RGB and grayscale sources (#14513).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Blending {
     Mode(BlendMode),

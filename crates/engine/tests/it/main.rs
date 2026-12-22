@@ -49,6 +49,7 @@ mod background_from_layer_reveal_selection_mask;
 mod background_job_target;
 mod background_layer_consistency;
 mod brush_smoothing;
+mod calculations_darker_lighter;
 mod camera_raw_baseline_pin;
 mod camera_raw_exposure_clamp;
 mod camera_raw_noise_clamp;
