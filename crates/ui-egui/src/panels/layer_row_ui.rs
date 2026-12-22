@@ -167,7 +167,8 @@ impl<'a> CropThumbs<'a> {
 impl ThumbSource<LayerThumb<LayerId>> for CropThumbs<'_> {
     fn revision(&self, key: &LayerThumb<LayerId>, _request: &ThumbRequest) -> Revision {
         match key.layer {
-            id if id == self.keys[0] => Revision::of(&(self.revision, self.doc.size.width, self.doc.size.height)),
+            // A tile that failed to read is composited as empty, and as its pixels once it reads.
+            id if id == self.keys[0] => Revision::of(&(self.revision, self.doc.size.width, self.doc.size.height, crate::scratch_reads::generation())),
             id if id == self.keys[1] => Revision::of(&self.swatch()),
             _ => Revision::new(0),
         }
