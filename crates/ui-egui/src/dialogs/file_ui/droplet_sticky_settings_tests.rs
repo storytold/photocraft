@@ -58,7 +58,17 @@ fn save(app: &mut PhotocraftApp, values: &Value) {
         }
     }
     crate::dialogs::testing::confirm(app, id).unwrap();
-    assert!(app.framework.dialogs.is_empty(), "successful OK closes Create Droplet");
+    assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_none(), "successful OK closes Create Droplet");
+    // A bare test executable can save the droplet and still warn that no CLI is installed.
+    // Accept only that notice, and clear it before the test opens the next form.
+    for dialog in app.framework.dialogs.open_dialogs() {
+        let message = dialog.fields.as_ref().and_then(|fields| fields.get("message")).and_then(Value::as_str);
+        assert!(
+            dialog.key.as_deref() == Some("alert") && message.is_some_and(|message| message.contains("was not found beside this program")),
+            "unexpected dialog after saving Create Droplet: {message:?}",
+        );
+        crate::dialogs::testing::confirm(app, dialog.id).unwrap();
+    }
     assert!(std::path::Path::new(values["path"].as_str().unwrap()).is_file(), "the command actually saved the droplet");
 }
 
