@@ -1094,6 +1094,12 @@ fn warp(
         // colour and opacity (the "pixel stretch", #3773); the outline is antialiased by coverage
         // instead. `foot_u`/`foot_v` are a destination pixel's extent in source pixels.
         let clamped = |x: i32, y: i32, c: usize| at(x.clamp(src_rect.x0, src_rect.x1 - 1), y.clamp(src_rect.y0, src_rect.y1 - 1), c);
+        // A whole-pixel edge can leave a pixel centre exactly on the source's own edge, where Nearest
+        // would read the empty pixel past it: it takes the edge pixel, as the smooth samplers do.
+        let on_edge = |v: i32, axis: usize| {
+            let v = if outline[axis].is_infinite() { v.max(sides(src_rect)[axis]) } else { v };
+            if outline[axis + 2].is_infinite() { v.min(sides(src_rect)[axis + 2] - 1) } else { v }
+        };
         // Like Image Size, canvas-aware Keys sampling repeats only the outer canvas/content edge.
         // Interior taps read the surface's default pixel instead of stretching a small layer's ink.
         let keys_at = |x: i32, y: i32, c: usize| at(x.clamp(keys_rect.x0, keys_rect.x1 - 1), y.clamp(keys_rect.y0, keys_rect.y1 - 1), c);
@@ -1139,6 +1145,7 @@ fn warp(
                 match interp {
                     Interp::Nearest => {
                         let (ix, iy) = ((u + 0.5).floor() as i32, (v + 0.5).floor() as i32);
+                        let (ix, iy) = (on_edge(ix, 0), on_edge(iy, 1));
                         for (c, s) in acc.iter_mut().enumerate().take(n) {
                             *s = at(ix, iy, c);
                         }

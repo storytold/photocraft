@@ -1505,6 +1505,23 @@ mod tests {
         assert_eq!(placed.covered_bounds(), Rect::new(2, 0, 22, 20));
     }
 
+    /// An edge that lands on half a pixel rounds up, which puts the last pixel's centre exactly on the
+    /// source's edge. Every sampler fills that pixel; Nearest used to read past the source there.
+    #[test]
+    fn a_placement_ending_on_half_a_pixel_fills_its_last_pixel() {
+        let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+        let r = Rect::new(0, 0, 2, 2);
+        src.fill_rect(r, &[0.8, 0.6, 0.4, 1.0]);
+        for scale in [0.5, -0.5] {
+            let start = if scale < 0.0 { 1.5 } else { 0.5 };
+            let t = photocraft_geom::Affine { m: [scale, 0.0, 0.0, scale, start, start] };
+            for interp in [Interp::Nearest, Interp::Bilinear, Interp::Bicubic] {
+                let placed = place_source_sampled(&src, r, &t, None, interp).unwrap();
+                assert_eq!(placed.covered_bounds(), Rect::new(1, 1, 2, 2), "{interp:?}, scale {scale}");
+            }
+        }
+    }
+
     /// A shrunk opaque source ends on the lines its corners span, turned or in perspective. The
     /// reduction before the warp rounds the source out to whole pixels, and measuring the outline
     /// from there drew a placement up to a pixel past its corners.
