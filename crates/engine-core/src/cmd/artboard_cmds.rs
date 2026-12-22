@@ -352,14 +352,15 @@ fn fit_canvas_over(doc: &mut Document, extra: &[Rect]) -> (i32, i32) {
 
 /// Keep the Color Sampler points and the painting symmetry on their pixels after an edit shifted
 /// the document by `(dx, dy)` to show a board past the origin ([`fit_canvas`]), as Canvas Size's
-/// sampler map does (#9302). The samplers are view state, no history step; the symmetry moves with
-/// the edit's step, so Undo puts it back. The canvas only grew, so every point stays on it. Call
+/// sampler map does (#9302). Both move with the edit's step, so Undo puts them back. The canvas only grew, so every point stays on it. Call
 /// right after the edit that shifted the document.
 pub(crate) fn follow_shift(s: &mut Session, (dx, dy): (i32, i32)) {
     let Some(st) = s.active_mut().filter(|_| (dx, dy) != (0, 0)) else { return };
+    let samplers = st.color_samplers.clone();
     for p in &mut st.color_samplers {
         *p = [p[0] + f64::from(dx), p[1] + f64::from(dy)];
     }
+    st.note_moved_samplers(&samplers);
     let a = photocraft_geom::Affine::translate(f64::from(dx), f64::from(dy));
     let before = st.symmetry.clone();
     st.symmetry = st.symmetry.take().and_then(|sym| sym.transform(&a));
