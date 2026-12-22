@@ -1,7 +1,7 @@
 use photocraft_raster::Interrupt;
 
 use super::paths::{same_file, write_file};
-use super::{Document, EngineError, Layer, LayerContent, Result, Session, Value, f64_param, flattened_checked, json};
+use super::{Document, EngineError, Layer, LayerContent, Result, Session, Value, check_flattenable, f64_param, flattened, json};
 
 /// Whether saving `doc` as a TIFF writes Photoshop layer data (anything beyond a lone
 /// Background layer). The UI asks before such a save when the "ask before saving layered TIFF"
@@ -349,9 +349,13 @@ fn copy_path_in_folder(d: &crate::DocState, p: &Value) -> Result<String> {
 }
 
 /// Flattens `doc`, a Save a Copy without its layers, to one layer; the desktop app's replay of the step does it too.
+/// Refused before it starts when its canvas doesn't fit in memory: in the browser a failed allocation loses the
+/// open document.
 pub fn flatten_copy(doc: &mut Document) -> Result<()> {
     let fmt = doc.pixel_format();
-    let px = flattened_checked(doc, fmt, "file.saveACopy")?;
+    check_flattenable(doc, "file.saveACopy")?;
+    crate::memory_gate::ensure_for_save("flatten the copy", crate::memory_gate::flatten_need(doc))?;
+    let px = flattened(doc, fmt);
     doc.layers = vec![Layer::new("Background", LayerContent::Raster(px))].into();
     Ok(())
 }
