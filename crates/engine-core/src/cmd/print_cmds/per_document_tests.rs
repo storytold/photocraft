@@ -752,11 +752,26 @@ fn one_copy_keeps_document_layout_out_of_the_never_printed_fallback() {
     assert!(std::fs::read(&first_file).unwrap().starts_with(b"%PDF-"));
 
     document(&mut s, "Never printed");
-    assert_eq!(s.active().unwrap().doc.print_settings, None);
+    let before = s.active().unwrap().doc.clone();
+    let revision = s.active().unwrap().revision;
+    let history = s.active().unwrap().history.entries();
+    assert_eq!(before.print_settings, None);
+    assert!(!s.active().unwrap().is_dirty());
     assert!(!super::one_copy_uses_labels(&s), "saved document labels must not change the legacy fallback");
-    let second = s.execute("file.printOneCopy", json!({"output": temp.path().join("second.pdf"), "send": false})).unwrap();
+    let second_file = temp.path().join("second.pdf");
+    let second = s.execute("file.printOneCopy", json!({"output": second_file, "send": false})).unwrap();
     assert_eq!(second["scale"], 75.0);
+    assert_eq!(second["sent"], false);
+    assert!(std::fs::read(&second_file).unwrap().starts_with(b"%PDF-"));
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.print_settings, None, "an implicit repeat does not claim document layout");
+    assert_eq!(st.revision, revision);
+    assert_eq!(st.history.entries(), history);
+    assert!(!st.is_dirty());
+    assert!(Arc::ptr_eq(&st.doc, &before));
+    assert_eq!(print_dialog_settings(&s)["scale"], 100.0, "the new document retains its own defaults");
     assert_eq!(super::last_print(&s).unwrap()["paper"], "a4");
+    assert_eq!(per_document::seed_one_copy(&s)["scale"], 75.0, "the implicit global repeat remains available");
 
     let index = s.documents().iter().position(|state| state.doc.id == a).unwrap();
     s.set_active(index);
@@ -766,4 +781,45 @@ fn one_copy_keeps_document_layout_out_of_the_never_printed_fallback() {
     document(&mut s, "Another new document");
     assert_eq!(per_document::seed_one_copy(&s)["scale"], 55.0, "an explicit command override still updates the fallback");
     assert!(!super::one_copy_uses_labels(&s));
+    let history = s.active().unwrap().history.entries();
+    let explicit = s.execute("file.printOneCopy", json!({"output": temp.path().join("explicit-new.pdf"), "send": false, "scale": 60.0})).unwrap();
+    assert_eq!(explicit["scale"], 60.0);
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.print_settings.unwrap().scale, 60.0, "an explicit layout on a previously unprinted document is still owned");
+    assert!(st.is_dirty());
+    assert_eq!(st.history.entries(), history);
+    assert_eq!(super::last_print(&s).unwrap()["scale"], 60.0);
+}
+
+#[test]
+fn implicit_one_copy_does_not_claim_layout_after_fake_spooling() {
+    if !super::tests::in_child("cmd::print_cmds::per_document_tests::implicit_one_copy_does_not_claim_layout_after_fake_spooling", &[]) {
+        return;
+    }
+    let mut s = session();
+    *s.printer_source_mut() = Some(Arc::new(Vec::new));
+    *s.print_spooler_mut() = Some(Spooler {
+        name: "fixture",
+        preferred: true,
+        run: Arc::new(|job| if job.pdf.starts_with(b"%PDF-") { Ok("fixture queue".into()) } else { Err("fixture expected PDF".into()) }),
+    });
+    remember_print(&mut s, &json!({"scale": 75.0, "paper": "a4"})).unwrap();
+    document(&mut s, "Never printed");
+    let before = s.active().unwrap().doc.clone();
+    let revision = s.active().unwrap().revision;
+    let history = s.active().unwrap().history.entries();
+    assert_eq!(before.print_settings, None);
+    assert!(!s.active().unwrap().is_dirty());
+    let crate::jobs::Started::Job(job) = s.start("file.printOneCopy", json!({})).unwrap() else { panic!("sending One Copy uses the print job route") };
+    let result = s.wait_job(job).unwrap();
+    assert_eq!(result["sent"], true);
+    assert_eq!(result["scale"], 75.0);
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.print_settings, None);
+    assert_eq!(st.revision, revision);
+    assert_eq!(st.history.entries(), history);
+    assert!(!st.is_dirty());
+    assert!(Arc::ptr_eq(&st.doc, &before));
+    assert_eq!(per_document::seed_one_copy(&s)["scale"], 75.0);
+    assert_eq!(print_dialog_settings(&s)["scale"], 100.0);
 }

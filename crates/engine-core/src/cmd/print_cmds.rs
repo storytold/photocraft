@@ -1236,7 +1236,7 @@ struct Recheck {
 /// Lays out, renders and (unless dry-run) spools a print. Shared by Print and Print One Copy.
 /// `recheck` is set when a session's printer list could not be read without waiting.
 fn do_print(s: &mut Session, p: &Value, cmd: &str, recheck: Option<Recheck>) -> Result<Value> {
-    do_print_remembering(s, p, p, cmd, recheck, Vec::new())
+    do_print_remembering(s, p, p, cmd, recheck, Vec::new(), true)
 }
 
 /// [`do_print`] that prints `p` but remembers `remembered` as the last print's settings.
@@ -1247,6 +1247,7 @@ fn do_print_remembering(
     cmd: &str,
     recheck: Option<Recheck>,
     borrowed_layout: Vec<&'static str>,
+    remember_document_layout: bool,
 ) -> Result<Value> {
     let output = p.get("output").and_then(Value::as_str).filter(|v| !v.is_empty());
     let send = p.get("send").and_then(Value::as_bool).unwrap_or(output.is_none());
@@ -1296,7 +1297,11 @@ fn do_print_remembering(
                 let document = original.map(|st| st.doc.id);
                 // The job's settings describe what was printed, not a newer layout saved while it spooled.
                 let settings_target = original
-                    .filter(|st| st.print_settings_generation == print_settings_generation && st.doc.print_settings == print_settings_at_start)
+                    .filter(|st| {
+                        remember_document_layout
+                            && st.print_settings_generation == print_settings_generation
+                            && st.doc.print_settings == print_settings_at_start
+                    })
                     .map(|st| st.doc.id);
                 per_document::printed(s, settings_target, &remembered, &borrowed_layout)?;
                 // A user can switch tabs while printing. Hooks belong to the same open source;
@@ -1315,7 +1320,7 @@ fn do_print_remembering(
     }
     let result = render_and_spool(&doc, p, cmd, spooler.as_ref(), label_text)?;
     // A diagnostic preview can update shared repeat preferences but cannot claim or change document layout.
-    per_document::printed(s, (!dry).then_some(doc_id), &remembered, &borrowed_layout)?;
+    per_document::printed(s, (!dry && remember_document_layout).then_some(doc_id), &remembered, &borrowed_layout)?;
     crate::automate_cmds::fire_event(s, "print");
     Ok(result)
 }
@@ -1944,14 +1949,14 @@ fn print_one_copy(s: &mut Session, p: &Value) -> Result<Value> {
         None if q.get("printer").and_then(Value::as_str).is_none_or(str::is_empty) => None,
         None => Some(Recheck { source: s.printer_source().cloned(), remembered: q.clone(), overrides: p.clone(), cmyk }),
     };
+    let has_document_layout = s.active().is_some_and(|state| state.doc.print_settings.is_some());
+    // A never-printed document may repeat the global job (#14152) without inheriting its layout.
+    // Explicit layout overrides and documents with their own settings retain their existing ownership.
+    let remember_document_layout = has_document_layout || per_document::KEYS.iter().any(|key| p.get(key).is_some());
     // Only fields inherited implicitly from the document are kept out of the machine-wide fallback.
-    let borrowed_layout = if s.active().is_some_and(|state| state.doc.print_settings.is_some()) {
-        per_document::KEYS.iter().copied().filter(|key| p.get(key).is_none()).collect()
-    } else {
-        Vec::new()
-    };
+    let borrowed_layout = if has_document_layout { per_document::KEYS.iter().copied().filter(|key| p.get(key).is_none()).collect() } else { Vec::new() };
     let (kept, fitted) = one_copy(q, p, cmyk);
-    do_print_remembering(s, &fitted, &kept, "file.printOneCopy", recheck, borrowed_layout)
+    do_print_remembering(s, &fitted, &kept, "file.printOneCopy", recheck, borrowed_layout, remember_document_layout)
 }
 
 /// The remembered settings `q` with the caller's `overrides` for one copy: what to remember, and
