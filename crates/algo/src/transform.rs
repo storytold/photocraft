@@ -192,6 +192,21 @@ fn keys_taps(t: f64, (a, stretch): (f64, f64)) -> ([f64; 6], i32) {
     (w, n)
 }
 
+/// Adds the source around `(u, v)` to `acc`, each axis weighed by its Keys kernel `(a, stretch)`;
+/// `at` reads channel `c` of a source pixel.
+fn sample_keys([u, v]: [f64; 2], [kernel_x, kernel_y]: [(f64, f64); 2], at: &impl Fn(i32, i32, usize) -> f64, acc: &mut [f64]) {
+    let (ix, iy) = (u.floor() as i32, v.floor() as i32);
+    let ((wx, nx), (wy, ny)) = (keys_taps(u - ix as f64, kernel_x), keys_taps(v - iy as f64, kernel_y));
+    for (j, wyj) in wy.iter().enumerate().take((2 * ny) as usize) {
+        for (i, wxi) in wx.iter().enumerate().take((2 * nx) as usize) {
+            let k = wxi * wyj;
+            for (c, s) in acc.iter_mut().enumerate() {
+                *s += at(ix + 1 - nx + i as i32, iy + 1 - ny + j as i32, c) * k;
+            }
+        }
+    }
+}
+
 /// Photoshop's Bicubic: the Keys cubic at a = −0.75 (Catmull-Rom is −0.5), the weights of the
 /// four source pixels around a sample `t` (0..1) past the second. Measured on Photoshop 27.11's
 /// Free Transform: a 200 % step edge matches within 0.5 levels; Catmull-Rom was 6 off.
@@ -1242,16 +1257,7 @@ fn warp(
                         }
                     }
                     Interp::BicubicSmoother | Interp::BicubicSharper | Interp::BicubicAutomatic => {
-                        let (ix, iy) = (u.floor() as i32, v.floor() as i32);
-                        let ((wx, nx), (wy, ny)) = (keys_taps(u - ix as f64, kernel_x), keys_taps(v - iy as f64, kernel_y));
-                        for (j, wyj) in wy.iter().enumerate().take((2 * ny) as usize) {
-                            for (i, wxi) in wx.iter().enumerate().take((2 * nx) as usize) {
-                                let k = wxi * wyj;
-                                for (c, s) in acc.iter_mut().enumerate().take(n) {
-                                    *s += clamped(ix + 1 - nx + i as i32, iy + 1 - ny + j as i32, c) * k;
-                                }
-                            }
-                        }
+                        sample_keys([u, v], [kernel_x, kernel_y], &clamped, &mut acc[..n]);
                     }
                     Interp::Bicubic => {
                         if let Some(keys) = crop_keys {
