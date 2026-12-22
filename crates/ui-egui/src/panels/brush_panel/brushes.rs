@@ -702,7 +702,7 @@ pub(super) fn drop_place(
     let others = || presets.iter().enumerate().filter(|(i, _)| *i != moved);
     let BrushKey::Folder { group: header_group, folder } = &dest else { return None };
     let Some(anchor) = anchor else {
-        let last = others().filter(|(_, p)| within(&parent_of(presets, p), &dest)).last().map(|(_, p)| &p.group);
+        let last = others().rfind(|(_, p)| within(&parent_of(presets, p), &dest)).map(|(_, p)| &p.group);
         return Some((BrushKey::Folder { group: last.unwrap_or(header_group).clone(), folder: folder.clone() }, None));
     };
     let group = &presets.get(anchor)?.group;
