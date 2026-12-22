@@ -176,3 +176,20 @@ fn fresh_settings_keep_todays_defaults() {
     let f = shown(&app, id);
     assert_eq!((f["relative"].clone(), f["unit"].clone(), f["extension"].clone()), (json!(false), unit(UnitKind::Pixels), json!(CanvasExtension::Background)));
 }
+
+/// Choosing Gray in the dialog uses mid gray even in Indexed Color and keeps the named choice (#25481).
+#[test]
+fn gray_in_the_indexed_canvas_dialog_fills_with_gray_and_reopens_as_gray() {
+    let mut app = app();
+    app.run("image.mode.indexedColor", json!({})).unwrap();
+    app.session.tools.background = [0.0, 0.0, 1.0, 1.0];
+    let id = open(&mut app);
+    set(&mut app, id, json!({"unit": unit(UnitKind::Pixels), "anchor": Anchor9::TopLeft, "extension": CanvasExtension::Gray}));
+    set(&mut app, id, json!({"width": 500.0, "height": 400.0}));
+    ok(&mut app, id);
+    let doc = &app.session.active().unwrap().doc;
+    let border = doc.background().unwrap().surface().unwrap().rgba(450, 350);
+    assert_eq!(border.map(|c| (c * 255.0).round() as u8), [128, 128, 128, 255]);
+    let reopened = open(&mut app);
+    assert_eq!(shown(&app, reopened)["extension"], json!(CanvasExtension::Gray));
+}
