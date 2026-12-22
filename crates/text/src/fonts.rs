@@ -684,7 +684,7 @@ impl FontDb {
         self.fcx.collection.family_id(name).is_some()
     }
 
-    /// The installed family whose typographic family name is `name` in some language, ignoring
+    /// The installed family whose family name is `name` in some language, ignoring
     /// case and spaces: "맑은 고딕" and "맑은고딕" are Malgun Gothic, "Nanum Gothic" is NanumGothic.
     /// `None` when no listed family has the name, or when two do.
     pub fn family_by_any_name(&mut self, name: &str) -> Option<String> {
@@ -710,14 +710,18 @@ impl FontDb {
         let mut other: HashMap<String, Option<String>> = HashMap::new();
         for family in &families {
             let Some(info) = self.fcx.collection.family_by_name(family) else { continue };
-            let Some(face) = info.fonts().first() else { continue };
-            let Some(blob) = face.load(Some(&mut self.fcx.source_cache)) else { continue };
-            let Ok(font) = skrifa::FontRef::from_index(blob.as_ref(), face.index()) else { continue };
-            // The name ID the family name comes from, as in `localized_family_names`.
-            let names = |id| font.localized_strings(id).map(|s| s.chars().collect::<String>()).collect::<Vec<_>>();
-            let typographic = names(StringId::TYPOGRAPHIC_FAMILY_NAME);
-            for name in if typographic.is_empty() { names(StringId::FAMILY_NAME) } else { typographic } {
-                add_family_name(&mut other, &name, family);
+            // Not every face of a family need carry its native name.
+            for face in info.fonts() {
+                let Some(blob) = face.load(Some(&mut self.fcx.source_cache)) else { continue };
+                let Ok(font) = skrifa::FontRef::from_index(blob.as_ref(), face.index()) else { continue };
+                let names = |id| font.localized_strings(id).map(|s| (s.language().map(str::to_string), s.chars().collect::<String>())).collect::<Vec<_>>();
+                let typographic = names(StringId::TYPOGRAPHIC_FAMILY_NAME);
+                // The older family name can hold the weight too ("Noto Sans KR Black"), so it counts
+                // only in a language the typographic one is not given in.
+                let older = names(StringId::FAMILY_NAME).into_iter().filter(|(language, _)| typographic.iter().all(|(l, _)| l != language));
+                for (_, name) in older.collect::<Vec<_>>().iter().chain(&typographic) {
+                    add_family_name(&mut other, name, family);
+                }
             }
         }
         other.extend(own);
@@ -1440,9 +1444,10 @@ pub fn localized_name(english: &str, names: &[(String, Option<String>)]) -> Opti
         .next()
 }
 
-/// `name` as [`FontDb::family_by_any_name`] compares it: lowercase, without spaces.
+/// `name` as [`FontDb::family_by_any_name`] compares it: without case and spaces. Through the capitals,
+/// as letters such as the Greek sigmas share one.
 fn family_name_key(name: &str) -> String {
-    name.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
+    name.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_uppercase).flat_map(char::to_lowercase).collect()
 }
 
 /// Adds `family` under `name`; a name another family already has names neither.
