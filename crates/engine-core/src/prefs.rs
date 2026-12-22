@@ -813,7 +813,10 @@ pub mod taskspaces;
 mod toolbar_presets;
 mod validate;
 
-pub use cmds::{RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED, check_values, specs};
+pub use cmds::{
+    PIXEL_ASPECT_RATIOS_SECTION, RESET_ON_QUIT, RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED, check_values, finish_preferences_on_quit,
+    specs,
+};
 pub use customize::MENU_COLORS;
 #[cfg(test)]
 pub(crate) use files::write_files_atomically;
@@ -2769,6 +2772,10 @@ mod raw_defaults_space_default_tests;
 #[cfg(test)]
 #[path = "prefs/reset_keeps_workspaces_tests.rs"]
 mod reset_keeps_workspaces_tests;
+
+#[cfg(test)]
+#[path = "prefs/reset_on_quit_tests.rs"]
+mod reset_on_quit_tests;
 
 #[cfg(test)]
 #[path = "prefs/transparency_preset_colors_tests.rs"]
