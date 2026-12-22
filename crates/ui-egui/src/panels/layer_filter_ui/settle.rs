@@ -3,9 +3,11 @@
 //! [`settle`] looks once a frame and after each control request, so the rule holds whatever ran. It acts only on a layer
 //! that was not selected and hidden before: one a `layer.select` picked while the filter hid it stays selected.
 
+use std::sync::{Arc, Weak};
+
 use craft::layers::ui::filter::LayerFilter;
 use craft::layers::ui::tree::LayerTree as _;
-use photocraft_doc::{DocId, LayerId};
+use photocraft_doc::{DocId, Document, LayerId};
 
 use crate::PhotocraftApp;
 
@@ -17,8 +19,9 @@ pub(crate) struct Settled {
 }
 
 struct Seen {
-    doc: DocId,
-    revision: u64,
+    id: DocId,
+    /// The document's snapshot, which an edit or a history move replaces and a layer selection does not.
+    doc: Weak<Document>,
     filter: LayerFilter,
     selected: Vec<LayerId>,
     active: Option<LayerId>,
@@ -63,8 +66,8 @@ pub(crate) fn settle(app: &mut PhotocraftApp, ctx: &egui::Context) {
     };
     let Settled { seen, selection_changed } = &app.layer_filter_settled;
     // A filter change deselects what it hides itself (`super::set`).
-    let seen = seen.as_ref().filter(|seen| seen.doc == st.doc.id && seen.filter == *filter);
-    let changed = *selection_changed || seen.is_some_and(|seen| seen.revision != st.revision);
+    let seen = seen.as_ref().filter(|seen| seen.id == st.doc.id && seen.filter == *filter);
+    let changed = *selection_changed || seen.is_some_and(|seen| !std::ptr::eq(seen.doc.as_ptr(), Arc::as_ptr(&st.doc)));
     if !changed && seen.is_some_and(|seen| seen.selected == st.selected_layers() && seen.active == st.active_layer) {
         return;
     }
@@ -79,8 +82,8 @@ pub(crate) fn settle(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let hidden = hidden(app);
     app.layer_filter_settled = Settled {
         seen: app.session.active().map(|st| Seen {
-            doc: st.doc.id,
-            revision: st.revision,
+            id: st.doc.id,
+            doc: Arc::downgrade(&st.doc),
             filter: super::listing(&app.ui).clone(),
             selected: st.selected_layers().to_vec(),
             active: st.active_layer,
