@@ -331,6 +331,32 @@ impl Session {
         Some((doc, read_only))
     }
 
+    /// Records the file the embedded `bytes` of `contents` in `doc` came from
+    /// ([`Session::smart_origins`]). Entries whose bytes nothing holds any more can never match
+    /// again and are dropped.
+    pub(crate) fn note_smart_origin(
+        &mut self,
+        doc: photocraft_doc::DocId,
+        contents: photocraft_doc::SmartContentsId,
+        origin: String,
+        bytes: &std::sync::Arc<Vec<u8>>,
+    ) {
+        let bytes = std::sync::Arc::downgrade(bytes);
+        self.smart_origins.retain(|(d, c, _, b)| b.strong_count() > 0 && !((*d, *c) == (doc, contents) && b.ptr_eq(&bytes)));
+        self.smart_origins.push((doc, contents, origin, bytes));
+    }
+
+    /// The file `contents` in `doc` came from, while it still holds the `bytes` that was recorded for.
+    pub(crate) fn smart_origin(
+        &self,
+        doc: photocraft_doc::DocId,
+        contents: photocraft_doc::SmartContentsId,
+        bytes: &std::sync::Arc<Vec<u8>>,
+    ) -> Option<String> {
+        let held = std::sync::Arc::as_ptr(bytes);
+        self.smart_origins.iter().find(|(d, c, _, b)| (*d, *c) == (doc, contents) && std::ptr::eq(b.as_ptr(), held)).map(|(_, _, origin, _)| origin.clone())
+    }
+
     /// Takes `doc`'s smart object origins ([`Session::smart_origins`]), for a shell that holds the document back from
     /// opening: they are given back with [`Session::give_smart_origins`], or dropped with the document.
     pub fn take_smart_origins(&mut self, doc: photocraft_doc::DocId) -> Vec<crate::SmartOrigin> {

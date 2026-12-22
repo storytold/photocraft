@@ -597,10 +597,9 @@ pub(super) fn via_copy(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     // The copy's contents came from the same file: Edit Contents resolves their relative links there too (#12239).
     if let (Some((original, fresh, bytes)), Some(parent)) = (contents, s.active().map(|d| d.doc.id))
-        && let Some(origin) =
-            s.smart_origins.iter().find(|(doc, c, _, b)| (*doc, *c) == (parent, original) && Arc::ptr_eq(b, &bytes)).map(|(_, _, o, _)| o.clone())
+        && let Some(origin) = s.smart_origin(parent, original, &bytes)
     {
-        s.smart_origins.push((parent, fresh, origin, bytes));
+        s.note_smart_origin(parent, fresh, origin, &bytes);
     }
     Ok(result)
 }

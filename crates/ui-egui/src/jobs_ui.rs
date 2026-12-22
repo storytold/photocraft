@@ -1083,7 +1083,10 @@ fn finish_open_bytes(
     // Held back for the profile prompt (Ask When Opening).
     if let Some(id) = v.get("held").and_then(Value::as_u64) {
         let (doc, read_only) = app.session.take_held_open(id).ok_or("the open job's document is gone")?;
-        let origins = app.session.take_smart_origins(doc.id);
+        // Only Open as Smart Object records origins before its document is admitted, under a fresh id. Another
+        // file can still carry the id of an open document, whose origins stay where they are.
+        let smart = v.get("smartObject").and_then(Value::as_bool).unwrap_or(false);
+        let origins = if smart { app.session.take_smart_origins(doc.id) } else { Vec::new() };
         crate::open_prompt::arrive(app, held(doc, read_only, v.get("color").filter(|q| !q.is_null()).cloned(), false, origins));
         return Ok(());
     }

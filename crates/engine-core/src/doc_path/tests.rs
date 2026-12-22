@@ -512,3 +512,19 @@ fn walkdir(d: &Path) -> Vec<PathBuf> {
     }
     out
 }
+
+/// The recorded origin of embedded contents does not keep their bytes in memory once the document and its history let go.
+#[test]
+fn an_embedded_origin_does_not_keep_the_bytes_alive() {
+    let d = dir("embedded-origin-memory");
+    png(&d.join("red.png"), |_| [255, 0, 0]);
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    s.execute("file.placeEmbedded", json!({"path": d.join("red.png").to_string_lossy(), "smartObject": true})).unwrap();
+    let held = s.smart_origins.last().expect("the place recorded its origin").3.clone();
+    assert!(held.strong_count() > 0);
+    s.execute("edit.undo", json!({})).unwrap();
+    // A new step drops the undone one, the last holder of the bytes.
+    s.execute("layer.new.layer", json!({})).unwrap();
+    assert_eq!(held.strong_count(), 0);
+}

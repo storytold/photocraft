@@ -178,7 +178,7 @@ fn apply(s: &mut Session, file: &str, origin: Option<&str>, Decoded { r, pixels,
     let so = SmartObject::new(source, Affine { m: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] }, Some(pixels));
     // Edit Contents resolves the contents' relative links against the file they came from (#12239).
     if let Some(origin) = origin {
-        s.smart_origins.push((doc.id, so.contents_id, origin.to_string(), bytes));
+        s.note_smart_origin(doc.id, so.contents_id, origin.to_string(), &bytes);
     }
     let layer = Layer::new(layer_name, LayerContent::Smart(so));
     let layer_id = layer.id;

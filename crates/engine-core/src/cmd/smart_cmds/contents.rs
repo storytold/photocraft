@@ -572,7 +572,7 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
     // Only while the object still holds the embedded bytes the origin was recorded for: after
     // Replace Contents, Relink or Convert to Linked the contents no longer come from that file,
     // and Undo of that step puts the same bytes back.
-    let origin = s.smart_origins.iter().find(|(doc, c, _, b)| (*doc, *c) == (parent, contents_id) && Arc::ptr_eq(b, &bytes)).map(|(_, _, o, _)| o.clone());
+    let origin = s.smart_origin(parent, contents_id, &bytes);
     if let (Some(origin), Some(st)) = (origin, s.docs.get_mut(index)) {
         st.link_base = Some(origin);
     }
@@ -644,14 +644,9 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
     s.note_active_change();
     let warnings = r?;
     // The saved contents are still the file's contents, edited, so the origin applies to them too.
-    // The entry for the earlier bytes stays: Undo of the update puts those bytes back. Entries
-    // whose bytes nothing else holds any more can never match again and are dropped.
+    // The entry for the earlier bytes stays: Undo of the update puts those bytes back.
     if let Some(origin) = link_base {
-        let key = (link.parent, link.contents_id);
-        s.smart_origins.retain(|(doc, c, _, b)| (*doc, *c) != key || Arc::strong_count(b) > 1);
-        if !s.smart_origins.iter().any(|(doc, c, _, b)| (*doc, *c) == key && Arc::ptr_eq(b, &bytes)) {
-            s.smart_origins.push((link.parent, link.contents_id, origin, bytes.clone()));
-        }
+        s.note_smart_origin(link.parent, link.contents_id, origin, &bytes);
     }
     if let Some(st) = s.docs.get_mut(index) {
         st.saved_revision = st.revision;

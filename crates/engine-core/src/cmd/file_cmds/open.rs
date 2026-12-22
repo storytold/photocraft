@@ -750,8 +750,7 @@ pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
     if let (Some(origin), LayerContent::Smart(object), Some(parent)) = (origin, &content, s.active().map(|d| d.doc.id))
         && let photocraft_doc::SmartSource::Embedded { bytes, .. } = &object.source
     {
-        s.smart_origins.retain(|(doc, id, _, _)| (*doc, *id) != (parent, object.contents_id));
-        s.smart_origins.push((parent, object.contents_id, origin, bytes.clone()));
+        s.note_smart_origin(parent, object.contents_id, origin, bytes);
     }
     let embedded_frame =
         frame.filter(|_| matches!(&content, LayerContent::Smart(object) if matches!(&object.source, photocraft_doc::SmartSource::Embedded { .. })));

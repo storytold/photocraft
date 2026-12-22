@@ -172,7 +172,7 @@ pub use cmd::web_cmds;
 pub use cmd::wia_cmds;
 /// One entry of [`Session::smart_origins`]: the document, the contents, the file they came from and the bytes it holds
 /// for.
-pub type SmartOrigin = (photocraft_doc::DocId, photocraft_doc::SmartContentsId, String, std::sync::Arc<Vec<u8>>);
+pub type SmartOrigin = (photocraft_doc::DocId, photocraft_doc::SmartContentsId, String, std::sync::Weak<Vec<u8>>);
 
 pub use doc_state::{CopiedShapeAttributes, CopiedStyle, DocState, DocStateInputs, PRECHECKED, RoleModel, ToolState, selected_in};
 pub use error::{EngineError, Result};
@@ -301,9 +301,10 @@ pub struct Session {
     pub smart_links: Vec<state::SmartLink>,
     /// The file each embedded smart object's contents were placed from (File › Place Embedded,
     /// Open as Smart Object), by document and contents (ids can repeat across documents): the folder Edit Contents resolves their relative
-    /// links against (#12239). Session state only. The entry also holds the embedded bytes it was
-    /// recorded for: Edit Contents uses it only while the object still holds those very bytes, so
-    /// Replace Contents, Relink and Convert to Linked end it, and Undo of that step brings it back.
+    /// links against (#12239). Session state only. The entry also points at the embedded bytes it was
+    /// recorded for, without keeping them in memory: Edit Contents uses it only while the object
+    /// still holds those very bytes, so Replace Contents, Relink and Convert to Linked end it, and
+    /// Undo of that step (the history holds the bytes) brings it back.
     pub smart_origins: Vec<SmartOrigin>,
     /// Type › Save Default Type Styles: character and paragraph style new type layers start from.
     pub type_defaults: Option<(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)>,
