@@ -453,3 +453,53 @@ fn the_transform_fields_rect_follows_the_panel_when_it_moves() {
     click(&mut h, before);
     assert!(!h.state().properties_transform_holds_enter, "a click where the fields were holds nothing");
 }
+
+/// Shift+Tab hides the panels without a change of their layout: a click in the fields before it holds Enter no more, so
+/// Enter commits the transform (#18645).
+#[test]
+fn hiding_the_panels_gives_enter_back_to_the_box() {
+    let mut h = harness(Kind::Pixels);
+    open(&mut h);
+    let at = field_at(&h, "Width", true);
+    click(&mut h, at);
+    assert!(h.state().properties_transform_holds_enter, "a click in the fields holds Enter");
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(4);
+    assert!(crate::view_cmds::chrome_hiding(h.state()), "Shift+Tab hides the panels");
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    assert!(!is_open(&h), "Enter commits with the panel hidden");
+}
+
+/// The panel's body scrolls: the part of the fields scrolled out of sight takes no click, so a click on what shows in
+/// its place does not hold Enter (#18645).
+#[test]
+fn a_click_where_scrolled_out_transform_fields_would_be_holds_nothing() {
+    let mut h = harness(Kind::Pixels);
+    h.set_size(vec2(1400.0, 600.0));
+    h.run_steps(4);
+    open(&mut h);
+    let rect = |h: &H| h.state().properties_transform_rect.expect("the fields show").1;
+    let whole = rect(&h);
+    h.hover_at(whole.center());
+    h.run_steps(1);
+    // The section's header scrolls out first: scroll on until the panel cuts the fields.
+    for _ in 0..20 {
+        h.event(Event::MouseWheel {
+            source: egui::MouseWheelSource::Unknown,
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -10.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+        });
+        h.run_steps(20);
+        if rect(&h).height() < whole.height() - 4.0 {
+            break;
+        }
+    }
+    let shown = rect(&h);
+    assert!(shown.is_positive() && shown.height() < whole.height() - 4.0, "part of the fields is scrolled out: {whole:?} -> {shown:?}");
+    // The hidden part stands above the shown one, over the panel's header.
+    click(&mut h, egui::pos2(shown.center().x, shown.min.y - 4.0));
+    assert!(!h.state().properties_transform_holds_enter, "a click above the shown part holds nothing");
+}

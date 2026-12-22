@@ -246,14 +246,16 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
 
 /// Keeps track of whether a Properties › Transform field click holds Enter while a transform box
 /// is open (#18645). Clicking inside the section's fields keeps Enter in the panel without putting
-/// a caret in them; clicking anywhere else, moving keyboard focus outside those fields, closing
-/// the panel or ending the transform returns Enter to the transform box.
+/// a caret in them; clicking anywhere else, moving keyboard focus outside those fields (also to another
+/// window), closing or hiding the panel or ending the transform returns Enter to the transform box.
 ///
 /// It runs in the pass of every viewport that can be pressed (the main window, each panel body, each floating
 /// document window): the fields' rect is in the coordinates of the viewport that shows them, so only a press of that
 /// viewport can land in it, and a press of any other viewport ends the hold.
 pub(crate) fn sync_transform_panel_focus(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    if app.home_screen_up() || app.ui.transform.is_none() || !crate::panel_docking::is_front(app, "properties") {
+    // Shift+Tab and Tab hide the panel without a change of the layout.
+    let chrome = craft::ui::shell::chrome_state(ctx, egui::ViewportId::ROOT);
+    if app.home_screen_up() || app.ui.transform.is_none() || !crate::type_font_preview::panel_shown(app, chrome, "properties") {
         app.properties_transform_rect = None;
         app.properties_transform_holds_enter = false;
         return;
@@ -275,10 +277,11 @@ pub(crate) fn sync_transform_panel_focus(app: &mut PhotocraftApp, ctx: &egui::Co
         }
         return;
     }
-    if here
-        && app.properties_transform_holds_enter
+    // Each viewport remembers its own focused widget: only the one of the window with the keyboard counts.
+    if app.properties_transform_holds_enter
+        && ctx.input(|i| i.focused)
         && let Some(id) = ctx.memory(|m| m.focused())
-        && !ctx.read_response(id).is_some_and(|r| rect.contains(r.rect.center()))
+        && !(here && ctx.read_response(id).is_some_and(|r| rect.contains(r.rect.center())))
     {
         app.properties_transform_holds_enter = false;
     }
@@ -321,7 +324,12 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol, type_box };
     // The fields' rect is what the view returns: a replay returns it shifted to the section's new place, which a rect
     // saved from inside the run would not be (#18645). `show_panel` keeps it from the panel's own return, in the same way.
-    let rect = MemoView::new(("photocraft.properties.transform", layer.id.0), body, transform_body).show(ui).flatten();
+    // Only the part the scrolled panel shows takes a click; scrolled out of view the section still exists, so it keeps
+    // the hold but no click lands in it.
+    let rect = match MemoView::new(("photocraft.properties.transform", layer.id.0), body, transform_body).show(ui) {
+        Some(body) => body.map(|rect| Some(rect.intersect(ui.clip_rect())).filter(|shown| shown.is_positive()).unwrap_or(egui::Rect::NOTHING)),
+        None => Some(egui::Rect::NOTHING),
+    };
     if boxed && !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
         app.properties_transform_rect = rect.map(|rect| (ui.ctx().viewport_id(), rect));
         if rect.is_none() {

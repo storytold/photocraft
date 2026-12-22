@@ -402,7 +402,21 @@ fn enter_stays_in_a_floated_properties_transform_field_only_for_a_click_in_its_w
     desktop.steps(4);
     assert!(desktop.h.state().ui.transform.is_some(), "Enter in the field leaves the box open");
 
+    // The keyboard focuses a control of the main window, with no press: Enter is that control's, not the panel's.
+    let control = egui::Id::unique("a control of the main window");
+    desktop.h.ctx.memory_mut(|m| m.request_focus(control));
+    desktop.steps(2);
+    assert!(holds(&desktop), "the floated window still has the keyboard");
+    desktop.host.borrow_mut().focus = None;
+    desktop.h.ctx.memory_mut(|m| m.request_focus(control));
+    desktop.steps(1);
+    assert!(!holds(&desktop), "focus in the main window ends the hold");
+
     // A click anywhere in the main window gives Enter back to the box.
+    desktop.host.borrow_mut().focus = Some(viewport);
+    desktop.send(viewport, vec![Event::PointerMoved(over), button(true)]);
+    desktop.send(viewport, vec![button(false)]);
+    assert!(holds(&desktop), "a click in the fields holds Enter again");
     desktop.host.borrow_mut().focus = None;
     let away = pos2(700.0, 890.0);
     desktop.h.event(Event::PointerMoved(away));
