@@ -434,12 +434,7 @@ pub fn drop_floating(s: &mut Session) -> Result<Value> {
         }
         return Ok(json!({"dropped": true, "offset": [0, 0]}));
     }
-    let placed = s.edit(&name, |doc, _| {
-        f.parts.place(doc, dx, dy)?;
-        let sel = f.parts.outline().or(doc.selection.as_ref());
-        doc.selection = sel.map(|sel| photocraft_algo::resample::translate_surface(sel, dx, dy));
-        Ok(())
-    });
+    let placed = s.edit(&name, |doc, _| place_piece(doc, &f));
     // A drop that fails (a moved mask that cannot be allocated) changed nothing: the piece floats on.
     if placed.is_err()
         && let Some(st) = s.active_mut()
@@ -448,6 +443,34 @@ pub fn drop_floating(s: &mut Session) -> Result<Value> {
     }
     placed?;
     Ok(json!({"dropped": true, "offset": [dx, dy]}))
+}
+
+/// The document as dropping `st`'s floating piece would leave it: the piece placed and the selection moved with it.
+/// `None` when the drop would change nothing: no piece floats, or it lies where it was cut and never moved. For a
+/// command that reads the document as it is shown and leaves the piece floating.
+pub(crate) fn dropped_document(st: &DocState) -> Result<Option<Document>> {
+    let Some(f) = floating(st) else { return Ok(None) };
+    if f.offset == (0, 0) {
+        // Back where it was cut: the pixels are as they were, and a piece nudged away and back takes its outline
+        // as the selection, as [`drop_floating`] gives it.
+        return Ok(f.parts.outline().filter(|_| f.moved).map(|outline| {
+            let mut doc = Document::clone(&st.doc);
+            doc.selection = Some(outline.clone());
+            doc
+        }));
+    }
+    let mut doc = Document::clone(&st.doc);
+    place_piece(&mut doc, f)?;
+    Ok(Some(doc))
+}
+
+/// Places the moved floating piece `f` in `doc` and moves the selection with it, shrunk to the piece's outline.
+fn place_piece(doc: &mut Document, f: &Floating) -> Result<()> {
+    let (dx, dy) = f.offset;
+    f.parts.place(doc, dx, dy)?;
+    let sel = f.parts.outline().or(doc.selection.as_ref());
+    doc.selection = sel.map(|sel| photocraft_algo::resample::translate_surface(sel, dx, dy));
+    Ok(())
 }
 
 /// Commands that leave a floating piece floating: its own, and ones that don't touch documents.
@@ -526,6 +549,16 @@ pub(crate) fn before_dispatch(s: &mut Session, id: &str, spec: &CommandSpec, par
     // Artboard from Group run on a layer it doesn't convert (or one not there) changes nothing, so the piece stays (#14560).
     if id == "layer.new.artboardFromGroup" && crate::artboard_cmds::from_group_does_nothing(s, params) {
         return Ok(None);
+    }
+    if id == crate::adjust_cmds::MATCH_COLOR_ID {
+        // Save Statistics only reads its source: the piece stays floating (#25768).
+        if crate::adjust_cmds::saves_statistics(params) {
+            return Ok(None);
+        }
+        // A statistics file that cannot be read refuses the match before the piece drops.
+        if drops_for(s, id) {
+            crate::adjust_cmds::statistics_file(id, params)?;
+        }
     }
     if drops_for(s, id) {
         s.admit(id, spec, params)?;

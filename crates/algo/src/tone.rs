@@ -120,6 +120,120 @@ pub struct LabStats {
     pub std: [f32; 3],
 }
 
+impl LabStats {
+    /// The six values as a statistics file stores them: mean then deviation, big-endian `f32`.
+    fn to_bytes(self) -> [u8; 24] {
+        let mut out = [0u8; 24];
+        for (slot, value) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.mean.into_iter().chain(self.std)) {
+            *slot = value.to_be_bytes();
+        }
+        out
+    }
+
+    /// Reads [`Self::to_bytes`]. `Ok(None)` is the all-NaN block of a set that was not measured; values that are
+    /// not finite, or a negative deviation, are an error.
+    fn from_bytes(bytes: &[u8]) -> Result<Option<Self>, LabStatsFileError> {
+        if bytes.len() != 24 {
+            return Err(LabStatsFileError::Truncated);
+        }
+        let mut v = [0.0f32; 6];
+        for (value, chunk) in v.iter_mut().zip(bytes.as_chunks::<4>().0) {
+            *value = f32::from_be_bytes(*chunk);
+        }
+        if v.iter().all(|x| x.is_nan()) {
+            return Ok(None);
+        }
+        if v.iter().any(|x| !x.is_finite()) || v[3..].iter().any(|x| *x < 0.0) {
+            return Err(LabStatsFileError::BadStatistics);
+        }
+        Ok(Some(LabStats { mean: [v[0], v[1], v[2]], std: [v[3], v[4], v[5]] }))
+    }
+}
+
+/// Why bytes are not an image statistics file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabStatsFileError {
+    /// The file does not start with the statistics header.
+    NotStatistics,
+    /// The file ends before its statistics or its thumbnail do.
+    Truncated,
+    /// A statistic is not a finite number, or a deviation is negative.
+    BadStatistics,
+    /// The thumbnail block is missing or its length does not fit the file.
+    BadThumbnail,
+}
+
+impl std::fmt::Display for LabStatsFileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NotStatistics => "not an image statistics file",
+            Self::Truncated => "the statistics file is cut short",
+            Self::BadStatistics => "the statistics file holds values that are not statistics",
+            Self::BadThumbnail => "the statistics file's thumbnail block is damaged",
+        })
+    }
+}
+
+impl std::error::Error for LabStatsFileError {}
+
+/// Match Color's image statistics file (`.sta`): the statistics of the whole source layer and of the source
+/// selection, so a look can be matched again after the source document is closed.
+///
+/// Layout: the six header bytes [`Self::HEADER`], 48 bytes of statistics (two sets of six big-endian `f32`:
+/// whole layer, then selection; each the Lab mean then the Lab deviation), the tag `TIFF`, a big-endian `u32`
+/// length and that many bytes of thumbnail (a TIFF image, kept as given). A source without a selection stores
+/// NaN for the second set.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LabStatsFile {
+    /// Statistics of the whole source layer.
+    pub whole: LabStats,
+    /// Statistics inside the source's selection; `None` when it had none.
+    pub selection: Option<LabStats>,
+    /// The thumbnail block's bytes.
+    pub thumbnail: Vec<u8>,
+}
+
+impl LabStatsFile {
+    /// The bytes every statistics file starts with.
+    pub const HEADER: [u8; 6] = [0, 1, 0, 2, 0, 3];
+    const THUMBNAIL_TAG: &[u8; 4] = b"TIFF";
+
+    /// The statistics a match uses: the selection's when asked for and stored, else the whole layer's, as a live
+    /// source without a selection answers.
+    pub fn stats(&self, use_selection: bool) -> LabStats {
+        self.selection.filter(|_| use_selection).unwrap_or(self.whole)
+    }
+
+    /// The file's bytes. `None` when the thumbnail is too long for the block's 32-bit length.
+    pub fn to_bytes(&self) -> Option<Vec<u8>> {
+        let length = u32::try_from(self.thumbnail.len()).ok()?;
+        let mut out = Vec::with_capacity(62 + self.thumbnail.len());
+        out.extend_from_slice(&Self::HEADER);
+        out.extend_from_slice(&self.whole.to_bytes());
+        out.extend_from_slice(&self.selection.map_or([f32::NAN.to_be_bytes(); 6].concat(), |set| set.to_bytes().to_vec()));
+        out.extend_from_slice(Self::THUMBNAIL_TAG);
+        out.extend_from_slice(&length.to_be_bytes());
+        out.extend_from_slice(&self.thumbnail);
+        Some(out)
+    }
+
+    /// Reads [`Self::to_bytes`]; anything else is an error.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, LabStatsFileError> {
+        let rest = bytes.strip_prefix(&Self::HEADER).ok_or(LabStatsFileError::NotStatistics)?;
+        let (whole, rest) = rest.split_at_checked(24).ok_or(LabStatsFileError::Truncated)?;
+        let (selection, rest) = rest.split_at_checked(24).ok_or(LabStatsFileError::Truncated)?;
+        let whole = LabStats::from_bytes(whole)?.ok_or(LabStatsFileError::BadStatistics)?;
+        let selection = LabStats::from_bytes(selection)?;
+        let rest = rest.strip_prefix(Self::THUMBNAIL_TAG).ok_or(LabStatsFileError::BadThumbnail)?;
+        let (length, thumbnail) = rest.split_at_checked(4).ok_or(LabStatsFileError::BadThumbnail)?;
+        let length = length.iter().fold(0usize, |n, byte| (n << 8) | usize::from(*byte));
+        if length != thumbnail.len() {
+            return Err(LabStatsFileError::BadThumbnail);
+        }
+        Ok(LabStatsFile { whole, selection, thumbnail: thumbnail.to_vec() })
+    }
+}
+
 /// Statistics for Match Color (pixels weighted by alpha × optional mask).
 pub fn lab_stats(px: &[[f32; 4]], mask: Option<&[f32]>) -> Option<LabStats> {
     let mut sum = [0.0f64; 3];

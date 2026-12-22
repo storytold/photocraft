@@ -250,7 +250,12 @@ pub(crate) mod params {
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(filter_dialog::offers_profile_load, filter_dialog::run)
         },
-        ParamFamily { check: Some(filter_dialog::check), cancel: Some(filter_dialog::cancel), ..ParamFamily::new(filter_dialog::owns, filter_dialog::run) },
+        ParamFamily {
+            check: Some(filter_dialog::check),
+            footer: Some(filter_dialog::match_color_statistics_action),
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(filter_dialog::owns, filter_dialog::run)
+        },
     ];
 
     /// The family that owns the dialog `key`.
