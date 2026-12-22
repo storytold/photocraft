@@ -30,6 +30,8 @@ mod invert_layer_properties_text_tests;
 mod levels_auto_history_tests;
 #[path = "photo_filter_layer_history_merge_tests.rs"]
 mod photo_filter_layer_history_merge_tests;
+#[path = "photo_filter_layer_labels_tests.rs"]
+mod photo_filter_layer_labels_tests;
 #[path = "vibrance_use_legacy_ui_tests.rs"]
 mod vibrance_use_legacy_ui_tests;
 #[path = "vibrance_white_balance_ui_tests.rs"]
@@ -646,13 +648,13 @@ fn photo_filter_colour_picker_previews_live_cancel_restores_and_ok_is_one_step()
     let (id, _) = layer(&h);
     h.state_mut().run("layer.setAdjustment", json!({"layer": id.0, "color": "#336699"})).unwrap();
     h.run_steps(4);
-    h.get_by_role_and_label(Role::RadioButton, "Color").click();
+    h.get_by_role_and_label(Role::RadioButton, "Color:").click();
     h.run_steps(3);
     let start = photo_filter_color(&layer(&h).1);
     let before = history_len(&h);
 
     // While the picker is open, the canvas previews its colour; nothing is committed yet.
-    let picker = open_picker(&mut h, "Filter Color");
+    let picker = open_picker(&mut h, "Photo Filter Color");
     show_in_picker(&mut h, picker, "#ff0000");
     let live = h.state().live_adjust.clone();
     assert!(matches!(&live, Some((l, v)) if *l == id && v["color"] == "#ff0000"), "live preview while the picker is open: {live:?}");
@@ -668,7 +670,7 @@ fn photo_filter_colour_picker_previews_live_cancel_restores_and_ok_is_one_step()
     assert_eq!(history_len(&h), before);
 
     // OK: the colour, as one history step however long it previewed.
-    let picker = open_picker(&mut h, "Filter Color");
+    let picker = open_picker(&mut h, "Photo Filter Color");
     show_in_picker(&mut h, picker, "#00ff80");
     show_in_picker(&mut h, picker, "#00ff00");
     assert_eq!(history_len(&h), before);

@@ -152,11 +152,11 @@ fn gradient_map_preset_pick_in_properties_keeps_its_own_history_step() {
 fn photo_filter_filter_pick_in_properties_merges_with_the_density_edit() {
     let mut h = app_harness("photoFilter", "rgb", 8);
     let history = history_len(&h);
-    type_value(&mut h, "Density", "60");
+    type_value(&mut h, "Density:", "60");
     let typed = layer(&h).1;
     assert_eq!(history_len(&h), history + 1, "typing is a History step");
 
-    h.get_by_role_and_label(Role::ComboBox, "Filter").click();
+    h.get_by_role_and_label(Role::ComboBox, "Filter:").click();
     h.run_steps(3);
     h.get_by_role_and_label(Role::ListBoxOption, "Cooling Filter (80)").click();
     h.run_steps(4);
