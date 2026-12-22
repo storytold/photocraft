@@ -242,7 +242,14 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-            s.execute("image.adjustments.exposure", json!({"exposure": 1.0, "target": {"color": 0}})).unwrap();
+            // The command refuses these modes (#14630), so this drives the channel edit it would run.
+            s.edit("Exposure on the first channel", |doc, id| {
+                let surface = doc.layer_mut(id.unwrap()).unwrap().surface_mut().unwrap();
+                let first = crate::color_channels::explicit(&json!({"target": {"color": 0}}), surface.format().mode.color_channels())?.unwrap();
+                let exposure = Adjustment::Exposure { exposure: 1.0, offset: 0.0, gamma: 1.0 };
+                crate::color_channels::adjust(surface, first, &exposure, None, Rect::new(0, 0, 1, 1), None)
+            })
+            .unwrap();
             let actual = s.active().unwrap().doc.layers[0].surface().unwrap().sample_channel(0, 0, 0);
             assert!((actual - expected).abs() <= 0.5 / quantum + f32::EPSILON, "{mode} {depth}-bit channel: expected {expected}, got {actual}");
         }
