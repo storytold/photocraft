@@ -566,19 +566,27 @@ impl PhotocraftApp {
         }
         let choices = FormatChoices::from_step(params, id)?;
         if id == "file.saveACopy" {
-            let path = params.get("path").and_then(Value::as_str).filter(|p| !p.is_empty()).ok_or("Save a Copy needs a `path`")?;
+            // A step recorded with the document's own name has a `folder` and an `extension` (#17197).
+            let path = self.recorded_save_path(params).map_err(|_| "Save a Copy needs a `path`, or a `folder` and an `extension`")?;
             // A copy: the document keeps its own file and unsaved state, as when recorded (#4373).
             crate::type_tool::commit_before_reading(self);
-            let doc = self.session.active().ok_or("no document")?.doc.clone();
+            let st = self.session.active().ok_or("no document")?;
+            // As the command: a copy that would replace the document's own file needs an explicit `overwrite`.
+            if st.path.as_deref().is_some_and(|own| photocraft_engine::file_cmds::same_file(&path, own))
+                && params.get("overwrite").and_then(Value::as_bool) != Some(true)
+            {
+                return Err("Save a Copy: the path is the document's own file, so the copy would replace it; choose another folder, or set `overwrite`".into());
+            }
+            let doc = st.doc.clone();
             // A step with Alpha Channels off (`file.saveACopy`'s `alphaChannels: false`) leaves the alpha channels
             // and the Quick Mask out of the copy, as the command does (#19865).
             if params.get("alphaChannels").and_then(Value::as_bool) == Some(false) {
                 let mut copy = (*doc).clone();
                 let tiff_layers = choices.apply(self.save_settings()).tiff_layers;
-                photocraft_io::tiff_layers::drop_alpha_channels_for_copy(&mut copy, path, tiff_layers);
-                return crate::view_cmds::write_copy(self, &copy, path, choices);
+                photocraft_io::tiff_layers::drop_alpha_channels_for_copy(&mut copy, &path, tiff_layers);
+                return crate::view_cmds::write_copy(self, &copy, &path, choices);
             }
-            return crate::view_cmds::write_copy(self, &doc, path, choices);
+            return crate::view_cmds::write_copy(self, &doc, &path, choices);
         }
         let path = self.recorded_save_path(params)?;
         self.save_as_step(path, params.get("tiffLayers").and_then(Value::as_bool), choices)
