@@ -6,6 +6,7 @@ use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
 use craft::ui::value_drag::SliderScale;
+#[cfg(test)]
 use photocraft_color::BlendMode;
 use photocraft_doc::{DocId, LayerContent, LayerId};
 use serde_json::{Value, json};
@@ -70,8 +71,6 @@ pub fn open(app: &mut PhotocraftApp, layer: LayerId, index: usize) -> Result<Dia
     let title = Label::from(crate::i18n::fmt(tl!("Blending Options ({filter})"), &[("filter", name.as_str())]));
     let params = vec![
         blend_param("blend", tl!("Mode"), false, filter.blend),
-        Param::read_only_text("blendNote", "", tl!("Dissolve is approximated: it blends without Photoshop's dither."))
-            .visible_when("blend", BlendMode::Dissolve.key().to_string()),
         Param::new("opacity", tl!("Opacity"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear)),
     ];
     let mut fields = DialogFields::new();
