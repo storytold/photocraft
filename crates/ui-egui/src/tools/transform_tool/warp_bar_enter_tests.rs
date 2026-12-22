@@ -70,7 +70,7 @@ fn press(h: &mut H, key: Key) {
 fn pick(h: &mut H, list: &str, row: &str) {
     let at = h.get_by_role_and_label(Role::ComboBox, list).rect().center();
     click(h, at);
-    let at = h.query_all_by_label(row).filter(|n| n.accesskit_node().role() != Role::ComboBox).last().unwrap_or_else(|| panic!("a {row} row")).rect().center();
+    let at = h.query_all_by_label(row).rfind(|n| n.accesskit_node().role() != Role::ComboBox).unwrap_or_else(|| panic!("a {row} row")).rect().center();
     click(h, at);
 }
 
@@ -176,4 +176,15 @@ fn enter_in_the_bend_field_only_takes_the_value() {
     press(&mut h, Key::Enter);
     let bend = h.state().ui.transform.as_ref().and_then(|t| t.session.warp()).expect("the warp stays open").warp.bend;
     assert_eq!(bend, 20.0);
+}
+
+/// A press outside the list and the bar closes the list without a pick: what was pressed keeps the key focus.
+#[test]
+fn a_press_elsewhere_keeps_the_focus_where_it_lands() {
+    let mut h = warping();
+    let at = h.get_by_role_and_label(Role::ComboBox, "Warp").rect().center();
+    click(&mut h, at);
+    let at = h.get_by_role_and_label(Role::Slider, "Hue").rect().center();
+    click(&mut h, at);
+    assert!(h.get_by_role_and_label(Role::Slider, "Hue").is_focused(), "focus: {:?}", h.ctx.memory(|m| m.focused()));
 }

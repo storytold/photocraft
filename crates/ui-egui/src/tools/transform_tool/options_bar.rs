@@ -156,32 +156,50 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 #[derive(Clone, Copy, Default)]
 struct BarPopupOpen(bool);
 
-/// Whether the last press was Escape, which backs out of an open list.
+/// The window's last press, as far as it can have closed a list of the Warp bar.
 #[derive(Clone, Copy, Default)]
-struct EscapePressed(bool);
+enum LastPress {
+    /// Enter or Space, the keys that press a row or a list's button.
+    Pick,
+    /// A pointer press: its viewport, where it landed and whether that was in an open popup.
+    Pointer { viewport: egui::ViewportId, at: egui::Pos2, in_popup: bool },
+    /// Any other key (Escape backs out of a list, Tab leaves it), or no press yet.
+    #[default]
+    Other,
+}
 
 /// Notes the frame's last press for [`bar_popup_closed`]. It reads the raw input before the frame: an open list takes
-/// its Escape before the bar runs, and closes a pass or two later.
+/// its keys before the bar runs, and closes a pass or two later. The popups are the ones the press lands on.
 pub(crate) fn note_press(ctx: &egui::Context, input: &egui::RawInput) {
     let last = input.events.iter().rev().find_map(|event| match event {
-        egui::Event::Key { key, pressed: true, .. } => Some(*key == egui::Key::Escape),
-        egui::Event::PointerButton { pressed: true, .. } => Some(false),
+        egui::Event::Key { key: egui::Key::Enter | egui::Key::Space, pressed: true, .. } => Some(LastPress::Pick),
+        egui::Event::Key { pressed: true, .. } => Some(LastPress::Other),
+        egui::Event::PointerButton { pos, pressed: true, .. } => {
+            let in_popup = overlay::open_popups(ctx).iter().any(|(.., popup)| popup.contains(*pos));
+            Some(LastPress::Pointer { viewport: input.viewport_id, at: *pos, in_popup })
+        }
         _ => None,
     });
-    if let Some(escape) = last {
-        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("pc-warp-bar-escape"), EscapePressed(escape)));
+    if let Some(press) = last {
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("pc-warp-bar-press"), press));
     }
 }
 
-/// Whether a list or popup opened from this bar (Grid, Warp, the guide-line gear) has closed since the bar last ran,
-/// other than by Escape: that leaves the key focus where the keyboard user has it.
+/// Whether a list or popup opened from this bar (Grid, Warp, the guide-line gear) has closed since the bar last ran, by
+/// Enter, Space or a press in a popup or the bar. Any other close leaves the key focus alone: it stays where Escape, Tab
+/// or a press elsewhere put it.
 fn bar_popup_closed(ui: &egui::Ui) -> bool {
     let bar = ui.max_rect();
+    let viewport = ui.ctx().viewport_id();
     let open = overlay::open_popups(ui.ctx()).iter().any(|(_, anchor, _)| bar.intersects(*anchor));
     ui.data_mut(|data| {
         let was = std::mem::replace(data.get_temp_mut_or_default::<BarPopupOpen>(egui::Id::unique("pc-warp-bar-popup")), BarPopupOpen(open));
-        let escape = data.get_temp::<EscapePressed>(egui::Id::unique("pc-warp-bar-escape")).unwrap_or_default();
-        was.0 && !open && !escape.0
+        let by_pick = match data.get_temp::<LastPress>(egui::Id::unique("pc-warp-bar-press")).unwrap_or_default() {
+            LastPress::Pick => true,
+            LastPress::Pointer { viewport: pressed_in, at, in_popup } => pressed_in == viewport && (in_popup || bar.contains(at)),
+            LastPress::Other => false,
+        };
+        was.0 && !open && by_pick
     })
 }
 
