@@ -1,6 +1,7 @@
 //! #20831: a pixel layer locked on its own (Lock All or lock pixels) takes no Content-Aware Fill at
 //! all — Current Layer, New Layer and Duplicate Layer alike — as the reference application refuses
-//! all three. A group's lock keeps its own rule: only the new layer is refused there (#20789).
+//! all three. The command stays available there and the run is what fails (#23469). A group's lock
+//! keeps its own rule: only the new layer is refused there (#20789).
 
 use super::*;
 
@@ -26,12 +27,12 @@ fn fill(layer: LayerId, output: &str) -> Value {
 }
 
 #[test]
-fn a_layer_locked_on_its_own_offers_no_fill_and_takes_no_output() {
+fn a_layer_locked_on_its_own_keeps_the_fill_available_and_takes_no_output() {
     for lock in ["all", "pixels"] {
         let mut s = caf_session();
         let layer = s.active().unwrap().active_layer.unwrap();
         s.execute("layer.lockLayers", json!({lock: true})).unwrap();
-        assert!(!s.is_enabled("edit.contentAwareFill"), "{lock}: Content-Aware Fill is offered on a layer locked on its own");
+        assert!(s.is_enabled("edit.contentAwareFill"), "{lock}: Content-Aware Fill stays available on a layer locked on its own");
         let before = s.active().unwrap().doc.clone();
         let (layers, past, revision) = {
             let st = s.active().unwrap();
@@ -48,9 +49,8 @@ fn a_layer_locked_on_its_own_offers_no_fill_and_takes_no_output() {
                 "{lock} {output}: a layer was added or a step recorded"
             );
         }
-        // Unlocking the layer brings the fill back, to a new layer as before.
+        // Unlocking the layer lets the fill run, to a new layer as before.
         s.execute("layer.lockLayers", json!({lock: false})).unwrap();
-        assert!(s.is_enabled("edit.contentAwareFill"), "{lock}: unlocking brings Content-Aware Fill back");
         s.execute("edit.contentAwareFill", fill(layer, "new")).unwrap();
         assert!(s.active().unwrap().doc.walk().len() > layers, "{lock}: the unlocked layer fills to a new layer");
     }
