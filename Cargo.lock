@@ -11615,33 +11615,3 @@ dependencies = [
  "syn 3.0.10",
  "winnow",
 ]
-
-[[patch.unused]]
-name = "egui_demo_lib"
-version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
-
-[[patch.unused]]
-name = "egui_inspection"
-version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
-
-[[patch.unused]]
-name = "egui_system_font_provider"
-version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
-
-[[patch.unused]]
-name = "hayro-cmap"
-version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=be6c1d25643d154a96608aeb5faa3e9674519c13#be6c1d25643d154a96608aeb5faa3e9674519c13"
-
-[[patch.unused]]
-name = "hayro-postscript"
-version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=be6c1d25643d154a96608aeb5faa3e9674519c13#be6c1d25643d154a96608aeb5faa3e9674519c13"
-
-[[patch.unused]]
-name = "krilla"
-version = "0.8.2"
-source = "git+https://github.com/storytold/craft-libs?rev=be6c1d25643d154a96608aeb5faa3e9674519c13#be6c1d25643d154a96608aeb5faa3e9674519c13"
