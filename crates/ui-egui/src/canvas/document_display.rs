@@ -481,6 +481,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         .with_rulers(super::rulers::strips(app, host))
         .view_follows_pointer(follows_pointer)
         .precise_cursors(app.session.prefs().cursors.other == photocraft_engine::prefs::OtherCursor::Precise)
+        // The centred look is measured on the GPU canvas only; a picture drawn on the CPU keeps opaque lines (#25436).
+        .whole_pixel_smart_lines(app.gpu.is_none() || !gpu_ok)
         .tool_regions(regions);
     if let Some((from, anchor)) = ease {
         canvas = canvas.ease_from(from, anchor);
