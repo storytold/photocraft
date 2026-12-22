@@ -580,13 +580,13 @@ async fn bridge_doc_save_forwards_tiff_options() {
     assert_eq!(saved, json!({"saved": {"path": "out.tif", "tiffLayers": false, "tiffCompression": "lzw", "tiffTransparency": false, "tiffPyramid": true}}));
 
     let flat = json_of(&call(&client, "doc_export", json!({"path": "flat.tiff", "tiffLayers": false})).await);
-    assert_eq!(flat, json!({"saved": {"path": "flat.tiff", "tiffLayers": false}}));
+    assert_eq!(flat, json!({"saved": {"path": "flat.tiff", "tiffLayers": false, "documentSave": false}}));
 
     let layered = json_of(&call(&client, "doc_save", json!({"path": "layered.tif", "tiffLayers": true})).await);
     assert_eq!(layered, json!({"saved": {"path": "layered.tif", "tiffLayers": true}}));
 
     let other_format = json_of(&call(&client, "doc_export", json!({"path": "out.png"})).await);
-    assert_eq!(other_format, json!({"saved": {"path": "out.png"}}));
+    assert_eq!(other_format, json!({"saved": {"path": "out.png", "documentSave": false}}));
 
     for bad in [json!({"path": "out.tif", "tiffCompression": "jpeg"}), json!({"path": "out.tif", "tiffPyramid": "yes"})] {
         let r = call(&client, "doc_save", bad.clone()).await;
