@@ -200,7 +200,7 @@ pub(super) fn convert(doc: &mut Document, untagged: &Profile, dst: &Profile, int
     for layer in &mut doc.layers {
         convert_layer_colors(layer, from, &mut |c| convert_color(c, from, to_mode, &t));
     }
-    convert_style_colors(&mut doc.text_styles, &mut |c| convert_color(c, from, to_mode, &t));
+    convert_style_colors(&mut doc.text_styles, from, &mut |c| convert_color(c, from, to_mode, &t));
     doc.mode = to_mode;
     doc.icc_profile = Some(dst.to_bytes());
     doc.color_table = None;
