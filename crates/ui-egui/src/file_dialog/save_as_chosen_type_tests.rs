@@ -308,22 +308,33 @@ fn plain_save_with_mismatched_chosen_format_records_file_save_and_replays_on_act
 
     // File > Save on a layered document bound to /pics/four.png opens the Save dialog;
     // confirming its own path with PSD selected records a document-relative `file.save`.
+    app.run("actions.record", json!({"name": "Save PSD"})).unwrap();
     menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
     files.answer(Picked::Saved { path: PathBuf::from("/pics/four.png"), file_type: Some(0) }).unwrap();
     app.poll_file_dialog();
+    app.run("actions.stop", json!({})).unwrap();
 
     let (cmd, step) = app.session.journal.last().expect("save step recorded").clone();
     assert_eq!(cmd, "file.save", "confirming own path stays a plain file.save");
     assert_eq!(step.get("format").and_then(|v| v.as_str()), Some("psd"));
     assert!(step.get("path").is_none() && step.get("folder").is_none());
 
-    // Replaying that step on another layered document in another folder updates that document's
-    // own file rather than writing into /pics.
+    // Round-trip the recorded action through ATN export and import.
+    let saved = app.run("actions.save", json!({"action": "Save PSD"})).unwrap();
+    assert_eq!(saved["skipped"], json!([]));
+    let data = saved["data"].as_str().expect("base64 ATN data");
+    let loaded = app.run("actions.load", json!({"data": data, "set": "Reloaded", "replace": true})).unwrap();
+    assert_eq!(loaded["unsupported"], json!([]));
+    let reloaded_idx = loaded["indices"][0].as_u64().expect("reloaded action index");
+
+    // Replaying the reloaded action on another layered document in another folder updates that
+    // document's own file rather than writing into /pics.
     written.borrow_mut().clear();
     app.run("file.new", json!({"width": 8, "height": 8, "name": "two.png"})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
     app.session.active_mut().unwrap().path = Some("/other/two.png".into());
-    app.replay_save("file.save", &step).unwrap();
+    let played = app.run("actions.play", json!({"action": reloaded_idx})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
 
     {
         let writes = written.borrow();

@@ -205,6 +205,34 @@ fn has_photoshop_adapter(id: &str) -> bool {
     super::events::EVENTS.iter().any(|event| event.ids.contains(&id)) || id.starts_with("filter.gallery.") || matches!(id, super::MENU_ITEM | PHOTOSHOP_STEP)
 }
 
+/// Plain `file.save` with a chosen `format` override has no Photoshop `save` event equivalent
+/// (Photoshop's bare `save` carries no format), so keep it as a portable `photocraftCommand`
+/// when every parameter is a known plain-save option and `format` names a writable format.
+fn portable_plain_save_with_format(id: &str, params: &Value) -> bool {
+    if id != "file.save" {
+        return false;
+    }
+    let Some(obj) = params.as_object() else {
+        return false;
+    };
+    let Some(format) = obj.get("format").and_then(Value::as_str) else {
+        return false;
+    };
+    if format.is_empty() || !format.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return false;
+    }
+    let ext = format.to_ascii_lowercase();
+    if !photocraft_formats::from_extension(&ext).is_some_and(|f| f.capabilities().write == photocraft_formats::Availability::Available) {
+        return false;
+    }
+    obj.keys().all(|k| {
+        matches!(
+            k.as_str(),
+            "format" | "tgaBits" | "ddsCompression" | "ddsMipmaps" | "quality" | "jpegFormat" | "tiffCompression" | "tiffTransparency" | "tiffPyramid"
+        )
+    })
+}
+
 /// The panel name bytes a retained step is saved with: the ones it was imported with while its
 /// `name` is still the label they read as, else the UTF-8 of the (renamed) `name`.
 fn dictionary_bytes(params: &Value) -> Vec<u8> {
@@ -620,7 +648,7 @@ pub fn export(
                     // A known adapter refusing these parameters means it cannot express the step
                     // faithfully. Keep that error contract; only PhotoCraft-only command IDs use the
                     // library event as a portable representation.
-                    if has_photoshop_adapter(id) {
+                    if has_photoshop_adapter(id) && !portable_plain_save_with_format(id, params) {
                         let step_name = match params.get("layer") {
                             Some(Value::Number(n)) => format!("`{id}` with numeric layer {n}"),
                             _ => format!("`{id}`"),

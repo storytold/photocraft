@@ -4366,6 +4366,26 @@ fn saves_round_trip_through_photoshop_events() {
     assert!(export("Saves", &[&odd_override], &[], false).is_err());
     let odd_folder = Action::new("D", vec![ActionStep::new("file.saveAs", json!({"folder": "/out", "extension": "png", "format": "psd"}))]);
     assert!(export("Saves", &[&odd_folder], &[], false).is_err());
+
+    // Plain `file.save` with a writable `format` override has no Photoshop `save` event, so it
+    // exports as a portable PhotoCraft library event and round-trips when `skipUnsupported` is false.
+    let fmt_steps = vec![ActionStep::new("file.save", json!({"format": "psd"})), ActionStep::new("file.save", json!({"format": "pcraft"}))];
+    let fmt_action = Action::new("E", fmt_steps.clone());
+    let (bytes, skipped) = export("Saves", &[&fmt_action], &[], false).unwrap();
+    assert!(skipped.is_empty());
+    let imp = import(&bytes).unwrap();
+    assert!(imp.unsupported.is_empty());
+    assert_eq!(imp.actions[0].steps, fmt_steps);
+
+    let (_, skipped) = export("Saves", &[&fmt_action], &[], true).unwrap();
+    assert_eq!(skipped.len(), 2);
+    assert!(skipped.iter().all(|s| s.id == "file.save"));
+
+    // Invalid plain `file.save` format overrides and disallowed keys remain rejected.
+    for bad in [json!({"format": "xcf"}), json!({"format": ""}), json!({"format": "psd", "path": "/out/a.png"})] {
+        let bad_action = Action::new("Bad", vec![ActionStep::new("file.save", bad)]);
+        assert!(export("Saves", &[&bad_action], &[], false).is_err());
+    }
 }
 
 #[test]
