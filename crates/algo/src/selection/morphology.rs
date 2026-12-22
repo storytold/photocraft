@@ -69,8 +69,10 @@ pub(super) fn modify(m: &[f32], w: usize, h: usize, r: f32, kind: Kind) -> Vec<f
     if matches!(kind, Kind::Border) && r < EMPTY_DISTANCE && seeds.first().is_some_and(|first| seeds.iter().all(|seed| seed == first)) {
         return out;
     }
+    // An odd Border fades out one pixel farther inside; the bounded transform stops at 6 px.
+    let reach = if matches!(kind, Kind::Border) && one_full_pixel(r) { r + 2.0 } else { r + 1.0 };
     let distance = |seeds: &[bool]| {
-        if r <= 5.0 { edt_bounded(seeds, cw, ch, r + 1.0) } else { edt(seeds, cw, ch) }
+        if reach <= 6.0 { edt_bounded(seeds, cw, ch, reach) } else { edt(seeds, cw, ch) }
     };
     let passes = if matches!(kind, Kind::Border) { 2 } else { 1 };
     for pass in 0..passes {
@@ -83,7 +85,7 @@ pub(super) fn modify(m: &[f32], w: usize, h: usize, r: f32, kind: Kind) -> Vec<f
                 *out = match kind {
                     Kind::Expand => v.max((r + 1.0 - d).clamp(0.0, 1.0)),
                     Kind::Contract => 1.0 - (1.0 - v).max((r + 1.0 - d).clamp(0.0, 1.0)),
-                    Kind::Border if (*v >= 0.5) == (pass == 1) => (1.0 - (d - 1.0) / r).clamp(0.0, 1.0),
+                    Kind::Border if (*v >= 0.5) == (pass == 1) => border_strength(*d, r, pass == 1),
                     Kind::Border => *out,
                 };
             }
@@ -95,6 +97,27 @@ pub(super) fn modify(m: &[f32], w: usize, h: usize, r: f32, kind: Kind) -> Vec<f
         }
     }
     out
+}
+
+/// Whether Border `r` has a single full pixel, the first inside the edge (#26935).
+fn one_full_pixel(r: f32) -> bool {
+    r <= 20.0 && r % 2.0 == 1.0
+}
+
+/// Border's strength `d` px from the other side of the edge. Whole widths up to 20 px fall by a whole
+/// number of levels per pixel (#26935); wider and fractional ones were not measured and stay linear.
+fn border_strength(d: f32, r: f32, inside: bool) -> f32 {
+    if r > 20.0 || r.fract() != 0.0 {
+        return (1.0 - (d - 1.0) / r).clamp(0.0, 1.0);
+    }
+    let odd = one_full_pixel(r);
+    let steps = if odd && !inside { d } else { d - 1.0 };
+    let width = if odd { r + 1.0 } else { r };
+    // The rounded step can leave a few levels at the end of the band.
+    if steps >= width {
+        return 0.0;
+    }
+    ((255.0 - steps * (255.0 / width).round()) / 255.0).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
