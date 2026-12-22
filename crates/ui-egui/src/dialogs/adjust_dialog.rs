@@ -981,6 +981,19 @@ pub(super) fn feed_gradient_map_reset(app: &PhotocraftApp) {
     }
 }
 
+/// Sync the document depth an open Levels dialog's Auto follows (#25741), before the host renders the dialog: a
+/// conversion under the open dialog (the control channel, the CLI) changes the rule the next Auto uses, even when
+/// that Auto comes in the pass right after the conversion.
+pub(super) fn feed_levels_depth(app: &PhotocraftApp) {
+    if let Some(open) = app.adjust_open.as_ref().filter(|open| open.kind == "levels")
+        && let Some(depth) = app.session.active().map(|st| st.doc.depth)
+        && let Ok(mut shared) = open.setup.lock()
+        && shared.depth != depth
+    {
+        shared.depth = depth;
+    }
+}
+
 /// Opens the dialog for `command` at the settings last confirmed in it (Photoshop's ⌥ plus the
 /// adjustment's shortcut, ⌥⌘L / ⌥⌘M, #8900), or at the neutral ones when there are none or they
 /// don't fit the current colour mode.
@@ -1309,14 +1322,6 @@ fn follow_target(app: &mut PhotocraftApp, id: DialogId) {
     {
         shared.curves_current.clone_from(&app.session.presets().curves_preset);
         shared.curve_field_levels = app.session.active().and_then(|st| adjust_editors::curve_field_levels(st.doc.depth));
-    }
-    // Levels' Auto reads the depth too (#25741): a conversion under the open dialog changes the rule it follows.
-    if open.kind == "levels"
-        && let Some(depth) = app.session.active().map(|st| st.doc.depth)
-        && let Ok(mut shared) = open.setup.lock()
-        && shared.depth != depth
-    {
-        shared.depth = depth;
     }
     if open.unresolved {
         if resolved.is_err() {
