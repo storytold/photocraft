@@ -484,6 +484,22 @@ impl History {
         self.current_color_samplers.as_ref()
     }
 
+    /// Notes that the step at the current position also moved or dropped samplers: a geometry edit
+    /// (crop, Canvas Size) carries them along after it is recorded. A step that already edited
+    /// them keeps its own list to go back to.
+    pub fn add_current_color_samplers(&mut self, change: ColorSamplerChange) {
+        self.changed();
+        self.note_color_sampler_change(true);
+        // The next later state (a kept source, #12844) was reached from the list before this edit.
+        if let Some(next) = self.redo.last_mut() {
+            next.color_samplers = combine_sampler_changes(Some(change.clone().reversed()), next.color_samplers.take());
+        }
+        if let Some(held) = &mut self.last_record {
+            held.color_samplers = combine_sampler_changes(held.color_samplers.take(), Some(change.clone()));
+        }
+        self.current_color_samplers = combine_sampler_changes(self.current_color_samplers.take(), Some(change));
+    }
+
     /// The original sampler edit made by the last record, before any non-linear history relocation.
     pub fn recorded_color_sampler_change(&self) -> Option<&ColorSamplerChange> {
         self.last_record.as_ref()?.color_samplers.as_ref()

@@ -425,3 +425,16 @@ fn a_shift_gesture_that_changes_nothing_makes_no_step() {
     click(&mut app, 600.0, 500.0, SHIFT);
     assert_eq!(steps(&app), full, "the refused 11th");
 }
+
+/// An edge sampler grabbed from just off the canvas stays where it is when the drag never comes inside.
+#[test]
+fn a_shift_drag_that_stays_off_the_canvas_keeps_the_edge_sampler() {
+    let mut app = app();
+    click(&mut app, 0.3, 50.3, SHIFT);
+    let before = steps(&app);
+    drag(&mut app, [-1.5, 50.3], &[([-20.0, 60.0], SHIFT)], [-40.0, 70.0], SHIFT);
+    assert_eq!(samplers(&app), vec![[0.5, 50.5]]);
+    assert_eq!(steps(&app), before, "nothing changed, so no step");
+    drag(&mut app, [-1.5, 50.3], &[([30.3, 60.3], SHIFT)], [30.3, 60.3], SHIFT);
+    assert_eq!(samplers(&app), vec![[30.5, 60.5]], "the press did grab it");
+}

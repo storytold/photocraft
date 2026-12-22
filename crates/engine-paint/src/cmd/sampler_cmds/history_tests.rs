@@ -106,16 +106,31 @@ fn sampler_edits_stay_in_history_after_clear_history_is_undone() {
 }
 
 #[test]
-fn undoing_canvas_size_keeps_existing_sampler_geometry_behavior() {
-    let mut s = session();
-    s.execute("view.colorSamplers.add", json!({"x": 3, "y": 4})).unwrap();
-    s.execute("image.canvasSize", json!({"width": 50, "height": 40, "anchor": "bottomRight"})).unwrap();
-    let moved = samplers(&mut s);
-    assert_eq!(moved[0]["position"], json!([13.5, 14.5]));
-    s.execute("edit.undo", json!({})).unwrap();
-    assert_eq!(samplers(&mut s), moved);
-    s.execute("edit.undo", json!({})).unwrap();
-    assert_eq!(samplers(&mut s), json!([]));
+fn samplers_match_the_canvas_across_undo_and_redo_of_a_geometry_step() {
+    let grow = ("image.canvasSize", json!({"width": 50, "height": 40, "anchor": "bottomRight"}));
+    let crop = ("image.crop", json!({"x": 5, "y": 5, "width": 20, "height": 20}));
+    let perspective = ("image.perspectiveCrop", json!({"corners": [[5, 5], [35, 5], [35, 25], [5, 25]]}));
+    for (cmd, params) in [grow, crop, perspective] {
+        let mut s = session();
+        s.execute("view.colorSamplers.add", json!({"x": 3, "y": 4})).unwrap();
+        s.execute("view.colorSamplers.add", json!({"x": 12, "y": 14})).unwrap();
+        let placed = samplers(&mut s);
+        s.execute(cmd, params).unwrap();
+        let moved = samplers(&mut s);
+        assert_ne!(moved, placed, "{cmd}");
+        let kept = if cmd == "image.canvasSize" { 2 } else { 1 };
+        assert_eq!(moved.as_array().unwrap().len(), kept, "{cmd} drops the point outside");
+
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(samplers(&mut s), placed, "{cmd}");
+        s.execute("edit.undo", json!({})).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(samplers(&mut s), json!([]), "{cmd}");
+        for _ in 0..3 {
+            s.execute("edit.redo", json!({})).unwrap();
+        }
+        assert_eq!(samplers(&mut s), moved, "{cmd}");
+    }
 }
 
 #[test]

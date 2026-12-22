@@ -212,6 +212,16 @@ impl Session {
     }
 }
 
+impl DocState {
+    /// The edit that made the current state also moved or dropped Color Sampler points, `before`
+    /// it: its step keeps the lists on both sides, so Undo and Redo match the canvas they restore.
+    pub(crate) fn note_moved_samplers(&mut self, before: &[[f64; 2]]) {
+        if before != self.color_samplers {
+            self.history.add_current_color_samplers(photocraft_ops::ColorSamplerChange::new(before, &self.color_samplers));
+        }
+    }
+}
+
 impl Session {
     /// Replaces the active document's Color Sampler points with `points` as one history step
     /// `label`. The step keeps the lists on both sides, for Undo and Redo; no pixels change and a

@@ -330,17 +330,19 @@ impl<'a> PcEyedropper<'a> {
     /// Hands a press to the Color Sampler tool's pass, which carries the sampler it lands on or places one.
     fn carry_press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>, shift: bool) -> ToolAction {
         let Some(samplers) = self.samplers.as_mut() else { return ToolAction::Ignored };
-        let grabbed = samplers.hit(cx, pointer.pos).is_some();
+        let hit = samplers.hit(cx, pointer.pos);
         let action = samplers.press(pointer, cx);
         // The drags of a press on a sampler sample nothing, also once the carry is dropped.
         self.state.sampler_added |= action == ToolAction::Claimed;
-        let at = cx.space().map(|space| space.view.to_doc(pointer.pos));
+        // A press just off the document can grab a sampler at its edge: the last point inside is then the sampler's own.
+        let own = hit.and_then(|index| self.scope.with_app(|app| app.session.active()?.color_samplers.get(index).copied()));
+        let at = own.or_else(|| cx.space().map(|space| space.view.to_doc(pointer.pos)).map(|p| [p.x, p.y]));
         let revision = self.scope.with_app(|app| app.session.active().map(|d| d.revision));
         self.state.carry = at.zip(revision).filter(|_| action == ToolAction::Claimed).map(|(at, revision)| Carry {
             shift,
-            grabbed,
+            grabbed: hit.is_some(),
             from: Some(pointer.pos),
-            inside: [at.x, at.y],
+            inside: at,
             revision,
         });
         action
