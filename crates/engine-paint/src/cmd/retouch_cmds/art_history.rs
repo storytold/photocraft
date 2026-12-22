@@ -456,11 +456,13 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     // transparency) is a quiet no-op; one the tolerance alone holds back adds an unchanged state (#12636),
     // and so does one on the pasteboard (#27170).
     let on_canvas = |&[x, y, _]: &[f32; 3]| canvas.contains(x.floor() as i32, y.floor() as i32);
-    let on_pasteboard = !pts.iter().any(on_canvas) && p.get("pasteboardState").and_then(Value::as_bool).unwrap_or(true);
+    let on_pasteboard = !pts.iter().any(on_canvas);
+    // `pasteboardState: false`: such a stroke adds no state, also when the tolerance alone holds it back.
+    let stateless = on_pasteboard && p.get("pasteboardState").and_then(Value::as_bool) == Some(false);
     let mut nothing_written = false;
     let dmg = run_stroke(s, "Art History Brush", id, p, |doc, surf, sel, lock| {
         // Not measured with a selection or Lock Transparency, which the Background always has.
-        let adds_state = on_pasteboard && sel.is_none() && (!lock || id.is_some_and(|id| doc.is_background(id)));
+        let adds_state = on_pasteboard && !stateless && sel.is_none() && (!lock || id.is_some_and(|id| doc.is_background(id)));
         let fmt = surf.format();
         // Only the tiles the stamp reads are converted (#11594).
         let src = super::heal::source_in_format(src_surface.clone(), fmt, outer);
@@ -488,7 +490,8 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         if n == 0 {
             // `dest` is unchanged, so the same stroke at tolerance 0 tells whether it would paint.
             if adds_state
-                || tolerance > 0.0
+                || !stateless
+                    && tolerance > 0.0
                     && stamp_region(&mut dest, &src_reg, &dabs, &strokes, hardness, opacity, flow, 0.0, sel_mask.as_deref(), lock, alpha_index(&fmt), blend)?
                         > 0
             {

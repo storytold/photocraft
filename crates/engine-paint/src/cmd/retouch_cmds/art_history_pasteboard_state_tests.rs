@@ -97,3 +97,19 @@ fn pasteboard_state_off_records_only_a_stroke_that_paints() {
     assert_eq!(steps(&s), n + 1);
     assert_ne!(pixels(&s), before);
 }
+
+/// Beside the edge, where only the tolerance keeps the tip from painting (#12636).
+#[test]
+fn pasteboard_state_off_also_covers_a_stroke_held_back_by_the_tolerance() {
+    let mut s = held_back_session(8);
+    let held = json!({"tolerance": 100, "size": 12, "area": 0, "style": "dab"});
+    adds_one_unchanged_state(&mut s, [-2, 16], held.clone());
+    let (before, n) = (pixels(&s), steps(&s));
+    let mut off = held;
+    off["pasteboardState"] = json!(false);
+    click(&mut s, [-2, 16], off.clone()).unwrap();
+    assert_eq!((steps(&s), pixels(&s)), (n, before.clone()));
+    off["tolerance"] = json!(0);
+    click(&mut s, [-2, 16], off).unwrap();
+    assert_ne!(pixels(&s), before, "the tolerance held it back");
+}
