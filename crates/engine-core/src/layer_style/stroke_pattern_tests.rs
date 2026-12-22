@@ -215,3 +215,30 @@ fn a_pattern_stroke_snapshot_with_no_id_passes_replace_as_on_main() {
     .unwrap();
     assert!(matches!(stroke_paint(&s), FxPaint::Pattern { id, .. } if id == checker().id));
 }
+
+#[test]
+fn relinking_an_existing_unlinked_pattern_stroke_keeps_it_in_place() {
+    // The Layer Style dialog's Link with Layer tick on an unlinked pattern stroke: it moves the
+    // phase into linked space against the layer's effects frame corner (no reference point) and
+    // sends the stroke through `replace`. The pattern must not jump by that corner.
+    let mut s = session();
+    s.execute("layer.layerStyle.stroke", params(json!({"link": false}))).unwrap();
+    assert_eq!(layer(&s).effects.reference, None);
+    let unlinked = row60(&s);
+    let doc = &s.active().unwrap().doc;
+    let frame = photocraft_compose::effects_frame(&layer(&s), doc.bounds());
+    let (px, py) = (-f64::from(frame.x0), -f64::from(frame.y0));
+    let mut st = stroke(&s);
+    st.fill.link = true;
+    st.fill.phase = (px as f32, py as f32);
+    let fx = serde_json::to_value(Effect::Stroke(st)).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap().0;
+    s.execute(
+        "layer.layerStyle.replace",
+        json!({"layer": id, "effects": [{"kind": "stroke", "params": {"fillType": "pattern", "link": true, "phaseX": px, "phaseY": py}, "fx": fx}]}),
+    )
+    .unwrap();
+    assert!(placement(&s).2, "the stroke is linked now");
+    assert_eq!(layer(&s).effects.reference, None, "an existing pattern stroke keeps its anchor");
+    assert_row(&s, &unlinked, "relinked");
+}

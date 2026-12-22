@@ -989,11 +989,14 @@ fn tiles_from_reference(fx: &Effect) -> bool {
 /// does (#14998, `pBase`): a layer whose effects have no reference point gets 0 / 0, which then
 /// moves with the layer, so the pattern follows it (`pLinkMv`). Only when none of the layer's
 /// effects tiled from the reference point before and only pattern strokes do now, so no other
-/// effect's pattern moves.
+/// effect's pattern moves. A pattern stroke already on the layer, linked or not, keeps its anchor:
+/// the Layer Style dialog converts a relinked stroke's phase against the layer's corner, so a pin
+/// would make it jump by that corner.
 fn pin_pattern_stroke_origin(effects: &mut photocraft_doc::Effects, before: &[Effect]) {
     let linked = || effects.items.iter().filter(|e| tiles_from_reference(e));
-    if effects.reference.is_none() && !before.iter().any(tiles_from_reference) && linked().next().is_some() && linked().all(|e| matches!(e, Effect::Stroke(_)))
-    {
+    let pattern_stroke = |e: &Effect| matches!(e, Effect::Stroke(s) if matches!(s.paint, FxPaint::Pattern { .. }));
+    let kept = before.iter().any(|e| tiles_from_reference(e) || pattern_stroke(e));
+    if effects.reference.is_none() && !kept && linked().next().is_some() && linked().all(|e| matches!(e, Effect::Stroke(_))) {
         effects.reference = Some((0.0, 0.0));
     }
 }
