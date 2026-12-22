@@ -123,6 +123,35 @@ fn action_group_does_not_turn_print_only_change_into_history_or_mark_it_clean() 
 }
 
 #[test]
+fn grouped_color_sampler_and_print_edits_keep_only_sampler_history() {
+    let mut s = session();
+    s.prefs.edit(|prefs| prefs.actions.create_single_history_state = true);
+    let count = s.active().unwrap().history.entries().len();
+    let pinned = vec![[3.5, 4.5], [8.5, 9.5]];
+    crate::action_history::begin(&mut s, "Sampler and Print");
+    s.edit_color_samplers("New Color Sampler", pinned.clone()).unwrap();
+    s.execute("file.print.remember", json!({"settings": {"scale": 75.0}})).unwrap();
+    crate::action_history::finish(&mut s);
+    let st = s.active().unwrap();
+    assert_eq!(st.history.entries().len(), count + 1);
+    assert_eq!(st.history.undo_label(), Some("Action: Sampler and Print"));
+    assert_eq!(st.color_samplers, pinned);
+    assert!(st.is_dirty());
+    let settings = st.doc.print_settings;
+    assert_eq!(settings.unwrap().scale, 75.0);
+    assert!(s.undo());
+    let st = s.active().unwrap();
+    assert!(st.color_samplers.is_empty());
+    assert_eq!(st.doc.print_settings, settings);
+    assert!(st.is_dirty());
+    assert!(s.redo());
+    let st = s.active().unwrap();
+    assert_eq!(st.color_samplers, pinned);
+    assert_eq!(st.doc.print_settings, settings);
+    assert!(st.is_dirty());
+}
+
+#[test]
 fn captured_print_origin_cannot_mutate_another_active_document() {
     let mut s = session();
     let first = s.active().unwrap().doc.id;

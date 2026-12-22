@@ -2,7 +2,7 @@
 use crate::symmetry_cmds::SavedHistory;
 use crate::{EngineError, Result, Session};
 use photocraft_doc::{DocId, Document};
-use photocraft_ops::{History, LayerTarget};
+use photocraft_ops::{ColorSamplerChange, History, LayerTarget};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,6 +14,7 @@ struct BeforeDocument {
     /// The history before the action, with the symmetry its states keep, which come back with them.
     saved: SavedHistory,
     layers: LayerTarget,
+    color_samplers: Vec<[f64; 2]>,
     coalesce: Option<String>,
     saved_revision: u64,
     clean: bool,
@@ -29,6 +30,7 @@ impl BeforeDocument {
             doc: st.doc.clone(),
             saved: SavedHistory::of(st),
             layers: st.layer_target(),
+            color_samplers: st.color_samplers.clone(),
             coalesce: st.coalesce.clone(),
             saved_revision: st.saved_revision,
             clean: !st.is_dirty(),
@@ -162,7 +164,9 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         let print_changed = st.doc.print_settings.unwrap_or_default() != before.doc.print_settings.unwrap_or_default();
         let mut before_doc = before.doc.clone();
         crate::print_cmds::carry_print_settings(&st.doc, &mut before_doc);
-        if st.doc.as_ref() == before_doc.as_ref() && !symmetry_step {
+        let samplers_changed =
+            st.history.color_sampler_history_revision() != before.saved.history.color_sampler_history_revision() && st.color_samplers != before.color_samplers;
+        if st.doc.as_ref() == before_doc.as_ref() && !symmetry_step && !samplers_changed {
             *st.doc_mut() = before_doc.clone();
             st.coalesce = before.coalesce.clone();
             // An out-of-History Print change is still an unsaved file change.
@@ -172,7 +176,8 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         } else {
             let visibility = st.history.captured_visibility().unwrap_or(st.history.current_visibility()).to_vec();
             history.set_current_layers(before.layers.clone());
-            history.record(format!("Action: {}", group.name), before_doc, st.layer_target());
+            let change = samplers_changed.then(|| ColorSamplerChange::new(&before.color_samplers, &st.color_samplers));
+            history.record_with_color_samplers(format!("Action: {}", group.name), before_doc, st.layer_target(), change);
             history.add_current_visibility(&visibility);
             st.coalesce = None;
         }
