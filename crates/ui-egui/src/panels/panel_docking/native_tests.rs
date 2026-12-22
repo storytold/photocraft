@@ -354,6 +354,88 @@ fn a_floated_toolbar_stays_in_the_main_window_while_other_panels_get_os_windows(
     assert!(desktop.window("layers").is_some(), "the Layers panel floats in its own OS window");
 }
 
+/// With Properties in its own OS window and a transform box open, a click in the window's Transform fields keeps
+/// Enter from committing the box, and the fields' rect (the window's coordinates) catches no click of the main
+/// window that happens to lie over it (#18645).
+#[test]
+fn enter_stays_in_a_floated_properties_transform_field_only_for_a_click_in_its_window() {
+    let mut app = app_with_document();
+    app.run("layer.new.layer", json!({"name": "Color"})).unwrap();
+    app.run("select.rect", json!({"x": 8, "y": 8, "width": 30, "height": 20})).unwrap();
+    app.run("edit.fill", json!({"color": "#cc6644"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let mut desktop = Desktop::new(app);
+    let ctx = desktop.h.ctx.clone();
+    crate::menus::invoke(desktop.h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    let viewport = desktop.float_and_focus("properties");
+    desktop.steps(4);
+    assert!(desktop.h.state().ui.transform.is_some(), "Free Transform is open");
+    let (rect_viewport, rect, _) = desktop.h.state().properties_transform_rect.expect("the floated panel shows the fields");
+    assert_eq!(rect_viewport, viewport, "the rect is the floated window's");
+    let holds = |desktop: &Desktop| desktop.h.state().properties_transform_holds_enter;
+
+    // A click of the main window where the fields' rect lies (in the window's coordinates) holds nothing.
+    let over = rect.center();
+    let button = |pressed| Event::PointerButton { pos: over, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    desktop.host.borrow_mut().focus = None;
+    desktop.h.event(Event::PointerMoved(over));
+    desktop.h.event(button(true));
+    desktop.steps(2);
+    assert!(!holds(&desktop), "a main window click over the rect's coordinates is not a click in the fields");
+    desktop.h.event(button(false));
+    desktop.steps(2);
+    desktop.host.borrow_mut().focus = Some(viewport);
+    // The click outside the box ended the transform: open it again for the rest.
+    if desktop.h.state().ui.transform.is_none() {
+        crate::menus::invoke(desktop.h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+        desktop.steps(4);
+    }
+    assert!(desktop.h.state().properties_transform_rect.is_some(), "the fields show again");
+
+    // A click in the field in the floated window holds Enter, and Enter leaves the box open.
+    let button = |pressed| Event::PointerButton { pos: over, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    desktop.send(viewport, vec![Event::PointerMoved(over)]);
+    desktop.send(viewport, vec![button(true)]);
+    desktop.send(viewport, vec![button(false)]);
+    assert!(holds(&desktop), "a click in the floated window's fields holds Enter");
+    desktop.key(viewport, Key::Enter, Modifiers::NONE);
+    desktop.steps(4);
+    assert!(desktop.h.state().ui.transform.is_some(), "Enter in the field leaves the box open");
+
+    // The keyboard focuses a control of the main window, with no press: Enter is that control's, not the panel's.
+    let control = egui::Id::unique("a control of the main window");
+    desktop.h.ctx.memory_mut(|m| m.request_focus(control));
+    desktop.steps(2);
+    assert!(holds(&desktop), "the floated window still has the keyboard");
+    desktop.host.borrow_mut().focus = None;
+    desktop.h.ctx.memory_mut(|m| m.request_focus(control));
+    desktop.steps(1);
+    assert!(!holds(&desktop), "focus in the main window ends the hold");
+
+    // The main window takes the keyboard with no press and no focused control, as after Alt+Tab: Enter is the box's.
+    desktop.h.ctx.memory_mut(|m| m.surrender_focus(control));
+    desktop.host.borrow_mut().focus = Some(viewport);
+    desktop.send(viewport, vec![Event::PointerMoved(over), button(true)]);
+    desktop.send(viewport, vec![button(false)]);
+    assert!(holds(&desktop), "a click in the fields holds Enter again");
+    desktop.host.borrow_mut().focus = None;
+    desktop.h.event(Event::WindowFocused(true));
+    desktop.steps(1);
+    assert!(!holds(&desktop), "the main window taking the keyboard ends the hold");
+
+    // A click anywhere in the main window gives Enter back to the box.
+    desktop.host.borrow_mut().focus = Some(viewport);
+    desktop.send(viewport, vec![Event::PointerMoved(over), button(true)]);
+    desktop.send(viewport, vec![button(false)]);
+    assert!(holds(&desktop), "a click in the fields holds Enter again");
+    desktop.host.borrow_mut().focus = None;
+    let away = pos2(700.0, 890.0);
+    desktop.h.event(Event::PointerMoved(away));
+    desktop.h.event(Event::PointerButton { pos: away, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    desktop.steps(2);
+    assert!(!holds(&desktop), "a click in the main window ends the hold");
+}
+
 /// A monitor of the desktop, in physical pixels, as winit reports it.
 fn monitor(name: &str, position: [i32; 2], size: [u32; 2], scale: f32) -> Monitor {
     Monitor::new(MonitorKey::new(name, size), position, size, scale)
