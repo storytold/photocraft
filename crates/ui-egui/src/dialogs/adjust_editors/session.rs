@@ -317,6 +317,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
         },
         Some(AdjustAsk::ImportGradients) => crate::preset_files_ui::import_gradients_dialog(app),
         Some(AdjustAsk::WhiteBalance(on)) => crate::layer_picker::arm_white_balance(app, id, on),
+        Some(AdjustAsk::OutOfRange(alert)) => crate::tools::option_cells::range_alert(app, ui, &alert),
         Some(AdjustAsk::PickColor(request)) if record.pick.is_none() => {
             let (key, opened) = (request.key.clone(), request.color);
             // Properties has no parent dialog for `open_for_request`: the panel holds its picker itself.
