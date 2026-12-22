@@ -1,8 +1,8 @@
 use super::shortcuts::normalize_shortcut;
 use super::{
     AppearanceMode, Ask, BrushTipOutlineWeight, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ControlColor, ExportLocation,
-    ExportMetadata, FontPreview, GpuBackend, GuideLineStyle, Interpolation, LineStyle, LinuxDisplayServer, LogDestination, LogDetail, OtherCursor,
-    PaintingCursor, PathOptionsColor, PlaybackPerformance, PointSize, PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth,
+    ExportMetadata, FontPreview, GenerativeBackend, GpuBackend, GuideLineStyle, Interpolation, LineStyle, LinuxDisplayServer, LogDestination, LogDetail,
+    OtherCursor, PaintingCursor, PathOptionsColor, PlaybackPerformance, PointSize, PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth,
     RawResolutionUnit, RawSharpen, RawSharpenAmount, RenderingMode, RightClickPaint, TabletInput, TextEngine, TransformationValues, TypeUnit, UiDensity,
     UiFontSize, UiScale, Unit, UnitsAndRulers, Value, WhenAppClosed,
 };
@@ -147,6 +147,7 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "cursors.painting" => PaintingCursor::NAMES,
         "cursors.brushTipOutline" => BrushTipOutlineWeight::NAMES,
         "cursors.other" => OtherCursor::NAMES,
+        "integrations.generativeFillBackend" => GenerativeBackend::NAMES,
         "tools.rightClickWithPaintingTools" => RightClickPaint::NAMES,
         "tools.tabletInput" => TabletInput::NAMES,
         "tools.showTransformationValues" => TransformationValues::NAMES,

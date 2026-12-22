@@ -13,7 +13,7 @@ pub const CAF_LOCKED_OUTPUT: &str = "the layer is locked, so Content-Aware Fill 
 pub const CAF_LOCKED_GROUP: &str = "the layer's group is locked, so Content-Aware Fill cannot add a layer to it";
 
 /// Delete and Fill Selection: a selection on an unlocked pixel layer, which it fills in place.
-pub(super) fn can_caf(s: &Session) -> std::result::Result<(), String> {
+pub fn can_caf(s: &Session) -> std::result::Result<(), String> {
     pixel_layer(s)?;
     has_fill_area(s)
 }

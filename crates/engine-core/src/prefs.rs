@@ -134,6 +134,10 @@ choice!(
     /// scale, the outer edge the same for all four.
     BrushTipOutlineWeight { Thin = "thin", Normal = "normal", Bold = "bold", ExtraBold = "extraBold" } default Bold
 );
+choice!(
+    /// Which kind of locally hosted model server Edit › Generative Fill talks to.
+    GenerativeBackend { ComfyUi = "comfyui", A1111 = "a1111" } default ComfyUi
+);
 choice!(CheckerSize { None = "none", Small = "small", Medium = "medium", Large = "large" } default Medium);
 choice!(CheckerColors { Light = "light", Medium = "medium", Dark = "dark", Red = "red", Orange = "orange", Green = "green", Blue = "blue", Purple = "purple", Custom = "custom" } default Light);
 choice!(GuideLineStyle { Lines = "lines", Dashed = "dashedLines" } default Lines);
@@ -1854,6 +1858,15 @@ pub struct Integrations {
     /// before the switch turns it on ([`migrate_integrations`]). With the flag the ArtCraft
     /// Launcher's switch decides instead.
     pub connect_agents: bool,
+    /// Generative Fill: the kind of model server (ComfyUI, or AUTOMATIC1111/Forge/SD.Next).
+    pub generative_fill_backend: GenerativeBackend,
+    /// Generative Fill: where that server listens, e.g. `192.168.1.20:8188` (this machine or a
+    /// private network only). Empty = not set up: the selection menus leave the fill out; a command
+    /// without a `host` then uses this machine on the backend's usual port. The connection is plain
+    /// HTTP (unencrypted): use another machine only on a network you trust.
+    pub generative_fill_host: String,
+    /// Generative Fill: checkpoint to use. Empty = the server's first, preferring an inpainting one.
+    pub generative_fill_model: String,
 }
 
 choice!(

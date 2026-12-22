@@ -122,6 +122,11 @@ pub struct CanvasToolMenu {
     /// Opened with the Content-Aware Move tool inside the active selection (#12194).
     #[serde(default)]
     pub inside_selection: bool,
+    /// A Generative Fill server was set up when the menu opened: the selection menus then list
+    /// Generative Fill and Generative Remove ([`rows`]). Without one they are left out, so the
+    /// menus stay as measured until the integration is turned on.
+    #[serde(default)]
+    pub generative: bool,
     /// The active layer is a pixel layer other than the Background (the case measured for the Quick
     /// Selection menu without a selection, #12935).
     #[serde(default)]
@@ -755,8 +760,8 @@ macro_rules! selection_menu {
 
 /// The selection menu the selection tools without a measured table of their own (Magic Wand,
 /// Quick Selection, Content-Aware Move outside its selection) show with an active selection. Its
-/// Generative Fill row has no PhotoCraft command and is left out. Rows stay visible and follow
-/// their menu-bar twins.
+/// Generative Fill row is listed only once a server is set up ([`GENERATIVE_SELECTION_MENU`]).
+/// Rows stay visible and follow their menu-bar twins.
 pub const SELECTION_MENU: &[Row] = selection_menu![
     Some(("Distort", "edit.transform.distort")),
     Some(("Perspective", "edit.transform.perspective")),
@@ -903,6 +908,32 @@ fn patch_mode(command: &str) -> Option<&'static str> {
 /// Selection after the fills.
 pub const MEASURED_SELECTION_MENU: &[Row] = selection_menu![
     None,
+    Some(("Fill…", "edit.fill")),
+    Some(("Stroke…", "edit.stroke")),
+    Some(("Content-Aware Fill…", "edit.contentAwareFill")),
+    Some(("Delete and Fill Selection", "edit.deleteAndFillSelection")),
+];
+
+/// [`SELECTION_MENU`] once a Generative Fill server is set up (`generative_fill_cmds`, which runs a
+/// self-hosted inpainting model): Generative Fill and Generative Remove before the fills.
+pub const GENERATIVE_SELECTION_MENU: &[Row] = selection_menu![
+    Some(("Distort", "edit.transform.distort")),
+    Some(("Perspective", "edit.transform.perspective")),
+    None,
+    Some(("Generative Fill…", "edit.generativeFill")),
+    Some(("Generative Remove", "edit.generativeRemove")),
+    Some(("Delete and Fill Selection", "edit.deleteAndFillSelection")),
+    Some(("Fill…", "edit.fill")),
+    Some(("Stroke…", "edit.stroke")),
+    Some(("Content-Aware Fill…", "edit.contentAwareFill")),
+];
+
+/// [`MEASURED_SELECTION_MENU`] once a Generative Fill server is set up: Generative Fill and
+/// Generative Remove before the fills.
+pub const GENERATIVE_MEASURED_SELECTION_MENU: &[Row] = selection_menu![
+    None,
+    Some(("Generative Fill…", "edit.generativeFill")),
+    Some(("Generative Remove", "edit.generativeRemove")),
     Some(("Fill…", "edit.fill")),
     Some(("Stroke…", "edit.stroke")),
     Some(("Content-Aware Fill…", "edit.contentAwareFill")),
@@ -1511,6 +1542,20 @@ pub fn selection_rows(tool: Tool, has_selection: bool) -> &'static [Row] {
 
 /// The rows of an open menu. The crop, layer and brush-mode menus build theirs per menu: empty here.
 pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
+    let table = base_rows(menu);
+    if menu.generative {
+        if table == SELECTION_MENU {
+            return GENERATIVE_SELECTION_MENU;
+        }
+        if table == MEASURED_SELECTION_MENU {
+            return GENERATIVE_MEASURED_SELECTION_MENU;
+        }
+    }
+    table
+}
+
+/// The rows of an open menu as measured, without the Generative Fill rows [`rows`] adds.
+fn base_rows(menu: &CanvasToolMenu) -> &'static [Row] {
     match &menu.kind {
         MenuKind::Crop { .. } | MenuKind::Layers { .. } | MenuKind::BrushMode { .. } => &[],
         MenuKind::Guide => GUIDE_MENU,
@@ -2102,6 +2147,7 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
         sampler_at: None,
         color: None,
         inside_selection: false,
+        generative: photocraft_engine::generative_fill_cmds::is_configured(&app.session),
         pixel_layer: false,
         point: None,
         edit_shape: None,

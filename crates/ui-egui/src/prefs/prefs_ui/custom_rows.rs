@@ -180,6 +180,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             QUIET_MODE => quiet_mode_row(ui, draft),
             RICH_TOOLTIPS => rich_tooltips_row(ui, draft),
             APPEARANCE_MODE => self.appearance_row(ui, draft),
+            super::generative_fill::PREF_MODEL => super::generative_fill::model_pref_row(ui, draft),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
             SPRING_TIMING => spring_timing_row(ui, draft),
             GAMUT_OPACITY => gamut_warning_opacity_row(ui, draft),
@@ -224,6 +225,8 @@ impl CustomSettings<PrefPages> for PrefsCustom {
                 connect_agents_row(ui, draft, &self.agent_status);
             }
             craft::automation::ui::agents::AgentsPage::new(AGENTS_PAGE, draft, &self.agent_status).mcp_flag(self.mcp_flag).show(ui);
+            // The window builds no rows for a custom page, so the page's Generative Fill settings are drawn here.
+            generative_fill_section(ui, draft);
         }
         false
     }
@@ -328,6 +331,35 @@ fn gpu_memory_lines(app: &PhotocraftApp) -> Vec<String> {
         });
     }
     v
+}
+
+/// Preferences › Integrations › Generative Fill on the desktop's Agents page: the model server's kind, where it
+/// listens, and the model. Until a host is saved, the selection menus leave out Generative Fill and Remove.
+#[cfg(not(target_arch = "wasm32"))]
+fn generative_fill_section(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    use super::generative_fill::{PREF_BACKEND, PREF_HOST, model_pref_row};
+    ui.add_space(12.0);
+    Text::new(tl!("Generative Fill").to_string()).role(TypeRole::BodyStrong).show(ui);
+    help(
+        ui,
+        tl!(
+            "Fills a selection with an image model running on a ComfyUI or AUTOMATIC1111 server: on this machine or on a network you trust (the connection is not encrypted)."
+        ),
+    );
+    let backend: String = draft.get(PREF_BACKEND).unwrap_or_else(|| "comfyui".into());
+    if let Some(next) = choose(ui, tl!("Model Server"), "genfill-backend", backend, &choices_of(PREF_BACKEND)) {
+        draft.set(PREF_BACKEND, &next);
+    }
+    let host: String = draft.get(PREF_HOST).unwrap_or_default();
+    let mut typed = host.clone();
+    Field::new(tl!("Server Address").to_string()).id_salt("genfill-host").show(ui, |ui, _| {
+        TextField::new(tl!("Server Address"), Bind::bound(&mut typed)).id_salt("genfill-host-field").show(ui);
+    });
+    if typed != host {
+        draft.set(PREF_HOST, &typed);
+    }
+    help(ui, tl!("For example 192.168.1.20:8188. Until it is set, the selection menu does not list Generative Fill."));
+    model_pref_row(ui, draft);
 }
 
 /// A line of help text under a row.

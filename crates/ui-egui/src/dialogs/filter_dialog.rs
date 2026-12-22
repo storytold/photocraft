@@ -654,6 +654,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         list.insert(0, custom_shape_preview_row(app, crate::menus::targeted_custom_shape_path(app).as_deref()));
     }
     rows::custom_rows(app, command, &mut list);
+    crate::prefs_ui::generative_fill::dialog_rows(app, command, &mut list);
     if command == CONVERT_PROFILE && convert_profile_option_state(app).is_some() {
         for param in &mut list {
             if param.key == "dither" {
@@ -813,6 +814,7 @@ fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map
     if command == "view.proofSetup" {
         proof_setup_defaults(app, &mut map);
     }
+    crate::prefs_ui::generative_fill::dialog_defaults(app, command, &mut map);
     if command == "edit.colorSettings"
         && let Ok(Value::Object(current)) = serde_json::to_value(&app.session.color().settings)
     {
