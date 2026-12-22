@@ -1,13 +1,11 @@
 //! #28097: a group the Layers panel filter lists keeps its disclosure arrow when the filter leaves out what it holds.
 
-use craft::layers::ui::filter::FilterBy;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::Session;
 use serde_json::json;
 
-use super::tests::filter;
-use crate::layers_panel_nodes::{H, harness, layer_id};
+use crate::layers_panel_nodes::{H, harness, layer_id, row_drawn};
 
 /// Whether the row of the group `name` draws a disclosure arrow, and the open state it reports.
 fn arrow(h: &H, name: &str) -> (bool, Option<bool>) {
@@ -35,10 +33,12 @@ fn groups_listed_by_name_keep_the_arrow_without_a_matching_layer() {
     let unfiltered = groups.map(|name| arrow(&h, name));
     assert_eq!(unfiltered, [(true, Some(true)); 2], "both groups are open");
 
-    h.state_mut().ui.layer_filter = filter(FilterBy::Name, |f| f.name = "group".into());
-    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    let (request, _reply) = crate::control::ControlRequest::new("ui.set", json!({"layerFilter": {"by": "name", "name": "group"}}));
+    crate::control::handle(h.state_mut(), &ctx, &request);
+    h.run_steps(4);
     for layer in ["InHid", "InLock"] {
-        assert!(h.query_by_role_and_label(Role::TreeItem, layer).is_none(), "{layer} does not match");
+        assert!(!row_drawn(&h, layer), "{layer} does not match");
     }
     assert_eq!(groups.map(|name| arrow(&h, name)), unfiltered, "the arrows stay under the filter");
 }
