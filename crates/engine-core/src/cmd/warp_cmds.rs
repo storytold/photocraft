@@ -639,12 +639,14 @@ fn remove_split(mesh: &mut BezierMesh, s: f64, t: f64, picked: Option<usize>) ->
         if x.is_multiple_of(3) && y.is_multiple_of(3) {
             let vertical = x > 0 && x < nx - 1;
             let horizontal = y > 0 && y < ny - 1;
-            // An edge anchor names the one line it ends. So does a crossing of a lone line with
-            // three even columns or rows: the lone line. Other crossings take the fallback below.
-            if vertical && (!horizontal || mesh.us.len() == 3 && is_default_thirds(&mesh.vs)) {
+            // A crossing names both of its lines, wherever they lie from the grid's centre (#27818).
+            if vertical && horizontal {
+                return mesh.remove_split_u(x / 3) && mesh.remove_split_v(y / 3);
+            }
+            if vertical {
                 return mesh.remove_split_u(x / 3);
             }
-            if horizontal && (!vertical || mesh.vs.len() == 3 && is_default_thirds(&mesh.us)) {
+            if horizontal {
                 return mesh.remove_split_v(y / 3);
             }
         }
@@ -660,11 +662,6 @@ fn remove_split(mesh: &mut BezierMesh, s: f64, t: f64, picked: Option<usize>) ->
         (Some(i), None) => mesh.remove_split_u(i),
         _ => false,
     }
-}
-
-fn is_default_thirds(knots: &[f64]) -> bool {
-    const THIRDS: [f64; 4] = [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0];
-    knots.len() == THIRDS.len() && knots.iter().zip(THIRDS).all(|(a, b)| (a - b).abs() < 1e-9)
 }
 
 fn param_rect(p: &Value) -> [f64; 4] {
