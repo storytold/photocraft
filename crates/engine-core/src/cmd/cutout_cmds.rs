@@ -20,21 +20,19 @@ const CMD: &str = "layer.removeBackground";
 /// edges and hair get partial coverage instead of a hard cut.
 const REFINE: RefineParams = RefineParams { radius: 2.0, smart_radius: true, smooth: 10.0, feather: 0.5, contrast: 10.0, shift_edge: 0.0 };
 
-/// Remove Background needs an unlocked pixel or smart object layer.
-fn check(doc: &Document, l: &Layer) -> std::result::Result<(), String> {
+/// Remove Background needs a pixel or smart object layer. Locks don't matter, not even Lock all on the
+/// layer or its group: it only adds a mask, and the reference application does so too and keeps the locks
+/// (#23448).
+fn check(l: &Layer) -> std::result::Result<(), String> {
     if !matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)) {
         return Err(format!("the layer is {} {} layer, not a pixel or smart object layer", l.content.article(), l.content.kind_name()));
-    }
-    let locks = doc.effective_locks(l.id);
-    if locks.all || (matches!(l.content, LayerContent::Raster(_)) && locks.pixels) {
-        return Err(format!("Could not complete your request because the layer \"{}\" is locked", l.name));
     }
     Ok(())
 }
 
 fn enabled(s: &Session) -> std::result::Result<(), String> {
-    let d = s.active().ok_or("no document open")?;
-    check(&d.doc, crate::active_layer_of(s)?)
+    s.active().ok_or("no document open")?;
+    check(crate::active_layer_of(s)?)
 }
 
 /// Where the subject is looked for: the layer's own pixels within the canvas. A photo that
@@ -119,7 +117,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let (sample_all, refine, canvas, area) = {
         let d = s.active_mut().ok_or(EngineError::NoDocument)?;
         let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        check(&d.doc, layer).map_err(EngineError::Other)?;
+        check(layer).map_err(EngineError::Other)?;
         if matches!(&layer.content, LayerContent::Smart(sm) if sm.cache.is_none()) {
             let mut refreshed = layer.clone();
             let doc = std::sync::Arc::make_mut(d.doc_mut());
@@ -368,11 +366,6 @@ mod tests {
 
         let (mut s, _) = disc(8);
         s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 20], "fill": "#ff0000"})).unwrap();
-        assert!(!s.is_enabled(CMD));
-        assert!(s.execute(CMD, json!({})).is_err());
-
-        let (mut s, _) = disc(8);
-        s.execute("layer.setProps", json!({"locks": {"pixels": true}})).unwrap();
         assert!(!s.is_enabled(CMD));
         assert!(s.execute(CMD, json!({})).is_err());
 

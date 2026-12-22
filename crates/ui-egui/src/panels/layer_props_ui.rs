@@ -824,14 +824,22 @@ pub fn quick_actions(content: &LayerContent) -> &'static [(&'static str, &'stati
 }
 
 /// The Quick Actions shown right now: the kind's list, limited to commands that exist and are
-/// enabled (Convert to Paragraph Text only for point type, and vice versa).
+/// enabled (Convert to Paragraph Text only for point type, and vice versa). Remove Background is not
+/// offered here on a layer with Lock all of its own, though the task bar and the command still run it, as in
+/// the reference application; a lock on its pixels alone or on its group keeps it (#23448).
 pub fn visible_quick_actions(app: &PhotocraftApp, content: &LayerContent) -> Vec<(&'static str, &'static str)> {
     // Round Corners is enabled by any selected path shape, but it is offered only for a displayed shape that is a path.
     let live_shape = matches!(content, LayerContent::Shape(sh) if sh.live.is_some());
+    let locked = app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(|l| l.locks.all);
     quick_actions(content)
         .iter()
         .copied()
-        .filter(|(_, id)| !(live_shape && *id == "shape.roundCorners") && crate::menus::is_live(id) && crate::menus::is_enabled(app, id))
+        .filter(|(_, id)| {
+            !(live_shape && *id == "shape.roundCorners")
+                && !(locked && *id == "layer.removeBackground")
+                && crate::menus::is_live(id)
+                && crate::menus::is_enabled(app, id)
+        })
         .collect()
 }
 
@@ -897,6 +905,27 @@ mod tests {
         app.run("layer.select", json!({"layer": ty})).unwrap();
         let shown: Vec<&str> = visible_quick_actions(&app, &layer_of(&app, ty).content).iter().map(|(l, _)| *l).collect();
         assert_eq!(shown, ["Convert to Shape", "Convert to Paragraph Text", "Create Warped Text", "Rasterize Type"], "point type has no Convert to Point Text");
+    }
+
+    /// The panel's Remove Background goes away with the layer's own Lock all only (#23448): not with a lock on its
+    /// pixels, nor with Lock all on its group.
+    #[test]
+    fn remove_background_is_not_offered_under_the_layers_own_lock_all() {
+        let (s, layers) = kinds();
+        let mut app = PhotocraftApp::new(s, crate::Services::default());
+        let pixel = layers.iter().find(|(k, _)| *k == "pixel").unwrap().1;
+        let offered = |app: &PhotocraftApp| visible_quick_actions(app, &layer_of(app, pixel).content).iter().any(|(_, id)| *id == "layer.removeBackground");
+        app.run("layer.select", json!({"layer": pixel})).unwrap();
+        for (locks, expected) in [(json!({"pixels": true}), true), (json!({"all": true}), false), (json!({"all": false, "pixels": false}), true)] {
+            app.run("layer.setProps", json!({"layer": pixel, "locks": locks})).unwrap();
+            assert_eq!(offered(&app), expected, "{locks}");
+        }
+        app.run("layer.new.groupFromLayers", json!({})).unwrap();
+        let group = app.session.active().unwrap().active_layer.unwrap().0;
+        assert_ne!(group, pixel);
+        app.run("layer.setProps", json!({"layer": group, "locks": {"all": true}})).unwrap();
+        app.run("layer.select", json!({"layer": pixel})).unwrap();
+        assert!(offered(&app), "Lock all on the group");
     }
 
     /// Round Corners (#9820) is a Quick Action of a shape layer drawn as a path, and opens its Radius dialog; a live
