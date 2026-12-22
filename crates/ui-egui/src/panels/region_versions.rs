@@ -270,6 +270,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 // An open transform box has its own hint, which follows its drag (#25382), and the tool's hint returns
                 // on cancel, even if the pointer and document revision have not changed (#25469).
                 super::info::open_transform_hint(app),
+                // The colour cells empty at an Eyedropper press and fill at its release, without a move (#27175).
+                super::info::eyedropper_samples(app),
             );
             // A drag that carries a colour sampler moves its row without a document edit.
             let samplers: Vec<_> = crate::analysis::canvas::live_samplers(app).iter().flatten().map(|v| v.to_bits()).collect();

@@ -814,6 +814,9 @@ fn with_rig<R>(
         ..
     } = tools;
     let outline_open = selection.outline_open() || outline_fill.outline_open();
+    // A press that ended without reaching the Eyedropper leaves its ring; drop it in the first pass after the press,
+    // under any selected tool, so no later gesture of another tool inherits it (#27175).
+    eyedropper.forget_ended(ctx);
     let result = {
         let scope = ToolScope::new(app, ctx.clone());
         let mut boxed: Option<FamilyTool<'_>> = None;

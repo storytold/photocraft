@@ -263,6 +263,11 @@ fn classic_gradient_measure(app: &PhotocraftApp, from: [f64; 2], to: [f64; 2]) -
     InfoMeasure::move_drag([number(dx, 0), number(dy, 0)], format!("{}°", number(angle, 1)), number(dx.hypot(dy), 2))
 }
 
+/// Whether the selected Eyedropper holds a press that samples. Its temporary use with Alt was not measured.
+pub(crate) fn eyedropper_samples(app: &PhotocraftApp) -> bool {
+    app.ui.tool == crate::state::Tool::Eyedropper && app.canvas_tools.eyedropper.sampling_on(app.ctx()).is_some()
+}
+
 /// What the Info panel shows now: the colour under the pointer (RGB and CMYK, or one K row in Quick Mask), its
 /// position, the selection's or pending crop frame's size (with the Ruler tool, a drawn ruler's point and size), the
 /// document size and the Color Sampler `samplers`. A guide being dragged (#5728) shows its position on its own axis
@@ -289,14 +294,16 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
         Some(GradientReadout::Live { start }) => Some(*start),
         None => hover_pixel(app),
     };
-    let rgba = pointer.and_then(|p| pointer_sample(app, p));
+    // While the Eyedropper samples, the colour cells are empty and X and Y still follow the pointer (#27175).
+    let sampled = pointer.filter(|_| !eyedropper_samples(app));
+    let rgba = sampled.and_then(|p| pointer_sample(app, p));
     // Indexed Color: an Idx row under R / G / B, blank off the canvas like them (#17538).
     let indexed = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed && st.doc.color_table.is_some());
-    let index = indexed.then(|| pointer.and_then(|p| pointer_index(app, p)));
+    let index = indexed.then(|| sampled.and_then(|p| pointer_index(app, p)));
     let color = if in_quick_mask {
         // First readout: the Quick Mask channel as K. Second readout (CMYK) stays the composite under the
         // pointer, as today (*not measured* for Quick Mask).
-        match pointer.and_then(|p| quick_mask_k(app, p)) {
+        match sampled.and_then(|p| quick_mask_k(app, p)) {
             Some(k) => {
                 let cmyk = match rgba {
                     Some(c) => pointer_cmyk(app, pointer, c, cmyk_space.as_ref(), working_cmyk),
@@ -990,17 +997,19 @@ mod tests {
         let pos = r.position.expect("hovered position");
         assert!(pos[0].as_str().starts_with("20") && pos[1].as_str().starts_with("30"), "got {pos:?}");
 
-        // Dragging the Eyedropper into the blue half keeps updating the Info readout.
+        // Dragging the Eyedropper into the blue half moves the position and leaves the colour cells empty (#27175).
         app.ui.tool = Tool::Eyedropper;
         step(&mut app, vec![Event::PointerButton { pos: pos2(20.5, 30.5), button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
         step(&mut app, vec![Event::PointerMoved(pos2(75.5, 40.5))]);
         let r = readings(&mut app, &[]);
-        assert_eq!(r.color.map(|c| c.rgb), Some([0, 0, 255]), "dragged blue pixel");
+        assert_eq!(r.color, None, "no colour while the button is held");
         let pos = r.position.expect("dragged position");
         assert!(pos[0].as_str().starts_with("75") && pos[1].as_str().starts_with("40"), "got {pos:?}");
 
-        // Releasing and leaving the canvas clears the readings.
+        // Releasing brings the colour back, and leaving the canvas clears the readings.
         step(&mut app, vec![Event::PointerButton { pos: pos2(75.5, 40.5), button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+        step(&mut app, Vec::new());
+        assert_eq!(readings(&mut app, &[]).color.map(|c| c.rgb), Some([0, 0, 255]), "released on a blue pixel");
         step(&mut app, vec![Event::PointerGone]);
         let r = readings(&mut app, &[]);
         assert_eq!(r.color, None, "cleared after leaving canvas");
@@ -1031,3 +1040,7 @@ mod info_quick_mask_tests;
 #[cfg(test)]
 #[path = "../info_indexed_idx_tests.rs"]
 mod info_indexed_idx_tests;
+
+#[cfg(test)]
+#[path = "../info_eyedropper_drag_readout_tests.rs"]
+mod info_eyedropper_drag_readout_tests;
