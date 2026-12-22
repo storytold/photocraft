@@ -367,7 +367,7 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     } else {
         String::new()
     };
-    format!("{} @ {}% ({layer}{mode}{mark}{preview}){saving}", titled_name(app, st), fmt_zoom(zoom))
+    format!("{} @ {}% ({layer}{mode}{mark}{preview}){saving}", titled_name(app, st), fmt_zoom(crate::i18n::framework_i18n(), zoom))
 }
 
 /// Whether the tab marks `st`'s profile as other than the working space: a tagged 8- or 16-bit RGB document whose
@@ -513,3 +513,7 @@ mod tab_title_multichannel_tests;
 #[cfg(test)]
 #[path = "tab_unsaved_mark_spacing_tests.rs"]
 mod tab_unsaved_mark_spacing_tests;
+
+#[cfg(test)]
+#[path = "document_tab_zoom_separator_tests.rs"]
+mod document_tab_zoom_separator_tests;
