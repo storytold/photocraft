@@ -240,6 +240,7 @@ pub(crate) mod params {
         ParamFamily { check: Some(crate::crop_presets::check), ..ParamFamily::new(crate::crop_presets::owns, crate::crop_presets::run) },
         crate::actions::dialogs::NEW_SET_FAMILY,
         crate::actions::dialogs::INSERT_STOP_FAMILY,
+        crate::actions::dialogs::SET_OPTIONS_FAMILY,
         crate::actions::playback::FAMILY,
         crate::actions::menu_item::FAMILY,
         crate::smart_svg_ui::family(),
@@ -412,6 +413,15 @@ pub(crate) mod params {
     fn answer_held(app: &mut PhotocraftApp) {
         for id in hosted(app) {
             let Some(result) = dialog_mut(app, id).and_then(HostedParamDialog::take_ok) else { continue };
+            // The Enter that commits a Scale past its range belongs to the range alert, not to OK (#14995).
+            if result.key == crate::filter_dialog::SCALE_EFFECTS
+                && let Some(dialog) = dialog_mut(app, id)
+                && let Some(alert) = dialog.take_range_alert()
+            {
+                dialog.withdraw_ok();
+                let _ = alerts::show(app, alert);
+                continue;
+            }
             let answer = check_frame_document(app, &result.key).and_then(|()| {
                 if crate::actions::is_editor(app, id) {
                     // An editor of Record Again or of a paused menu step: its answer is judged as the step requires, with the
@@ -649,6 +659,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::jobs_ui::answer,
     crate::gpu_status::answer,
     crate::actions::library::answer,
+    crate::actions::dialogs::answer_delete_sets,
     crate::workspace_ui::answer_reset_par,
 ];
 
@@ -737,6 +748,8 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::filter_dialog::reconcile_artboard_preset(app);
     // Edit › Fade's Opacity typed past its range (#13811).
     fade_opacity::show_alert(app, ctx);
+    // Match Color's Luminance, Color Intensity and Fade typed past their range (#25778).
+    match_color_amounts::show_alert(app, ctx);
 }
 
 /// One pass of the dialogs: the guide edit follows its dialog, the palette shows, the filter preview and the Preferences window are fed, the
@@ -1122,6 +1135,9 @@ pub mod liquify_ui;
 pub mod live_shape_prompt;
 pub(crate) mod manage_missing_fonts;
 pub mod mask_trash_prompt;
+pub(crate) mod match_color_amounts;
+#[cfg(test)]
+mod match_color_range_alert_tests;
 pub(crate) mod match_font_ui;
 pub mod merge_channels_ui;
 pub(crate) mod mode_change_vibrance;

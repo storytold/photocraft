@@ -669,6 +669,70 @@ pub(crate) fn brightness_contrast_enabled_with(s: &Session, p: &Value) -> Option
     }
 }
 
+/// Image > Adjustments > Color Balance's id.
+pub(crate) const COLOR_BALANCE_ID: &str = "image.adjustments.colorBalance";
+/// Color Balance's refusal for an unavailable document or target.
+pub(crate) const COLOR_BALANCE_UNAVAILABLE: &str = "The command \"Color Balance\" is not currently available.";
+/// Color Balance's refusal for an empty pixel layer.
+pub const COLOR_BALANCE_EMPTY: &str = "Could not complete the Color Balance command because the active layer is empty.";
+
+pub(crate) fn color_balance_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, COLOR_BALANCE_ID, Value::Null);
+    color_balance_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Judge the target and layer this call will edit, not just the Channels panel's target.
+/// Alpha/Quick Mask and filter masks keep their existing checks: their behavior in Grayscale
+/// was not measured. Hidden parent groups and hidden layers in unmeasured modes are unchanged.
+pub(crate) fn color_balance_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    use photocraft_color::ColorMode;
+    match crate::channel_cmds::target_of(p) {
+        Target::Mask => Some(Err(COLOR_BALANCE_UNAVAILABLE.into())),
+        Target::FilterMask => None,
+        Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
+        Target::Pixels => {
+            let d = s.active()?;
+            if matches!(d.doc.mode, ColorMode::Grayscale | ColorMode::Bitmap | ColorMode::Multichannel) {
+                return Some(Err(COLOR_BALANCE_UNAVAILABLE.into()));
+            }
+            let layer = crate::commands::layer_param(s, p).ok();
+            let target = layer.and_then(|id| d.doc.layer(id));
+            if p.get("layer").is_some_and(|value| !value.is_null()) && target.is_none() {
+                // Let dispatch report the invalid explicit target instead of judging the active layer.
+                return Some(Ok(()));
+            }
+            let measured = matches!(d.doc.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab | ColorMode::Indexed);
+            let hidden = measured && target.is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_)));
+            Some(if hidden { Err(COLOR_BALANCE_UNAVAILABLE.into()) } else { adjustable_layer_ok(s, layer) })
+        }
+    }
+}
+
+/// Refuse before any edit/history publication; emptiness concerns the whole layer, not just
+/// the current selection, whose empty-region behavior was not measured.
+pub(crate) fn color_balance_refusal(s: &Session, p: &Value) -> Result<()> {
+    color_balance_refusal_on_landing(s, p, None)
+}
+
+pub(crate) fn color_balance_refusal_on_landing(s: &Session, p: &Value, landed: Option<&Surface>) -> Result<()> {
+    if let Some(Err(why)) = color_balance_enabled_with(s, p) {
+        return Err(EngineError::Disabled(COLOR_BALANCE_ID.into(), why));
+    }
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let layer = d.doc.layer(id).ok_or_else(|| EngineError::UnknownLayer { id, known: crate::commands::layer_listing(&d.doc) })?;
+    if let LayerContent::Raster(surface) = &layer.content
+        && !has_visible_pixels(landed.unwrap_or(surface), d.doc.bounds())?
+    {
+        return Err(EngineError::Other(COLOR_BALANCE_EMPTY.into()));
+    }
+    Ok(())
+}
+
 /// Image › Adjustments › Channel Mixer's id.
 pub(crate) const CHANNEL_MIXER_ID: &str = "image.adjustments.channelMixer";
 /// The reference application's alert for Channel Mixer on a document or target it refuses.
