@@ -438,7 +438,10 @@ presets and preferences still load. Automatic Recent configurations are separate
 On desktop, Help › Check for Updates (`ui.menu.invoke` with `help.checkForUpdates`) starts a
 background check; `ui.inspect` `updates` is `{supported, currentVersion, status}`, where `status`
 is the update window's message (`null` while idle). No document is required and the check adds
-no history or journal entries. Headless and web sessions without a release transport report
+no history or journal entries. Its reply is that of `updates.status`, which reads the check and takes no
+parameters: `{supported, currentVersion, result}`. `result.status` is `idle`, `checking`, `upToDate`,
+`available` (with `release`: `{version, url}`) or `failed` (with `message`). It answers while a dialog
+is open, so a client can poll it. Headless and web sessions without a release transport report
 `supported: false`.
 
 Set `general.automaticallyCheckUpdates` with `prefs.set` to enable or disable the next
