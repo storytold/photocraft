@@ -174,6 +174,16 @@ fn a_paper_chosen_in_properties_becomes_the_layout_paper() {
     assert_eq!(printed["paper"], json!([w, h]), "the print lays out the driver's paper");
 }
 
+/// A driver paper of a saved preset's size, up to the driver's rounding, shows as that preset.
+#[test]
+fn a_driver_paper_of_a_saved_presets_size_shows_as_the_preset() {
+    let (mut app, id) = opened();
+    app.run("file.print.paperPresets.save", json!({"name": "Photo 10 x 15", "width": 283.5, "height": 425.25})).unwrap();
+    choose(&mut app, paper_settings(300, Some((1000, 1500))));
+    turn(&mut app);
+    assert_eq!(paper_rows(&mut app, id), ("preset:Photo 10 x 15".to_string(), 283.5, 425.25));
+}
+
 /// A standard paper the driver names by its `DMPAPER_` code alone shows as that named paper.
 #[test]
 fn a_standard_driver_paper_shows_by_its_name() {

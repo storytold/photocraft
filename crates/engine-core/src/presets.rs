@@ -812,8 +812,7 @@ pub(crate) fn call(s: &mut Session, id: &str, p: Value) -> Result<Value> {
 fn rename_duplicate_gradients(st: &mut PresetState, saved_current: &gradients::GradientPreset) {
     // Reserve all original names so a duplicate cannot steal a later preset's name.
     // Lookup is case-sensitive: Foo and FOO are already independently addressable.
-    let mut reserved: std::collections::HashSet<String> =
-        st.gradients.iter().flat_map(|group| group.items.iter().map(|item| item.name.clone())).collect();
+    let mut reserved: std::collections::HashSet<String> = st.gradients.iter().flat_map(|group| group.items.iter().map(|item| item.name.clone())).collect();
     let mut seen = std::collections::HashSet::new();
     let mut next = std::collections::HashMap::<String, usize>::new();
     for group in &mut st.gradients {

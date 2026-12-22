@@ -47,11 +47,10 @@ fn checked_name(name: &str) -> std::result::Result<String, String> {
     if name.is_empty() || name.chars().count() > crate::brush_preset_cmds::MAX_NAME {
         return Err("Preset names must contain 1–255 characters after trimming".into());
     }
-    // A name of only invisible characters folds to nothing: the Paper menu would show a blank entry, and every such
-    // name would be the same preset. The folding keeps the Hangul fillers (`ㅤ` folds to U+1160) and the blank Braille
-    // pattern, which draw as blanks too.
-    let blank = |c: char| c.is_whitespace() || matches!(c, '\u{115F}' | '\u{1160}' | '\u{2800}');
-    if craft_i18n::Folder::new("und").keep_accents().key(name).chars().all(blank) {
+    // A name of only invisible characters would show as a blank entry in the Paper menu. The folding drops some of
+    // them but keeps others (the Khmer inherent vowels, the Hangul fillers), so a name needs a character that is
+    // neither white space, default-ignorable nor the blank Braille pattern.
+    if craft_i18n::Folder::new("und").keep_accents().key(name).chars().all(|c| c.is_whitespace() || draws_blank(c)) {
         return Err("Preset names must contain a visible character".into());
     }
     // A built-in paper (its key, an alias or the label the Paper menu shows) and the dialog's Custom entry keep their
@@ -61,6 +60,15 @@ fn checked_name(name: &str) -> std::result::Result<String, String> {
         return Err(format!("`{name}` is the name of a built-in paper"));
     }
     Ok(name.into())
+}
+
+/// Unicode's Default_Ignorable_Code_Point characters (DerivedCoreProperties.txt, Unicode 16), which draw nothing,
+/// and the blank Braille pattern U+2800, which draws as a space.
+fn draws_blank(c: char) -> bool {
+    matches!(c as u32,
+        0x00AD | 0x034F | 0x061C | 0x115F..=0x1160 | 0x17B4..=0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F
+        | 0x202A..=0x202E | 0x2060..=0x206F | 0x2800 | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFF8
+        | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
 }
 
 fn checked_side(key: &str, v: f64) -> std::result::Result<f64, String> {
@@ -288,6 +296,9 @@ mod tests {
         assert!(save(&mut s, json!({"name": "\u{200D}\u{200B}", "width": 300, "height": 400})).is_err(), "only invisible characters");
         assert!(save(&mut s, json!({"name": "\u{200D} \u{200B}", "width": 300, "height": 400})).is_err(), "only invisible characters and a space");
         assert!(save(&mut s, json!({"name": "\u{3164}\u{2800}", "width": 300, "height": 400})).is_err(), "only characters that draw as blanks");
+        assert!(save(&mut s, json!({"name": "\u{17B4}\u{17B5}", "width": 300, "height": 400})).is_err(), "only default-ignorable characters");
+        save(&mut s, json!({"name": "\u{17B4}Card", "width": 300, "height": 400})).expect("a name with visible text is free");
+        s.execute("file.print.paperPresets.delete", json!({"name": "\u{17B4}Card"})).unwrap();
         assert!(save(&mut s, json!({"name": "4 × 6 İn", "width": 300, "height": 400})).is_err(), "a menu label that reads alike");
         assert!(save(&mut s, json!({"name": "x", "width": 36, "height": 400})).is_err(), "smaller than file.print prints");
         assert!(save(&mut s, json!({"name": "x", "width": 300, "height": 20_000})).is_err());

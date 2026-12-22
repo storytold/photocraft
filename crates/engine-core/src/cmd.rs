@@ -131,6 +131,7 @@ pub mod multichannel_cmds;
 #[cfg(test)]
 mod new_document_history_name_tests;
 mod ops;
+pub mod paper_preset_cmds;
 mod params;
 pub mod pattern_cmds;
 pub mod pattern_fill_cmds;
@@ -144,7 +145,6 @@ mod perspective_crop_vector_layers_tests;
 pub mod photo_cmds;
 pub mod plugin_cmds;
 pub mod preset_import_cmds;
-pub mod paper_preset_cmds;
 pub mod print_cmds;
 #[cfg(test)]
 mod remove_background_mask_target_tests;

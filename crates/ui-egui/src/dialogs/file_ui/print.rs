@@ -393,13 +393,14 @@ pub(super) fn driver_properties(
             })
         })
     });
+    let presets = app.session.presets().paper_presets.clone();
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
     match outcome {
         Some(Ok(Some((chosen, paper)))) => {
             dialog.fields_mut().set("printerSettings", FieldValue::Text(chosen.dev_mode().to_hex()));
             // The paper chosen in the driver becomes the layout's, as `file.print` refuses a layout on another paper (#23929).
             if let Some(paper) = paper {
-                set_paper(dialog.fields_mut(), paper);
+                set_paper(dialog.fields_mut(), paper, &presets);
             }
             if let Some(owner) = owner {
                 dialog.fields_mut().set("printer", FieldValue::Text(owner));
@@ -426,16 +427,18 @@ fn driver_paper(printer: &str, settings: &craft_print::rgb::DevMode) -> Option<(
     })
 }
 
-/// Sets the dialog's paper rows to `paper` (portrait points): the named paper of that size, or Custom at the exact
-/// size. A driver rounds its size to a tenth of a millimetre, so a named paper matches within 0.3 pt; a nearby other
+/// Sets the dialog's paper rows to `paper` (portrait points): the named paper of that size, else the saved preset of
+/// that size, or Custom at the exact size. A driver rounds its size to a tenth of a millimetre, so a named paper matches within 0.3 pt; a nearby other
 /// paper (10 × 15 cm beside 4 × 6 in, up to 6.8 pt apart) stays Custom at the driver's size.
-fn set_paper(fields: &mut DialogFields, (w, h): (f64, f64)) {
+fn set_paper(fields: &mut DialogFields, (w, h): (f64, f64), presets: &[PaperPreset]) {
     let near = |a: f64, b: f64| (a - b).abs() <= 0.3;
     let named = photocraft_engine::print_cmds::PAPERS.iter().find(|p| near(p.1, w) && near(p.2, h));
+    let preset = presets.iter().find(|p| near(p.width, w) && near(p.height, h));
     let round = |v: f64| (v * 100.0).round() / 100.0;
-    let (name, w, h) = match named {
-        Some(p) => (p.0.to_string(), p.1, p.2),
-        None => ("custom".to_string(), round(w), round(h)),
+    let (name, w, h) = match (named, preset) {
+        (Some(p), _) => (p.0.to_string(), p.1, p.2),
+        (None, Some(p)) => (preset_key(p), p.width, p.height),
+        (None, None) => ("custom".to_string(), round(w), round(h)),
     };
     fields.set("paper", FieldValue::Text(name));
     fields.set("paperWidth", FieldValue::Number(w));
@@ -479,14 +482,13 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>, cmyk: bool, 
     let mut papers: Vec<(String, craft::ui::runtime::env::Label)> =
         photocraft_engine::print_cmds::PAPERS.iter().map(|p| (p.0.to_string(), print_paper_label(p.0).into())).collect();
     // The saved paper presets follow the built-in papers, and Custom ends the menu, each group set off by a line.
-    let built_in = papers.len();
+    let presets_at = papers.len();
     papers.extend(presets.iter().map(|p| (preset_key(p), Label::from(p.name.clone()))));
     let custom_at = papers.len();
     papers.push(("custom".into(), tl!("Custom").into()));
-    let mut paper =
-        Param::new("paper", tl!("Paper"), ParamKind::choice(papers, Some("letter".into()))).separated_at(custom_at).on_change(choose_preset_size);
+    let mut paper = Param::new("paper", tl!("Paper"), ParamKind::choice(papers, Some("letter".into()))).separated_at(custom_at).on_change(choose_preset_size);
     if !presets.is_empty() {
-        paper = paper.separated_at(built_in);
+        paper = paper.separated_at(presets_at);
     }
 
     // The rows are shown in the section's Units menu; stored values keep their units (paper in points, position in
@@ -538,9 +540,7 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>, cmyk: bool, 
                 Param::new(PRESET_NAME, tl!("Preset Name"), ParamKind::text(""))
                     .hint(tl!("(name to save this paper size as)"))
                     .visible_when("paper", FieldValue::Text("custom".into())),
-                Param::read_only_text(SAVE_ROW, "", "")
-                    .action(SAVE_PRESET, tl!("Save Paper Preset"))
-                    .visible_when("paper", FieldValue::Text("custom".into())),
+                Param::read_only_text(SAVE_ROW, "", "").action(SAVE_PRESET, tl!("Save Paper Preset")).visible_when("paper", FieldValue::Text("custom".into())),
             ],
         )
         .in_printer_setup(),
