@@ -2,9 +2,11 @@
 //! selected. With another tool it changes neither that tool's brush nor the Mixer Brush, as measured on the
 //! reference application.
 
+use craft::automation::actions::ActionStep;
 use egui::{Event, Key, Modifiers, vec2};
 use egui_kittest::Harness;
 use photocraft_engine::BrushSettings;
+use photocraft_engine::actions_cmds::{Action, ActionsExt};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -91,4 +93,29 @@ fn a_switch_right_after_picking_the_mixer_brush_changes_that_brush() {
     assert_eq!(brush(&h).mixer.load_after_stroke, !mixer.mixer.load_after_stroke);
     pick(&mut h, Tool::Eraser);
     assert_eq!(brush(&h), eraser);
+}
+
+/// Action steps run on the engine past the shell's command path, so they need the same check.
+#[test]
+fn a_played_action_step_needs_the_mixer_brush_too() {
+    let mut h = harness();
+    pick(&mut h, Tool::MixerBrush);
+    let mixer = brush(&h);
+    pick(&mut h, Tool::Eraser);
+    let eraser = brush(&h);
+    for (id, ..) in KEYS {
+        h.state_mut().session.actions_mut().list.push(Action::new(id, vec![ActionStep::new(id, json!({}))])).unwrap();
+        let played = h.state_mut().run("actions.play", json!({"action": id})).unwrap();
+        assert!(played["failed"].is_object(), "{id} with the Eraser: {played}");
+        assert_eq!(brush(&h), eraser, "{id} leaves the Eraser's brush");
+    }
+    pick(&mut h, Tool::MixerBrush);
+    assert_eq!(switches(&brush(&h)), switches(&mixer));
+    for (i, (id, ..)) in KEYS.into_iter().enumerate() {
+        let mut want = switches(&brush(&h));
+        want[i] = !want[i];
+        let played = h.state_mut().run("actions.play", json!({"action": id})).unwrap();
+        assert!(played.get("failed").is_none(), "{id} with the Mixer Brush: {played}");
+        assert_eq!(switches(&brush(&h)), want, "{id}");
+    }
 }

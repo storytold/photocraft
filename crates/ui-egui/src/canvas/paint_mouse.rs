@@ -293,7 +293,7 @@ pub(crate) fn run_mixer_toggle(app: &mut PhotocraftApp, id: &str, params: serde_
     if app.ui.tool != Tool::MixerBrush {
         return Err(photocraft_engine::EngineError::Other(tl!("Select the Mixer Brush to change its settings.").into()));
     }
-    // An action or script can pick the tool and run the switch before the next frame loads the tool's brush.
+    // An action or automation can pick the tool and run the switch before the next frame loads the tool's brush.
     sync_tool_brush(app);
     crate::jobs_ui::run_typed(app, id, params)
 }
