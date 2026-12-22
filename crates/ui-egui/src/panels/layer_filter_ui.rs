@@ -143,12 +143,20 @@ pub fn set(app: &mut PhotocraftApp, filter: LayerFilter, off: bool) -> Result<()
 }
 
 /// The active document's layers the panel lists while its filter is on, which Select › All Layers takes (#27747);
-/// `None` while it lists every layer.
+/// `None` while it lists every layer. Only layers that have a row count: what a frame holds has none.
 pub(crate) fn listed_layers(app: &PhotocraftApp) -> Option<HashSet<LayerId>> {
     let filter = listing(&app.ui);
     let st = app.session.active().filter(|_| filter.active())?;
     let tree = super::layers_tree::PhotoLayers::new(app, st, filter, false, None);
-    Some(st.doc.walk().into_iter().map(|(_, _, l)| l.id).filter(|id| tree.listed(id, filter)).collect())
+    let mut listed = HashSet::new();
+    let mut rows = tree.children(None);
+    while let Some(id) = rows.pop() {
+        rows.extend(tree.children(Some(&id)));
+        if tree.listed(&id, filter) {
+            listed.insert(id);
+        }
+    }
+    Some(listed)
 }
 
 /// Whether [`apply`]ing `filter` keeps the active layer active: a filter that hides it hands the

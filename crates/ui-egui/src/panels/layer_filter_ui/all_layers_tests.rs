@@ -111,3 +111,32 @@ fn an_action_step_follows_the_filter_it_is_played_under() {
     assert!(played.get("failed").is_none(), "{played}");
     assert_eq!(selected(&h), PIXEL);
 }
+
+/// Each document has its own filter, so a step after one that activates another document follows that document's.
+#[test]
+fn a_step_after_a_document_switch_follows_the_new_documents_filter() {
+    let mut h = fixture();
+    h.state_mut().run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    h.run_steps(4);
+    filter(&mut h, json!({"by": "name", "name": "zzzz"}));
+    let steps = vec![ActionStep::new("document.activate", json!({"document": 0})), ActionStep::new("select.allLayers", json!({}))];
+    h.state_mut().session.actions_mut().list.push(Action::new("Switch", steps)).unwrap();
+    let played = h.state_mut().run("actions.play", json!({"action": "Switch"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(selected(&h), EVERY, "the first document has no filter");
+}
+
+/// What a frame holds has no row in the panel, so the filter doesn't list it, whatever kind it is.
+#[test]
+fn a_frames_content_is_not_listed() {
+    let mut h = fixture();
+    let top = h.state().session.active().unwrap().active_layer.unwrap();
+    let frame = h.state_mut().run("layer.new.frame", json!({"x": 4, "y": 4, "width": 16, "height": 16, "layer": top.0})).unwrap();
+    let doc = &h.state().session.active().unwrap().doc;
+    let held = doc.layer(photocraft_doc::LayerId(frame["layer"].as_u64().unwrap())).unwrap().children().unwrap_or_default();
+    assert!(held.iter().any(|l| l.name == "Top"), "the frame holds the pixel layer: {frame}");
+    filter(&mut h, json!({"by": "kind", "kinds": ["pixel"]}));
+    h.state_mut().run("select.allLayers", json!({})).unwrap();
+    assert!(!selected(&h).contains(&"Top".to_string()), "{:?}", selected(&h));
+    assert!(selected(&h).contains(&"Bottom".to_string()));
+}

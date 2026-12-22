@@ -294,6 +294,8 @@ impl PhotocraftApp {
         // All Layers takes the layers the Layers panel lists, however it runs (#27747).
         let all_layers = id == "select.allLayers";
         if all_layers {
+            // An action step before this one may have made another document active without a sync in between.
+            crate::layer_filter_ui::per_document::follow_document(self);
             self.session.listed_layers = crate::layer_filter_ui::listed_layers(self);
         }
         self.run_depth += 1;
