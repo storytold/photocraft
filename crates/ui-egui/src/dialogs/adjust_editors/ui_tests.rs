@@ -326,7 +326,7 @@ fn every_adjustment_layer_converts_and_composites_in_every_document_setting() {
 }
 
 /// Issue #12 / #15940: every adjustment kind opens in the Properties panel on an `rgb@8` document.
-/// The 11 `SLIDER_KINDS` and `gradientMap` (Reverse) take a real pointer gesture, checked for a layer
+/// The 12 `SLIDER_KINDS` and `gradientMap` (Reverse) take a real pointer gesture, checked for a layer
 /// change, one history step and the end of the preview. The other kinds are only checked for what
 /// their editor shows: `levels` (Set White Point), `curves` (`Input`/`Output`), `colorLookup`
 /// (`3D LUT File`) and `invert` (its no-options note, adjustment header and actions). Other modes and depths do not boot the app:

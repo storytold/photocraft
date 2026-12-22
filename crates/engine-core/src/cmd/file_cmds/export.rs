@@ -329,6 +329,18 @@ fn lut_layers<'a>(doc: &'a Document, ids: Option<&[LayerId]>) -> Result<Vec<&'a 
     Ok(layers)
 }
 
+/// Refuses `layers` that hold an adjustment reading other pixels (Clarity and dehaze): a colour
+/// table maps each colour alone, and the neighbours in the baked lattice are unrelated colours.
+fn refuse_spatial<'a>(layers: impl IntoIterator<Item = &'a Layer>) -> Result<()> {
+    if layers.into_iter().any(|l| photocraft_compose::spatial_reach_in(std::slice::from_ref(l)) > 0) {
+        return Err(EngineError::BadParams {
+            cmd: "file.export.colorLookupTables".into(),
+            msg: "a color lookup table can't hold a Clarity and dehaze layer: hide it and export again".into(),
+        });
+    }
+    Ok(())
+}
+
 /// Bake the chosen adjustment stack against an identity RGB lattice.
 /// Source order always follows the document stack, even if an explicit list is reversed.
 fn bake_cube_layers(size: usize, title: &str, layers: &[&Layer], depth: photocraft_color::SampleType) -> String {
@@ -531,6 +543,7 @@ fn bake_cube_stack(size: usize, title: &str, doc: &Document) -> Result<String> {
 /// an allocation failure included, is returned rather than hidden behind that table.
 pub fn bake_cube(doc: &Document, size: usize, title: &str) -> Result<String> {
     let size = size.clamp(2, craft_cms::lutfile::MAX_SIZE);
+    refuse_spatial(&doc.layers)?;
     if doc.mode == ColorMode::Rgb {
         match bake_cube_stack(size, title, doc) {
             Ok(cube) => return Ok(cube),
@@ -606,9 +619,11 @@ pub(super) fn color_lookup_tables(s: &mut Session, p: &Value) -> Result<Value> {
     // The default bakes the whole visible stack of an RGB document (#13742); an explicit list or
     // the selection, and other modes, keep the adjustment-only table.
     let (cube, count) = if explicit.is_none() && d.doc.mode == ColorMode::Rgb {
+        refuse_spatial(&d.doc.layers)?;
         (bake_cube_stack(size as usize, &title, &d.doc)?, stack_layers(&d.doc).len())
     } else {
         let layers = lut_layers(&d.doc, explicit.as_deref())?;
+        refuse_spatial(layers.iter().copied())?;
         (bake_cube_layers(size as usize, &title, &layers, d.doc.depth), layers.len())
     };
     match p.get("path").and_then(Value::as_str) {

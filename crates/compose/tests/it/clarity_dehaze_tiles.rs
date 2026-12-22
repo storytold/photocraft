@@ -3,7 +3,7 @@
 //! gives: a tile that only saw its own pixels would show seams along the tile grid.
 use photocraft_color::{BlendMode, ColorMode, SampleType};
 use photocraft_compose::{Buffer, forget_haze, render, render_bands, render_layer, render_tiled};
-use photocraft_doc::{Adjustment, Document, Effect, Layer, LayerContent, LayerMask};
+use photocraft_doc::{Adjustment, Document, Effect, Layer, LayerContent, LayerMask, Path, Subpath, VectorMask};
 use photocraft_geom::{Rect, Size};
 
 /// 50 px squares of a dark and a light colour, so edges run near every seam of the 256 px tile
@@ -270,4 +270,37 @@ fn a_nested_group_drawn_twice_finds_a_haze_colour_for_each_input() {
     // Multiply takes half of the group drawn alone, 0.5, away.
     let shaded = render(&doc, doc.bounds()).get(8, 8)[0];
     assert!((shaded - (open - 0.25)).abs() < 0.01, "{shaded}, from {open}");
+}
+
+#[test]
+fn pixels_outside_the_canvas_do_not_set_the_haze_colour() {
+    let mut doc = Document::new("moved", Size::new(64, 64), ColorMode::Rgb, SampleType::U8);
+    let mut photo = Layer::raster("photo", doc.pixel_format());
+    let surface = photo.surface_mut().unwrap();
+    surface.fill_rect(Rect::new(0, 0, 64, 64), &[0.5, 0.5, 0.5, 1.0]);
+    surface.fill_rect(Rect::new(0, 0, 32, 32), &[0.3, 0.3, 0.3, 1.0]);
+    surface.fill_rect(Rect::new(70, 0, 90, 64), &[1.0; 4]);
+    doc.layers.push(photo);
+    doc.layers.push(dehaze_layer());
+    let past = render(&doc, Rect::new(0, 0, 100, 64));
+    assert_eq!(max_diff(&part(&past, doc.bounds()), &render(&doc, doc.bounds())), 0.0);
+}
+
+#[test]
+fn a_vector_masked_bright_layer_counts_on_a_canvas_too_large_to_composite_at_once() {
+    // Its mask lies past the right end of the reduced copy unless it is scaled with it.
+    let mut doc = Document::new("large", Size::new(19000, 900), ColorMode::Rgb, SampleType::U8);
+    let filled = |v: f32| {
+        let mut l = Layer::raster("fill", doc.pixel_format());
+        l.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 19000, 900), &[v, v, v, 1.0]);
+        l
+    };
+    let (grey, mut white) = (filled(0.5), filled(1.0));
+    white.vector_mask = Some(VectorMask::new(Path::new(vec![Subpath::polygon(&[(15000.0, 0.0), (19000.0, 0.0), (19000.0, 900.0), (15000.0, 900.0)])])));
+    doc.layers.push(grey);
+    doc.layers.push(white);
+    let near = Rect::new(0, 0, 64, 64);
+    let before = render(&doc, near);
+    doc.layers.push(dehaze_layer());
+    assert!(max_diff(&render(&doc, near), &before) > 0.02, "the grey deepens against the white");
 }

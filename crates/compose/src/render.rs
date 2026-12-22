@@ -141,13 +141,33 @@ pub fn retain_haze(keep: impl FnOnce(photocraft_doc::DocId) -> bool) {
 /// topmost one that holds a Dehaze layer and the layers clipped to it (a group with one renders
 /// isolated, which changes what an adjustment inside it reads). A layer's haze colour is found
 /// from its input, which only the layers below it make, so an edit above that cut leaves the
-/// key, and the colours, as they were.
+/// key, and the colours, as they were. So do the topmost Dehaze layer's own sliders, and what
+/// never reaches a composite (as in `PrefixCache::prepare`).
 fn haze_key(doc: &Document) -> Document {
     let top = doc.layers.iter().rposition(|l| l.visible && !whole_image_layers(std::slice::from_ref(l)).is_empty());
     let n = top.map_or(0, |i| i + 1 + doc.layers.iter().skip(i + 1).take_while(|l| l.clipped).count());
     let mut key = doc.clone();
     key.layers.truncate(n);
+    settle_topmost(&mut key.layers);
+    key.selection = None;
+    key.guides = Default::default();
+    key.paths = Vec::new();
+    key.notes = Vec::new();
+    key.measurement = Default::default();
+    key.name = String::new();
     key
+}
+
+/// Sets the topmost visible Dehaze layer of `layers` to fixed sliders; whether there was one.
+fn settle_topmost(layers: &mut [Layer]) -> bool {
+    layers.iter_mut().rev().filter(|l| l.visible).any(|l| match &mut l.content {
+        LayerContent::Adjustment(a) if adjust::whole_image(a) => {
+            *a = photocraft_doc::Adjustment::ClarityDehaze { clarity: 0.0, dehaze: 1.0 };
+            true
+        }
+        LayerContent::Group(g) => settle_topmost(&mut g.children),
+        _ => false,
+    })
 }
 
 /// The visible layers whose adjustment reads the whole image.
@@ -203,6 +223,7 @@ fn found_haze_reduced<A: BufferAlloc>(doc: &Document, k: u32, limit: Rect, wante
         found_haze(small, area, cx, &patterns, alloc)
     };
     let mut small = super::proxy::proxy_document(doc, k);
+    scale_vector_masks(&mut small.layers, 1.0 / f64::from(k));
     let mut colours = find(&small)?;
     let missing: Vec<LayerId> = wanted.iter().copied().filter(|id| !colours.contains_key(&(*id, 0))).collect();
     if !missing.is_empty() {
@@ -214,6 +235,21 @@ fn found_haze_reduced<A: BufferAlloc>(doc: &Document, k: u32, limit: Rect, wante
         colours.extend(more.into_iter().filter(|((id, _), _)| missing.contains(id)));
     }
     Ok(colours)
+}
+
+/// Scales the vector masks a proxy leaves in document coordinates (it moves a frame's itself).
+fn scale_vector_masks<'a>(layers: impl IntoIterator<Item = &'a mut Layer>, s: f64) {
+    for l in layers {
+        if l.frame.is_none()
+            && let Some(m) = &mut l.vector_mask
+        {
+            m.path = m.path.transform(&photocraft_geom::Affine::scale(s));
+            m.feather *= s as f32;
+        }
+        if let LayerContent::Group(g) = &mut l.content {
+            scale_vector_masks(&mut g.children, s);
+        }
+    }
 }
 
 /// Takes the masks off the layers `ids` and the groups around them; whether `layers` holds any.
@@ -230,8 +266,8 @@ fn unmask<'a>(layers: impl IntoIterator<Item = &'a mut Layer>, ids: &[LayerId]) 
     any
 }
 
-/// Finds the haze colour of every Dehaze layer of `doc` for a render cut at `limit` (the canvas
-/// and the whole rect being rendered) into `cx`: the brightest colour of each layer's whole
+/// Finds the haze colour of every Dehaze layer of `doc` over `limit` (the canvas: pixels outside
+/// it, which a render past the canvas also draws, don't count) into `cx`: the brightest colour of each layer's whole
 /// input, the same for every tile and band. One render of all of `limit` finds them
 /// ([`found_haze`]), reduced past [`HAZE_PIXELS`]; the last such result is kept for the next
 /// render of the same document and area.
@@ -405,7 +441,7 @@ fn render_tiled_within<A: BufferAlloc + Sync>(
     // adjustment composites on inks, so there is no margin then.)
     let inks = cx.mode == doc.mode && cmyk::blends_on_inks(doc);
     // What they read from the whole image is found once, before any tile.
-    photocraft_color::convert::with_cmyk_space(cmyk, || in_blend_space(lab, hdr, eight_bit, || prepare_haze(doc, limit, cx, alloc)))?;
+    photocraft_color::convert::with_cmyk_space(cmyk, || in_blend_space(lab, hdr, eight_bit, || prepare_haze(doc, doc.bounds(), cx, alloc)))?;
     let area = margin_area(limit, rect, margin);
     cx.set_fx_clip(area);
     // The prefix cache holds tiles without a margin, so it sits out such a render (and every
@@ -1012,7 +1048,13 @@ mod fallible_bands_tests {
         assert!(haze_key(&below) != key, "a change below it can change the colours");
 
         let mut own = doc.clone();
-        own.layers[1] = Layer::new("dehaze", LayerContent::Adjustment(Adjustment::ClarityDehaze { clarity: 0.0, dehaze: 60.0 }));
-        assert!(haze_key(&own) != key, "so can the layer's own settings");
+        own.layers[1].content = LayerContent::Adjustment(Adjustment::ClarityDehaze { clarity: 0.0, dehaze: 60.0 });
+        assert!(haze_key(&own) == key, "the topmost layer's own sliders don't change its input");
+
+        let mut lower = doc.clone();
+        lower.layers.insert(1, own.layers[1].clone());
+        let mut lower_moved = lower.clone();
+        lower_moved.layers[1].content = LayerContent::Adjustment(Adjustment::ClarityDehaze { clarity: 0.0, dehaze: 20.0 });
+        assert!(haze_key(&lower_moved) != haze_key(&lower), "a lower one's sliders change what the topmost reads");
     }
 }
