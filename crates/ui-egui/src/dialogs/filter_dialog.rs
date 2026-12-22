@@ -654,6 +654,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         list.insert(0, custom_shape_preview_row(app, crate::menus::targeted_custom_shape_path(app).as_deref()));
     }
     rows::custom_rows(app, command, &mut list);
+    // Shadows/Highlights: the reference dialog's compact and expanded forms, labels and units (#26567).
+    if command == super::shadows_highlights_dialog::COMMAND {
+        list = super::shadows_highlights_dialog::rows(list);
+    }
     if command == CONVERT_PROFILE && convert_profile_option_state(app).is_some() {
         for param in &mut list {
             if param.key == "dither" {
@@ -763,6 +767,9 @@ pub(crate) fn fields(app: &PhotocraftApp, command: &str, params: &[Param]) -> Di
     }
     if command == super::rotate_canvas_ui::COMMAND {
         super::rotate_canvas_ui::open_values(&mut fields);
+    }
+    if command == super::shadows_highlights_dialog::COMMAND {
+        super::shadows_highlights_dialog::open_values(app.ctx(), &mut fields);
     }
     fields
 }

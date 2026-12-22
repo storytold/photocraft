@@ -737,6 +737,8 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::filter_dialog::reconcile_artboard_preset(app);
     // Edit › Fade's Opacity typed past its range (#13811).
     fade_opacity::show_alert(app, ctx);
+    // Shadows/Highlights' Color or Midtone typed past its range (#26567).
+    shadows_highlights_dialog::show_alert(app, ctx);
 }
 
 /// One pass of the dialogs: the guide edit follows its dialog, the palette shows, the filter preview and the Preferences window are fed, the
@@ -1164,6 +1166,7 @@ mod auto_align_no_match_tests;
 pub mod filter_layer_dialog;
 pub mod screen_picker;
 pub mod select_mask_ui;
+pub(crate) mod shadows_highlights_dialog;
 pub mod shape_dialog;
 pub(crate) mod shape_fill_ui;
 pub(crate) mod shared_picture;
