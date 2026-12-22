@@ -403,21 +403,30 @@ fn a_missing_face_of_an_installed_family_is_installed_with_its_family() {
 
 #[test]
 fn families_names_a_missing_face_by_its_family_or_as_it_is_listed() {
-    const BLACK: &str = "JetBrains Mono Black";
-    let (store, dir) = store("face-families", true);
+    // A family of its own, so no font installed on the machine has the faces.
+    const FAMILY: &str = "Listed Gap Probe";
+    const BLACK: &str = "Listed Gap Probe Black";
+    let dir = std::env::temp_dir().join(format!("photocraft-26999-{}-families", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let files: HashMap<String, Vec<u8>> = [LISTED, FAMILY].iter().map(|f| (file_path(f), b"font".to_vec())).collect();
+    let store = FakeStore::new(&dir, files).with_index(index_of(&[LISTED, FAMILY]));
+    store.allow_downloads(true).expect("the stand-in takes the setting");
+    let store = Arc::new(store);
+    let regular = super::tests::renamed_face(&photocraft_text::fonts::INTER_REGULAR, FAMILY, "ListedGapProbe-Regular");
+    photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).register_font_data(regular);
     let mut s = session_with(&[LISTED], &store);
-    for (y, ps, italic) in [(100, "JetBrainsMono-Black", false), (150, "JetBrainsMono-BlackItalic", true)] {
-        let face = json!({"x": 20, "y": y, "text": "Ab", "size": 24, "font": INSTALLED, "weight": 900, "italic": italic, "postscriptName": ps});
+    for (y, ps, italic) in [(100, "ListedGapProbe-Black", false), (150, "ListedGapProbe-BlackItalic", true)] {
+        let face = json!({"x": 20, "y": y, "text": "Ab", "size": 24, "font": FAMILY, "weight": 900, "italic": italic, "postscriptName": ps});
         s.execute("type.create", face).unwrap();
     }
     let missing = s.execute("type.resolveMissingFonts", json!({})).unwrap()["missing"].clone();
     assert!(missing.as_array().unwrap().len() == 3 && missing.as_array().unwrap().contains(&json!(BLACK)), "{missing}");
 
-    for name in [INSTALLED, BLACK] {
+    for name in [FAMILY, BLACK] {
         let earlier = installs(&store).len();
         let out = s.execute("type.resolveMissingFonts", json!({"download": true, "families": [name]})).unwrap();
-        assert_eq!(installs(&store)[earlier..], [INSTALLED], "{name}: the family is installed once and nothing else is");
-        assert_eq!((&out["installed"], &out["ignored"]), (&json!([INSTALLED]), &json!([])), "{name}");
+        assert_eq!(installs(&store)[earlier..], [FAMILY], "{name}: the family is installed once and nothing else is");
+        assert_eq!((&out["installed"], &out["ignored"]), (&json!([FAMILY]), &json!([])), "{name}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
