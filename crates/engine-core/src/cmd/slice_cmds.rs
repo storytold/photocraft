@@ -413,7 +413,7 @@ fn ids_param(s: &mut Session, p: &Value, cmd: &str) -> Result<Vec<u32>> {
 fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = ids_param(s, p, "slice.delete")?;
     let n = ids.len();
-    s.edit("Delete Slice", |doc, _| {
+    s.edit(if n > 1 { "Delete Slices" } else { "Delete Slice" }, |doc, _| {
         doc.slices.list.retain(|sl| !ids.contains(&sl.id));
         Ok(())
     })?;
