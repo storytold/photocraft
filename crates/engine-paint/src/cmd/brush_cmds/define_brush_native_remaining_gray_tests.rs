@@ -55,6 +55,11 @@ fn remaining_native_sources_match_mode_grayscale_at_each_depth_and_working_gray(
                             let mut s = source(mode, depth, None);
                             add_remaining_source(&mut s, kind);
                             s.execute("edit.colorSettings", json!({"workingGray": gray.id(), "intent": intent, "bpc": bpc})).unwrap();
+                            if kind == "pattern" {
+                                assert_eq!(s.active().unwrap().doc.patterns.len(), 1);
+                                let painted = capture(&mut s, command);
+                                assert!(painted.windows(2).any(|pair| (pair[0] - pair[1]).abs() > 1.0 / 255.0), "the pattern must visibly vary");
+                            }
                             assert_matches_mode_grayscale(
                                 &mut s,
                                 command,

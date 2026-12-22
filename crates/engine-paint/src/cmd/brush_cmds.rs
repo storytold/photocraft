@@ -1947,8 +1947,9 @@ fn define_from_selection_with_renderer_budget(
     Ok(json!({ "name": name, "width": tw, "height": th }))
 }
 
-/// The tip sampled from the selection. `native_gray`: `render` gives the composite's grey values
-/// directly (native CMYK/Lab), so no working-grey conversion follows.
+/// The tip sampled from the selection. `native_gray`: `render` gives native CMYK/Lab samples as
+/// numeric grey; only pixels whose channels differ (colours Mode > Grayscale leaves unconverted,
+/// as a frame's stroke) still take the working-grey conversion.
 fn sample_selection_brush_with_renderer(
     s: &Session,
     native_gray: bool,

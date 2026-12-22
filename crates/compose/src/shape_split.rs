@@ -140,9 +140,23 @@ type ProjectedKey = (LayerId, Option<Rect>);
 
 #[derive(Default)]
 struct ProjectedSlots {
-    slots: HashMap<ProjectedKey, CmykShapeSlot>,
+    /// Each with the bytes of its feather plane.
+    slots: HashMap<ProjectedKey, (CmykShapeSlot, usize)>,
     /// Bytes of the feather planes in `slots`.
     feather_bytes: usize,
+}
+
+impl ProjectedSlots {
+    /// Drop `slot` if it is still kept, and give its feather plane's bytes back.
+    fn forget(&mut self, slot: &CmykShapeSlot) {
+        let mut freed = 0;
+        self.slots.retain(|_, (kept, bytes)| {
+            let drop = Arc::ptr_eq(kept, slot);
+            freed += if drop { *bytes } else { 0 };
+            !drop
+        });
+        self.feather_bytes = self.feather_bytes.saturating_sub(freed);
+    }
 }
 
 /// Prepared Mode-converted stroked shapes and frame strokes shared across the tiles and bands of
@@ -168,7 +182,7 @@ impl RenderProjectedShapes {
         let sigma = photocraft_vector::feather::feather_sigma(sh.feather);
         if sigma <= 0.0 {
             let mut state = self.shapes.lock().unwrap_or_else(|e| e.into_inner());
-            return (state.slots.entry((id, None)).or_default().clone(), cx.canvas);
+            return (state.slots.entry((id, None)).or_default().0.clone(), cx.canvas);
         }
         let band = cx.fx_clip.lock().unwrap_or_else(|e| e.into_inner()).filter(|band| band.contains_rect(&clip)).unwrap_or(clip);
         // Align Edges can move the path by up to a pixel.
@@ -178,14 +192,14 @@ impl RenderProjectedShapes {
         let bytes = (plane.width() as usize).saturating_mul(plane.height() as usize).saturating_mul(std::mem::size_of::<f32>());
         let mut state = self.shapes.lock().unwrap_or_else(|e| e.into_inner());
         let key = (id, Some(area));
-        if let Some(slot) = state.slots.get(&key) {
+        if let Some((slot, _)) = state.slots.get(&key) {
             return (slot.clone(), area);
         }
         let slot = CmykShapeSlot::default();
         let held = state.feather_bytes.saturating_add(bytes);
         if held <= PROJECTED_FEATHER_BUDGET {
             state.feather_bytes = held;
-            state.slots.insert(key, slot.clone());
+            state.slots.insert(key, (slot.clone(), bytes));
         }
         (slot, area)
     }
@@ -227,8 +241,7 @@ impl RenderProjectedShapes {
             let compiled = CompiledSplit::new_over(&projected, area, cx.canvas, cx.patterns);
             // As in `RenderCmykShapes::split`: an uncached or unreadable pattern is not retained.
             if pattern_stroke.is_some_and(|(id, name)| !cx.patterns.retains(id, name)) || !stroke_readable(sh, cx.patterns.source(), generation) {
-                let mut state = self.shapes.lock().unwrap_or_else(|e| e.into_inner());
-                state.slots.retain(|_, kept| !Arc::ptr_eq(kept, &slot));
+                self.shapes.lock().unwrap_or_else(|e| e.into_inner()).forget(&slot);
             }
             compiled
         });
@@ -738,4 +751,17 @@ mod tests {
             assert!((alpha(&aligned.1, x) - alpha(&stored.1, x)).abs() < 0.01, "stroke moved at column {x}");
         }
     }
+}
+
+/// A plane that is not kept takes no room in the feather budget, however often it is compiled.
+#[cfg(test)]
+#[test]
+fn a_forgotten_projected_shape_gives_its_feather_budget_back() {
+    let mut state = ProjectedSlots { feather_bytes: 30, ..Default::default() };
+    let (gone, kept) = (CmykShapeSlot::default(), CmykShapeSlot::default());
+    state.slots.insert((LayerId(1), None), (gone.clone(), 10));
+    state.slots.insert((LayerId(2), None), (kept, 20));
+    state.forget(&gone);
+    state.forget(&gone);
+    assert_eq!((state.slots.len(), state.feather_bytes), (1, 20));
 }

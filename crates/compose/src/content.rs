@@ -143,7 +143,7 @@ pub fn stroke_frame(doc: &Document, layer: &Layer, st: &photocraft_doc::StrokeFx
 }
 
 /// Exact live Gradient Stroke geometry and coverage from the compositor's existing maps.
-/// Gradient strokes are non-local maps: effect_region uses the same full source region for
+/// Gradient strokes are non-local maps: effect_region_in uses the same full source region for
 /// this lookup, CPU partial rendering and GPU planning. The global map key is unchanged.
 pub fn gradient_stroke_layout(doc: &Document, layer: &Layer) -> Option<effects::GradientStrokeLayout> {
     if !layer.effects.enabled || !layer.effects.items.iter().any(|e| {

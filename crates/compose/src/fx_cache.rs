@@ -227,6 +227,12 @@ fn fx_cache() -> &'static std::sync::Mutex<FxCache> {
     })
 }
 
+/// [`effect_region_in`] of an ordinary render.
+#[cfg(test)]
+pub(crate) fn effect_region(layer: &Layer, rect: Rect, cx: &Ctx) -> (Rect, bool) {
+    effect_region_in(layer, rect, cx, false)
+}
+
 /// Where `layer`'s effect maps are built (see [`effect_maps`]) and whether that is clipped to the
 /// rectangle being rendered rather than the whole region.
 ///
@@ -239,11 +245,8 @@ fn fx_cache() -> &'static std::sync::Mutex<FxCache> {
 /// Only when `rect`, what
 /// the caller composites the layer over, lies within the render rectangle: a group's effect shape
 /// (or anything else rendering children over a wider area) gets the whole region.
-#[cfg(test)]
-pub(crate) fn effect_region(layer: &Layer, rect: Rect, cx: &Ctx) -> (Rect, bool) {
-    effect_region_in(layer, rect, cx, false)
-}
-
+///
+/// `clip_local` (a projected render) clips every layer's local maps, whatever the cache budget.
 fn effect_region_in(layer: &Layer, rect: Rect, cx: &Ctx, clip_local: bool) -> (Rect, bool) {
     let m = effects::local_margin(layer);
     let region = local_map_region(layer, cx.canvas, m);
@@ -584,8 +587,8 @@ pub(crate) fn reserve_build<A: BufferAlloc>(maps: usize, region: Rect, cx: &Ctx,
 const MAX_FX_BUILD_BYTES: u64 = if cfg!(target_pointer_width = "64") { 4 << 30 } else { 512 << 20 };
 
 /// The layer's effect maps over its region (layer bounds grown by the effect reach, within the
-/// canvas grown likewise; see [`effect_region`]), built once per layer state and shared by every
-/// tile. `rect` is what the caller composites the layer over (see [`effect_region`]).
+/// canvas grown likewise; see [`effect_region_in`]), built once per layer state and shared by every
+/// tile. `rect` is what the caller composites the layer over (see [`effect_region_in`]).
 pub(crate) fn effect_maps(layer: &Layer, rect: Rect, cx: &Ctx) -> std::sync::Arc<effects::FxMaps> {
     match local_effect_maps_with(layer, rect, cx, &InfallibleBufferAlloc) {
         Ok(maps) => maps,

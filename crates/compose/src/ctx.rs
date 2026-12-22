@@ -53,7 +53,7 @@ pub(crate) struct Ctx<'a> {
     /// [`prepare_effects`]) and held for the whole render (or band, for maps clipped to it: the
     /// `bool`), so eviction can't force a rebuild.
     pub(crate) fx_maps: std::sync::Mutex<std::collections::HashMap<u64, (std::sync::Arc<effects::FxMaps>, bool)>>,
-    /// The rectangle being rendered (a band of [`render_bands`]); see [`effect_region`].
+    /// The rectangle being rendered (a band of [`render_bands`]); see `fx_cache::effect_region_in`.
     pub(crate) fx_clip: std::sync::Mutex<Option<Rect>>,
     /// Bounded group pages shared while rendering the current band.
     pub(crate) paged_fx: std::sync::Mutex<super::fx_cache::PagedFxMaps>,
