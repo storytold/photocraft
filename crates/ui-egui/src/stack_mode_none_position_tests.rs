@@ -47,6 +47,14 @@ fn none_is_a_catalog_row_seen_by_parity() {
         assert_eq!((got.1, got.2, got.3), (*label, None, *id));
     }
     let report = crate::menus::parity::compute();
-    assert!(report.menus.iter().all(|m| m.missing.is_empty()), "no missing catalog rows: {:?}", report.menus);
+    // Clarity and dehaze is the remaining greyed adjustment row (#17622).
+    assert!(crate::menus::is_live("layer.newAdjustmentLayer.grain"));
+    let missing: Vec<&str> = report.menus.iter().flat_map(|m| m.missing.iter().map(String::as_str)).collect();
+    assert_eq!(
+        missing,
+        ["New Adjustment Layer › Clarity and dehaze… (`layer.newAdjustmentLayer.clarityDehaze`)"],
+        "no other missing catalog rows: {:?}",
+        report.menus
+    );
     assert!(crate::menus::is_live("layer.smartObjects.stackMode.none"));
 }

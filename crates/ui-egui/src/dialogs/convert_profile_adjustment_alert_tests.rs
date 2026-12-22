@@ -244,8 +244,26 @@ fn added_kind_fixture(kind: &str, depth: u32) -> (Box<PhotocraftApp>, photocraft
             Ok(())
         })
         .unwrap();
-    app.run(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
-    let id = app.session.active().unwrap().active_layer.unwrap();
+    // The command makes no Vibrance layer in 32-bit (#26728): such a document holds one from a file, so it is made in
+    // an 8-bit one and moved in.
+    let made_elsewhere = (kind == "vibrance" && depth == 32).then(|| {
+        let (source, id) = added_kind_fixture(kind, 8);
+        source.session.active().unwrap().doc.layer(id).unwrap().clone()
+    });
+    let id = match made_elsewhere {
+        Some(layer) => app
+            .session
+            .edit("older file", |doc, active| {
+                *active = Some(layer.id);
+                doc.layers.push(layer);
+                Ok(active.unwrap())
+            })
+            .unwrap(),
+        None => {
+            app.run(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
+            app.session.active().unwrap().active_layer.unwrap()
+        }
+    };
     app.session
         .edit("nest added kind", |doc, _| {
             let layer = doc.remove(id).unwrap();

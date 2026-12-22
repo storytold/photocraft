@@ -595,3 +595,43 @@ fn auto_blend_stack_depth_map() {
         }
     }
 }
+
+/// Makes layer `id` a generative layer (#17243) showing its own pixels, with a second variation
+/// of the same picture: no command makes one without the AI service.
+pub(super) fn make_generative(s: &mut Session, id: LayerId) {
+    s.edit("Generative Fill", |doc, _| {
+        let l = doc.layer_mut(id).unwrap();
+        let shown = l.surface().unwrap().clone();
+        l.generative = Some(std::sync::Arc::new(photocraft_doc::Generative::new("a texture", vec![shown.clone(), shown])));
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// Whether every variation of generative layer `id` is the picture the layer shows: showing any
+/// of them again changes nothing.
+pub(super) fn variations_match_what_it_shows(s: &Session, id: LayerId) -> bool {
+    let l = s.active().unwrap().doc.layer(id).unwrap();
+    let shown = l.surface().unwrap();
+    let r = shown.content_bounds();
+    l.generative.as_ref().unwrap().variations.iter().all(|v| v.content_bounds() == r && v.read_region(r) == shown.read_region(r))
+}
+
+/// A generative layer's variations are registered as the pixels it shows, so showing another
+/// variation after Auto-Align keeps the alignment (#17243).
+#[test]
+fn auto_align_registers_every_variation_of_a_generative_layer() {
+    for projection in ["reposition", "auto", "cylindrical"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 300, "height": 240, "background": "transparent"})).unwrap();
+        let a = texture_layer(&mut s, "A", 20, 20);
+        let b = texture_layer(&mut s, "B", 31, 13);
+        make_generative(&mut s, a);
+        make_generative(&mut s, b);
+        select(&mut s, &[a, b]);
+        let r = s.execute("edit.autoAlignLayers", json!({"projection": projection})).unwrap();
+        assert_eq!(r["failed"], json!([]), "{projection}: {r}");
+        assert!(variations_match_what_it_shows(&s, b), "{projection}: the aligned layer's variations are aligned too: {r}");
+        assert!(variations_match_what_it_shows(&s, a), "{projection}: the reference's variations stay with it: {r}");
+    }
+}

@@ -1,8 +1,8 @@
 //! History & Content Credentials › Content Credentials (Beta): Document Settings (#16838): the three radios, the Ask
 //! when opening row (greyed unless None is selected, keeping its value) and the page's Description box, which shows the
-//! group's text while the pointer is on one of its controls. Under it, Content Credentials (Beta): Export As Options
-//! (#16840): None and Attach to file, always enabled, with the note that they apply to documents with Content
-//! Credentials on. Every control edits the open Preferences draft.
+//! group's text while the pointer is on one of its controls or one of them has keyboard focus. Under it, Content
+//! Credentials (Beta): Export As Options (#16840): None and Attach to file, always enabled, with the note that they apply
+//! to documents with Content Credentials on. Every control edits the open Preferences draft.
 
 use craft::behavior::IconId;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
@@ -11,6 +11,7 @@ use craft::ui::display::{Icon, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::preferences::SettingsDraft;
 use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::focus;
 use craft::ui::sections::GroupBox;
 use photocraft_engine::prefs::{CredentialsDocuments, CredentialsExport};
 
@@ -43,7 +44,8 @@ pub(in super::super) const DESCRIPTION_TITLE: &str = "Description";
 /// and PhotoCraft has neither.
 pub(in super::super) const DESCRIPTION: &str = "Content Credentials attach information about who made a document and how it \
 was edited, so that others can see where it came from. Choose whether PhotoCraft saves them to no documents, only to saved documents that \
-already have Content Credentials, or to those and to new documents too.";
+already have Content Credentials, or to those and to new documents too. PhotoCraft cannot attach them to saved files yet; saving \
+a document that has them on tells you so.";
 
 pub(in super::super) const EXPORT_TITLE: &str = "Content Credentials (Beta): Export As Options";
 /// No "Publish to Content Credentials cloud" radio: PhotoCraft has no Content Credentials cloud (#16840).
@@ -68,7 +70,8 @@ pub(in super::super) fn rows(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         RadioGroup::new(tl!(TITLE), Bind::bound(&mut document)).show(ui, |ui, _| {
             Stack::new().show(ui, |ui, _| {
                 for (value, label, tooltip) in RADIOS {
-                    hovered |= Radio::new(value).label(tl!(label)).tooltip(tl!(tooltip)).show(ui).contains_pointer();
+                    let radio = Radio::new(value).label(tl!(label)).tooltip(tl!(tooltip)).show(ui);
+                    hovered |= radio.contains_pointer() || focus::is_focused(ui.ctx(), radio.id);
                 }
             });
         });
@@ -78,13 +81,8 @@ pub(in super::super) fn rows(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         let mut checked = ask;
         Row::new().show(ui, |ui, _| {
             hovered |= Text::new(tl!(ASK_LABEL)).tooltip(tl!(CHOOSE_TIP)).enabled(enabled).show(ui).contains_pointer();
-            hovered |= Checkbox::new(Bind::bound(&mut checked))
-                .label(tl!(ASK_CHECKBOX))
-                .tooltip(tl!(CHOOSE_TIP))
-                .enabled(enabled)
-                .show(ui)
-                .response
-                .contains_pointer();
+            let checkbox = Checkbox::new(Bind::bound(&mut checked)).label(tl!(ASK_CHECKBOX)).tooltip(tl!(CHOOSE_TIP)).enabled(enabled).show(ui).response;
+            hovered |= checkbox.contains_pointer() || focus::is_focused(ui.ctx(), checkbox.id);
         });
         if enabled && checked != ask {
             draft.set(ASK_WHEN_OPENING, &checked);
@@ -95,10 +93,10 @@ pub(in super::super) fn rows(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     }
     let export_hovered = export_rows(ui, draft);
     GroupBox::new(tl!(DESCRIPTION_TITLE), None).fill(false).show(ui, |ui, _| {
-        // Empty while the pointer is elsewhere, as the reference's box is for the History Log controls. Both texts are
-        // laid out at the same place every frame, the one not shown invisibly, and the box takes the room of the taller
-        // as laid out (which one that is depends on the language and the width), so it doesn't change size, or clip
-        // a text, as the pointer moves.
+        // Empty while the pointer is elsewhere and no control has keyboard focus, as the reference's box is for the
+        // History Log controls. Both texts are laid out at the same place every frame, the one not shown invisibly, and
+        // the box takes the room of the taller as laid out (which one that is depends on the language and the width), so
+        // it doesn't change size, or clip a text, as the pointer or the focus moves.
         let room = ui.available_rect_before_wrap();
         let document = ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
             if !hovered || export_hovered {
