@@ -23,6 +23,7 @@ use crate::{EngineError, Result, Session};
 mod batch_run;
 mod export;
 mod info;
+mod info_gps;
 mod open;
 mod open_as_smart_object;
 mod paths;
@@ -50,6 +51,7 @@ use info::file_info;
 pub use info::{CAMERA_FIELDS, camera_data, copyright_marked, file_info_preview, read_file_info, starting_xmp, write_file_info};
 #[cfg(test)]
 use info::{exposure_text, find_element};
+pub use info_gps::{GPS_FIELDS, gps_data};
 pub use open::{
     PLACE_EMBEDDED, PLACE_IMAGE, PLACE_LINKED, RAW_LAYOUT_KEYS, open_bytes_as, open_bytes_as_with_options, place_bytes, place_label, place_refusal,
     raw_defaults, raw_layout_param,
@@ -68,7 +70,7 @@ pub use paths::sanitize;
 pub use paths::stem;
 pub use paths::{
     extension, holds, holds_at, is_openable_image, is_template, layered_extension, list_images, losses_at, mockup_export_loses_editability,
-    portable_device_name, same_destination, same_file, saves_in_place, template_name, untitled_name,
+    portable_device_name, same_destination, same_file, same_kept_destination, saves_in_place, template_name, untitled_name,
 };
 pub(crate) use paths::{file_name, forward_slashes, is_windows_device_name, read_file, read_file_limited, write_file};
 pub(crate) use place_steps::PlaceSteps;
@@ -388,7 +390,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "File Info…",
             &["File"],
             Some("Cmd+Alt+Shift+I"),
-            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?,"camera":json? (read-only; ignored on resubmission),"history":str? (read-only; ignored on resubmission)} (read when no editable keys are provided; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only)"##,
+            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?,"camera":json? (read-only; ignored on resubmission),"history":str? (read-only; ignored on resubmission),"gps":json? (read-only; ignored on resubmission)} (read when no editable keys are provided; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only; and "gps":{"position","altitude","imageDirection","destination","bearing","distance","timeStamp","receiverMovement","processingMethod","mapDatum","areaInformation","differentialCorrection","tagVersion"} as display text read from the EXIF GPS directory or the exif:GPS* XMP properties, present keys only)"##,
             has_doc,
             file_info
         ),
@@ -521,6 +523,10 @@ mod new_document_xmp_tests;
 #[cfg(test)]
 #[path = "file_cmds/file_info_history_page_tests.rs"]
 mod file_info_history_page_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/file_info_gps_tests.rs"]
+mod file_info_gps_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/tests.rs"]
