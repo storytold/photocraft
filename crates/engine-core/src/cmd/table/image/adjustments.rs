@@ -169,6 +169,20 @@ pub fn specs() -> Vec<CommandSpec> {
                         _ => Ok(()),
                     }
                 },
+                // Hue/Saturation is refused in Grayscale, Bitmap, Indexed and Multichannel (#25661). 32-bit Grayscale
+                // keeps today's behaviour (not measured), as Image > Adjustments > Hue/Saturation does.
+                "hueSaturation" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Grayscale if s.active().is_some_and(|d| d.doc.depth != photocraft_color::SampleType::F32) => {
+                            Err("not available in Grayscale mode".into())
+                        }
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+                        _ => Ok(()),
+                    }
+                },
                 "invert" => invert_layer_enabled,
                 "threshold" => threshold_layer_enabled,
                 // Exposure is greyed and refused in CMYK, Lab, Bitmap and Indexed Color (#25639).
