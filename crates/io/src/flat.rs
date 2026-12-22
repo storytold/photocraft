@@ -748,6 +748,9 @@ pub fn import_tiff_page_with_options(
     ctl: &photocraft_raster::Interrupt,
 ) -> Result<ImportResult, IoError> {
     ctl.check().map_err(|_| IoError::Cancelled)?;
+    // Old-style JPEG (Compression 6), which the decoder does not read.
+    let new_jpeg = crate::tiff_old_jpeg::modernised(bytes);
+    let bytes = new_jpeg.as_deref().unwrap_or(bytes);
     let bands = codecs::TiffBands::open(bytes, page, &codecs::Limits::banded())?;
     // Photoshop layer data is decoded whole, so the layers can be built from the complete
     // composite; the tags are read (not decoded) first, to admit the import before that decode.
