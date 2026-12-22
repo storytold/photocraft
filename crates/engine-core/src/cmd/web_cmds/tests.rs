@@ -1250,11 +1250,12 @@ fn previews_show_the_optimised_pixels() {
         let st = WebSettings::from_params(&json!({"format": f, "quality": 90, "transparency": false}), "x").unwrap();
         let o = optimize(&buf.px, 64, wd.bounds(), &st, None, None, None, 72.0, true).unwrap();
         assert_eq!(o.preview.len(), 64 * 48 * 4, "{f}");
-        // Red square centre stays red (WBMP: dark).
+        // Red square centre stays red (WBMP: dithered at the Dither amount, so mostly dark).
         let i = (16 * 64 + 16) * 4;
         let px = &o.preview[i..i + 4];
         if f == "wbmp" {
-            assert_eq!(px[0], 0);
+            let dark = (8..32).flat_map(|y| (8..32).map(move |x| (y * 64 + x) * 4)).filter(|&k| o.preview[k] == 0).count();
+            assert!(dark > 24 * 24 / 2, "{f}: {dark} of the red square's pixels are dark");
         } else {
             assert!(px[0] > 200 && px[1] < 60 && px[2] < 60, "{f}: {px:?}");
         }

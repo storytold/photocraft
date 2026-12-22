@@ -342,9 +342,11 @@ pub(super) fn optimize_for_output(
             let method = match st.dither {
                 Dither::None => quantize::BitmapMethod::Threshold,
                 Dither::Pattern => quantize::BitmapMethod::Pattern,
-                _ => quantize::BitmapMethod::Diffusion,
+                Dither::Diffusion => quantize::BitmapMethod::Diffusion,
+                Dither::Noise => quantize::BitmapMethod::Noise,
             };
-            quantize::to_bitmap(&mut gray, w, method);
+            // The Dither amount scales diffusion and noise, as it does for GIF and PNG-8 (#26490).
+            quantize::to_bitmap_amount(&mut gray, w, method, st.dither_amount);
             let white: Vec<bool> = gray.iter().map(|v| *v > 0.5).collect();
             if preview {
                 look = white.iter().flat_map(|b| if *b { [255, 255, 255, 255] } else { [0, 0, 0, 255] }).collect();
