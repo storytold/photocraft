@@ -366,8 +366,13 @@ fn export_with_artboard_budget(
     // keep writing none, and say so.
     if !doc.notes.is_empty() {
         if artboards.is_empty() {
-            let page_height = f64::from(doc.size.height) * 72.0 / dpi;
-            bytes = with_notes(bytes, &doc.notes, 72.0 / dpi, page_height)?;
+            // The writer may round the page's size (a 10 px strip at 350 ppi is 2.057 pt, written as 2.06): the notes
+            // are placed by the height as written, so reading them back by the page's height lands them where they
+            // were saved. The unrounded height stands when the page's box can't be read.
+            let natural = f64::from(doc.size.height) * 72.0 / dpi;
+            let page_height = written_page_height(&bytes).filter(|h| h.is_finite() && *h > 0.0).unwrap_or(natural);
+            let scale = if doc.size.height > 0 { page_height / f64::from(doc.size.height) } else { 72.0 / dpi };
+            bytes = with_notes(bytes, &doc.notes, scale, page_height)?;
         } else {
             warnings.push("notes were not written: a PDF of artboards keeps no notes".into());
         }
@@ -501,6 +506,15 @@ fn first_page(pdf: &[u8]) -> Option<(u32, String)> {
     Some((number, std::str::from_utf8(&pdf[dict..end]).ok()?.to_string()))
 }
 
+/// The first page's height in points as the writer printed its `/MediaBox`.
+fn written_page_height(pdf: &[u8]) -> Option<f64> {
+    let (_, dict) = first_page(pdf)?;
+    let after = &dict[dict.find("/MediaBox")? + "/MediaBox".len()..];
+    let inside = after.trim_start().strip_prefix('[')?.split(']').next()?;
+    let v: Vec<f64> = inside.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+    (v.len() == 4).then(|| (v[3] - v[1]).abs())
+}
+
 /// The text annotations on a PDF's first page, read back as notes (#11796), and the page's
 /// height. Positions are in points from the page's top-left (its crop box), y down, so
 /// [`Note::position`](photocraft_doc::Note) scales onto a canvas by canvas height / page height.
@@ -508,7 +522,7 @@ fn first_page(pdf: &[u8]) -> Option<(u32, String)> {
 /// the popup rectangle from the annotation's `/Popup`. Other annotation types are skipped. A PDF
 /// that can't be read is an error; one without text annotations gives no notes.
 pub fn read_notes(bytes: &[u8]) -> Result<(Vec<photocraft_doc::Note>, f64), IoError> {
-    use craft_pdf::syntax::object::{Array, Dict, Name, Rect, String as PdfString};
+    use craft_pdf::syntax::object::{Array, Dict, Name, Object, Rect, String as PdfString};
     let pdf = craft_pdf::open_slice_with_options(bytes, None, &craft_pdf::OpenOptions::default())
         .map_err(|e| IoError::Unsupported(format!("the PDF could not be read: {e:?}")))?;
     let pages = pdf.pages();
@@ -523,7 +537,12 @@ pub fn read_notes(bytes: &[u8]) -> Result<(Vec<photocraft_doc::Note>, f64), IoEr
     let Some(annots) = page.raw().get::<Array>(b"Annots") else {
         return Ok((notes, height));
     };
-    for a in annots.iter::<Dict>() {
+    // Entry by entry: a typed iterator ends at the first entry that is not a dictionary (a null, a number), which would
+    // drop every annotation after it. `raw_iter` steps over each entry and `flex_iter` resolves the same one, so an
+    // unusable entry is only skipped.
+    let mut entries = annots.flex_iter();
+    for _ in annots.raw_iter() {
+        let Some(a) = entries.next::<Object>().and_then(Object::into_dict) else { continue };
         if a.get::<Name>(b"Subtype").is_none_or(|s| s.as_ref() != b"Text") {
             continue;
         }

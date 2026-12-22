@@ -154,12 +154,13 @@ fn hostile_or_truncated_input_never_panics() {
 /// A one-page PDF (crop box [50 50 550 750] on a 600 × 800 page) whose page has `annot` as its
 /// only annotation, with a correct cross-reference table.
 fn hand_made(annot: &[u8]) -> Vec<u8> {
-    let objects: [&[u8]; 4] = [
-        b"<< /Type /Catalog /Pages 2 0 R >>",
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /CropBox [50 50 550 750] /Annots [4 0 R] >>",
-        annot,
-    ];
+    hand_made_with(b"[4 0 R]", annot)
+}
+
+/// [`hand_made`] with the page's `/Annots` array written as `annots` (object 4 is the annotation).
+fn hand_made_with(annots: &[u8], annot: &[u8]) -> Vec<u8> {
+    let page = [&b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /CropBox [50 50 550 750] /Annots "[..], annots, b" >>"].concat();
+    let objects: [&[u8]; 4] = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", &page, annot];
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objects.iter().enumerate() {
@@ -175,6 +176,38 @@ fn hand_made(annot: &[u8]) -> Vec<u8> {
     }
     out.extend_from_slice(format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
     out
+}
+
+/// CodeRabbit on #14798: the shared writer may round the page's size, so the notes are placed by the page height as
+/// written. A 1200 x 10 px canvas at 350 ppi is 2.057 pt high; read back on that canvas, a note at x = 1000 lands within
+/// a pixel of where it was saved.
+#[test]
+fn a_note_on_a_very_short_wide_page_reads_back_where_it_was_saved() {
+    let (w, h) = (1200_u32, 10_u32);
+    let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::U8, true);
+    let mut d = Document::new("strip.pdf", Size { width: w, height: h }, ColorMode::Rgb, SampleType::U8);
+    let mut s = Surface::new(fmt);
+    let px: Vec<f32> = [1.0, 1.0, 1.0, 1.0].iter().copied().cycle().take((w * h * 4) as usize).collect();
+    s.write_region(Rect::from_xywh(0, 0, w, h), &px);
+    d.layers = vec![Layer::new("Paper", LayerContent::Raster(s))].into();
+    d.resolution_dpi = 350.0;
+    d.notes = vec![Note { text: "far right".into(), position: [1000.0, 5.0], popup: [1020.0, 5.0, 1100.0, 9.0], ..Default::default() }];
+    let (notes, page_height) = read_notes(&pdf_of(&d)).unwrap();
+    let back = notes[0].position[0] * f64::from(h) / page_height;
+    assert!((back - 1000.0).abs() < 1.0, "x comes back as {back}, page height {page_height}");
+}
+
+/// CodeRabbit on #14798: an entry of `/Annots` that is not a dictionary (null, a number, a string, or a reference to
+/// nothing) is skipped; the annotations after it are still read.
+#[test]
+fn an_unusable_annots_entry_does_not_end_the_notes() {
+    let text = b"<< /Type /Annot /Subtype /Text /Rect [150 650 170 670] /Contents (kept) >>";
+    for annots in [&b"[null 4 0 R]"[..], b"[42 4 0 R]", b"[(text) 4 0 R]", b"[9 0 R 4 0 R]", b"[null null 4 0 R]"] {
+        let pdf = hand_made_with(annots, text);
+        let (notes, _) = read_notes(&pdf).unwrap();
+        assert_eq!(notes.len(), 1, "{}: the annotation after the unusable entry is read", String::from_utf8_lossy(annots));
+        assert_eq!(notes[0].text, "kept");
+    }
 }
 
 /// CodeRabbit on #14798: a string without a byte-order mark is PDFDocEncoding, which differs from
