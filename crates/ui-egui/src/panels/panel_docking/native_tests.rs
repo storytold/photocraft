@@ -402,6 +402,17 @@ fn enter_stays_in_a_floated_properties_transform_field_only_for_a_click_in_its_w
     desktop.steps(4);
     assert!(desktop.h.state().ui.transform.is_some(), "Enter in the field leaves the box open");
 
+    // Ctrl/Cmd+A, a digit and Tab typed in the floated window stay there as well (#25387).
+    let steps = |desktop: &Desktop| desktop.h.state().session.active().unwrap().history.entries();
+    let before = steps(&desktop);
+    for (key, modifiers) in [(Key::A, Modifiers::COMMAND), (Key::Num5, Modifiers::NONE), (Key::Tab, Modifiers::NONE)] {
+        desktop.key(viewport, key, modifiers);
+    }
+    desktop.steps(4);
+    assert_eq!(steps(&desktop), before, "the keys add no history step");
+    assert!(!crate::view_cmds::chrome_hiding(desktop.h.state()), "Tab leaves the panels shown");
+    assert!(holds(&desktop), "the panel still holds the keyboard");
+
     // The keyboard focuses a control of the main window, with no press: Enter is that control's, not the panel's.
     let control = egui::Id::unique("a control of the main window");
     desktop.h.ctx.memory_mut(|m| m.request_focus(control));
