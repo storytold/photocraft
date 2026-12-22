@@ -158,7 +158,7 @@ fn notifications_menu_row_follows_workspace_without_a_shortcut() {
             ("Interface…", None),
             ("Workspace…", None),
             ("Tools…", None),
-            ("History Log…", None),
+            ("History & Content Credentials…", None),
             ("File Handling…", None),
             ("Export…", None),
             ("Performance…", None),
