@@ -1261,9 +1261,8 @@ fn info(s: &Session, p: &Value) -> Result<Value> {
 }
 
 /// A type layer (not yet rendered or added) from `type.create`'s params: text, point `x`/`y` or
-/// paragraph `box`, `orientation`, character and paragraph keys, starting from the built-in
-/// defaults in the foreground colour, whatever Type › Save Default Type Styles stored. Shared with
-/// the Type Mask tools' `type.createSelection`.
+/// paragraph `box`, `orientation`, character and paragraph keys, starting from plain type in the
+/// foreground colour. Shared with the Type Mask tools' `type.createSelection`.
 pub fn new_text_layer(s: &Session, p: &Value, cmd: &str) -> Result<TextLayer> {
     crate::commands::check_f32_values(cmd, p)?;
     let orientation = match p.get("orientation") {
@@ -1276,10 +1275,10 @@ pub fn new_text_layer(s: &Session, p: &Value, cmd: &str) -> Result<TextLayer> {
     check_size_tracking(p).map_err(|m| bad(cmd, m))?;
     check_list(p).map_err(|m| bad(cmd, m))?;
     let text = norm_text(p.get("text").and_then(Value::as_str).unwrap_or(""));
-    let fg = s.tools.foreground;
-    let mut style =
-        CharStyle { font_family: photocraft_text::fonts::DEFAULT_FAMILY.into(), color: Color::rgba(fg[0], fg[1], fg[2], fg[3]), ..Default::default() };
+    let mut style = CharStyle { font_family: photocraft_text::fonts::DEFAULT_FAMILY.into(), ..Default::default() };
     let mut para = ParagraphStyle::default();
+    let fg = s.tools.foreground;
+    style.color = Color::rgba(fg[0], fg[1], fg[2], fg[3]);
     apply_char_props(&mut style, p);
     apply_para_props(&mut para, p);
     let (shape, transform) = match p.get("box").and_then(Value::as_array) {
