@@ -6,7 +6,7 @@
 //! (`scale`, `rotation`, `flipH`, `flipV`). The transform maps the destination around the
 //! anchor (where the stroke started after the source was set) onto the source around the
 //! sample point: a 200 % width paints the source twice as wide, a 30° rotation paints it turned
-//! 30° counter-clockwise on screen (Photoshop's sense).
+//! 30° clockwise on screen.
 //!
 //! A slot remembers the document its source was set in, so ⌥-clicking in one open document and
 //! painting in another clones across them, as in Photoshop.
@@ -48,7 +48,7 @@ pub struct CloneSource {
     pub document_closed: bool,
     /// W and H in percent.
     pub scale: [f64; 2],
-    /// Degrees, counter-clockwise.
+    /// Degrees, positive clockwise on screen.
     pub rotation: f64,
     pub flip_h: bool,
     pub flip_v: bool,
@@ -204,9 +204,9 @@ impl Mapping {
 pub fn transform_matrix(scale: [f64; 2], rotation_deg: f64, flip_h: bool, flip_v: bool) -> [f64; 4] {
     let sx = (scale[0] / 100.0).max(1e-3) * if flip_h { -1.0 } else { 1.0 };
     let sy = (scale[1] / 100.0).max(1e-3) * if flip_v { -1.0 } else { 1.0 };
-    // Forward (source → destination): rotate after scaling. Rotation is counter-clockwise on
-    // screen, which is clockwise in y-down maths.
-    let (s, c) = (-rotation_deg.to_radians()).sin_cos();
+    // Forward (source → destination): rotate after scaling. With y increasing downwards,
+    // positive angles turn clockwise on screen. Invert once below for sampling.
+    let (s, c) = rotation_deg.to_radians().sin_cos();
     let f = [c * sx, -s * sy, s * sx, c * sy];
     let det = f[0] * f[3] - f[1] * f[2];
     [f[3] / det, -f[1] / det, -f[2] / det, f[0] / det]
@@ -568,7 +568,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Set Clone Source",
             menu: &[],
             shortcut: None,
-            params: r##"{"index":0..4?=active,"source":[x,y]? (⌥-click; re-pairs with the next stroke),"offset":[dx,dy]? (source minus destination in document pixels),"anchor":[x,y]? (with offset: the preview/destination reference being edited; otherwise the last used reference),"width":%?,"height":%?|"scale":[w%,h%]?,"linked":bool? (W/H link: a lone width or height scales the other by the same factor),"rotation":deg?,"flipH":bool?,"flipV":bool?,"layer":id?,"document":open document index?=active (with source),"clear":bool?,"select":bool=true}"##,
+            params: r##"{"index":0..4?=active,"source":[x,y]? (⌥-click; re-pairs with the next stroke),"offset":[dx,dy]? (source minus destination in document pixels),"anchor":[x,y]? (with offset: the preview/destination reference being edited; otherwise the last used reference),"width":%?,"height":%?|"scale":[w%,h%]?,"linked":bool? (W/H link: a lone width or height scales the other by the same factor),"rotation":deg? (positive clockwise on screen),"flipH":bool?,"flipV":bool?,"layer":id?,"document":open document index?=active (with source),"clear":bool?,"select":bool=true}"##,
             enabled: always,
             run: set,
             journal: true,
@@ -595,6 +595,10 @@ pub fn specs() -> Vec<CommandSpec> {
         },
     ]
 }
+#[cfg(test)]
+#[path = "../clone_source_rotation_direction_tests.rs"]
+mod clone_source_rotation_direction_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
