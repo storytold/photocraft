@@ -1160,16 +1160,18 @@ pub(super) fn paint_pattern(
 ) {
     let Some(tile) = patterns.get(id, name) else { return };
     let w = big.width() as usize;
-    paint(
-        dst,
-        m,
-        |i| {
-            let (x, y) = (f64::from(big.x0 + (i % w) as i32) + 0.5, f64::from(big.y0 + (i / w) as i32) + 0.5);
-            tile.sample_area(&place, x, y)
-        },
-        blend,
-        opacity,
-    );
+    patterns.with_projection_space(|| {
+        paint(
+            dst,
+            m,
+            |i| {
+                let (x, y) = (f64::from(big.x0 + (i % w) as i32) + 0.5, f64::from(big.y0 + (i / w) as i32) + 0.5);
+                patterns.project_pixel(tile.sample_area(&place, x, y))
+            },
+            blend,
+            opacity,
+        );
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
