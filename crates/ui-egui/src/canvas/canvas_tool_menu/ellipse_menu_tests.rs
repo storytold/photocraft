@@ -7,14 +7,13 @@ use egui::Modifiers;
 use egui_kittest::Harness;
 use serde_json::{Value, json};
 
+use super::available;
 use super::line_menu_tests::{greyed, menu, shown};
-use super::tests::{any_dialog, app, close_dialogs, dialog_open, harness, right_click, screen_of};
+use super::tests::{any_dialog, app, harness, open_here, pen_clicks, pick, right_click, screen_of, work_path};
 use crate::PhotocraftApp;
+use crate::canvas::testing;
 use crate::state::Tool;
-use craft::draw::geometry::ShapeGeometry;
 use craft::draw::ui::VectorMode;
-use craft::draw::ui::shape_drag::ShapeKind;
-use craft::keymap::Mods;
 
 const PIXEL_MENU: &str = "Define Custom Shape… ― Blending Options… ― Make Selection… · New Guides From Shape · Fill Path… · Stroke Path… ― \
     Rasterize Layer · Rasterize Layer Style · Rasterize Vector Mask ― Free Transform ― Unite Shapes · Subtract Front Shape · \
@@ -41,17 +40,22 @@ fn pixel_layer() -> Box<PhotocraftApp> {
     ellipse_tool(app, VectorMode::Shape)
 }
 
-/// An ellipse the Ellipse tool drew over the document's middle, with a stroke: its shape layer is
-/// active.
+/// An ellipse the Ellipse tool drew over the middle of a 200 px document, with a stroke: its shape
+/// layer is active. The live shape's handles take a press near them, so the points this file
+/// right-clicks, (10, 10) off the ellipse and (100, 100) inside it, keep clear of them.
 fn ellipse_layer() -> Box<PhotocraftApp> {
-    let mut app = ellipse_tool(app(), VectorMode::Shape);
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
+    let mut app = ellipse_tool(app, VectorMode::Shape);
     // The measured ellipse had a stroke; without one Copy Complete Stroke greys, as in the Line's menu.
     app.ui.tool_options.stroke_width = 2.0;
-    let rect = craft::behavior::kurbo::Rect::new(8.0, 8.0, 24.0, 24.0);
-    crate::vector_ui::shapes::finish_drag(&mut app, ShapeKind::Ellipse, &ShapeGeometry::Ellipse { rect }, Mods::default());
+    testing::press(&mut app, [40.0, 40.0], Modifiers::NONE);
+    testing::move_to(&mut app, [100.0, 100.0], Modifiers::NONE);
+    testing::move_to(&mut app, [160.0, 160.0], Modifiers::NONE);
+    testing::release(&mut app, [160.0, 160.0], Modifiers::NONE);
     let st = app.session.active().unwrap();
     let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
-    assert_eq!(layer.content.kind_name(), "Shape");
+    assert!(matches!(layer.content, photocraft_doc::LayerContent::Shape(_)), "the ellipse made a shape layer");
     app
 }
 
@@ -64,11 +68,12 @@ fn entries_at(h: &mut Harness<'static, Box<PhotocraftApp>>, doc: [f32; 2]) -> Ve
     inspected["canvasToolMenu"]["entries"].as_array().cloned().unwrap_or_default()
 }
 
-/// Pick the row `label` of the open menu.
-fn pick(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str) {
-    super::tests::menu_row(h, label).unwrap_or_else(|| panic!("the {label} row")).click();
-    h.run_steps(2);
-    assert!(h.state().ui.canvas_tool_menu.is_none(), "{label} closes the menu");
+/// What a right-click at `doc` opens, as `ui.inspect` lists it: the tool menu and the layer menu.
+fn opened_at(h: &mut Harness<'static, Box<PhotocraftApp>>, doc: [f32; 2]) -> (Value, Value) {
+    let p = screen_of(h.state(), doc);
+    right_click(h, p, Modifiers::NONE);
+    let inspected = crate::control::inspect(h.state(), &h.ctx);
+    (inspected["canvasToolMenu"].clone(), inspected["layerMenu"].clone())
 }
 
 #[test]
@@ -96,20 +101,22 @@ fn on_a_pixel_layer_the_menu_lists_the_reference_rows() {
         ]
     );
     // With no path, Free Transform is the menu bar's: a box around the layer.
-    pick(&mut h, "Free Transform");
-    assert!(h.state().ui.transform.is_some(), "Free Transform opens the box");
+    let app = h.state_mut();
+    pick(app, "edit.freeTransform");
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert!(app.ui.transform.is_some(), "Free Transform opens the box");
 }
 
 #[test]
 fn on_an_ellipse_layer_the_menu_is_the_same_inside_and_off_the_ellipse() {
     let mut h = harness(ellipse_layer());
-    let off = entries_at(&mut h, [2.0, 2.0]);
+    let off = entries_at(&mut h, [10.0, 10.0]);
     assert_eq!(shown(&off), menu(SHAPE_LAYER_MENU));
     let before = h.state().session.journal.len();
-    pick(&mut h, "Copy Fill");
+    pick(h.state_mut(), "path.style.copyFill");
     assert!(h.state().session.journal[before..].iter().any(|(id, _)| id == "path.style.copyFill"));
     // With a fill copied, as in the measured session, the greyed rows are the reference's.
-    let off = entries_at(&mut h, [2.0, 2.0]);
+    let off = entries_at(&mut h, [10.0, 10.0]);
     assert_eq!(
         greyed(&off),
         [
@@ -126,81 +133,93 @@ fn on_an_ellipse_layer_the_menu_is_the_same_inside_and_off_the_ellipse() {
     );
     h.key_press(egui::Key::Escape);
     h.run_steps(2);
-    assert_eq!(entries_at(&mut h, [30.0, 30.0]), off, "off the ellipse, at the other corner");
+    assert!(h.state().ui.canvas_tool_menu.is_none(), "Escape closes the menu");
+    assert_eq!(entries_at(&mut h, [100.0, 100.0]), off, "inside the ellipse");
 }
 
-/// Inside the ellipse the reference opens the same menu (#13232). On main the selected shape's
-/// bounding box (`shape_controls`, since the craft port #15449) takes a right-click inside its
-/// bounds, so no menu opens there yet.
+/// A row that acts on the path opens the dialog or runs the command the Pen's menu does for the
+/// same layer.
 #[test]
-#[ignore = "main's shape bounding box takes a right-click inside the selected shape (since #15449)"]
-fn on_an_ellipse_layer_the_menu_opens_inside_the_ellipse_too() {
-    let mut h = harness(ellipse_layer());
-    let off = entries_at(&mut h, [2.0, 2.0]);
-    h.key_press(egui::Key::Escape);
-    h.run_steps(2);
-    assert_eq!(entries_at(&mut h, [16.0, 16.0]), off, "inside the ellipse");
-}
-
-#[test]
-fn the_rows_run_the_menu_bar_and_pen_menu_commands() {
-    let mut h = harness(ellipse_layer());
-    entries_at(&mut h, [2.0, 2.0]);
-    pick(&mut h, "Free Transform Path");
-    assert!(dialog_open(h.state()), "the Pen's Free Transform Path dialog");
-    close_dialogs(h.state_mut());
-    entries_at(&mut h, [2.0, 2.0]);
-    pick(&mut h, "Blending Options…");
-    assert!(any_dialog(h.state()) && !dialog_open(h.state()), "the menu bar's Layer Style dialog");
-    close_dialogs(h.state_mut());
-    entries_at(&mut h, [2.0, 2.0]);
-    pick(&mut h, "Isolate Layers");
-    assert!(!h.state().session.active().unwrap().isolated_layers.is_empty(), "Isolate Layers isolates the ellipse layer");
-    for (label, command) in
-        [("New Guides From Shape", "view.newGuidesFromShape"), ("Copy Complete Stroke", "path.style.copyStroke"), ("Rasterize Layer", "layer.rasterize.layer")]
-    {
-        entries_at(&mut h, [2.0, 2.0]);
-        let before = h.state().session.journal.len();
-        pick(&mut h, label);
-        assert!(h.state().session.journal[before..].iter().any(|(id, _)| id == command), "{label} runs {command}");
+fn path_rows_run_as_from_the_pen() {
+    for command in ["path.transform", "path.style.copyFill", "path.style.copyStroke", "select.isolateLayers"] {
+        let mut by_tool = Vec::new();
+        for tool in [Tool::Pen, Tool::EllipseShape] {
+            let mut app = ellipse_layer();
+            app.ui.tool = tool;
+            assert!(open_here(&mut app, tool, [10.0, 10.0]), "{tool:?}");
+            let menu = app.ui.canvas_tool_menu.clone().unwrap();
+            assert!(available(&app, &menu, command), "{tool:?}: {command} is enabled");
+            let before = app.session.journal.len();
+            pick(&mut app, command);
+            assert!(!app.ui.status_error, "{tool:?}: {command}: {}", app.ui.status);
+            let ran: Vec<_> = app.session.journal[before..].iter().map(|(id, _)| id.clone()).collect();
+            by_tool.push((any_dialog(&app), ran, app.session.path_fill_clipboard.is_some()));
+        }
+        assert_eq!(by_tool[0], by_tool[1], "{command}");
     }
-    let st = h.state().session.active().unwrap();
-    assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().content.kind_name(), "Pixel", "the ellipse is rasterized");
+}
+
+/// The layer rows run the menu bar's command.
+#[test]
+fn layer_rows_run_the_menu_bar_command() {
+    let mut app = ellipse_layer();
+    assert!(open_here(&mut app, Tool::EllipseShape, [10.0, 10.0]));
+    pick(&mut app, "layer.layerStyle.blendingOptions");
+    assert!(any_dialog(&app), "the menu bar's Layer Style dialog");
+
+    for command in ["view.newGuidesFromShape", "layer.rasterize.layer"] {
+        let mut app = ellipse_layer();
+        assert!(open_here(&mut app, Tool::EllipseShape, [10.0, 10.0]));
+        let before = app.session.journal.len();
+        pick(&mut app, command);
+        assert!(app.session.journal[before..].iter().any(|(id, _)| id == command), "{command} runs");
+    }
+    let mut app = ellipse_layer();
+    assert!(open_here(&mut app, Tool::EllipseShape, [10.0, 10.0]));
+    pick(&mut app, "layer.rasterize.layer");
+    let st = app.session.active().unwrap();
+    assert!(matches!(st.doc.layer(st.active_layer.unwrap()).unwrap().content, photocraft_doc::LayerContent::Raster(_)), "the ellipse is rasterized");
 }
 
 #[test]
 fn path_and_pixels_mode_open_no_menu() {
     for mode in [VectorMode::Path, VectorMode::Pixels] {
         // One app at a time: an array of built apps keeps them all on the test thread's stack.
-        for (layer, make) in [("pixel", pixel_layer as fn() -> Box<PhotocraftApp>), ("ellipse", ellipse_layer)] {
+        for make in [pixel_layer as fn() -> Box<PhotocraftApp>, ellipse_layer] {
             let mut h = harness(ellipse_tool(make(), mode));
-            let p = screen_of(h.state(), [16.0, 16.0]);
-            right_click(&mut h, p, Modifiers::NONE);
-            let inspected = crate::control::inspect(h.state(), &h.ctx);
-            assert_eq!(inspected["canvasToolMenu"], Value::Null, "{mode:?} mode, {layer} layer");
-            assert_eq!(inspected["layerMenu"], Value::Null, "{mode:?} mode, {layer} layer");
+            assert_eq!(opened_at(&mut h, [16.0, 16.0]), (Value::Null, Value::Null), "{mode:?} mode");
         }
     }
+}
+
+/// On a pixel layer with a path active or being drawn, which the reference wasn't measured with,
+/// Shape mode opens no menu, as before.
+#[test]
+fn a_pixel_layer_with_a_path_opens_no_menu() {
+    let mut app = pixel_layer();
+    work_path(&mut app);
+    app.ui.selected_path = Some("work".into());
+    assert_eq!(crate::vector_ui::active_path_name(&app).as_deref(), Some("work"));
+    let mut h = harness(app);
+    assert_eq!(opened_at(&mut h, [16.0, 16.0]), (Value::Null, Value::Null), "an active Work Path");
+
+    let mut app = pixel_layer();
+    pen_clicks(&mut app, &[(2.0, 2.0), (20.0, 2.0), (20.0, 20.0)]);
+    let mut app = ellipse_tool(app, VectorMode::Shape);
+    assert!(super::pen_pending(&app), "the Pen's path is still being drawn");
+    assert!(!open_here(&mut app, Tool::EllipseShape, [16.0, 16.0]), "a pending Pen path");
+    assert!(app.ui.canvas_tool_menu.is_none());
 }
 
 /// Over the layer kinds the reference wasn't measured on, Shape mode opens no menu, as before.
 #[test]
 fn other_layer_kinds_open_no_menu() {
-    let kinds: [(&str, &str, Value); 3] = [
-        ("Group", "layer.new.group", json!({})),
-        ("Adjustment", "layer.newAdjustmentLayer.invert", json!({})),
-        ("Type", "type.create", json!({"x": 4, "y": 20, "text": "A", "size": 12})),
-    ];
-    for (kind, command, params) in kinds {
+    let kinds: [(&str, Value); 3] =
+        [("layer.new.group", json!({})), ("layer.newAdjustmentLayer.invert", json!({})), ("type.create", json!({"x": 4, "y": 20, "text": "A", "size": 12}))];
+    for (command, params) in kinds {
         let mut app = app();
         app.run(command, params).unwrap();
-        let st = app.session.active().unwrap();
-        assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().content.kind_name(), kind);
         let mut h = harness(ellipse_tool(app, VectorMode::Shape));
-        let p = screen_of(h.state(), [2.0, 2.0]);
-        right_click(&mut h, p, Modifiers::NONE);
-        let inspected = crate::control::inspect(h.state(), &h.ctx);
-        assert_eq!(inspected["canvasToolMenu"], Value::Null, "{kind} layer");
-        assert_eq!(inspected["layerMenu"], Value::Null, "{kind} layer");
+        assert_eq!(opened_at(&mut h, [2.0, 2.0]), (Value::Null, Value::Null), "{command}");
     }
 }
