@@ -329,8 +329,48 @@ fn add_txt2_features(style: &mut CharStyle, txt2_style: &E) {
     }
 }
 
+/// Gives each paragraph of `layer` that was loaded without a stored `every_line_composer`
+/// ([`TextLayer::composer_unstored`]) the composer its kept `TySh` data holds for that paragraph,
+/// and clears the marks. Builds that laid text out by filling each line wrote no
+/// `EveryLineComposer`, so a paragraph whose kept data has no such key (in its own properties or
+/// the sheets it inherits from), or a layer with no usable kept data, gets the single-line
+/// composer: its stored line breaks stay as drawn. A paragraph the kept data doesn't cover keeps
+/// the model's value. A marked layer with text and no paragraph runs gets one run over its text,
+/// resolved the same way.
+pub fn resolve_unstored_composers(layer: &mut TextLayer) {
+    let mut unstored = std::mem::take(&mut layer.composer_unstored);
+    if !unstored.contains(&true) {
+        return;
+    }
+    if layer.paragraphs.is_empty() && !layer.text.is_empty() {
+        // No paragraph runs stored: the implied run covers the whole text.
+        layer.paragraphs.push(ParagraphRun { len: layer.text.len(), style: Default::default() });
+        unstored = vec![true];
+    }
+    let kept = layer.psd_raw.as_deref().and_then(|raw| tysh_layer(raw, 72.0));
+    for (i, run) in layer.paragraphs.iter_mut().enumerate() {
+        if !unstored.get(i).copied().unwrap_or(false) {
+            continue;
+        }
+        match &kept {
+            None => run.style.every_line_composer = false,
+            Some((kept, stored)) => {
+                if let Some(p) = kept.paragraphs.get(i) {
+                    run.style.every_line_composer = stored.get(i).copied().unwrap_or(false) && p.style.every_line_composer;
+                }
+            }
+        }
+    }
+}
+
 /// Builds a [`TextLayer`] (model, text and transform; no cache, no `psd_raw`) from `TySh` data.
 pub fn text_layer_from_tysh(data: &[u8], dpi: f32) -> Option<TextLayer> {
+    tysh_layer(data, dpi).map(|(layer, _)| layer)
+}
+
+/// [`text_layer_from_tysh`], plus per paragraph run whether the data holds an `EveryLineComposer`
+/// for it (in its own properties or an inherited sheet).
+fn tysh_layer(data: &[u8], dpi: f32) -> Option<(TextLayer, Vec<bool>)> {
     let t = parse_tysh(data)?;
     let mut layer = TextLayer { transform: t.transform, ..Default::default() };
     let txt = match t.text.get("Txt ") {
@@ -368,12 +408,13 @@ pub fn text_layer_from_tysh(data: &[u8], dpi: f32) -> Option<TextLayer> {
     }
     layer.dynamic = dynamic_text(&t.text);
     let k = 72.0 / if dpi.is_finite() && dpi > 0.0 { dpi } else { 72.0 };
+    let mut composer_stored = Vec::new();
     if let Some(e) = engine_data(&t.text) {
         // Without an `Ornt` key, the engine data's writing direction says it (2 = vertical).
         if enum_value(&t.text, "Ornt").is_none() && e.path(&["EngineDict", "Rendered", "Shapes", "WritingDirection"]).and_then(E::as_f64) == Some(2.0) {
             layer.orientation = Orientation::Vertical;
         }
-        apply_engine_data(&mut layer, &e, txt.as_deref(), k);
+        composer_stored = apply_engine_data(&mut layer, &e, txt.as_deref(), k);
         // Fractional widths is on unless the file says otherwise (#5608).
         layer.fractional_widths = e.path(&["EngineDict", "UseFractionalGlyphWidths"]).and_then(E::as_bool) != Some(false);
     } else {
@@ -391,7 +432,7 @@ pub fn text_layer_from_tysh(data: &[u8], dpi: f32) -> Option<TextLayer> {
         }
     }
     layer.sync_summary();
-    Some(layer)
+    Some((layer, composer_stored))
 }
 
 /// Gives a layer that has no layout the one its saved `TySh` record stores. A `.pcraft` saved
@@ -606,7 +647,9 @@ pub(crate) fn utf16_to_byte_lengths(text: &str, lens: &[f64]) -> Vec<usize> {
     out
 }
 
-fn apply_engine_data(layer: &mut TextLayer, e: &E, txt: Option<&str>, k: f32) {
+/// Fills `layer` from the engine data; returns per paragraph run whether the data stores an
+/// `EveryLineComposer` for it.
+fn apply_engine_data(layer: &mut TextLayer, e: &E, txt: Option<&str>, k: f32) -> Vec<bool> {
     let ed_text = e.path(&["EngineDict", "Editor", "Text"]).and_then(E::as_str).unwrap_or("").to_string();
     // Photoshop always ends the engine text with a paragraph break; the descriptor text doesn't.
     let text = txt.map(str::to_string).unwrap_or_else(|| ed_text.strip_suffix('\r').unwrap_or(&ed_text).to_string());
@@ -672,6 +715,12 @@ fn apply_engine_data(layer: &mut TextLayer, e: &E, txt: Option<&str>, k: f32) {
         .zip(plens)
         .map(|((sheet, (base, _)), len)| ParagraphRun { len, style: para_style(base, sheet.get("Properties").unwrap_or(&empty), k) })
         .collect();
+    let composer_stored: Vec<bool> = psheets
+        .iter()
+        .zip(&para_bases)
+        .take(layer.paragraphs.len())
+        .map(|(sheet, (base, _))| lookup(sheet.get("Properties").unwrap_or(&empty), base, "EveryLineComposer").and_then(E::as_bool).is_some())
+        .collect();
 
     // Character runs.
     let srun = e.path(&["EngineDict", "StyleRun"]);
@@ -732,6 +781,7 @@ fn apply_engine_data(layer: &mut TextLayer, e: &E, txt: Option<&str>, k: f32) {
             layer.shape = TextShape::Box { x: b[0] as f32, y: b[1] as f32, width: (b[2] - b[0]) as f32, height: (b[3] - b[1]) as f32 };
         }
     }
+    composer_stored
 }
 
 fn lookup<'a>(run: &'a E, base: &[Option<&'a E>], key: &str) -> Option<&'a E> {
@@ -826,6 +876,7 @@ pub(crate) fn para_style(base: &[Option<&E>], d: &E, k: f32) -> ParagraphStyle {
         space_after_pt: numk("SpaceAfter", k).unwrap_or(0.0),
         auto_leading: numk("AutoLeading", 1.0).unwrap_or(1.2),
         hyphenate: lookup(d, base, "AutoHyphenate").and_then(E::as_bool).unwrap_or(false),
+        every_line_composer: lookup(d, base, "EveryLineComposer").and_then(E::as_bool).unwrap_or(false),
         ..Default::default()
     }
 }
