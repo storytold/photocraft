@@ -480,9 +480,8 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
             _ => {}
         }
     }
-    if slot.scale.iter().any(|v| !(1.0..=1000.0).contains(&v.abs())) {
-        slot.scale = slot.scale.map(|v| v.clamp(1.0, 1000.0));
-    }
+    // W and H run from 1 to 400 %; a negative one is no mirror, `flipH` and `flipV` are (#27601).
+    slot.scale = slot.scale.map(|v| v.clamp(1.0, 400.0));
     if let Some(r) = num("rotation") {
         slot.rotation = (r + 180.0).rem_euclid(360.0) - 180.0;
     }
@@ -568,7 +567,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Set Clone Source",
             menu: &[],
             shortcut: None,
-            params: r##"{"index":0..4?=active,"source":[x,y]? (⌥-click; re-pairs with the next stroke),"offset":[dx,dy]? (source minus destination in document pixels),"anchor":[x,y]? (with offset: the preview/destination reference being edited; otherwise the last used reference),"width":%?,"height":%?|"scale":[w%,h%]?,"linked":bool? (W/H link: a lone width or height scales the other by the same factor),"rotation":deg?,"flipH":bool?,"flipV":bool?,"layer":id?,"document":open document index?=active (with source),"clear":bool?,"select":bool=true}"##,
+            params: r##"{"index":0..4?=active,"source":[x,y]? (⌥-click; re-pairs with the next stroke),"offset":[dx,dy]? (source minus destination in document pixels),"anchor":[x,y]? (with offset: the preview/destination reference being edited; otherwise the last used reference),"width":1..400 %?,"height":1..400 %? or "scale":[w%,h%]? (1..400 each; a value outside goes to the nearest end),"linked":bool? (W/H link: a lone width or height scales the other by the same factor),"rotation":deg?,"flipH":bool?,"flipV":bool?,"layer":id?,"document":open document index?=active (with source),"clear":bool?,"select":bool=true}"##,
             enabled: always,
             run: set,
             journal: true,
