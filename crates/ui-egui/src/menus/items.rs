@@ -442,6 +442,24 @@ pub(crate) const FREE_TRANSFORM_POINTS: &str = "Free Transform Points";
 /// Edit › Transform's title then.
 pub(crate) const TRANSFORM_POINTS: &str = "Transform Points";
 
+/// Renames Edit › Transform in a menu path to the title it shows while the menu reads Transform Points.
+fn name_transform_points(path: &mut [String]) {
+    if let [top, submenu, ..] = path
+        && top == "Edit"
+        && submenu == "Transform"
+    {
+        *submenu = TRANSFORM_POINTS.into();
+    }
+}
+
+/// `path`, by the catalogue's titles, as [`menu_rows`] names it now (#16902).
+pub(super) fn shown_path(app: &PhotocraftApp, mut path: Vec<String>) -> Vec<String> {
+    if crate::vector_ui::free_transform_points(app) {
+        name_transform_points(&mut path);
+    }
+    path
+}
+
 /// View › Pixel Aspect Ratio lists the user's list: deleted factory entries go and saved ratios follow the rest.
 fn pixel_aspect_rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     let deleted = &app.ui.shell.deleted_pars;
@@ -506,9 +524,7 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
             if row.command.id == "edit.freeTransform" {
                 row.label = FREE_TRANSFORM_POINTS.into();
             }
-            if row.path.len() > 1 && row.path.first().map(String::as_str) == Some("Edit") && row.path.get(1).map(String::as_str) == Some("Transform") {
-                row.path[1] = TRANSFORM_POINTS.into();
-            }
+            name_transform_points(&mut row.path);
         }
     }
     rows

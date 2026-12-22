@@ -1463,6 +1463,8 @@ fn show_all_items(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) -> Res
     let path = super::show_all_path(id).filter(|path| super::TOP_MENUS.contains(&path[0].as_str())).ok_or("no such menu")?;
     app.menu_show_all = super::ShowAll { full: Some(path[0].clone()), reopen: Some(ctx.cumulative_pass_nr() + 4), shown_as_title: false };
     ctx.request_repaint();
+    // The row's id keeps the catalogue's titles; the rows carry the shown ones.
+    let path = super::items::shown_path(app, path);
     let items: Vec<Value> = super::menu_rows(app)
         .into_iter()
         .filter(|row| row.path.starts_with(&path))

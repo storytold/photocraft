@@ -458,6 +458,7 @@ fn layer_style_waits_for_the_live_shape_question_of_the_box_commit() {
     nudge_box(&mut app);
     assert!(crate::dialogs::layer_style::open(&mut app, None).is_none(), "Layer Style waits");
     assert!(question(&app).is_some(), "the live-shape question is open");
+    assert!(crate::dialogs::layer_style::open(&mut app, None).is_none(), "and waits still, with the box already closed");
 }
 
 /// Edit › Menus names the submenu Edit > Transform: hidden or coloured there, it stays so while it
@@ -480,4 +481,11 @@ fn transform_points_keeps_the_transform_submenus_customization() {
 
     app.session.edit_prefs(|p| p.menus.hidden = vec!["Edit > Transform".into()]);
     assert!(!crate::menus::menu_rows(&app).iter().any(|row| row.command.id == "edit.transform.rotate180"), "the hidden submenu stays hidden");
+
+    app.session.edit_prefs(|p| p.menus.hidden = vec!["edit.transform.skew".into()]);
+    let ctx = app.ctx().clone();
+    let show_all = format!("{}Edit > Transform", crate::menus::SHOW_ALL_ITEM);
+    let reply = crate::menus::invoke(&mut app, &ctx, &show_all, json!({})).expect("Show All Menu Items runs");
+    let items = reply["items"].as_array().expect("an item list");
+    assert!(items.iter().any(|item| item["id"] == "edit.transform.skew"), "Show All Menu Items lists the hidden row: {reply}");
 }
