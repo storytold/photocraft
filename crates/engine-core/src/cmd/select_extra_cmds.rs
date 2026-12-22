@@ -487,11 +487,11 @@ mod tests {
     fn replacing_the_only_isolated_layer_keeps_the_isolation() {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
-        s.execute("layer.new.layer", json!({})).unwrap();
-        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        let background = s.active().unwrap().active_layer.unwrap();
         s.execute("select.isolateLayers", json!({"on": true})).unwrap();
         s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
         let smart = s.active().unwrap().active_layer.unwrap();
+        assert_ne!(smart, background, "the smart object is a new layer");
         assert_eq!(s.active().unwrap().isolated_layers, [smart]);
     }
 
