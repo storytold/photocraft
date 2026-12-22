@@ -744,9 +744,11 @@ pub(crate) const COMMIT_FIRST: &str = "Commit or cancel the transform first";
 /// commands would act on the layers from before the box (#27896).
 pub(crate) fn greys_layer_menu(app: &PhotocraftApp, id: &str) -> bool {
     static LAYER_MENU: std::sync::LazyLock<std::collections::HashSet<&str>> = std::sync::LazyLock::new(|| {
-        let rows = crate::menu_catalog::CATALOG.iter().filter(|(path, .., id)| path.first() == Some(&"Layer") && *id != "---").map(|row| row.3);
-        // The Create Clipping Mask row runs Release while its shortcut would release; the catalogue lists only Create.
-        rows.chain(["layer.releaseClippingMask"]).collect()
+        // Where `menus::base_rows` takes the menu's rows from: the catalogue, the shell's and the engine's commands.
+        let catalog = crate::menu_catalog::CATALOG.iter().map(|&(path, _, _, id)| (path, id));
+        let shell = crate::menus::UI_COMMANDS.iter().map(|&(id, _, path, _)| (path, id));
+        let engine = photocraft_engine::command_specs().iter().map(|c| (c.menu, c.id));
+        catalog.chain(shell).chain(engine).filter(|(path, _)| path.first() == Some(&"Layer")).map(|(_, id)| id).collect()
     });
     app.ui.transform.is_some() && LAYER_MENU.contains(id)
 }

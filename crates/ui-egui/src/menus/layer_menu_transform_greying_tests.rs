@@ -46,7 +46,8 @@ fn request(h: &mut AppHarness, method: &str, params: Value) -> Value {
 fn live_rows(h: &mut AppHarness) -> Vec<String> {
     let rows = request(h, "ui.menu.list", json!({}));
     let rows = rows["result"].as_array().unwrap();
-    rows.iter().filter(|row| row["path"][0] == "Layer" && row["enabled"] == true).map(|row| row["id"].as_str().unwrap().to_string()).collect()
+    let live = rows.iter().filter(|row| row["path"][0] == "Layer" && row["enabled"] == true).map(|row| row["id"].as_str().unwrap().to_string());
+    live.filter(|id| !id.is_empty()).collect() // separators have no id
 }
 
 fn steps(h: &AppHarness) -> usize {
