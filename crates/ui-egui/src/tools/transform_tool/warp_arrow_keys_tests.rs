@@ -149,7 +149,9 @@ fn a_preset_keeps_its_style_and_moves() {
 #[test]
 fn a_grid_edit_after_the_arrows_keeps_the_move() {
     let mut h = warp_harness(Tool::Move, |_| {});
+    let before = warp_mesh(h.state());
     arrows(&mut h, Key::ArrowRight, Modifiers::SHIFT, 2);
+    assert_moved(&h, &before, (20.0, 0.0));
     let mut mesh = warp_mesh(h.state());
     mesh.points[0].x -= 16.0;
     pull_mesh(h.state_mut(), 1, mesh.clone());
@@ -166,6 +168,7 @@ fn reset_takes_the_arrow_moves_back() {
     let mut h = warp_harness(Tool::Move, |_| {});
     let mesh = warp_mesh(h.state());
     arrows(&mut h, Key::ArrowRight, Modifiers::NONE, 2);
+    assert_moved(&h, &mesh, (2.0, 0.0));
     reset_warp(h.state_mut());
     assert_moved(&h, &mesh, (0.0, 0.0));
 }
