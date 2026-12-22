@@ -564,8 +564,12 @@ impl PhotocraftApp {
             // Export As has its own settings, its TGA bits included (#7207).
             return crate::export_dialog::replay(self, params);
         }
-        let choices = FormatChoices::from_step(params, id)?;
+        let mut choices = FormatChoices::from_step(params, id)?;
         if id == "file.saveACopy" {
+            // A folder step says when its TIFF keeps the layers, as for the command; without that it is flat.
+            if params.get("path").and_then(Value::as_str).is_none_or(str::is_empty) {
+                choices.tiff.get_or_insert_default().layers.get_or_insert(false);
+            }
             // A step recorded with the document's own name has a `folder` and an `extension` (#17197).
             let path = self.recorded_save_path(params).map_err(|_| "Save a Copy needs a `path`, or a `folder` and an `extension`")?;
             // A copy: the document keeps its own file and unsaved state, as when recorded (#4373).
@@ -581,7 +585,10 @@ impl PhotocraftApp {
             if let Some(index) = self.session.active_index() {
                 self.session.own_mask_overlay(index);
             }
-            let doc = self.session.active().ok_or("no document")?.doc.clone();
+            let mut doc = self.session.active().ok_or("no document")?.doc.clone();
+            if params.get("layers").and_then(Value::as_bool) == Some(false) {
+                photocraft_engine::file_cmds::flatten_copy(std::sync::Arc::make_mut(&mut doc)).map_err(|e| e.to_string())?;
+            }
             // A step with Alpha Channels off (`file.saveACopy`'s `alphaChannels: false`) leaves the alpha channels
             // and the Quick Mask out of the copy, as the command does (#19865).
             if params.get("alphaChannels").and_then(Value::as_bool) == Some(false) {

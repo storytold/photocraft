@@ -348,6 +348,14 @@ fn copy_path_in_folder(d: &crate::DocState, p: &Value) -> Result<String> {
     Ok(if folder.is_empty() { name } else { std::path::Path::new(folder).join(name).to_string_lossy().into_owned() })
 }
 
+/// Flattens `doc`, a Save a Copy without its layers, to one layer; the desktop app's replay of the step does it too.
+pub fn flatten_copy(doc: &mut Document) -> Result<()> {
+    let fmt = doc.pixel_format();
+    let px = flattened_checked(doc, fmt, "file.saveACopy")?;
+    doc.layers = vec![Layer::new("Background", LayerContent::Raster(px))].into();
+    Ok(())
+}
+
 pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let path = match p.get("path").and_then(Value::as_str).filter(|v| !v.is_empty()) {
@@ -371,9 +379,7 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let mut doc = (*d.doc).clone();
     if p.get("layers").and_then(Value::as_bool) == Some(false) {
         // "Layers" unchecked in Save a Copy: write the flattened image.
-        let fmt = doc.pixel_format();
-        let px = flattened_checked(&doc, fmt, "file.saveACopy")?;
-        doc.layers = vec![Layer::new("Background", LayerContent::Raster(px))].into();
+        flatten_copy(&mut doc)?;
     }
     let opts = SaveOpts::from_params(s, p, "file.saveACopy")?;
     // "Alpha Channels" unchecked: the copy leaves out the alpha channels, the Quick Mask with
