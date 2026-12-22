@@ -146,9 +146,11 @@ fn displaced_shadow_maps_count_against_the_limit() {
         let mut doc = document(2000);
         let mut layer = Layer::raster("dab", doc.pixel_format());
         layer.surface_mut().unwrap().fill_rect(Rect::new(1000, 0, 1400, 400), &OPAQUE);
-        let Effect::DropShadow(mut far) = shadow(1000.0) else { unreachable!() };
-        far.size = 200.0;
-        layer.effects.items = vec![Effect::DropShadow(far)];
+        let mut far = shadow(1000.0);
+        if let Effect::DropShadow(shadow) = &mut far {
+            shadow.size = 200.0;
+        }
+        layer.effects.items = vec![far];
         let effects = [PreparedEffects::new(layer.id, layer.effects.clone())];
         doc.layers.push(layer);
         // Whichever side the shadow falls on, one of the two areas is in it.
@@ -172,7 +174,8 @@ fn whole_layer_effects_are_built_one_at_a_time() {
     let maps = layers.iter().map(crate::effects::map_count).sum::<usize>() as u64 * 4 * megapixel;
     doc.layers.extend(layers);
     let limit = maps + 2 * 36 * megapixel;
-    pixels(&doc, Rect::new(0, 0, 2, 2), &PreparedStyles { effects: &effects, max_effect_bytes: Some(limit), ..Default::default() }).unwrap();
+    // Wider than one tile: only then are the maps prepared ahead of the tiles.
+    pixels(&doc, Rect::new(0, 0, 300, 300), &PreparedStyles { effects: &effects, max_effect_bytes: Some(limit), ..Default::default() }).unwrap();
 }
 
 /// An effect that needs its layer's whole region counts it against the limit however small the
