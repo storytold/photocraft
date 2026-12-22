@@ -1307,10 +1307,12 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
     {
         fields.set("opacity", opacity);
     }
+    let indexed_assign = command == "edit.assignProfile" && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed);
     let build = builder(app, command, title, params, reset, preview, false);
-    let id = if assign_memory.is_some() || matches!(command, HDR_TONING | SHADOWS_HIGHLIGHTS | SCALE_EFFECTS) {
-        // Assign Profile owns its per-model pick. HDR Toning (#14737), Shadows/Highlights (#26565)
-        // and Scale Effects (#14994) reopen at their defaults even if an older version saved values.
+    let id = if assign_memory.is_some() || indexed_assign || matches!(command, HDR_TONING | SHADOWS_HIGHLIGHTS | SCALE_EFFECTS) {
+        // Assign Profile owns the RGB/CMYK/Gray picks, and Indexed has no pick to remember.
+        // Preserve other models' existing generic memory. HDR Toning (#14737), Shadows/Highlights
+        // (#26565) and Scale Effects (#14994) reopen at their defaults.
         crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
     } else {
         crate::dialogs::params::open_param(app, command, fields, captured, build)
