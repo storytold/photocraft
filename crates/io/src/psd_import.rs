@@ -202,10 +202,16 @@ fn clip_to_rendered_mask(cache: &mut Surface, bounds: Rect, mask: &Surface) -> R
     }
     for band in bands() {
         let (mut pixels, coverage) = (cache.try_read_region(band)?, mask.try_read_region(band)?);
+        let mut changed = false;
         for (px, &m) in pixels.chunks_exact_mut(channels).zip(&coverage) {
-            px[channels - 1] *= m.clamp(0.0, 1.0);
+            let alpha = px[channels - 1];
+            px[channels - 1] = alpha * m.clamp(0.0, 1.0);
+            changed |= px[channels - 1] < alpha;
         }
-        cache.try_write_region(band, &pixels)?;
+        // A band the mask leaves whole is not written, so it keeps the tiles it shares.
+        if changed {
+            cache.try_write_region(band, &pixels)?;
+        }
     }
     cache.prune();
     Ok(())
