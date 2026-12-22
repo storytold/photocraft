@@ -1445,9 +1445,10 @@ pub fn localized_name(english: &str, names: &[(String, Option<String>)]) -> Opti
 }
 
 /// `name` as [`FontDb::family_by_any_name`] compares it: without case and spaces. Through the capitals,
-/// as letters such as the Greek sigmas share one.
+/// as letters such as the Greek sigmas share one, and to small letters before that, as the capital sharp S
+/// stays one.
 fn family_name_key(name: &str) -> String {
-    name.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_uppercase).flat_map(char::to_lowercase).collect()
+    name.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).flat_map(char::to_uppercase).flat_map(char::to_lowercase).collect()
 }
 
 /// Adds `family` under `name`; a name another family already has names neither.
