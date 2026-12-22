@@ -1,8 +1,11 @@
 //! What a font menu filters and sorts by: a family's classification (Serif, Sans Serif, Script…),
 //! its outline format and whether it is variable, read from the font's own tables (OS/2
 //! `sFamilyClass` and PANOSE, `post.isFixedPitch`, `fvar`, `CFF `/`glyf`) and, where those say
-//! nothing, from its name. Photoshop's font menu offers the same classes.
+//! nothing, from its outlines (a joined script) and its name. Photoshop's font menu offers the
+//! same classes.
 
+use skrifa::MetadataProvider;
+use skrifa::instance::{LocationRef, Size};
 use skrifa::raw::{FontRef, TableProvider};
 
 /// A family's classification, as the font menu's class filter lists them.
@@ -123,7 +126,81 @@ pub fn traits_of(family: &str, font: &FontRef) -> FamilyTraits {
     } else {
         FontFormat::TrueType
     };
-    FamilyTraits { class: classify(family, family_class, panose, fixed_pitch), format, panose, weight }
+    FamilyTraits { class: classify_by(family, family_class, panose, fixed_pitch, &|| joined_script(font)), format, panose, weight }
+}
+
+/// Lowercase letters with neither ascender nor descender: a joined script carries their strokes
+/// past the letter's advance, into the next letter.
+const JOINING: &str = "acemnrsuvwxz";
+
+/// Outline pen keeping the on-curve points.
+#[derive(Default)]
+struct Points(Vec<(f32, f32)>);
+
+impl skrifa::outline::OutlinePen for Points {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.0.push((x, y));
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.0.push((x, y));
+    }
+    fn quad_to(&mut self, _cx0: f32, _cy0: f32, x: f32, y: f32) {
+        self.0.push((x, y));
+    }
+    fn curve_to(&mut self, _cx0: f32, _cy0: f32, _cx1: f32, _cy1: f32, x: f32, y: f32) {
+        self.0.push((x, y));
+    }
+    fn close(&mut self) {}
+}
+
+/// Whether the face is drawn as a joined script, for fonts whose tables don't say (many script
+/// fonts from small foundries leave `sFamilyClass` and PANOSE at 0, and few have "Script" in their
+/// name). Two things in the outlines give it away: the lowercase strokes reach past the advance to
+/// join the neighbouring letters, on average 4 % of the em or more (text faces, italics included,
+/// stay inside it), or they reach past it a little and the `l` leans 22° or more (a slanted script
+/// whose joins are shorter).
+pub(crate) fn joined_script(font: &FontRef) -> bool {
+    script_measures(font).is_some_and(|(overhang, lean)| overhang >= 0.04 || (overhang >= 0.005 && lean >= 22.0))
+}
+
+/// How far the [`JOINING`] letters reach past their advance (mean, in em) and how far the `l`
+/// leans (degrees, positive to the right). `None` when the font has too few of those letters.
+fn script_measures(font: &FontRef) -> Option<(f32, f32)> {
+    let upm = f32::from(font.head().map_or(1000, |h| h.units_per_em()).max(16));
+    let charmap = font.charmap();
+    let outlines = font.outline_glyphs();
+    let metrics = font.glyph_metrics(Size::unscaled(), LocationRef::default());
+    let points = |c: char| {
+        let g = charmap.map(c)?;
+        let mut pen = Points::default();
+        outlines.get(g)?.draw(skrifa::outline::DrawSettings::unhinted(Size::unscaled(), LocationRef::default()), &mut pen).ok()?;
+        (!pen.0.is_empty()).then_some((pen.0, metrics.advance_width(g)?))
+    };
+    let (mut overhang, mut letters) = (0.0f32, 0);
+    for (p, advance) in JOINING.chars().filter_map(points) {
+        let (x0, x1) = p.iter().fold((f32::MAX, f32::MIN), |(lo, hi), q| (lo.min(q.0), hi.max(q.0)));
+        overhang += ((x1 - advance).max(0.0) + (-x0).max(0.0)) / upm;
+        letters += 1;
+    }
+    // A font with only a few of them (symbols, a caps-only face) says too little.
+    if letters < JOINING.len() / 2 {
+        return None;
+    }
+    let overhang = overhang / letters as f32;
+    // The `l`'s lean: where the middle of its top fifth sits over that of its bottom fifth.
+    let lean = points('l').map_or(0.0, |(p, _)| {
+        let (y0, y1) = p.iter().fold((f32::MAX, f32::MIN), |(lo, hi), q| (lo.min(q.1), hi.max(q.1)));
+        let h = y1 - y0;
+        if h <= 0.0 {
+            return 0.0;
+        }
+        let middle = |lo: f32, hi: f32| {
+            let (sum, n) = p.iter().filter(|q| q.1 >= lo && q.1 <= hi).fold((0.0, 0), |(s, n), q| (s + q.0, n + 1));
+            sum / n.max(1) as f32
+        };
+        ((middle(y1 - 0.2 * h, y1) - middle(y0, y0 + 0.2 * h)) / (0.8 * h)).atan().to_degrees()
+    });
+    Some((overhang, lean))
 }
 
 /// Name fragments (lowercase) that mark a blackletter face; the tables have no class for it.
@@ -132,6 +209,12 @@ const BLACKLETTER: [&str; 7] = ["fraktur", "blackletter", "black letter", "textu
 /// Classify from the OS/2 `sFamilyClass` (high byte: the IBM class), the PANOSE digits, the
 /// `post` fixed-pitch flag and, last, the family name.
 pub fn classify(family: &str, family_class: i16, panose: [u8; 10], fixed_pitch: bool) -> Option<FontClass> {
+    classify_by(family, family_class, panose, fixed_pitch, &|| false)
+}
+
+/// [`classify`], with `joined` telling whether the outlines are a joined script
+/// ([`joined_script`]), asked only where the tables leave it open.
+fn classify_by(family: &str, family_class: i16, panose: [u8; 10], fixed_pitch: bool, joined: &dyn Fn() -> bool) -> Option<FontClass> {
     let name = family.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
     // Whole words of the name, so "Encode Sans" isn't read as a "code" font.
@@ -145,7 +228,8 @@ pub fn classify(family: &str, family_class: i16, panose: [u8; 10], fixed_pitch: 
     }
     // PANOSE family kind: 3 Latin Hand Written, 4 Latin Decoratives, 5 Latin Symbol.
     match panose[0] {
-        3 => return Some(if family_class >> 8 == 10 { FontClass::Script } else { FontClass::Handwritten }),
+        // Latin Hand Written holds scripts and handwriting alike: a joined one is a script.
+        3 => return Some(if family_class >> 8 == 10 || joined() { FontClass::Script } else { FontClass::Handwritten }),
         4 | 5 => return Some(FontClass::Decorative),
         _ => {}
     }
@@ -155,7 +239,11 @@ pub fn classify(family: &str, family_class: i16, panose: [u8; 10], fixed_pitch: 
         5 => return Some(FontClass::SlabSerif),
         8 => return Some(FontClass::SansSerif),
         9 | 12 => return Some(FontClass::Decorative),
-        10 => return Some(if has(&["hand", "marker", "brush", "pen", "chalk"]) { FontClass::Handwritten } else { FontClass::Script }),
+        // A marker or chalk face is lettering, its strokes overlapping or not; a joined one of the
+        // others is a script.
+        10 => {
+            return Some(if has(&["marker", "chalk"]) || (has(&["hand", "brush", "pen"]) && !joined()) { FontClass::Handwritten } else { FontClass::Script });
+        }
         _ => {}
     }
     // PANOSE Latin Text serif style: 11-15 are sans (normal, obtuse, perpendicular, flared,
@@ -168,6 +256,11 @@ pub fn classify(family: &str, family_class: i16, panose: [u8; 10], fixed_pitch: 
             2..=10 => return Some(FontClass::Serif),
             _ => {}
         }
+    }
+    // Then the outlines: a joined script is a script whatever else its name says, but for a marker
+    // or chalk face, whose overlapping strokes are lettering.
+    if !has(&["marker", "chalk"]) && joined() {
+        return Some(FontClass::Script);
     }
     // Last, the name.
     if words.iter().any(|w| matches!(*w, "mono" | "monospace" | "monospaced" | "code" | "courier") || w.starts_with("consol")) {
@@ -291,5 +384,70 @@ mod tests {
         }
         assert_eq!(FontClass::from_key("slabSerif"), Some(FontClass::SlabSerif));
         assert_eq!(FontClass::from_key("nope"), None);
+    }
+
+    /// `font` with one table's bytes changed in place by `edit`.
+    fn patched(font: &[u8], tag: &[u8; 4], edit: impl Fn(&mut [u8])) -> Vec<u8> {
+        let mut out = font.to_vec();
+        let n = usize::from(u16::from_be_bytes([font[4], font[5]]));
+        let r = (0..n).map(|i| 12 + 16 * i).find(|&r| &font[r..r + 4] == tag).expect("the table is there");
+        let be32 = |o: usize| u32::from_be_bytes([font[o], font[o + 1], font[o + 2], font[o + 3]]) as usize;
+        let (off, len) = (be32(r + 8), be32(r + 12));
+        edit(&mut out[off..off + len]);
+        out
+    }
+
+    /// Inter with no `sFamilyClass` and no PANOSE: the tables say nothing, as in most script
+    /// fonts from small foundries.
+    fn silent(font: &[u8]) -> Vec<u8> {
+        patched(font, b"OS/2", |t| t[30..42].fill(0))
+    }
+
+    /// `font` with the [`JOINING`] letters' advances cut by a tenth of the em, so their strokes
+    /// reach into the next letter as a joined script's do.
+    fn joined(font: &[u8]) -> Vec<u8> {
+        let f = FontRef::new(font).unwrap();
+        let upm = f.head().unwrap().units_per_em();
+        let metrics = usize::from(f.hhea().unwrap().number_of_h_metrics());
+        let ids: Vec<usize> = JOINING.chars().filter_map(|c| f.charmap().map(c)).map(|g| g.to_u32() as usize).collect();
+        patched(font, b"hmtx", |t| {
+            for &g in ids.iter().filter(|&&g| g < metrics) {
+                let a = u16::from_be_bytes([t[4 * g], t[4 * g + 1]]);
+                t[4 * g..4 * g + 2].copy_from_slice(&a.saturating_sub(upm / 10).to_be_bytes());
+            }
+        })
+    }
+
+    /// Many script fonts leave `sFamilyClass` and PANOSE at 0, so only a "Script" in the name put
+    /// them under Script, and the class filter missed most of them. A face whose lowercase strokes
+    /// run into the next letter is a script, whatever its name.
+    #[test]
+    fn a_joined_script_whose_tables_say_nothing_is_a_script() {
+        let inter = crate::fonts::INTER_REGULAR.as_slice();
+        let class = |name: &str, font: &[u8]| traits_of(name, &FontRef::new(font).unwrap()).class;
+        let (silent, script) = (silent(inter), joined(&silent(inter)));
+        assert!(!joined_script(&FontRef::new(&silent).unwrap()), "a text face's letters stay inside their advances");
+        assert!(joined_script(&FontRef::new(&script).unwrap()));
+        assert_eq!(class("Quill", &silent), None, "nothing to go on");
+        assert_eq!(class("Quill", &script), Some(FontClass::Script), "its outlines are a joined script");
+        assert_eq!(class("Sunday Handmade", &silent), Some(FontClass::Handwritten), "the name, when the outlines aren't joined");
+        assert_eq!(class("Sunday Handmade", &script), Some(FontClass::Script), "joined outlines outrank a 'hand' in the name");
+        assert_eq!(class("Felt Marker", &script), Some(FontClass::Handwritten), "a marker's overlapping strokes are lettering");
+        // Tables that say what the font is still decide: a sans PANOSE keeps it a sans.
+        let sans = patched(&script, b"OS/2", |t| t[32..42].copy_from_slice(&[2, 11, 6, 4, 2, 2, 2, 2, 2, 4]));
+        assert_eq!(class("Quill", &sans), Some(FontClass::SansSerif));
+    }
+
+    /// PANOSE "Latin Hand Written" holds formal scripts and casual handwriting alike: a joined one
+    /// is a script.
+    #[test]
+    fn a_joined_latin_hand_written_face_is_a_script() {
+        let hand = [3, 2, 5, 7, 0, 0, 0, 2, 0, 2];
+        assert_eq!(classify_by("Velvet", 0, hand, false, &|| true), Some(FontClass::Script));
+        assert_eq!(classify_by("Doodle", 0, hand, false, &|| false), Some(FontClass::Handwritten));
+        assert_eq!(classify_by("Brush Pen", 0x0a00, NONE, false, &|| true), Some(FontClass::Script));
+        assert_eq!(classify_by("Brush Pen", 0x0a00, NONE, false, &|| false), Some(FontClass::Handwritten));
+        // A monospaced face is monospaced, joined or not.
+        assert_eq!(classify_by("Script Mono", 0, NONE, true, &|| true), Some(FontClass::Monospace));
     }
 }
