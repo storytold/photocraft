@@ -85,7 +85,7 @@ fn start(app: &mut PhotocraftApp, idx: usize, document: DocId, target: Target, o
         .zip(&swatch_textures)
         .map(|(p, texture)| PatternSwatch::new(p.id.clone(), crate::pattern_names::pattern_label(p)).with_picture(texture.id()))
         .collect();
-    let dialog = PatternFillDialog::new(options.clone(), swatches).canvas(CanvasHost::primary(app, idx).canvas_id());
+    let dialog = PatternFillDialog::new(options.clone(), swatches).new_preset().canvas(CanvasHost::primary(app, idx).canvas_id());
     let id = app.framework.dialogs.open(dialog);
     app.pattern_fill.session = Some(Session { serial, document, target, opened: options, preview: None, _swatch_textures: swatch_textures });
     id
@@ -275,8 +275,10 @@ pub(crate) fn release(app: &mut PhotocraftApp, mut gesture: PhaseDrag, at: [f64;
     drag(app, &mut gesture, at);
 }
 
-/// The host's result of the Pattern Fill dialog: Cancel drops the session, OK commits it.
+/// The host's result of the Pattern Fill dialog: Cancel drops the session, OK commits it. Before that, each press of
+/// "Create a new preset from this pattern" adds a copy of its pattern to the end of the library.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+    add_new_presets(app);
     let Some(result) = app.framework.dialogs.take::<PatternFillDialog>() else { return };
     let session = app.pattern_fill.session.take();
     if let DialogResult::Ok(options) = result
@@ -285,6 +287,18 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     {
         app.ui.status = why;
         app.ui.status_error = true;
+    }
+}
+
+/// One `pattern.duplicate` per press of "Create a new preset from this pattern", oldest first. The copies are library
+/// presets, not part of the dialog's edit: the dialog keeps its values, and Cancel keeps the copies.
+fn add_new_presets(app: &mut PhotocraftApp) {
+    let Some(presses) = app.framework.dialogs.get_mut::<PatternFillDialog>().map(PatternFillDialog::take_new_presets) else { return };
+    for pattern in presses {
+        if let Err(why) = app.run(photocraft_engine::pattern_cmds::DUPLICATE, json!({"pattern": pattern})) {
+            app.ui.status = why;
+            app.ui.status_error = true;
+        }
     }
 }
 
