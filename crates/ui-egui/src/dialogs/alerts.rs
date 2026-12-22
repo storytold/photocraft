@@ -8,7 +8,7 @@
 
 use craft::behavior::IconId;
 use craft::ui::dialog::{Alert, DialogId, HostedAlert, PromptAnswer, PromptChoice, StackDialog, StandardPrompt};
-use photocraft_engine::prefs::{RESET_WARNING_DIALOGS, WARNING_DIALOG_RESTORED};
+use photocraft_engine::prefs::{RESET_ON_QUIT, RESET_WARNING_DIALOGS, WARNING_DIALOG_RESTORED};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -19,6 +19,7 @@ pub(crate) struct AlertOnce {
 }
 
 struct ResetWarningDialogs;
+struct ResetPreferencesOnQuit;
 
 /// The default title for app alerts.
 const TITLE: &str = "PhotoCraft";
@@ -110,6 +111,16 @@ pub(crate) fn ask_reset_warning_dialogs(app: &mut PhotocraftApp) {
         .button(PromptChoice::Proceed, tl!("OK"))
         .button(PromptChoice::Cancel, tl!("Cancel"))
         .tag(ResetWarningDialogs);
+    let _ = open_prompt(app, prompt);
+}
+
+pub(crate) fn ask_reset_preferences_on_quit(app: &mut PhotocraftApp) {
+    let prompt = StandardPrompt::custom(tl!("Reset preferences when you next quit PhotoCraft?"))
+        .title(tl!("Preferences"))
+        .icon(IconId::new("info"))
+        .button(PromptChoice::Proceed, tl!("OK"))
+        .button(PromptChoice::Cancel, tl!("Cancel"))
+        .tag(ResetPreferencesOnQuit);
     let _ = open_prompt(app, prompt);
 }
 
@@ -236,6 +247,13 @@ pub(crate) fn report(app: &mut PhotocraftApp, result: Result<Value, String>) {
 /// The `PROMPTS` entry of [`alert_once`]: stores a ticked box. `false` when the answer is another
 /// family's.
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    if answer.take_tag::<ResetPreferencesOnQuit>().is_some() {
+        if answer.choice == PromptChoice::Proceed {
+            let result = app.run(RESET_ON_QUIT, json!({}));
+            report(app, result);
+        }
+        return true;
+    }
     if answer.take_tag::<ResetWarningDialogs>().is_some() {
         if answer.choice == PromptChoice::Proceed {
             let result = app.run(RESET_WARNING_DIALOGS, json!({})).and_then(|_| crate::prefs_ui::save_preferences(app));
@@ -280,6 +298,11 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
 pub(crate) fn alerts(app: &PhotocraftApp) -> Vec<DialogId> {
     let host = &app.framework.dialogs;
     host.get::<HostedAlert>().map(StackDialog::id).into_iter().chain(prompt_tagged::<AlertOnce>(app)).collect()
+}
+
+/// Whether a `StandardPrompt` is open, whatever it asks: [`open_prompt`] opens no other one meanwhile.
+pub(crate) fn prompt_open(app: &PhotocraftApp) -> bool {
+    app.framework.dialogs.get::<StandardPrompt>().is_some()
 }
 
 /// The open `StandardPrompt` when its tag is a `T`.

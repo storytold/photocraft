@@ -23,6 +23,13 @@ impl PhotocraftApp {
     }
 
     fn run_typed_with_target(&mut self, id: &str, params: Value, target: Option<DocId>) -> EngineResult<Value> {
+        // A command waits for the open live-shape question, which applies only to the document
+        // as it was asked.
+        if let Some(why) = crate::dialogs::live_shape_prompt::refusal(self, id) {
+            self.ui.status = why.clone();
+            self.ui.status_error = true;
+            return Err(EngineError::Other(why));
+        }
         let mut params = match id {
             "select.findLayers" => crate::layer_filter_ui::find::params_for_run(self, params),
             crate::layer_filter_ui::selected::ISOLATE => crate::layer_filter_ui::selected::params_for_run(self, params),
@@ -136,6 +143,11 @@ impl PhotocraftApp {
         {
             notices::io_result_warnings(self, reply, label);
         }
+        if id == "file.export.colorLookupTables"
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Exported the lookup table"));
+        }
         if id == "layer.smartObjects.embedAllLinked"
             && let Ok(reply) = &result
         {
@@ -214,6 +226,40 @@ impl PhotocraftApp {
         self.run_command_typed(id, params).map_err(|error| error.to_string())
     }
 
+    /// Commands that can make another brush tip or preset current: a pick, a step through the presets, an import, a
+    /// brush defined from the image. Others that touch the current preset, such as a rename, pick no tip.
+    fn command_can_pick_brush_tip(id: &str) -> bool {
+        matches!(
+            id,
+            "tools.setBrush"
+                | "tools.previousBrush"
+                | "tools.nextBrush"
+                | "tools.firstBrush"
+                | "tools.lastBrush"
+                | "brush.presets.setCurrent"
+                | "brush.presets.importAbr"
+                | "brush.presets.importImage"
+                | "brush.defineFromSelection"
+                | "edit.defineBrushPreset"
+        )
+    }
+
+    /// Another brush tip is current, so the Tool Presets row no longer names the brush.
+    fn clear_tool_preset_highlight(&mut self) {
+        self.ui.presets_ui.selected.remove("toolPresets");
+        craft::ui::runtime::access::announce(self.ctx(), tl!("Tool preset selection cleared."), craft::ui::runtime::access::Politeness::Polite);
+    }
+
+    /// A background brush import applied its brushes after its command returned. The names it stores are new, so a
+    /// current preset with the first one's name means the import picked it.
+    pub(crate) fn brush_import_landed(&mut self, result: &Value) {
+        let first = result.get("imported").and_then(|names| names.get(0)).and_then(Value::as_str);
+        let picked = first.is_some() && first == self.session.tools.current_preset.as_deref();
+        if picked && self.ui.presets_ui.selected.contains_key("toolPresets") && crate::paint_mouse::has_brush_picker(self.ui.tool) {
+            self.clear_tool_preset_highlight();
+        }
+    }
+
     fn run_command_typed(&mut self, id: &str, params: Value) -> EngineResult<Value> {
         self.run_command_typed_with_target(id, params, None)
     }
@@ -228,6 +274,15 @@ impl PhotocraftApp {
         // `run` reaches here past `run_command`, so the sync sits on the path both take.
         crate::view_cmds::sync_snap_to(self);
         let resets_pencil_chain = Self::command_resets_pencil_chain(id, &params);
+        // The tip grid names the brush separately from its settings. The picker sends both
+        // together. A brush option edit alone keeps the shared Tool Presets highlight.
+        let previous_tip = (Self::command_can_pick_brush_tip(id)
+            && self.ui.presets_ui.selected.contains_key("toolPresets")
+            && crate::paint_mouse::has_brush_picker(self.ui.tool))
+        .then(|| {
+            let tools = &self.session.tools;
+            (tools.brush.tip.revision(), tools.current_preset.clone(), tools.current_preset_occurrence)
+        });
         let journal_start = self.session.journal.len();
         let selected = crate::tool_feedback::has_selection(self);
         // Package names its folder in the interface language (#13098). The name is made for the
@@ -239,6 +294,18 @@ impl PhotocraftApp {
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params, target);
         self.run_depth -= 1;
+        if r.is_ok()
+            && let Some((tip, name, occurrence)) = previous_tip
+        {
+            let tools = &self.session.tools;
+            let picked_another = tools
+                .current_preset
+                .as_ref()
+                .is_some_and(|picked| occurrence != tools.current_preset_occurrence || !name.as_ref().is_some_and(|old| old.eq_ignore_ascii_case(picked)));
+            if picked_another || tools.brush.tip.revision() != tip {
+                self.clear_tool_preset_highlight();
+            }
+        }
         if id == "tools.swapColors" && r.is_ok() {
             crate::tool_memory::colors_swapped(self);
         }
@@ -274,6 +341,9 @@ impl PhotocraftApp {
 
     /// Runs the job of `id`, with `target` focused when given, keeping the engine's typed error.
     fn run_job(&mut self, target: Option<DocId>, id: &str, params: Value) -> EngineResult<Value> {
+        if crate::paint_mouse::is_mixer_toggle(id) {
+            return crate::paint_mouse::run_mixer_toggle(self, id, params);
+        }
         let Some(target) = target else { return jobs_ui::run_typed(self, id, params) };
         let mut typed = None;
         let refocused = self.with_document(target, |app| {
@@ -316,7 +386,14 @@ impl PhotocraftApp {
         if photocraft_engine::PRECHECKED.contains(&id) && self.ui.transform.is_some() {
             // Bad params or a command that can't run leave the box as it is.
             self.session.precheck(id, &params)?;
+            let asked = crate::dialogs::live_shape_prompt::open_question(self);
             transform_tool::commit(self);
+            // The commit asked the live-shape question (Free Transform Points on a live shape): the
+            // command waits for the answer, which applies the transform only to the document as
+            // it was asked.
+            if asked.is_none() && crate::dialogs::live_shape_prompt::open_question(self).is_some() {
+                return Err(EngineError::Other(tl!("Answer the open question first.").into()));
+            }
             if transform_tool::committing(self).is_some() {
                 // A click stays a click: it runs when the commit lands (#9974). Only a click in the
                 // committing document, one at a time: a script, a control request or an action step

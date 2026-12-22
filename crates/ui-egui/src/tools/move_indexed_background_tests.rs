@@ -1,4 +1,4 @@
-//! #19857: in Indexed Color and Bitmap documents a Move-tool drag on the Background moves it by whole pixels in one
+//! #19857, #25482: with Auto-Select on or off, a Move-tool drag on an Indexed Color or Bitmap Background moves it in one
 //! "Move" step, and the canvas it uncovers is white. RGB keeps refusing the Background with the lock alert.
 
 use egui::Modifiers;
@@ -9,7 +9,7 @@ use crate::PhotocraftApp;
 use crate::state::Tool;
 
 /// An 80 x 60 document whose Background is black, converted by `modes` in turn, the Move tool picked.
-fn black_background(modes: &[(&str, serde_json::Value)]) -> Box<PhotocraftApp> {
+fn black_background(modes: &[(&str, serde_json::Value)], auto_select: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 80, "height": 60})).unwrap();
     app.session
@@ -29,7 +29,7 @@ fn black_background(modes: &[(&str, serde_json::Value)]) -> Box<PhotocraftApp> {
     }
     app.sync_views();
     app.ui.tool = Tool::Move;
-    app.ui.tool_options.move_auto_select = false;
+    app.ui.tool_options.move_auto_select = auto_select;
     app.ui.extras.snap = false;
     let background = app.session.active().unwrap().doc.background().unwrap().id;
     app.run("layer.select", json!({"layer": background})).unwrap();
@@ -79,21 +79,25 @@ fn assert_moved_with_white_strip(app: &mut PhotocraftApp, what: &str) {
 
 #[test]
 fn an_indexed_background_moves_and_leaves_white() {
-    let mut app = black_background(&[("image.mode.indexedColor", json!({}))]);
-    assert_moved_with_white_strip(&mut app, "indexed");
+    for auto_select in [false, true] {
+        let mut app = black_background(&[("image.mode.indexedColor", json!({}))], auto_select);
+        assert_moved_with_white_strip(&mut app, &format!("indexed, Auto-Select {auto_select}"));
+    }
 }
 
 #[test]
 fn a_bitmap_background_moves_and_leaves_white() {
-    let mut app = black_background(&[("image.mode.grayscale", json!({})), ("image.mode.bitmap", json!({"method": "threshold"}))]);
-    assert_moved_with_white_strip(&mut app, "bitmap");
+    for auto_select in [false, true] {
+        let mut app = black_background(&[("image.mode.grayscale", json!({})), ("image.mode.bitmap", json!({"method": "threshold"}))], auto_select);
+        assert_moved_with_white_strip(&mut app, &format!("bitmap, Auto-Select {auto_select}"));
+    }
 }
 
 #[test]
 fn an_rgb_background_is_still_refused() {
     // At 16 bits: an 8- and 32-bit RGB lone Background is offered a conversion on release instead (the Move drag's
     // convert prompt, move_background_convert_dialog_tests, later than this test).
-    let mut app = black_background(&[("image.mode.bits16", json!({}))]);
+    let mut app = black_background(&[("image.mode.bits16", json!({}))], false);
     let before = steps(&app);
     assert_eq!(drag_left(&mut app), [MESSAGE]);
     assert_eq!(steps(&app), before, "nothing moved");

@@ -127,8 +127,8 @@ fn dragging_a_masked_adjustment_redraws_the_layers_its_mask_slides_over() {
         app.session.execute("select.rect", json!({"x": 8, "y": 8, "width": 8, "height": 8})).unwrap();
         app.session.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
         app.session.execute("select.rect", json!({"x": 24, "y": 0, "width": 32, "height": 64})).unwrap();
-        // Invert is refused in RGB 32-bit, so there a Threshold (red turns black) takes its place.
-        let kind = if depth == 32 { "threshold" } else { "invert" };
+        // Invert is refused in RGB 32-bit, so there a Black & White layer (red turns grey) takes its place.
+        let kind = if depth == 32 { "blackWhite" } else { "invert" };
         app.session.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
         app.ui.tool = Tool::Move;
         app.ui.tool_options.move_auto_select = false;
@@ -208,6 +208,27 @@ fn live(outline: bool) -> bool {
     let shown = super::display_doc(&mut app, 0).is_some();
     assert_eq!(shown, super::showing(&app));
     shown
+}
+
+/// Plates stored as solid ink hold no tiles, but clearing the strip a drag uncovers writes some along its whole length:
+/// on a very tall canvas that is past the limit. Empty plates write nothing (#25413).
+#[test]
+fn clearing_solid_ink_plates_counts_toward_the_limit() {
+    use photocraft_color::{ColorMode, PixelFormat, SampleType};
+    let over = |density: f32| {
+        let mut doc = photocraft_doc::Document::new("inks", photocraft_geom::Size::new(1024, 300_000), ColorMode::Multichannel, SampleType::F32);
+        let mut background = photocraft_doc::Layer::raster("Background", doc.pixel_format());
+        background.locks.transparency = true;
+        background.locks.position = true;
+        let id = background.id;
+        doc.layers = vec![background].into();
+        let plate = photocraft_raster::Surface::with_default(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false), &[density]);
+        let ink = photocraft_doc::AlphaChannel { spot: Some((photocraft_color::Color::BLACK, 0.0)), ..photocraft_doc::AlphaChannel::new("Ink", plate) };
+        doc.channels = vec![ink; 3];
+        super::exceeds(&doc, &[id], super::LIVE_LIMIT, false)
+    };
+    assert!(over(1.0), "solid plates");
+    assert!(!over(0.0), "empty plates");
 }
 
 /// A layer past the pixel-memory limit isn't copied for each frame of a drag (#6114, #6163).

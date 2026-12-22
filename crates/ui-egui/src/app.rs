@@ -140,6 +140,8 @@ impl PhotocraftApp {
             adjust_open: None,
             adjust_session: None,
             properties_hidden: 0,
+            properties_transform_rect: None,
+            properties_transform_holds_enter: false,
             dialog_dropper: None,
             dialog_dropper_tool: None,
             layer_style_child: None,
@@ -327,6 +329,12 @@ impl eframe::App for PhotocraftApp {
         craft::ui::runtime::windows::finish_placement_writes(&self.ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.close_control();
+        let reset = photocraft_engine::prefs::finish_preferences_on_quit(&mut self.session)
+            .map_err(|error| error.to_string())
+            .and_then(|reset| if reset { crate::prefs_ui::save_preferences(self) } else { Ok(()) });
+        if let Err(error) = reset {
+            log::warn!("Preferences: could not reset on quit: {error}");
+        }
         if let Some(at_exit) = self.services.at_exit.take() {
             at_exit();
         }
@@ -367,7 +375,7 @@ impl eframe::App for PhotocraftApp {
         // Another application can change the OS clipboard only while this window is away: probe it again on return.
         let focus_id = egui::Id::unique("photocraft-window-was-focused");
         if raw_input.focused && !ctx.data(|d| d.get_temp::<bool>(focus_id)).unwrap_or(true) {
-            crate::menus::forget_clipboard_kinds(ctx);
+            crate::menus::clipboard_text_may_be_newer(self);
         }
         ctx.data_mut(|d| d.insert_temp(focus_id, raw_input.focused));
         let typing = ctx.text_edit_focused() || self.ui.text_edit.is_some();
@@ -410,7 +418,7 @@ impl eframe::App for PhotocraftApp {
         let last_error = photocraft_raster::spill::last_error();
         show_scratch_status(&mut self.ui, &mut self.shown_scratch_error, &mut self.blocked_scratch_status, integrity, last_error);
         self.ui_frame(ui, frame);
-        crate::menus::forget_clipboard_kinds_after_copy(ui.ctx());
+        crate::menus::forget_clipboard_kinds_after_copy(self);
     }
 }
 

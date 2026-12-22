@@ -342,14 +342,15 @@ fn the_path_menu_still_deletes_a_live_shapes_anchor_without_asking() {
     assert_eq!(steps(h.state()), before + 1);
 }
 
-/// The answer belongs to the path as it was asked (the modal does not stop the control channel):
+/// The answer belongs to the path as it was asked (an edit straight through the engine; `app.run`
+/// refuses one while the question is open):
 /// a path that changed meanwhile gets no edit, as the Delete Anchor Point question refuses.
 #[test]
 fn yes_after_the_path_changed_edits_nothing() {
     let (mut app, shape) = live(Tool::DirectSelection);
     drag_corner(&mut app);
     let id = question(&app).expect("the question");
-    app.run("path.addAnchor", json!({"name": "layer", "layer": shape, "subpath": 0, "knot": 0, "t": 0.5})).unwrap();
+    app.session.execute("path.addAnchor", json!({"name": "layer", "layer": shape, "subpath": 0, "knot": 0, "t": 0.5})).unwrap();
     let (before, n) = (anchors(&mut app, shape), steps(&app));
     answer_yes(&mut app, id, false);
     assert_eq!(anchors(&mut app, shape), before, "the answered drag moved nothing");
