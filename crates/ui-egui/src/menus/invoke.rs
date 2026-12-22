@@ -1,5 +1,6 @@
 use craft::keymap::CommandRef;
 use craft::menu::{LANGUAGE_COMMAND, LanguageChoice, THEME_COMMAND, ThemeChoice};
+use craft::theme::ModeChoice;
 // PLAN: assumed facade paths `craft::keymap::CommandRef` and `craft::ui::dialog::DialogId`.
 use craft::ui::dialog::DialogId;
 use photocraft_engine::error::AutomationErrorCode;
@@ -8,7 +9,7 @@ use photocraft_engine::{EngineError, Result as EngineResult};
 use super::{DOCUMENT_ITEM, PhotocraftApp, Value, json};
 
 /// The reply of a command that opened a dialog: the id in the form `ui.dialog.open` and `ui.inspect` use.
-fn dialog_reply(id: DialogId) -> Value {
+pub(crate) fn dialog_reply(id: DialogId) -> Value {
     json!({"dialog": id.value().to_string()})
 }
 
@@ -130,6 +131,9 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     crate::layer_reveal::file(app, revealed);
     crate::panels::history::file(app, history);
     let r = result?;
+    if id.starts_with("type.openType.") {
+        crate::type_tool::remember_opentype_result(app, &r);
+    }
     // The palette's empty-query list (UI-217-7); opening the palette isn't a command to recall.
     if id != "edit.search" {
         crate::palette::note_recent(app, id);
@@ -626,6 +630,11 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
             app.layers_rename = Some(id);
             Ok(Value::Null)
         })()),
+        // Layer › New Adjustment Layer › <kind>… asks with the New Layer dialog first (#25572); with params it runs as is.
+        // The Layers panel's adjustment button runs the command itself, so it makes the layer at once.
+        adjustment if crate::new_layer_ui::asks_adjustment_first(adjustment, params) => {
+            Some(crate::new_layer_ui::open_adjustment(app, adjustment).map(dialog_reply).map_err(EngineError::Other))
+        }
         "window.newWindowForDocument" => Some((|| {
             let doc = app.session.active_index().ok_or_else(|| no_document("no document"))?;
             let wid = app.ui.alloc_id();
@@ -737,7 +746,7 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             crate::smart_filter_dialog::open(app, layer, index).map(dialog_reply).map_err(EngineError::Other)
         }
         "layer.layerStyle.blendingOptions" if params.as_object().is_none_or(|o| o.is_empty()) => {
-            crate::layer_style::open(app, Some(crate::layer_style::BLENDING)).map(dialog_reply).ok_or_else(|| disabled("no active layer".into()))
+            crate::layer_style::open(app, Some(crate::layer_style::BLENDING)).map(dialog_reply).ok_or_else(|| disabled(crate::layer_style::refusal(app)))
         }
         // Only interactive creation opens the Color Picker; it creates the layer on OK,
         // so Cancel leaves neither an orphan layer nor an undo/redo history entry. Fill Behind (the cut-out bar's
@@ -921,7 +930,7 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             && ls.strip_prefix("layer.layerStyle.").is_some_and(|k| crate::layer_style::KINDS.iter().any(|(kind, _)| *kind == k)) =>
         {
             let kind = &ls["layer.layerStyle.".len()..];
-            crate::layer_style::open(app, Some(kind)).map(dialog_reply).ok_or_else(|| disabled("no active layer".into()))
+            crate::layer_style::open(app, Some(kind)).map(dialog_reply).ok_or_else(|| disabled(crate::layer_style::refusal(app)))
         }
         "layer.videoLayers.reloadFrame" => {
             let r = app.run_typed(id, params)?;
@@ -1213,6 +1222,12 @@ pub(crate) fn paste_clipboard_text_into_type_edit(app: &mut PhotocraftApp, ctx: 
 }
 
 fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    // Edit › Transform Points' Rotate and Flip turn only Direct Selection's anchors (#16902).
+    if params.as_object().is_none_or(|object| object.is_empty())
+        && let Some(r) = crate::transform_tool::points_preset(app, id)
+    {
+        return Some(r);
+    }
     match id {
         // The canvas's view commands (zoom, fits, 100%, 200%, Print Size, the rotate rows): asked of the active
         // document's canvas, which runs them in its next pass as it runs their chords.
@@ -1285,7 +1300,11 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                 if let Some(prompt) = crate::dialogs::video_transform_prompt::before_begin(app, id)? {
                     return Ok(dialog_reply(prompt));
                 }
-                crate::transform_tool::begin(app, ctx)?;
+                if matches!(id, "edit.transform.skew" | "edit.transform.distort" | "edit.transform.perspective") {
+                    crate::transform_tool::begin_distorting(app, ctx)?;
+                } else {
+                    crate::transform_tool::begin(app, ctx)?;
+                }
             }
             // Picked in Warp mode, the box comes back with the warp held, as the reference does (#12493).
             crate::transform_tool::hold_warp(app);
@@ -1338,7 +1357,10 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                 })
             })
         }
-        fl if crate::filter_dialog::has_dialog(fl) && params.as_object().is_none_or(|object| object.is_empty()) => {
+        fl if crate::filter_dialog::has_dialog(fl)
+            && !crate::filter_dialog::menu_runs_at_once(fl)
+            && params.as_object().is_none_or(|object| object.is_empty()) =>
+        {
             Some(crate::filter_dialog::open(app, fl).map(dialog_reply))
         }
         a if crate::adjust_dialog::has_dialog(a) && params.as_object().is_none_or(|object| object.is_empty()) => {
@@ -1348,11 +1370,17 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
     }
 }
 
-/// Appearance › Sync with System, a theme in a mode, or the next mode.
+/// Appearance › Sync with System, Light or Dark, a theme in a mode, the next mode, Import Theme… or Appearance
+/// Settings….
 fn theme_command(app: &mut PhotocraftApp, ctx: &egui::Context, params: &Value) -> Result<Value, String> {
     match ThemeChoice::from_command(&CommandRef::with_params(THEME_COMMAND, params.clone())) {
-        Some(ThemeChoice::System) => {
-            app.run("prefs.set", json!({"path": "interface.appearanceMode", "value": "auto"}))?;
+        Some(ThemeChoice::Mode(mode)) => {
+            let value = match mode {
+                ModeChoice::System => "auto",
+                ModeChoice::Light => "light",
+                ModeChoice::Dark => "dark",
+            };
+            app.run("prefs.set", json!({"path": "interface.appearanceMode", "value": value}))?;
             crate::prefs_ui::sync_appearance(app, ctx);
             Ok(Value::Null)
         }
@@ -1363,6 +1391,11 @@ fn theme_command(app: &mut PhotocraftApp, ctx: &egui::Context, params: &Value) -
         Some(ThemeChoice::NextMode) => {
             crate::prefs_ui::cycle_appearance(app, ctx);
             Ok(Value::Null)
+        }
+        // The menu greys the row; a script that runs it hears why.
+        Some(ThemeChoice::Import) => Err("PhotoCraft can't import theme files yet".into()),
+        Some(ThemeChoice::Settings) => {
+            crate::prefs_ui::invoke(app, ctx, "edit.preferences.interface", &json!({})).unwrap_or_else(|| Err("no Interface preferences".into()))
         }
         _ => Err(format!("unknown theme parameters {params}")),
     }
@@ -1430,6 +1463,8 @@ fn show_all_items(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) -> Res
     let path = super::show_all_path(id).filter(|path| super::TOP_MENUS.contains(&path[0].as_str())).ok_or("no such menu")?;
     app.menu_show_all = super::ShowAll { full: Some(path[0].clone()), reopen: Some(ctx.cumulative_pass_nr() + 4), shown_as_title: false };
     ctx.request_repaint();
+    // The row's id keeps the catalogue's titles; the rows carry the shown ones.
+    let path = super::items::shown_path(app, path);
     let items: Vec<Value> = super::menu_rows(app)
         .into_iter()
         .filter(|row| row.path.starts_with(&path))

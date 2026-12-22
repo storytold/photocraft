@@ -60,12 +60,11 @@ fn near(a: [f64; 2], b: [f64; 2]) -> bool {
 #[test]
 fn command_drag_on_a_point_moves_the_point_not_the_layer() {
     let mut app = document();
-    let step = last_step(&app);
     drag(&mut app, POINT, POINT_TO, Modifiers::COMMAND);
     let points = samplers(&app);
     assert_eq!(points.len(), 1, "{points:?}");
     assert!(near(points[0], POINT_TO), "the point went where the drag ended: {points:?}");
-    assert_eq!(last_step(&app), step, "no Move step: the layer stays");
+    assert_eq!(last_step(&app).as_deref(), Some("Drag Color Sampler"), "no Move step: the layer stays");
     assert_eq!(app.ui.tool, Tool::ColorSampler);
 }
 

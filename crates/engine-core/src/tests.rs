@@ -272,6 +272,10 @@ fn new_adjustment_and_fill_layers_are_masked_by_the_selection() {
             ("layer.newFillLayer.gradient", json!({"from": "#000000", "to": "#000000"}), true),
             ("layer.newFillLayer.pattern", json!({"pattern": "Checkerboard"}), false),
         ] {
+            // Invert is refused in RGB 32-bit.
+            if id == "layer.newAdjustmentLayer.invert" && depth == 32 {
+                continue;
+            }
             let mut s = crate::session();
             s.execute("file.new", json!({"width": 64, "height": 48, "depth": depth})).unwrap();
             s.execute("select.rect", json!({"x": 8, "y": 8, "width": 16, "height": 16})).unwrap();
@@ -306,6 +310,10 @@ fn new_adjustment_and_fill_layers_have_white_masks_without_a_selection() {
             ("layer.newFillLayer.gradient", json!({})),
             ("layer.newFillLayer.pattern", json!({"pattern": "Checkerboard"})),
         ] {
+            // Invert is refused in RGB 32-bit.
+            if id == "layer.newAdjustmentLayer.invert" && depth == 32 {
+                continue;
+            }
             let mut s = crate::session();
             s.execute("file.new", json!({"width": 64, "height": 48, "depth": depth})).unwrap();
             let history = s.active().unwrap().history.entries().len();
@@ -338,6 +346,10 @@ fn new_fill_and_adjustment_layers_take_the_active_path_as_their_vector_mask() {
             ("layer.newFillLayer.pattern", json!({"pattern": "Checkerboard"}), false),
             ("layer.newAdjustmentLayer.invert", json!({}), true),
         ] {
+            // Invert is refused in RGB 32-bit.
+            if id == "layer.newAdjustmentLayer.invert" && depth == 32 {
+                continue;
+            }
             for (path_name, setup) in [("work", "work"), ("Saved", "Saved")] {
                 let mut s = crate::session();
                 s.execute("file.new", json!({"width": 64, "height": 48, "depth": depth})).unwrap();

@@ -4,7 +4,7 @@
 
 use photocraft_algo::content_aware::FillOptions;
 use photocraft_color::PixelFormat;
-use photocraft_doc::{Document, LayerId};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
 use photocraft_paint::retouch::Region;
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
@@ -135,19 +135,24 @@ pub fn read_window_mask(surf: &Surface, r: Rect, cancelled: &(dyn Fn() -> bool +
     Some(all.par_chunks_exact(n).map(|px| px[0]).collect())
 }
 
-/// Which pixels the retouching tools (Clone Stamp, Healing Brush, Remove, Content-Aware Move) sample.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SampleLayers {
-    Current,
-    CurrentAndBelow,
-    All,
+pub use crate::sample_cmds::SampleLayers;
+
+/// Hide adjustment layers in a sampling copy, including those nested in groups.
+pub(crate) fn hide_adjustment_layers(layers: &mut [Layer]) {
+    for layer in layers {
+        if matches!(layer.content, LayerContent::Adjustment(_)) {
+            layer.visible = false;
+        } else if let Some(children) = layer.children_mut() {
+            hide_adjustment_layers(children);
+        }
+    }
 }
 
 /// Composite pixels of `rect` in `fmt` (native channels): the whole document, or the target layer
 /// and everything below it.
 pub fn composite_region(pre: &Document, id: Option<LayerId>, which: SampleLayers, rect: Rect, fmt: PixelFormat) -> Region {
     let mut doc = pre.clone();
-    if which == SampleLayers::CurrentAndBelow
+    if matches!(which, SampleLayers::CurrentAndBelow | SampleLayers::CurrentAndBelowNoAdjustments)
         && let Some(id) = id
     {
         // Hide everything composited after (above) the target in the bottom-to-top walk.
@@ -159,6 +164,9 @@ pub fn composite_region(pre: &Document, id: Option<LayerId>, which: SampleLayers
                 }
             }
         }
+    }
+    if which.no_adjustments() {
+        hide_adjustment_layers(&mut doc.layers);
     }
     let buf = photocraft_compose::render(&doc, rect);
     let n = fmt.channels();
