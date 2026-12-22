@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use photocraft_color::ColorMode;
 use photocraft_doc::text_styles::{CharacterStyleDef, ParagraphStyleDef};
-use photocraft_doc::{Document, Layer, LayerContent, LayerId, SmartContentsId, TextStyles};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId, Pattern, SmartContentsId, TextStyles};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -300,8 +300,28 @@ fn convert_copies(copies: &mut Document, dest: &Document, color: &CopyColor) -> 
     // source's, a copy re-laid out at the destination's resolution on its next edit (#9560).
     crate::canvas_geom::retarget_type_resolution(copies, dest.resolution_dpi);
     let new_canvas = copies.bounds() != dest.bounds();
-    prepare_shapes(&mut copies.layers, dest, new_canvas);
+    if copies.patterns.iter().any(|pat| !dest.patterns.iter().any(|d| d.id == pat.id)) {
+        let canvas = landing_canvas(dest, landed_patterns(copies, dest));
+        prepare_shapes(&mut copies.layers, &canvas, new_canvas);
+    } else {
+        prepare_shapes(&mut copies.layers, dest, new_canvas);
+    }
     Ok(())
+}
+
+/// The patterns `dest` holds once `copies` land in it: its own first (a pattern of an id it has stays its own),
+/// then the ones only the copies bring, which the landing adds. The copies' shapes paint with these.
+fn landed_patterns(copies: &Document, dest: &Document) -> Vec<Pattern> {
+    dest.patterns.iter().chain(copies.patterns.iter().filter(|pat| !dest.patterns.iter().any(|d| d.id == pat.id))).cloned().collect()
+}
+
+/// A canvas of `dest`'s size, mode, depth and profile holding `patterns`: the copies' shapes render for it as they
+/// will show in `dest` once landed.
+fn landing_canvas(dest: &Document, patterns: Vec<Pattern>) -> Document {
+    let mut canvas = Document::new("", dest.size, dest.mode, dest.depth);
+    canvas.icc_profile = dest.icc_profile.clone();
+    canvas.patterns = patterns;
+    canvas
 }
 
 /// Points the copies' type at `dest`'s character and paragraph styles, as the reference
@@ -372,16 +392,121 @@ pub(crate) fn land_text_styles(doc: &mut Document, styles: TextStyles) {
 pub(crate) fn translate_copies(copies: &mut Document, destination: &Document, dx: i32, dy: i32) {
     if dx != 0 || dy != 0 {
         let mut snapshot = copies.clone();
-        // Vector caches are clipped and quantized for the destination, not the clipboard's source.
+        // Vector caches are clipped and quantized for the destination, not the clipboard's source, and painted with
+        // the patterns it holds once the copies land.
         snapshot.size = destination.size;
         snapshot.mode = destination.mode;
         snapshot.depth = destination.depth;
         snapshot.icc_profile = destination.icc_profile.clone();
+        snapshot.patterns = landed_patterns(copies, destination);
         for l in &mut copies.layers {
             crate::commands::translate_layer(&snapshot, l, dx, dy);
             crate::vector_cmds::translate_vectors(&snapshot, l, f64::from(dx), f64::from(dy));
         }
     }
+}
+
+/// Whether `layer` helps decide where a copy lands. In a group, or copied together with other layers, an adjustment
+/// or filter layer only follows them, wherever its mask lies; a group of nothing else has no place of its own.
+fn counts_for_placement(layer: &Layer) -> bool {
+    match &layer.content {
+        LayerContent::Adjustment(_) | LayerContent::Filter(_) => false,
+        LayerContent::Group(g) => g.children.iter().any(counts_for_placement),
+        _ => true,
+    }
+}
+
+enum CopyPlacement {
+    /// Moving an ancestor would separate its mask from a stationary descendant.
+    Stationary,
+    /// Holds a fill or adjustment that no mask limits, beside content with these (maybe empty) bounds: a group's mask
+    /// can still bound it, and without one only the other content has a place.
+    Unbounded(Rect),
+    Bounds(Rect),
+}
+
+/// Bounds that can move with a cross-document copy. Fill and adjustment layers have no stored
+/// pixels, but a linked mask that hides everything outside its bounds gives them a place.
+/// Accumulate the full moving pixels separately for the artboard coordinate check, even when
+/// a group clips them or a stationary mask prevents centring. Measure each shape only once.
+/// `None`: nothing to show, which no mask further up brings back.
+fn copy_placement(
+    layer: &Layer,
+    doc: &Document,
+    dest: Rect,
+    paints: &photocraft_compose::shape_paint::ShapePaints<'_>,
+    measured: &mut Rect,
+) -> Option<CopyPlacement> {
+    let feather = |bounds, radius| {
+        let sigma = photocraft_vector::feather::feather_sigma(radius);
+        if sigma > 0.0 { photocraft_vector::feather::grow(bounds, sigma) } else { bounds }
+    };
+    // A stationary mask can clip the translated content even when its own bounds
+    // are not finite. Keep the canvas fallback in the joint placement decision.
+    let fixed_mask = matches!(&layer.content, LayerContent::Fill(_) | LayerContent::Adjustment(_) | LayerContent::Group(_))
+        && (layer.mask.as_ref().is_some_and(|m| {
+            // A Reveal All mask can only clip where its edits reach the destination.
+            m.enabled
+                && !m.linked
+                && m.density > 0.0
+                && (m.surface.default_pixel().first() != Some(&1.0) || !feather(m.surface.content_bounds(), m.feather).intersect(&dest).is_empty())
+        }) || layer.vector_mask.as_ref().is_some_and(|m| {
+            // An inverted path hides only its own area, and without knots everything; an upright one
+            // hides everything else, and without knots nothing.
+            let clips = if m.path.inverted && !m.path.is_empty() {
+                !photocraft_vector::feather::path_area(&m.path, photocraft_vector::feather::feather_sigma(m.feather)).intersect(&dest).is_empty()
+            } else {
+                m.path.inverted || !m.path.is_empty()
+            };
+            m.enabled && !m.linked && m.density > 0.0 && clips
+        }));
+    let (content, unbounded) = match &layer.content {
+        LayerContent::Fill(_) | LayerContent::Adjustment(_) => (Rect::EMPTY, true),
+        LayerContent::Group(g) => {
+            let (mut bounds, mut unbounded, mut stationary) = (Rect::EMPTY, false, false);
+            for child in g.children.iter().filter(|l| counts_for_placement(l)).filter_map(|l| copy_placement(l, doc, dest, paints, measured)) {
+                match child {
+                    CopyPlacement::Stationary => stationary = true,
+                    CopyPlacement::Unbounded(rect) => {
+                        unbounded = true;
+                        bounds = bounds.union(&rect);
+                    }
+                    CopyPlacement::Bounds(rect) => bounds = bounds.union(&rect),
+                }
+            }
+            if stationary {
+                return Some(CopyPlacement::Stationary);
+            }
+            (bounds, unbounded)
+        }
+        _ => {
+            let bounds = crate::damage::align_bounds_with(layer, doc, paints, doc.pixel_format().sample)?;
+            *measured = measured.union(&bounds);
+            return Some(CopyPlacement::Bounds(bounds));
+        }
+    };
+    if content.is_empty() && !unbounded {
+        return None;
+    }
+    if fixed_mask {
+        return Some(CopyPlacement::Stationary);
+    }
+    // A linked mask moves with the group and clips the union of its children.
+    let pixel = layer.mask.as_ref().filter(|m| m.enabled && m.linked && m.density >= 1.0 && m.surface.default_pixel().first().is_some_and(|v| *v <= 0.0));
+    let vector = layer
+        .vector_mask
+        .as_ref()
+        .filter(|m| m.enabled && m.linked && m.density >= 1.0 && !m.path.inverted)
+        .and_then(|m| m.path.control_bounds().map(|bounds| (m, bounds)));
+    let pixel = pixel.map(|m| feather(photocraft_compose::bounds::content_bounds(&m.surface), m.feather));
+    let vector = vector.map(|(m, (x0, y0, x1, y1))| feather(Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32), m.feather));
+    let bounds = match [pixel, vector].into_iter().flatten().reduce(|a, b| a.intersect(&b)) {
+        Some(mask) if unbounded => mask,
+        Some(mask) => mask.intersect(&content),
+        None if unbounded => return Some(CopyPlacement::Unbounded(content)),
+        None => content,
+    };
+    (!bounds.is_empty()).then_some(CopyPlacement::Bounds(bounds))
 }
 
 /// The bounds of what `layer`'s linked masks and its children's hold other than their default value: a translation
@@ -458,6 +583,8 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     // Type re-lays out at the source's resolution, so it keeps its size in pixels.
     copies.resolution_dpi = sdoc.resolution_dpi;
     copies.text_styles.clone_from(&sdoc.text_styles);
+    // The copies' shapes render for the destination with the patterns they bring ([`landing_canvas`]).
+    copies.patterns.clone_from(&sdoc.patterns);
     for id in &ids {
         let src_layer = sdoc.layer(*id).ok_or(EngineError::NoLayer(*id))?;
         let mut l = if selection_only {
@@ -500,7 +627,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     // Missing caches must participate too, including shapes nested inside groups.
     prepare_shapes(&mut copies.layers, &sdoc, false);
     // What a centred or dropped copy is centred on, and what `centerOutside` and a copy into an artboard fall back to
-    // when no copy has pixel bounds (a fill or adjustment layer stays in place); the default offset placement doesn't
+    // when no copy has finite bounds (an unbounded fill or adjustment stays in place); the default offset placement doesn't
     // measure.
     let content = if flag("center") || flag("centerOutside") || p.get("at").is_some() || board.is_some() {
         let bounds = copies.layers.iter().filter_map(shown_bounds).fold(Rect::EMPTY, |a, b| a.union(&b));
@@ -523,8 +650,22 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let center_outside = p.get("centerOutside").and_then(Value::as_bool).unwrap_or(false);
     let (placed, measured, outside) = if center_outside || board.is_some() {
-        let sample = sdoc.pixel_format().sample;
-        let each: Vec<Rect> = copies.layers.iter().filter_map(|l| crate::damage::align_bounds(l, sdoc.bounds(), sample)).collect();
+        let paints = photocraft_compose::shape_paint::ShapePaints::new(&sdoc);
+        let mut measured = Rect::EMPTY;
+        // Unlinked masks stay in document coordinates, even when the board has an offset.
+        let target = board.map_or_else(|| ddoc.bounds(), |(_, b)| b);
+        // Adjustment layers copied on their own are placed by their masks.
+        let counted = copies.layers.iter().any(counts_for_placement);
+        let each: Vec<Rect> = copies
+            .layers
+            .iter()
+            .filter(|l| if counted { counts_for_placement(l) } else { matches!(l.content, LayerContent::Adjustment(_)) })
+            .filter_map(|l| copy_placement(l, &sdoc, target, &paints, &mut measured))
+            .filter_map(|placement| match placement {
+                CopyPlacement::Stationary => Some(sdoc.bounds()),
+                CopyPlacement::Unbounded(bounds) | CopyPlacement::Bounds(bounds) => (!bounds.is_empty()).then_some(bounds),
+            })
+            .collect();
         let joint = each.iter().fold(Rect::EMPTY, |a, b| a.union(b));
         let placed = if joint.is_empty() { content } else { joint };
         // Into an artboard (#14613): the copies keep their source coordinates relative to the board's origin, and are
@@ -532,7 +673,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         // origin, so a board far out never pushes a source rectangle past the coordinates a layer can have.
         let dest = board.map_or_else(|| ddoc.bounds(), |(_, b)| Rect::new(0, 0, b.x1.saturating_sub(b.x0), b.y1.saturating_sub(b.y0)));
         let all_off = if each.is_empty() { placed.intersect(&dest).is_empty() } else { each.iter().all(|r| r.intersect(&dest).is_empty()) };
-        (placed, joint, all_off)
+        (placed, measured, all_off)
     } else {
         (content, content, false)
     };
@@ -616,14 +757,20 @@ fn land_copies(
     // one the destination has added since.
     crate::canvas_geom::retarget_type_resolution(&mut copies, live.resolution_dpi);
     adopt_text_styles(&mut copies, &live.text_styles)?;
+    let patterns: Vec<_> = sdoc.patterns.iter().filter(|pat| !live.patterns.iter().any(|d| d.id == pat.id)).cloned().collect();
     // Shape caches are clipped to the canvas they were rendered for: a canvas resized meanwhile
     // gets them rendered again for its size, or a shape beyond the old edge would stay hidden.
-    if live.bounds() != ddoc.bounds() {
-        prepare_shapes(&mut copies.layers, live, true);
+    // They render with the patterns the destination holds once they land (its own first, then
+    // the ones the copies bring), or a shape painted with a copied pattern would land unpainted.
+    // A pattern id the destination has taken meanwhile is its own once they land, so they render
+    // again for that too.
+    let held = |d: &Document, id: &str| d.patterns.iter().any(|q| q.id == id);
+    let rebound = sdoc.patterns.iter().any(|pat| held(ddoc, &pat.id) != held(live, &pat.id));
+    if live.bounds() != ddoc.bounds() || rebound {
+        prepare_shapes(&mut copies.layers, &landing_canvas(live, live.patterns.iter().chain(&patterns).cloned().collect()), true);
     }
     // Link groups the destination took meanwhile stay its own.
     remap_link_groups(&mut copies, live)?;
-    let patterns: Vec<_> = sdoc.patterns.iter().filter(|pat| !live.patterns.iter().any(|d| d.id == pat.id)).cloned().collect();
     let linked = crate::edit_cmds::linked_to_land(live, &copies, "copy")?;
     let styles = std::mem::take(&mut copies.text_styles);
     let was = s.active().map(|st| st.doc.id);

@@ -286,7 +286,8 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, hint: Option<&'static str>) 
     // The bar shows the active tool's brush: switch it in before drawing, so a tool change swaps the brush with it
     // (Photoshop keeps one per tool).
     crate::paint_mouse::sync_tool_brush(app);
-    if (tool.is_brushlike() && !matches!(tool, Tool::Brush | Tool::Pencil | Tool::MixerBrush | Tool::Eraser | Tool::AdjustmentBrush))
+    // The Remove tool has its own plain Size field instead (#12547).
+    if (tool.is_brushlike() && !matches!(tool, Tool::Brush | Tool::Pencil | Tool::MixerBrush | Tool::Eraser | Tool::AdjustmentBrush | Tool::Remove))
         || tool == Tool::QuickSelection
     {
         crate::brush_picker::show_field(ui, app, true);
@@ -294,6 +295,9 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, hint: Option<&'static str>) 
             crate::brush_picker::clone_source_toggle(ui, app);
         } else {
             crate::brush_picker::settings_toggle(ui, app);
+            if tool == Tool::CloneStamp {
+                crate::brush_picker::clone_source_toggle(ui, app);
+            }
         }
         Divider::vertical().show(ui);
     }
@@ -321,6 +325,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, hint: Option<&'static str>) 
     }
     let _ = paint::members(app, ui, tool) || selection::members(app, ui, tool);
     fill::members(app, ui, tool);
+    fill::outline_fill_members(app, ui, tool);
     navigate::members(app, ui, tool);
 }
 
@@ -681,6 +686,10 @@ mod pattern_stamp_opacity_flow_tests;
 mod clone_stamp_fields_tests;
 
 #[cfg(test)]
+#[path = "../clone_stamp_bar_controls_tests.rs"]
+mod clone_stamp_bar_controls_tests;
+
+#[cfg(test)]
 #[path = "art_history_bar_controls_tests.rs"]
 mod art_history_bar_controls_tests;
 
@@ -691,6 +700,10 @@ mod art_history_mode_threshold_tests;
 #[cfg(test)]
 #[path = "../healing_mode_menu_tests.rs"]
 mod healing_mode_menu_tests;
+
+#[cfg(test)]
+#[path = "../healing_source_bar_tests.rs"]
+mod healing_source_bar_tests;
 
 #[cfg(test)]
 #[path = "../options_bar_search_button_tests.rs"]

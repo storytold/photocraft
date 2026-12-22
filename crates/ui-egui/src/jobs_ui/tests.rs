@@ -1088,9 +1088,20 @@ fn cancelled_batch_with_partial_results_reports_cancellation_without_beeping() {
         assert!(started.elapsed() < Duration::from_secs(10), "batch did not finish");
         std::thread::sleep(Duration::from_millis(1));
     };
+    use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue};
+    use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
     let ctx = h.ctx.clone();
+    let key = SaveKey::named(crate::dialogs::params::memory_scope("file.automate.batch"));
+    let previous = FieldValue::Text("last-successful-output".into());
+    let mut fields = DialogFields::new();
+    fields.set("output", previous.clone());
+    set_saved_value::<Option<DialogFields>>(&ctx, &key, Some(fields));
+    h.state_mut().jobs.batch_folder_jobs.push((id, FieldValue::Text("cancelled-output".into())));
     let reply_rx = wait_for_job(h.state_mut(), id);
     crate::jobs_ui::on_event(h.state_mut(), &ctx, event);
+    assert!(h.state().jobs.batch_folder_jobs.iter().all(|(pending, _)| *pending != id));
+    let fields = saved_value::<Option<DialogFields>>(&ctx, &key).expect("Batch has saved fields");
+    assert_eq!(fields.get("output"), Some(&previous));
     assert!(h.state().ui.status.contains("Canceled"), "{}", h.state().ui.status);
     assert_eq!(BEEPS.load(Ordering::Relaxed), 0);
     let reply = reply_rx.recv_timeout(Duration::from_secs(1)).unwrap();
@@ -1515,6 +1526,18 @@ fn open_identity_keeps_same_poll_results_in_the_profile_queue() {
     assert_eq!(crate::open_prompt::answer(&mut app, None).unwrap()["cancelled"], 3);
     assert!(app.held_opens.is_empty());
     control.assert_untouched(&app);
+}
+
+/// Cancel on a profile prompt stops the whole open request: files still queued behind the job
+/// limit do not start later (#23908).
+#[test]
+fn cancelling_the_open_prompt_drops_files_queued_past_the_job_limit() {
+    let mut app = identity_app();
+    for name in ["late1.png", "late2.png"] {
+        app.jobs.pending_opens.push_back(super::PendingOpen { path: name.into(), order: None });
+    }
+    assert_eq!(crate::open_prompt::answer(&mut app, None).unwrap()["cancelled"], 2);
+    assert!(app.jobs.pending_opens.is_empty(), "nothing is left to start once slots free");
 }
 
 #[test]

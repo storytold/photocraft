@@ -120,10 +120,15 @@ fn inks_only(doc: &photocraft_doc::Document) -> bool {
     doc.is_multichannel_inks_only()
 }
 
-/// Edit › Fill's precondition: a pixel layer or a targeted channel, or an 8-bit Multichannel document, whose ink
-/// channels it fills (#17479).
+/// Fill writes into every ink channel at 8 and 16 bits; 32-bit documents still need one channel targeted.
+fn inks_depth_supported(depth: SampleType) -> bool {
+    matches!(depth, SampleType::U8 | SampleType::U16)
+}
+
+/// Edit › Fill's precondition: a pixel layer or a targeted channel, or an 8- or 16-bit Multichannel document, whose
+/// ink channels it fills (#17479, #25358).
 pub fn enabled(s: &Session) -> std::result::Result<(), String> {
-    if s.active().is_some_and(|st| inks_only(&st.doc) && st.doc.depth == SampleType::U8) {
+    if s.active().is_some_and(|st| inks_only(&st.doc) && inks_depth_supported(st.doc.depth)) {
         return Ok(());
     }
     crate::commands::has_pixel_or_channel(s)
@@ -141,8 +146,8 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // The empty Background is structural: image fills still go into every ink channel (#17479).
     let inks = !channel && crate::channel_cmds::gray_target(p).is_none() && s.active().is_some_and(|st| inks_only(&st.doc));
-    if inks && s.active().is_some_and(|st| st.doc.depth != SampleType::U8) {
-        return Err(EngineError::Other("Fill into every channel of a 16- or 32-bit Multichannel document is not supported yet; target one channel".into()));
+    if inks && s.active().is_some_and(|st| !inks_depth_supported(st.doc.depth)) {
+        return Err(EngineError::Other("Fill into every channel of a 32-bit Multichannel document is not supported yet; target one channel".into()));
     }
     if inks && matches!(contents, "history" | "contentAware") {
         return Err(EngineError::Other(
@@ -163,6 +168,9 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(
             "Behind and Clear need a target with transparency; the Background layer, a layer mask, a channel and Indexed Color and Bitmap documents have none",
         ));
+    }
+    if alpha_paint.is_some() && (preserve || id.is_some_and(|id| st.doc.effective_locks(id).transparency)) {
+        return Err(bad("Behind and Clear cannot change locked or preserved transparency"));
     }
     if greyed_contents(st.doc.mode).contains(&contents) {
         let label = match contents {
@@ -407,11 +415,7 @@ fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: 
             let mask_target = crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels;
             let pre = how.table.as_ref().map(|_| surf.clone());
             if let Some(paint) = how.alpha_paint {
-                // With the alpha kept there is nothing for them to change (as on the Brush).
-                if !(how.preserve || lock) {
-                    alpha_paint_into(surf, area, source, sel.as_ref(), paint, how.opacity)?;
-                }
-                return Ok(());
+                return alpha_paint_into(surf, area, source, sel.as_ref(), paint, how.opacity);
             }
             blend_into(
                 surf,
@@ -505,6 +509,9 @@ fn remembered_color(s: &Session, p: &Value, source: &Source) -> Option<Value> {
     let picked = color_param(CMD, p, "color", s.tools.foreground).ok()?;
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let mut entry = json!({ "color": format!("#{:02x}{:02x}{:02x}", byte(picked[0]), byte(picked[1]), byte(picked[2])) });
+    if s.active().is_some_and(|st| st.doc.depth == SampleType::F32) {
+        entry["exactRgb"] = json!(&picked[..3]);
+    }
     if let Source::Cmyk { cmyk, .. } = source
         && p.get("colorCmyk").is_some_and(|v| !v.is_null())
     {
@@ -710,6 +717,10 @@ mod multichannel_fill_tests;
 
 #[cfg(test)]
 mod multichannel_fill_grey_level_tests;
+
+#[cfg(test)]
+#[path = "fill_multichannel_16_bit_tests.rs"]
+mod fill_multichannel_16_bit_tests;
 
 #[cfg(test)]
 #[path = "../fill_quick_mask_gray_weights_tests.rs"]

@@ -14,7 +14,9 @@ use photocraft_engine::fill_cmds::REMEMBERED_COLOR;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
-use crate::dialogs::blend_options::{blending_params, blending_rows, forced_preserve_transparency, opening_fields, remember_blending, with_painting_modes};
+use crate::dialogs::blend_options::{
+    BEHIND, CLEAR, blending_params, blending_rows, forced_preserve_transparency, opening_fields, remember_blending, with_painting_modes,
+};
 use crate::dialogs::params::{captured, open_param};
 
 /// The command of the dialog, which is also its dialog key.
@@ -72,12 +74,6 @@ pub(crate) fn opened_by_delete_key<R>(ctx: &egui::Context, f: impl FnOnce() -> R
     let r = f();
     ctx.data_mut(|d| d.remove::<bool>(delete_key_id()));
     r
-}
-
-/// `#rrggbb` of an sRGB colour: the form the engine's colour params take.
-pub(crate) fn hex(c: [f32; 3]) -> String {
-    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    format!("#{:02x}{:02x}{:02x}", b(c[0]), b(c[1]), b(c[2]))
 }
 
 /// The blend modes Fill greys on the Quick Mask channel (#17488): the colour-only modes, which a channel can't take,
@@ -162,11 +158,14 @@ fn rows(app: &PhotocraftApp, first_pattern: Option<String>, preserve: Option<boo
             .beside_previous(),
         Param::new("colorAdaptation", tl!("Color Adaptation"), ParamKind::bool(true)).visible_when("contents", "contentAware"),
     ];
-    rows.extend(blending_rows(app, preserve, true));
-    let transparency = has_transparency(app, &fill_target(app));
-    for row in rows.iter_mut().filter(|row| row.key == "mode") {
-        *row = with_painting_modes(row.clone(), transparency);
-    }
+    // A lock forces Preserve Transparency on. An editable checkbox keeps its value
+    // when the user switches back from Behind or Clear (#16707).
+    let transparency = preserve.is_none() && has_transparency(app, &fill_target(app));
+    rows.extend(blending_rows(app, preserve, true).into_iter().map(|row| match row.key.as_str() {
+        "mode" => with_painting_modes(row, transparency),
+        "preserveTransparency" => row.enabled_when_in("mode", BlendMode::LAYER_MODES.map(|m| m.key())),
+        _ => row,
+    }));
     if quick_mask {
         // The modes the document greys stay greyed; the channel adds its own (#17488).
         for row in rows.iter_mut().filter(|row| row.key == "mode") {
@@ -206,6 +205,7 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     let mut held = json!({ "target": target });
     if let Some(st) = app.session.active() {
         held["document"] = json!(st.doc.id.0);
+        held["exactRgb"] = json!(st.doc.depth == photocraft_doc::SampleType::F32);
         if layer_bound {
             held["layer"] = json!(st.active_layer);
         }
@@ -253,7 +253,14 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
 /// colour goes into them; Contents and the other choices stay as remembered.
 fn remembered_color(app: &PhotocraftApp, fields: &mut DialogFields) {
     let Some(entry) = app.session.prefs().dialogs.get(REMEMBERED_COLOR) else { return };
-    let Some(color) = entry.get("color").and_then(Value::as_str).and_then(crate::color_picker_ui::parse_hex) else { return };
+    let exact = app
+        .session
+        .active()
+        .filter(|st| st.doc.depth == photocraft_doc::SampleType::F32)
+        .and_then(|_| entry.get("exactRgb"))
+        .and_then(|value| serde_json::from_value::<[f32; 3]>(value.clone()).ok())
+        .filter(|rgb| rgb.iter().all(|value| value.is_finite()));
+    let Some(color) = exact.or_else(|| entry.get("color").and_then(Value::as_str).and_then(crate::color_picker_ui::parse_hex)) else { return };
     // The opener's key, which replaces REMEMBER: the one the dialog reads and OK writes.
     let key = SaveKey::named(crate::dialogs::params::memory_scope(COMMAND));
     let mut saved = MemoryStage::peek_saved::<Option<DialogFields>>(app.ctx(), &key).unwrap_or_default();
@@ -271,11 +278,15 @@ fn remembered_color(app: &PhotocraftApp, fields: &mut DialogFields) {
 pub fn params(f: &DialogFields, held: &Value) -> Value {
     let contents = f.text("contents").unwrap_or("foreground");
     let mut p = blending_params(f);
+    if matches!(f.text("mode"), Some(BEHIND | CLEAR)) {
+        // The disabled box keeps its value in the dialog only.
+        p.remove("preserveTransparency");
+    }
     p.insert("contents".into(), json!(contents));
     match contents {
         "color" => {
             if let Some(c) = f.color("color") {
-                p.insert("color".into(), json!(hex(c)));
+                p.insert("color".into(), crate::color_picker_ui::PickerDomain::for_form(held).color_value(craft::theme::Srgba::from_rgb_array(c)));
                 if let Some(inks) = crate::color_picker_ui::request_inks(f, "color", craft::theme::Srgba::from_rgb_array(c)) {
                     p.insert("colorCmyk".into(), json!(inks));
                 }

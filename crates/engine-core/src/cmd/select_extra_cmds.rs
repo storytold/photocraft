@@ -12,7 +12,7 @@ use photocraft_algo::segment::sky::{self, SkyParams};
 use photocraft_algo::segment::{Sampler, SurfaceSampler};
 use photocraft_algo::selection::{SelectionMode, combine_region};
 use photocraft_algo::transform::{Homography, Interp};
-use photocraft_algo::warp::warp_mesh_gray;
+use photocraft_algo::warp::{Fold, warp_mesh_gray_checked};
 use photocraft_doc::{Document, LayerId};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
@@ -199,7 +199,10 @@ fn transform_selection(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let selected = s.edit("Transform Selection", |doc, _| {
             if let Some(sel) = &doc.selection {
-                doc.selection = Some(warp_mesh_gray(sel, &|x, y| w.map(x, y), interp)).filter(|s| !s.content_bounds().is_empty());
+                doc.selection = Some(
+                    warp_mesh_gray_checked(sel, &|x, y| w.map(x, y), Fold::Rows, interp, &photocraft_raster::Interrupt::NONE)?.ok_or(EngineError::Cancelled)?,
+                )
+                .filter(|s| !s.content_bounds().is_empty());
             }
             Ok(doc.selection.is_some())
         })?;
@@ -316,7 +319,7 @@ mod tests {
     /// #8697: Photoshop's bicubic variants are accepted and render as Bicubic, for a selection
     /// and for a layer (an imported action keeps them).
     #[test]
-    fn photoshop_bicubic_variants_transform_as_bicubic() {
+    fn transform_selection_draws_the_bicubic_variants_as_bicubic_and_free_transform_with_their_filters() {
         let run = |id: &str, interpolation: &str| {
             let mut s = landscape(8);
             s.execute("select.rect", json!({"x": 20, "y": 10, "width": 60, "height": 40, "feather": 3})).unwrap();
@@ -327,8 +330,15 @@ mod tests {
         for id in ["select.transformSelection", "edit.transform"] {
             let bicubic = run(id, "bicubic");
             assert_ne!(bicubic, run(id, "bilinear"), "{id}: the interpolation matters here");
-            for variant in ["bicubicSharper", "bicubicSmoother", "bicubicAutomatic"] {
-                assert_eq!(run(id, variant), bicubic, "{id} {variant}");
+            // A rotated box: Automatic is Bicubic for both; Transform Selection draws Smoother and
+            // Sharper as Bicubic too, Free Transform with their own filters.
+            assert_eq!(run(id, "bicubicAutomatic"), bicubic, "{id} bicubicAutomatic");
+            for variant in ["bicubicSharper", "bicubicSmoother"] {
+                if id == "edit.transform" {
+                    assert_ne!(run(id, variant), bicubic, "{id} {variant}");
+                } else {
+                    assert_eq!(run(id, variant), bicubic, "{id} {variant}");
+                }
             }
         }
     }
@@ -373,6 +383,22 @@ mod tests {
         assert_eq!(d.isolated_layers, [active]);
         assert_eq!(crate::inspect::document(d)["isolatedLayers"], json!([active.0]));
         let r = s.execute("select.isolateLayers", json!({})).unwrap();
+        assert_eq!(r["isolated"], json!(false));
+        assert!(s.active().unwrap().isolated_layers.is_empty());
+    }
+
+    /// #10882: dropping the set (`{"on": false}`) runs with no active layer; taking one still needs it.
+    #[test]
+    fn isolate_layers_drops_its_set_without_an_active_layer() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        s.execute("select.isolateLayers", json!({})).unwrap();
+        s.execute("select.deselectLayers", json!({})).unwrap();
+        assert!(s.active().unwrap().active_layer.is_none());
+        assert!(!s.is_enabled("select.isolateLayers"), "the menu item needs an active layer");
+        assert!(s.execute("select.isolateLayers", json!({"on": true})).is_err());
+        let r = s.execute("select.isolateLayers", json!({"on": false})).unwrap();
         assert_eq!(r["isolated"], json!(false));
         assert!(s.active().unwrap().isolated_layers.is_empty());
     }

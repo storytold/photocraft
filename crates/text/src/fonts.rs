@@ -197,6 +197,9 @@ pub struct FaceInfo {
     pub font_axes: Vec<FontAxis>,
     /// The named instances of a variable face, in font order.
     pub instances: Vec<NamedInstance>,
+    /// Each named instance's PostScript name, in the same order ([`instance_postscript_names`]); `None` for an
+    /// instance that has none and whose subfamily name gives none to derive.
+    pub instance_postscript_names: Vec<Option<String>>,
 }
 
 /// Result of a PostScript-name lookup.
@@ -698,25 +701,51 @@ impl FontDb {
         Some((blob, font.index()))
     }
 
-    /// The OpenType features the face of the character run at character `ci` of `layer` offers to that run: the
-    /// face's features for the run's script and language, falling back to the script's default language system, or
-    /// every feature the face lists for a run with no language (#18314). Past the end it reads the last run. The face
-    /// is the one layout draws the run with. `None` when the run's family is not available (a missing font) or its
-    /// face can't be read: what the face offers is unknown then.
+    /// The OpenType features the face of the character run at character `ci` of `layer` offers to that character:
+    /// the face's features for the script of the text at `ci` and the run's language, falling back to the script's
+    /// default language system, or every feature the face lists for a run with no language (#18314). Past the end it
+    /// reads the last run and the script of the text before the end. The face is the one layout draws the run with,
+    /// PostScript names included. `None` when the run's family is not available (a missing font), its face can't be
+    /// read, or the face does not draw the character that decides the script (a fallback face does, which is not
+    /// read): what the face offers is unknown then.
     pub fn opentype_features_at(&mut self, layer: &photocraft_doc::TextLayer, ci: usize) -> Option<crate::opentype_features::AvailableFeatures> {
-        let at = crate::byte_index(&layer.text, ci);
-        let mut start = 0usize;
-        let mut found = None;
-        for run in layer.char_runs() {
-            let end = start.saturating_add(run.len);
-            let inside = at < end;
-            found = Some((start, end, run.style));
-            if inside {
-                break;
+        self.opentype_features_over(layer, Some([ci, ci]))
+    }
+
+    /// What a command that formats the characters `range` (character indices; `None`: the whole layer) of `layer`
+    /// can apply: the features each run in it offers ([`Self::opentype_features_at`]), merged, for the scripts of
+    /// the text in it too: one style run can hold text of several scripts, which the shaper sets through different
+    /// script tables, and a layer holds runs of different languages. A range with no characters reads the run at its
+    /// position. `None` when what any of them offers is unknown (see `opentype_features_at`).
+    pub fn opentype_features_over(
+        &mut self,
+        layer: &photocraft_doc::TextLayer,
+        range: Option<[usize; 2]>,
+    ) -> Option<crate::opentype_features::AvailableFeatures> {
+        let text = &layer.text;
+        let mut merged: Option<crate::opentype_features::AvailableFeatures> = None;
+        for (style, lo, hi) in crate::opentype_features::covered_runs(layer, range) {
+            let (blob, index) = self.drawn_face(&style)?;
+            let font = skrifa::FontRef::from_index(blob.as_ref(), index).ok()?;
+            // The script comes from the text around each position, not from the run's first letter.
+            let mut positions = vec![lo];
+            positions.extend(crate::opentype_features::script_starts(text, lo, hi).into_iter().filter(|at| *at != lo));
+            for at in positions {
+                let found = crate::opentype_features::features_if_covered(&font, text, at, style.language.as_deref())?;
+                match &mut merged {
+                    Some(all) => all.merge(&found),
+                    None => merged = Some(found),
+                }
             }
-            start = end;
         }
-        let (start, end, mut style) = found?;
+        merged
+    }
+
+    /// The data and collection index of the face layout draws a run of `style` with: the family that holds its
+    /// PostScript face first, then the face the style names (#18314). `None` for a family that is not installed.
+    fn drawn_face(&mut self, style: &photocraft_doc::text::CharStyle) -> Option<(Blob<u8>, u32)> {
+        let mut style = style.clone();
+        crate::layout::adopt_postscript_face(self, &mut style);
         if style.font_family.is_empty() {
             style.font_family = DEFAULT_FAMILY.to_owned();
         }
@@ -724,10 +753,7 @@ impl FontDb {
             return None;
         }
         self.select_named_face(&mut style);
-        let (blob, index) = self.matched_face(&style.font_family, style.weight, style.italic)?;
-        let font = skrifa::FontRef::from_index(blob.as_ref(), index).ok()?;
-        let text = layer.text.get(start..end).unwrap_or_default();
-        Some(crate::opentype_features::features_for(&font, text, style.language.as_deref()))
+        self.matched_face(&style.font_family, style.weight, style.italic)
     }
 
     /// Whether the face a character style selects has the OpenType GSUB feature `tag` (four ASCII
@@ -773,6 +799,7 @@ impl FontDb {
                     axes: f.axes().iter().map(|a| (a.tag.to_string(), a.min, a.default, a.max)).collect(),
                     font_axes: blob.as_ref().map_or_else(Vec::new, |b| read_axes(b.as_ref(), f.index())),
                     instances: blob.as_ref().map_or_else(Vec::new, |b| read_named_instances(b.as_ref(), f.index())),
+                    instance_postscript_names: font.as_ref().map_or_else(Vec::new, instance_postscript_names),
                 }
             })
             .collect();
@@ -1079,6 +1106,31 @@ fn sanitize_font_blob(blob: Blob<u8>) -> Option<Blob<u8>> {
             Some(Blob::new(Arc::new(bytes)))
         }
     }
+}
+
+/// The PostScript name of each named instance of `font`, in font order: the instance's own, or,
+/// without one, the name Technical Note #5902 derives: the variations prefix (name 25, else
+/// the typographic or legacy family name) and the subfamily name, each kept to ASCII letters and
+/// digits, joined by a hyphen ("Inter-ExtraLight"). [`FontDb::select_named_face`] finds the
+/// instance again by that name. A subfamily name with no ASCII letter or digit (a Japanese-only
+/// name) derives none (`None`): every such instance would get the same bare "Inter-".
+fn instance_postscript_names(font: &skrifa::FontRef<'_>) -> Vec<Option<String>> {
+    let name = |id: StringId| font.localized_strings(id).english_or_first().map(|s| s.to_string()).filter(|s| !s.is_empty());
+    let plain = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).collect::<String>();
+    let prefix = name(StringId::VARIATIONS_POSTSCRIPT_NAME_PREFIX)
+        .or_else(|| name(StringId::TYPOGRAPHIC_FAMILY_NAME))
+        .or_else(|| name(StringId::FAMILY_NAME))
+        .map(|p| plain(&p))
+        .unwrap_or_default();
+    font.named_instances()
+        .iter()
+        .map(|instance| {
+            instance.postscript_name_id().and_then(name).or_else(|| {
+                let subfamily = plain(&name(instance.subfamily_name_id()).unwrap_or_default());
+                (!subfamily.is_empty()).then(|| format!("{prefix}-{subfamily}"))
+            })
+        })
+        .collect()
 }
 
 /// Make a collection expose only the requested face without rewriting any font tables.
@@ -1450,7 +1502,8 @@ mod tests {
     /// The deflated fonts in the binary inflate to exactly the files in `assets/fonts`.
     #[test]
     fn bundled_fonts_inflate_to_their_files() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts");
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+        let dir = std::path::Path::new(&manifest_dir).join("../../assets/fonts");
         for (name, bytes) in super::BUNDLED {
             assert_eq!(bytes.as_slice(), std::fs::read(dir.join(name)).unwrap(), "{name}");
         }

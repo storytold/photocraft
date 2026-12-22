@@ -89,8 +89,8 @@ impl Worker {
 
     /// The dialog wants `latest` at time `now_ms`. A running refinement for anything else is
     /// cancelled at once. Any other running preview is cancelled once the request has been
-    /// unchanged for [`SETTLE_MS`]; it then stops at its next check and the latest can start (the
-    /// caller discards its result). While the request keeps changing (a slider drag) such a
+    /// unchanged for [`SETTLE_MS`]; it then stops at its next check and the latest can start (`poll`
+    /// discards its result). While the request keeps changing (a slider drag) such a
     /// preview is left to finish and be shown.
     pub fn supersede(&mut self, latest: &FilterPreviewKey, now_ms: f64) {
         let since = match &self.latest {
@@ -130,9 +130,11 @@ impl Worker {
             Err(TryRecvError::Disconnected) => Err("Filter preview worker disconnected".to_string()),
         };
         let running = self.running.take()?;
-        // A slider can come back to the same key after cancelling its refinement.
-        // Keep its fast frame and let a new refinement finish it.
-        if running.refining && running.job.cancelled() {
+        // A cancelled preview's result is discarded. A slider can come back to the same key after
+        // cancelling its refinement: its fast frame stays and a new refinement finishes it. Any
+        // other cancelled run (Preview turned off and on again, a stale value) reports no result;
+        // stored under its key, it would stop the same request from computing again.
+        if running.job.cancelled() {
             return None;
         }
         Some((running.key, result))
@@ -321,8 +323,13 @@ mod tests {
         worker.supersede(&key(1, 0, 128), 1048.0 + SETTLE_MS);
         assert!(job.cancelled());
         release.send(()).unwrap();
-        let (finished, _) = finish(&mut worker);
-        assert_eq!(finished, key(1, 0, 8));
+        // The canvas never shows a cancelled preview: it is discarded.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while worker.busy() {
+            assert!(worker.poll().is_none(), "the cancelled stale preview is discarded");
+            assert!(std::time::Instant::now() < deadline, "the stale preview did not stop");
+            std::thread::yield_now();
+        }
         // A running preview for the settled request itself is never cancelled.
         let (send_job, job) = std::sync::mpsc::channel();
         worker
@@ -335,5 +342,35 @@ mod tests {
         worker.supersede(&key(1, 0, 128), 99_999.0);
         assert!(!job.cancelled());
         let _ = finish(&mut worker);
+    }
+
+    /// Preview off while a preview computes cancels it (`discard_closed`); turned on again with the
+    /// same values, the canvas asks for the same request. The cancelled run's empty result must not
+    /// come back as that request's preview, or nothing computes it again.
+    #[test]
+    fn a_cancelled_preview_is_discarded_so_the_same_request_runs_again() {
+        let mut worker = Worker::default();
+        let (send_job, job) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        worker
+            .start(key(1, 0, 8), Default::default(), false, move |ctx| {
+                send_job.send(ctx.clone()).unwrap();
+                let _ = wait.recv_timeout(std::time::Duration::from_secs(5));
+                // As the canvas's job does: a cancelled run reports no result.
+                Computed { result: None, ms: 0.0, fast: false }
+            })
+            .unwrap();
+        let job = job.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        worker.running.as_ref().unwrap().job.cancel();
+        assert!(job.cancelled());
+        release.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while worker.busy() {
+            assert!(worker.poll().is_none(), "a cancelled preview's result is discarded");
+            assert!(std::time::Instant::now() < deadline, "the cancelled preview did not stop");
+            std::thread::yield_now();
+        }
+        assert!(worker.start(key(1, 0, 8), Default::default(), false, |_| Computed { result: None, ms: 0.0, fast: false }).unwrap());
+        assert_eq!(finish(&mut worker).0, key(1, 0, 8), "the same request computes again");
     }
 }

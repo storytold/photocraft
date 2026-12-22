@@ -26,7 +26,7 @@ use serde_json::json;
 
 use super::editing::{cancel, commit_with, edit_home, end_if_left};
 use super::host::LayerHost;
-use super::layout::{deform, doc_point, drawn_frame, layout};
+use super::layout::{deform, doc_point_on_line, drawn_frame, layout};
 use super::{Affine, LayerId, PhotocraftApp, text_layer};
 
 /// The document key of the text editor. One editing session is open at a time, so one key is enough; the session
@@ -75,9 +75,15 @@ impl MaskSource for GlyphMask<'_> {
     }
 }
 
-/// The controls of the open text edit, over the canvas `canvas` on display `output` (`None`: the main window's). Does
-/// nothing without an edit in this document.
-pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, output: Option<u32>) {
+/// The controls of the open text edit, over the active document's canvas `canvas` on display `output` (`None`: the main
+/// window's). Does nothing without an edit in this document. Only the document's own canvas (`primary`) has the editor and
+/// takes input: with one in every window that shows the document, the one drawn first would take the keyboard, whichever
+/// window the edit began in (#16897).
+pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, output: Option<u32>, primary: bool) {
+    if !primary {
+        shown_beside(app, ui, canvas, output);
+        return;
+    }
     app.ui.type_box_overflow = false;
     crate::type_transform::cancel_stale(app);
     // A window that lost the focus ends a transform drag whose release it will never see.
@@ -115,10 +121,24 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
     if app.ui.text_edit.is_none() {
         return;
     }
+    super::spell_underline::show(app, ui, canvas, &view, id);
     if !transform_shown {
         frame_box(app, ui, canvas, id);
     }
     crate::type_transform::show(app, ui, canvas, true);
+}
+
+/// What another view of the edited document shows of the edit: the mask tint and the outline, which take no input.
+fn shown_beside(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, output: Option<u32>) {
+    let Some(ed) = app.ui.text_edit.clone() else { return };
+    let id = LayerId(ed.layer);
+    if edit_home(app, &ed) != app.session.active_index() || app.session.active().and_then(|st| text_layer(&st.doc, id)).is_none() {
+        return;
+    }
+    if ed.mask {
+        type_mask_tint(app, ui, canvas, id, output);
+    }
+    outline(app, ui, canvas, id);
 }
 
 /// The Type Mask tools while typing: Quick Mask's colour over the document with the glyphs clear, as Photoshop shows
@@ -205,7 +225,7 @@ fn outline(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: L
                 let pieces = if warp.is_some() { ((x1 - x0) / 4.0).ceil().clamp(1.0, 512.0) as usize } else { 1 };
                 let mut line = BezPath::new();
                 for i in 0..=pieces {
-                    let p = doc_pt(doc_point(&l, &aff, warp.as_ref(), x0 + (x1 - x0) * i as f32 / pieces as f32, y));
+                    let p = doc_pt(doc_point_on_line(&l, &aff, warp.as_ref(), x0 + (x1 - x0) * i as f32 / pieces as f32, y, ln.baseline));
                     if i == 0 { line.move_to(p) } else { line.line_to(p) }
                 }
                 paths.push(line);
@@ -260,10 +280,16 @@ fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::Ca
         if let Some(style) = quote_style {
             editor = editor.smart_quotes(style);
         }
-        editor.show_at(ui, rect)
+        let output = editor.show_at(ui, rect);
+        host.finish_copy(ui.ctx());
+        output
     };
-    app.canvas_tools.type_tool.editor = Some(out.response.id);
+    // The document's own view moved to another canvas (its other window was clicked): the keyboard goes along.
+    if app.canvas_tools.type_tool.editor.replace(out.response.id).is_some_and(|last| last != out.response.id) {
+        super::editing::focus_editor(ui.ctx());
+    }
     super::editing::take_editor_focus(ui.ctx());
+    super::editing::note_editor_keyboard(ui.ctx(), craft::ui::runtime::focus::is_focused(ui.ctx(), out.response.id));
     if let Some(ed) = app.ui.text_edit.as_mut() {
         (ed.anchor, ed.caret) = (selection.anchor, selection.caret);
     }
@@ -297,6 +323,10 @@ fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::Ca
         }
         Some(EditorEnd::Cancel) => cancel(app),
         _ => {}
+    }
+    // The editor that ended has no keyboard left, though this pass noted it before the end.
+    if out.ended.is_some() {
+        super::editing::clear_editor_keyboard(ui.ctx());
     }
 }
 

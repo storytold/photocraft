@@ -306,6 +306,9 @@ struct ProcessorAction {
     script_spent: Cell<u64>,
     /// The caller's automation gate, which an action automation wrote keeps for the actions it calls.
     automation_gate: Option<fn(&str, &Value) -> Result<()>>,
+    /// The caller's package folder name ([`Session::package_folder_name`]), so a Package step names
+    /// its folder as when the action is played (#13098).
+    package_folder_name: Option<crate::PackageFolderName>,
     /// Whether the run is inside a played action, a batch or another processor: it hands its charges back.
     nested: bool,
 }
@@ -337,7 +340,7 @@ fn processor_action(s: &Session, p: &Value) -> Result<Option<ProcessorAction>> {
     let (_, action, _) = crate::actions_cmds::playback_plan(s, &json!({"action": index})).map_err(rebrand)?;
     let nested = s.recording.playing > 0 || s.recording.batch_depth > 0;
     let mut playback_stack = s.recording.playback_stack.clone();
-    playback_stack.push(action.name.clone());
+    playback_stack.push(crate::actions_record::PlaybackFrame::of(index, &action));
     let recording = crate::ActionRecording {
         playing: s.recording.playing.saturating_add(1),
         playback_stack,
@@ -367,6 +370,7 @@ fn processor_action(s: &Session, p: &Value) -> Result<Option<ProcessorAction>> {
         spent,
         script_spent: Cell::new(s.recording.script_steps),
         automation_gate: s.automation_gate,
+        package_folder_name: s.package_folder_name.clone(),
         nested,
     }))
 }
@@ -400,6 +404,7 @@ fn run_processor_action(scratch: &mut Session, action: Option<&ProcessorAction>,
     scratch.recording.script_steps = action.script_spent.get();
     // An action automation wrote, called from this one, keeps the gate the caller's session holds.
     scratch.automation_gate = action.automation_gate;
+    scratch.package_folder_name = action.package_folder_name.clone();
     // The steps, and the actions they call, run under the gate of the caller or, with none, the one the action keeps.
     let caller_gate = scratch.authorize;
     scratch.authorize = caller_gate.or(action.gate);
@@ -563,6 +568,12 @@ pub(super) fn load_files_into_stack(s: &mut Session, p: &Value) -> Result<Value>
     let mut stack = Document::new(doc_name, photocraft_doc::Size::new(w, h), base.mode, depth);
     stack.resolution_dpi = base.resolution_dpi;
     stack.icc_profile = base.icc_profile.clone();
+    // Keep the bottom source's photographic metadata with its other document settings (#26330).
+    // The stack has its own layers and pixels, so PSD passthrough resources and cached composites
+    // from the source do not belong to it.
+    stack.metadata.exif = base.metadata.exif.clone();
+    stack.metadata.xmp = base.metadata.xmp.clone();
+    stack.metadata.text = base.metadata.text.clone();
     let fmt = stack.pixel_format();
     // The first file on top, the last at the bottom (layers are stored bottom first).
     let mut first = None;
@@ -593,6 +604,9 @@ pub(super) fn load_files_into_stack(s: &mut Session, p: &Value) -> Result<Value>
         // files are not measured and keep today's reference, the first file (it used to be the bottom layer).
         let reference = align_reference(first, n);
         s.execute("edit.autoAlignLayers", json!({"projection": "auto", "reference": reference}))?;
+        // The canvas grows to the union of the aligned layers, as the reference's does (#13999):
+        // no aligned layer is cut off, and the new area is transparent. Nothing moved, no change.
+        s.execute("image.revealAll", json!({}))?;
         if smart {
             s.edit("Convert to Smart Object", |doc, active| {
                 let layers = std::mem::take(&mut *doc.layers);

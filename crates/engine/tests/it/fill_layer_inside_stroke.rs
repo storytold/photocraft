@@ -90,6 +90,7 @@ fn stroked_clip_group(fill: Layer, position: StrokePosition) -> Vec<[f32; 4]> {
         position,
         paint,
         overprint: false,
+        fill: Default::default(),
     }));
     doc.layers.push(group);
     photocraft_compose::render(&doc, doc.bounds()).into_px()

@@ -11,9 +11,18 @@ pub struct PrefsStore {
     settings_rev: u64,
     catalog_rev: u64,
     section_revs: std::collections::BTreeMap<String, u64>,
+    reset_on_quit: bool,
 }
 
 impl PrefsStore {
+    pub(crate) fn mark_reset_on_quit(&mut self) {
+        self.reset_on_quit = true;
+    }
+
+    pub(crate) fn take_reset_on_quit(&mut self) -> bool {
+        std::mem::take(&mut self.reset_on_quit)
+    }
+
     pub fn get(&self) -> &Preferences {
         &self.values
     }
@@ -93,6 +102,11 @@ impl InvalidPref {
     }
 }
 
+/// Whole-value readability checks [`read_lenient`] makes per value (each one re-reads everything
+/// laid over so far); past it the remaining keys keep their defaults and are reported invalid.
+/// A real preferences file holds a few hundred keys.
+const LENIENT_CHECKS: usize = 2048;
+
 /// How deep [`read_lenient`] looks for the readable parts of an unreadable value.
 const LENIENT_DEPTH: usize = 32;
 
@@ -109,9 +123,16 @@ where
     }
     let prefix: Vec<String> = prefix.iter().map(|k| (*k).to_string()).collect();
     let mut acc = serde_json::to_value(T::default()).unwrap_or(Value::Null);
-    let fits = |root: &Value| T::deserialize(root).is_ok();
+    let checks = std::cell::Cell::new(0usize);
+    let fits = |root: &Value| {
+        if checks.get() == LENIENT_CHECKS {
+            return None;
+        }
+        checks.set(checks.get() + 1);
+        Some(T::deserialize(root).is_ok())
+    };
     match v {
-        Value::Object(file) if acc.is_object() && fits(&acc) => {
+        Value::Object(file) if acc.is_object() && fits(&acc) == Some(true) => {
             lay_over(&mut acc, &mut Vec::new(), file, &fits, &prefix, invalid);
             T::deserialize(&acc).unwrap_or_default()
         }
@@ -138,27 +159,29 @@ fn lay_over(
     root: &mut Value,
     at: &mut Vec<String>,
     file: Map<String, Value>,
-    fits: &dyn Fn(&Value) -> bool,
+    fits: &dyn Fn(&Value) -> Option<bool>,
     prefix: &[String],
     invalid: &mut Vec<InvalidPref>,
 ) {
     for (k, fv) in file {
         let Some(obj) = object_at(root, at) else { return };
         let old = obj.insert(k.clone(), fv.clone());
-        if fits(root) {
+        let readable = fits(root);
+        if readable == Some(true) {
             continue;
         }
         // Back to the default. An object keeps its parts that read, and so does a new map entry
         // (a shortcut set, a workspace) when it reads from an empty object.
         let Some(obj) = object_at(root, at) else { return };
-        let mut descend = fv.is_object() && at.len() < LENIENT_DEPTH && matches!(old, None | Some(Value::Object(_)));
+        let mut descend = readable == Some(false) && fv.is_object() && at.len() < LENIENT_DEPTH && matches!(old, None | Some(Value::Object(_)));
+        let inserted_empty = descend && old.is_none();
         match old {
             Some(o) => obj.insert(k.clone(), o),
             None if descend => obj.insert(k.clone(), Value::Object(Map::new())),
             None => obj.remove(&k),
         };
         at.push(k);
-        if descend && !fits(root) {
+        if inserted_empty && fits(root) != Some(true) {
             descend = false;
             if let Some((key, parent)) = at.split_last()
                 && let Some(obj) = object_at(root, parent)
