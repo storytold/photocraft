@@ -109,6 +109,7 @@ pub(crate) fn install(
     // Ahead of the runtime, to read each pass's input before it appends injected steps.
     ctx.add_plugin(crate::canvas::tools::PersonPress);
     ctx.add_plugin(crate::type_tool::WindowKeypadEnter);
+    ctx.add_plugin(crate::shortcuts::WakeMainWindow);
     match embed::install(ctx, spec, fonts) {
         Ok(_) => {
             #[cfg(all(test, target_os = "linux"))]

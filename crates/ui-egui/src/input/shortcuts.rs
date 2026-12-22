@@ -407,6 +407,22 @@ pub(crate) fn palette_escape(app: &mut PhotocraftApp, ctx: &egui::Context) -> bo
     crate::dialogs::match_font_ui::escape(app, ctx) || crate::dialogs::find_replace_ui::escape(app, ctx)
 }
 
+/// Asks for a main window frame after the keys of another window: the commands they fire, a letter's release included
+/// (`spring_tools`), run in that frame, which nothing else asks for (#16897).
+pub(crate) struct WakeMainWindow;
+
+impl egui::Plugin for WakeMainWindow {
+    fn debug_name(&self) -> &'static str {
+        "photocraft.wake_main_window"
+    }
+
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if input.viewport_id != egui::ViewportId::ROOT && input.events.iter().any(|event| matches!(event, egui::Event::Key { .. })) {
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
+    }
+}
+
 /// The app's own keys in a document's OS window, whose input never reaches the main window's passes (#16897): what the
 /// frame does around the main window's UI, around `canvas`, that window's. A window drawn in the main viewport shares
 /// the main window's input, which the frame reads itself.
