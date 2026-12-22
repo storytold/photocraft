@@ -10,7 +10,9 @@ use std::sync::Arc;
 use photocraft_algo::resample::{Resample, resize_surface, translate_surface};
 use photocraft_doc::text::{ParagraphRun, TextRun};
 use photocraft_doc::variables::Value as VarValue;
-use photocraft_doc::{DataSet, DataValue, Document, Layer, LayerContent, LayerId, PixelAlign, PixelMethod, SmartSource, VarKind, VariableDef, Variables};
+use photocraft_doc::{
+    Adjustment, DataSet, DataValue, Document, Fill, Layer, LayerContent, LayerId, PixelAlign, PixelMethod, SmartSource, VarKind, VariableDef, Variables,
+};
 use photocraft_geom::{Affine, Rect};
 use serde_json::{Value, json};
 
@@ -165,6 +167,42 @@ fn drop_values_of(vars: &mut Variables, mut gone: HashSet<String>) {
     }
 }
 
+/// The Background layer and the types a layer kind has no checkbox for take no such variable; a layer holds one variable
+/// per type (#26715). The kinds this was not measured for (gradient and pattern fills, adjustments other than Levels,
+/// artboards, frames, video layers) still take every type.
+fn check_type(doc: &Document, layer: &Layer, kind: &VarKind, defs: &[VariableDef]) -> std::result::Result<(), String> {
+    let label = match kind {
+        VarKind::Visibility => "Visibility",
+        VarKind::PixelReplacement { .. } => "Pixel Replacement",
+        VarKind::TextReplacement => "Text Replacement",
+    };
+    let name = &layer.name;
+    if doc.is_background(layer.id) {
+        return Err(format!("the Background layer `{name}` can't have a {label} variable"));
+    }
+    let unmeasured = layer.frame.is_some() || layer.video.is_some();
+    let (pixels, text) = match &layer.content {
+        _ if unmeasured => (true, true),
+        LayerContent::Raster(_) | LayerContent::Fill(Fill::Solid(_)) | LayerContent::Shape(_) => (true, false),
+        LayerContent::Text(_) => (false, true),
+        LayerContent::Adjustment(Adjustment::Levels { .. }) | LayerContent::Smart(_) => (false, false),
+        LayerContent::Group(g) if g.artboard.is_none() && g.frame_stroke.is_none() => (false, false),
+        _ => (true, true),
+    };
+    let offered = match kind {
+        VarKind::Visibility => true,
+        VarKind::PixelReplacement { .. } => pixels,
+        VarKind::TextReplacement => text,
+    };
+    if !offered {
+        return Err(format!("the {} layer `{name}` can't have a {label} variable", layer.content.kind_name()));
+    }
+    if defs.iter().any(|d| d.layer == layer.id && std::mem::discriminant(&d.kind) == std::mem::discriminant(kind)) {
+        return Err(format!("the layer `{name}` already has a {label} variable"));
+    }
+    Ok(())
+}
+
 // --------------------------------------------------------------------------- commands
 
 fn define(s: &mut Session, p: &Value) -> Result<Value> {
@@ -174,15 +212,16 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
     for d in defs_in {
         let name = d.get("name").and_then(Value::as_str).ok_or_else(|| bad("image.variables.define", "a def needs `name`"))?;
         let layer = LayerId(d.get("layer").and_then(Value::as_u64).ok_or_else(|| bad("image.variables.define", "a def needs `layer`"))?);
-        if doc.layer(layer).is_none() {
+        let Some(bound) = doc.layer(layer) else {
             // A variable the document still holds for a deleted layer (an older file) comes back from a client, renamed
             // or not: it goes instead of failing the whole define (#26707). A layer no variable was bound to stays an error.
             if doc.variables.defs.iter().any(|e| e.layer == layer) {
                 continue;
             }
             return Err(EngineError::NoLayer(layer));
-        }
+        };
         let kind = parse_kind(d).ok_or_else(|| bad("image.variables.define", "a def needs a valid `type`"))?;
+        check_type(&doc, bound, &kind, &defs).map_err(|e| bad("image.variables.define", e))?;
         if defs.iter().any(|e: &VariableDef| e.name == name) {
             return Err(bad("image.variables.define", format!("duplicate variable `{name}`")));
         }
@@ -1279,6 +1318,9 @@ mod locked_text_layer_tests;
 
 #[cfg(test)]
 mod missing_file_tests;
+
+#[cfg(test)]
+mod layer_kind_rules_tests;
 
 #[cfg(test)]
 mod apply_history_name_tests;

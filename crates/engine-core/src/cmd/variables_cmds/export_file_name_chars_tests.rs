@@ -10,8 +10,8 @@ use crate::Session;
 fn session(names: &[&str]) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 8, "background": "white", "name": "trail-map"})).unwrap();
-    let layer = s.active().unwrap().doc.layers[0].id;
-    s.execute("image.variables.define", json!({"defs": [{"name": "show", "layer": layer.0, "type": "visibility"}]})).unwrap();
+    let layer = s.execute("layer.new.layerFromBackground", json!({})).unwrap()["layer"].clone();
+    s.execute("image.variables.define", json!({"defs": [{"name": "show", "layer": layer, "type": "visibility"}]})).unwrap();
     let sets: Vec<Value> =
         names.iter().enumerate().map(|(i, name)| json!({"name": name, "values": [{"variable": "show", "kind": "visibility", "value": i % 2 == 0}]})).collect();
     s.execute("image.variables.dataSets", json!({"dataSets": sets})).unwrap();

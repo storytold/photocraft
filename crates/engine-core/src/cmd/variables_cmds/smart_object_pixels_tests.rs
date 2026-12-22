@@ -32,12 +32,14 @@ fn placed(s: &mut Session, red: &str, smart: bool) -> LayerId {
     LayerId(r["layer"].as_u64().unwrap())
 }
 
+/// Binds `photo` to `layer` as a file made before #26715 holds it: Define refuses the type on a smart object now.
 fn define(s: &mut Session, layer: LayerId, extra: Value) {
     let mut def = json!({"name": "photo", "layer": layer.0, "type": "pixelReplacement", "method": "fit"});
     if let (Some(d), Some(e)) = (def.as_object_mut(), extra.as_object()) {
         d.extend(e.clone());
     }
-    s.execute("image.variables.define", json!({"defs": [def]})).unwrap();
+    let kind = parse_kind(&def).unwrap();
+    set_vars(s, |v| v.defs = vec![VariableDef { name: "photo".into(), layer, kind }]).unwrap();
 }
 
 fn sets(s: &mut Session, rows: &[(&str, &str)]) {

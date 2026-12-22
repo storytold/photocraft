@@ -64,7 +64,7 @@ fn background_from_layer_retargets_variables_and_the_saved_solo_state() {
     let mut s = document_with_background();
     s.execute(CMD, json!({})).unwrap();
     let a = s.execute("layer.new.layer", json!({"name": "A"})).unwrap()["layer"].as_u64().unwrap();
-    s.execute("image.variables.define", json!({"defs": [{"name": "Title", "layer": a, "type": "textReplacement"}]})).unwrap();
+    s.execute("image.variables.define", json!({"defs": [{"name": "Shown", "layer": a, "type": "visibility"}]})).unwrap();
     s.execute("layer.showOnly", json!({"layer": a})).unwrap();
     s.execute("layer.new.backgroundFromLayer", json!({"layer": a})).unwrap();
     let background = s.active().unwrap().doc.background().map(|l| l.id).expect("A became the Background");

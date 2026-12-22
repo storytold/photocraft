@@ -229,8 +229,8 @@ fn data_sets_and_footage_read_only_followed_files() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 32, "height": 32, "background": "#ff0000"})).unwrap();
     s.active_mut().unwrap().path = Some(d.join("doc.pcraft").to_string_lossy().into_owned());
-    let layer = s.active().unwrap().active_layer.unwrap();
-    s.execute("image.variables.define", json!({"defs": [{"name": "img", "layer": layer.0, "type": "pixelReplacement", "method": "conform"}]})).unwrap();
+    let layer = s.execute("layer.new.layerFromBackground", json!({})).unwrap()["layer"].clone();
+    s.execute("image.variables.define", json!({"defs": [{"name": "img", "layer": layer, "type": "pixelReplacement", "method": "conform"}]})).unwrap();
     let set = |name: &str, path: &str| json!({"name": name, "values": [{"variable": "img", "kind": "pixels", "value": path}]});
     s.execute("image.variables.dataSets", json!({"dataSets": [set("remote", REMOTE), set("relative", "blue.png")]})).unwrap();
     let err = s.execute("image.applyDataSet", json!({"name": "remote"})).unwrap_err().to_string();
