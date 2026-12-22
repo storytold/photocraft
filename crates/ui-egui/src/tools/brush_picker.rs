@@ -125,8 +125,12 @@ pub(crate) fn note_recent(app: &mut PhotocraftApp) {
     let mut state = (*app.ui.brush_picker_state).clone();
     let moved = tools.followed_presets.iter().any(|f| f.now.as_ref() != Some(&f.noted));
     if moved {
-        // The brushes waiting while the pointer is on the row join it now, so they follow as well.
+        // The brushes waiting while the pointer is on the row join it now, so they follow as well. The entries this
+        // pushes out stay until the ones whose preset is gone have left; `note_recent` limits the row again.
+        let shown = state.recent.clone();
         state.release_recent();
+        let pushed_out: Vec<_> = shown.into_iter().filter(|old| state.recent.iter().all(|e| (&e.key, &e.tool) != (&old.key, &old.tool))).collect();
+        state.recent.extend(pushed_out);
         follow_recent(&mut state.recent, &tools.followed_presets);
     }
     if state.note_recent(current, exists) || moved {

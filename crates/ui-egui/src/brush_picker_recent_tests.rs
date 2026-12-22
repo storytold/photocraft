@@ -229,3 +229,26 @@ fn a_waiting_entry_follows_its_own_namesake() {
     h.run_steps(2);
     assert_eq!(twins(h.state()), [32.0], "it joins the row as the preset that was used");
 }
+
+#[test]
+fn a_deleted_waiting_entry_pushes_none_out_of_a_full_row() {
+    let max = BrushPickerState::<BrushKey>::RECENT_MAX;
+    let mut app = app();
+    let n = names(&app);
+    add_twins(&mut app);
+    for name in n.iter().take(max) {
+        pick(&mut app, name);
+    }
+    let full = recent(&app);
+    assert_eq!(full.len(), max);
+    let mut h = harness(app);
+    let row = h.get_by_label("Recent brushes").rect().center();
+    h.hover_at(row);
+    h.run_steps(2);
+    h.state_mut().run("tools.setBrush", json!({"preset": "Twin", "presetOccurrence": 1})).unwrap();
+    note_recent(h.state_mut());
+    pick(h.state_mut(), &full[0]);
+    h.state_mut().run("brush.presets.delete", json!({"name": "Twin", "occurrence": 1})).unwrap();
+    note_recent(h.state_mut());
+    assert_eq!(recent(h.state()), full, "the row keeps every entry it showed");
+}
