@@ -55,6 +55,7 @@ command.list
 document.pixel
 layer.newAdjustmentLayer.brightnessContrast
 image.adjustments.brightnessContrast
+layer.newAdjustmentLayer.grain
 layer.newAdjustmentLayer.levels
 image.adjustments.levels
 layer.newAdjustmentLayer.curves
@@ -328,7 +329,6 @@ select.subject
 select.refineEdge
 select.focusArea
 layer.removeBackground
-select.subjectModel.install
 paint.setSymmetry
 paint.transformSymmetry
 paint.symmetryFromPath

@@ -7,11 +7,13 @@ use photocraft_color::convert::{D50, SRGB_TO_XYZ_D50, XYZ_D50_TO_SRGB, lab_to_sr
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::Adjustment;
 use photocraft_doc::adjust::{CurvePoint, HueRange, LevelsChannel, ToneSpace, lut3d_len};
+use photocraft_geom::Rect;
 
 use crate::Buffer;
 
 mod channels;
 mod color;
+mod grain;
 pub mod raw_develop;
 pub mod temperature_tint;
 mod tone;
@@ -30,6 +32,7 @@ pub use color::{
     hue_range_tables, hue_saturation, hue_saturation_in, lut3d_sample, photo_filter_matrix, range_lightness, rgb_to_hsl, selective_color,
     selective_color_weights, vibrance_lin, vibrance_px,
 };
+pub use grain::{GrainParams, grain_px};
 #[cfg(test)]
 use tone::LUT_SIZE;
 pub(crate) use tone::apply_tone;
@@ -119,12 +122,13 @@ pub fn apply_with(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer) {
 /// unrounded). Integer depths work on whole levels like Photoshop's (see [`levels_q`] and
 /// `adjustment_quantum`), 32-bit documents get its float Levels (see [`levels_float`]).
 pub fn apply_depth(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, depth: Option<SampleType>) {
-    apply_depth_mode(adj, buf, transfer, depth, ColorMode::Rgb);
+    let canvas = buf.rect;
+    apply_depth_mode(adj, buf, transfer, depth, ColorMode::Rgb, canvas);
 }
 
 /// [`apply_depth`] in a document of colour `mode` (which decides whether float curves extend,
 /// see [`float_tone_extrapolates`]).
-fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, depth: Option<SampleType>, mode: ColorMode) {
+fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, depth: Option<SampleType>, mode: ColorMode, canvas: Rect) {
     match adj {
         Adjustment::Invert => map_rgb(buf, |c| [1.0 - c[0], 1.0 - c[1], 1.0 - c[2]]),
         Adjustment::Threshold { level } => map_rgb(buf, |c| [if threshold_white(c, *level, depth) { 1.0 } else { 0.0 }; 3]),
@@ -199,7 +203,7 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
             apply_tone(buf, *space, &luts, identity, float_tone_extrapolates(adj, depth, mode));
         }
         Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, .. } => {
-            let table = (!*colorize && ranges.iter().any(|r| !r.is_neutral())).then(|| hue_range_tables(ranges));
+            let table = (!*colorize && ranges.iter().any(|r| !r.is_neutral())).then(|| hue_range_tables(ranges, depth == Some(SampleType::F32)));
             map_rgb(buf, |c| {
                 let (dh, ds, dl) = match &table {
                     Some(t) => {
@@ -212,8 +216,7 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                     None => (0.0, 0.0, 0.0),
                 };
                 let sat = colorize_saturation((*saturation / 100.0).clamp(-1.0, 1.0), *lightness / 100.0, *colorize, depth);
-                let out = hue_saturation_in(c, *hue + dh, sat, ds.clamp(-1.0, 1.0), (*lightness / 100.0).clamp(-1.0, 1.0), *colorize, depth);
-                range_lightness(out, dl)
+                hue_saturation_in(c, *hue + dh, sat, [ds.clamp(-1.0, 1.0), dl], (*lightness / 100.0).clamp(-1.0, 1.0), *colorize, depth)
             })
         }
         Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy }
@@ -325,6 +328,9 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
             map_rgb(buf, |c| std::array::from_fn(|ch| curves[ch].eval(c[ch])))
         }
         Adjustment::SelectiveColor { relative, adjustments } => map_rgb(buf, |c| selective_color(c, *relative, adjustments)),
+        Adjustment::Grain { amount, size, roughness, seed, .. } => {
+            grain::apply(&GrainParams::new(*amount, *size, *roughness, seed.unwrap_or(0) as u32, canvas), buf, depth);
+        }
         Adjustment::ColorLookup { lut: Some(table), size, tetrahedral, dither, .. } if lut3d_len(*size).is_some_and(|len| table.len() >= len) => {
             let (n, w, x0, y0) = (*size as usize, buf.rect.width().max(1) as usize, buf.rect.x0, buf.rect.y0);
             for (i, p) in buf.px.iter_mut().enumerate() {
@@ -358,10 +364,30 @@ pub fn adjust_color(adj: &Adjustment, color: [f32; 4]) -> [f32; 4] {
     buf.px[0]
 }
 
+/// Whether a Color Lookup's 3D LUT changes nothing: it is an RGB table, and the reference application leaves the
+/// pixels of an 8-bit CMYK or Lab document as they are while the layer keeps the LUT (#25617). 16-bit and 32-bit
+/// CMYK and Lab documents are not measured and keep applying it. The GPU plan and the Properties panel read the same
+/// rule.
+pub fn color_lookup_unapplied(adj: &Adjustment, depth: Option<SampleType>, mode: ColorMode) -> bool {
+    matches!(adj, Adjustment::ColorLookup { .. }) && matches!(mode, ColorMode::Cmyk | ColorMode::Lab) && depth == Some(SampleType::U8)
+}
+
 /// Applies an adjustment in a document of colour `mode`: [`apply_depth`], except that in Lab
 /// and CMYK documents the adjustments Photoshop evaluates on the document's own channels do so
-/// (see [`lab_channel_adjustment`] and [`cmyk_channel_adjustment`]).
+/// (see [`lab_channel_adjustment`] and [`cmyk_channel_adjustment`]), and an 8-bit document's Color Lookup 3D LUT
+/// changes nothing there ([`color_lookup_unapplied`]).
 pub fn apply_in(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, depth: Option<SampleType>, mode: ColorMode) {
+    let canvas = buf.rect;
+    apply_in_canvas(adj, buf, transfer, depth, mode, canvas);
+}
+
+/// Applies to a region of the full canvas. Spatial scales stay independent of the buffer's bounds.
+pub(crate) fn apply_in_canvas(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, depth: Option<SampleType>, mode: ColorMode, canvas: Rect) {
+    // A Color Lookup layer's 3D LUT is an RGB table: an 8-bit CMYK or Lab document keeps the layer and
+    // its LUT but leaves the pixels as they are, as the reference application does (#25617).
+    if color_lookup_unapplied(adj, depth, mode) {
+        return;
+    }
     if mode == ColorMode::Lab && lab_channel_adjustment(adj) {
         apply_lab(adj, buf, depth);
     } else if mode == ColorMode::Cmyk && cmyk_channel_adjustment(adj) {
@@ -386,7 +412,7 @@ pub fn apply_in(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, depth: O
             });
         }
     } else {
-        apply_depth_mode(adj, buf, transfer, depth, mode);
+        apply_depth_mode(adj, buf, transfer, depth, mode, canvas);
     }
 }
 
@@ -492,6 +518,10 @@ mod lookup_tests {
 mod curves_channel_composite_tests;
 #[cfg(test)]
 mod gradient_map_grayscale_tests;
+#[cfg(test)]
+mod levels_degenerate_input_tests;
+#[cfg(test)]
+mod threshold_luminance_ties_tests;
 #[cfg(test)]
 mod tone_tests;
 

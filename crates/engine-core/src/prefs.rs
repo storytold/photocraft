@@ -373,6 +373,9 @@ pub struct General {
     pub export_clipboard: bool,
     pub resize_image_during_place: bool,
     pub always_create_smart_objects_when_placing: bool,
+    /// A Brush stroke on a Smart Object or type layer paints into a new pixel layer directly above
+    /// it, in the stroke's one history step, instead of asking to rasterize (#25924).
+    pub create_new_layer_when_brushing: bool,
     /// Place files without opening Free Transform on them (#8492). Only the interactive place
     /// (File ▸ Place, canvas drops) opens Free Transform; `file.placeEmbedded`/`file.placeLinked`
     /// run with a `path` (actions, scripts, automation) never do, so this doesn't affect them.
@@ -397,6 +400,7 @@ impl Default for General {
             export_clipboard: true,
             resize_image_during_place: true,
             always_create_smart_objects_when_placing: true,
+            create_new_layer_when_brushing: false,
             skip_transform_when_placing: false,
             zoom_with_scroll_wheel: false,
             animated_zoom: true,
@@ -565,7 +569,7 @@ impl Default for Interface {
             favorite_themes: Vec::new(),
             density: UiDensity::Compact,
             canvas_color: CanvasColor::Default,
-            canvas_custom_color: "#282828".into(),
+            canvas_custom_color: "#6090c0".into(),
             full_screen_with_menus_canvas_color: CanvasColor::Default,
             full_screen_with_menus_canvas_custom_color: "#282828".into(),
             full_screen_canvas_color: CanvasColor::Black,
@@ -809,7 +813,7 @@ pub mod taskspaces;
 mod toolbar_presets;
 mod validate;
 
-pub use cmds::{RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED, specs};
+pub use cmds::{RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED, check_values, specs};
 pub use customize::MENU_COLORS;
 #[cfg(test)]
 pub(crate) use files::write_files_atomically;
@@ -826,12 +830,12 @@ pub use shortcuts::{drop_invalid_tool_keys, tool_binding_allowed, tool_key_store
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
 pub use validate::{
-    HIDDEN_UNTIL_IMPLEMENTED, HOVER_WIDTH_RANGE, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden,
+    HIDDEN_UNTIL_IMPLEMENTED, HOVER_WIDTH_RANGE, LINUX_ONLY, SECTIONS, check_value, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden,
     normalize_global_light, parse_hex, range,
 };
 #[path = "prefs/theme_ids.rs"]
 pub mod theme_ids;
-use validate::{check_value, get_path, keyed, set_path};
+use validate::{get_path, keyed, set_path};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -1085,6 +1089,8 @@ pub struct Performance {
     /// Memory budget of the layer-effect cache, in MB.
     pub effect_cache_mb: u32,
     pub legacy_compositing: bool,
+    /// Cache the stack above a repeatedly edited layer in the GPU compositor.
+    pub foreground_composite_caching: bool,
 }
 
 impl Performance {
@@ -1169,6 +1175,7 @@ impl Default for Performance {
             gpu_memory_mb: 0,
             effect_cache_mb: 768,
             legacy_compositing: false,
+            foreground_composite_caching: true,
         }
     }
 }
@@ -1485,12 +1492,13 @@ impl GuidesGridAndSlices {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PlugIns {
+    /// Enable Generator Plug-Ins. First, so the page lists it before the folder rows (the page follows the field order).
+    pub generator_enabled: bool,
     /// Load the WebAssembly plug-ins (`*.wasm`) in `additional_plugins_folder` (native only).
     pub use_additional_plugins_folder: bool,
     pub additional_plugins_folder: String,
     pub show_extension_panels: bool,
     pub allow_scripts_to_connect: bool,
-    pub generator_enabled: bool,
 }
 
 impl Default for PlugIns {

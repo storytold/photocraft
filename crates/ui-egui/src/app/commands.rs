@@ -71,9 +71,6 @@ impl PhotocraftApp {
         if let Some(result) = mask_trash_prompt::intercept(self, id, &params) {
             return result.map_err(EngineError::Other);
         }
-        if let Some(result) = crate::subject_model_prompt::intercept(self, id, &params) {
-            return result.map_err(EngineError::Other);
-        }
         if let Some(result) = crate::dialogs::raw_options_ui::intercept(self, id, &params) {
             return result.map_err(EngineError::Other);
         }
@@ -138,6 +135,11 @@ impl PhotocraftApp {
             && let Ok(reply) = &result
         {
             notices::io_result_warnings(self, reply, label);
+        }
+        if id == "file.export.colorLookupTables"
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Exported the lookup table"));
         }
         if id == "layer.smartObjects.embedAllLinked"
             && let Ok(reply) = &result
@@ -217,6 +219,40 @@ impl PhotocraftApp {
         self.run_command_typed(id, params).map_err(|error| error.to_string())
     }
 
+    /// Commands that can make another brush tip or preset current: a pick, a step through the presets, an import, a
+    /// brush defined from the image. Others that touch the current preset, such as a rename, pick no tip.
+    fn command_can_pick_brush_tip(id: &str) -> bool {
+        matches!(
+            id,
+            "tools.setBrush"
+                | "tools.previousBrush"
+                | "tools.nextBrush"
+                | "tools.firstBrush"
+                | "tools.lastBrush"
+                | "brush.presets.setCurrent"
+                | "brush.presets.importAbr"
+                | "brush.presets.importImage"
+                | "brush.defineFromSelection"
+                | "edit.defineBrushPreset"
+        )
+    }
+
+    /// Another brush tip is current, so the Tool Presets row no longer names the brush.
+    fn clear_tool_preset_highlight(&mut self) {
+        self.ui.presets_ui.selected.remove("toolPresets");
+        craft::ui::runtime::access::announce(self.ctx(), tl!("Tool preset selection cleared."), craft::ui::runtime::access::Politeness::Polite);
+    }
+
+    /// A background brush import applied its brushes after its command returned. The names it stores are new, so a
+    /// current preset with the first one's name means the import picked it.
+    pub(crate) fn brush_import_landed(&mut self, result: &Value) {
+        let first = result.get("imported").and_then(|names| names.get(0)).and_then(Value::as_str);
+        let picked = first.is_some() && first == self.session.tools.current_preset.as_deref();
+        if picked && self.ui.presets_ui.selected.contains_key("toolPresets") && crate::paint_mouse::has_brush_picker(self.ui.tool) {
+            self.clear_tool_preset_highlight();
+        }
+    }
+
     fn run_command_typed(&mut self, id: &str, params: Value) -> EngineResult<Value> {
         self.run_command_typed_with_target(id, params, None)
     }
@@ -231,13 +267,48 @@ impl PhotocraftApp {
         // `run` reaches here past `run_command`, so the sync sits on the path both take.
         crate::view_cmds::sync_snap_to(self);
         let resets_pencil_chain = Self::command_resets_pencil_chain(id, &params);
+        // The tip grid names the brush separately from its settings. The picker sends both
+        // together. A brush option edit alone keeps the shared Tool Presets highlight.
+        let previous_tip = (Self::command_can_pick_brush_tip(id)
+            && self.ui.presets_ui.selected.contains_key("toolPresets")
+            && crate::paint_mouse::has_brush_picker(self.ui.tool))
+        .then(|| {
+            let tools = &self.session.tools;
+            (tools.brush.tip.revision(), tools.current_preset.clone(), tools.current_preset_occurrence)
+        });
         let journal_start = self.session.journal.len();
         let selected = crate::tool_feedback::has_selection(self);
+        // Package names its folder in the interface language (#13098). The name is made for the
+        // language now, so a Batch run's worker thread writes it too.
+        if self.run_depth == 0 {
+            self.session.package_folder_name = Some(crate::dialogs::file_ui::package_folder_name());
+        }
+        let language = self.session.prefs().interface.language.clone();
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params, target);
         self.run_depth -= 1;
+        if r.is_ok()
+            && let Some((tip, name, occurrence)) = previous_tip
+        {
+            let tools = &self.session.tools;
+            let picked_another = tools
+                .current_preset
+                .as_ref()
+                .is_some_and(|picked| occurrence != tools.current_preset_occurrence || !name.as_ref().is_some_and(|old| old.eq_ignore_ascii_case(picked)));
+            if picked_another || tools.brush.tip.revision() != tip {
+                self.clear_tool_preset_highlight();
+            }
+        }
         if id == "tools.swapColors" && r.is_ok() {
             crate::tool_memory::colors_swapped(self);
+        }
+        // A command that switched the interface language (Window › Language, `prefs.set`, the
+        // Preferences dialog) applies it now rather than on the next frame, and the package folder
+        // name follows it: an Open Document script that runs before the next command packages in
+        // the new language (#13098).
+        if self.session.prefs().interface.language != language {
+            crate::i18n::set_current(crate::i18n::Lang::from_pref(&self.session.prefs().interface.language));
+            self.session.package_folder_name = Some(crate::dialogs::file_ui::package_folder_name());
         }
         if r.as_ref().is_ok_and(|reply| resets_pencil_chain || (id == "file.scripts.browse" && self.script_resets_pencil_chain(reply, journal_start))) {
             self.last_pencil_auto_erase = None;

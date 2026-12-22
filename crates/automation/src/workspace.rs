@@ -115,13 +115,22 @@ impl AuthorizedWorkspace {
         })
     }
 
-    /// Where the file that a write to `path` replaces or creates is on disk: below the write
-    /// root, as that root was configured at launch. Nothing is read or written; the file need not
-    /// exist yet. `None` without a write root or when `path` is outside it.
+    /// Where a [`Self::write`] of `path` lands on disk, whether or not the file exists yet: below
+    /// the write root as configured at launch while that spelling still names the held directory,
+    /// else below the canonical root the handle was opened from, so a root given through a link
+    /// that was retargeted still names where writes go. A save records this as the document's
+    /// file, since the window's own Save resolves a root-relative request path against the working
+    /// directory (#21863). It grants no access. `None` without a write root or for a path the
+    /// write would refuse.
     pub fn write_location(&self, path: &str) -> Option<PathBuf> {
         let root = self.write.as_ref()?;
         let relative = scoped_path(path, root).ok()??;
-        Some(root.configured_path.join(relative))
+        // The launch spelling reads as configured; a canonical Windows path is verbatim (`\\?\...`).
+        let held = std::fs::canonicalize(&root.configured_path).is_ok_and(|now| now == root.path);
+        let mut location = if held { root.configured_path.clone() } else { root.path.clone() };
+        // One component at a time, so a verbatim root keeps its form.
+        location.extend(relative.components());
+        Some(location)
     }
 
     /// Whether a scoped write would replace the tracked source.
@@ -828,11 +837,7 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
 /// The path-free Measurement Log CSV reply is available only to headless automation.
 pub fn authorize_desktop_engine_command(id: &str, params: &Value) -> Result<(), AutomationError> {
     authorize_engine_command(id, params)?;
-    // Only a person agrees to a model's terms.
-    if (id.starts_with("image.mode.") && !DESKTOP_MODE_CHANGES.contains(&id))
-        || id == "measurementLog.export"
-        || id == photocraft_engine::subject_model_cmds::INSTALL_CMD
-    {
+    if (id.starts_with("image.mode.") && !DESKTOP_MODE_CHANGES.contains(&id)) || id == "measurementLog.export" {
         return Err(command_error(id));
     }
     Ok(())

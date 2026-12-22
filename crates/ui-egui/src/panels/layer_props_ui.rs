@@ -192,10 +192,16 @@ fn apply_line_transform(app: &mut PhotocraftApp, layer: &Layer, rect: Rect, tol:
             && let Some((length, thickness)) = photocraft_engine::vector_cmds::line_frame_size(&live)
         {
             let (to_length, to_thickness) = (if w_changed { aw } else { length }, if h_changed { ah } else { thickness });
-            if let Some(m) = photocraft_engine::vector_cmds::line_frame_scale(&live, to_length, to_thickness)
-                && m != photocraft_geom::Affine::IDENTITY
-            {
-                run(app, "shape.edit", json!({"layer": layer.id.0, "transform": m.m}));
+            match photocraft_engine::vector_cmds::line_frame_scale(&live, to_length, to_thickness) {
+                Some(m) if m != photocraft_geom::Affine::IDENTITY => run(app, "shape.edit", json!({"layer": layer.id.0, "transform": m.m})),
+                Some(_) => {}
+                // A size under the line's minimum is no edit, and says why.
+                None => {
+                    if let Some(message) = crate::tools::shape_options::line_size_limit(&live, to_length, to_thickness) {
+                        app.ui.status = message;
+                        app.ui.status_error = true;
+                    }
+                }
             }
         }
         apply_move(app, layer, before, after);
@@ -506,7 +512,7 @@ pub(crate) fn components_transform(app: &mut PhotocraftApp, ui: &mut egui::Ui) -
 /// The box of the path components Path Selection has selected, which the Transform section shows and edits instead of
 /// the layer's (#13296); `None` with none selected, with another tool, or for a live shape's components, which keep
 /// the shape's own Properties.
-fn component_box(app: &PhotocraftApp) -> Option<[f64; 4]> {
+pub(crate) fn component_box(app: &PhotocraftApp) -> Option<[f64; 4]> {
     if app.ui.tool != crate::state::Tool::PathSelection {
         return None;
     }
