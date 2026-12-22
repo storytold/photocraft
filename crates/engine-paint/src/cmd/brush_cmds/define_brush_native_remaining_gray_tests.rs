@@ -422,3 +422,58 @@ fn dialog_preview_sample_selection_brush_matches_mode_grayscale() {
         }
     }
 }
+
+/// A stroke painted with a document pattern (#25131) takes the working Gray like a pattern fill.
+#[test]
+fn pattern_painted_shape_strokes_match_mode_grayscale() {
+    for mode in ["cmyk", "lab"] {
+        for depth in [8, 16] {
+            let mut s = source(mode, depth, None);
+            s.edit("Pattern stroke", |doc, active| {
+                doc.layer_mut(active.unwrap()).unwrap().visible = false;
+                let (id, name) = add_test_pattern(doc);
+                let paint = Fill::Pattern { name, id, scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) };
+                let mut shape = ShapeLayer {
+                    path: Path::new(vec![Subpath::polygon(&[(2.0, 2.0), (6.0, 2.0), (6.0, 6.0), (2.0, 6.0)])]),
+                    fill: Some(Fill::Solid(Color::rgb(0.9, 0.9, 0.9).in_mode(doc.mode))),
+                    stroke: Some(ShapeStroke { width: 2.0, paint, ..ShapeStroke::default() }),
+                    ..ShapeLayer::default()
+                };
+                shape.cache = Some(photocraft_compose::shape_paint::render_shape(doc, &shape, doc.pixel_format(), doc.bounds()));
+                let mut layer = Layer::new("Pattern stroke", LayerContent::Shape(shape));
+                // Only the stroke shows, so flattening mixes no partly transparent colours.
+                layer.fill_opacity = 0.0;
+                doc.layers.push(layer);
+                Ok(())
+            })
+            .unwrap();
+            s.execute("edit.colorSettings", json!({"workingGray": Builtin::DotGain20Compat.id()})).unwrap();
+            assert_matches_mode_grayscale(&mut s, "brush.defineFromSelection", true, &format!("{mode}, {depth}, pattern stroke"));
+        }
+    }
+}
+
+/// Everything an effect copy owns on the heap is charged, so preparing it past the budget is
+/// refused instead of allocated.
+#[test]
+fn effect_contours_and_glow_paints_are_charged_to_the_budget() {
+    let points = vec![photocraft_doc::adjust::CurvePoint { input: 0.5, output: 0.5 }; 4096];
+    let contour_bytes = std::mem::size_of_val(points.as_slice());
+    let bytes = |contour: photocraft_doc::Contour| {
+        let mut s = source("cmyk", 8, None);
+        s.edit("Contoured glow", |doc, active| {
+            let layer = doc.layer_mut(active.unwrap()).unwrap();
+            layer.effects.enabled = true;
+            let Effect::DropShadow(shadow) = Effect::default_drop_shadow() else { panic!("shadow") };
+            layer.effects.items.push(Effect::DropShadow(Shadow { contour: contour.clone(), ..shadow }));
+            Ok(())
+        })
+        .unwrap();
+        let used = native_gradient_projection::prepare(&s, usize::MAX).unwrap().unwrap().preparation_bytes;
+        assert!(native_gradient_projection::prepare(&s, used - 1).is_err());
+        used
+    };
+    let plain = bytes(photocraft_doc::Contour::Linear);
+    let custom = bytes(photocraft_doc::Contour::Custom { name: "Custom".into(), points, corners: Vec::new() });
+    assert!(custom >= plain + contour_bytes, "{custom} bytes with the contour, {plain} without");
+}

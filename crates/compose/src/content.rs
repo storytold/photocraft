@@ -101,7 +101,7 @@ pub(crate) fn render_content_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx:
         recycle_mask(Some(m));
     }
     // A Frame's stroke lies over its masked content; the frame doesn't clip it.
-    if let Some(stroke) = shape_split::frame_stroke_buffer_with(layer, cx.canvas, rect, cx.depth, alloc)? {
+    if let Some(stroke) = shape_split::frame_stroke_buffer_with(layer, rect, cx, alloc)? {
         blend_into(&mut buf, &stroke, BlendMode::Normal, 1.0);
     }
     Ok(Some(buf))
@@ -128,6 +128,17 @@ pub fn stroke_frame(doc: &Document, layer: &Layer, st: &photocraft_doc::StrokeFx
     }
     let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
     let cx = Ctx::for_doc(doc, &patterns);
+    if effects::distant_shadow_in_children(layer) {
+        // The same frame as the CPU maps: a plain group's stroke spans the canvas.
+        if let Some(canvas) = super::fx_cache::group_stroke_canvas(layer, &cx) {
+            return Some(canvas);
+        }
+        let bounds = match super::fx_cache::distant_group_stroke_bounds(layer, &cx, &InfallibleBufferAlloc) {
+            Ok(bounds) => bounds,
+            Err(never) => match never {},
+        };
+        return bounds.map(|(shape, whole)| effects::stroke_frame_from_bounds(shape, effects::stroke_widths(st).1, whole));
+    }
     effect_maps(layer, doc.bounds(), &cx).stroke_frame(st)
 }
 
@@ -206,7 +217,7 @@ fn render_fill_with<A: BufferAlloc>(
         Fill::Pattern { name, id, scale, angle, link, phase } => {
             let mut buffer = alloc.filled(rect, [0.0; 4])?;
             if let Some(tile) = patterns.get(id, name) {
-                pattern::render_into(&tile, &pattern::Placement::new(frame, *link, *phase, *scale, *angle), rect, &mut buffer.px);
+                pattern::render_into(&tile, &pattern::Placement::fill(frame, *link, *phase, *scale, *angle), rect, &mut buffer.px);
                 patterns.project_buffer(&mut buffer.px);
             }
             Ok(buffer)

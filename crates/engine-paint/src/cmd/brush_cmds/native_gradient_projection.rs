@@ -8,7 +8,10 @@ use photocraft_compose::{
     gradient_fill::Ramp,
     gray_bands::{self, PreparedEffects, PreparedGradient, PreparedShape, PreparedStyles},
 };
-use photocraft_doc::{Effect, Effects, Fill, FxPaint, Gradient, Layer, LayerContent, ShapeStroke, StrokeFill, StrokeFx};
+use photocraft_doc::{
+    Bevel, Contour, Effect, Effects, Fill, FxPaint, Glow, Gradient, Layer, LayerContent, Satin, Shadow, ShapeStroke, StrokeFill, StrokeFx,
+    effects::{BevelContour, BevelTexture},
+};
 
 const PURPOSE: &str = "preparing native Gray brush styles";
 
@@ -18,11 +21,13 @@ pub(super) struct Prepared {
     pub effects: Vec<PreparedEffects>,
     pub shapes: Vec<PreparedShape>,
     pub preparation_bytes: usize,
+    /// What the working budget leaves for the layer effects' maps.
+    pub max_effect_bytes: u64,
 }
 
 impl Prepared {
     pub(super) fn styles(&self) -> PreparedStyles<'_> {
-        PreparedStyles { gradients: &self.gradients, effects: &self.effects, shapes: &self.shapes }
+        PreparedStyles { gradients: &self.gradients, effects: &self.effects, shapes: &self.shapes, max_effect_bytes: Some(self.max_effect_bytes) }
     }
 }
 
@@ -47,6 +52,32 @@ fn charge(used: &mut usize, bytes: usize, limit: usize) -> Result<()> {
     Ok(())
 }
 
+/// A copy of `source`, charged before it is allocated and refused instead of aborting.
+fn copy_slice<T: Clone>(source: &[T], used: &mut usize, limit: usize) -> Result<Vec<T>> {
+    charge(used, std::mem::size_of_val(source), limit)?;
+    let mut copy = crate::allocation::capacity(source.len(), PURPOSE)?;
+    copy.extend_from_slice(source);
+    Ok(copy)
+}
+
+/// [`copy_slice`] for a string.
+fn copy_str(source: &str, used: &mut usize, limit: usize) -> Result<String> {
+    charge(used, source.len(), limit)?;
+    let mut copy = String::new();
+    copy.try_reserve_exact(source.len()).map_err(|_| crate::allocation::error(PURPOSE, "not enough memory"))?;
+    copy.push_str(source);
+    Ok(copy)
+}
+
+fn copy_contour(contour: &Contour, used: &mut usize, limit: usize) -> Result<Contour> {
+    Ok(match contour {
+        Contour::Linear => Contour::Linear,
+        Contour::Custom { name, points, corners } => {
+            Contour::Custom { name: copy_str(name, used, limit)?, points: copy_slice(points, used, limit)?, corners: copy_slice(corners, used, limit)? }
+        }
+    })
+}
+
 fn convert_color(c: &mut Color, from: ColorMode, transform: &craft_cms::Transform) {
     photocraft_color::convert::convert_color_with_transform(c, from, ColorMode::Grayscale, transform);
 }
@@ -66,8 +97,8 @@ fn project_fill(fill: &Fill, from: ColorMode, transform: &craft_cms::Transform, 
             Ok(projection.fill)
         }
         Fill::Pattern { name, id, scale, angle, link, phase } => {
-            charge(used, name.len().saturating_add(id.len()), max_bytes)?;
-            Ok(Fill::Pattern { name: name.clone(), id: id.clone(), scale: *scale, angle: *angle, link: *link, phase: *phase })
+            let (name, id) = (copy_str(name, used, max_bytes)?, copy_str(id, used, max_bytes)?);
+            Ok(Fill::Pattern { name, id, scale: *scale, angle: *angle, link: *link, phase: *phase })
         }
     }
 }
@@ -80,56 +111,38 @@ fn project_fx_paint(paint: &FxPaint, from: ColorMode, transform: &craft_cms::Tra
             Ok(FxPaint::Color(color))
         }
         FxPaint::Gradient(g) => {
-            let bytes =
-                g.stops.len().checked_mul(std::mem::size_of::<(f32, Color)>()).ok_or_else(|| crate::allocation::error(PURPOSE, "requested size overflowed"))?;
-            let op_bytes = g
-                .opacity_stops
-                .len()
-                .checked_mul(std::mem::size_of::<(f32, f32)>())
-                .ok_or_else(|| crate::allocation::error(PURPOSE, "requested size overflowed"))?;
-            charge(used, bytes.saturating_add(op_bytes), max_bytes)?;
-            let mut copy = g.clone();
-            copy.stops.iter_mut().for_each(|s| convert_color(&mut s.1, from, transform));
-            Ok(FxPaint::Gradient(copy))
+            let mut stops = copy_slice(&g.stops, used, max_bytes)?;
+            stops.iter_mut().for_each(|s| convert_color(&mut s.1, from, transform));
+            let opacity_stops = copy_slice(&g.opacity_stops, used, max_bytes)?;
+            Ok(FxPaint::Gradient(Gradient { stops, opacity_stops, ..*g }))
         }
         FxPaint::Pattern { name, id, scale } => {
-            charge(used, name.len().saturating_add(id.len()), max_bytes)?;
-            Ok(FxPaint::Pattern { name: name.clone(), id: id.clone(), scale: *scale })
+            Ok(FxPaint::Pattern { name: copy_str(name, used, max_bytes)?, id: copy_str(id, used, max_bytes)?, scale: *scale })
         }
     }
 }
 
+fn project_shadow(s: &Shadow, from: ColorMode, transform: &craft_cms::Transform, used: &mut usize, max_bytes: usize) -> Result<Shadow> {
+    let mut color = s.color;
+    convert_color(&mut color, from, transform);
+    Ok(Shadow { common: s.common.clone(), color, contour: copy_contour(&s.contour, used, max_bytes)?, ..*s })
+}
+
+fn project_glow(g: &Glow, from: ColorMode, transform: &craft_cms::Transform, used: &mut usize, max_bytes: usize) -> Result<Glow> {
+    let paint = project_fx_paint(&g.paint, from, transform, used, max_bytes)?;
+    Ok(Glow { common: g.common.clone(), paint, contour: copy_contour(&g.contour, used, max_bytes)?, ..*g })
+}
+
 fn project_effect(effect: &Effect, from: ColorMode, transform: &craft_cms::Transform, used: &mut usize, max_bytes: usize) -> Result<Effect> {
     Ok(match effect {
-        Effect::DropShadow(s) => {
-            let mut copy = s.clone();
-            convert_color(&mut copy.color, from, transform);
-            Effect::DropShadow(copy)
-        }
-        Effect::InnerShadow(s) => {
-            let mut copy = s.clone();
-            convert_color(&mut copy.color, from, transform);
-            Effect::InnerShadow(copy)
-        }
-        Effect::OuterGlow(g) => {
-            let mut copy = g.clone();
-            copy.paint = project_fx_paint(&g.paint, from, transform, used, max_bytes)?;
-            Effect::OuterGlow(copy)
-        }
-        Effect::InnerGlow(g) => {
-            let mut copy = g.clone();
-            copy.paint = project_fx_paint(&g.paint, from, transform, used, max_bytes)?;
-            Effect::InnerGlow(copy)
-        }
+        Effect::DropShadow(s) => Effect::DropShadow(project_shadow(s, from, transform, used, max_bytes)?),
+        Effect::InnerShadow(s) => Effect::InnerShadow(project_shadow(s, from, transform, used, max_bytes)?),
+        Effect::OuterGlow(g) => Effect::OuterGlow(project_glow(g, from, transform, used, max_bytes)?),
+        Effect::InnerGlow(g) => Effect::InnerGlow(project_glow(g, from, transform, used, max_bytes)?),
         Effect::Stroke(s) => {
             let paint = match &s.paint {
                 FxPaint::Gradient(g) => {
-                    let op_bytes = g
-                        .opacity_stops
-                        .len()
-                        .checked_mul(std::mem::size_of::<(f32, f32)>())
-                        .ok_or_else(|| crate::allocation::error(PURPOSE, "requested size overflowed"))?;
-                    charge(used, op_bytes, max_bytes)?;
+                    let opacity_stops = copy_slice(&g.opacity_stops, used, max_bytes)?;
                     let proj = crate::color_cmds::gradient_projection::try_project_stops(
                         &g.stops,
                         &g.opacity_stops,
@@ -140,8 +153,6 @@ fn project_effect(effect: &Effect, from: ColorMode, transform: &craft_cms::Trans
                         max_bytes.saturating_sub(*used),
                     )?;
                     charge(used, proj.preparation_bytes, max_bytes)?;
-                    let mut opacity_stops = crate::allocation::capacity(g.opacity_stops.len(), PURPOSE)?;
-                    opacity_stops.extend_from_slice(&g.opacity_stops);
                     FxPaint::Gradient(Gradient { stops: proj.stops, opacity_stops, ..*g })
                 }
                 paint => project_fx_paint(paint, from, transform, used, max_bytes)?,
@@ -161,12 +172,7 @@ fn project_effect(effect: &Effect, from: ColorMode, transform: &craft_cms::Trans
             Effect::ColorOverlay { common: common.clone(), color: converted }
         }
         Effect::GradientOverlay { common, gradient, dither, interpolation } => {
-            let op_bytes = gradient
-                .opacity_stops
-                .len()
-                .checked_mul(std::mem::size_of::<(f32, f32)>())
-                .ok_or_else(|| crate::allocation::error(PURPOSE, "requested size overflowed"))?;
-            charge(used, op_bytes, max_bytes)?;
+            let opacity_stops = copy_slice(&gradient.opacity_stops, used, max_bytes)?;
             let proj = crate::color_cmds::gradient_projection::try_project_stops(
                 &gradient.stops,
                 &gradient.opacity_stops,
@@ -177,25 +183,40 @@ fn project_effect(effect: &Effect, from: ColorMode, transform: &craft_cms::Trans
                 max_bytes.saturating_sub(*used),
             )?;
             charge(used, proj.preparation_bytes, max_bytes)?;
-            let mut opacity_stops = crate::allocation::capacity(gradient.opacity_stops.len(), PURPOSE)?;
-            opacity_stops.extend_from_slice(&gradient.opacity_stops);
             let copy = Gradient { stops: proj.stops, opacity_stops, ..*gradient };
             Effect::GradientOverlay { common: common.clone(), gradient: copy, dither: *dither, interpolation: None }
         }
         Effect::PatternOverlay { common, name, id, scale, angle, link, phase } => {
-            charge(used, name.len().saturating_add(id.len()), max_bytes)?;
-            Effect::PatternOverlay { common: common.clone(), name: name.clone(), id: id.clone(), scale: *scale, angle: *angle, link: *link, phase: *phase }
+            let (name, id) = (copy_str(name, used, max_bytes)?, copy_str(id, used, max_bytes)?);
+            Effect::PatternOverlay { common: common.clone(), name, id, scale: *scale, angle: *angle, link: *link, phase: *phase }
         }
         Effect::Satin(s) => {
-            let mut copy = s.clone();
-            convert_color(&mut copy.color, from, transform);
-            Effect::Satin(copy)
+            let mut color = s.color;
+            convert_color(&mut color, from, transform);
+            Effect::Satin(Satin { common: s.common.clone(), color, contour: copy_contour(&s.contour, used, max_bytes)?, ..*s })
         }
         Effect::BevelEmboss(b) => {
-            let mut copy = b.clone();
-            convert_color(&mut copy.highlight_color, from, transform);
-            convert_color(&mut copy.shadow_color, from, transform);
-            Effect::BevelEmboss(copy)
+            let (mut highlight_color, mut shadow_color) = (b.highlight_color, b.shadow_color);
+            convert_color(&mut highlight_color, from, transform);
+            convert_color(&mut shadow_color, from, transform);
+            let contour = match &b.contour {
+                Some(c) => Some(BevelContour { contour: copy_contour(&c.contour, used, max_bytes)?, ..*c }),
+                None => None,
+            };
+            let texture = match &b.texture {
+                Some(t) => Some(BevelTexture { name: copy_str(&t.name, used, max_bytes)?, id: copy_str(&t.id, used, max_bytes)?, ..*t }),
+                None => None,
+            };
+            Effect::BevelEmboss(Bevel {
+                gloss_contour: copy_contour(&b.gloss_contour, used, max_bytes)?,
+                highlight: b.highlight.clone(),
+                highlight_color,
+                shadow: b.shadow.clone(),
+                shadow_color,
+                contour,
+                texture,
+                ..*b
+            })
         }
     })
 }
@@ -273,11 +294,7 @@ pub(super) fn prepare(s: &Session, max_bytes: usize) -> Result<Option<Prepared>>
             && let Some(stroke) = &sh.stroke
         {
             let fill = sh.fill.as_ref().map(|f| project_fill(f, doc.mode, &transform, &mut used, max_bytes)).transpose()?;
-            let dash_bytes =
-                stroke.dashes.len().checked_mul(std::mem::size_of::<f32>()).ok_or_else(|| crate::allocation::error(PURPOSE, "requested size overflowed"))?;
-            charge(&mut used, dash_bytes, max_bytes)?;
-            let mut dashes = crate::allocation::capacity(stroke.dashes.len(), PURPOSE)?;
-            dashes.extend_from_slice(&stroke.dashes);
+            let dashes = copy_slice(&stroke.dashes, &mut used, max_bytes)?;
             let projected_stroke = ShapeStroke { paint: project_fill(&stroke.paint, doc.mode, &transform, &mut used, max_bytes)?, dashes, ..*stroke };
             prepared_shapes.push(PreparedShape::new(layer.id, fill, Some(projected_stroke)));
         }
@@ -287,7 +304,14 @@ pub(super) fn prepare(s: &Session, max_bytes: usize) -> Result<Option<Prepared>>
     prepared_gradients.sort_unstable_by_key(PreparedGradient::layer);
     prepared_effects.sort_unstable_by_key(PreparedEffects::layer);
     prepared_shapes.sort_unstable_by_key(PreparedShape::layer);
-    let result = Prepared { transform, gradients: prepared_gradients, effects: prepared_effects, shapes: prepared_shapes, preparation_bytes: used };
+    let result = Prepared {
+        transform,
+        gradients: prepared_gradients,
+        effects: prepared_effects,
+        shapes: prepared_shapes,
+        preparation_bytes: used,
+        max_effect_bytes: max_bytes.saturating_sub(used) as u64,
+    };
     if !gray_bands::supports_styles(doc, &result.styles()) {
         return Err(crate::allocation::error(PURPOSE, "the prepared style set does not match the source graph"));
     }

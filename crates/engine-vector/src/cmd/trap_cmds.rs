@@ -8,9 +8,21 @@ use serde_json::{Value, json};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
+// Only a single layer was measured (#26678). Leave multiple layers and hidden groups alone.
+fn check_visibility(st: &photocraft_engine_core::DocState) -> std::result::Result<(), String> {
+    if let [layer] = st.doc.layers.as_slice()
+        && st.active_layer == Some(layer.id)
+        && !layer.is_group()
+        && !layer.visible
+    {
+        return Err("The active layer is hidden".into());
+    }
+    Ok(())
+}
+
 fn enabled(s: &Session) -> std::result::Result<(), String> {
     match s.active() {
-        Some(d) if d.doc.mode == ColorMode::Cmyk => Ok(()),
+        Some(d) if d.doc.mode == ColorMode::Cmyk => check_visibility(d),
         Some(_) => Err("Trap needs a CMYK document (Image › Mode › CMYK Color)".into()),
         None => Err("no document".into()),
     }
@@ -19,9 +31,11 @@ fn enabled(s: &Session) -> std::result::Result<(), String> {
 fn trap(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "image.trap";
     let width = p.get("width").and_then(Value::as_f64).unwrap_or(1.0).round().max(0.0) as usize;
-    if s.active().ok_or(EngineError::NoDocument)?.doc.mode != ColorMode::Cmyk {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    if st.doc.mode != ColorMode::Cmyk {
         return Err(EngineError::BadParams { cmd: cmd.into(), msg: "Trap needs a CMYK document".into() });
     }
+    check_visibility(st).map_err(|msg| EngineError::BadParams { cmd: cmd.into(), msg })?;
     s.edit("Trap", |doc, active| {
         let id = active.ok_or(EngineError::NoDocument)?;
         crate::commands::check_pixels_unlocked(doc, id)?;
@@ -60,12 +74,16 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "trap_hidden_layer_tests.rs"]
+mod hidden_layer_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use photocraft_geom::Rect;
 
     /// Paints cyan | magenta halves on the active layer.
-    fn paint_halves(s: &mut Session) {
+    pub(super) fn paint_halves(s: &mut Session) {
         s.edit("paint", |doc, active| {
             let id = active.unwrap();
             let fmt = doc.pixel_format();

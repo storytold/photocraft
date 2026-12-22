@@ -22,7 +22,12 @@ fn numbered_keys_select_the_channels_panel_rows() {
     tap(&mut harness, Key::Num6, Modifiers::COMMAND);
     assert_eq!(targeted_row(harness.state()), Some(Row::Alpha(3)));
     tap(&mut harness, Key::Num2, Modifiers::COMMAND);
-    assert_eq!(targeted_row(harness.state()), Some(Row::Alpha(3)));
+    let channel_rows = rows(harness.state());
+    assert_eq!(
+        channel_rows.iter().filter(|row| row.targeted).map(|row| row.key).collect::<Vec<_>>(),
+        [Row::Alpha(0), Row::Alpha(1), Row::Alpha(2)],
+        "Cmd+2 targets all inks and leaves the saved alpha untargeted",
+    );
 
     harness.state_mut().run(crate::panels::QUICK_MASK, json!({})).unwrap();
     tap(&mut harness, Key::Num3, Modifiers::COMMAND);

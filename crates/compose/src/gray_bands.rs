@@ -1,7 +1,9 @@
 //! Fallible, selection-scoped native samples rendered as Mode > Grayscale (#19069).
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use craft_cms::Transform;
-use photocraft_color::{ColorMode, SampleType, read_sample, write_sample};
+use photocraft_color::{ColorMode, PixelFormat, SampleType, read_sample, write_sample};
 use photocraft_doc::vector::ShapeStroke;
 use photocraft_doc::{Document, Effects, Fill, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
@@ -82,6 +84,9 @@ pub struct PreparedStyles<'a> {
     pub gradients: &'a [PreparedGradient],
     pub effects: &'a [PreparedEffects],
     pub shapes: &'a [PreparedShape],
+    /// Working bytes the layer effects' maps and silhouettes may take; a render that needs more
+    /// is refused before it allocates any. `None`: no limit.
+    pub max_effect_bytes: Option<u64>,
 }
 
 fn find_gradient(gradients: &[PreparedGradient], layer: LayerId) -> Option<&PreparedGradient> {
@@ -179,14 +184,33 @@ pub fn render_with_styles<E>(
     if !supports_styles(doc, styles) {
         return Err(Error::Source("native Gray projection is missing required prepared style metadata".into()));
     }
+    if let Some(limit) = styles.max_effect_bytes {
+        let bytes = crate::fx_cache::projected_fx_bytes(doc, area, crate::band_rows_for(area.width(), rows));
+        if bytes > limit {
+            return Err(Error::Allocation(AllocationError::NotEnoughMemory { bytes: usize::try_from(bytes).unwrap_or(usize::MAX) }));
+        }
+    }
     let cmyk = crate::cmyk_space(doc);
-    let alloc = GrayAlloc { transform, mode: doc.mode, doc_depth: doc.depth, cmyk: cmyk.as_ref(), selection: doc.selection.as_ref(), styles };
-    match crate::render::render_bands_with_alloc(doc, area, rows, None, &alloc, &mut sink) {
+    let pattern_failed = AtomicBool::new(false);
+    let alloc = GrayAlloc {
+        transform,
+        mode: doc.mode,
+        doc_depth: doc.depth,
+        cmyk: cmyk.as_ref(),
+        selection: doc.selection.as_ref(),
+        styles,
+        pattern_failed: &pattern_failed,
+    };
+    let result = match crate::render::render_bands_with_alloc(doc, area, rows, None, &alloc, &mut sink) {
         Ok(()) => Ok(()),
         Err(crate::render::RenderBandsCoreError::Sink(e)) => Err(Error::Sink(e)),
         Err(crate::render::RenderBandsCoreError::Allocation(AllocError::Allocation(e))) => Err(Error::Allocation(e)),
         Err(crate::render::RenderBandsCoreError::Allocation(AllocError::Source(e))) => Err(Error::Source(e)),
+    };
+    if result.is_ok() && pattern_failed.load(Ordering::Relaxed) {
+        return Err(Error::Source("a pattern has a colour that cannot be converted to gray".into()));
     }
+    result
 }
 
 #[derive(Debug)]
@@ -202,57 +226,78 @@ struct GrayAlloc<'a> {
     cmyk: Option<&'a std::sync::Arc<photocraft_color::convert::CmykSpace>>,
     selection: Option<&'a Surface>,
     styles: &'a PreparedStyles<'a>,
+    /// See [`crate::pattern::NativePatternGray::failed`].
+    pattern_failed: &'a AtomicBool,
 }
 
 impl GrayAlloc<'_> {
-    fn read_surface(&self, surface: &Surface, rect: Rect, coverage: Option<&[f32]>, clip_selection: bool) -> Result<Option<Buffer>, AllocError> {
-        let format = surface.format();
+    /// `silhouette`: the read shapes an effect, so unselected pixels count too. Only their alpha
+    /// matters there, so a colour that cannot be converted is no error for them.
+    fn read_surface(&self, surface: &Surface, rect: Rect, coverage: Option<&[f32]>, silhouette: bool) -> Result<Option<Buffer>, AllocError> {
         let mut output = self.filled(rect, [0.0; 4])?;
-        let source = surface.try_read_region(rect).map_err(AllocError::Allocation)?;
+        let format = surface.format();
         let channels = format.channels();
         let width = rect.width().max(1) as usize;
-        let native = format.mode == self.mode;
-        let quantize_depth = if native { format.sample } else { self.doc_depth };
-        let mut converted = [0.0; 16];
-        for (i, (pixel, result)) in source.chunks_exact(channels).zip(&mut output.px).enumerate() {
-            let alpha = if format.alpha { pixel.get(channels - 1).copied().unwrap_or(0.0) } else { 1.0 };
-            let x = rect.x0.saturating_add((i % width) as i32);
-            let y = rect.y0.saturating_add((i / width) as i32);
-            if alpha == 0.0
-                || (clip_selection && self.selection.is_some_and(|mask| mask.sample_channel(x, y, 0) == 0.0))
-                || coverage.and_then(|mask| mask.get(i)).is_some_and(|value| *value == 0.0)
-            {
-                continue;
+        // A silhouette can span the whole canvas: hold the source samples of a few rows only.
+        let mut top = rect.y0;
+        while top < rect.y1 {
+            let bottom = top.saturating_add(crate::RENDER_TILE).min(rect.y1);
+            let source = surface.try_read_region(Rect::new(rect.x0, top, rect.x1, bottom)).map_err(AllocError::Allocation)?;
+            let first = (top - rect.y0) as usize * width;
+            for (i, (pixel, result)) in source.chunks_exact(channels).zip(output.px.iter_mut().skip(first)).enumerate() {
+                let alpha = if format.alpha { pixel.get(channels - 1).copied().unwrap_or(0.0) } else { 1.0 };
+                if alpha == 0.0 || coverage.and_then(|mask| mask.get(first + i)).is_some_and(|value| *value == 0.0) {
+                    continue;
+                }
+                let x = rect.x0.saturating_add((i % width) as i32);
+                let y = top.saturating_add((i / width) as i32);
+                let selected = self.selection.is_none_or(|mask| mask.sample_channel(x, y, 0) != 0.0);
+                if !selected && !silhouette {
+                    continue;
+                }
+                *result = match self.convert(&format, pixel, alpha) {
+                    Ok(gray) => gray,
+                    Err(_) if !selected && alpha.is_finite() => [0.0, 0.0, 0.0, alpha],
+                    Err(e) => return Err(e),
+                };
             }
-            if pixel.iter().any(|v| !v.is_finite()) {
-                return Err(AllocError::Source("brush source contains a non-finite colour channel".into()));
-            }
-            let raw_gray = if native {
-                self.transform.eval(pixel, &mut converted).map_err(|e| AllocError::Source(e.to_string()))?;
-                converted[0]
-            } else if matches!(format.mode, ColorMode::Grayscale | ColorMode::Bitmap | ColorMode::Duotone) {
-                pixel[0]
-            } else {
-                let rgba = photocraft_raster::to_rgba(&format, pixel);
-                photocraft_color::convert::rgb_to_gray([rgba[0], rgba[1], rgba[2]])
-            };
-            if !raw_gray.is_finite() {
-                return Err(AllocError::Source("brush source converted to a non-finite gray value".into()));
-            }
-            // Mode conversion writes back at the target depth before compositing. Match that
-            // rounding (and preserve F32 values), then composite these numeric Gray samples.
-            let mut encoded = [0u8; 4];
-            write_sample(&mut encoded, quantize_depth, 0, raw_gray);
-            let gray = read_sample(&encoded, quantize_depth, 0);
-            let out_alpha = if !native && format.alpha && format.sample != quantize_depth {
-                write_sample(&mut encoded, quantize_depth, 0, alpha);
-                read_sample(&encoded, quantize_depth, 0)
-            } else {
-                alpha
-            };
-            *result = [gray, gray, gray, out_alpha];
+            top = bottom;
         }
         Ok(Some(output))
+    }
+
+    /// One source pixel as Mode > Grayscale stores it, in RGBA.
+    fn convert(&self, format: &PixelFormat, pixel: &[f32], alpha: f32) -> Result<[f32; 4], AllocError> {
+        if pixel.iter().any(|v| !v.is_finite()) {
+            return Err(AllocError::Source("brush source contains a non-finite colour channel".into()));
+        }
+        let native = format.mode == self.mode;
+        let quantize_depth = if native { format.sample } else { self.doc_depth };
+        let raw_gray = if native {
+            let mut converted = [0.0; 16];
+            self.transform.eval(pixel, &mut converted).map_err(|e| AllocError::Source(e.to_string()))?;
+            converted[0]
+        } else if matches!(format.mode, ColorMode::Grayscale | ColorMode::Bitmap | ColorMode::Duotone) {
+            pixel[0]
+        } else {
+            let rgba = photocraft_raster::to_rgba(format, pixel);
+            photocraft_color::convert::rgb_to_gray([rgba[0], rgba[1], rgba[2]])
+        };
+        if !raw_gray.is_finite() {
+            return Err(AllocError::Source("brush source converted to a non-finite gray value".into()));
+        }
+        // Mode conversion writes back at the target depth before compositing. Match that
+        // rounding (and preserve F32 values), then composite these numeric Gray samples.
+        let mut encoded = [0u8; 4];
+        write_sample(&mut encoded, quantize_depth, 0, raw_gray);
+        let gray = read_sample(&encoded, quantize_depth, 0);
+        let out_alpha = if !native && format.alpha && format.sample != quantize_depth {
+            write_sample(&mut encoded, quantize_depth, 0, alpha);
+            read_sample(&encoded, quantize_depth, 0)
+        } else {
+            alpha
+        };
+        Ok([gray, gray, gray, out_alpha])
     }
 }
 
@@ -262,7 +307,13 @@ impl BufferAlloc for GrayAlloc<'_> {
         Some(ColorMode::Grayscale)
     }
     fn native_pattern_gray(&self) -> Option<crate::pattern::NativePatternGray<'_>> {
-        Some(crate::pattern::NativePatternGray { mode: self.mode, depth: self.doc_depth, transform: self.transform, cmyk: self.cmyk })
+        Some(crate::pattern::NativePatternGray {
+            mode: self.mode,
+            depth: self.doc_depth,
+            transform: self.transform,
+            cmyk: self.cmyk,
+            failed: self.pattern_failed,
+        })
     }
     fn fill(&self, fill: &Fill) -> Option<Fill> {
         let Fill::Solid(original) = fill else { return None };
@@ -289,13 +340,13 @@ impl BufferAlloc for GrayAlloc<'_> {
         FallibleBufferAlloc.scalar_filled(rect, value).map_err(AllocError::Allocation)
     }
     fn surface(&self, surface: &Surface, rect: Rect) -> Result<Option<Buffer>, Self::Error> {
-        self.read_surface(surface, rect, None, true)
+        self.read_surface(surface, rect, None, false)
     }
     fn surface_with_coverage(&self, surface: &Surface, rect: Rect, coverage: Option<&[f32]>) -> Result<Option<Buffer>, Self::Error> {
-        self.read_surface(surface, rect, coverage, true)
+        self.read_surface(surface, rect, coverage, false)
     }
     fn surface_for_effect_shape(&self, surface: &Surface, rect: Rect, coverage: Option<&[f32]>) -> Result<Option<Buffer>, Self::Error> {
-        self.read_surface(surface, rect, coverage, false)
+        self.read_surface(surface, rect, coverage, true)
     }
 }
 
@@ -310,3 +361,6 @@ mod gradient_tests;
 
 #[cfg(test)]
 mod eligibility_tests;
+
+#[cfg(test)]
+mod source_limit_tests;

@@ -191,6 +191,9 @@ fn kept_by_reset_tool(tool: Tool) -> &'static [&'static str] {
         Tool::Zoom => &["zoom_in"],
         Tool::Patch => &["patch_structure", "patch_color"],
         Tool::ContentAwareMove => &["cam_mode"],
+        // Reset Tool puts the Healing Brush's Source back to Sampled but keeps the pattern the
+        // picker last chose (measured, #12104).
+        Tool::Healing => &["healing_pattern"],
         // #12860 measured only that Reset Tool puts the Overlay Options Opacity back to 32 %. The
         // other four are not measured, so they keep what they hold, which is what they do today.
         Tool::ObjectSelection => &["object_overlay_color", "object_overlay_outline", "object_overlay_show", "object_show_all_objects"],
@@ -346,6 +349,21 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             fill_opacity
         ),
         Tool::PaintBucket => reset!(bucket_fill_pattern, bucket_blend_mode, bucket_clear, bucket_behind, fill_opacity, tolerance, anti_alias, contiguous),
+        Tool::OutlineFill => reset!(
+            outline_fill_blend_mode,
+            outline_fill_clear,
+            outline_fill_behind,
+            outline_fill_opacity,
+            outline_fill_average,
+            outline_fill_all_layers,
+            outline_fill_shape,
+            outline_fill_style,
+            outline_fill_stroke_width,
+            outline_fill_stroke_location,
+            outline_fill_feather,
+            outline_fill_new_layer,
+            anti_alias
+        ),
         Tool::Type | Tool::VerticalType | Tool::HorizontalTypeMask | Tool::VerticalTypeMask => {
             reset!(type_font, type_style, type_size, type_aa, type_align, type_direction, type_style_defaults)
         }
@@ -353,7 +371,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::Hand => reset!(hand_scroll_all),
         Tool::RotateView => reset!(rotate_all_windows),
         Tool::SpotHealing => reset!(spot_type),
-        Tool::Healing => reset!(healing_aligned, clone_sample, healing_replace),
+        Tool::Healing => reset!(healing_aligned, clone_sample, healing_ignore_adjustments, healing_replace, healing_source, healing_pattern),
         Tool::Patch => reset!(patch_mode, patch_transparent, patch_diffusion, patch_content_aware, patch_structure, patch_color),
         Tool::ContentAwareMove => reset!(cam_mode, cam_structure, cam_color, cam_transform_on_drop),
         Tool::RedEye => reset!(red_eye_pupil_size, red_eye_darken),
@@ -361,7 +379,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::ArtHistoryBrush => reset!(art_history_style, art_history_area, art_history_tolerance),
         Tool::PatternStamp => reset!(pattern_stamp_aligned, pattern_stamp_impressionist, pattern_stamp_scale, pattern_stamp_angle, pattern_stamp_pattern),
         Tool::Blur => reset!(strength, protect_detail, blur_mode),
-        Tool::Sharpen => reset!(strength, protect_detail),
+        Tool::Sharpen => reset!(strength, protect_detail, sharpen_mode),
         Tool::Smudge => reset!(strength, finger_painting, smudge_mode),
         Tool::Dodge | Tool::Burn => reset!(tone_range, exposure, protect_tones),
         Tool::Sponge => reset!(sponge_mode, sponge_flow, vibrance),

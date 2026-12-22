@@ -9,7 +9,7 @@ use craft::ui::layout::{CellAlign, GridFit};
 use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::menu::Menu;
 use craft::ui::notices::{Notice, NoticeLayout};
-use craft::ui::runtime::env::{Env, Label};
+use craft::ui::runtime::env::{Env, Label, UnitWords, Word, WordRows, WordsOverride, with_env};
 use egui::Ui;
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::prefs::{Unit, UnitsAndRulers};
@@ -111,6 +111,12 @@ pub(crate) struct RulerRows {
     pub(crate) size: Option<[f64; 2]>,
 }
 
+/// Keep the existing one-decimal angle formatting, but avoid displaying negative zero.
+fn ruler_angle_readout(angle: f64) -> String {
+    let formatted = format!("{angle:.1}");
+    format!("{}°", if formatted == "-0.0" { "0.0" } else { formatted.as_str() })
+}
+
 /// [`RulerRows`] for the active document, or `None` with another tool or no ruler. Lengths are in
 /// the ruler unit with 2 decimals and the angle has 1 decimal and "°"; the options bar's Use
 /// Measurement Scale never changes them, as measured.
@@ -119,7 +125,7 @@ pub(crate) fn ruler_rows(app: &PhotocraftApp) -> Option<RulerRows> {
         return None;
     }
     let doc = &app.session.active()?.doc;
-    let r = doc.measurement.ruler?;
+    let r = crate::analysis::canvas::live_ruler(app)?;
     // A unit scale: the Info panel reads pixels converted to the ruler unit, never the scale.
     let info = photocraft_engine::analysis_cmds::ruler_info(&r, &Default::default());
     let g = |k: &str| info[k].as_f64();
@@ -129,7 +135,7 @@ pub(crate) fn ruler_rows(app: &PhotocraftApp) -> Option<RulerRows> {
         let v = units.rulers.from_px(px, dpi, f64::from(doc.size.width), units.point_size.per_inch());
         format!("{v:.2}")
     };
-    let angle = format!("{:.1}°", g("angle")?);
+    let angle = ruler_angle_readout(g("angle")?);
     match r.protractor {
         None => Some(RulerRows { measure: InfoMeasure::line(angle, length(g("l1")?)), point: r.start, size: Some([g("w")?, g("h")?]) }),
         Some(q) => Some(RulerRows { measure: InfoMeasure::protractor(angle, length(g("l1")?), length(g("l2")?)), point: q, size: None }),
@@ -403,16 +409,31 @@ pub(super) fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let sizes = super::chrome_ui::status_values(app).document_sizes.map(|(flat, layered)| [flat, layered].map(super::chrome_ui::fmt_bytes));
     let units = [Unit::Pixels, Unit::Inches, Unit::Centimeters, Unit::Millimeters, Unit::Points, Unit::Picas, Unit::Percent];
     let current = app.session.prefs().units_and_rulers.rulers;
-    if in_quick_mask {
-        let picked = show_quick_mask_info(ui, &readings, first_color_readout(app, readings.color), sizes.as_ref(), &units, current);
-        apply_ruler_unit(app, picked, current);
-    } else {
-        let sizes = sizes.map(|[flat, layered]| InfoDocumentSizes::new(flat, layered));
-        let readings = readings.document_sizes(sizes);
-        let (_, picked) =
-            InfoPanel::new(tl!("Info"), &readings).show_with_ruler_units(ui, &units.map(crate::prefs::unit_kind), crate::prefs::unit_kind(current));
-        apply_ruler_unit(app, picked.and_then(|kind| units.into_iter().find(|&unit| crate::prefs::unit_kind(unit) == kind)), current);
-    }
+    // Use the reference application's English spellings only in the Info panel.
+    // Preserve translated unit names supplied by the surrounding environment.
+    let names = Env::of(ui).words::<UnitWords>();
+    let english_names = names.centimetres_name.as_str() == "Centimetres" && names.millimetres_name.as_str() == "Millimetres";
+    let words = english_names.then(|| {
+        WordRows::new()
+            .row(Word::keyed("units.centimetresName", "Centimetres"), "Centimeters")
+            .row(Word::keyed("units.millimetresName", "Millimetres"), "Millimeters")
+    });
+    let show = |ui: &mut Ui| {
+        if in_quick_mask {
+            show_quick_mask_info(ui, &readings, first_color_readout(app, readings.color), sizes.as_ref(), &units, current)
+        } else {
+            let sizes = sizes.map(|[flat, layered]| InfoDocumentSizes::new(flat, layered));
+            let readings = readings.document_sizes(sizes);
+            let (_, picked) =
+                InfoPanel::new(tl!("Info"), &readings).show_with_ruler_units(ui, &units.map(crate::prefs::unit_kind), crate::prefs::unit_kind(current));
+            picked.and_then(|kind| units.into_iter().find(|&unit| crate::prefs::unit_kind(unit) == kind))
+        }
+    };
+    let picked = match words {
+        Some(words) => with_env(ui, |set| set.words = Some(WordsOverride::Overlay(words)), show),
+        None => show(ui),
+    };
+    apply_ruler_unit(app, picked, current);
     if let Some(hint) = hint(app) {
         Text::new(hint).shade(Shade::Faint).elide(Elide::End).show(ui);
     }
@@ -713,6 +734,7 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
     let mods = pointer::mods(ui.ctx());
     let [first, second] = match app.ui.tool {
         _ if !has_document => [None, None],
+        crate::state::Tool::Move if app.ui.transform.is_none() && mods.is_none() => temporary_move_hint(mods),
         crate::state::Tool::Brush if pointer::mods(ui.ctx()).is_none() => {
             let hint = if cfg!(target_os = "macos") {
                 tl!("Drag to paint with the foreground color. Shift, Option and Command change the brush options.")
@@ -720,6 +742,14 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
                 tl!("Drag to paint with the foreground color. Shift, Alt and Ctrl change the brush options.")
             };
             [Some(hint), None]
+        }
+        crate::state::Tool::SelectionBrush => {
+            let options = if cfg!(target_os = "macos") {
+                tl!("Shift, Option and Command change the selection options.")
+            } else {
+                tl!("Shift, Alt and Ctrl change the selection options.")
+            };
+            [Some(tl!("Click and drag to mark an area with the Selection Brush.")), Some(options)]
         }
         crate::state::Tool::Gradient => crate::gradient_ui::tool::info_hint(pointer::mods(ui.ctx())),
         crate::state::Tool::RotateView if hover_pixel(app).is_some() => {
@@ -801,8 +831,16 @@ mod info_rotate_view_hint_tests;
 mod info_tool_hint_tests;
 
 #[cfg(test)]
+#[path = "info_move_tool_hint_tests.rs"]
+mod info_move_tool_hint_tests;
+
+#[cfg(test)]
 #[path = "../info_brush_tool_hint_tests.rs"]
 mod info_brush_tool_hint_tests;
+
+#[cfg(test)]
+#[path = "../info_selection_brush_hint_tests.rs"]
+mod info_selection_brush_hint_tests;
 
 #[cfg(test)]
 #[path = "../info_panel_polygonal_lasso_hint_tests.rs"]

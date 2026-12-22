@@ -179,6 +179,8 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         // frame that ended the edit and the one that resets the flag would otherwise report
         // overflow beside `"textEdit": null`.
         "typeBoxOverflow": app.ui.text_edit.is_some() && app.ui.type_box_overflow,
+        // Spell check as you type (#8204): the words of the edited text underlined on the canvas, as character ranges.
+        "misspelledWords": crate::type_tool::marked_words(app),
         "typeTransform": crate::type_transform::inspect(app),
         "camTransform": app.ui.cam_transform,
         "layerMenu": menu.zip(kind).and_then(|(menu, kind)| match kind {
@@ -267,8 +269,9 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         "histogram": crate::histogram_panel::inspect(app),
         "cameraRaw": crate::camera_raw_ui::describe(app),
     });
-    // The active document's Layers panel filter (#10877).
+    // The active document's Layers panel filter (#10877) and its switch (#18186).
     out["layerFilter"] = json!(app.ui.layer_filter);
+    out["layerFilter"]["on"] = json!(!app.ui.layer_filter_off);
     out
 }
 

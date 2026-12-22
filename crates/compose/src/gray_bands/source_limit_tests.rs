@@ -1,0 +1,175 @@
+//! #21405: what a projected render refuses, tolerates and keeps bounded.
+use super::*;
+use craft_cms::{Builtin, Intent};
+use photocraft_color::{Color, blend::BlendMode};
+use photocraft_doc::{Contour, Effect, FxCommon, FxPaint, Gradient, Path, Pattern, Shadow, ShapeLayer, Size, StrokeFx, StrokePosition, Subpath};
+
+const OPAQUE: [f32; 5] = [0.7, 0.2, 0.1, 0.15, 1.0];
+
+fn transform() -> Transform {
+    Transform::new(Builtin::CoatedCmyk.profile(), Builtin::DotGain20Compat.profile(), Intent::RelativeColorimetric, true).unwrap()
+}
+
+fn document(size: u32) -> Document {
+    Document::new("native", Size::new(size, size), ColorMode::Cmyk, SampleType::F32)
+}
+
+fn pixels(doc: &Document, area: Rect, styles: &PreparedStyles<'_>) -> Result<Vec<[f32; 4]>, Error<()>> {
+    let mut out = Vec::new();
+    render_with_styles(doc, area, 0, &transform(), styles, |band| {
+        out.extend_from_slice(&band.px);
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+fn shadow(distance: f32) -> Effect {
+    Effect::DropShadow(Shadow {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        color: Color::BLACK,
+        angle: 180.0,
+        use_global_light: false,
+        distance,
+        spread: 0.0,
+        size: 0.0,
+        contour: Contour::Linear,
+        anti_alias: false,
+        noise: 0.0,
+        knocks_out: true,
+    })
+}
+
+fn stroked(name: &str, at: f64, side: f64, feather: f32) -> Layer {
+    let shape = ShapeLayer {
+        path: Path::new(vec![Subpath::polygon(&[(at, at), (at + side, at), (at + side, at + side), (at, at + side)])]),
+        fill: Some(Fill::Solid(Color::BLACK)),
+        stroke: Some(ShapeStroke { width: 2.0, ..ShapeStroke::default() }),
+        feather,
+        ..ShapeLayer::default()
+    };
+    let mut layer = Layer::new(name, LayerContent::Shape(shape));
+    // Reduced Fill is what splits the shape from its stroke.
+    layer.fill_opacity = 0.5;
+    layer
+}
+
+fn prepared_shape(layer: &Layer) -> PreparedShape {
+    let LayerContent::Shape(shape) = &layer.content else { panic!("shape") };
+    PreparedShape::new(layer.id, shape.fill.clone(), shape.stroke.clone())
+}
+
+/// An unselected pixel casts its shadow by its alpha, whatever its colour; a selected one with
+/// the same colour is still an error.
+#[test]
+fn a_silhouette_ignores_the_colour_of_unselected_pixels_only() {
+    let mut doc = document(8);
+    let mut layer = Layer::raster("shadowed", doc.pixel_format());
+    let bad = [f32::NAN, 0.2, 0.1, 0.15, 1.0];
+    layer.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 4, 8), &bad);
+    layer.effects.items = vec![shadow(2.0)];
+    let effects = [PreparedEffects::new(layer.id, layer.effects.clone())];
+    let styles = PreparedStyles { effects: &effects, ..Default::default() };
+    doc.layers.push(layer);
+    let mut selection = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+    selection.fill_rect(Rect::new(4, 0, 8, 8), &[1.0]);
+    doc.selection = Some(selection);
+    let area = Rect::new(4, 0, 8, 8);
+    let out = pixels(&doc, area, &styles).unwrap();
+    assert!(out[0][3] > 0.5 && out[3][3] < 0.5, "the shadow reaches two pixels into the selection: {:?}", &out[..4]);
+    doc.selection = None;
+    assert!(matches!(pixels(&doc, doc.bounds(), &styles), Err(Error::Source(_))));
+}
+
+/// A pattern colour that cannot be converted fails the render instead of painting a made-up gray.
+#[test]
+fn a_non_finite_pattern_colour_is_an_error() {
+    for (value, ok) in [(0.4, true), (f32::NAN, false)] {
+        let mut doc = document(8);
+        let mut tile = Surface::new(PixelFormat::RGBA32F);
+        tile.fill_rect(Rect::new(0, 0, 2, 2), &[value, 0.3, 0.2, 1.0]);
+        let pattern = Pattern::new("tile", tile, 2, 2);
+        let fill = Fill::Pattern { name: pattern.name.clone(), id: pattern.id.clone(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) };
+        doc.patterns.push(pattern);
+        doc.layers.push(Layer::new("pattern", LayerContent::Fill(fill)));
+        let result = pixels(&doc, doc.bounds(), &PreparedStyles::default());
+        assert_eq!(result.is_ok(), ok, "{value}");
+        assert!(ok || matches!(result, Err(Error::Source(_))));
+    }
+}
+
+/// An effect that needs its layer's whole region counts it against the limit however small the
+/// rendered area is; a local effect needs only the area's surroundings.
+#[test]
+fn whole_layer_effects_are_refused_past_the_limit_before_anything_is_allocated() {
+    let stroke = Effect::Stroke(StrokeFx {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        size: 2.0,
+        position: StrokePosition::Inside,
+        paint: FxPaint::Gradient(Gradient::default()),
+        overprint: false,
+        fill: Default::default(),
+    });
+    let area = Rect::new(0, 0, 2, 2);
+    for (effect, fits) in [(shadow(2.0), true), (stroke, false)] {
+        let mut doc = document(12_000);
+        let mut layer = Layer::raster("sparse", doc.pixel_format());
+        for at in [0, 11_990] {
+            layer.surface_mut().unwrap().fill_rect(Rect::from_xywh(at, at, 4, 4), &OPAQUE);
+        }
+        layer.effects.items = vec![effect];
+        let effects = [PreparedEffects::new(layer.id, layer.effects.clone())];
+        doc.layers.push(layer);
+        let result = pixels(&doc, area, &PreparedStyles { effects: &effects, max_effect_bytes: Some(1 << 20), ..Default::default() });
+        assert_eq!(result.is_ok(), fits);
+        assert!(fits || matches!(result, Err(Error::Allocation(_))));
+    }
+}
+
+/// A feathered shape blurred only around the rendered area gives the pixels it gives when a
+/// larger area is rendered.
+#[test]
+fn a_feather_built_around_the_area_matches_a_wider_render() {
+    let mut doc = document(400);
+    let mut layer = stroked("feathered", 100.0, 30.0, 20.0);
+    let LayerContent::Shape(shape) = &mut layer.content else { panic!("shape") };
+    shape.cache = Some(crate::shape_paint::render_shape(&doc, shape, doc.pixel_format(), doc.bounds()));
+    let shapes = [prepared_shape(&layer)];
+    doc.layers.push(layer);
+    let styles = PreparedStyles { shapes: &shapes, ..Default::default() };
+    let whole = pixels(&doc, doc.bounds(), &styles).unwrap();
+    // One edge crosses the area; the blur also reaches the opposite one, outside it.
+    let area = Rect::new(124, 108, 140, 124);
+    let part = pixels(&doc, area, &styles).unwrap();
+    let mut edge = (1.0f32, 0.0f32);
+    for (i, p) in part.iter().enumerate() {
+        let (x, y) = (area.x0 as usize + i % 16, area.y0 as usize + i / 16);
+        let w = whole[y * 400 + x];
+        assert!(p.iter().zip(w).all(|(a, b)| (a - b).abs() < 1e-3), "({x},{y}): {p:?} vs {w:?}");
+        edge = (edge.0.min(p[3]), edge.1.max(p[3]));
+    }
+    assert!(edge.1 - edge.0 > 0.02, "the area must lie on the feathered edge: {edge:?}");
+}
+
+/// Reading a stroked shape's cache for a rectangle that crosses the canvas edge still skips the
+/// samples its mask hides, as reading it inside the canvas does.
+#[test]
+fn a_masked_cache_sample_is_skipped_where_the_read_crosses_the_canvas() {
+    let mut doc = document(16);
+    let mut child = stroked("child", 0.0, 16.0, 0.0);
+    let LayerContent::Shape(shape) = &mut child.content else { panic!("shape") };
+    let mut cache = Surface::new(doc.pixel_format());
+    cache.fill_rect(doc.bounds(), &OPAQUE);
+    cache.write_pixel(8, 8, &[f32::NAN, 0.0, 0.0, 0.0, 1.0]);
+    shape.cache = Some(cache);
+    let mut mask = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+    mask.fill_rect(doc.bounds(), &[1.0]);
+    mask.fill_rect(Rect::new(8, 8, 9, 9), &[0.0]);
+    child.mask = Some(photocraft_doc::LayerMask { surface: mask, ..photocraft_doc::LayerMask::reveal_all() });
+    let shapes = [prepared_shape(&child)];
+    let mut group = Layer::group("shadowed group", vec![child]);
+    group.effects.items = vec![shadow(2.0)];
+    let effects = [PreparedEffects::new(group.id, group.effects.clone())];
+    doc.layers.push(group);
+    let styles = PreparedStyles { shapes: &shapes, effects: &effects, ..Default::default() };
+    pixels(&doc, doc.bounds(), &styles).unwrap();
+}
