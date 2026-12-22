@@ -101,15 +101,35 @@ pub(super) fn new_spot(s: &mut Session, p: &Value) -> Result<Value> {
     let solidity = p.get("solidity").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 100.0) as f32 / 100.0;
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
     let from_sel = p.get("fromSelection").and_then(Value::as_bool).unwrap_or(true);
+    let before = view_before_step(s);
     let i = s.edit("New Spot Channel", |doc, _| {
         let surface = if from_sel { channel_from_selection(doc) } else { Surface::new(channel_format(doc)) };
         let name = name.clone().unwrap_or_else(|| next_alpha_name(doc, "Spot Color"));
-        doc.channels.push(AlphaChannel { spot: Some((color, solidity)), ..AlphaChannel::new(name, surface) });
-        Ok(doc.channels.len() - 1)
+        // After the spot channels at the top of the list, before every alpha channel (#27562).
+        let i = doc.channels.iter().position(|c| c.spot.is_none()).unwrap_or(doc.channels.len());
+        doc.channels.insert(i, AlphaChannel { spot: Some((color, solidity)), ..AlphaChannel::new(name, surface) });
+        Ok(i)
     })?;
+    keep_view_for_undo_and_redo(s, before, RedoView::InsertSpot(i));
+    let mut activates = false;
     if let Some(st) = s.active_mut() {
-        st.channel_view.set_alpha_visible(i, true);
-        touch(st);
+        // In Quick Mask the mask stays the channel being edited; that case was not measured.
+        activates = st.doc.quick_mask.is_none();
+        let v = &mut st.channel_view;
+        v.insert_shown_alpha(i);
+        if activates {
+            // Unlike `target`, which shows a channel alone: the colour channels show and no other eye changes.
+            (v.target, v.all_inks, v.adjustment_icon) = (ChannelTarget::Alpha(i), false, None);
+            v.color_hidden.clear();
+            // A layer mask shown alone would hide them; one shown as a tint over the picture stays.
+            if v.layer_mask.is_some_and(|shown| shown.mode == crate::mask_view_cmds::MaskViewMode::Gray) {
+                v.layer_mask = None;
+            }
+        }
+        fix_view_now(st);
+    }
+    if activates {
+        s.set_tools_mask_target(false);
     }
     Ok(json!({ "channel": i }))
 }

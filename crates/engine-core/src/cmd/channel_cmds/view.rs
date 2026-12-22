@@ -123,6 +123,21 @@ impl ChannelView {
             t => t,
         };
     }
+    /// New Spot Channel inserted a channel at `i`: its eye is on, and the eyes and indices of the
+    /// channels after it move with them (#27562).
+    pub(crate) fn insert_shown_alpha(&mut self, i: usize) {
+        if self.alpha_visible.len() < i {
+            self.alpha_visible.resize(i, false);
+        }
+        self.alpha_visible.insert(i, true);
+        let shift = |t: usize| if t >= i { t + 1 } else { t };
+        if let ChannelTarget::Alpha(t) = self.target {
+            self.target = ChannelTarget::Alpha(shift(t));
+        }
+        if let Some(ChannelTarget::Alpha(t)) = self.before_quick_mask {
+            self.before_quick_mask = Some(ChannelTarget::Alpha(shift(t)));
+        }
+    }
     /// Channel Order moved alpha channel `from` to `to` among `n`: its eye and the indices move
     /// with it.
     pub(crate) fn move_alpha(&mut self, from: usize, to: usize, n: usize) {
@@ -275,6 +290,8 @@ pub(crate) fn keep_view_for_undo(s: &mut Session, before: Option<(u64, ChannelVi
 pub(crate) enum RedoView {
     /// Delete Channel: [`ChannelView::remove_alpha`].
     DeleteAlpha(usize),
+    /// New Spot Channel: [`ChannelView::insert_shown_alpha`].
+    InsertSpot(usize),
     /// Channel Order: [`ChannelView::move_alpha`].
     MoveAlpha { from: usize, to: usize, n: usize },
     /// Enter Quick Mask in Multichannel: a targeted ink is saved and the Quick Mask targeted.
@@ -290,6 +307,7 @@ impl RedoView {
     fn apply(&self, v: &mut ChannelView, doc: &Document) {
         match *self {
             Self::DeleteAlpha(i) => v.remove_alpha(i),
+            Self::InsertSpot(i) => v.insert_shown_alpha(i),
             Self::MoveAlpha { from, to, n } => v.move_alpha(from, to, n),
             Self::EnterQuickMask => {
                 let ink = doc.mode == ColorMode::Multichannel && matches!(v.target, ChannelTarget::Alpha(_));

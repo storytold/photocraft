@@ -142,8 +142,7 @@ fn new_spot_channel_dialog_creates_the_ink_from_the_selection_and_remembers_it()
     set(&mut app, id, "solidity", json!(60.0));
     crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
     let doc = &app.session.active().unwrap().doc;
-    let ch = doc.channels.last().unwrap();
-    assert_eq!(ch.name, "PMS 300");
+    let ch = doc.channels.iter().find(|c| c.name == "PMS 300").unwrap();
     let (ink, solidity) = ch.spot.expect("a spot channel");
     assert_eq!(ink.to_rgba8()[..3], [0x00, 0x50, 0xff]);
     assert!((solidity - 0.6).abs() < 1e-6);
