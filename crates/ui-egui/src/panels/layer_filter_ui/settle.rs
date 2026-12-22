@@ -13,7 +13,7 @@ use craft::layers::ui::tree::LayerTree as _;
 use craft::ui::contract::Revision;
 use photocraft_doc::{DocId, Document, LayerId};
 use photocraft_engine::link_watch::LinkWatchExt as _;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
@@ -57,26 +57,32 @@ pub(crate) struct Before {
     pick: Option<Pick>,
 }
 
-/// Which layers a `layer.select` picks, of those selected after it.
-#[derive(Clone, Copy, PartialEq)]
-enum Pick {
-    /// All: it replaces the selection.
-    All,
-    /// The new ones and the active one, which it names.
-    Named,
-    /// The new ones: it may also take the named layer out.
-    New,
+/// The layers a `layer.select` names: by id, by name or in a list. A recorded reference (an index, an ordinal) names none.
+struct Pick {
+    named: Vec<LayerId>,
+    /// It also picks the layers between the named one and the anchor.
+    range: bool,
+}
+
+impl Pick {
+    fn of(doc: &Document, params: &Value) -> Self {
+        let id = |value: &Value| value.as_u64().map(LayerId);
+        let named = if let Some(layers) = params.get("layers").and_then(Value::as_array) {
+            layers.iter().filter_map(id).collect()
+        } else if let Some(name) = params.get("name").and_then(Value::as_str) {
+            let nth = params.get("occurrence").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+            doc.walk().into_iter().filter(|(_, _, layer)| layer.name == name).nth(nth).map(|(_, _, layer)| layer.id).into_iter().collect()
+        } else {
+            params.get("layer").and_then(id).into_iter().collect()
+        };
+        Self { named, range: params.get("mode").and_then(Value::as_str) == Some("range") }
+    }
 }
 
 /// What [`after_command`] needs to know of the command `id`; `None` while the filter deselects nothing.
 pub(crate) fn before_command(app: &PhotocraftApp, id: &str, params: &Value) -> Option<Before> {
     let st = app.session.active().filter(|_| deselects(super::listing(&app.ui)))?;
-    let pick = (id == "layer.select").then(|| match params.get("mode").and_then(Value::as_str) {
-        _ if params.get("layers").is_some() => Pick::All,
-        None | Some("replace") => Pick::All,
-        Some("add" | "range") => Pick::Named,
-        Some(_) => Pick::New,
-    });
+    let pick = (id == "layer.select").then(|| Pick::of(&st.doc, params));
     Some(Before { doc: st.doc.id, selected: st.selected_layers().to_vec(), pick })
 }
 
@@ -94,11 +100,10 @@ pub(crate) fn after_command(app: &mut PhotocraftApp, before: Option<Before>, ok:
     if !ok {
         return;
     }
-    let active = st.active_layer;
     let hidden = hidden(app);
     let pending = app.layer_filter_settled.pending.entry(doc).or_default();
     let earlier = std::mem::take(&mut pending.picked);
-    let picks = |layer: &LayerId| pick == Pick::All || !selected.contains(layer) || (pick == Pick::Named && active == Some(*layer));
+    let picks = |layer: &LayerId| pick.named.contains(layer) || (pick.range && !selected.contains(layer));
     pending.picked = hidden.into_iter().filter(|layer| picks(layer) || earlier.contains(layer)).collect();
 }
 
@@ -142,8 +147,9 @@ pub(crate) fn settle(app: &mut PhotocraftApp, ctx: &egui::Context) {
         return;
     }
     let known = |layer: &LayerId| pending.is_some_and(|pending| pending.picked.contains(layer)) || seen.is_some_and(|seen| seen.hidden.contains(layer));
-    if changed && hidden(app).iter().any(|layer| !known(layer)) {
-        let _ = deselect_hidden(app);
+    let (keep, drop): (Vec<_>, Vec<_>) = hidden(app).into_iter().partition(known);
+    if changed && !drop.is_empty() {
+        let _ = if keep.is_empty() { deselect_hidden(app) } else { deselect(app, &drop) };
         ctx.request_repaint();
     }
     let hidden = hidden(app);
@@ -170,12 +176,27 @@ pub(crate) fn refuse_hidden_pick(app: &mut PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| st.selected_layers().is_empty())
 }
 
-/// [`super::deselect_hidden`] without a step in the action being recorded: the filter does it, not the user, and the
-/// action may play without the filter.
+/// Deselect every layer the filter hides.
 fn deselect_hidden(app: &mut PhotocraftApp) -> Result<(), String> {
-    let Some(recording) = app.session.recording.target.take() else { return super::deselect_hidden(app) };
+    unrecorded(app, super::deselect_hidden)
+}
+
+/// Deselect the layers `drop` only; the active layer stays active unless it is one of them.
+fn deselect(app: &mut PhotocraftApp, drop: &[LayerId]) -> Result<(), String> {
+    let Some(st) = app.session.active() else { return Ok(()) };
+    let mut keep: Vec<LayerId> = st.selected_layers().iter().copied().filter(|layer| !drop.contains(layer)).collect();
+    // `layer.select` makes the last one active.
+    keep.sort_by_key(|layer| st.active_layer == Some(*layer));
+    let layers: Vec<u64> = keep.iter().map(|layer| layer.0).collect();
+    unrecorded(app, |app| app.run("layer.select", json!({"layers": layers})).map(|_| ()))
+}
+
+/// Run a deselection without a step in the action being recorded: the filter does it, not the user, and the action may
+/// play without the filter.
+fn unrecorded(app: &mut PhotocraftApp, run: impl FnOnce(&mut PhotocraftApp) -> Result<(), String>) -> Result<(), String> {
+    let Some(recording) = app.session.recording.target.take() else { return run(app) };
     let steps = app.session.journal.len();
-    let done = super::deselect_hidden(app);
+    let done = run(app);
     app.session.journal.truncate(steps);
     app.session.recording.target = Some(recording);
     done

@@ -213,6 +213,34 @@ fn a_pick_spares_no_hidden_layer_it_does_not_name() {
     h.state_mut().run("layer.select", json!({"layer": 999_999})).unwrap_err();
     h.run_steps(4);
     assert!(selected(h.state()).is_empty(), "{:?}", selected(h.state()));
+
+    // A reference to the current layer changes nothing and names no layer.
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer": {"ordinal": "Trgt"}})).unwrap();
+    h.run_steps(4);
+    assert!(selected(h.state()).is_empty(), "{:?}", selected(h.state()));
+}
+
+/// A toggle of the only selected layer keeps it selected, and names it.
+#[test]
+fn a_toggle_of_the_only_selected_layer_picks_it() {
+    let mut h = window("SO", smart());
+    h.state_mut().run("layer.new.layer", json!({"name": "Made"})).unwrap();
+    let made = layer_id(h.state(), "Made").0;
+    h.state_mut().run("layer.select", json!({"layer": made, "mode": "toggle"})).unwrap();
+    h.run_steps(4);
+    assert_eq!(selected(h.state()), ["Made"]);
+}
+
+/// Only the hidden layer nothing picked goes; the picked one stays, though the filter hides it too.
+#[test]
+fn a_picked_hidden_layer_stays_when_another_hidden_one_is_deselected() {
+    let mut h = window("SO", smart());
+    let top = layer_id(h.state(), "Top").0;
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer": top, "mode": "add"})).unwrap();
+    h.run_steps(4);
+    assert_eq!(selected(h.state()), ["Top"]);
 }
 
 /// A pick waits with its document: another one that settles first does not drop it.
