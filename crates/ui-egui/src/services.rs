@@ -405,6 +405,8 @@ pub struct AutomationServices {
     pub write: Option<AutomationWriteFn>,
     pub open_pcraft: Option<AutomationOpenPcraftFn>,
     pub locate: Option<AutomationLocateFn>,
+    /// Where a write of a path lands below the write root ([`Services::automation_write_location`]).
+    pub write_location: Option<AutomationLocateFn>,
     pub replaces_file: Option<SameFileFn>,
     pub save: Option<AutomationSaveFn>,
     pub command: Option<AutomationCommandFn>,
@@ -658,6 +660,12 @@ pub struct Services {
     /// Where an automation open's file is on disk, for Open Recent. Without it an automation
     /// open is not listed there.
     pub automation_locate: Option<AutomationLocateFn>,
+    /// Where an automation save's file is on disk (absolute, below the write root), recorded as
+    /// the document's file: File › Save writes there, where a root-relative request path would
+    /// name a file in the working directory (#21863). Without the service the request path is
+    /// recorded. With it but without a location (none that is UTF-8), an automation save or open
+    /// records no file, so File › Save asks where to save.
+    pub automation_write_location: Option<AutomationLocateFn>,
     pub automation_replaces_file: Option<SameFileFn>,
     pub automation_command: Option<AutomationCommandFn>,
     /// Same policy as [`Self::automation_command`], as a function pointer the engine calls for
@@ -801,6 +809,7 @@ impl Services {
         self.automation_write = a.write;
         self.automation_open_pcraft = a.open_pcraft;
         self.automation_locate = a.locate;
+        self.automation_write_location = a.write_location;
         self.automation_replaces_file = a.replaces_file;
         self.automation_save = a.save;
         self.automation_command = a.command;
