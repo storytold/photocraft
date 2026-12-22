@@ -334,10 +334,7 @@ fn composite_bins(
     let min = reveal_min(doc.depth);
     let dissolve = below.filter(|l| l.blend == BlendMode::Dissolve).map(|l| l.opacity * l.fill_opacity);
     let boundary = below
-        .filter(|l| {
-            matches!(l.blend, BlendMode::Normal | BlendMode::Multiply)
-                && matches!(doc.pixel_format().mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Grayscale)
-        })
+        .filter(|_| matches!(doc.pixel_format().mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Grayscale))
         .and_then(|l| photocraft_compose::adjustment_quantum(doc.depth).map(|q| (l.blend, q)));
     let pixel = match (source, &combined) {
         (HistSource::BelowLayer(id), None) => d
@@ -446,12 +443,19 @@ fn composite_bins(
             // Its content bounds determined the area, so check the selection itself first.
             selection.region_health(doc.bounds()).ok()?;
         }
+        // Effect maps can sample beyond the selected output, even beyond the canvas.
+        // Check the full source, including a mask that shapes those effects.
+        let effects = photocraft_compose::effects::has_effects(layer);
         if let Some(surface) = layer.surface() {
-            surface.region_health(area).ok()?;
+            if effects { surface.scratch_health() } else { surface.region_health(area) }.ok()?;
         }
         if let Some(mask) = layer.mask.as_ref().filter(|m| m.enabled) {
-            let reach = photocraft_compose::masks::pixel_feather_reach(layer);
-            mask.surface.region_health(area.inflate(reach).intersect(&doc.bounds())).ok()?;
+            if effects && !layer.advanced.layer_mask_hides_effects {
+                mask.surface.scratch_health().ok()?;
+            } else {
+                let reach = photocraft_compose::masks::pixel_feather_reach(layer);
+                mask.surface.region_health(area.inflate(reach).intersect(&doc.bounds())).ok()?;
+            }
         }
     }
     Some(level)
@@ -490,13 +494,22 @@ fn reveal_min(depth: photocraft_doc::SampleType) -> f32 {
     photocraft_compose::adjustment_quantum(depth).map_or(FEATHER_RESIDUE, |q| 0.5 / q)
 }
 
-/// A faint blend can cross a sample boundary on a fractional backdrop. For normalized
-/// input, Normal can blend toward any value in [0, 1], Multiply only toward [0, backdrop].
-/// Count possible crossings without making the input depend on the adjustment settings.
+/// Bound possible crossings without depending on the adjustment settings. At integer
+/// depths the normalized blend result lies in [0, 1]. One-way modes tighten that bound
+/// to the backdrop on one side. Darker/Lighter Color compare whole colours, so a single
+/// channel can still move in either direction.
 fn could_cross_sample_step(px: &[f32; 4], coverage: f32, mode: BlendMode, quantum: f32) -> bool {
     px[..3].iter().any(|&value| {
-        let low = value * (1.0 - coverage);
-        let high = if mode == BlendMode::Multiply { value } else { low + coverage };
+        let base = value * (1.0 - coverage);
+        let (low, high) = match mode {
+            BlendMode::Darken | BlendMode::Multiply | BlendMode::ColorBurn | BlendMode::PaintNetColorBurn | BlendMode::LinearBurn | BlendMode::Subtract => {
+                (base, value)
+            }
+            BlendMode::Lighten | BlendMode::Screen | BlendMode::ColorDodge | BlendMode::PaintNetColorDodge | BlendMode::LinearDodge | BlendMode::Divide => {
+                (value, base + coverage)
+            }
+            _ => (base, base + coverage),
+        };
         (high * quantum + 0.5).floor() != (low * quantum + 0.5).floor()
     })
 }
@@ -684,7 +697,7 @@ fn mask_fingerprint(doc: &Document, source: HistSource) -> u64 {
             let key = photocraft_compose::masks::mask_key(l, doc.bounds());
             let mut h = std::collections::hash_map::DefaultHasher::new();
             let opacity = (l.blend == BlendMode::Dissolve).then(|| (l.opacity * l.fill_opacity).to_bits());
-            (key, l.blend == BlendMode::Normal, l.blend == BlendMode::Multiply, opacity).hash(&mut h);
+            (key, l.blend, opacity).hash(&mut h);
             h.finish()
         }
         // The plane is counted over the canvas, so the canvas is part of what was counted.
@@ -1560,7 +1573,7 @@ mod tests {
         }
 
         use photocraft_geom::{Rect, TILE_SIZE};
-        let s = split_doc(TILE_SIZE as u32 * 2, 64, 32, None);
+        let s = split_doc(TILE_SIZE as u32 * 2, 64, TILE_SIZE as u32, None);
         let id = s.active().unwrap().active_layer.unwrap();
         let mut app = PhotocraftApp::new(s, crate::Services::default());
         let doc = Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
@@ -1596,6 +1609,10 @@ mod tests {
             assert_eq!(selected.pixel_count, 32 * 64, "the unreadable tile is outside the selection");
             assert!(app.tone_hist.is_none());
         }
+        let doc = Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
+        doc.layer_mut(id).unwrap().effects.items.push(photocraft_doc::Effect::default_drop_shadow());
+        let shadow = histograms_with_scope(&mut app, HistSource::Layer(id), ToneSpace::Rgb, HistScope::Selection);
+        assert_eq!(shadow.pixel_count, 0, "a shadow can reach the selection from the unreadable adjacent tile");
         let doc = Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
         doc.layer_mut(bg).unwrap().mask.as_mut().unwrap().enabled = false;
         let unmasked = histograms(&mut app, HistSource::Layer(bg), ToneSpace::Rgb);
@@ -1654,22 +1671,27 @@ mod tests {
     }
 
     #[test]
-    fn a_faint_normal_mask_can_cross_a_fractional_backdrops_sample_boundary() {
-        let (mut s, id) = masked_adjustment(64, 64, 32, true);
-        s.edit("fractional-backdrop", |doc, _| {
-            let paint = doc.layers.iter_mut().rev().find(|l| l.id != id).unwrap();
-            paint.opacity = 1.0 - (63.5 - 0.01) / 255.0;
-            let mut mask = photocraft_doc::LayerMask::hide_all();
-            mask.density = 0.999;
-            doc.layer_mut(id).unwrap().mask = Some(mask);
-            Ok(())
-        })
-        .unwrap();
-        let doc = &s.active().unwrap().doc;
-        let output = photocraft_compose::render(doc, doc.bounds());
-        assert_eq!(output.px[0][0], 64.0 / 255.0, "the faint Invert blend crosses the 63-to-64 boundary");
-        let hist = compute_histograms(doc, HistSource::BelowLayer(id), ToneSpace::Rgb, HistScope::WholeInput);
-        assert_eq!(hist.pixel_count, 32 * 64, "only the fractional half can cross a sample boundary");
+    fn faint_normal_and_screen_masks_can_round_a_fractional_backdrop_up() {
+        for mode in [BlendMode::Normal, BlendMode::Screen] {
+            let (mut s, id) = masked_adjustment(64, 64, 32, true);
+            s.edit("fractional-backdrop", |doc, _| {
+                let paint = doc.layers.iter_mut().rev().find(|l| l.id != id).unwrap();
+                paint.opacity = 1.0 - (63.5 - 0.01) / 255.0;
+                let mut mask = photocraft_doc::LayerMask::hide_all();
+                mask.density = 0.999;
+                let adjustment = doc.layer_mut(id).unwrap();
+                adjustment.blend = mode;
+                adjustment.mask = Some(mask);
+                Ok(())
+            })
+            .unwrap();
+            let doc = &s.active().unwrap().doc;
+            let output = photocraft_compose::render(doc, doc.bounds());
+            assert_eq!(output.px[0][0], 64.0 / 255.0, "{mode:?} crosses the 63-to-64 boundary");
+            let hist = compute_histograms(doc, HistSource::BelowLayer(id), ToneSpace::Rgb, HistScope::WholeInput);
+            assert_eq!(hist[0][63], 32 * 64, "count the input before the blend");
+            assert_eq!(hist.pixel_count, 32 * 64, "only the fractional half can cross a sample boundary");
+        }
     }
 
     /// #12325 review: the threshold follows the document's depth. The same 0.1% blend that no 8-bit
