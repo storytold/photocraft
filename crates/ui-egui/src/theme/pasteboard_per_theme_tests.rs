@@ -10,6 +10,14 @@ fn pasteboard_gets_lighter_from_darkest_to_lightest_brightness() {
     assert!(steps.windows(2).all(|w| w[0] < w[1]), "pasteboard greys must strictly lighten: {steps:?}");
 }
 
+/// The reference application's greys for the four brightnesses: #191919, #282828, #6c6c6c, #939393.
+#[test]
+fn pasteboard_greys_are_the_reference_values() {
+    for (kind, grey) in [(Palette::Pro, 0x19), (Palette::ProMedium, 0x28), (Palette::ProLightGray, 0x6c), (Palette::ProLight, 0x93)] {
+        assert_eq!(Tokens::for_palette(kind).canvas, Color32::from_rgb(grey, grey, grey), "{kind:?} pasteboard grey");
+    }
+}
+
 #[test]
 fn medium_brightness_has_its_own_pasteboard() {
     assert_ne!(canvas(Palette::ProMedium), canvas(Palette::Pro));
