@@ -45,7 +45,6 @@ pub(crate) struct TipKey {
 #[derive(Clone, PartialEq)]
 struct SampledCursorKey {
     format: Option<photocraft_color::PixelFormat>,
-    native: bool,
     aliased: bool,
     dual: bool,
     active_shape_dynamics: bool,
@@ -63,9 +62,8 @@ impl TipKey {
             flip_x: b.flip_x,
             flip_y: b.flip_y,
             size: if is_plain(b) { b.size } else { 0.0 },
-            sampled: photocraft_paint::outline::sampled_cursor_source(b).map(|t| SampledCursorKey {
+            sampled: photocraft_paint::outline::sampled_cursor_source(b).map(|_| SampledCursorKey {
                 format: paint_format(app),
-                native: b.size.is_finite() && b.size.min(photocraft_paint::brush::MAX_BRUSH_SIZE) >= t.width.max(t.height) as f32,
                 aliased: b.aliased,
                 dual: b.dual_brush.enabled,
                 active_shape_dynamics: b.shape_dynamics.is_active(),

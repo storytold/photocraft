@@ -80,33 +80,22 @@ fn real_cursor_and_native_stroke_share_both_axes_for_odd_even_and_mixed_tips() {
 }
 
 #[test]
-fn cache_reuses_enlarged_rings_but_invalidates_at_the_native_size_boundary() {
+fn resizing_reuses_the_registered_rings_at_every_size() {
     for (w, h) in [(10, 9), (9, 9)] {
-        check_size_boundary(w, h);
+        let mut app = app(8);
+        *app.session.tools.brush = patch(w, h, w.max(h) as f32);
+        sync_tip(&mut app);
+        let native = normal(&app);
+        // Reduced tips are painted on the same hotspot (#19087), so their outline is the same too.
+        for size in [15.0, 5.0, 6.0] {
+            app.session.tools.brush.size = size;
+            sync_tip(&mut app);
+            assert!(native.same(&normal(&app)), "{w}x{h}@{size}: resizing updates the diameter without retracing the bitmap");
+            assert_eq!(app.brush_tip.as_ref().unwrap().1.diameter, size);
+            assert_eq!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, Some(PixelFormat::RGBA8)));
+            assert_ne!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, None), "{w}x{h}@{size}: registered on the hotspot");
+        }
     }
-}
-
-fn check_size_boundary(w: u32, h: u32) {
-    let mut app = app(8);
-    let size = w.max(h) as f32;
-    *app.session.tools.brush = patch(w, h, size);
-    sync_tip(&mut app);
-    let native = normal(&app);
-    app.session.tools.brush.size = 15.0;
-    sync_tip(&mut app);
-    assert!(native.same(&normal(&app)), "enlargement updates diameter, without retracing or reclassifying the bitmap");
-    assert_eq!(app.brush_tip.as_ref().unwrap().1.diameter, 15.0);
-    app.session.tools.brush.size = 5.0;
-    sync_tip(&mut app);
-    let reduced = normal(&app);
-    assert!(!native.same(&reduced));
-    assert_eq!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, None), "the unmeasured downscaled path stays legacy");
-    app.session.tools.brush.size = 6.0;
-    sync_tip(&mut app);
-    assert!(reduced.same(&normal(&app)));
-    app.session.tools.brush.size = size;
-    sync_tip(&mut app);
-    assert_eq!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, Some(PixelFormat::RGBA8)));
 }
 
 #[test]
@@ -149,7 +138,6 @@ fn all_even_and_excluded_settings_keep_their_exact_legacy_rings() {
     let grey = GrayTile::from_fn(10, 9, |_, _| 0.75);
     for brush in [
         patch(10, 10, 15.0),
-        BrushSettings { size: 5.0, ..b.clone() },
         BrushSettings { angle: 33.0, ..b.clone() },
         BrushSettings { roundness: 0.4, ..b.clone() },
         BrushSettings { flip_x: true, ..b.clone() },

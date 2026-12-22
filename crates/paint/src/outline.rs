@@ -62,7 +62,8 @@ pub fn sampled_cursor_source(b: &BrushSettings) -> Option<&GrayTile> {
 }
 
 /// Translation from the source-index contour to the renderer's hotspot in radius units.
-/// Only static binary tips on U8/U16 native or enlarged paint paths use the correction.
+/// Only static binary tips on U8/U16 paint paths use the correction, at any size: tips below
+/// their defined size are painted on the same hotspot (#19087).
 /// The caller caches this with the outline; a cache miss can classify the source once, but never
 /// prepares a full mip pyramid merely to display a cursor.
 pub fn sampled_cursor_offset(b: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -> Option<[f32; 2]> {
@@ -82,7 +83,7 @@ pub fn sampled_cursor_offset(b: &BrushSettings, format: Option<photocraft_color:
     d.flip_y = b.flip_y;
     // Check inexpensive eligibility before classifying source pixels. This preserves the other
     // paths without a scan, and reuses an existing mip classification when one is already cached.
-    if !crate::render::sampled_pixel_hotspot_applies(&b, true, Some((t.width as usize, t.height as usize)), &d, false, pixel_hotspot) {
+    if !crate::render::sampled_dab_measured(&b, true, &d, false, pixel_hotspot) {
         return None;
     }
     let binary = crate::mip_cache::cached_tip_binary(t).unwrap_or_else(|| t.data.iter().all(|value| *value == 0 || *value == u16::MAX));
