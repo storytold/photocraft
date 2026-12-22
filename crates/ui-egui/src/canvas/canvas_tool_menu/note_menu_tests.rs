@@ -252,6 +252,37 @@ fn ui_pointer_move_right_click_off_the_notes_lists_the_layers() {
     assert_eq!(notes_menu_on(&app), None);
 }
 
+/// CodeRabbit on #12215: Space makes the held tool Hand, so a Move right-click on a note with Space down is the Hand
+/// tool's view menu, not the notes menu.
+#[test]
+fn ui_pointer_space_right_click_on_a_note_keeps_the_hand_menu() {
+    let (mut app, ctx) = app();
+    app.ui.tool = Tool::Move;
+    pointer_right_click(&mut app, &ctx, [124.0, 55.0], json!({"space": true}));
+    assert_eq!(notes_menu_on(&app), None, "not the notes menu");
+    assert!(app.ui.canvas_tool_menu.is_some(), "the Hand view menu opened instead");
+    assert!(app.ui.layer_menu.is_none(), "no layer list");
+}
+
+/// CodeRabbit on #12215: a Command dialog waiting for its answer keeps the notes menu shut, and shuts its rows once it
+/// opens over a menu already up: neither deletes notes behind the dialog.
+#[test]
+fn an_open_dialog_keeps_the_notes_menu_from_changing_the_notes() {
+    let (mut app, ctx) = app();
+    app.ui.tool = Tool::Move;
+    assert!(crate::filter_dialog::open(&mut app, "filter.blur.gaussianBlur").is_some(), "a dialog is open");
+    pointer_right_click(&mut app, &ctx, [124.0, 55.0], json!({}));
+    assert_eq!(notes_menu_on(&app), None, "the right-click opens no notes menu over the dialog");
+    // A menu that was already up when the dialog opened.
+    app.ui.dialogs.clear();
+    pointer_right_click(&mut app, &ctx, [124.0, 55.0], json!({}));
+    assert_eq!(notes_menu_on(&app), Some(Some(1)), "no dialog: the menu opens");
+    assert!(crate::filter_dialog::open(&mut app, "filter.blur.gaussianBlur").is_some());
+    let r = call(&mut app, &ctx, "ui.context.choose", json!({"id": NOTE_DELETE_ALL}));
+    assert_ne!(r["ok"], true, "{r}");
+    assert_eq!(notes(&app), 2, "the notes stay");
+}
+
 #[test]
 fn ui_pointer_command_right_click_on_a_note_lists_the_layers() {
     for tool in [Tool::Move, Tool::Note] {

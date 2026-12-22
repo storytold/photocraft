@@ -568,12 +568,14 @@ fn notes_enabled(app: &PhotocraftApp, n: &NotesMenu, command: &str) -> bool {
     let any = app.session.active().is_some_and(|d| !d.doc.notes.is_empty());
     let note = menu_note(app, n);
     let open = note.is_some_and(|i| crate::analysis_ui::note_open(app, i));
+    // The rows that change the notes wait while a dialog is open and waiting for its answer, as any command does.
+    let edits_allowed = crate::menus::modal_allows(app, command);
     match command {
-        NOTE_NEW | "file.import.notes" => n.note.is_none(),
+        NOTE_NEW | "file.import.notes" => n.note.is_none() && edits_allowed,
         NOTE_OPEN => note.is_some() && (n.note_tool || !open),
         NOTE_CLOSE => note.is_some() && !n.note_tool && open,
-        NOTE_DELETE => note.is_some(),
-        NOTE_DELETE_ALL => any,
+        NOTE_DELETE => note.is_some() && edits_allowed,
+        NOTE_DELETE_ALL => any && edits_allowed,
         _ => false,
     }
 }
