@@ -255,3 +255,19 @@ fn clipped_contents_do_not_render_the_whole_canvas() {
     let contents = crate::smart_cmds::decode_source(&name, &bytes).unwrap();
     assert_eq!((contents.size.width, contents.size.height), (100, 100));
 }
+
+#[test]
+fn a_pixel_replacement_that_scales_far_past_its_target_is_refused() {
+    // A 1 x 60000 image filled into a 100 x 100 layer scales by 100 on both axes: a 100 x 6000000
+    // resized copy before the clip, over the working-memory budget on every platform.
+    let dir = scratch("thin");
+    let (red, thin) = (png(&dir, "red.png", 100, 100, "#ff0000"), png(&dir, "thin.png", 1, 60000, "#0000ff"));
+    let mut s = crate::session();
+    let layer = placed(&mut s, &red, false);
+    define(&mut s, layer, json!({"method": "fill", "clip": true}));
+    sets(&mut s, &[("one", &thin)]);
+    let before = layer_bounds(&s.active().unwrap().doc, layer);
+    let err = s.execute("image.applyDataSet", json!({"name": "one"})).unwrap_err().to_string();
+    assert!(err.contains("Pixel Replacement"), "{err}");
+    assert_eq!(layer_bounds(&s.active().unwrap().doc, layer), before);
+}

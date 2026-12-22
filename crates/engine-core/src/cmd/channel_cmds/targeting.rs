@@ -128,6 +128,8 @@ pub(crate) fn channel_surface_for_filter<'a>(doc: &'a mut Document, layer: Optio
     }
     let b = doc.bounds();
     let (surf, _) = target_surface(doc, layer, p)?;
+    // Making the channel explicit reads, then writes back, every canvas pixel: check the canvas first.
+    crate::allocation::check_dense(b, 2 * 4 * surf.channels() as u64, "preparing the targeted channel")?;
     materialize(surf, b);
     Ok(Some(surf))
 }
