@@ -277,7 +277,6 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
                     let params = e.get(1).unwrap_or(&Value::Null);
                     // Malformed gradient stops are refused here as the style commands refuse them, not built as a default.
                     crate::layer_style::check_gradient_params(params, CMD)?;
-                    crate::layer_style::check_glow_opacity_stops(kind, params, false, CMD)?;
                     match e.get(2) {
                         // The effect as the layer stores it, with the params present laid over it: a
                         // value the dialog left out keeps what the layer has, outside the page's
@@ -289,13 +288,20 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
                             if crate::layer_style::kind_of(&fx) != kind {
                                 return Err(bad(CMD, format!("effect snapshot is a {}, not `{kind}`", crate::layer_style::kind_of(&fx))));
                             }
+                            // Transparency alone is fine on a glow that already is a gradient.
+                            let stored_gradient =
+                                matches!(&fx, Effect::OuterGlow(g) | Effect::InnerGlow(g) if matches!(g.paint, photocraft_doc::FxPaint::Gradient(_)));
+                            crate::layer_style::check_glow_opacity_stops(kind, params, stored_gradient, CMD)?;
                             // A value past f32 is refused here: the overlay would skip it silently
                             // and save the snapshot as it was.
                             crate::commands::check_f32_values(CMD, params)?;
                             crate::layer_style::overlay_effect(&mut fx, params);
                             Ok(fx)
                         }
-                        None => effect_from_params(kind, params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}"))),
+                        None => {
+                            crate::layer_style::check_glow_opacity_stops(kind, params, false, CMD)?;
+                            effect_from_params(kind, params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))
+                        }
                     }
                 })
                 .collect()
