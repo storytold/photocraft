@@ -42,6 +42,12 @@ fn a_layer_mask_and_quick_mask_draw_the_greys_of_one_colour_channel() -> Result<
     app.run("tools.setColors", json!({"foreground": fg, "background": bg}))?;
     let quick = chip_colors(&app).map(|c| egui::Color32::from(crate::panels::color::srgba(c)));
     assert_eq!(quick, channel, "Quick Mask");
+    // An alpha channel targeted while Quick Mask is on keeps the plain level.
+    app.run("channel.target", json!({"channel": {"alpha": 0}}))?;
+    assert!(app.session.tools.quick_mask_on);
+    assert!(crate::panels::color::alpha_target(&app));
+    let quick_alpha = chip_colors(&app).map(|c| egui::Color32::from(crate::panels::color::srgba(c)));
+    assert_eq!(quick_alpha, plain, "Quick Mask with an alpha channel");
     Ok(())
 }
 

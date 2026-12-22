@@ -47,6 +47,9 @@ fn toolbar_swatches_show_gray_on_a_mask_or_alpha_without_changing_swatch_colors(
     app.run("channel.target", json!({"channel": "red"}))?;
     app.run("tools.setColors", json!({"foreground": "#dc1e1e", "background": "#00c800"}))?;
     let mask_gray = chip_colors(&app).map(|c| Color32::from(crate::panels::color::srgba(c)));
+    // A colour channel shares the pixel swatches, so the blue and yellow are set again for the composite.
+    app.run("channel.target", json!({"channel": "composite"}))?;
+    app.run("tools.setColors", json!({"foreground": "#0000ff", "background": "#ffff00"}))?;
     let alpha_gray = [Color32::from_gray(87), Color32::from_gray(117)];
     for (target, gray) in [(json!("mask"), mask_gray), (json!({"alpha": 0}), alpha_gray)] {
         app.run("channel.target", json!({"channel": target}))?;

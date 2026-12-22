@@ -639,7 +639,7 @@ pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
         // In an RGB 8-bit document a layer mask and Quick Mask draw the grey as the Gray working space shows it
         // (#27758). An alpha channel and other documents were not measured and keep the plain level.
         let rgb8 = app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == photocraft_doc::SampleType::U8);
-        if mask && rgb8 {
+        if mask && rgb8 && !crate::panels::color::alpha_target(app) {
             return colors.map(|c| channel_grey(&app.session, c).unwrap_or(c));
         }
         return colors.map(|c| {
