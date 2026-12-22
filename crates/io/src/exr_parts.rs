@@ -266,6 +266,27 @@ pub fn import(name: &str, bytes: &[u8], sel: &Selection) -> Result<ImportResult,
     Ok(ImportResult { document: doc, warnings, source_read_only: false, preview_only: false })
 }
 
+/// The groups a beauty precomp sums: the first group of each AOV in the light-path set, and how
+/// many later groups named the same AOV (`Direct_Diffuse` and `directDiffuse`). Every group
+/// costs a decode of its whole part, so an AOV is read once however many aliases a file lists.
+fn precomp_groups(all_groups: &[Group]) -> (Vec<&Group>, usize) {
+    let mut seen = std::collections::HashSet::new();
+    let mut aliases = 0;
+    let mut used = Vec::new();
+    for group in all_groups {
+        let n = normalize(&group.prefix);
+        if !PRECOMP_REQUIRED.contains(&n.as_str()) && !PRECOMP_OPTIONAL.contains(&n.as_str()) {
+            continue;
+        }
+        if seen.insert(n) {
+            used.push(group);
+        } else {
+            aliases += 1;
+        }
+    }
+    (used, aliases)
+}
+
 /// The additive beauty from the file's AOV groups: premultiplied RGB summed over the
 /// light-path set, alpha the maximum coverage, straightened back. Fails naming the missing
 /// AOVs when the required set is incomplete; AOVs beyond the set are ignored.
@@ -278,11 +299,11 @@ fn precomp_layer(bytes: &[u8], all_groups: &[Group], opts: &DecodeOptions, max: 
     let mut sum_rgb: Vec<f32> = Vec::new();
     let mut alpha: Vec<f32> = Vec::new();
     let mut size = (0u32, 0u32);
-    for group in all_groups {
-        let n = normalize(&group.prefix);
-        if !PRECOMP_REQUIRED.contains(&n.as_str()) && !PRECOMP_OPTIONAL.contains(&n.as_str()) {
-            continue;
-        }
+    let (used, aliases) = precomp_groups(all_groups);
+    if aliases > 0 {
+        warnings.push(format!("{aliases} channel groups name an AOV that is already in the beauty precomp; only the first of each was used"));
+    }
+    for group in used {
         let mut names = group.channels.clone();
         names.extend(group.alpha.clone());
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -326,4 +347,22 @@ fn precomp_layer(bytes: &[u8], all_groups: &[Group], opts: &DecodeOptions, max: 
     let surface = layer_surface(&img, max)?;
     warnings.push("beauty (precomp) is the additive sum of the file's AOVs; alpha is the maximum coverage".to_string());
     Ok(Layer::new("beauty (precomp)", LayerContent::Raster(surface)))
+}
+
+#[cfg(test)]
+mod precomp_tests {
+    use super::*;
+
+    fn group(prefix: &str) -> Group {
+        Group { prefix: prefix.into(), part: 0, channels: vec![format!("{prefix}.R"), format!("{prefix}.G"), format!("{prefix}.B")], alpha: None }
+    }
+
+    #[test]
+    fn an_aov_named_twice_is_read_once() {
+        let groups: Vec<Group> = ["Direct_Diffuse", "directDiffuse", "DIRECT-DIFFUSE", "emission", "beauty", "sss"].into_iter().map(group).collect();
+        let (used, aliases) = precomp_groups(&groups);
+        let names: Vec<&str> = used.iter().map(|g| g.prefix.as_str()).collect();
+        assert_eq!(names, ["Direct_Diffuse", "emission", "sss"], "the first alias wins; groups outside the set are not read");
+        assert_eq!(aliases, 2);
+    }
 }
