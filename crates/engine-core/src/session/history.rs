@@ -140,9 +140,7 @@ impl Session {
                     st.color_samplers = change.before().to_vec();
                 }
                 // Save As changes file identity outside history, just like the saved path.
-                if d.name != st.doc.name {
-                    Arc::make_mut(&mut d).name.clone_from(&st.doc.name);
-                }
+                st.keep_file_identity(&mut d);
                 if keep_visibility {
                     carry_visibility(&st.doc, &mut d, &changed);
                     crate::extra_cmds::carry_renamed_visibility(st, &mut d, left, true);
@@ -190,9 +188,7 @@ impl Session {
                 if let Some(change) = st.history.current_color_sampler_change() {
                     st.color_samplers = change.after().to_vec();
                 }
-                if d.name != st.doc.name {
-                    Arc::make_mut(&mut d).name.clone_from(&st.doc.name);
-                }
+                st.keep_file_identity(&mut d);
                 if keep_visibility {
                     // The step being redone sets the visibility it changed again.
                     let changed = st.history.current_visibility().to_vec();
@@ -270,9 +266,7 @@ impl Session {
         if let Some(change) = samplers {
             st.color_samplers = change.before().to_vec();
         }
-        if d.name != st.doc.name {
-            Arc::make_mut(&mut d).name.clone_from(&st.doc.name);
-        }
+        st.keep_file_identity(&mut d);
         if keep_visibility {
             carry_visibility(&st.doc, &mut d, &changed);
         }
@@ -427,5 +421,21 @@ mod color_sampler_step_tests {
         assert!(s.legacy_toggle());
         assert_eq!(samplers(&s), [[3.5, 4.5]]);
         assert!(!s.active().unwrap().is_dirty(), "no sampler step dirties a clean document");
+    }
+
+    /// Saving changes what the file holds outside History (one image, whatever it was opened from): stepping to a state
+    /// from before the save keeps that, and the saved document stays clean.
+    #[test]
+    fn stepping_over_a_sampler_step_after_a_save_keeps_the_document_clean() {
+        let mut s = session();
+        std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).file_encoding.source_images = Some(4);
+        s.edit_color_samplers("New Color Sampler", vec![[3.5, 4.5]]).unwrap();
+        s.active_mut().unwrap().saved_to("saved.gif".into());
+        for step in [crate::Session::undo, crate::Session::redo] {
+            assert!(step(&mut s));
+            let st = s.active().unwrap();
+            assert!(!st.is_dirty());
+            assert_eq!(st.doc.file_encoding.source_images, None);
+        }
     }
 }
