@@ -1041,25 +1041,22 @@ pub(crate) struct PointOverflowAsk {
     revision: u64,
 }
 
-/// Whether the paragraph type layer the command targets (`params.layer`, else the active layer) has a box that hides
-/// any of its text.
-fn paragraph_overflows(app: &PhotocraftApp, params: &Value) -> bool {
+/// Whether a paragraph type layer that command `id` would turn into point text (`params.layer`, else every selected
+/// one) has a box that hides any of its text.
+fn paragraph_overflows(app: &PhotocraftApp, id: &str, params: &Value) -> bool {
     let Some(st) = app.session.active() else { return false };
-    let target = params.get("layer").and_then(Value::as_u64).map(photocraft_doc::LayerId).or(st.active_layer);
-    let Some(layer) = target.and_then(|id| st.doc.layer(id)) else { return false };
-    let photocraft_doc::LayerContent::Text(text) = &layer.content else { return false };
-    if !matches!(text.shape, photocraft_doc::text::TextShape::Box { .. }) {
-        return false;
-    }
-    let layout = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).layout(text, st.doc.resolution_dpi);
-    // Vertical type keeps its hidden text when converted, so there is nothing to warn about.
-    !layout.vertical && layout.overflows(&text.text)
+    photocraft_engine::type_extra_cmds::point_text_targets(&app.session, id, params).into_iter().any(|target| {
+        let Some(photocraft_doc::LayerContent::Text(text)) = st.doc.layer(target).map(|l| &l.content) else { return false };
+        let layout = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).layout(text, st.doc.resolution_dpi);
+        // Vertical type keeps its hidden text when converted, so there is nothing to warn about.
+        !layout.vertical && layout.overflows(&text.text)
+    })
 }
 
 /// Opens the overflow warning when converting would drop hidden text: `Some` stops the caller, with the warning's id
 /// or, when another question keeps it from opening, an error (#23854).
-fn ask_point_overflow(app: &mut PhotocraftApp, params: &Value) -> Option<Result<DialogId, String>> {
-    if !paragraph_overflows(app, params) || crate::dialogs::alerts::dismissed(app, POINT_OVERFLOW_PREF) {
+fn ask_point_overflow(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<DialogId, String>> {
+    if !paragraph_overflows(app, id, params) || crate::dialogs::alerts::dismissed(app, POINT_OVERFLOW_PREF) {
         return None;
     }
     let (document, revision) = app.session.active().map(|st| (st.doc.id, st.revision))?;
@@ -1105,7 +1102,7 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         // The toggle's paragraph branch converts to point text too, so it asks the same overflow question first; on
         // point text `ask_point_overflow` has nothing to ask.
         "type.convertToPointText" | "type.togglePointParagraph" => Some((|| {
-            if let Some(asked) = ask_point_overflow(app, params) {
+            if let Some(asked) = ask_point_overflow(app, id, params) {
                 return asked.map(dialog_reply);
             }
             app.run(id, params.clone())
