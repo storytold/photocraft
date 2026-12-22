@@ -214,10 +214,16 @@ fn not_indexed(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-/// Group Layers (⌘G) needs a layer and refuses an Indexed Color document (#20028).
+/// Group Layers (⌘G) needs a selected layer other than the Background (#27147) and refuses an Indexed Color
+/// document (#20028). The Background among other layers was not measured and keeps today's behaviour.
 pub(crate) fn can_group_layers(s: &Session) -> std::result::Result<(), String> {
     super::has_layer(s)?;
-    not_indexed(s)
+    not_indexed(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if d.selected_layers().iter().all(|id| d.doc.is_background(*id)) {
+        return Err("the Background layer can't go into a group".into());
+    }
+    Ok(())
 }
 
 /// Group from Layers is greyed while the Background or an artboard is among the selected layers,
