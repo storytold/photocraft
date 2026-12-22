@@ -318,8 +318,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect,
         // A still corner click opens the unchanged box on release (#25468). Use the grip the box hit, even on small
         // frames. Other grips and views were not measured and stay drag-only, and so do floating pixels: a session
         // drops them into the layer first, a history step Escape would leave behind.
-        // A press that wobbled within the click distance has already run `begin_controls` on its `Begin`; its release
-        // reports a click too, along with the edit's end, so only a pass without edit events is a still click.
+        // Any movement begins an edit, and its release then carries the edit's end: only a pass without edit events is a
+        // still click.
         let still = out.edit.events.is_empty() && matches!(out.clicked, Some((BoxPart::Corner(_), _)));
         let floating = app.session.active().is_some_and(|st| photocraft_engine::float_cmds::floating(st).is_some());
         if still && !floating && measured_view(&space.view, ui.ctx().pixels_per_point()) {

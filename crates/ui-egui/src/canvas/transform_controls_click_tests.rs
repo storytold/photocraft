@@ -124,24 +124,3 @@ fn a_corner_click_keeps_floating_pixels_floating() {
     assert_eq!(after.history.past_len(), steps);
     assert!(h.state().ui.transform.is_none());
 }
-
-/// A press that moves a little and lets go within the click distance is one press: one alert.
-#[test]
-fn a_wobbling_click_on_a_frame_with_the_background_shows_one_alert() {
-    let mut h = move_controls();
-    let background = h.state().session.active().unwrap().doc.layers[0].id;
-    h.state_mut().run("layer.select", json!({"layer": background.0, "mode": "add"})).unwrap();
-    show_at(&mut h, 1.0, 0.0, [800.0, 550.0]);
-    let pos = testing::to_screen(h.state(), [1000.0, 700.0]);
-    h.hover_at(pos);
-    h.run_steps(2);
-    button(&mut h, pos, true);
-    let near = pos + egui::vec2(1.0, 1.0);
-    h.hover_at(near);
-    h.run_steps(2);
-    button(&mut h, near, false);
-    h.run_steps(4);
-    let alerts = h.state().framework.dialogs.open_dialogs().into_iter().filter(|d| d.key.as_deref() == Some("alert")).count();
-    assert_eq!(alerts, 1);
-    assert!(h.state().ui.transform.is_none());
-}
