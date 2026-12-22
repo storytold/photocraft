@@ -78,6 +78,12 @@ fn run_set_options(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamR
     match app.run("actions.renameSet", json!({"set": set, "name": result.fields.text("name").unwrap_or_default()})) {
         Ok(renamed) => {
             if let Some(name) = renamed["set"].as_str() {
+                // A closed folder stays closed under its new name.
+                for closed in &mut app.ui.actions.panel.settings.collapsed_sets {
+                    if *closed == set {
+                        *closed = name.to_owned();
+                    }
+                }
                 app.ui.actions.panel.selected = Some(ActionSelection::Set(name.to_owned()));
             }
         }
@@ -97,7 +103,7 @@ pub(super) fn ask_delete_sets(app: &mut PhotocraftApp, sets: Vec<String>) -> Res
         return Ok(Value::Null);
     }
     let message = match sets.as_slice() {
-        [one] => crate::i18n::fmt(tl!("Delete the set \u{201c}{set}\u{201d}?"), &[("set", one)]),
+        [one] => crate::i18n::fmt(tl!("Delete the set “{set}”?"), &[("set", one)]),
         _ => tl!("Delete the selected sets?").to_string(),
     };
     let prompt = StandardPrompt::custom(message).button(PromptChoice::Proceed, tl!("OK")).button(PromptChoice::Cancel, tl!("Cancel"));
@@ -112,8 +118,23 @@ pub(super) fn ask_delete_sets(app: &mut PhotocraftApp, sets: Vec<String>) -> Res
 pub(crate) fn answer_delete_sets(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(DeleteSetsTag { sets }) = answer.take_tag::<DeleteSetsTag>() else { return false };
     if answer.choice == PromptChoice::Proceed {
+        let mut before = app.session.actions().list.clone();
         match app.run("actions.deleteSet", json!({"sets": sets})) {
-            Ok(_) => app.ui.actions.panel.selected = None,
+            Ok(_) => {
+                let panel = &mut app.ui.actions.panel;
+                panel.selected = None;
+                panel.settings.collapsed_sets.retain(|closed| !sets.contains(closed));
+                // Expansion is keyed by name and count among namesakes: each deleted action goes from the keys as
+                // one Delete does, from the last back so the earlier rows keep their places.
+                for index in (0..before.actions().len()).rev() {
+                    if before.set_of(index).is_some_and(|set| sets.iter().any(|s| s == set)) {
+                        panel.remove_expanded(&before, index);
+                        if before.delete_action(index).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
             Err(error) => report(app, error),
         }
     }
