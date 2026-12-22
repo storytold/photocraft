@@ -176,10 +176,14 @@ fn a_colour_picked_over_a_preset_chooses_custom_and_keeps_the_other_shown_colour
         h.run_steps(3);
         let ctx = h.ctx.clone();
 
+        let before = crate::prefs_ui::transparency_grid_preview(h.state()).expect("Preferences is open");
         let picker = pick(&mut h, label, "#2a5d3c");
         crate::dialogs::cancel(h.state_mut(), &ctx, picker).unwrap();
         h.run_steps(4);
         check_sample(&h, red, Some(8.0));
+        // The stored custom pair and Grid Colors are untouched, not only what the sample shows.
+        assert_eq!(before.grid_colors, CheckerColors::Red);
+        assert_eq!(crate::prefs_ui::transparency_grid_preview(h.state()), Some(before));
 
         let picker = pick(&mut h, label, "#2a5d3c");
         crate::dialogs::confirm(h.state_mut(), &ctx, picker).unwrap();
