@@ -314,6 +314,25 @@ fn a_letter_tools_have_only_as_a_further_key_picks_within_them() {
     }
 }
 
+/// Q is a further key only of the lassos: a held Q switches for the hold and springs back on release (#21295).
+#[test]
+fn a_held_letter_tools_have_only_as_a_further_key_springs_back() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("prefs.set", json!({"path": "shortcuts.select.editInQuickMaskMode", "value": ""})).unwrap();
+    assign_further(&mut app, "Q", Tool::Lasso);
+    assign_further(&mut app, "Q", Tool::PolygonLasso);
+    let mut h = app_harness(app);
+    h.state_mut().ui.tool = Tool::Brush;
+    let q = |pressed| egui::Event::Key { key: Key::Q, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    h.event(q(true));
+    h.run_steps(30);
+    assert_eq!(h.state().ui.tool, Tool::Lasso);
+    h.event(q(false));
+    h.run_steps(4);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    assert_eq!(h.state().ui.spring, None);
+}
+
 /// Brush keeps B with its group and has Q for itself: Q selects Brush also when B's last tool is another (#21295).
 #[test]
 fn a_further_key_of_the_groups_first_tool_selects_it() {

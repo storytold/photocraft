@@ -1089,9 +1089,9 @@ pub(crate) fn tap_tool_letter(app: &mut PhotocraftApp, letter: char, shift: bool
 /// group's current tool (Shift+letter is [`next_in_group_id`]'s row); with it off the plain letter cycles a group
 /// whose tools share the letter.
 fn tool_step(app: &PhotocraftApp, fired: &Fired) -> PickStep {
-    // A further letter's command is one command for its whole group, so it cycles without `Fired::cycle`.
-    let cycles = fired.cycle || crate::tool_shortcuts::pick_letter(&fired.command.id).is_some();
-    if cycles && !app.session.prefs().tools.use_shift_key_for_tool_switch { PickStep::Next } else { PickStep::Last }
+    // Not `Fired::cycle`: it is unset for a further letter's command, which stands for its whole group, and for a
+    // letter that a command other than a tool has too.
+    if fired.source == FireSource::Key && !app.session.prefs().tools.use_shift_key_for_tool_switch { PickStep::Next } else { PickStep::Last }
 }
 
 /// A pending Perspective Crop quad takes Undo's key and the tool letters (plain or with their Shift step) and runs

@@ -100,10 +100,14 @@ pub(crate) fn pick_letter(id: &str) -> Option<char> {
     single_letter(id.strip_prefix("tools.pickLetter.")?)
 }
 
-/// The runtime's rows of the [`pick_letter_id`] commands, with no default key. The Keyboard Shortcuts dialog does not
-/// list them: it shows the letters on the tools that have them.
+/// The runtime's rows of the [`pick_letter_id`] commands, with no default key. They are tools to the runtime, so the
+/// letter's release fires too and a held letter springs back. The Keyboard Shortcuts dialog does not list them: it
+/// shows the letters on the tools that have them.
 pub(crate) fn pick_letter_defs() -> impl Iterator<Item = CommandDef> {
-    ('A'..='Z').map(|letter| CommandDef::new(CommandRef::new(pick_letter_id(letter)), format!("Select Tool ({letter})"), Scope::app()))
+    ('A'..='Z').map(|letter| {
+        CommandDef::new(CommandRef::new(pick_letter_id(letter)), format!("Select Tool ({letter})"), Scope::app())
+            .with_kind(CommandKind::Tool { group: Some("tools".into()) })
+    })
 }
 
 /// The first tool, in toolbar order, that `letter` picks ([`picks`]): the one its Shift+letter row names.
