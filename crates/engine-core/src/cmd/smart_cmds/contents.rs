@@ -609,7 +609,8 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
     let child = st.doc.clone();
     let Some(link) = s.smart_links.iter().find(|l| l.child == child.id).copied() else { return Ok(None) };
     let parent = s.docs.iter().position(|d| d.doc.id == link.parent).ok_or_else(|| other("the smart object's document was closed"))?;
-    let link_base = st.link_base.clone();
+    // The contents' own file once they were saved as one, else the file they came from.
+    let link_base = st.link_path().map(str::to_owned);
     let bytes = Arc::new(encode_source(&child)?);
     let prev = s.active;
     s.active = Some(parent);

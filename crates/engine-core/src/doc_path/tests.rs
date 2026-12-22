@@ -536,6 +536,9 @@ fn edit_contents_notes_a_link_that_changed_since() {
     png(&d.join("red.png"), |_| [255, 0, 0]);
     let (mut inner, id) = document(&d, &d.join("red.png"));
     relink(&mut inner, id, "red.png");
+    // Records the file's stamp under its relative path.
+    update(&mut inner).unwrap();
+    assert!(inner.active().unwrap().doc.metadata.linked_stamps.contains_key("red.png"));
     let inner_file = d.join("inner.pcraft");
     inner.execute("file.saveACopy", json!({"path": inner_file.to_string_lossy()})).unwrap();
 
@@ -546,4 +549,24 @@ fn edit_contents_notes_a_link_that_changed_since() {
     s.execute("layer.smartObjects.editContents", json!({})).unwrap();
     let child = s.active().unwrap().doc.id.0;
     assert!(s.link_out_of_date.iter().any(|(doc, path)| *doc == child && path == "red.png"), "{:?}", s.link_out_of_date);
+}
+
+/// Contents saved as a file of their own resolve their relative links next to it, also once they are saved back into
+/// the smart object and opened again.
+#[test]
+fn contents_saved_as_a_file_keep_its_folder_after_save_contents() {
+    let d = dir("embedded-origin-save-as");
+    png(&d.join("red.png"), |_| [255, 0, 0]);
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    s.execute("file.placeEmbedded", json!({"path": d.join("red.png").to_string_lossy(), "smartObject": true})).unwrap();
+    s.execute("layer.smartObjects.editContents", json!({})).unwrap();
+    let saved = dir("embedded-origin-save-as-elsewhere").join("contents.pcraft").to_string_lossy().into_owned();
+    s.saved_to(saved.clone());
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    s.execute("file.close", json!({"save": "discard"})).unwrap();
+    s.execute("layer.smartObjects.editContents", json!({})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(st.link_base.as_deref(), Some(saved.as_str()));
+    assert!(st.path.is_none(), "the contents still ask where to save");
 }
