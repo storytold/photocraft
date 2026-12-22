@@ -430,3 +430,54 @@ fn a_command_waits_while_the_live_shape_question_is_open() {
     assert_eq!(sorted(anchors(&shape(&app, layer).0, 0)), vec![[550.0, 50.0], [570.0, 220.0], [750.0, 200.0], [770.0, 70.0]], "the box's transform");
     app.run("layer.new.layer", json!({})).expect("New Layer runs once the question is answered");
 }
+
+/// Save with the box open on a live shape: the commit asks the question, so Save stops instead of
+/// writing the file without the transform, and an automation save waits too. Yes then applies it.
+#[test]
+fn save_waits_for_the_live_shape_question_of_the_box_commit() {
+    let (mut app, layer) = shape_app();
+    select_two_shape_corners(&mut app, layer);
+    let before = steps(&app);
+    open_box(&mut app);
+    nudge_box(&mut app);
+    let refused = Some(Err("Answer the open question first.".to_owned()));
+    assert_eq!(crate::transform_tool::before_save(&mut app, "file.save", &json!({})), refused, "Save stops");
+    let id = question(&app).expect("the live-shape question");
+    assert_eq!(crate::transform_tool::commit_for_save(&mut app, true), Err("Answer the open question first.".to_owned()), "so does an automation save");
+    answer(&mut app, id, true);
+    assert_eq!((steps(&app), last_step(&app).as_deref()), (before + 1, Some("Transform Points")), "{}", app.ui.status);
+    assert!(crate::transform_tool::before_save(&mut app, "file.save", &json!({})).is_none(), "Save goes ahead after the answer");
+}
+
+/// Layer Style applies the open box first: when that asks the question, the dialog doesn't open over it.
+#[test]
+fn layer_style_waits_for_the_live_shape_question_of_the_box_commit() {
+    let (mut app, layer) = shape_app();
+    select_two_shape_corners(&mut app, layer);
+    open_box(&mut app);
+    nudge_box(&mut app);
+    assert!(crate::dialogs::layer_style::open(&mut app, None).is_none(), "Layer Style waits");
+    assert!(question(&app).is_some(), "the live-shape question is open");
+}
+
+/// Edit › Menus names the submenu Edit > Transform: hidden or coloured there, it stays so while it
+/// reads Transform Points.
+#[test]
+fn transform_points_keeps_the_transform_submenus_customization() {
+    let mut app = saved_path_app();
+    select_across_subpaths(&mut app);
+    app.session.edit_prefs(|p| {
+        p.interface.show_menu_colors = true;
+        p.menus.colors.insert("Edit > Transform".into(), "red".into());
+    });
+    let bar = crate::menus::fresh_bar(&app);
+    let edit = bar.menus.iter().find(|m| m.english.as_deref().unwrap_or(&m.title) == "Edit").expect("the Edit menu");
+    let tint = edit.children.iter().find_map(|node| match node {
+        craft::menu::Node::Submenu { label, english, tint, .. } if english.as_deref().unwrap_or(label) == "Transform Points" => Some(*tint),
+        _ => None,
+    });
+    assert!(tint.expect("the Transform Points submenu").is_some(), "the submenu keeps its colour");
+
+    app.session.edit_prefs(|p| p.menus.hidden = vec!["Edit > Transform".into()]);
+    assert!(!crate::menus::menu_rows(&app).iter().any(|row| row.command.id == "edit.transform.rotate180"), "the hidden submenu stays hidden");
+}

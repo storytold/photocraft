@@ -492,8 +492,15 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
     let background = app.session.active().is_none_or(|st| st.doc.background().is_some());
     let other = if background { "layer.new.backgroundFromLayer" } else { "layer.new.layerFromBackground" };
     rows.retain(|r| r.command.id != other);
+    // Each menu that lost an item ends with Show All Menu Items, but the one shown whole (#14333).
+    let show_all = |path: &[String]| {
+        let at: Vec<&str> = path.iter().map(String::as_str).collect();
+        Row::new(&at, format!("{SHOW_ALL_ITEM}{}", path.join(SHOW_ALL_PATH_SEP)).as_str(), "Show All Menu Items")
+    };
+    menu_customization(app).apply_showing(&mut rows, app.menu_show_all.full.as_deref(), show_all);
     // With Direct Selection's anchors selected, ⌘T transforms only them: Edit › Free Transform reads
     // Free Transform Points and the Transform submenu Transform Points, as in the reference (#16902).
+    // After Edit › Menus is applied, which names the submenu by its catalogue title.
     if crate::vector_ui::free_transform_points(app) {
         for row in &mut rows {
             if row.command.id == "edit.freeTransform" {
@@ -504,12 +511,6 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
             }
         }
     }
-    // Each menu that lost an item ends with Show All Menu Items, but the one shown whole (#14333).
-    let show_all = |path: &[String]| {
-        let at: Vec<&str> = path.iter().map(String::as_str).collect();
-        Row::new(&at, format!("{SHOW_ALL_ITEM}{}", path.join(SHOW_ALL_PATH_SEP)).as_str(), "Show All Menu Items")
-    };
-    menu_customization(app).apply_showing(&mut rows, app.menu_show_all.full.as_deref(), show_all);
     rows
 }
 
@@ -704,7 +705,14 @@ fn build(app: &PhotocraftApp) -> Built {
     }
     let mut bar = from_items(&TOP_MENUS, &rows);
     // A coloured submenu's own row, while the titles are still the English ones its id names.
-    menu_customization(app).tint_submenus(&mut bar);
+    let mut customization = menu_customization(app);
+    // The Transform submenu's colour goes with it while it reads Transform Points (#16902).
+    if crate::vector_ui::free_transform_points(app)
+        && let Some(color) = customization.submenu_colors.remove(&["Edit", "Transform"].map(String::from)[..])
+    {
+        customization.submenu_colors.insert(["Edit", TRANSFORM_POINTS].map(String::from).to_vec(), color);
+    }
+    customization.tint_submenus(&mut bar);
     set_scale_submenu_availability(&mut bar);
     opentype_submenu_availability(&mut bar);
     // The native menu needs the submenu itself disabled, even when every child is disabled.

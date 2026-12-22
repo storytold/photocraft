@@ -618,6 +618,9 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
         if app.ui.transform.is_some() && crate::transform_tool::committing(app).is_none() {
             return None; // refused: the box stays open, with the reason in the status bar
         }
+        if super::live_shape_prompt::open_question(app).is_some() {
+            return None; // the commit asked the live-shape question, which is answered first (#16902)
+        }
     }
     let idx = app.session.active_index()?;
     let st = app.session.active()?;

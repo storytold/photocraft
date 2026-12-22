@@ -191,9 +191,9 @@ pub fn commit(app: &mut PhotocraftApp) {
 
 /// Edit › Transform Points › Rotate or Flip with no box open (#16902): while ⌘T would transform
 /// Direct Selection's selected anchors, the preset turns only them, about the centre of the frame
-/// the box would open over, as opening the box, choosing the preset and committing would. A live
-/// shape asks the live-shape question first. `None` when the menu reads Transform (no eligible
-/// anchors): the preset then runs on the layer as before.
+/// the box would open over. A straight component's frame isn't widened to the box's one pixel, so its
+/// anchors stay on the line (#20496). A live shape asks the live-shape question first. `None` when
+/// the menu reads Transform (no eligible anchors): the preset then runs on the layer as before.
 pub(crate) fn points_preset(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json::Value, String>> {
     preset_for_command(id)?;
     if app.ui.transform.is_some() || !crate::vector_ui::free_transform_points(app) {
@@ -400,6 +400,11 @@ pub(crate) fn unsaved_transform(app: &PhotocraftApp) -> Option<DocId> {
 /// An interactive Save commits the visible box before reading pixels. An automation
 /// caller can commit explicitly before saving; its authorization covers one command.
 pub(crate) fn commit_for_save(app: &mut PhotocraftApp, from_control: bool) -> Result<Option<JobId>, String> {
+    // The live-shape question holds a transform the file would miss (#16902): Save waits for the answer.
+    let unanswered = |app: &PhotocraftApp| crate::dialogs::live_shape_prompt::open_question(app).map(|_| tl!("Answer the open question first.").to_owned());
+    if let Some(why) = unanswered(app) {
+        return Err(why);
+    }
     if transform_document(app).is_none_or(|doc| app.active_doc_id().ok() != Some(doc)) {
         return Ok(None);
     }
@@ -416,7 +421,8 @@ pub(crate) fn commit_for_save(app: &mut PhotocraftApp, from_control: bool) -> Re
     if app.ui.transform.is_some() {
         return Err(if app.ui.status.is_empty() { tl!("The transform couldn't be applied.").into() } else { app.ui.status.clone() });
     }
-    Ok(None)
+    // The commit asked the question instead of transforming.
+    unanswered(app).map_or(Ok(None), Err)
 }
 
 pub(crate) fn before_save(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) -> Option<Result<serde_json::Value, String>> {
