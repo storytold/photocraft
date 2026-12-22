@@ -635,8 +635,9 @@ pub struct PathWalker {
     /// Hold back a distance step that falls on the last point so far until the path runs past it
     /// (see [`DabGenerator::for_color_replacement`]).
     open_end: bool,
-    /// The step [`PathWalker::open_end`] holds back, with the direction of travel it was due with.
-    held: Option<(StrokePoint, f32)>,
+    /// The step [`PathWalker::open_end`] holds back, with the direction of travel and the path length
+    /// ([`StepInput::path`]) it was due with.
+    held: Option<(StrokePoint, f32, f64)>,
 }
 
 /// How close to the path's end, in pixels, a step counts as on it ([`PathWalker::open_end`]): the
@@ -819,7 +820,7 @@ impl PathWalker {
             }
             self.emit_first(f, out);
         }
-        if self.held.is_some_and(|(at, _)| (p.x - at.x).hypot(p.y - at.y) > OPEN_END_SLACK) {
+        if self.held.is_some_and(|(at, ..)| (p.x - at.x).hypot(p.y - at.y) > OPEN_END_SLACK) {
             self.release_held(out);
         }
         if len > 1e-9 {
@@ -835,7 +836,7 @@ impl PathWalker {
                             // A pointer trembling around the held step can travel a whole spacing.
                             self.release_held(out);
                             if self.open_end && self.next_at > len - OPEN_END_SLACK {
-                                self.held = Some((q, self.dir));
+                                self.held = Some((q, self.dir, self.walked + self.next_at));
                                 self.next_at += step_len(&q, self.step).max(self.min_distance_step);
                                 break;
                             }
@@ -898,11 +899,11 @@ impl PathWalker {
         self.last = Some(p);
     }
 
-    /// Lays the step [`PathWalker::open_end`] held back, where and in the direction it was due.
+    /// Lays the step [`PathWalker::open_end`] held back, where, in the direction and at the path length it was due.
     fn release_held(&mut self, out: &mut impl FnMut(StepInput)) {
-        if let Some((at, dir)) = self.held.take() {
+        if let Some((at, dir, path)) = self.held.take() {
             let travel = std::mem::replace(&mut self.dir, dir);
-            self.emit(at, out);
+            self.emit_along(at, path - self.walked, false, out);
             self.dir = travel;
         }
     }
@@ -1525,7 +1526,8 @@ struct BackgroundEraserSpacing {
 }
 
 impl BackgroundEraserSpacing {
-    fn stamp(&mut self, walker: &mut PathWalker, builder: &mut DabBuilder, point: StrokePoint, dabs: &mut Vec<Dab>) -> bool {
+    /// Stamps `point`, `path` px along the stroke, unless it is too close to the last stamp.
+    fn stamp(&mut self, walker: &mut PathWalker, builder: &mut DabBuilder, point: StrokePoint, path: f64, dabs: &mut Vec<Dab>) -> bool {
         let at = Point::new(point.x, point.y);
         if self.last.as_ref().is_some_and(|last| !last.reaches_half_tip(at)) {
             return false;
@@ -1537,7 +1539,7 @@ impl BackgroundEraserSpacing {
                 direction: walker.dir,
                 initial_direction: walker.initial_dir.unwrap_or(walker.dir),
                 step: self.nominal_step,
-                path: walker.walked,
+                path,
                 timed: false,
             },
             dabs,
@@ -1586,6 +1588,8 @@ impl BackgroundEraserSpacing {
             walker.note_direction(dx, dy);
         }
         self.finish(walker, builder, dabs);
+        let walked = walker.walked;
+        walker.advance(&from, &point);
         if !len.is_finite() || len <= 1e-9 || walker.step >= MAX_STEPS_PER_STROKE {
             return;
         }
@@ -1604,7 +1608,7 @@ impl BackgroundEraserSpacing {
             }
             let candidate = lerp_pt(&from, &point, (walker.next_at / len).min(1.0));
             let pitch = Self::pitch(brush, &candidate, self.nominal_step);
-            let accepted = self.stamp(walker, builder, candidate, dabs);
+            let accepted = self.stamp(walker, builder, candidate, walked + walker.next_at.min(len), dabs);
             let advance = if !accepted && constant {
                 // Beyond this segment the pointer direction and pitch can both change.
                 let after_end = (((end - walker.next_at) / pitch).floor() as u64).saturating_add(1);
@@ -1629,7 +1633,7 @@ impl BackgroundEraserSpacing {
 
     fn finish(&mut self, walker: &mut PathWalker, builder: &mut DabBuilder, dabs: &mut Vec<Dab>) {
         if let Some(first) = walker.pending_first.take() {
-            self.stamp(walker, builder, first, dabs);
+            self.stamp(walker, builder, first, walker.walked, dabs);
             self.nominal_step = 1;
         }
     }
