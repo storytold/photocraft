@@ -188,7 +188,43 @@ fn shown_through_mask(layer: &Layer, bounds: Rect) -> Rect {
 /// the same box. `None` (the content's frame) for what was not measured: several lines, vertical,
 /// warped, rotated or skewed type, and a layer with a frame.
 fn point_type_frame(doc: &Document, layer: &Layer) -> Option<Rect> {
-    let [x0, y0, x1, y1] = point_type_box(doc, layer)?;
+    rounded_point_box(point_type_box(doc, layer)?)
+}
+
+/// What Move can reuse across repaints. Only a measured text box is independent
+/// of the layer's current rendered pixels.
+#[derive(Clone, Copy)]
+pub enum PointTypeFrame {
+    Measured(Rect),
+    Ink,
+}
+
+/// Defer while the font scan or a render owns the engine. For unsupported
+/// layouts remember to read the ink bounds, even when the ink is still empty.
+pub fn try_point_type_frame(doc: &Document, layer: &Layer, glyph_protection: bool) -> Option<PointTypeFrame> {
+    let Some(t) = plain_point_type(layer) else { return Some(PointTypeFrame::Ink) };
+    let mut engine = match photocraft_text::try_shared()?.try_lock() {
+        Ok(engine) => engine,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return None,
+    };
+    let layout = point_layout_for_policy(&mut engine, t, doc.resolution_dpi, glyph_protection)?;
+    drop(engine);
+    Some(measured_point_box(t, layout).and_then(rounded_point_box).map_or(PointTypeFrame::Ink, PointTypeFrame::Measured))
+}
+
+// At startup the font scan can finish before the preference worker runs.
+// Check under the layout lock so the measurement matches the caller's cache key.
+fn point_layout_for_policy(
+    engine: &mut photocraft_text::TextEngine,
+    text: &photocraft_doc::TextLayer,
+    dpi: f32,
+    glyph_protection: bool,
+) -> Option<photocraft_text::TextLayout> {
+    (engine.fonts.missing_glyph_protection() == glyph_protection).then(|| engine.layout(text, dpi))
+}
+
+fn rounded_point_box([x0, y0, x1, y1]: [f64; 4]) -> Option<Rect> {
     let r = [x0.floor(), y0.floor(), x1.ceil(), y1.ceil()];
     if !r.iter().all(|v| v.is_finite() && v.abs() < f64::from(i32::MAX / 2)) {
         return None;
@@ -199,8 +235,14 @@ fn point_type_frame(doc: &Document, layer: &Layer) -> Option<Rect> {
 
 /// [`point_type_frame`] before it is rounded out to whole pixels: `[x0, y0, x1, y1]`.
 fn point_type_box(doc: &Document, layer: &Layer) -> Option<[f64; 4]> {
+    let t = plain_point_type(layer)?;
+    let layout = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).layout(t, doc.resolution_dpi);
+    measured_point_box(t, layout)
+}
+
+fn plain_point_type(layer: &Layer) -> Option<&photocraft_doc::TextLayer> {
     let LayerContent::Text(t) = &layer.content else { return None };
-    let [a, b, c, d, e, f] = t.transform.m;
+    let [a, b, c, d, _, _] = t.transform.m;
     let upright = b == 0.0 && c == 0.0 && a != 0.0 && d != 0.0;
     let quarter_turn = a == 0.0 && d == 0.0 && b != 0.0 && c != 0.0;
     let plain = matches!(t.shape, photocraft_doc::text::TextShape::Point)
@@ -208,10 +250,11 @@ fn point_type_box(doc: &Document, layer: &Layer) -> Option<[f64; 4]> {
         && t.warp.is_none()
         && layer.frame.is_none()
         && (upright || quarter_turn);
-    if !plain || t.text.is_empty() {
-        return None;
-    }
-    let layout = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).layout(t, doc.resolution_dpi);
+    (plain && !t.text.is_empty()).then_some(t)
+}
+
+fn measured_point_box(t: &photocraft_doc::TextLayer, layout: photocraft_text::TextLayout) -> Option<[f64; 4]> {
+    let [a, b, c, d, e, f] = t.transform.m;
     if layout.vertical || layout.lines.len() != 1 {
         return None;
     }
