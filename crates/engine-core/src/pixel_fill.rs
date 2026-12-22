@@ -699,6 +699,10 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
         }
         _ => None,
     };
+    // Lab pixels mix on L, a and b in Normal mode, as the layers do (#27909).
+    let lab_mix = fmt.mode == ColorMode::Lab && mode == BlendMode::Normal;
+    let mut lab = [0.0f32; 8];
+    let lab_flat = lab_mix && encode_color(fmt, source, &mut lab).is_some();
     for y in tr.y0..tr.y1 {
         let row = (y - origin.y0) as usize * TILE_SIZE as usize;
         for x in tr.x0..tr.x1 {
@@ -746,6 +750,28 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
                 photocraft_raster::encode_pixel(fmt, &enc[..n.min(8)], pb);
                 continue;
             }
+            if lab_mix {
+                let source_alpha = if lab_flat {
+                    1.0
+                } else {
+                    let c = source.at(x, y);
+                    from_rgba_into(fmt, c, &mut lab);
+                    c[3]
+                };
+                let alpha = if fmt.alpha { px[3] } else { 1.0 };
+                let (weight, out_alpha) = normal_mix(alpha, source_alpha, k, keep_alpha || !fmt.alpha, restore);
+                // A result with no alpha has no colour to mix: the path below clears it.
+                if out_alpha > 0.0 {
+                    for (d, s) in px.iter_mut().zip(lab).take(3) {
+                        *d = *d * (1.0 - weight) + s * weight;
+                    }
+                    if fmt.alpha {
+                        px[3] = out_alpha;
+                    }
+                    photocraft_raster::encode_pixel(fmt, &px[..n.min(8)], pb);
+                    continue;
+                }
+            }
             let d = to_rgba(fmt, &px[..n.min(8)]);
             let mut c = source.at(x, y);
             if mode == BlendMode::Dissolve {
@@ -781,6 +807,22 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
             photocraft_raster::encode_pixel(fmt, enc.get(..m.min(n)).unwrap_or(&[]), pb);
         }
     }
+}
+
+/// The source's share of a Normal mix's colour, and the mix's alpha: a source of `source_alpha` at coverage `k` over
+/// a pixel of `alpha`. `keep` leaves the alpha (source atop) and `restore` moves the pixel towards the source,
+/// transparency included ([`lerp`]).
+fn normal_mix(alpha: f32, source_alpha: f32, k: f32, keep: bool, restore: bool) -> (f32, f32) {
+    let painted = source_alpha * k;
+    let mixed = if restore { alpha * (1.0 - k) + painted } else { painted + alpha * (1.0 - painted) };
+    let weight = if keep && !restore {
+        painted
+    } else if mixed > 0.0 {
+        painted / mixed
+    } else {
+        0.0
+    };
+    (weight, if keep { alpha } else { mixed })
 }
 
 /// `v` (0..1) on the 8-bit grid with an exact half rounded down (within float noise: the blend's
