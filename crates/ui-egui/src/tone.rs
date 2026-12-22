@@ -502,6 +502,9 @@ fn could_cross_sample_step(px: &[f32; 4], coverage: f32, mode: BlendMode, quantu
     px[..3].iter().any(|&value| {
         let base = value * (1.0 - coverage);
         let (low, high) = match mode {
+            // Photoshop pins near-black Dodge to zero and near-white Burn to one.
+            BlendMode::ColorDodge if value <= photocraft_compose::psblend::EDGE => (base, value),
+            BlendMode::ColorBurn if value >= 1.0 - photocraft_compose::psblend::EDGE => (value, base + coverage),
             BlendMode::Darken | BlendMode::Multiply | BlendMode::ColorBurn | BlendMode::PaintNetColorBurn | BlendMode::LinearBurn | BlendMode::Subtract => {
                 (base, value)
             }
@@ -1668,6 +1671,32 @@ mod tests {
         let hist = compute_histograms(doc, HistSource::BelowLayer(id), ToneSpace::Rgb, HistScope::WholeInput);
         assert_eq!(hist[0][64], 32 * 64, "count the input, not the blended result");
         assert_eq!(hist.pixel_count, 32 * 64);
+    }
+
+    #[test]
+    fn faint_dodge_and_burn_masks_follow_the_compositors_pinned_edges() {
+        let half_step = 0.5 / 32768.0;
+        for (mode, opacity, rendered, count) in [(BlendMode::ColorDodge, 1.0 - half_step, 0.0, 32 * 64), (BlendMode::ColorBurn, half_step, 1.0, 0)] {
+            let mut s = split_doc(64, 64, 32, Some(16));
+            s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+            let id = s.active().unwrap().active_layer.unwrap();
+            s.edit("fractional-backdrop", |doc, _| {
+                let paint = doc.layers.iter_mut().rev().find(|l| l.id != id).unwrap();
+                paint.opacity = opacity;
+                let mut mask = photocraft_doc::LayerMask::hide_all();
+                mask.density = 0.99999;
+                let adjustment = doc.layer_mut(id).unwrap();
+                adjustment.blend = mode;
+                adjustment.mask = Some(mask);
+                Ok(())
+            })
+            .unwrap();
+            let doc = &s.active().unwrap().doc;
+            let output = photocraft_compose::render(doc, doc.bounds());
+            assert_eq!(output.px[0][0], rendered, "{mode:?}");
+            let hist = compute_histograms(doc, HistSource::BelowLayer(id), ToneSpace::Rgb, HistScope::WholeInput);
+            assert_eq!(hist.pixel_count, count, "{mode:?}");
+        }
     }
 
     #[test]
