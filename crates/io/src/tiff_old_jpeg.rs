@@ -401,9 +401,10 @@ impl<'a> Page<'a> {
     }
 
     /// Whether the first strip or tile's own headers `h` are those of one strip or tile, not of an
-    /// image the strips cut up.
+    /// image the strips cut up. A single one has to cover the image.
     fn fits_chunks(&self, h: &Headers) -> bool {
-        self.matches(h) && (self.chunks.len() == 1 || self.chunks.iter().all(|c| c.starts_with(&[0xFF, 0xD8])))
+        let covers = || h.size().is_some_and(|[w, rows]| w >= self.size[0] && rows >= self.size[1]);
+        self.matches(h) && if self.chunks.len() == 1 { covers() } else { self.chunks.iter().all(|c| c.starts_with(&[0xFF, 0xD8])) }
     }
 
     /// Whether the stream `s` with headers `h` holds the whole image: its size, and entropy-coded
