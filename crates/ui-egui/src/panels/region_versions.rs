@@ -256,7 +256,9 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 // even if the pointer and document revision have not changed (#25469).
                 app.ui.tool == Tool::Move && app.ui.transform.is_some(),
             );
-            version(app, (pointer, sample, crop, gradient, app.ui.analysis.hide_color_samplers, hints))
+            // A drag that carries a colour sampler moves its row without a document edit.
+            let samplers: Vec<_> = crate::analysis::canvas::live_samplers(app).iter().flatten().map(|v| v.to_bits()).collect();
+            version(app, (pointer, sample, crop, gradient, (app.ui.analysis.hide_color_samplers, samplers), hints))
         }
         "cloneSource" => version(app, app.ui.presets_ui.clone_cursor.map(|(document, at)| (document, at.map(f64::to_bits)))),
         "modifierKeys" => settings(app, app.ui.shell.latched),
