@@ -379,6 +379,15 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
         Tool::Brush => {
             (brush.size, brush.hardness, brush.spacing) = BRUSH_TOOL_TIP;
             brush_pressure_defaults(&mut brush);
+            // What its sections that are off start from once they are turned on (#27447).
+            use photocraft_engine::paint::MaskMode;
+            brush.scattering.scatter.jitter = 0.3;
+            brush.texture.each_tip = true;
+            brush.texture.mode = MaskMode::Height;
+            brush.dual_brush.mode = MaskMode::ColorBurn;
+            brush.dual_brush.flip = true;
+            brush.dual_brush.size = 25.0;
+            brush.color_dynamics.per_tip = false;
         }
         Tool::MixerBrush => {
             (brush.size, brush.hardness, brush.spacing) = MIXER_BRUSH_TIP;

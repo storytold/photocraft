@@ -515,7 +515,9 @@ impl Pane<'_> {
         self.field(ui, tl!("Depth"), &mut tx.depth, dd.depth, AMOUNT, true);
         let each = tx.each_tip;
         Stack::new().enabled(each).show(ui, |ui, _| {
-            self.field(ui, tl!("Minimum Depth"), &mut tx.depth_jitter.minimum, dd.depth_jitter.minimum, AMOUNT, true);
+            // Greyed while neither the jitter nor a control varies the depth (#27447).
+            let varies = tx.depth_jitter.jitter > 0.0 || tx.depth_jitter.control != Control::Off;
+            self.field(ui, tl!("Minimum Depth"), &mut tx.depth_jitter.minimum, dd.depth_jitter.minimum, AMOUNT, varies);
             self.field(ui, tl!("Depth Jitter"), &mut tx.depth_jitter.jitter, dd.depth_jitter.jitter, AMOUNT, true);
             self.control_row(ui, "brush-depth-ctl", &mut tx.depth_jitter, false);
         });
@@ -598,7 +600,7 @@ impl Pane<'_> {
 
 /// A grayscale tile of the library pattern `p` for the brush's texture: luminance, sampled so the longer side is at
 /// most `LIBRARY_TILE_SIDE` (a pattern file can declare a padded source of any size).
-fn library_tile(p: &photocraft_doc::Pattern) -> paint::tile::GrayTile {
+pub(crate) fn library_tile(p: &photocraft_doc::Pattern) -> paint::tile::GrayTile {
     let (w, h) = (p.width.max(1), p.height.max(1));
     let format = p.surface.format();
     let step = (w.max(h) as f32 / LIBRARY_TILE_SIDE as f32).max(1.0);

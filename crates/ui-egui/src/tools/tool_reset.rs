@@ -123,6 +123,21 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
         let size = (keep_opacity || tool == Tool::BackgroundEraser).then_some(brush.pressure_size);
         let opacity = keep_opacity.then_some(brush.pressure_opacity);
         reset_session_brush(app);
+        // The Brush's texture starts with the first pattern of the library (#27447); an empty library leaves the
+        // generated one.
+        if tool == Tool::Brush
+            && let Some(first) = app.session.patterns.items.first()
+        {
+            let tile = match photocraft_engine::pattern_cmds::full(&app.session, first) {
+                Ok(pattern) => crate::brush_sections::library_tile(&pattern),
+                Err(_) => crate::brush_sections::library_tile(first),
+            };
+            let id = first.id.clone();
+            let texture = &mut app.session.tools.brush.texture;
+            texture.pattern = photocraft_engine::paint::Pattern::Tile(tile);
+            texture.pattern_id = Some(id);
+            app.session.tools.brush_changed();
+        }
         if size.is_some() || opacity.is_some() {
             let brush = &mut app.session.tools.brush;
             brush.pressure_size = size.unwrap_or(brush.pressure_size);
@@ -702,6 +717,10 @@ mod art_history_reset_keeps_pressure_tests;
 #[cfg(test)]
 #[path = "pencil_reset_keeps_pressure_tests.rs"]
 mod pencil_reset_keeps_pressure_tests;
+
+#[cfg(test)]
+#[path = "../panels/brush_settings_section_defaults_tests.rs"]
+mod brush_settings_section_defaults_tests;
 
 #[cfg(test)]
 #[path = "bg_eraser_reset_pressure_tests.rs"]

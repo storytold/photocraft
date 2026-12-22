@@ -2320,11 +2320,18 @@ fn remembered_brush(s: &Session) -> Option<Value> {
 
 /// A brush as JSON for the preferences (the last brush, each painting tool's own brush): its
 /// settings with stored tips as references, never their full bitmaps. `None` while a sampled
-/// bitmap too big to embed is in it (only before the preset store externalizes it).
+/// bitmap too big to embed is in it (only before the preset store externalizes it); the pattern of
+/// a texture that is off is left out instead.
 pub fn remembered_settings(b: &BrushSettings) -> Option<Value> {
-    let (tip, dual, pattern) = (ref_tip(&b.tip)?, ref_tip(&b.dual_brush.tip)?, ref_pattern(&b.texture.pattern)?);
+    let (tip, dual) = (ref_tip(&b.tip)?, ref_tip(&b.dual_brush.tip)?);
     let mut c = b.clone();
-    (c.tip, c.dual_brush.tip, c.texture.pattern) = (tip.into(), dual, pattern);
+    (c.tip, c.dual_brush.tip) = (tip.into(), dual);
+    match ref_pattern(&b.texture.pattern) {
+        Some(pattern) => c.texture.pattern = pattern,
+        // A texture that is off paints nothing, so its pattern does not keep the brush from being remembered (#27447).
+        None if !b.texture.enabled => (c.texture.pattern, c.texture.pattern_id) = (Pattern::default(), None),
+        None => return None,
+    }
     serde_json::to_value(&c).ok()
 }
 
