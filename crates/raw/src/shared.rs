@@ -63,12 +63,18 @@ fn polynomial(op: &craft_raw::Opcode) -> Option<MapPolynomial> {
     })
 }
 
+/// Most GainMap opcodes, and most MapPolynomial opcodes, one develop applies. Each runs over every
+/// sample its area covers, so a hostile list of thousands of full-frame ones multiplies an
+/// admissible image's cost by thousands. Real files carry one map per CFA plane (4); the rest are
+/// left out and reported.
+pub(crate) const MAX_CORRECTIONS: usize = 64;
+
 fn gain_maps(image: &craft_raw::RawImage) -> Vec<GainMap> {
-    image.opcodes.list1.iter().chain(&image.opcodes.list2).chain(&image.opcodes.list3).filter_map(gain_map).collect()
+    image.opcodes.list1.iter().chain(&image.opcodes.list2).chain(&image.opcodes.list3).filter_map(gain_map).take(MAX_CORRECTIONS).collect()
 }
 
 fn polynomials(image: &craft_raw::RawImage) -> Vec<MapPolynomial> {
-    image.opcodes.list1.iter().chain(&image.opcodes.list2).chain(&image.opcodes.list3).filter_map(polynomial).collect()
+    image.opcodes.list1.iter().chain(&image.opcodes.list2).chain(&image.opcodes.list3).filter_map(polynomial).take(MAX_CORRECTIONS).collect()
 }
 
 /// Apply the OpcodeList1 GainMap and MapPolynomial opcodes of integer data to the stored codes,
@@ -92,8 +98,13 @@ pub(crate) fn apply_opcode_list1(image: &mut craft_raw::RawImage) {
         return;
     }
     let max = f64::from(u16::MAX);
+    // Past the cap an opcode stays in the list, where development takes at most the cap again.
+    let (mut polys, mut gains) = (0, 0);
     image.opcodes.list1.retain(|op| {
-        if let Some(p) = polynomial(op) {
+        if let Some(p) = polynomial(op).filter(|_| {
+            polys += 1;
+            polys <= MAX_CORRECTIONS
+        }) {
             let map = |v: u16| (p.eval(f64::from(v) / max) * max).round() as u16;
             let (rows, cols) = (p.bottom.min(height).saturating_sub(p.top), p.right.min(width).saturating_sub(p.left));
             let span = rows.saturating_mul(cols).saturating_mul(p.plane.saturating_add(p.planes).min(cpp).saturating_sub(p.plane));
@@ -111,7 +122,9 @@ pub(crate) fn apply_opcode_list1(image: &mut craft_raw::RawImage) {
             }
             false
         } else if let Some(m) = gain_map(op).filter(|m| {
-            m.gains.iter().all(|g| g.is_finite())
+            gains += 1;
+            gains <= MAX_CORRECTIONS
+                && m.gains.iter().all(|g| g.is_finite())
                 && [m.spacing_v, m.spacing_h, m.origin_v, m.origin_h].iter().all(|v| v.is_finite())
                 && m.spacing_v > 0.0
                 && m.spacing_h > 0.0
@@ -185,7 +198,10 @@ fn warnings(image: &craft_raw::RawImage) -> Vec<String> {
     let is_warp = |op: &craft_raw::Opcode| matches!(op, craft_raw::Opcode::WarpRectilinear { .. });
     let is_applied = |op: &craft_raw::Opcode| matches!(op, craft_raw::Opcode::GainMap { .. } | craft_raw::Opcode::MapPolynomial { .. });
     let list3_warps = image.opcodes.list3.iter().filter(|op| is_warp(op)).count();
+    let all = || image.opcodes.list1.iter().chain(&image.opcodes.list2).chain(&image.opcodes.list3);
     let unapplied = list3_warps > warps(image).len()
+        || all().filter(|op| matches!(op, craft_raw::Opcode::GainMap { .. })).count() > MAX_CORRECTIONS
+        || all().filter(|op| matches!(op, craft_raw::Opcode::MapPolynomial { .. })).count() > MAX_CORRECTIONS
         || image.opcodes.list1.iter().chain(&image.opcodes.list2).any(|op| !is_applied(op))
         || image.opcodes.list3.iter().any(|op| !is_applied(op) && !is_warp(op));
     if unapplied {
@@ -391,6 +407,21 @@ mod tests {
         assert!(warnings(&image).iter().any(|w| w.contains("not applied")));
         image.opcodes.list3.clear();
         image.opcodes.list2 = vec![warp];
+        assert!(warnings(&image).iter().any(|w| w.contains("not applied")));
+    }
+
+    #[test]
+    fn gain_map_and_polynomial_counts_are_capped() {
+        let poly = craft_raw::Opcode::MapPolynomial { area: Default::default(), coefficients: vec![0.0, 1.0] };
+        let mut image = raw_image();
+        image.notices = Default::default();
+        image.opcodes.list1.clear();
+        image.opcodes.list3.clear();
+        image.opcodes.list2 = vec![poly.clone(); MAX_CORRECTIONS];
+        assert_eq!(adapt(image.clone()).polynomials.len(), MAX_CORRECTIONS);
+        assert!(warnings(&image).is_empty(), "{:?}", warnings(&image));
+        image.opcodes.list2 = vec![poly; MAX_CORRECTIONS + 1];
+        assert_eq!(adapt(image.clone()).polynomials.len(), MAX_CORRECTIONS);
         assert!(warnings(&image).iter().any(|w| w.contains("not applied")));
     }
 }
