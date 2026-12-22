@@ -20,6 +20,7 @@ pub static ICONS: &[(&str, &[u8])] = &[
     ("arrange-two-up-vertical", include_bytes!("../../../assets/icons/arrange-two-up-vertical.svg")),
     ("arrow-left-right", include_bytes!("../../../assets/icons/arrow-left-right.svg")),
     ("circle-dashed", include_bytes!("../../../assets/icons/circle-dashed.svg")),
+    ("colors-swap", include_bytes!("../../../assets/icons/colors-swap.svg")),
     ("ellipsis", include_bytes!("../../../assets/icons/ellipsis.svg")),
     ("fg-bg-colors", include_bytes!("../../../assets/icons/fg-bg-colors.svg")),
     ("file-plus", include_bytes!("../../../assets/icons/file-plus.svg")),

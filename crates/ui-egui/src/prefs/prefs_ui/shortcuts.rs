@@ -81,10 +81,15 @@ fn on_the_tool_rail(b: &craft::keymap::CommandDef) -> bool {
     is_tool(b) || b.paths.iter().any(|path| path.first().is_some_and(|top| *top == "Tools"))
 }
 
-/// A Tools row's place in the list: a tool's place in the default toolbar (#25168). The rail's other keys (colour and
-/// fill keys, a group's next tool, held tools) have none and follow the tools in catalog order.
+/// A Tools row's place in the list: a tool's place in the default toolbar (#25168), then the default and switch
+/// colours commands (#27761). The rail's other keys (fill keys, a group's next tool, held tools) have none and follow
+/// in catalog order.
 fn toolbar_rank(b: &craft::keymap::CommandDef) -> Option<usize> {
-    crate::tool_shortcuts::tool(&b.command.id).map(crate::panels::toolbar::toolbar_position).filter(|p| *p != usize::MAX)
+    match b.command.id.as_str() {
+        "tools.defaultColors" => Some(usize::MAX - 2),
+        "tools.swapColors" => Some(usize::MAX - 1),
+        id => crate::tool_shortcuts::tool(id).map(crate::panels::toolbar::toolbar_position).filter(|p| *p != usize::MAX),
+    }
 }
 
 /// The Shortcuts For category a catalog row belongs to.
@@ -2030,3 +2035,7 @@ pub(crate) fn search(app: &mut PhotocraftApp, ctx: &egui::Context, text: &str) -
 pub(crate) fn press_ok(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::testing::run_ui(ctx, Default::default(), |ui| pass(app, ui, true));
 }
+
+#[cfg(test)]
+#[path = "../../shortcuts_color_commands_category_tests.rs"]
+mod shortcuts_color_commands_category_tests;

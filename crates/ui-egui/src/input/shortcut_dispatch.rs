@@ -318,6 +318,18 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
         if def.paths.is_empty() && def.command.id == "type.togglePointParagraph" {
             def.paths.push(vec!["Type".into(), def.label.clone()]);
         }
+        // The two colour keys are in no menu; they are filed under Tools with their toolbar buttons' icons (#27761).
+        let color_icon = match def.command.id.as_str() {
+            "tools.defaultColors" => Some("fg-bg-colors"),
+            "tools.swapColors" => Some("colors-swap"),
+            _ => None,
+        };
+        if let Some(icon) = color_icon {
+            def.icon = Some(icon.into());
+            if def.paths.is_empty() {
+                def.paths.push(vec!["Tools".into(), def.label.clone()]);
+            }
+        }
         push_row(&mut rows, &mut index, def);
     }
 
