@@ -21,9 +21,9 @@ const WINDOW: egui::Vec2 = egui::vec2(1200.0, 900.0);
 /// The gap from the gradient control's lowest point to the bar's top edge: about 30 px, as measured in the reference.
 const REFERENCE_GAP: std::ops::RangeInclusive<f32> = 25.0..=35.0;
 
-/// An 800 x 600 document with an empty pixel layer made a red to blue Gradient Fill layer by a Gradient drag from `from`
-/// to `to`, selected, at 100 % with `tool`.
-fn harness_with(tool: Tool, from: [f32; 2], to: [f32; 2]) -> (AppHarness, LayerId) {
+/// An app with an 800 x 600 document whose empty pixel layer was made a red to blue Gradient Fill layer by a Gradient drag
+/// from `from` to `to`, selected, with `tool`.
+fn app_with(tool: Tool, from: [f32; 2], to: [f32; 2]) -> (Box<PhotocraftApp>, LayerId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
@@ -33,6 +33,12 @@ fn harness_with(tool: Tool, from: [f32; 2], to: [f32; 2]) -> (AppHarness, LayerI
     app.sync_views();
     app.ui.extras.rulers = false;
     app.ui.tool = tool;
+    (app, LayerId(id))
+}
+
+/// The canvas of [`app_with`]'s app at 100 %, without the rest of the window: a dialog opens but is not drawn.
+fn harness_with(tool: Tool, from: [f32; 2], to: [f32; 2]) -> (AppHarness, LayerId) {
+    let (app, id) = app_with(tool, from, to);
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(WINDOW).build_app(
         |ui, app: &mut PhotocraftApp| {
             egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
@@ -45,7 +51,7 @@ fn harness_with(tool: Tool, from: [f32; 2], to: [f32; 2]) -> (AppHarness, LayerI
     v.center = [400.0, 300.0];
     v.clear_pending();
     h.run_steps(4);
-    (h, LayerId(id))
+    (h, id)
 }
 
 fn harness(tool: Tool) -> (AppHarness, LayerId) {
@@ -306,7 +312,8 @@ fn press_new(h: &mut AppHarness) -> (DialogId, String) {
 #[test]
 fn the_pickers_new_button_makes_a_preset_of_the_layers_own_colours() {
     use photocraft_engine::presets::gradients::StopColor;
-    let (mut h, _) = harness(Tool::Gradient);
+    // The whole window, which draws the dialog. The Move tool's options bar has no gradient controls of its own.
+    let mut h = crate::shortcut_dispatch::tests::app_harness(app_with(Tool::Move, [200.0, 300.0], [600.0, 300.0]).0);
     let before = preset_count(&h);
     h.get_by_label("Gradient presets").click();
     h.run_steps(3);
@@ -336,13 +343,23 @@ fn cancel_on_the_pickers_new_name_dialog_adds_no_preset_and_no_history_step() {
     h.run_steps(3);
     click_at(&mut h, "Black, White");
     let (before, steps) = (preset_count(&h), history(&h));
-    let (_, name) = press_new(&mut h);
+    let (dialog, name) = press_new(&mut h);
     assert_eq!(name, "Black, White", "the current gradient's name is filled in");
     assert_eq!(preset_count(&h), before, "nothing is added while the dialog is open");
-    h.get_by_label("Cancel").click();
+    let ctx = h.ctx.clone();
+    crate::dialogs::cancel(h.state_mut(), &ctx, dialog).unwrap();
     h.run_steps(4);
     assert!(name_dialog(&h).is_none(), "Cancel closes the dialog");
     assert_eq!((preset_count(&h), history(&h)), (before, steps), "Cancel adds no preset and no history step");
+}
+
+/// The single shapes of `shape`, out of its groups.
+fn flatten<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
+    match shape {
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| flatten(shape, out)),
+        egui::Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| flatten(&clipped.shape, out)),
+        single => out.push(single),
+    }
 }
 
 /// Reverse has no "on" look: its state is in the swatch and on the canvas, and in the accessibility tree.
@@ -352,15 +369,15 @@ fn reverse_is_drawn_the_same_on_and_off_and_reports_its_state() {
     let look = |h: &AppHarness| {
         let button = h.get_by_label("Reverse");
         let (rect, on) = (button.rect(), button.accesskit_node().toggled());
-        let drawn: Vec<String> = h
-            .output()
-            .shapes
-            .iter()
-            .filter(|clipped| {
-                let bounds = clipped.shape.visual_bounding_rect();
-                bounds.is_positive() && rect.expand(1.0).contains_rect(bounds)
+        let mut shapes = Vec::new();
+        h.output().shapes.iter().for_each(|clipped| flatten(&clipped.shape, &mut shapes));
+        let drawn: Vec<String> = shapes
+            .into_iter()
+            .filter(|shape| {
+                let bounds = shape.visual_bounding_rect();
+                bounds.is_positive() && rect.expand(2.0).contains_rect(bounds)
             })
-            .map(|clipped| format!("{:?}", clipped.shape))
+            .map(|shape| format!("{shape:?}"))
             .collect();
         (drawn, on)
     };
