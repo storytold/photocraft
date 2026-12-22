@@ -50,6 +50,7 @@ fn a_letter_whose_last_used_tool_is_hidden_does_nothing() {
 #[test]
 fn shift_letter_cycles_only_the_visible_tools() {
     let mut h = harness();
+    use_tool(&mut h, Tool::MagneticLasso);
     use_tool(&mut h, Tool::PolygonLasso);
     hide(&mut h, &["PolygonLasso"], true);
     // From the hidden tool the step wraps to the first visible one.
