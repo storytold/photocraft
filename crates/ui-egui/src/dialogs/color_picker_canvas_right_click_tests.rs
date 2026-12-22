@@ -97,7 +97,15 @@ fn the_copy_rows_copy_the_pixel_under_the_right_click_not_the_picker_colour() {
 fn a_dialog_picker_keeps_the_right_click_blocked() {
     let mut app = open_picker("foreground");
     let id = crate::color_picker_ui::find(&app, |_| true).expect("the picker is open").0;
-    app.color_targets.insert(id, crate::color_picker_ui::PickTarget::Command { command: "edit.fill".into(), params: json!({}), document: None });
+    app.color_targets.insert(
+        id,
+        crate::color_picker_ui::PickTarget::Command {
+            command: "edit.fill".into(),
+            params: json!({}),
+            document: None,
+            domain: crate::color_picker_ui::PickerDomain::Legacy,
+        },
+    );
     right_click(&mut app, ORANGE);
     assert!(app.ui.canvas_tool_menu.is_none());
 }

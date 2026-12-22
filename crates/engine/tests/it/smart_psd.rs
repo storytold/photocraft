@@ -979,3 +979,147 @@ fn replace_contents_and_via_copy_keep_a_psd_placed_layer_in_its_frame() {
     let after = sm.cache.as_ref().unwrap().content_bounds();
     assert!(same_frame(after, before), "the copy re-renders at {after:?}, the original stands at {before:?}");
 }
+
+/// #10518: a PSD opened in a fresh session with an original smart object ("Design") and two
+/// copies of it, both named "Fold", whose warp is stored in a style PhotoCraft can't read.
+/// Returns the session, the import warnings, the copies' ids and the original's id.
+fn unreadable_warp_copies() -> (Session, Vec<String>, Vec<u64>, u64) {
+    use photocraft_geom::warp::{Warp, WarpStyle};
+    let mut s = session(8);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let original = s.active().unwrap().active_layer.unwrap();
+    let mut copies = Vec::new();
+    for _ in 0..2 {
+        let copy = s.execute("layer.duplicate", json!({"layer": original.0})).unwrap()["layer"]
+            .as_u64()
+            .map_or_else(|| s.active().unwrap().active_layer.unwrap(), photocraft_doc::LayerId);
+        copies.push(copy);
+    }
+    assert!(copies[0] != copies[1] && !copies.contains(&original), "two new copies: {copies:?}");
+    s.edit("warp the copies", |doc, _| {
+        for &copy in &copies {
+            let l = doc.layer_mut(copy).unwrap();
+            l.name = "Fold".into();
+            let LayerContent::Smart(sm) = &mut l.content else { panic!("smart") };
+            sm.warp = Some(Warp::preset(WarpStyle::Arc, 50.0, [0.0, 0.0, 72.0, 52.0]));
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.edit("name the original", |doc, _| {
+        doc.layer_mut(original).unwrap().name = "Design".into();
+        Ok(())
+    })
+    .unwrap();
+    let psd = photocraft_io::export(&s.active().unwrap().doc, "psd", &Default::default()).unwrap().bytes;
+    // The copy's warp as a style PhotoCraft doesn't know (same length, so the file stays well formed).
+    let (from, to) = (b"warpArc".as_slice(), b"warpZzz".as_slice());
+    let at: Vec<usize> = psd.windows(from.len()).enumerate().filter(|(_, w)| *w == from).map(|(i, _)| i).collect();
+    assert!(!at.is_empty(), "the copy's warp is in the file");
+    let mut psd = psd;
+    for i in at {
+        psd[i..i + to.len()].copy_from_slice(to);
+    }
+    let opened = photocraft_io::import("linked-copies.psd", &psd).unwrap();
+    let warnings = opened.warnings.clone();
+    let mut s2 = Session::new();
+    s2.add_document(opened.document, None);
+    let doc = &s2.active().unwrap().doc;
+    let folds: Vec<u64> = doc.walk().into_iter().filter(|(_, _, l)| l.name == "Fold").map(|(_, _, l)| l.id.0).collect();
+    let design = doc.walk().into_iter().find(|(_, _, l)| l.name == "Design").unwrap().2.id.0;
+    (s2, warnings, folds, design)
+}
+
+/// The warp lines of a command result's `warnings`: exactly one per copy in `folds`, each naming
+/// that copy's id, and none for the original.
+fn assert_one_warp_line_per_copy(out: &serde_json::Value, folds: &[u64]) {
+    let warnings: Vec<&str> = out["warnings"].as_array().unwrap().iter().filter_map(serde_json::Value::as_str).collect();
+    let warp_lines: Vec<&&str> = warnings.iter().filter(|w| w.contains("\"Fold\"") && w.contains("warp")).collect();
+    assert_eq!(warp_lines.len(), folds.len(), "each copy's flat re-render is reported: {out}");
+    for id in folds {
+        let tag = format!("(id {id})");
+        assert!(warp_lines.iter().filter(|w| w.contains(&tag)).count() == 1, "copy {id} is named in its own line: {out}");
+    }
+    assert!(!warnings.iter().any(|w| w.contains("\"Design\"")), "the original's placement reads: {out}");
+}
+
+/// #10518: a linked copy whose PSD warp PhotoCraft can't read opens with the warped pixels the
+/// file stored, so nothing looks wrong until Replace Contents re-renders it from the new source
+/// without that warp. Both steps say so; the original, whose placement reads, stays quiet. Two
+/// such copies share one name, as mockup copies often do: each still gets its own line.
+#[test]
+fn a_linked_copy_with_an_unreadable_psd_warp_is_reported_on_open_and_replace() {
+    let dir = std::env::temp_dir().join(format!("pcraft-10518-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (mut s2, opened, folds, design_id) = unreadable_warp_copies();
+    let on_open: Vec<&String> = opened.iter().filter(|w| w.contains("warp could not be read")).collect();
+    assert!(on_open.len() == 2 && on_open.iter().all(|w| w.contains("\"Fold\"")), "{opened:?}");
+    let ids: Vec<u64> =
+        s2.active().unwrap().doc.walk().into_iter().filter(|(_, _, l)| matches!(l.content, LayerContent::Smart(_))).map(|(_, _, l)| l.id.0).collect();
+    assert_eq!(ids.len(), 3, "every instance comes back as a smart object");
+    assert_eq!(folds.len(), 2, "both copies keep their name");
+    for id in &folds {
+        let tag = format!("(id {id})");
+        assert_eq!(on_open.iter().filter(|w| w.contains(&tag)).count(), 1, "copy {id} is named in its own line on open: {opened:?}");
+    }
+    let design = dir.join("design.png");
+    let png = Document::with_background(
+        "d",
+        photocraft_geom::Size::new(72, 52),
+        photocraft_color::ColorMode::Rgb,
+        photocraft_color::SampleType::U8,
+        photocraft_color::Color::rgba(1.0, 0.0, 0.0, 1.0),
+    );
+    std::fs::write(&design, photocraft_io::export(&png, "png", &Default::default()).unwrap().bytes).unwrap();
+    let out = s2.execute("layer.smartObjects.replaceContents", json!({"layer": design_id, "path": design.to_str().unwrap()})).unwrap();
+    let mut instances: Vec<u64> = out["instances"].as_array().unwrap().iter().filter_map(serde_json::Value::as_u64).collect();
+    instances.sort_unstable();
+    let mut want = ids.clone();
+    want.sort_unstable();
+    assert_eq!(instances, want, "the copies are replaced too: {out}");
+    assert_one_warp_line_per_copy(&out, &folds);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// #10518: saving an Edit Contents document re-renders every instance from the saved contents,
+/// so the copies whose PSD warp can't be read are drawn flat there too, and the save says so.
+#[test]
+fn saving_edited_contents_reports_copies_with_an_unreadable_psd_warp() {
+    let (mut s, _, folds, design) = unreadable_warp_copies();
+    assert_eq!(folds.len(), 2, "both copies keep their name");
+    s.execute("layer.smartObjects.editContents", json!({"layer": design})).unwrap();
+    let out = s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert_eq!(out["updated"], true, "{out}");
+    assert_one_warp_line_per_copy(&out, &folds);
+}
+
+/// #10518: Embed All Linked re-renders every linked instance from the embedded file, so the
+/// copies whose PSD warp can't be read are drawn flat, and its `warnings` say so per copy.
+#[test]
+fn embed_all_linked_reports_copies_with_an_unreadable_psd_warp() {
+    let dir = std::env::temp_dir().join(format!("pcraft-10518-embed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (mut s, _, folds, design) = unreadable_warp_copies();
+    assert_eq!(folds.len(), 2, "both copies keep their name");
+    // As a placed layer linked to a file on disk (`SoLE` with an external item) opens: every
+    // instance points at the file and keeps its placed-layer data.
+    let doc = &s.active().unwrap().doc;
+    let LayerContent::Smart(sm) = &doc.layer(photocraft_doc::LayerId(design)).unwrap().content else { panic!("smart") };
+    let (name, bytes) = source_bytes(&doc.metadata, &sm.source).unwrap();
+    let path = dir.join(name).to_str().unwrap().to_string();
+    std::fs::write(&path, &*bytes).unwrap();
+    let smart_ids: Vec<_> = doc.walk().into_iter().filter(|(_, _, l)| matches!(l.content, LayerContent::Smart(_))).map(|(_, _, l)| l.id).collect();
+    s.edit("link to the file", |doc, _| {
+        for &id in &smart_ids {
+            let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("smart") };
+            sm.source = SmartSource::Linked { path: path.clone() };
+        }
+        Ok(())
+    })
+    .unwrap();
+    let out = s.execute("layer.smartObjects.embedAllLinked", json!({})).unwrap();
+    let embedded = out["embedded"].as_array().unwrap();
+    assert!(folds.iter().all(|id| embedded.contains(&json!(id))), "the copies were linked and are embedded now: {out}");
+    assert_one_warp_line_per_copy(&out, &folds);
+    std::fs::remove_dir_all(&dir).ok();
+}

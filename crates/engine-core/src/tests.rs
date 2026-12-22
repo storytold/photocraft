@@ -272,6 +272,10 @@ fn new_adjustment_and_fill_layers_are_masked_by_the_selection() {
             ("layer.newFillLayer.gradient", json!({"from": "#000000", "to": "#000000"}), true),
             ("layer.newFillLayer.pattern", json!({"pattern": "Checkerboard"}), false),
         ] {
+            // Invert is refused in RGB 32-bit.
+            if id == "layer.newAdjustmentLayer.invert" && depth == 32 {
+                continue;
+            }
             let mut s = crate::session();
             s.execute("file.new", json!({"width": 64, "height": 48, "depth": depth})).unwrap();
             s.execute("select.rect", json!({"x": 8, "y": 8, "width": 16, "height": 16})).unwrap();
@@ -306,6 +310,10 @@ fn new_adjustment_and_fill_layers_have_white_masks_without_a_selection() {
             ("layer.newFillLayer.gradient", json!({})),
             ("layer.newFillLayer.pattern", json!({"pattern": "Checkerboard"})),
         ] {
+            // Invert is refused in RGB 32-bit.
+            if id == "layer.newAdjustmentLayer.invert" && depth == 32 {
+                continue;
+            }
             let mut s = crate::session();
             s.execute("file.new", json!({"width": 64, "height": 48, "depth": depth})).unwrap();
             let history = s.active().unwrap().history.entries().len();
@@ -338,6 +346,10 @@ fn new_fill_and_adjustment_layers_take_the_active_path_as_their_vector_mask() {
             ("layer.newFillLayer.pattern", json!({"pattern": "Checkerboard"}), false),
             ("layer.newAdjustmentLayer.invert", json!({}), true),
         ] {
+            // Invert is refused in RGB 32-bit.
+            if id == "layer.newAdjustmentLayer.invert" && depth == 32 {
+                continue;
+            }
             for (path_name, setup) in [("work", "work"), ("Saved", "Saved")] {
                 let mut s = crate::session();
                 s.execute("file.new", json!({"width": 64, "height": 48, "depth": depth})).unwrap();
@@ -763,7 +775,7 @@ fn command_list_filter_finds_the_marquees_by_keyword() {
     assert!(rect["keywords"].as_str().is_some_and(|k| k.contains("Elliptical Marquee")), "{rect}");
     // Commands without keywords don't get an empty field, and the filter still reads id and label.
     assert!(rows.iter().find(|c| c["id"] == "file.new").unwrap().get("keywords").is_none());
-    assert_eq!(found("gaussian blur"), ["filter.blur.gaussianBlur"]);
+    assert_eq!(found("gaussian blur"), ["filter.blur.gaussianBlur", "layer.newFilterLayer.blur.gaussianBlur"]);
     assert!(found("no command is called this").is_empty());
 }
 
@@ -934,7 +946,7 @@ fn move_selected_layers_keeps_selected_group_children_and_supports_above_below()
     let b = s.execute("layer.new.layer", json!({"name": "B"})).unwrap()["layer"].as_u64().unwrap();
     let c = s.execute("layer.new.layer", json!({"name": "C"})).unwrap()["layer"].as_u64().unwrap();
     let group = s.execute("layer.new.group", json!({"name": "G"})).unwrap()["layer"].as_u64().unwrap();
-    // Made from C, not from G: like Photoshop a new group goes inside an open active group.
+    // Made from C, not from G, so Target sits at the top level beside G.
     s.execute("layer.select", json!({"layer": c})).unwrap();
     let target = s.execute("layer.new.group", json!({"name": "Target"})).unwrap()["layer"].as_u64().unwrap();
     s.execute("layer.moveTo", json!({"layer": b, "target": group, "position": "into"})).unwrap();
