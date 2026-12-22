@@ -157,6 +157,11 @@ fn has_mask(s: &Session, p: &Value) -> std::result::Result<(), String> {
     addressed_layer(s, p).and_then(|l| if l.mask.is_some() { Ok(()) } else { Err("the target layer has no layer mask".into()) })
 }
 
+/// Gradient Map refuses a mask target in the documents it refuses for pixels (#14696).
+fn mask_document_allowed(s: &Session, id: &str) -> std::result::Result<(), String> {
+    if id == crate::adjust_cmds::GRADIENT_MAP_ID { crate::adjust_cmds::gradient_map_document_allowed(s) } else { Ok(()) }
+}
+
 /// Filters that work on a layer's pixels only: Lens Correction, Adaptive Wide Angle and Vanishing
 /// Point, which Photoshop greys out while a mask or channel is targeted (#10457).
 fn refuses_masks(id: &str) -> bool {
@@ -209,6 +214,12 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     {
         return Some(r);
     }
+    // Gradient Map judges a pixel target on the call's own params too (#14696).
+    if id == crate::adjust_cmds::GRADIENT_MAP_ID
+        && let Some(r) = crate::adjust_cmds::gradient_map_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     // Color Lookup greys some modes, a layer mask and a hidden pixel layer, a named one included
     // (#14429).
     if id == crate::adjust_cmds::COLOR_LOOKUP_ID
@@ -241,10 +252,10 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
         // The commands that paint, fill, filter or adjust the filter mask need a smart object with
         // smart filters, not a pixel layer. Paste keeps its own check (something to paste).
         Target::FilterMask if follows_filter_mask(id) && !PASTE_IDS.contains(&id) => {
-            Some(addressed_layer(s, p).and_then(crate::smart_cmds::filter_mask_paintable))
+            Some(addressed_layer(s, p).and_then(crate::smart_cmds::filter_mask_paintable).and_then(|()| mask_document_allowed(s, id)))
         }
         Target::Mask if id == "select.float" => Some(crate::float_cmds::can_float_with(s, true)),
-        Target::Mask if edits_mask(id) => Some(has_mask(s, p)),
+        Target::Mask if edits_mask(id) => Some(has_mask(s, p).and_then(|()| mask_document_allowed(s, id))),
         // The Camera Raw Filter filters a targeted mask too (#10457), in the document modes it
         // takes on a layer.
         Target::Mask if id == crate::lens_cmds::RAW => Some(has_mask(s, p).and_then(|()| crate::lens_cmds::raw_mode(s))),
