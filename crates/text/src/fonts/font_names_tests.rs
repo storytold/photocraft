@@ -194,6 +194,33 @@ fn localized_family_names_map_english_families_to_native_names() {
     assert!(local.values().all(|v| !v.is_empty()));
 }
 
+/// A font is found by the name it gives itself in any language, whatever the case and spaces.
+#[test]
+fn a_family_is_found_by_its_native_name_and_without_regard_to_spaces() {
+    let mut db = FontDb::new();
+    assert_eq!(db.family_by_any_name("맑은 고딕 시험"), None);
+    db.register_font_data(localized_font(&INTER_REGULAR, "Malgun Test", "맑은 고딕 시험"));
+    for name in ["맑은 고딕 시험", "맑은고딕시험", " 맑은 고딕 시험 ", "Malgun Test", "malguntest", "MALGUN TEST"] {
+        assert_eq!(db.family_by_any_name(name).as_deref(), Some("Malgun Test"), "{name:?}");
+    }
+    for name in ["", "  ", "맑은 고딕", "Malgun"] {
+        assert_eq!(db.family_by_any_name(name), None, "{name:?}");
+    }
+}
+
+/// A native name two families share finds neither, and a family's own name wins over another
+/// family's native name.
+#[test]
+fn a_native_name_two_families_share_finds_neither() {
+    let mut db = FontDb::new();
+    db.register_font_data(localized_font(&INTER_REGULAR, "Shared Test A", "같은 이름"));
+    assert_eq!(db.family_by_any_name("같은 이름").as_deref(), Some("Shared Test A"));
+    db.register_font_data(localized_font(&INTER_SEMIBOLD, "Shared Test B", "같은 이름"));
+    assert_eq!(db.family_by_any_name("같은 이름"), None);
+    db.register_font_data(localized_font(&INTER_REGULAR, "Shared Test C", "Shared Test A"));
+    assert_eq!(db.family_by_any_name("shared test a").as_deref(), Some("Shared Test A"));
+}
+
 /// A craft-fonts manifest entry for `bytes`, as `build.rs` writes one per manifest line.
 fn craft(family: &'static str, scripts: &'static [&'static str], bytes: Vec<u8>) -> crate::CraftFont {
     crate::CraftFont { family, style: "Regular", scripts, bytes: bytes.leak() }
