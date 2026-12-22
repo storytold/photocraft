@@ -953,7 +953,8 @@ impl PhotocraftApp {
     }
 
     /// [`Self::save_automation_with`] as a document save (`document_save`, which says when the document's Content
-    /// Credentials could not be attached) or as an export (the MCP bridge's `doc_export`, which says nothing; #16838).
+    /// Credentials could not be attached) or as an export, which says nothing (#16838). The MCP bridge's `doc_export`
+    /// arrives as `app.save {documentSave: false}`, which calls [`Self::save_automation_typed`] directly.
     pub fn save_automation_as(&mut self, path: Option<String>, choices: FormatChoices, document_save: bool) -> Result<Value, String> {
         self.save_automation_typed(path, choices, None, document_save).map_err(|error| error.to_string())
     }

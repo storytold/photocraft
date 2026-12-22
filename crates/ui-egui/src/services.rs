@@ -170,8 +170,8 @@ pub struct ExportSettings {
     /// Read and embed the files linked smart objects name ([`photocraft_io::ExportOptions::read_linked_files`]).
     /// Off for automation saves, which are granted only their target.
     pub read_linked_files: bool,
-    /// A document save, not an export ([`photocraft_io::ExportOptions::document_save`]): set by
-    /// [`PhotocraftApp::save_settings`] only.
+    /// A document save, not an export ([`photocraft_io::ExportOptions::document_save`]): on from
+    /// [`PhotocraftApp::save_settings`]; Save a Copy (also parked) and `app.save {documentSave: false}` turn it off.
     pub document_save: bool,
     /// A flat export of a single layer (Layer › Export As and Quick Export as PNG, #14816): always
     /// keep the alpha channel. The layer document these exports build already stores the area it

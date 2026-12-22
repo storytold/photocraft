@@ -1048,7 +1048,8 @@ impl PhotocraftMcp {
     }
 
     #[tool(description = "Export the document to an explicit path. The extension selects the format unless overridden with `format` in headless mode. \
-        The desktop app uses the path extension and the active document. `format`, `index`, `pcraftFullComposite`, `dpxBits` and `pdfSpotPlates` require headless mode.")]
+        The desktop app uses the path extension and the active document. `format`, `index`, `pcraftFullComposite`, `dpxBits` and `pdfSpotPlates` require headless mode. \
+        Unlike doc_save this is an export: it gives no Content Credentials warning.")]
     async fn doc_export(&self, Parameters(p): Parameters<SaveParams>) -> Result<CallToolResult, McpError> {
         if p.path.is_none() {
             return Ok(invalid_parameters("doc_export needs `path`"));
