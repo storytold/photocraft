@@ -102,6 +102,98 @@ fn a_file_dropped_on_the_canvas_is_placed_in_the_document() {
 }
 
 #[test]
+fn a_file_dropped_while_pdf_presentation_is_open_joins_its_source_files() {
+    let (dir, file) = png_file("pdfpres");
+    let mut h = harness(0);
+    crate::dialogs::pdf_presentation_ui::open(h.state_mut());
+    h.run_steps(4);
+    // The dialog is modal, and the framework refuses OS files on the layers below a modal unless the
+    // target opts in: the drop must reach the window's target through it, on the dialog's own rect too.
+    let middle = h.ctx.content_rect().center();
+    drop_at(&mut h, &file, middle);
+    h.run_steps(2);
+    assert_eq!(h.state().session.documents().len(), 0, "the drop opens no document");
+    let open = h
+        .state()
+        .framework
+        .dialogs
+        .open_dialogs()
+        .into_iter()
+        .find(|d| d.key.as_deref() == Some(crate::dialogs::pdf_presentation_ui::COMMAND))
+        .expect("the dialog stays open");
+    let listed: Vec<String> = h
+        .state()
+        .framework
+        .dialogs
+        .get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(open.id)
+        .expect("the dialog is a hosted form")
+        .fields()
+        .list("files")
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| match v {
+                    craft::ui::patterns::form_dialogs::FieldValue::Text(path) => Some(path.clone()),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(listed, vec![file.to_string_lossy().into_owned()], "the dropped file joined the Source Files list");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_second_drop_appends_without_losing_the_first() {
+    let (dir, file) = png_file("pdfpres-two");
+    let other_dir = std::env::temp_dir().join(format!("photocraft-window-drop-pdfpres-two-b-{}", std::process::id()));
+    std::fs::create_dir_all(&other_dir).unwrap();
+    let other = other_dir.join("second.png");
+    std::fs::copy(&file, &other).unwrap();
+    let mut h = harness(0);
+    crate::dialogs::pdf_presentation_ui::open(h.state_mut());
+    h.run_steps(4);
+    let middle = h.ctx.content_rect().center();
+    drop_at(&mut h, &file, middle);
+    h.run_steps(2);
+    drop_at(&mut h, &other, middle);
+    h.run_steps(2);
+    let open = h
+        .state()
+        .framework
+        .dialogs
+        .open_dialogs()
+        .into_iter()
+        .find(|d| d.key.as_deref() == Some(crate::dialogs::pdf_presentation_ui::COMMAND))
+        .expect("the dialog stays open");
+    let listed: Vec<String> = h
+        .state()
+        .framework
+        .dialogs
+        .get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(open.id)
+        .expect("the dialog is a hosted form")
+        .fields()
+        .list("files")
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| match v {
+                    craft::ui::patterns::form_dialogs::FieldValue::Text(path) => Some(path.clone()),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        listed,
+        vec![file.to_string_lossy().into_owned(), other.to_string_lossy().into_owned()],
+        "the second drop appends to the list the first one started, in the drop's order"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&other_dir);
+}
+
+#[test]
 fn a_file_dropped_on_a_tab_opens_once_at_its_slot() {
     let (dir, file) = png_file("tab");
     let mut h = harness(2);
