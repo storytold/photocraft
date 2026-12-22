@@ -768,10 +768,10 @@ fn image_from_tagged_png(bytes: &[u8]) -> Option<ClipboardImage> {
     Some(((image.width(), image.height(), image.to_rgba8()), Some(x)))
 }
 
-fn tagged_clipboard_image() -> Option<ClipboardImage> {
+fn tagged_clipboard_image(open: impl FnOnce() -> SystemClipboard) -> Option<ClipboardImage> {
     use craft::platform::clipboard::{CRAFT_OBJECTS, Clipboard, PNG, SystemClipboard};
 
-    let mut clipboard = Clipboard::new(SystemClipboard::new());
+    let mut clipboard = Clipboard::new(open());
     // Physical placement applies to artwork from another Craft app. Keep the
     // longstanding pixel-size paste for other PNG offers, including screenshots.
     let png = clipboard.read_marked(PNG, CRAFT_OBJECTS.mime).ok()??;
@@ -781,7 +781,7 @@ fn tagged_clipboard_image() -> Option<ClipboardImage> {
 /// `request` read through `cb`, as a paste takes it ([`clipboard_read`], [`clipboard_text`]). A
 /// bitmap arboard can't read on Linux is looked for in the clipboard's other image types
 /// ([`wayland_clipboard_image`]) before the read fails.
-fn clipboard_answer(cb: &mut arboard::Clipboard, request: Request) -> Answer {
+fn clipboard_answer(cb: &mut arboard::Clipboard, request: Request, open: impl FnOnce() -> SystemClipboard) -> Answer {
     match request {
         Request::Files => Answer::Files(clipboard_read(cb.get().file_list())),
         Request::Image => {
@@ -789,7 +789,7 @@ fn clipboard_answer(cb: &mut arboard::Clipboard, request: Request) -> Answer {
             if let Some(image) = corel_clipboard::read_image() {
                 return Answer::Image(Ok(Some((image, None))));
             }
-            if let Some(image) = tagged_clipboard_image() {
+            if let Some(image) = tagged_clipboard_image(open) {
                 return Answer::Image(Ok(Some(image)));
             }
             let read = match cb.get_image() {
@@ -845,7 +845,11 @@ const CLIPBOARD_HANDOVER_WAIT: std::time::Duration = std::time::Duration::from_s
 /// worker ([`clipboard_reads::opened_on_worker`]), records in `unopened` whether that failed, and
 /// sets `finish` once the handle is open.
 #[cfg(all(unix, not(target_os = "macos")))]
-fn clipboard_reader(unopened: Arc<std::sync::atomic::AtomicBool>, finish: clipboard_reads::Finish) -> impl FnMut(Request) -> Answer + Send + 'static {
+fn clipboard_reader(
+    unopened: Arc<std::sync::atomic::AtomicBool>,
+    finish: clipboard_reads::Finish,
+    #[cfg(target_os = "linux")] window: Option<Arc<winit::window::Window>>,
+) -> impl FnMut(Request) -> Answer + Send + 'static {
     let open = move || {
         let opened = arboard::Clipboard::new();
         unopened.store(opened.is_err(), std::sync::atomic::Ordering::SeqCst);
@@ -853,7 +857,14 @@ fn clipboard_reader(unopened: Arc<std::sync::atomic::AtomicBool>, finish: clipbo
         finish.set(clipboard_reads_finish());
         Ok(reader)
     };
-    let read = |reader: &mut arboard::Clipboard, request| clipboard_answer(reader, request);
+    let read = move |reader: &mut arboard::Clipboard, request| {
+        clipboard_answer(reader, request, || {
+            let clipboard = SystemClipboard::new();
+            #[cfg(target_os = "linux")]
+            let clipboard = clipboard.with_wayland_display(window.clone());
+            clipboard
+        })
+    };
     let mut load = clipboard_reads::opened_on_worker(open, read, Answer::failed);
     move |request| match crate::crash_guard::guard("Paste", || Ok(load(request))) {
         Ok(answer) => answer,
@@ -994,7 +1005,16 @@ impl OsClipboard {
                 self.forget_unanswered();
             }
             if self.reads.is_none() {
-                self.start_reads(clipboard_reader);
+                #[cfg(target_os = "linux")]
+                let window = self.window.clone();
+                self.start_reads(move |unopened, finish| {
+                    clipboard_reader(
+                        unopened,
+                        finish,
+                        #[cfg(target_os = "linux")]
+                        window,
+                    )
+                });
             }
             let Some(reads) = self.reads.as_mut() else { return Answer::failed(request, "the clipboard's reader didn't start".into()) };
             let answer = clipboard_reads::read_on(reads, request, clipboard_reads::wait_for(request));
@@ -1006,7 +1026,7 @@ impl OsClipboard {
         }
         #[cfg(not(all(unix, not(target_os = "macos"))))]
         match self.writer() {
-            Ok(cb) => clipboard_answer(cb, request),
+            Ok(cb) => clipboard_answer(cb, request, SystemClipboard::new),
             Err(error) => Answer::failed(request, error.to_string()),
         }
     }
