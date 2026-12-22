@@ -196,6 +196,7 @@ pub fn merge_brush(base: &BrushSettings, patch: &Value, cmd: &str) -> Result<Bru
     if let Some(t) = tip {
         out.tip = t;
     }
+    out.drop_stale_tip_name(touches(&["tip"]) && !touches(&["tipName"]));
     if let Some(t) = dual_tip {
         out.dual_brush.tip = t;
     }
@@ -1909,7 +1910,8 @@ fn define_from_selection_with_renderer_budget(
     render: impl FnOnce(&Document, Rect, &mut dyn FnMut(Buffer) -> BrushBandResult) -> BrushRenderResult,
 ) -> Result<Value> {
     let name = name_param(p, "brush.defineFromSelection")?;
-    let (brush, tw, th) = sample_selection_brush_with_renderer(s, native_gray, preparation_bytes, render)?;
+    let (mut brush, tw, th) = sample_selection_brush_with_renderer(s, native_gray, preparation_bytes, render)?;
+    brush.tip_name = Some(name.clone());
     // Defining a tip adds a preset, even when its name already exists.
     s.tools.pending_preset_entry = None;
     s.tools.current_preset_occurrence = s.tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(&name)).count();
@@ -2427,6 +2429,22 @@ pub fn brush_patch(old: &BrushSettings, new: &BrushSettings) -> Value {
     // one-axis delta would also overwrite the other axis through the legacy alias.
     if let Some(pose) = patch.get_mut("pose").and_then(Value::as_object_mut) {
         pose.remove("overrideTilt");
+    }
+    // Replacing the tip without naming `tipName` clears it in `merge_brush`, so keep an
+    // unchanged sampled tip name when switching between two tips that share one.
+    if !skip.0
+        && let Some(obj) = patch.as_object_mut()
+        && !obj.contains_key("tipName")
+        && let Some(name) = &new.tip_name
+    {
+        obj.insert("tipName".into(), json!(name));
+    }
+    // A brush without a tip name has no `tipName` key to diff, so name the clearing of one.
+    if old.tip_name.is_some()
+        && new.tip_name.is_none()
+        && let Some(obj) = patch.as_object_mut()
+    {
+        obj.insert("tipName".into(), Value::Null);
     }
     patch
 }

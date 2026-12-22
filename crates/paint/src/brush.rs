@@ -632,6 +632,11 @@ pub struct BrushSettings {
     /// tip changed, without comparing bitmaps. `tools.setBrush` keeps the tip's revision when it leaves the tip as it
     /// is.
     pub tip: Tracked<TipShape>,
+    /// The sampled tip's own name (built-in sampled tip, defined brush, or imported tip), kept
+    /// apart from [`BrushPreset::name`] so user presets preserve the tip's name (#20184). `None`
+    /// for computed round tips (named from hardness) and unnamed sampled tips.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tip_name: Option<String>,
     /// Degrees, counter-clockwise.
     pub angle: f32,
     /// 0..1 (1 = circle).
@@ -697,6 +702,7 @@ impl Default for BrushSettings {
             behind: false,
             mode: BlendMode::Normal,
             tip: Tracked::new(TipShape::Round),
+            tip_name: None,
             angle: 0.0,
             roundness: 1.0,
             flip_x: false,
@@ -726,6 +732,31 @@ impl Default for BrushSettings {
 }
 
 impl BrushSettings {
+    /// The brush tip's own name, apart from any preset name (#20184).
+    ///
+    /// Computed tips are Hard (hardness >= 50 %) or Soft, and Round or, below full roundness,
+    /// Elliptical (#25427). Sampled tips return their recorded tip name, or `"Sampled Brush"` when
+    /// unnamed.
+    pub fn tip_display_name(&self) -> &str {
+        match &*self.tip {
+            TipShape::Round => match (self.hardness >= 0.5, self.roundness < 1.0) {
+                (true, false) => "Hard Round",
+                (true, true) => "Hard Elliptical",
+                (false, false) => "Soft Round",
+                (false, true) => "Soft Elliptical",
+            },
+            TipShape::Sampled(_) | TipShape::Stored(_) => self.tip_name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or("Sampled Brush"),
+        }
+    }
+
+    /// Forget the tip's name once a patch gave the brush another tip without one (`replaced`). A
+    /// computed tip never keeps a name: it goes by its settings.
+    pub fn drop_stale_tip_name(&mut self, replaced: bool) {
+        if replaced || matches!(*self.tip, TipShape::Round) {
+            self.tip_name = None;
+        }
+    }
+
     /// Resize the primary tip and keep an enabled Dual Brush tip at the same relative size.
     /// An explicit Dual Brush size edit should bypass this and retain the requested diameter.
     ///
