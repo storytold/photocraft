@@ -436,6 +436,8 @@ fn create_work_path(s: &mut Session, p: &Value) -> Result<Value> {
     let n = path.subpaths.len();
     s.edit("Create Work Path", |doc, _| {
         doc.work_path = Some(path);
+        // The reference application drops the selection with this command (#28144).
+        doc.selection = None;
         Ok(())
     })?;
     Ok(json!({"subpaths": n}))
@@ -1872,6 +1874,10 @@ pub fn specs() -> Vec<CommandSpec> {
     all.extend(sets);
     all
 }
+
+#[cfg(test)]
+#[path = "type_work_path_selection_tests.rs"]
+mod type_work_path_selection_tests;
 
 #[cfg(test)]
 #[path = "type_convert_paragraph_box_tests.rs"]
