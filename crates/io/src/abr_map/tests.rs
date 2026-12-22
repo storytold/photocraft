@@ -583,9 +583,24 @@ fn textures_past_the_files_allowance_are_reduced_then_left_out() {
     let (width, height) = (3000u32, 4u32);
     let pattern = PsdPattern { width, height, channels: vec![vec![128; 12_000]], ..grit_pattern() };
     let mut left = 24_000 + 2_048 + 100;
-    let mut size = || pattern_tile(&pattern, &mut left).map(|t| (t.width, t.height));
-    assert_eq!([size(), size(), size()], [Some((3000, 4)), Some((1024, 1)), None]);
+    let mut size = || pattern_tile(&pattern, &mut left).unwrap().map(|t| (t.width, t.height));
+    assert_eq!([size(), size(), size()], [Ok((3000, 4)), Ok((1024, 1)), Err(NO_ROOM)]);
     assert_eq!(left, 100);
+    // The brush says that, and not that the file has no such texture.
+    let unreadable = PsdPattern { id: "cut-off".into(), channels: vec![vec![128; 10]], ..pattern.clone() };
+    let file = AbrFile { patterns: vec![pattern, unreadable], ..AbrFile::default() };
+    let mut m =
+        Mapper { file: &file, warnings: BTreeSet::new(), unknown: BTreeSet::new(), tips: Default::default(), textures: Default::default(), texture_bytes: 100 };
+    let warning = |m: &mut Mapper, id: &str| {
+        m.warnings.clear();
+        let (texture, _) = m.pattern(&Descriptor::new("Ptrn").with("Idnt", t(id)));
+        assert!(matches!(texture, Pattern::Procedural { .. }));
+        m.warnings.iter().next().cloned().unwrap()
+    };
+    let id = file.patterns[0].id.clone();
+    assert!(warning(&mut m, &id).contains(NO_ROOM));
+    assert!(warning(&mut m, "cut-off").contains(NOT_EMBEDDED));
+    assert!(warning(&mut m, "missing").contains(NOT_EMBEDDED));
 }
 
 /// Every ink of a CMYK texture darkens it (its planes are stored inverted).
