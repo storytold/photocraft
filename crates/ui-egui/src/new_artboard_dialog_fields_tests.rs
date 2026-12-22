@@ -35,9 +35,9 @@ fn mounted_new_artboard_preset_confirmation_and_reopen_use_fresh_defaults() {
     assert_eq!((fields.int("width"), fields.int("height")), (Some(640), Some(480)));
     assert_eq!(fields.text("preset"), Some(""));
 
-    set(&mut app, id, "preset", json!("Web 1280"));
+    set(&mut app, id, "preset", json!("iPhone 8/7/6"));
     let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields();
-    assert_eq!((fields.int("width"), fields.int("height")), (Some(1280), Some(800)));
+    assert_eq!((fields.int("width"), fields.int("height")), (Some(750), Some(1334)));
     set(&mut app, id, "width", json!(900));
     assert_eq!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().text("preset"), Some(""));
 
@@ -47,7 +47,7 @@ fn mounted_new_artboard_preset_confirmation_and_reopen_use_fresh_defaults() {
     let boards = app.session.active().unwrap().doc.artboards();
     assert_eq!(boards.len(), 1);
     assert_eq!(boards[0].1, "Artboard 1");
-    assert_eq!((boards[0].2.rect.width(), boards[0].2.rect.height()), (900, 800));
+    assert_eq!((boards[0].2.rect.width(), boards[0].2.rect.height()), (900, 1334));
     assert_eq!(boards[0].2.preset, "");
 
     let reopened = open(&mut app);
@@ -55,7 +55,7 @@ fn mounted_new_artboard_preset_confirmation_and_reopen_use_fresh_defaults() {
     let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(reopened).unwrap().fields();
     assert_eq!(fields.text("preset"), Some(""));
     assert_eq!(fields.text("name"), Some("Artboard 2"));
-    assert_eq!((fields.int("width"), fields.int("height")), (Some(900), Some(800)));
+    assert_eq!((fields.int("width"), fields.int("height")), (Some(900), Some(1334)));
     crate::dialogs::cancel(&mut app, &ctx, reopened).unwrap();
     assert_eq!(app.session.active().unwrap().doc.artboards().len(), 1);
 }
@@ -72,9 +72,9 @@ fn new_artboard_command_empty_or_omitted_name_uses_the_dialog_name_rule() {
 #[test]
 fn preset_derivation_updates_the_values_seen_by_automation_confirmation() {
     let mut fields = craft::ui::patterns::form_dialogs::DialogFields::new();
-    fields.set("preset", craft::ui::patterns::form_dialogs::FieldValue::Text("Web 1280".into()));
+    fields.set("preset", craft::ui::patterns::form_dialogs::FieldValue::Text("iPhone 8/7/6".into()));
     fields.set("width", craft::ui::patterns::form_dialogs::FieldValue::Number(640.0));
     fields.set("height", craft::ui::patterns::form_dialogs::FieldValue::Number(480.0));
     super::derive(COMMAND, &mut fields);
-    assert_eq!((fields.int("width"), fields.int("height")), (Some(1280), Some(800)));
+    assert_eq!((fields.int("width"), fields.int("height")), (Some(750), Some(1334)));
 }

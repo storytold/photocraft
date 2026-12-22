@@ -19,20 +19,34 @@ use crate::commands::{CommandSpec, color_param, int, int_i32, parse_hex};
 use crate::file_cmds::{SaveOpts, encode, f64_param, join, native_doc, sanitize, stem, str_param, write_file};
 use crate::{EngineError, Result, Session};
 
-/// Artboard size presets (name, width, height) in pixels, Photoshop's common devices and pages.
-pub const PRESETS: &[(&str, u32, u32)] = &[
-    ("iPhone 8/7/6", 750, 1334),
-    ("iPhone 14", 390, 844),
-    ("iPhone 14 Pro Max", 430, 932),
-    ("Android 1080p", 360, 640),
-    ("iPad Pro 12.9", 1024, 1366),
-    ("Web 1280", 1280, 800),
-    ("Web 1366", 1366, 768),
-    ("Web 1920", 1920, 1080),
-    ("Instagram Post", 1080, 1080),
-    ("Letter", 612, 792),
-    ("A4", 595, 842),
-];
+/// An artboard size preset: its name, its size in pixels, and whether it starts a group of the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArtboardSizePreset {
+    /// The name the lists show and a board stores.
+    pub name: &'static str,
+    /// The width in pixels.
+    pub width: u32,
+    /// The height in pixels.
+    pub height: u32,
+    /// The first preset of a group: the lists draw a separator line before it (#25790).
+    pub starts_group: bool,
+}
+
+const fn entry(name: &'static str, width: u32, height: u32, starts_group: bool) -> ArtboardSizePreset {
+    ArtboardSizePreset { name, width, height, starts_group }
+}
+
+/// Artboard size presets, after Custom, in the reference application's order and groups (#25790): phones, tablets
+/// and watches; web and desktop; app icons. Only the entries whose size was measured are listed; the others are added
+/// once measured, so the web and desktop group is empty for now. The New Artboard dialog, the Artboard tool, the
+/// Properties section and Artboard from Layers all read this list.
+pub const PRESETS: &[ArtboardSizePreset] =
+    &[entry("iPhone 8/7/6", 750, 1334, true), entry("Watch 38 mm", 272, 340, false), entry("Settings Icon (iOS 7)", 58, 58, true)];
+
+/// The preset named `name` (any case).
+pub fn find_preset(name: &str) -> Option<&'static ArtboardSizePreset> {
+    PRESETS.iter().find(|p| p.name.eq_ignore_ascii_case(name))
+}
 
 /// Gap Photoshop leaves between a new artboard and the rightmost existing one.
 const GAP: i32 = 100;
@@ -128,7 +142,7 @@ fn boards_of(doc: &photocraft_doc::Document, ids: &[LayerId]) -> Vec<LayerId> {
 }
 
 fn preset_size(name: &str) -> Option<(u32, u32)> {
-    PRESETS.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(name)).map(|(_, w, h)| (*w, *h))
+    find_preset(name).map(|p| (p.width, p.height))
 }
 
 fn background_param(p: &Value, cmd: &str) -> Result<Option<ArtboardBackground>> {
@@ -701,10 +715,9 @@ fn artboard_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(name)) if name.is_empty() || name.eq_ignore_ascii_case("custom") => String::new(),
         Some(Value::String(name)) => {
-            let (canonical, w, h) =
-                PRESETS.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(name)).ok_or_else(|| bad(cmd, format!("unknown preset `{name}`")))?;
-            size = [Some(i64::from(*w)), Some(i64::from(*h))];
-            (*canonical).to_string()
+            let found = find_preset(name).ok_or_else(|| bad(cmd, format!("unknown preset `{name}`")))?;
+            size = [Some(i64::from(found.width)), Some(i64::from(found.height))];
+            found.name.to_string()
         }
         Some(_) => return Err(bad(cmd, "preset must be text")),
     };
@@ -1795,7 +1808,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.new.artboard",
             "Artboard…",
             &["Layer", "New"],
-            r##"{"rect":[x,y,w,h]? | "x","y","width","height"? (default: canvas size, right of the last board),"preset":"iPhone 14|Web 1920|A4|…"?,"name":str?,"background":"white|black|transparent|custom"="white","color":[r,g,b]|"#rrggbb"? (custom),"takeBackground":bool=false (the first board in the document also takes in the Background as a normal layer "Layer 0"; the Artboard tool's drag sets it),"exactFit":bool=false (grow the canvas just far enough for the board instead of by whole canvas widths and heights; the Artboard tool sets it)} → {layer, rect}"##,
+            r##"{"rect":[x,y,w,h]? | "x","y","width","height"? (default: canvas size, right of the last board),"preset":"iPhone 8/7/6|Watch 38 mm|…"?,"name":str?,"background":"white|black|transparent|custom"="white","color":[r,g,b]|"#rrggbb"? (custom),"takeBackground":bool=false (the first board in the document also takes in the Background as a normal layer "Layer 0"; the Artboard tool's drag sets it),"exactFit":bool=false (grow the canvas just far enough for the board instead of by whole canvas widths and heights; the Artboard tool sets it)} → {layer, rect}"##,
             crate::edit_cmds::layer_new_mode_enabled,
             new_artboard
         ),
@@ -1888,6 +1901,10 @@ mod include_name_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/new_artboard_stack_position_tests.rs"]
 mod new_artboard_stack_position_tests;
+
+#[cfg(test)]
+#[path = "artboard_cmds/preset_list_tests.rs"]
+mod preset_list_tests;
 
 #[cfg(test)]
 #[path = "artboard_cmds/from_layers_history_name_tests.rs"]
