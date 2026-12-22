@@ -135,7 +135,9 @@ pub(crate) fn nudge_warp(app: &mut PhotocraftApp, by: Vec2, now: f64) {
     let Some((warp, moved, on_type)) = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| (w.warp.clone(), w.moved, w.on_type)) else { return };
     let by = if on_type { by.round() } else { by };
     app.nudge_bundle.now = now;
-    set_warp_moved(app, warp, moved + by);
+    // Steps in a turned view are not whole numbers: arrows that cancel out end a rounding error away from no move.
+    let to = moved + by;
+    set_warp_moved(app, warp, if to.hypot() < 1e-9 { Vec2::ZERO } else { to });
     app.ctx().request_repaint();
 }
 

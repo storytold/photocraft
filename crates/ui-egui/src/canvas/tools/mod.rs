@@ -931,11 +931,12 @@ fn with_rig<R>(
     if free_transform.is_some() {
         app.ui.transform = free_transform;
     }
-    if let Some(keys) = transform_keys {
-        crate::transform_tool::tool_keys(app, keys);
-    }
+    // Before Enter and Escape: an arrow pressed in the same pass belongs to the warp Enter applies.
     if let Some(by) = warp_nudge.take() {
         crate::transform_tool::nudge_warp(app, by, ctx.input(|i| i.time));
+    }
+    if let Some(keys) = transform_keys {
+        crate::transform_tool::tool_keys(app, keys);
     }
     let symmetry_events = symmetry.as_mut().map(|t| t.take_events());
     drop(symmetry);

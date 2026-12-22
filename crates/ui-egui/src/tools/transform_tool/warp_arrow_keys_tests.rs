@@ -229,3 +229,33 @@ fn a_type_layer_lands_where_the_turned_preview_showed_it() {
     let landed = (f64::from(after.x0 - bounds.x0), f64::from(after.y0 - bounds.y0));
     assert!((landed.0 - by.x).abs() < 1e-6 && (landed.1 - by.y).abs() < 1e-6, "shown {by:?}, landed {landed:?}");
 }
+
+/// Enter in the same pass as an arrow (a fast typist, a slow frame) applies that arrow too.
+#[test]
+fn an_arrow_in_the_same_pass_as_enter_counts() {
+    let mut h = warp_harness(Tool::Move, |_| {});
+    let bounds = layer_bounds(h.state());
+    let press = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    h.input_mut().events.extend([press(Key::ArrowRight, true), press(Key::ArrowRight, false), press(Key::Enter, true), press(Key::Enter, false)]);
+    h.run_steps(3);
+    assert!(h.state().ui.transform.is_none(), "{}", h.state().ui.status);
+    assert_eq!(layer_bounds(h.state()), bounds.translate(1, 0));
+}
+
+/// Arrows that cancel out leave an untouched warp in a turned view too, where a step is no whole number: Enter adds no step.
+#[test]
+fn arrows_that_cancel_out_in_a_turned_view_are_no_edit() {
+    for degrees in [20.0, 30.0, 50.0, 70.0] {
+        let mut h = warp_harness(Tool::Move, |_| {});
+        h.state_mut().ui.views[0].rotation = degrees;
+        h.run_steps(3);
+        let history = steps(h.state());
+        for key in [Key::ArrowRight, Key::ArrowDown, Key::ArrowLeft, Key::ArrowUp] {
+            arrows(&mut h, key, Modifiers::NONE, 3);
+        }
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        assert!(h.state().ui.transform.is_none(), "{degrees}: {}", h.state().ui.status);
+        assert_eq!(steps(h.state()), history, "{degrees}");
+    }
+}
