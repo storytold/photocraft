@@ -71,7 +71,8 @@ fn font_name_preference_keeps_family_order_search_and_recents() {
         let font_state = super::font_state(&app);
         let rows = |query| family_rows(&catalog, &families, query, Some(&font_state.settings), &filters, &[], "ja");
         let unfiltered = rows("");
-        let (recent, all): (Vec<_>, Vec<_>) = unfiltered.iter().partition(|row| row.recent);
+        // The Japanese-named family also heads the Japanese interface's language group (#15305); the full list is below it.
+        let (recent, all): (Vec<_>, Vec<_>) = unfiltered.iter().filter(|row| !row.language_group).partition(|row| row.recent);
         assert_eq!(all.iter().map(|row| row.family.as_str()).collect::<Vec<_>>(), ["Inter", "JetBrains Mono"],);
         assert_eq!(recent.iter().map(|row| row.family.as_str()).collect::<Vec<_>>(), ["JetBrains Mono", "Inter"],);
         assert_eq!(all[1].shown, label);
@@ -104,7 +105,7 @@ fn default_preferences_list_a_font_by_its_name_in_the_interface_language() {
     let shown = |language: &str, query: &str| -> Vec<String> {
         family_rows(&catalog, &families, query, Some(&font_state.settings), &filters, &[], language)
             .into_iter()
-            .filter(|row| row.family == "JetBrains Mono")
+            .filter(|row| row.family == "JetBrains Mono" && !row.language_group)
             .map(|row| row.shown)
             .collect()
     };
@@ -150,4 +151,38 @@ fn a_family_named_in_chinese_only_in_gbk_is_shown_and_found_by_that_name() {
         assert_eq!(matched.iter().map(|row| row.family.as_str()).collect::<Vec<_>>(), ["JetBrains Mono"], "English names {english}");
         assert_eq!(matched[0].shown, label, "English names {english}");
     }
+}
+
+/// #15305: the font menus list the families that cover the interface language's script as a group right under the
+/// recent fonts, above families that sort before them by name, and still list every family below the group. An
+/// interface in a language written in Latin lists as before.
+#[test]
+fn the_interface_languages_fonts_list_first_under_the_recents() {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    for bytes in [photocraft_text::fonts::INTER_REGULAR.clone(), localized_jetbrains_mono()] {
+        catalog.add_bytes(bytes, Source::Bundled, &Limits::default()).unwrap();
+    }
+    catalog.rescan();
+
+    let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.ui.recent_fonts = vec!["Inter".to_owned()];
+    let font_state = super::font_state(&app);
+    let families = FamilyInfos::of(&catalog);
+    let filters = FontFilters::default();
+    let rows = |language| family_rows(&catalog, &families, "", Some(&font_state.settings), &filters, &[], language);
+    let names = |rows: &[craft::font_manager::picker::FamilyRow], pick: &dyn Fn(&craft::font_manager::picker::FamilyRow) -> bool| {
+        rows.iter().filter(|row| pick(row)).map(|row| row.family.clone()).collect::<Vec<_>>()
+    };
+
+    let japanese = rows("ja");
+    assert!(japanese[0].recent && japanese[0].family == "Inter", "the recents stay first: {japanese:?}");
+    assert!(japanese[1].language_group && japanese[1].family == "JetBrains Mono", "the Japanese family follows the recents: {japanese:?}");
+    assert_eq!(names(&japanese, &|row| row.language_group), ["JetBrains Mono"], "only the Japanese family is in the group");
+    let english = rows("en");
+    assert!(english.iter().all(|row| !row.language_group), "an English interface has no group: {english:?}");
+    let mut ungrouped = font_state.settings.clone();
+    ungrouped.language_fonts_first = false;
+    let before = family_rows(&catalog, &families, "", Some(&ungrouped), &filters, &[], "ja");
+    let below = |rows: &[_]| names(rows, &|row| !row.recent && !row.language_group);
+    assert_eq!(below(&japanese), below(&before), "every family lists below the group, in its usual order");
 }

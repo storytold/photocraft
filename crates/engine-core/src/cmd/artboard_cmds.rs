@@ -352,14 +352,15 @@ fn fit_canvas_over(doc: &mut Document, extra: &[Rect]) -> (i32, i32) {
 
 /// Keep the Color Sampler points and the painting symmetry on their pixels after an edit shifted
 /// the document by `(dx, dy)` to show a board past the origin ([`fit_canvas`]), as Canvas Size's
-/// sampler map does (#9302). The samplers are view state, no history step; the symmetry moves with
-/// the edit's step, so Undo puts it back. The canvas only grew, so every point stays on it. Call
+/// sampler map does (#9302). Both move with the edit's step, so Undo puts them back. The canvas only grew, so every point stays on it. Call
 /// right after the edit that shifted the document.
 pub(crate) fn follow_shift(s: &mut Session, (dx, dy): (i32, i32)) {
     let Some(st) = s.active_mut().filter(|_| (dx, dy) != (0, 0)) else { return };
+    let samplers = st.color_samplers.clone();
     for p in &mut st.color_samplers {
         *p = [p[0] + f64::from(dx), p[1] + f64::from(dy)];
     }
+    st.note_moved_samplers(&samplers);
     let a = photocraft_geom::Affine::translate(f64::from(dx), f64::from(dy));
     let before = st.symmetry.clone();
     st.symmetry = st.symmetry.take().and_then(|sym| sym.transform(&a));
@@ -368,9 +369,29 @@ pub(crate) fn follow_shift(s: &mut Session, (dx, dy): (i32, i32)) {
 }
 
 fn next_artboard_name(doc: &Document) -> String {
-    let names: Vec<&str> = doc.artboards().into_iter().map(|b| b.1).collect();
-    // `names.len() + 1` candidates always include a free one.
-    (1..=names.len() + 1).map(|n| format!("Artboard {n}")).find(|n| !names.contains(&n.as_str())).unwrap_or_else(|| "Artboard".into())
+    let highest = doc
+        .artboards()
+        .into_iter()
+        .filter_map(|(_, name, _)| name.strip_prefix("Artboard "))
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|digit| digit.is_ascii_digit()))
+        .map(|digits| digits.trim_start_matches('0'))
+        .max_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)))
+        .unwrap_or_default();
+    // Names come from the document and can contain more digits than a fixed-size integer.
+    let prefix = highest.trim_end_matches('9');
+    let zeros = "0".repeat(highest.len() - prefix.len());
+    match prefix.as_bytes().split_last() {
+        Some((last, rest)) => format!("Artboard {}{}{zeros}", &prefix[..rest.len()], char::from(*last + 1)),
+        None => format!("Artboard 1{zeros}"),
+    }
+}
+
+/// Dialog defaults for a new artboard: the next numbered name and the topmost board's size,
+/// falling back to the canvas when the document has no boards.
+pub fn new_artboard_dialog_defaults(doc: &Document) -> (String, i64, i64) {
+    let name = next_artboard_name(doc);
+    let (width, height) = doc.artboards().last().map(|(_, _, board)| (board.rect.width(), board.rect.height())).unwrap_or((doc.size.width, doc.size.height));
+    (name, i64::from(width), i64::from(height))
 }
 
 /// File › New with Artboards (#9086): one board over the whole canvas, its background the
@@ -443,7 +464,11 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
         set_artboard(&mut g, Artboard { rect, background, preset });
         // Only the first board takes the Background in (decided before the board exists).
         let take = take_background && doc.artboards().is_empty() && doc.background().is_some();
-        let id = doc.insert_above(None, g);
+        // Right above the active layer, or above the artboard holding it, since artboards stay
+        // top-level (#25786). Any other nested layer, or none, keeps the top of the stack.
+        // `insert_new` steps past layers clipped to the anchor, so their clipping group stays whole.
+        let above = active.and_then(|a| doc.artboard_of(a).or_else(|| (doc.path_of(a)?.len() == 1).then_some(a)));
+        let id = crate::layer_place::insert_new(doc, above, g, crate::layer_place::Place::Above);
         if take {
             move_background_into(doc, id, rect);
         }
@@ -741,6 +766,19 @@ fn artboard_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
 /// Changing X/Y moves the board with its contents; changing W/H resizes it from the top left.
 fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "layer.artboard.set";
+    let move_contents = p.get("moveContents").and_then(Value::as_bool).unwrap_or(true);
+    // The Artboard tool's drag and a position edit in Properties share this command (#25455).
+    let step = match p.get("historyName") {
+        None | Some(Value::Null) => "Edit Artboard",
+        Some(v) if v == "Move" => {
+            let other_edits = ["layers", "rect", "width", "height", "preset", "background", "color", "name"];
+            if !move_contents || (p["x"].is_null() && p["y"].is_null()) || other_edits.iter().any(|key| p.get(*key).is_some()) {
+                return Err(bad(cmd, "`historyName` \"Move\" takes only a position change with contents"));
+            }
+            "Move"
+        }
+        Some(_) => return Err(bad(cmd, "`historyName` must be \"Move\" or null")),
+    };
     if p.get("layers").is_some() {
         return set_backgrounds(s, p);
     }
@@ -756,7 +794,6 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     let rect = rect_param(p, base, cmd)?;
     let background = background_param(p, cmd)?;
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
-    let move_contents = p.get("moveContents").and_then(Value::as_bool).unwrap_or(true);
     // The offset between two in-range edges can need 33 bits (#931); layers move by i32 only.
     let (dx, dy) = (i64::from(rect.x0) - i64::from(old.rect.x0), i64::from(rect.y0) - i64::from(old.rect.y0));
     let (dx, dy) = match (i32::try_from(dx), i32::try_from(dy)) {
@@ -771,7 +808,7 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
             ));
         }
     };
-    let shift = s.edit("Edit Artboard", |doc, _| {
+    let shift = s.edit(step, |doc, _| {
         if move_contents && (dx, dy) != (0, 0) {
             let snapshot = doc.clone();
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
@@ -1783,7 +1820,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.artboard.set",
             "Edit Artboard",
             &[],
-            r##"{"layer":id? (default: the active artboard),"layers":[id,…]? (set only the background on all listed artboards),"x":px?,"y":px?,"width":px?,"height":px?,"rect":[x,y,w,h]? (takes precedence over x, y, width and height),"preset":str?,"background":"white|black|transparent|custom|other"?,"color":…?,"name":str?,"moveContents":bool=true,"recordedPreset":str?,"recordedRect":[top,left,bottom,right]?,"recordedColor":[r,g,b]?,"guideIDs":[int,…]?,"changeSizes":int?,"changeBackground":int?,"backgroundTypeOmitted":bool?} → {layer, rect} or {layers} (recorded fields preserve imported action data and do not resize or move the artboard)"##,
+            r##"{"layer":id? (default: the active artboard),"layers":[id,…]? (set only the background on all listed artboards),"x":px?,"y":px?,"width":px?,"height":px?,"rect":[x,y,w,h]? (takes precedence over x, y, width and height),"preset":str?,"background":"white|black|transparent|custom|other"?,"color":…?,"name":str?,"moveContents":bool=true,"historyName":"Move"? (x/y only, moving one board with its contents),"recordedPreset":str?,"recordedRect":[top,left,bottom,right]?,"recordedColor":[r,g,b]?,"guideIDs":[int,…]?,"changeSizes":int?,"changeBackground":int?,"backgroundTypeOmitted":bool?} → {layer, rect} or {layers} (recorded fields preserve imported action data and do not resize or move the artboard)"##,
             has_active_artboard,
             set_props
         ),
@@ -1849,6 +1886,9 @@ mod include_background_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/include_name_tests.rs"]
 mod include_name_tests;
+#[cfg(test)]
+#[path = "artboard_cmds/new_artboard_stack_position_tests.rs"]
+mod new_artboard_stack_position_tests;
 
 #[cfg(test)]
 #[path = "artboard_cmds/from_layers_history_name_tests.rs"]
@@ -1911,3 +1951,7 @@ mod pdf_zip_encoding_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "artboard_cmds/new_artboard_defaults_tests.rs"]
+mod new_artboard_defaults_tests;

@@ -293,7 +293,10 @@ pub(super) fn smart_keys(data: Option<&[u8]>) -> &'static [&'static [u8; 4]] {
 
 pub(super) fn effects_unchanged(l: &Layer) -> Option<bool> {
     let src = l.psd_blocks.iter().find(|(k, _)| k == b"lmfx").map(|(_, d)| d.clone()).or_else(|| l.effects.psd_raw.clone())?;
-    let (m, items) = crate::effects_map::parse_lfx2(&src)?;
+    let Some((m, items)) = crate::effects_map::parse_lfx2(&src) else {
+        // An undecodable modern style imports no effects. Present effects were supplied later.
+        return (!l.is_group() && !l.effects.items.is_empty()).then_some(false);
+    };
     Some(m == l.effects.enabled && items == l.effects.items)
 }
 

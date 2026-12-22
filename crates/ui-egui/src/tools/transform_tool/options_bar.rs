@@ -17,7 +17,7 @@ use craft::ui::text::RangeAlert;
 use photocraft_engine::prefs::Unit;
 
 use super::begin::{apply_edit, depth_unavailable_interpolations, enter_warp, warp_refusal, warps_type};
-use super::commit::{cancel, commit};
+use super::commit::{apply_box, cancel};
 use super::warp::{edit_session_warp, set_warp};
 use super::{BezierMesh, PhotocraftApp, Warp, WarpStyle, json};
 use crate::option_cells::number;
@@ -134,8 +134,8 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if out.reset_warp {
         reset_warp(app);
     }
-    if out.apply {
-        commit(app);
+    if out.apply && !app.properties_transform_holds_enter {
+        apply_box(app);
     } else if out.discard {
         cancel(app);
     }
