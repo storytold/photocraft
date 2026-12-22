@@ -846,7 +846,16 @@ pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     brush.smoothing.enabled = false;
     brush.smoothing.amount = 0.0;
     match tool {
-        "pencil" => brush.hardness = 1.0,
+        "pencil" => {
+            brush.hardness = 1.0;
+            // The Pencil tool's tip: no partly covered pixel, at full flow (#27179). With simulated pressure it was not
+            // measured and keeps its earlier edge.
+            if !simulate {
+                brush.aliased = true;
+                brush.flow = 1.0;
+                brush.transfer.flow = photocraft_paint::brush::Dynamic::default();
+            }
+        }
         "brush" | "eraser" => {}
         o => {
             let tools: Vec<&str> = ["brush", "pencil", "eraser"].into_iter().chain(STROKE_PATH_TOOLS.iter().map(|(t, _)| *t)).collect();
