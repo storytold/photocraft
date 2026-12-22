@@ -167,7 +167,7 @@ fn agents_page(
 ) -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
     let dir = dir.to_path_buf();
     super::tests::prefs_harness(files, "integrations", egui::vec2(1280.0, 800.0), move |app| {
-        app.services.agent_link = Some(AgentLink::new(Some(dir), "PhotoCraft test"));
+        app.services.agent_link = Some(link_over(&dir));
         app.services.agent_switch = Some(switch);
         app.services.agent_automation = Some(Box::new(|_: &AgentSettings| (crate::AutomationServices::default(), None)));
     })
@@ -265,7 +265,7 @@ fn let_agents_connect_names_why_the_link_did_not_start() {
     // Saved on, with Allow Agent Control off: the window opens over both.
     let link_dir = dir.path().to_path_buf();
     let mut h = super::tests::prefs_harness(&files, "integrations", egui::vec2(1280.0, 800.0), move |app| {
-        app.services.agent_link = Some(AgentLink::new(Some(link_dir), "PhotoCraft test"));
+        app.services.agent_link = Some(link_over(&link_dir));
         app.services.agent_switch = Some(AgentSwitch::fixed(false, false));
         app.services.agent_automation = Some(Box::new(|_: &AgentSettings| (crate::AutomationServices::default(), None)));
         app.run("prefs.set", json!({"values": {"integrations.allowAgentControl": false, "integrations.connectAgents": true}})).unwrap();
