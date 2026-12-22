@@ -52,6 +52,10 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     // The dialog proposes "<name> copy": the name the text gives a new layer still being edited,
     // not its provisional "Layer N" (#12047).
     crate::type_tool::commit_before_reading(app);
+    // Drops on New Layer and the control channel come here without the menu's greyed state (#27888).
+    if let Some(why) = app.session.disabled_reason(KEY) {
+        return Err(why);
+    }
     let st = app.session.active().ok_or("no document")?;
     let source = st.doc.id.0;
     let selected = st.selected_layers();

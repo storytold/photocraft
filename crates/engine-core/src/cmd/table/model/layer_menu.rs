@@ -77,6 +77,13 @@ fn creation() -> Vec<CommandSpec> {
     ]
 }
 
+/// Duplicate Layer needs an active layer, and is disabled in Bitmap, Indexed Color and Multichannel
+/// documents, as the Layer › New entries are (#27888).
+fn can_duplicate(s: &Session) -> std::result::Result<(), String> {
+    crate::edit_cmds::layer_new_mode_enabled(s)?;
+    has_layer(s)
+}
+
 /// Duplicate Layer, into the same document or a new one.
 fn duplication() -> Vec<CommandSpec> {
     vec![cmd!(
@@ -85,7 +92,7 @@ fn duplication() -> Vec<CommandSpec> {
         ["Layer"],
         None,
         r##"{"layer":id?,"inPlace":bool=false (artboards: keep the copy on the original instead of beside it),"withLinks":bool=false (also copy every layer linked to a selected one; the copies are linked only among themselves, as the Move tool's Alt-drag copies; not with "document":"new"),"name":str? (one copy: its name),"document":index|"new"=same document (Photoshop's Destination: "new" makes a new document the size of this canvas holding just the copies),"documentName":str? (the new document's name)} (no layer: every selected layer)"##,
-        has_layer,
+        can_duplicate,
         |s, p| {
             let with_links = p.get("withLinks").and_then(Value::as_bool).unwrap_or(false);
             if let Some(d) = p.get("document") {
