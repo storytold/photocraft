@@ -475,7 +475,8 @@ impl ResolvedSource {
 // Blending (Apply Image / Calculations)
 
 /// Apply Image / Calculations blending: the separable layer modes, Darker Color and Lighter Color,
-/// plus Add and Subtract with scale and offset.
+/// plus Add and Subtract with scale and offset. Calculations treats Darker Color and Lighter Color
+/// as Normal (`calculations` in `calc.rs`); Apply Image blends them as `whole_pixel` and `apply` say.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Blending {
     Mode(BlendMode),
@@ -513,7 +514,7 @@ impl Blending {
     }
 
     /// Blend `top` (the source) onto `base` (the target). On one plane Darker Color and Lighter
-    /// Color are Darken and Lighten.
+    /// Color are Darken and Lighten (Calculations swaps them for Normal before it blends).
     pub fn apply(self, base: f32, top: f32) -> f32 {
         match self {
             Blending::Mode(BlendMode::DarkerColor) => blend_channel(BlendMode::Darken, base, top),

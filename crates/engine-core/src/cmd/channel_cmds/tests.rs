@@ -2,6 +2,8 @@ use super::*;
 use crate::color_cmds::ColorExt;
 use photocraft_color::SampleType;
 
+#[path = "calculations_darker_lighter_tests.rs"]
+mod calculations_darker_lighter_tests;
 #[path = "calculations_new_channel_view_tests.rs"]
 mod calculations_new_channel_view_tests;
 
