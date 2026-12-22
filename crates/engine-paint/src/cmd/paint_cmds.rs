@@ -686,8 +686,6 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     let rgb32_mask = target == crate::channel_cmds::Target::Mask
         && matches!(mode, FillMode::Blend(photocraft_color::BlendMode::Normal))
         && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::F32);
-    let rgb16_mask =
-        target == crate::channel_cmds::Target::Mask && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::U16);
     let classic_tool = p.get("classic") != Some(&Value::Bool(false));
     // The mask's levels are converted on the colour stops alone, before the opacity stops join
     // them: the conversion is not linear, so converting the in-between stops would bend the ramp.
@@ -751,12 +749,8 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     let dither = GradientDither::from(b(p, "dither", true)); // Photoshop dithers by default.
     // 16- and 32-bit masks of an RGB document bake the method's ramp in luminance (#19361). Other
     // blend modes on a 32-bit mask were not measured and keep their path.
-    let deep_mask = match method {
-        Some(m) if rgb32_mask || rgb16_mask => {
-            deep_mask_ramp::stops(s, p, m, deep_mask_ramp::Tool { classic: classic_tool, use_transparency, smoothness }, &stops, [fg, bg])?
-        }
-        _ => None,
-    };
+    let tool = deep_mask_ramp::Tool { method, classic: classic_tool, use_transparency, smoothness, normal_float: rgb32_mask };
+    let deep_mask = deep_mask_ramp::stops(s, p, tool, &stops, [fg, bg])?;
     let (stops, dither) = match bake_method {
         Some(_) if deep_mask.is_some() => (deep_mask.unwrap_or_default(), dither),
         Some(photocraft_io::GradientMethod::Smooth) if gray32_eased => {

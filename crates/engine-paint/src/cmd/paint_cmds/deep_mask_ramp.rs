@@ -28,10 +28,14 @@ const DOT_GAIN_20_LEVEL: [f32; 41] = [
 /// How the Gradient tool is set for this drag.
 #[derive(Clone, Copy)]
 pub(super) struct Tool {
+    pub method: Option<GradientMethod>,
     pub classic: bool,
     pub use_transparency: bool,
     /// 0..=1.
     pub smoothness: f32,
+    /// The target is a 32-bit RGB document's mask and the blend mode is Normal, the only one
+    /// measured there.
+    pub normal_float: bool,
 }
 
 /// Luminance to mask level.
@@ -88,20 +92,16 @@ impl Levels {
     }
 }
 
-/// The mask levels of the drag's gradient as dense stops, or `None` when the method has no measured
-/// ramp here (Classic, Stripes). `merged` are the command's stops with their opacity joined in.
-pub(super) fn stops(
-    s: &Session,
-    p: &Value,
-    method: GradientMethod,
-    tool: Tool,
-    merged: &gradients::Stops,
-    ends: [[f32; 4]; 2],
-) -> Result<Option<gradients::Stops>> {
-    if !matches!(method, GradientMethod::Smooth | GradientMethod::Perceptual | GradientMethod::Linear) {
+/// The mask levels of the drag's gradient as dense stops, or `None` on another target and for a method with
+/// no measured ramp here (Classic, Stripes). `merged` are the command's stops with their opacity joined in.
+pub(super) fn stops(s: &Session, p: &Value, tool: Tool, merged: &gradients::Stops, ends: [[f32; 4]; 2]) -> Result<Option<gradients::Stops>> {
+    let Some(method @ (GradientMethod::Smooth | GradientMethod::Perceptual | GradientMethod::Linear)) = tool.method else { return Ok(None) };
+    let Some(st) = s.active() else { return Ok(None) };
+    let deep = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask && st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::U16;
+    if !deep && !tool.normal_float {
         return Ok(None);
     }
-    let (Some(st), Some(levels)) = (s.active(), Levels::new(s)) else { return Ok(None) };
+    let Some(levels) = Levels::new(s) else { return Ok(None) };
     let float = st.doc.depth == SampleType::F32;
     let (colours, opacity) = source(s, p, ends)?;
     let from_document = if float { None } else { document_light(s, &st.doc) };
