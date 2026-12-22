@@ -11,9 +11,11 @@ use crate::{EngineError, Result, Session};
 
 /// The incoming groups whose name neither the library nor an earlier incoming group has.
 fn new_groups<T>(cur: &[Group<T>], incoming: Vec<Group<T>>) -> Vec<Group<T>> {
+    // Names seen so far: a file of many distinct groups must not rescan the growing library.
+    let mut names: std::collections::HashSet<String> = cur.iter().map(|e| e.name.clone()).collect();
     let mut fresh: Vec<Group<T>> = Vec::new();
     for g in incoming {
-        if !cur.iter().chain(&fresh).any(|e| e.name == g.name) {
+        if names.insert(g.name.clone()) {
             fresh.push(g);
         }
     }

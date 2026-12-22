@@ -141,6 +141,12 @@ fn a_file_linked_twice_is_copied_once() {
     place(&mut s, &b);
     let r = package(&mut s, &dir);
     assert_eq!(tails(&r), vec!["logo.png", "logo_1.png"]);
+    // Both layers of the file point at its one copy; the other file's layer at its own.
+    let back = photocraft_io::import("Clash.pcraft", &std::fs::read(r["document"].as_str().unwrap()).unwrap()).unwrap().document;
+    let packed = linked_paths(&back);
+    assert_eq!(packed.len(), 3);
+    assert_eq!(packed[0], packed[1]);
+    assert_ne!(packed[1], packed[2]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
