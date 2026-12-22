@@ -2847,14 +2847,25 @@ pub(crate) fn suggested_copy_name(doc_name: &str, has_file: bool, copy_suffix: &
 /// and saved state are untouched. An action being recorded keeps it as a `file.saveACopy` step
 /// with its path (#4373).
 fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
+    save_a_copy_as(app, None)
+}
+
+/// [`save_a_copy`], its picker opening on `handed` when given: the name and type typed in Save As before its
+/// Save a Copy… button handed over (#26064).
+pub(crate) fn save_a_copy_as(app: &mut PhotocraftApp, handed: Option<String>) -> Result<Value, String> {
     // The copy holds the committed text and its name, not the layer's provisional "Layer N" (#12047).
     crate::type_tool::commit_before_reading(app);
     let doc = app.session.active().ok_or("no document")?.doc.clone();
     let has_file = app.session.active().is_some_and(|d| d.path.is_some());
-    let handling = &app.session.prefs().file_handling;
-    // The web build's download name keeps its lower-case extension (#25909).
-    let lowercase_extension = handling.lowercase_extension || cfg!(target_arch = "wasm32");
-    let suggested = suggested_copy_name(&doc.name, has_file, handling.copy_suffix(), lowercase_extension);
+    let suggested = match handed {
+        Some(name) => name,
+        None => {
+            let handling = &app.session.prefs().file_handling;
+            // The web build's download name keeps its lower-case extension (#25909).
+            let lowercase_extension = handling.lowercase_extension || cfg!(target_arch = "wasm32");
+            suggested_copy_name(&doc.name, has_file, handling.copy_suffix(), lowercase_extension)
+        }
+    };
     // The copy is of the document as it was when asked.
     app.pick_save_copy(&suggested, doc.mode, doc.depth, move |app, path| {
         // An RGB Targa asks for its bits per pixel first, a DDS texture for its compression, a
