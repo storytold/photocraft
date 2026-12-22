@@ -47,6 +47,12 @@ fn non_preset_brush_suggests_tip_name_size_and_number() {
     assert!(h.state().session.tools.current_preset.is_none(), "reset brush has no current preset");
     open_for(&mut h, None);
     assert_eq!(name_field(&h), "Soft Round 13 1", "13 px soft round suggests Soft Round 13 1");
+    cancel(&mut h);
+
+    h.state_mut().run("tools.setBrush", json!({"brush": {"roundness": 0.6}})).unwrap();
+    h.run_steps(2);
+    open_for(&mut h, None);
+    assert_eq!(name_field(&h), "Soft Elliptical 13 1", "below full roundness the tip is elliptical");
 }
 
 #[test]
@@ -135,4 +141,34 @@ fn unnamed_sampled_tip_and_legacy_builtin_bitmap_fallback() {
     let legacy = photocraft_paint::BrushSettings { tip: chalk_tip, size: 40.0, ..Default::default() };
     open_for(&mut h, Some(&legacy));
     assert_eq!(name_field(&h), "Chalk 40 1", "sampled tip matching a built-in resolves to that tip's name");
+}
+
+#[test]
+fn a_tip_saved_without_a_name_goes_by_the_preset_it_came_with() {
+    // A library from before tips kept their names: the defined brush, a variant of it saved through
+    // the dialog, and an import that made up a number for its unnamed tip.
+    let mut h = harness();
+    let stamp = photocraft_paint::GrayTile::from_fn(8, 8, |x, _| if x < 4 { 1.0 } else { 0.0 });
+    let import = photocraft_paint::GrayTile::from_fn(8, 8, |_, y| if y < 4 { 1.0 } else { 0.0 });
+    let brush = |tip: &photocraft_paint::GrayTile| photocraft_paint::BrushSettings {
+        tip: photocraft_paint::TipShape::Sampled(tip.clone()).into(),
+        size: 32.0,
+        ..Default::default()
+    };
+    let preset = |name: &str, tip: &photocraft_paint::GrayTile| photocraft_paint::BrushPreset {
+        name: name.into(),
+        brush: brush(tip),
+        builtin: false,
+        group: String::new(),
+        folder: Vec::new(),
+        captures: Default::default(),
+    };
+    let presets = std::sync::Arc::make_mut(&mut *h.state_mut().session.tools.presets);
+    presets.extend([preset("Leaf Stamp 32 1", &stamp), preset("My variant", &stamp), preset("Sampled Brush 3", &import)]);
+
+    open_for(&mut h, Some(&brush(&stamp)));
+    assert_eq!(name_field(&h), "Leaf Stamp 32 2", "the first preset with the tip, without its size and number");
+    cancel(&mut h);
+    open_for(&mut h, Some(&brush(&import)));
+    assert_eq!(name_field(&h), "Sampled Brush 32 1", "an import's made-up number is not part of the tip's name");
 }

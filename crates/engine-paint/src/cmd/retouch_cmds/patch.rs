@@ -20,10 +20,12 @@
 //! move.
 
 use photocraft_algo::content_aware::{FillOptions, color_amount, color_level, fill_with};
+use photocraft_compose::pattern::{Placement, Tile};
+use photocraft_doc::Pattern;
 
 use super::{
-    BlendMode, Document, EngineError, LayerId, PixelFormat, Rect, Region, Result, Session, Surface, Value, apply_coverage, bad, clamp_samples, damage_json,
-    flag, has_pixel_layer, heal_region, json, point, poisson, run_stroke, string, targets_pixels,
+    BlendMode, Document, EngineError, LayerContent, LayerId, PixelFormat, Rect, Region, Result, Session, Surface, Value, apply_coverage, bad, clamp_samples,
+    damage_json, flag, has_pixel_layer, heal_region, json, point, poisson, run_stroke, string, targets_pixels,
 };
 
 const CMD: &str = "paint.patch";
@@ -149,6 +151,24 @@ fn heal_region_coarse(fmt: &PixelFormat, src: &Region, dst: &Region, mask: &[boo
     out
 }
 
+/// A pattern Patch's texture: the pattern to copy into the document and its prepared tile.
+struct PatternTexture {
+    pattern: Pattern,
+    tile: Tile,
+}
+
+/// The `pattern` param, when given: a pattern id, prepared for painting. A key of another type or
+/// an empty id is refused; an unknown one is refused by the resolver.
+fn pattern_texture(s: &Session, p: &Value) -> Result<Option<PatternTexture>> {
+    let Some(value) = p.get("pattern") else { return Ok(None) };
+    if !value.as_str().is_some_and(|id| !id.is_empty()) {
+        return Err(bad(CMD, "`pattern` must be a pattern id"));
+    }
+    let pattern = crate::pattern_cmds::resolve_param(s, CMD, p)?;
+    let tile = Tile::new(&pattern).ok_or_else(|| bad(CMD, format!("pattern \"{}\" is empty or too large to patch", pattern.display_name())))?;
+    Ok(Some(PatternTexture { pattern, tile }))
+}
+
 /// What a patch does, checked: the target layer, the selected area, and where it heals from and to.
 struct Plan {
     id: Option<LayerId>,
@@ -160,9 +180,92 @@ struct Plan {
     /// Destination mode: a hard rectangular selection moves with the patch.
     destination: bool,
     offset: (i32, i32),
+    /// Use Pattern: the tiled texture heals the selection in place.
+    texture: Option<PatternTexture>,
+}
+
+/// The reference's alerts for a Patch it refuses (#12120); a hidden target is [`crate::hidden_target::PATCH_HIDDEN`].
+pub const EMPTY_AREA: &str = "Could not use the patch tool because the selected area is empty.";
+pub const LOCKED: &str = "Could not use the patch tool because the layer is locked.";
+pub const INDEXED: &str = "Could not use the patch tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit).";
+
+/// The Patch refusals measured in the reference (#12120), before anything changes: an Indexed Color image, a layer
+/// with Lock All or Lock Image Pixels, and a layer with no pixels where the patch would repair. They concern the
+/// layer's own pixels: a mask or channel target keeps today's checks (not measured). Content-Aware fills an empty
+/// area, as the reference does, so the empty check is the normal patch's only. `area` is the selection's bounds and
+/// `dst_shift` how far the repaired pixels lie from them. `rendered` stands in for the layer's own pixels (see [`check`]).
+fn refuse(s: &Session, p: &Value, id: Option<LayerId>, sel: &Surface, area: Rect, dst_shift: (i32, i32), rendered: Option<&Surface>) -> Result<()> {
+    let Some(st) = s.active() else { return Ok(()) };
+    // Only the layer's own pixels: a mask or channel target keeps today's checks, an Indexed Color image included
+    // (CodeRabbit on #16178).
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    if st.doc.mode == photocraft_color::ColorMode::Indexed {
+        return Err(EngineError::Other(INDEXED.into()));
+    }
+    let Some(layer) = id.and_then(|id| st.doc.layer(id)) else { return Ok(()) };
+    let locks = st.doc.effective_locks(layer.id);
+    if locks.all || locks.pixels {
+        return Err(EngineError::Other(LOCKED.into()));
+    }
+    if flag(p, "contentAware", false) {
+        return Ok(());
+    }
+    let Some(surf) = rendered.or_else(|| layer.surface()) else { return Ok(()) };
+    let Some(a) = photocraft_paint::retouch::alpha_index(&surf.format()) else { return Ok(()) };
+    // First preserve the existing check for pixels at the repaired location. Destination mode also copies from the
+    // selection, so an empty translated target is allowed when the selected source has pixels (#24835).
+    let repaired = area.translate(dst_shift.0, dst_shift.1).intersect(&st.doc.bounds());
+    let has_target = changes_a_pixel(surf, sel, repaired, dst_shift, a, EMPTY_CHECK_BAND_ROWS);
+    let has_destination_source =
+        dst_shift != (0, 0) && !has_target && changes_a_pixel(surf, sel, area.intersect(&st.doc.bounds()), (0, 0), a, EMPTY_CHECK_BAND_ROWS);
+    let empty = !has_target && !has_destination_source;
+    if empty { Err(EngineError::Other(EMPTY_AREA.into())) } else { Ok(()) }
+}
+
+/// Rows read per band by [`changes_a_pixel`], so a large selection on an empty layer does not materialize its whole
+/// coverage and pixels (CodeRabbit on #16178).
+const EMPTY_CHECK_BAND_ROWS: i32 = 128;
+
+/// Whether the patch would change a non-transparent pixel of `surf` (alpha channel `a`): one in `repaired` that the
+/// selection covers, `dst_shift` away from the pixel the coverage is read at. The surface's default pixel counts.
+/// Reads `band_rows` rows at a time and stops at the first hit.
+fn changes_a_pixel(surf: &Surface, sel: &Surface, repaired: Rect, dst_shift: (i32, i32), a: usize, band_rows: i32) -> bool {
+    let n = surf.channels();
+    let mut y = repaired.y0;
+    while y < repaired.y1 {
+        let band = Rect::new(repaired.x0, y, repaired.x1, y.saturating_add(band_rows.max(1)).min(repaired.y1));
+        let cov = coverage(sel, band.translate(-dst_shift.0, -dst_shift.1));
+        if surf.read_region(band).chunks_exact(n).zip(&cov).any(|(px, c)| *c > 0.0 && px.get(a).is_some_and(|v| *v > 0.0)) {
+            return true;
+        }
+        y = band.y1;
+    }
+    false
+}
+
+/// The refusals of [`refuse`] that need no geometry, for `Session::admit`: checked before a floating selection drops,
+/// so a refused Patch leaves the piece floating and changes nothing (CodeRabbit on #16178). The empty-area check
+/// stays in [`plan`]: what the area holds can depend on the piece that drops first.
+pub(crate) fn admit_refusal(s: &Session, p: &Value) -> Option<&'static str> {
+    let st = s.active()?;
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return None;
+    }
+    if st.doc.mode == photocraft_color::ColorMode::Indexed {
+        return Some(INDEXED);
+    }
+    let id = target_layer(s, p).ok().flatten()?;
+    let locks = st.doc.effective_locks(id);
+    (locks.all || locks.pixels).then_some(LOCKED)
 }
 
 fn plan(s: &Session, p: &Value) -> Result<Plan> {
+    plan_with(s, p, None)
+}
+
+fn plan_with(s: &Session, p: &Value, rendered: Option<&Surface>) -> Result<Plan> {
     // Normal Diffusion defaults to 5. All accepted levels use the existing solve until their effects are measured.
     if let Some(diffusion) = p.get("diffusion")
         && !diffusion.as_f64().is_some_and(|level| (1.0..=7.0).contains(&level) && level.fract() == 0.0)
@@ -174,7 +277,9 @@ fn plan(s: &Session, p: &Value) -> Result<Plan> {
         "destination" => PatchMode::Destination,
         o => return Err(bad(CMD, format!("unknown mode `{o}` (source|destination)"))),
     };
-    let (dx, dy) = offset(CMD, p)?;
+    let texture = pattern_texture(s, p)?;
+    // A pattern patch heals in place, so it needs no drag offset.
+    let (dx, dy) = if texture.is_some() { (0, 0) } else { offset(CMD, p)? };
     let id = target_layer(s, p)?;
     let d = s.active().ok_or(EngineError::Other("no document open".into()))?;
     let canvas = d.doc.bounds();
@@ -187,24 +292,30 @@ fn plan(s: &Session, p: &Value) -> Result<Plan> {
     if pixels > MAX_PIXELS {
         return Err(bad(CMD, format!("the selection is too large to patch ({pixels} pixels, at most {MAX_PIXELS})")));
     }
-    if (dx, dy) == (0, 0) {
+    if texture.is_none() && (dx, dy) == (0, 0) {
         return Err(bad(CMD, "drag the selection to the area to sample from"));
     }
     // Both the texture and the repaired area must lie on the canvas: off-canvas pixels are empty.
-    if !canvas.contains_rect(&area.translate(dx, dy)) {
+    if texture.is_none() && !canvas.contains_rect(&area.translate(dx, dy)) {
         return Err(bad(CMD, "the dragged patch must stay inside the canvas"));
     }
-    let (dst_shift, src_shift) = match mode {
-        PatchMode::Source => ((0, 0), (dx, dy)),
-        PatchMode::Destination => ((dx, dy), (-dx, -dy)),
+    let (dst_shift, src_shift, destination) = if texture.is_some() {
+        ((0, 0), (0, 0), false)
+    } else {
+        match mode {
+            PatchMode::Source => ((0, 0), (dx, dy), false),
+            PatchMode::Destination => ((dx, dy), (-dx, -dy), true),
+        }
     };
-    Ok(Plan { id, canvas, area, dst_shift, src_shift, destination: mode == PatchMode::Destination, offset: (dx, dy) })
+    refuse(s, p, id, sel, area, dst_shift, rendered)?;
+    Ok(Plan { id, canvas, area, dst_shift, src_shift, destination, offset: (dx, dy), texture })
 }
 
-/// Heal `surf` at the selection (shifted by `dst_shift`) with texture read `src_shift` away, the
-/// membrane solved `step` times coarser (1 = exact). Returns the damaged rectangle.
+/// Heal `surf` at the selection (shifted by `dst_shift`) with texture read `src_shift` away, or
+/// with the pattern from `texture` in place, the membrane solved `step` times coarser (1 = exact).
+/// Returns the damaged rectangle.
 fn patch_surface(surf: &mut Surface, sel: &Surface, plan: &Plan, lock: bool, step: usize) -> Rect {
-    let Plan { canvas, area, dst_shift, src_shift, .. } = *plan;
+    let Plan { canvas, area, dst_shift, src_shift, destination, .. } = *plan;
     // The repaired area plus a two-pixel ring: the ring is the Dirichlet boundary of the solve. It is
     // clipped to where both the repaired and the sampled pixels lie on the canvas, so a patch at the
     // canvas edge sees a free (Neumann) boundary there instead of the empty pixels beyond it.
@@ -215,12 +326,27 @@ fn patch_surface(surf: &mut Surface, sel: &Surface, plan: &Plan, lock: bool, ste
     }
     let fmt = surf.format();
     let dst = Region::read(surf, g);
-    let mut src = Region::read(surf, g.translate(src_shift.0, src_shift.1));
+    let mut src = match &plan.texture {
+        // The pattern tiles from the document origin, as an aligned Pattern Stamp stroke does.
+        Some(texture) => super::pattern_stamp::paint_region(&texture.tile, &Placement::new(Rect::EMPTY, false, (0.0, 0.0), 1.0, 0.0), &fmt, g),
+        None => Region::read(surf, g.translate(src_shift.0, src_shift.1)),
+    };
     src.rect = g;
     // Selection coverage moved to the repaired place.
     let cov = coverage(sel, g.translate(-dst_shift.0, -dst_shift.1));
     let mask: Vec<bool> = cov.iter().map(|c| *c > 0.0).collect();
-    let healed = heal_region_coarse(&fmt, &src, &dst, &mask, step);
+    let mut healed = heal_region_coarse(&fmt, &src, &dst, &mask, step);
+    if destination && let Some(alpha) = photocraft_paint::retouch::alpha_index(&fmt) {
+        // A positive-alpha donor must survive an entirely transparent Destination. The clone
+        // solve also cancels its colour against the transparent boundary, so restore the donor's
+        // full pixel there. Keep the existing solved result everywhere else.
+        let n = fmt.channels();
+        for (((out, sample), target), selected) in healed.data.chunks_exact_mut(n).zip(src.data.chunks_exact(n)).zip(dst.data.chunks_exact(n)).zip(&mask) {
+            if *selected && target[alpha] <= 0.0 && sample[alpha] > 0.0 {
+                out.copy_from_slice(sample);
+            }
+        }
+    }
     apply_coverage(surf, g, &cov, 1.0, None, lock, &healed, BlendMode::Normal)
 }
 
@@ -254,6 +380,25 @@ fn is_hard_rect_within(sel: &Surface, bounds: Rect, limit: u64) -> bool {
     true
 }
 
+/// The refusal `paint.patch` with `p` would answer on the active layer, decided without changing anything: `Ok` when
+/// the patch is not refused. A Type layer is read through the pixels that rasterizing it gives (rendered here into a
+/// temporary surface when its cache is empty), so a caller that must rasterize it first can learn the refusal before
+/// it commits anything.
+pub fn check(s: &Session, p: &Value) -> Result<()> {
+    let rendered = match (s.active(), target_layer(s, p)) {
+        (Some(st), Ok(Some(id))) => match st.doc.layer(id).map(|l| &l.content) {
+            Some(LayerContent::Text(t)) if t.cache.is_none() => {
+                let mut t = t.clone();
+                photocraft_engine_core::type_cmds::refresh_at(st.doc.resolution_dpi, st.doc.pixel_format(), &mut t);
+                t.cache
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    plan_with(s, p, rendered.as_ref()).map(|_| ())
+}
+
 pub(super) fn patch(s: &mut Session, p: &Value) -> Result<Value> {
     // The Normal options bar records this value, but its effect on the solve is unmeasured.
     if p.get("transparent").is_some_and(|value| !value.is_boolean()) {
@@ -264,7 +409,20 @@ pub(super) fn patch(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let plan = plan(s, p)?;
     let label = HISTORY_NAME;
-    let dmg = if plan.destination {
+    let dmg = if plan.texture.is_some() {
+        // Use Pattern: the selection is healed with the pattern in place. The pattern joins the
+        // document in this same step and the selection stays.
+        let dmg = s.edit(label, |doc, _| {
+            let sel = doc.selection.clone().ok_or_else(|| bad(CMD, "select the area to patch first"))?;
+            if let Some(texture) = &plan.texture {
+                crate::pattern_cmds::ensure_in_doc(doc, &texture.pattern);
+            }
+            let (surf, lock) = crate::channel_cmds::target_surface(doc, plan.id, p)?;
+            Ok(patch_surface(surf, &sel, &plan, lock, 1))
+        })?;
+        s.hint_damage(dmg);
+        dmg
+    } else if plan.destination {
         // Destination: a plain rectangular selection moves with the patch, in the same history state.
         let dmg = s.edit(label, |doc, _| {
             let sel = doc.selection.clone().ok_or_else(|| bad(CMD, "select the area to patch first"))?;
@@ -285,7 +443,11 @@ pub(super) fn patch(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(patch_surface(surf, sel, &plan, lock, 1))
         })?
     };
-    Ok(json!({ "damage": damage_json(dmg), "offset": [plan.offset.0, plan.offset.1] }))
+    let mut out = json!({ "damage": damage_json(dmg), "offset": [plan.offset.0, plan.offset.1] });
+    if let Some(texture) = &plan.texture {
+        out["pattern"] = json!(texture.pattern.id);
+    }
+    Ok(out)
 }
 
 /// The live preview of `paint.patch` with params `p`: the active document with the patch applied
@@ -329,6 +491,9 @@ fn patch_content_aware(s: &mut Session, p: &Value) -> Result<Value> {
     use super::content_aware_move::{Target, fill_options, mask, read, replace, window};
     // The job's progress text; its History step is `HISTORY_NAME`.
     const LABEL: &str = "Patch (Content-Aware)";
+    if p.get("pattern").is_some() {
+        return Err(bad(CMD, "`pattern` is a Normal Patch option; Content-Aware does not use it"));
+    }
     let plan = plan(s, p)?;
     // The options bar sends both levels, and they are validated as the Content-Aware Move
     // Tool's are. `color` becomes the fill's colour adaptation; Structure has no measured
@@ -388,5 +553,13 @@ mod patch_content_aware_fill_tests;
 mod patch_destination_selection_tests;
 
 #[cfg(test)]
+#[path = "patch_refusal_tests.rs"]
+mod patch_refusal_tests;
+
+#[cfg(test)]
 #[path = "patch_transparent_tests.rs"]
 mod patch_transparent_tests;
+
+#[cfg(test)]
+#[path = "patch_use_pattern_tests.rs"]
+mod patch_use_pattern_tests;

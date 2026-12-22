@@ -60,12 +60,13 @@ fn sgray_matches_six_literal_density_targets_and_alpha_selection_controls() {
     assert_eq!(half_red, explicit_over_white);
 }
 
-use super::{GrayTile, Session, TipShape, json};
+use super::{EMPTY_BRUSH_AREA, GrayTile, Session, TipShape, json};
 
 const COMMANDS: [&str; 2] = ["brush.defineFromSelection", "edit.defineBrushPreset"];
 
 fn rgb_source(depth: u32, rgba: [f32; 4]) -> Session {
     let mut s = crate::session();
+    s.execute("edit.colorSettings", json!({"workingGray": Builtin::GrayGamma22.id()})).unwrap();
     s.execute("file.new", json!({"width": 40, "height": 40, "depth": depth, "background": "#ffffff"})).unwrap();
     s.edit("Colour square", |doc, active| {
         doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(10, 10, 30, 30), &rgba);
@@ -148,7 +149,7 @@ fn command_density_applies_alpha_before_gray_and_selection_once() {
         let brush = (*transparent.tools.brush).clone();
         let presets = (*transparent.tools.presets).clone();
         let err = transparent.execute(command, json!({"name": "Transparent colour"})).unwrap_err();
-        assert!(err.to_string().contains("contain no paint"), "{err}");
+        assert_eq!(err.to_string(), EMPTY_BRUSH_AREA);
         assert_eq!(*transparent.tools.brush, brush);
         assert_eq!(*transparent.tools.presets, presets);
     }
@@ -164,7 +165,7 @@ fn tagged_rgb_uses_the_document_encoding() {
                 Ok(())
             })
             .unwrap();
-        let explicit = craft_cms::cached(Builtin::LinearSrgb.profile(), Builtin::SGray.profile(), TransformOptions::default()).unwrap();
+        let explicit = craft_cms::cached(Builtin::LinearSrgb.profile(), Builtin::GrayGamma22.profile(), TransformOptions::default()).unwrap();
         let mut gray = [0.0f32; 16];
         explicit.eval(&[0.5, 0.5, 0.5], &mut gray).unwrap();
         let actual = define_square(&mut tagged, command, false);

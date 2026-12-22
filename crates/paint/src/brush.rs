@@ -164,6 +164,23 @@ pub struct ShapeDynamics {
     pub brush_projection: bool,
 }
 
+impl ShapeDynamics {
+    /// Whether this enabled section can vary a dab's size, angle, roundness, flips or projection.
+    /// Stored sliders and controls do not affect rendering while the section is disabled.
+    pub fn is_active(&self) -> bool {
+        self.enabled
+            && (self.size.control != Control::Off
+                || self.size.jitter != 0.0
+                || self.angle.control != Control::Off
+                || self.angle.jitter != 0.0
+                || self.roundness.control != Control::Off
+                || self.roundness.jitter != 0.0
+                || self.flip_x_jitter
+                || self.flip_y_jitter
+                || self.brush_projection)
+    }
+}
+
 /// Scattering.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default, rename_all = "camelCase")]
@@ -215,6 +232,9 @@ pub enum PatternStyle {
     Paper,
     /// Halftone-like dots.
     Dots,
+    /// A dried watercolour wash: lighter backrun blooms rimmed by darker dried lines over a gentle
+    /// mottle, with fine paper tooth and granulation specks.
+    Wash,
 }
 
 /// A texture pattern: a procedural generator or an explicit grayscale tile (tiled infinitely).
@@ -577,6 +597,17 @@ pub struct BrushSettings {
     /// Shortcut for Shape Dynamics › Size › Pen Pressure (the options-bar button).
     #[serde(alias = "pressure_size")]
     pub pressure_size: bool,
+    /// Transient Background Eraser preparation: retain its pre-Pencil-floor dab sizes.
+    /// Never persisted in a brush preset or exposed as a user setting.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub pencil_pressure_floor_disabled: bool,
+    /// Transient Pencil preparation: the tip's Hardness from before the Pencil made it hard. It
+    /// only picks the measured rim of the aliased round tip (#17699); `None` takes `hardness`.
+    /// Never persisted in a brush preset or exposed as a user setting.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub pencil_rim_hardness: Option<f32>,
     /// Shortcut for Transfer › Opacity › Pen Pressure.
     #[serde(alias = "pressure_opacity")]
     pub pressure_opacity: bool,
@@ -618,6 +649,11 @@ pub struct BrushSettings {
     /// ([`crate::grid_square`]), whatever its angle or roundness. The Eraser's Block mode.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub square: bool,
+    /// Opacity works as a 50 % switch: a pixel whose coverage × opacity × selection is below
+    /// 0.5 is left alone, from 0.5 up it takes the whole brush colour. Set for the Pencil in
+    /// Indexed Color and Bitmap documents (#17557).
+    #[serde(skip)]
+    pub threshold_opacity: bool,
     // --- dynamics sections ---
     pub shape_dynamics: ShapeDynamics,
     pub scattering: Scattering,
@@ -656,6 +692,8 @@ impl Default for BrushSettings {
             flow: 1.0,
             // Off, as the reference application leaves it after Reset Tool (#11809).
             pressure_size: false,
+            pencil_pressure_floor_disabled: false,
+            pencil_rim_hardness: None,
             pressure_opacity: false,
             color: [0.0, 0.0, 0.0, 1.0],
             color_cmyk: None,
@@ -671,6 +709,7 @@ impl Default for BrushSettings {
             flip_y: false,
             aliased: false,
             square: false,
+            threshold_opacity: false,
             shape_dynamics: ShapeDynamics::default(),
             scattering: Scattering::default(),
             texture: Texture::default(),
@@ -695,17 +734,17 @@ impl Default for BrushSettings {
 impl BrushSettings {
     /// The brush tip's own name, apart from any preset name (#20184).
     ///
-    /// Computed round tips are `"Hard Round"` (hardness >= 50 %) or `"Soft Round"`. Sampled tips
-    /// return their recorded tip name, or `"Sampled Brush"` when unnamed.
+    /// Computed tips are Hard (hardness >= 50 %) or Soft, and Round or, below full roundness,
+    /// Elliptical (#25427). Sampled tips return their recorded tip name, or `"Sampled Brush"` when
+    /// unnamed.
     pub fn tip_display_name(&self) -> &str {
         match &*self.tip {
-            TipShape::Round => {
-                if self.hardness >= 0.5 {
-                    "Hard Round"
-                } else {
-                    "Soft Round"
-                }
-            }
+            TipShape::Round => match (self.hardness >= 0.5, self.roundness < 1.0) {
+                (true, false) => "Hard Round",
+                (true, true) => "Hard Elliptical",
+                (false, false) => "Soft Round",
+                (false, true) => "Soft Elliptical",
+            },
             TipShape::Sampled(_) | TipShape::Stored(_) => self.tip_name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or("Sampled Brush"),
         }
     }
@@ -901,13 +940,21 @@ impl BrushPreset {
         // Copy the locked Dual Brush after scaling the preset's own tip.
         let mut b = b.picked_over(current);
         if !self.captures.tool_settings {
-            b.mode = current.mode;
-            b.opacity = current.opacity;
-            b.flow = current.flow;
-            b.pressure_size = current.pressure_size;
-            b.pressure_opacity = current.pressure_opacity;
+            b.keep_tool_settings(current);
         }
         b
+    }
+}
+
+impl BrushSettings {
+    /// Takes the options bar's tool settings from `current`: Mode, Opacity, Flow and the two
+    /// pressure toggles. A preset that doesn't capture tool settings leaves these as they were.
+    pub fn keep_tool_settings(&mut self, current: &BrushSettings) {
+        self.mode = current.mode;
+        self.opacity = current.opacity;
+        self.flow = current.flow;
+        self.pressure_size = current.pressure_size;
+        self.pressure_opacity = current.pressure_opacity;
     }
 }
 

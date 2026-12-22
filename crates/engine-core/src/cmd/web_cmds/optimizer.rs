@@ -148,6 +148,34 @@ pub fn web_xmp(doc: &Document, m: WebMetadata) -> Option<String> {
     }
 }
 
+/// Quick Export's XMP (#13788): with Copyright and Contact Info (`contact`) one packet holding the
+/// document's author, copyright notice, title, copyrighted flag and copyright URL, plus an empty
+/// usage-terms entry, as the reference application writes it; keywords and the description stay
+/// out. None writes no packet. Save for Web keeps [`web_xmp`].
+pub fn quick_export_xmp(doc: &Document, contact: bool) -> Option<String> {
+    let xmp = doc.metadata.xmp.as_deref().filter(|_| contact)?;
+    let info = crate::file_cmds::read_file_info(Some(xmp));
+    let mut keep = serde_json::Map::new();
+    for k in ["author", "copyright", "title", "copyrightStatus", "copyrightUrl"] {
+        // `unknown` is only the copyrighted flag's "not set" (`read_file_info`): the same word in an
+        // author, a title or a notice is text the user wrote.
+        if let Some(v) = info.get(k).filter(|v| v.as_str().is_some_and(|s| !s.is_empty() && !(k == "copyrightStatus" && s == "unknown"))) {
+            keep.insert(k.into(), v.clone());
+        }
+    }
+    let packet = crate::file_cmds::write_file_info(None, &Value::Object(keep));
+    let terms = "   <xmpRights:UsageTerms><rdf:Alt><rdf:li xml:lang=\"x-default\"/></rdf:Alt></xmpRights:UsageTerms>\n";
+    Some(match packet.rfind("  </rdf:Description>") {
+        Some(at) => format!("{}{terms}{}", &packet[..at], &packet[at..]),
+        // Nothing to keep: the packet with the usage terms alone.
+        None => packet.replacen(
+            " </rdf:RDF>",
+            &format!("  <rdf:Description rdf:about=\"\" xmlns:xmpRights=\"http://ns.adobe.com/xap/1.0/rights/\">\n{terms}  </rdf:Description>\n </rdf:RDF>"),
+            1,
+        ),
+    })
+}
+
 /// The photo's EXIF to embed for the metadata choice: only "All" carries it (#7436).
 pub fn web_exif(doc: &Document, m: WebMetadata) -> Option<&[u8]> {
     doc.metadata.exif.as_deref().map(Vec::as_slice).filter(|_| m == WebMetadata::All)
@@ -159,6 +187,11 @@ pub(super) fn web_warnings(st: &WebSettings, exif: Option<&[u8]>, dpi: f32) -> V
         .map(|x| photocraft_codecs::FidelityWarning::MetadataTooLarge { what: "EXIF", bytes: x.len() }.to_string())
         .into_iter()
         .collect()
+}
+
+pub(super) enum WebOutput {
+    Standard,
+    QuickExport { linear_jpeg_input: bool },
 }
 
 /// Optimises `rect` of `px` (straight RGBA, `bw` wide) with `st`. `preview` also returns what
@@ -175,11 +208,11 @@ pub fn optimize(
     dpi: f32,
     preview: bool,
 ) -> Result<Optimized> {
-    optimize_with_jpeg_transfer(px, bw, rect, st, icc, exif, xmp, dpi, preview, false)
+    optimize_for_output(px, bw, rect, st, icc, exif, xmp, dpi, preview, WebOutput::Standard)
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn optimize_with_jpeg_transfer(
+pub(super) fn optimize_for_output(
     px: &[[f32; 4]],
     bw: usize,
     rect: Rect,
@@ -189,7 +222,7 @@ pub(super) fn optimize_with_jpeg_transfer(
     xmp: Option<&str>,
     dpi: f32,
     preview: bool,
-    linear_jpeg_input: bool,
+    output: WebOutput,
 ) -> Result<Optimized> {
     if bw == 0 || rect.x0 < 0 || rect.y0 < 0 || rect.is_empty() || rect.x1 as usize > bw || (rect.y1 as usize).checked_mul(bw).is_none_or(|end| end > px.len())
     {
@@ -232,6 +265,12 @@ pub(super) fn optimize_with_jpeg_transfer(
         }
     };
     let meta = || photocraft_codecs::Metadata { dpi: Some((dpi, dpi)), xmp: xmp.map(str::to_string), ..Default::default() };
+    // PNG-24 embeds metadata only with XMP, or always for Quick Export, which keeps the document's
+    // resolution (the metadata choice has already filtered XMP, and this branch supplies no other
+    // descriptive metadata). The PNG encoder writes `pHYs` whenever `dpi` is set, so `dpi` follows
+    // the same condition: Save for Web writes the resolution only with metadata, as it always has.
+    let png_embeds = matches!(output, WebOutput::QuickExport { .. }) || xmp.is_some();
+    let png_meta = || photocraft_codecs::Metadata { dpi: png_embeds.then_some((dpi, dpi)), ..meta() };
     let (bytes, colors) = match st.format {
         WebFormat::Png24 => {
             let (data, layout) = true_color();
@@ -241,13 +280,9 @@ pub(super) fn optimize_with_jpeg_transfer(
             // The profile only with Embed Color Profile on, as the WebP and JPEG branches do: Quick
             // Export, which never sets it, writes no iCCP chunk (#13798).
             let icc = icc.filter(|_| st.embed_icc);
-            let img = photocraft_codecs::Image::from_u8(ww, hh, layout, data).map_err(e)?.with_icc(icc.map(<[u8]>::to_vec)).with_meta(meta());
-            let opts = photocraft_codecs::EncodeOptions {
-                png_interlaced: st.interlaced,
-                embed_icc: icc.is_some(),
-                embed_metadata: xmp.is_some(),
-                ..Default::default()
-            };
+            let img = photocraft_codecs::Image::from_u8(ww, hh, layout, data).map_err(e)?.with_icc(icc.map(<[u8]>::to_vec)).with_meta(png_meta());
+            let opts =
+                photocraft_codecs::EncodeOptions { png_interlaced: st.interlaced, embed_icc: icc.is_some(), embed_metadata: png_embeds, ..Default::default() };
             (photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &opts).map_err(e)?, None)
         }
         WebFormat::Webp => {
@@ -278,7 +313,7 @@ pub(super) fn optimize_with_jpeg_transfer(
             for p in region() {
                 let [r, g, b, _] = over(p);
                 let mut channels = [r, g, b];
-                if linear_jpeg_input {
+                if matches!(output, WebOutput::QuickExport { linear_jpeg_input: true }) {
                     channels = channels.map(photocraft_color::convert::linear_to_srgb);
                 }
                 rgb.extend_from_slice(&channels.map(to8));

@@ -40,6 +40,15 @@ pub(crate) fn empty_at(app: &mut PhotocraftApp, p: [f64; 2]) -> bool {
     app.run("layer.pickAt", json!({"x": p[0], "y": p[1], "list": true})).is_ok_and(|v| v["layers"].as_array().is_some_and(Vec::is_empty))
 }
 
+/// [`empty_at`], or an empty spot of an artboard: the topmost layer with pixels at document point `p` (locked ones
+/// included) is a board, which is hit anywhere on it but never picked (#18150) and covers the layers below it.
+pub(crate) fn empty_or_board_at(app: &mut PhotocraftApp, p: [f64; 2]) -> bool {
+    let Ok(hits) = app.run("layer.pickAt", json!({"x": p[0], "y": p[1], "list": true})) else { return false };
+    let Some(st) = app.session.active() else { return false };
+    let Some(hits) = hits["layers"].as_array() else { return false };
+    hits.first().is_none_or(|top| top["layer"].as_u64().and_then(|id| st.doc.layer(photocraft_doc::LayerId(id))).is_some_and(|l| l.artboard().is_some()))
+}
+
 /// The pointer moved to document point `p` while a marquee is dragged (unsnapped, unconstrained):
 /// true when a marquee is running.
 pub(crate) fn drag_to(app: &mut PhotocraftApp, p: [f64; 2]) -> bool {
@@ -55,13 +64,18 @@ pub(crate) fn release(app: &mut PhotocraftApp, p: [f64; 2]) -> bool {
     let b = LayerBox { end: p, ..b };
     let (w, h) = (b.end[0] - b.start[0], b.end[1] - b.start[1]);
     if w == 0.0 && h == 0.0 && !b.add {
-        // A click on the pasteboard clears the layer target; a drag from there still
-        // uses the marquee, and a click on transparent pixels inside the canvas does not.
+        // A pasteboard click clears the layer target. With Auto-Select the same goes for
+        // empty canvas between artboards. Wait for release so a drag still uses the marquee.
         if let Some(st) = app.session.active() {
-            let rect = st.doc.bounds();
-            let outside =
-                b.start[0] < f64::from(rect.x0) || b.start[1] < f64::from(rect.y0) || b.start[0] >= f64::from(rect.x1) || b.start[1] >= f64::from(rect.y1);
-            if outside {
+            let outside = |rect: photocraft_geom::Rect| {
+                b.start[0] < f64::from(rect.x0) || b.start[1] < f64::from(rect.y0) || b.start[0] >= f64::from(rect.x1) || b.start[1] >= f64::from(rect.y1)
+            };
+            let between_boards = b.move_auto_select
+                && app.ui.tool_options.move_auto_select
+                && !b.clear_on_empty
+                && st.doc.has_artboards()
+                && st.doc.layers.iter().filter_map(|layer| layer.artboard()).all(|board| outside(board.rect));
+            if outside(st.doc.bounds()) || between_boards {
                 let _ = app.run("select.deselectLayers", json!({}));
             }
         }
@@ -171,10 +185,11 @@ mod tests {
         assert!(app.layer_box.is_none());
     }
 
-    /// #10665: a fill layer, or pixels hanging past the canvas edge, aren't drawn on the
-    /// pasteboard, so a click there still clears the layer selection rather than picking them.
+    /// #10665: a fill layer isn't drawn on the pasteboard, so a click there still clears the
+    /// layer selection rather than picking it. #23499: pixels hanging past the canvas edge are
+    /// picked there, as in the reference application, and the click moves nothing.
     #[test]
-    fn pasteboard_click_deselects_over_fill_layers_and_off_canvas_pixels() {
+    fn pasteboard_click_deselects_over_fill_layers_but_picks_off_canvas_pixels() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 64, "height": 64, "background": "transparent"})).unwrap();
         app.run("layer.newFillLayer.solidColor", json!({"color": "#00ff00"})).unwrap();
@@ -182,17 +197,23 @@ mod tests {
         let off = app.session.active().unwrap().active_layer.unwrap();
         app.session
             .edit("paint past the edge", |doc, _| {
-                doc.layer_mut(off).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(-20, 0, 10, 64), &[1.0, 0.0, 0.0, 1.0]);
+                doc.layer_mut(off).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(-20, 0, 10, 32), &[1.0, 0.0, 0.0, 1.0]);
                 Ok(())
             })
             .unwrap();
         app.run("layer.new.layer", json!({})).unwrap();
         app.ui.tool = Tool::Move;
         app.ui.tool_options.move_auto_select = true;
-        tool_event(&mut app, ToolEvent::Down { x: -10.0, y: 30.0, pressure: 1.0 }, egui::Modifiers::NONE);
-        tool_event(&mut app, ToolEvent::Up { x: -10.0, y: 30.0 }, egui::Modifiers::NONE);
+        let click = |app: &mut PhotocraftApp, x: f64, y: f64| {
+            tool_event(app, ToolEvent::Down { x, y, pressure: 1.0 }, egui::Modifiers::NONE);
+            tool_event(app, ToolEvent::Up { x, y }, egui::Modifiers::NONE);
+        };
+        click(&mut app, -10.0, 50.0);
         let st = app.session.active().unwrap();
         assert!(st.selected_layers().is_empty() && st.active_layer.is_none(), "selected {:?}", st.selected_layers());
+        click(&mut app, -10.0, 10.0);
+        let st = app.session.active().unwrap();
+        assert_eq!(st.selected_layers(), vec![off], "the pixels past the edge");
         assert_eq!(st.doc.layer(off).unwrap().surface().unwrap().content_bounds().x0, -20, "nothing moved");
     }
 
