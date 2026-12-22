@@ -66,6 +66,19 @@ fn document_to_psd_sized_with_patterns(
     size_limit: u64,
     patterns: Option<&[photocraft_doc::PsdGlobalBlock]>,
 ) -> Result<(PsdFile, Vec<String>), crate::IoError> {
+    let (file, mut warnings) = document_to_psd_by_mode(doc, opts, depth, ctl, size_limit, patterns)?;
+    warnings.extend(crate::text_styles_map::unsaved_style_warnings(doc));
+    Ok((file, warnings))
+}
+
+fn document_to_psd_by_mode(
+    doc: &Document,
+    opts: &PsdExportOptions,
+    depth: u32,
+    ctl: &Interrupt,
+    size_limit: u64,
+    patterns: Option<&[photocraft_doc::PsdGlobalBlock]>,
+) -> Result<(PsdFile, Vec<String>), crate::IoError> {
     let layerless_limit = opts.size_limit_psb.then_some(size_limit);
     if doc.mode == ColorMode::Multichannel {
         return crate::multichannel_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns);
