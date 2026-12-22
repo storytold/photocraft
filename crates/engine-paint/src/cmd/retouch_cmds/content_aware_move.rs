@@ -42,6 +42,16 @@ use super::{
 
 const CMD: &str = "paint.contentAwareMove";
 
+/// Photoshop's alert when the selection covers only transparent pixels and Sample All Layers is off.
+pub(super) const REFUSAL_EMPTY: &str = "Could not use the Content-Aware Move tool because the selected area is empty.";
+/// Photoshop's alert when the target layer's pixels are locked.
+pub(super) const REFUSAL_LOCKED: &str = "Could not use the Content-Aware Move tool because the layer is locked.";
+/// Photoshop's alert when the target layer (or a group around it, including a hidden Background) is hidden.
+pub(super) const REFUSAL_HIDDEN: &str = "Could not use the Content-Aware Move tool because the target layer is hidden.";
+/// Photoshop's alert for an Indexed Color document. Bitmap, Duotone and Multichannel keep today's path.
+pub(super) const REFUSAL_INDEXED: &str =
+    "Could not use the Content-Aware Move tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit).";
+
 /// Largest selection, in pixels of its bounding box (as the Patch Tool's). Each fill window is the
 /// selection plus a margin; at this size one window holds about 37 M pixels and the completion's
 /// working set stays within a few GB.
@@ -274,6 +284,9 @@ fn plan_unchecked(s: &Session, p: &Value, margin: i32) -> Result<Plan> {
     }
     let dest = landing(map.as_ref(), area, (dx, dy), canvas)?;
     let all_layers = flag(p, "sampleAllLayers", false) && targets_pixels(p);
+    // Before any fill starts: an unusable pixel target is an alert, and nothing is recorded.
+    // A mask, channel, smart object or adjustment target is not one of the measured cases.
+    refuse_unusable(&d.doc, p, id, sel, area)?;
     Ok(Plan { target: Target { id, all_layers }, canvas, area, offset: (dx, dy), map, dest, mode, structure, color, margin })
 }
 
@@ -345,6 +358,58 @@ fn any_selected(sel: &Surface, rect: Rect) -> bool {
             return true;
         }
         y = band.y1;
+    }
+    false
+}
+
+/// The four measured refusals for a pixel-layer target. Anything else (a mask or channel, a smart
+/// object, an adjustment, Bitmap, Duotone, Multichannel) keeps today's behaviour.
+fn refuse_unusable(doc: &Document, p: &Value, id: Option<LayerId>, sel: &Surface, area: Rect) -> Result<()> {
+    if !targets_pixels(p) {
+        return Ok(());
+    }
+    let Some(id) = id else { return Ok(()) };
+    let Some(layer) = doc.layer(id) else { return Ok(()) };
+    if !matches!(layer.content, LayerContent::Raster(_)) {
+        return Ok(());
+    }
+    if doc.mode == photocraft_doc::ColorMode::Indexed {
+        return Err(EngineError::Other(REFUSAL_INDEXED.into()));
+    }
+    if !doc.path_of(id).is_some_and(|path| doc.shown_at(&path)) {
+        return Err(EngineError::Other(REFUSAL_HIDDEN.into()));
+    }
+    let locks = doc.effective_locks(id);
+    if locks.pixels || locks.all {
+        return Err(EngineError::Other(REFUSAL_LOCKED.into()));
+    }
+    // Sample All Layers reads the composite, so an empty active layer is not a refusal.
+    if !flag(p, "sampleAllLayers", false) && !selection_holds_pixels(layer, sel, area) {
+        return Err(EngineError::Other(REFUSAL_EMPTY.into()));
+    }
+    Ok(())
+}
+
+/// Whether any selected pixel of `layer` has opacity. A format with no alpha is opaque. Read a
+/// strip of rows at a time and stop at the first one, so a large selection over opaque pixels
+/// (the usual case, also for every settled preview) reads only its first rows.
+fn selection_holds_pixels(layer: &photocraft_doc::Layer, sel: &Surface, area: Rect) -> bool {
+    const STRIP_ROWS: i32 = 64;
+    let Some(surf) = layer.surface() else { return true };
+    let Some(ai) = alpha_index(&surf.format()) else { return true };
+    let n = surf.channels().max(1);
+    let mut y = area.y0;
+    while y < area.y1 {
+        let strip = Rect::new(area.x0, y, area.x1, y.saturating_add(STRIP_ROWS).min(area.y1));
+        let data = surf.read_region(strip);
+        let found = coverage(sel, strip)
+            .iter()
+            .enumerate()
+            .any(|(i, c)| *c > 0.0 && i.checked_mul(n).and_then(|b| b.checked_add(ai)).and_then(|idx| data.get(idx)).is_some_and(|a| *a > 0.0));
+        if found {
+            return true;
+        }
+        y = strip.y1;
     }
     false
 }
@@ -543,30 +608,35 @@ pub(super) fn read(doc: &mut Document, t: Target, p: &Value, rect: Rect) -> Resu
 /// should show there). With the transparency lock, alpha is kept and transparent pixels stay as
 /// they are. Returns the written rectangle. Shared with the Remove Tool.
 pub(super) fn replace(doc: &mut Document, t: Target, p: &Value, out: &Region, mask: &[bool]) -> Result<Rect> {
+    replace_weighted(doc, t, p, out, mask.iter().map(|&m| f32::from(m)))
+}
+
+/// Remove can replace a fraction of a pixel at a soft selection edge. Move and Patch
+/// already blended their results and pass only zero or one.
+pub(super) fn replace_weighted(doc: &mut Document, t: Target, p: &Value, out: &Region, weights: impl ExactSizeIterator<Item = f32>) -> Result<Rect> {
     let (surf, lock) = crate::channel_cmds::target_surface(doc, t.id, p)?;
     let fmt = surf.format();
     let a = alpha_index(&fmt);
     let rect = out.rect;
     let mut px = surf.read_region(rect);
     let n = out.ch;
-    if px.len() != out.data.len() || mask.len() * n != px.len() {
+    if n != fmt.channels() || px.len() != out.data.len() || weights.len() * n != px.len() {
         return Err(EngineError::Other("internal error: fill buffers disagree in size".into()));
     }
-    for ((dst, src), m) in px.chunks_exact_mut(n).zip(out.data.chunks_exact(n)).zip(mask) {
-        if !*m {
+    let locked_alpha = a.filter(|_| lock);
+    let channels = locked_alpha.unwrap_or(n);
+    for ((dst, src), weight) in px.chunks_exact_mut(n).zip(out.data.chunks_exact(n)).zip(weights) {
+        if weight <= 0.0 || locked_alpha.is_some_and(|ai| dst[ai] <= 0.0) {
             continue;
         }
-        match a.filter(|_| lock) {
-            Some(ai) => {
-                if dst.get(ai).is_some_and(|v| *v > 0.0) {
-                    for (c, (d, s)) in dst.iter_mut().zip(src).enumerate() {
-                        if c != ai {
-                            *d = *s;
-                        }
-                    }
-                }
+        if weight == 1.0 {
+            dst[..channels].copy_from_slice(&src[..channels]);
+        } else if let Some(ai) = a.filter(|_| !lock) {
+            photocraft_paint::retouch::mix_premultiplied(dst, src, ai, weight);
+        } else {
+            for (d, s) in dst.iter_mut().zip(src).take(channels) {
+                *d = *d * (1.0 - weight) + *s * weight;
             }
-            None => dst.copy_from_slice(src),
         }
     }
     surf.write_region(rect, &px);
@@ -1092,6 +1162,10 @@ fn run_scaled(doc: &mut Document, sel: &Surface, plan: &Plan, p: &Value, scale: 
     }
     Ok(damage)
 }
+
+#[cfg(test)]
+#[path = "content_aware_move_refusal_tests.rs"]
+mod refusal_tests;
 
 #[cfg(test)]
 mod tests {

@@ -48,6 +48,17 @@ fn mode_is(s: &Session, modes: &[ColorMode], what: &str) -> Enabled {
     if modes.contains(&d.doc.mode) { Ok(()) } else { Err(format!("{what} (the document is {:?})", d.doc.mode)) }
 }
 
+/// #25416, measured: from a 16-bit Grayscale document Duotone, Bitmap and Indexed Color are greyed
+/// (Duotone exists in 8 bit only). Grayscale 32 bit and other 16-bit modes were not measured.
+fn mode_is_not_gray16(s: &Session, modes: &[ColorMode], what: &str) -> Enabled {
+    mode_is(s, modes, what)?;
+    let d = s.active().ok_or("no document open")?;
+    if d.doc.mode == ColorMode::Grayscale && d.doc.depth == SampleType::U16 {
+        return Err("Needs an 8 Bits/Channel image (Image › Mode › 8 Bits/Channel first)".into());
+    }
+    Ok(())
+}
+
 /// #14509, measured: in a Bitmap document only Arbitrary is greyed in the Image Rotation
 /// submenu - 180, the two 90 turns and both flips stay available - and a scripted call answers
 /// this sentence with the document unchanged. The Crop tool's straighten shares
@@ -181,10 +192,12 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         let h = Homography([a.m[0], a.m[2], a.m[4], a.m[1], a.m[3], a.m[5], 0.0, 0.0, 1.0]);
         let interp = Interp::parse(str_or(p, "interpolation", "bicubic"));
         doc.size = new;
+        super::image_cmds::clear_psd_rects(&mut doc.layers);
         let canvas = doc.bounds();
         let fmt = doc.pixel_format();
         let dpi = doc.resolution_dpi;
         let background_id = doc.background().map(|l| l.id);
+        let transparent_index = doc.mode == ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some());
         // Type in a font that isn't installed turns its own pixels, as it can't re-render (#8860): transform_layer
         // warps them with the layer (#7278).
         for l in doc.layers.iter_mut() {
@@ -196,13 +209,18 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
                 if interp == Interp::Bicubic {
                     clamp_float_overshoot(surf, &mut rotated, &h);
                 }
-                let mut base = Surface::new(fmt);
-                let fill = photocraft_raster::from_rgba(&fmt, bg);
-                // One shared tile per full tile, not a canvas-sized float buffer.
-                base.fill_rect(canvas, &fill);
-                crate::transform_cmds::composite_over(&mut base, &rotated);
-                base.prune();
-                *surf = base;
+                if transparent_index {
+                    // The Index layer's clear pixels stay clear: no background colour under them.
+                    *surf = rotated;
+                } else {
+                    let mut base = Surface::new(fmt);
+                    let fill = photocraft_raster::from_rgba(&fmt, bg);
+                    // One shared tile per full tile, not a canvas-sized float buffer.
+                    base.fill_rect(canvas, &fill);
+                    crate::transform_cmds::composite_over(&mut base, &rotated);
+                    base.prune();
+                    *surf = base;
+                }
                 if let Some(m) = l.mask.as_mut() {
                     m.surface = crate::transform_cmds::warp_gray(&m.surface, &h, interp)?;
                 }
@@ -494,6 +512,15 @@ fn parse_dither(s: &str) -> Option<Dither> {
 /// grayscale output is a scalar sample replicated into the flattened RGB view. The tool
 /// colour's alpha component is ignored.
 pub fn indexed_matte_from_working_rgb(s: &Session, doc: &Document, color: [f32; 4]) -> Result<[f32; 3]> {
+    // As `convert_mode`: under an automation gate a working RGB, or the working space an untagged
+    // document is taken in, stored as an .icc path is outside the caller's directory capabilities,
+    // so it is refused before either is read.
+    if s.authorize.is_some() && (s.color().working_reads_file(None, ColorMode::Rgb) || s.color().untagged_reads_file(doc)) {
+        return Err(bad(
+            "image.mode.indexedColor",
+            "the working space in Color Settings is a profile file, which automation can't read; pass the matte as #rrggbb",
+        ));
+    }
     let destination = match crate::color_cmds::mode_space(doc.mode) {
         // An untagged RGB or Grayscale document is taken in Color Settings' working space (#14224),
         // which is where the tool colour above already lives.
@@ -591,7 +618,18 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let w = doc.size.width as usize;
         let indices = quantize::quantize(&mut px, w, &pal, dither, amount, transparent);
-        single_layer(doc, active, ColorMode::Indexed, &px, if transparent.is_some() { "Index" } else { "Background" }, transparent.is_none());
+        let index_background = transparent.is_some() && kind == PaletteKind::Exact;
+        single_layer(
+            doc,
+            active,
+            ColorMode::Indexed,
+            &px,
+            if transparent.is_some() { "Index" } else { "Background" },
+            transparent.is_none() || index_background,
+        );
+        if index_background && let Some(layer) = doc.layers.first_mut() {
+            layer.locks.artboard = true;
+        }
         doc.color_table = Some(ColorTable { colors: pal.clone(), transparent: transparent.map(|t| t as u8) });
         // Each pixel's index is known here: keep it for Color Table (#14342).
         let bounds = doc.bounds();
@@ -979,7 +1017,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Indexed Color…",
             ["Image", "Mode"],
             r##"{"palette":"selective|perceptual|adaptive|exact|systemMac|systemWindows|web|uniform"="selective","colors":2..256=256,"forced":"blackWhite|none|primaries|web"="blackWhite","transparency":bool=true,"matte":color,"dither":"diffusion|none|pattern|noise"="diffusion","amount":0..100=75} (flattens; matte: none|foreground|background|white|black|gray|netscapeGray|#rrggbb; gray=50% Gray (#808080), netscapeGray=Netscape Gray (#c0c0c0))"##,
-            |s| mode_is(
+            |s| mode_is_not_gray16(
                 s,
                 &[ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Indexed, ColorMode::Duotone, ColorMode::Cmyk, ColorMode::Lab],
                 "Indexed Color needs an RGB or Grayscale image"
@@ -999,7 +1037,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Bitmap…",
             ["Image", "Mode"],
             r##"{"resolution":1..30000=document,"method":"diffusion|threshold|pattern|halftone|customPattern"="diffusion","frequency":1..999=53,"angle":-180..180=45,"shape":"round|ellipse|line|square|diamond|cross"="round","pattern":id|name=Patterns panel selection} (resolution: Output in pixels/inch, resamples first; frequency/angle/shape: Halftone Screen, frequency in lines/inch; pattern: Custom Pattern; flattens)"##,
-            |s| mode_is(s, &[ColorMode::Grayscale], "Bitmap needs a Grayscale image (Image › Mode › Grayscale first)"),
+            |s| mode_is_not_gray16(s, &[ColorMode::Grayscale], "Bitmap needs a Grayscale image (Image › Mode › Grayscale first)"),
             bitmap
         ),
         spec!(
@@ -1007,7 +1045,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Duotone…",
             ["Image", "Mode"],
             r##"{"type":"duotone|monotone|tritone|quadtone"="duotone","inks":json} (inks: [{"name","color":"#rrggbb","curve":[[in,out],…] in 0..100}, …])"##,
-            |s| mode_is(s, &[ColorMode::Grayscale, ColorMode::Duotone], "Duotone needs a Grayscale image (Image › Mode › Grayscale first)"),
+            |s| mode_is_not_gray16(s, &[ColorMode::Grayscale, ColorMode::Duotone], "Duotone needs a Grayscale image (Image › Mode › Grayscale first)"),
             duotone
         ),
     ]
@@ -1050,3 +1088,10 @@ mod color_table_presets_tests;
 #[cfg(test)]
 #[path = "crop_32bit_turn_tests.rs"]
 mod crop_32bit_turn_tests;
+#[cfg(test)]
+#[path = "image_mode_gray16_special_modes_tests.rs"]
+mod image_mode_gray16_special_modes_tests;
+
+#[cfg(test)]
+#[path = "../indexed_index_layer_tests.rs"]
+mod indexed_index_layer_tests;

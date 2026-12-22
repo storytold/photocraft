@@ -638,11 +638,13 @@ fn protect_detail_sharpens_with_every_stamp_of_a_count_but_not_with_airbrush_rep
     // each has its own footprint, and a larger one must sharpen the ring only it covers (the
     // stamps after the first used to get no share at all). An airbrush click repeats the same
     // stamp, which adds nothing, so the measured click is kept.
-    let click = |set: &dyn Fn(&mut photocraft_paint::BrushSettings)| {
+    let click = |set: &dyn Fn(&mut photocraft_paint::BrushSettings), seed: u64| {
         let mut s = session(80, 40, 8, "rgb");
         paint_layer(&mut s, |x, _| if x < 40 { [96.0 / 255.0, 96.0 / 255.0, 96.0 / 255.0, 1.0] } else { [160.0 / 255.0, 160.0 / 255.0, 160.0 / 255.0, 1.0] });
         set(&mut s.tools.brush);
-        s.execute("paint.sharpen", json!({"points": [[40, 20]], "size": 40, "hardness": 100, "strength": 100})).unwrap();
+        // The stroke's seed comes from its params or first point, not the stored brush seed: pass
+        // the one the jitter case chose so the command paints the stamps it selected.
+        s.execute("paint.sharpen", json!({"points": [[40, 20]], "size": 40, "hardness": 100, "strength": 100, "seed": seed})).unwrap();
         // The whole image, row by row: a larger stamp's ring meets the step above and below the click.
         (0..40).flat_map(|y| (0..80).map(move |x| (x, y))).map(|(x, y)| (rgba(&s, x, y)[0] * 255.0).round() as i32).collect::<Vec<i32>>()
     };
@@ -676,27 +678,36 @@ fn protect_detail_sharpens_with_every_stamp_of_a_count_but_not_with_airbrush_rep
             dabs.len() == 4 && dabs[1..].iter().any(|d| d.radius > dabs[0].radius + 3.0)
         })
         .expect("a seed with a larger later stamp");
-    let one = click(&|b| {
-        jitter(b);
-        b.seed = seed;
-    });
-    let four = click(&|b| {
-        count(b);
-        b.seed = seed;
-    });
+    let one = click(
+        &|b| {
+            jitter(b);
+            b.seed = seed;
+        },
+        seed,
+    );
+    let four = click(
+        &|b| {
+            count(b);
+            b.seed = seed;
+        },
+        seed,
+    );
     let moved = |img: &[i32]| img.iter().enumerate().map(|(i, v)| (v - if i % 80 < 40 { 96 } else { 160 }).abs()).sum::<i32>();
     assert!(moved(&four) > moved(&one), "seed {seed}: Count 4 sharpens the ring its larger stamp adds ({} vs {})", moved(&four), moved(&one));
     assert!(four.iter().all(|v| (1..=254).contains(v)), "no black and white bands");
-    let plain = click(&|_| {});
-    let airbrush = click(&|b| b.build_up = true);
+    let plain = click(&|_| {}, 0);
+    let airbrush = click(&|b| b.build_up = true, 0);
     assert_eq!(airbrush, plain, "an airbrush click repeats its stamp, which adds nothing");
     // With size jitter the airbrush click's two dabs differ in size; the second still doesn't
     // sharpen what the first already did.
-    let airbrush_jitter = click(&|b| {
-        jitter(b);
-        b.seed = seed;
-        b.build_up = true;
-    });
+    let airbrush_jitter = click(
+        &|b| {
+            jitter(b);
+            b.seed = seed;
+            b.build_up = true;
+        },
+        seed,
+    );
     let centre = 20 * 80 + 39..=20 * 80 + 40;
     assert_eq!(airbrush_jitter[centre.clone()], one[centre], "a jittered airbrush repeat doesn't sharpen the centre again");
 }
@@ -1974,10 +1985,12 @@ fn content_aware_move_samples_all_layers_onto_an_empty_layer() {
     paint_layer(&mut s, with_object(20, 26));
     s.execute("layer.new.layer", json!({})).unwrap();
     s.execute("select.rect", json!({"x": 16, "y": 22, "width": 20, "height": 20})).unwrap();
-    // Without Sample All Layers the empty layer has nothing to move.
-    s.execute("paint.contentAwareMove", json!({"offset": [70, 0]})).unwrap();
+    // Without Sample All Layers the empty layer is refused: nothing is written and no History step.
+    let steps = s.active().unwrap().history.past_len();
+    let err = s.execute("paint.contentAwareMove", json!({"offset": [70, 0]})).unwrap_err().to_string();
+    assert_eq!(err, super::content_aware_move::REFUSAL_EMPTY);
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
     assert!(rgba(&s, 95, 31)[3] < 0.01);
-    s.execute("edit.undo", json!({})).unwrap();
     s.execute("paint.contentAwareMove", json!({"offset": [70, 0], "sampleAllLayers": true})).unwrap();
     assert!(is_object(rgba(&s, 95, 31)), "the object is painted onto the empty layer: {:?}", rgba(&s, 95, 31));
     let fill = rgba(&s, 25, 31);
@@ -2375,6 +2388,25 @@ fn dab_opts(points: &[[f64; 2]], hardness: u32, extra: &Value) -> Value {
     o
 }
 
+/// A stroke's params with the same per-batch tilt and times [`offer_live`] pushes.
+fn dab_opts_timed(points: &[[f64; 2]], hardness: u32, extra: &Value) -> Value {
+    let timed: Vec<Value> = points
+        .iter()
+        .enumerate()
+        .map(|(k, q)| {
+            if k == 0 {
+                json!([q[0], q[1], 1.0])
+            } else {
+                let batch = (k - 1) / 2;
+                json!([q[0], q[1], 1.0, 25.0, 0.0, 0.0, 16.0 * batch as f64])
+            }
+        })
+        .collect();
+    let mut o = dab_opts(points, hardness, extra);
+    o["points"] = Value::Array(timed);
+    o
+}
+
 /// The active layer's pixels over the whole canvas.
 fn layer_pixels(s: &Session) -> Vec<f32> {
     let st = s.active().unwrap();
@@ -2382,7 +2414,7 @@ fn layer_pixels(s: &Session) -> Vec<f32> {
 }
 
 /// Draw `points` live as the canvas does (the first with `begin`, the rest in pen batches that
-/// carry tilt and times, which the commands don't take) and offer the stroke to its commit.
+/// carry tilt and times, matching [`dab_opts_timed`]) and offer the stroke to its commit.
 fn offer_live(s: &mut Session, cmd: &str, points: &[[f64; 2]], hardness: u32, extra: &Value) {
     let mut live = LiveDab::begin(s, cmd, &dab_opts(&points[..1], hardness, extra)).unwrap();
     for (i, batch) in points[1..].chunks(2).enumerate() {
@@ -2418,14 +2450,14 @@ fn live_dab_strokes_commit_their_pixels_and_they_are_the_commands() {
         let before = layer_pixels(&s);
         for (cmd, extra) in dab_cases() {
             for hardness in [0, 100] {
-                let rendered = s.execute(cmd, dab_opts(&points, hardness, &extra)).unwrap();
+                let rendered = s.execute(cmd, dab_opts_timed(&points, hardness, &extra)).unwrap();
                 let want = layer_pixels(&s);
                 assert_ne!(want, before, "{cmd} {depth} {hardness}: the stroke changes pixels");
                 s.execute("edit.undo", json!({})).unwrap();
                 assert!(rendered.get("fromLive").is_none());
 
                 offer_live(&mut s, cmd, &points, hardness, &extra);
-                let taken = s.execute(cmd, dab_opts(&points, hardness, &extra)).unwrap();
+                let taken = s.execute(cmd, dab_opts_timed(&points, hardness, &extra)).unwrap();
                 assert_eq!(taken["fromLive"], json!(true), "{cmd} {depth} {hardness}");
                 assert_eq!(taken["damage"], rendered["damage"], "{cmd} {depth} {hardness}");
                 assert!(layer_pixels(&s) == want, "{cmd} at {depth}-bit, hardness {hardness}: the live pixels aren't the command's");
@@ -2669,6 +2701,76 @@ fn remove_open_strokes_and_the_selection_limit_what_changes() {
     let err = s.execute("paint.remove", json!({"points": [[46, 30]], "size": 20})).unwrap_err().to_string();
     assert!(err.contains("check the selection"), "{err}");
     assert!(!near(rgba(&s, 46, 30), bg, 0.05));
+}
+
+/// The fringe outside the selection outline is only partly selected (#8975).
+fn feathered_remove_session(depth: u64) -> (Session, f32) {
+    let mut s = square_session(depth, "rgb");
+    s.execute("select.rect", json!({"x": 42, "y": 18, "width": 24, "height": 24, "feather": 4})).unwrap();
+    let weight = s.active().unwrap().doc.selection.as_ref().unwrap().sample_channel(41, 30, 0);
+    assert!(weight > 0.0 && weight < 0.5, "outside the outline: {weight}");
+    (s, weight)
+}
+
+#[test]
+fn remove_blends_the_feather_once_and_undo_restores_the_edge() {
+    for depth in DEPTHS {
+        let (mut s, weight) = feathered_remove_session(depth);
+        let before = rgba(&s, 41, 30);
+        let background = rgba(&s, 10, 10);
+        s.execute("paint.remove", json!({"points": [[38, 30], [54, 30]], "size": 16})).unwrap();
+        let expected = std::array::from_fn(|i| before[i] * (1.0 - weight) + background[i] * weight);
+        let edge = rgba(&s, 41, 30);
+        assert!(near(edge, expected, 0.03), "{depth}-bit: {edge:?} vs {expected:?} at {weight}");
+        assert!(near(rgba(&s, 50, 30), background, 0.03));
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(rgba(&s, 41, 30), before);
+    }
+}
+
+#[test]
+fn remove_feather_limits_alpha_on_new_and_empty_layers() {
+    for new_layer in [true, false] {
+        let (mut s, weight) = feathered_remove_session(8);
+        let background = rgba(&s, 10, 10);
+        if !new_layer {
+            s.execute("layer.new.layer", json!({})).unwrap();
+        }
+        s.execute("paint.remove", json!({"points": [[38, 30], [54, 30]], "size": 16, "sampleAllLayers": true, "newLayer": new_layer})).unwrap();
+        let edge = rgba(&s, 41, 30);
+        assert!((edge[3] - weight).abs() <= tol(8), "new layer {new_layer}: {edge:?} at {weight}");
+        assert!((edge[0] - background[0]).abs() < 0.03, "straight colour survives the feather");
+        assert_eq!(rgba(&s, 30, 30)[3], 0.0, "outside the selection");
+    }
+}
+
+#[test]
+fn remove_keeps_locked_alpha_at_a_feathered_edge() {
+    let (mut s, weight) = feathered_remove_session(8);
+    let background = rgba(&s, 10, 10);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("lock", |doc, active| {
+        let layer = doc.layer_mut(active.unwrap()).unwrap();
+        layer.surface_mut().unwrap().write_pixel(41, 30, &[0.0, 0.0, 0.0, 0.5]);
+        layer.locks.transparency = true;
+        Ok(())
+    })
+    .unwrap();
+    let alpha = rgba(&s, 41, 30)[3];
+    s.execute("paint.remove", json!({"points": [[38, 30], [54, 30]], "size": 16, "sampleAllLayers": true})).unwrap();
+    let edge = rgba(&s, 41, 30);
+    assert_eq!(edge[3], alpha);
+    assert!((edge[0] - background[0] * weight).abs() < 0.03, "{edge:?}");
+    assert_eq!(rgba(&s, 46, 30), [0.0; 4], "locked clear pixels stay untouched");
+}
+
+#[test]
+fn remove_stroke_crossing_a_hard_boundary_stops_at_the_selection() {
+    let mut s = square_session(8, "rgb");
+    s.execute("select.rect", json!({"x": 42, "y": 18, "width": 24, "height": 24})).unwrap();
+    s.execute("paint.remove", json!({"points": [[38, 30], [54, 30]], "size": 16, "newLayer": true})).unwrap();
+    assert_eq!(rgba(&s, 41, 30)[3], 0.0);
+    assert_eq!(rgba(&s, 42, 30)[3], 1.0);
 }
 
 #[test]
@@ -4006,6 +4108,31 @@ fn art_history_brush_from_another_format_paints_as_a_full_conversion() {
     }
 }
 
+/// #23964: a retouching stroke's seed comes from its params or its first point — not from the
+/// base brush's stored seed, which made every stroke scatter identically. Deriving from the
+/// first point keeps a live preview (press point only) and its commit (every point) on one seed.
+#[test]
+fn stroke_brush_takes_its_seed_from_the_params_or_the_points() {
+    let base = BrushSettings::default();
+    let explicit = stroke_brush(&base, &json!({"seed": 42, "points": [[1, 2], [3, 4]]}));
+    assert_eq!(explicit.seed, 42, "an explicit seed wins");
+    let first = stroke_brush(&base, &json!({"points": [[10, 10, 1.0], [20, 10, 1.0]]}));
+    let again = stroke_brush(&base, &json!({"points": [[10, 10, 1.0], [20, 10, 1.0]]}));
+    assert_eq!(first.seed, again.seed, "the same points replay with the same seed");
+    let other = stroke_brush(&base, &json!({"points": [[10, 10, 1.0], [21, 10, 1.0]]}));
+    assert_eq!(first.seed, other.seed, "the seed comes from the first point: the live preview has only that one");
+    let elsewhere = stroke_brush(&base, &json!({"points": [[30, 40, 1.0], [20, 10, 1.0]]}));
+    assert_ne!(first.seed, elsewhere.seed, "a stroke starting elsewhere scatters differently");
+    // The live preview and the commit of one stroke use the same seed.
+    let live = stroke_brush(&base, &json!({"points": [[10, 10, 1.0]]}));
+    assert_eq!(live.seed, first.seed, "the press point alone gives the commit's seed");
+    assert_eq!(first.seed, photocraft_paint::rng::seed_from_bytes(json!([10.0, 10.0]).to_string().as_bytes()), "derived from the first point's position");
+    // Rows the parser skips (no numeric coordinates) must not change the seed: the command and
+    // the live preview derive it from the same first valid point (#24003 review).
+    let skipped = stroke_brush(&base, &json!({"points": [[null, 10], ["x", 10], [10, 10, 1.0], [20, 10, 1.0]]}));
+    assert_eq!(skipped.seed, first.seed, "an invalid leading row is skipped, as the parser skips it");
+}
+
 #[test]
 fn content_aware_move_of_an_inverted_selection_fills_the_strip_it_vacates_at_the_canvas_edge() {
     let mut s = session(128, 64, 8, "rgb");
@@ -4046,4 +4173,50 @@ fn tools_without_smoothing_keep_the_corners_of_a_fast_stroke() {
     }
     // A tool with Smoothing rounds them, so the comparison sees the difference.
     assert!(paint("paint.patternStamp", true) != paint("paint.patternStamp", false), "the Pattern Stamp rounds the corners");
+}
+
+/// With Brush Settings › Spacing unchecked, Smudge places dabs by pointer speed (one dab per
+/// `SPEED_SPACING_MS`) just like the Brush tool (#23527), both on replay and in `LiveDab`.
+#[test]
+fn smudge_with_spacing_off_spreads_dabs_by_speed_and_matches_live() {
+    let run = |spacing_enabled: bool, end_ms: f64, live_preview: bool| {
+        let mut s = session(160, 48, 8, "rgb");
+        paint_layer(&mut s, |x, _| if x < 24 { [1.0, 0.0, 0.0, 1.0] } else { [1.0, 1.0, 1.0, 1.0] });
+        s.tools.brush.spacing_enabled = spacing_enabled;
+        s.tools.brush.spacing = 0.1;
+        s.tools.brush.size = 16.0;
+        s.tools.brush.hardness = 1.0;
+        s.tools.brush.smoothing.amount = 0.0;
+        let points = json!([[12.0, 24.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], [132.0, 24.0, 1.0, 0.0, 0.0, 0.0, end_ms, 1.0, 0.0],]);
+        let params = json!({"points": points, "strength": 100});
+        if live_preview {
+            let mut start = params.clone();
+            start["points"] = json!([[12.0, 24.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]]);
+            let mut live = LiveDab::begin(&s, "paint.smudge", &start).unwrap();
+            let mut end_pt = StrokePoint::without_pressure(132.0, 24.0);
+            end_pt.time = end_ms;
+            live.push(&[end_pt]).unwrap();
+            s.offer_live_dab(live).unwrap();
+            let res = s.execute("paint.smudge", params).unwrap();
+            assert_eq!(res["fromLive"], true);
+        } else {
+            s.execute("paint.smudge", params).unwrap();
+        }
+        (0..160).map(|x| rgba(&s, x, 24)).collect::<Vec<_>>()
+    };
+
+    let fast_off = run(false, 16.0, false);
+    let fast_off_live = run(false, 16.0, true);
+    let slow_off = run(false, 400.0, false);
+    let fast_on = run(true, 16.0, false);
+
+    assert_eq!(fast_off, fast_off_live, "LiveDab matches replayed paint.smudge with Spacing off");
+    // Fast drag with Spacing off (120 px in 16 ms = two 8 ms speed steps) places separate dabs at
+    // x=12, 72, 132, leaving white gaps between them (x=42, x=102).
+    for gap_x in [42, 102] {
+        assert!(fast_off[gap_x][1] > 0.95 && fast_off[gap_x][2] > 0.95, "gap at x={gap_x} stays white on a fast Spacing-off smudge: {:?}", fast_off[gap_x]);
+        assert!(slow_off[gap_x][1] < 0.5, "slow Spacing-off drag smears through x={gap_x}: {:?}", slow_off[gap_x]);
+        assert!(fast_on[gap_x][1] < 0.5, "Spacing-on drag smears through x={gap_x} regardless of speed: {:?}", fast_on[gap_x]);
+    }
+    assert!(fast_off[72][1] < 0.5 && fast_off[132][1] < 0.5, "fast Spacing-off smudge deposits carried red at its timed dabs");
 }

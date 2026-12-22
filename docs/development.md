@@ -318,7 +318,7 @@ The Linux AppImage includes the same CLI. Select it with a leading `--cli`:
 
 ```sh
 ./photocraft-<version>-linux-x86_64.AppImage --cli --help
-./photocraft-<version>-linux-x86_64.AppImage --cli mcp
+./photocraft-<version>-linux-x86_64.AppImage --cli mcp --automation-read-root <project> --automation-write-root <project>
 ln -s photocraft-<version>-linux-x86_64.AppImage photocraft-cli
 ./photocraft-cli commands --filter blur
 ```
@@ -358,10 +358,10 @@ At startup the desktop lists recovery metadata, then decodes one document at a t
 
 `photocraft-cli mcp` serves MCP on stdio using `crates/automation`, which is built on `rmcp`:
 
-- **Headless:** `photocraft-cli mcp --headless --automation-read-root <project> --automation-read-root <library> --automation-write-root <project>`. This is the setup for agents (client configuration: [MCP conventions](mcp.md#set-up)); use `--headless` in scripts, tests and agent sessions so the session never reaches a window. It drives an in-process engine session with ordered read directories and one write directory.
-- **Live app:** start `photocraft --control 7878 --control-token-file <private-path> --automation-read-root <project> --automation-read-root <library> --automation-write-root <project>`, then run `photocraft-cli mcp --bridge 127.0.0.1:7878 --control-token-file <private-path>`. The desktop process owns the roots; root flags on the bridging CLI are a usage error. See `docs/control-protocol.md#mcp-bridge`.
+- **Headless:** `photocraft-cli mcp --headless --automation-read-root <project> --automation-read-root <library> --automation-write-root <project>`. Without `--bridge`, `mcp` refuses to start unless both kinds of root are given. This is the setup for agents (client configuration: [MCP conventions](mcp.md#set-up)); use `--headless` in scripts, tests and agent sessions so the session never reaches a window. It drives an in-process engine session with ordered read directories and one write directory.
+- **Live app:** start `photocraft --control 7878 --control-token-file <private-path> --automation-read-root <project> --automation-read-root <library> --automation-write-root <project>`, then run `photocraft-cli mcp --bridge 127.0.0.1:7878 --control-token-file <private-path>`. The desktop process owns the roots and keeps the bridge's requests inside them, so the bridging CLI needs none; root flags on it are a usage error. See `docs/control-protocol.md#mcp-bridge`.
 
-For headless MCP clients, pass absolute paths to deliberately chosen trusted workspace directories in the launch arguments. Desktop `PHOTOCRAFT_AUTOMATION_READ_ROOT` and `PHOTOCRAFT_AUTOMATION_WRITE_ROOT` environment variables do **not** grant headless CLI access. Omitting a root flag deliberately denies that direction of access.
+For headless MCP clients, pass absolute paths to deliberately chosen trusted workspace directories in the launch arguments. Desktop `PHOTOCRAFT_AUTOMATION_READ_ROOT` and `PHOTOCRAFT_AUTOMATION_WRITE_ROOT` environment variables do **not** grant headless CLI access. Both kinds of root are required: without `--bridge`, `mcp` refuses to start (usage error) when either is missing, rather than starting with that direction of access denied.
 
 Read flags accumulate in order, including mixed `--automation-read-root <dir>` and
 `--automation-read-root=<dir>` syntax; duplicate read roots are allowed. A headless relative read
@@ -698,6 +698,7 @@ Running out of memory in the browser: a failed allocation aborts the WebAssembly
 To build and serve the web app entirely in Docker, run from the repository root:
 
 ```sh
+docker login dhi.io   # the base images are Docker Hardened Images
 docker build --load -t photocraft-web:local .
 docker run --rm -p 8080:8080 photocraft-web:local
 ```
@@ -709,7 +710,7 @@ How the web shell (`apps/photocraft-web/src/web.rs`) differs from desktop:
 
 - **File dialogs** use `rfd::AsyncFileDialog`. Chosen file contents arrive asynchronously through `Services::file_dialog`; this includes File › Open and single-file commands such as Place Embedded.
 - **Save / Save As / Export** trigger a browser download of the encoded bytes. The shell does this with a Blob, an object URL and a temporary `<a download>`, all created from Rust. There is no save dialog, so the suggested name becomes the download name.
-- **Drag-and-drop:** `WebShell` takes the frame's `dropped_files` before the app sees them. It reads each file with `DroppedFile::bytes_async` and pushes the bytes into `Services::inbox`.
+- **Drag-and-drop:** `WebShell` takes the frame's `dropped_files` before the app sees them, except files dropped on the document tab strip, which the framework opens at the slot the strip marks. It reads each file with `DroppedFile::bytes_async` (files to open in name order) and pushes the bytes of files routed to open into `Services::inbox`; files dropped on the canvas for placing go to `Services::place_inbox` with the document id.
 - **Startup failures:** `index.html` shows "Loading PhotoCraft…" until the app removes it, or replaces it with the error when the web runner fails to start. If the `.wasm` never downloads or doesn't match the page's `.js` (a stale cached `index.html` after a deploy), no Rust runs at all, so the page itself (CSS only, no script) adds a hint with a Reload link after 20 seconds.
 - **No control server:** browsers can't listen on TCP. To automate the web build, drive headless Chrome with `--remote-debugging-port`. `Page.setInterceptFileChooserDialog` plus `DOM.setFileInputFiles` covers Open, `Input.dispatchDragEvent` with `files` covers drops, and `Browser.setDownloadBehavior` captures downloads.
 - Headless Chrome on macOS (`--headless=new --enable-unsafe-webgpu`) gets a real WebGPU adapter.
@@ -1022,6 +1023,17 @@ physical RAM (excluding swap) and, where measurable, system commit headroom:
   destroyed composite or a malformed layer tag does not bypass the obvious bound: the
   codecs' per-buffer limit (`Limits::max_alloc`) and the flat band check still apply to a page
   opened without Photoshop layers.
+- A thread of a rayon pool never waits for the decode gate. While another import holds the
+  gate, an import on a pool worker decodes alongside it, after the same admission checks. Work
+  stealing can start that import on a worker in the middle of a job of the holder's own parallel
+  decode, and the holder cannot release the gate before that job returns, so waiting there
+  would stop both for good (#24782). Other threads still wait their turn. An import admitted
+  this way is not kept apart from the holder's: each checks memory on its own, so the two can
+  count the same free memory. Another import that such a worker picks up while it decodes is
+  not nested in the worker's own import: it runs its own memory checks and gets its own
+  allowance, and the worker's import gets its state back when it ends. The worker cannot tell
+  such an import from one that a cancel or progress callback of its own import starts, so that
+  one is independent too.
 
 Headless RPC and MCP report approval-required memory errors with byte counts (`required`,
 `softLimit`, `hardLimit`, and `availableRam` when known); here `availableRam` means available
