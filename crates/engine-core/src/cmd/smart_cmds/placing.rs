@@ -1,4 +1,4 @@
-use super::rendering::{refresh_link_or_fail, refresh_or_fail, unapplied_filters};
+use super::rendering::{preview_frame_box, refresh_link_or_fail, refresh_or_fail, unapplied_filters};
 use super::source::{SourceImage, buffer_to_surface, cache_put, in_profile, raster_profile, source_bytes, source_cache_key};
 use super::{
     Affine, Arc, BlendMode, Document, EngineError, Homography, Layer, LayerContent, LayerId, PLACED_KEYS, Rect, Result, Session, Size, SmartContentsId,
@@ -120,7 +120,10 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"layer": id.0, "transform": sm.transform.m}));
     }
     // The contents' own box in source pixels: 100 % maps it one-to-one onto the document.
-    let [x0, y0, x1, y1] = source_box(&st.doc, sm).ok_or_else(|| other("the smart object's contents are unavailable"))?;
+    // A native vector's preview frame carries its exact (possibly fractional) size, matching
+    // `psd_units_fit` so rebasing `Sz  ` does not diverge from `preview_frame_box`.
+    let [x0, y0, x1, y1] =
+        preview_frame_box(&st.doc, sm).or_else(|| source_box(&st.doc, sm)).ok_or_else(|| other("the smart object's contents are unavailable"))?;
     let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     let old = placement(sm);
     // The object stays where it is: the average of the placement's four corners, which is its
@@ -160,9 +163,34 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
             refresh_or_fail(doc, id)?;
         }
         // `new ∘ old⁻¹ ∘ old` only lands on the reset map to within float noise, and could leave a
-        // Distort placement behind as a nearly affine one: store the exact map.
-        if let Some(LayerContent::Smart(sm)) = doc.layer_mut(id).map(|l| &mut l.content) {
-            set_placement(sm, new);
+        // Distort placement behind as a nearly affine one: store the exact map. Resetting also
+        // establishes source-pixel coordinates (`preview_frame_box` or `source_box`), so rebase
+        // `Sz  ` on every retained PSD placed block (`psd_raw` and `SoLd`/`SoLE` in `psd_blocks`)
+        // without discarding source-selection metadata (`PgNm`, `Crop`, etc.).
+        let size = (x1 - x0, y1 - y0);
+        if let Some(layer) = doc.layer_mut(id) {
+            let mut rebased_raw = None;
+            if let LayerContent::Smart(sm) = &mut layer.content {
+                set_placement(sm, new);
+                if let Some(old_raw) = sm.psd_raw.clone()
+                    && let Some(rebased) = photocraft_io::smart_map::rebase_sold_size(&old_raw, size)
+                {
+                    let new_raw = Arc::new(rebased);
+                    sm.psd_raw = Some(new_raw.clone());
+                    rebased_raw = Some((old_raw, new_raw));
+                }
+            }
+            for (key, data) in &mut layer.psd_blocks {
+                if matches!(&*key, b"SoLd" | b"SoLE") {
+                    if let Some((old_raw, new_raw)) = &rebased_raw
+                        && Arc::ptr_eq(data, old_raw)
+                    {
+                        *data = new_raw.clone();
+                    } else if let Some(rebased) = photocraft_io::smart_map::rebase_sold_size(data, size) {
+                        *data = Arc::new(rebased);
+                    }
+                }
+            }
         }
         Ok(json!({"layer": id.0, "transform": to.m}))
     })
