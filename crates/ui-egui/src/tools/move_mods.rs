@@ -86,7 +86,7 @@ fn duplicate(app: &mut PhotocraftApp) -> Option<usize> {
 }
 
 /// Merges every history step after `from` into one step called `label`.
-fn fold_history(app: &mut PhotocraftApp, from: usize, label: &str) {
+pub(crate) fn fold_history(app: &mut PhotocraftApp, from: usize, label: &str) {
     let Some(st) = app.session.active_mut() else { return };
     while st.history.past_len() > from + 1 {
         if !st.history.purge_last() {

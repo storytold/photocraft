@@ -109,26 +109,92 @@ fn arrow_keys_follow_a_turned_view() {
     assert!(to.x > from.x + 1.0 && (to.y - from.y).abs() < 0.5, "{from:?} -> {to:?}");
 }
 
+/// A cylinder's five handles move with it.
 #[test]
 fn a_cylinder_stays_a_cylinder_and_moves() {
     let mut h = warp_harness(Tool::Move, |_| {});
     set_warp(h.state_mut(), Warp::cylinder(&CylinderValues::for_box([80.0, 80.0, 560.0, 560.0]).to_array(), [80.0, 80.0, 560.0, 560.0]).unwrap());
     h.run_steps(2);
-    let before = cylinder_of(h.state());
+    let shown = |h: &Harness| session_warp(h.state()).cylinder().expect("a cylinder").to_array();
+    let before = shown(&h);
     arrows(&mut h, Key::ArrowDown, Modifiers::NONE, 2);
-    let after = cylinder_of(h.state());
+    let after = shown(&h);
     for (i, by) in [0.0, 2.0, 0.0, 2.0, 0.0, 0.0, 0.0].into_iter().enumerate() {
         assert!((after[i] - before[i] - by).abs() < 1e-9, "{before:?} -> {after:?}");
     }
+    assert_eq!(cylinder_values(&session_warp(h.state()).applied()).map(|v| v.to_array()), Some(after), "the commit takes the cylinder shown");
 }
 
-/// A preset style keeps its shape.
+/// A preset style stays that style with its Bend, and the commit puts its shape where the preview showed it.
 #[test]
-fn a_preset_moves_with_its_shape() {
+fn a_preset_keeps_its_style_and_moves() {
+    let commit_after = |presses: usize| {
+        let mut h = warp_harness(Tool::Move, |_| {});
+        set_warp(h.state_mut(), Warp::preset(WarpStyle::Bulge, 20.0, [80.0, 80.0, 560.0, 560.0]));
+        h.run_steps(2);
+        let before = warp_mesh(h.state());
+        arrows(&mut h, Key::ArrowRight, Modifiers::SHIFT, presses);
+        assert_moved(&h, &before, (10.0 * presses as f64, 0.0));
+        let warp = &session_warp(h.state()).warp;
+        assert_eq!((warp.style, warp.bend), (WarpStyle::Bulge, 20.0));
+        commit(h.state_mut());
+        layer_bounds(h.state())
+    };
+    let (still, moved) = (commit_after(0), commit_after(1));
+    let off = [moved.x0 - still.x0 - 10, moved.x1 - still.x1 - 10, moved.y0 - still.y0, moved.y1 - still.y1];
+    assert!(off.iter().all(|d| d.abs() <= 1), "{still:?} -> {moved:?}");
+}
+
+/// The grid is edited where it is shown: a point dragged after the arrows lands where it was dropped, and the rest stays.
+#[test]
+fn a_grid_edit_after_the_arrows_keeps_the_move() {
     let mut h = warp_harness(Tool::Move, |_| {});
-    set_warp(h.state_mut(), Warp::preset(WarpStyle::Arc, 50.0, [80.0, 80.0, 560.0, 560.0]));
-    h.run_steps(2);
-    let before = warp_mesh(h.state());
+    arrows(&mut h, Key::ArrowRight, Modifiers::SHIFT, 2);
+    let mut mesh = warp_mesh(h.state());
+    mesh.points[0].x -= 16.0;
+    pull_mesh(h.state_mut(), 1, mesh.clone());
+    assert_moved(&h, &mesh, (0.0, 0.0));
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.transform.splitWarpVertically", json!({"at": [340, 320]})).unwrap();
+    let split = warp_mesh(h.state());
+    assert!((split.point(3, 3).x - 340.0).abs() < 1.0, "the split runs through the point given: {:?}", split.point(3, 3));
+}
+
+/// Reset is the untouched box again.
+#[test]
+fn reset_takes_the_arrow_moves_back() {
+    let mut h = warp_harness(Tool::Move, |_| {});
+    let mesh = warp_mesh(h.state());
     arrows(&mut h, Key::ArrowRight, Modifiers::NONE, 2);
-    assert_moved(&h, &before, (2.0, 0.0));
+    reset_warp(h.state_mut());
+    assert_moved(&h, &mesh, (0.0, 0.0));
+}
+
+/// Warp over type: the arrows move the layer with the commit, in one step, and its Warp Text stays.
+#[test]
+fn a_type_layer_moves_and_keeps_its_warp() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 400, "height": 200})).unwrap();
+    app.sync_views();
+    app.run("type.create", json!({"x": 60, "y": 120, "text": "Hello"})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.run("type.warpText", json!({"layer": id.0, "style": "flag", "bend": 30})).unwrap();
+    app.ui.tool = Tool::Move;
+    let ctx = app.ctx().clone();
+    begin_warp(&mut app, &ctx).unwrap();
+    let mut h = harness(app, egui::vec2(1400.0, 900.0));
+    h.run_steps(4);
+    let text = |app: &PhotocraftApp| match &app.session.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Text(t) => t.warp.clone(),
+        _ => panic!("still type"),
+    };
+    let (bounds, history, warp) = (layer_bounds(h.state()), steps(h.state()), text(h.state()));
+    assert!(warp.is_some());
+    arrows(&mut h, Key::ArrowRight, Modifiers::SHIFT, 1);
+    assert_eq!((layer_bounds(h.state()), steps(h.state())), (bounds, history.clone()), "the layer waits for the commit");
+    commit(h.state_mut());
+    assert!(h.state().ui.transform.is_none(), "{}", h.state().ui.status);
+    assert_eq!(layer_bounds(h.state()), bounds.translate(10, 0));
+    assert_eq!(steps(h.state())[history.len()..], ["Warp"]);
+    assert_eq!(text(h.state()), warp);
 }

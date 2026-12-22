@@ -579,7 +579,7 @@ pub(super) fn guide_look(options: &WarpGuideOptions) -> WarpGuides {
 /// The warp grid, or the cylinder editor for a cylinder, with its events for the caller to apply.
 pub(super) fn show_warp(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, w: &SessionWarp, ui: &mut egui::Ui, rect: egui::Rect, out: &mut Shown) {
     if w.warp.style == WarpStyle::Cylinder {
-        if let Some(values) = warp::cylinder_values(&w.warp) {
+        if let Some(values) = w.cylinder() {
             let shown = CylinderWarp::new("Warp cylinder", Bind::given(values), &w.mesh).show_at(ui, rect);
             out.busy |= gesture_open(&shown.values.events);
             out.cylinder = Some(shown.values.events);
@@ -615,9 +615,9 @@ pub(super) fn show_warp(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview
     // A preset style's one square, over the grid so it takes the press first (#22370).
     if let Some((at, per_unit)) = warp::bend_handle(&w.warp) {
         // The handle stays under the pointer: the bend whose handle lies nearest to where the drag took it.
-        let pressed = w.warp.clone();
-        let rule = move |bend: f64, to: Point| Warp { bend, ..pressed.clone() }.bend_for_handle([to.x, to.y]);
-        let shown = WarpBend::new("Bend", Bind::given(w.warp.bend), at, per_unit).rule(rule).show_at(ui, rect);
+        let (pressed, moved) = (w.warp.clone(), w.moved);
+        let rule = move |bend: f64, to: Point| Warp { bend, ..pressed.clone() }.bend_for_handle([to.x - moved.x, to.y - moved.y]);
+        let shown = WarpBend::new("Bend", Bind::given(w.warp.bend), at + moved, per_unit).rule(rule).show_at(ui, rect);
         out.busy |= gesture_open(&shown.bend.events);
         out.bend = Some(shown.bend.events);
     }
@@ -775,7 +775,7 @@ fn display_image(image: &egui::ColorImage, display: &photocraft_engine::display_
 fn path_outline(t: &FreeTransform, pv: &OpenPreview) -> Option<EditPath> {
     let path = pv.path.as_ref()?;
     let source = crate::vector_ui::edit_path(path, OUTLINE_KEY);
-    let warp = t.session.warp().map(|w| w.warp.clone()).or_else(|| super::held_warp(t, pv));
+    let warp = t.session.warp().map(SessionWarp::applied).or_else(|| super::held_warp(t, pv));
     let (map, bends): (Box<dyn Fn(Point) -> Option<Point>>, bool) = match warp {
         Some(w) => (
             Box::new(move |p| {
@@ -921,7 +921,7 @@ pub(crate) fn selection_map(app: &PhotocraftApp, document: DocId) -> Option<Poin
     }
     let t = app.ui.transform.as_ref()?;
     let held = app.transform_preview.as_ref().and_then(|pv| super::held_warp(t, pv));
-    if let Some(w) = t.session.warp().map(|w| w.warp.clone()).or(held) {
+    if let Some(w) = t.session.warp().map(SessionWarp::applied).or(held) {
         return Some(
             PointMap::new(move |p| {
                 let (x, y) = w.map(p.x, p.y);

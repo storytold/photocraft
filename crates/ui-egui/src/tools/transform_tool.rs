@@ -64,8 +64,8 @@ use preview::{covering, preview_image};
 pub(crate) use preview::{has_adjustments_over, has_clipped_over, has_uncovered_over, has_visible_under, solo_layer};
 pub(crate) use preview::{poll_preview, read_surface};
 pub(crate) use sharp_type::sharpen_type;
+pub(crate) use warp::{cylinder_values, nudge_step, nudge_warp};
 pub use warp::{edit_session_warp, picked_inner_anchor, split};
-pub(crate) use warp::{nudge_step, nudge_warp};
 
 /// Opens a prepared box once its job has landed (see [`Preparing`]).
 type FinishPrepared = Box<dyn FnOnce(&mut PhotocraftApp, preview::Prepared) -> Result<(), String>>;

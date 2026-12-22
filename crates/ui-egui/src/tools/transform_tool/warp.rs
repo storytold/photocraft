@@ -5,7 +5,7 @@ use craft::imaging::ui::warp::{CylinderValues, WarpMesh};
 
 use super::begin::warps_type;
 use super::{BezierMesh, PhotocraftApp, Warp, WarpStyle, json};
-use crate::state::SessionWarp;
+use crate::state::{SessionWarp, cylinder_moved};
 
 /// Keeps the widget's point index tied to the knot layout it was picked on.
 #[derive(Default)]
@@ -44,12 +44,23 @@ impl GridSelection {
 }
 
 /// Gives the session `warp` as its new warp (one `TransformEdit::Warp`), keeping whether it is on
-/// a type layer and the box it was entered from. The one place the warp glue writes the session's warp.
+/// a type layer, the box it was entered from and how far the arrow keys moved it (`warp` is without that move).
 pub(super) fn set_warp(app: &mut PhotocraftApp, warp: Warp) {
+    let moved = moved(app);
+    set_warp_moved(app, warp, moved);
+}
+
+/// How far the arrow keys moved the session's warp.
+fn moved(app: &PhotocraftApp) -> Vec2 {
+    app.ui.transform.as_ref().and_then(|t| t.session.warp()).map_or(Vec2::ZERO, |w| w.moved)
+}
+
+/// [`set_warp`] with the whole move of the arrow keys. The one place the warp glue writes the session's warp.
+pub(super) fn set_warp_moved(app: &mut PhotocraftApp, warp: Warp, moved: Vec2) {
     let now = app.nudge_bundle.now;
     let on_type = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map_or_else(|| warps_type(app), |w| w.on_type);
     if let Some(t) = app.ui.transform.as_mut() {
-        let warp = SessionWarp::new(warp, on_type).entered_from(t.changed_quad());
+        let warp = SessionWarp::new(warp, on_type).entered_from(t.changed_quad()).moved_by(moved);
         t.session.apply(TransformEdit::Warp(warp), now);
         if let Some(pv) = app.transform_preview.as_mut() {
             pv.warp_grid.sync(t.session.warp());
@@ -57,9 +68,10 @@ pub(super) fn set_warp(app: &mut PhotocraftApp, warp: Warp) {
     }
 }
 
-/// The app's mesh of the framework's: the same knots and control points.
-fn bezier_of(mesh: &WarpMesh) -> BezierMesh {
-    BezierMesh { us: mesh.us.clone(), vs: mesh.vs.clone(), points: mesh.points.iter().map(|p| [p.x, p.y]).collect() }
+/// The app's mesh of the framework's, which the arrow keys moved by `moved`: the same knots, and the control points
+/// without that move.
+fn bezier_of(mesh: &WarpMesh, moved: Vec2) -> BezierMesh {
+    BezierMesh { us: mesh.us.clone(), vs: mesh.vs.clone(), points: mesh.points.iter().map(|p| [p.x - moved.x, p.y - moved.y]).collect() }
 }
 
 /// Applies the warp grid's edits of this pass: every value it reports becomes a Custom warp over
@@ -74,7 +86,8 @@ pub(crate) fn grid_edit(app: &mut PhotocraftApp, events: &EditEvents<WarpMesh>, 
     for event in events.iter() {
         // PLAN: the sheet says a `Cancel` keeps the session's warp, but `TransformSession::apply(Warp(..))` stores each Update, so the drag's start is restored from the event's `before` (as a Custom warp over the same mesh).
         let Some(mesh) = event.landed() else { continue };
-        set_warp(app, Warp::custom(bezier_of(mesh), b));
+        let moved = moved(app);
+        set_warp(app, Warp::custom(bezier_of(mesh, moved), b));
         applied = true;
     }
     if split
@@ -92,7 +105,8 @@ pub(crate) fn cylinder_edit(app: &mut PhotocraftApp, events: &EditEvents<Cylinde
     let Some(b) = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| w.warp.bounds) else { return };
     for event in events.iter() {
         let Some(values) = event.landed() else { continue };
-        if let Some(warp) = Warp::cylinder(&values.to_array(), b) {
+        let moved = moved(app);
+        if let Some(warp) = Warp::cylinder(&cylinder_moved(*values, -moved).to_array(), b) {
             set_warp(app, warp);
         }
     }
@@ -111,31 +125,15 @@ pub(crate) fn nudge_step(direction: Vec2, far: bool) -> Option<Vec2> {
 }
 
 /// Moves the whole open warp by `by` document units: an arrow key with no point of the grid picked (#27831). It is an edit
-/// of the session like a drag, so the preview follows it, Escape drops it and the commit applies it with the rest. A
-/// cylinder stays a cylinder; a preset style has no place of its own beside its box, so it goes on as the Custom warp of
-/// the same shape. Warp Text has only the styles, so there is nothing to move. Nothing moves while the warp is applied.
+/// of the session like a drag, so the preview follows it, Escape drops it and the commit applies it with the rest. Every
+/// warp keeps its style, as in the reference application. Nothing moves while the warp is applied.
 pub(crate) fn nudge_warp(app: &mut PhotocraftApp, by: Vec2, now: f64) {
     if app.transform_preview.as_ref().is_none_or(|pv| pv.committing.is_some()) {
         return;
     }
-    let Some(w) = app.ui.transform.as_ref().and_then(|t| t.session.warp()) else { return };
-    if w.on_type {
-        return;
-    }
-    let bounds = w.warp.bounds;
-    let moved = match cylinder_values(&w.warp) {
-        Some(mut v) => {
-            v.left += by.x;
-            v.right += by.x;
-            v.top += by.y;
-            v.bottom += by.y;
-            Warp::cylinder(&v.to_array(), bounds)
-        }
-        None => Some(Warp::custom(w.warp.to_mesh(1, 1).map_points(|p| [p[0] + by.x, p[1] + by.y]), bounds)),
-    };
-    let Some(moved) = moved else { return };
+    let Some((warp, moved)) = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| (w.warp.clone(), w.moved)) else { return };
     app.nudge_bundle.now = now;
-    set_warp(app, moved);
+    set_warp_moved(app, warp, moved + by);
     app.ctx().request_repaint();
 }
 
@@ -178,6 +176,12 @@ pub fn edit_session_warp(app: &mut PhotocraftApp, id: &str, params: &serde_json:
     let mut p = if params.is_object() { params.clone() } else { json!({}) };
     if p.get("warp").is_none() {
         p["warp"] = serde_json::to_value(&w).map_err(|e| e.to_string())?;
+        // The warp is without the arrow keys' move, so a document point on it is too.
+        let moved = moved(app);
+        let at = p.get("at").and_then(serde_json::Value::as_array).and_then(|at| Some([at.first()?.as_f64()? - moved.x, at.get(1)?.as_f64()? - moved.y]));
+        if let Some(at) = at {
+            p["at"] = json!(at);
+        }
     }
     let r = app.session.execute(id, p).map_err(|e| e.to_string())?;
     let raw = r.get("warp").cloned().ok_or_else(|| "warp command returned no mesh".to_string())?;

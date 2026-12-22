@@ -1353,7 +1353,7 @@ pub fn hold_warp(app: &mut PhotocraftApp) {
     let plain_preview = app.transform_preview.as_ref().is_some_and(|pv| pv.texture_frame.is_none() && pv.other_texels.as_ref().is_none_or(|o| !o.stored_warp));
     let Some(t) = app.ui.transform.as_mut() else { return };
     let Some(w) = t.session.warp().filter(|w| !w.on_type && !w.stored && t.placed.is_none() && plain_preview) else { return };
-    let warp = w.warp.clone();
+    let warp = w.applied();
     let flat = super::warp::flat_in_box(&warp, t.rect_array(), t.quad_array());
     t.session.apply(TransformEdit::LeaveWarp, now);
     let start = t.quad_array();
