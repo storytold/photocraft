@@ -678,6 +678,59 @@ fn new_filters_have_dialogs_or_run_directly() {
     }
 }
 
+/// #26503: the Render menu's Clouds and Difference Clouds render at once, with no dialog, and draw a new
+/// pattern on every run, as in the reference application. An explicit seed still repeats a result.
+#[test]
+fn clouds_menu_items_render_at_once_with_a_new_pattern_each_time() {
+    let pixels = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        photocraft_compose::flatten(&st.doc).px.clone()
+    };
+    for command in ["filter.render.clouds", "filter.render.differenceClouds"] {
+        let mut app = new_app();
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+        let ctx = egui::Context::default();
+        let reply = crate::menus::invoke(&mut app, &ctx, command, json!({})).unwrap();
+        assert!(reply.get("dialog").is_none(), "{command}: opened a dialog: {reply}");
+        assert_eq!(app.session.journal.last().map(|(ran, _)| ran.as_str()), Some(command), "{command}: ran at once");
+        let first = pixels(&app);
+        app.run(command, json!({})).unwrap();
+        assert_ne!(first, pixels(&app), "{command}: the second run draws new clouds");
+        // The same explicit seed on the same pixels repeats the result.
+        let mut a = new_app();
+        let mut b = new_app();
+        for app in [&mut a, &mut b] {
+            app.background_jobs = false;
+            app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+            app.run(command, json!({"seed": 5})).unwrap();
+        }
+        assert_eq!(pixels(&a), pixels(&b), "{command}: an explicit seed repeats");
+    }
+}
+
+/// #26503: only the menu item runs at once. Double-clicking a Clouds smart filter still opens its seed editor.
+#[test]
+fn clouds_smart_filters_still_open_their_seed_editor() {
+    for command in ["filter.render.clouds", "filter.render.differenceClouds"] {
+        let mut app = new_app();
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"color": "#bf8040"})).unwrap();
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        app.run(command, json!({"seed": 5})).unwrap();
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        let photocraft_doc::LayerContent::Smart(sm) = app.session.active().unwrap().doc.layer(layer).unwrap().content.clone() else {
+            panic!("{command}: not a smart object")
+        };
+        assert_eq!(sm.smart_filters.last().map(|f| f.command.as_str()), Some(command), "{command}: added a smart filter");
+        let ctx = app.ctx().clone();
+        crate::smart_ui::open_editor(&mut app, &ctx, layer.0, &sm, sm.smart_filters.len() - 1);
+        assert!(app.framework.dialogs.stack().ids().next().is_some(), "{command}: the smart filter's seed editor opens");
+    }
+}
+
 #[test]
 fn unsharp_mask_keeps_the_typed_fractional_radius_through_apply() {
     use egui::accesskit::Role;

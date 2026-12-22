@@ -129,6 +129,9 @@ pub struct ViewParams {
     /// before the display LUT; `None` when off. The display LUT must then leave it out
     /// (`ColorState::gpu_canvas_lut`).
     pub hdr: Option<[f32; 2]>,
+    /// View › Pixel Art Preview: sample the texture's full-resolution level nearest at any zoom, so zoomed out each
+    /// device pixel shows one stored texel instead of a filtered average (#9831).
+    pub unfiltered: bool,
 }
 
 /// When high-bit documents get an `Rgba16Float` canvas texture.
@@ -1274,6 +1277,8 @@ mod sharp_gpu_tests;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod unfiltered_gpu_tests;
 #[cfg(test)]
 mod zoom_out_gpu_tests;
 

@@ -97,3 +97,18 @@ fn star_corners_are_rounded_in_document_pixels_on_a_wide_frame() {
     let got = dist(round[0], round[1]);
     assert!((got - want).abs() < 1e-6, "chord {got} vs {want}");
 }
+
+#[test]
+fn triangle_and_polygon_frames_fill_a_box_that_is_not_square() {
+    // #22430: inscribed in the box's ellipse, a 200 x 120 triangle left a band under its base.
+    let mut s = session();
+    for (shape, sides) in [("triangle", 3), ("polygon", 5), ("polygon", 6), ("polygon", 7)] {
+        let got = anchors(&mut s, json!({"x": 40, "y": 60, "width": 200, "height": 120, "shape": shape, "sides": sides}));
+        assert_eq!(got.len(), sides, "{shape} {sides}: {got:?}");
+        let min = |i: usize| got.iter().map(|p| p[i]).fold(f64::MAX, f64::min);
+        let max = |i: usize| got.iter().map(|p| p[i]).fold(f64::MIN, f64::max);
+        let tight = [min(0), min(1), max(0), max(1)];
+        let want = [40.0, 60.0, 240.0, 180.0];
+        assert!(tight.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-6), "{shape} {sides}: tight box {tight:?} in {got:?}");
+    }
+}
