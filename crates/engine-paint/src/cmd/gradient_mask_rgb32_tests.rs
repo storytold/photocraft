@@ -224,3 +224,21 @@ fn inner_stops_hard_steps_and_fades_keep_their_levels() {
         assert!((opaque - faded).abs() <= 0.01 + TOL, "x {}: opaque {opaque}, faded {faded}", x + 100);
     }
 }
+
+/// Opacity stops closer together than the colours' samples still fade the paint, and an opacity
+/// change outside the colour stops counts.
+#[test]
+fn a_narrow_opacity_notch_and_a_fade_outside_the_colour_stops_reach_the_mask() {
+    // Between two of the 256 colour samples (85/256 and 86/256), and wide enough for one pixel to hit.
+    let notch = json!([[0, 100], [0.3322, 100], [0.334, 0], [0.3358, 100], [1, 100]]);
+    for depth in [16, 32] {
+        let row = drag(depth, None, json!({"stops": [[0, "#000000"], [1, "#000000"]], "transparency": notch, "method": "linear"}));
+        assert!(row[201] > 0.5, "{depth} bit: the notch at x 301 is painted over: {}", row[201]);
+        assert!(row[190] <= TOL && row[210] <= TOL, "{depth} bit: the notch is wider than its stops");
+        for method in ["smooth", "linear"] {
+            let inset = json!({"stops": [[0.4, "#000000"], [0.6, "#000000"]], "transparency": [[0, 0], [0.4, 100], [0.6, 100], [1, 0]], "method": method});
+            let row = drag(depth, None, inset);
+            assert!(row[300] <= TOL && row[60] > row[180] && row[540] > row[420] && row[180] > TOL, "{method} {depth} bit: no fade outside the stops");
+        }
+    }
+}

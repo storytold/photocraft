@@ -104,7 +104,9 @@ pub(super) fn stops(
     let (colours, opacity) = source(s, p, ends)?;
     let light: Vec<(f32, [f32; 3])> = colours.iter().map(|(t, c)| (*t, stop_light(&levels, [c[0], c[1], c[2]], float, tool.classic))).collect();
     let mut ramp = bake_deep_mask_luminance(&light, method);
-    let (Some(&first), Some(&last)) = (ramp.first(), ramp.last()) else { return Ok(None) };
+    if ramp.is_empty() {
+        return Ok(None);
+    }
 
     let translucent = tool.use_transparency && opacity.iter().any(|(_, o)| *o < 1.0);
     let fade: Option<Vec<(f32, f32)>> = (method == GradientMethod::Smooth && translucent && colours.iter().all(|(_, c)| c[3] >= 1.0)).then(|| {
@@ -116,10 +118,23 @@ pub(super) fn stops(
         Some(fade) => fade.into_iter().map(|(t, o)| (t, [0.0, 0.0, 0.0, o])).collect(),
         None => merged.clone(),
     };
-    // The opacity also changes before the first colour stop and after the last one.
-    let grid = |k: usize| k as f32 / 96.0;
-    ramp.splice(0..0, (0..96).map(grid).take_while(|t| *t < first.0).map(|t| (t, first.1)));
-    ramp.extend((1..=96).map(grid).filter(|t| *t > last.0).map(|t| (t, last.1)));
+    // The opacity has its own sample positions, also outside the colour stops: a narrow notch would
+    // fall between the colours' samples. Coincident colour stops stay as they are.
+    let between: Vec<(f32, f32)> = fade
+        .iter()
+        .filter(|(t, _)| (0.0..=1.0).contains(t))
+        .filter_map(|(t, _)| {
+            let i = ramp.partition_point(|(at, _)| at < t);
+            match (i.checked_sub(1).and_then(|k| ramp.get(k)), ramp.get(i)) {
+                (_, Some((at, _))) if at == t => None,
+                (Some((t0, y0)), Some((t1, y1))) => Some((*t, y0 + (y1 - y0) * (t - t0) / (t1 - t0))),
+                (Some((_, y)), None) | (None, Some((_, y))) => Some((*t, *y)),
+                (None, None) => None,
+            }
+        })
+        .collect();
+    ramp.extend(between);
+    ramp.sort_by(|a, b| a.0.total_cmp(&b.0));
     Ok(Some(
         ramp.into_iter()
             .map(|(t, y)| {
