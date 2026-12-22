@@ -367,9 +367,11 @@ fn grid_cut_impl<const OPTIMIZED: bool>(
     if cancel() {
         return None;
     }
-    // A small or thin band is quicker as a graph of its free pixels.
+    // A small or thin band is quicker as a graph of its free pixels. The grid has a label for each
+    // pixel only, where `fixed` may be longer.
     if OPTIMIZED
         && !bk
+        && fixed.len() == n
         && count >= 4096
         && count as usize >= n / 8
         && let Some(labels) = grid_flow::cut(img, cost_fg, cost_bg, fixed, &weight, cancel)?
