@@ -419,6 +419,14 @@ fn gradient_map_disabled_and_refused_on_a_layer_mask_in_indexed_documents() {
 }
 
 #[test]
+fn the_command_list_greys_gradient_map_in_bitmap_documents() {
+    let mut s = new_doc(8, "gray");
+    s.execute("image.mode.bitmap", json!({"method": "threshold"})).unwrap();
+    let listed = crate::commands::find("image.adjustments.gradientMap").map(|c| (c.enabled)(&s));
+    assert!(listed.as_ref().is_some_and(|r| r.as_ref().is_err_and(|why| why.contains("Bitmap"))), "{listed:?}");
+}
+
+#[test]
 fn the_command_list_greys_gradient_map_on_a_32bit_mask_target() {
     let mut s = new_doc(32, "rgb");
     s.execute("layer.layerMask.revealAll", json!({})).unwrap();

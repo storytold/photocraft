@@ -565,8 +565,12 @@ pub(crate) const GRADIENT_MAP_EMPTY: &str = "Could not complete the Gradient Map
 
 /// Gradient Map's precondition with no params: the Channels panel's target, as
 /// [`crate::channel_cmds::mask_target_enabled`] checks it (a layer or filter mask included),
-/// else [`has_adjustable`].
+/// else [`has_adjustable`]. A Bitmap document refuses every target: execution does so before it
+/// asks this, and `command.list` asks only this.
 pub(crate) fn has_gradient_map_target(s: &Session) -> std::result::Result<(), String> {
+    if s.active().is_some_and(|d| d.doc.mode == photocraft_color::ColorMode::Bitmap) {
+        return Err("not available in Bitmap mode".into());
+    }
     let p = crate::channel_cmds::inject_target(s, GRADIENT_MAP_ID, Value::Null);
     crate::channel_cmds::mask_target_enabled(s, GRADIENT_MAP_ID, &p).unwrap_or_else(|| has_adjustable(s))
 }
