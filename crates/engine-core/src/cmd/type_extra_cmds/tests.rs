@@ -753,8 +753,7 @@ fn lorem_update_fonts_and_default_styles() {
     assert_eq!(text(&s, box_id).char_runs()[0].style.size_pt, 50.0);
     let r = s.execute("type.create", json!({"x": 5, "y": 5, "text": "new"})).unwrap();
     let st = text(&s, LayerId(r["layer"].as_u64().unwrap())).char_runs()[0].style.clone();
-    assert_ne!(st.font_family, "JetBrains Mono");
-    assert_ne!(st.size_pt, 50.0);
+    assert_eq!((st.font_family.as_str(), st.size_pt), (photocraft_text::fonts::DEFAULT_FAMILY, photocraft_doc::text::CharStyle::default().size_pt));
 }
 
 #[test]
