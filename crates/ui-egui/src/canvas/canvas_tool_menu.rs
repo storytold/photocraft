@@ -1122,6 +1122,15 @@ pub(crate) fn row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'sta
             return label;
         }
     }
+    // A selection over one shape layer (#27743). The Magic Wand's menu keeps its labels.
+    if menu.has_selection
+        && menu.tool != Tool::MagicWand
+        && matches!(command, "layer.new.layerViaCopy" | "layer.new.layerViaCut")
+        && !several_layers_selected(app)
+        && app.session.active().is_some_and(|st| st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))))
+    {
+        return if command == "layer.new.layerViaCopy" { "Shape Layer Via Copy" } else { "Shape Layer Via Cut" };
+    }
     if menu.tool == Tool::AddAnchorPoint {
         return add_anchor_row_label(app, menu, label, command);
     }
@@ -2681,6 +2690,8 @@ pub fn entries(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Vec<Entry<String>>
                 "Stroke Subpath…" => tl!("Stroke Subpath…"),
                 "Stroke Subpaths…" => tl!("Stroke Subpaths…"),
                 "Rasterize Vector Mask" => tl!("Rasterize Vector Mask"),
+                "Shape Layer Via Copy" => tl!("Shape Layer Via Copy"),
+                "Shape Layer Via Cut" => tl!("Shape Layer Via Cut"),
                 // `layer_menu_ui::layer_count_label`'s labels, likewise (#12358).
                 "Duplicate Layer…" => tl!("Duplicate Layer…"),
                 "Delete Layer" => tl!("Delete Layer"),
