@@ -154,20 +154,22 @@ impl RenderCmykShapes {
 /// Feather coverage planes kept by one projected render; a shape past it is compiled per read.
 const PROJECTED_FEATHER_BUDGET: usize = 256 << 20;
 
+type ProjectedShapeSlot = Arc<OnceLock<CompiledSplit>>;
+
 /// A projected shape by layer and, for a feathered one, the area its coverage was blurred over.
 type ProjectedKey = (LayerId, Option<Rect>);
 
 #[derive(Default)]
 struct ProjectedSlots {
     /// Each with the bytes of its feather plane.
-    slots: HashMap<ProjectedKey, (CmykShapeSlot, usize)>,
+    slots: HashMap<ProjectedKey, (ProjectedShapeSlot, usize)>,
     /// Bytes of the feather planes in `slots`.
     feather_bytes: usize,
 }
 
 impl ProjectedSlots {
     /// Drop `slot` if it is still kept, and give its feather plane's bytes back.
-    fn forget(&mut self, slot: &CmykShapeSlot) {
+    fn forget(&mut self, slot: &ProjectedShapeSlot) {
         let mut freed = 0;
         self.slots.retain(|_, (kept, bytes)| {
             let drop = Arc::ptr_eq(kept, slot);
@@ -197,7 +199,7 @@ impl RenderProjectedShapes {
     /// The slot for a shape over `clip`, and the area to blur its feather over: the band (or
     /// `clip`, when that lies outside it) and what the blur reads around it, so a small selection
     /// on a large canvas never builds a canvas-sized plane.
-    fn slot(&self, id: LayerId, sh: &ShapeLayer, clip: Rect, cx: &Ctx) -> (CmykShapeSlot, Rect) {
+    fn slot(&self, id: LayerId, sh: &ShapeLayer, clip: Rect, cx: &Ctx) -> (ProjectedShapeSlot, Rect) {
         let sigma = photocraft_vector::feather::feather_sigma(sh.feather);
         if sigma <= 0.0 {
             let mut state = self.shapes.lock().unwrap_or_else(|e| e.into_inner());
@@ -214,7 +216,7 @@ impl RenderProjectedShapes {
         if let Some((slot, _)) = state.slots.get(&key) {
             return (slot.clone(), area);
         }
-        let slot = CmykShapeSlot::default();
+        let slot = ProjectedShapeSlot::default();
         let held = state.feather_bytes.saturating_add(bytes);
         if held <= PROJECTED_FEATHER_BUDGET {
             state.feather_bytes = held;
@@ -836,7 +838,7 @@ mod tests {
 #[test]
 fn a_forgotten_projected_shape_gives_its_feather_budget_back() {
     let mut state = ProjectedSlots { feather_bytes: 30, ..Default::default() };
-    let (gone, kept) = (CmykShapeSlot::default(), CmykShapeSlot::default());
+    let (gone, kept) = (ProjectedShapeSlot::default(), ProjectedShapeSlot::default());
     state.slots.insert((LayerId(1), None), (gone.clone(), 10));
     state.slots.insert((LayerId(2), None), (kept, 20));
     state.forget(&gone);
