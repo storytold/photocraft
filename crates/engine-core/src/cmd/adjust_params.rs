@@ -1,4 +1,4 @@
-use photocraft_doc::BlendMode;
+use photocraft_doc::{BlendMode, LabelColor};
 
 use super::enabled::{check_all_unlocked, is_mask_target, paint_surface};
 use super::layer_params::{layer_param, mask_new_layer};
@@ -31,12 +31,25 @@ pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, p: &Value, cmd: &
         None | Some(Value::Null) => false,
         Some(v) => v.as_bool().ok_or_else(|| bad("`clipToPrevious` must be true or false".into()))?,
     };
+    // The layer's colour tag reads like New Layer's `color`, under its own key because Photo Filter's `color` is the
+    // filter's RGB; the New Layer step's result replays headless (#25572).
+    let color = match p.get("layerColor") {
+        None | Some(Value::Null) => LabelColor::None,
+        Some(v) => v.as_str().and_then(LabelColor::from_id).ok_or_else(|| bad(format!("`layerColor` must be a layer color id, not {v}")))?,
+    };
     let label = format!("New {} Layer", adj.layer_label());
     let default_name = adj.layer_label().to_string();
     let id = s.edit(&label, |doc, active| {
         let mut l = Layer::new(name.clone().unwrap_or_else(|| doc.next_layer_name(&default_name)), LayerContent::Adjustment(adj));
+        // The menu omits Amount. A script can set it and let the new layer choose a seed.
+        if p.get("amount").is_some_and(|amount| !amount.is_null())
+            && let LayerContent::Adjustment(adjustment) = &mut l.content
+        {
+            crate::adjust_params::assign_grain_seed(adjustment, l.id);
+        }
         l.opacity = opacity;
         l.blend = mode;
+        l.label = color;
         mask_new_layer(doc, &mut l, p, cmd, true)?;
         let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::Adjustment);
         crate::clip_group::settle(doc, &[id], &Default::default(), clip);
@@ -146,6 +159,7 @@ pub fn adjustment_kind(a: &Adjustment) -> &'static str {
         Adjustment::GradientMap { .. } => "gradientMap",
         Adjustment::SelectiveColor { .. } => "selectiveColor",
         Adjustment::ColorLookup { .. } => "colorLookup",
+        Adjustment::Grain { .. } => "grain",
         Adjustment::RawDevelop { .. } => "rawDevelop",
         Adjustment::Unsupported { .. } => "unsupported",
         _ => "invert",
