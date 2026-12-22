@@ -228,6 +228,30 @@ fn batch_rejects_too_many_steps() {
 }
 
 #[test]
+fn batch_step_with_both_command_and_method_runs_neither() {
+    let h = session();
+    let mut g = h.lock().unwrap();
+    g.handle("doc.new", json!({"width": 16, "height": 16})).unwrap();
+    let before = g.session_list();
+    // Both keys: previously the command ran, the method was silently dropped, and the
+    // step reported ok — success for a close that never happened.
+    for (step, needle) in [
+        (json!({"command": "layer.new.layer", "method": "doc.close", "params": {"index": 0}}), "only one of `command` or `method`"),
+        (json!({"command": 123, "method": "doc.inspect"}), "only one of `command` or `method`"),
+        (json!({"command": 123}), "`command` must be a string"),
+        (json!({"method": 123}), "`method` must be a string"),
+    ] {
+        let r = g.handle("batch", json!({"steps": [step]})).unwrap();
+        assert_eq!((r["completed"].clone(), r["failed"].clone()), (json!(0), json!(1)), "{r}");
+        assert!(r["results"][0]["error"].as_str().unwrap().contains(needle), "{r}");
+        assert_eq!(g.session_list(), before, "ambiguous step changed the session: {r}");
+    }
+    // A null other key is absent, as elsewhere in this protocol.
+    let r = g.handle("batch", json!({"steps": [{"command": null, "method": "doc.inspect"}, {"command": "command.list", "method": null}]})).unwrap();
+    assert_eq!((r["completed"].clone(), r["failed"].clone()), (json!(2), json!(0)), "{r}");
+}
+
+#[test]
 fn render_rejects_malformed_requests_and_keeps_missing_or_null_path_behavior() {
     let h = session();
     let mut g = h.lock().unwrap();
