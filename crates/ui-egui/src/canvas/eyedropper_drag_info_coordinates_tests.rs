@@ -109,6 +109,16 @@ fn a_release_outside_the_view_clears_the_coordinates() {
 }
 
 #[test]
+fn the_pass_of_a_release_outside_the_view_already_clears_the_coordinates() {
+    let mut h = new_app(1, Tool::Eyedropper);
+    let outside = above(&h);
+    drag_out(&mut h, outside);
+    h.event(Event::PointerButton { pos: outside, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.step();
+    assert_eq!(pointer(&h), None);
+}
+
+#[test]
 fn leaving_the_view_without_a_button_clears_the_coordinates() {
     let mut h = new_app(1, Tool::Eyedropper);
     let (inside, outside) = (screen(&h, [230.0, 180.0]), above(&h));

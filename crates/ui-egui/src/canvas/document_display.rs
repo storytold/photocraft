@@ -516,8 +516,12 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
                     let at = space.view.to_doc(pos);
                     [at.x, at.y]
                 });
-            // An Eyedropper drag outside its view leaves the last point inside it on the Info panel (#27174).
-            let samples_outside = app.ui.tool == crate::state::Tool::Eyedropper && app.canvas_tools.eyedropper.sampling_on(ui.ctx()) == Some(id);
+            // An Eyedropper drag outside its view leaves the last point inside it on the Info panel (#27174). The
+            // release arrives in this pass's input before the tools run, so the button still held decides, not the
+            // gesture the host ends later in the pass.
+            let samples_outside = app.ui.tool == crate::state::Tool::Eyedropper
+                && ui.input(|i| i.pointer.any_down())
+                && app.canvas_tools.eyedropper.sampling_on(ui.ctx()) == Some(id);
             let next = if primary && !samples_outside { hovered } else { hovered.or(app.hover_doc) };
             if app.hover_doc != next {
                 app.hover_doc = next;
