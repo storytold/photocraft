@@ -248,13 +248,18 @@ fn type_engine_note(ui: &mut egui::Ui) {
 
 /// Performance › Optimize Cache Levels and Tile Size for: (#25958). Each button sets Cache Levels and Cache Tile Size
 /// in the window's draft, so Cancel undoes it, and changes nothing else on the page. Both rows change away from the
-/// focus, so the change is announced.
+/// focus, so a change is announced; a preset that is already set says nothing.
 fn optimize_cache_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
-    let presets = [(tl!("Web / UI Design"), 2_u32, "132K"), (tl!("Default / Photos"), 4, "1028K"), (tl!("Huge Pixel Dimensions"), 6, "1028K")];
+    let presets = [
+        (tl!("Web / UI Design"), 2_u32, "132K", tl!("Sets few cache levels and small tiles, for small images with many layers.")),
+        (tl!("Default / Photos"), 4, "1028K", tl!("Sets the cache levels and tile size of a new install, for images of ordinary size.")),
+        (tl!("Huge Pixel Dimensions"), 6, "1028K", tl!("Sets many cache levels and large tiles, for very large images.")),
+    ];
     Text::new(tl!("Optimize Cache Levels and Tile Size for:")).show(ui);
     Row::new().show(ui, |ui, _| {
-        for (label, levels, tile) in presets {
-            if Button::new(label).show(ui).clicked() {
+        for (label, levels, tile, tip) in presets {
+            let set = draft.get::<u32>("performance.cacheLevels") == Some(levels) && draft.get::<String>("performance.cacheTileSize").as_deref() == Some(tile);
+            if Button::new(label).tooltip(tip).show(ui).clicked() && !set {
                 draft.set("performance.cacheLevels", &levels);
                 draft.set("performance.cacheTileSize", &tile);
                 let note = tl!("Cache Levels and Cache Tile Size changed.");

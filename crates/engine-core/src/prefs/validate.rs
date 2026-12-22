@@ -352,8 +352,15 @@ pub fn check_value(path: &str, v: &Value) -> std::result::Result<(), String> {
     if path == "tools.showTransformationValues" && v.is_boolean() {
         return Ok(()); // The on/off of clients written before the corners: on reads as Top Right, off as Never.
     }
-    if path == "performance.cacheTileSize" && v.as_f64().is_some_and(|side| (256.0..=16384.0).contains(&side)) {
-        return Ok(()); // The tile side in pixels that clients wrote before the entries: it selects the nearest entry.
+    if path == "performance.cacheTileSize"
+        && let Some(side) = v.as_f64()
+    {
+        // The tile side in pixels that clients wrote before the entries: it selects the nearest entry.
+        if side.fract() == 0.0 && (256.0..=16384.0).contains(&side) {
+            return Ok(());
+        }
+        let entries = CacheTileSize::NAMES.join("|");
+        return Err(format!("`{path}` must be one of {entries}, or a whole tile side in pixels within 256..16384 (got {v})"));
     }
     if let Some(c) = choices(path) {
         let s = v.as_str().ok_or_else(|| format!("`{path}` must be one of {}", c.join("|")))?;

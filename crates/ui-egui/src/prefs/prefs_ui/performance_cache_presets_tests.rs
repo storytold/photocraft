@@ -76,10 +76,17 @@ fn each_optimize_button_sets_cache_levels_and_tile_size_and_nothing_else() {
     }
 }
 
-/// The buttons change two rows away from the focus, so a screen reader has to be told.
+/// The buttons change two rows away from the focus, so a screen reader has to be told, but only of a real change.
 #[test]
-fn a_button_announces_the_change() {
+fn a_button_announces_the_change_once() {
     let mut h = harness();
+    let first = announced_by_web_button(&mut h);
+    assert!(first.iter().any(|text| text.contains("Cache Levels") && text.contains("Cache Tile Size")), "{first:?}");
+    let again = announced_by_web_button(&mut h);
+    assert!(!again.iter().any(|text| text.contains("Cache Levels")), "a second press changes nothing: {again:?}");
+}
+
+fn announced_by_web_button(h: &mut H) -> Vec<String> {
     h.get_by_role_and_label(Role::Button, "Web / UI Design").scroll_to_me();
     h.run_steps(3);
     let _ = take_output(&h.ctx);
@@ -89,7 +96,7 @@ fn a_button_announces_the_change() {
         h.step();
         said.extend(take_output(&h.ctx).announcements);
     }
-    assert!(said.iter().any(|text| text.contains("Cache Levels") && text.contains("Cache Tile Size")), "{said:?}");
+    said
 }
 
 #[test]
@@ -135,7 +142,7 @@ fn prefs_set_takes_a_tile_side_in_pixels_as_the_nearest_entry() {
     assert_ne!(CacheTileSize::nearest(3000), CacheTileSize::default(), "the write above changed the setting");
     assert_eq!(set(json!(8192)), (true, CacheTileSize::default()));
     assert_eq!(set(json!("132K")), (true, CacheTileSize::K132));
-    for refused in [json!(1), json!("64K"), json!(true)] {
+    for refused in [json!(1), json!(3000.5), json!(20000), json!("64K"), json!(true)] {
         assert_eq!(set(refused.clone()), (false, CacheTileSize::K132), "{refused}");
     }
 }
