@@ -69,7 +69,7 @@ pub struct DocState {
     /// coalesced or recorded no state), for [`symmetry_cmds::edit_moved`].
     pub(crate) edit_from: Option<u64>,
     /// Select › Isolate Layers and the Layers panel filter's Selected type (#10882): the layers selected when it was
-    /// turned on, which that type lists (empty = off; view state).
+    /// turned on and those made since (#27799), which that type lists (empty = off; view state).
     pub isolated_layers: Vec<LayerId>,
     /// Painting symmetry preset or sampled path (tool state, not document pixels).
     pub symmetry: Option<symmetry_cmds::PaintingSymmetry>,

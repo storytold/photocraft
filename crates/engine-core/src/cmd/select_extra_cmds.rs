@@ -95,6 +95,17 @@ pub fn isolation_shows(doc: &Document, isolated: &[LayerId], id: LayerId) -> boo
     isolated.iter().any(|&iso| std::iter::successors(index.parent(iso), |&p| index.parent(p)).any(|p| p == id))
 }
 
+/// Add the layers the document holds and `before` did not to the isolation list (#27799): a layer an edit makes
+/// is listed with the isolated ones. Runs before [`prune_isolation`], so an edit that replaces the
+/// last isolated layer (Convert to Smart Object) keeps the isolation. Does nothing while the list is empty (off).
+pub(crate) fn isolate_new_layers(st: &mut DocState, before: &Document) {
+    if st.isolated_layers.is_empty() {
+        return;
+    }
+    let doc = st.doc.clone();
+    st.isolated_layers.extend(doc.walk().into_iter().map(|(_, _, l)| l.id).filter(|id| before.layer(*id).is_none()));
+}
+
 /// Drop the ids of layers the document no longer holds from the isolation list (#23516): removing
 /// an isolated layer drops it from the isolation, and the isolation ends when its last one went,
 /// so the Layers panel never filters to rows that are gone. Isolation is view state keyed on layer
@@ -447,6 +458,43 @@ mod tests {
         assert!(isolation_shows(&d.doc, &d.isolated_layers, second));
     }
 
+    /// #27799: a layer made while layers are isolated joins them and Undo takes it out. Undoing the deletion of a
+    /// layer that was not isolated does not add that one.
+    #[test]
+    fn a_layer_made_while_isolated_joins_the_isolation() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let other = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let first = s.active().unwrap().active_layer.unwrap();
+        s.execute("select.isolateLayers", json!({"on": true})).unwrap();
+        for command in ["layer.new.layer", "layer.duplicate"] {
+            s.execute(command, json!({})).unwrap();
+            let made = s.active().unwrap().active_layer.unwrap();
+            assert_eq!(s.active().unwrap().isolated_layers, [first, made], "{command}");
+            assert!(s.undo());
+            assert_eq!(s.active().unwrap().isolated_layers, [first], "{command}, undone");
+        }
+        s.execute("layer.delete", json!({"layer": other.0})).unwrap();
+        assert!(s.undo());
+        assert!(s.active().unwrap().doc.layer(other).is_some());
+        assert_eq!(s.active().unwrap().isolated_layers, [first]);
+    }
+
+    /// #27799: an edit that puts a new layer in the place of the only isolated one keeps the isolation, on the new one.
+    #[test]
+    fn replacing_the_only_isolated_layer_keeps_the_isolation() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        s.execute("select.isolateLayers", json!({"on": true})).unwrap();
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let smart = s.active().unwrap().active_layer.unwrap();
+        assert_eq!(s.active().unwrap().isolated_layers, [smart]);
+    }
+
     /// #10882: the set is a snapshot of the selection taken each time Isolate Layers (the Layers panel's Selected
     /// type) is turned on: a later selection change keeps it, `{"on": true}` again takes the new selection, and
     /// `{"on": false}` drops it.
@@ -460,7 +508,10 @@ mod tests {
         s.execute("layer.new.layer", json!({})).unwrap();
         let second = s.active().unwrap().active_layer.unwrap();
         assert_ne!(first, second);
-        assert_eq!(s.active().unwrap().isolated_layers, [first], "a new selection keeps the set");
+        let bg = s.active().unwrap().doc.layers[0].id;
+        s.execute("layer.select", json!({"layer": bg.0})).unwrap();
+        assert_eq!(s.active().unwrap().isolated_layers, [first, second], "a new selection keeps the set");
+        s.execute("layer.select", json!({"layer": second.0})).unwrap();
         let r = s.execute("select.isolateLayers", json!({"on": true})).unwrap();
         assert_eq!((r["isolated"].clone(), r["layers"].clone()), (json!(true), json!([second.0])));
         assert_eq!(s.active().unwrap().isolated_layers, [second], "turned on again: the selection now");

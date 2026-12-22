@@ -436,6 +436,7 @@ impl Session {
         ctx.check()?;
         *st.doc_mut() = Arc::new(doc);
         st.set_active_layer(active);
+        crate::select_extra_cmds::isolate_new_layers(st, &before);
         fix_selection(st);
         channel_cmds::fix_view(st);
         // A canvas-size change (crop, Canvas Size, Image Size, rotation) moves the Color Sampler
