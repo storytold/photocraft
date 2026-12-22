@@ -11,12 +11,22 @@
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, int};
-use crate::{EngineError, Result, Session};
+use crate::mask_view_cmds::LayerMaskView;
+use crate::{DocState, EngineError, Result, Session, channel_cmds};
 
 const CMD: &str = "history.selectState";
 
 fn bad(msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: CMD.into(), msg: msg.into() }
+}
+
+/// What of the channel view the picture shows: the eyes of the colour, alpha and spot channels and of the Quick Mask,
+/// and a layer mask shown.
+fn eyes_of(st: &DocState) -> (Vec<bool>, Vec<bool>, bool, Option<LayerMaskView>) {
+    let v = &st.channel_view;
+    let colors = (0..channel_cmds::color_count(&st.doc)).map(|k| v.color_visible(k)).collect();
+    let others = (0..st.doc.channels.len()).map(|i| v.alpha_shown(i)).collect();
+    (colors, others, v.quick_mask_hidden, v.layer_mask)
 }
 
 fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
@@ -43,6 +53,7 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
     let start = st.doc.clone();
     let mut doc = start.clone();
     let mut layers = None;
+    let eyes = eyes_of(st);
     let mut at = past;
     while at != target {
         // History Options: visibility changes that are not history states stay as they are,
@@ -51,6 +62,7 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
         let undoing = target < at;
         let mut changed = if undoing { st.history.current_visibility().to_vec() } else { Vec::new() };
         let left_samplers = if undoing { st.history.current_color_sampler_change().cloned() } else { None };
+        let left = st.history.row_id(st.history.past_len());
         let step = if undoing { st.history.undo(doc.clone()) } else { st.history.redo(doc.clone()) };
         let Some((mut d, l)) = step else { break };
         if keep_visibility {
@@ -69,6 +81,13 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Each state passed brings back the painting symmetry it keeps, as Undo / Redo do.
         crate::symmetry_cmds::restore_state_symmetry(st);
+        // And the channel view, as Undo / Redo do. `restore_target` checks it below, once, against the reached document:
+        // a passed one has other channels, and the check would drop their indices.
+        if undoing {
+            channel_cmds::take_view_back(st, left);
+        } else {
+            channel_cmds::make_view_change_again(st, left, &doc);
+        }
         at = if target < at { at - 1 } else { at + 1 };
     }
     let Some(layers) = layers else {
@@ -81,7 +100,15 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
     *st.doc_mut() = doc;
     // Stepping only over selection changes keeps a clean document clean (#6865).
     let keep_clean = st.keeps_clean(&start);
+    let icon = st.channel_view.adjustment_icon;
     crate::restore_target(st, layers);
+    // Undo makes the layer active before it brings the view back, so a view from before another layer became active
+    // still has that layer's icon targeted.
+    if target < past && icon.is_some() && icon == st.active_layer {
+        st.channel_view.adjustment_icon = icon;
+    }
+    // Other eyes change the picture anywhere, also between two states with the same pixels.
+    let damage = if eyes_of(st) == eyes { damage } else { None };
     st.finish_history_move(view_only, keep_clean, damage);
     if at != target {
         // Not reached (the bounds were checked): the document is consistent at the state reached.

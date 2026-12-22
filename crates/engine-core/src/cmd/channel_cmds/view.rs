@@ -332,11 +332,19 @@ fn keep_view(s: &mut Session, before: Option<(u64, ChannelView)>, redo: Option<R
 /// Undo just left the state `left` for the current one: when that undid a step with a kept view,
 /// target and show the channels it did.
 pub(crate) fn restore_view_after_undo(st: &mut DocState, left: Option<u64>) {
-    let Some(left) = left else { return };
-    let Some(id) = st.history.row_id(st.history.past_len()) else { return };
-    let Some((_, _, view, _)) = st.undo_channel_views.iter().find(|(from, to, ..)| *from == id && *to == left) else { return };
+    if take_view_back(st, left) {
+        fix_view(st);
+    }
+}
+
+/// [`restore_view_after_undo`] without the check against the document, for a jump over several
+/// states, which makes only the last one current. Whether the step undone had kept a view.
+pub(crate) fn take_view_back(st: &mut DocState, left: Option<u64>) -> bool {
+    let Some(left) = left else { return false };
+    let Some(id) = st.history.row_id(st.history.past_len()) else { return false };
+    let Some((_, _, view, _)) = st.undo_channel_views.iter().find(|(from, to, ..)| *from == id && *to == left) else { return false };
     st.channel_view = view.clone();
-    fix_view(st);
+    true
 }
 
 /// Redo just left the state `left` for the current one: when that redid a step that kept its change
@@ -344,9 +352,15 @@ pub(crate) fn restore_view_after_undo(st: &mut DocState, left: Option<u64>) {
 /// redone channels and the rest of the view stays. Call before the view is checked against the
 /// redone document, which would drop a shifted channel's index.
 pub(crate) fn restore_view_after_redo(st: &mut DocState, left: Option<u64>) {
+    let doc = st.doc.clone();
+    make_view_change_again(st, left, &doc);
+}
+
+/// [`restore_view_after_redo`] for a redone state that holds `doc`, which a jump over several
+/// states passes without making it current.
+pub(crate) fn make_view_change_again(st: &mut DocState, left: Option<u64>, doc: &Document) {
     let Some(left) = left else { return };
     let Some(id) = st.history.row_id(st.history.past_len()) else { return };
     let Some(redo) = st.undo_channel_views.iter().find(|(from, to, ..)| *from == left && *to == id).and_then(|(.., redo)| redo.clone()) else { return };
-    let doc = st.doc.clone();
-    redo.apply(&mut st.channel_view, &doc);
+    redo.apply(&mut st.channel_view, doc);
 }
