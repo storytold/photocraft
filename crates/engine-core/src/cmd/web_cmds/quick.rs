@@ -165,7 +165,7 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
         let opts = photocraft_io::ExportOptions { xmp: photocraft_io::XmpEmbed::None, ..Default::default() };
         let out = photocraft_io::export(&doc, "exr", &opts).map_err(other)?;
         write_file(&path, &out.bytes)?;
-        crate::automate_cmds::fire_event(s, "export");
+        crate::automate_cmds::fire_command_event(s, "export", cmd);
         return Ok(json!({"path": path, "format": fmt, "bytes": out.bytes.len(), "warnings": out.warnings}));
     }
     // None writes no XMP and no EXIF; Copyright and Contact Info writes its own packet (#13788)
@@ -204,7 +204,7 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
             wdoc.metadata.exif = web_exif(&doc, st.metadata).map(|e| std::sync::Arc::new(e.to_vec()));
             let quality = if prefs.webp_lossless { None } else { Some((f64::from(prefs.webp_quality.clamp(1, 100)) - 1.0) * 12.0 / 99.0) };
             let warnings = crate::file_cmds::save_doc(&wdoc, &path, quality)?;
-            crate::automate_cmds::fire_event(s, "export");
+            crate::automate_cmds::fire_command_event(s, "export", cmd);
             return Ok(json!({"path": path, "format": fmt, "warnings": warnings}));
         }
         // Smaller File (8-bit): a palette PNG with binary transparency: clear stays clear and a
@@ -264,7 +264,7 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
         _ => opt.bytes,
     };
     write_file(&path, &bytes)?;
-    crate::automate_cmds::fire_event(s, "export");
+    crate::automate_cmds::fire_command_event(s, "export", cmd);
     Ok(json!({"path": path, "format": fmt, "bytes": bytes.len(), "warnings": web_warnings(&st, exif, wdoc.resolution_dpi)}))
 }
 

@@ -198,6 +198,9 @@ fn browse(s: &mut Session, p: &Value) -> Result<Value> {
 // ---------- Script Events Manager ----------
 
 /// Events a script can be bound to (Photoshop's Script Events Manager list).
+/// The command id of the desktop app's save job.
+const SAVE_JOB: &str = "file.save";
+
 pub const EVENTS: [(&str, &str); 8] = [
     ("startApplication", "Start Application"),
     ("newDocument", "New Document"),
@@ -209,7 +212,38 @@ pub const EVENTS: [(&str, &str); 8] = [
     ("everything", "Everything"),
 ];
 
-pub use crate::prefs::{ScriptBinding, ScriptEvents};
+pub use crate::prefs::{CustomScriptEvent, ScriptBinding, ScriptEvents};
+
+/// What "Add an Event..." answers for an empty Event Name and an empty Descriptive Label (#26531).
+pub const NO_EVENT_NAME: &str = "Please enter an event name.";
+pub const NO_EVENT_LABEL: &str = "Please enter a descriptive label.";
+/// What it answers for a Descriptive Label the Event list already stores (a built-in event, a custom one or the
+/// "Add an Event..." entry): two entries with one stored event could not be told apart.
+pub const EVENT_LABEL_TAKEN: &str = "An event with this descriptive label already exists.";
+/// The value of the Event list's "Add an Event..." entry: never an event, so no custom event may store it.
+pub const ADD_EVENT_ENTRY: &str = "__addEvent";
+
+/// Whether "Add an Event..." accepts `name` and `label` (both trimmed) next to the events of `ev`: the message to show
+/// when it does not. The name is asked for first, then the label, as the reference application asks.
+pub fn check_custom_event(ev: &ScriptEvents, name: &str, label: &str) -> std::result::Result<(), &'static str> {
+    if name.is_empty() {
+        Err(NO_EVENT_NAME)
+    } else if label.is_empty() {
+        Err(NO_EVENT_LABEL)
+    } else if label == ADD_EVENT_ENTRY || event_list(ev).iter().any(|(id, _)| id == label) {
+        Err(EVENT_LABEL_TAKEN)
+    } else {
+        Ok(())
+    }
+}
+
+/// The event list as the dialog shows it: the built-in events, then the custom ones in the order they were added
+/// (#26531). Each entry is `(stored event, shown name)`: a custom event shows its Event Name and stores its
+/// Descriptive Label, as the reference application does.
+pub fn event_list(ev: &ScriptEvents) -> Vec<(String, String)> {
+    let builtin = EVENTS.iter().map(|(id, label)| ((*id).to_owned(), (*label).to_owned()));
+    builtin.chain(ev.custom.iter().map(|c| (c.label.clone(), c.name.clone()))).collect()
+}
 
 fn script_events(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.scripts.scriptEventsManager";
@@ -226,6 +260,13 @@ fn script_events(s: &mut Session, p: &Value) -> Result<Value> {
         }
         ev.bindings.remove(i as usize);
     }
+    // "Add an Event..." (#26531): kept in preferences, so it is listed from the next open on. Remove All keeps it.
+    if let Some(a) = p.get("addEvent") {
+        let field = |key: &str| a.get(key).and_then(Value::as_str).map(str::trim).unwrap_or_default().to_owned();
+        let (name, label) = (field("name"), field("label"));
+        check_custom_event(&ev, &name, &label).map_err(|message| bad(cmd, message))?;
+        ev.custom.push(CustomScriptEvent { name, label });
+    }
     // The dialog's flat form: "event" + "script" at the top level means add.
     let flat = p
         .get("event")
@@ -234,8 +275,10 @@ fn script_events(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|e| json!({"event": e, "script": p["script"], "name": p.get("name").cloned().unwrap_or(Value::Null)}));
     if let Some(a) = p.get("add").cloned().or(flat).as_ref() {
         let event = a.get("event").and_then(Value::as_str).ok_or_else(|| bad(cmd, "add needs \"event\""))?;
-        if !EVENTS.iter().any(|(id, _)| *id == event) {
-            return Err(bad(cmd, format!("unknown event `{event}` ({})", EVENTS.map(|e| e.0).join("|"))));
+        let known = event_list(&ev);
+        if !known.iter().any(|(id, _)| id == event) {
+            let ids: Vec<&str> = known.iter().map(|(id, _)| id.as_str()).collect();
+            return Err(bad(cmd, format!("unknown event `{event}` ({})", ids.join("|"))));
         }
         let script = a.get("script").and_then(Value::as_str).map(str::to_string);
         let steps = a.get("steps").cloned();
@@ -260,12 +303,44 @@ fn script_events(s: &mut Session, p: &Value) -> Result<Value> {
     if changed {
         s.edit_prefs(|pr| pr.script_events = ev.clone());
     }
-    let events: Vec<Value> = EVENTS.iter().map(|(id, label)| json!({"id": id, "label": label})).collect();
-    Ok(json!({"enabled": ev.enabled, "bindings": ev.bindings, "events": events}))
+    let events: Vec<Value> = event_list(&ev).into_iter().map(|(id, label)| json!({"id": id, "label": label})).collect();
+    Ok(json!({"enabled": ev.enabled, "bindings": ev.bindings, "events": events, "custom": ev.custom}))
 }
 
 /// Runs the scripts bound to `event` (when Script Events are enabled). Returns how many ran.
 pub fn fire_event(s: &mut Session, event: &str) -> usize {
+    fire_events(s, &[event], true)
+}
+
+/// [`fire_event`] for the event `command` fires itself as its last step (Print, the exports), on the document it
+/// worked on. The command's custom event (#26531) fires here with it, so its bindings get the same document and
+/// an Everything binding runs once; the note keeps [`after_command`] from firing the custom event again.
+pub(crate) fn fire_command_event(s: &mut Session, event: &str, command: &str) -> usize {
+    // A command a binding runs fires nothing and leaves the note of the command that fired the binding alone.
+    if s.file_menu.firing {
+        return 0;
+    }
+    let custom = s.prefs().script_events.custom.iter().any(|c| c.label == command).then_some(command);
+    let events: Vec<&str> = std::iter::once(event).chain(custom).collect();
+    let ran = fire_events(s, &events, true);
+    // Noted after the bindings ran: the commands they ran went through `after_command` too.
+    s.file_menu.events_fired = true;
+    ran
+}
+
+/// For a command that fires its own events but has no document left to fire them on (a print whose document was
+/// closed while it ran): the end of the command fires none either, so its custom event does not run on the
+/// document that happens to be active.
+pub(crate) fn skip_command_event(s: &mut Session) {
+    if !s.file_menu.firing {
+        s.file_menu.events_fired = true;
+    }
+}
+
+/// [`fire_event`] for one command that is several events at once (a built-in event and a custom one naming the same
+/// command): each binding runs once, an Everything binding included. `everything` is false when another dispatch
+/// for the same command runs the Everything bindings.
+fn fire_events(s: &mut Session, events: &[&str], everything: bool) -> usize {
     if s.file_menu.firing {
         return 0;
     }
@@ -273,12 +348,20 @@ pub fn fire_event(s: &mut Session, event: &str) -> usize {
     if !ev.enabled {
         return 0;
     }
-    let jobs: Vec<ScriptBinding> = ev.bindings.iter().filter(|b| b.event == event || b.event == "everything").cloned().collect();
+    let jobs: Vec<ScriptBinding> =
+        ev.bindings.iter().filter(|b| events.contains(&b.event.as_str()) || (everything && b.event == "everything")).cloned().collect();
     if jobs.is_empty() {
         return 0;
     }
+    // An event outside any script starts its own step count, as a script run does: the count of earlier events
+    // must not use up the steps of this one. Inside a script it stays on the script's count.
+    if s.recording.script_depth == 0 {
+        s.recording.script_steps = 0;
+    }
     s.file_menu.firing = true;
     for b in &jobs {
+        // An Everything binding is logged under the first event of the command.
+        let event = events.iter().copied().find(|event| *event == b.event).or(events.first().copied()).unwrap_or_default();
         let steps = match (&b.steps, &b.script) {
             (Some(st), _) => parse_steps(st, "scriptEvent"),
             (None, Some(path)) => read_file(path).and_then(|bytes| parse_script(&String::from_utf8_lossy(&bytes))),
@@ -302,14 +385,33 @@ pub fn fire_event(s: &mut Session, event: &str) -> usize {
 /// their layers and fires the engine-side script events.
 pub(crate) fn after_command(s: &mut Session, id: &str) {
     crate::slice_cmds::refresh(s);
-    let event = match id {
+    // A command a binding runs fires nothing and leaves the note of the command that fired the binding alone.
+    if s.file_menu.firing {
+        return;
+    }
+    // Taken for every command, so a note never outlives the command that made it. A command that fired its
+    // events itself is done.
+    if std::mem::take(&mut s.file_menu.events_fired) {
+        return;
+    }
+    let builtin = match id {
         // A document a script makes is not the user's New Document.
-        "file.new" if s.recording.script_depth > 0 => return,
-        "file.new" => "newDocument",
-        "file.close" | "file.closeAll" | "file.closeOthers" => "closeDocument",
-        _ => return,
+        "file.new" if s.recording.script_depth > 0 => None,
+        "file.new" => Some("newDocument"),
+        "file.close" | "file.closeAll" | "file.closeOthers" => Some("closeDocument"),
+        _ => None,
     };
-    fire_event(s, event);
+    // A custom event (#26531) fires when the command its stored event names runs, also when that command is a
+    // built-in event too.
+    let custom = s.prefs().script_events.custom.iter().any(|c| c.label == id).then_some(id);
+    let events: Vec<&str> = builtin.into_iter().chain(custom).collect();
+    if !events.is_empty() {
+        // The desktop app reports a finished open or save itself ([`document_opened`], [`document_saved`]), and
+        // that built-in event runs the Everything bindings. A custom event on the same command runs only its own
+        // bindings here, so an Everything binding runs once per open or save, as without the custom event.
+        let shell_reports = matches!(id, crate::jobs::OPEN_JOB | SAVE_JOB);
+        fire_events(s, &events, !shell_reports);
+    }
 }
 
 /// App shell hooks for the events only it sees.
@@ -1439,7 +1541,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.scripts.scriptEventsManager",
             "Script Events Manager…",
             &["File", "Scripts"],
-            r##"{"enabled":bool?,"add":{"event":"startApplication|newDocument|openDocument|saveDocument|closeDocument|print|export|everything","script":path?|"steps":[…]?,"name":str?}?,"remove":index?,"removeAll":bool?} → {enabled, bindings, events}"##,
+            r##"{"enabled":bool?,"addEvent":{"name":str,"label":str}?,"add":{"event":"startApplication|newDocument|openDocument|saveDocument|closeDocument|print|export|everything|<custom label>","script":path?|"steps":[…]?,"name":str?}?,"remove":index?,"removeAll":bool?} → {enabled, bindings, events, custom}"##,
             |_| Ok(()),
             script_events
         ),
@@ -1507,3 +1609,7 @@ mod browse_record_step_tests;
 #[cfg(test)]
 #[path = "automate_cmds/script_made_doc_tests.rs"]
 mod script_made_doc_tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/custom_event_tests.rs"]
+mod custom_event_tests;

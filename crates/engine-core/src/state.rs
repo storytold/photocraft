@@ -277,6 +277,9 @@ pub struct FileMenuState {
     pub event_log: Vec<Value>,
     /// Set while event scripts run, so their commands don't fire events recursively.
     pub firing: bool,
+    /// The command now running fired its own events (its built-in event and its custom one), so the end of the
+    /// command fires none. Cleared when the command finishes.
+    pub events_fired: bool,
 }
 
 // ---------------------------------------------------------------------------------------------
