@@ -1642,6 +1642,8 @@ impl PresetStoreExt for Session {
                 .nth(self.tools.current_preset_occurrence)
                 .map(|p| p.brush.tip.source())
         });
+        // The presets set aside for the other tools and the ones the shell follows go through the merge the same way.
+        let mut noted_sources = crate::brush_preset_cmds::noted_sources(self);
         let hidden: HashSet<String> = hidden_builtins.iter().map(|h| h.to_ascii_lowercase()).collect();
         let hide = |p: &BrushPreset| p.builtin && hidden.contains(&p.name.to_ascii_lowercase());
         if self.tools.presets.iter().any(hide) {
@@ -1663,7 +1665,11 @@ impl PresetStoreExt for Session {
         for p in presets {
             match by_name.get(&p.name.to_ascii_lowercase()) {
                 Some(&i) if self.tools.presets[i].builtin && !kept_factory.contains(p.name.to_ascii_lowercase().as_str()) && self.tools.presets[i] != p => {
-                    std::sync::Arc::make_mut(&mut *self.tools.presets)[i] = p
+                    // The saved version of a default brush takes its place, also for what was picked from it.
+                    let lib = std::sync::Arc::make_mut(&mut *self.tools.presets);
+                    let (old, new) = (lib[i].brush.tip.source(), p.brush.tip.source());
+                    noted_sources.iter_mut().filter(|s| **s == Some(old)).for_each(|s| *s = Some(new));
+                    lib[i] = p
                 }
                 Some(_) if !p.builtin => {
                     // User presets may intentionally share a name. Preserve each saved entry;
@@ -1691,6 +1697,7 @@ impl PresetStoreExt for Session {
         if !live_entries.is_empty() {
             Arc::make_mut(&mut *self.tools.presets).extend(live_entries);
         }
+        crate::brush_preset_cmds::follow_noted(self, noted_sources);
         if let Some(source) = live_source {
             let occurrence = self
                 .tools
