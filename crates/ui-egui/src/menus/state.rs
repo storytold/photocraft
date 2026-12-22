@@ -277,7 +277,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     }
     // Rulers, Flip Horizontal, Pattern Preview, Extras and Pixel Aspect Ratio are greyed with no document open (#19551).
     if crate::view_cmds::needs_document(id) {
-        return app.session.active().is_some();
+        // Pixel Aspect Ratio Correction further needs non-square pixels (#27926).
+        return app.session.active().is_some() && (id != "view.pixelAspectRatioCorrection" || crate::view_cmds::is_enabled(app, id) == Some(true));
     }
     // Liquify and Camera Raw take an adjustment layer's mask in the engine, but their dialogs
     // preview the layer's pixels and can't open there yet (#10457).

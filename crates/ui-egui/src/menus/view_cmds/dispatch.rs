@@ -248,6 +248,8 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         "view.screenMode.cycle" | "view.screenMode.cycleBack" => app.ui.text_edit.is_none() && doc,
         "view.screenMode.fullScreen" | "view.screenMode.fullScreenWithMenuBar" => doc,
         "view.rotateView" | "view.actualSize" => doc,
+        // At a factor of 1 there is nothing to correct (#27926).
+        "view.pixelAspectRatioCorrection" => doc && pixel_aspect_ratio(&app.ui.view.pixel_aspect) != 1.0,
         // The tile bounds outline the document among the Pattern Preview copies, so there is nothing to show without them.
         TILE_BOUNDS => doc && app.ui.view.pattern_preview,
         // None has something to clear only while a Snap To target is checked (#19606).
