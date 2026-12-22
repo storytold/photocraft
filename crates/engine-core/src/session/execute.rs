@@ -34,6 +34,10 @@ impl Session {
     pub(crate) fn validate_params(&self, id: &str, spec: &crate::registry::CommandSpec, params: &Value) -> Result<()> {
         crate::param_check::check(spec, params)?;
         crate::registry::hooks().check_params.iter().try_for_each(|check| check(self, id, params))?;
+        // List lengths a call is refused for: checked here, before a floating selection drops, so
+        // the refusal leaves the piece floating and History as it was.
+        crate::filters_ext::check_gallery_pins(id, params)?;
+        crate::distort_cmds::check_plane_count(id, params)?;
         if id == "layer.new.layer" {
             crate::new_layer::precheck_mode(self, params)?;
         }
