@@ -14,6 +14,7 @@ pub mod scratch;
 mod shift;
 pub use shift::TranslateSteps;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::{Bound, Deref, DerefMut};
@@ -165,15 +166,20 @@ impl Tile {
     fn from_vec(data: Vec<u8>) -> Self {
         Tile { cell: spill::Cell::new(data) }
     }
-    /// The tile's bytes (read back from the scratch disk if needed).
+    /// The tile's bytes (read back from the scratch disk if needed). While the scratch copy is
+    /// unreadable they read as zeros from a shared buffer, without an allocation that could fail
+    /// under the same memory pressure as the reload ([`Tile::scratch_health`] reports it).
     pub fn bytes(&self) -> TileBytes<'_> {
         let guard = self.cell.read();
-        let placeholder = if guard.is_none() { vec![0; self.len()] } else { Vec::new() };
+        let placeholder = if guard.is_none() { read_placeholder(self.len()) } else { Cow::Borrowed(&[][..]) };
         TileBytes(guard, placeholder)
     }
+    /// The tile's bytes for writing. While the scratch copy is unreadable, writes go to a zeroed
+    /// placeholder that is discarded (the transaction refuses to commit it); when even that can't
+    /// be allocated, the placeholder is empty instead of aborting.
     pub fn bytes_mut(&mut self) -> TileBytesMut<'_> {
         let guard = self.cell.write();
-        let placeholder = if guard.is_none() { vec![0; self.len()] } else { Vec::new() };
+        let placeholder = if guard.is_none() { scratch::try_take_exact(self.len(), 0u8).unwrap_or_default() } else { Vec::new() };
         TileBytesMut(guard, placeholder)
     }
     /// `Err` while this tile's scratch copy is unreadable (its bytes read as a placeholder).
@@ -185,12 +191,17 @@ impl Tile {
         self.cell.read_error().map_or(Ok(()), Err)
     }
     /// Fallible pixel access for callers that can propagate a scratch read failure.
+    /// A failed reload is returned as it is: no placeholder is built, since allocating one can fail
+    /// (and abort) under the same memory pressure that failed the reload.
     pub fn try_bytes(&self) -> Result<TileBytes<'_>, String> {
-        let bytes = self.bytes();
-        match self.cell.read_error() {
-            Some(error) => Err(error),
-            None => Ok(bytes),
+        let guard = self.cell.read();
+        if let Some(error) = self.cell.read_error() {
+            return Err(error);
         }
+        if guard.is_none() {
+            return Err("a spilled tile could not be read back".to_string());
+        }
+        Ok(TileBytes(guard, Cow::Borrowed(&[][..])))
     }
     /// Tile-local half-open bounds `(x0, y0, x1, y1)` of the pixels that differ from the encoded
     /// pixel `dp` (one pixel of the tile's format), or `None` when every pixel equals it (or `dp`
@@ -289,8 +300,29 @@ impl std::fmt::Debug for Tile {
     }
 }
 
+/// The largest tile: `TILE_SIZE²` pixels of five 32-bit channels (CMYK with alpha).
+const MAX_TILE_BYTES: usize = (TILE_SIZE as usize) * (TILE_SIZE as usize) * 5 * 4;
+
+/// Zeros an unreadable tile reads as: static, so reading one allocates nothing.
+static ZEROS: [u8; MAX_TILE_BYTES] = [0; MAX_TILE_BYTES];
+
+/// The zeros a tile of `len` bytes reads as while its scratch copy is unreadable: the shared
+/// buffer, or for a tile longer than any pixel format makes, a fallible allocation that is empty
+/// when it fails.
+fn read_placeholder(len: usize) -> Cow<'static, [u8]> {
+    match ZEROS.get(..len) {
+        Some(zeros) => Cow::Borrowed(zeros),
+        None => Cow::Owned(scratch::try_take_exact(len, 0u8).unwrap_or_default()),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn placeholder_is_shared(bytes: &TileBytes<'_>) -> bool {
+    matches!(bytes.1, Cow::Borrowed(zeros) if std::ptr::eq(zeros.as_ptr(), ZEROS.as_ptr()))
+}
+
 /// Read guard over a tile's bytes; derefs to `[u8]`.
-pub struct TileBytes<'a>(RwLockReadGuard<'a, Option<Vec<u8>>>, Vec<u8>);
+pub struct TileBytes<'a>(RwLockReadGuard<'a, Option<Vec<u8>>>, Cow<'static, [u8]>);
 
 impl Deref for TileBytes<'_> {
     type Target = [u8];
@@ -351,6 +383,20 @@ pub struct Surface {
     format: PixelFormat,
     default_pixel: Box<[u8]>,
     tiles: BTreeMap<TileCoord, Arc<Tile>>,
+    /// Set by [`Surface::shifted`]: these pixels are another surface's moved by whole pixels
+    /// (see [`Surface::shifted_from`]).
+    shift: Option<Shift>,
+}
+
+/// What [`Surface::shifted`] made a surface from: the pixels of generation `from` moved by
+/// (`dx`, `dy`). It describes the pixels of generation `own` only: a write clears the
+/// generation, so it no longer applies.
+#[derive(Clone, Copy, Debug)]
+struct Shift {
+    own: u64,
+    from: u64,
+    dx: i32,
+    dy: i32,
 }
 
 // `generation` names the current pixels: a read assigns the number once, and every write goes through `&mut`
@@ -367,6 +413,7 @@ impl Clone for Surface {
             format: self.format,
             default_pixel: self.default_pixel.clone(),
             tiles: self.tiles.clone(),
+            shift: self.shift,
         }
     }
 }
@@ -510,16 +557,18 @@ fn copy_tile(tc: TileCoord, t: &mut Arc<Tile>, r: Rect, bytes: &[u8], w: usize, 
     Ok(())
 }
 
-/// The tiles of an interleaved write, on all cores: each writes only its own bytes.
-#[cfg(not(target_arch = "wasm32"))]
+/// Write small tile sets on the caller so they can make progress when the Rayon pool is busy.
 fn copy_tiles(tiles: &mut [(TileCoord, Arc<Tile>)], r: Rect, bytes: &[u8], w: usize, bpp: usize) -> Result<(), AllocationError> {
-    use rayon::prelude::*;
-    tiles.par_iter_mut().try_for_each(|(tc, t)| copy_tile(*tc, t, r, bytes, w, bpp))
-}
-
-/// Serial counterpart, for the web build.
-#[cfg(target_arch = "wasm32")]
-fn copy_tiles(tiles: &mut [(TileCoord, Arc<Tile>)], r: Rect, bytes: &[u8], w: usize, bpp: usize) -> Result<(), AllocationError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        // A partial tile can still need a full copy when its backing storage is shared.
+        const INLINE_TILE_BYTES: usize = 2 << 20;
+        let tile_bytes = (TILE_SIZE as usize).pow(2) * bpp;
+        if tiles.len().saturating_mul(tile_bytes) > INLINE_TILE_BYTES {
+            return tiles.par_iter_mut().try_for_each(|(tc, t)| copy_tile(*tc, t, r, bytes, w, bpp));
+        }
+    }
     tiles.iter_mut().try_for_each(|(tc, t)| copy_tile(*tc, t, r, bytes, w, bpp))
 }
 
@@ -676,6 +725,20 @@ impl Surface {
         }
     }
 
+    /// The pixels this surface is a moved copy of: `(generation, dx, dy)` such that these pixels
+    /// are those of generation `generation` moved by (`dx`, `dy`), through any chain of
+    /// [`Surface::shifted`] calls. A surface not made that way, or written since, gives its own
+    /// generation and (0, 0). So two surfaces with the same `generation` here hold the same
+    /// pixels, one moved by the difference of their offsets from the other, without reading a
+    /// pixel (a Move drag's effect maps move with the layer, #22295).
+    pub fn shifted_from(&self) -> (u64, i32, i32) {
+        let own = self.generation();
+        match self.shift {
+            Some(s) if s.own == own => (s.from, s.dx, s.dy),
+            _ => (own, 0, 0),
+        }
+    }
+
     fn note_mutation(&mut self) {
         *self.generation.get_mut() = 0;
         self.known_solid_selection = None;
@@ -760,6 +823,7 @@ impl Surface {
             format,
             default_pixel: vec![0u8; format.bytes_per_pixel()].into_boxed_slice(),
             tiles: BTreeMap::new(),
+            shift: None,
         }
     }
 
@@ -946,7 +1010,7 @@ impl Surface {
     /// Whether the default pixel is clear: the surface has alpha and the default's alpha bytes are all zero.
     /// Then [`Surface::covered_bounds`] holds every pixel that is not clear; otherwise the default is content
     /// everywhere and it falls back to [`Surface::content_bounds`].
-    fn default_is_clear(&self) -> bool {
+    pub fn default_is_clear(&self) -> bool {
         let sample_bytes = self.format.sample.bytes();
         self.format.alpha
             && self.default_pixel.len().checked_sub(sample_bytes).and_then(|i| self.default_pixel.get(i..)).is_some_and(|a| a.iter().all(|&b| b == 0))
@@ -1311,6 +1375,53 @@ impl Surface {
         self.put_tiles(tiles);
     }
 
+    /// [`Surface::write_region`] for many regions at once, the tiles they touch converted on all
+    /// cores (serially on the web). The regions must not overlap: each tile then receives the same
+    /// bytes whatever order its regions are written in. A region whose data length doesn't match
+    /// its rectangle is skipped.
+    ///
+    /// This enters Rayon, like [`Surface::write_region_par`].
+    pub fn write_regions_par(&mut self, regions: &[(Rect, &[f32])]) {
+        self.note_mutation();
+        let n = self.channels();
+        let sample = self.format.sample;
+        let mut by_tile: BTreeMap<TileCoord, Vec<usize>> = BTreeMap::new();
+        for (i, (r, data)) in regions.iter().enumerate() {
+            let len = (r.width() as usize).saturating_mul(r.height() as usize).saturating_mul(n);
+            if r.is_empty() || data.len() != len {
+                continue;
+            }
+            for tc in r.tiles() {
+                by_tile.entry(tc).or_default().push(i);
+            }
+        }
+        let fmt = self.format;
+        let mut blank: Option<Arc<Tile>> = None;
+        let mut tiles: Vec<(TileCoord, Arc<Tile>, Vec<usize>)> = by_tile
+            .into_iter()
+            .map(|(c, idx)| {
+                let t = self.tiles.remove(&c).unwrap_or_else(|| blank.get_or_insert_with(|| Arc::new(Tile::filled(&fmt, &self.default_pixel))).clone());
+                (c, t, idx)
+            })
+            .collect();
+        let write = |(tc, t, idx): &mut (TileCoord, Arc<Tile>, Vec<usize>)| {
+            let t = Arc::make_mut(t);
+            for &i in idx.iter() {
+                if let Some((r, data)) = regions.get(i) {
+                    write_tile(t, *tc, *r, data, r.width() as usize, n, sample);
+                }
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use rayon::prelude::*;
+            tiles.par_iter_mut().for_each(write);
+        }
+        #[cfg(target_arch = "wasm32")]
+        tiles.iter_mut().for_each(write);
+        self.put_tiles(tiles.into_iter().map(|(c, t, _)| (c, t)));
+    }
+
     /// Take the tiles covering `r` out of the surface (missing ones filled with the default
     /// pixel), so they can be edited elsewhere, e.g. in parallel: `Arc::unwrap_or_clone` copies a
     /// tile only if an undo snapshot still shares it. Give them back with [`Surface::put_tiles`].
@@ -1366,6 +1477,14 @@ impl Surface {
         let mut enc = vec![0u8; self.format.bytes_per_pixel()];
         encode_pixel(&self.format, px, &mut enc);
         Arc::new(Tile::filled(&self.format, &enc))
+    }
+
+    /// [`Self::solid_tile`] with a fallible allocation: an error instead of an abort when the
+    /// tile's pixels can't be reserved.
+    pub fn try_solid_tile(&self, px: &[f32]) -> Result<Arc<Tile>, AllocationError> {
+        let mut enc = vec![0u8; self.format.bytes_per_pixel()];
+        encode_pixel(&self.format, px, &mut enc);
+        Ok(Arc::new(Tile::try_filled(&self.format, &enc)?))
     }
 
     /// The default pixel's encoded bytes.
@@ -1439,8 +1558,8 @@ impl Surface {
         }
     }
 
-    /// Fallible counterpart to [`Surface::write_interleaved`], writing the tiles on all cores
-    /// (native targets): a length that doesn't match `r` is [`AllocationError::LengthMismatch`],
+    /// Fallible counterpart to [`Surface::write_interleaved`], parallelizing larger native writes.
+    /// A length that doesn't match `r` is [`AllocationError::LengthMismatch`],
     /// not a panic, and a tile that can't be allocated stops the write with
     /// [`AllocationError::NotEnoughMemory`] (the tiles written so far keep their new pixels).
     ///
@@ -1548,6 +1667,27 @@ impl Surface {
         out
     }
 
+    /// [`Surface::translated`], recording that the copy holds exactly these pixels moved, so
+    /// [`Surface::shifted_from`] tells it without reading a pixel. `content` scans the surface
+    /// for a rect that holds every pixel that isn't the default one (a caller that crops uses
+    /// `translated`); it runs here so a scratch read failure during the scan is caught too.
+    /// Nothing is recorded when the copy may not be these pixels moved: a move past the
+    /// coordinate range (`translated` clips there), or a source tile that read as placeholder
+    /// zeros, during the scan or the copy, because its scratch copy was unreadable.
+    pub fn shifted(&self, dx: i32, dy: i32, content: impl FnOnce(&Surface) -> Rect) -> Surface {
+        let (from, ox, oy) = self.shifted_from();
+        let errors = spill::read_error_generation();
+        let content = content(self);
+        let in_range = content.is_empty()
+            || [content.x0.checked_add(dx), content.x1.checked_add(dx), content.y0.checked_add(dy), content.y1.checked_add(dy)].iter().all(Option::is_some);
+        let mut out = self.translated(dx, dy, content);
+        let faithful = in_range && spill::check_since(errors).is_ok() && self.scratch_health().is_ok();
+        // Numbered now, so the record describes these pixels until a write.
+        let own = out.generation();
+        out.shift = ox.checked_add(dx).zip(oy.checked_add(dy)).filter(|_| faithful).map(|(dx, dy)| Shift { own, from, dx, dy });
+        out
+    }
+
     /// The surface moved by whole pixels: its encoded samples copied tile to tile (no float
     /// round trip, no intermediate buffer); moves by whole tiles share the tiles themselves, and
     /// a target tile read entirely from tiles of one single pixel value shares one such tile (the
@@ -1562,6 +1702,7 @@ impl Surface {
             format: self.format,
             default_pixel: self.default_pixel.clone(),
             tiles: BTreeMap::new(),
+            shift: None,
         };
         let sources = || self.tiles.iter().filter(move |(c, _)| !c.rect().intersect(&content).is_empty());
         if dx % TILE_SIZE == 0 && dy % TILE_SIZE == 0 {
@@ -1629,35 +1770,91 @@ impl Surface {
 
     /// Convert to another pixel format (depth and/or model; colour models via [`convert_pixel`]).
     pub fn convert(&self, to: PixelFormat) -> Surface {
-        let mut px = convert_pixel(&self.format, &to, &self.default_pixel());
-        let mut out = Surface::with_default(to, &px);
+        let mut out = self.converted_empty(to);
         let from_n = self.channels();
         let mut src = vec![0.0f32; from_n];
         // Each distinct tile converts once; coordinates sharing it share the result (#4531).
         let mut done: std::collections::HashMap<*const Tile, Arc<Tile>> = std::collections::HashMap::new();
         for (c, t) in &self.tiles {
-            if let Some(converted) = done.get(&Arc::as_ptr(t)) {
-                out.tiles.insert(*c, converted.clone());
-                continue;
-            }
-            let source = t.bytes();
-            let mut dst = out.tile_mut(*c).bytes_mut();
-            let px_count = (TILE_SIZE * TILE_SIZE) as usize;
-            for i in 0..px_count {
-                for (k, v) in src.iter_mut().enumerate() {
-                    *v = read_sample(&source, self.format.sample, i * from_n + k);
-                }
-                convert_pixel_into(&self.format, &to, &src, &mut px);
-                for (k, v) in px.iter().enumerate() {
-                    write_sample(&mut dst, to.sample, i * to.channels() + k, *v);
-                }
-            }
-            drop(dst);
-            if let Some(converted) = out.tiles.get(c) {
-                done.insert(Arc::as_ptr(t), converted.clone());
-            }
+            self.convert_tile(&mut out, *c, t, &mut src, &mut done);
         }
         out
+    }
+
+    /// An empty surface in `to` whose default pixel is this one's converted, as [`Surface::convert`]
+    /// starts from.
+    fn converted_empty(&self, to: PixelFormat) -> Surface {
+        Surface::with_default(to, &convert_pixel(&self.format, &to, &self.default_pixel()))
+    }
+
+    /// Convert tile `t` (at `c`) into `out`, sharing the result with earlier coordinates that
+    /// shared the source tile (`done`); `src` is a one-pixel scratch buffer.
+    fn convert_tile(&self, out: &mut Surface, c: TileCoord, t: &Arc<Tile>, src: &mut [f32], done: &mut std::collections::HashMap<*const Tile, Arc<Tile>>) {
+        if let Some(converted) = done.get(&Arc::as_ptr(t)) {
+            out.tiles.insert(c, converted.clone());
+            return;
+        }
+        let to = out.format;
+        let from_n = self.channels();
+        let source = t.bytes();
+        let mut px = vec![0.0f32; to.channels()];
+        let mut dst = out.tile_mut(c).bytes_mut();
+        let px_count = (TILE_SIZE * TILE_SIZE) as usize;
+        for i in 0..px_count {
+            for (k, v) in src.iter_mut().enumerate() {
+                *v = read_sample(&source, self.format.sample, i * from_n + k);
+            }
+            convert_pixel_into(&self.format, &to, src, &mut px);
+            for (k, v) in px.iter().enumerate() {
+                write_sample(&mut dst, to.sample, i * to.channels() + k, *v);
+            }
+        }
+        drop(dst);
+        if let Some(converted) = out.tiles.get(&c) {
+            done.insert(Arc::as_ptr(t), converted.clone());
+        }
+    }
+
+    /// [`Surface::convert`] limited to `r`: only the tiles `r` touches are converted, so the
+    /// result reads exactly as the full conversion does inside `r` (bit for bit) and as the
+    /// converted default pixel elsewhere. A brush stroke that reads a few tiles of a large source
+    /// in another format converts just those (#11594).
+    pub fn convert_region(&self, to: PixelFormat, r: Rect) -> Surface {
+        let mut out = self.converted_empty(to);
+        self.convert_region_into(&mut out, r);
+        out
+    }
+
+    /// Extend `out`, a [`Surface::convert_region`] of this surface, to cover `r` as well:
+    /// converts the tiles `r` touches that `out` doesn't hold yet (a live stroke converting its
+    /// source as it grows). This surface must not have changed since `out` was started.
+    pub fn convert_region_into(&self, out: &mut Surface, r: Rect) {
+        // Walk whichever is smaller: the tiles `r` spans or the tiles this surface holds.
+        let coords: Vec<TileCoord> = if r.tile_count() <= self.tiles.len() as u64 {
+            r.tiles().filter(|c| self.tiles.contains_key(c) && !out.tiles.contains_key(c)).collect()
+        } else {
+            self.tiles.keys().filter(|c| !c.rect().intersect(&r).is_empty() && !out.tiles.contains_key(c)).copied().collect()
+        };
+        if coords.is_empty() {
+            return;
+        }
+        // Adding tiles changes what `out` reads, so it is a new pixel state.
+        out.note_mutation();
+        if out.format == self.format {
+            for c in coords {
+                if let Some(t) = self.tiles.get(&c) {
+                    out.tiles.insert(c, t.clone());
+                }
+            }
+            return;
+        }
+        let mut src = vec![0.0f32; self.channels()];
+        let mut done: std::collections::HashMap<*const Tile, Arc<Tile>> = std::collections::HashMap::new();
+        for c in coords {
+            if let Some(t) = self.tiles.get(&c) {
+                self.convert_tile(out, c, t, &mut src, &mut done);
+            }
+        }
     }
 
     /// Convert a surface while reserving each replacement tile fallibly.

@@ -2,7 +2,7 @@
 //! individual tool; unchanged tools keep Photoshop's shared keys and Shift cycling.
 
 use craft::keymap::{Binding, CommandDef, CommandKind, Scope};
-use craft::ui::runtime::commands::CommandRef;
+use craft::ui::runtime::commands::{CommandRef, FirePhase};
 
 use crate::{PhotocraftApp, state::Tool};
 
@@ -25,26 +25,77 @@ pub(crate) fn shortcut(app: &PhotocraftApp, tool: Tool) -> Option<String> {
     crate::shortcuts::effective_shortcut(app, &id(tool), default(tool).as_deref())
 }
 
-/// The single ASCII letter that currently selects `tool`, if any.
-pub(crate) fn letter(app: &PhotocraftApp, tool: Tool) -> Option<char> {
-    let key = shortcut(app, tool)?;
-    let mut chars = key.chars();
-    let ch = chars.next()?;
-    (chars.next().is_none() && ch.is_ascii_alphabetic()).then(|| ch.to_ascii_uppercase())
+/// Whether the user left `tool`'s key alone: a tool the user gave its own key leaves its letter's group.
+pub(crate) fn uses_default(app: &PhotocraftApp, tool: Tool) -> bool {
+    !app.session.prefs().shortcuts.contains_key(&id(tool))
 }
 
-/// The tools whose current shortcut is `letter`, in the toolbar layout's order across slots.
+/// The letters `tool` has now, its main key first: its own or its default, then the single letters among its
+/// further keys.
+fn held_letters(app: &PhotocraftApp, tool: Tool) -> Vec<char> {
+    let main = shortcut(app, tool);
+    let further = app.session.prefs().alternates(&id(tool), main.as_deref());
+    main.iter().chain(&further).filter_map(|key| single_letter(key)).collect()
+}
+
+/// `key` as a tool letter, upper case: a single letter with no modifier.
+fn single_letter(key: &str) -> Option<char> {
+    let mut chars = key.chars();
+    let c = chars.next().filter(char::is_ascii_alphabetic)?;
+    chars.next().is_none().then(|| c.to_ascii_uppercase())
+}
+
+/// Whether `letter` picks `tool` through the tool keys (group memory, Shift cycling, spring-loading): its default
+/// while unchanged, or a letter the user gave it, as its main or a further key, that another tool has as well,
+/// whichever toolbar group that one is in (#14208, #21295). A key only `tool` has stays an ordinary shortcut that
+/// selects just that tool (#4086).
+pub(crate) fn picks(app: &PhotocraftApp, tool: Tool, letter: char) -> bool {
+    let holds = |t: Tool| held_letters(app, t).contains(&letter);
+    (uses_default(app, tool) && tool.key() == letter) || (holds(tool) && Tool::ALL.into_iter().any(|t| t != tool && holds(t)))
+}
+
+/// The tools `letter` picks ([`picks`]), in the toolbar layout's order across slots (Edit › Toolbar).
 pub(crate) fn tools_for_letter(app: &PhotocraftApp, letter: char) -> Vec<Tool> {
-    let letter = letter.to_ascii_uppercase();
-    let mut group: Vec<Tool> = Tool::ALL.iter().copied().filter(|t| self::letter(app, *t) == Some(letter)).collect();
+    let mut group: Vec<Tool> = Tool::ALL.into_iter().filter(|t| picks(app, *t, letter)).collect();
     let order = crate::panels::toolbar::layout_order(&app.session.prefs().toolbar);
     group.sort_by_key(|t| order.iter().position(|x| x == t).unwrap_or(usize::MAX));
     group
 }
 
-/// Whether the user left `tool`'s key alone: a tool the user gave its own key leaves its letter's group.
-pub(crate) fn uses_default(app: &PhotocraftApp, tool: Tool) -> bool {
-    !app.session.prefs().shortcuts.contains_key(&id(tool))
+/// Whether `key`, a further key of `tool`, is another tool's main letter. That tool's command takes the press then, so
+/// the fired command tells which letter it was; `tool` is still in the letter's group ([`picks`]).
+pub(crate) fn yields_key(app: &PhotocraftApp, tool: Tool, key: &str) -> bool {
+    let main_letter = |t: Tool| shortcut(app, t).as_deref().and_then(single_letter);
+    single_letter(key).is_some_and(|letter| main_letter(tool) != Some(letter) && Tool::ALL.into_iter().any(|t| t != tool && main_letter(t) == Some(letter)))
+}
+
+/// The letter whose group a key press that fired `tool`'s command picks from; `None` when the key is `tool`'s alone.
+/// A shared letter fires the first tool it is bound to ([`yields_key`]), and the fired command does not say which key it
+/// was: a tool with several letters was fired by one it is the first to have, its main key before the further ones.
+pub(crate) fn fired_letter(app: &PhotocraftApp, tool: Tool) -> Option<char> {
+    let held = held_letters(app, tool);
+    let bound = |t: Tool, letter: char| held_letters(app, t).contains(&letter) && !yields_key(app, t, letter.encode_utf8(&mut [0; 4]));
+    let fires = |letter: char| Tool::ALL.into_iter().find(|t| bound(*t, letter)) == Some(tool);
+    let letter = held.iter().copied().find(|l| fires(*l)).or_else(|| held.first().copied())?;
+    picks(app, tool, letter).then_some(letter)
+}
+
+/// The first tool, in toolbar order, that `letter` picks ([`picks`]): the one its Shift+letter row names.
+pub(crate) fn first_with_letter(app: &PhotocraftApp, letter: char) -> Option<Tool> {
+    Tool::ALL.into_iter().filter(|t| picks(app, *t, letter)).min_by_key(|t| crate::panels::toolbar::toolbar_position(*t))
+}
+
+/// The letters users gave to several tools that are no tool's default, each with its first tool in toolbar
+/// order: each needs its own Shift+letter cycle row (#14208).
+pub(crate) fn shared_letters(app: &PhotocraftApp) -> Vec<(char, Tool)> {
+    let defaults = group_letters();
+    let mut letters: Vec<char> = Vec::new();
+    for letter in Tool::ALL.into_iter().flat_map(|t| held_letters(app, t)) {
+        if !letters.contains(&letter) && !defaults.iter().any(|(d, _)| *d == letter) {
+            letters.push(letter);
+        }
+    }
+    letters.into_iter().filter_map(|letter| Some((letter, first_with_letter(app, letter)?))).collect()
 }
 
 /// One catalog row per tool: kind `Tool` in the group of its letter, so the tools that share a letter cycle, with the
@@ -58,11 +109,44 @@ pub(crate) fn defs(_app: &PhotocraftApp) -> Vec<CommandDef> {
             let letter = default(t);
             let mut def = CommandDef::new(CommandRef::new(id(t)), t.label(), Scope::app())
                 .with_kind(CommandKind::Tool { group: letter.clone() })
-                .with_path(vec!["Tools".into(), t.label().into()]);
+                .with_path(vec!["Tools".into(), t.label().into()])
+                .with_icon(crate::icons::tool_icon(t).name().to_owned());
             def.defaults.extend(letter.and_then(|l| Binding::parse(&l).ok()));
             def
         })
         .collect()
+}
+
+/// The id of Keyboard Shortcuts › Tools › Toggle Preview Mode (#18431).
+pub(crate) const PREVIEW_MODE: &str = "tools.togglePreviewMode";
+
+/// The Toggle Preview Mode row: a held key (N by default) in the Tools set, in no menu, as in the reference
+/// application. It shows the Object Selection tool's all-objects preview while it is down ([`preview_mode_key`]).
+pub(crate) fn preview_mode_def() -> CommandDef {
+    let label = "Toggle Preview Mode";
+    let mut def =
+        CommandDef::new(CommandRef::new(PREVIEW_MODE), label, Scope::app()).with_kind(CommandKind::Momentary).with_path(vec!["Tools".into(), label.into()]);
+    def.defaults.extend(Binding::parse("N").ok());
+    def
+}
+
+/// The Toggle Preview Mode key going down or up (#18431). With the Object Selection tool active and a document open,
+/// key down turns Show all objects on and key up turns it off, whatever it was before, as the reference application
+/// does; a repeat of the held key changes nothing. With another tool or no document the key does nothing. A tool
+/// held over Object Selection for the moment (a held tool letter, e.g. H) still lets the key up turn it off, so the
+/// overlay does not stay on once that tool springs back. The drain calls it for every fired command, so the runtime's
+/// typing rule already kept text fields out.
+pub(crate) fn preview_mode_key(app: &mut PhotocraftApp, phase: FirePhase) {
+    let held_over = app.ui.spring.as_ref().is_some_and(|s| s.tool == app.ui.tool && s.previous == Tool::ObjectSelection);
+    let object_selection = app.ui.tool == Tool::ObjectSelection || (phase == FirePhase::Release && held_over);
+    if !object_selection || app.session.active().is_none() {
+        return;
+    }
+    match phase {
+        FirePhase::Press => app.ui.tool_options.object_show_all_objects = true,
+        FirePhase::Release => app.ui.tool_options.object_show_all_objects = false,
+        FirePhase::Repeat => {}
+    }
 }
 
 /// Each tool letter with the first tool of its group in toolbar order, in the order the letters first appear.

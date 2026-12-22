@@ -19,12 +19,20 @@ Agents use PhotoCraft through its own CLI alone: `photocraft-cli mcp` is an MCP 
 
 3. Restart the agent tool so it starts the server.
 
-With `--headless`, as above, the agent can open files only below the read root and save only
-below the write root; leaving a root out denies that direction of file access. See [Start a session](#start-a-session) for more
-read roots and what a write root allows. `--headless` runs an in-process engine session without
-a window; without it, a build with the suite's experimental `AI-MCP` flag may reach the open
-PhotoCraft window instead. To drive a running PhotoCraft from scripts or tests, start it with
-`photocraft --control <port>` and use `photocraft-cli mcp --bridge` (below).
+The agent can open files only below the read root and save only below the write root. `mcp`
+refuses to start without both `--automation-read-root` and `--automation-write-root` (a usage
+error, exit 2), whatever the open window's agent settings are: it keeps to the folders it is
+given. See [Start a session](#start-a-session) for more read roots and what a write root allows.
+`--headless` runs an in-process engine session without a window; without it, a build with the
+suite's experimental `AI-MCP` flag may reach the open PhotoCraft window instead, but only while
+the agent folders that window keeps agents to lie inside the roots (its read folder inside a read
+root, its write folder inside the write root). Otherwise the session works headless inside the
+roots and stays headless until the MCP client restarts it.
+
+The one exception is `photocraft-cli mcp --bridge <port>`, which needs no roots: it reaches a
+running `photocraft --control <port>`, and that app keeps every request to its own automation
+folders (its root flags, else the agent folders in Preferences › AI Integrations). To drive a
+running PhotoCraft from scripts or tests, start it that way and use `--bridge` (below).
 
 ## Install and register
 
@@ -74,7 +82,7 @@ photocraft-cli mcp --headless \
   --automation-write-root /work/project
 ```
 
-Repeat `--automation-read-root` to grant ordered read directories in headless `mcp`, `serve`,
+Repeat `--automation-read-root` to grant ordered read directories in `mcp`, `serve`,
 or desktop `photocraft --control`. Both `--flag <dir>` and `--flag=<dir>` work and can be mixed;
 duplicate read roots are allowed. Relative file requests search the roots in launch order.
 Headless reads select the first existing regular file; only a missing file tries the next root.
@@ -90,7 +98,8 @@ fails startup rather than being dropped.
 There is still only one `--automation-write-root`. Repeating it is a usage error (exit 2),
 even with an identical value or mixed flag syntax. Writes are relative to that root, with no
 fallback to any read root. Read and write authority are independent; a write root does not grant
-reads, and omitting either kind of root denies that direction of filesystem access.
+reads. `mcp` without `--bridge` needs both kinds of root; for `serve`, omitting either kind of
+root denies that direction of filesystem access.
 Absolute request paths must be beneath a corresponding granted root and are opened through
 its directory capability, without ambient filesystem resolution of the requested path.
 
@@ -103,8 +112,9 @@ on pathless saves still apply. These grants do not enable ambient asset reads or
 directory-bundle access; desktop directory `.pcraft` reads remain scoped to the granted capabilities.
 
 Bridge mode uses `--bridge` and `--control-token-file` as described in
-[development.md](development.md). Configure all roots on the desktop process; passing root flags
-to `photocraft-cli mcp --bridge` is a usage error because the bridge cannot grant them.
+[development.md](development.md). Configure all roots on the desktop process, which keeps the
+bridge's requests inside them; the bridge needs no root flags, and passing them to
+`photocraft-cli mcp --bridge` is a usage error because the bridge cannot grant them.
 UI tools require a running desktop app. The desktop environment variable
 `PHOTOCRAFT_AUTOMATION_READ_ROOT` supplies one fallback directory only when no explicit read-root
 flags are present; explicit flags replace it, preserving CLI order. Similarly, one explicit
@@ -152,8 +162,8 @@ protocol messages. For `serve`, explicit credential flags require `--port` (or
 - `render_preview`: bounded PNG content; `index` and `max_side` (default 1024, maximum 2048).
 - `ui_inspect` and `ui_screenshot`: live app state/window in bridge mode.
 
-Existing document/session/job/UI tools remain listed, including the documented
-`doc_render_preview` spelling. There are no hidden legacy aliases. Every tool has a title
+`render_preview` is the only preview tool listed. Existing clients can still call the
+`doc_render_preview` alias. Every listed tool has a title
 and all four annotation hints. Reads (`command_list`, `doc_inspect`, `session_list`, the
 previews, `ui_inspect`, `ui_screenshot`, `jobs_list`) are read-only and idempotent. `doc_new`,
 `doc_open`, `doc_place`, `doc_select` and the scoped exports (`doc_export_layers`,
@@ -201,9 +211,19 @@ result when the job ends. Meanwhile the server serves other calls (`doc_inspect`
 `notifications/progress` with the job's progress (0–1, `total` 1; for a batch, finished steps
 plus the current step's fraction, `total` the step count) and the job's `message`, increasing
 strictly and at most ten per second. `notifications/cancelled`, or the client dropping the
-request, cancels the job: the document stays unchanged and a cancelled batch runs no further
-step. A job that already finished before the cancellation arrived stays applied. Commands that
+request, cancels the job: the document stays unchanged (except for a filter's rasterize step,
+below) and a cancelled batch runs no further step. A job that already finished before the cancellation arrived stays applied. Commands that
 are not jobs still run to the end.
+
+A filter refuses a shape, type or fill layer ("filters need a pixel layer"). With
+`"rasterize": true` in its params it first runs that layer's `layer.rasterize.*` command, then
+the filter, as two history steps (#8490). A filter refused before it starts leaves the layer as
+it was; a filter job cancelled or failing after it started leaves the rasterize step, which
+`edit.undo` takes back.
+
+`file.printOneCopy`, while another print is in the printer driver, may wait for it inside
+the job to list the printers before sending. If that nonempty list omits the remembered
+printer, the job sends to the default printer, or to the printer the call names.
 
 Headless, the session runs the job itself (#8129). In bridge mode (#8130) the app runs it: the
 server starts it with `engine.execute {wait: false}` (sent once, never resent) and polls

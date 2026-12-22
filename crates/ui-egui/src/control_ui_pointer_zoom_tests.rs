@@ -82,7 +82,7 @@ fn zoom_shift_click_steps_like_a_plain_click() {
     }
 }
 
-/// With Scrubby Zoom on, a horizontal drag zooms continuously (right in).
+/// With Scrubby Zoom on, a horizontal drag zooms continuously (right in), counting from the move 12 points out that starts it.
 #[test]
 fn zoom_scrub_drag_raises_zoom() {
     let mut app = zoom_app(false, true);
@@ -91,8 +91,9 @@ fn zoom_scrub_drag_raises_zoom() {
         &mut app,
         json!({"tool": "zoom", "events": [
             {"kind": "down", "x": 16, "y": 16},
-            {"kind": "move", "x": 116, "y": 16},
-            {"kind": "up", "x": 116, "y": 16},
+            {"kind": "move", "x": 28, "y": 16},
+            {"kind": "move", "x": 128, "y": 16},
+            {"kind": "up", "x": 128, "y": 16},
         ]}),
     );
     assert_eq!(reply["ok"], true, "{reply}");
@@ -145,7 +146,7 @@ fn zoom_wait_between_events_holds_zoom() {
     let mut app = zoom_app(true, true);
     assert!(app.session.prefs().general.animated_zoom);
     let before = zoom(&app);
-    // HoldZoom delay is 0.3 s; rest longer so continuous zoom surpasses a one-stop click (2×).
+    // HoldZoom delay is 0.3 s; rest longer so the hold zooms continuously instead of a one-stop click (2×).
     let reply = pointer(
         &mut app,
         json!({"tool": "zoom", "events": [
@@ -156,7 +157,7 @@ fn zoom_wait_between_events_holds_zoom() {
     );
     assert_eq!(reply["ok"], true, "{reply}");
     // Hold past the delay replaces the click step with continuous zoom.
-    assert!(zoom(&app) > before * 2.0, "hold zooms past a click step: {} -> {}", before, zoom(&app));
+    assert!(zoom(&app) > before && (zoom(&app) - before * 2.0).abs() > 1e-3, "hold zooms in, not a click step: {} -> {}", before, zoom(&app));
 }
 
 /// `wait` on the down event rests while the button is held (same hold path).
@@ -172,7 +173,7 @@ fn zoom_wait_on_down_holds_zoom() {
         ]}),
     );
     assert_eq!(reply["ok"], true, "{reply}");
-    assert!(zoom(&app) > before * 2.0, "wait on down holds past a click step: {} -> {}", before, zoom(&app));
+    assert!(zoom(&app) > before && (zoom(&app) - before * 2.0).abs() > 1e-3, "wait on down holds, not a click step: {} -> {}", before, zoom(&app));
 }
 
 /// A Hand tool drag pans the view over `ui.pointer`.

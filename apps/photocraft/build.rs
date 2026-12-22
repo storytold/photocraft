@@ -1,5 +1,6 @@
 //! Records the checkout's git commit for `--version` (`git_checkout.rs`, every target), and on
-//! Windows only embeds the app icon and version info (VERSIONINFO) into `photocraft.exe`.
+//! Windows only embeds the app icon and version info (VERSIONINFO) into `photocraft.exe` and reserves its main
+//! thread's stack.
 //!
 //! On every other target the Windows part does nothing. A missing resource compiler is a warning, so a
 //! cross-compile from macOS or Linux still links, unless `PHOTOCRAFT_REQUIRE_WINRES=1` (set by the
@@ -10,7 +11,11 @@ mod git_checkout;
 #[path = "src/build_channel.rs"]
 mod build_channel;
 
-/// Embeds the Windows resources and delay-loads the print-only system DLLs (#5884, #8272).
+/// The stack the Windows linker reserves for the main thread, in bytes: what Linux and macOS give theirs.
+const MAIN_STACK: u32 = 8 * 1024 * 1024;
+
+/// Embeds the Windows resources, delay-loads the print-only system DLLs (#5884, #8272) and reserves the main thread's
+/// stack (#26308).
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=PHOTOCRAFT_BUILD_CHANNEL");
@@ -53,11 +58,22 @@ fn main() {
     // printer options (the Print Ticket API) import prntvpt.dll; stripped Windows images (NTLite,
     // some N/LTSC builds) lack them. A load-time import stops the exe from starting at all
     // ("windows.data.pdf.dll was not found", #5884; "prntvpt.dll", #8272), so load them on first
-    // use; the print commands check for them first and report an error instead.
+    // use; the print commands check for them first and report an error instead. winprint now looks
+    // up `PdfCreateRenderer` itself when a job first prints, so Windows.Data.Pdf.dll's entry only
+    // guards against another dependency linking it again.
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:windows.data.pdf.dll");
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:prntvpt.dll");
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
+    }
+    // The UI runs on the main thread, which Windows gives 1 MiB of stack by default, against 8 MiB on Linux and macOS.
+    // Every container nested in a layer measures its content in a run of its own, so an open Brush Preset picker under
+    // the options bar is about ten measuring runs deep and overflowed the 1 MiB (#26308). Reserve what the other
+    // platforms give; only the pages a frame touches are committed.
+    match std::env::var("CARGO_CFG_TARGET_ENV").as_deref() {
+        Ok("msvc") => println!("cargo:rustc-link-arg-bins=/STACK:{MAIN_STACK}"),
+        Ok("gnu") => println!("cargo:rustc-link-arg-bins=-Wl,--stack,{MAIN_STACK}"),
+        _ => {}
     }
     let mut res = winresource::WindowsResource::new();
     res.set_icon(build_channel::windows_icon_path(nightly))

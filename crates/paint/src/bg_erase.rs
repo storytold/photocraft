@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Stroke;
 use crate::replace::{Limits, Sampling};
-use crate::retouch::{Footprint, Region, StrokeTooLarge, alpha_index, apply_dab_stroke};
+use crate::retouch::{Footprint, Region, StrokeTooLarge, alpha_index, apply_background_eraser_dab_stroke};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -26,6 +26,8 @@ pub struct BgEraseSettings {
     /// match is erased fully, then less the further a colour is, and colours at or beyond the
     /// Tolerance are kept (`graded_weight`).
     pub tolerance: f32,
+    /// Optionally scale each dab's Tolerance by its pen pressure.
+    pub tolerance_control: crate::replace::ToleranceControl,
     /// Keep the foreground colour: the erase narrows to the colours between the sampled colour and
     /// the foreground colour (see [`protected_tolerance`]).
     pub protect_foreground: bool,
@@ -50,6 +52,7 @@ impl Default for BgEraseSettings {
             sampling: Sampling::Continuous,
             limits: Limits::Contiguous,
             tolerance: 0.5,
+            tolerance_control: crate::replace::ToleranceControl::Off,
             protect_foreground: false,
             foreground: [0.0, 0.0, 0.0, 1.0],
             background: [1.0; 4],
@@ -69,6 +72,13 @@ fn dist(a: &[f32], b: &[f32]) -> f32 {
         (up.max(diff), down.max(-diff))
     });
     up + down
+}
+
+/// Distance of a pixel (colour `c`, alpha `alpha`) from the sample (colour `s`, alpha `s_alpha`)
+/// (#18092): the colour distance, or how far the pixel is more than twice as opaque as the sample
+/// if that is larger. An opaque sample gives the colour distance alone.
+fn match_dist(c: &[f32], alpha: f32, s: &[f32], s_alpha: f32) -> f32 {
+    dist(c, s).max(alpha - 2.0 * s_alpha)
 }
 
 /// The Tolerance Protect Foreground Color leaves (#11903): it narrows to `limit`, the distance from
@@ -112,7 +122,7 @@ fn graded_weight(d: f32, tol: f32) -> f32 {
 /// alpha channel, an error when the stroke is too large to run.
 pub fn apply_background_eraser(target: &mut Surface, stroke: &Stroke, bs: &BgEraseSettings, selection: Option<&Surface>) -> Result<Rect, StrokeTooLarge> {
     let Some(effect) = background_eraser_effect(target, bs) else { return Ok(Rect::EMPTY) };
-    apply_dab_stroke(target, &background_eraser_stroke(stroke), selection, false, 0, effect)
+    apply_background_eraser_dab_stroke(target, &background_eraser_stroke(stroke), selection, bs.limits, effect)
 }
 
 /// The stroke [`apply_background_eraser`] runs its dabs along: full opacity (the tool has none),
@@ -121,6 +131,9 @@ pub fn background_eraser_stroke(stroke: &Stroke) -> Stroke {
     let mut stroke = stroke.clone();
     stroke.brush.opacity = 1.0;
     stroke.brush.erase = false;
+    // Retained mixed-pressure strokes also contain light dabs: only painted Pencil ink gets
+    // the minimum footprint. Carry this transient policy through both commit and live runners.
+    stroke.brush.pencil_pressure_floor_disabled = true;
     // The reference leaves the layer untouched at the lightest pen pressure (#18060): when every
     // point's tip is narrower than half a pixel the stroke paints nothing. The floor that keeps a
     // painted dab half a pixel wide would otherwise erase a 1 px line. A stroke whose pressure
@@ -133,8 +146,8 @@ pub fn background_eraser_stroke(stroke: &Stroke) -> Stroke {
 
 /// Whether `p`'s tip diameter is below the half pixel a dab's radius is floored at.
 fn tip_narrower_than_half_a_pixel(brush: &crate::BrushSettings, p: &crate::StrokePoint) -> bool {
-    let step = crate::dynamics::StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step: 0 };
-    crate::dynamics::base_diameter(brush, &step) < 0.5
+    let step = crate::dynamics::StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step: 0, timed: false };
+    crate::dynamics::unfloored_base_diameter(brush, &step) < 0.5
 }
 
 /// One Background Eraser dab's edit of a working copy of `pre` (the target before the stroke):
@@ -144,7 +157,10 @@ pub fn background_eraser_effect(pre: &Surface, bs: &BgEraseSettings) -> Option<i
     let fmt = pre.format();
     let a = alpha_index(&fmt)?;
     let nc = a;
-    let tol = if bs.tolerance.is_finite() { bs.tolerance.clamp(0.0, 1.0) } else { 0.0 };
+    let full_tolerance = if bs.tolerance.is_finite() { bs.tolerance.clamp(0.0, 1.0) } else { 0.0 };
+    use crate::replace::ToleranceControl;
+
+    let tolerance_control = bs.tolerance_control;
     // A colour picked as CMYK is compared by its inks in a CMYK target (#12352), at the precision
     // the document stores them.
     let native = |c: [f32; 4], picked: Option<([f32; 3], [f32; 4])>| -> Vec<f32> {
@@ -159,7 +175,7 @@ pub fn background_eraser_effect(pre: &Surface, bs: &BgEraseSettings) -> Option<i
     let fg: Vec<f32> = native(bs.foreground, bs.foreground_cmyk).into_iter().map(|v| at_sample_precision(fmt.sample, v)).collect();
     let (sampling, limits, protect_foreground) = (bs.sampling, bs.limits, bs.protect_foreground);
     let float = fmt.sample == SampleType::F32;
-    let mut once: Option<Option<Vec<f32>>> = None;
+    let mut once: Option<Option<(Vec<f32>, f32)>> = None;
     let pre = pre.clone();
     // The pixels before the stroke under the working copy, read once per working area. Sampling
     // and matching read these, so a dab landing on pixels earlier dabs already erased still
@@ -175,21 +191,28 @@ pub fn background_eraser_effect(pre: &Surface, bs: &BgEraseSettings) -> Option<i
         }
         let Some(orig) = orig.as_ref() else { return };
         let (cx, cy) = (fp.dab.center.x.floor() as i32, fp.dab.center.y.floor() as i32);
-        // The hotspot's colour (None where it was transparent before the stroke or is off the
-        // working area).
-        let hotspot = || -> Option<Vec<f32>> {
+        // The hotspot's colour and alpha (None where it was transparent before the stroke or is off
+        // the working area).
+        let hotspot = || -> Option<(Vec<f32>, f32)> {
             if !orig.rect.contains(cx, cy) {
                 return None;
             }
             let p = orig.px(cx, cy);
-            (p[a] > 0.0).then(|| p[..nc].to_vec())
+            (p[a] > 0.0).then(|| (p[..nc].to_vec(), p[a]))
         };
         let sampled = match sampling {
             Sampling::Continuous => hotspot(),
             Sampling::Once => once.get_or_insert_with(hotspot).clone(),
-            Sampling::BackgroundSwatch => Some(swatch.clone()),
+            Sampling::BackgroundSwatch => Some((swatch.clone(), 1.0)),
         };
-        let Some(sampled) = sampled else { return };
+        let Some((sampled, sampled_alpha)) = sampled else { return };
+        // The issue measured 8/16-bit without Protect Foreground Color only (#18092); elsewhere the
+        // sample counts as opaque, which leaves the colour distance alone as before.
+        let sampled_alpha = if protect_foreground || float { 1.0 } else { sampled_alpha };
+        let tol = match tolerance_control {
+            ToleranceControl::PenPressure => full_tolerance * fp.dab.pressure.clamp(0.0, 1.0),
+            ToleranceControl::Off | ToleranceControl::StylusWheel => full_tolerance,
+        };
         // Protect Foreground Color narrows the Tolerance to the foreground colour (#11903), by the
         // same distance as the sample match: the reference application measures a foreground that
         // is off in two channels that way too.
@@ -220,29 +243,45 @@ pub fn background_eraser_effect(pre: &Surface, bs: &BgEraseSettings) -> Option<i
                     continue;
                 }
                 let i = (y - r.y0) as usize * w + (x - r.x0) as usize;
-                reach[i] = match_w(dist(&o[..nc], &sampled));
+                reach[i] = match_w(match_dist(&o[..nc], o[a], &sampled, sampled_alpha));
                 let c = work.px(x, y);
                 if c[a] > 0.0 {
-                    weight[i] = match_w(dist(&c[..nc], &sampled));
+                    weight[i] = match_w(match_dist(&c[..nc], c[a], &sampled, sampled_alpha));
                 }
             }
         }
         if limits != Limits::Discontiguous {
             let (sx, sy) = ((cx.clamp(r.x0, r.x1 - 1) - r.x0) as usize, (cy.clamp(r.y0, r.y1 - 1) - r.y0) as usize);
             // Contiguous erases what lies behind a partly matching pixel only as strongly as the
-            // weakest pixel on the way from the tip centre (#18063). Find Edges keeps the plain
-            // connected / not connected rule.
+            // weakest pixel on the way from the tip centre (#18063). Find Edges keeps Contiguous's
+            // connectivity, then weakens the erase beyond a colour step (flat→jump), so soft ramps
+            // stay graded while block edges / noise keep more (#18062).
             let barrier = limits == Limits::Contiguous;
             if barrier {
                 strongest_paths(&mut reach, w, h, sx, sy);
             } else {
                 keep_connected(&mut reach, w, h, sx, sy);
             }
+            let near = (limits == Limits::FindEdges).then(|| near_side_of_edges(&reach, orig, EdgeFill { r, nc, a, w, h }, sx, sy));
             for (i, wv) in weight.iter_mut().enumerate() {
                 if reach[i] <= 0.0 {
                     *wv = 0.0;
                 } else if barrier && i != sy * w + sx {
                     *wv = wv.min(path_strength(&reach, w, h, i));
+                } else if let Some(near) = near.as_ref()
+                    && !near[i]
+                    && *wv > 0.0
+                    // The column right after the edge stays at its Contiguous value; only what lies
+                    // further beyond keeps more (#18062).
+                    && !neighbours(i, w, h).any(|j| near[j])
+                {
+                    let (x, y) = (r.x0 + (i % w) as i32, r.y0 + (i / w) as i32);
+                    let c = work.px(x, y);
+                    // Inflate the match distance by a Tolerance fraction past an edge. The 0.3 is fitted,
+                    // not derived: it makes the issue's eight-block document (#18062, click (90,450), tip 40)
+                    // keep 172/109/91 at Tolerance 20/50/100 against the measured 163/105/92, within about
+                    // 10 levels, with Contiguous unchanged at 92/29/12 (measured 90/29/12).
+                    *wv = match_w(match_dist(&c[..nc], c[a], &sampled, sampled_alpha) + tol * 0.3);
                 }
             }
         }
@@ -372,9 +411,129 @@ fn path_strength(strength: &[f32], w: usize, h: usize, i: usize) -> f32 {
     neighbours(i, w, h).map(|j| strength[j]).fold(0.0, f32::max)
 }
 
+/// Grid + channel layout for Find Edges near-side flood (#18062).
+#[derive(Clone, Copy)]
+struct EdgeFill {
+    r: Rect,
+    nc: usize,
+    a: usize,
+    w: usize,
+    h: usize,
+}
+
+/// Pixels reachable from `(sx, sy)` through Contiguous weights without taking a colour *step*:
+/// a neighbour jump clearly larger than the jump in the opposite direction (flat → discontinuity).
+/// Smooth ramps have similar steps both ways, so they stay on the near side; block edges, thin
+/// lines and noise do not (#18062).
+fn near_side_of_edges(weight: &[f32], orig: &Region, fill: EdgeFill, sx: usize, sy: usize) -> Vec<bool> {
+    let EdgeFill { r, nc, a, w, h } = fill;
+    let mut near = vec![false; w * h];
+    let si = sy * w + sx;
+    // The three thresholds below (4, 20 and 6 levels) are fitted, not measured: the issue gives only
+    // outcomes, not the detector. They were chosen so that the 4 px blurred edge stays
+    // within ±10 of `bg_erase_find_edges_tests.rs` while the block edge, the 2 px line and the 5 %
+    // noise of #18062 land on the Find Edges side.
+    let min_jump = 4.0 / 255.0;
+    if weight.get(si).is_some_and(|v| *v > 0.0) {
+        let mut stack = vec![si];
+        near[si] = true;
+        while let Some(i) = stack.pop() {
+            let (x, y) = (i % w, i / w);
+            let (dx, dy) = (r.x0 + x as i32, r.y0 + y as i32);
+            let p = orig.px(dx, dy);
+            let mut nb = |j: usize, nx: i32, ny: i32, bx: i32, by: i32| {
+                if near[j] || weight[j] <= 0.0 || !orig.rect.contains(nx, ny) {
+                    return;
+                }
+                let q = orig.px(nx, ny);
+                if q[a] <= 0.0 {
+                    return;
+                }
+                let jump = dist(&p[..nc], &q[..nc]);
+                let behind = if orig.rect.contains(bx, by) {
+                    let b = orig.px(bx, by);
+                    if b[a] > 0.0 { dist(&b[..nc], &p[..nc]) } else { 0.0 }
+                } else {
+                    0.0
+                };
+                // Ramp: jump ≈ behind. Step off a flat: jump >> behind.
+                if jump > min_jump && jump > behind * 1.5 + min_jump {
+                    return;
+                }
+                // Noise: small jumps with a high matched Laplacian. Larger ramp steps skip this.
+                if jump < 20.0 / 255.0 && matched_laplacian(orig, weight, &fill, nx, ny, j) > 6.0 / 255.0 {
+                    return;
+                }
+                near[j] = true;
+                stack.push(j);
+            };
+            if x > 0 {
+                nb(i - 1, dx - 1, dy, dx + 1, dy);
+            }
+            if x + 1 < w {
+                nb(i + 1, dx + 1, dy, dx - 1, dy);
+            }
+            if y > 0 {
+                nb(i - w, dx, dy - 1, dx, dy + 1);
+            }
+            if y + 1 < h {
+                nb(i + w, dx, dy + 1, dx, dy - 1);
+            }
+        }
+    }
+    near
+}
+
+/// How far a pixel sits from the mean of its Contiguous-matching 4-neighbours. Linear ramps and
+/// hard edges against out-of-tolerance colours stay near zero; same-tol noise rises (#18062).
+fn matched_laplacian(orig: &Region, weight: &[f32], fill: &EdgeFill, x: i32, y: i32, i: usize) -> f32 {
+    let EdgeFill { nc, a, w, h, .. } = *fill;
+    let p = orig.px(x, y);
+    let mut mean = [0.0f32; 4];
+    let mut n = 0u32;
+    let (lx, ly) = (i % w, i / w);
+    let mut consider = |j: usize, nx: i32, ny: i32| {
+        if weight[j] <= 0.0 || !orig.rect.contains(nx, ny) {
+            return;
+        }
+        let q = orig.px(nx, ny);
+        if q[a] <= 0.0 {
+            return;
+        }
+        for (m, v) in mean.iter_mut().zip(q.iter()).take(nc) {
+            *m += *v;
+        }
+        n += 1;
+    };
+    if lx > 0 {
+        consider(i - 1, x - 1, y);
+    }
+    if lx + 1 < w {
+        consider(i + 1, x + 1, y);
+    }
+    if ly > 0 {
+        consider(i - w, x, y - 1);
+    }
+    if ly + 1 < h {
+        consider(i + w, x, y + 1);
+    }
+    if n == 0 {
+        return 0.0;
+    }
+    let inv = 1.0 / n as f32;
+    for m in mean.iter_mut().take(nc) {
+        *m *= inv;
+    }
+    dist(&p[..nc], &mean[..nc])
+}
+
 #[cfg(test)]
 #[path = "bg_erase_protect_foreground_tests.rs"]
 mod protect_foreground_tests;
+
+#[cfg(test)]
+#[path = "bg_erase_tolerance_pressure_tests.rs"]
+mod tolerance_pressure_tests;
 
 #[cfg(test)]
 #[path = "bg_erase_graded_alpha_tests.rs"]
@@ -385,12 +544,20 @@ mod graded_alpha_tests;
 mod find_edges_tests;
 
 #[cfg(test)]
+#[path = "bg_erase_find_edges_beyond_edge_tests.rs"]
+mod find_edges_beyond_edge_tests;
+
+#[cfg(test)]
 #[path = "bg_erase_decontamination_tests.rs"]
 mod decontamination_tests;
 
 #[cfg(test)]
 #[path = "bg_erase_lowest_pressure_tests.rs"]
 mod lowest_pressure_tests;
+
+#[cfg(test)]
+#[path = "bg_erase_semi_transparent_hotspot_tests.rs"]
+mod semi_transparent_hotspot_tests;
 
 #[cfg(test)]
 #[path = "bg_erase_contiguous_barrier_tests.rs"]
@@ -544,8 +711,9 @@ mod tests {
             let mut t = s.clone();
             let bs = BgEraseSettings { sampling, limits: Limits::Contiguous, ..Default::default() };
             apply_background_eraser(&mut t, &st, &bs, None).unwrap();
-            // Everything within radius − 1 of the line.
-            for y in 6..24 {
+            // Everything within radius − 2.5 of the line: Contiguous dabs keep half a tip apart, so
+            // the rows 8-9 px off the line keep a scalloped edge, as measured in #18099.
+            for y in 7..23 {
                 for x in 10..51 {
                     assert_eq!(alpha(&t, x, y), 0.0, "{sampling:?} ({x}, {y}) left behind");
                 }

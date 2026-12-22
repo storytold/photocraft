@@ -21,6 +21,7 @@ use craft::automation::actions::ActionListError;
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
+use crate::error::AutomationErrorCode;
 use crate::{EngineError, Result, Session};
 
 /// The action model is craft-automation's: one list type for the engine, the CLI and the panel.
@@ -92,6 +93,10 @@ pub struct ActionState {
     /// The actions a running Batch brought along (a droplet's `calledActions`). Playback finds the
     /// actions it calls here first ([`playable`](Self::playable)); the user's list stays in place.
     pub called: Option<ActionList>,
+    /// What Load Actions renamed to keep names unique, as `(set, name in the file)` to the loaded
+    /// name. A later load binds a call qualified with a set and a child of that set to the loaded
+    /// name through it; it is session state, so only a recorded rename is ever followed (#11523).
+    pub load_renames: std::collections::HashMap<(String, String), String>,
     /// What the undo of the last Clear All, Reset or Replace restores beside the list (which keeps
     /// its own, [`ActionList::library_undo`]): the action shortcuts and the document history marks.
     pub library_undo: Option<Box<crate::actions_edit_cmds::LibraryUndo>>,
@@ -131,6 +136,17 @@ impl ActionsExt for Session {
 /// entry (Last Filter), a smart filter and the step's dialog never see it.
 pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
     let mut p = p.clone();
+    if id == "actions.play" {
+        // Deletion markers belong to saved calls. Honor the refusal here, then keep the internal
+        // marker out of actions.play's strict public parameter schema.
+        refuse_deleted(&p, "action", id)?;
+        if let Some(params) = p.as_object_mut() {
+            params.remove(&deleted_key("action"));
+            // Legacy Batch and droplet steps can store a note alongside the action selector.
+            params.remove("note");
+        }
+    }
+    forget_attached_indices(id, &mut p);
     if id == "image.adjustments.gradientMap" {
         // Older saved steps could omit the gradient. They meant the plain black-to-white ramp;
         // new steps already store the source used at dispatch.
@@ -185,6 +201,7 @@ pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
             object.insert("layer".into(), json!(layer.0));
         }
     }
+    crate::atn_cmds::omit_recorded_artboard_name(id, &mut p);
     Ok(p)
 }
 
@@ -232,6 +249,11 @@ fn skipped_steps(action: &Action, from: usize) -> u64 {
     let disabled = action.disabled.range(from..len).count();
     u64::try_from(from.saturating_add(disabled)).unwrap_or(u64::MAX)
 }
+/// Check the command schema for shell playback, which bypasses engine command dispatch.
+pub fn check_playback_params(params: &Value) -> Result<()> {
+    crate::param_check::check(crate::registry::spec("actions.play")?, params)
+}
+
 /// Shared validation for headless and shell playback. Does not start playback. Returns the
 /// action's index in [`ActionState::playable`], the action and the step playback starts at.
 pub fn playback_plan(s: &Session, p: &Value) -> Result<(usize, Action, usize)> {
@@ -239,7 +261,9 @@ pub fn playback_plan(s: &Session, p: &Value) -> Result<(usize, Action, usize)> {
         return Err(bad("actions.play", "an action is already playing"));
     }
     let list = s.actions().playable();
-    let idx = resolve(list.actions(), p, "actions.play")?;
+    // A call resolves in the set it names, so the budget below is charged to the action that call
+    // actually means and not to a same-named child of another set (#11523).
+    let idx = resolve_call(list.actions(), p, "actions.play")?;
     // Every stored step of the call is charged to the playback tree (run, disabled or skipped),
     // so refuse a call whose steps no longer fit before copying it: repeated calls to a large
     // action would otherwise copy and walk it each time for free.
@@ -251,7 +275,8 @@ pub fn playback_plan(s: &Session, p: &Value) -> Result<(usize, Action, usize)> {
     let action = list.action(idx).cloned().ok_or_else(|| bad("actions.play", "no such action"))?;
     // The recording's index is into the user's list, which a Batch's called actions stand in for.
     let records_it = s.actions().called.is_none() && s.recording.target.is_some_and(|(_, i)| i == idx);
-    if s.recording.playback_stack.iter().any(|name| name == &action.name) || records_it {
+    let frame = crate::actions_record::PlaybackFrame::of(idx, &action);
+    if s.recording.playback_stack.iter().any(|running| running.same(&frame)) || records_it {
         return Err(bad("actions.play", format!("recursive action call to `{}`", action.name)));
     }
     if s.recording.playback_stack.len() >= 16 {
@@ -273,11 +298,15 @@ pub(crate) fn pair_calls(steps: &mut [(String, Value)]) -> impl Iterator<Item = 
 
 /// Visit calls in the current namespace, leaving embedded inline Batch scopes untouched.
 fn visit_calls<'a>(steps: impl IntoIterator<Item = (&'a str, &'a mut Value)>, f: &mut impl FnMut(&str, &mut Value, bool)) {
+    visit_calls_with_droplets(steps, false, f);
+}
+
+fn visit_calls_with_droplets<'a>(steps: impl IntoIterator<Item = (&'a str, &'a mut Value)>, inline_droplets: bool, f: &mut impl FnMut(&str, &mut Value, bool)) {
     let mut pending: Vec<_> = steps.into_iter().map(|(id, params)| (id.to_owned(), params)).collect();
     pending.reverse();
     while let Some((id, params)) = pending.pop() {
         let scoped = id == "file.automate.batch" && params.get("calledActions").is_some_and(|v| !v.is_null());
-        if id == "file.automate.batch" {
+        if id == "file.automate.batch" || (inline_droplets && id == "file.automate.createDroplet") {
             let inline = if params.get("steps").is_some() { Some("steps") } else { params.get("action").is_some_and(Value::is_array).then_some("action") };
             if let Some(key) = inline {
                 if scoped {
@@ -310,23 +339,105 @@ fn visit_calls<'a>(steps: impl IntoIterator<Item = (&'a str, &'a mut Value)>, f:
 }
 
 /// Shift the numeric selectors of one step of the session list after `count` actions were
-/// inserted at `at`, including calls in unscoped inline Batch steps. It is the `shift` hook of
+/// inserted at `at`, including inline Batch and Create Droplet calls in the caller's list. It is the `shift` hook of
 /// [`ActionList::duplicate_action`] and [`ActionList::duplicate_set`].
 pub(crate) fn shift_action_calls(step: &mut ActionStep, at: usize, count: usize) {
-    visit_calls(step_calls(std::slice::from_mut(step)), &mut |id, params, _| {
-        if !matches!(id, "actions.play" | "file.automate.batch") {
+    visit_calls_with_droplets(step_calls(std::slice::from_mut(step)), true, &mut |id, params, _| {
+        if !matches!(id, "actions.play" | "file.automate.batch" | "file.automate.createDroplet") {
             return;
         }
         let Some(value) = params.get("action") else { return };
         let Some(index) = num(value).and_then(|i| usize::try_from(i).ok()) else { return };
         if index >= at {
-            params["action"] = if let Some(fractional) = value.as_f64().filter(|_| value.is_f64()) {
+            let shifted = if let Some(fractional) = value.as_f64().filter(|_| value.is_f64()) {
                 json!(fractional + count as f64)
             } else {
                 json!(index.saturating_add(count))
             };
+            // Automatic row shifts move the live selector and its comparison index together.
+            // The authored index still belongs to the unchanged embedded Batch list.
+            if embedded_index(params).is_some() {
+                params[EMBEDDED_INDEX][0] = shifted.clone();
+            }
+            params["action"] = shifted;
         }
     });
+}
+
+/// Relocate numeric selectors from one startup list into the attached list. A missing or
+/// discarded source row must still fail instead of taking a slot in the other list.
+pub(crate) fn relocate_action_indices(list: &mut ActionList, rows: &[Option<usize>]) {
+    for &row in rows.iter().flatten() {
+        for step in 0..list.step_count(row) {
+            let mut edited = list.actions()[row].steps[step].clone();
+            let mut changed = false;
+            visit_calls(step_calls(std::slice::from_mut(&mut edited)), &mut |id, params, _| {
+                match id {
+                    "actions.play" => {}
+                    "file.automate.batch" | "file.automate.createDroplet" if params.get("set").is_none_or(Value::is_null) => {
+                        if params.get("steps").is_some() {
+                            return;
+                        }
+                    }
+                    _ => return,
+                }
+                let Some(index) = params.get("action").and_then(num).and_then(|index| usize::try_from(index).ok()) else { return };
+                let target = rows.get(index).copied().flatten();
+                if target != Some(index) {
+                    let replacement = target.map_or_else(|| json!(-1), |row| json!(row));
+                    if matches!(id, "actions.play" | "file.automate.batch") {
+                        // A named Batch can run these same steps against its own action list.
+                        // Retain the authored index through later attachments and store reloads.
+                        let original = embedded_index(params).unwrap_or(&params["action"]).clone();
+                        params[EMBEDDED_INDEX] = json!([replacement, original]);
+                    }
+                    params["action"] = replacement;
+                    changed = true;
+                }
+            });
+            if changed {
+                let _ = list.replace_step(row, step, edited);
+            }
+        }
+    }
+}
+
+const EMBEDDED_INDEX: &str = "__actionIndexBeforeAttachment";
+
+fn embedded_index(params: &Value) -> Option<&Value> {
+    let [relocated, original] = params.get(EMBEDDED_INDEX)?.as_array()?.as_slice() else { return None };
+    (params.get("action") == Some(relocated) && num(original).is_some()).then_some(original)
+}
+
+fn use_embedded_index(id: &str, params: &mut Value, embedded: bool) {
+    if !matches!(id, "actions.play" | "file.automate.batch") {
+        return;
+    }
+    if embedded && let Some(original) = embedded_index(params).cloned() {
+        params["action"] = original;
+        // A deletion in the caller's library does not touch the embedded list.
+        if let Some(object) = params.as_object_mut() {
+            object.remove(&deleted_key("action"));
+        }
+    }
+    if let Some(object) = params.as_object_mut() {
+        object.remove(EMBEDDED_INDEX);
+    }
+}
+
+/// Explicit step settings name their own targets. Attachment metadata belongs only to the
+/// unchanged stored step, so callers receive no marker they could save into an edited step.
+pub(crate) fn forget_attached_indices(id: &str, params: &mut Value) {
+    if id == "actions.play" {
+        use_embedded_index(id, params, false);
+    } else if id == "file.automate.batch" {
+        visit_calls(std::iter::once((id, params)), &mut |id, params, _| use_embedded_index(id, params, false));
+    }
+}
+
+/// A named Batch selects its source in the caller. Its enabled steps run in the supplied list.
+pub(crate) fn restore_embedded_indices(steps: &mut [(String, Value)]) {
+    visit_calls(pair_calls(steps), &mut |id, params, _| use_embedded_index(id, params, true));
 }
 
 /// Capture transitive Play Action, Conditional and Batch dependencies for a standalone droplet
@@ -337,7 +448,8 @@ pub(crate) fn shift_action_calls(step: &mut ActionStep, at: usize, count: usize)
 pub fn called_actions(list: &[Action], steps: &mut [(String, Value)]) -> Vec<Action> {
     /// Resolve in the current namespace before capture rewrites the reference.
     fn target(list: &[Action], params: &Value, id: &str) -> Result<usize> {
-        if id == "file.automate.batch" { crate::file_cmds::batch_action(list, params) } else { resolve(list, params, id) }
+        // A Play call qualified with a set is captured from that set (#11523).
+        if id == "file.automate.batch" { crate::file_cmds::batch_action(list, params) } else { resolve_call(list, params, id) }
     }
     /// Capture ordinary calls transitively, but retain an untouched source for scoped named Batch.
     fn targets<'a>(
@@ -397,7 +509,9 @@ pub fn called_actions(list: &[Action], steps: &mut [(String, Value)]) -> Vec<Act
     for i in scoped {
         if let Some(action) = list.get(i) {
             slots.insert(i, found.len() + originals.len());
-            originals.push(action.clone());
+            let mut original = action.clone();
+            visit_calls(step_calls(&mut original.steps), &mut |id, params, _| use_embedded_index(id, params, true));
+            originals.push(original);
         }
     }
     // A named Batch selects from the caller before switching to its embedded list. Its source
@@ -407,6 +521,7 @@ pub fn called_actions(list: &[Action], steps: &mut [(String, Value)]) -> Vec<Act
         if !matches!(id, "actions.play" | "file.automate.batch") {
             return;
         }
+        use_embedded_index(id, params, false);
         if scoped
             && let Ok(i) = target(list, params, id)
             && let Some(slot) = slots.get(&i)
@@ -441,6 +556,16 @@ pub fn called_actions(list: &[Action], steps: &mut [(String, Value)]) -> Vec<Act
         {
             params["action"] = json!(final_len);
         }
+        // The same for a call qualified with an action set that could not be resolved here (its
+        // set holds no such child): dropping the set would let the name reach another set's action
+        // and play steps nobody chose. It stays a failure naming a target past the end, as a
+        // missing numeric target does.
+        if !scoped && params.get("set").is_some_and(|set| !set.is_null()) && params.get("action").is_some_and(Value::is_string) {
+            params["action"] = json!(final_len);
+            if let Some(object) = params.as_object_mut() {
+                object.remove("set");
+            }
+        }
     };
     visit_calls(pair_calls(steps), &mut remap);
     for action in &mut found {
@@ -458,10 +583,30 @@ fn num(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_f64().filter(|f| f.is_finite()).map(|f| f.round() as i64))
 }
 
+/// The parameter that marks the call `key` (`action`, `then` or `else`) as one to an action that was deleted.
+fn deleted_key(key: &str) -> String {
+    format!("{key}Deleted")
+}
+
+/// Whether the call `key` of `p` names an action that was deleted, so a later action given that name is not called.
+fn deleted_flag(p: &Value, key: &str) -> bool {
+    p.get(deleted_key(key)).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// Refuse a call to an action that was deleted, naming it.
+pub(crate) fn refuse_deleted(p: &Value, key: &str, cmd: &str) -> Result<()> {
+    if deleted_flag(p, key) {
+        let name = p.get(key).and_then(Value::as_str).unwrap_or_default();
+        return Err(bad(cmd, format!("action `{name}` was deleted")));
+    }
+    Ok(())
+}
+
 pub(crate) fn resolve(list: &[Action], p: &Value, cmd: &str) -> Result<usize> {
     let Some(v) = p.get("action") else {
         return Err(bad(cmd, "needs \"action\" (a name or an index)"));
     };
+    refuse_deleted(p, "action", cmd)?;
     if let Some(i) = num(v) {
         if i < 0 {
             return Err(bad(cmd, "action index is negative"));
@@ -479,6 +624,48 @@ pub(crate) fn resolve(list: &[Action], p: &Value, cmd: &str) -> Result<usize> {
         Some(_) => Err(bad(cmd, "action name is empty")),
         None => Err(bad(cmd, "\"action\" must be a name or an index")),
     }
+}
+
+/// Resolve the target of a recorded call (`actions.play`, a droplet's captured Play step).
+///
+/// A call qualified with an action set resolves inside that set and nowhere else: another set may
+/// have an action of the same name, and reaching that one plays the wrong steps (#11523, #26172).
+/// Inside the set, the first action of the name is the one meant, as by name alone.
+/// The name is matched exactly inside that set; a set holding no such action is an error, as
+/// Photoshop reports it, not a fallback to the action of that name elsewhere or to one whose name
+/// merely looks like a rename. A malformed qualifier is refused the same way: falling back to the
+/// name alone is exactly how a call ends up in the wrong set. Only an absent (or null) `set` keeps
+/// the unqualified lookup the Actions panel and a recorded call use, and a call by list index
+/// resolves as before.
+pub(crate) fn resolve_call(list: &[Action], p: &Value, cmd: &str) -> Result<usize> {
+    let set = match p.get("set") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(set)) if !set.is_empty() => Some(set.clone()),
+        Some(Value::String(_)) => return Err(bad(cmd, "\"set\" is empty; leave it out to call the action by name alone")),
+        Some(_) => return Err(bad(cmd, "\"set\" must be an action set name or null")),
+    };
+    let Some(set) = set else { return resolve(list, p, cmd) };
+    // An index names one row of the list outright: no set can move it.
+    if p.get("action").is_some_and(|v| num(v).is_some()) {
+        return resolve(list, p, cmd);
+    }
+    let Some(name) = p.get("action").and_then(Value::as_str) else {
+        return Err(bad(cmd, format!("\"set\" `{set}` needs a named \"action\"")));
+    };
+    if name.is_empty() {
+        return Err(bad(cmd, "action name is empty"));
+    }
+    qualified_target(list, name, &set).ok_or_else(|| bad(cmd, format!("no action named `{name}` in set `{set}`")))
+}
+
+/// The action a call qualified with an action set means: that set's action of exactly this name,
+/// and nothing else (#11523). A name is never taken for another because of its spelling: a set
+/// holding only an action genuinely named `Child 2` has no `Child`. When Load Actions renamed a
+/// colliding child, the loader recorded it ([`ActionState::load_renames`]) and rewrote the calls it
+/// could bind to the loaded name, so a call still naming the original finds nothing here and is
+/// reported.
+pub(crate) fn qualified_target(list: &[Action], name: &str, set: &str) -> Option<usize> {
+    list.iter().position(|a| a.set.as_deref() == Some(set) && a.name == name)
 }
 
 fn from_step(p: &Value, len: usize) -> Result<usize> {
@@ -508,9 +695,17 @@ fn list(s: &mut Session, _p: &Value) -> Result<Value> {
 }
 
 fn get(s: &mut Session, p: &Value) -> Result<Value> {
-    let idx = resolve(s.actions().list.actions(), p, "actions.get")?;
+    let idx = resolve_call(s.actions().list.actions(), p, "actions.get")?;
     let action = &s.actions().list.actions()[idx];
-    let steps: Vec<Value> = action.steps.iter().map(|step| json!([step.command, step.params])).collect();
+    let steps: Vec<Value> = action
+        .steps
+        .iter()
+        .map(|step| {
+            let mut params = step.params.clone();
+            forget_attached_indices(&step.command, &mut params);
+            json!([step.command, params])
+        })
+        .collect();
     Ok(json!({"name": action.name, "steps": steps, "disabled": action.disabled, "dialogs": action.dialogs, "set": action.set, "color": action.color.name()}))
 }
 
@@ -522,6 +717,9 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("actions.record", "already recording; stop first"));
     }
     let idx = if p.get("action").is_some() {
+        if ["name", "set"].iter().any(|key| p.get(*key).is_some_and(|value| !value.is_null())) {
+            return Err(bad("actions.record", "non-null `name` and `set` are only allowed when creating a new action"));
+        }
         resolve(s.actions().list.actions(), p, "actions.record")?
     } else {
         let name = match p.get("name") {
@@ -543,6 +741,8 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
         s.actions_mut().list.push(Action { set, ..Action::new(name, Vec::new()) }).map_err(|e| list_error("actions.record", e))?
     };
     s.recording.target = Some((s.journal.len(), idx));
+    s.recording.script_files.clear();
+    crate::type_edit_steps::forget(s);
     note_automation_edit(s, idx);
     s.recording.take = s.recording.take.wrapping_add(1);
     let name = s.actions().list.action(idx).map(|a| a.name.clone()).unwrap_or_default();
@@ -550,9 +750,15 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Whether a journal entry is recorded as an action step: a replayable command, except Check
-/// Spelling's corrections and lookups.
+/// Spelling's corrections and lookups, and a script file run through Browse… (#13849).
 fn recorded(id: &str, p: &Value) -> bool {
-    replayable(id) && (id != "edit.checkSpelling" || crate::type_spell_cmds::records(p))
+    (replayable(id) && (id != "edit.checkSpelling" || crate::type_spell_cmds::records(p))) || browse_file_step(id, p).is_some()
+}
+
+/// The script file a recorded File › Scripts › Browse… step runs (#13849): one step stands for
+/// the whole run, which [`replayable`] leaves out for scripts given as text or steps (#3057).
+pub fn browse_file_step<'a>(id: &str, p: &'a Value) -> Option<&'a str> {
+    (id == "file.scripts.browse").then(|| p.get("path").and_then(Value::as_str)).flatten()
 }
 
 /// Commands recorded with their step's dialog on: Check Spelling.
@@ -561,7 +767,15 @@ const RECORDED_WITH_DIALOG: &[&str] = &["edit.checkSpelling"];
 /// Replayable journal entries not yet committed to this action while recording.
 pub fn pending_steps(s: &Session, action: usize) -> impl Iterator<Item = &(String, Value)> {
     let from = s.recording.target.filter(|(_, i)| *i == action).map_or(s.journal.len(), |(from, _)| from);
-    s.journal.iter().skip(from).filter(|(id, p)| recorded(id, p) && (s.recording.record_tools || !tool_stroke(id)))
+    let files = &s.recording.script_files;
+    let in_file = move |at: usize| files.iter().any(|&(start, end)| at >= start && end.is_none_or(|end| at < end));
+    s.journal
+        .iter()
+        .enumerate()
+        .skip(from)
+        .filter(move |(at, _)| !in_file(*at))
+        .map(|(_, entry)| entry)
+        .filter(|(id, p)| recorded(id, p) && (s.recording.record_tools || !tool_stroke(id)))
 }
 
 pub(crate) fn flush_recording(s: &mut Session) -> Result<()> {
@@ -571,6 +785,7 @@ pub(crate) fn flush_recording(s: &mut Session) -> Result<()> {
     }
     let steps = fold_recorded_nudges(pending_steps(s, idx).cloned());
     s.recording.target = Some((s.journal.len(), idx));
+    crate::type_edit_steps::forget(s);
     if !steps.is_empty() {
         let first = s.actions().list.step_count(idx);
         let with_dialog: Vec<usize> =
@@ -641,6 +856,7 @@ fn stop(s: &mut Session, _p: &Value) -> Result<Value> {
     };
     flush_recording(s)?;
     s.recording.target = None;
+    s.recording.script_files.clear();
     let action = &s.actions().list.actions()[idx];
     Ok(json!({"action": action.name, "steps": action.steps.len()}))
 }
@@ -665,22 +881,60 @@ pub fn saves_smart_contents(s: &Session, id: &str) -> bool {
     id == "file.save" && s.is_enabled(SAVE_CONTENTS)
 }
 
+fn recorded_step_error(step: usize, id: &str, error: &EngineError) -> Value {
+    let mut failure = json!({"step": step, "id": id, "error": error.to_string()});
+    error.insert_automation_fields(&mut failure);
+    failure
+}
+
+/// The child's specific failure code, or the cancellation recorded by a Batch result.
+pub fn nested_failure_code(result: &Value) -> Option<Value> {
+    result
+        .pointer("/failed/errorCode")
+        .filter(|code| code.is_string())
+        .cloned()
+        .or_else(|| (result.get("cancelled") == Some(&Value::Bool(true))).then(|| json!(AutomationErrorCode::Cancelled)))
+}
+
+fn nested_step_failure(step: usize, id: &str, error: String, result: Value) -> Value {
+    let code = nested_failure_code(&result).unwrap_or_else(|| json!(AutomationErrorCode::InternalError));
+    json!({"step": step, "id": id, "error": error, "errorCode": code, "result": result})
+}
+
 /// Run enabled steps from `from`, retaining child results when nested work fails.
 fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<Value>) {
     let mut ran = 0u64;
     let mut failed = None;
     for (i, ActionStep { command: id, params }) in action.enabled_steps().skip_while(|(i, _)| *i < from) {
         if !consume_playback_step(s) {
-            failed = Some(json!({"step": i, "id": id, "error": format!("action playback exceeded the {}-step limit", MAX_PLAYBACK_STEPS), "limit": true}));
+            failed = Some(json!({
+                "step": i, "id": id, "error": format!("action playback exceeded the {}-step limit", MAX_PLAYBACK_STEPS),
+                "errorCode": AutomationErrorCode::BudgetExceeded, "limit": true
+            }));
             break;
+        }
+        // A Save in a smart object's contents document commits the contents (`saves_smart_contents`), so it
+        // still runs; the file saves are the processor's to make.
+        if s.recording.skip_saves && crate::file_cmds::batch_save_point(id) && !saves_smart_contents(s, id) {
+            ran += 1;
+            continue;
         }
         let effective = crate::file_cmds::batch_open_params(s, id, params);
         let params = effective.as_ref().unwrap_or(params);
-        if let Some(auth) = s.authorize
-            && let Err(e) = auth(id, params)
-        {
-            failed = Some(json!({"step": i, "id": id, "error": e.to_string()}));
-            break;
+        if let Some(auth) = s.authorize {
+            // Recorded actions can name shell commands such as File Open. They still go through
+            // the authorization hook, while an unknown id fails before the hook's file rules.
+            let known = crate::registry::spec(id).map(|_| ()).or_else(|error| {
+                if matches!(error, EngineError::UnknownCommand(_)) && crate::shell_commands::SHELL_COMMANDS.iter().any(|row| row.0 == id.as_str()) {
+                    Ok(())
+                } else {
+                    Err(error)
+                }
+            });
+            if let Err(e) = known.and_then(|()| auth(id, params)) {
+                failed = Some(recorded_step_error(i, id, &e));
+                break;
+            }
         }
         if noop_step(s, id, params) {
             ran += 1;
@@ -691,32 +945,34 @@ fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<V
                 // A nested batch or action that stopped at a limit stops this action too.
                 if let Some(error) = limit_stop(&value) {
                     // The child result stays, so the files a nested batch wrote before the stop are visible.
-                    let mut failure = json!({"step": i, "id": id, "error": error, "limit": true});
+                    let mut failure = json!({"step": i, "id": id, "error": error, "errorCode": AutomationErrorCode::BudgetExceeded, "limit": true});
                     failure["result"] = value;
                     failed = Some(failure);
                     break;
                 }
                 if let Some(error) = nested_failure(id, &value) {
                     // Like Scripts, retain the child result so partial Batch outputs remain visible.
-                    let mut failure = json!({"step": i, "id": id, "error": error});
-                    failure["result"] = value;
-                    failed = Some(failure);
+                    failed = Some(nested_step_failure(i, id, error, value));
                     break;
                 }
                 ran += 1;
             }
             Err(e) => {
-                failed = Some(json!({"step": i, "id": id, "error": e.to_string()}));
-                if matches!(e, EngineError::BatchLimit(_))
-                    && let Some(f) = failed.as_mut()
-                {
-                    f["limit"] = json!(true);
+                let mut failure = recorded_step_error(i, id, &e);
+                if matches!(e, EngineError::BatchLimit(_)) {
+                    failure["limit"] = json!(true);
                 }
+                failed = Some(failure);
                 break;
             }
         }
     }
     (ran, failed)
+}
+
+/// A playback report carries a typed path refusal even though some earlier steps may have run.
+pub fn action_path_refused(value: &Value) -> bool {
+    value["failed"]["errorCode"] == "path_not_authorized"
 }
 
 /// Suspend recording while a called action executes. Keep its commands in the journal
@@ -728,6 +984,16 @@ pub fn begin_playback(s: &mut Session, action: &Action) -> Result<Option<(usize,
 /// [`begin_playback`] for a call that starts at step `from`: the steps before it are charged to the
 /// playback budget too.
 pub fn begin_playback_from(s: &mut Session, action: &Action, from: usize) -> Result<Option<(usize, usize)>> {
+    begin_playback_frame(s, crate::actions_record::PlaybackFrame::from(action.name.as_str()), action, from)
+}
+
+/// [`begin_playback_from`] for the action at `index` of [`ActionState::playable`]: its row goes on the
+/// playback stack, so a call to another action of its name is not taken for a loop.
+pub fn begin_playback_at(s: &mut Session, index: usize, action: &Action, from: usize) -> Result<Option<(usize, usize)>> {
+    begin_playback_frame(s, crate::actions_record::PlaybackFrame::of(index, action), action, from)
+}
+
+fn begin_playback_frame(s: &mut Session, frame: crate::actions_record::PlaybackFrame, action: &Action, from: usize) -> Result<Option<(usize, usize)>> {
     flush_recording(s)?;
     // The steps that run are charged one by one as they run; the ones walked past are charged
     // here ([`playback_plan`] checked that the whole action fits). Refused before the history
@@ -750,7 +1016,7 @@ pub fn begin_playback_from(s: &mut Session, action: &Action, from: usize) -> Res
     }
     let recording = s.recording.target.take();
     s.recording.playing = s.recording.playing.saturating_add(1);
-    s.recording.playback_stack.push(action.name.clone());
+    s.recording.playback_stack.push(frame);
     Ok(recording)
 }
 
@@ -762,14 +1028,19 @@ pub fn finish_playback(s: &mut Session, recording: Option<(usize, usize)>, actio
         crate::action_history::finish_playback(s);
     }
     if let Some((_, idx)) = recording {
-        restore_recording(s, idx, &action.name, from);
+        restore_recording(s, idx, action, from);
     }
 }
 
-/// Resume recording into action `idx` and journal the named call that suspended it.
-pub fn restore_recording(s: &mut Session, idx: usize, action: &str, from: usize) {
+/// Resume recording into action `idx` and journal the call that suspended it: the action's name,
+/// and its set when it has one, as a recorded Play step names both, so the step keeps playing that
+/// set's action where another set has one of the same name (#26172).
+pub fn restore_recording(s: &mut Session, idx: usize, action: &Action, from: usize) {
     s.recording.target = Some((s.journal.len(), idx));
-    let mut params = json!({"action": action});
+    let mut params = json!({"action": action.name});
+    if let Some(set) = &action.set {
+        params["set"] = json!(set);
+    }
     if from > 0 {
         params["from"] = json!(from);
     }
@@ -823,6 +1094,11 @@ pub fn nested_failure(id: &str, value: &Value) -> Option<String> {
         let saved = value.get("files").and_then(Value::as_array).map_or(0, Vec::len);
         return Some(format!("Batch: {} file(s) failed, {saved} saved; first failure `{file}`: {error}", errors.len()));
     }
+    // A droplet's per-file errors stay its result, but a log it was saved to write and could not
+    // stops the caller as a nested Batch's does (`batch_stop`) (#13713 review).
+    if id == "file.automate.runDroplet" {
+        return value.get("errorLogError").and_then(Value::as_str).map(|error| format!("Droplet error log failed: {error}"));
+    }
     (id == "actions.play" || id == "actions.conditional").then(|| value.get("failed")).flatten().map(|failure| {
         format!(
             "action `{}` step {} failed: {}",
@@ -837,8 +1113,8 @@ pub fn nested_failure(id: &str, value: &Value) -> Option<String> {
 /// ([`kept_gate`]) when automation wrote it and no gate is installed. A call journaled into a
 /// recording while a gate is installed marks the recorded action ([`note_automation_step`]).
 fn play(s: &mut Session, p: &Value) -> Result<Value> {
-    let (_, action, from) = playback_plan(s, p)?;
-    let recording = begin_playback_from(s, &action, from)?;
+    let (idx, action, from) = playback_plan(s, p)?;
+    let recording = begin_playback_at(s, idx, &action, from)?;
     // Nested calls and commands the steps run on their own behalf see the kept gate too.
     let kept = kept_gate(s, &action);
     if kept.is_some() {
@@ -865,7 +1141,7 @@ pub(crate) fn not_playing(s: &Session, cmd: &str) -> Result<()> {
 /// Move to a final zero-based index, either in an action's steps or in the action list.
 fn move_item(s: &mut Session, p: &Value) -> Result<Value> {
     not_playing(s, "actions.move")?;
-    let idx = resolve(s.actions().list.actions(), p, "actions.move")?;
+    let idx = resolve_call(s.actions().list.actions(), p, "actions.move")?;
     let index = |key: &str| -> Result<usize> {
         p.get(key)
             .and_then(Value::as_u64)
@@ -888,10 +1164,13 @@ fn move_item(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(result)
     } else {
         let name = s.actions().list.actions()[idx].name.clone();
+        let before = s.actions().list.actions().to_vec();
         s.actions_mut().list.move_action(idx, to).map_err(|e| list_error("actions.move", e))?;
         if let Some((_, recording)) = s.recording.target.as_mut() {
             *recording = moved_index(*recording, idx, to);
         }
+        // A move past another action of the same name changes which of them comes first.
+        rekey_play_shortcuts(s, &before, |row| Some(moved_index(row, idx, to)));
         Ok(json!({"action": name, "index": to}))
     }
 }
@@ -900,7 +1179,7 @@ fn move_item(s: &mut Session, p: &Value) -> Result<Value> {
 /// as automation's when an automation gate is installed).
 fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     not_playing(s, "actions.delete")?;
-    let idx = resolve(s.actions().list.actions(), p, "actions.delete")?;
+    let idx = resolve_call(s.actions().list.actions(), p, "actions.delete")?;
     if let Some(step) = p.get("step") {
         let step = step.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad("actions.delete", "step must be a non-negative integer"))?;
         let len = s.actions().list.step_count(idx).saturating_add(pending_steps(s, idx).count());
@@ -921,10 +1200,100 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     if s.recording.target.is_some() {
         return Err(bad("actions.delete", "stop recording before deleting an action"));
     }
-    let name = s.actions_mut().list.delete_action(idx).map_err(|e| list_error("actions.delete", e))?.name;
-    // Its function keys go with it, or the next action given the same name would inherit them.
-    remove_shortcuts(s, std::iter::once(name.as_str()));
-    Ok(json!({"deleted": name}))
+    let before = s.actions().list.actions().to_vec();
+    let list = &mut s.actions_mut().list;
+    let deleted = list.delete_action(idx).map_err(|e| list_error("actions.delete", e))?;
+    let name_survives = list.actions().iter().any(|action| action.name == deleted.name);
+    let scoped_name_survives = list.actions().iter().any(|action| action.name == deleted.name && action.set == deleted.set);
+    update_calls_after_delete(list, idx, &deleted, name_survives, scoped_name_survives);
+    // A function key belongs to its action: the deleted one's goes, and a later action of its name
+    // keeps its own key under the id its new place gives it.
+    rekey_play_shortcuts(s, &before, |row| match row.cmp(&idx) {
+        std::cmp::Ordering::Less => Some(row),
+        std::cmp::Ordering::Equal => None,
+        std::cmp::Ordering::Greater => Some(row - 1),
+    });
+    Ok(json!({"deleted": deleted.name}))
+}
+
+/// Update remaining selectors after a Classic Actions deletion. The shared call walker skips
+/// steps inside Batch's embedded action scope, but the named Batch's own selector uses the caller.
+fn update_calls_after_delete(list: &mut ActionList, deleted_index: usize, deleted: &Action, name_survives: bool, scoped_name_survives: bool) {
+    let surviving = list.actions().len();
+    let old_len = surviving + 1;
+    for row in 0..surviving {
+        for step in 0..list.step_count(row) {
+            let original = &list.actions()[row].steps[step];
+            if !matches!(original.command.as_str(), "actions.play" | "actions.conditional" | "file.automate.batch" | "file.automate.createDroplet") {
+                continue;
+            }
+            let mut edited = original.clone();
+            // A named Batch with its own action list runs these same steps against that unchanged
+            // list: keep the authored index beside the repaired one, as startup attachment does.
+            visit_calls(step_calls(std::slice::from_mut(&mut edited)), &mut |id, params, _| {
+                let unqualified = id == "actions.play" || (id == "file.automate.batch" && params.get("set").is_none_or(Value::is_null));
+                if !unqualified || deleted_flag(params, "action") {
+                    return;
+                }
+                let Some(value) = params.get("action").cloned() else { return };
+                let Some(index) = num(&value).and_then(|index| usize::try_from(index).ok()).filter(|index| (deleted_index..old_len).contains(index)) else {
+                    return;
+                };
+                let repaired = if index == deleted_index { json!(deleted.name) } else { json!(index - 1) };
+                let authored = embedded_index(params).cloned().unwrap_or(value);
+                params[EMBEDDED_INDEX] = json!([repaired, authored]);
+            });
+            let mut changed = false;
+            visit_calls_with_droplets(step_calls(std::slice::from_mut(&mut edited)), true, &mut |id, params, _| {
+                let keys: &[&str] = match id {
+                    "actions.play" | "file.automate.batch" | "file.automate.createDroplet" => &["action"],
+                    "actions.conditional" => &["then", "else"],
+                    _ => return,
+                };
+                let unqualified = !matches!(id, "file.automate.batch" | "file.automate.createDroplet") || params.get("set").is_none_or(Value::is_null);
+                for &key in keys {
+                    // Each call names its own set: a Conditional branch its `thenSet`/`elseSet` (or the
+                    // older shared `set`), every other call `set`. Only a call into the deleted
+                    // action's set, or one by name alone, reached the deleted action.
+                    let scope = match id {
+                        "actions.conditional" => super::actions_edit_cmds::conditional_scope(params, key),
+                        _ => params.get("set").filter(|set| !set.is_null()),
+                    };
+                    let deleted_name_in_scope = match scope {
+                        None => !name_survives,
+                        Some(set) => !scoped_name_survives && set.as_str().is_some_and(|set| Some(set) == deleted.set.as_deref()),
+                    };
+                    let Some(target) = params.get(key) else { continue };
+                    if deleted_flag(params, key) {
+                        continue;
+                    }
+                    // A deleted target keeps its name, so the step still says what it called and the
+                    // exporter can write it, and is marked so a later action of that name is not called.
+                    let now_deleted = if key == "action"
+                        && unqualified
+                        && let Some(index) = num(target).and_then(|index| usize::try_from(index).ok())
+                        && (deleted_index..old_len).contains(&index)
+                    {
+                        if index != deleted_index {
+                            params[key] = json!(index - 1);
+                            changed = true;
+                        }
+                        index == deleted_index
+                    } else {
+                        deleted_name_in_scope && target.as_str() == Some(deleted.name.as_str())
+                    };
+                    if now_deleted {
+                        params[key] = json!(deleted.name);
+                        params[deleted_key(key)] = json!(true);
+                        changed = true;
+                    }
+                }
+            });
+            if changed {
+                let _ = list.replace_step(row, step, edited);
+            }
+        }
+    }
 }
 
 /// The Actions panel check marks. With `step`, switch one step on or off; without it, switch
@@ -932,7 +1301,7 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
 fn toggle(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "actions.toggle";
     not_playing(s, cmd)?;
-    let idx = resolve(s.actions().list.actions(), p, cmd)?;
+    let idx = resolve_call(s.actions().list.actions(), p, cmd)?;
     let enabled = match p.get("enabled") {
         None | Some(Value::Null) => None,
         Some(Value::Bool(b)) => Some(*b),
@@ -971,36 +1340,90 @@ fn toggle(s: &mut Session, p: &Value) -> Result<Value> {
 /// action id (`actions.playById:<id>`); [`name_id_shortcuts`] moves them to names on load.
 const PLAY_BY_ID_PREFIX: &str = "actions.playById:";
 
-/// Remove the function keys (primary and alternate) of the actions `names`.
-pub(crate) fn remove_shortcuts<'a>(s: &mut Session, names: impl IntoIterator<Item = &'a str>) {
+/// Separates the name from the count in the shortcut id of a later action of a name
+/// ([`play_shortcut_id`]); the Actions panel keys its open rows the same way.
+const REPEAT_MARK: char = '\u{1f}';
+
+/// The function-key id of the action at `index` of `list`: `actions.play:<name>` for the first
+/// action of its name in the list, `actions.play:<name>` U+001F `<n>` for the n-th (n from 2), so
+/// every action has its own key where names repeat (#26172) and the first keeps the id it always
+/// had. `None` past the list.
+pub fn play_shortcut_id(list: &[Action], index: usize) -> Option<String> {
+    let name = &list.get(index)?.name;
+    let earlier = list[..index].iter().filter(|action| &action.name == name).count();
+    Some(if earlier == 0 { format!("{PLAY_SHORTCUT_PREFIX}{name}") } else { format!("{PLAY_SHORTCUT_PREFIX}{name}{REPEAT_MARK}{}", earlier + 1) })
+}
+
+/// The row of `list` a function-key id ([`play_shortcut_id`]) names; `None` when it names no
+/// action of the list or is not one.
+pub fn play_shortcut_row(list: &[Action], id: &str) -> Option<usize> {
+    let rest = id.strip_prefix(PLAY_SHORTCUT_PREFIX)?;
+    let (name, nth) = match rest.rsplit_once(REPEAT_MARK) {
+        Some((name, n)) => (name, n.parse::<usize>().ok().filter(|&n| n >= 2)?),
+        None => (rest, 1),
+    };
+    list.iter().enumerate().filter(|(_, action)| action.name == name).nth(nth - 1).map(|(row, _)| row)
+}
+
+/// Moves the function keys (primary and alternate) after an edit of the list: each key of a row of
+/// `before` goes to the id of the row `row` maps it to in the list now, and is dropped when `row`
+/// gives none (the action was deleted). Keys of no row of `before` stay as they are.
+pub(crate) fn rekey_play_shortcuts(s: &mut Session, before: &[Action], row: impl Fn(usize) -> Option<usize>) {
+    let after = s.actions().list.actions().to_vec();
+    let moved = |id: &str| -> Option<Option<String>> {
+        let old = play_shortcut_row(before, id)?;
+        Some(row(old).and_then(|new| play_shortcut_id(&after, new)))
+    };
     let prefs = s.prefs();
-    let keys: Vec<String> = names
-        .into_iter()
-        .map(|name| format!("{PLAY_SHORTCUT_PREFIX}{name}"))
-        .filter(|key| prefs.shortcuts.contains_key(key) || prefs.alternate_shortcuts.contains_key(key))
-        .collect();
-    if keys.is_empty() {
+    let stale = prefs.shortcuts.keys().chain(prefs.alternate_shortcuts.keys()).any(|id| moved(id).is_some_and(|to| to.as_deref() != Some(id.as_str())));
+    if !stale {
         return;
     }
     s.edit_prefs(|prefs| {
-        for key in &keys {
-            prefs.shortcuts.remove(key);
-            prefs.alternate_shortcuts.remove(key);
-        }
+        prefs.shortcuts = rekey(std::mem::take(&mut prefs.shortcuts), &moved);
+        prefs.alternate_shortcuts = rekey(std::mem::take(&mut prefs.alternate_shortcuts), &moved);
     });
 }
 
-/// The stored id → name map of [`MergedFile::ids`](craft::automation::actions::MergedFile::ids).
+/// `map` with each action key moved as `moved` says ([`rekey_play_shortcuts`]); a moved key wins
+/// over one that stayed under the same id.
+fn rekey<V>(map: std::collections::BTreeMap<String, V>, moved: &impl Fn(&str) -> Option<Option<String>>) -> std::collections::BTreeMap<String, V> {
+    let mut kept = std::collections::BTreeMap::new();
+    let mut placed = Vec::new();
+    for (id, value) in map {
+        match moved(&id) {
+            None => {
+                kept.insert(id, value);
+            }
+            Some(Some(to)) => placed.push((to, value)),
+            Some(None) => {}
+        }
+    }
+    kept.extend(placed);
+    kept
+}
+
+/// The stored id → function-key id map ([`name_id_shortcuts`]).
 fn id_names(ids: &[(String, String)]) -> std::collections::HashMap<&str, &str> {
     ids.iter().map(|(id, name)| (id.as_str(), name.as_str())).collect()
 }
 
-/// Names are the list's only identity: the calls a loaded PhotoCraft file made by stored action id
-/// (`actionId`, a Conditional's `thenActionId` / `elseActionId`) name the action
-/// [`ActionList::load`] gave that id (`ids`: stored id, name) instead. A call whose id no action
-/// has keeps the name it carried.
-pub(crate) fn name_id_calls(list: &mut ActionList, ids: &[(String, String)]) {
-    let names = id_names(ids);
+/// The calls a loaded PhotoCraft file made by stored action id (`actionId`, a Conditional's
+/// `thenActionId` / `elseActionId`) name the action [`ActionList::load`] gave that id (`rows`:
+/// stored id, row) instead: by its name, with its set when it has one, or by its row where an
+/// earlier action of that name in the same set would take the call (names may repeat, #26172). A
+/// call whose id no action has keeps the name it carried.
+pub(crate) fn name_id_calls(list: &mut ActionList, rows: &[(String, usize)]) {
+    let actions = list.actions();
+    // (name, set, row where the name and set reach an earlier action) of each stored id.
+    let targets: std::collections::HashMap<&str, (String, Option<String>, Option<usize>)> = rows
+        .iter()
+        .filter_map(|(id, row)| {
+            let action = actions.get(*row)?;
+            let first = actions.iter().position(|each| each.name == action.name && each.set == action.set);
+            Some((id.as_str(), (action.name.clone(), action.set.clone(), (first != Some(*row)).then_some(*row))))
+        })
+        .collect();
     for index in 0..list.actions().len() {
         for step in 0..list.step_count(index) {
             let mut edited = list.actions()[index].steps[step].clone();
@@ -1016,9 +1439,21 @@ pub(crate) fn name_id_calls(list: &mut ActionList, ids: &[(String, String)]) {
                     let Some(stored) = object.remove(*field) else { continue };
                     changed = true;
                     // A Batch with its own action list selects in that list, which the ids don't name.
-                    if let Some(name) = stored.as_str().and_then(|stored| names.get(stored)).filter(|_| !scoped) {
-                        object.insert((*key).into(), json!(name));
-                        object.remove(*scope);
+                    if let Some((name, set, row)) = stored.as_str().and_then(|stored| targets.get(stored)).filter(|_| !scoped) {
+                        // An action call takes the row outright; a Conditional branch takes a name.
+                        match row.filter(|_| *key == "action") {
+                            Some(row) => {
+                                object.insert((*key).into(), json!(row));
+                                object.remove(*scope);
+                            }
+                            None => {
+                                object.insert((*key).into(), json!(name));
+                                match set {
+                                    Some(set) => object.insert((*scope).into(), json!(set)),
+                                    None => object.remove(*scope),
+                                };
+                            }
+                        }
                     }
                 }
             });
@@ -1030,15 +1465,15 @@ pub(crate) fn name_id_calls(list: &mut ActionList, ids: &[(String, String)]) {
 }
 
 /// The `actions.playById:<id>` shortcut keys (primary and alternate) of a loaded PhotoCraft file's
-/// actions become `actions.play:<name>`, with the names [`ActionList::load`] gave the ids; a key
-/// whose id no action has goes.
+/// actions move to the function-key ids ([`play_shortcut_id`]) of the actions [`ActionList::load`]
+/// gave the ids (`ids`: stored id, function-key id); a key whose id no action has goes.
 pub(crate) fn name_id_shortcuts(s: &mut Session, ids: &[(String, String)]) {
     let names = id_names(ids);
     let prefs = s.prefs();
     if !prefs.shortcuts.keys().chain(prefs.alternate_shortcuts.keys()).any(|key| key.starts_with(PLAY_BY_ID_PREFIX)) {
         return;
     }
-    let named = |key: &str| key.strip_prefix(PLAY_BY_ID_PREFIX).map(|id| names.get(id).map(|name| format!("{PLAY_SHORTCUT_PREFIX}{name}")));
+    let named = |key: &str| key.strip_prefix(PLAY_BY_ID_PREFIX).map(|id| names.get(id).map(|&to| to.to_owned()));
     s.edit_prefs(|prefs| {
         for (key, value) in std::mem::take(&mut prefs.shortcuts) {
             match named(&key) {
@@ -1070,7 +1505,7 @@ pub(crate) fn name_id_shortcuts(s: &mut Session, ids: &[(String, String)]) {
 /// stops working.
 fn rename(s: &mut Session, p: &Value) -> Result<Value> {
     not_playing(s, "actions.rename")?;
-    let idx = resolve(s.actions().list.actions(), p, "actions.rename")?;
+    let idx = resolve_call(s.actions().list.actions(), p, "actions.rename")?;
     let name = match p.get("name") {
         Some(Value::String(n)) if !n.trim().is_empty() => n.clone(),
         Some(Value::String(_)) => return Err(bad("actions.rename", "\"name\" is empty")),
@@ -1079,8 +1514,9 @@ fn rename(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let old = s.actions().list.action(idx).map(|a| a.name.clone()).ok_or_else(|| bad("actions.rename", "no such action"))?;
     let pending = s.recording.target.map_or(s.journal.len(), |(start, _)| start);
-    // Names are list-wide, so a call naming `old` reaches this action; a named Batch is checked
-    // against the list before the rename because its set can still refuse it.
+    // A call reaches this action when it resolves to it in the list before the rename (by name, the
+    // first action of the name in its set or the list); a named Batch is checked against that list
+    // too because its set can still refuse it.
     let before = s.actions().list.actions().to_vec();
     let follow = |id: &str, params: &mut Value, old: &str, new: &str| rename_call(&before, idx, id, params, old, new);
     s.actions_mut().list.rename(idx, &name, |step, old, new| follow(&step.command, &mut step.params, old, new)).map_err(|e| list_error("actions.rename", e))?;
@@ -1092,17 +1528,9 @@ fn rename(s: &mut Session, p: &Value) -> Result<Value> {
     for (id, params) in s.journal.iter_mut().skip(pending) {
         follow(id, params, &old, &name);
     }
-    let (from, to) = (format!("{PLAY_SHORTCUT_PREFIX}{old}"), format!("{PLAY_SHORTCUT_PREFIX}{name}"));
-    if s.prefs().shortcuts.contains_key(&from) || s.prefs().alternate_shortcuts.contains_key(&from) {
-        s.edit_prefs(|prefs| {
-            if let Some(key) = prefs.shortcuts.remove(&from) {
-                prefs.shortcuts.insert(to.clone(), key);
-            }
-            if let Some(keys) = prefs.alternate_shortcuts.remove(&from) {
-                prefs.alternate_shortcuts.insert(to, keys);
-            }
-        });
-    }
+    // Every action keeps its own function key: the renamed one's follows it to the new name, and
+    // the others of the old or new name move to the ids their places now give them.
+    rekey_play_shortcuts(s, &before, Some);
     Ok(json!({"action": name, "index": idx}))
 }
 
@@ -1118,14 +1546,16 @@ fn rename_call(before: &[Action], idx: usize, id: &str, params: &mut Value, old:
         return;
     }
     let keys: &[&str] = match id {
-        "actions.play" => &["action"],
+        // A call qualified with another set does not reach this action even though it names it,
+        // so it keeps its name and stays a reported missing target (#11523).
+        "actions.play" if resolve_call(before, params, id).ok() == Some(idx) => &["action"],
         // A named Batch selects from the caller's list, by name alone or within its set;
         // explicit `steps` run instead of any named action, so those are left alone.
         "file.automate.batch" if params.get("steps").is_none() && crate::file_cmds::batch_action(before, params).ok() == Some(idx) => &["action"],
         _ => &[],
     };
     for key in keys {
-        if params.get(*key).and_then(Value::as_str) == Some(old) {
+        if params.get(*key).and_then(Value::as_str) == Some(old) && !deleted_flag(params, key) {
             params[*key] = json!(new);
         }
     }
@@ -1134,7 +1564,7 @@ fn rename_call(before: &[Action], idx: usize, id: &str, params: &mut Value, old:
 fn set_color(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "actions.setColor";
     not_playing(s, cmd)?;
-    let idx = resolve(s.actions().list.actions(), p, cmd)?;
+    let idx = resolve_call(s.actions().list.actions(), p, cmd)?;
     let Some(color) = p.get("color").and_then(Value::as_str) else {
         return Err(bad(cmd, "needs \"color\""));
     };
@@ -1228,7 +1658,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Move Action or Step",
             menu: &[],
             shortcut: None,
-            params: r##"{"action":name|index, "step":index?, "to":index}. Move a step within its action, or the action itself. to is the final zero-based index. Pending recorded steps can be moved."##,
+            params: r##"{"action":name|index, "set":name?, "step":index?, "to":index}. Move a step within its action, or the action itself. to is the final zero-based index. Pending recorded steps can be moved."##,
             enabled: always,
             run: move_item,
             journal: false,
@@ -1248,7 +1678,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Get Action",
             menu: &[],
             shortcut: None,
-            params: r##"{"action":name|index} → {name, steps:[[id, params]…], disabled:[step…], dialogs:[step…], set:name|null, color:str} (steps is the shape file.automate.batch and droplets take; disabled lists the 0-based steps playback skips; dialogs the steps whose dialog Photoshop would show; set the action set from Load Actions; color is the Button Mode swatch, or empty)"##,
+            params: r##"{"action":name|index, "set":name?} → {name, steps:[[id, params]…], disabled:[step…], dialogs:[step…], set:name|null, color:str} (steps is the shape file.automate.batch and droplets take; disabled lists the 0-based steps playback skips; dialogs the steps whose dialog Photoshop would show; set the action set from Load Actions; color is the Button Mode swatch, or empty)"##,
             enabled: always,
             run: get,
             journal: false,
@@ -1258,7 +1688,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Record Action",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":str? (new action, default "Action N"),"set":name? (the set it goes in, as New Action records into the selected set)} or {"action":name|index} (append) → {action, index}"##,
+            params: r##"{"name":str|null? (new action, default "Action N"),"set":name|null? (set for a new action),"action":name|index? (append by name or zero-based index with no non-null creation options)} → {action, index}"##,
             enabled: always,
             run: record,
             journal: false,
@@ -1278,7 +1708,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Play Action",
             menu: &[],
             shortcut: None,
-            params: r##"{"action":name|index, "from":step?} → {action, ran, failed?:{step, id, error}}. step and from are 0-based; steps switched off with actions.toggle are skipped. Stops at the first error (the command still returns ok, with failed set) and groups document edits in one Action: <name> history entry by default; actions.setHistory can retain per-step history. Nested calls are supported up to 16 levels; cycles are rejected. Recording stores a named call rather than its expanded commands. Each step is checked with Session::authorize when one is installed."##,
+            params: r##"{"action":name|index, "set":name?, "from":step?, "actionDeleted":bool?} → {action, ran, failed?:{step, id, error}}. step and from are 0-based; steps switched off with actions.toggle are skipped. A "set" qualifies the name: the call plays that action set's child and fails when the set holds no action of that name, rather than reaching the action of that name in another set; a "set" that is not a name, or an empty one, is refused instead of ignored; a numeric "action" names a row of the list outright. Legacy saved steps may carry a note beside the action selector; playback discards it before dispatch. Stops at the first error (the command still returns ok, with failed set) and groups document edits in one Action: <name> history entry by default; actions.setHistory can retain per-step history. Nested calls are supported up to 16 levels; cycles are rejected. Recording stores a named call rather than its expanded commands. Each step is checked with Session::authorize when one is installed."##,
             enabled: always,
             run: play,
             journal: false,
@@ -1288,7 +1718,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Delete Action",
             menu: &[],
             shortcut: None,
-            params: r##"{"action":name|index, "step":index?} → {deleted:name} or {action, deletedStep, steps:count}. step is 0-based, including pending recorded steps. Whole-action deletion is refused while recording."##,
+            params: r##"{"action":name|index, "set":name?, "step":index?} → {deleted:name} or {action, deletedStep, steps:count}. step is 0-based, including pending recorded steps. Whole-action deletion is refused while recording."##,
             enabled: always,
             run: delete,
             journal: false,
@@ -1298,7 +1728,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Toggle Action Steps",
             menu: &[],
             shortcut: None,
-            params: r##"{"action":name|index, "step":index?, "enabled":bool?} → {action, disabled:[step…]}. Switch one 0-based step (including pending recorded steps) on or off for playback, Batch and droplets; omitted enabled flips it. Without step, switch every step: on unless all already are, or as enabled says."##,
+            params: r##"{"action":name|index, "set":name?, "step":index?, "enabled":bool?} → {action, disabled:[step…]}. Switch one 0-based step (including pending recorded steps) on or off for playback, Batch and droplets; omitted enabled flips it. Without step, switch every step: on unless all already are, or as enabled says."##,
             enabled: always,
             run: toggle,
             journal: false,
@@ -1308,7 +1738,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Rename Action",
             menu: &[],
             shortcut: None,
-            params: r##"{"action":name|index, "name":str} → {action, index}. The name must not be empty or whitespace-only and must be unique. Nested Play Action steps and the action's function key follow the rename."##,
+            params: r##"{"action":name|index, "set":name?, "name":str} → {action, index}. The name must not be empty or whitespace-only; another action may have it, in any set. Nested Play Action steps and the action's function key follow the rename."##,
             enabled: always,
             run: rename,
             journal: false,
@@ -1318,7 +1748,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Set Action Color",
             menu: &[],
             shortcut: None,
-            params: r##"{"action":name|index, "color":""|"red"|"orange"|"yellow"|"green"|"blue"|"violet"|"gray"} → {action, color}. The Button Mode colour. Empty clears it."##,
+            params: r##"{"action":name|index, "set":name?, "color":""|"red"|"orange"|"yellow"|"green"|"blue"|"violet"|"gray"} → {action, color}. The Button Mode colour. Empty clears it."##,
             enabled: always,
             run: set_color,
             journal: false,
@@ -1331,6 +1761,12 @@ mod tests;
 
 #[cfg(test)]
 mod playback_tests;
+
+#[cfg(test)]
+mod delete_scoped_calls_tests;
+
+#[cfg(test)]
+mod same_name_tests;
 
 #[cfg(test)]
 mod security_tests {

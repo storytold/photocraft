@@ -274,6 +274,25 @@ fn a_subtract_stroke_takes_its_reach_out_of_the_waiting_tint() {
     assert!(covered(&app, 350, 310), "the bottom stroke, 30 px below the cut, stays tinted");
 }
 
+/// A tap can have coverage only in the finishing dab. Bounds checks must include that dab for Add
+/// and Subtract, even when the rest of the waiting tint is far away.
+#[test]
+fn rebuilding_waiting_tint_preserves_separated_taps() {
+    let brush = photocraft_paint::BrushSettings { size: 12.0, hardness: 1.0, ..Default::default() };
+    let mut trail = crate::stroke_trail::Trail::new(&mut Default::default(), [96, 64]);
+    let left = vec![[16.0, 32.0, 1.0]];
+    let right = vec![[80.0, 32.0, 1.0]];
+    let strokes = [(left.clone(), brush.clone(), false), (right, brush.clone(), false)];
+    trail.restamp_waiting(&strokes);
+    assert!(trail.coverage(16, 32) > 0 && trail.coverage(80, 32) > 0, "both taps are tinted");
+    assert_eq!(trail.coverage(48, 32), 0, "nothing between the taps is tinted");
+
+    let mut trail = crate::stroke_trail::Trail::new(&mut Default::default(), [96, 64]);
+    trail.restamp_waiting(&[strokes[0].clone(), strokes[1].clone(), (left, brush, true)]);
+    assert_eq!(trail.coverage(16, 32), 0, "the subtract tap clears the left tint");
+    assert!(trail.coverage(80, 32) > 0, "the right tap stays tinted");
+}
+
 /// With Remove after each stroke on there is no brushed area to take from: a Subtract stroke or an
 /// Alt-drag removes nothing and says so, and an Add stroke still removes on its own.
 #[test]
