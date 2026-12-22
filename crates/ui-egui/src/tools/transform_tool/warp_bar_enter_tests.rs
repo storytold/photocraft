@@ -45,6 +45,12 @@ fn style(h: &H) -> String {
     warp_values(h.state().ui.transform.as_ref().and_then(|t| t.session.warp()).expect("still warping")).style
 }
 
+/// The (columns, rows) of the warp being edited.
+fn grid(h: &H) -> (usize, usize) {
+    let w = h.state().ui.transform.as_ref().and_then(|t| t.session.warp()).expect("still warping");
+    (w.mesh.us.len() - 1, w.mesh.vs.len() - 1)
+}
+
 fn click(h: &mut H, at: Pos2) {
     h.hover_at(at);
     h.run_steps(1);
@@ -111,6 +117,7 @@ fn enter_closes_the_warp_after_a_grid_pick() {
     let mut h = warping();
     let before = steps(&h);
     pick(&mut h, "Grid", "3 x 3");
+    assert_eq!(grid(&h), (3, 3), "the pick sets the grid");
     enter_applies(&mut h);
     assert_eq!(steps(&h), before, "the unchanged mesh closes the session without a step");
 
@@ -122,6 +129,7 @@ fn enter_closes_the_warp_after_a_grid_pick() {
     let ctx = h.ctx.clone();
     crate::dialogs::confirm(h.state_mut(), &ctx, dialog).unwrap();
     h.run_steps(6);
+    assert_eq!(grid(&h), (3, 3), "OK sets the dialog's grid");
     enter_applies(&mut h);
     assert_eq!(steps(&h), before, "the unchanged mesh closes the session without a step");
 }
