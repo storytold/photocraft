@@ -164,7 +164,8 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
         } else if !aa && !locked && rgb(SampleType::U16) {
             let d = s.active().ok_or(EngineError::NoDocument)?;
             let area = d.doc.bounds();
-            crate::selection_cmds::check_region_memory(area, 0)?;
+            // `stored` takes 8 bytes a pixel more.
+            crate::selection_cmds::check_region_memory(area, 8)?;
             let mut stored = photocraft_raster::Surface::new(photocraft_color::PixelFormat::new(ColorMode::Rgb, SampleType::U16, true));
             let img = crate::selection_cmds::composite_rgba8(&d.doc, |band| {
                 stored.try_write_region(band.rect, band.px.as_flattened()).map_err(|e| crate::allocation::error("the Paint Bucket", &e.to_string()))
