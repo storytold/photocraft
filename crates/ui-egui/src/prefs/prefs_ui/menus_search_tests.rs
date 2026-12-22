@@ -48,6 +48,21 @@ fn match_case_needs_the_exact_case() {
     assert!(!has(&exact, "Layer › Smart Objects › New Smart Object via Copy"), "its \"via\" is lower case");
 }
 
+#[test]
+fn localized_words_follow_the_search_language_without_changing_english_fallback() {
+    const CATALOG: &str = "\tLayer\tIŞIK\n\tLayer Via Copy\tİŞLEM\n";
+    let h = harness();
+    let item = "Layer › New › Layer Via Copy";
+    for code in ["tr", "az"] {
+        let lang = crate::i18n::fixture_lang(code, CATALOG);
+        let _language = crate::i18n::language_scope(lang);
+        assert!(has(&found(h.state(), "ışık işlem", false), item), "{code}: local case folding");
+        assert!(has(&found(h.state(), "LAYER VIA COPY", false), item), "{code}: English case folding");
+        assert!(!has(&found(h.state(), "işik işlem", false), item), "{code}: dotted and dotless I stay distinct");
+        assert!(!has(&found(h.state(), "ışık işlem", true), item), "{code}: Match Case still applies");
+    }
+}
+
 /// The Menus tab's Search field.
 ///
 /// The framework names the field twice (its own node and the editor's, which carries the placeholder): the one with the

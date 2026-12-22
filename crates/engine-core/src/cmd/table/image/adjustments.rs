@@ -9,7 +9,11 @@ pub fn specs() -> Vec<CommandSpec> {
     // Levels/Curves channel keys follow the document: red/green/blue (RGB), gray (Grayscale),
     // cyan/magenta/yellow/black (CMYK), lightness/a/b (Lab); see `adjust_params`.
     const ADJ: &[(&str, &str, &str)] = &[
-        ("brightnessContrast", "Brightness/Contrast…", r##"{"brightness":-150..150=0,"contrast":-50..100=0,"legacy":bool=false}"##),
+        (
+            "brightnessContrast",
+            "Brightness/Contrast…",
+            r##"{"brightness":-150..150=0,"contrast":-50..100=0,"legacy":bool=false} (Use Legacy widens contrast to -100..100. Recorded Action steps below -50 require an engine that supports this extended range. Older engines reject those steps during playback. Direct edits to 8-bit RGB layer pixels in RGB documents pivot at the adjusted pixels' mean luma, with a threshold at 100 and a flat fill at -100. Other targets retain the fixed pivot.)"##,
+        ),
         (
             "grain",
             "Grain…",
@@ -249,6 +253,7 @@ pub fn specs() -> Vec<CommandSpec> {
             enabled: match kind {
                 "blackWhite" => crate::adjust_cmds::black_white_enabled,
                 "brightnessContrast" => crate::adjust_cmds::brightness_contrast_enabled,
+                "colorBalance" => crate::adjust_cmds::color_balance_enabled,
                 "channelMixer" => crate::adjust_cmds::channel_mixer_target_enabled,
                 "exposure" => crate::adjust_cmds::exposure_enabled,
                 "colorLookup" => crate::adjust_cmds::color_lookup_enabled,
@@ -262,6 +267,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 if kind == "brightnessContrast" {
                     crate::adjust_cmds::brightness_contrast_empty_refusal(s, p)?;
+                }
+                if kind == "colorBalance" {
+                    crate::adjust_cmds::color_balance_refusal(s, p)?;
                 }
                 if kind == "channelMixer" {
                     crate::adjust_cmds::channel_mixer_refusal(s, p)?;

@@ -69,11 +69,12 @@ fn ok(app: &mut PhotocraftApp, id: DialogId) {
 #[test]
 fn the_panel_menu_offers_the_hosts_rows_with_the_apps_state() {
     let mut app = app();
-    // Rows: no Set Options…, Batch… or Button Mode; no separator at an end or twice in a row.
+    // Rows: no Batch… or Button Mode; Set Options… renames a set (#26763); no separator at an end or twice in a row.
     let shown = rows(&app);
-    for left_out in [C::SetOptions, C::Batch, C::ButtonMode] {
+    for left_out in [C::Batch, C::ButtonMode] {
         assert!(!shown.contains(&Some(left_out)), "{left_out:?} is not offered");
     }
+    assert!(shown.contains(&Some(C::SetOptions)), "Set Options… is offered");
     assert!(shown.contains(&Some(C::StartRecording)) && !shown.contains(&Some(C::StopRecording)));
     assert!(shown.first().is_some_and(|row| row.is_some()) && shown.last().is_some_and(|row| row.is_some()));
     assert!(shown.windows(2).all(|pair| pair[0].is_some() || pair[1].is_some()), "no two separators in a row");

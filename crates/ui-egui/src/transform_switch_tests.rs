@@ -5,6 +5,8 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
+use craft::behavior::kurbo::Point;
+
 use crate::PhotocraftApp;
 
 /// The app with a 400 × 300 document: a red 100 × 60 rectangle at (100, 100) on its own layer
@@ -198,7 +200,9 @@ fn a_refused_transform_keeps_the_placed_layer_and_refuses_the_new_layer() {
     let mut h = placed_app();
     placed_and_moved(&mut h);
     let t = h.state_mut().ui.transform.as_mut().unwrap();
-    t.edit_box(|b| b.quad = [[0.0, 0.0], [4.0e6, 0.0], [4.0e6, 4.0e6], [0.0, 4.0e6]].map(|[x, y]: [f64; 2]| (x, y).into()));
+    t.edit_box(|b| {
+        b.quad = [Point::new(0.0, 0.0), Point::new(4.0e6, 0.0), Point::new(4.0e6, 4.0e6), Point::new(0.0, 4.0e6)];
+    });
     h.run_steps(2);
     let before = history(&h);
     let r = h.state_mut().run("layer.new.layer", json!({}));
@@ -223,6 +227,54 @@ fn new_layer_with_bad_params_leaves_the_box_open() {
         assert_eq!(history(&h), before, "{bad}: nothing applied");
         assert_eq!(red_bounds(&h), photocraft_geom::Rect::new(100, 100, 200, 160), "{bad}");
     }
+}
+
+/// Open Free Transform and scale the box to twice its size about its centre: the red rectangle
+/// (100, 100)-(200, 160) becomes (50, 70)-(250, 190).
+fn transform_and_scale(h: &mut Harness<'static, Box<PhotocraftApp>>) {
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(2);
+    let t = h.state_mut().ui.transform.as_mut().expect("Free Transform is open");
+    let q = t.quad_array();
+    let c = [(q[0][0] + q[2][0]) / 2.0, (q[0][1] + q[2][1]) / 2.0];
+    t.edit_box(|b| {
+        for p in &mut b.quad {
+            p.x = c[0] + (p.x - c[0]) * 2.0;
+            p.y = c[1] + (p.y - c[1]) * 2.0;
+        }
+    });
+    h.run_steps(2);
+}
+
+/// The reference application greys Cut, Copy and Copy Merged while a Free Transform box is open,
+/// and the shortcuts do nothing: the box stays as it is, nothing is applied and the clipboard
+/// keeps what it held (#12876). Committing the box to serve the copy would write a History step
+/// the user did not ask for.
+#[test]
+fn the_clipboard_commands_are_disabled_and_do_nothing_while_the_box_is_open() {
+    for id in ["edit.copy", "edit.cut", "edit.copyMerged"] {
+        let mut h = app();
+        transform_and_scale(&mut h);
+        assert!(!crate::menus::is_enabled(h.state(), id), "{id} is greyed while the box is open");
+        h.state_mut().run(id, json!({})).unwrap();
+        assert!(h.state().session.clipboard.is_none(), "{id} leaves the clipboard as it was");
+        assert_eq!(red_bounds(&h), photocraft_geom::Rect::new(100, 100, 200, 160), "{id} applies nothing");
+        assert!(h.state().ui.transform.is_some(), "{id} leaves the box open");
+    }
+}
+
+/// Once the box is committed, a copy holds the pixels as the box left them.
+#[test]
+fn a_copy_after_the_commit_holds_the_scaled_pixels() {
+    let mut h = app();
+    transform_and_scale(&mut h);
+    crate::transform_tool::commit(h.state_mut());
+    h.run_steps(2);
+    assert!(h.state().ui.transform.is_none(), "the box is committed");
+    h.state_mut().run("edit.copy", json!({})).unwrap();
+    let clip = h.state().session.clipboard.as_ref().expect("the clipboard holds the copy");
+    assert_eq!(clip.bounds, photocraft_geom::Rect::new(50, 70, 250, 190), "the copy holds the scaled pixels");
 }
 
 /// #9735: a placed image whose box is still open when File › New makes another document stays

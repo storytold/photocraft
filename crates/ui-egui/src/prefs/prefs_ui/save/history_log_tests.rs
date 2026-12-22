@@ -26,6 +26,8 @@ fn app(destination: prefs::LogDestination) -> (Box<PhotocraftApp>, Appends) {
         p.history_log.enabled = true;
         p.history_log.destination = destination;
         p.history_log.file_path = "history.txt".into();
+        // Log every command; the Sessions Only default would filter out the edits these tests append.
+        p.history_log.detail = prefs::LogDetail::Concise;
     });
     (app, calls)
 }

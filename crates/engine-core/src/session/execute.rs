@@ -48,6 +48,11 @@ impl Session {
         if id == "layer.lockLayers" {
             crate::layer_multi_cmds::parse_locks(params)?;
         }
+        // Before the `before_command` hooks, so a refused `rect` leaves a floating selection
+        // floating instead of dropping it (a document change and a history step) first.
+        if id == "edit.transform" {
+            crate::transform_cmds::check_rect_param(params)?;
+        }
         // The one place New Group and Group from Layers refuse a Mode the document greys (#18278): `execute` and
         // `precheck` both come through here.
         if id == "layer.new.group" || id == "layer.new.groupFromLayers" {

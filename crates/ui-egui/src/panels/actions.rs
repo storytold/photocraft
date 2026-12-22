@@ -62,6 +62,8 @@ mod record_again_tests;
 #[cfg(test)]
 mod runner_tests;
 #[cfg(test)]
+mod set_delete_tests;
+#[cfg(test)]
 mod stop_tests;
 #[cfg(test)]
 mod tests;
@@ -554,7 +556,11 @@ fn apply_event(app: &mut PhotocraftApp, event: ActionsEvent) -> Result<(), Strin
             let deleted = match row {
                 ActionSelection::Action(i) => delete_row(app, i, None),
                 ActionSelection::Step(i, s) => delete_row(app, i, Some(s)),
-                // Deleting a whole set is not offered.
+                // A set asks first; its answer deletes it (#26763).
+                ActionSelection::Set(set) => {
+                    dialogs::ask_delete_sets(app, vec![set])?;
+                    false
+                }
                 _ => false,
             };
             if deleted {
@@ -592,11 +598,13 @@ fn apply_event(app: &mut PhotocraftApp, event: ActionsEvent) -> Result<(), Strin
             let (action, at) = insert_target(app)?;
             app.run("actions.insertPath", json!({"action": action, "at": at, "name": app.ui.selected_path}))?;
         }
+        ActionsEvent::DeleteSets(sets) => dialogs::ask_delete_sets(app, sets).map(drop)?,
+        ActionsEvent::SetOptions(set) => dialogs::set_options_dialog(app, set).map(drop)?,
         ActionsEvent::PlaybackOptions => playback::open_dialog(app).map(drop)?,
         ActionsEvent::ToolRecording(on) => {
             app.run("actions.allowToolRecording", json!({"enabled": on}))?;
         }
-        // Set Options and Batch are not offered; ShowOnly and its undo never arrive, the panel
+        // Batch is not offered; ShowOnly and its undo never arrive, the panel
         // reports per-cell Flip and Restore steps.
         _ => {}
     }

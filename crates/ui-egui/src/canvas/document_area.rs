@@ -63,6 +63,10 @@ pub fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 pub(crate) fn each_pass(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // Input anywhere in the window ends the new documents' open fits, also of a canvas this pass replays (#24491).
     super::open_fit::each_pass(ctx);
+    // A slice drag preview belongs to the document that began it; another document's activation drops it.
+    // Floating windows still switch documents while a Batch preview shows, so this runs before the
+    // Batch-preview return below.
+    crate::slice_ui::each_pass(app);
     if crate::jobs_ui::batch_preview_key(app).is_some() {
         return;
     }

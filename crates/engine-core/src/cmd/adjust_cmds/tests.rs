@@ -239,6 +239,29 @@ fn selective_color_rejects_a_misspelled_channel_before_editing() {
     assert_eq!(rgba(&s, 1, 1), rgba(&legacy, 1, 1));
 }
 
+/// The params document `relative` as the legacy spelling of `method`, with `method` winning
+/// when both are set; the reader used to apply `relative` last, so a call naming both ran
+/// with the opposite method from the one documented.
+#[test]
+fn selective_color_method_wins_over_the_legacy_relative_flag() {
+    let relative_of = |p: Value| match selective_from_params(&p, None).unwrap() {
+        Adjustment::SelectiveColor { relative, .. } => relative,
+        other => panic!("{other:?}"),
+    };
+    // Each spelling on its own still picks its method.
+    assert!(relative_of(json!({"method": "relative"})));
+    assert!(!relative_of(json!({"method": "absolute"})));
+    assert!(relative_of(json!({"relative": true})));
+    assert!(!relative_of(json!({"relative": false})));
+    // Both set, disagreeing: `method` decides, either way round.
+    assert!(!relative_of(json!({"method": "absolute", "relative": true, "reds": [0, 40, 0, 60]})));
+    assert!(relative_of(json!({"method": "relative", "relative": false, "reds": [0, 40, 0, 60]})));
+    // The overridden flag is still checked: a wrong-typed `relative` is an error, not
+    // silently dropped just because `method` would have won.
+    assert!(selective_from_params(&json!({"method": "absolute", "relative": "yes"}), None).is_err());
+    assert!(selective_from_params(&json!({"method": "sideways", "relative": true}), None).is_err());
+}
+
 #[test]
 fn photo_filter_layers_remember_only_the_last_preserve_luminosity_edit() {
     fn create(s: &mut Session, params: Value) -> ([f32; 3], f32, bool) {
@@ -1801,4 +1824,62 @@ fn black_white_auto_reads_the_whole_input() {
     s.execute("file.new", json!({"width": 40000, "height": 30000, "background": "transparent"})).unwrap();
     let id = s.execute("layer.newAdjustmentLayer.blackWhite", json!({})).unwrap()["layer"].as_u64().unwrap();
     assert!(s.execute("image.adjustments.blackWhite.auto", json!({"layer": id})).is_err());
+}
+
+/// #25486: Equalize on a canvas whose dense buffers would be past the budget (a legal
+/// 300000 px a side) is refused before anything is read, and the document is unchanged,
+/// instead of aborting the process on the allocation.
+#[test]
+fn equalize_on_a_huge_canvas_is_refused_before_anything_is_read() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 300000, "height": 300000, "background": "white"})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let e = s.execute("image.adjustments.equalize", json!({})).unwrap_err().to_string();
+    assert!(e.contains("Equalize"), "{e}");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "nothing recorded");
+    // An alpha channel as the target is made explicit over the whole canvas first: Equalize's
+    // budget is checked before that read, and the refusal names Equalize.
+    s.execute("channel.new", json!({})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let e = s.execute("image.adjustments.equalize", json!({"target": {"channel": 0}})).unwrap_err().to_string();
+    assert!(e.contains("Equalize") && e.contains("would need"), "{e}");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "nothing recorded");
+    // A small selection is charged only for its area, but the channel is still made explicit over
+    // the whole canvas first: that read alone is past the budget here, and is refused before it.
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 64, "height": 64})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let e = s.execute("image.adjustments.equalize", json!({"target": {"channel": 0}})).unwrap_err().to_string();
+    assert!(e.contains("Equalize") && e.contains("would need"), "{e}");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "nothing recorded");
+}
+
+/// #25486: making a targeted channel explicit writes it back into tiles of the channel's depth,
+/// which count beside the dense read: on a 40000 px square 32-bit canvas the read alone (6.4 GB)
+/// is within the budget, the read and the tiles are not, and Equalize on a small selection there
+/// is refused before it reads.
+#[test]
+fn equalize_on_a_channel_counts_the_tiles_it_writes() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40000, "height": 40000, "depth": 32, "background": "white"})).unwrap();
+    s.execute("channel.new", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 64, "height": 64})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let e = s.execute("image.adjustments.equalize", json!({"target": {"channel": 0}})).unwrap_err().to_string();
+    assert!(e.contains("Equalize") && e.contains("would need"), "{e}");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "nothing recorded");
+}
+
+/// #25486: the tiles a channel is written back into are charged at its own depth, so an 8-bit
+/// channel that fits the dense budget with its one-byte tiles is not refused, while the same
+/// canvas at 32 bits is.
+#[test]
+fn an_explicit_channel_is_charged_at_its_own_depth() {
+    use photocraft_color::{ColorMode, PixelFormat, SampleType};
+    let canvas = photocraft_geom::Rect::new(0, 0, 40000, 40000);
+    let gray = |sample| PixelFormat::new(ColorMode::Grayscale, sample, false);
+    assert!(super::super::extra_cmds::check_explicit_channel(canvas, &gray(SampleType::U8), "Equalize").is_ok(), "6.4 GB read + 1.6 GB of 8-bit tiles fit");
+    assert!(
+        super::super::extra_cmds::check_explicit_channel(canvas, &gray(SampleType::F32), "Equalize").is_err(),
+        "6.4 GB read + 6.4 GB of 32-bit tiles don't"
+    );
 }

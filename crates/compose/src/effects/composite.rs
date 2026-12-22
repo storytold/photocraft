@@ -354,35 +354,71 @@ pub(super) fn blends_inside(layer: &Layer) -> bool {
     })
 }
 
+/// `true` where an inside stroke's Overprint flag changes how the layer composites it (#15000).
+/// The issue measured a solid-colour stroke over an RGB pixel layer at full fill, on an opaque
+/// backdrop, in an RGB document with the layer blending in Normal; gradient and pattern paint, a
+/// layer that is not pixels, a Fill below 100 %, a layer in another blend mode, and a CMYK or Lab
+/// document are not measured and keep today's behaviour, where neither compositor reads the flag.
+/// A layer blending in another mode matters for the knockout: with Blend Interior Effects as Group
+/// its band would come back unmultiplied where today's path multiplies it (the GPU composites such
+/// layers on the CPU anyway - `advanced_active`). So is a layer with more than one stroke reaching
+/// inside it: the issue measured one stroke, and an upper stroke blending over a lower one's
+/// knocked-out band is a rule it did not measure (`stacked_inside_strokes_keep_today_s_pixels`). So
+/// is a stroke at 0 % opacity, which today paints nothing
+/// (`zero_opacity_inside_stroke_keeps_the_layer_s_own_pixels`). A Normal stroke without Overprint
+/// replaces the layer under its band already (#6735), so the default stroke stays on the path the
+/// GPU draws too. The GPU planner calls this as well, so the two agree on which rule applies.
+pub fn stroke_overprint_shown(layer: &Layer, st: &photocraft_doc::StrokeFx, doc_mode: photocraft_color::ColorMode) -> bool {
+    let inside_strokes = layer.effects.items.iter().filter(|e| e.enabled() && matches!(e, Effect::Stroke(s) if stroke_widths(s).0 > 0.0)).count();
+    doc_mode == photocraft_color::ColorMode::Rgb
+        && layer.blend == BlendMode::Normal
+        && (st.overprint || st.common.blend != BlendMode::Normal)
+        && matches!(st.paint, FxPaint::Color(_))
+        && st.common.opacity > 0.0
+        && inside_strokes == 1
+        && layer.fill_opacity >= 1.0
+        && matches!(&layer.content, photocraft_doc::LayerContent::Raster(_))
+        && layer.surface().is_some_and(|s| s.format().mode == photocraft_color::ColorMode::Rgb)
+}
+
+/// How far below 1 a pixel's alpha may sit and still count as the opaque layer pixel and opaque
+/// backdrop the issue measured (its document is opaque everywhere under the stroke's band).
+const OPAQUE_EPS: f32 = 1.0e-6;
+
 /// Composites `content` (the layer's own pixels over `big`, alpha already
 /// masked, clipped layers applied) plus its effects into `backdrop`. `quantum` is the document
 /// depth's [`crate::adjustment_quantum`], which a dithered Gradient Overlay is rounded to as in the
-/// committed render.
+/// committed render. `doc_mode` is the document's colour mode, which the Overprint rule reads;
+/// `canvas` is the frame of gradients not aligned with the layer.
+#[allow(clippy::too_many_arguments)]
 pub fn composite_with_effects(
     layer: &Layer,
     content: &Buffer,
     backdrop: &mut Buffer,
     maps: &FxMaps,
-    layer_bounds: Rect,
+    (layer_bounds, canvas): (Rect, Rect),
     patterns: &[Pattern],
     quantum: Option<f32>,
+    doc_mode: photocraft_color::ColorMode,
 ) {
     let prepared = PreparedPatterns::new(patterns, PREPARED_PATTERN_BYTES);
     // The same frames a document render uses ([`crate::effects_frames`]).
-    let frames = (layer_bounds, crate::gradient_overlay_frame_in(layer, layer_bounds));
-    composite_with_effects_prepared(layer, content, backdrop, maps, frames, &prepared, (None, quantum));
+    let frames = ((layer_bounds, crate::gradient_overlay_frame_in(layer, layer_bounds)), canvas);
+    composite_with_effects_prepared(layer, content, backdrop, maps, frames, &prepared, (None, quantum), doc_mode);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn composite_with_effects_prepared(
     layer: &Layer,
     content: &Buffer,
     backdrop: &mut Buffer,
     maps: &FxMaps,
-    frames: (Rect, Rect),
+    frames: ((Rect, Rect), Rect),
     patterns: &PreparedPatterns<'_>,
     (vstroke, quantum): (Option<VectorStroke<'_>>, Option<f32>),
+    doc_mode: photocraft_color::ColorMode,
 ) {
-    match composite_with_effects_prepared_with(layer, content, backdrop, (maps, vstroke, quantum, None), frames, patterns, &InfallibleBufferAlloc) {
+    match composite_with_effects_prepared_with(layer, content, backdrop, (maps, vstroke, quantum, None), frames, patterns, &InfallibleBufferAlloc, doc_mode) {
         Ok(()) => {}
         Err(never) => match never {},
     }
@@ -390,18 +426,20 @@ pub(crate) fn composite_with_effects_prepared(
 
 /// `frames` are the layer's effects frame and its Gradient Overlay box
 /// ([`crate::effects_frames`]).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
     layer: &Layer,
     content: &Buffer,
     backdrop: &mut Buffer,
     prepared: (&FxMaps, Option<VectorStroke<'_>>, Option<f32>, Option<Rect>),
-    frames: (Rect, Rect),
+    frames: ((Rect, Rect), Rect),
     patterns: &PreparedPatterns<'_>,
     alloc: &A,
+    doc_mode: photocraft_color::ColorMode,
 ) -> Result<(), A::Error> {
     let (maps, vstroke, quantum, canvas) = prepared;
     let fx = alloc.effects(layer.id).unwrap_or(&layer.effects);
-    let mut pass = EffectPass::new((layer, fx), maps, content.rect, frames, patterns, vstroke.as_ref(), quantum);
+    let mut pass = EffectPass::new((layer, fx), maps, content.rect, frames, patterns, vstroke.as_ref(), quantum, doc_mode);
     pass.canvas = canvas;
     let big = pass.big;
     let shape = pass.effect_shape(content);
@@ -446,7 +484,7 @@ pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
         pass.paint_interior(&mut lay, &shape);
         pass.paint_vector_stroke(&mut lay, &shape, premerge.then_some((&work, gamma)));
     }
-    pass.paint_inside_strokes_with(&mut lay, &shape, &strokes, &fields, premerge.then_some(&work), alloc)?;
+    pass.paint_inside_strokes_with(&mut lay, (&mut work, content), &shape, &strokes, &fields, premerge, alloc)?;
     pass.paint_bevel(&mut lay, BevelPaint::Inner, Some(&shape));
     // The shape's own alpha. A premerged layer already holds the backdrop, so its final merge
     // mixes `work` towards `lay` by the shape's coverage instead of compositing over `work` again
@@ -544,6 +582,8 @@ struct EffectPass<'a> {
     maps: &'a FxMaps,
     patterns: &'a PreparedPatterns<'a>,
     vstroke: Option<&'a VectorStroke<'a>>,
+    /// The document's colour mode (read by the stroke Overprint rule, #15000).
+    doc_mode: photocraft_color::ColorMode,
     /// The region effects are painted over: the content's rect.
     big: Rect,
     w: usize,
@@ -554,6 +594,8 @@ struct EffectPass<'a> {
     /// The box a Gradient Overlay aligned with the layer spans: the pixels at least half opaque
     /// of an 8- or 16-bit pixel layer, else `sb` ([`crate::gradient_overlay_frame_in`]).
     gb: Rect,
+    /// The frame of a gradient with "Align with layer" off: the canvas, at the render's scale.
+    gradient_canvas: Rect,
     /// Linked patterns tile from the effects reference point (else the layer's top-left).
     anchor: (f64, f64),
     /// The enabled effects. Multiple instances: the first listed is on top, so paint in reverse.
@@ -567,25 +609,29 @@ struct EffectPass<'a> {
 }
 
 impl<'a> EffectPass<'a> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         (layer, effects): (&'a Layer, &'a photocraft_doc::Effects),
         maps: &'a FxMaps,
         big: Rect,
-        (sb, gb): (Rect, Rect),
+        ((sb, gb), canvas): ((Rect, Rect), Rect),
         patterns: &'a PreparedPatterns<'a>,
         vstroke: Option<&'a VectorStroke<'a>>,
         quantum: Option<f32>,
+        doc_mode: photocraft_color::ColorMode,
     ) -> Self {
         Self {
             layer,
             maps,
             patterns,
             vstroke,
+            doc_mode,
             big,
             w: big.width() as usize,
             h: big.height() as usize,
             sb,
             gb,
+            gradient_canvas: canvas,
             anchor: effects.reference.unwrap_or((f64::from(sb.x0), f64::from(sb.y0))),
             items: effects.items.iter().filter(|e| e.enabled()).collect(),
             quantum,
@@ -705,7 +751,7 @@ impl<'a> EffectPass<'a> {
         }
         for (_, e) in self.rev() {
             if let Effect::GradientOverlay { common, gradient, dither, .. } = e {
-                let frame = crate::gradient_overlay_box(gradient, (sb, self.gb));
+                let frame = crate::gradient_overlay_box(gradient, self.gb, self.gradient_canvas);
                 paint_gradient_overlay(lay, &full, gradient, dither.then_some(self.quantum), frame, common.blend, common.opacity)
             }
         }
@@ -789,9 +835,14 @@ impl<'a> EffectPass<'a> {
         }
     }
 
-    /// A gradient stroke aligned with the layer spans the stroke's own extent; one with Align with
-    /// Layer off spans the layer's effects frame ([`FxMaps::stroke_frame`]).
+    /// A gradient stroke aligned with the layer spans the stroke's own extent; one that isn't
+    /// spans the canvas, as a Gradient Overlay does.
     fn stroke_frame(&self, st: &photocraft_doc::StrokeFx) -> Rect {
+        if let FxPaint::Gradient(g) = &st.paint
+            && !g.align
+        {
+            return self.gradient_canvas;
+        }
         self.maps.stroke_frame(st).unwrap_or(self.sb)
     }
 
@@ -811,15 +862,31 @@ impl<'a> EffectPass<'a> {
 
     /// Strokes. Inside parts are painted over the layer (bottom instance first); outside parts
     /// are slid beneath it, so the first listed (top) instance is processed first.
+    ///
+    /// Overprint off (Photoshop's default, #15000): where the band lies on the layer's own pixels
+    /// it **replaces** them, and the stroke's own blend mode and opacity work on what lies under
+    /// the layer (`work`). Measured on the issue's document: Inside 10 at 50 % opacity gives
+    /// 64.64.192 in the band and Inside 10 Multiply gives 0.0.128, half blue / blue multiplied
+    /// with the grey Background, not with the layer's own orange, which would give 127.64.128 and
+    /// 0.0.0. Overprint on paints those latter two: the stroke blends over the layer's own pixels.
+    /// [`stroke_overprint_shown`] and [`OPAQUE_EPS`] hold the configurations the issue measured;
+    /// every other pixel of the band keeps today's behaviour ([`EffectPass::paint_band_today`]).
+    ///
+    /// `under` is the backdrop under the layer (`work`) and the layer's own `content`;
+    /// `premerge` is [`crate::premerges_layer`]: where it holds, `work` already lies in `lay` and
+    /// a replacement reveals the backdrop the premerged layer carries.
+    #[allow(clippy::too_many_arguments)]
     fn paint_inside_strokes_with<A: BufferAlloc>(
         &self,
         lay: &mut Buffer,
+        under: (&mut Buffer, &Buffer),
         shape: &Map,
         strokes: &[&photocraft_doc::StrokeFx],
         fields: &StrokeFields,
-        premerged: Option<&Buffer>,
+        premerge: bool,
         alloc: &A,
     ) -> Result<(), A::Error> {
+        let (work, content) = under;
         // A fill layer (or a group holding one) renders on past the canvas, where its effect shape
         // (the maps' shape, which the distance field is built from) has ended (#16209): its inside
         // strokes stay within that shape, so the fill past the canvas keeps its colour.
@@ -838,6 +905,63 @@ impl<'a> EffectPass<'a> {
             if in_w <= 0.0 {
                 continue;
             }
+            // The measured Overprint configurations (#15000) take the flag's rule; every other
+            // stroke keeps today's path below, unchanged.
+            if stroke_overprint_shown(self.layer, st, self.doc_mode) {
+                let limit = in_w + 0.5;
+                let mut m = Map::new(self.w, self.h, 0.0);
+                for ((cov, &a), &distance) in m.v.iter_mut().zip(&shape.v).zip(&fields.din) {
+                    *cov = inside_stroke_coverage(a, distance, limit);
+                }
+                // Split the band: the issue measured whole pixels of it, where the layer's own pixels
+                // fully cover the pixel and the backdrop beneath it is opaque. Only those take the
+                // Overprint rule. A partly covered edge of the band keeps today's path: a stroke that
+                // covers 75 % of a pixel replaces 75 % of the layer there, which blending 75 % of the
+                // stroke into the backdrop and compositing the rest of the layer over it is not
+                // (`inside_stroke_respects_partial_edge_coverage`).
+                // (`lay` is no use for the opacity test: a layer merged into its backdrop before its
+                // interior effects paints opaque there even with half-transparent pixels.) `shape` is
+                // not enough either: with Transparency Shapes Layer off it is the whole layer, so the
+                // content's own alpha decides
+                // (`half_transparent_pixels_without_transparency_shapes_layer_ignore_overprint`).
+                // `m`, `shown`, `rest` and `content` are all `self.w` x `self.h`, so one `i` indexes them.
+                let (w, h) = (self.w, self.h);
+                let (mut shown, mut rest) = (Map { w, h, v: alloc.scalar_filled(self.big, 0.0)? }, Map { w, h, v: alloc.scalar_filled(self.big, 0.0)? });
+                for (i, cov) in m.v.iter().enumerate() {
+                    let whole = *cov >= 1.0 - OPAQUE_EPS
+                        && shape.v.get(i).is_some_and(|a| *a >= 1.0 - OPAQUE_EPS)
+                        && content.px.get(i).is_some_and(|p| p[3] >= 1.0 - OPAQUE_EPS)
+                        && work.px.get(i).is_some_and(|p| p[3] >= 1.0 - OPAQUE_EPS);
+                    if whole {
+                        shown.v[i] = *cov;
+                    } else {
+                        rest.v[i] = *cov;
+                    }
+                }
+                if !shown.v.iter().any(|c| *c > 0.0) {
+                    self.paint_band_today(lay, &rest, st, premerge, work, alloc)?;
+                    continue;
+                }
+                let (frame, blend, stroke_opacity) = (self.stroke_frame(st), st.common.blend, st.common.opacity);
+                if st.overprint {
+                    // Overprint on: the stroke over the layer's own pixels (127.64.128 at 50 % opacity
+                    // over orange, 0.0.0 in Multiply).
+                    paint_fx(lay, &shown, &st.paint, frame, self.anchor, self.big, blend, stroke_opacity, self.patterns);
+                } else {
+                    // Overprint off: the stroke blended with what lies under the layer (0.0.128 in
+                    // Multiply) replaces the layer's own pixels. `lay` carries the result: a knocked-out
+                    // band would leave an inner bevel nothing to blend with, and would
+                    // come back empty from a premerged layer's final merge (#23867).
+                    paint_fx(work, &shown, &st.paint, frame, self.anchor, self.big, blend, stroke_opacity, self.patterns);
+                    for ((lp, wp), cov) in lay.px.iter_mut().zip(&work.px).zip(&shown.v) {
+                        if *cov > 0.0 {
+                            *lp = *wp;
+                        }
+                    }
+                }
+                self.paint_band_today(lay, &rest, st, premerge, work, alloc)?;
+                continue;
+            }
             let limit = in_w + 0.5;
             let opacity = st.common.opacity;
             if let (BlendMode::Normal, FxPaint::Color(color)) = (st.common.blend, &st.paint) {
@@ -850,7 +974,7 @@ impl<'a> EffectPass<'a> {
                         continue;
                     }
                     let paint = psblend::composite(BlendMode::Normal, [0.0; 4], [r, g, b, alpha], 1.0);
-                    let bg = premerged.and_then(|w| w.px.get(i).copied());
+                    let bg = if premerge { work.px.get(i).copied() } else { None };
                     replace_under_stroke(pixel, bg, paint, coverage);
                 }
                 continue;
@@ -868,12 +992,49 @@ impl<'a> EffectPass<'a> {
                 let mut stroke_px = alloc.filled(self.big, [0.0; 4])?;
                 paint_stroke(&mut stroke_px, BlendMode::Normal);
                 for (i, ((pixel, &paint), &coverage)) in lay.px.iter_mut().zip(&stroke_px.px).zip(&m.v).enumerate() {
-                    let bg = premerged.and_then(|w| w.px.get(i).copied());
+                    let bg = if premerge { work.px.get(i).copied() } else { None };
                     replace_under_stroke(pixel, bg, paint, coverage);
                 }
             } else {
                 paint_stroke(lay, st.common.blend);
             }
+        }
+        Ok(())
+    }
+
+    /// The part of an Overprint-ruled band that is not a whole opaque pixel, painted by today's
+    /// rule: a Normal stroke replaces the layer under it, every other mode blends over the layer's
+    /// own pixels. The Overprint rule only takes solid-colour strokes, so no burst gradient is
+    /// possible here. `premerge` and `work` give the backdrop a premerged layer's replacement
+    /// reveals, as [`EffectPass::paint_inside_strokes_with`] does.
+    fn paint_band_today<A: BufferAlloc>(
+        &self,
+        lay: &mut Buffer,
+        m: &Map,
+        st: &photocraft_doc::StrokeFx,
+        premerge: bool,
+        work: &Buffer,
+        alloc: &A,
+    ) -> Result<(), A::Error> {
+        if !m.v.iter().any(|c| *c > 0.0) {
+            return Ok(());
+        }
+        if st.common.blend == BlendMode::Normal {
+            // A Normal stroke replaces the layer under it instead of blending with it
+            // (Photoshop): at 50 % opacity an opaque pixel under the stroke turns into the
+            // stroke colour at 50 % alpha, not a 50/50 mix. Where the layer was premerged into
+            // the backdrop, replacing it reveals that backdrop beneath the translucent stroke.
+            let mut stroke_px = alloc.filled(self.big, [0.0; 4])?;
+            self.paint_stroke_fill(&mut stroke_px, m, st, BlendMode::Normal, st.common.opacity);
+            for (i, ((p, s), cov)) in lay.px.iter_mut().zip(&stroke_px.px).zip(&m.v).enumerate() {
+                if s[3] <= 0.0 {
+                    continue;
+                }
+                let bg = if premerge { work.px.get(i).copied() } else { None };
+                replace_under_stroke(p, bg, *s, *cov);
+            }
+        } else {
+            self.paint_stroke_fill(lay, m, st, st.common.blend, st.common.opacity);
         }
         Ok(())
     }
@@ -1328,7 +1489,7 @@ mod outside_stroke_allocation_tests {
         let patterns = PreparedPatterns::new(&[], PREPARED_PATTERN_BYTES);
         let texture = TextureCtx { rect, patterns: &[], anchor: (0.0, 0.0) };
         let maps = build_maps(&layer, shape.v.clone(), rect, &GlobalLight::default(), &texture);
-        let pass = EffectPass::new((&layer, &layer.effects), &maps, rect, (rect, rect), &patterns, None, None);
+        let pass = EffectPass::new((&layer, &layer.effects), &maps, rect, ((rect, rect), rect), &patterns, None, None, photocraft_color::ColorMode::Rgb);
         let strokes: Vec<_> = layer.effects.items.iter().filter_map(|effect| if let Effect::Stroke(stroke) = effect { Some(stroke) } else { None }).collect();
         assert!(strokes.iter().any(|stroke| stroke_widths(stroke).1 > 0.0));
         let fields = pass.stroke_fields(true);
@@ -1370,7 +1531,7 @@ mod outside_stroke_allocation_tests {
         let patterns = PreparedPatterns::new(&[], PREPARED_PATTERN_BYTES);
         let texture = TextureCtx { rect, patterns: &[], anchor: (0.0, 0.0) };
         let maps = build_maps(&layer, shape.v.clone(), rect, &GlobalLight::default(), &texture);
-        let pass = EffectPass::new((&layer, &layer.effects), &maps, rect, (rect, rect), &patterns, None, None);
+        let pass = EffectPass::new((&layer, &layer.effects), &maps, rect, ((rect, rect), rect), &patterns, None, None, photocraft_color::ColorMode::Rgb);
         let strokes: Vec<_> = layer.effects.items.iter().filter_map(|effect| if let Effect::Stroke(stroke) = effect { Some(stroke) } else { None }).collect();
         assert!(strokes.iter().any(|stroke| stroke_widths(stroke).1 > 0.0));
         let fields = pass.stroke_fields(true);

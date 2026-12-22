@@ -209,38 +209,41 @@ fn changed_gradient_mappings_cover_all_styles_offsets_align_and_reference() {
         ("diamond", 40.0, 70.0, false),
         ("linear", 25.0, 73.0, true),
     ] {
-        let (mut s, id) = mapping_session(style, angle, scale);
-        s.edit("stored gradient geometry", |doc, _| {
-            let layer = doc.layer_mut(id).unwrap();
-            layer.effects.reference = Some((7.0, 11.0));
-            for effect in &mut layer.effects.items {
-                if let photocraft_doc::Effect::GradientOverlay { gradient, .. } = effect {
-                    gradient.align = false;
-                    gradient.offset = (0.125, -0.25);
-                    gradient.reverse = true;
+        // Aligned gradients follow the growing layer; unaligned ones stay on the canvas.
+        for align in [true, false] {
+            let (mut s, id) = mapping_session(style, angle, scale);
+            s.edit("stored gradient geometry", |doc, _| {
+                let layer = doc.layer_mut(id).unwrap();
+                layer.effects.reference = Some((7.0, 11.0));
+                for effect in &mut layer.effects.items {
+                    if let photocraft_doc::Effect::GradientOverlay { gradient, .. } = effect {
+                        gradient.align = align;
+                        gradient.offset = (0.125, -0.25);
+                        gradient.reverse = true;
+                    }
                 }
-            }
-            if stroke {
-                let overlay = layer.effects.items.remove(0);
-                let photocraft_doc::Effect::GradientOverlay { common, gradient, .. } = overlay else { panic!("fixture overlay") };
-                layer.effects.items.push(photocraft_doc::Effect::Stroke(photocraft_doc::StrokeFx {
-                    common,
-                    size: 4.0,
-                    position: photocraft_doc::StrokePosition::Inside,
-                    paint: photocraft_doc::FxPaint::Gradient(gradient),
-                    overprint: false,
-                    fill: Default::default(),
-                }));
-            }
-            Ok(())
-        })
-        .unwrap();
-        let mut live = LiveStroke::begin(&s, &live_params(744.0, 32.0)).unwrap();
-        let mut shown = render(&live.doc, live.doc.bounds());
-        let damage = live.push(&[StrokePoint::new(896.0, 32.0, 1.0)]).unwrap();
-        assert!(damage.contains_rect(&Rect::new(256, 24, 272, 40)), "{style}: align/reference do not fix this frame");
-        apply_damage(&mut shown, &live.doc, damage.inflate(2));
-        same(&shown, &render(&live.doc, live.doc.bounds()));
+                if stroke {
+                    let overlay = layer.effects.items.remove(0);
+                    let photocraft_doc::Effect::GradientOverlay { common, gradient, .. } = overlay else { panic!("fixture overlay") };
+                    layer.effects.items.push(photocraft_doc::Effect::Stroke(photocraft_doc::StrokeFx {
+                        common,
+                        size: 4.0,
+                        position: photocraft_doc::StrokePosition::Inside,
+                        paint: photocraft_doc::FxPaint::Gradient(gradient),
+                        overprint: false,
+                        fill: Default::default(),
+                    }));
+                }
+                Ok(())
+            })
+            .unwrap();
+            let mut live = LiveStroke::begin(&s, &live_params(744.0, 32.0)).unwrap();
+            let mut shown = render(&live.doc, live.doc.bounds());
+            let damage = live.push(&[StrokePoint::new(896.0, 32.0, 1.0)]).unwrap();
+            assert_eq!(damage.contains_rect(&Rect::new(256, 24, 272, 40)), align, "{style}: only an aligned gradient moves");
+            apply_damage(&mut shown, &live.doc, damage.inflate(2));
+            same(&shown, &render(&live.doc, live.doc.bounds()));
+        }
     }
 }
 
@@ -610,4 +613,40 @@ fn painting_faint_pixels_opaque_relays_an_aligned_overlay_out_live() {
     assert!(after.1.x1 > before.1.x1, "the half-opaque box grew: {:?} -> {:?}", before.1, after.1);
     apply_damage(&mut shown, &live.doc, damage.inflate(2));
     same(&shown, &render(&live.doc, live.doc.bounds()));
+}
+
+/// An Inside Shape Burst stroke wider than the effect margin's cap colours pixels by their edge
+/// distance across its whole size, so a moved edge must repaint that far in.
+#[test]
+fn a_wide_inside_shape_burst_stroke_repaints_its_full_size() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width":1200,"height":1200,"mode":"rgb","depth":32,"background":"white"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.tools.brush = Default::default();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("wide inside Shape Burst", |doc, _| {
+        let layer = doc.layer_mut(id).unwrap();
+        layer.surface_mut().unwrap().fill_rect(Rect::new(50, 50, 1150, 1150), &[0.5, 0.5, 0.5, 1.0]);
+        layer.effects.items.push(photocraft_doc::Effect::Stroke(photocraft_doc::StrokeFx {
+            common: photocraft_doc::FxCommon::new(photocraft_doc::BlendMode::Normal, 1.0),
+            size: 600.0,
+            position: photocraft_doc::StrokePosition::Inside,
+            paint: photocraft_doc::FxPaint::Gradient(photocraft_doc::Gradient {
+                style: photocraft_doc::GradientStyle::ShapeBurst,
+                align: false,
+                ..Default::default()
+            }),
+            overprint: false,
+            fill: Default::default(),
+        }));
+        Ok(())
+    })
+    .unwrap();
+    let mut live = LiveStroke::begin(&s, &live_params(44.0, 560.0)).unwrap();
+    let mut shown = render(&live.doc, live.doc.bounds());
+    let damage = live.push(&[StrokePoint::new(44.0, 640.0, 1.0)]).unwrap();
+    let cold = render(&live.doc, live.doc.bounds());
+    assert_ne!(shown.get(580, 600), cold.get(580, 600), "the moved edge recolours a pixel past the capped margin");
+    apply_damage(&mut shown, &live.doc, damage.inflate(2));
+    same(&shown, &cold);
 }

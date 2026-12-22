@@ -596,3 +596,20 @@ fn match_font_lists_every_instance_whose_name_derives_no_postscript_name() {
     let styles: Vec<&str> = rows.iter().map(|c| c.style.as_str()).collect();
     assert!(styles.contains(&"細字") && styles.contains(&"極太"), "every instance is listed: {styles:?}");
 }
+
+/// Two families can hold a face of one PostScript name: an embedded subset registered under its own name beside the
+/// installed family. The family the name picks must not depend on which names were looked up before it.
+#[test]
+fn a_shared_postscript_name_resolves_alike_whatever_was_looked_up_before() {
+    let name = "JetBrainsMono-Regular";
+    let mut db = FontDb::new();
+    db.register_font_data(JETBRAINS_MONO_REGULAR.clone());
+    db.register_font_data_as(JETBRAINS_MONO_REGULAR.clone(), "Zzz Embedded Mono");
+    let first = db.resolve_postscript(name);
+    assert_eq!((first.family.as_str(), first.exact), ("JetBrains Mono", true));
+    let mut other = FontDb::new();
+    other.register_font_data(JETBRAINS_MONO_REGULAR.clone());
+    other.register_font_data_as(JETBRAINS_MONO_REGULAR.clone(), "Zzz Embedded Mono");
+    assert!(!other.resolve_postscript("NoSuchFace-Regular").exact, "a lookup that passes every face");
+    assert_eq!(other.resolve_postscript(name), first);
+}

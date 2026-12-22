@@ -4,6 +4,7 @@ use super::kit::MapDraw;
 use super::paging::field_reaches;
 use super::textures::{FxEntry, FxKey, ProgState, Stats, Tex};
 use super::{Compositor, Document, FieldKind, HashMap, LayerContent, Rect, Unsupported, fx, plan};
+use std::hash::{Hash, Hasher};
 
 impl Compositor {
     /// Build or update the effect maps of one layer over `region`: its whole effect region, or
@@ -23,7 +24,14 @@ impl Compositor {
         let layer = &*f.layer;
         let canvas = doc.bounds();
         let is_group = matches!(layer.content, LayerContent::Group(_));
-        let shape_key = if is_group { fx::group_key(layer, &doc.global_light, &mut |_| {}) } else { fx::shape_key(layer, canvas) };
+        let shape_key = if is_group {
+            // A child's gradient can span the canvas (Align with Layer off), so its alpha follows it.
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (fx::group_key(layer, &doc.global_light, &mut |_| {}), canvas.x0, canvas.y0, canvas.x1, canvas.y1).hash(&mut h);
+            h.finish()
+        } else {
+            fx::shape_key(layer, canvas)
+        };
         let (content_src, mask_src) = if is_group { (None, None) } else { fx::shape_sources(layer) };
         let lineage = if is_group { None } else { fx::lineage(layer) };
         let frame = self.frame;

@@ -174,6 +174,66 @@ fn incompatible_model_memory_and_old_command_wide_memory_do_not_override_the_ope
 }
 
 #[test]
+fn indexed_assign_profile_neither_loads_nor_overwrites_legacy_command_memory() {
+    use craft::ui::runtime::memory::saved_value;
+
+    for confirm in [false, true] {
+        let mut app = app();
+        new_document(&mut app, "rgb");
+        app.run("image.mode.indexedColor", json!({})).unwrap();
+        assert!(super::assign_profile_memory_key(&app).is_none());
+        let id = open(&mut app);
+        let baseline = profile(&app, id);
+        close(&mut app, id, false);
+
+        let legacy_choice = if baseline == "none" { "working" } else { "none" };
+        let key = SaveKey::named(crate::dialogs::params::memory_scope(COMMAND));
+        let mut legacy = DialogFields::new();
+        legacy.set("profile", legacy_choice);
+        legacy.set("legacyMarker", "keep");
+        set_saved_value(app.ctx(), &key, Some(legacy.clone()));
+
+        let id = open(&mut app);
+        assert_eq!(profile(&app, id), baseline, "Indexed uses its opening default instead of a compatible legacy value");
+        set(&mut app, id, "profile", json!(legacy_choice));
+        close(&mut app, id, confirm);
+        let after = saved_value::<Option<DialogFields>>(app.ctx(), &key);
+        assert_eq!(
+            serde_json::to_value(after).unwrap(),
+            serde_json::to_value(Some(legacy)).unwrap(),
+            "confirm={confirm}: Indexed never saves the generic command row"
+        );
+    }
+}
+
+#[test]
+fn duotone_keeps_its_previous_generic_ok_choice_but_not_cancelled_pick() {
+    let mut app = app();
+    let new_duotone = |app: &mut PhotocraftApp| {
+        new_document(app, "grayscale");
+        app.run("image.mode.duotone", json!({"type": "duotone", "inks": [{"name": "Black"}, {"name": "Orange", "color": "#ff8000"}]})).unwrap();
+        app.sync_views();
+        assert_eq!(app.session.active().unwrap().doc.mode, photocraft_doc::ColorMode::Duotone);
+    };
+    new_duotone(&mut app);
+    let id = open(&mut app);
+    let baseline = profile(&app, id);
+    let chosen = if baseline == "none" { "gray-gamma-2.2" } else { "none" };
+    set(&mut app, id, "profile", json!(chosen));
+    close(&mut app, id, true);
+
+    // A separate document cannot have obtained the chosen profile from the first document.
+    new_duotone(&mut app);
+    let id = open(&mut app);
+    assert_eq!(profile(&app, id), chosen, "Duotone retains the legacy command-wide value after OK");
+    set(&mut app, id, "profile", json!(baseline));
+    close(&mut app, id, false);
+    let id = open(&mut app);
+    assert_eq!(profile(&app, id), chosen, "a Duotone Cancel keeps only the last successful generic choice");
+    close(&mut app, id, false);
+}
+
+#[test]
 fn remembering_a_cancelled_action_dialog_still_stops_the_action() {
     let mut app = app();
     new_document(&mut app, "rgb");
