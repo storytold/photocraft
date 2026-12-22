@@ -431,6 +431,10 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         return;
     }
     let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id) else { return };
+    if let Some(remembered) = dialog.take_remembered() {
+        remember(app, ctx, source, &remembered);
+    }
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id) else { return };
     let events = dialog.take_table_events();
     if app.ui.web_table.apply(id, events.into_iter().map(|event| (event.edit, event.colors))) {
         let marks = app.ui.web_table.marks();
@@ -536,6 +540,18 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, source: DocId, result: S
         Ok(_) => result.remember(ctx),
         Err(error) => report(app, error),
     }
+}
+
+/// Remember (Done while Alt is held): the settings become the ones the next opening seeds from, the preferences'
+/// copy an export writes (`web_cmds::remember_web_settings`). The dialog stays open; no file is written and no
+/// history step is added.
+fn remember(app: &mut PhotocraftApp, ctx: &egui::Context, source: DocId, result: &SaveForWebResult) {
+    let has_slices = app.session.documents().iter().find(|st| st.doc.id == source).is_some_and(|st| !st.doc.slices.is_empty());
+    let settings = params_of(&result.options, has_slices);
+    app.session.prefs.edit(|p| {
+        p.dialogs.insert(WEB_COMMAND.into(), settings);
+    });
+    result.remember(ctx);
 }
 
 /// Whether the export policy lets `p` through. Checked while the control/input policy is still installed,
