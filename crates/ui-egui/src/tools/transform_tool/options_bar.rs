@@ -103,6 +103,8 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         bar.show(ui)
     };
+    // The bar reports its Cancel button and its Escape alike.
+    let escape = ui.input(|i| i.key_down(egui::Key::Escape) || i.key_pressed(egui::Key::Escape));
     // The framework returns the checkbox through a session edit as well as its settings.
     settings.show_reference_point = app.ui.tool_options.transform.show_reference_point;
     if settings != app.ui.tool_options.transform {
@@ -136,6 +138,8 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     if out.apply && !app.properties_transform_holds_enter {
         commit(app);
+    } else if out.discard && escape {
+        super::escape(app);
     } else if out.discard {
         cancel(app);
     }
