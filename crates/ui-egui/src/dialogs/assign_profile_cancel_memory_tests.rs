@@ -207,6 +207,33 @@ fn indexed_assign_profile_neither_loads_nor_overwrites_legacy_command_memory() {
 }
 
 #[test]
+fn duotone_keeps_its_previous_generic_ok_choice_but_not_cancelled_pick() {
+    let mut app = app();
+    let new_duotone = |app: &mut PhotocraftApp| {
+        new_document(app, "grayscale");
+        app.run("image.mode.duotone", json!({"type": "duotone", "inks": [{"name": "Black"}, {"name": "Orange", "color": "#ff8000"}]})).unwrap();
+        app.sync_views();
+        assert_eq!(app.session.active().unwrap().doc.mode, photocraft_doc::ColorMode::Duotone);
+    };
+    new_duotone(&mut app);
+    let id = open(&mut app);
+    let baseline = profile(&app, id);
+    let chosen = if baseline == "none" { "gray-gamma-2.2" } else { "none" };
+    set(&mut app, id, "profile", json!(chosen));
+    close(&mut app, id, true);
+
+    // A separate document cannot have obtained the chosen profile from the first document.
+    new_duotone(&mut app);
+    let id = open(&mut app);
+    assert_eq!(profile(&app, id), chosen, "Duotone retains the legacy command-wide value after OK");
+    set(&mut app, id, "profile", json!(baseline));
+    close(&mut app, id, false);
+    let id = open(&mut app);
+    assert_eq!(profile(&app, id), chosen, "a Duotone Cancel keeps only the last successful generic choice");
+    close(&mut app, id, false);
+}
+
+#[test]
 fn remembering_a_cancelled_action_dialog_still_stops_the_action() {
     let mut app = app();
     new_document(&mut app, "rgb");
