@@ -45,6 +45,18 @@ pub fn import(_name: &str, _bytes: &[u8], _opts: &ImportOptions, _ctl: &Interrup
     Err(IoError::Unsupported("PDF import needs the desktop build".into()))
 }
 
+/// How many pages the PDF `bytes` has, without rendering any; `None` when it can't be read.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn page_count(bytes: &[u8]) -> Option<usize> {
+    craft_pdf::open_slice_with_options(bytes, None, &craft_pdf::OpenOptions::default()).ok().map(|pdf| pdf.pages().len())
+}
+
+/// The web build reads no PDF.
+#[cfg(target_arch = "wasm32")]
+pub fn page_count(_bytes: &[u8]) -> Option<usize> {
+    None
+}
+
 /// Renders the selected PDF pages and opens each as one artboard.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -> Result<ImportResult, IoError> {
@@ -201,6 +213,8 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
             color_replacement: None,
             // craft-pdf's own default: up to 2^31 coverage values per page.
             max_coverage: None,
+            // The page's own anti-aliased edges, as before the option existed.
+            hard_edges: false,
         };
         let rendered = render_page(page, &cache, &options, ctl).map_err(|error| render_error(page_number, dpi, error))?;
         if rendered.diagnostics.image_decode_failed {
@@ -372,6 +386,7 @@ fn render_error(page: usize, dpi: f64, error: raster::Error) -> IoError {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    use std::fmt::Write as _;
     use std::sync::atomic::AtomicUsize;
 
     use lopdf::{Document as PdfDocument, Object, Stream, dictionary};
@@ -396,12 +411,25 @@ mod tests {
     fn dense_operator_pdf(operators: usize) -> Result<Vec<u8>, lopdf::Error> {
         let mut pdf = PdfDocument::with_version("1.5");
         let pages_id = pdf.new_object_id();
+        // Both coordinates repeat at the end of the grid. Reuse its exact PDF commands
+        // so the cancellation case still renders the same number and order of strokes.
+        const COLUMNS: usize = 200;
+        const ROWS: usize = 100;
+        const STROKES_PER_GRID: usize = COLUMNS * ROWS;
+        let distinct_strokes = operators.min(STROKES_PER_GRID);
+        let mut grid = String::with_capacity(distinct_strokes * 24);
+        for i in 0..distinct_strokes {
+            let x = (i % COLUMNS) as f32 * 0.5;
+            let y = (i / COLUMNS) as f32 * 0.5;
+            writeln!(grid, "{x:.1} {y:.1} m {:.1} {y:.1} l S", x + 0.4).map_err(std::io::Error::other)?;
+        }
         let mut content = String::with_capacity(operators.saturating_mul(24));
         content.push_str("0 0 1 RG 0.5 w\n");
-        for i in 0..operators {
-            let x = (i % 200) as f32 * 0.5;
-            let y = ((i / 200) % 100) as f32 * 0.5;
-            content.push_str(&format!("{x:.1} {y:.1} m {:.1} {y:.1} l S\n", x + 0.4));
+        for _ in 0..operators / STROKES_PER_GRID {
+            content.push_str(&grid);
+        }
+        for stroke in grid.split_inclusive('\n').take(operators % STROKES_PER_GRID) {
+            content.push_str(stroke);
         }
         let content_id = pdf.add_object(Stream::new(dictionary! {}, content.into_bytes()));
         let page_id = pdf.add_object(dictionary! {
@@ -441,6 +469,7 @@ mod tests {
             background: [255, 255, 255, 255],
             color_replacement: None,
             max_coverage: None,
+            hard_edges: false,
         };
         let polls = AtomicUsize::new(0);
         // `render_page` checks once before spawning; the watcher then polls every 5 ms. Ten

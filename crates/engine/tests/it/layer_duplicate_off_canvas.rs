@@ -87,6 +87,138 @@ fn a_shape_wholly_outside_the_source_canvas_is_centred_too() {
     assert_eq!(info["live"]["rect"], json!([80.0, 40.0, 40.0, 20.0]), "{info}");
 }
 
+/// Review of #25214: a shape painted only with a pattern, wholly outside the source canvas, is centred by its pattern
+/// and lands showing it, in a destination that does not hold the pattern yet.
+#[test]
+fn a_pattern_shape_wholly_outside_the_source_canvas_lands_painted() {
+    let (mut s, _) = docs(&[]);
+    let shape = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [500, 400, 40, 20], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("pattern fill", |doc, _| {
+        let mut tile = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+        tile.fill_rect(Rect::new(0, 0, 4, 4), &[0.0, 0.0, 0.0, 1.0]);
+        let mut pattern = photocraft_doc::Pattern::new("blocks", tile, 4, 4);
+        pattern.id = "blocks".into();
+        doc.patterns.push(pattern);
+        if let Some(photocraft_doc::LayerContent::Shape(sh)) = doc.layer_mut(shape).map(|l| &mut l.content) {
+            sh.fill = Some(photocraft_doc::Fill::Pattern { name: "blocks".into(), id: "blocks".into(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) });
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(!s.documents()[1].doc.patterns.iter().any(|p| p.id == "blocks"), "the destination lacks the pattern");
+    let r = copy(&mut s, &[shape], true);
+    let id = r["layers"][0].as_u64().unwrap();
+    let info = s.execute("shape.info", json!({"layer": id})).unwrap();
+    assert_eq!(info["live"]["rect"], json!([80.0, 40.0, 40.0, 20.0]), "centred by its pattern paint: {info}");
+    let landed = s.documents()[1].doc.layer(LayerId(id)).and_then(photocraft_engine::layer_multi_cmds::layer_bounds);
+    assert_eq!(landed, Some(Rect::new(80, 40, 120, 60)), "the copy shows its pattern on the destination's canvas");
+}
+
+/// Review of #25214: when the destination holds a different pattern under the same id, a copy the placement moves
+/// renders with the destination's, which it keeps once it lands, not the source's.
+#[test]
+fn a_moved_pattern_shape_renders_with_the_destinations_pattern_of_its_id() {
+    let (mut s, _) = docs(&[]);
+    let pattern = |rgba: [f32; 4]| {
+        let mut tile = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+        tile.fill_rect(Rect::new(0, 0, 4, 4), &rgba);
+        let mut pattern = photocraft_doc::Pattern::new("blocks", tile, 4, 4);
+        pattern.id = "blocks".into();
+        pattern
+    };
+    let shape = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [500, 400, 40, 20], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("pattern fill", |doc, _| {
+        doc.patterns.push(pattern([0.0, 0.0, 0.0, 1.0]));
+        if let Some(photocraft_doc::LayerContent::Shape(sh)) = doc.layer_mut(shape).map(|l| &mut l.content) {
+            sh.fill = Some(photocraft_doc::Fill::Pattern { name: "blocks".into(), id: "blocks".into(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) });
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.set_active(1);
+    s.edit("pattern", |doc, _| {
+        doc.patterns.push(pattern([0.0, 1.0, 0.0, 1.0]));
+        Ok(())
+    })
+    .unwrap();
+    s.set_active(0);
+    let r = copy(&mut s, &[shape], true);
+    let id = LayerId(r["layers"][0].as_u64().unwrap());
+    let doc = &s.documents()[1].doc;
+    assert_eq!(doc.patterns.iter().filter(|p| p.id == "blocks").count(), 1, "the destination keeps its own pattern of that id");
+    let Some(photocraft_doc::LayerContent::Shape(sh)) = doc.layer(id).map(|l| &l.content) else { panic!("the copy is a shape") };
+    let cache = sh.cache.as_ref().expect("a rendered shape");
+    let at = Rect::new(100, 50, 101, 51);
+    let mut px = [[0.0f32; 4]; 1];
+    cache.read_rgba_into(at, &mut px);
+    assert!(px[0][1] > 0.5 && px[0][3] > 0.5, "the copy shows the destination's green pattern, not the source's black: {:?}", px[0]);
+}
+
+/// Review of #25214: a pattern-painted shape copied in place (no move) into a canvas of another size lands showing a
+/// pattern only the source holds, as it is rendered again for that canvas.
+#[test]
+fn a_pattern_shape_copied_in_place_to_another_canvas_size_lands_painted() {
+    let (mut s, _) = docs(&[]);
+    let shape = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [20, 10, 40, 20], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("pattern fill", |doc, _| {
+        let mut tile = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+        tile.fill_rect(Rect::new(0, 0, 4, 4), &[0.0, 0.0, 0.0, 1.0]);
+        let mut pattern = photocraft_doc::Pattern::new("blocks", tile, 4, 4);
+        pattern.id = "blocks".into();
+        doc.patterns.push(pattern);
+        if let Some(photocraft_doc::LayerContent::Shape(sh)) = doc.layer_mut(shape).map(|l| &mut l.content) {
+            sh.fill = Some(photocraft_doc::Fill::Pattern { name: "blocks".into(), id: "blocks".into(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) });
+        }
+        Ok(())
+    })
+    .unwrap();
+    let r = copy(&mut s, &[shape], false);
+    let id = r["layers"][0].as_u64().unwrap();
+    let landed = s.documents()[1].doc.layer(LayerId(id)).and_then(photocraft_engine::layer_multi_cmds::layer_bounds);
+    assert_eq!(landed, Some(Rect::new(20, 10, 60, 30)), "the copy shows its pattern where it was");
+}
+
+/// Review of #25214: a shape painted with an unlinked pattern (tiled from the document's origin) and pasted into a
+/// canvas of another size keeps the pattern where the document puts it when Paste moves it, rather than carrying the
+/// tile along with the shape.
+#[test]
+fn a_pasted_unlinked_pattern_shape_keeps_its_document_phase() {
+    let (mut s, _) = docs(&[]);
+    let shape = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [20, 10, 20, 10], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("pattern fill", |doc, _| {
+        // Columns alternate: black at even document x, green at odd.
+        let mut tile = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+        tile.fill_rect(Rect::new(0, 0, 1, 1), &[0.0, 0.0, 0.0, 1.0]);
+        tile.fill_rect(Rect::new(1, 0, 2, 1), &[0.0, 1.0, 0.0, 1.0]);
+        let mut pattern = photocraft_doc::Pattern::new("stripes", tile, 2, 1);
+        pattern.id = "stripes".into();
+        doc.patterns.push(pattern);
+        if let Some(photocraft_doc::LayerContent::Shape(sh)) = doc.layer_mut(shape).map(|l| &mut l.content) {
+            sh.fill =
+                Some(photocraft_doc::Fill::Pattern { name: "stripes".into(), id: "stripes".into(), scale: 1.0, angle: 0.0, link: false, phase: (0.0, 0.0) });
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    s.set_active(1);
+    let r = s.execute("edit.paste", json!({"center": [41, 20]})).unwrap();
+    let (dx, dy) = (r["offset"][0].as_i64().unwrap() as i32, r["offset"][1].as_i64().unwrap() as i32);
+    assert!(dx % 2 != 0, "an odd move, so a tile carried along would show its other column: {r}");
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    let doc = &s.documents()[1].doc;
+    let Some(photocraft_doc::LayerContent::Shape(sh)) = doc.layer(id).map(|l| &l.content) else { panic!("the paste is a shape: {r}") };
+    let cache = sh.cache.as_ref().expect("a rendered shape");
+    let (x0, y) = (20 + dx, 14 + dy);
+    for x in [x0, x0 + 1] {
+        let mut px = [[0.0f32; 4]; 1];
+        cache.read_rgba_into(Rect::new(x, y, x + 1, y + 1), &mut px);
+        let green = px[0][1] > 0.5;
+        assert!(px[0][3] > 0.5, "the paste shows its pattern at x {x}: {:?}", px[0]);
+        assert_eq!(green, x % 2 != 0, "document x {x} shows the pattern's column {}: {:?}", x.rem_euclid(2), px[0]);
+    }
+}
+
 /// Two copies that are each wholly off the destination can still have a joint hull that meets it; only a group whose
 /// every copy is off is centred, by its joint bounds (CodeRabbit on #16086).
 #[test]
