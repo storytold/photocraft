@@ -246,7 +246,9 @@ fn check_cancel(canceled: &dyn Fn() -> bool) -> Result<(), String> {
 
 pub(super) enum LayerPreview {
     Frame,
-    Cached,
+    /// The layer's own pixels. On the Background, the colour its selected pixels leave behind
+    /// ([`photocraft_engine::transform_cmds::Vacated`]).
+    Cached(Option<photocraft_engine::transform_cmds::Vacated>),
     Unfiltered,
 }
 
@@ -260,6 +262,7 @@ pub(super) fn prepare_layer(
     canceled: &dyn Fn() -> bool,
 ) -> Result<Prepared, String> {
     let frame_only = matches!(mode, LayerPreview::Frame);
+    let fill = if let LayerPreview::Cached(fill) = mode { fill } else { None };
     let layer = doc.layer(id).ok_or("no layer")?;
     // Preview document: the moving pixels removed (layer hidden, or the selection lifted out).
     let mut pd = (**doc).clone();
@@ -267,7 +270,11 @@ pub(super) fn prepare_layer(
     // Type, shapes and smart objects move whole, selection or not (#2630): only pixels are lifted.
     if let Some(sel) = doc.selection.clone().filter(|_| !photocraft_engine::transform_cmds::moves_whole(layer) && layer.surface().is_some()) {
         if let Some(surf) = pd.layer_mut(id).and_then(|l| l.surface_mut()) {
-            let (l, rest) = photocraft_engine::transform_cmds::split_selected(surf, &sel).map_err(|e| e.to_string())?;
+            let (l, rest) = match fill {
+                Some(fill) => fill.split(surf, &sel),
+                None => photocraft_engine::transform_cmds::split_selected(surf, &sel),
+            }
+            .map_err(|e| e.to_string())?;
             *surf = rest;
             lifted = Some(l);
         }

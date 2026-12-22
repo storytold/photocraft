@@ -16,6 +16,7 @@ use photocraft_raster::{Interrupt, Surface};
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
+use crate::transform_cmds::Lift;
 use crate::{EngineError, Result, Session};
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
@@ -238,7 +239,7 @@ fn is_stored_cylinder(layer: &Layer, w: &Warp) -> bool {
     }
 }
 
-/// A Background is turned into a normal layer by the caller first
+/// A Background warped whole is turned into a normal layer by the caller first
 /// ([`crate::extra_cmds::background_to_layer`]).
 /// `Err(Cancelled)` once `ctl` is cancelled: between the steps of a warp that don't check it.
 fn cancelled(ctl: &Interrupt) -> Result<()> {
@@ -249,7 +250,7 @@ fn cancelled(ctl: &Interrupt) -> Result<()> {
 /// to discard). `outline` is how a pixel layer's warped edge meets the transparency.
 #[allow(clippy::too_many_arguments)]
 fn warp_layer(
-    doc_sel: Option<&Surface>,
+    lift: Option<Lift<'_>>,
     group: Locks,
     l: &mut Layer,
     w: &Warp,
@@ -259,14 +260,14 @@ fn warp_layer(
     ctl: &Interrupt,
 ) -> Result<()> {
     cancelled(ctl)?;
-    let result = warp_layer_inner(doc_sel, group, l, w, rect, (interp, outline), frames, ctl);
+    let result = warp_layer_inner(lift, group, l, w, rect, (interp, outline), frames, ctl);
     cancelled(ctl)?;
     result
 }
 
 #[allow(clippy::too_many_arguments)]
 fn warp_layer_inner(
-    doc_sel: Option<&Surface>,
+    lift: Option<Lift<'_>>,
     group: Locks,
     l: &mut Layer,
     w: &Warp,
@@ -275,7 +276,7 @@ fn warp_layer_inner(
     frames: Option<&Frames>,
     ctl: &Interrupt,
 ) -> Result<()> {
-    let locks = l.locks.union(group);
+    let locks = crate::transform_cmds::transform_locks(l, group, lift.is_some_and(|lift| lift.fill.is_some()));
     if locks.position || locks.all {
         return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
     }
@@ -284,7 +285,7 @@ fn warp_layer_inner(
     let map = |x: f64, y: f64| w.map(x, y);
     // A selection limits the linked mask exactly as it limits the pixels (#4175, as Free Transform
     // and Perspective Warp do, #3083); a layer that moves whole takes its whole mask along.
-    let mask_sel = doc_sel.filter(|_| !crate::transform_cmds::moves_whole(l));
+    let mask_sel = lift.filter(|_| !crate::transform_cmds::moves_whole(l)).map(|lift| lift.sel);
     // The masks (and so a fill's frame) move, but a fill layer's cached render isn't warped:
     // drop it, the fill re-renders from its model.
     l.fill_cache = None;
@@ -332,9 +333,9 @@ fn warp_layer_inner(
                 let fmt = surf.format();
                 let measured = fmt.mode == photocraft_color::ColorMode::Rgb && fmt.sample != photocraft_color::SampleType::F32;
                 let outline = if measured { outline } else { Outline::Antialiased };
-                *surf = match doc_sel {
-                    Some(sel) => {
-                        let (lifted, mut rest) = crate::transform_cmds::split_selected(surf, sel)?;
+                *surf = match lift {
+                    Some(lift) => {
+                        let (lifted, mut rest) = lift.split(surf)?;
                         let moved = warp_mesh_surface_checked(&lifted, rect, &map, Fold::IN_PLACE, interp, outline, ctl)?.ok_or(EngineError::Cancelled)?;
                         cancelled(ctl)?;
                         crate::transform_cmds::composite_over_checked(&mut rest, &moved, ctl)?;
@@ -553,19 +554,28 @@ fn apply(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     // the warped outline (measured), whatever `interpolation` the warp samples with.
     let outline = if s.prefs().general.image_interpolation == crate::prefs::Interpolation::Nearest { Outline::Hard } else { Outline::Antialiased };
     let content_knots = p.get("mesh").is_some() && p.get("warp").is_none();
+    let background = s.tools.background;
     // A background job when started with `Session::start` (as Free Transform, #4218): the warp of
     // a large layer runs on a worker with progress, and can be cancelled.
     crate::jobs::edit_job(
         s,
         // A smart object's warp is a Free Transform step in the reference; the rest stay Warp (#12492).
         if is_smart { "Free Transform" } else { label },
-        move |doc, _, ctx| ctx.stage(0.0, 1.0, "Warping", |ctl| warp_doc(doc, id, &w, rect, (interp, outline), content_knots, ctl)),
+        move |doc, _, ctx| ctx.stage(0.0, 1.0, "Warping", |ctl| warp_doc(doc, id, &w, rect, ((interp, outline), background), content_knots, ctl)),
         move |()| json!({"layer": id.0, "changed": true, "rect": [rect.x0, rect.y0, rect.x1, rect.y1]}),
     )
 }
 
-/// The edit of [`apply`]: the layer and the selection outline.
-fn warp_doc(doc: &mut Document, id: LayerId, w: &Warp, rect: Rect, look: (Interp, Outline), content_knots: bool, ctl: &Interrupt) -> Result<()> {
+/// The edit of [`apply`]: the layer and the selection outline. `background` is the background colour.
+fn warp_doc(
+    doc: &mut Document,
+    id: LayerId,
+    w: &Warp,
+    rect: Rect,
+    (look, background): ((Interp, Outline), [f32; 4]),
+    content_knots: bool,
+    ctl: &Interrupt,
+) -> Result<()> {
     let sel = doc.selection.clone();
     let frames = content_knots.then(|| {
         let mut f = Frames::new();
@@ -577,9 +587,14 @@ fn warp_doc(doc: &mut Document, id: LayerId, w: &Warp, rect: Rect, look: (Interp
     let is_group = doc.layer(id).is_some_and(Layer::is_group);
     let carries = crate::transform_cmds::carries_selection(doc, &[id]);
     let group = crate::transform_cmds::group_locks(doc, id);
-    crate::extra_cmds::background_to_layer(doc, id);
+    // A selected part of the Background moves over the background colour and leaves it the Background.
+    let fill = crate::transform_cmds::Vacated::of(doc, id, background);
+    if fill.is_none() {
+        crate::extra_cmds::background_to_layer(doc, id);
+    }
     let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-    warp_layer(if is_group { None } else { sel.as_ref() }, group, l, w, rect, look, frames.as_ref(), ctl)?;
+    let lift = sel.as_ref().filter(|_| !is_group).map(|sel| Lift { sel, fill });
+    warp_layer(lift, group, l, w, rect, look, frames.as_ref(), ctl)?;
     let snapshot = doc.clone();
     if let Some(l) = doc.layer_mut(id) {
         crate::transform_cmds::refresh_text(&snapshot, l);

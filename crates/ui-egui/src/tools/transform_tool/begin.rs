@@ -347,6 +347,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
         }
         Entry::Controls | Entry::Frame => (None, false),
     };
+    let fill = photocraft_engine::transform_cmds::Vacated::of(&doc, id, app.session.tools.background);
     let prepare = move |canceled: &dyn Fn() -> bool| {
         let plan = plan.unwrap_or_else(|| AbovePlan::new(&source, id));
         let mode = if frame_only {
@@ -354,7 +355,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
         } else if fit_unfiltered_pixels {
             LayerPreview::Unfiltered
         } else {
-            LayerPreview::Cached
+            LayerPreview::Cached(fill)
         };
         photocraft_engine::smart_cmds::with_source_context(document_path.as_deref(), authorize, || {
             prepare_layer(&source, id, b, max_side, mode, plan, canceled).map(|prepared| prepared.with_authorization(authorize))

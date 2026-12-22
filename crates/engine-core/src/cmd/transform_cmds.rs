@@ -455,8 +455,8 @@ pub(crate) fn group_locks(doc: &Document, id: LayerId) -> Locks {
 }
 
 /// The locks a transform of `l` meets: its own and `group`'s (those it inherits). The Background's
-/// position lock doesn't count: Photoshop turns it into a normal layer first.
-fn transform_locks(l: &Layer, group: Locks, background: bool) -> Locks {
+/// position lock doesn't count: it becomes a normal layer first, or only its selected pixels move.
+pub(crate) fn transform_locks(l: &Layer, group: Locks, background: bool) -> Locks {
     let mut own = l.locks;
     if background {
         own.position = false;
@@ -767,7 +767,7 @@ fn transform_layer_with(
     ctl: &Interrupt,
 ) -> Result<()> {
     check_layer_budget(doc_sel, l, h, None)?;
-    apply_transform(doc_sel, group, l, h, affine, LayerInterpolation::uniform(interp), ctl)
+    apply_transform(doc_sel.map(Lift::of), group, l, h, affine, LayerInterpolation::uniform(interp), ctl)
 }
 
 /// Free Transform uses bilinear for smooth sampling of 32-bit RGB pixels and masks.
@@ -797,7 +797,7 @@ impl LayerInterpolation {
 }
 
 fn apply_transform(
-    doc_sel: Option<&Surface>,
+    lift: Option<Lift<'_>>,
     group: Locks,
     l: &mut Layer,
     h: &Homography,
@@ -806,7 +806,7 @@ fn apply_transform(
     ctl: &Interrupt,
 ) -> Result<()> {
     crate::allocation::checkpoint("transforming pixels")?;
-    let locks = transform_locks(l, group, false);
+    let locks = transform_locks(l, group, lift.is_some_and(|lift| lift.fill.is_some()));
     if locks.position || locks.all {
         return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
     }
@@ -820,7 +820,7 @@ fn apply_transform(
     }
     // With a selection only the selected pixels move, and so only the same region of a linked
     // mask (#205). Groups, type, shapes, smart objects and generative layers move whole.
-    let mask_sel = doc_sel.filter(|_| !moves_whole(l));
+    let lift = lift.filter(|_| !moves_whole(l));
     // The masks (and so a fill's frame) move, but a fill layer's cached render isn't warped:
     // drop it, the fill re-renders from its model (as `transform_layer_geometry` does).
     l.fill_cache = None;
@@ -892,12 +892,12 @@ fn apply_transform(
             if let Some(surf) = l.surface_mut() {
                 let format = surf.format();
                 let pixel_interp = if format.mode == ColorMode::Rgb && format.sample == SampleType::F32 { interp.pixels } else { interp.other };
-                // `mask_sel`: the selection, unless the layer moves whole (a generative layer).
-                *surf = match mask_sel {
+                // `lift`: the selection, unless the layer moves whole (a generative layer).
+                *surf = match lift {
                     // Only the selected pixels move: lift them, clear them, warp and paste back. The
                     // lifted pixels' own bounds are the edge a stretch repeats (#3773).
-                    Some(sel) => {
-                        let (lifted, mut rest) = split_selected(surf, sel)?;
+                    Some(lift) => {
+                        let (lifted, mut rest) = lift.split(surf)?;
                         let moved = warp_surface_with(&lifted, lifted.content_bounds(), h, pixel_interp, ctl)?.ok_or(EngineError::Cancelled)?;
                         composite_over(&mut rest, &moved);
                         rest.prune();
@@ -911,8 +911,8 @@ fn apply_transform(
     if let Some(m) = l.mask.as_mut()
         && m.linked
     {
-        m.surface = match mask_sel {
-            Some(sel) => warp_gray_selected(&m.surface, sel, h, interp.pixels)?,
+        m.surface = match lift {
+            Some(lift) => warp_gray_selected(&m.surface, lift.sel, h, interp.pixels)?,
             None => warp_gray_in(&m.surface, h, interp.pixels, interp.canvas)?,
         };
     }
@@ -939,13 +939,69 @@ fn warp_whole(surf: &Surface, h: &Homography, interp: LayerInterpolation, ctl: &
     .ok_or(EngineError::Cancelled)
 }
 
+/// The selected pixels a transform or warp moves out of a pixel layer.
+#[derive(Clone, Copy)]
+pub(crate) struct Lift<'a> {
+    pub(crate) sel: &'a Surface,
+    /// What the area left behind takes on the Background ([`Vacated::of`]); elsewhere it is transparent.
+    pub(crate) fill: Option<Vacated>,
+}
+
+impl<'a> Lift<'a> {
+    pub(crate) fn of(sel: &'a Surface) -> Self {
+        Self { sel, fill: None }
+    }
+
+    /// The layer split by this selection ([`split_selected`], [`Vacated::split`]).
+    pub(crate) fn split(&self, surf: &Surface) -> Result<(Surface, Surface)> {
+        match self.fill {
+            Some(fill) => fill.split(surf, self.sel),
+            None => split_selected(surf, self.sel),
+        }
+    }
+}
+
+/// The background colour that a transform or warp of a selected part of the Background leaves behind. The
+/// Background can't hold transparency and stays the Background, as when the Move tool cuts it (#28099).
+#[derive(Clone, Copy)]
+pub struct Vacated {
+    color: [f32; 4],
+    canvas: Rect,
+}
+
+impl Vacated {
+    /// `None` for any layer but the Background, and without a selection: the whole Background becomes a
+    /// normal layer first.
+    pub fn of(doc: &Document, id: LayerId, background: [f32; 4]) -> Option<Self> {
+        let part = doc.selection.is_some() && doc.is_background(id) && doc.layer(id).is_some_and(|l| !moves_whole(l));
+        part.then_some(Self { color: [background[0], background[1], background[2], 1.0], canvas: doc.bounds() })
+    }
+
+    /// [`split_selected`], the area the selected pixels leave filled with the colour.
+    pub fn split(&self, surf: &Surface, sel: &Surface) -> Result<(Surface, Surface)> {
+        // Without an alpha channel, black pixels are the surface's default and not in its content bounds, but
+        // they show and move: take the whole canvas.
+        let area = sel.content_bounds().intersect(&self.canvas.union(&surf.content_bounds()));
+        let (lifted, _) = split_area(surf, sel, area)?;
+        // Over the layer's own pixels, not over what the lift left: at a soft edge the colour covers its share
+        // of an opaque pixel, which stays opaque.
+        let mut rest = surf.try_convert(lifted.format())?;
+        crate::pixels::try_fill_surface(&mut rest, area, self.color, Some(sel), false)?;
+        Ok((lifted, rest))
+    }
+}
+
 /// Split a layer surface by a selection: (selected pixels, everything else), both with alpha.
 pub fn split_selected(surf: &Surface, sel: &Surface) -> Result<(Surface, Surface)> {
+    split_area(surf, sel, surf.content_bounds())
+}
+
+/// [`split_selected`] for the pixels of `src`; the others stay as they are.
+fn split_area(surf: &Surface, sel: &Surface, src: Rect) -> Result<(Surface, Surface)> {
     let fmt = surf.format();
     let with_alpha = PixelFormat::new(fmt.mode, fmt.sample, true);
     let mut lifted = Surface::new(with_alpha);
     let mut rest = surf.try_convert(with_alpha)?;
-    let src = surf.content_bounds();
     if src.is_empty() {
         return Ok((lifted, rest));
     }
@@ -1387,12 +1443,13 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
     let lone = lone.is_some();
     let layers: Vec<u64> = ids.iter().map(|id| id.0).collect();
     let p = p.clone();
+    let background = s.tools.background;
     // A background job when started with `Session::start` (#1015): the warp of a large layer runs
     // on a worker with progress, and can be cancelled.
     crate::jobs::edit_job(
         s,
         step_name,
-        move |doc, _, ctx| ctx.stage(0.0, 1.0, "Transforming", |ctl| transform_doc(doc, id, &ids, &p, lone, &h, affine, (interp, default), ctl)),
+        move |doc, _, ctx| ctx.stage(0.0, 1.0, "Transforming", |ctl| transform_doc(doc, id, &ids, &p, lone, &h, affine, (interp, default), background, ctl)),
         move |()| json!({"rect": rect, "layers": layers}),
     )
 }
@@ -1409,6 +1466,7 @@ fn transform_doc(
     h: &Homography,
     affine: Option<Affine>,
     (requested, default): (Option<Interp>, Interp),
+    background: [f32; 4],
     ctl: &Interrupt,
 ) -> Result<()> {
     let sampling = LayerInterpolation::free_transform(doc, requested, default);
@@ -1453,14 +1511,18 @@ fn transform_doc(
     let mut taken = Vec::new();
     for &id in ids {
         let group = group_locks(doc, id);
-        // Photoshop turns the Background into a normal layer before transforming it.
-        crate::extra_cmds::background_to_layer(doc, id);
+        // The whole Background becomes a normal layer before it transforms; a selected part of it moves
+        // over the background colour and leaves it the Background.
+        let fill = Vacated::of(doc, id, background);
+        if fill.is_none() {
+            crate::extra_cmds::background_to_layer(doc, id);
+        }
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         let doc_sel = layer_sel(l);
         if !h.is_identity() {
             taken.extend(crate::smart_cmds::take_caches(std::slice::from_mut(l)));
         }
-        apply_transform(doc_sel, group, l, h, affine, sampling, ctl)?;
+        apply_transform(doc_sel.map(|sel| Lift { sel, fill }), group, l, h, affine, sampling, ctl)?;
     }
     if !h.is_identity() {
         // Type layers re-render from their new transform.
@@ -1493,6 +1555,10 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 mod painted_bounds;
+
+#[cfg(test)]
+#[path = "transform_background_selection_tests.rs"]
+mod transform_background_selection_tests;
 
 #[cfg(test)]
 mod tests;

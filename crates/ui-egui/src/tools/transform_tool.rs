@@ -584,6 +584,9 @@ pub fn tool_keys(app: &mut PhotocraftApp, (apply, discard): (bool, bool)) {
 mod tests;
 
 #[cfg(test)]
+mod background_selection_preview_tests;
+
+#[cfg(test)]
 mod locked_alert_text_tests;
 
 #[cfg(test)]
