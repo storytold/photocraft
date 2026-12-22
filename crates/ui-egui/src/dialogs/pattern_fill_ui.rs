@@ -345,3 +345,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "pattern_fill_tooltips_tests.rs"]
+mod pattern_fill_tooltips_tests;
