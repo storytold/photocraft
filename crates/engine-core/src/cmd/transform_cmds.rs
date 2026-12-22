@@ -184,10 +184,11 @@ fn shown_through_mask(layer: &Layer, bounds: Rect) -> Rect {
 /// The text box Free Transform frames on a lone point type layer, as in Photoshop (#20036): from
 /// the origin's x to the end of the advance width and from the line's top to its bottom
 /// ([`photocraft_text::TextLayout::type_box`], #20136), through the layer's matrix, each side on
-/// the nearest pixel so none is more than half a pixel from the measured box. A matrix that keeps the box axis-aligned counts: a scale or mirror, and the
-/// half and quarter turns the flip and rotate presets leave, so repeating a preset turns about
-/// the same box. `None` (the content's frame) for what was not measured: several lines, vertical,
-/// warped, rotated or skewed type, and a layer with a frame.
+/// the nearest pixel so none is more than half a pixel from the measured box. A matrix that keeps
+/// the box axis-aligned counts: a scale or mirror, and the half and quarter turns the flip and
+/// rotate presets leave, so repeating a preset turns about the same box. `None` (the content's
+/// frame) for what was not measured: several lines, vertical, warped, rotated or skewed type, and
+/// a layer with a frame.
 fn point_type_frame(doc: &Document, layer: &Layer) -> Option<Rect> {
     let [x0, y0, x1, y1] = point_type_box(doc, layer)?;
     // Tiny type still gets a box a pixel wide and high.
