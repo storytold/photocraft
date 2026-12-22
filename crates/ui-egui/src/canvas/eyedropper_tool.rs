@@ -96,6 +96,12 @@ impl EyedropperState {
         self.frame = None;
     }
 
+    /// The canvas on which a held press samples the foreground or background colour, `None` between presses and while
+    /// the press moves a colour sampler. A press that ended without reaching the tool leaves its ring behind.
+    pub(crate) fn sampling_on(&self, ctx: &egui::Context) -> Option<egui::Id> {
+        self.ring.map(|(canvas, _)| canvas).filter(|canvas| ToolHost::in_gesture(ctx, *canvas))
+    }
+
     /// Whether a Shift drag of a colour sampler is running (for the Info panel's hint, #17728).
     pub(crate) fn dragging_sampler(&self) -> bool {
         self.carry.is_some_and(|carry| carry.shift)

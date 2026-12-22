@@ -273,6 +273,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 // The idle Move hint leaves while a transform is open and returns on cancel,
                 // even if the pointer and document revision have not changed (#25469).
                 app.ui.tool == Tool::Move && app.ui.transform.is_some(),
+                // The colour cells empty at an Eyedropper press and fill at its release, without a move (#27175).
+                super::info::eyedropper_samples(app),
             );
             // A drag that carries a colour sampler moves its row without a document edit.
             let samplers: Vec<_> = crate::analysis::canvas::live_samplers(app).iter().flatten().map(|v| v.to_bits()).collect();
