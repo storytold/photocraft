@@ -348,12 +348,22 @@ fn curve_mode(app: &PhotocraftApp, kind: &str, target: &ToneTarget) -> ColorMode
     if matches!(kind, "levels" | "curves") && target.channel.as_ref().is_some_and(|c| c.gray.is_some()) { ColorMode::Grayscale } else { mode }
 }
 
+/// Whether `picker` works for the dialog of `kind` in a document (or plane) of `mode`: all three in RGB, Black and
+/// White in Grayscale. Levels also takes all three in CMYK, and Black and White in Lab (#25748, measured).
+fn picker_supported(kind: &str, picker: TonePicker, mode: ColorMode) -> bool {
+    match mode {
+        ColorMode::Cmyk if kind == "levels" => true,
+        ColorMode::Lab if kind == "levels" => picker != TonePicker::Gray,
+        _ => picker.supported(mode == ColorMode::Rgb, adjust_editors::is_gray(mode)),
+    }
+}
+
 /// Whether the armed `picker` can sample for the open dialog now: a resolved target in a mode the picker works in.
 pub(crate) fn picker_applies(app: &PhotocraftApp, open: &OpenAdjust, picker: TonePicker) -> bool {
     matches!(open.kind.as_str(), "levels" | "curves")
         && app.session.active().is_some()
         && hosted(app, open.id).is_some_and(|dialog| target_context(app, open.smart_filter.as_ref(), &dialog.value().cx.base).is_ok())
-        && picker.supported(open.mode == ColorMode::Rgb, adjust_editors::is_gray(open.mode))
+        && picker_supported(&open.kind, picker, open.mode)
 }
 
 /// The Curves eyedropper of the engine for a tone picker.
@@ -460,7 +470,7 @@ pub(crate) fn pick(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
         return true;
     }
     let Some((eyedropper, point)) = eyedropper_of(picker) else { return true };
-    if !picker.supported(mode == ColorMode::Rgb, adjust_editors::is_gray(mode)) {
+    if !picker_supported(&kind, picker, mode) {
         return true;
     }
     let adjustment = if gray {
@@ -471,6 +481,25 @@ pub(crate) fn pick(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
         };
         object.insert("eyedropper".into(), json!({"point": point, "at": at, "size": app.ui.tool_options.eyedropper.size.pixels()}));
         photocraft_engine::adjust_params::destructive_eyedropper(&app.session, &kind, &params)
+            .and_then(|a| a.ok_or_else(|| photocraft_engine::EngineError::Other("missing eyedropper adjustment".into())))
+    } else if kind == "levels" && matches!(mode, ColorMode::Cmyk | ColorMode::Lab) {
+        // The ink and Lab rows take the document's own channel values at the click, which the command's `at` reads
+        // (#25748); a display colour only approximates them. Off the image or on transparency nothing changes, as in RGB.
+        if crate::canvas::composite_color(app, at[0], at[1]).is_none() {
+            return true;
+        }
+        // The Lab points move Lightness alone: on a colour set without it nothing changes either.
+        let addressed = hosted(app, id).map_or(Value::Null, |dialog| dialog.value().cx.base.clone());
+        let colors = photocraft_engine::color_channels::target(&app.session, &addressed).ok().flatten();
+        if mode == ColorMode::Lab && colors.is_some_and(|colors| !colors.indices().any(|k| k == 0)) {
+            return true;
+        }
+        let mut params = if base.is_object() { base.clone() } else { json!({}) };
+        if let Some(object) = params.as_object_mut() {
+            let size = app.ui.tool_options.eyedropper.size.pixels();
+            object.insert("eyedropper".into(), json!({"point": point, "at": at, "size": size, "zoom": f64::from(app.current_zoom())}));
+        }
+        photocraft_engine::adjust_params::eyedropper_from_params(&app.session, &kind, &params)
             .and_then(|a| a.ok_or_else(|| photocraft_engine::EngineError::Other("missing eyedropper adjustment".into())))
     } else {
         let Some(sample) = crate::canvas::composite_color(app, at[0], at[1]) else { return true };
@@ -489,6 +518,21 @@ pub(crate) fn pick(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
         if gray { photocraft_engine::adjust_params::to_dialog_params(&adjustment) } else { photocraft_engine::adjust_params::to_params(&adjustment) };
     if let (Value::Object(object), Some(dialog)) = (&mut params, hosted(app, id)) {
         object.extend(addressing(&dialog.value().cx.base));
+    }
+    // A Lab colour set keeps its combined record apart from Lightness, which the picked rows' root aliases: carry the
+    // dialog's combined record over the pick (#25748).
+    if !gray
+        && mode == ColorMode::Lab
+        && base.get("__combinedLab").and_then(Value::as_bool) == Some(true)
+        && let Value::Object(object) = &mut params
+    {
+        for key in ["inBlack", "gamma", "inWhite", "outBlack", "outWhite"] {
+            match base.get(key) {
+                Some(value) => object.insert(key.into(), value.clone()),
+                None => object.remove(key),
+            };
+        }
+        object.insert("__combinedLab".into(), json!(true));
     }
     if !apply_params(app, id, &params) {
         return true;
@@ -795,9 +839,7 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
         }
         _ => Vec::new(),
     };
-    let rgb = mode == ColorMode::Rgb;
-    let pickers_unavailable =
-        ![TonePicker::Black, TonePicker::Gray, TonePicker::White].iter().any(|picker| picker.supported(rgb, adjust_editors::is_gray(mode)));
+    let pickers_unavailable = ![TonePicker::Black, TonePicker::Gray, TonePicker::White].iter().any(|picker| picker_supported(kind, *picker, mode));
     EditorSetup {
         // An unresolved Action target has no channels to show: the panel draws no Channel select.
         channels: if unresolved && matches!(kind, "levels" | "curves") {
@@ -807,6 +849,7 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
         },
         histograms,
         pickers_unavailable,
+        gray_picker_unavailable: !pickers_unavailable && !picker_supported(kind, TonePicker::Gray, mode),
         gradients: if kind == "gradientMap" { adjust_editors::gradient_presets(app) } else { Vec::new() },
         swatches: if kind == "gradientMap" { gradient_map_swatches(&app.session.tools) } else { adjust_editors::swatches(app) },
         tone: None,
