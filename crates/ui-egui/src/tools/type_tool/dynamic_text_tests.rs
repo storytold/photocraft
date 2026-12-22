@@ -143,3 +143,38 @@ fn properties_sets_the_fit_and_the_spacing_of_a_block_layer() {
     click_control(&mut h, Role::CheckBox, "Dynamic fit");
     assert!(!dynamic(&h));
 }
+
+/// Switched while text is edited, the layout is part of that edit: Cancel takes it back with the typing.
+#[test]
+fn cancel_takes_the_layout_back_with_the_typing() {
+    let mut h = harness(Tool::Type);
+    let ctx = h.ctx.clone();
+    let before = super::target_text(h.state()).unwrap().text.clone();
+    crate::type_tool::edit_active(h.state_mut(), &ctx).unwrap();
+    h.run_steps(2);
+    h.event(egui::Event::Text("New".into()));
+    h.run_steps(3);
+    click(&mut h, 0);
+    assert!(dynamic(&h));
+    crate::type_tool::cancel(h.state_mut());
+    h.run_steps(3);
+    assert_eq!((dynamic(&h), super::target_text(h.state()).unwrap().text.as_str()), (false, before.as_str()));
+}
+
+#[test]
+fn a_block_layer_put_on_a_path_can_be_switched_off() {
+    let mut h = harness(Tool::Move);
+    click(&mut h, 0);
+    let id = h.state().session.active().unwrap().active_layer.unwrap();
+    let on_path = h.state_mut().session.edit("path", |doc, _| {
+        if let photocraft_doc::LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content {
+            t.shape = TextShape::Path { path: Default::default(), start: 0.0, end: None, flip: false, lower_half: false };
+        }
+        Ok(())
+    });
+    on_path.unwrap();
+    h.run_steps(3);
+    assert_eq!(states(&h), [true]);
+    click(&mut h, 0);
+    assert!(!dynamic(&h));
+}

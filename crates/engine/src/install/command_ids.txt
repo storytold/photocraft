@@ -580,6 +580,9 @@ type.rasterizeTypeLayer
 type.convertToParagraphText
 type.convertToPointText
 type.togglePointParagraph
+type.dynamicText.block
+type.dynamicText.off
+type.dynamicText.set
 type.warpText
 type.attachToPath
 type.setPathPlacement
@@ -1108,6 +1111,3 @@ curves.presets.list
 curves.presets.save
 curves.presets.load
 curves.presets.delete
-type.dynamicText.block
-type.dynamicText.off
-type.dynamicText.set

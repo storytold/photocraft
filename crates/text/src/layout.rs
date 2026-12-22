@@ -27,7 +27,7 @@ use skrifa::raw::types::Tag;
 use crate::fonts::FontDb;
 
 mod area;
-mod block;
+pub(crate) mod block;
 mod lines;
 mod navigate;
 mod paragraphs;
@@ -163,6 +163,8 @@ pub struct TextLayout {
     pub px_per_pt: f32,
     /// Vertical type: line space is turned 90° clockwise into text space.
     pub vertical: bool,
+    /// Dynamic Text Block: neighbouring lines are drawn at sizes of their own.
+    pub(crate) fitted: bool,
 }
 
 impl TextLayout {
@@ -224,7 +226,10 @@ impl TextLayout {
                     0.0
                 }
             };
-            d(a.1).total_cmp(&d(b.1))
+            // A large fitted line reaches into the small one below it: the line whose middle is
+            // nearer, for its height, takes a point both cover.
+            let off = |l: &LineInfo| if self.fitted { (y - l.baseline + (l.ascent - l.descent) / 2.0).abs() / (l.ascent + l.descent).max(1e-3) } else { 0.0 };
+            d(a.1).total_cmp(&d(b.1)).then_with(|| off(a.1).total_cmp(&off(b.1)))
         })
     }
 
@@ -308,9 +313,11 @@ impl TextLayout {
     }
 
     /// The baseline shift of the caret at byte `offset`: that of the character before it, whose
-    /// style text typed there takes (of the first character at the start).
+    /// style text typed there takes (of the first character at the start). At the start of a fitted
+    /// line that character is drawn at another line's size, so the line's own first one counts.
     pub fn caret_shift(&self, offset: usize) -> f32 {
-        self.run_shift(run_index_at(&self.run_starts, offset.saturating_sub(1)))
+        let own_line = self.fitted && self.lines.iter().any(|l| l.range.start == offset);
+        self.run_shift(run_index_at(&self.run_starts, if own_line { offset } else { offset.saturating_sub(1) }))
     }
 
     /// Shift of the next typed character when the caret has an explicit shift and optionally a new type size.

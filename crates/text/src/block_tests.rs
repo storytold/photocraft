@@ -251,3 +251,47 @@ fn hostile_layers_lay_out_finitely() {
         }
     }
 }
+
+/// Unicode's line and paragraph separators end a line as a typed break does.
+#[test]
+fn a_line_separator_starts_a_fitted_line() {
+    for brk in ['\u{2028}', '\u{2029}', '\u{3}'] {
+        let text = format!("d{brk}dddddddd");
+        let l = TextEngine::new().layout(&block(&text, 300.0, 900.0), 72.0);
+        assert!(l.lines.len() == 2 && l.lines.iter().all(|i| spans(i, 20.0, 320.0)), "{brk:?}: {:?}", l.lines);
+    }
+}
+
+#[test]
+fn vertical_scale_makes_room_for_the_taller_letters() {
+    let mut t = block("dd", 300.0, 900.0);
+    let plain = TextEngine::new().layout(&t, 72.0);
+    t.runs[0].style.vertical_scale = 2.0;
+    let tall = TextEngine::new().layout(&t, 72.0);
+    let below = |l: &TextLayout| l.lines[0].baseline - 10.0;
+    assert!(below(&tall) > 1.8 * below(&plain), "{:?} {:?}", tall.lines, plain.lines);
+}
+
+#[test]
+fn a_flat_box_takes_a_long_paragraph_on_one_line() {
+    let text = vec!["word"; 100].join(" ");
+    let l = TextEngine::new().layout(&block(&text, 2000.0, 20.0), 72.0);
+    assert!(l.lines.len() == 1 && spans(&l.lines[0], 20.0, 2020.0), "{:?}", l.lines);
+}
+
+/// Each line's baseline shift is drawn at the line's own size, and its caret goes with it.
+#[test]
+fn the_caret_and_clicks_keep_to_the_fitted_line() {
+    let mut t = block("Dynamic text fits here\rnow\rand here it does as well", 300.0, 900.0);
+    t.runs[0].style.baseline_shift_pt = 4.0;
+    t.dynamic = Some(DynamicText { line_spacing: 0.0, ..Default::default() });
+    let l = TextEngine::new().layout(&t, 72.0);
+    let start = l.lines[1].range.start;
+    assert_eq!(l.caret_shift(start), l.caret_shift(start + 1));
+    assert!(l.caret_shift(start) > 1.5 * l.caret_shift(start - 2));
+    // The large line's descent covers the top of the small one below it.
+    let last = &l.lines[2];
+    let y = last.baseline - last.ascent * 0.7;
+    assert!(y < l.lines[1].baseline + l.lines[1].descent, "the lines overlap: {:?}", l.lines);
+    assert!(l.hit_test_line(150.0, y) >= last.range.start);
+}

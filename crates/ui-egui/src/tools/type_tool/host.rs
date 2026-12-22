@@ -292,7 +292,7 @@ impl TextEditorHost for LayerHost<'_> {
             (0.0, -(12.0 * g.l.px_per_pt.max(1.0)) - shift, 3.0 - shift, None)
         } else if let Some(ln) = upstream.and_then(|i| g.l.lines.get(i)) {
             // At a soft wrap the offset ends this line and starts the next: an upstream caret is at this one's end.
-            let baseline = ln.baseline - shift();
+            let baseline = ln.baseline - pending_shift.unwrap_or_else(|| g.l.range_shift(byte.saturating_sub(1)..byte));
             (ln.x1, baseline - ln.ascent, baseline + ln.descent, upstream)
         } else {
             let (x, top, bot) = g.l.caret_with_shift(byte, shift());

@@ -166,3 +166,54 @@ fn an_undrawn_layout_can_only_be_switched_off_or_replaced() {
     s.execute("type.dynamicText.block", json!({})).unwrap();
     assert_eq!(text(&s).dynamic.unwrap().layout, DynamicLayout::Block);
 }
+
+/// A call that names its layer is about that layer, whatever else is selected.
+#[test]
+fn a_named_layer_is_converted_out_of_a_larger_selection() {
+    let mut s = session(true);
+    let first = s.active().unwrap().active_layer.unwrap();
+    s.execute("type.create", json!({"text": "Two", "x": 10, "y": 30})).unwrap();
+    let second = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.select", json!({"layers": [first.0, second.0]})).unwrap();
+    let kind = |s: &Session, id| match &s.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Text(t) => t.dynamic.is_some(),
+        _ => false,
+    };
+    for (command, on) in [("block", true), ("off", false)] {
+        s.execute(&format!("type.dynamicText.{command}"), json!({"layer": first.0})).unwrap();
+        assert_eq!((kind(&s, first), kind(&s, second)), (on, false));
+    }
+}
+
+fn import(s: &mut Session, layout: DynamicLayout) {
+    let id = s.active().unwrap().active_layer.unwrap();
+    let r = s.edit("import", |doc, _| {
+        if let LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content {
+            t.dynamic = Some(DynamicText::new(layout));
+        }
+        Ok(())
+    });
+    r.unwrap();
+}
+
+/// A file can say Block for type without a box.
+#[test]
+fn block_on_point_text_from_a_file_gets_a_box() {
+    let mut s = session(false);
+    import(&mut s, DynamicLayout::Block);
+    s.execute("type.dynamicText.block", json!({})).unwrap();
+    assert!(box_size(text(&s))[0] > 0.0);
+}
+
+/// Arch is drawn as ordinary box type, so its soft wraps become line breaks as they do there.
+#[test]
+fn point_text_keeps_the_shown_lines_of_a_layout_that_is_not_drawn() {
+    let mut s = session(true);
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.execute("type.edit", json!({"layer": id.0, "box": [40, 60, 120, 400]})).unwrap();
+    import(&mut s, DynamicLayout::Arch);
+    let shown = lines(text(&s)).len();
+    s.execute("type.convertToPointText", json!({})).unwrap();
+    assert!(shown > 3);
+    assert_eq!((lines(text(&s)).len(), text(&s).dynamic), (shown, None));
+}

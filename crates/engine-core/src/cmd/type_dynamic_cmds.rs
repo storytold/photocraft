@@ -10,14 +10,34 @@ use crate::commands::{CommandSpec, layer_param};
 use crate::type_extra_cmds::{active_text, point_to_box, with_text};
 use crate::{EngineError, Result, Session};
 
+/// The precondition of the Dynamic Text command `id` for a call that names its layer, which is the
+/// active one while it is judged: what else is selected does not matter. `None` for other calls.
+pub(crate) fn enabled_for_layer(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    p.get("layer").filter(|v| !v.is_null())?;
+    let t = || editable_text(s);
+    Some(match id {
+        "type.dynamicText.block" => t().and_then(has_block_shape),
+        "type.dynamicText.off" => t().and_then(is_dynamic_text),
+        "type.dynamicText.set" => t().and_then(is_block_text),
+        _ => return None,
+    })
+}
+
 /// One type layer is selected and it can be edited.
 fn one_text(s: &Session) -> std::result::Result<&TextLayer, String> {
-    let t = active_text(s)?;
+    let t = editable_text(s)?;
     let d = s.active().ok_or("no document open")?;
     let several = d.selected_layers().iter().filter(|id| d.doc.layer(**id).is_some_and(|l| matches!(l.content, LayerContent::Text(_)))).count() > 1;
     if several {
         return Err("select one type layer".into());
     }
+    Ok(t)
+}
+
+/// The active layer is type and it can be edited.
+fn editable_text(s: &Session) -> std::result::Result<&TextLayer, String> {
+    let t = active_text(s)?;
+    let d = s.active().ok_or("no document open")?;
     if d.active_layer.is_some_and(|id| d.doc.effective_locks(id).all) {
         return Err("the layer is locked".into());
     }
@@ -25,18 +45,30 @@ fn one_text(s: &Session) -> std::result::Result<&TextLayer, String> {
 }
 
 fn can_be_block(s: &Session) -> std::result::Result<(), String> {
-    match one_text(s)?.shape {
+    has_block_shape(one_text(s)?)
+}
+
+fn has_block_shape(t: &TextLayer) -> std::result::Result<(), String> {
+    match t.shape {
         TextShape::Path { .. } => Err("release the type layer from its path first".into()),
         _ => Ok(()),
     }
 }
 
 fn is_dynamic(s: &Session) -> std::result::Result<(), String> {
-    one_text(s)?.dynamic.map(|_| ()).ok_or_else(|| "the type layer is not Dynamic Text".into())
+    is_dynamic_text(one_text(s)?)
+}
+
+fn is_dynamic_text(t: &TextLayer) -> std::result::Result<(), String> {
+    t.dynamic.map(|_| ()).ok_or_else(|| "the type layer is not Dynamic Text".into())
 }
 
 fn is_block(s: &Session) -> std::result::Result<(), String> {
-    block_of(one_text(s)?).map(|_| ()).ok_or_else(|| "the type layer is not Dynamic Text in the Block layout".into())
+    is_block_text(one_text(s)?)
+}
+
+fn is_block_text(t: &TextLayer) -> std::result::Result<(), String> {
+    block_of(t).map(|_| ()).ok_or_else(|| "the type layer is not Dynamic Text in the Block layout".into())
 }
 
 fn block_of(t: &TextLayer) -> Option<DynamicText> {
@@ -76,8 +108,8 @@ fn text_param<'a>(s: &'a Session, p: &Value) -> Result<&'a TextLayer> {
 
 fn block(s: &mut Session, p: &Value) -> Result<Value> {
     let t = text_param(s, p)?;
-    if block_of(t).is_some() {
-        // Already laid out so: nothing to undo.
+    if block_of(t).is_some() && matches!(t.shape, TextShape::Box { .. } | TextShape::Area { .. }) {
+        // Already laid out so: nothing to undo. (A file can hold a Block layer without a box.)
         return Ok(state(t));
     }
     with_text(s, p, "Convert to Dynamic Text Block", |t, dpi| {

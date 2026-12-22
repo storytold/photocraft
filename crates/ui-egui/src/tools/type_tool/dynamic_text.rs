@@ -4,8 +4,8 @@
 use craft::behavior::IconId;
 use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-use craft::ui::form::{Field, FieldGroup, LabelScheme};
+use craft::ui::contract::{Bind, LabelScheme, Props as _, Show as _, ShowContainer as _};
+use craft::ui::form::{Field, FieldGroup};
 use craft::ui::sections::Section;
 use craft::ui::text::{NumberField, RangeAlert};
 use photocraft_doc::text::{DynamicLayout, DynamicText};
@@ -14,21 +14,28 @@ use super::defaults::{target, target_text};
 use super::editing::edit_home;
 use super::{PhotocraftApp, json};
 
+const BLOCK: &str = "type.dynamicText.block";
+const OFF: &str = "type.dynamicText.off";
+
 /// The target type layer's layout; `None` for ordinary type and without a target.
 fn shown(app: &PhotocraftApp) -> Option<DynamicText> {
     target_text(app)?.dynamic
 }
 
-/// Whether the target can be switched: the layer the commands act on. Mask type stays as it is typed.
+/// Whether the target can be switched on, or off again. Mask type stays as it is typed.
 fn available(app: &PhotocraftApp) -> bool {
     let here = app.ui.text_edit.as_ref().is_none_or(|ed| !ed.mask && edit_home(app, ed) == app.session.active_index());
-    here && target(app).is_some() && crate::menus::is_enabled(app, "type.dynamicText.block")
+    here && target(app).is_some() && crate::menus::is_enabled(app, if shown(app).is_some() { OFF } else { BLOCK })
 }
 
 /// Runs `id` on the target layer; a refusal goes to the status bar.
 fn run(app: &mut PhotocraftApp, id: &str, mut params: serde_json::Value) {
     let Some((layer, _)) = target(app) else { return };
     params["layer"] = json!(layer);
+    if let Some(ed) = &app.ui.text_edit {
+        // One history state with the typing, so Cancel takes both back.
+        params["coalesce"] = json!(ed.session);
+    }
     if let Err(e) = app.run(id, params) {
         app.ui.status = e;
         app.ui.status_error = true;
@@ -36,7 +43,7 @@ fn run(app: &mut PhotocraftApp, id: &str, mut params: serde_json::Value) {
 }
 
 fn switch(app: &mut PhotocraftApp, on: bool) {
-    run(app, if on { "type.dynamicText.block" } else { "type.dynamicText.off" }, json!({}));
+    run(app, if on { BLOCK } else { OFF }, json!({}));
 }
 
 /// The Dynamic Text toggle: on while the target type layer is Dynamic Text, greyed without one.
@@ -60,6 +67,10 @@ pub(super) fn section(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         return;
     }
     let (now, enabled) = (shown(app), available(app));
+    // A number typed for one layer is not committed to the next one selected.
+    let edited =
+        (app.session.active_tracked().map(|st| st.source()), target(app).map(|(layer, _)| layer), app.ui.text_edit.as_ref().map(|ed| ed.session.as_str()));
+    let edit_target = egui::Id::unique("photocraft.dynamic-text.spacing").with(edited);
     let mut alert: Option<RangeAlert> = None;
     let mut changes = Vec::new();
     let mut switched = false;
@@ -80,6 +91,7 @@ pub(super) fn section(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                         .whole_only(true)
                         .unit("%")
                         .commit_typed(true)
+                        .edit_target(edit_target.with(key))
                         .enabled(enabled)
                         .show(ui)
                 });

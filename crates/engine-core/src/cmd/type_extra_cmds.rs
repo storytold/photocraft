@@ -283,9 +283,10 @@ fn to_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
 fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
     let r = with_text(s, p, "Convert to Point Text", |t, dpi| {
         let TextShape::Box { x, y, width, height } = t.shape else { return Err(EngineError::Other("already point text".into())) };
-        // Dynamic Text ends with its box, and its lines with it: only the breaks typed into the text stay.
-        let dynamic = t.dynamic.is_some();
-        if dynamic {
+        // Dynamic Text ends with its box. The lines of a drawn block end with it too: only the breaks typed into the
+        // text stay. A layout that is not drawn has the lines of ordinary type.
+        let dynamic = photocraft_text::TextEngine::fits_block(t);
+        if t.dynamic.is_some() {
             crate::type_dynamic_cmds::turn_off(t, dpi);
         }
         let l = layout_at(dpi, t);

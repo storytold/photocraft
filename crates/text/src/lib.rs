@@ -91,6 +91,12 @@ impl TextEngine {
         self.layouter.layout(&mut self.fonts, layer, dpi)
     }
 
+    /// Whether `layer` is drawn in the Dynamic Text Block layout. Without a text box, on a path, or
+    /// with very long text a Block layer is drawn as ordinary type.
+    pub fn fits_block(layer: &TextLayer) -> bool {
+        layout::block::fits_block(layer)
+    }
+
     /// How tall (vertical type: wide) a Dynamic Text Block layer's text is, in text-space pixels,
     /// when it keeps its line breaks, spans its box and has the spacing `dynamic`. `None` for a
     /// layer that is laid out as ordinary type.

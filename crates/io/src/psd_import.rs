@@ -585,19 +585,20 @@ impl Ctx<'_> {
         }
     }
 
-    /// Tells that a layer's Dynamic Text layout is kept and saved but not drawn (Block is): `drawn`
+    /// Tells that a layer's Dynamic Text layout is kept and saved but not drawn: `drawn`
     /// says whether the layer shows the file's pixels (else it is drawn as ordinary type).
     fn warn_dynamic_layout(&mut self, name: &str, layout: photocraft_doc::text::DynamicLayout, drawn: bool) {
         use photocraft_doc::text::DynamicLayout;
         let layout = match layout {
-            DynamicLayout::Block => return,
+            DynamicLayout::Block => "block",
             DynamicLayout::Circle => "circle",
             DynamicLayout::Arch => "arch",
             DynamicLayout::Bow => "bow",
         };
         let shown =
             if drawn { "the text shows the file's pixels until it is edited" } else { "the file has no pixels for it, so it is drawn as ordinary type" };
-        self.warn(format!("layer \"{name}\": its {layout} layout is kept and saved, but not drawn yet; {shown}"));
+        let not_drawn = if layout == "block" { "drawn only in a text box, and not for very long text" } else { "not drawn yet" };
+        self.warn(format!("layer \"{name}\": its {layout} layout is kept and saved, but {not_drawn}; {shown}"));
     }
 
     fn layer_from_record(&mut self, rec: &LayerRecord) -> Layer {
@@ -681,7 +682,9 @@ impl Ctx<'_> {
                 let drawn = !cache.content_bounds().is_empty() || photocraft_text::psd::engine_text_is_blank(&block.data);
                 t.cache = drawn.then_some(cache);
                 if let Some(d) = t.dynamic {
-                    self.warn_dynamic_layout(&name, d.layout, drawn);
+                    if !photocraft_text::TextEngine::fits_block(&t) && !t.text.is_empty() {
+                        self.warn_dynamic_layout(&name, d.layout, drawn);
+                    }
                 }
                 t.cache_from_file = Some(drawn);
                 t.psd_raw = principal(b"TySh");

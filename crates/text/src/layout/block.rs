@@ -28,7 +28,7 @@ const MAX_PT: f32 = 1296.0;
 const MAX_TEXT: usize = 32 * 1024;
 const MAX_LINES: usize = 1024;
 /// Up to this many words the breaks are balanced; a longer text fills its lines greedily.
-const MAX_BALANCED_WORDS: usize = 1024;
+const MAX_BALANCED_WORDS: usize = 256;
 /// Most words on one line of a balanced break.
 const MAX_LINE_WORDS: usize = 64;
 /// Line widths tried between the longest word and the longest paragraph.
@@ -80,6 +80,21 @@ struct Frame {
     y: f32,
     width: f32,
     height: f32,
+}
+
+/// Whether the Block layout draws `t`; any other layer is laid out as ordinary type.
+pub(crate) fn fits_block(t: &TextLayer) -> bool {
+    Frame::of(t).is_some() && line_count(&t.text) <= MAX_LINES
+}
+
+/// The lines `text` has at least: its paragraphs and the breaks inside them.
+fn line_count(text: &str) -> usize {
+    split_paragraphs(text).len() + text.matches(hard_break).count()
+}
+
+/// A character that ends a line inside a paragraph: the forced line break, and Unicode's own.
+fn hard_break(c: char) -> bool {
+    c == FORCED_LINE_BREAK || matches!(CodePointMapData::<LineBreak>::new().get(c), LineBreak::MandatoryBreak | LineBreak::NextLine)
 }
 
 impl Frame {
@@ -196,7 +211,7 @@ impl Layouter {
         }
         let run_starts = running_starts(runs.iter().map(|r| r.len));
         let ranges = split_paragraphs(&t.text);
-        if ranges.len() + t.text.matches(FORCED_LINE_BREAK).count() > MAX_LINES {
+        if line_count(&t.text) > MAX_LINES {
             return None;
         }
         let point = TextLayer { text: t.text.clone(), runs: runs.clone(), paragraphs: t.paragraphs.clone(), ..line_layer(t) };
@@ -205,10 +220,11 @@ impl Layouter {
         let mut segments = Vec::new();
         for (paragraph, range) in ranges.iter().enumerate() {
             let mut start = range.start;
-            for (i, piece) in paragraph_text(&t.text, range).split(FORCED_LINE_BREAK).enumerate() {
-                let end = start + piece.len();
+            let text = paragraph_text(&t.text, range);
+            for (i, (at, brk)) in text.match_indices(hard_break).chain([(text.len(), "")]).enumerate() {
+                let end = range.start + at;
                 segments.push(Segment { start, end, words: words.of(start..end), paragraph, first: i == 0, empty: words.empty_line(start) });
-                start = end + FORCED_LINE_BREAK.len_utf8();
+                start = end + brk.len();
             }
         }
 
@@ -253,7 +269,7 @@ impl Layouter {
         }
         let extents: Vec<Extent> = rows.iter().zip(&placed).map(|(&r, p)| block.placed_extent(r, p)).collect();
         let (baselines, height) = block.stack(rows, &extents, shrink);
-        let mut out = TextLayout { px_per_pt: block.k, vertical: block.vertical(), ..Default::default() };
+        let mut out = TextLayout { px_per_pt: block.k, vertical: block.vertical(), fitted: true, ..Default::default() };
         for ((&row, p), baseline) in rows.iter().zip(placed).zip(baselines) {
             let (x, width) = block.span(row, frame);
             // A line narrower than its width (the block was shrunk, or it is empty) keeps to the
@@ -511,13 +527,16 @@ fn balanced_breaks(s: &Segment, w: f32) -> Vec<usize> {
         at += word.lead + word.width;
     }
     let width = |i: usize, j: usize| (spans[j - 1].1 - if i == 0 { 0.0 } else { spans[i].0 }).max(1e-3);
-    let own = |v: f32| (v / w).ln().powi(2);
-    let contrast = |a: f32, b: f32| (a / b).ln().abs().min(MAX_CONTRAST.ln());
+    if n > D && width(0, n) * (D as f32) < w * n as f32 {
+        // Lines this wide take more words than the program tries.
+        return greedy_breaks(s, w);
+    }
+    let most = MAX_CONTRAST.ln();
     let chain = |lone: bool| -> Option<Vec<usize>> {
-        // The cheapest cost of the words up to `j` with a last line of `d` words, and the number
-        // of words on the line before it (0: none).
+        // The cheapest cost of the words up to `j` with a last line of `d` words, the number of
+        // words on the line before it (0: none), and ln(width / w) of the last line.
         let cell = |j: usize, d: usize| j * D + d - 1;
-        let mut best: Vec<Option<(f32, usize)>> = vec![None; (n + 1) * D];
+        let mut best: Vec<Option<(f32, usize, f32)>> = vec![None; (n + 1) * D];
         for j in 1..=n {
             for d in 1..=D.min(j) {
                 let i = j - d;
@@ -528,21 +547,22 @@ fn balanced_breaks(s: &Segment, w: f32) -> Vec<usize> {
                 if !(j == n || d == D || v >= MIN_LINE_SHARE * w || (lone && d == 1)) {
                     continue;
                 }
+                let ln = (v / w).ln();
+                let own = ln * ln;
                 best[cell(j, d)] = if i == 0 {
-                    Some((own(v), 0))
+                    Some((own, 0, ln))
                 } else {
-                    (1..=D.min(i))
-                        .filter_map(|p| best[cell(i, p)].map(|(c, _)| (c + own(v) - contrast(width(i - p, i), v), p)))
-                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                    let before = best[cell(i, 1)..].iter().take(D.min(i)).zip(1..);
+                    before.filter_map(|(b, p)| b.map(|(c, _, above)| (c + own - (above - ln).abs().min(most), p, ln))).min_by(|a, b| a.0.total_cmp(&b.0))
                 };
             }
         }
-        let (mut d, _) = (1..=D.min(n)).filter_map(|d| best[cell(n, d)].map(|(c, _)| (d, c))).min_by(|a, b| a.1.total_cmp(&b.1))?;
+        let (mut d, _) = (1..=D.min(n)).filter_map(|d| best[cell(n, d)].map(|(c, ..)| (d, c))).min_by(|a, b| a.1.total_cmp(&b.1))?;
         let mut ends = Vec::new();
         let mut j = n;
         while d > 0 {
             ends.push(j);
-            let before = best[cell(j, d)].map_or(0, |(_, p)| p);
+            let before = best[cell(j, d)].map_or(0, |(_, p, _)| p);
             j -= d;
             d = before;
         }
@@ -566,11 +586,8 @@ impl<'a> Words<'a> {
     fn new(text: &'a str, layout: &'a TextLayout) -> Self {
         let mut clusters: Vec<_> = layout.clusters.iter().collect();
         clusters.sort_by_key(|c| c.range.start);
-        let faces: Vec<Extent> = layout.faces.iter().map(|f| face_extent(f, layout.vertical)).collect();
         let mut extents: HashMap<usize, Extent> = HashMap::new();
-        for (g, range) in layout.glyphs.iter().zip(&layout.glyph_ranges) {
-            let Some(&face) = faces.get(g.face as usize) else { continue };
-            let e = Extent { bottom: glyph_bottom(layout, g.face, g.id), ..face };
+        for (e, range) in glyph_extents(layout).zip(&layout.glyph_ranges) {
             extents.entry(range.start).and_modify(|a| *a = a.max(e)).or_insert(e);
         }
         Self { text, layout, clusters, extents }
@@ -622,8 +639,19 @@ impl<'a> Words<'a> {
 
 /// The extent of a line laid out on its own; `None` without glyphs.
 fn layout_extent(l: &TextLayout) -> Option<Extent> {
-    let faces = l.faces.iter().map(|f| face_extent(f, l.vertical)).reduce(Extent::max)?;
-    Some(Extent { bottom: l.glyphs.iter().map(|g| glyph_bottom(l, g.face, g.id)).fold(0.0, f32::max), ..faces })
+    glyph_extents(l).reduce(Extent::max)
+}
+
+/// The extent of each glyph of `l`.
+fn glyph_extents(l: &TextLayout) -> impl Iterator<Item = Extent> {
+    let faces: Vec<Extent> = l.faces.iter().map(|f| face_extent(f, l.vertical)).collect();
+    l.glyphs.iter().map(move |g| {
+        let face = faces.get(g.face as usize).copied().unwrap_or_default();
+        let e = Extent { bottom: glyph_bottom(l, g.face, g.id), ..face };
+        // Vertical scale stretches the drawn glyph, not the face; a column's width does not change with it.
+        let stretch = l.styles.get(g.style as usize).map_or(1.0, |s| s.vertical_scale);
+        if l.vertical || !stretch.is_finite() || stretch <= 0.0 { e } else { e.scaled(stretch) }
+    })
 }
 
 fn font_of(f: &GlyphFace) -> Option<(FontRef<'_>, Vec<NormalizedCoord>)> {
