@@ -1110,6 +1110,20 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             }
             app.run(id, params.clone())
         })()),
+        // Create Work Path ends a running text edit first (#28145): the layer stays type, so nothing else would end the
+        // edit. A Type Mask edit stays open, since its commit deletes the layer the path is made from.
+        "type.createWorkPath" if crate::type_tool::active_edit(app).is_some_and(|edit| !edit.mask) => {
+            let mut params = if params.is_null() { json!({}) } else { params.clone() };
+            // Ending the edit deletes a new layer left empty and selects a neighbour, so name the edited layer first:
+            // the command then refuses instead of outlining the neighbour.
+            if let Some(edited) = app.ui.text_edit.as_ref().map(|edit| edit.layer)
+                && params.get("layer").is_none()
+            {
+                params["layer"] = json!(edited);
+            }
+            crate::type_tool::commit(app);
+            Some(app.run(id, params))
+        }
         "type.pasteLoremIpsum" if app.ui.text_edit.is_none() && params.as_object().is_none_or(|object| object.is_empty()) => Some(Ok(Value::Null)),
         // Type › Match Font… without params: its window (with params: the engine searches or applies).
         crate::dialogs::match_font_ui::COMMAND if params.as_object().is_none_or(|object| object.is_empty()) => Some(crate::dialogs::match_font_ui::open(app)),
