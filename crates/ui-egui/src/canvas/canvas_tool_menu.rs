@@ -142,6 +142,57 @@ pub struct CanvasToolMenu {
     /// (other menus, or saved UI state from before this field) checks nothing.
     #[serde(default)]
     pub target: Option<MenuTarget>,
+    /// Runtime ownership of Direct Selection's Subpath / Points rows. Saved/legacy menus
+    /// have no owner and retain their existing whole-path behavior.
+    #[serde(skip)]
+    pub direct_points: Option<DirectPointMenuOwner>,
+}
+
+/// The exact document generation and anchor selection a Subpath / Points popup captured.
+/// A weak source identity rejects a closed/reopened document without retaining its pixels.
+#[derive(Clone, Debug)]
+pub struct DirectPointMenuOwner {
+    document: photocraft_doc::DocId,
+    revision: u64,
+    layer: Option<photocraft_doc::LayerId>,
+    target: PathRef,
+    subpath: usize,
+    anchors: Vec<[usize; 2]>,
+    source: std::sync::Weak<photocraft_doc::Document>,
+}
+
+impl PartialEq for DirectPointMenuOwner {
+    fn eq(&self, other: &Self) -> bool {
+        self.document == other.document
+            && self.revision == other.revision
+            && self.layer == other.layer
+            && self.target == other.target
+            && self.subpath == other.subpath
+            && self.anchors == other.anchors
+            && self.source.ptr_eq(&other.source)
+    }
+}
+
+impl DirectPointMenuOwner {
+    fn capture(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Self> {
+        let subpath = direct_selected_subpath(app, menu)?;
+        let (target, _) = direct_menu_selection(app, menu)?;
+        let st = app.session.active()?;
+        let mut anchors = Vec::new();
+        anchors.try_reserve(app.ui.direct_selection.anchors.len()).ok()?;
+        anchors.extend_from_slice(&app.ui.direct_selection.anchors);
+        Some(Self { document: st.doc.id, revision: st.revision, layer: st.active_layer, target, subpath, anchors, source: std::sync::Arc::downgrade(&st.doc) })
+    }
+
+    fn current(&self, app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
+        app.session.active().is_some_and(|st| {
+            self.document == st.doc.id
+                && self.revision == st.revision
+                && self.layer == st.active_layer
+                && self.source.upgrade().is_some_and(|source| std::sync::Arc::ptr_eq(&source, &st.doc))
+        }) && self.anchors == app.ui.direct_selection.anchors
+            && direct_menu_selection(app, menu) == Some((self.target, Some(self.subpath)))
+    }
 }
 
 /// The target a type layer or crop menu was opened on (#13057).
@@ -1125,6 +1176,13 @@ pub(crate) fn row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'sta
     if menu.tool == Tool::AddAnchorPoint {
         return add_anchor_row_label(app, menu, label, command);
     }
+    if matches!(command, "path.fill" | "path.stroke" | "path.transform") && direct_menu_subpath(menu).is_some() {
+        return match command {
+            "path.fill" => "Fill Subpath…",
+            "path.stroke" => "Stroke Subpath…",
+            _ => "Free Transform Points",
+        };
+    }
     if command == PASTEBOARD_TASK_BAR && !app.ui.panels.context_task_bar {
         return "Show Contextual Task Bar";
     }
@@ -1195,7 +1253,90 @@ fn selected_components(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec
 
 /// The subpath indices Fill Subpath… and Stroke Subpath… act on: every subpath of the selected components.
 fn selected_subpaths(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec<usize>> {
+    if let Some(subpath) = direct_menu_subpath(menu) {
+        return Some(vec![subpath]);
+    }
     selected_components(app, menu).map(|components| components.into_iter().flatten().collect())
+}
+
+/// #13210 was measured on a targeted saved path over an unlocked, shown RGB8 pixel layer,
+/// with no anchors selected or anchors of just one subpath selected. Other targets and selections
+/// retain their existing whole-path menu. Borrow the path rather than cloning it for each row.
+fn direct_menu_selection(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<(PathRef, Option<usize>)> {
+    if menu.tool != Tool::DirectSelection || app.ui.tool != Tool::DirectSelection || pen_pending(app) {
+        return None;
+    }
+    let st = app.session.active()?;
+    if st.doc.mode != ColorMode::Rgb || st.doc.depth != photocraft_doc::SampleType::U8 {
+        return None;
+    }
+    let layer = st.active_layer?;
+    let at = st.doc.path_of(layer)?;
+    if !st.doc.shown_at(&at) || st.doc.locks_at(&at) != photocraft_doc::Locks::default() || !matches!(st.doc.layer(layer)?.content, LayerContent::Raster(_)) {
+        return None;
+    }
+    let name = app.ui.selected_path.as_deref()?;
+    if menu.path_name.as_deref() != Some(name) {
+        return None;
+    }
+    let (index, saved) = st.doc.paths.iter().enumerate().find(|(_, path)| path.name == name)?;
+    let target = PathRef::Saved(index);
+    let ds = &app.ui.direct_selection;
+    // A clicked segment clears the anchors, so a segment-only selection counts as no anchors selected.
+    if ds.editing.is_some() || (ds.segment.is_some() && !ds.anchors.is_empty()) {
+        return None;
+    }
+    let Some(&[subpath, _]) = ds.anchors.first() else { return Some((target, None)) };
+    if ds.target != Some(target) || !crate::direct_select::still_valid(app, ds) || ds.shown.as_ref().is_some_and(|shown| !shown.contains(&subpath)) {
+        return None;
+    }
+    if ds.anchors.len() > saved.path.subpaths.get(subpath)?.knots.len() {
+        return None;
+    }
+    for &[sub, knot] in &ds.anchors {
+        if sub != subpath {
+            return None;
+        }
+        saved.path.subpaths.get(sub)?.knots.get(knot)?;
+    }
+    Some((target, Some(subpath)))
+}
+
+/// The selected-subpath wording/actions apply only to a shown anchor of that subpath, not
+/// a segment or a hidden anchor elsewhere on the path. A secondary click never selects a point.
+fn direct_menu_subpath(menu: &CanvasToolMenu) -> Option<usize> {
+    // Keep the captured wording even when the owner expires; availability then disables the
+    // rows and the next canvas pass closes the popup. Never relabel them as whole-path actions.
+    menu.direct_points.as_ref().map(|owner| owner.subpath)
+}
+
+fn direct_selected_subpath(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<usize> {
+    let (command, params, _) = menu.point.as_ref()?;
+    if command != POINT_DELETE {
+        return None;
+    }
+    let (_, subpath) = direct_menu_selection(app, menu)?;
+    let subpath = subpath?;
+    let expected = u64::try_from(subpath).ok()?;
+    (params.get("subpath").and_then(Value::as_u64) == Some(expected)).then_some(subpath)
+}
+
+fn direct_point_at(app: &PhotocraftApp, menu: &CanvasToolMenu, target: PathRef, hit: BezierHit) -> Option<(String, Value, (u64, u64))> {
+    let (expected, selected) = direct_menu_selection(app, menu)?;
+    if target != expected {
+        return None;
+    }
+    let mut point = point_at(app, target, hit)?;
+    if let BezierHit::Anchor { knot, .. } = hit
+        && selected != Some(knot.subpath)
+    {
+        // The reference names a hidden anchor as Add, without selecting it. The existing
+        // command cannot insert at an exact endpoint (0 < t < 1); keep this row visible but
+        // unavailable instead of moving the insertion, changing the selection or guessing.
+        point.0 = POINT_ADD.into();
+        point.1.as_object_mut()?.insert("t".into(), json!(0.0));
+    }
+    Some(point)
 }
 
 /// The Add Anchor Point menu's Fill, Stroke and transform rows, labelled as measured (#12710): with
@@ -1265,6 +1406,9 @@ pub(crate) fn opened_here(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
 /// Is the target `menu` was opened on still there (#13057): its type layer still the active
 /// layer, its crop frame not replaced by another? A menu without a target checks nothing.
 pub(crate) fn target_current(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
+    if menu.direct_points.as_ref().is_some_and(|owner| !owner.current(app, menu)) {
+        return false;
+    }
     match menu.target {
         None => true,
         Some(MenuTarget::Layer(id)) => app.session.active().is_some_and(|st| {
@@ -1485,7 +1629,12 @@ fn is_point(menu: &CanvasToolMenu, command: &str) -> bool {
 /// the ones the entry was read from; an edit meanwhile (say a control-channel `path.addAnchor`)
 /// shifts the knot indexes, so a stale entry runs nothing.
 fn point_current(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
-    menu.point.as_ref().is_some_and(|(.., stamp)| app.session.active().map(|st| (st.doc.id.0, st.revision)) == Some(*stamp))
+    menu.point.as_ref().is_some_and(|(command, params, stamp)| {
+        app.session.active().map(|st| (st.doc.id.0, st.revision)) == Some(*stamp)
+            // Hidden endpoints are reported as Add by Direct Selection, but the command
+            // requires a strict interior parameter. Disabled picks must not run or add history.
+            && (menu.tool != Tool::DirectSelection || command != POINT_ADD || params.get("t").and_then(Value::as_f64).is_some_and(|t| t > 0.0 && t < 1.0))
+    })
 }
 
 /// Tools whose plain canvas right-click offers the view menu.
@@ -2120,6 +2269,7 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
         point: None,
         edit_shape: None,
         target: None,
+        direct_points: None,
     };
     match kind {
         MenuKind::BrushMode { .. } if crate::brush_mode_menu::items(tool).is_empty() => {
@@ -2229,7 +2379,10 @@ fn capture(app: &mut PhotocraftApp, menu: &mut CanvasToolMenu, doc: [f64; 2], po
     menu.path_name = crate::vector_ui::active_path_name(app);
     menu.path_saved = crate::vector_ui::active_path_is_saved(app);
     menu.has_path = menu.path_name.is_some() || pen_pending(app);
-    if point_menu(menu.tool) && menu.has_path {
+    if menu.tool == Tool::DirectSelection && menu.has_path {
+        menu.point = point.and_then(|(target, hit)| direct_point_at(app, menu, target, hit));
+        menu.direct_points = DirectPointMenuOwner::capture(app, menu);
+    } else if point_menu(menu.tool) && menu.has_path {
         menu.point = point.and_then(|(target, hit)| point_at(app, target, hit));
         // Add Anchor Point: the anchor the menu offers to delete is selected too (#12710).
         if menu.tool == Tool::AddAnchorPoint
@@ -2533,6 +2686,11 @@ fn listed(menu: &CanvasToolMenu, command: &str) -> bool {
 }
 
 fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, command: &str) -> Result<(), String> {
+    if command == "path.transform" && direct_menu_subpath(menu).is_some() {
+        // Use the same selected-anchor box and commit as Ctrl+T (#13209), not the Pen's
+        // whole-path numeric transform dialog.
+        return crate::menus::invoke(app, ctx, "edit.freeTransform", json!({})).map(|_| ());
+    }
     if command == "select.isolateLayers" {
         crate::menus::invoke(app, ctx, command, json!({}))?;
         return Ok(());
@@ -2932,6 +3090,9 @@ mod custom_shape_picker_tests;
 mod add_anchor_menu_tests;
 #[cfg(test)]
 mod delete_anchor_menu_tests;
+
+#[cfg(test)]
+mod direct_selection_point_rows_tests;
 
 #[cfg(test)]
 mod convert_point_menu_tests;
