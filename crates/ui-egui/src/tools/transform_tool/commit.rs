@@ -54,14 +54,15 @@ fn distorted_live_shape(app: &PhotocraftApp) -> Option<(u64, u64)> {
         return None;
     }
     let r = t.session.rect();
-    let quad = t.session.quad();
-    let [a, b, c, d] = quad.map(|p| p.to_vec2());
+    // The corners as the commit sends them.
+    let quad = t.session.quad().map(|p| [whole_if_noise(p.x), whole_if_noise(p.y)]);
+    let [a, b, c, d] = quad.map(|[x, y]| Point::new(x, y).to_vec2());
     if (a + c - b - d).hypot() <= PARALLELOGRAM_NOISE {
         return None;
     }
     // A box the engine can't map (three corners in line, a frame without an area) is refused by the commit: asking
     // first would offer a Yes that can only fail.
-    photocraft_algo::transform::Homography::rect_to_quad([r.x0, r.y0, r.x1, r.y1], quad.map(|p| [p.x, p.y]))?;
+    photocraft_algo::transform::Homography::rect_to_quad([r.x0, r.y0, r.x1, r.y1], quad)?.inverse()?;
     Some((t.layer, t.id))
 }
 

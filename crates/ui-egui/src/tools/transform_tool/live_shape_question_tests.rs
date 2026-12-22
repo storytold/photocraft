@@ -125,17 +125,32 @@ fn no_and_escape_cancel_the_whole_transform() {
     }
 }
 
-/// The bottom-right corner on the line between its neighbours: no transform maps the shape there, so Yes could only fail.
+/// A corner on the line between its neighbours: no transform maps the shape there, so Yes could only fail. The last
+/// box is that far off the line which the commit rounds away.
 #[test]
 fn a_box_that_cannot_be_applied_does_not_ask() {
+    let to_centre = [[100.0, 100.0], [-100.0, 100.0], [-100.0, -100.0], [100.0, -100.0]];
+    let mut boxes: Vec<[[f64; 2]; 4]> = (0..4).map(|corner| std::array::from_fn(|i| if i == corner { to_centre[i] } else { [0.0; 2] })).collect();
+    boxes.push([[0.0; 2], [0.0; 2], [-100.0 + 4e-10, -100.0], [0.0; 2]]);
+
     let (mut h, shape, _) = window();
     let (before, n) = (info(&mut h, shape), steps(&h));
-    open(&mut h, "edit.transform.distort");
-    move_corners(&mut h, [[0.0; 2], [0.0; 2], [-100.0, -100.0], [0.0; 2]]);
-    enter(&mut h);
-    assert!(question(h.state()).is_none());
-    assert!(h.state().ui.transform.is_some() && h.state().ui.status_error, "the box stays, with the reason in the status bar");
-    assert_eq!((info(&mut h, shape), steps(&h)), (before, n));
+    let mut asked = Vec::new();
+    for by in boxes {
+        open(&mut h, "edit.transform.distort");
+        move_corners(&mut h, by);
+        enter(&mut h);
+        if question(h.state()).is_some() {
+            asked.push(by);
+            click(&mut h, "No");
+            continue;
+        }
+        assert!(h.state().ui.transform.is_some() && h.state().ui.status_error, "the box stays, with the reason in the status bar: {by:?}");
+        assert_eq!((info(&mut h, shape), steps(&h)), (before.clone(), n));
+        crate::transform_tool::cancel(h.state_mut());
+        h.run_steps(2);
+    }
+    assert!(asked.is_empty(), "asked for {asked:?}");
 }
 
 /// The other ways to apply a box: the options bar's or the task bar's button, and a click on the pasteboard.
