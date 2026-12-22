@@ -1636,7 +1636,7 @@ mod tests {
         doc.layer_mut(id).unwrap().effects.items.clear();
         let dialog = crate::adjust_dialog::open(&mut app, "image.adjustments.levels").unwrap();
         let setup = app.adjust_open.as_ref().unwrap().setup.clone();
-        assert!(setup.lock().unwrap().failed_histogram_at.is_some());
+        assert_eq!(setup.lock().unwrap().histograms[0], [0; 256]);
         let params = crate::adjust_dialog::command_params(&app, dialog);
         file.rewind().unwrap();
         file.write_all(&original).unwrap();
@@ -1648,7 +1648,6 @@ mod tests {
         let ctx = app.ctx().clone();
         crate::adjust_dialog::take(&mut app, &ctx);
         assert_eq!(setup.lock().unwrap().histograms[0][0], TILE_SIZE as u32 * 64);
-        assert!(setup.lock().unwrap().failed_histogram_at.is_none());
         assert_eq!(crate::adjust_dialog::command_params(&app, dialog), params);
         spill::configure(None, 0).unwrap();
     }

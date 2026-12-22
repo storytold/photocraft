@@ -249,8 +249,6 @@ pub struct EditorSetup {
     pub channels: ToneChannels,
     /// The histograms in channel order ([`values::panel_histograms`]); Threshold draws the first.
     pub histograms: Vec<[u32; 256]>,
-    /// Scratch generation of an unavailable opening snapshot. Valid empty histograms are final.
-    pub(crate) failed_histogram_at: Option<u64>,
     /// The document has no point pickers (Lab, CMYK): the Levels and Curves picker rows are off.
     pub pickers_unavailable: bool,
     /// Gradient Map's presets ([`gradient_presets`]).
@@ -280,7 +278,6 @@ impl Default for EditorSetup {
         Self {
             channels: ToneChannels::of(ToneSpace::Rgb, false),
             histograms: Vec::new(),
-            failed_histogram_at: None,
             pickers_unavailable: false,
             gradients: Vec::new(),
             swatches: [[0.0; 3], [1.0; 3]],
