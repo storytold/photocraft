@@ -1250,7 +1250,8 @@ fn direct_menu_selection(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<(
     let (index, saved) = st.doc.paths.iter().enumerate().find(|(_, path)| path.name == name)?;
     let target = PathRef::Saved(index);
     let ds = &app.ui.direct_selection;
-    if ds.editing.is_some() || ds.segment.is_some() {
+    // A clicked segment clears the anchors, so a segment-only selection counts as no anchors selected.
+    if ds.editing.is_some() || (ds.segment.is_some() && !ds.anchors.is_empty()) {
         return None;
     }
     let Some(&[subpath, _]) = ds.anchors.first() else { return Some((target, None)) };

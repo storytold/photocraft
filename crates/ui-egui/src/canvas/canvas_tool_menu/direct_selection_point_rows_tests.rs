@@ -113,6 +113,22 @@ fn a_segment_offers_add_at_the_clicked_point_with_one_undoable_history_step() {
 }
 
 #[test]
+fn a_segment_offers_add_after_another_segment_was_left_clicked() {
+    let mut app = app(8, &[]);
+    testing::click(&mut app, [450.0, 300.0], Modifiers::NONE);
+    assert!(app.ui.direct_selection.segment.is_some() && app.ui.direct_selection.anchors.is_empty(), "the left click selected only a segment");
+    let mut h = open(app, [550.0, 300.0]);
+    rows(&h, "Add Anchor Point", true, false);
+    let (before, original) = (steps(h.state()), saved(h.state()));
+    menu_row(&h, "Add Anchor Point").unwrap().click();
+    h.run_steps(2);
+    let edited = saved(h.state());
+    assert_eq!(edited.subpaths[1].knots.len(), 3);
+    assert_eq!(&edited.subpaths[2..], &original.subpaths[2..]);
+    assert_eq!(steps(h.state()), before + 1);
+}
+
+#[test]
 fn a_selected_anchor_offers_delete_at_the_pointer_with_one_undoable_step() {
     let mut h = open(app(8, &[[300.0, 300.0]]), [300.0, 300.0]);
     rows(&h, "Delete Anchor Point", true, true);
