@@ -10,8 +10,8 @@ use craft::host::target::{Caps, WindowChrome, WindowState};
 use craft::imaging::ui::SelectionOverlay;
 use craft::ui::canvas::{
     Autoscroll, Canvas, CanvasOutput, CanvasScrollbars, CanvasSpace, CoveredEdges, Extent, NavigationOptions, PageBorder, PageFrame, Pasteboard,
-    PasteboardColor, PixelRect, RasterDisplay, RasterSource, RotateView, ScrollBounds, ToolHost, ToolHostResponse, ViewTarget, WheelScheme, canvas_space,
-    easing_view, ruler_guide, tool_pass,
+    PasteboardColor, PixelRect, RasterDisplay, RasterSource, RotateView, ScrollBounds, ToolHost, ToolHostResponse, ViewCommands, ViewRequest, ViewTarget,
+    WheelScheme, canvas_space, easing_view, ruler_guide, tool_pass,
 };
 use craft::ui::canvas_controls::{GuidesOutput, path_runs};
 use craft::ui::contract::{Bind, Props, Show, ShowContainer, grip_band};
@@ -45,6 +45,10 @@ mod layer_edges_drawing_tests;
 #[cfg(test)]
 #[path = "zoom_fit_margin_tests.rs"]
 mod zoom_fit_margin_tests;
+
+#[cfg(test)]
+#[path = "zoom_fit_transform_box_tests.rs"]
+mod zoom_fit_transform_box_tests;
 
 #[cfg(test)]
 #[path = "zoom_minimum_limits_tests.rs"]
@@ -312,6 +316,24 @@ pub(crate) fn view_target(app: &PhotocraftApp, idx: usize, pixels_per_point: f32
     target
 }
 
+/// The room Fit on Screen leaves on each side when it shows a transform box too, in screen pixels: the box's handles
+/// stand half outside it. Measured in the reference application, as is the document pixel around the box (#27773).
+const FIT_MARGIN_BOX_PX: f32 = 18.0;
+const FIT_BOX_OUTSET: f64 = 1.0;
+
+/// `target` for a pass that runs the Fit on Screen the user asked of `view`: with a transform box on document `idx`, the
+/// fit shows the box along with the document, so handles outside a small canvas come into view. A view the app places
+/// itself (a new document's fit) fits the document alone.
+fn with_transform_box(app: &mut PhotocraftApp, idx: usize, view: &View, pixels_per_point: f32, target: ViewTarget) -> ViewTarget {
+    if !view.pending.contains(&ViewRequest::Command(ViewCommands::FitOnScreen)) {
+        return target;
+    }
+    match super::transform_controls::shown_box(app, idx) {
+        Some(shown) => target.fit_area(shown.inflate(FIT_BOX_OUTSET, FIT_BOX_OUTSET)).fit_margin(f64::from(FIT_MARGIN_BOX_PX / pixels_per_point)),
+        None => target,
+    }
+}
+
 /// The bounds Fit Layers shows in `doc`, whose active layer is `active` and selection `selected`: the selected layers'
 /// content, else the document's. It walks the document and the layers' tiles, so the canvas asks for it only in the
 /// pass that runs the command.
@@ -451,6 +473,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     });
     let snap = super::snap_ui::snap(app, idx);
     let target = view_target(app, idx, ppp, scroll_bar_thickness(app, ui));
+    let target = with_transform_box(app, idx, view, ppp, target);
     let state = &app.session.documents()[idx];
     let (fit_doc, active, selected) = (std::sync::Arc::clone(&state.doc), state.active_layer, state.selected_layers.clone());
     let fit_layers = move || Some(layer_bounds(&fit_doc, active, &selected));

@@ -1,0 +1,77 @@
+//! #27773: Fit on Screen shows the transform box along with the canvas, so the handles of a layer larger than the
+//! canvas can be reached: with Free Transform open, and with the Move tool's Show Transform Controls.
+
+use craft::behavior::CanvasView;
+use craft::behavior::kurbo::Point;
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::canvas::testing::{ctx, shown, view, window};
+use crate::state::Tool;
+
+/// An 800 x 500 document whose layer covers 2400 x 1500 from its top-left corner, on the Move tool with Show Transform
+/// Controls as `controls`.
+fn app(controls: bool) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("prefs.set", json!({"path": "general.animatedZoom", "value": false})).unwrap();
+    window(&mut app, egui::vec2(1400.0, 900.0));
+    app.run("file.new", json!({"width": 2400, "height": 1500})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#28a046"})).unwrap();
+    app.run("image.canvasSize", json!({"width": 800, "height": 500, "anchor": "topLeft"})).unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_show_transform = controls;
+    shown(&mut app);
+    app
+}
+
+fn invoke(app: &mut PhotocraftApp, id: &str) {
+    let context = ctx(app);
+    crate::menus::invoke(app, &context, id, json!({})).unwrap();
+    shown(app);
+}
+
+fn fitted(app: &mut PhotocraftApp) -> CanvasView {
+    invoke(app, "view.fitOnScreen");
+    view(app).expect("the canvas shows the document")
+}
+
+fn shows(view: &CanvasView, corners: &[[f64; 2]]) -> bool {
+    corners.iter().all(|&[x, y]| view.rect.contains(view.to_screen(Point::new(x, y))))
+}
+
+const LAYER: [[f64; 2]; 4] = [[0.0, 0.0], [2400.0, 0.0], [2400.0, 1500.0], [0.0, 1500.0]];
+
+#[test]
+fn fit_on_screen_shows_every_handle_of_an_open_free_transform() {
+    let mut app = app(false);
+    let canvas = fitted(&mut app);
+    assert!(!shows(&canvas, &LAYER), "without a box the canvas alone is fitted");
+    invoke(&mut app, "edit.freeTransform");
+    assert_eq!(view(&app).unwrap().zoom, canvas.zoom, "opening the box leaves the zoom");
+    let boxed = fitted(&mut app);
+    assert!(shows(&boxed, &LAYER), "every corner of the box is on screen");
+    let middle = |v: &CanvasView| v.to_screen(Point::new(400.0, 250.0));
+    assert!((middle(&boxed) - middle(&canvas)).length() <= 1.0, "the canvas stays centred: {:?}, {:?}", middle(&boxed), middle(&canvas));
+}
+
+#[test]
+fn fit_on_screen_follows_the_box_as_it_was_turned() {
+    let mut app = app(false);
+    invoke(&mut app, "edit.freeTransform");
+    let upright = fitted(&mut app);
+    let context = ctx(&app);
+    crate::menus::invoke(&mut app, &context, "edit.transform.rotate90Cw", json!({})).unwrap();
+    shown(&mut app);
+    let quad = app.ui.transform.as_ref().expect("the box stays open").quad_array();
+    let turned = fitted(&mut app);
+    assert!(shows(&turned, &quad), "every corner of the turned box is on screen: {quad:?}");
+    assert!(turned.zoom < upright.zoom, "the turned box reaches further down");
+}
+
+#[test]
+fn fit_on_screen_shows_the_move_tools_transform_controls() {
+    let mut app = app(true);
+    assert!(shows(&fitted(&mut app), &LAYER), "every corner of the controls is on screen");
+}

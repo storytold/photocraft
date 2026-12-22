@@ -139,6 +139,23 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
     Some(kurbo::Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)))
 }
 
+/// The upright bounds, in document units, of the transform box on document `idx`: the open Free Transform's as it stands
+/// now, else the one Move tool › Show Transform Controls shows. `None` without a box.
+pub(crate) fn shown_box(app: &mut PhotocraftApp, idx: usize) -> Option<kurbo::Rect> {
+    if app.session.active_index() != Some(idx) {
+        return None;
+    }
+    let quad = match &app.ui.transform {
+        Some(transform) => transform.session.quad(),
+        None => {
+            let bounds = frame(app)?;
+            pressed_box_start(app, bounds, false).1.quad
+        }
+    };
+    let [a, b, c, d] = quad;
+    Some(kurbo::Rect::from_points(a, b).union(kurbo::Rect::from_points(c, d)))
+}
+
 /// What the Move tool's controls last read of a smart object's box, and the document state, layer and
 /// revision they read it at ([`placed_controls`]).
 pub(crate) struct PlacedBoxMemo {
