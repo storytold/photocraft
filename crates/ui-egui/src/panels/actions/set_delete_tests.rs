@@ -75,3 +75,19 @@ fn set_options_renames_the_set() {
     assert_eq!(sets(&app), ["Stamps", "Other"]);
     assert_eq!(app.ui.actions.panel.selected, Some(ActionSelection::Set("Stamps".into())));
 }
+
+#[test]
+fn a_closed_set_stays_closed_when_renamed_and_is_forgotten_when_deleted() {
+    let mut app = app();
+    app.ui.actions.panel.settings.collapsed_sets = vec!["Watermark".into(), "Other".into()];
+    apply_actions_events(&mut app, vec![ActionsEvent::SetOptions("Watermark".into())]);
+    let id = app.framework.dialogs.get::<HostedParamDialog>().map(StackDialog::id).expect("Set Options is open");
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.get_mut::<HostedParamDialog>().unwrap().set_json_field(&ctx, "name", json!("Stamps")).unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert_eq!(app.ui.actions.panel.settings.collapsed_sets, ["Stamps", "Other"]);
+
+    apply_actions_events(&mut app, vec![ActionsEvent::Delete(ActionSelection::Set("Stamps".into()))]);
+    answer(&mut app, true);
+    assert_eq!(app.ui.actions.panel.settings.collapsed_sets, ["Other"]);
+}
