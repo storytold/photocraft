@@ -95,6 +95,20 @@ fn flattened_and_projected_tips_keep_their_shape() {
 }
 
 #[test]
+fn a_varied_tip_uses_one_dab_shape_along_the_whole_stroke() {
+    // A tiny jitter rounds back to the full size for some dabs, and a Fade starts at full roundness.
+    let mut jittered = stroke_at(13.0, 0.2, 100.5);
+    jittered.brush.shape_dynamics.enabled = true;
+    jittered.brush.shape_dynamics.size.jitter = 0.000_001;
+    let mut fading = stroke_at(13.0, 0.2, 100.5);
+    fading.brush.shape_dynamics.enabled = true;
+    fading.brush.shape_dynamics.roundness = Dynamic { control: Control::Fade, ..Dynamic::default() };
+    for stroke in [jittered, fading] {
+        assert!(dabs(&stroke).iter().all(|dab| dab.fine.is_none()));
+    }
+}
+
+#[test]
 fn pressing_harder_never_erases_less() {
     for y in [100.0, 100.5] {
         let mut previous = Vec::new();

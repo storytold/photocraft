@@ -1145,8 +1145,10 @@ impl DabBuilder {
                     }
                 }
             }
-            // Jittered sizes, flattened and projected tips were not measured: they keep the plain dab.
-            let plain_circle = diameter == base_d && roundness >= 1.0 && proj_scale >= 0.999;
+            // Jittered sizes, flattened and projected tips were not measured: they keep the plain dab. The
+            // settings decide, so a stroke does not switch shape where a jittered dab lands on full size.
+            let varied = sd.enabled && (sd.size.jitter > 0.0 || sd.roundness.jitter > 0.0 || sd.roundness.control != Control::Off || sd.brush_projection);
+            let plain_circle = !varied && roundness >= 1.0;
             let fine = if self.eraser && plain_circle { eraser_fine_dab(b, s, base_d) } else { None };
             let radius = fine.map_or((diameter / 2.0).max(0.5), |(shape, _)| shape.core + shape.shoulder);
             // Scatter.
