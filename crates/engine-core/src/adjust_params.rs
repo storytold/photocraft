@@ -1232,8 +1232,9 @@ fn levels_gamma_domain(c: &LevelsChannel, sample: f32) -> Option<(f32, f32, f32)
 /// shadow toe above gamma 1.0 is accounted for. Samples at or outside `[in_black, in_white]` step
 /// one 8-bit level inside the input range and solve the analytic power curve `u^(1/gamma) = t` so a
 /// clipped channel still gets a finite neutralizing gamma. Targets at or outside
-/// `[out_black, out_white]` reset `c.gamma` to `1.0`; degenerate input or output ranges leave `c`
-/// unchanged.
+/// `[out_black, out_white]` cannot be reached by gamma and leave `c.gamma` unchanged; genuine
+/// neutral endpoint picks are reset to unit gamma by the caller. Degenerate input or output ranges
+/// leave `c` unchanged.
 fn set_levels_gamma(c: &mut LevelsChannel, sample: f32, target: f32) {
     let Some((range, span, raw_u)) = levels_gamma_domain(c, sample) else {
         return;
@@ -1243,7 +1244,6 @@ fn set_levels_gamma(c: &mut LevelsChannel, sample: f32, target: f32) {
         return;
     }
     if !(t > 0.0 && t < 1.0) {
-        c.gamma = 1.0;
         return;
     }
     let gamma = if raw_u > 0.0 && raw_u < 1.0 {
@@ -1312,23 +1312,41 @@ pub fn levels_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3
             // Preserve the luma of the sample after each channel's existing black/white endpoints
             // (with neutral gamma = 1), so a prior black or white pick stays in effect.
             let stretched = |c: &LevelsChannel, v: f32| {
-                let u = ((v - c.in_black) / (c.in_white - c.in_black).max(1e-6)).clamp(0.0, 1.0);
+                let range = c.in_white - c.in_black;
+                let u = if range > 1e-6 {
+                    ((v - c.in_black) / range).clamp(0.0, 1.0)
+                } else {
+                    // Match `levels_q`'s threshold for an empty or reversed input range.
+                    let q = 255.0;
+                    let threshold = ((c.in_black * q + 1e-3).floor() + 0.5) / q;
+                    let vq = (v * q).round() / q;
+                    if vq > threshold { 1.0 } else { 0.0 }
+                };
                 c.out_black + u * (c.out_white - c.out_black)
+            };
+            // Equality after input-range clipping is not proof of neutrality: 32-bit float
+            // compositing does not clip, so compare the unclipped stretch before resetting
+            // gammas to unit.
+            let unclipped = |c: &LevelsChannel, v: f32| {
+                let range = c.in_white - c.in_black;
+                if range > 1e-6 { c.out_black + ((v - c.in_black) / range) * (c.out_white - c.out_black) } else { stretched(c, v) }
             };
             let [r, g, b] = per_channel;
             let [sr, sg, sb] = sample;
             let [tr, tg, tb] = [stretched(r, sr), stretched(g, sg), stretched(b, sb)];
-            if tr == tg && tg == tb {
-                // Already neutral at gamma = 1; reset eligible channels directly rather than
-                // round-tripping through `(target - out_black) / span`, which loses precision on
-                // narrow output spans near 0 or 1.
+            let target = if tr == tg && tg == tb { tr } else { rgb_luma([tr, tg, tb]) };
+            let [ur, ug, ub] = [unclipped(r, sr), unclipped(g, sg), unclipped(b, sb)];
+            if tr == tg && tg == tb && ur == ug && ug == ub {
+                // Already neutral at gamma = 1 in both the clipped and unclipped paths; reset
+                // eligible channels directly rather than round-tripping through
+                // `(target - out_black) / span`, which loses precision on narrow output spans
+                // near 0 or 1.
                 for (c, v) in per_channel.iter_mut().zip(sample) {
                     if levels_gamma_domain(c, v).is_some() {
                         c.gamma = 1.0;
                     }
                 }
             } else {
-                let target = rgb_luma([tr, tg, tb]);
                 for (c, v) in per_channel.iter_mut().zip(sample) {
                     set_levels_gamma(c, v, target);
                 }
