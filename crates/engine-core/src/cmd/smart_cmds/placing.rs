@@ -215,16 +215,16 @@ pub(super) fn shift_layer(l: &mut Layer, dx: i32, dy: i32) {
     }
 }
 
-fn subtree_bounds(l: &Layer, canvas: Rect, has_fx: &mut bool) -> Rect {
+fn subtree_bounds(l: &Layer, canvas: Rect, extend: bool, has_fx: &mut bool) -> Rect {
     // Keep hidden content in the embedded document without allocating a render for it.
     if !l.visible {
         return Rect::EMPTY;
     }
     *has_fx |= l.effects.enabled && !l.effects.items.is_empty();
     match &l.content {
-        LayerContent::Group(g) => g.children.iter().map(|c| subtree_bounds(c, canvas, has_fx)).fold(Rect::EMPTY, |a, b| a.union(&b)),
-        LayerContent::Fill(_) => photocraft_compose::bounded_fill_mask_area(l).map_or(canvas, |bounds| canvas.union(&bounds)),
-        LayerContent::Adjustment(_) | LayerContent::Filter(_) => canvas,
+        LayerContent::Group(g) => g.children.iter().map(|c| subtree_bounds(c, canvas, extend, has_fx)).fold(Rect::EMPTY, |a, b| a.union(&b)),
+        LayerContent::Fill(_) if extend => photocraft_compose::bounded_fill_mask_area(l).map_or(canvas, |bounds| canvas.union(&bounds)),
+        LayerContent::Fill(_) | LayerContent::Adjustment(_) | LayerContent::Filter(_) => canvas,
         _ => l.surface().map_or(Rect::EMPTY, Surface::content_bounds),
     }
 }
@@ -239,9 +239,10 @@ fn extend_shape_cache(sh: &mut photocraft_doc::ShapeLayer, doc: &Document) -> Re
     }
     let compiled = photocraft_compose::shape_paint::compile_shape(doc, sh, photocraft_vector::DEFAULT_TOLERANCE, reach);
     let Some(bounds) = compiled.bounds().filter(|bounds| !canvas.contains_rect(bounds)) else { return Ok(()) };
-    crate::allocation::check_dense(bounds, 32, "rendering a shape for Smart Object conversion")?;
+    let check = |rect| crate::allocation::check_dense(rect, 32, "rendering a shape for Smart Object conversion");
     let format = sh.cache.as_ref().map_or(format, Surface::format);
     let Some(cache) = &mut sh.cache else {
+        check(bounds)?;
         sh.cache = Some(compiled.render(format, bounds));
         return Ok(());
     };
@@ -257,6 +258,8 @@ fn extend_shape_cache(sh: &mut photocraft_doc::ShapeLayer, doc: &Document) -> Re
         ]
     };
     for strip in outside.into_iter().filter(|strip| !strip.is_empty()) {
+        // Only the strip is rendered: a large shape a little past the canvas needs little memory.
+        check(strip)?;
         let pixels = compiled.render(format, strip);
         for (coord, tile) in pixels.tiles() {
             let tile_rect = coord.rect();
@@ -387,10 +390,16 @@ fn render_smart_contents(doc: &Document, name: &str, mut layers: Vec<Layer>) -> 
         // Nested PSD placed layers find their embedded files here.
         sub.metadata.psd_global_blocks = doc.metadata.psd_global_blocks.clone();
     }
-    let cmyk = photocraft_compose::cmyk_space(doc);
-    photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || layers.iter_mut().try_for_each(|l| extend_conversion_shapes(l, doc)))?;
+    // A filter layer lays its grid from the canvas origin and repeats the canvas's edges. Contents
+    // grown past the canvas would have another origin and other edges, so they would render other
+    // pixels than the picture being converted: vectors under a filter stay on the canvas.
+    let extend = !photocraft_compose::filter_layer::holds_filter(&layers);
+    if extend {
+        let cmyk = photocraft_compose::cmyk_space(doc);
+        photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || layers.iter_mut().try_for_each(|l| extend_conversion_shapes(l, doc)))?;
+    }
     let mut has_fx = false;
-    let bounds = layers.iter().map(|l| subtree_bounds(l, canvas, &mut has_fx)).fold(canvas, |a, b| a.union(&b));
+    let bounds = layers.iter().map(|l| subtree_bounds(l, canvas, extend, &mut has_fx)).fold(canvas, |a, b| a.union(&b));
     let region = bounds.inflate(if has_fx { 256 } else { 0 });
     // Content past the canvas can be any size; the canvas alone is what the compositor takes anyway.
     if bounds != canvas {
