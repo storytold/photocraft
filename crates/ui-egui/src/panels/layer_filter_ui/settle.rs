@@ -120,7 +120,7 @@ fn held(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
 }
 
 /// Deselect the layers the filter hides when a selected one became hidden, or a hidden one selected, since the last call.
-/// A refused deselection (an automation policy) leaves the selection as it is.
+/// A refused deselection (an automation policy) leaves the selection as it is; the next change tries it again.
 pub(crate) fn settle(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let filter = super::listing(&app.ui);
     let Some(st) = app.session.active() else {
@@ -148,11 +148,16 @@ pub(crate) fn settle(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     let known = |layer: &LayerId| pending.is_some_and(|pending| pending.picked.contains(layer)) || seen.is_some_and(|seen| seen.hidden.contains(layer));
     let (keep, drop): (Vec<_>, Vec<_>) = hidden(app).into_iter().partition(known);
+    let mut refused = false;
     if changed && !drop.is_empty() {
-        let _ = if keep.is_empty() { deselect_hidden(app) } else { deselect(app, &drop) };
+        let done = if keep.is_empty() { deselect_hidden(app) } else { deselect(app, &drop) };
+        refused = done.is_err();
         ctx.request_repaint();
     }
-    let hidden = hidden(app);
+    let mut hidden = hidden(app);
+    if refused {
+        hidden.retain(|layer| !drop.contains(layer));
+    }
     let filter = super::listing(&app.ui).clone();
     let settled = &mut app.layer_filter_settled;
     let open = |id: &DocId| app.session.documents().iter().any(|st| st.doc.id == *id);

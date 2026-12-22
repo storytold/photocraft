@@ -243,6 +243,19 @@ fn a_picked_hidden_layer_stays_when_another_hidden_one_is_deselected() {
     assert_eq!(selected(h.state()), ["Top"]);
 }
 
+/// An automation policy that refuses the deselection leaves the layer selected; the next change without it deselects it.
+#[test]
+fn a_refused_deselection_is_tried_again_at_the_next_change() {
+    let mut h = window("SO", smart());
+    h.state_mut().services.automation_authorize = Some(super::per_document_tests::no_selection_changes);
+    control(&mut h, "engine.execute", json!({"command": "layer.new.layer", "params": {"name": "Made"}}));
+    assert_eq!(selected(h.state()), ["Made"], "the policy refuses the deselection");
+
+    h.state_mut().services.automation_authorize = None;
+    control(&mut h, "engine.execute", json!({"command": "layer.setProps", "params": {"opacity": 0.5}}));
+    assert!(selected(h.state()).is_empty(), "{:?}", selected(h.state()));
+}
+
 /// A pick waits with its document: another one that settles first does not drop it.
 #[test]
 fn an_explicit_pick_stays_when_another_document_settles_first() {
