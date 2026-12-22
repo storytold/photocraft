@@ -415,6 +415,8 @@ pub fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
         crate::discard_ui::transform_finished(app, &ctx, e.id, false);
         return;
     }
+    // The session ends here; a box opened later in this frame starts without a Properties click's hold (#18645).
+    app.properties_transform_holds_enter = false;
     let document = pv.doc.id;
     let landed = matches!(e.outcome, JobOutcome::Done(_));
     finish(app, Some(document), LayerId(t.layer), t.made, landed);
@@ -469,6 +471,7 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
             .is_some_and(|parent_id| app.session.smart_links.iter().any(|link| link.parent == parent_id && link.child == st.doc.id && link.layer == layer));
 
     if editing_placed_smart_object {
+        app.properties_transform_holds_enter = false;
         app.ui.transform = None;
         app.transform_preview = None;
     } else if switched_document {

@@ -553,3 +553,21 @@ fn an_accessible_click_on_the_commit_button_applies_the_box_while_enter_is_held(
     settle(&mut h);
     assert!(!is_open(&h), "the commit button applies the box");
 }
+
+/// A Tab moves the focus at the end of its pass: an Enter that comes after it in the same batch of events gets the box, not
+/// the hold of the click that came before (#18645).
+#[test]
+fn a_tab_before_enter_in_one_batch_gives_enter_back_to_the_box() {
+    let mut h = harness(Kind::Pixels);
+    open(&mut h);
+    let at = field_at(&h, "Width", true);
+    click(&mut h, at);
+    assert!(h.state().properties_transform_holds_enter, "a click in the fields holds Enter");
+    for key in [Key::Tab, Key::Enter] {
+        for pressed in [true, false] {
+            h.event(Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: Modifiers::NONE });
+        }
+    }
+    settle(&mut h);
+    assert!(!is_open(&h), "the Enter that follows the Tab applies the box");
+}

@@ -247,7 +247,7 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
 /// Keeps track of whether a Properties › Transform field click holds Enter while a transform box
 /// is open (#18645). Clicking inside the section's fields keeps Enter in the panel without putting
 /// a caret in them; clicking anywhere else, moving keyboard focus outside those fields (also to another
-/// window), closing or hiding the panel or ending the transform returns Enter to the transform box.
+/// window, by a Tab that comes before the Enter in the same batch of events, or by an accessibility click), closing or hiding the panel or ending the transform returns Enter to the transform box.
 ///
 /// It runs in the pass of every viewport that can be pressed (the main window, each panel body, each floating
 /// document window): the fields' rect is in the coordinates of the viewport that shows them, so only a press of that
@@ -281,7 +281,27 @@ pub(crate) fn sync_transform_panel_focus(app: &mut PhotocraftApp, ctx: &egui::Co
     // Another button elsewhere, or another window that takes the keyboard (its canvas has no focused widget to tell by).
     let (pressed, at, took_keyboard) =
         ctx.input(|i| (i.pointer.any_pressed(), i.pointer.interact_pos(), i.raw.events.iter().any(|event| matches!(event, egui::Event::WindowFocused(true)))));
-    if (pressed && !at.is_some_and(on_fields)) || (took_keyboard && !here) {
+    // An accessibility click (a screen reader on the bar's Commit button) has no press and moves no focus: it is a click
+    // elsewhere, as the fields take none, so it gives Enter back to the box and is not discarded as the held Enter.
+    let activated = ctx.input(|i| {
+        i.raw.events.iter().any(|event| matches!(event, egui::Event::AccessKitActionRequest(request) if request.action == egui::accesskit::Action::Click))
+    });
+    // A Tab moves the focus at the end of its pass, so an Enter that follows it in the same batch of events would still
+    // see the hold: the Tab ends it first.
+    let tabbed_before_enter = ctx.input(|i| {
+        let mut tabbed = false;
+        for event in &i.raw.events {
+            if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
+                match key {
+                    egui::Key::Tab if !modifiers.any() || modifiers.shift_only() => tabbed = true,
+                    egui::Key::Enter if tabbed => return true,
+                    _ => {}
+                }
+            }
+        }
+        false
+    });
+    if (pressed && !at.is_some_and(on_fields)) || (took_keyboard && !here) || tabbed_before_enter || activated {
         app.properties_transform_holds_enter = false;
     }
     // Each viewport remembers its own focused widget: only the one of the window with the keyboard counts.
