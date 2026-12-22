@@ -97,8 +97,8 @@ pub struct DocState {
     /// (view state: the document is unchanged until `select.drop`).
     pub floating: Option<float_cmds::Floating>,
     /// Color Sampler points (`view.colorSamplers.*`, #1046): numbered sample positions in document
-    /// pixel coordinates. Per-document view state: discarded when the document closes, never saved
-    /// to `.pcraft` or PSD, and not a history step.
+    /// pixel coordinates. Per-document view state, discarded when the document closes.
+    /// Sampler commands record changes to this list in History.
     pub color_samplers: Vec<[f64; 2]>,
     /// Layer Mask Display Options (`channel.options {"channel":"mask"}`): this document's rubylith
     /// colour and opacity, for all its layer masks. Not history: undo leaves it.
@@ -481,6 +481,17 @@ impl DocState {
         self.last_damage = Some(photocraft_geom::Rect::EMPTY);
         self.record_damage();
     }
+    /// The next revision after a move to another history state. `view_only`: the two states share
+    /// one document (a step that edited only the Color Samplers), so only the view moved.
+    pub(crate) fn finish_history_move(&mut self, view_only: bool, keep_clean: bool, damage: Option<photocraft_geom::Rect>) {
+        if view_only {
+            self.bump_view_revision(!self.is_dirty());
+        } else {
+            self.bump_revision(keep_clean);
+            self.last_damage = damage;
+            self.record_damage();
+        }
+    }
     /// The targeted layers, as history stores them with each state.
     pub(crate) fn layer_target(&self) -> LayerTarget {
         LayerTarget { active: self.active_layer, selected: self.selected_layers.clone() }
@@ -490,6 +501,15 @@ impl DocState {
 fn next_snapshots_generation() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A brush preset the shell refers to by name and occurrence, kept on that preset while the library is edited.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FollowedPreset {
+    /// The name and occurrence it was noted under.
+    pub noted: (String, usize),
+    /// Its name and occurrence now; `None` once the preset is gone.
+    pub now: Option<(String, usize)>,
 }
 
 /// App-wide tool state that commands read (foreground colour, brush…).
@@ -516,9 +536,13 @@ pub struct ToolState {
     /// The presets the other tools' brushes were picked from, by tool (the shell's name for it):
     /// a tool switch puts `current_preset` aside here and takes the incoming tool's back (#9014).
     /// Renames and deletes keep them in step with the library like `current_preset`
-    /// ([`Self::rename_preset_refs`], [`Self::forget_missing_presets`]).
-    pub tool_presets: Vec<(String, String)>,
-    /// Which case-insensitive name match was picked. Name-based commands pick the first.
+    /// ([`Self::rename_preset_refs`], [`Self::forget_missing_presets`]). Each is the tool, the
+    /// preset's name and which of the presets of that name it is, as `current_preset_occurrence`.
+    pub tool_presets: Vec<(String, String, usize)>,
+    /// The presets of the shell's recently used brushes: library edits keep the ones that share a name on their own
+    /// preset, as `tool_presets`, and the shell takes the result over.
+    pub followed_presets: Vec<FollowedPreset>,
+    /// Which case-insensitive name match was picked. Commands given only a name pick the first.
     pub current_preset_occurrence: usize,
     /// The remembered group (None for a factory brush) and occurrence within it,
     /// waiting for the asynchronously loaded library.
@@ -675,7 +699,7 @@ impl ToolState {
     /// Preset `old` is now called `new`: the current brush and the other tools' brushes picked
     /// from it follow the new name.
     pub fn rename_preset_refs(&mut self, old: &str, new: &str) {
-        for (_, name) in self.tool_presets.iter_mut().filter(|(_, n)| n.eq_ignore_ascii_case(old)) {
+        for (_, name, _) in self.tool_presets.iter_mut().filter(|(_, n, _)| n.eq_ignore_ascii_case(old)) {
             *name = new.to_string();
         }
         if self.current_preset.as_ref().is_some_and(|c| c.eq_ignore_ascii_case(old)) {
@@ -689,7 +713,7 @@ impl ToolState {
     pub fn forget_missing_presets(&mut self) {
         let presets = &self.presets;
         let exists = |n: &str| presets.iter().any(|p| p.name.eq_ignore_ascii_case(n));
-        self.tool_presets.retain(|(_, n)| exists(n));
+        self.tool_presets.retain(|(_, n, _)| exists(n));
         if self.current_preset.as_deref().is_some_and(|c| !exists(c)) {
             self.current_preset = None;
             // The remembered brush names the preset it was picked from: the name went away.
@@ -772,6 +796,7 @@ impl Default for ToolState {
             brush_gesture: None,
             current_preset: None,
             tool_presets: Vec::new(),
+            followed_presets: Vec::new(),
             current_preset_occurrence: 0,
             pending_preset_entry: None,
             brush_rev: 0,

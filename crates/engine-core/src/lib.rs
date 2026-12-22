@@ -174,7 +174,7 @@ pub use cmd::wia_cmds;
 /// for.
 pub type SmartOrigin = (photocraft_doc::DocId, photocraft_doc::SmartContentsId, String, std::sync::Weak<Vec<u8>>);
 
-pub use doc_state::{CopiedShapeAttributes, CopiedStyle, DocState, DocStateInputs, PRECHECKED, RoleModel, ToolState, selected_in};
+pub use doc_state::{CopiedShapeAttributes, CopiedStyle, DocState, DocStateInputs, FollowedPreset, PRECHECKED, RoleModel, ToolState, selected_in};
 pub use error::{EngineError, Result};
 pub use install::{command_tables, install, register, session};
 pub use session::fix_selection;

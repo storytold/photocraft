@@ -417,6 +417,7 @@ struct SharedCycleOverrides {
 #[derive(PartialEq)]
 struct CatalogLayout {
     tools: BTreeMap<String, String>,
+    tool_alternates: BTreeMap<String, Vec<String>>,
     shared: Option<SharedCycleOverrides>,
     toolbar: photocraft_engine::prefs::ToolbarCustomization,
     legacy_undo: bool,
@@ -427,6 +428,12 @@ impl CatalogLayout {
         let prefs = app.session.prefs();
         Self {
             tools: prefs.shortcuts.iter().filter(|(id, _)| crate::tool_shortcuts::tool(id).is_some()).map(|(id, key)| (id.clone(), key.clone())).collect(),
+            tool_alternates: prefs
+                .alternate_shortcuts
+                .iter()
+                .filter(|(id, _)| crate::tool_shortcuts::tool(id).is_some())
+                .map(|(id, keys)| (id.clone(), keys.clone()))
+                .collect(),
             shared: (!crate::tool_shortcuts::shared_letters(app).is_empty())
                 .then(|| SharedCycleOverrides { primary: prefs.shortcuts.clone(), alternate: prefs.alternate_shortcuts.clone() }),
             toolbar: prefs.toolbar.clone(),
