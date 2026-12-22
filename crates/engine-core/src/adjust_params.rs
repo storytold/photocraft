@@ -1633,9 +1633,12 @@ fn gradient_stops(cmd: &str, v: &Value) -> Result<Vec<(f32, [f32; 3])>> {
     Ok(gradient_stops_with_order(cmd, v)?.0)
 }
 
+/// Sorted gradient stops with each stop's index in the params.
+type SortedGradientStops = (Vec<(f32, [f32; 3])>, Vec<usize>);
+
 /// [`gradient_stops`], with each sorted stop's index in the params, so a value held per stop
 /// (a source midpoint) can follow its stop through the sort.
-fn gradient_stops_with_order(cmd: &str, v: &Value) -> Result<(Vec<(f32, [f32; 3])>, Vec<usize>)> {
+fn gradient_stops_with_order(cmd: &str, v: &Value) -> Result<SortedGradientStops> {
     let err = || bad(cmd, "`stops` must be an array of 1..=64 [location 0..1, colour] pairs");
     let a = v.as_array().filter(|a| (1..=64).contains(&a.len())).ok_or_else(err)?;
     let mut out = Vec::with_capacity(a.len());
