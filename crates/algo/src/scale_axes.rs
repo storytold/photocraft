@@ -341,16 +341,15 @@ pub(crate) fn load(src: &Surface, bounds: Rect, depth: Depth) -> Option<Image> {
     let mut px = zeros(w.checked_mul(h)?.checked_mul(n)?)?;
     // Chunks of at most the rows there are: `LOAD_ROWS * w * n` could overflow on wasm32 for a wide one-row source.
     crate::par::chunks_mut(&mut px, (LOAD_ROWS.min(h) * w * n).max(1), true, |i, part| {
-        // A few rows at a time, through one buffer that stays in the cache.
-        let mut band = Vec::new();
+        // A few rows at a time, to stay in the cache, and straight into the image: a row can be
+        // gigabytes wide, and a buffer beside the image could fail to allocate and abort.
         for (j, rows) in part.chunks_mut((READ_ROWS * w * n).max(1)).enumerate() {
             let count = rows.len() / (w * n).max(1);
             let (Ok(top), Ok(count)) = (i32::try_from(i * LOAD_ROWS + j * READ_ROWS), i32::try_from(count)) else { return };
             let y = bounds.y0.saturating_add(top);
-            src.read_region_into(Rect::new(bounds.x0, y, bounds.x1, y.saturating_add(count)), &mut band);
-            match depth.levels {
-                Some(unit) => rows.iter_mut().zip(&band).for_each(|(o, v)| *o = whole(v.clamp(0.0, 1.0) * unit)),
-                None => rows.iter_mut().zip(&band).for_each(|(o, v)| *o = *v),
+            src.read_samples_into(Rect::new(bounds.x0, y, bounds.x1, y.saturating_add(count)), rows);
+            if let Some(unit) = depth.levels {
+                rows.iter_mut().for_each(|v| *v = whole(v.clamp(0.0, 1.0) * unit));
             }
         }
     });
@@ -856,6 +855,26 @@ mod tests {
             LARGEST.set(0);
             scale_in_bands(&src, Rect::new(0, 0, 400, 400), [kx, ky, 0.0, 0.0], Filter::Automatic, whole / 16, &Interrupt::NONE).unwrap();
             assert!(LARGEST.get() < whole / 4, "{kx} x {ky}: {} of {whole} samples", LARGEST.get());
+        }
+    }
+
+    /// Read in place, the image holds what `read_region` reads: across tiles, tasks and gaps, and
+    /// where a missing tile is a default pixel that isn't zero.
+    #[test]
+    fn an_image_loads_the_pixels_of_its_region() {
+        for fmt in [PixelFormat::RGBA8, PixelFormat::RGBA32F] {
+            for default in [[0.0; 4], [1.0, 0.0, 1.0, 1.0]] {
+                let mut src = Surface::with_default(fmt, &default);
+                src.fill_rect(Rect::new(-20, -7, 30, 61), &[0.2, 0.4, 0.6, 0.8]);
+                src.fill_rect(Rect::new(600, 40, 640, 90), &[0.8, 0.6, 0.4, 0.2]);
+                let bounds = Rect::new(-40, -30, 700, 75);
+                let depth = Depth::of(fmt.sample);
+                let img = load(&src, bounds, depth).unwrap();
+                let unit = depth.levels.unwrap_or(1.0);
+                let want: Vec<f32> = src.read_region(bounds).iter().map(|v| v * unit).collect();
+                assert_eq!(img.px.len(), want.len());
+                assert!(img.px.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-3), "{fmt:?} {default:?}");
+            }
         }
     }
 
