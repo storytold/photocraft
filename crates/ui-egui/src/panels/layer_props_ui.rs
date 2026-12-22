@@ -826,11 +826,16 @@ pub fn quick_actions(content: &LayerContent) -> &'static [(&'static str, &'stati
 /// The Quick Actions shown right now: the kind's list, limited to commands that exist and are
 /// enabled (Convert to Paragraph Text only for point type, and vice versa). Remove Background is not
 /// offered here on a layer with Lock all of its own, though the task bar and the command still run it, as in
-/// the reference application; a lock on its pixels alone or on its group keeps it (#23448).
+/// the reference application; a lock on its pixels alone or on its group keeps it (#23448). A video layer, a pixel
+/// layer inside, has none, as there.
 pub fn visible_quick_actions(app: &PhotocraftApp, content: &LayerContent) -> Vec<(&'static str, &'static str)> {
     // Round Corners is enabled by any selected path shape, but it is offered only for a displayed shape that is a path.
     let live_shape = matches!(content, LayerContent::Shape(sh) if sh.live.is_some());
-    let locked = app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(|l| l.locks.all);
+    let layer = app.session.active().and_then(|st| st.doc.layer(st.active_layer?));
+    if layer.is_some_and(|l| l.video.is_some()) {
+        return Vec::new();
+    }
+    let locked = layer.is_some_and(|l| l.locks.all);
     quick_actions(content)
         .iter()
         .copied()
@@ -926,6 +931,21 @@ mod tests {
         app.run("layer.setProps", json!({"layer": group, "locks": {"all": true}})).unwrap();
         app.run("layer.select", json!({"layer": pixel})).unwrap();
         assert!(offered(&app), "Lock all on the group");
+    }
+
+    /// A video layer has no Quick Actions, unlocked or in a locked group (#23448).
+    #[test]
+    fn a_video_layer_has_no_quick_actions() {
+        let mut app = PhotocraftApp::new(kinds().0, crate::Services::default());
+        let video = app.run("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap()["layer"].as_u64().unwrap();
+        let shown = |app: &PhotocraftApp| visible_quick_actions(app, &layer_of(app, video).content);
+        assert!(shown(&app).is_empty(), "{:?}", shown(&app));
+        app.run("layer.new.groupFromLayers", json!({})).unwrap();
+        let group = app.session.active().unwrap().active_layer.unwrap().0;
+        assert_ne!(group, video);
+        app.run("layer.setProps", json!({"layer": group, "locks": {"all": true}})).unwrap();
+        app.run("layer.select", json!({"layer": video})).unwrap();
+        assert!(shown(&app).is_empty(), "in a locked group: {:?}", shown(&app));
     }
 
     /// Round Corners (#9820) is a Quick Action of a shape layer drawn as a path, and opens its Radius dialog; a live
