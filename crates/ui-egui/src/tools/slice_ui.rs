@@ -3,9 +3,9 @@
 //! change is an engine command (`slice.new`, `slice.set`, `slice.promote`, `slice.divide`,
 //! `slice.delete`); this module only turns the framework's slice events into them.
 
-use craft::behavior::EditEvent;
 use craft::behavior::geometry::Constraint;
 use craft::behavior::kurbo::Rect as DocRect;
+use craft::behavior::{Buttons, EditEvent, PointerButton};
 use craft::draw::ui::slice::{
     DivideBy, DivideSlices, DivideSlicesDialog, SliceBackground, SliceBar, SliceCommand, SliceEvent, SliceItem, SliceKind, SliceMode, SliceOptions,
     SliceOptionsDialog, SliceOrigin as ItemOrigin, SliceOverlay, SliceRules, SliceTool, SliceToolSettings,
@@ -39,6 +39,9 @@ pub struct SliceUi {
     /// one that began the gesture: a preview never applies to another document (#23875 review).
     #[serde(skip)]
     pub preview: Option<(photocraft_doc::DocId, usize, DocRect)>,
+    /// The primary press owns the gesture until release, even if Ctrl or Command changes.
+    #[serde(skip)]
+    pub press_command: Option<bool>,
     /// The open Slice Options dialog and the slice it is for.
     #[serde(skip)]
     pub options: Option<(DialogId, SliceTarget)>,
@@ -169,16 +172,34 @@ fn hex(s: &str, fallback: Srgba) -> Srgba {
 
 // ---------- the tool ----------
 
+/// Ctrl (Command on macOS) swaps just the canvas tools. Keep the overlay's picks and the
+/// tool's cursor and presses in the same mode through the release pass.
+fn canvas_mode(app: &mut PhotocraftApp, ctx: &egui::Context) -> SliceMode {
+    let frame = craft::ui::runtime::pointer::frame(ctx);
+    let command = &mut app.ui.slices.press_command;
+    if frame.press.is_some_and(|press| press.button == PointerButton::Primary) {
+        *command = Some(frame.press_mods.unwrap_or(frame.mods).cmd);
+    } else if !frame.buttons.contains(Buttons::PRIMARY) && frame.release != Some(PointerButton::Primary) {
+        *command = None;
+    }
+    if (app.ui.tool == Tool::SliceSelect) != command.unwrap_or(frame.mods.cmd) { SliceMode::Select } else { SliceMode::Slice }
+}
+
 /// The framework's `SliceTool` for this pass, with the app's snapshot set on it.
 pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SliceTool, _host: CanvasHost) -> FamilyTool<'a> {
     scope.with_app(|app| {
-        let mode = if app.ui.tool == Tool::SliceSelect { SliceMode::Select } else { SliceMode::Slice };
+        let mode = canvas_mode(app, scope.ctx());
+        let mut current = settings(app);
+        if app.ui.tool == Tool::SliceSelect && mode == SliceMode::Slice && matches!(current.style, Constraint::Size(..)) {
+            // A temporary draw needs a drag. A saved Fixed Size would draw even on a click.
+            current.style = Constraint::Free;
+        }
         state
             .mode(mode)
             .items(&items(app))
             .selected(app.ui.slices.selected)
             .locked(app.session.file_menu.slices_locked)
-            .settings(settings(app))
+            .settings(current)
             .rules(SliceRules::PHOTOSHOP)
             .color(Some(slice_color(app)));
     });
@@ -208,13 +229,14 @@ pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: eg
     let own = app.session.active_index() == Some(idx);
     let tool = app.ui.tool;
     let tool_on = own && is_slice_tool(tool);
+    let pick = tool_on && canvas_mode(app, ui.ctx()) == SliceMode::Select;
     let has_slices = !doc.slices.is_empty();
     let items = items_of(&doc, app.ui.slices.preview.filter(|(doc_id, _, _)| own && *doc_id == id).map(|(_, n, rect)| (n, rect)));
     let preview = crate::prefs_ui::overlay_preview(app);
     let settings = preview.as_ref().unwrap_or(&app.session.prefs().guides_grid_and_slices);
     let color = outline_color(&settings.slice_color);
     let mut overlay = SliceOverlay::new("Slices", &items)
-        .pick(interactive && tool_on && tool == Tool::SliceSelect)
+        .pick(interactive && pick)
         // In the passive overlay, show the whole-canvas auto slice only when no stored slices exist.
         .hide_auto(if tool_on { app.ui.slices.hide_auto } else { has_slices })
         .numbers(settings.show_slice_numbers)
@@ -223,7 +245,8 @@ pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: eg
         .selected_user_color(inverse(color))
         .locked(app.session.file_menu.slices_locked)
         .rules(SliceRules::PHOTOSHOP);
-    if let Some(n) = app.ui.slices.selected.filter(|_| tool_on && interactive) {
+    // Only the actual Slice Select tool offers the selected slice's resize handles.
+    if let Some(n) = app.ui.slices.selected.filter(|_| tool_on && interactive && (!pick || tool == Tool::SliceSelect)) {
         overlay = overlay.selected_slice(n);
     }
     let events = overlay.show_at(ui, at).events;
@@ -530,6 +553,12 @@ fn take_divide(app: &mut PhotocraftApp) {
         None => {}
     }
 }
+
+#[cfg(test)]
+mod ctrl_select_tests;
+
+#[cfg(test)]
+mod select_ctrl_tests;
 
 #[cfg(test)]
 mod tests;
