@@ -283,13 +283,28 @@ fn rows(shown: Arc<Shown>, count: usize) -> Vec<Param> {
     ]
 }
 
-/// Whether `entry` can stand in the `set` list: null (never set), or an object whose values have the types the fields
-/// hold. A value it leaves out is its default; one of another type is refused rather than read as that default.
-fn is_entry(entry: &Value) -> bool {
-    let Some(entry) = entry.as_object() else { return entry.is_null() };
-    entry.get(BY).is_none_or(|by| by == CAMERA || by == EV_MODE)
-        && [TIME, F_STOP, ISO].iter().all(|key| entry.get(*key).is_none_or(Value::is_string))
-        && entry.get(EV).is_none_or(Value::is_number)
+/// Checks one entry of a `set` write: null, or an object whose `by` is `camera` or `ev`, whose exposure time, f-stop
+/// and ISO are strings and whose EV is a number. A wrong-typed value would otherwise read as its default (EV 0) with no
+/// error, so it is refused with its position and key.
+fn check_set_entry(i: usize, entry: &Value) -> Result<(), String> {
+    if entry.is_null() {
+        return Ok(());
+    }
+    let Some(entry) = entry.as_object() else { return Err(format!("{SET}[{i}] must be an object or null")) };
+    if let Some(by) = entry.get(BY)
+        && !matches!(by.as_str(), Some(CAMERA | EV_MODE))
+    {
+        return Err(format!("{SET}[{i}].{BY} must be \"{CAMERA}\" or \"{EV_MODE}\""));
+    }
+    for key in [TIME, F_STOP, ISO] {
+        if entry.get(key).is_some_and(|v| !v.is_string()) {
+            return Err(format!("{SET}[{i}].{key} must be a string"));
+        }
+    }
+    if entry.get(EV).is_some_and(|v| v.as_f64().is_none()) {
+        return Err(format!("{SET}[{i}].{EV} must be a number"));
+    }
+    Ok(())
 }
 
 /// Automation's write to the image row: an `image` position steps there as **<** / **>** do ([`go`]), and a position
@@ -306,12 +321,8 @@ fn set_image(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), S
     }
     match value {
         Value::Array(list) if list.len() == count => {
-            if key == SET
-                && let Some(i) = list.iter().position(|entry| !is_entry(entry))
-            {
-                return Err(format!(
-                    "{SET}[{i}] must be null or an object with {BY} (\"{CAMERA}\" or \"{EV_MODE}\"), {TIME}, {F_STOP} and {ISO} as strings and {EV} as a number, each optional"
-                ));
+            if key == SET {
+                list.iter().enumerate().try_for_each(|(i, entry)| check_set_entry(i, entry))?;
             }
             let shown = (key == SET).then(|| list.get(at(fields)).filter(|v| !v.is_null()).cloned()).flatten();
             fields.set(key, FieldValue::Json(Value::Array(list)));
