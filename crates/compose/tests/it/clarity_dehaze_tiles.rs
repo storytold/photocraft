@@ -2,8 +2,8 @@
 //! render of part of the canvas must still give exactly what one render of the whole canvas
 //! gives: a tile that only saw its own pixels would show seams along the tile grid.
 use photocraft_color::{ColorMode, SampleType};
-use photocraft_compose::{Buffer, render, render_bands, render_tiled};
-use photocraft_doc::{Adjustment, Document, Layer, LayerContent};
+use photocraft_compose::{Buffer, forget_haze, render, render_bands, render_tiled};
+use photocraft_doc::{Adjustment, Document, Effect, Layer, LayerContent, LayerMask};
 use photocraft_geom::{Rect, Size};
 
 /// 50 px squares of a dark and a light colour, so edges run near every seam of the 256 px tile
@@ -173,4 +173,66 @@ fn a_canvas_too_large_to_composite_at_once_dehazes_against_its_brightest_area() 
     };
     assert!(dehazed(true) > 0.02, "the far grey is hazier than the white area and deepens");
     assert!(dehazed(false) < 1e-2, "without it the grey is the haze colour itself and stays");
+}
+
+fn dehaze_layer() -> Layer {
+    Layer::new("Dehaze", LayerContent::Adjustment(Adjustment::ClarityDehaze { clarity: 0.0, dehaze: 60.0 }))
+}
+
+#[test]
+fn a_group_whose_mask_hides_its_effects_does_not_seam() {
+    // The compositor draws a copy of such a group, whose Dehaze layer must still find its colour.
+    let mut doc = checkered(SampleType::U8, None);
+    let mut photo = doc.layers.pop().unwrap();
+    photo.surface_mut().unwrap().fill_rect(Rect::from_xywh(0, 0, 20, 20), &[1.0; 4]);
+    let mut group = Layer::group("styled", vec![photo, dehaze_layer()]);
+    group.effects.items.push(Effect::default_drop_shadow());
+    group.mask = Some(LayerMask::reveal_all());
+    group.advanced.layer_mask_hides_effects = true;
+    doc.layers.push(group);
+    let whole = render_tiled(&doc, doc.bounds(), 1024);
+    assert!(max_diff(&render_tiled(&doc, doc.bounds(), 100), &whole) <= 1e-4, "100 px tiles");
+}
+
+#[test]
+fn a_layer_clipped_to_the_group_renews_its_haze_colour() {
+    // With a layer clipped to it the group renders isolated: its Dehaze layer no longer sees the white below.
+    let mut doc = Document::new("clipped", Size::new(64, 64), ColorMode::Rgb, SampleType::U8);
+    let filled = |name: &str, rect: Rect, v: f32| {
+        let mut l = Layer::raster(name, doc.pixel_format());
+        l.surface_mut().unwrap().fill_rect(rect, &[v, v, v, 1.0]);
+        l
+    };
+    let (white, grey) = (filled("white", Rect::new(0, 0, 64, 64), 1.0), filled("grey", Rect::new(0, 0, 32, 64), 0.5));
+    let mut above = Layer::raster("clipped", doc.pixel_format());
+    above.clipped = true;
+    doc.layers.push(white);
+    doc.layers.push(Layer::group("group", vec![grey, dehaze_layer()]));
+    let open = render(&doc, doc.bounds());
+    doc.layers.push(above);
+    let isolated = render(&doc, doc.bounds());
+    forget_haze(doc.id);
+    assert_eq!(max_diff(&isolated, &render(&doc, doc.bounds())), 0.0, "the remembered colour is the one found afresh");
+    assert!(max_diff(&isolated, &open) > 0.02, "the clipped layer isolates the group");
+}
+
+#[test]
+fn a_mask_the_reduced_copy_drops_still_gets_the_shared_haze_colour() {
+    // The reduced copy samples even columns; the mask shows odd ones only.
+    let far = Rect::new(18900, 800, 18964, 864);
+    let mut doc = Document::new("large", Size::new(19000, 900), ColorMode::Rgb, SampleType::U8);
+    let mut photo = Layer::raster("photo", doc.pixel_format());
+    let surface = photo.surface_mut().unwrap();
+    surface.fill_rect(Rect::new(0, 0, 19000, 900), &[0.5, 0.5, 0.5, 1.0]);
+    surface.fill_rect(Rect::new(0, 0, 300, 900), &[1.0; 4]);
+    doc.layers.push(photo);
+    let before = render(&doc, far);
+    let mut dehaze = dehaze_layer();
+    let mut mask = LayerMask::hide_all();
+    for x in (far.x0 + 1..far.x1).step_by(2) {
+        mask.surface.fill_rect(Rect::new(x, far.y0, x + 1, far.y1), &[1.0]);
+    }
+    dehaze.mask = Some(mask);
+    doc.layers.push(dehaze);
+    assert!(max_diff(&render(&doc, far), &before) > 0.02, "the grey deepens against the white at the other end");
 }

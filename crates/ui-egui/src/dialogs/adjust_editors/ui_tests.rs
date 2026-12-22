@@ -188,6 +188,7 @@ fn non_default_edit(kind: &str, mode: &str) -> Option<serde_json::Value> {
         "gradientMap" => json!({"reverse": true}),
         "selectiveColor" => json!({"reds": [15, -10, 5, 0]}),
         "colorLookup" => json!({"lut": "warm"}),
+        "clarityDehaze" => json!({"clarity": 30, "dehaze": 20}),
         other => panic!("unhandled adjustment kind: {other}"),
     })
 }

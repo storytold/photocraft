@@ -1,3 +1,5 @@
+use photocraft_doc::LayerId;
+
 use super::composite::{composite_stack_at, composite_stack_at_with};
 use super::content::RENDER_TILE;
 use super::ctx::{Ctx, RenderVectorMasks, prepare_effects_with, prepare_tones};
@@ -106,11 +108,22 @@ fn margin_area(limit: Rect, t: Rect, margin: i32) -> Rect {
     t.inflate(margin).intersect(&limit)
 }
 
-/// The haze colours of the last render that had to find them ([`prepare_haze`]): its document
-/// cut to [`haze_key`] (the root layers up to the topmost Dehaze layer), area and colour mode,
-/// and the colours of its Dehaze layers in the order [`visible_layers`] lists them. A redraw of
-/// another tile of the same document, or after an edit above the Dehaze layers, reuses them.
-type HazeMemo = (Document, Rect, photocraft_color::ColorMode, Vec<Option<[f32; 3]>>);
+/// Haze colours (linear light, per channel) by the id of their Dehaze layer.
+type HazeByLayer = std::collections::HashMap<LayerId, [f32; 3]>;
+
+/// The haze colours of the last render that had to find them ([`prepare_haze`]), with what they
+/// were found from. A redraw of another tile of the same document, or after an edit above the
+/// Dehaze layers, reuses them.
+struct HazeMemo {
+    /// The document cut to [`haze_key`]: the root layers up to the topmost Dehaze layer.
+    key: Document,
+    limit: Rect,
+    mode: photocraft_color::ColorMode,
+    /// [`photocraft_raster::spill::read_error_generation`]: a scratch tile that failed or
+    /// recovered since reads other pixels, although the document compares equal.
+    scratch: u64,
+    colours: HazeByLayer,
+}
 static HAZE_MEMO: std::sync::Mutex<Option<HazeMemo>> = std::sync::Mutex::new(None);
 
 /// Drops the remembered haze colours (and the document copy that goes with them) when they are
@@ -122,31 +135,27 @@ pub fn forget_haze(doc: photocraft_doc::DocId) {
 /// Drops the remembered haze colours unless they are of a document `keep` accepts (the open ones).
 pub fn retain_haze(keep: impl FnOnce(photocraft_doc::DocId) -> bool) {
     let mut memo = HAZE_MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if memo.as_ref().is_some_and(|(d, ..)| !keep(d.id)) {
+    if memo.as_ref().is_some_and(|m| !keep(m.key.id)) {
         *memo = None;
     }
 }
 
 /// What a haze colour depends on in `doc`: the document with its root layers cut after the
-/// topmost one that holds a Dehaze layer. A layer's haze colour is found from its input, which
-/// only the layers below it make, so an edit above that cut leaves the key, and the colours,
-/// as they were.
+/// topmost one that holds a Dehaze layer and the layers clipped to it (a group with one renders
+/// isolated, which changes what an adjustment inside it reads). A layer's haze colour is found
+/// from its input, which only the layers below it make, so an edit above that cut leaves the
+/// key, and the colours, as they were.
 fn haze_key(doc: &Document) -> Document {
-    let n = doc.layers.iter().rposition(|l| l.visible && !whole_image_adjustments(std::slice::from_ref(l)).is_empty()).map_or(0, |i| i + 1);
+    let top = doc.layers.iter().rposition(|l| l.visible && !whole_image_layers(std::slice::from_ref(l)).is_empty());
+    let n = top.map_or(0, |i| i + 1 + doc.layers.iter().skip(i + 1).take_while(|l| l.clipped).count());
     let mut key = doc.clone();
     key.layers.truncate(n);
     key
 }
 
-/// The adjustments of `doc`'s visible layers that read the whole image, in [`visible_layers`] order.
-fn whole_image_adjustments(layers: &[Layer]) -> Vec<&photocraft_doc::Adjustment> {
-    visible_layers(layers)
-        .into_iter()
-        .filter_map(|l| match &l.content {
-            LayerContent::Adjustment(a) if adjust::whole_image(a) => Some(a),
-            _ => None,
-        })
-        .collect()
+/// The visible layers whose adjustment reads the whole image.
+fn whole_image_layers(layers: &[Layer]) -> Vec<LayerId> {
+    visible_layers(layers).into_iter().filter(|l| matches!(&l.content, LayerContent::Adjustment(a) if adjust::whole_image(a))).map(|l| l.id).collect()
 }
 
 /// Most pixels the render that finds the haze colours composites (256 MiB of `f32` RGBA): past it
@@ -162,16 +171,16 @@ fn haze_factor(limit: Rect) -> u32 {
     if area <= HAZE_PIXELS { 1 } else { u32::try_from(k + 1).unwrap_or(u32::MAX) }
 }
 
-/// The haze colour of each of `doc`'s [`whole_image_adjustments`], from one render of `limit` in
-/// `cx`'s modes: each layer there sees its whole input. `None` for a layer the render never
-/// reached (hidden by its mask, say).
+/// The haze colours of `doc`'s Dehaze layers, from one render of `limit` in `cx`'s modes: each
+/// layer there sees its whole input. Without the layers the render never reached (hidden by a
+/// mask, say).
 fn found_haze<'a, A: BufferAlloc>(
     doc: &'a Document,
     limit: Rect,
     cx: &Ctx,
     patterns: &'a pattern::PreparedPatterns<'a>,
     alloc: &A,
-) -> Result<Vec<Option<[f32; 3]>>, A::Error> {
+) -> Result<HazeByLayer, A::Error> {
     let recorder = Ctx {
         haze: super::ctx::HazeColours::recording(),
         mode: cx.mode,
@@ -182,8 +191,47 @@ fn found_haze<'a, A: BufferAlloc>(
     };
     recorder.set_fx_clip(limit);
     render_tile(doc, limit, 0, limit, &recorder, None, alloc)?;
-    let found = recorder.haze.colours.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner).unwrap_or_default();
-    Ok(whole_image_adjustments(&doc.layers).into_iter().map(|a| found.get(&(std::ptr::from_ref(a) as usize)).copied()).collect())
+    Ok(recorder.haze.colours.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner).unwrap_or_default())
+}
+
+/// [`found_haze`] of `doc` reduced by `k`, with a colour for every layer of `wanted`. The
+/// reduction can drop all of a thin mask, and with it a layer that the full-size render does
+/// reach: such a layer is looked for again with the masks on it and on its groups taken off.
+fn found_haze_reduced<A: BufferAlloc>(doc: &Document, k: u32, limit: Rect, wanted: &[LayerId], cx: &Ctx, alloc: &A) -> Result<HazeByLayer, A::Error> {
+    let s = i32::try_from(k).unwrap_or(i32::MAX);
+    let up = |v: i32| v.div_euclid(s) + i32::from(v.rem_euclid(s) != 0);
+    let area = Rect::new(limit.x0.div_euclid(s), limit.y0.div_euclid(s), up(limit.x1), up(limit.y1));
+    let find = |small: &Document| {
+        let patterns = pattern::PreparedPatterns::new(&small.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(small);
+        found_haze(small, area, cx, &patterns, alloc)
+    };
+    let mut small = super::proxy::proxy_document(doc, k);
+    let mut colours = find(&small)?;
+    let missing: Vec<LayerId> = wanted.iter().copied().filter(|id| !colours.contains_key(id)).collect();
+    if !missing.is_empty() {
+        unmask(&mut small.layers, &missing);
+        let more = find(&small)?;
+        for id in missing {
+            // Still not reached (its group's few pixels are gone too, say): white, so that every
+            // tile at least uses the same colour.
+            colours.insert(id, more.get(&id).copied().unwrap_or([1.0; 3]));
+        }
+    }
+    Ok(colours)
+}
+
+/// Takes the masks off the layers `ids` and the groups around them; whether `layers` holds any.
+fn unmask<'a>(layers: impl IntoIterator<Item = &'a mut Layer>, ids: &[LayerId]) -> bool {
+    let mut any = false;
+    for l in layers {
+        let inside = if let LayerContent::Group(g) = &mut l.content { unmask(&mut g.children, ids) } else { false };
+        if inside || ids.contains(&l.id) {
+            l.mask = None;
+            l.vector_mask = None;
+            any = true;
+        }
+    }
+    any
 }
 
 /// Finds the haze colour of every Dehaze layer of `doc` for a render cut at `limit` (the canvas
@@ -192,38 +240,31 @@ fn found_haze<'a, A: BufferAlloc>(
 /// ([`found_haze`]), reduced past [`HAZE_PIXELS`]; the last such result is kept for the next
 /// render of the same document and area.
 fn prepare_haze<A: BufferAlloc>(doc: &Document, limit: Rect, cx: &Ctx, alloc: &A) -> Result<(), A::Error> {
-    let adjustments = whole_image_adjustments(&doc.layers);
-    if adjustments.is_empty() || cx.haze.prepared() {
+    use photocraft_raster::spill;
+    let wanted = whole_image_layers(&doc.layers);
+    if wanted.is_empty() || cx.haze.prepared() {
         return Ok(());
     }
-    let address = |a: &photocraft_doc::Adjustment| std::ptr::from_ref(a) as usize;
     let key = haze_key(doc);
+    let scratch = spill::read_error_generation();
     let remembered = {
         let memo = HAZE_MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        memo.as_ref().filter(|(d, r, m, _)| *r == limit && *m == cx.mode && *d == key).map(|(.., colours)| colours.clone())
+        memo.as_ref().filter(|m| m.scratch == scratch && m.limit == limit && m.mode == cx.mode && m.key == key).map(|m| m.colours.clone())
     };
     let colours = match remembered {
         Some(colours) => colours,
         None => {
             let k = haze_factor(limit);
-            let colours = if k == 1 {
-                found_haze(doc, limit, cx, cx.patterns, alloc)?
-            } else {
-                // The proxy keeps the layers, so its Dehaze layers come in the same order.
-                let small = super::proxy::proxy_document(doc, k);
-                let patterns = pattern::PreparedPatterns::new(&small.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(&small);
-                let s = i32::try_from(k).unwrap_or(i32::MAX);
-                let up = |v: i32| v.div_euclid(s) + i32::from(v.rem_euclid(s) != 0);
-                let area = Rect::new(limit.x0.div_euclid(s), limit.y0.div_euclid(s), up(limit.x1), up(limit.y1));
-                found_haze(&small, area, cx, &patterns, alloc)?
-            };
-            *HAZE_MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((key, limit, cx.mode, colours.clone()));
+            let colours = if k == 1 { found_haze(doc, limit, cx, cx.patterns, alloc)? } else { found_haze_reduced(doc, k, limit, &wanted, cx, alloc)? };
+            // Not kept when a scratch tile was unreadable: the colours may be of its placeholder.
+            if !spill::any_failed() && spill::read_error_generation() == scratch {
+                let memo = HazeMemo { key, limit, mode: cx.mode, scratch, colours: colours.clone() };
+                *HAZE_MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(memo);
+            }
             colours
         }
     };
-    // A layer the render never reached (hidden by its mask, say) keeps using its buffer's own.
-    let map = adjustments.iter().zip(colours).filter_map(|(a, c)| c.map(|c| (address(a), c))).collect();
-    *cx.haze.colours.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(map);
+    *cx.haze.colours.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(colours);
     Ok(())
 }
 

@@ -72,14 +72,15 @@ pub(crate) struct Ctx<'a> {
     pub(crate) haze: HazeColours,
 }
 
-/// The haze colour of each Dehaze layer of a render (`adjust::clarity`), by the address of its
-/// adjustment in the document: the brightest colour of the layer's whole input, which no tile
-/// holds. `render::prepare_haze` finds them before tiles start, by one render of the whole area
-/// with `record` set: each Dehaze layer there sees its whole input and records its colour.
+/// The haze colour of each Dehaze layer of a render (`adjust::clarity`), by the layer's id
+/// (an address would not survive the copies `advanced::effects_source` makes of a group): the
+/// brightest colour of the layer's whole input, which no tile holds. `render::prepare_haze` finds
+/// them before tiles start, by one render of the whole area with `record` set: each Dehaze layer
+/// there sees its whole input and records its colour.
 #[derive(Default)]
 pub(crate) struct HazeColours {
     /// `None` until prepared: a layer then uses the brightest colour of the buffer it is given.
-    pub(crate) colours: std::sync::Mutex<Option<std::collections::HashMap<usize, [f32; 3]>>>,
+    pub(crate) colours: std::sync::Mutex<Option<std::collections::HashMap<photocraft_doc::LayerId, [f32; 3]>>>,
     pub(crate) record: bool,
 }
 
@@ -93,19 +94,18 @@ impl HazeColours {
         self.colours.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
 
-    /// The haze colour for `adj` applied to `buf`: the prepared one, or else `buf`'s own
-    /// (recorded when this is a recorder).
-    fn colour(&self, adj: &photocraft_doc::Adjustment, buf: &Buffer) -> [f32; 3] {
-        let key = std::ptr::from_ref(adj) as usize;
+    /// The haze colour for layer `id` applied to `buf`: the prepared one, or else `buf`'s own
+    /// (recorded when this is a recorder). `hdr`: `buf` holds a 32-bit document's linear samples.
+    fn colour(&self, id: photocraft_doc::LayerId, buf: &Buffer, hdr: bool) -> [f32; 3] {
         let mut colours = self.colours.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(c) = colours.as_ref().and_then(|m| m.get(&key)) {
+        if let Some(c) = colours.as_ref().and_then(|m| m.get(&id)) {
             return *c;
         }
-        let own = adjust::clarity::haze_of(buf);
+        let own = adjust::clarity::haze_of(buf, hdr);
         if self.record
             && let Some(m) = colours.as_mut()
         {
-            m.insert(key, own);
+            m.insert(id, own);
         }
         own
     }
@@ -198,12 +198,18 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    pub(crate) fn apply_adjustment(&self, adj: &photocraft_doc::Adjustment, buf: &mut Buffer) {
+    /// [`apply_adjustment`](Self::apply_adjustment) of layer `id`'s adjustment: one that reads the
+    /// whole image gets the colour found for that layer.
+    pub(crate) fn apply_layer_adjustment(&self, id: photocraft_doc::LayerId, adj: &photocraft_doc::Adjustment, buf: &mut Buffer) {
         if adjust::whole_image(adj) {
-            let haze = self.haze.colour(adj, buf);
-            adjust::clarity::with_haze(haze, || adjust::apply_in(adj, buf, self.transfer, Some(self.depth), self.mode));
-            return;
+            let haze = self.haze.colour(id, buf, self.depth == photocraft_color::SampleType::F32);
+            adjust::clarity::with_haze(haze, || self.apply_adjustment(adj, buf));
+        } else {
+            self.apply_adjustment(adj, buf);
         }
+    }
+
+    pub(crate) fn apply_adjustment(&self, adj: &photocraft_doc::Adjustment, buf: &mut Buffer) {
         // RAW Develop develops each tile as its part of the canvas, so Vignette and Grain line up
         // across tiles (#1755).
         if let photocraft_doc::Adjustment::RawDevelop { settings } = adj {

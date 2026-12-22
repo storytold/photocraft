@@ -124,7 +124,7 @@ pub fn apply(buf: &mut Buffer, clarity: f32, dehaze: f32, depth: Option<SampleTy
     }
     let hdr = depth == Some(SampleType::F32);
     if dehaze != 0.0 {
-        let haze = HAZE.with(Cell::get).unwrap_or_else(|| haze_of(buf));
+        let haze = HAZE.with(Cell::get).unwrap_or_else(|| haze_of(buf, hdr));
         dehaze_against_haze(&mut buf.px, haze, dehaze, hdr);
     }
     if clarity != 0.0 {
@@ -317,17 +317,23 @@ fn typical_bins(bins: &[u16], w: usize, h: usize) -> Vec<u16> {
     out
 }
 
-/// Linear light of an encoded value, held at 0 or above.
-fn linear(v: f32) -> f32 {
-    if v.is_finite() { srgb_to_linear(v.max(0.0)) } else { 0.0 }
+/// Linear light of a sample, held at 0 or above. A 32-bit document (`hdr`) stores linear light
+/// already; the others store it encoded.
+fn linear(v: f32, hdr: bool) -> f32 {
+    match (v.is_finite(), hdr) {
+        (false, _) => 0.0,
+        (true, true) => v.max(0.0),
+        (true, false) => srgb_to_linear(v.max(0.0)),
+    }
 }
 
-/// The haze colour of `buf`, per channel in linear light: the brightest covered value.
-pub fn haze_of(buf: &Buffer) -> [f32; 3] {
+/// The haze colour of `buf`, per channel in linear light: the brightest covered value. `hdr`: the
+/// samples are a 32-bit document's, linear already.
+pub fn haze_of(buf: &Buffer, hdr: bool) -> [f32; 3] {
     let mut haze = [0.0f32; 3];
     for p in buf.px.iter().filter(|p| coverage(p) > 0.0) {
         for (h, v) in haze.iter_mut().zip(&p[..3]) {
-            *h = h.max(linear(*v));
+            *h = h.max(linear(*v, hdr));
         }
     }
     haze
@@ -368,7 +374,7 @@ fn dehaze_against_haze(px: &mut [[f32; 4]], a: [f32; 3], amount: f32, hdr: bool)
         if coverage(p) <= 0.0 {
             continue;
         }
-        let rel: [Option<f32>; 3] = std::array::from_fn(|c| (a[c] > 0.0).then(|| linear(p[c]) / a[c]));
+        let rel: [Option<f32>; 3] = std::array::from_fn(|c| (a[c] > 0.0).then(|| linear(p[c], hdr) / a[c]));
         let d = rel.iter().flatten().fold(1.0f32, |m, v| m.min(*v)).clamp(0.0, 1.0);
         let (exponent, scale) = curve(amount, d);
         for c in 0..3 {
@@ -377,7 +383,7 @@ fn dehaze_against_haze(px: &mut [[f32; 4]], a: [f32; 3], amount: f32, hdr: bool)
                 continue;
             }
             let out = (1.0 - scale * (1.0 - x).powf(exponent)).max(0.0) * a[c];
-            let out = linear_to_srgb(out);
+            let out = if hdr { out } else { linear_to_srgb(out) };
             p[c] = clip(if out.is_finite() { out } else { p[c] }, hdr);
         }
     }
@@ -550,8 +556,26 @@ mod tests {
         assert!(far.px[899][0] < 0.4, "{:?}", far.px[899]);
         // The colour handed to a tile is used instead of the tile's own.
         let mut tile = grey(false);
-        with_haze(haze_of(&grey(true)), || apply(&mut tile, 0.0, 100.0, None));
+        with_haze(haze_of(&grey(true), false), || apply(&mut tile, 0.0, 100.0, None));
         assert_eq!(tile.px[899], far.px[899]);
+    }
+
+    #[test]
+    fn dehaze_gives_the_same_light_whether_samples_are_linear_or_encoded() {
+        let mut encoded = Buffer::filled(Rect::new(0, 0, 8, 1), [0.5, 0.6, 0.7, 1.0]);
+        encoded.px[0] = [1.0; 4];
+        let mut stored_linear = encoded.clone();
+        for p in &mut stored_linear.px {
+            for c in &mut p[..3] {
+                *c = srgb_to_linear(*c);
+            }
+        }
+        apply(&mut encoded, 0.0, 60.0, None);
+        apply(&mut stored_linear, 0.0, 60.0, Some(SampleType::F32));
+        for c in 0..3 {
+            let (e, l) = (srgb_to_linear(encoded.px[7][c]), stored_linear.px[7][c]);
+            assert!((e - l).abs() < 1e-4, "channel {c}: {e} encoded, {l} linear");
+        }
     }
 
     #[test]
@@ -582,7 +606,7 @@ mod tests {
         let (c, d) = (60.0, 40.0);
         let r = reach(c);
         let n = 3 * r;
-        let haze = haze_of(&edge(n));
+        let haze = haze_of(&edge(n), false);
         let mut whole = edge(n);
         apply(&mut whole, c, d, None);
         let crop = Rect::new(r / 2, r / 2, n, n);

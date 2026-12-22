@@ -457,8 +457,8 @@ pub(super) fn ensure_proxy_preview(app: &mut PhotocraftApp, idx: usize, zoom: f3
     if k <= 1 {
         return None;
     }
-    // A proxy of a document with a spatial adjustment (Clarity and Dehaze, whose blurs are counted
-    // in document pixels), committed or previewed here, would show another picture than the result
+    // A proxy of a document with a spatial adjustment (Clarity and Dehaze: its blurs are counted
+    // in document pixels, and the reduction can drop the brightest one), committed or previewed here, would show another picture than the result
     // on release.
     let spatial_preview = {
         let l = doc.layer(layer)?;
@@ -467,7 +467,7 @@ pub(super) fn ensure_proxy_preview(app: &mut PhotocraftApp, idx: usize, zoom: f3
         let preview = photocraft_engine::adjust_params::from_params(kind, &params, Some(a), doc.mode).unwrap_or_else(|_| a.clone());
         photocraft_compose::adjust::spatial_reach(&preview) > 0
     };
-    if spatial_preview || photocraft_compose::spatial_margin_in(&doc.layers) > 0 {
+    if spatial_preview || photocraft_compose::spatial_reach_in(&doc.layers) > 0 {
         return None;
     }
     let fresh = matches!(&app.proxy, Some((d, r, kk, _)) if *d == doc_id && *r == revision && *kk == k);

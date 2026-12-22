@@ -3910,6 +3910,18 @@ fn openraster_holds_a_document_only_when_it_drops_nothing() {
     assert!(losses_at(&adjusted, "a.psd").is_empty());
 }
 
+/// #22746: PSD has no known block for the layer, so a save to one is a copy and the edit stays unsaved.
+#[test]
+fn only_the_native_format_holds_a_clarity_and_dehaze_layer() {
+    let mut s = session(16, 16, 8);
+    s.execute("layer.newAdjustmentLayer.clarityDehaze", json!({"clarity": 40})).unwrap();
+    let adjusted = doc(&s).clone();
+    for p in ["a.psd", "a.psb", "a.tif", "a.ora"] {
+        assert!(!holds_at(&adjusted, p) && !losses_at(&adjusted, p).is_empty(), "{p}");
+    }
+    assert!(holds_at(&adjusted, "a.pcraft"));
+}
+
 #[test]
 fn templates_open_untitled_without_their_path() {
     assert!(is_template("dir/card.PSDT") && !is_template("card.psd") && !is_template("psdt"));

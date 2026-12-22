@@ -147,14 +147,15 @@ pub fn layered_extension(ext: &str) -> bool {
 }
 
 /// Whether a file in format `ext` (lower-case) holds the whole of `doc`, so it can be the
-/// document's own file: PSD, PSB and .pcraft always; OpenRaster only when it drops nothing (no
+/// document's own file: .pcraft always; PSD and PSB unless they drop a layer kind only .pcraft
+/// keeps (surface mockups, Clarity and dehaze layers); OpenRaster only when it drops nothing (no
 /// adjustment layers, styles, masks…, [`photocraft_io::ora_losses`]). A save to a format that
 /// doesn't hold the document is a copy, and File › Save goes through Save As, so an editable
 /// original is never overwritten with less than it had (#3806).
 pub fn holds(doc: &photocraft_doc::Document, ext: &str) -> bool {
     match ext {
         "pcraft" => true,
-        "psd" | "psb" => !has_surface_mockups(doc),
+        "psd" | "psb" => layered_losses(doc).is_empty(),
         "ora" => photocraft_io::ora_losses(doc).is_empty(),
         _ => false,
     }
@@ -166,13 +167,28 @@ pub fn holds_at(doc: &photocraft_doc::Document, path: &str) -> bool {
 }
 
 /// What a save of `doc` to `path` would leave out when its format can't hold it: OpenRaster's
-/// [`photocraft_io::ora_losses`]; empty for other formats.
+/// [`photocraft_io::ora_losses`], and what PSD, PSB and layered TIFF have no block for; empty for
+/// other formats.
 pub fn losses_at(doc: &photocraft_doc::Document, path: &str) -> Vec<String> {
     match extension(path).as_deref() {
         Some("ora") => photocraft_io::ora_losses(doc),
-        Some("psd" | "psb" | "tif" | "tiff") if has_surface_mockups(doc) => vec!["editable surface mockups".into()],
+        Some("psd" | "psb" | "tif" | "tiff") => layered_losses(doc),
         _ => Vec::new(),
     }
+}
+
+/// What PSD's layer blocks (also a layered TIFF's) can't keep of `doc`.
+fn layered_losses(doc: &photocraft_doc::Document) -> Vec<String> {
+    use photocraft_doc::{Adjustment, LayerContent};
+    let mut out = Vec::new();
+    if has_surface_mockups(doc) {
+        out.push("editable surface mockups".into());
+    }
+    // Written without their settings until a file shows the block's layout (#22746).
+    if doc.walk().iter().any(|(_, _, l)| matches!(&l.content, LayerContent::Adjustment(Adjustment::ClarityDehaze { .. }))) {
+        out.push("Clarity and dehaze adjustment layers".into());
+    }
+    out
 }
 
 /// A surface mockup remains editable only in the native format.
