@@ -20,6 +20,7 @@ use craft::keymap::{Binding, Chord, CommandDef, CommandKind, Overrides, Scope};
 use craft::layers::ui::panel::LayersPanelCommands;
 use craft::ui::canvas::{MomentaryCommands, PickStep, ViewCommands, tool_pick};
 use craft::ui::docking::WorkspaceCommands;
+use craft::ui::patterns::presets::PresetItemCommands;
 use craft::ui::rails::{LastUsed, RailTool};
 use craft::ui::runtime::commands::{AppCatalog, ChromeCommand, CommandRef, CommandSet, EditCommands, FirePhase, FireSource, Fired};
 use craft::ui::runtime::frame::ChromeToggle;
@@ -313,6 +314,10 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
         if def.paths.is_empty() && crate::move_hover::boundary_command(&def.command.id).is_some() {
             def.paths.push(vec!["Tools".into(), def.label.clone()]);
         }
+        // The one key for both type conversions is in no menu; it is filed under Type, beside them (#11645).
+        if def.paths.is_empty() && def.command.id == "type.togglePointParagraph" {
+            def.paths.push(vec!["Type".into(), def.label.clone()]);
+        }
         push_row(&mut rows, &mut index, def);
     }
 
@@ -337,9 +342,15 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
         def.defaults.extend(shortcut.and_then(binding));
         push_row(&mut rows, &mut index, def);
     }
+    // Keep these commands in the Keyboard Shortcuts dialog and in imports of existing sets.
+    for &(id, label) in crate::view_cmds::OVERLAY_COMMANDS_WITHOUT_MENU_ROWS {
+        let def = app_row(id, label).with_path(vec!["View".into(), "Show".into(), label.into()]);
+        push_row(&mut rows, &mut index, def);
+    }
     // Recorded actions run on their own key (the user's assignment is an override).
-    for action in app.session.actions().list.actions() {
-        let id = crate::actions::shortcut_id(&action.name);
+    let list = app.session.actions().list.actions();
+    for (row, action) in list.iter().enumerate() {
+        let Some(id) = crate::actions::shortcut_id(list, row) else { continue };
         push_row(&mut rows, &mut index, app_row(&id, &action.name).with_path(vec!["Actions".into(), action.name.clone()]));
     }
 
@@ -359,10 +370,6 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
             def.has_alt_variant = true;
         }
     }
-    // Edit in Quick Mask Mode has a generic command icon. The tool rail shows the active document's mask state.
-    if let Some(&at) = index.get(crate::panels::QUICK_MASK) {
-        rows[at].icon = Some("square-dashed".into());
-    }
     // Window › Arrange's layout entries show their layout (#16889); the menu rows draw their command's icon.
     for &(id, icon) in crate::menu_catalog::ARRANGE_ICONS {
         if let Some(&at) = index.get(id) {
@@ -376,7 +383,7 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
     // A shared letter's Shift+letter is its row's default only while no other command has that key in the shortcuts
     // in effect: Shift+F stays Cycle Screen Mode Backward when the user gives F to tools.
     if !shared_letters.is_empty() {
-        let bridged = bridged_rows();
+        let bridged = bridged_rows(app);
         for (letter, _) in shared_letters {
             let id = next_in_group_id(letter);
             let Some(key) = binding(&format!("Shift+{letter}")) else { continue };
@@ -387,7 +394,31 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
             }
         }
     }
+    add_panel_command_rows(app, &mut rows);
     rows
+}
+
+fn add_panel_command_rows(app: &PhotocraftApp, rows: &mut Vec<CommandDef>) {
+    // Panel flyouts share commands with the menu bar. Keep a single definition per
+    // canonical command key and give it the panel's path.
+    let mut panel_keys = std::collections::HashSet::new();
+    for (panel, label, command) in crate::panels::panel_docking::shortcut_panel_rows(app) {
+        let key = command.key();
+        // Plain bridged commands are placed in the panel category in bridged_rows.
+        if !panel_keys.insert(key.clone()) || (key == command.id && is_bridged(&command.id)) {
+            continue;
+        }
+        let path = vec![panel, "Panel Menus".into(), label.clone()];
+        if let Some(def) = rows.iter_mut().find(|def| def.command.key() == key) {
+            if matches!(def.kind, CommandKind::Tool { .. }) || def.paths.iter().any(|path| path.first().is_some_and(|part| part == "Tools")) {
+                continue;
+            }
+            def.import_paths.append(&mut def.paths);
+            def.paths.push(path);
+        } else {
+            rows.push(CommandDef::new(command, label, Scope::app()).with_path(path));
+        }
+    }
 }
 
 /// Whether a command other than `own` has `key` in the shortcuts in effect: a key the user gave it (the active
@@ -419,8 +450,8 @@ pub(crate) fn keymap_command(id: &str) -> CommandRef {
 /// The rows of the commands the runtime defines ([`RUNTIME_COMMANDS`]) under their PhotoCraft ids, as the engine's
 /// catalog gives them with their default keys. The Keyboard Shortcuts dialog and a `.kys` import edit them with the
 /// rows of [`command_rows`]; the runtime's own catalog holds them under the framework commands.
-pub(crate) fn bridged_rows() -> Vec<CommandDef> {
-    photocraft_engine::keymap_defs::command_defs()
+pub(crate) fn bridged_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
+    let mut rows: Vec<_> = photocraft_engine::keymap_defs::command_defs()
         .into_iter()
         .map(|mut def| {
             if def.paths.is_empty() {
@@ -429,7 +460,20 @@ pub(crate) fn bridged_rows() -> Vec<CommandDef> {
             def
         })
         .filter(|def| is_bridged(&def.command.id))
-        .collect()
+        .collect();
+    for (panel, label, command) in crate::panels::panel_docking::shortcut_panel_rows(app) {
+        if !is_bridged(&command.id) || command.key() != command.id {
+            continue;
+        }
+        let path = vec![panel, "Panel Menus".into(), label.clone()];
+        if let Some(def) = rows.iter_mut().find(|def| def.command.key() == command.key()) {
+            def.import_paths.append(&mut def.paths);
+            def.paths.push(path);
+        } else {
+            rows.push(CommandDef::new(command, label, Scope::app()).with_path(path));
+        }
+    }
+    rows
 }
 
 /// The app's command catalog over `rows` ([`command_rows`]). The runtime rebuilds its keymap when `generation`
@@ -761,6 +805,7 @@ fn label(id: &str) -> String {
         .find(|c| c.3 == id)
         .map(|c| c.1)
         .or_else(|| crate::menus::UI_COMMANDS.iter().find(|c| c.0 == id).map(|c| c.1))
+        .or_else(|| crate::view_cmds::OVERLAY_COMMANDS_WITHOUT_MENU_ROWS.iter().find(|c| c.0 == id).map(|c| c.1))
         .or_else(|| photocraft_engine::commands::find(id).map(|c| c.label))
         .or_else(|| crate::tool_shortcuts::tool(id).map(|tool| tool.label()))
         .unwrap_or(id)
@@ -839,13 +884,27 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
         if f.target.is_some() || held_by_perspective_crop(app, f) {
             continue;
         }
+        if preset_browser_menu_command_is_handled(f) {
+            continue;
+        }
         // The chrome toggles come back as the framework's command; the canvas runs its view commands itself.
         // The Swatches and Workspace commands run through their sets' handlers (`run_pressed`).
         if let Some((id, bridged)) = bridge_of(&f.command).filter(|(_, bridged)| !matches!(bridged, Bridged::Swatches(_) | Bridged::Workspace(_))) {
             // An edit command the focused Find and Replace Text field did not take stays with it (#18268).
             let field_owns = matches!(bridged, Bridged::Edit(_)) && crate::dialogs::find_replace_ui::field_focused(app);
             if matches!(bridged, Bridged::Chrome(_) | Bridged::Edit(_) | Bridged::Stack(_)) && f.phase == FirePhase::Press && !field_owns {
-                dispatch(app, ctx, id);
+                let home_paste = id == "edit.paste"
+                    && f.source == FireSource::Key
+                    && app.session.active().is_none()
+                    && app.services.clipboard_get_image.is_some()
+                    && !app.automation_input
+                    && !ctx.data(|d| d.get_temp::<bool>(dry_run_id()).unwrap_or(false))
+                    && !text_input_owns_focus(ctx);
+                if home_paste {
+                    paste_home_clipboard_image(app, ctx);
+                } else {
+                    dispatch(app, ctx, id);
+                }
             }
             continue;
         }
@@ -865,6 +924,13 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
         }
         // A tool command a key fired: its letter picks within the group; a click or a menu row selects the tool itself.
         let keyed_tool = || (f.source == FireSource::Key).then(|| crate::panels::tool_commands::ToolCommand::from_ref(&f.command)).flatten();
+        // The tool does not change while a menu is open: a letter none of its rows takes (a greyed one) picks no tool
+        // behind it (#20022).
+        let tool_key =
+            f.source == FireSource::Key && (crate::tool_shortcuts::tool(id).is_some() || keyed_tool().is_some() || next_in_group_letter(id).is_some());
+        if tool_key && f.phase == FirePhase::Press && menu_open(ctx) {
+            continue;
+        }
         if let Some(tool) = crate::tool_shortcuts::tool(id).or_else(|| keyed_tool().map(crate::panels::tool_commands::tool_of)) {
             match f.phase {
                 // A key the user gave this tool alone selects exactly it (#4086); a letter tools share picks
@@ -893,6 +959,20 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
             run_pressed(app, ctx, f);
         }
     }
+}
+
+/// The preset browser applies these target-bearing events (or starts inline rename) while it handles its menu row.
+/// Its menu also reports the command id so the app can bind shortcuts; that second, app-scope report has no preset
+/// target and must not be dispatched as a second command.
+fn preset_browser_menu_command_is_handled(fired: &Fired) -> bool {
+    const COMMANDS: [PresetItemCommands; 4] =
+        [PresetItemCommands::Delete, PresetItemCommands::DeleteGroup, PresetItemCommands::Rename, PresetItemCommands::RenameGroup];
+    fired.source == FireSource::Menu && fired.target.is_none() && COMMANDS.iter().any(|command| command.id() == fired.command.id)
+}
+
+/// Whether a menu is open: one of the bar's, or any menu the keyboard is in.
+fn menu_open(ctx: &egui::Context) -> bool {
+    craft::ui::menu::bar::is_open(ctx) || craft::ui::runtime::focus::keyboard_in_menu(ctx)
 }
 
 const BRUSH_TIP_STEPS: [&str; 4] = ["tools.decreaseBrushSize", "tools.increaseBrushSize", "tools.decreaseBrushHardness", "tools.increaseBrushHardness"];
@@ -1011,7 +1091,9 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
     }
     let before = app.ui.tool;
     let Some(picked) = tool_pick(&refs, slot, &before, &last, step, |_| true).map(|t| t.id) else { return };
-    if before != picked {
+    // A tool switch forgets the Shift-click stroke anchor, as `tool_memory::select` does (#17669).
+    if picked != before {
+        app.last_stroke_end = None;
         crate::panels::options_bar::fill::commit_bucket_mode(app);
     }
     app.ui.tool = picked;
@@ -1105,19 +1187,59 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     dispatch_as(app, ctx, &command, f.alt_variant);
 }
 
+/// Says on the status bar why each key press the runtime declined ran nothing, as a greyed menu row's shortcut does
+/// ([`dispatch_as`]). A command the menus still enable is left alone: it runs only through its fired press.
+pub(crate) fn report_declined(app: &mut PhotocraftApp, ctx: &egui::Context, declined: &[Fired]) {
+    for f in declined {
+        let command = bridge_of(&f.command).map_or_else(|| f.command.clone(), |(id, _)| CommandRef::new(id));
+        let id = command.id.as_str();
+        let command_id = if id.starts_with(crate::actions::SHORTCUT_PREFIX) { "actions.play" } else { id };
+        if !crate::menus::is_enabled(app, command_id) {
+            dispatch_as(app, ctx, &command, f.alt_variant);
+        }
+    }
+}
+
 /// Run a shortcut's command like its menu item (dialogs included), or say why it can't run.
 pub fn dispatch(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) {
     dispatch_as(app, ctx, &CommandRef::new(id), false);
 }
 
+/// A keyboard Paste on Home opens a document only when a valid image is actually on the OS clipboard.
+fn paste_home_clipboard_image(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let result = (|| -> Result<(), String> {
+        // This result distinguishes a valid unchanged image from an old signature retained after a failed read.
+        if !app.import_os_clipboard_with_presence()? {
+            return Ok(());
+        }
+        app.clip_read_for_paste = true;
+        app.run_typed("file.newFromClipboard", json!({})).map(|_| ()).map_err(|error| error.to_string())
+    })();
+    let outcome = match result {
+        Ok(()) => Outcome::Ran,
+        Err(error) => {
+            app.ui.status = crate::app::refusal_status(&error);
+            app.ui.status_error = true;
+            Outcome::Failed(error)
+        }
+    };
+    record(ctx, "edit.paste", outcome);
+}
+
+/// Whether a focused text control owns Paste, so the shortcut does not open a document over its input.
+fn text_input_owns_focus(ctx: &egui::Context) -> bool {
+    craft::ui::runtime::focus::focused_rec(ctx).is_some_and(|rec| rec.stop.text && !rec.stop.host)
+}
 /// [`dispatch`] of a fired command, its parameters included (an Appearance or Language row's choice); with `last`, an
 /// adjustment dialog opens at its last confirmed settings and New Layer makes the layer without its dialog.
 fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef, last: bool) {
     let id = command.id.as_str();
-    let action = id.strip_prefix(crate::actions::SHORTCUT_PREFIX);
+    let action =
+        id.starts_with(crate::actions::SHORTCUT_PREFIX).then(|| photocraft_engine::actions_cmds::play_shortcut_row(app.session.actions().list.actions(), id));
     let command_id = if action.is_some() { "actions.play" } else { id };
     // A key saved for an action that was since deleted or renamed names no action.
-    let missing = action.is_some_and(|name| !app.session.actions().list.actions().iter().any(|a| a.name == name));
+    let missing = action.is_some_and(|row| row.is_none());
+    let action = action.flatten();
     let outcome = if missing || !crate::menus::is_enabled(app, command_id) {
         let why = if missing { "The Action no longer exists".into() } else { disabled_reason(app, command_id) };
         // With no document, Paste is quiet. A focused text editor handles its own Paste.
@@ -1137,10 +1259,10 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
         Outcome::Ran
     } else {
         let reported = std::cell::Cell::new(false);
-        let r = if let Some(name) = action {
+        let r = if let Some(row) = action {
             // Use the normal command path: synthetic input and every nested action
-            // step must still pass the automation authorizer.
-            crate::menus::invoke(app, ctx, "actions.play", json!({"action": name})).and_then(|v| {
+            // step must still pass the automation authorizer. The key plays its own action's row.
+            crate::menus::invoke(app, ctx, "actions.play", json!({"action": row})).and_then(|v| {
                 crate::actions::report_play(app, &v);
                 if v.get("failed").is_some_and(|f| f.is_object()) {
                     reported.set(true);
@@ -1157,8 +1279,34 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
             let opened = if last { crate::adjust_dialog::open_last(app, id) } else { crate::adjust_dialog::open(app, id) };
             opened.map(|_| serde_json::Value::Null)
         } else {
-            let params = if command.params.is_null() { json!({}) } else { command.params.clone() };
-            crate::menus::invoke(app, ctx, id, params)
+            // A command that may stop the layer being type ends a running edit first, as the type menu's
+            // rows do; otherwise the edit stays open over a layer its session no longer owns.
+            let mut params = if command.params.is_null() { json!({}) } else { command.params.clone() };
+            let ends_edit = crate::canvas_tool_menu::ENDS_TYPE_EDIT.contains(&id);
+            let edit = app.ui.text_edit.as_ref().map(|e| (e.layer, e.mask, e.session.clone()));
+            match &edit {
+                // A Type Mask edit stays open: committing it turns the glyphs into a selection and deletes its
+                // working layer, which leaves the command nothing to act on. The command joins the session's
+                // history state, so Cancel still undoes the session and removes the working layer.
+                Some((_, true, session)) if ends_edit && params.get("coalesce").is_none() => params["coalesce"] = json!(session),
+                // The command acts on the edited layer. Ending the edit deletes a new layer left empty and selects
+                // a neighbour, so name the layer now: the command then refuses instead of changing the neighbour.
+                Some((layer, false, _)) if ends_edit && params.get("layer").is_none() => params["layer"] = json!(layer),
+                _ => {}
+            }
+            let commits = ends_edit && edit.as_ref().is_some_and(|(_, mask, _)| !mask);
+            // Injected input asks the host's automation policy before the edit ends, so a refused key leaves the
+            // edit open; `invoke` asks again, as for every other caller.
+            let allowed = match app.services.automation_command.as_ref() {
+                Some(authorize) if commits && app.automation_input => authorize(id, &params).map_err(|e| e.to_string()),
+                _ => Ok(()),
+            };
+            allowed.and_then(|()| {
+                if commits {
+                    crate::type_tool::commit(app);
+                }
+                crate::menus::invoke(app, ctx, id, params)
+            })
         };
         match r {
             Ok(_) => Outcome::Ran,

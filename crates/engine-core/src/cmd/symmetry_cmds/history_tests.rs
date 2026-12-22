@@ -160,7 +160,7 @@ fn every_history_move_brings_back_the_symmetry_of_the_state_it_reaches() {
         // The edit evicts the oldest state (no symmetry), which the rollback brings back with its own.
         (
             "a rollback brings back an evicted state's symmetry",
-            &[MaxStates(2), Vertical, Move(20.0, None), Other, Rollback, Undo, Expect(Some(("vertical", 50.0))), Undo, Expect(None)],
+            &[MaxStates(3), Vertical, Move(20.0, None), Other, Rollback, Undo, Expect(Some(("vertical", 50.0))), Undo, Expect(None)],
         ),
         // The inner edit discards the x70 redo state, which comes back when the compound fails.
         (

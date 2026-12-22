@@ -116,6 +116,8 @@ fn ok_sets_the_captions_in_the_chosen_style() {
     set(&mut h, id, "input", json!(dir.path().to_string_lossy()));
     set(&mut h, id, "font", json!(family));
     set(&mut h, id, "fontStyle", json!(other));
+    // The captions are text layers, which the default flattening would merge.
+    set(&mut h, id, "flatten", json!(false));
     crate::dialogs::testing::confirm(h.state_mut(), id).expect("OK is accepted");
     h.run_steps(4);
     let sheet = &h.state().session.active().expect("a sheet").doc;

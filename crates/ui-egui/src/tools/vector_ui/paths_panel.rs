@@ -274,12 +274,17 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
             if key == Some(PathRef::Work) {
                 app.ui.hidden_work_path = None;
             }
+            let saved = key.as_ref().is_some_and(|key| is_saved_layer(&doc, key));
             let selected = key.and_then(|key| name_of(&doc, &key));
-            // Another target starts the anchor tools' two Escape presses again (#12745); the same one keeps the stage.
-            if selected != app.ui.selected_path {
+            // Another target starts the anchor tools' two Escape presses again (#12745); the same one keeps the stage. A saved
+            // path called like the layer's own path is another target with the same name.
+            if selected != app.ui.selected_path || saved != app.ui.selected_path_saved {
                 app.ui.direct_selection.escape_hidden = None;
             }
+            app.ui.selected_path_saved = saved;
             app.ui.selected_path = selected;
+            // A selection made here is no ↩ right after a Freeform Pen stroke (#12833).
+            app.ui.freeform_enter_ready = None;
             crate::direct_select::clear_stale_escape(app);
         }
         PathsEvent::LoadSelection { key, operation, .. } => {
@@ -296,6 +301,8 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
             let Some(params) = target(&doc, &key, json!({"to": text})) else { return };
             // The renamed (or just saved) path stays the panel's target.
             if run(app, "path.rename", params).is_some() {
+                // Only a saved path called "layer" is told apart from the layer's own path, as `Select` records it.
+                app.ui.selected_path_saved = matches!(key, PathRef::Saved(_) | PathRef::Work) && text == "layer";
                 app.ui.selected_path = Some(text);
             }
         }
@@ -335,7 +342,11 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                     crate::canvas_tool_menu::pen_dialogs::open_target(app, "path.stroke", &name, is_saved_layer(&doc, &selected));
                 }
                 PathsFooterButton::Stroke => {
-                    run(app, "path.stroke", with_params(base, json!({"tool": "brush"})));
+                    let params = with_params(base, json!({"tool": "brush"}));
+                    if let Err(e) = crate::canvas_tool_menu::pen_dialogs::stroke(app, params) {
+                        app.ui.status = e;
+                        app.ui.status_error = true;
+                    }
                 }
                 PathsFooterButton::Load => {
                     run(app, "path.toSelection", base);

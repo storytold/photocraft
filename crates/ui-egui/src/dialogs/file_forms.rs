@@ -2,11 +2,13 @@
 //! Manager, Package and Export Paths to File. Each is a hosted command form whose key is the command id; OK runs
 //! the command through the `filter_dialog` family runner.
 
+use craft::host::{PickRequest, Picked};
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, Show as _, clicked};
+use craft::ui::contract::{Bind, Show as _, ShowContainer as _, clicked};
 use craft::ui::dialog::{Alert, DialogId};
 use craft::ui::display::Text;
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::layout_components::Stack;
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::requests::{PathFilter, PathKind, PathRequest};
 use serde_json::{Value, json};
@@ -16,7 +18,7 @@ use crate::dialogs::params;
 use crate::menus::view_cmds::dialogs::label_of;
 
 const CONTACT_SHEET: &str = crate::dialogs::contact_sheet_ui::COMMAND;
-const CREATE_DROPLET: &str = "file.automate.createDroplet";
+pub(crate) const CREATE_DROPLET: &str = "file.automate.createDroplet";
 const SCRIPT_EVENTS: &str = "file.scripts.scriptEventsManager";
 const PACKAGE: &str = "file.package";
 const PATHS_TO_FILE: &str = "file.export.pathsToIllustrator";
@@ -81,7 +83,6 @@ pub(crate) fn open_contact_sheet(app: &mut PhotocraftApp) -> DialogId {
 
 /// File › Automate › Create Droplet, on the Actions panel's selected action. Refused without one.
 pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, String> {
-    let dir = droplet_default_dir(app);
     let Some(action) = crate::actions::selected_action(app) else {
         return Err("record an action in the Actions panel first".into());
     };
@@ -124,12 +125,7 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
         ),
     ));
     rows.push(Param::new("overrideSaveAs", tl!("Override Action \"Save As\" Commands"), ParamKind::bool(false)).enabled_when("destination", "folder"));
-    rows.push(
-        Param::new("output", tl!("Output"), ParamKind::text(format!("{dir}/droplet-output")))
-            .browse(PathKind::Folder)
-            .enabled_when("destination", "folder")
-            .remember_text(),
-    );
+    rows.push(droplet_output_row());
     rows.push(Param::new("format", tl!("Format"), ParamKind::choice(ids(&["same", "png", "jpg", "psd", "tiff"]), Some("same".into()))));
     // Errors (#13713), worded as the reference application words its two entries and in its order,
     // opening on Stop for Errors. The ids are the words `create_droplet` turns into Batch's own
@@ -151,48 +147,128 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
             .remember_text()
             .tooltip(tl!("Specify name and choose location for error log file")),
     );
-    // Set and Action follow the panel, so a restored path can belong to another action. Keep
-    // the last successful path visible, but never carry permission to replace its file across opens.
+    // Both custom picker rows restore saved text before rendering. Set and Action still
+    // follow the panel, so never carry permission to replace a previous droplet across opens.
     use craft::ui::runtime::memory::{SaveKey, saved_value};
-    let path = saved_value::<Option<String>>(app.ctx(), &SaveKey::named(DROPLET_SAVED_PATH)).or_else(|| {
-        saved_value::<Option<DialogFields>>(app.ctx(), &SaveKey::named(params::memory_scope(CREATE_DROPLET)))
-            .and_then(|fields| fields.text("path").map(str::to_owned))
-    });
-    let Some(path) = path.filter(|path| !path.is_empty()) else {
-        return Ok(open_form(app, CREATE_DROPLET, tl!("Create Droplet"), rows));
-    };
+    let legacy = saved_value::<Option<DialogFields>>(app.ctx(), &SaveKey::named(params::memory_scope(CREATE_DROPLET)));
+    let remembered =
+        |key: &str, field: &str| saved_value::<Option<String>>(app.ctx(), &SaveKey::named(key)).or_else(|| legacy.as_ref()?.text(field).map(str::to_owned));
+    let path = remembered(DROPLET_SAVED_PATH, "path").filter(|path| !path.is_empty());
+    let output = remembered(DROPLET_SAVED_OUTPUT, "output");
     // Match create_droplet's suffix rule, including uppercase extensions selected in Browse.
     let destination = |path: &str| {
         let lower = path.to_ascii_lowercase();
         if lower.ends_with(".pcdroplet") || lower.ends_with(".json") { path.to_owned() } else { format!("{path}.pcdroplet") }
     };
-    let previous = destination(&path);
+    let previous = path.as_deref().map(destination);
     let replace = Param::new("replaceDroplet", tl!("Replace the previously saved droplet"), ParamKind::bool(false)).not_remembered();
     let mut initial = DialogFields::new();
-    initial.set("path", FieldValue::Text(path));
+    if let Some(path) = path {
+        initial.set("path", FieldValue::Text(path));
+    }
+    if let Some(output) = output {
+        initial.set("output", FieldValue::Text(output));
+    }
     Ok(params::open_param(app, CREATE_DROPLET, initial, Value::Null, move |fields| {
-        let same = fields.text("path").is_some_and(|path| photocraft_engine::file_cmds::same_file(&previous, destination(path)));
+        let same =
+            previous.as_ref().zip(fields.text("path")).is_some_and(|(previous, path)| photocraft_engine::file_cmds::same_file(previous, destination(path)));
         let replacing = same && fields.bool("replaceDroplet") != Some(true);
         let mut rows = rows.clone();
-        rows.push(replace.clone().shown(same));
+        if previous.is_some() {
+            rows.push(replace.clone().shown(same));
+        }
         let dialog = ParamDialog::command(CREATE_DROPLET, tl!("Create Droplet"), rows).values(Bind::bound(fields));
         if replacing { dialog.ok_enabled(false).ok_reason(Label::from(tl!("Choose a different path or confirm replacement."))) } else { dialog }
     }))
 }
 
-const DROPLET_PATH_PICK: &str = "pickDropletPath";
-const DROPLET_SAVED_PATH: &str = "file.automate.createDroplet.savedPath";
+/// The footer action of Create Droplet's Choose… under Destination Folder.
+pub(crate) const CHOOSE_DROPLET_OUTPUT: &str = "chooseDropletOutput";
 
-/// The custom Choose row is not an SDK text row; record its value only after the
-/// engine successfully writes the droplet, never merely when a picker answers.
-pub(super) fn keep_droplet_path(ctx: &egui::Context, result: &ParamResult) {
-    use craft::ui::runtime::memory::{SaveKey, set_saved_value};
-    if result.key == CREATE_DROPLET
-        && let Some(path) = result.fields.text("path").filter(|path| !path.is_empty())
+/// Create Droplet's Destination Folder row (#15872): Choose… opens the folder picker ([`choose_droplet_output`]), and
+/// the chosen folder shows under it as a path label ending in a path separator; nothing shows before a folder is
+/// chosen. The `output` value opens empty if no folder was saved, so OK with Destination on Folder and no folder chosen gets the "You must
+/// choose a destination folder." alert of [`check`] (#13715). Automation sets `output` as before.
+fn droplet_output_row() -> Param {
+    Param::custom("output", tl!("Output"), |ui, fields, context| {
+        Stack::new()
+            .show(ui, |ui, _| {
+                let button = Button::new(tl!("Choose…")).show(ui);
+                if clicked(&button) {
+                    context.request_action(CHOOSE_DROPLET_OUTPUT);
+                }
+                if let Some(folder) = fields.text("output").filter(|path| !path.is_empty()) {
+                    Text::new(folder_label(folder)).show(ui);
+                }
+                button.response.clone()
+            })
+            .output
+    })
+    .opens_with(FieldValue::Text(String::new()))
+    .on_set(|fields, key, value| {
+        let Value::String(path) = value else { return Err("output must be a folder path".into()) };
+        fields.set(key, FieldValue::Text(path));
+        Ok(())
+    })
+    .enabled_when("destination", "folder")
+}
+
+/// A chosen folder as the dialog shows it: its path with a trailing path separator. `\` counts as one
+/// only where the platform says so (Windows); elsewhere it is a file name character.
+pub(crate) fn folder_label(path: &str) -> String {
+    if path.chars().next_back().is_some_and(std::path::is_separator) { path.to_owned() } else { format!("{path}{}", std::path::MAIN_SEPARATOR) }
+}
+
+/// Create Droplet's Choose…: the folder picker titled as the reference titles it; the chosen folder becomes `output`.
+/// The picker starts in the folder `output` names, else in its existing parent, else in the document's folder. A
+/// cancelled picker leaves the row as it was, and an answer that comes after the dialog closed is dropped.
+pub(crate) fn choose_droplet_output(app: &mut PhotocraftApp, id: DialogId) {
+    let current = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).and_then(|dialog| match dialog.fields().get("output") {
+        Some(FieldValue::Text(text)) if !text.is_empty() => Some(std::path::PathBuf::from(text)),
+        _ => None,
+    });
+    let start = current
+        .and_then(|path| if path.is_dir() { Some(path) } else { path.parent().map(std::path::Path::to_path_buf) })
+        .filter(|dir| dir.is_dir())
+        .unwrap_or_else(|| std::path::PathBuf::from(droplet_default_dir(app)));
+    let mut request = PickRequest::folder(CHOOSE_DROPLET_OUTPUT).title(tl!("Choose a folder for the droplet's output..."));
+    if start.is_dir() {
+        request = request.directory(start);
+    }
+    let result = app.ask_file(request, move |app, picked| {
+        let Picked::Paths(paths) = picked else { return Err("no folder chosen".into()) };
+        let folder = paths.first().and_then(|path| path.to_str()).ok_or("no folder chosen")?.to_owned();
+        if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
+            dialog.set_field("output", FieldValue::Text(folder));
+        }
+        Ok(Value::Null)
+    });
+    if let Err(error) = result
+        && error != crate::file_dialog::CANCELLED
     {
-        set_saved_value(ctx, &SaveKey::named(DROPLET_SAVED_PATH), Some(path.to_owned()));
+        crate::dialogs::alerts::alert(app, error);
     }
 }
+
+const DROPLET_PATH_PICK: &str = "pickDropletPath";
+const DROPLET_SAVED_PATH: &str = "file.automate.createDroplet.savedPath";
+const DROPLET_SAVED_OUTPUT: &str = "file.automate.createDroplet.savedOutput";
+
+/// The two custom Choose rows are not SDK text rows. Keep their values only when OK
+/// successfully wrote a droplet, not when either picker answers.
+pub(super) fn keep_droplet_paths(ctx: &egui::Context, result: &ParamResult) {
+    use craft::ui::runtime::memory::{SaveKey, set_saved_value};
+    if result.key != CREATE_DROPLET {
+        return;
+    }
+    if let Some(path) = result.fields.text("path").filter(|path| !path.is_empty()) {
+        set_saved_value(ctx, &SaveKey::named(DROPLET_SAVED_PATH), Some(path.to_owned()));
+    }
+    if let Some(output) = result.fields.text("output") {
+        set_saved_value(ctx, &SaveKey::named(DROPLET_SAVED_OUTPUT), Some(output.to_owned()));
+    }
+}
+
 /// What Create Droplet's OK asks for, in the reference application's order and words (#13715).
 const NO_DROPLET_FILE: &str = "You must choose a file to save the droplet in.";
 const NO_DESTINATION_FOLDER: &str = "You must choose a destination folder.";
@@ -261,11 +337,13 @@ pub(crate) fn droplet_path_request(key: Option<&str>, action: Option<&str>) -> O
 
 /// File › Scripts › Script Events Manager.
 pub(crate) fn open_script_events(app: &mut PhotocraftApp) -> DialogId {
+    use photocraft_engine::automate_cmds::EVENTS;
+
     let enabled = app.session.prefs().script_events.enabled;
-    let events: Vec<&str> = photocraft_engine::automate_cmds::EVENTS.iter().map(|e| e.0).collect();
+    let events = EVENTS.iter().map(|(id, label)| ((*id).to_owned(), Label::from(tl!(label)))).collect();
     let rows = vec![
         Param::new("enabled", tl!("Enabled"), ParamKind::bool(enabled)),
-        Param::new("event", tl!("Event"), ParamKind::choice(ids(&events), Some("openDocument".into()))),
+        Param::new("event", tl!("Event"), ParamKind::choice(events, Some(EVENTS[0].0.into()))).not_remembered(),
         Param::new("script", tl!("Script"), ParamKind::text("")),
         Param::new("name", tl!("Name"), ParamKind::text("")),
     ];
@@ -408,6 +486,13 @@ mod paths_export_entries_tests;
 #[cfg(test)]
 #[path = "paths_export_save_dialog_tests.rs"]
 mod paths_export_save_dialog_tests;
+
+#[cfg(test)]
+#[path = "droplet_output_choose_tests.rs"]
+mod droplet_output_choose_tests;
+#[cfg(test)]
+#[path = "script_events_event_list_tests.rs"]
+mod script_events_event_list_tests;
 
 #[cfg(test)]
 mod tests;

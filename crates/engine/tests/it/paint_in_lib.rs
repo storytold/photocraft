@@ -42,15 +42,23 @@ fn a_new_adjustment_mask_can_be_painted_immediately() {
     for depth in [8, 16, 32] {
         let mut s = Session::new();
         s.execute("file.new", json!({"width": 64, "height": 48, "depth": depth})).unwrap();
-        s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+        // Invert is refused in RGB 32-bit, so there a Threshold over grey makes the same black result.
+        let (kind, params) = if depth == 32 {
+            s.execute("edit.fill", json!({"color": "#404040"})).unwrap();
+            ("threshold", json!({"level": 128}))
+        } else {
+            ("invert", json!({}))
+        };
+        let plain = px(&mut s, 20, 20);
+        s.execute(&format!("layer.newAdjustmentLayer.{kind}"), params).unwrap();
         assert_eq!(px(&mut s, 20, 20), vec![0.0, 0.0, 0.0, 1.0]);
         s.execute("paint.stroke", json!({"points": [[20, 20]], "size": 10, "hardness": 1.0, "color": "#000000", "target": "mask"})).unwrap();
-        assert_eq!(px(&mut s, 20, 20), vec![1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(px(&mut s, 20, 20), plain);
         assert_eq!(px(&mut s, 2, 2), vec![0.0, 0.0, 0.0, 1.0]);
         s.execute("edit.undo", json!({})).unwrap();
         assert_eq!(px(&mut s, 20, 20), vec![0.0, 0.0, 0.0, 1.0]);
         s.execute("edit.redo", json!({})).unwrap();
-        assert_eq!(px(&mut s, 20, 20), vec![1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(px(&mut s, 20, 20), plain);
     }
 }
 

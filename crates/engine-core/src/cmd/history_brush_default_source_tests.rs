@@ -39,7 +39,7 @@ fn the_default_open_snapshot_survives_a_full_history() {
         s.execute("layer.new.layer", json!({})).unwrap();
     }
     let st = s.active().unwrap();
-    assert_eq!(st.history.past_len(), 2, "the history filled up and older states fell off");
+    assert_eq!(st.history.entries().len(), 2, "the history filled up and older states fell off");
     assert!(st.history.entries().first().is_some_and(|label| label != "New"), "the opening state is gone from row 0: {:?}", st.history.entries());
     assert_eq!(source(&s), expected, "the default still names the document as opened");
     assert_eq!(st.snapshots().len(), 1, "the open snapshot is not a state and is never trimmed");

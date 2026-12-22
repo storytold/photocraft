@@ -206,21 +206,26 @@ fn an_uppercase_save_picker_suffix_cannot_bypass_replacement_consent() {
 }
 
 #[test]
-fn legacy_path_needs_consent_until_a_successful_save_supersedes_it() {
+fn legacy_paths_are_restored_until_a_successful_save_supersedes_them() {
     let dir = tempfile::tempdir().unwrap();
     let legacy = dir.path().join("legacy.pcdroplet");
     let current = dir.path().join("current.pcdroplet");
+    let old_output = dir.path().join("legacy-output");
+    let new_output = dir.path().join("current-output");
     std::fs::write(&legacy, b"unchanged legacy fixture").unwrap();
     let mut app = app();
     let scope = SaveKey::named(crate::dialogs::params::memory_scope(COMMAND));
-    let legacy_memory: DialogFields = serde_json::from_value(json!({"path": legacy.to_string_lossy()})).unwrap();
+    let legacy_memory: DialogFields = serde_json::from_value(json!({"path": legacy.to_string_lossy(), "output": old_output.to_string_lossy()})).unwrap();
     set_saved_value(app.ctx(), &scope, Some(legacy_memory.clone()));
 
     let id = open(&mut app);
     assert_eq!(field(&app, id, "path"), json!(legacy.to_string_lossy()));
+    assert_eq!(field(&app, id, "output"), json!(old_output.to_string_lossy()));
     assert!(crate::dialogs::testing::confirm(&mut app, id).is_err(), "legacy recall requires replacement consent");
     assert_eq!(std::fs::read(&legacy).unwrap(), b"unchanged legacy fixture");
     set(&mut app, id, "path", json!(current.to_string_lossy()));
+    set(&mut app, id, "destination", json!("folder"));
+    set(&mut app, id, "output", json!(new_output.to_string_lossy()));
     crate::dialogs::testing::confirm(&mut app, id).unwrap();
     assert!(current.is_file());
 
@@ -228,6 +233,7 @@ fn legacy_path_needs_consent_until_a_successful_save_supersedes_it() {
     set_saved_value(app.ctx(), &scope, Some(legacy_memory));
     let id = open(&mut app);
     assert_eq!(field(&app, id, "path"), json!(current.to_string_lossy()));
+    assert_eq!(field(&app, id, "output"), json!(new_output.to_string_lossy()));
     assert!(crate::dialogs::testing::confirm(&mut app, id).is_err());
     set(&mut app, id, "path", json!(""));
     assert_eq!(field(&app, id, "path"), "");

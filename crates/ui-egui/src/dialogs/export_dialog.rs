@@ -536,9 +536,10 @@ pub fn quick_export_selected_layers_png(app: &mut PhotocraftApp) -> Result<Value
 fn write_quick_pngs(app: &mut PhotocraftApp, docs: &[Document], paths: impl IntoIterator<Item = String>, new_files_only: bool) -> Result<Value, String> {
     let mut exported = Vec::new();
     for (doc, path) in docs.iter().zip(paths) {
-        crate::app::ensure_memory_to_save(doc, &path)?;
+        let settings = ExportSettings { layer_alpha: true, xmp_all: false, ..Default::default() };
+        crate::app::ensure_memory_to_save(doc, &path, &settings)?;
         let export = app.services.export.as_ref().ok_or("no exporter configured")?;
-        let (bytes, warnings) = export(doc, &path, &ExportSettings { layer_alpha: true, xmp_all: false, ..Default::default() })?;
+        let (bytes, warnings) = export(doc, &path, &settings)?;
         // A file may have appeared at a generated path while the encoder was running.
         let write = if new_files_only {
             app.services.write_new.as_mut().ok_or("no exclusive export writer configured")?
@@ -862,8 +863,8 @@ fn settings(f: &Map<String, Value>) -> ExportSettings {
         xmp_contact: metadata_choice(f) == "copyright",
         tga_bits: if fmt == "tga" { tga_bits(f) } else { None },
         embed_icc: f.get("embedProfile").and_then(Value::as_bool).unwrap_or(true),
-        // Metadata: None drops EXIF and resolution as well as XMP. A missing key keeps them,
-        // which is what Export As wrote before the choice existed.
+        // Metadata: None drops EXIF as well as XMP; JPEG, PNG and TIFF keep the resolution. A
+        // missing key keeps EXIF, which is what Export As wrote before the choice existed.
         embed_metadata: metadata != "none",
         // Export As's JPGs are progressive (SOF2) in the reference application, measured at its
         // default quality; the scan layout is one setting for the whole dialog.
@@ -1310,7 +1311,13 @@ fn sync_preview(app: &PhotocraftApp, work: &PreviewWork) -> Result<PreviewPixels
 fn preview_of(ctx: &egui::Context, open: &mut ExportOpen, work: &PreviewWork, result: Result<PreviewPixels, String>) -> ExportPreview {
     match result {
         Ok(pixels) => {
-            let filter = if nearest(&work.settings) { egui::TextureOptions::NEAREST } else { egui::TextureOptions::LINEAR };
+            // Nearest Neighbor magnifies to hard pixels but shrinks with linear sampling, so the fitted
+            // view of a picture larger than the well does not skip rows and columns.
+            let filter = if nearest(&work.settings) {
+                egui::TextureOptions { magnification: egui::TextureFilter::Nearest, ..egui::TextureOptions::LINEAR }
+            } else {
+                egui::TextureOptions::LINEAR
+            };
             let image = egui::ColorImage::from_rgba_unmultiplied([pixels.width, pixels.height], &pixels.rgba);
             let texture = ctx.load_texture("export-preview", image, filter);
             let state = PreviewState::Ready(egui::load::SizedTexture::from_handle(&texture));
@@ -1460,9 +1467,10 @@ fn write_export_file(
     new_file_only: bool,
 ) -> Result<Value, String> {
     let out = export_for_encoding(doc, f, None, source_profile)?;
-    crate::app::ensure_memory_to_save(&out, path)?;
+    let settings = source_scoped_settings(doc, f);
+    crate::app::ensure_memory_to_save(&out, path, &settings)?;
     let export = app.services.export.as_ref().ok_or("no exporter configured")?;
-    let (bytes, warnings) = export(&out, path, &source_scoped_settings(doc, f))?;
+    let (bytes, warnings) = export(&out, path, &settings)?;
     let write = if new_file_only {
         app.services.write_new.as_mut().ok_or("no exclusive export writer configured")?
     } else {
@@ -1560,7 +1568,7 @@ fn write_layer_file(
     path: &str,
 ) -> Result<Value, String> {
     let out = export_for_encoding(doc, f, None, source_profile)?;
-    crate::app::ensure_memory_to_save(&out, path)?;
+    crate::app::ensure_memory_to_save(&out, path, settings)?;
     let export = app.services.export.as_ref().ok_or("no exporter configured")?;
     let (bytes, warnings) = export(&out, path, settings)?;
     let write = app.services.write.as_mut().ok_or("no writer configured")?;
