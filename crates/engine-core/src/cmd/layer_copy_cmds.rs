@@ -931,6 +931,8 @@ pub(crate) fn duplicate_to_new_document(s: &mut Session, p: &Value) -> Result<Va
         before.id = st.doc.id;
         st.history.set_current_layers(Default::default());
         st.history.record("Duplicate Layer", Arc::new(before), st.layer_target());
+        // The copies have never been saved; closing the new document must ask before discarding them.
+        st.saved_revision = 0;
     }
     let mut out = json!({"document": index, "layers": new_ids.iter().map(|l| l.0).collect::<Vec<_>>()});
     if let [one] = new_ids.as_slice()
