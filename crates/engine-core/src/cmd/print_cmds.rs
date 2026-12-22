@@ -864,8 +864,9 @@ fn print_pdf_pages(page: &PrintPage, separations: bool) -> Vec<u8> {
 
 // ---------- Print ----------
 
-/// The flattened, colour-handled document as 8-bit samples in its print colour space.
-fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Value)> {
+/// The flattened, colour-handled document as 8-bit samples in its print colour space. The flag is set for a CMYK
+/// composite given as RGB for Negative: it stays a PDF print, as its inks do.
+fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Value, bool)> {
     // RGB and Grayscale: the composite (16 B a pixel), its copy over the paper (16 B) and the
     // 8-bit output (up to 3 B), over the whole canvas, refused past the working budget before
     // anything is rendered. A CMYK print peaks at 44 B (below). A print that converts the
@@ -923,14 +924,23 @@ fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Valu
     }
     let d = &t.active().ok_or(EngineError::NoDocument)?.doc;
     let icc = if matches!(handling, "noColorManagement" | "separations") { None } else { d.icc_profile.as_ref().map(|v| v.to_vec()) };
+    // Negative inverts what a CMYK composite looks like, not its inks (measured, #26041): the page carries that
+    // composite as RGB, as the preview shows it. Separations keep their plates.
+    let visible = d.mode == ColorMode::Cmyk && handling != "separations" && p.get("negative").and_then(Value::as_bool).unwrap_or(false);
     // RGB and Grayscale: the composite over white is the print image (no layer flatten).
-    if matches!(d.mode, ColorMode::Rgb | ColorMode::Grayscale) {
+    if visible || matches!(d.mode, ColorMode::Rgb | ColorMode::Grayscale) {
+        // The composite of a CMYK document is sRGB.
+        let icc = match icc {
+            _ if visible && handling != "noColorManagement" => Some(crate::color_cmds::resolve_profile("srgb", None, None)?.to_bytes().to_vec()),
+            _ if visible => None,
+            own => own,
+        };
         let gray = d.mode == ColorMode::Grayscale;
         let buf = photocraft_compose::flatten(d).over_background([1.0, 1.0, 1.0]);
         let to8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         let data: Vec<u8> =
             if gray { buf.px.iter().map(|p| to8(p[0])).collect() } else { buf.px.iter().flat_map(|p| [to8(p[0]), to8(p[1]), to8(p[2])]).collect() };
-        return Ok((PrintImage { width: d.size.width, height: d.size.height, channels: if gray { 1 } else { 3 }, data, icc }, info));
+        return Ok((PrintImage { width: d.size.width, height: d.size.height, channels: if gray { 1 } else { 3 }, data, icc }, info, visible));
     }
     // CMYK: the flattened surface (up to 20 B a pixel at 32 bits), its five floats (20 B) and
     // the 8-bit output (4 B) at once.
@@ -948,7 +958,7 @@ fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Valu
             data.push((v.clamp(0.0, 1.0) * 255.0).round() as u8);
         }
     }
-    Ok((PrintImage { width: d.size.width, height: d.size.height, channels: k, data, icc }, info))
+    Ok((PrintImage { width: d.size.width, height: d.size.height, channels: k, data, icc }, info, false))
 }
 
 fn paper(p: &Value, cmd: &str) -> Result<(f64, f64)> {
@@ -1217,7 +1227,7 @@ fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spool
     let driver = (fit && native_route(p, spooler)).then(|| with_driver_printable(p));
     let p = driver.as_ref().unwrap_or(p);
     let PrintLayout { paper: (pw, ph), rect: (x, y, w, h), scale, marks, emulsion_down, negative } = layout(doc, p, cmd)?;
-    let (img, color) = print_image(doc, p, cmd)?;
+    let (img, color, cmyk_as_rgb) = print_image(doc, p, cmd)?;
     let description = p
         .get("description")
         .and_then(Value::as_bool)
@@ -1233,7 +1243,7 @@ fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spool
     // The worker returns its result before repeat settings and hooks are applied once.
     let handling = p.get("colorHandling").and_then(Value::as_str).unwrap_or("printerManages");
     let native = native_route(p, spooler);
-    if native && native_rgb_compatible(&page, handling) {
+    if native && !cmyk_as_rgb && native_rgb_compatible(&page, handling) {
         require_printing_enabled()?;
         let printed = print_windows(&page, p, &doc.name, copies)?;
         let mut result = json!({
@@ -2218,7 +2228,7 @@ pub fn specs() -> Vec<CommandSpec> {
             CommandSpec { id: $id, label: $label, menu: $menu, shortcut: $sc, params: $params, enabled: $enabled, journal: true, run: $run }
         };
     }
-    const PRINT_PARAMS: &str = r##"{"printerSettings":hex? (Windows driver settings),"printer":name? (default printer),"copies":1..999=1,"duplex":"off|longEdge|shortEdge"? (absent keeps the printer's default),"grayscale":bool=false,"paper":"letter|legal|tabloid|a3|a4|a5|4x6|5x7"|[w,h] pt="letter","orientation":"portrait|landscape"="portrait","center":bool=true,"top":in?,"left":in?,"scale":%=100,"scaleToFit":bool=false,"printable":[x,y,w,h] pt? (the driver's printable area from the paper's top-left, as file.print.page reports it; Scale to Fit Media fits it, else the paper minus 18 pt; a native Windows print reads the driver's own instead),"colorHandling":"printerManages|photocraftManages|noColorManagement|separations"="printerManages" (separations writes one grayscale page per CMYK process ink),"printerProfile":profile? (photocraftManages),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"cornerCropMarks":bool,"centerCropMarks":bool,"registrationMarks":bool,"bleed":in=0 (Functions › Bleed: corner crop marks this far inside the image edge, on the trim line),"description":bool,"labels":bool,"labelText":string? (the label's text, the document's tab title; without it name, active layer and mode/depth; " *" is added when unsaved),"emulsionDown":bool=false (mirror the page left to right, for sublimation and other transfer printing),"negative":bool=false (invert the whole sheet: paper, image, marks and texts; separations print as without it; a CMYK document inverts its ink values; a native Windows print inverts only the image and says so in "note"),"output":pdf path? (print to PDF; then "send" defaults to false),"send":bool?,"printServer":"host[:port]|socket path"? (default: the system's CUPS; a named server is always printed to over IPP),"dryRun":bool=false (render the PDF, report the backend command, don't spool; write a PDF only at an explicit output path)} → {pdf:path|null (null without explicit output), imageRect, command:diagnostic array|null, sent, spooler:where the job went|null, backend:"lp|windows|ipp|portal"|null, note?:what the print did not do, as a native Negative that left the paper and marks as they were}"##;
+    const PRINT_PARAMS: &str = r##"{"printerSettings":hex? (Windows driver settings),"printer":name? (default printer),"copies":1..999=1,"duplex":"off|longEdge|shortEdge"? (absent keeps the printer's default),"grayscale":bool=false,"paper":"letter|legal|tabloid|a3|a4|a5|4x6|5x7"|[w,h] pt="letter","orientation":"portrait|landscape"="portrait","center":bool=true,"top":in?,"left":in?,"scale":%=100,"scaleToFit":bool=false,"printable":[x,y,w,h] pt? (the driver's printable area from the paper's top-left, as file.print.page reports it; Scale to Fit Media fits it, else the paper minus 18 pt; a native Windows print reads the driver's own instead),"colorHandling":"printerManages|photocraftManages|noColorManagement|separations"="printerManages" (separations writes one grayscale page per CMYK process ink),"printerProfile":profile? (photocraftManages),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"cornerCropMarks":bool,"centerCropMarks":bool,"registrationMarks":bool,"bleed":in=0 (Functions › Bleed: corner crop marks this far inside the image edge, on the trim line),"description":bool,"labels":bool,"labelText":string? (the label's text, the document's tab title; without it name, active layer and mode/depth; " *" is added when unsaved),"emulsionDown":bool=false (mirror the page left to right, for sublimation and other transfer printing),"negative":bool=false (invert the whole sheet: paper, image, marks and texts; separations print as without it; a CMYK composite prints the negative of its visible colours, as an RGB image; a native Windows print inverts only the image and says so in "note"),"output":pdf path? (print to PDF; then "send" defaults to false),"send":bool?,"printServer":"host[:port]|socket path"? (default: the system's CUPS; a named server is always printed to over IPP),"dryRun":bool=false (render the PDF, report the backend command, don't spool; write a PDF only at an explicit output path)} → {pdf:path|null (null without explicit output), imageRect, command:diagnostic array|null, sent, spooler:where the job went|null, backend:"lp|windows|ipp|portal"|null, note?:what the print did not do, as a native Negative that left the paper and marks as they were}"##;
 
     vec![
         spec!("file.print", "Print…", &["File"], Some("Cmd+P"), PRINT_PARAMS, native_doc, print),

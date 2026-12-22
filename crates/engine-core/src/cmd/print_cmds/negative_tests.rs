@@ -91,6 +91,38 @@ fn file_print_takes_negative_and_without_it_prints_as_before() {
     assert!(on.1.as_chunks::<3>().0.iter().all(|px| px[0] < px[1] && px[0] < px[2]), "a red area prints cyan: {:?}", &on.1[..3]);
 }
 
+/// The image samples of a 4 × 3 document of `mode`, filled with `background`, printed with `params`.
+fn samples_of(mode: &str, background: &str, params: Value) -> Vec<u8> {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4, "height": 3, "mode": mode, "background": background})).unwrap();
+    content_and_samples(&printed(&mut s, params)).1
+}
+
+/// Measured on #26791: a composite CMYK page is inverted by its visible colour, not by its inks, and carries an RGB image.
+#[test]
+fn a_cmyk_document_prints_the_negative_of_its_visible_colours() {
+    for handling in ["printerManages", "noColorManagement"] {
+        let params = |negative: bool| json!({"negative": negative, "colorHandling": handling});
+        let red = samples_of("cmyk", "#ff0000", params(true));
+        assert_eq!(red.len(), 4 * 3 * 3, "{handling}: the page carries an RGB image");
+        assert!(red[0] < red[1] && red[0] < red[2], "{handling}: red prints cyan: {:?}", &red[..3]);
+        let black = samples_of("cmyk", "#000000", params(true));
+        assert!(black.iter().all(|v| *v > 180), "{handling}: black prints light: {:?}", &black[..3]);
+        let paper = samples_of("cmyk", "#ffffff", params(true));
+        assert!(paper.iter().all(|v| *v < 10), "{handling}: unprinted paper prints black: {:?}", &paper[..3]);
+        assert_eq!(samples_of("cmyk", "#ff0000", params(false)).len(), 4 * 3 * 4, "{handling}: without Negative the inks go out as before");
+    }
+}
+
+/// PhotoCraft Manages Colors to a CMYK printer profile ends in inks too: the negative is of what they look like.
+#[test]
+fn a_page_managed_to_a_cmyk_profile_prints_the_negative_of_its_visible_colours() {
+    let managed = json!({"negative": true, "colorHandling": "photocraftManages", "printerProfile": "coated-cmyk"});
+    let red = samples_of("rgb", "#ff0000", managed);
+    assert_eq!(red.len(), 4 * 3 * 3, "an RGB image");
+    assert!(red[0] < red[1] && red[0] < red[2], "red prints cyan: {:?}", &red[..3]);
+}
+
 #[test]
 fn separations_print_their_plates_as_without_negative() {
     let mut cmyk = page(true);
