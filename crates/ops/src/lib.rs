@@ -37,8 +37,42 @@ pub struct HistoryState {
     /// The layers whose visibility the step that created this state changed, as stepping to this
     /// state from the one before it in the list must apply it; see [`History::current_visibility`].
     pub visibility: Vec<LayerId>,
+    color_samplers: Option<ColorSamplerChange>,
     /// Stable while the state is held: indices shift when older states fall off, ids don't.
     pub id: u64,
+}
+
+/// The sampler lists on either side of a History step that edits Color Samplers.
+#[derive(Clone, Debug, craft_ui_macros::PlainData)]
+pub struct ColorSamplerChange {
+    before: Arc<[[f64; 2]]>,
+    after: Arc<[[f64; 2]]>,
+}
+
+impl ColorSamplerChange {
+    pub fn new(before: &[[f64; 2]], after: &[[f64; 2]]) -> Self {
+        Self { before: before.into(), after: after.into() }
+    }
+
+    pub fn before(&self) -> &[[f64; 2]] {
+        &self.before
+    }
+
+    pub fn after(&self) -> &[[f64; 2]] {
+        &self.after
+    }
+
+    fn reversed(self) -> Self {
+        Self { before: self.after, after: self.before }
+    }
+}
+
+/// Keep the outer endpoints when the states between two sampler changes disappear.
+fn combine_sampler_changes(earlier: Option<ColorSamplerChange>, later: Option<ColorSamplerChange>) -> Option<ColorSamplerChange> {
+    match (earlier, later) {
+        (Some(earlier), Some(later)) => Some(ColorSamplerChange { before: earlier.before, after: later.after }),
+        (earlier, later) => earlier.or(later),
+    }
 }
 
 /// The context in which a selected action row must remain available after it is folded away.
@@ -65,6 +99,11 @@ pub struct History {
     current_layers: LayerTarget,
     /// [`HistoryState::visibility`] of the current state.
     current_visibility: Vec<LayerId>,
+    /// The sampler edit producing the current state, if any. Ordinary pixel/geometry steps
+    /// leave the live sampler list alone when stepped through.
+    current_color_samplers: Option<ColorSamplerChange>,
+    /// Counts sampler edits and history moves over those edits for action consolidation.
+    color_sampler_history_revision: u64,
     /// Optional compound-operation accumulator; snapshots and rollback carry it with the history.
     visibility_capture: Option<Arc<Vec<LayerId>>>,
     /// Changes only when every undo/redo state is irreversibly discarded.
@@ -143,6 +182,7 @@ struct LastRecord {
     visibility_capture_before: Option<Arc<Vec<LayerId>>>,
     /// The document it replaced (the state a rollback makes current again).
     before: Arc<Document>,
+    color_samplers: Option<ColorSamplerChange>,
     /// How many former redo states it moved onto the undo side (always 0 in linear history).
     moved: usize,
     /// The states it (and the [`History::trim`] after it) dropped for the state limit or the
@@ -150,7 +190,7 @@ struct LastRecord {
     /// that moment (not always the front: the History Brush's source is never dropped).
     /// Their tiles are no longer counted; they are only held until the next change to the
     /// list, so a rollback can put them back where they were.
-    evicted: Vec<(usize, HistoryState)>,
+    evicted: Vec<EvictedState>,
     /// Original `visibility` of any state (by state id) whose `visibility` had an evicted
     /// intermediate state merged into it during this record or its trim, so [`History::rollback`]
     /// restores each touched state's exact pre-merge visibility.
@@ -158,6 +198,25 @@ struct LastRecord {
     /// [`History::kept_source`] before it: a non-linear record releases the kept source, and a
     /// rollback that moves that state back to the later side marks it again (#12844).
     kept_source_before: Option<u64>,
+}
+
+#[derive(Clone, Debug, craft_ui_macros::PlainData)]
+struct EvictedState {
+    index: usize,
+    state: HistoryState,
+    /// The following state's original sampler change, kept only when eviction rewrote it.
+    following_samplers: Option<Option<ColorSamplerChange>>,
+}
+
+impl EvictedState {
+    fn new(index: usize, state: HistoryState, following: Option<&mut HistoryState>) -> Self {
+        let following_samplers = state.color_samplers.as_ref().zip(following).map(|(earlier, next)| {
+            let original = next.color_samplers.take();
+            next.color_samplers = combine_sampler_changes(Some(earlier.clone()), original.clone());
+            original
+        });
+        Self { index, state, following_samplers }
+    }
 }
 
 /// The undo and redo states [`History::clear_states`] removed, and the History Brush source set
@@ -194,6 +253,8 @@ impl History {
             current_label: "Open".into(),
             current_layers: LayerTarget::default(),
             current_visibility: Vec::new(),
+            current_color_samplers: None,
+            color_sampler_history_revision: 0,
             visibility_capture: None,
             purge_generation: 0,
             non_linear: false,
@@ -242,8 +303,20 @@ impl History {
     /// reads `…, before, the former redo states (oldest first), the new step`, so the new step is
     /// appended at the end and every earlier state can still be stepped to.
     pub fn record(&mut self, label: impl Into<String>, before: Arc<Document>, layers: LayerTarget) {
+        self.record_with_color_samplers(label, before, layers, None);
+    }
+
+    /// Record a step and, when it edits samplers, keep their positions and numbering with it.
+    pub fn record_with_color_samplers(
+        &mut self,
+        label: impl Into<String>,
+        before: Arc<Document>,
+        layers: LayerTarget,
+        color_samplers: Option<ColorSamplerChange>,
+    ) {
         self.changed();
         self.end_legacy();
+        self.note_color_sampler_change(color_samplers.is_some());
         if self.max_bytes == 0 {
             self.tiles = None;
         }
@@ -259,9 +332,17 @@ impl History {
         let prev_visibility = std::mem::take(&mut self.current_visibility);
         let prev_id = std::mem::replace(&mut self.current_id, self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
-        self.undo.push_back(HistoryState { label: prev_label, doc: before.clone(), layers: prev_layers, visibility: prev_visibility, id: prev_id });
+        self.undo.push_back(HistoryState {
+            label: prev_label,
+            doc: before.clone(),
+            layers: prev_layers,
+            visibility: prev_visibility,
+            color_samplers: self.current_color_samplers.take(),
+            id: prev_id,
+        });
         let mut moved = 0;
         let kept_source_before = self.kept_source;
+        let mut skipped_samplers = None;
         if self.non_linear {
             // `redo` holds the next state last; the list order is oldest first. Their tiles stay
             // counted: they only move from the redo side to the undo side.
@@ -269,6 +350,7 @@ impl History {
                 // The new step follows the last of them in the list but was made from `before`:
                 // stepping back to them walks back over their steps.
                 merge_ids(&mut self.current_visibility, &state.visibility);
+                skipped_samplers = combine_sampler_changes(skipped_samplers, state.color_samplers.clone());
                 self.undo.push_back(state);
                 moved += 1;
             }
@@ -276,8 +358,11 @@ impl History {
             // would be skipped by Step Forward once an Undo puts it back on the redo side.
             self.kept_source = None;
         } else {
-            self.discard_later_states();
+            self.discard_later_states(color_samplers.as_ref());
         }
+        // A non-linear step was made from an older state but appears after the skipped
+        // states. Its edge first reverses their sampler edits, then applies this step's own.
+        self.current_color_samplers = combine_sampler_changes(skipped_samplers.map(ColorSamplerChange::reversed), color_samplers.clone());
         let max_past = self.max_states.saturating_sub(1);
         let mut evicted = Vec::new();
         let mut merged_visibility_before: Vec<(u64, Vec<LayerId>)> = Vec::new();
@@ -303,10 +388,17 @@ impl History {
             if let Some(tiles) = &mut self.tiles {
                 tiles.remove(&state.doc);
             }
-            evicted.push((at, state));
+            // The pinned state remains reachable, so its next surviving step must include the
+            // sampler edits from the removed step. Dropping the oldest state leaves a new baseline.
+            let following = if pinned { self.undo.get_mut(at) } else { None };
+            if pinned && following.is_none() {
+                self.current_color_samplers = combine_sampler_changes(state.color_samplers.clone(), self.current_color_samplers.take());
+            }
+            evicted.push(EvictedState::new(at, state, following));
         }
         self.last_record = Some(LastRecord {
             before,
+            color_samplers,
             moved,
             evicted,
             merged_visibility_before,
@@ -319,15 +411,18 @@ impl History {
     /// Brush's source: that state stays and stays the source, so the next click paints from it
     /// again (#12844). It stays the farthest later state, which the History panel lists last and
     /// draws dimmed, and [`History::can_redo`] never offers it as a state to step forward to.
-    fn discard_later_states(&mut self) {
+    /// `step` is the new step's own sampler edit.
+    fn discard_later_states(&mut self, step: Option<&ColorSamplerChange>) {
         let kept = self.brush_source.filter(|id| self.redo.iter().any(|state| state.id == *id));
         // The kept state now follows the current one directly, so it covers the visibility changes
         // of the states between them, as removing a state merges them into its successor. Only
         // those: `redo` runs farthest first, so a state the step drops that comes after the kept
         // one stays beyond it.
         let mut spanned: Vec<LayerId> = Vec::new();
+        let mut samplers = None;
         for state in self.redo.iter().rev().take_while(|state| Some(state.id) != kept) {
             merge_ids(&mut spanned, &state.visibility);
+            samplers = combine_sampler_changes(samplers, state.color_samplers.clone());
         }
         if let Some(tiles) = &mut self.tiles {
             for state in self.redo.iter().filter(|state| Some(state.id) != kept) {
@@ -337,6 +432,9 @@ impl History {
         self.redo.retain(|state| Some(state.id) == kept);
         if let Some(state) = self.redo.first_mut() {
             merge_ids(&mut state.visibility, &spanned);
+            // Stepping to it from the new state first takes back the new step's sampler edit.
+            let samplers = combine_sampler_changes(samplers, state.color_samplers.take());
+            state.color_samplers = combine_sampler_changes(step.cloned().map(ColorSamplerChange::reversed), samplers);
         }
         self.kept_source = kept;
     }
@@ -379,6 +477,43 @@ impl History {
     pub fn set_current_layers(&mut self, layers: LayerTarget) {
         self.changed();
         self.current_layers = layers;
+    }
+
+    /// The sampler edit made by the step at the current History position.
+    pub fn current_color_sampler_change(&self) -> Option<&ColorSamplerChange> {
+        self.current_color_samplers.as_ref()
+    }
+
+    /// Notes that the step at the current position also moved or dropped samplers: a geometry edit
+    /// (crop, Canvas Size) carries them along after it is recorded. A step that already edited
+    /// them keeps its own list to go back to.
+    pub fn add_current_color_samplers(&mut self, change: ColorSamplerChange) {
+        self.changed();
+        self.note_color_sampler_change(true);
+        // The next later state (a kept source, #12844) was reached from the list before this edit.
+        if let Some(next) = self.redo.last_mut() {
+            next.color_samplers = combine_sampler_changes(Some(change.clone().reversed()), next.color_samplers.take());
+        }
+        if let Some(held) = &mut self.last_record {
+            held.color_samplers = combine_sampler_changes(held.color_samplers.take(), Some(change.clone()));
+        }
+        self.current_color_samplers = combine_sampler_changes(self.current_color_samplers.take(), Some(change));
+    }
+
+    /// The original sampler edit made by the last record, before any non-linear history relocation.
+    pub fn recorded_color_sampler_change(&self) -> Option<&ColorSamplerChange> {
+        self.last_record.as_ref()?.color_samplers.as_ref()
+    }
+
+    /// Changes when a sampler-editing step is recorded or traversed.
+    pub fn color_sampler_history_revision(&self) -> u64 {
+        self.color_sampler_history_revision
+    }
+
+    fn note_color_sampler_change(&mut self, changed: bool) {
+        if changed {
+            self.color_sampler_history_revision = self.color_sampler_history_revision.wrapping_add(1);
+        }
     }
 
     /// The layers whose visibility the step that produced the current document changed, as the
@@ -536,7 +671,9 @@ impl History {
             merge_ids(Arc::make_mut(capture), &visibility);
         }
         let id = std::mem::replace(&mut self.current_id, prev.id);
-        Some((HistoryState { label, doc: current, layers, visibility, id }, prev.doc, prev.layers))
+        let color_samplers = std::mem::replace(&mut self.current_color_samplers, prev.color_samplers);
+        self.note_color_sampler_change(color_samplers.is_some());
+        Some((HistoryState { label, doc: current, layers, visibility, color_samplers, id }, prev.doc, prev.layers))
     }
 
     /// `next` becomes current and `current` the last past state: returns the document to make
@@ -559,7 +696,9 @@ impl History {
             merge_ids(Arc::make_mut(capture), &self.current_visibility);
         }
         let id = std::mem::replace(&mut self.current_id, next.id);
-        self.undo.push_back(HistoryState { label, doc: current, layers, visibility, id });
+        let color_samplers = std::mem::replace(&mut self.current_color_samplers, next.color_samplers);
+        self.note_color_sampler_change(self.current_color_samplers.is_some());
+        self.undo.push_back(HistoryState { label, doc: current, layers, visibility, color_samplers, id });
         (next.doc, next.layers)
     }
 
@@ -669,7 +808,7 @@ impl History {
     /// them back, and the state legacy ⌘Z took off the list ([`Self::hold_current`]).
     pub fn kept_ids(&self) -> impl Iterator<Item = u64> + '_ {
         let cleared = self.cleared.iter().flat_map(|c| c.undo.iter().chain(c.redo.iter()));
-        let evicted = self.last_record.iter().flat_map(|r| r.evicted.iter().map(|(_, state)| state));
+        let evicted = self.last_record.iter().flat_map(|r| r.evicted.iter().map(|held| &held.state));
         self.row_ids().chain(cleared.chain(evicted).chain(self.held_undone.iter()).map(|state| state.id))
     }
 
@@ -762,6 +901,7 @@ impl History {
         }
         // The current step now starts where the purged one did.
         merge_ids(&mut self.current_visibility, &state.visibility);
+        self.current_color_samplers = combine_sampler_changes(state.color_samplers, self.current_color_samplers.take());
         true
     }
 
@@ -787,10 +927,12 @@ impl History {
             tiles.remove(&state.doc);
         }
         // The state after it now follows the one before it.
-        match self.undo.get_mut(i) {
-            Some(next) => merge_ids(&mut next.visibility, &state.visibility),
-            None => merge_ids(&mut self.current_visibility, &state.visibility),
-        }
+        let (visibility, color_samplers) = match self.undo.get_mut(i) {
+            Some(next) => (&mut next.visibility, &mut next.color_samplers),
+            None => (&mut self.current_visibility, &mut self.current_color_samplers),
+        };
+        merge_ids(visibility, &state.visibility);
+        *color_samplers = combine_sampler_changes(state.color_samplers, color_samplers.take());
         true
     }
 
@@ -815,6 +957,7 @@ impl History {
         // before it.
         if let Some(next) = k.checked_sub(1).and_then(|n| self.redo.get_mut(n)) {
             merge_ids(&mut next.visibility, &state.visibility);
+            next.color_samplers = combine_sampler_changes(state.color_samplers, next.color_samplers.take());
         }
         true
     }
@@ -834,9 +977,12 @@ impl History {
         self.current_layers = prev.layers.clone();
         self.current_id = prev.id;
         let dropped = std::mem::replace(&mut self.current_visibility, prev.visibility);
+        let color_samplers = std::mem::replace(&mut self.current_color_samplers, prev.color_samplers);
+        self.note_color_sampler_change(color_samplers.is_some());
         // The next later state now follows `prev`.
         if let Some(next) = self.redo.last_mut() {
             merge_ids(&mut next.visibility, &dropped);
+            next.color_samplers = combine_sampler_changes(color_samplers, next.color_samplers.take());
         }
         Some((prev.doc, prev.layers))
     }
@@ -854,15 +1000,26 @@ impl History {
         if self.undo.len().saturating_add(held.evicted.len()) <= held.moved {
             return None;
         }
-        let LastRecord { moved, evicted, merged_visibility_before, visibility_capture_before, kept_source_before, .. } = self.last_record.take()?;
+        let LastRecord { moved, evicted, merged_visibility_before, visibility_capture_before, kept_source_before, color_samplers, .. } =
+            self.last_record.take()?;
         self.end_legacy();
         self.visibility_capture = visibility_capture_before;
+        self.note_color_sampler_change(color_samplers.is_some());
+        // The state a linear record kept as the source follows the state before the record again.
+        if self.kept_source.is_some()
+            && let Some(kept) = self.redo.last_mut()
+        {
+            kept.color_samplers = combine_sampler_changes(color_samplers, kept.color_samplers.take());
+        }
         // Put each back where it was taken off, the last one taken off first.
-        for (at, state) in evicted.into_iter().rev() {
+        for EvictedState { index, state, following_samplers } in evicted.into_iter().rev() {
+            if let Some((change, following)) = following_samplers.zip(self.undo.get_mut(index)) {
+                following.color_samplers = change;
+            }
             if let Some(tiles) = &mut self.tiles {
                 tiles.add(&state.doc);
             }
-            self.undo.insert(at.min(self.undo.len()), state);
+            self.undo.insert(index.min(self.undo.len()), state);
         }
         for (id, orig_vis) in merged_visibility_before {
             if let Some(state) = self.undo.iter_mut().find(|s| s.id == id) {
@@ -886,6 +1043,7 @@ impl History {
         self.current_label = prev.label;
         self.current_layers = prev.layers.clone();
         self.current_visibility = prev.visibility;
+        self.current_color_samplers = prev.color_samplers;
         self.current_id = prev.id;
         Some((prev.doc, prev.layers))
     }
@@ -955,6 +1113,7 @@ impl History {
         self.purge_generation = self.purge_generation.wrapping_add(1);
         self.last_record = None;
         self.current_visibility.clear();
+        self.current_color_samplers = None;
         self.undo.clear();
         self.redo.clear();
         self.tiles = None;
@@ -1175,8 +1334,14 @@ impl History {
                 dropped += 1;
                 // Held for a rollback of the step that pushed them out. Taking them off from the
                 // highest index down keeps each index valid, so a rollback can insert them back.
+                let after_source = source.is_some_and(|source| source < i);
+                let following = if after_source { kept.front_mut() } else { None };
+                if after_source && following.is_none() && !is_cleared {
+                    self.current_color_samplers = combine_sampler_changes(state.color_samplers.clone(), self.current_color_samplers.take());
+                }
+                let evicted = EvictedState::new(i, state, following);
                 if let Some(held) = &mut self.last_record {
-                    held.evicted.push((i, state));
+                    held.evicted.push(evicted);
                 }
             }
         }
