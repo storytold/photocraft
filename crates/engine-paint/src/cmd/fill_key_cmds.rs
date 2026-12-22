@@ -159,7 +159,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Fill from History",
             menu: &[],
             shortcut: Some("Cmd+Alt+Backspace"),
-            params: r##"{"state":n? (default: the History Brush's source, by default its open snapshot - the document as opened),"layer":id?,"target":"pixels"|"mask"|"quickMask"|{"channel":i}?,"preserveTransparency":bool?}"##,
+            params: r##"{"state":n? (default: the History Brush's source, by default its open snapshot - the document as opened),"layer":id?,"target":"pixels"|"mask"|"quickMask"|{"channel":i}? (quickMask: refused, History is not available on the Quick Mask),"preserveTransparency":bool? (true: not on a mask or a channel)}"##,
             enabled: fill_enabled,
             run: fill_history,
             journal: true,
