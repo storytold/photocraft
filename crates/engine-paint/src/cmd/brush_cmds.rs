@@ -2439,6 +2439,13 @@ pub fn brush_patch(old: &BrushSettings, new: &BrushSettings) -> Value {
     {
         obj.insert("tipName".into(), json!(name));
     }
+    // A brush without a tip name has no `tipName` key to diff, so name the clearing of one.
+    if old.tip_name.is_some()
+        && new.tip_name.is_none()
+        && let Some(obj) = patch.as_object_mut()
+    {
+        obj.insert("tipName".into(), Value::Null);
+    }
     patch
 }
 

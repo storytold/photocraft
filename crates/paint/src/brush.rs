@@ -635,7 +635,7 @@ pub struct BrushSettings {
     /// The sampled tip's own name (built-in sampled tip, defined brush, or imported tip), kept
     /// apart from [`BrushPreset::name`] so user presets preserve the tip's name (#20184). `None`
     /// for computed round tips (named from hardness) and unnamed sampled tips.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tip_name: Option<String>,
     /// Degrees, counter-clockwise.
     pub angle: f32,
