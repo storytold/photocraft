@@ -62,8 +62,16 @@ pub(super) fn cut(
         }
     });
     let mut grid = vec![Pixel::default(); stride * (h + 2)];
-    let mut excess = vec![0.0f64; grid.len()];
+    // What each pixel can take from the source, less what it can give to the sink: what goes
+    // straight from one to the other is not worth pushing. Added up in the order and precision of
+    // [`super::maxflow::Graph::add_tweights`], so that a tie is a tie in both solvers.
+    let mut terminal = vec![0.0f32; grid.len()];
+    let add = |net: &mut f32, source: f32, sink: f32| *net = if *net > 0.0 { (source + *net) - sink } else { source - (sink - *net) };
     let mut usable = true;
+    for i in (0..w * h).filter(|&i| free(i)) {
+        usable &= cost_bg[i].is_finite() && cost_fg[i].is_finite();
+        add(&mut terminal[(i / w + 1) * stride + i % w + 1], cost_bg[i], cost_fg[i]);
+    }
     for y in 0..h {
         for x in 0..w {
             let (i, p) = (y * w + x, (y + 1) * stride + x + 1);
@@ -75,34 +83,31 @@ pub(super) fn cut(
                 let q = at(p, k * 2);
                 let j = i.wrapping_add(q).wrapping_sub(p).wrapping_sub(2 * (q / stride - p / stride));
                 // A link to a fixed pixel is a terminal capacity of its free end.
-                let mut terminal = |free_end: usize, other: usize| {
-                    if fixed[other] == HARD_FG { excess[free_end] += f64::from(link) } else { grid[free_end].sink += link }
+                let mut fixed_link = |free_end: usize, other: usize| {
+                    if fixed[other] == HARD_FG { add(&mut terminal[free_end], link, 0.0) } else { add(&mut terminal[free_end], 0.0, link) }
                 };
                 match (free(i), free(j)) {
                     (true, true) => {
                         grid[p].links[k * 2] = link;
                         grid[q].links[k * 2 + 1] = link;
                     }
-                    (true, false) => terminal(p, j),
-                    (false, true) => terminal(q, i),
+                    (true, false) => fixed_link(p, j),
+                    (false, true) => fixed_link(q, i),
                     (false, false) => {}
                 }
             }
-            if free(i) {
-                usable &= cost_bg[i].is_finite() && cost_fg[i].is_finite();
-                excess[p] += f64::from(cost_bg[i]);
-                grid[p].sink += cost_fg[i];
-            }
         }
     }
-    if !usable {
+    if cancel() {
+        return None;
+    }
+    if !usable || !terminal.iter().all(|net| net.is_finite()) {
         return Some(None);
     }
-    // What goes straight from the source to the sink is not worth pushing.
-    for (e, p) in excess.iter_mut().zip(&mut grid) {
-        let net = *e - f64::from(p.sink);
-        (*e, p.sink) = (net.max(0.0), (-net).max(0.0) as f32);
+    for (p, net) in grid.iter_mut().zip(&terminal) {
+        p.sink = (-net).max(0.0);
     }
+    let mut excess: Vec<f64> = terminal.iter().map(|net| f64::from(net.max(0.0))).collect();
 
     let mut dist = vec![FAR; grid.len()];
     distances(&grid, &mut dist, &at);
@@ -178,6 +183,9 @@ pub(super) fn cut(
             }
         }
     }
+    if cancel() {
+        return None;
+    }
     let label = |i: usize| if free(i) { source[(i / w + 1) * stride + i % w + 1] } else { fixed[i] == HARD_FG };
     Some(Some((0..w * h).map(label).collect()))
 }
@@ -249,6 +257,36 @@ mod tests {
             let theirs = grid_cut_impl::<false>(&img, &cost_fg, &cost_bg, &fixed, weight, &|| false, true);
             assert_eq!(ours, Some(theirs), "case {case}: {w} x {h}");
         }
+    }
+
+    /// Equal costs and equal links to both sides cancel out exactly, however large the costs.
+    #[test]
+    fn a_tie_is_background_as_in_the_general_solver() {
+        let (w, h) = (4098, 1);
+        let mut img = RgbImage::from_fn(w, h, |_, _| [0.0; 3]);
+        img.px[1] = [1.0, 0.0, 0.0];
+        let mut fixed = vec![FREE; w];
+        (fixed[0], fixed[2]) = (HARD_FG, HARD_BG);
+        let mut cost = vec![0.0; w];
+        cost[1] = 512.0;
+        let weight = |d2: f32| if d2 > 0.0 { 0.001 } else { 0.0 };
+        let ours = cut(&img, &cost, &cost, &fixed, &weight, &|| false);
+        assert_eq!(ours, Some(grid_cut_impl::<false>(&img, &cost, &cost, &fixed, weight, &|| false, true)));
+        assert!(!ours.unwrap().unwrap()[1]);
+    }
+
+    #[test]
+    fn it_stops_when_asked_while_the_grid_is_built() {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        let img = RgbImage::from_fn(64, 64, |_, _| [0.0; 3]);
+        let (one, none) = (vec![1.0; 64 * 64], vec![0.0; 64 * 64]);
+        let stop = AtomicBool::new(false);
+        // Nothing is left to push, so only the checks around the loop can see the request.
+        let weight = |_: f32| {
+            stop.store(true, Relaxed);
+            0.0
+        };
+        assert!(cut(&img, &one, &none, &[FREE; 64 * 64], &weight, &|| stop.load(Relaxed)).is_none());
     }
 
     #[test]
