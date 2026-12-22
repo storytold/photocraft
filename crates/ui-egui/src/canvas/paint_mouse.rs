@@ -287,23 +287,15 @@ pub(crate) fn is_mixer_toggle(id: &str) -> bool {
     matches!(id, "brush.mixer.autoLoad" | "brush.mixer.autoClean" | "brush.mixer.sampleAllLayers")
 }
 
-/// Run a Mixer Brush switch command on the Mixer Brush's own brush, whichever tool is selected (#13056).
-/// While another tool owns the session brush, the command runs with the Mixer Brush's in its place, so
-/// that tool's brush stays as it was and the Mixer Brush has the new setting when it is picked next.
+/// Run a Mixer Brush switch command: only while the Mixer Brush is selected, as the reference application does.
+/// With another tool its key changes neither tool's settings there (#13056); here the refusal says why.
 pub(crate) fn run_mixer_toggle(app: &mut PhotocraftApp, id: &str, params: serde_json::Value) -> photocraft_engine::Result<serde_json::Value> {
-    let Some((mixer, _)) = brush_for_tool(app, Tool::MixerBrush) else {
-        return crate::jobs_ui::run_typed(app, id, params);
-    };
-    let revision = app.session.tools.brush_rev;
-    let live = std::mem::replace(&mut app.session.tools.brush, mixer.into());
-    let result = crate::jobs_ui::run_typed(app, id, params);
-    let mixer = std::mem::replace(&mut app.session.tools.brush, live);
-    // The session brush did not change: an untouched Brush must still start with its preset's dynamics.
-    app.session.tools.brush_rev = revision;
-    if result.is_ok() {
-        save_brush(app, Tool::MixerBrush, mixer.into_inner());
+    if app.ui.tool != Tool::MixerBrush {
+        return Err(photocraft_engine::EngineError::Other(tl!("Select the Mixer Brush to change its settings.").into()));
     }
-    result
+    // An action or script can pick the tool and run the switch before the next frame loads the tool's brush.
+    sync_tool_brush(app);
+    crate::jobs_ui::run_typed(app, id, params)
 }
 
 /// The brush `tool` had when it was last active.

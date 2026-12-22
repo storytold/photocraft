@@ -1,5 +1,6 @@
-//! #13056: a key for the Mixer Brush's Auto-Load, Auto-Clean or Sample All Layers changes the Mixer Brush's own
-//! setting also while another painting tool is selected, and leaves that tool's brush as it was.
+//! #13056: a key for the Mixer Brush's Auto-Load, Auto-Clean or Sample All Layers works while the Mixer Brush is
+//! selected. With another tool it changes neither that tool's brush nor the Mixer Brush, as measured on the
+//! reference application.
 
 use egui::{Event, Key, Modifiers, vec2};
 use egui_kittest::Harness;
@@ -51,57 +52,40 @@ fn switches(b: &BrushSettings) -> [bool; 3] {
 }
 
 #[test]
-fn a_key_flips_the_mixer_brush_and_not_the_selected_tools_brush() {
+fn a_key_flips_its_setting_only_while_the_mixer_brush_is_selected() {
     let mut h = harness();
     pick(&mut h, Tool::MixerBrush);
-    h.state_mut().run("tools.setBrush", json!({"size": 61})).unwrap();
+    let mixer = brush(&h);
+    for tool in [Tool::Eraser, Tool::Brush, Tool::Move] {
+        pick(&mut h, tool);
+        let selected = brush(&h);
+        for (id, _, key) in KEYS {
+            tap(&mut h, key);
+            assert_eq!(brush(&h), selected, "{id} with {tool:?}: its brush stays");
+            assert!(h.state().ui.status_error && h.state().ui.status.contains("Mixer Brush"), "{id} with {tool:?} says why: {}", h.state().ui.status);
+        }
+        pick(&mut h, Tool::MixerBrush);
+        assert_eq!(switches(&brush(&h)), switches(&mixer), "the keys pressed with {tool:?} left the Mixer Brush alone");
+    }
+    for (i, (id, _, key)) in KEYS.into_iter().enumerate() {
+        let mut want = switches(&brush(&h));
+        want[i] = !want[i];
+        tap(&mut h, key);
+        assert_eq!(switches(&brush(&h)), want, "{id} flips its own setting");
+    }
+}
+
+/// An action picks the tool and runs the switch with no frame in between.
+#[test]
+fn a_switch_right_after_picking_the_mixer_brush_changes_that_brush() {
+    let mut h = harness();
+    pick(&mut h, Tool::MixerBrush);
     let mixer = brush(&h);
     pick(&mut h, Tool::Eraser);
     let eraser = brush(&h);
-    for (i, (id, _, key)) in KEYS.into_iter().enumerate() {
-        tap(&mut h, key);
-        assert_eq!(brush(&h), eraser, "{id}: the Eraser's brush stays");
-        pick(&mut h, Tool::MixerBrush);
-        let mut want = switches(&mixer);
-        want[i] = !want[i];
-        assert_eq!(switches(&brush(&h)), want, "{id} flips its own setting of the Mixer Brush");
-        assert_eq!(brush(&h).size, mixer.size, "{id} keeps the rest of the Mixer Brush");
-        // With the Mixer Brush selected the same key flips it back.
-        tap(&mut h, key);
-        assert_eq!(switches(&brush(&h)), switches(&mixer), "{id} on the Mixer Brush itself");
-        pick(&mut h, Tool::Eraser);
-    }
-}
-
-#[test]
-fn a_key_before_the_mixer_brush_was_ever_used_counts_on_its_first_use() {
-    let mut plain = harness();
-    pick(&mut plain, Tool::Brush);
-    let untouched = brush(&plain);
-
-    let mut h = harness();
-    // The Move tool has no brush, so the untouched Brush still owns the session brush.
-    crate::tool_memory::select(h.state_mut(), Tool::Move);
-    h.run_steps(2);
-    tap(&mut h, Key::F7);
-    tap(&mut h, Key::F9);
-    pick(&mut h, Tool::Brush);
-    assert_eq!(brush(&h), untouched, "the Brush still starts with its own preset");
-    pick(&mut h, Tool::MixerBrush);
-    assert_eq!(switches(&brush(&h)), [false, true, true]);
-}
-
-#[test]
-fn a_refused_toggle_changes_neither_brush() {
-    let mut h = harness();
-    pick(&mut h, Tool::MixerBrush);
-    let mixer = brush(&h);
-    pick(&mut h, Tool::Brush);
-    let selected = brush(&h);
-    for (id, ..) in KEYS {
-        assert!(h.state_mut().run(id, json!({"on": "yes"})).is_err(), "{id}");
-        assert_eq!(brush(&h), selected, "{id}");
-    }
-    pick(&mut h, Tool::MixerBrush);
-    assert_eq!(switches(&brush(&h)), switches(&mixer));
+    crate::tool_memory::select(h.state_mut(), Tool::MixerBrush);
+    h.state_mut().run("brush.mixer.autoLoad", json!({})).unwrap();
+    assert_eq!(brush(&h).mixer.load_after_stroke, !mixer.mixer.load_after_stroke);
+    pick(&mut h, Tool::Eraser);
+    assert_eq!(brush(&h), eraser);
 }
