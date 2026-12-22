@@ -124,16 +124,24 @@ fn a_click_that_samples_nothing_keeps_the_armed_tool() {
     app.run("select.deselect", json!({})).unwrap();
     open(&mut app, REPLACE_COLOR).unwrap();
     let mut f = fields(&app);
-    f.insert(crate::filter_dialog::COLOR_EYEDROPPER.into(), json!(false));
-    f.insert("__tool".into(), json!("add"));
-    let kept = f.clone();
-    for (x, y) in [(30.0, 5.0), (-3.0, 5.0)] {
-        assert!(!click(&mut app, &mut f, x, y, egui::Modifiers::NONE), "({x}, {y})");
-        assert_eq!(f, kept, "({x}, {y})");
+    // Add to Sample armed, and Add to Sample armed last with no eyedropper armed now (the case a
+    // plain click would turn into Sample): a failed click keeps both the flag and the tool.
+    for armed in [true, false] {
+        f.insert(crate::filter_dialog::COLOR_EYEDROPPER.into(), json!(armed));
+        f.insert("__tool".into(), json!("add"));
+        let kept = f.clone();
+        for (x, y) in [(30.0, 5.0), (-3.0, 5.0)] {
+            assert!(!click(&mut app, &mut f, x, y, egui::Modifiers::NONE), "armed {armed}, ({x}, {y})");
+            assert_eq!(f, kept, "armed {armed}, ({x}, {y})");
+        }
     }
-    // Over the red it samples as before.
+    // Over the red, with Add to Sample armed, the click adds the point.
+    f.insert(crate::filter_dialog::COLOR_EYEDROPPER.into(), json!(true));
+    let before = f.get("points").and_then(Value::as_array).map_or(0, Vec::len);
     assert!(click(&mut app, &mut f, 5.0, 5.0, egui::Modifiers::NONE));
+    assert_eq!(f["__tool"], json!("add"));
     assert_eq!(f["color"], json!("#ff0000"));
+    assert_eq!(f.get("points").and_then(Value::as_array).map_or(0, Vec::len), before + 1, "the armed Add to Sample added");
 }
 
 /// The thumbnail's error (Localized Color Clusters before any sample) is cleared by clicking it.
