@@ -32,7 +32,7 @@ use craft::ui::menu::Menu;
 use craft::ui::runtime::env::{Env, Label, UnitKind, WheelScope, with_env};
 use craft::ui::runtime::requests::ColorRequest;
 use craft::ui::style::DataChannel;
-use craft::ui::text::NumberField;
+use craft::ui::text::{NumberField, RangeAlert};
 use craft::ui::value_drag::Slider;
 use egui::Ui;
 use photocraft_doc::{LayerId, SampleType};
@@ -191,6 +191,9 @@ pub enum AdjustAsk {
     /// The Vibrance Properties' White balance button was toggled (#18838): the host arms (`true`) or disarms its
     /// canvas eyedropper.
     WhiteBalance(bool),
+    /// A value typed into a Properties field was held to its range or rounded (#25845): the host shows the range
+    /// alert.
+    OutOfRange(RangeAlert),
 }
 
 /// Which row of the Curves dialog's gear menu was picked (#14379).
@@ -583,7 +586,13 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
                     if picked { preset_pick(event) } else { event }
                 })
                 .collect();
-            AdjustOut { ask: out.pick_color.map(AdjustAsk::PickColor), edit, tone: None }
+            // A layer's Density alert reads "An integer between 1 and 100 is required.", without the percent sign (#25845).
+            let out_of_range = out.out_of_range.map(|mut alert| {
+                alert.unit = None;
+                alert.unit_kind = None;
+                AdjustAsk::OutOfRange(alert)
+            });
+            AdjustOut { ask: out_of_range.or(out.pick_color.map(AdjustAsk::PickColor)), edit, tone: None }
         }
         ("channelMixer", AdjustValue::ChannelMixer { value }) => {
             let out = ChannelMixerEditor::new("Channel Mixer", Bind::bound(value)).context(context).show(ui);
