@@ -1,10 +1,10 @@
 use super::shortcuts::normalize_shortcut;
 use super::{
-    AppearanceMode, Ask, BrushTipOutlineWeight, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ControlColor, CredentialsDocuments, CredentialsExport,
-    ExportLocation, ExportMetadata, FontPreview, GpuBackend, GuideLineStyle, Interpolation, LineStyle, LinuxDisplayServer, LogDestination, LogDetail,
-    OtherCursor, PaintingCursor, PathOptionsColor, PlaybackPerformance, PointSize, PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth,
-    RawResolutionUnit, RawSharpen, RawSharpenAmount, RenderingMode, RightClickPaint, TabletInput, TextEngine, TransformationValues, TypeUnit, UiDensity,
-    UiFontSize, UiScale, Unit, UnitsAndRulers, Value, WhenAppClosed,
+    AppearanceMode, Ask, BrushTipOutlineWeight, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ControlColor, CredentialsDocuments,
+    CredentialsExport, ExportLocation, ExportMetadata, FontPreview, GpuBackend, GuideLineStyle, Interpolation, LineStyle, LinuxDisplayServer, LogDestination,
+    LogDetail, OtherCursor, PaintingCursor, PathOptionsColor, PlaybackPerformance, PointSize, PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic,
+    RawDepth, RawResolutionUnit, RawSharpen, RawSharpenAmount, RenderingMode, RightClickPaint, TabletInput, TextEngine, TransformationValues, TypeUnit,
+    UiDensity, UiFontSize, UiScale, Unit, UnitsAndRulers, Value, WhenAppClosed,
 };
 
 /// Preferences dialog sections in Photoshop's order: (id, title).

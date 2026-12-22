@@ -279,6 +279,25 @@ fn the_radios_stay_enabled_whatever_the_document_setting() {
     }
 }
 
+/// Keyboard users see the export text too: it fills the Description box while an Export As Options radio has keyboard
+/// focus, with the pointer elsewhere, and leaves it when the focus moves on.
+#[test]
+fn focusing_a_radio_fills_the_description_box_with_the_export_text() {
+    for label in [NONE, ATTACH] {
+        let mut h = window("none", "none");
+        h.hover_at(egui::pos2(2.0, 1098.0));
+        h.run_steps(3);
+        assert!(!description_shown(&h), "empty before {label} has focus");
+        h.get_by_role_and_label(Role::Group, GROUP).get_by_role_and_label(Role::RadioButton, label).focus();
+        h.run_steps(3);
+        assert!(h.get_by_role_and_label(Role::Group, GROUP).get_by_role_and_label(Role::RadioButton, label).is_focused(), "{label} has focus");
+        assert!(description_shown(&h), "focus on {label}");
+        h.get_by_label("Cancel").focus();
+        h.run_steps(3);
+        assert!(!description_shown(&h), "focus left {label}");
+    }
+}
+
 #[test]
 fn hovering_a_radio_fills_the_description_box_with_the_export_text() {
     let mut h = window("none", "none");

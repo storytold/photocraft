@@ -96,8 +96,8 @@ choice!(
     CredentialsDocuments { None = "none", Saved = "saved", All = "all" } default None
 );
 choice!(
-    /// History & Content Credentials › Content Credentials (Beta): Export As Options (#16840): what Export As offers
-    /// first for a document with Content Credentials on. `attach`: attach them to a JPG or PNG file. No cloud choice:
+    /// History & Content Credentials › Content Credentials (Beta): Export As Options (#16840): what Export As does when
+    /// it writes the file of a document with Content Credentials on (the dialog has no section for it yet). `attach`: attach them to a JPG or PNG file. No cloud choice:
     /// PhotoCraft has no Content Credentials cloud.
     CredentialsExport { None = "none", Attach = "attach" } default None
 );
@@ -856,7 +856,7 @@ pub struct HistoryLog {
     /// Text file the log is appended to (destination textFile/both).
     pub file_path: String,
     pub detail: LogDetail,
-    /// The page's Content Credentials (Beta): Document Settings group (#16838).
+    /// The page's Content Credentials (Beta) groups: Document Settings (#16838) and Export As Options (#16840).
     pub content_credentials: ContentCredentials,
 }
 
@@ -872,7 +872,8 @@ impl Default for HistoryLog {
     }
 }
 
-/// Content Credentials (Beta): Document Settings, on the History & Content Credentials page (#16838).
+/// Content Credentials (Beta): Document Settings (#16838) and Export As Options (#16840), on the History & Content
+/// Credentials page.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ContentCredentials {
@@ -880,7 +881,8 @@ pub struct ContentCredentials {
     pub document: CredentialsDocuments,
     /// "Enable collecting attribution and history data: Ask when opening", offered with `none` only.
     pub ask_when_opening: bool,
-    /// Export As Options (#16840): the Content Credentials choice Export As opens with on a document that has them on.
+    /// Export As Options (#16840): the Content Credentials choice Export As uses when it writes the file of a document
+    /// that has them on. The dialog has no section for it yet; it reads the choice at OK.
     pub export: CredentialsExport,
 }
 

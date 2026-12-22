@@ -116,7 +116,7 @@ pub(in super::super) fn rows(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
 }
 
 /// Content Credentials (Beta): Export As Options (#16840): the radios, always enabled whatever the Document Settings
-/// choice, and the note right of them. Returns whether the pointer is on one of its controls.
+/// choice, and the note right of them. Returns whether the pointer or the keyboard focus is on one of its radios.
 fn export_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft) -> bool {
     let stored: CredentialsExport = draft.get(EXPORT).unwrap_or_default();
     let mut export = stored;
@@ -126,7 +126,8 @@ fn export_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft) -> bool {
             RadioGroup::new(tl!(EXPORT_TITLE), Bind::bound(&mut export)).show(ui, |ui, _| {
                 Stack::new().show(ui, |ui, _| {
                     for (value, label, tooltip) in EXPORT_RADIOS {
-                        hovered |= Radio::new(value).label(tl!(label)).tooltip(tl!(tooltip)).show(ui).contains_pointer();
+                        let radio = Radio::new(value).label(tl!(label)).tooltip(tl!(tooltip)).show(ui);
+                        hovered |= radio.contains_pointer() || focus::is_focused(ui.ctx(), radio.id);
                     }
                 });
             });
