@@ -713,7 +713,7 @@ fn composite_layer_effects_with<A: BufferAlloc>(layer: &Layer, clipped: &[Layer]
         &content,
         backdrop,
         (&maps, vstroke, adjustment_quantum(cx.depth), Some(cx.canvas)),
-        effects_frames(layer, cx.canvas),
+        (effects_frames(layer, cx.canvas), cx.canvas),
         cx.patterns,
         alloc,
     )?;
@@ -890,7 +890,7 @@ fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx:
             &content,
             &mut opaque,
             (&maps, vstroke, adjustment_quantum(cx.depth), Some(cx.canvas)),
-            effects_frames(layer, cx.canvas),
+            (effects_frames(layer, cx.canvas), cx.canvas),
             cx.patterns,
             alloc,
         )?;

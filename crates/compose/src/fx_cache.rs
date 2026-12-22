@@ -617,6 +617,9 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
         });
     }
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    if group_children_depend_on_canvas(layer) {
+        (cx.canvas.x0, cx.canvas.y0, cx.canvas.x1, cx.canvas.y1).hash(&mut h);
+    }
     cx.layer_keys.identity(layer, cx).hash(&mut h);
     // A plain group's gradient stroke spans the canvas, which cropping changes: so do the maps of a
     // group whose descendant has one (its shadow follows that stroke's alpha).
@@ -634,6 +637,25 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
     }
     let maps = cached_effect_maps_with(layer, region, clipped, key, cx, alloc)?;
     Ok(cx.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert((maps, clipped)).0.clone())
+}
+
+/// Whether a group's rendered children include a canvas-relative gradient.
+fn group_children_depend_on_canvas(layer: &Layer) -> bool {
+    let LayerContent::Group(group) = &layer.content else { return false };
+    fn depends(layer: &Layer) -> bool {
+        let fill = matches!(&layer.content, LayerContent::Fill(photocraft_doc::Fill::Gradient { align: false, .. }));
+        let effect = effects::has_effects(layer)
+            && layer.effects.items.iter().filter(|e| e.enabled()).any(|e| match e {
+                photocraft_doc::Effect::GradientOverlay { gradient, .. } => !gradient.align,
+                photocraft_doc::Effect::Stroke(stroke) => {
+                    matches!(&stroke.paint, photocraft_doc::FxPaint::Gradient(gradient) if !gradient.align)
+                }
+                _ => false,
+            });
+        let own = fill || effect;
+        own || matches!(&layer.content, LayerContent::Group(group) if group.children.iter().filter(|child| child.visible).any(depends))
+    }
+    group.children.iter().filter(|child| child.visible).any(depends)
 }
 
 /// The frame a gradient stroke of `layer` spans when `layer` is a plain group: the document

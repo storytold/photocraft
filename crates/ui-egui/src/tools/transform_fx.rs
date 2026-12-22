@@ -502,6 +502,14 @@ fn rect(r: PixelRect) -> Rect {
     Rect::new(r.x0, r.y0, r.x1, r.y1)
 }
 
+/// The document's canvas in the preview's pixels (`scale` × document pixels): the frame of a
+/// gradient not aligned with the layer.
+fn canvas(doc: &Document, scale: f64) -> Rect {
+    let c = doc.bounds();
+    let at = |v: i32| (f64::from(v) * scale).round() as i32;
+    Rect::new(at(c.x0), at(c.y0), at(c.x1), at(c.y1))
+}
+
 /// Composite the resampled `content` (taken, not copied) with `work`'s style over `plan.shown`, on
 /// transparency.
 /// `work` is [`work_layer`] at `plan.scale`; `doc` gives the global light and the patterns. `None`
@@ -542,7 +550,7 @@ fn compose_over(doc: &Document, work: &Layer, plan: &StylePlan, content: StyledC
             if fill_blend {
                 blend_fill(work, &layer, &mut over);
             } else {
-                effects::composite_with_effects(work, &layer, &mut over, &maps, bounds, &doc.patterns, quantum);
+                effects::composite_with_effects(work, &layer, &mut over, &maps, (bounds, canvas(doc, plan.scale)), &doc.patterns, quantum);
             }
         };
         // The blend over the layers under the box takes the document's blend flags, as its
@@ -828,7 +836,7 @@ mod tests {
             &crop(&content, shown),
             &mut whole,
             &maps,
-            bounds,
+            (bounds, canvas(&doc, plan.scale)),
             &doc.patterns,
             photocraft_compose::adjustment_quantum(doc.depth),
         );

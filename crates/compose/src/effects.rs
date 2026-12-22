@@ -370,7 +370,7 @@ impl GradientShape {
 #[derive(Clone)]
 pub struct GradientStrokeLayout {
     pub shape: GradientShape,
-    /// Per gradient stroke ([`FxMaps::stroke_frame`]); `None` spans the layer's effects frame.
+    /// Per gradient stroke ([`FxMaps::stroke_frame`]); `None` spans the layer's effects frame (no frame was built).
     pub frames: Vec<Option<Rect>>,
 }
 
@@ -483,8 +483,8 @@ impl FxMaps {
     }
 
     /// The frame of a gradient stroke `st` of this layer (see [`stroke_frame`]), if built. `None`
-    /// for a stroke with Align with Layer off: it spans the layer's effects frame, as an unaligned
-    /// Gradient Overlay does ([`crate::gradient_overlay_box`]).
+    /// for a stroke with Align with Layer off: it spans the canvas, as an unaligned Gradient
+    /// Overlay does ([`crate::gradient_overlay_box`]).
     pub fn stroke_frame(&self, st: &photocraft_doc::StrokeFx) -> Option<Rect> {
         if matches!(&st.paint, FxPaint::Gradient(g) if !g.align) {
             return None;

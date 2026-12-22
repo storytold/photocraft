@@ -322,8 +322,8 @@ fn reveal_all_group_mask(layer: &Layer) -> bool {
 /// the pixels at least half opaque (alpha 128 of 255, 32768 of 65535), so faint pixels don't
 /// stretch the gradient, as in the reference application (#14910, #16805). Everything else keeps
 /// `frame`: other layer kinds, 32 bit (not measured), a layer with no half-opaque pixel at all, and a layer with no
-/// enabled overlay aligned with it. Only an overlay with Align with Layer on uses this box
-/// ([`gradient_overlay_box`]); one with it off keeps `frame` (not measured).
+/// enabled overlay aligned with it. Only an overlay with Align with Layer on uses this box; one
+/// with it off spans the canvas ([`gradient_overlay_box`]).
 pub fn gradient_overlay_frame_in(layer: &Layer, frame: Rect) -> Rect {
     let LayerContent::Raster(s) = &layer.content else { return frame };
     if layer.frame.is_some()
@@ -335,10 +335,10 @@ pub fn gradient_overlay_frame_in(layer: &Layer, frame: Rect) -> Rect {
     bounds::half_opaque_bounds(s).filter(|b| !b.is_empty()).unwrap_or(frame)
 }
 
-/// The box one Gradient Overlay spans, given the layer's frames `(frame, aligned)` from
-/// [`effects_frames`]: `aligned` with Align with Layer on, else `frame` as before.
-pub fn gradient_overlay_box(gradient: &photocraft_doc::Gradient, (frame, aligned): (Rect, Rect)) -> Rect {
-    if gradient.align { aligned } else { frame }
+/// The box one Gradient Overlay spans: `aligned` (the layer's [`gradient_overlay_frame_in`]) with
+/// Align with Layer on, else the `canvas`.
+pub fn gradient_overlay_box(gradient: &photocraft_doc::Gradient, aligned: Rect, canvas: Rect) -> Rect {
+    if gradient.align { aligned } else { canvas }
 }
 
 /// The frames a layer's effects are laid out in: its [`effects_frame`] (patterns, strokes,
