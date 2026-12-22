@@ -284,7 +284,8 @@ impl AuthorizedWorkspace {
                         // Group bits are access for the original's group, never for another one.
                         Some(if group_kept { mode } else { mode & !0o070 })
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound || root.dir.symlink_metadata(&relative).is_ok_and(|m| m.file_type().is_symlink()) => None,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(_) if root.dir.symlink_metadata(&relative).is_ok_and(|m| m.file_type().is_symlink()) => None,
                     Err(e) => return Err(e),
                 };
                 // Best effort, and only when there is a file being replaced: a save still
