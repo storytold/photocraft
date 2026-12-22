@@ -3941,6 +3941,9 @@ fn only_the_native_format_holds_a_clarity_and_dehaze_layer() {
     let nested = |levels: usize| (0..levels).fold(doc(&s).clone(), |d, _| smart(&d));
     assert!(holds_at(&nested(8), "a.psd"), "as deep as the export converts");
     assert!(!holds_at(&nested(9), "a.psd"), "one deeper");
+    let mut both = nested(9);
+    both.layers.extend(adjusted.layers.iter().cloned());
+    assert_eq!(losses_at(&smart(&both), "a.psd").len(), 2, "both losses are named");
 }
 
 #[test]

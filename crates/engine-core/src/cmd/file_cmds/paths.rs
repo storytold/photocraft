@@ -258,13 +258,12 @@ impl ContentsScan {
         }
         let Ok(manifest) = photocraft_format::read_manifest(bytes) else { return NestedLoss::default() };
         let layers = &manifest.document.layers;
-        if any(layers, |c| matches!(c, ContentM::Adjustment { adjustment: photocraft_doc::Adjustment::ClarityDehaze { .. } })) {
-            return NestedLoss { clarity_dehaze: true, ..Default::default() };
-        }
+        let clarity_dehaze = any(layers, |c| matches!(c, ContentM::Adjustment { adjustment: photocraft_doc::Adjustment::ClarityDehaze { .. } }));
+        let own = NestedLoss { clarity_dehaze, ..Default::default() };
         if !any(layers, |c| matches!(c, ContentM::Smart { source: SmartSourceM::Embedded { .. }, .. })) {
-            return NestedLoss::default();
+            return own;
         }
-        photocraft_format::load_from_bytes(bytes).map(|d| self.document(&d, depth - 1)).unwrap_or_default()
+        photocraft_format::load_from_bytes(bytes).map_or(own, |d| self.document(&d, depth - 1))
     }
 }
 
