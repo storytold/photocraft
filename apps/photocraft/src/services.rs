@@ -3,7 +3,7 @@
 
 use photocraft_doc::Document;
 use photocraft_format::RecoveryStore;
-use photocraft_ui_egui::{Recoverable, Services};
+use photocraft_ui_egui::{ClipboardImage, Recoverable, Services};
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -269,8 +269,8 @@ fn recovery_services(dir: Option<PathBuf>) -> Services {
 /// The OS clipboard read and write run under the crash guard, like Open and Export (#7582): a
 /// panic in arboard, or in decoding a copied file, becomes the paste's (or copy's) error and the
 /// app keeps its documents.
-fn guarded_clipboard_get(mut read: impl FnMut() -> Result<Option<(u32, u32, Vec<u8>)>, String> + 'static) -> photocraft_ui_egui::ClipboardGetFn {
-    Box::new(move || crate::crash_guard::guard("Paste", &mut read))
+fn guarded_clipboard_get<T>(mut read: impl FnMut() -> Result<Option<T>, String>) -> impl FnMut() -> Result<Option<T>, String> {
+    move || crate::crash_guard::guard("Paste", &mut read)
 }
 
 /// SVG reads use the same recovery boundary as raster clipboard reads.
@@ -595,21 +595,22 @@ fn image_from_svg_text(text: &str) -> Option<(u32, u32, Vec<u8>)> {
 /// read runs only when the ones before it found nothing. A read that fails, such as one of a busy
 /// clipboard or of a copied image file the app can't open, returns its error, and the reads after
 /// it don't run.
-fn clipboard_image<C>(
+fn clipboard_image<C, T>(
     clipboard: &mut C,
     files: impl FnOnce(&mut C) -> Result<Option<Vec<PathBuf>>, String>,
-    image: impl FnOnce(&mut C) -> Result<Option<(u32, u32, Vec<u8>)>, String>,
+    image: impl FnOnce(&mut C) -> Result<Option<T>, String>,
     svg_image: impl FnOnce(&mut C) -> Result<Option<(u32, u32, Vec<u8>)>, String>,
-) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+    wrap_pixels: impl Fn((u32, u32, Vec<u8>)) -> T,
+) -> Result<Option<T>, String> {
     if let Some(paths) = files(clipboard)?
         && let Some(img) = image_from_files(&paths)?
     {
-        return Ok(Some(img));
+        return Ok(Some(wrap_pixels(img)));
     }
     if let Some(img) = image(clipboard)? {
         return Ok(Some(img));
     }
-    svg_image(clipboard)
+    svg_image(clipboard).map(|image| image.map(wrap_pixels))
 }
 
 /// arboard's X11 backend reports this when the clipboard owner answers a request for a format
@@ -756,15 +757,39 @@ fn native_svg_answer(request: Request, open: impl FnOnce() -> SystemClipboard) -
     })
 }
 
+/// Read pixels and resolution from the same PNG offer. A PNG without physical
+/// resolution falls through to the existing native image reader.
+fn image_from_tagged_png(bytes: &[u8]) -> Option<ClipboardImage> {
+    let (x, y) = photocraft_codecs::file_resolution(bytes)?;
+    if x != y || !(1.0..=30_000.0).contains(&x) {
+        return None;
+    }
+    let image = photocraft_codecs::decode_as(photocraft_codecs::Format::Png, bytes).ok()?;
+    Some(((image.width(), image.height(), image.to_rgba8()), Some(x)))
+}
+
+fn tagged_clipboard_image(open: impl FnOnce() -> SystemClipboard) -> Option<ClipboardImage> {
+    use craft::platform::clipboard::{CRAFT_OBJECTS, Clipboard, PNG, SystemClipboard};
+
+    let mut clipboard = Clipboard::new(open());
+    // Physical placement applies to artwork from another Craft app. Keep the
+    // longstanding pixel-size paste for other PNG offers, including screenshots.
+    let png = clipboard.read_marked(PNG, CRAFT_OBJECTS.mime).ok()??;
+    image_from_tagged_png(&png.data)
+}
+
 /// `request` read through `cb`, as a paste takes it ([`clipboard_read`], [`clipboard_text`]). A
 /// bitmap arboard can't read on Linux is looked for in the clipboard's other image types
 /// ([`wayland_clipboard_image`]) before the read fails.
-fn clipboard_answer(cb: &mut arboard::Clipboard, request: Request) -> Answer {
+fn clipboard_answer(cb: &mut arboard::Clipboard, request: Request, open: impl FnOnce() -> SystemClipboard) -> Answer {
     match request {
         Request::Files => Answer::Files(clipboard_read(cb.get().file_list())),
         Request::Image => {
             #[cfg(windows)]
             if let Some(image) = corel_clipboard::read_image() {
+                return Answer::Image(Ok(Some((image, None))));
+            }
+            if let Some(image) = tagged_clipboard_image(open) {
                 return Answer::Image(Ok(Some(image)));
             }
             let read = match cb.get_image() {
@@ -774,11 +799,11 @@ fn clipboard_answer(cb: &mut arboard::Clipboard, request: Request) -> Answer {
                     if matches!(error, arboard::Error::ConversionFailure)
                         && let Some(image) = packed_windows_bitmap()
                     {
-                        return Answer::Image(Ok(Some(image)));
+                        return Answer::Image(Ok(Some((image, None))));
                     }
                     #[cfg(target_os = "linux")]
                     if let Some(image) = wayland_clipboard_image() {
-                        return Answer::Image(Ok(Some(image)));
+                        return Answer::Image(Ok(Some((image, None))));
                     }
                     clipboard_read::<(u32, u32, Vec<u8>)>(Err(error))
                 }
@@ -787,7 +812,7 @@ fn clipboard_answer(cb: &mut arboard::Clipboard, request: Request) -> Answer {
             // which arboard can't read or reads without the alpha (#2629).
             #[cfg(target_os = "windows")]
             let read = prefer_image_with_transparency(read, image_from_windows_cf_dib);
-            Answer::Image(read)
+            Answer::Image(read.map(|image| image.map(|pixels| (pixels, None))))
         }
         Request::Text => Answer::Text(clipboard_text(cb.get_text())),
         Request::Svg | Request::HasSvg => Answer::failed(request, "the clipboard answered another read".into()),
@@ -820,7 +845,11 @@ const CLIPBOARD_HANDOVER_WAIT: std::time::Duration = std::time::Duration::from_s
 /// worker ([`clipboard_reads::opened_on_worker`]), records in `unopened` whether that failed, and
 /// sets `finish` once the handle is open.
 #[cfg(all(unix, not(target_os = "macos")))]
-fn clipboard_reader(unopened: Arc<std::sync::atomic::AtomicBool>, finish: clipboard_reads::Finish) -> impl FnMut(Request) -> Answer + Send + 'static {
+fn clipboard_reader(
+    unopened: Arc<std::sync::atomic::AtomicBool>,
+    finish: clipboard_reads::Finish,
+    #[cfg(target_os = "linux")] window: Option<Arc<winit::window::Window>>,
+) -> impl FnMut(Request) -> Answer + Send + 'static {
     let open = move || {
         let opened = arboard::Clipboard::new();
         unopened.store(opened.is_err(), std::sync::atomic::Ordering::SeqCst);
@@ -828,7 +857,14 @@ fn clipboard_reader(unopened: Arc<std::sync::atomic::AtomicBool>, finish: clipbo
         finish.set(clipboard_reads_finish());
         Ok(reader)
     };
-    let read = |reader: &mut arboard::Clipboard, request| clipboard_answer(reader, request);
+    let read = move |reader: &mut arboard::Clipboard, request| {
+        clipboard_answer(reader, request, || {
+            let clipboard = SystemClipboard::new();
+            #[cfg(target_os = "linux")]
+            let clipboard = clipboard.with_wayland_display(window.clone());
+            clipboard
+        })
+    };
     let mut load = clipboard_reads::opened_on_worker(open, read, Answer::failed);
     move |request| match crate::crash_guard::guard("Paste", || Ok(load(request))) {
         Ok(answer) => answer,
@@ -969,7 +1005,16 @@ impl OsClipboard {
                 self.forget_unanswered();
             }
             if self.reads.is_none() {
-                self.start_reads(clipboard_reader);
+                #[cfg(target_os = "linux")]
+                let window = self.window.clone();
+                self.start_reads(move |unopened, finish| {
+                    clipboard_reader(
+                        unopened,
+                        finish,
+                        #[cfg(target_os = "linux")]
+                        window,
+                    )
+                });
             }
             let Some(reads) = self.reads.as_mut() else { return Answer::failed(request, "the clipboard's reader didn't start".into()) };
             let answer = clipboard_reads::read_on(reads, request, clipboard_reads::wait_for(request));
@@ -981,13 +1026,13 @@ impl OsClipboard {
         }
         #[cfg(not(all(unix, not(target_os = "macos"))))]
         match self.writer() {
-            Ok(cb) => clipboard_answer(cb, request),
+            Ok(cb) => clipboard_answer(cb, request, SystemClipboard::new),
             Err(error) => Answer::failed(request, error.to_string()),
         }
     }
 }
 
-fn native_clipboard_pixels(os: &mut OsClipboard, read_files: bool, unreadable: &Cell<bool>) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+fn native_clipboard_pixels(os: &mut OsClipboard, read_files: bool, unreadable: &Cell<bool>) -> Result<Option<ClipboardImage>, String> {
     let mut tried_svg = false;
     let pixels = clipboard_image(
         os,
@@ -999,12 +1044,13 @@ fn native_clipboard_pixels(os: &mut OsClipboard, read_files: bool, unreadable: &
                 if os.read(Request::HasSvg).has_svg()
                     && let Ok(Some(svg)) = clipboard_svg_image(os.read(Request::Svg).svg(), || Ok(None))
                 {
-                    return Ok(Some(svg));
+                    return Ok(Some((svg, None)));
                 }
             }
             bitmap
         },
         |os| clipboard_svg_image(os.read(Request::Svg).svg(), || os.read(Request::Text).text()),
+        |pixels| (pixels, None),
     );
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -1013,7 +1059,7 @@ fn native_clipboard_pixels(os: &mut OsClipboard, read_files: bool, unreadable: &
             let svg = clipboard_svg_image(os.read(Request::Svg).svg(), || Ok(None));
             if svg.as_ref().is_ok_and(Option::is_some) || (unopened && svg.is_err()) {
                 unreadable.set(false);
-                return svg;
+                return svg.map(|image| image.map(|pixels| (pixels, None)));
             }
         }
         unreadable.set(unopened && !pixels.as_ref().is_ok_and(Option::is_some));
@@ -1390,10 +1436,10 @@ pub fn native(
             })
         }),
         open_external_svg: Some(Box::new(crate::external_svg::open)),
-        clipboard_get_image: Some({
+        clipboard_get_image_with_resolution: Some({
             let clip = clip.clone();
             let unreadable = clip_unreadable.clone();
-            guarded_clipboard_get(move || {
+            Box::new(guarded_clipboard_get(move || {
                 let mut os = clip.try_borrow_mut().map_err(|_| "clipboard is busy".to_string())?;
                 // arboard opens only when some backend works. In a Flatpak on Wayland none
                 // does (#5031): the sandbox hides the data-control protocol from it, and
@@ -1409,7 +1455,7 @@ pub fn native(
                 #[cfg(not(target_os = "linux"))]
                 let file_list = None;
                 native_clipboard_pixels(&mut os, should_read_file_list(file_list), &unreadable)
-            })
+            }))
         }),
         clipboard_get_svg: Some({
             let clip = clip.clone();

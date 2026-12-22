@@ -303,7 +303,7 @@ impl<'a> RuleFacts<'a> {
                 ),
                 selected_guide: crate::guide_select::selected(app).is_some(),
                 zoom_out_at_minimum: super::state::zoom_out_at_minimum(app),
-                services: (app.services.export.is_some(), app.services.clipboard_get_image.is_some(), app.services.files.is_some()),
+                services: (app.services.export.is_some(), app.services.has_clipboard_image_reader(), app.services.files.is_some()),
                 clipboard_kinds: super::state::clipboard_kinds(app),
                 updates_available: app.updates_rt.available(),
                 agent_offered: crate::agent_panel::offered(app),

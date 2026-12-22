@@ -200,10 +200,17 @@ impl PhotocraftApp {
 
     fn import_os_clipboard_state(&mut self) -> Result<(bool, bool), String> {
         self.clipboard_not_busy()?;
-        let Some(get) = self.services.clipboard_get_image.as_mut() else { return Ok((false, false)) };
+
         // A read failure says nothing about the clipboard contents. Keep our editable copy and
         // its signature rather than treating the failure as an empty image.
-        let image = match get() {
+        let read = if let Some(get) = self.services.clipboard_get_image_with_resolution.as_mut() {
+            get()
+        } else if let Some(get) = self.services.clipboard_get_image.as_mut() {
+            get().map(|image| image.map(|pixels| (pixels, None)))
+        } else {
+            return Ok((false, false));
+        };
+        let image = match read {
             Ok(image) => image,
             Err(error) => {
                 // An unexported copy remains usable without an OS clipboard (for example, in
@@ -221,8 +228,10 @@ impl PhotocraftApp {
                 return Err(error);
             }
         };
-        let image = image.filter(|(w, h, bytes)| *w > 0 && *h > 0 && bytes.len() == *w as usize * *h as usize * 4);
-        let Some((w, h, bytes)) = image else {
+        let image = image.filter(|((w, h, bytes), _)| {
+            *w > 0 && *h > 0 && (*w as usize).checked_mul(*h as usize).and_then(|pixels| pixels.checked_mul(4)) == Some(bytes.len())
+        });
+        let Some(((w, h, bytes), resolution)) = image else {
             // Our copy is still converting, but the image the OS clipboard held when it started
             // is gone: text or a file was copied since. That is newer, as if our copy had reached
             // the OS clipboard first; the conversion must not overwrite it.
@@ -251,22 +260,14 @@ impl PhotocraftApp {
             return Ok((false, false));
         };
         let sig = clip_signature(w, h, &bytes);
-        if self.os_clip_sig == Some(sig) && self.session.clipboard.is_some() {
+        if self.os_clip_sig == Some(sig) && self.session.clipboard.as_ref().is_some_and(|clip| !self.clip_external || clip.resolution == resolution) {
             return Ok((false, true));
         }
         let r = photocraft_geom::Rect::new(0, 0, w as i32, h as i32);
         let mut surface = photocraft_raster::Surface::from_interleaved(photocraft_color::PixelFormat::RGBA8, r, &bytes);
         surface.prune();
-        *self.session.clipboard = Some(photocraft_engine::edit_cmds::Clip {
-            components: None,
-            surface,
-            bounds: r,
-            layers: None,
-            resolution: None,
-            source: None,
-            svg: None,
-            board: None,
-        });
+        *self.session.clipboard =
+            Some(photocraft_engine::edit_cmds::Clip { components: None, surface, bounds: r, layers: None, resolution, source: None, svg: None, board: None });
         // The SVG that came with this image (a vector app puts both): a later internal copy is
         // newer than it, so Paste As must not bring it back while it is unchanged.
         self.os_clip_svg = self.os_svg_now().flatten();

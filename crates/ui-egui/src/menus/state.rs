@@ -65,7 +65,7 @@ fn os_clipboard_has_text(app: &PhotocraftApp) -> bool {
 /// Whether the OS clipboard should enable image paste (#18253): the host's image hint (copied image files and SVG
 /// source beside text), else today's "getter installed" rule, except when the text probe says the clipboard holds text.
 fn os_clipboard_has_image(app: &PhotocraftApp) -> bool {
-    clipboard_kinds(app).1 || (app.services.clipboard_get_image.is_some() && !os_clipboard_has_text(app))
+    clipboard_kinds(app).1 || (app.services.has_clipboard_image_reader() && !os_clipboard_has_text(app))
 }
 
 #[cfg(test)]

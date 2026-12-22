@@ -468,7 +468,7 @@ impl PhotocraftApp {
             } else if !clip_read {
                 self.import_os_clipboard().map_err(EngineError::Other)?;
             }
-            if paste_as.is_none() && self.session.clipboard.is_none() && self.services.clipboard_get_image.is_some() {
+            if paste_as.is_none() && self.session.clipboard.is_none() && self.services.has_clipboard_image_reader() {
                 if self.services.clipboard_unreadable.as_ref().is_some_and(|unreadable| unreadable()) {
                     // The clipboard may well hold an image that can't be reached: say why.
                     notices::clipboard_unreadable(self);

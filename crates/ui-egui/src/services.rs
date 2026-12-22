@@ -441,6 +441,11 @@ pub type OpenUrlFn = Box<dyn Fn(&str) -> Result<(), String>>;
 /// Put an RGBA8 image (width, height, pixels) on the OS clipboard.
 pub type ClipboardSetFn = Box<dyn FnMut(u32, u32, &[u8]) -> Result<(), String>>;
 
+/// A bitmap from the system clipboard and its optional physical resolution.
+pub type ClipboardImage = ((u32, u32, Vec<u8>), Option<f32>);
+
+pub type ClipboardGetWithResolutionFn = Box<dyn FnMut() -> Result<Option<ClipboardImage>, String>>;
+
 /// Read an RGBA8 image from the OS clipboard. `Ok(None)` means no image is available;
 /// `Err` means the contents could not be read and must not invalidate the internal copy.
 pub type ClipboardGetFn = Box<dyn FnMut() -> Result<Option<(u32, u32, Vec<u8>)>, String>>;
@@ -707,6 +712,8 @@ pub struct Services {
     /// OS clipboard images: copies go out, screenshots and images from other apps come in.
     pub clipboard_set_image: Option<ClipboardSetFn>,
     pub clipboard_get_image: Option<ClipboardGetFn>,
+    /// An image reader that also preserves resolution from a tagged PNG offer.
+    pub clipboard_get_image_with_resolution: Option<ClipboardGetWithResolutionFn>,
     /// SVG text copied by another app: imported only by an explicit pixels/path/shape paste,
     /// and read after an ordinary paste too, only to remember which SVG came with that image.
     pub clipboard_get_svg: Option<ClipboardGetSvgFn>,
@@ -803,6 +810,10 @@ pub struct Services {
 }
 
 impl Services {
+    pub(crate) fn has_clipboard_image_reader(&self) -> bool {
+        self.clipboard_get_image_with_resolution.is_some() || self.clipboard_get_image.is_some()
+    }
+
     /// Install the automation services (see [`AutomationServices`]).
     pub fn set_automation(&mut self, a: AutomationServices) {
         self.automation_read = a.read;
