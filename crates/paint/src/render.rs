@@ -172,7 +172,9 @@ pub fn grid_square(x: f64, y: f64, diameter: f32) -> [f64; 4] {
 }
 
 /// The Eraser's Block edge at 33.33 % zoom as the reference measures it: 47 document pixels, not 16 / zoom = 48 (#21054).
-pub const BLOCK_EDGE_AT_ONE_THIRD: f32 = 47.0;
+/// The fraction, too small to change a pixel, marks the measured case: [`block_square`] places this edge in its own way,
+/// and an ordinary edge of 47 pixels must not match it.
+pub const BLOCK_EDGE_AT_ONE_THIRD: f32 = 47.0 + 1.0 / 1024.0;
 
 /// The Eraser's Block edge at 66.67 % zoom: half a pixel under 16 / zoom = 24, so that rounding each edge gives 23 or 24
 /// pixels by the pointer's sub-pixel position, as the reference measures (#21054).

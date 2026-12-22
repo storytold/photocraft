@@ -239,3 +239,20 @@ fn a_small_square_at_high_zoom_covers_what_a_fine_walk_covers() {
     assert!(missing.is_empty(), "zoom {zoom}: pixels a finer walk erases are left: {missing:?}");
     assert!(alpha(&s, 101, 99) < 1.0, "zoom {zoom}: the pixel the first half-pixel dab covers is erased");
 }
+
+/// #21054: the 47 px square of 33.33 % zoom has a measured place of its own. A scaled display reaches the same edge at
+/// another zoom, where the square stays 7/16 of its edge before the pointer and 9/16 after it.
+#[test]
+fn a_47_pixel_square_at_another_zoom_keeps_the_ordinary_place() {
+    let measured = f64::from(photocraft_paint::BLOCK_EDGE_AT_ONE_THIRD);
+    for edge in [47.0, measured] {
+        let mut s = doc();
+        s.execute("paint.pencil", json!({"erase": true, "block": true, "zoom": 16.0 / edge, "displayScale": 1.5, "points": [[100, 100]]})).unwrap();
+        assert_eq!(row(&s, 100), Some((79, 125)), "edge {edge}");
+    }
+    // A plain square tip of 47 pixels is no measured case either.
+    assert_eq!(photocraft_paint::block_square(100.0, 100.0, 47.0), [79.0, 79.0, 126.0, 126.0]);
+    let mut s = doc();
+    s.execute("paint.pencil", json!({"erase": true, "block": true, "zoom": 1.0 / 3.0, "points": [[100, 100]]})).unwrap();
+    assert_eq!(row(&s, 100), Some((78, 124)), "33.33 % zoom");
+}

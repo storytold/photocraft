@@ -821,7 +821,9 @@ pub fn block_size(zoom: f64, display_scale: f64) -> f32 {
     if at(2.0 / 3.0) {
         return photocraft_paint::BLOCK_EDGE_AT_TWO_THIRDS;
     }
-    (BLOCK_SCREEN_PX / zoom).clamp(1.0, f64::from(photocraft_paint::brush::MAX_BRUSH_SIZE)) as f32
+    let size = (BLOCK_SCREEN_PX / zoom).clamp(1.0, f64::from(photocraft_paint::brush::MAX_BRUSH_SIZE)) as f32;
+    // That value is the measured case's own (see its docs).
+    if size == photocraft_paint::BLOCK_EDGE_AT_ONE_THIRD { size.next_up() } else { size }
 }
 
 /// The Eraser's Block mode (`"block": true`): a hard, aliased square of
