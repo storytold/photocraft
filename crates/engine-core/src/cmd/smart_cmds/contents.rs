@@ -221,7 +221,7 @@ fn contents_frame(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
 }
 
 /// The source-pixel frame a PSD placed layer records for its embedded file.
-fn placed_frame(sm: &SmartObject) -> Option<[f64; 4]> {
+pub(super) fn placed_frame(sm: &SmartObject) -> Option<[f64; 4]> {
     let placed = photocraft_io::smart_map::parse_sold(sm.psd_raw.as_ref()?.as_slice())?;
     let (w, h) = photocraft_io::smart_map::stored_size(&placed.descriptor)?;
     (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some([0.0, 0.0, w, h])
@@ -402,6 +402,17 @@ pub(super) fn compose_fit(sm: &mut SmartObject, m: &Affine, rebase: Option<&Affi
     kept
 }
 
+fn psd_units_fit_from(stored: [f64; 4], pixels: [f64; 4]) -> Option<(Affine, [f64; 4])> {
+    let m = fit_map(stored, pixels, Fit::Contents)?;
+    (!already_fitted(&m) && m.inverse().is_some()).then_some((m, pixels))
+}
+
+/// [`psd_units_fit`] using `pixels` as the contents' source-pixel box directly, without reading or
+/// decoding `sm`'s source again.
+pub(super) fn psd_units_fit_for(sm: &SmartObject, pixels: [f64; 4]) -> Option<(Affine, [f64; 4])> {
+    psd_units_fit_from(placed_frame(sm)?, pixels)
+}
+
 /// A placed layer opened from a PSD is placed by the size its `SoLd` record stores (`Sz  `), the
 /// box its corners frame, and that size need not be its contents' pixel size: while the record is
 /// kept, the file's own pixels show it. Once the record is dropped and the layer re-renders from
@@ -417,8 +428,7 @@ pub(super) fn psd_units_fit(doc: &Document, sm: &SmartObject) -> Option<(Affine,
     // A native vector's preview frame is the exact (possibly fractional) size PhotoCraft stores;
     // its rounded display canvas must not stand in for it.
     let pixels = preview_frame_box(doc, sm).or_else(|| source_box(doc, sm))?;
-    let m = fit_map(stored, pixels, Fit::Contents)?;
-    (!already_fitted(&m) && m.inverse().is_some()).then_some((m, pixels))
+    psd_units_fit_from(stored, pixels)
 }
 
 /// [`psd_units_fit`] applied to smart object `id` of `doc`, before its PSD record is dropped.
