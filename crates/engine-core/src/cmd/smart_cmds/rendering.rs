@@ -58,18 +58,13 @@ fn stack_image_classified(
         all => all,
     };
     let bounds = doc.bounds();
-    // An SVG opens with one layer per shape, and every visible one gets its own float frame:
-    // they may take 1 GiB together, the SVG import's own budget, before any is rendered.
-    if svg {
-        let visible = u64::try_from(layers.iter().filter(|l| l.visible).count()).unwrap_or(u64::MAX);
-        let frame_bytes = doc.size.area().saturating_mul(16);
-        if visible.saturating_mul(frame_bytes) > 1 << 30 {
-            return Err(EngineError::Other("the SVG has too many shapes for Stack Mode at this size".into()));
-        }
-    }
     // CMYK layers are rendered to sRGB for the stack statistics. Respect the embedded
     // separation here and convert the combined RGB values directly to the destination.
     let cmyk = destination.is_some() && doc.mode == photocraft_color::ColorMode::Cmyk;
+    // The combined CMYK statistics are sRGB floats, so that is what the conversion stages.
+    let staged = if cmyk { PixelFormat::RGBA32F } else { doc.pixel_format() };
+    let visible = u64::try_from(layers.iter().filter(|l| l.visible).count()).unwrap_or(u64::MAX);
+    check_stack_frames(visible, doc.size.area(), staged, fmt, svg, crate::transform_cmds::budget())?;
     let frames: Vec<Vec<[f32; 4]>> = layers
         .iter()
         .filter(|l| l.visible)
@@ -97,6 +92,8 @@ fn stack_image_classified(
         photocraft_doc::StackMode::Variance => Stat::Variance,
     };
     let buf = photocraft_compose::Buffer { rect: bounds, px: photocraft_algo::stack::combine(&frames, stat, depth) };
+    // The frames are not needed past the combine: free them before the conversion allocates.
+    drop(frames);
     let surface = match destination {
         Some(profile) => {
             let conversion = if cmyk {
@@ -116,6 +113,37 @@ fn stack_image_classified(
     Ok(img)
 }
 
+/// Refuses, before any frame is rendered, a Stack Mode over `visible` layers of `area` pixels
+/// that would not fit in Memory Usage (`budget` bytes) at its peak. Every visible layer gets its
+/// own full-canvas float frame, all held until they are combined into one more frame: a compact
+/// file of fill layers over a large canvas may declare far more than that before any is rendered.
+/// The frames are freed after the combine, but the combined frame stays live while it is
+/// converted from the contents' format `src` to the document's `fmt`: a float staging buffer as
+/// wide as the wider of the two, the surface in `src` and the one in `fmt` (a CMYK source with
+/// alpha stages five samples a pixel, more than a frame). SVG sources keep their import's own
+/// 1 GiB cap on top.
+pub(super) fn check_stack_frames(visible: u64, area: u64, src: PixelFormat, fmt: PixelFormat, svg: bool, budget: u64) -> Result<()> {
+    const FRAME_PX_BYTES: u64 = 16;
+    const SVG_LIMIT: u64 = 1 << 30;
+    let px = |f: PixelFormat| f.bytes_per_pixel() as u64;
+    let staging = 4 * src.channels().max(fmt.channels()) as u64;
+    let frames = visible.saturating_add(1).saturating_mul(FRAME_PX_BYTES);
+    let converting = FRAME_PX_BYTES + staging + px(src) + px(fmt);
+    let bytes = frames.max(converting).saturating_mul(area);
+    let purpose = format!("Stack Mode over {visible} layers");
+    if bytes > budget {
+        return Err(crate::allocation::over_budget(&purpose, bytes, budget));
+    }
+    // The import's own cap is a fixed 1 GiB, not a setting: Memory Usage cannot lift it.
+    if svg && bytes > SVG_LIMIT {
+        return Err(crate::allocation::error(
+            &purpose,
+            &format!("{} MB needed, more than the {} MB an SVG source may take", bytes.div_ceil(1 << 20), SVG_LIMIT >> 20),
+        ));
+    }
+    Ok(())
+}
+
 // ---------- rendering ----------
 
 /// Carry the owning document's path and authorization into a UI preview that may read a linked source.
@@ -126,25 +154,35 @@ pub fn with_source_context<T>(document: Option<&str>, authorize: Option<fn(&str,
 }
 
 /// Mix a filter's result with its input, without stacking the same pixel coverage twice.
-pub(super) fn blend_surfaces(base: &Surface, top: &Surface, mode: BlendMode, opacity: f32) -> Surface {
+pub(super) fn blend_surfaces(base: &Surface, top: &Surface, mode: BlendMode, opacity: f32) -> Result<Surface> {
     if opacity <= 0.0 {
-        return base.clone();
+        return Ok(base.clone());
     }
     let fmt = base.format();
     let area = base.content_bounds().union(&top.content_bounds());
     let mut out = base.clone();
     if area.is_empty() {
-        return out;
+        return Ok(out);
     }
     let n = fmt.channels();
-    let (b, t) = (base.read_region(area), top.read_region(area));
+    // The union of two sparse surfaces: a filter that moved its result far from the input spans
+    // the empty space between them. Both inputs and the output are staged over it at once, so
+    // the three together are held to the memory budget before any is allocated.
+    const PURPOSE: &str = "blending a smart filter";
+    let staged = u64::from(area.width()).saturating_mul(u64::from(area.height())).saturating_mul(n as u64 * 4 * 3);
+    let budget = crate::transform_cmds::active_budget();
+    if staged > budget {
+        return Err(crate::allocation::over_budget(PURPOSE, staged, budget));
+    }
+    let b = crate::allocation::read_region(base, area, PURPOSE)?;
+    let t = crate::allocation::read_region(top, area, PURPOSE)?;
     // Alpha-preserving filters edit the same coverage. A non-Normal filter that
     // changes coverage (e.g. blur) must also retain input-only pixels and admit
     // filtered-only pixels, as Photoshop's Smart Filter blend oracles require.
     // Classify the whole result so unchanged pixels do not switch blend rules
     // independently at the edge of a blur.
     let composite_coverage = mode != BlendMode::Normal && fmt.alpha && b.chunks_exact(n).zip(t.chunks_exact(n)).any(|(bp, tp)| bp.last() != tp.last());
-    let mut o = vec![0.0f32; b.len()];
+    let mut o = crate::allocation::filled(b.len(), 0.0f32, PURPOSE)?;
     for ((bp, tp), op) in b.chunks_exact(n).zip(t.chunks_exact(n)).zip(o.chunks_exact_mut(n)) {
         let b = photocraft_raster::to_rgba(&fmt, bp);
         let t = photocraft_raster::to_rgba(&fmt, tp);
@@ -174,7 +212,7 @@ pub(super) fn blend_surfaces(base: &Surface, top: &Surface, mode: BlendMode, opa
     }
     out.write_region(area, &o);
     out.prune();
-    out
+    Ok(out)
 }
 
 /// Runs the smart filter stack on the placed (unfiltered) content. A filter the session's
@@ -293,7 +331,7 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
     if mockup && let Some(doc) = doc {
         super::mockup::shade(doc, &mut out, &f.params, ctx)?;
     }
-    if f.blend == BlendMode::Normal && f.opacity >= 1.0 { Ok(out) } else { Ok(blend_surfaces(cur, &out, f.blend, f.opacity.clamp(0.0, 1.0))) }
+    if f.blend == BlendMode::Normal && f.opacity >= 1.0 { Ok(out) } else { blend_surfaces(cur, &out, f.blend, f.opacity.clamp(0.0, 1.0)) }
 }
 
 fn is_vector_svg(sm: &SmartObject, name: &str, bytes: &[u8]) -> bool {
@@ -470,24 +508,35 @@ pub(super) fn display_source(sm: &SmartObject, bytes: &Arc<Vec<u8>>) -> Arc<Vec<
 }
 
 /// The box of a smart object's source in source pixels (what its warp's `us`/`vs` span), or `None`
-/// when the source can't be read.
+/// when the source can't be read ([`source_box_checked`] says why).
 ///
 /// A plain SVG (or a native source's SVG preview) without Stack Mode is rendered by the bounded
 /// whole-drawing path, so its box only needs the canvas bounds: no editable layer caches are
 /// built, and a drawing whose layer caches exceed the budget still gets a warp frame. For other
 /// sources, including SVGZ, use the same import admission as the existing object's render.
 pub(crate) fn source_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
-    let (name, bytes) = source_bytes(&doc.metadata, &sm.source)?;
+    source_box_checked(doc, sm).ok()
+}
+
+/// [`source_box`] with the reason it is `None`: a Stack Mode refused for Memory Usage keeps its
+/// refusal, which names the setting; any other failure reads as unavailable contents.
+pub(crate) fn source_box_checked(doc: &Document, sm: &SmartObject) -> Result<[f64; 4]> {
+    let unavailable = || other("the smart object's contents are unavailable");
+    let (name, bytes) = source_bytes(&doc.metadata, &sm.source).ok_or_else(unavailable)?;
     let bytes = display_source(sm, &bytes);
     let fmt = doc.pixel_format();
     let r = match sm.stack_mode {
-        None if is_vector_svg(sm, &name, &bytes) => photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).ok()?,
+        None if is_vector_svg(sm, &name, &bytes) => photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).map_err(|_| unavailable())?,
         Some(mode) => {
-            stack_image_classified(&name, &bytes, fmt, stack_depth(fmt), mode, Some(is_vector_svg(sm, &name, &bytes)), Some(&raster_profile(doc))).ok()?.bounds
+            match stack_image_classified(&name, &bytes, fmt, stack_depth(fmt), mode, Some(is_vector_svg(sm, &name, &bytes)), Some(&raster_profile(doc))) {
+                Ok(img) => img.bounds,
+                Err(e) if crate::allocation::is_memory_refusal(&e) => return Err(e),
+                Err(_) => return Err(unavailable()),
+            }
         }
-        None => super::source::source_image_classified(&name, &bytes, fmt, false, &raster_profile(doc)).ok()?.bounds,
+        None => super::source::source_image_classified(&name, &bytes, fmt, false, &raster_profile(doc)).map_err(|_| unavailable())?.bounds,
     };
-    Some([f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)])
+    Ok([f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)])
 }
 
 /// The exact source-pixel box of a native AI/PDF/EPS source's vector preview, without Stack Mode:

@@ -229,7 +229,9 @@ pub(crate) fn apply_filter_to_surface_in(
     let cancelled = || ctx.cancelled();
     let ctl = photocraft_raster::Interrupt::cancel_only(&cancelled);
     // Liquify / Puppet Warp / Perspective Warp smart filters (distort_cmds), interrupted mid-warp
-    // by the job's Cancel (#210).
+    // by the job's Cancel (#210). A stored warp past the plane limit is refused, as a new call is,
+    // rather than left unwarped.
+    crate::distort_cmds::check_plane_count(id, params)?;
     if let Some(out) = crate::distort_cmds::apply_to_surface_with(id, params, surf, canvas, &ctl) {
         return out.map(Some);
     }
@@ -245,6 +247,8 @@ pub(crate) fn apply_filter_to_surface_in(
     if id == crate::plugin_cmds::RUN {
         return Ok(crate::plugin_cmds::apply_to_surface(id, params, surf, selection, canvas));
     }
+    // A stored pin list past the limit is refused, as a new call is, rather than rendered short.
+    crate::filters_ext::check_gallery_pins(id, params)?;
     let Some(mut fp) = params_for(id, params) else { return Ok(None) };
     // A map that can no longer be read (moved or deleted since) leaves the pixels alone, like an
     // unknown filter; the command itself already refused an unreadable map when it was added.
@@ -436,6 +440,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         crate::smart_cmds::mockup::validate_filter_edit(&Value::Null, p, false)?;
     }
     validate_params(id, p)?;
+    crate::filters_ext::check_gallery_pins(id, p)?;
     // Session state some filters read (colours) becomes explicit params; external inputs resolve here.
     let mut prepared = crate::filters_ext::prepare(s, id, p);
     // Clouds with seed 0 draw new clouds on every run; a smart filter records the drawn seed.

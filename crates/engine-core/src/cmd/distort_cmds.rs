@@ -131,8 +131,29 @@ pub fn placed_puppet_params<'a>(command: &str, params: &'a Value, sm: &photocraf
     std::borrow::Cow::Owned(p)
 }
 
+/// Most planes one Perspective Warp takes: the count PSD smart-filter import and recorded
+/// actions accept, so a stored filter that opened keeps rendering.
+pub const MAX_PLANES: usize = photocraft_io::smart_map::MAX_PERSPECTIVE_WARP_PLANES;
+
+/// Refuses a Perspective Warp call whose `planes` list is longer than [`MAX_PLANES`], by its
+/// length alone. Corner grouping and shared-edge discovery compare every plane with every other,
+/// so a long list stalls the command thread before any pixel work. Dispatch runs it with the
+/// other param checks, before a floating selection drops, so a refused call leaves the piece
+/// floating; [`perspective_params`] runs it again for a stored warp.
+pub(crate) fn check_plane_count(cmd: &str, p: &Value) -> Result<()> {
+    if !matches!(cmd, PERSPECTIVE | PERSPECTIVE_SMART) {
+        return Ok(());
+    }
+    match p.get("planes").and_then(Value::as_array) {
+        Some(list) if list.len() > MAX_PLANES => Err(bad(cmd, format!("too many planes (max {MAX_PLANES})"))),
+        _ => Ok(()),
+    }
+}
+
 /// Perspective Warp params (planes, after the optional straighten).
 pub fn perspective_params(cmd: &str, p: &Value) -> Result<Vec<Plane>> {
+    // Counted before the list is copied and parsed, and before the map is built.
+    check_plane_count(cmd, p)?;
     let mut planes: Vec<Plane> = match p.get("planes") {
         Some(v) => serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("bad `planes` (each {{\"src\":[4×[x,y]],\"dst\":[4×[x,y]]}}): {e}")))?,
         None => return Err(bad(cmd, "pass `planes`: [{\"src\":[[x,y]×4],\"dst\":[[x,y]×4]}]")),

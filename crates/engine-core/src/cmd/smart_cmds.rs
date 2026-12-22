@@ -495,7 +495,7 @@ pub use rendering::{
     with_source_context,
 };
 use rendering::{refresh_link_or_fail, refresh_or_fail};
-pub(crate) use rendering::{render_with_warnings, source_box};
+pub(crate) use rendering::{render_with_warnings, source_box, source_box_checked};
 pub(crate) use source::authorize_source;
 use source::authorized_source_bytes;
 #[cfg(test)]
