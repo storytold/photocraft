@@ -26,8 +26,10 @@ use crate::effects_map::blend_from_id;
 pub const MAX_TIP_EDGE: u32 = 2500;
 /// Longest group name an import takes: every preset carries a copy of it.
 pub const MAX_GROUP_NAME_BYTES: usize = 256;
-/// Largest texture pattern edge kept as is; bigger patterns are downsampled to it.
-pub const MAX_PATTERN_EDGE: u32 = 1024;
+/// Largest texture pattern edge kept as is; bigger patterns are downsampled to it. A texture is
+/// drawn at its own scale whatever the brush size, so every pixel it loses blurs the grain on the
+/// canvas. The cap only bounds memory (32 MiB a texture).
+pub const MAX_PATTERN_EDGE: u32 = 4096;
 
 /// The presets read from one file plus everything that could not be mapped.
 #[derive(Clone, Debug, Default)]
@@ -78,7 +80,7 @@ pub fn map_file(f: &AbrFile, group: &str) -> AbrImport {
 pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrupt) -> Result<AbrImport, photocraft_raster::Cancelled> {
     let group = bound_group_name(group);
     let mut out = AbrImport { version: f.version, warnings: f.warnings.clone(), ..Default::default() };
-    let mut m = Mapper { file: f, warnings: BTreeSet::new(), unknown: BTreeSet::new(), tips: Default::default() };
+    let mut m = Mapper { file: f, warnings: BTreeSet::new(), unknown: BTreeSet::new(), tips: Default::default(), textures: Default::default() };
     let total = f.legacy.len().max(f.samples.len()).max(f.presets.len()).max(1) as f32;
     let step = |i: usize| -> Result<(), photocraft_raster::Cancelled> {
         ctl.check()?;
@@ -362,6 +364,8 @@ struct Mapper<'a> {
     /// Tips already converted, by sample: presets can name one sample thousands of times, and a
     /// tile clones by sharing its data.
     tips: std::collections::HashMap<*const AbrSample, (photocraft_paint::tile::GrayTile, f32)>,
+    /// Textures already converted, by pattern, for the same reason (`None`: not readable).
+    textures: std::collections::HashMap<*const PsdPattern, Option<GrayTile>>,
 }
 
 /// The name the file gives the sampled `tip` of the tip object `t`, not the preset's (#20184): `None`
@@ -433,7 +437,11 @@ impl Mapper<'_> {
         let name = text(t, "Nm  ").unwrap_or_default();
         let found =
             self.file.patterns.iter().find(|p| !id.is_empty() && p.id == id).or_else(|| self.file.patterns.iter().find(|p| !name.is_empty() && p.name == name));
-        match found.and_then(|p| Some((pattern_tile(p)?, p.width.max(p.height)))) {
+        let tile = found.and_then(|p| {
+            let tile = self.textures.entry(std::ptr::from_ref(p)).or_insert_with(|| pattern_tile(p)).clone()?;
+            Some((tile, p.width.max(p.height)))
+        });
+        match tile {
             Some((tile, edge)) => {
                 let reduced = edge as f32 / tile.width.max(tile.height) as f32;
                 if reduced > 1.0 {
@@ -691,16 +699,21 @@ fn fit(w: u32, h: u32, v: Vec<f32>, max: u32) -> (u32, u32, Vec<f32>) {
     (nw, nh, out)
 }
 
-/// A pattern as a grayscale texture tile (luminance; transparent areas count as white).
+/// A pattern as a grayscale texture tile (luminance over white, so transparent areas are white).
 fn pattern_tile(p: &PsdPattern) -> Option<GrayTile> {
     let (w, h) = (p.width, p.height);
     let n = w as usize * h as usize;
     if n == 0 {
         return None;
     }
-    let plane = |c: usize| -> Option<Vec<f32>> {
-        let ch = p.channels.get(c)?;
+    let samples = |ch: &[u8]| -> Option<Vec<f32>> {
         Some(match p.depth {
+            // Bitmap mode: rows padded to whole bytes, a set bit is black (as `pattern_map` reads it).
+            1 => {
+                let row = (w as usize).div_ceil(8);
+                let set = |i: usize| ch.get(i / w as usize * row + i % w as usize / 8).map(|b| b & (0x80 >> (i % w as usize % 8)) != 0);
+                (0..n).map_while(set).map(|black| if black { 0.0 } else { 1.0 }).collect()
+            }
             8 => ch.iter().take(n).map(|&b| f32::from(b) / 255.0).collect(),
             16 => ch.as_chunks::<2>().0.iter().take(n).map(|b| f32::from(u16::from_be_bytes(*b)) / 65535.0).collect(),
             32 => ch.as_chunks::<4>().0.iter().take(n).map(|b| f32::from_be_bytes(*b).clamp(0.0, 1.0)).collect(),
@@ -708,7 +721,8 @@ fn pattern_tile(p: &PsdPattern) -> Option<GrayTile> {
         })
         .filter(|v: &Vec<f32>| v.len() == n)
     };
-    let gray: Vec<f32> = match p.mode {
+    let plane = |c: usize| samples(p.channels.get(c)?);
+    let mut gray: Vec<f32> = match p.mode {
         3 => {
             let (r, g, b) = (plane(0)?, plane(1)?, plane(2)?);
             (0..n).map(|i| 0.299 * r[i] + 0.587 * g[i] + 0.114 * b[i]).collect()
@@ -726,12 +740,17 @@ fn pattern_tile(p: &PsdPattern) -> Option<GrayTile> {
         }
         4 => {
             // CMYK planes are stored inverted (0 = full ink).
-            let k = plane(3)?;
-            let c = plane(0)?;
-            (0..n).map(|i| (c[i] * k[i]).clamp(0.0, 1.0)).collect()
+            let (c, m, y, k) = (plane(0)?, plane(1)?, plane(2)?, plane(3)?);
+            (0..n).map(|i| (0.299 * c[i] + 0.587 * m[i] + 0.114 * y[i]) * k[i]).collect()
         }
         _ => plane(0)?,
     };
+    // The colour stored under transparent pixels isn't seen, so it must not reach the texture.
+    if let Some(alpha) = p.alpha.as_deref().and_then(samples) {
+        for (g, a) in gray.iter_mut().zip(alpha) {
+            *g = 1.0 - a + *g * a;
+        }
+    }
     let (w, h, gray) = fit(w, h, gray, MAX_PATTERN_EDGE);
     Some(GrayTile { width: w, height: h, data: gray.iter().map(|x| (x.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).collect() })
 }
