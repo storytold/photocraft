@@ -87,7 +87,8 @@ pub struct Footprint {
     /// `rect.width() × rect.height()` coverage values in 0..1 (already multiplied by flow/pressure).
     pub cov: Vec<f32>,
     /// `cov` with the tip's own edge forced to full coverage: the dab's non-edge modulation (per-tip
-    /// Texture combine × Wet Edges at the dab's depth) times flow/pressure, per pixel (#13160).
+    /// Texture combine × Wet Edges at the dab's depth, or for a measured plain round tip the Wet Edges
+    /// coverage curve on the dab's own coverage, at least one half) times flow/pressure, per pixel (#13160).
     /// `None` when the brush carries neither, and for every footprint not built by a runner that
     /// asks for the map ([`crate::BrushContext::footprint_with_mods`], [`apply_color_replacement_dab_stroke`]):
     /// the modulation is then 1 and the value is the dab's alpha.
@@ -1008,7 +1009,7 @@ mod tests {
         let asked = ctx.footprint_with_mods(&d, 0);
         assert!(asked.mods.is_some(), "the asked footprint carries the wet modulation");
         // At a dab's centre Wet Edges keep 59 % of the paint (#17316): that factor times the dab's alpha.
-        assert_eq!(asked.modulated_at(40, 40), 0.59 * 0.5);
+        assert!((asked.modulated_at(40, 40) - 0.59 * 0.5).abs() < 1e-6);
         // A brush with neither modulation keeps no map even when asked: factor 1, the dab's alpha.
         let plain = crate::BrushContext::new(&BrushSettings::default());
         assert!(plain.footprint_with_mods(&d, 0).mods.is_none(), "no modulation on this brush");
