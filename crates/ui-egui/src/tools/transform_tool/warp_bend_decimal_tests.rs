@@ -63,6 +63,8 @@ fn commit_bend(h: &mut H, number: &str) -> photocraft_geom::Rect {
     h.run_steps(4);
     let shown = format!("{:.1}", number.parse::<f64>().unwrap());
     assert!(shows(h, "Bend", &shown), "Bend shows {shown} after typing {number}: {:?}", field(h, "Bend").accesskit_node().value());
+    let bend = h.state().ui.transform.as_ref().and_then(|t| t.session.warp()).expect("still warping").warp.bend;
+    assert_eq!(format!("{bend}"), shown.trim_end_matches(".0"), "the warp holds the number the field shows");
     h.get_by_role_and_label(Role::Button, "Commit warp").click();
     h.run_steps(4);
     assert!(h.state().ui.transform.is_none(), "the check mark ends the session");
