@@ -7,6 +7,7 @@ use craft::behavior::kurbo::{Point, Rect};
 use craft::draw::ui::transform::{TransformSession, TransformWarp};
 use craft::imaging::ui::warp::WarpMesh;
 use photocraft_algo::transform::Homography;
+use photocraft_geom::warp::BezierMesh;
 use serde_json::{Value, json};
 
 /// The source frame as `[x0, y0, x1, y1]`, the form the engine commands and the record take.
@@ -49,8 +50,9 @@ pub struct SessionWarp {
     /// The box the warp was entered from, when it had been changed: Properties keeps showing its bounds in Warp
     /// mode (#17888), where a [`stored`](Self::stored) warp's session has put its own frame in the box's place.
     pub entered_from: Option<[Point; 4]>,
-    /// Where the box held the corners of the warp's bounds when Warp was entered: the shape of a grid with no edits.
-    pub flat_quad: [[f64; 2]; 4],
+    /// The grid with no edits, where the box (or a smart object's placement) holds it. It may have other patches than
+    /// the warp ([`flat_grid`](Self::flat_grid)).
+    pub flat: BezierMesh,
 }
 
 impl SessionWarp {
@@ -59,8 +61,9 @@ impl SessionWarp {
         let source = warp.to_mesh(1, 1);
         let points = source.points.iter().map(|p| Point::new(p[0], p[1])).collect();
         let bounds = Rect::new(warp.bounds[0], warp.bounds[1], warp.bounds[2], warp.bounds[3]);
+        let flat = BezierMesh::identity(warp.bounds, 1, 1);
         let mesh = WarpMesh::new(source.us, source.vs, points).unwrap_or_else(|| WarpMesh::identity(bounds, 1, 1));
-        Self { warp, mesh, on_type, stored: false, entered_from: None, flat_quad: quad_array(BoxState::from_rect(bounds).quad) }
+        Self { warp, mesh, on_type, stored: false, entered_from: None, flat }
     }
 }
 
@@ -78,10 +81,15 @@ impl SessionWarp {
         self
     }
 
-    /// This warp with its flat grid at `quad` ([`flat_quad`](Self::flat_quad)).
-    pub fn flat_at(mut self, quad: [[f64; 2]; 4]) -> Self {
-        self.flat_quad = quad;
+    /// This warp with `flat` as its grid with no edits ([`flat`](Self::flat)).
+    pub fn flat_at(mut self, flat: BezierMesh) -> Self {
+        self.flat = flat;
         self
+    }
+
+    /// The grid with no edits in this warp's own patches.
+    pub fn flat_grid(&self) -> BezierMesh {
+        BezierMesh::fit(&|s, t| self.flat.eval(s, t), self.mesh.us.clone(), self.mesh.vs.clone())
     }
 }
 
@@ -255,18 +263,19 @@ impl FreeTransform {
         h.0.iter().all(|v| v.is_finite()).then_some(DocMap { h, frame: [p.frame.x0, p.frame.y0, p.frame.x1, p.frame.y1] })
     }
 
-    /// Where the box, not in Warp mode, holds the corners of the document rect `bounds`: the rect itself while the box
-    /// is as it opened, or for a degenerate one.
-    pub fn carried_corners(&self, bounds: [f64; 4]) -> [[f64; 2]; 4] {
-        let corners = BoxState::from_rect(Rect::new(bounds[0], bounds[1], bounds[2], bounds[3])).quad;
+    /// The flat grid over the document rect `bounds` where the box, not in Warp mode, holds it: over the rect itself
+    /// while the box is as it opened, or for a degenerate one.
+    pub fn carried_grid(&self, bounds: [f64; 4]) -> BezierMesh {
+        let grid = BezierMesh::identity(bounds, 1, 1);
+        let xy = |p: Point| [p.x, p.y];
         let moved = if self.untouched() {
             None
         } else if self.placed.is_some() {
-            self.doc_map().map(|map| corners.map(|c| map.apply(c)))
+            self.doc_map().map(|map| grid.map_points(|[x, y]| xy(map.apply(Point::new(x, y)))))
         } else {
-            self.session.homography().map(|map| corners.map(|c| map.apply(c)))
+            self.session.homography().map(|map| grid.map_points(|[x, y]| xy(map.apply(Point::new(x, y)))))
         };
-        quad_array(moved.unwrap_or(corners))
+        moved.unwrap_or(grid)
     }
 
     /// The source frame as `[x0, y0, x1, y1]`.

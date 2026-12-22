@@ -406,6 +406,8 @@ fn swap_mode_texels(pv: &mut OpenPreview) {
 struct HeldWarp {
     /// The warp as Warp mode left it: its control points in the document, over its bounds.
     warp: Warp,
+    /// Its grid with no edits, in the same patches ([`SessionWarp::flat_grid`]).
+    flat: BezierMesh,
     /// The box when the warp was held; the warp moves with the box from there.
     start: [[f64; 2]; 4],
 }
@@ -419,12 +421,21 @@ impl HeldWarp {
         if quad == self.start {
             return Some(self.warp.clone());
         }
+        self.carry(&self.warp.to_mesh(1, 1), quad).map(|mesh| Warp::custom(mesh, self.warp.bounds))
+    }
+
+    /// The warp's grid with no edits, moved as [`carried`](Self::carried) moves the warp.
+    fn carried_flat(&self, quad: [[f64; 2]; 4]) -> Option<BezierMesh> {
+        if quad == self.start { Some(self.flat.clone()) } else { self.carry(&self.flat, quad) }
+    }
+
+    fn carry(&self, mesh: &BezierMesh, quad: [[f64; 2]; 4]) -> Option<BezierMesh> {
         let h = quad_to_quad(self.start, quad)?;
-        let mesh = self.warp.to_mesh(1, 1).map_points(|p| {
+        let mesh = mesh.map_points(|p| {
             let (x, y) = h.apply(p[0], p[1]);
             [x, y]
         });
-        mesh.points.iter().flatten().all(|v| v.is_finite()).then(|| Warp::custom(mesh, self.warp.bounds))
+        mesh.points.iter().flatten().all(|v| v.is_finite()).then_some(mesh)
     }
 }
 

@@ -891,7 +891,7 @@ fn step(app: &mut PhotocraftApp, redo: bool) -> serde_json::Value {
     let had_warp = t.session.warp().is_some();
     // The warp a step out of Warp mode leaves: a Redo's may be a hold (a box mode picked in Warp mode, #12493), an
     // Undo's the warp a held one went on as.
-    let leaving = t.session.warp().map(|w| w.warp.clone());
+    let leaving = t.session.warp().map(|w| (w.warp.clone(), w.flat_grid()));
     let was_held = app.transform_preview.as_ref().is_some_and(|pv| pv.held.is_some());
     let moved = if redo { t.session.redo() } else { t.session.undo() };
     if !moved {
@@ -911,11 +911,11 @@ fn step(app: &mut PhotocraftApp, redo: bool) -> serde_json::Value {
             pv.redo_holds.push(was_held);
         }
         if redo && had_warp && !now_warp && pv.redo_holds.pop() == Some(true) {
-            pv.held = leaving.clone().map(|warp| super::HeldWarp { warp, start });
+            pv.held = leaving.clone().map(|(warp, flat)| super::HeldWarp { warp, flat, start });
         }
         // Warp mode back on a held warp (`enter_warp`): its Undo holds the warp again, its Redo takes it back.
         if !redo && had_warp && !now_warp {
-            pv.held = pv.resumed.iter().rev().find(|(warp, _)| Some(warp) == leaving.as_ref()).map(|(_, held)| held.clone());
+            pv.held = pv.resumed.iter().rev().find(|(warp, _)| leaving.as_ref().is_some_and(|(left, _)| warp == left)).map(|(_, held)| held.clone());
         }
         if redo && !had_warp && now_warp {
             pv.held = None;

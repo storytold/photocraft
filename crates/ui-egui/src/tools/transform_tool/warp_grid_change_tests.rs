@@ -200,3 +200,53 @@ fn a_flat_grid_stays_where_the_box_put_it() {
         assert!(apart(&mesh(&h), &flat) < 1e-6, "smart {smart}: back to the scaled box");
     }
 }
+
+/// A smart object that stores a flat grid under a rotated placement: the placed grid has no edits, and OK goes back to
+/// it, not to an upright one.
+#[test]
+fn a_stored_flat_grid_under_a_rotation_has_no_edits() {
+    let mut h = boxed(true);
+    crate::transform_tool::cancel(h.state_mut());
+    h.state_mut().run("edit.transform", json!({"rotate": 30})).unwrap();
+    h.state_mut().run("edit.transform.warpGrid", json!({"size": 3})).unwrap();
+    h.run_steps(4);
+    invoke(&mut h, "edit.transform.warp");
+    let flat = mesh(&h);
+    assert_eq!(cells(&h), (3, 3), "the stored grid opens");
+    assert!((flat.points[0][1] - flat.points[9][1]).abs() > 10.0, "it is rotated");
+    pick(&mut h, "4 x 4");
+    assert!(!asks(&h), "nothing was moved");
+    assert_eq!(cells(&h), (4, 4));
+    assert!(apart(&mesh(&h), &flat) < 1e-6, "it stays rotated");
+    move_point(&mut h, 42);
+    pick(&mut h, "3 x 3");
+    press(&mut h, "OK");
+    assert!(apart(&mesh(&h), &flat) < 1e-6, "back to the placed grid");
+}
+
+/// A flat grid that a perspective box carried while the warp was held is still flat.
+#[test]
+fn a_flat_grid_held_through_a_perspective_box_has_no_edits() {
+    let pull = |h: &mut H| {
+        h.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| {
+            b.quad[0].x += 40.0;
+            b.quad[1].x -= 40.0;
+        });
+        h.run_steps(2);
+    };
+    let mut h = boxed(false);
+    pull(&mut h);
+    invoke(&mut h, "edit.transform.warp");
+    pick(&mut h, "3 x 3");
+    invoke(&mut h, "edit.transform.perspective");
+    assert!(h.state().ui.transform.as_ref().unwrap().session.warp().is_none(), "the box is back");
+    pull(&mut h);
+    invoke(&mut h, "edit.transform.warp");
+    assert_eq!(cells(&h), (3, 3), "Warp goes on with the held grid");
+    pick(&mut h, "4 x 4");
+    assert!(!asks(&h), "nothing was moved");
+    assert_eq!(cells(&h), (4, 4));
+    move_point(&mut h, 42);
+    pick(&mut h, "5 x 5");
+    assert!(asks(&h), "a moved point is an edit");
+}
