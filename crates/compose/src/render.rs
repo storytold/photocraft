@@ -476,6 +476,7 @@ pub fn render_layer(layer: &Layer, rect: Rect) -> Buffer {
             mode: photocraft_color::ColorMode::Rgb,
             depth: photocraft_color::SampleType::F32,
             vector_masks: RenderVectorMasks::default(),
+            held_masks: Default::default(),
             cmyk_shapes: Default::default(),
             fx_maps: Default::default(),
             fx_clip: Default::default(),

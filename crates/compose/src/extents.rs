@@ -475,7 +475,7 @@ pub fn shape_bounds(sh: &photocraft_doc::ShapeLayer) -> Option<Rect> {
 pub(crate) fn mask_vals(layer: &Layer, rect: Rect, cx: &Ctx) -> Option<Vec<f32>> {
     // Feathers blur across tiles: read the cached, canvas-wide combined mask.
     if masks::has_feather(layer)
-        && let Some(s) = masks::combined_mask(layer, cx.canvas)
+        && let Some(s) = masks::combined_mask_held(layer, cx.canvas, Some(&cx.held_masks))
     {
         let mut v = photocraft_raster::scratch::take_cap(rect.width() as usize * rect.height() as usize);
         s.read_region_into(rect, &mut v);

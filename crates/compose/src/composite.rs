@@ -581,7 +581,7 @@ fn composite_layer_plain_with<A: BufferAlloc>(
         // them, each placed over the original backdrop) is added to the
         // pass-through result. Exact when the children blend Normal, close
         // otherwise (matches psd-tools clipping-mask3/4/5).
-        if has_clipped && let (Some(before), Some(iso)) = (before, render_content_with(layer, rect, cx, alloc)?) {
+        if has_clipped && let (Some(before), Some(iso)) = (before, advanced::render_repeat_with(layer, rect, cx, alloc)?) {
             let mut clipped_iso = alloc.clone(&iso)?;
             advanced::composite_clipped_with(clipped, &mut clipped_iso, cx, alloc)?;
             let mut without = alloc.clone(&before)?;
@@ -757,7 +757,9 @@ fn split_parts_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx, alloc: 
     if sh.stroke.is_none() {
         return Ok(None);
     }
-    let Some((fs, ss)) = shape_split::split_with_patterns(sh, cx.canvas, cx.depth, cx.patterns.source(), cx.patterns.space()) else { return Ok(None) };
+    let Some((fs, ss)) = shape_split::split_with_patterns(sh, cx.canvas, cx.depth, cx.patterns.source(), cx.patterns.space()) else {
+        return Ok(None);
+    };
     Ok(Some((surface_to_buffer_with(&fs, rect, alloc)?, surface_to_buffer_with(&ss, rect, alloc)?, mask_vals(layer, rect, cx))))
 }
 

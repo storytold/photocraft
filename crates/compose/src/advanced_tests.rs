@@ -1145,3 +1145,48 @@ fn shapeless_premerge_keeps_fractional_alpha_inside_fill() {
         }
     }
 }
+
+#[test]
+fn deeply_nested_knockout_groups_render_in_polynomial_work() {
+    // Each knockout group renders its children for its coverage and again to draw them: with
+    // 60 levels that was 2^60 evaluations. The repeat is bounded by nesting depth, so this
+    // returns at once, and the innermost pixels still come through.
+    let mut d = doc(SampleType::U8, true);
+    let mut inner = solid(&d, "blue", Rect::new(0, 0, 6, 8), BLUE);
+    inner.advanced.knockout = Knockout::Shallow;
+    let mut layer = inner;
+    for i in 0..60 {
+        let mut g = Layer::group(format!("g{i}"), vec![layer]);
+        g.blend = BlendMode::Normal;
+        g.advanced.knockout = Knockout::Shallow;
+        g.advanced.transparency_shapes = true;
+        layer = g;
+    }
+    d.layers.push(layer);
+    let started = std::time::Instant::now();
+    let got = render(&d, d.bounds());
+    assert_eq!(got.px.len(), 12 * 8);
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "nested knockout groups took {:?}", started.elapsed());
+}
+
+#[test]
+fn repeated_group_renders_stop_past_the_depth_bound() {
+    let d = doc(SampleType::U8, false);
+    let cx_patterns = pattern::PreparedPatterns::new(&[], pattern::PREPARED_PATTERN_BYTES);
+    let cx = Ctx::for_doc(&d, &cx_patterns);
+    let mut g = Layer::group("g", vec![solid(&d, "red", full(&d), RED)]);
+    g.blend = BlendMode::Normal;
+    let alloc = InfallibleBufferAlloc;
+    let rect = full(&d);
+    let one = |depth: u32| {
+        advanced::set_repeat_depth_for_test(depth);
+        let out = advanced::render_repeat_with(&g, rect, &cx, &alloc);
+        advanced::set_repeat_depth_for_test(0);
+        match out {
+            Ok(b) => b,
+            Err(never) => match never {},
+        }
+    };
+    assert!(one(0).is_some());
+    assert!(one(advanced::MAX_REPEAT_GROUP_DEPTH).is_none());
+}
