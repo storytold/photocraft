@@ -56,6 +56,14 @@ fn shortcut_family<'a>(rows: &'a [HostFontRow], key: &str) -> Option<&'a str> {
     rows.iter().find(|row| row.key == key && matches!(row.kind, craft::font_manager::picker::HostFontKind::Face(_))).map(|row| row.key.as_str())
 }
 
+fn remember_font_pick(ctx: &egui::Context, id: egui::Id, shortcut: Option<&str>, catalogue: Option<&str>) {
+    if catalogue.is_some() {
+        ctx.data_mut(|data| data.remove::<String>(id));
+    } else if let Some(key) = shortcut {
+        ctx.data_mut(|data| data.insert_temp(id, key.to_owned()));
+    }
+}
+
 /// The type layer the bar is for: the edited layer while a text edit is live, else the one selected layer when it is
 /// a type layer (see the module docs for the conditions).
 fn target(app: &PhotocraftApp) -> Option<u64> {
@@ -199,9 +207,15 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         rows(&source.catalog.listed_families(), source.served)
     });
     let rows = shortcuts.as_deref().map(Vec::as_slice).unwrap_or_default();
+    let document = app.session.active().map(|state| state.doc.id.0);
+    let shortcut_id = egui::Id::unique("photocraft.type-task-bar.font-shortcut").with((document, layer));
     let pick = {
         let source = font_state.source();
-        let current = shortcut_family(rows, &fam);
+        let last = ui.ctx().data(|data| data.get_temp::<String>(shortcut_id));
+        let current = last.as_deref().filter(|key| *key == fam).and_then(|key| shortcut_family(rows, key));
+        if last.is_some() && current.is_none() {
+            ui.ctx().data_mut(|data| data.remove::<String>(shortcut_id));
+        }
         let group = [HostFontGroup::new(None, rows)];
         let mut field = FontPicker::new(label(tl!("Font")), Bind::bound(&mut fam), source.catalog).served(source.served).scripts(source.scripts);
         if !rows.is_empty() {
@@ -224,6 +238,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
     super::fonts::finish_font_state(app, font_state);
     super::values::follow_family(app, crate::type_font_preview::PreviewOwner::TaskBar, pick.preview, pick.rested.as_deref());
     let shortcut = pick.host_picked.as_deref().and_then(|key| shortcut_family(rows, key));
+    remember_font_pick(ui.ctx(), shortcut_id, shortcut, pick.picked.as_deref());
     if let Some(picked) = pick.picked.or_else(|| shortcut.map(str::to_owned)) {
         fam = picked;
         app.ui.tool_options.type_font = fam.clone();
@@ -436,6 +451,17 @@ fn more_toggles(words: &CharacterWords) -> [(&'static str, &'static str, Label);
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_catalogue_pick_leaves_the_shortcut_even_when_the_family_is_unchanged() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("shortcut-selection");
+        remember_font_pick(&ctx, id, Some("Family A"), None);
+        remember_font_pick(&ctx, id, None, None);
+        assert_eq!(ctx.data(|data| data.get_temp::<String>(id)).as_deref(), Some("Family A"));
+        remember_font_pick(&ctx, id, None, Some("Family A"));
+        assert!(ctx.data(|data| data.get_temp::<String>(id)).is_none());
+    }
 
     #[test]
     fn font_shortcuts_select_by_family_even_when_labels_match() {
