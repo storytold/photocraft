@@ -42,13 +42,14 @@ const SOLID_COLOR: &str = "layer.newFillLayer.solidColor";
 /// The fill layers the footer's new-adjustment menu lists under its adjustments.
 const FOOTER_FILLS: [&str; 3] = [SOLID_COLOR, "layer.newFillLayer.gradient", "layer.newFillLayer.pattern"];
 
-/// The adjustment layers the footer's new-adjustment menu lists, each as its command id, label and kind: the
+/// The adjustment layers the footer's new-adjustment menu lists, each as its command id, label and icon: the
 /// Adjustments panel's kinds. A RAW Develop layer is made by command only until the RAW Develop window edits it (#1755).
-fn footer_adjustments() -> impl Iterator<Item = (&'static str, &'static str, AdjustmentKind)> {
+fn footer_adjustments() -> impl Iterator<Item = (&'static str, &'static str, IconId)> {
     const ADJUSTMENT_PREFIX: &str = "layer.newAdjustmentLayer.";
     photocraft_engine::command_specs().iter().filter_map(|c| {
         let key = c.id.strip_prefix(ADJUSTMENT_PREFIX)?;
-        Some((c.id, c.label, AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key)?))
+        let icon = if key == "grain" { GRAIN_GLYPH } else { AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key)?.icon() };
+        Some((c.id, c.label, icon))
     })
 }
 
@@ -378,6 +379,20 @@ fn thumb_badge(l: &Layer) -> Option<ThumbBadge> {
     }
 }
 
+/// What the Background's lock means, after its "Unlock Background": it keeps the layer in place and opaque, and its
+/// pixels still take paint unless the user also locked them (#6740). In a Multichannel document whose image is only
+/// in the ink channels, the row takes no paint at all (`ink_background_refusal`): the hint sends the user to a channel.
+fn background_lock_hint(locks: &photocraft_doc::Locks, inks_only: bool) -> String {
+    let words = if inks_only {
+        tl!("position and transparency are locked; the image is in the channels, so target a channel to edit it. Unlocking makes it a normal layer.")
+    } else if locks.pixels || locks.all {
+        tl!("position, transparency and pixels are locked. Unlocking makes it a normal layer.")
+    } else {
+        tl!("position and transparency are locked; its pixels can still be painted. Unlocking makes it a normal layer.")
+    };
+    words.to_string()
+}
+
 fn smart_filter_count(doc: &Document, id: &LayerId) -> usize {
     match doc.layer(*id).map(|l| &l.content) {
         Some(LayerContent::Smart(sm)) => sm.smart_filters.len(),
@@ -455,6 +470,9 @@ impl LayerTree for PhotoLayers {
         info.inherited_lock = index.parent(*id).is_some_and(|parent| doc.effective_locks(parent).any());
         info.description = info.inherited_lock.then(|| tl!("Locked by group").to_string());
         info.background = doc.is_background(l.id);
+        // The Background's lock is partial and a click on it makes a normal layer: its lock says so, so the icon does
+        // not read as a full lock while the brush still paints (#6740).
+        info.lock_hint = info.background.then(|| background_lock_hint(&l.locks, doc.is_multichannel_inks_only()));
         info.renamable = !info.background;
         info.clipped = l.clipped;
         // A clipping base, an unclipped layer with the layer directly above it clipped, has its name underlined (#20352).
@@ -666,7 +684,7 @@ impl LayerTree for PhotoLayers {
         static MENUS: crate::i18n::LangCache<(), FooterMenus> = crate::i18n::LangCache::new();
         let (adjustments, styles) = MENUS.get_or_build((), || {
             let mut adjustments: Vec<Entry<String>> = footer_adjustments()
-                .map(|(id, label, kind)| Entry::new(id.to_string(), tl!(label).trim_end_matches('…').to_string()).icon(IconSpec::svg(kind.icon())))
+                .map(|(id, label, icon)| Entry::new(id.to_string(), tl!(label).trim_end_matches('…').to_string()).icon(IconSpec::svg(icon)))
                 .collect();
             // The rule between the adjustments and the fills is drawn at the theme's non-text contrast minimum, so
             // the two groups stay apart on the menu surface (#18699).
@@ -963,7 +981,7 @@ fn replace_adjustment_row(app: &PhotocraftApp, current: &Adjustment) -> MenuRow<
         if path != ["Layer", "New Adjustment Layer"] {
             return None;
         }
-        // Kinds the menu shows greyed for lack of a command (Clarity and dehaze, Grain) can't be a replacement.
+        // Kinds the menu shows greyed for lack of a command (Clarity and dehaze) can't be a replacement.
         photocraft_engine::commands::find(id)?;
         let kind = id.strip_prefix("layer.newAdjustmentLayer.")?;
         let caption = tl!(label).trim_end_matches('…').to_string();
@@ -1233,6 +1251,8 @@ fn shortcut_row(app: &PhotocraftApp, entry: Entry<String>) -> MenuRow<String> {
     }
 }
 
+const GRAIN_GLYPH: IconId = IconId::new("grip");
+
 /// The direct entries used by the existing row-menu tests that exercise no submenus, with or without a shortcut.
 #[cfg(test)]
 pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> Vec<Entry<String>> {
@@ -1245,16 +1265,17 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
         .collect()
 }
 
-/// The glyph `adj`'s Layers panel row shows: its Adjustments panel kind's, a camera for RAW Develop (#1755), which the
+/// The glyph `adj`'s Layers panel row shows: its Adjustments panel kind's, dots for Grain, a camera for RAW Develop (#1755), which the
 /// Adjustments panel doesn't offer, and none (the generic glyph) for an adjustment kept as imported.
 fn adjustment_icon(adj: &Adjustment) -> Option<IconId> {
     match adj {
         Adjustment::RawDevelop { .. } => Some(IconId::new("camera")),
+        Adjustment::Grain { .. } => Some(GRAIN_GLYPH),
         _ => adjustment_kind(adj).map(AdjustmentKind::icon),
     }
 }
 
-/// The Adjustments panel's kind of `adj`; none for an adjustment kept as imported and for RAW Develop, which the
+/// The Adjustments panel's kind of `adj`; none for an adjustment kept as imported and for Grain and RAW Develop, which the
 /// Adjustments panel doesn't offer.
 pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
     Some(match adj {
@@ -1274,7 +1295,7 @@ pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
         Adjustment::Threshold { .. } => AdjustmentKind::Threshold,
         Adjustment::GradientMap { .. } => AdjustmentKind::GradientMap,
         Adjustment::SelectiveColor { .. } => AdjustmentKind::SelectiveColor,
-        Adjustment::RawDevelop { .. } | Adjustment::Unsupported { .. } => return None,
+        Adjustment::Grain { .. } | Adjustment::RawDevelop { .. } | Adjustment::Unsupported { .. } => return None,
     })
 }
 

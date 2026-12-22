@@ -7,7 +7,7 @@ use craft::behavior::{IconId, NumberCodec, PaintedCursor};
 use craft::theme::variant::Tone;
 use craft::theme::{ModeChoice, Size, TextSize, ThemeId};
 use craft::theme_store::{AppearanceAction, AppearanceDraft, SelectionChange, SuiteView, Target};
-use craft::ui::buttons::Button;
+use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Icon, Picture, PictureSize, Shade, Text};
@@ -542,13 +542,21 @@ fn whole_range_alert(ui: &egui::Ui, typed: f64, lo: f64, hi: f64) {
 fn performance_count_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str) {
     let Some((lo, hi)) = prefs::range(key) else { return };
     let defaults = prefs::Performance::default();
-    let (label, fallback) = match key {
-        HISTORY_STATES => (Word::keyed("setting.performance.historyStates", "History states"), defaults.history_states),
-        _ => (Word::keyed("setting.performance.cacheLevels", "Cache levels"), defaults.cache_levels),
+    let (label, fallback, tip) = match key {
+        HISTORY_STATES => (
+            Word::keyed("setting.performance.historyStates", "History states"),
+            defaults.history_states,
+            tl!("How many undo steps each document keeps in the History panel. Applies at once."),
+        ),
+        _ => (
+            Word::keyed("setting.performance.cacheLevels", "Cache levels"),
+            defaults.cache_levels,
+            tl!("How far the Histogram panel may scale a large document down before counting it: higher is faster, lower is more exact. Applies at once."),
+        ),
     };
     let stored: u32 = draft.get(key).unwrap_or(fallback);
     let codec = NumberCodec::new(Env::of(ui).units().reader(None), 0);
-    let shown = NumberField::new(label, Bind::given(Some(f64::from(stored)))).range(lo..=hi).step(1.0).codec(codec).whole_only(true).show(ui);
+    let shown = NumberField::new(label, Bind::given(Some(f64::from(stored)))).range(lo..=hi).step(1.0).codec(codec).whole_only(true).tooltip(tip).show(ui);
     if let Some(next) = shown.edit.events.landed().copied().flatten()
         && next as u32 != stored
     {
@@ -1012,9 +1020,12 @@ fn memory_percent_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let mut on = stored.is_some();
     let mut percent = Some(f64::from(stored.unwrap_or(70)));
     let (was_on, was) = (on, percent);
+    let tip = tl!(
+        "Limits all of PhotoCraft to this share of the computer's memory; the per-document limit above still applies to each document's History. At the default 70% with the default limit, PhotoCraft sizes itself to the memory it finds free. Applies at once."
+    );
     Row::new().show(ui, |ui, _| {
-        Checkbox::new(Bind::bound(&mut on)).label(tl!("Memory Usage Percent")).show(ui);
-        NumberField::new(tl!("Memory Usage Percent"), Bind::bound(&mut percent)).range(1.0..=95.0).unit("%").enabled(on).show(ui);
+        Checkbox::new(Bind::bound(&mut on)).label(tl!("Memory Usage Percent")).tooltip(tip).show(ui);
+        NumberField::new(tl!("Memory Usage Percent"), Bind::bound(&mut percent)).range(1.0..=95.0).unit("%").enabled(on).tooltip(tip).show(ui);
     });
     if (on, percent) == (was_on, was) {
         return;
@@ -1034,7 +1045,11 @@ impl PrefsCustom {
         let mut mb = Some(stored as f64);
         Text::new(tl!("Memory Usage").to_string()).role(TypeRole::BodyStrong).show(ui);
         let (lo, hi) = prefs::range(MEMORY_MB).unwrap_or((256.0, 1_048_576.0));
-        let shown = NumberField::new(tl!("Per-document RAM limit (MB)"), Bind::bound(&mut mb)).range(lo..=hi).unit(" MB").show(ui);
+        let shown = NumberField::new(tl!("Per-document RAM limit (MB)"), Bind::bound(&mut mb))
+            .range(lo..=hi)
+            .unit(" MB")
+            .tooltip(tl!("The most memory each open document may use for its pixels and History, in MB. Applies at once."))
+            .show(ui);
         if let Some(alert) = &shown.out_of_range {
             whole_range_alert(ui, alert.typed, lo, hi);
         }
@@ -1072,7 +1087,8 @@ impl PrefsCustom {
         help(ui, tl!("Applies at next launch."));
         Section::new(tl!("Advanced")).initially_open(false).show(ui, |ui, _| {
             let backend: String = draft.get(GPU_BACKEND).unwrap_or_else(|| "auto".into());
-            if let Some(next) = choose(ui, tl!("GPU Backend"), "graphics-backend", backend.clone(), &backend_choices(&backend)) {
+            let tip = tl!("The graphics interface PhotoCraft draws through; Auto picks one that works here. Applies at next launch.");
+            if let Some(next) = choose_with_tip(ui, tl!("GPU Backend"), "graphics-backend", backend.clone(), &backend_choices(&backend), Some(tip)) {
                 draft.set(GPU_BACKEND, &next);
             }
             if prefs::is_hidden(GPU_ADAPTER) {
@@ -1097,7 +1113,8 @@ impl PrefsCustom {
             let shown = if missing && n == current { format!("⚠ {n}") } else { n.clone() };
             (n, shown)
         }));
-        if let Some(next) = choose(ui, tl!("GPU adapter"), "graphics-adapter", current, &options) {
+        let tip = tl!("Which graphics card draws the window and the canvas on a computer with more than one. Applies at next launch.");
+        if let Some(next) = choose_with_tip(ui, tl!("GPU adapter"), "graphics-adapter", current, &options, Some(tip)) {
             draft.set(GPU_ADAPTER, &next);
         }
         help(ui, tl!("Applies at next launch."));
@@ -1244,7 +1261,10 @@ fn rendering_mode_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         ("cpu".to_string(), tl!("CPU / Compatibility").to_string()),
     ];
     let current = rendering_mode_value(draft);
-    if let Some(next) = choose(ui, tl!("Rendering Mode"), "rendering-mode", current.clone(), &options)
+    let tip = tl!(
+        "Whether the canvas draws on the graphics card or on the processor, or picks for you. Applies at next launch; choosing CPU / Compatibility also moves RAW Develop to the processor at once."
+    );
+    if let Some(next) = choose_with_tip(ui, tl!("Rendering Mode"), "rendering-mode", current.clone(), &options, Some(tip))
         && next != current
     {
         draft.set(USE_GPU, &(next != "cpu"));
@@ -1259,42 +1279,108 @@ fn scratch_disk_may_untick(disks: &[Value]) -> bool {
     disks.iter().filter(|d| d.get("enabled").and_then(Value::as_bool).unwrap_or(false)).count() > 1
 }
 
-/// Per disk a checkbox and a path, an Add disk button, and the warning when the scratch directory reports no free space.
+/// The scratch disk row picked for the move arrows (#25983), kept with the pass that last drew the page, so the page
+/// opens with no row picked.
+fn scratch_disk_selection(ui: &egui::Ui) -> Option<usize> {
+    let pass = ui.ctx().cumulative_pass_nr();
+    let (picked, drawn) = ui.data(|data| data.get_temp::<(Option<usize>, u64)>(scratch_disk_selection_id())).unwrap_or((None, 0));
+    if drawn + 1 < pass { None } else { picked }
+}
+
+fn scratch_disk_selection_id() -> egui::Id {
+    egui::Id::unique("photocraft.prefs.scratch_disk_selection")
+}
+
+/// Forgets the pick when Preferences opens, so a window opened again before the page is drawn starts with no row picked.
+pub(super) fn forget_scratch_disk_selection(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove_temp::<(Option<usize>, u64)>(scratch_disk_selection_id()));
+}
+
+fn set_scratch_disk_selection(ui: &egui::Ui, picked: Option<usize>) {
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.data_mut(|data| data.insert_temp(scratch_disk_selection_id(), (picked, pass)));
+}
+
+/// Moves the scratch disk at `from` one place up (`step` -1) or down (1) and returns where it went; past either end
+/// it changes nothing.
+fn move_scratch_disk(disks: &mut [Value], from: usize, step: isize) -> Option<usize> {
+    let to = from.checked_add_signed(step).filter(|to| *to < disks.len() && from < disks.len())?;
+    disks.swap(from, to);
+    Some(to)
+}
+
+/// Per disk a numbered pick, a checkbox and a path, two arrows right of the list that move the picked disk, an Add disk
+/// button, and the warning when the scratch directory reports no free space.
 fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let disks: Vec<Value> = draft.get(SCRATCH_DISKS).unwrap_or_default();
-    for (i, disk) in disks.iter().enumerate() {
-        let on = disk.get("enabled").and_then(Value::as_bool).unwrap_or(false);
-        let path = disk.get("path").and_then(Value::as_str).unwrap_or("").to_string();
-        let path_key = format!("{SCRATCH_DISKS}[{i}].path");
-        Row::new().show(ui, |ui, _| {
-            let mut next = on;
-            Checkbox::new(Bind::bound(&mut next)).label(tl!("Enabled")).id_salt(("disk-enabled", i)).show(ui);
-            if next != on && (next || scratch_disk_may_untick(&disks)) {
-                draft.set(&format!("{SCRATCH_DISKS}[{i}].enabled"), &next);
-            }
-            // The system's temporary folder is named, not browsed for.
-            if path.trim() == SYSTEM_TEMP {
-                let mut typed = path.clone();
-                TextField::new(tl!("Path"), Bind::bound(&mut typed)).id_salt(("disk-path", i)).show(ui);
-                if typed != path {
-                    draft.set(&path_key, &typed);
+    let picked = scratch_disk_selection(ui).filter(|i| *i < disks.len());
+    let mut clicked = None;
+    let mut moved = None;
+    Row::new().show(ui, |ui, _| {
+        Stack::new().show(ui, |ui, _| {
+            for (i, disk) in disks.iter().enumerate() {
+                let on = disk.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+                let path = disk.get("path").and_then(Value::as_str).unwrap_or("").to_string();
+                let path_key = format!("{SCRATCH_DISKS}[{i}].path");
+                Row::new().show(ui, |ui, _| {
+                    // The row's place in the list, which is its priority; picking it is what the arrows move. Each pick is
+                    // a group of its own around the radio alone: a group that held the whole row would take the Browse
+                    // button into its arrow-key group and out of the Tab order.
+                    let mut choice = if picked == Some(i) { i.to_string() } else { String::new() };
+                    RadioGroup::new(tl!("Scratch disk order"), Bind::bound(&mut choice)).show(ui, |ui, _| {
+                        Radio::new(i.to_string()).label((i + 1).to_string()).show(ui);
+                    });
+                    if choice == i.to_string() && picked != Some(i) {
+                        clicked = Some(i);
+                    }
+                    let mut next = on;
+                    Checkbox::new(Bind::bound(&mut next)).label(tl!("Enabled")).id_salt(("disk-enabled", i)).show(ui);
+                    if next != on && (next || scratch_disk_may_untick(&disks)) {
+                        draft.set(&format!("{SCRATCH_DISKS}[{i}].enabled"), &next);
+                    }
+                    // The system's temporary folder is named, not browsed for.
+                    if path.trim() == SYSTEM_TEMP {
+                        let mut typed = path.clone();
+                        TextField::new(tl!("Path"), Bind::bound(&mut typed)).id_salt(("disk-path", i)).show(ui);
+                        if typed != path {
+                            draft.set(&path_key, &typed);
+                        }
+                    } else {
+                        PathSetting::new(tl!("Path"), &path_key, draft, craft::host::PickRequest::folder("scratch")).show(ui);
+                    }
+                });
+                // Which folder that names: on Linux a /tmp kept in memory gives way to one on disk. One line, cut in the
+                // middle with the whole path in its tooltip: wrapped, a long path grew past the Disks field and put Add disk
+                // out of reach.
+                #[cfg(not(target_arch = "wasm32"))]
+                if path.trim() == SYSTEM_TEMP {
+                    let dir = photocraft_engine::system_temp_dir().display().to_string();
+                    Text::new(crate::i18n::fmt(tl!("System temp folder: {path}"), &[("path", &dir)]))
+                        .role(TypeRole::Caption)
+                        .elide(craft::ui::display::Elide::Middle)
+                        .show(ui);
                 }
-            } else {
-                PathSetting::new(tl!("Path"), &path_key, draft, craft::host::PickRequest::folder("scratch")).show(ui);
             }
         });
-        // Which folder that names: on Linux a /tmp kept in memory gives way to one on disk. One line, cut in the
-        // middle with the whole path in its tooltip: wrapped, a long path grew past the Disks field and put Add disk
-        // out of reach.
-        #[cfg(not(target_arch = "wasm32"))]
-        if path.trim() == SYSTEM_TEMP {
-            let dir = photocraft_engine::system_temp_dir().display().to_string();
-            Text::new(crate::i18n::fmt(tl!("System temp folder: {path}"), &[("path", &dir)]))
-                .role(TypeRole::Caption)
-                .elide(craft::ui::display::Elide::Middle)
-                .show(ui);
+        // Right of the list: move the picked disk. Both stay greyed until a row is picked.
+        Stack::new().show(ui, |ui, _| {
+            for (icon, tip, step) in [("chevron_up", tl!("Move selected Scratch Disk up"), -1), ("chevron_down", tl!("Move selected Scratch Disk down"), 1)] {
+                if IconButton::new(IconId::new(icon)).label(tip).tooltip(tip).enabled(picked.is_some()).show(ui).clicked() {
+                    moved = picked.map(|from| (from, step));
+                }
+            }
+        });
+    });
+    let mut picked = clicked.or(picked);
+    if let Some((from, step)) = moved {
+        // The list as the draft holds it now: a path or an Enabled tick written earlier in this pass stays.
+        let mut reordered: Vec<Value> = draft.get(SCRATCH_DISKS).unwrap_or_default();
+        if let Some(to) = move_scratch_disk(&mut reordered, from, step) {
+            draft.set(SCRATCH_DISKS, &reordered);
+            picked = Some(to);
         }
     }
+    set_scratch_disk_selection(ui, picked);
     if Button::new(tl!("Add disk")).show(ui).clicked() {
         let mut disks: Vec<Value> = draft.get(SCRATCH_DISKS).unwrap_or_default();
         disks.push(json!({"enabled": true, "path": ""}));
@@ -1605,6 +1691,9 @@ fn cursor_preview_image(bitmap: Option<&CursorBitmap>, scale: f32, painting: boo
 #[cfg(test)]
 #[path = "../scratch_disks_last_active_tests.rs"]
 mod scratch_disks_last_active_tests;
+#[cfg(test)]
+#[path = "../scratch_disks_reorder_tests.rs"]
+mod scratch_disks_reorder_tests;
 
 #[cfg(test)]
 #[path = "cursors_preview_tests.rs"]

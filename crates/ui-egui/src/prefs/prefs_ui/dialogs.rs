@@ -23,7 +23,7 @@ use craft::ui::patterns::preferences::{
 use craft::ui::runtime::env::{Label, Word, Words, WordsOverride, with_env};
 use craft::ui::runtime::memory::SaveKey;
 use craft::ui::runtime::requests::ColorRequest;
-use photocraft_engine::prefs::{GuidesGridAndSlices, SECTIONS, TransparencyAndGamut};
+use photocraft_engine::prefs::{GuidesGridAndSlices, SECTIONS, TransparencyAndGamut, Workspace};
 use serde_json::{Value, json};
 
 use super::custom_rows::{PrefsCustom, RangeNotice};
@@ -286,13 +286,15 @@ impl StackDialog for PrefsDialog {
         Some(json!({"values": values, "page": self.state.selected, "search": self.state.search}))
     }
 
-    fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, mut value: Value) -> Result<(), String> {
+    fn set_json_field(&mut self, ctx: &egui::Context, field: &str, mut value: Value) -> Result<(), String> {
         match field {
             "values" => {
                 if let Some(general) = value.get_mut("general").and_then(Value::as_object_mut) {
                     general.insert("resetWarningDialogs".into(), json!(false));
                 }
-                self.doc.as_mut().ok_or("Preferences is not open")?.draft_mut().replace(&value).map_err(|e| format!("`values` is not valid: {e}"))
+                self.doc.as_mut().ok_or("Preferences is not open")?.draft_mut().replace(&value).map_err(|e| format!("`values` is not valid: {e}"))?;
+                ctx.request_repaint();
+                Ok(())
             }
             // A page picked over automation shows as a pick from the search suggestions does: the typed search
             // stays and the list closes (#18242).
@@ -319,12 +321,26 @@ pub(crate) fn overlay_preview(app: &PhotocraftApp) -> Option<GuidesGridAndSlices
     app.framework.dialogs.get::<PrefsDialog>()?.doc.as_ref()?.draft().get("guidesGridAndSlices")
 }
 
+/// Whether document tabs are drawn large: the open Preferences draft while the window is open,
+/// else the saved setting (#26017).
+pub(crate) fn large_tabs(app: &PhotocraftApp) -> bool {
+    app.framework
+        .dialogs
+        .get::<PrefsDialog>()
+        .and_then(|dialog| draft_large_tabs(dialog.doc.as_ref()?.draft()))
+        .unwrap_or(app.session.prefs().workspace.large_tabs)
+}
+
+fn draft_large_tabs(draft: &SettingsDraft) -> Option<bool> {
+    draft.get::<Workspace>("workspace").map(|workspace| workspace.large_tabs)
+}
+
 /// The open draft of the canvas checkerboard. Gamut warnings use the saved settings.
 pub(crate) fn transparency_grid_preview(app: &PhotocraftApp) -> Option<TransparencyAndGamut> {
     app.framework.dialogs.get::<PrefsDialog>()?.doc.as_ref()?.draft().get("transparencyAndGamut")
 }
 
-/// The grid, slice and transparency values a memoized canvas shows while Preferences is open.
+/// The grid, slice, transparency and Large Tabs values a memoized document area shows while Preferences is open.
 pub(crate) fn overlay_preview_key(app: &PhotocraftApp) -> Option<u128> {
     app.framework.dialogs.get::<PrefsDialog>().and_then(|dialog| draft_overlay_key(dialog.doc.as_ref()?.draft()))
 }
@@ -335,18 +351,16 @@ fn no_copy(draft: &SettingsDraft) -> bool {
 }
 
 fn draft_overlay_key(draft: &SettingsDraft) -> Option<u128> {
-    let g: GuidesGridAndSlices = draft.get("guidesGridAndSlices")?;
+    // Each part counts on its own: a draft without a guides section still keys the Large Tabs preview.
+    let guides = draft
+        .get::<GuidesGridAndSlices>("guidesGridAndSlices")
+        .map(|g| (g.grid_color, g.grid_style.name(), g.gridline_every.to_bits(), g.grid_unit.name(), g.subdivisions, g.slice_color, g.show_slice_numbers));
     let checker = draft.get::<TransparencyAndGamut>("transparencyAndGamut").map(|t| (t.grid_size.name(), t.colors()));
-    Some(craft::ui::contract::MemoKey::of(&(
-        g.grid_color,
-        g.grid_style.name(),
-        g.gridline_every.to_bits(),
-        g.grid_unit.name(),
-        g.subdivisions,
-        g.slice_color,
-        g.show_slice_numbers,
-        checker,
-    )))
+    let large_tabs = draft_large_tabs(draft);
+    if guides.is_none() && checker.is_none() && large_tabs.is_none() {
+        return None;
+    }
+    Some(craft::ui::contract::MemoKey::of(&(guides, checker, large_tabs)))
 }
 
 /// Opens Edit › Preferences on `section` (`general` for an unknown one). With the window open only its page changes.
@@ -357,6 +371,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
         return;
     }
     super::fields::raw_workflow_presets::forget_prompt(app.ctx());
+    super::custom_rows::forget_scratch_disk_selection(app.ctx());
     let doc = match SettingsDocument::new(PrefPages::of(app.session.prefs())) {
         Ok(doc) => doc,
         Err(error) => {
