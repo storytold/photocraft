@@ -8,7 +8,7 @@ use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 use serde::{Deserialize, Serialize};
 
 use crate::Stroke;
-use crate::retouch::{Footprint, Region, StrokeTooLarge, apply_dab_stroke, apply_dab_stroke_with_mods};
+use crate::retouch::{Footprint, Region, StrokeTooLarge, apply_color_replacement_dab_stroke};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,6 +99,10 @@ impl Default for ReplaceSettings {
 mod replace_tolerance_falloff_tests;
 
 #[cfg(test)]
+#[path = "replace_stroke_end_tests.rs"]
+mod replace_stroke_end_tests;
+
+#[cfg(test)]
 #[path = "replace_tolerance_pressure_tests.rs"]
 mod replace_tolerance_pressure_tests;
 
@@ -117,11 +121,7 @@ pub fn apply_color_replacement(
     let effect = color_replacement_effect(target.clone(), rs.clone());
     // Only the Anti-alias-off branch reads a footprint's modulation map (#13160), so only that
     // route pays the second rasterising pass that builds it.
-    if rs.anti_alias {
-        apply_dab_stroke(target, stroke, selection, lock_transparency, 0, effect)
-    } else {
-        apply_dab_stroke_with_mods(target, stroke, selection, lock_transparency, 0, effect)
-    }
+    apply_color_replacement_dab_stroke(target, stroke, selection, lock_transparency, !rs.anti_alias, effect)
 }
 
 /// One Color Replacement dab's edit of a working copy, matching against `pre` (the target before
