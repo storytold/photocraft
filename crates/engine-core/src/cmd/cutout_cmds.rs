@@ -112,37 +112,39 @@ fn fills_flat(l: &Layer, area: Rect, ctl: &Interrupt) -> std::result::Result<boo
     Ok(true)
 }
 
+/// Renders a smart object that has no pixels yet. Called on the job's document, so the new content is
+/// part of the command's history step and a refused run or an undo leaves none of it.
+fn render_missing_pixels(doc: &mut Document, id: LayerId) -> Result<()> {
+    let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if !matches!(&layer.content, LayerContent::Smart(sm) if sm.cache.is_none()) {
+        return Ok(());
+    }
+    let mut refreshed = layer.clone();
+    if !crate::smart_cmds::refresh_layer(doc, &mut refreshed)? {
+        return Err(EngineError::Other("the smart object's pixels are unavailable".into()));
+    }
+    doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.content = refreshed.content;
+    Ok(())
+}
+
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
-    let (sample_all, refine, canvas, area) = {
-        let d = s.active_mut().ok_or(EngineError::NoDocument)?;
-        let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        check(layer).map_err(EngineError::Other)?;
-        if matches!(&layer.content, LayerContent::Smart(sm) if sm.cache.is_none()) {
-            let mut refreshed = layer.clone();
-            let doc = std::sync::Arc::make_mut(d.doc_mut());
-            if !crate::smart_cmds::refresh_layer(doc, &mut refreshed)? {
-                return Err(EngineError::Other("the smart object's pixels are unavailable".into()));
-            }
-            if let Some(dst) = doc.layer_mut(id) {
-                dst.content = refreshed.content;
-            }
-        }
-        let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        if layer.surface().is_none() {
-            return Err(EngineError::Other("the layer has no pixels to sample".into()));
-        }
-        let sample_all = p.get("sampleAllLayers").and_then(Value::as_bool).unwrap_or(false);
-        let refine = p.get("refine").and_then(Value::as_bool).unwrap_or(true);
-        let canvas = d.doc.bounds();
-        let area = subject_area(layer, canvas, sample_all);
-        (sample_all, refine, canvas, area)
-    };
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    check(d.doc.layer(id).ok_or(EngineError::NoLayer(id))?).map_err(EngineError::Other)?;
+    let sample_all = p.get("sampleAllLayers").and_then(Value::as_bool).unwrap_or(false);
+    let refine = p.get("refine").and_then(Value::as_bool).unwrap_or(true);
     let view_before = crate::channel_cmds::view_before_step(s);
     crate::jobs::edit_job_then(
         s,
         "Remove Background",
         move |doc, _, ctx| {
+            render_missing_pixels(doc, id)?;
+            let canvas = doc.bounds();
+            let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+            if layer.surface().is_none() {
+                return Err(EngineError::Other("the layer has no pixels to sample".into()));
+            }
+            let area = subject_area(layer, canvas, sample_all);
             // Cancel reaches the min cuts inside Select Subject, so Esc doesn't wait for them.
             let found = ctx
                 .stage(0.1, 0.6, "Finding subject", |ctl| with_doc_sampler(doc, Some(id), sample_all, |smp, doc| find_subject(doc, id, smp, area, canvas, ctl)))
@@ -483,6 +485,28 @@ mod tests {
         assert!(layer(&s, id).mask.is_some());
         let v = mask_iou(&s, 200, 160, &inside);
         assert!(v >= 0.75, "smart object with re-rendered cache: IoU {v}");
+
+        // The rendered pixels belong to the command's step.
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(layer(&s, id).mask.is_none());
+        assert_eq!(layer(&s, id).surface(), None, "undo restores the layer's content too");
+    }
+
+    /// A run that finds no subject leaves a smart object it had to render as it was (#23448).
+    #[test]
+    fn remove_background_without_a_subject_keeps_an_unrendered_smart_object() {
+        let mut s = session_with(64, 48, 8, |_, _| [0.5, 0.5, 0.5]);
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let id = active_id(&s);
+        s.edit("clear cache", |doc, _| {
+            let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("not smart") };
+            sm.cache = None;
+            Ok(())
+        })
+        .unwrap();
+        let error = s.execute(CMD, json!({})).unwrap_err().to_string();
+        assert!(error.contains("no subject"), "rendered, then refused: {error}");
+        assert_eq!(layer(&s, id).surface(), None);
     }
 
     #[test]
