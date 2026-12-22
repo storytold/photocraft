@@ -2099,6 +2099,8 @@ mod artistic_highlights_tests;
 #[cfg(test)]
 mod custom_rounding_tests;
 #[cfg(test)]
+mod custom_transparent_edge_tests;
+#[cfg(test)]
 mod custom_zero_matrix_tests;
 #[cfg(test)]
 mod deinterlace_duplication_tests;
