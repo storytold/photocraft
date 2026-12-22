@@ -896,6 +896,8 @@ mod bitmap_quick_mask_alert_tests;
 #[cfg(test)]
 mod blur_bar_pressure_size_tests;
 #[cfg(test)]
+mod box_blur_slider_whole_pixels_tests;
+#[cfg(test)]
 mod brush_mode_greyed_tests;
 #[cfg(test)]
 mod brush_picker_anchor_tests;
