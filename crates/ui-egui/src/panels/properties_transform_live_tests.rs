@@ -213,3 +213,37 @@ fn selected_pixels_of_a_layer_keep_the_layers_values() {
     edit(&mut h, |b| *b = b.scaled_about_pivot(2.0, 2.0));
     assert_eq!(values(&h), before);
 }
+
+/// The top edge belongs to the pixel it is in up to the next whole pixel; only a rounding error short of one counts as
+/// on it.
+#[test]
+fn a_top_edge_just_short_of_a_pixel_shows_the_pixel_it_is_in() {
+    let mut h = harness(|app| pixels(app, [100, 100, 200, 150]));
+    open(&mut h);
+    let top = |y: f64| move |b: &mut BoxState| b.quad = [[100.0, y], [300.0, y], [300.0, 250.0], [100.0, 250.0]].map(|[x, y]| Point::new(x, y));
+    edit(&mut h, top(100.995));
+    assert_eq!(values(&h), [200.0, 150.0, 100.0, 100.0]);
+    edit(&mut h, top(101.0 - 1e-6));
+    assert_eq!(values(&h), [200.0, 149.0, 100.0, 101.0]);
+}
+
+/// A generative layer moves whole even with a selection, so its values follow the box.
+#[test]
+fn a_generative_layer_follows_its_box_with_a_selection() {
+    let mut h = harness(|app| {
+        pixels(app, [100, 350, 100, 100]);
+        app.session
+            .edit("Generative", |doc, active| {
+                let layer = doc.layer_mut((*active).unwrap()).unwrap();
+                let shown = layer.surface().unwrap().clone();
+                layer.generative = Some(std::sync::Arc::new(photocraft_doc::Generative::new("a cloud", vec![shown])));
+                Ok(())
+            })
+            .unwrap();
+        app.run("select.rect", json!({"x": 120, "y": 370, "width": 50, "height": 50})).unwrap();
+    });
+    assert_eq!(values(&h), [100.0, 100.0, 100.0, 350.0]);
+    open(&mut h);
+    edit(&mut h, |b| *b = b.scaled_about_pivot(2.0, 2.0));
+    assert_eq!(values(&h), [200.0, 200.0, 50.0, 300.0]);
+}

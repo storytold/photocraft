@@ -456,8 +456,8 @@ fn changed_type_box(app: &PhotocraftApp, layer: &Layer) -> Option<[f64; 4]> {
 fn changed_pixel_box(app: &PhotocraftApp, layer: &Layer) -> Option<[f64; 4]> {
     let st = app.session.active()?;
     let whole = match &layer.content {
-        // A selection lifts its pixels out of a pixel layer; a smart object moves whole.
-        LayerContent::Raster(_) => st.doc.selection.is_none(),
+        // A selection lifts its pixels out of a pixel layer; a smart object and a generative layer move whole.
+        LayerContent::Raster(_) => st.doc.selection.is_none() || photocraft_engine::transform_cmds::moves_whole(layer),
         LayerContent::Smart(_) => true,
         _ => false,
     };
@@ -472,8 +472,8 @@ fn changed_pixel_box(app: &PhotocraftApp, layer: &Layer) -> Option<[f64; 4]> {
     let hi = |v: [f64; 4]| v.into_iter().fold(f64::NEG_INFINITY, f64::max);
     // The left, right and bottom edges go to the nearest pixel and the top edge to the pixel it is in: every measured
     // box reads so (a top edge at 50.9 shows Y 50, a left edge at 66.7 shows X 67). An edge a rounding error above a
-    // whole pixel is on it.
-    let bb = [lo(xs).round(), (lo(ys) + 0.01).floor(), hi(xs).round(), hi(ys).round()];
+    // whole pixel is on it: pointer positions are `f32`, good to about a thousandth of a pixel here.
+    let bb = [lo(xs).round(), (lo(ys) + 0.001).floor(), hi(xs).round(), hi(ys).round()];
     bb.iter().all(|v| v.is_finite()).then_some(bb)
 }
 
