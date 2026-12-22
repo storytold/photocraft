@@ -731,7 +731,13 @@ fn histograms_since(app: &mut PhotocraftApp, source: HistSource, space: ToneSpac
     // one snapshot of its target: an unrelated tile failure must not erase those bins.
     if hist.ch.is_empty() || st.doc.scratch_health().is_err() || crate::scratch_reads::generation() != scratch {
         app.tone_hist = None;
-        return if matches!(source, HistSource::BelowLayer(_)) { Arc::default() } else { hist };
+        let target = match source {
+            HistSource::BelowLayer(_) => return Arc::default(),
+            HistSource::Layer(id) | HistSource::Colors { layer: id, .. } => st.doc.layer(id).and_then(Layer::surface),
+            HistSource::Channel { layer, surface } => channel_surface(&st.doc, layer, surface),
+            HistSource::UpTo(_) => None,
+        };
+        return if target.is_some_and(|s| s.region_health(st.doc.bounds()).is_err()) { Arc::default() } else { hist };
     }
     app.tone_hist = Some(ToneHist { doc: doc_id, layer, rev, scratch, hist: hist.clone(), masks, _tiles: tiles });
     hist
@@ -1515,6 +1521,39 @@ mod tests {
         let recovered = histograms(&mut app, source, ToneSpace::Rgb);
         assert!(!Arc::ptr_eq(&failed, &recovered));
         assert!(Arc::ptr_eq(&recovered, &histograms(&mut app, source, ToneSpace::Rgb)));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_unreadable_target_gives_the_dialog_no_samples() {
+        use photocraft_raster::spill;
+
+        // Scratch configuration is process-wide. Damage only this child's temporary file.
+        const CHILD: &str = "PHOTOCRAFT_TONE_SCRATCH_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tone::tests::an_unreadable_target_gives_the_dialog_no_samples"])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "isolated scratch test failed: {status}");
+            return;
+        }
+
+        let s = split_doc(64, 64, 32, None);
+        let id = s.active().unwrap().active_layer.unwrap();
+        let mut app = PhotocraftApp::new(s, crate::Services::default());
+        let dir = tempfile::tempdir().unwrap();
+        spill::use_test_volume_space();
+        spill::configure_for_tests(dir.path(), 1).unwrap();
+        spill::settle();
+        spill::scratch_handle_for_tests().unwrap().set_len(0).unwrap();
+        let hist = histograms(&mut app, HistSource::Layer(id), ToneSpace::Rgb);
+        let doc = &app.session.active().unwrap().doc;
+        assert!(doc.layer(id).unwrap().surface().unwrap().region_health(doc.bounds()).is_err());
+        assert_eq!(hist.pixel_count, 0, "placeholder pixels are not samples");
+        assert_eq!(hist[0], [0; 256]);
+        spill::configure(None, 0).unwrap();
     }
 
     #[test]
