@@ -165,7 +165,11 @@ pub(super) fn save_for_web(s: &mut Session, p: &Value) -> Result<Value> {
 /// only a complete export remembers its settings and fires the export event. A custom writer
 /// that targets the local filesystem must enforce its own path confinement.
 pub fn save_for_web_with_writer(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u8]) -> Result<()>) -> Result<Value> {
-    save_for_web_impl(s, p, write, false)
+    let result = save_for_web_impl(s, p, write, false);
+    // No command ends after this call, so the note that the export fired its events ends here: the next
+    // command fires its own.
+    s.file_menu.events_fired = false;
+    result
 }
 
 /// Settings to seed the Save for Web dialog from on the next launch: `file_menu` is session
@@ -328,7 +332,7 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
         write(&web_derived_path(folder, &name, native_paths)?, &o.bytes)?;
         remember_web_settings(s, cmd, &last_web);
         s.file_menu.last_web = Some(last_web);
-        crate::automate_cmds::fire_event(s, "export");
+        crate::automate_cmds::fire_command_event(s, "export", cmd);
         let path = join(folder, &name);
         return Ok(json!({"files": [path], "bytes": o.bytes.len(), "width": o.width, "height": o.height, "colors": o.colors, "warnings": warnings}));
     }
@@ -337,7 +341,7 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
         write(path, &o.bytes)?;
         remember_web_settings(s, cmd, &last_web);
         s.file_menu.last_web = Some(last_web);
-        crate::automate_cmds::fire_event(s, "export");
+        crate::automate_cmds::fire_command_event(s, "export", cmd);
         return Ok(json!({"files": [path], "bytes": o.bytes.len(), "width": o.width, "height": o.height, "colors": o.colors, "warnings": warnings}));
     }
     let dir =
@@ -455,7 +459,7 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     }
     remember_web_settings(s, cmd, &last_web);
     s.file_menu.last_web = Some(last_web);
-    crate::automate_cmds::fire_event(s, "export");
+    crate::automate_cmds::fire_command_event(s, "export", cmd);
     Ok(
         json!({"files": files, "html": html_path, "bytes": total, "slices": chosen.len(), "width": wdoc.size.width, "height": wdoc.size.height, "warnings": warnings}),
     )

@@ -275,7 +275,7 @@ pub(crate) mod params {
         captured: Value,
         build: impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static,
     ) -> DialogId {
-        open_with(app, key, fields, captured, Some(SaveKey::named(memory_scope(key))), build)
+        open_with(app, key, fields, captured, Some(SaveKey::named(memory_scope(key))), None, build)
     }
 
     /// [`open_param`] for a dialog that remembers nothing (a spec dialog, a smart edit).
@@ -286,16 +286,29 @@ pub(crate) mod params {
         captured: Value,
         build: impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static,
     ) -> DialogId {
-        open_with(app, key, fields, captured, None, build)
+        open_with(app, key, fields, captured, None, None, build)
     }
 
-    /// The one body of the two openers: `save` is the remember key, when the dialog has one.
+    /// [`open_param_unsaved`] for a sub-dialog of the open dialog `parent`: closing the parent closes it too.
+    pub(crate) fn open_param_child(
+        app: &mut PhotocraftApp,
+        key: &str,
+        fields: DialogFields,
+        parent: DialogId,
+        build: impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static,
+    ) -> DialogId {
+        open_with(app, key, fields, Value::Null, None, Some(parent), build)
+    }
+
+    /// The one body of the openers: `save` is the remember key, when the dialog has one, and `parent` the dialog it is
+    /// a sub-dialog of.
     fn open_with(
         app: &mut PhotocraftApp,
         key: &str,
         fields: DialogFields,
         captured: Value,
         save: Option<SaveKey>,
+        parent: Option<DialogId>,
         build: impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static,
     ) -> DialogId {
         let captured = if matches!(key, "layer.new.frameFromLayers" | "layer.frame.convert") {
@@ -334,7 +347,10 @@ pub(crate) mod params {
         // A family without a check closes at OK; one with a check holds OK until `answer_held` judged it.
         let dialog = if family_for(key).is_some_and(|family| family.check.is_some()) { dialog.held_ok() } else { dialog };
         app.framework.captured.insert(key.to_owned(), captured);
-        app.framework.dialogs.open(dialog)
+        match parent {
+            Some(parent) => app.framework.dialogs.open_child(dialog, parent),
+            None => app.framework.dialogs.open(dialog),
+        }
     }
 
     /// The per-open state the dialog `key` was opened with, `Value::Null` when it had none.
@@ -499,6 +515,10 @@ pub(crate) mod params {
             }
             if key.as_deref() == Some(super::file_forms::CREATE_DROPLET) && footer.as_deref() == Some(super::file_forms::CHOOSE_DROPLET_OUTPUT) {
                 super::file_forms::choose_droplet_output(app, id);
+            }
+            // Script Events Manager's "Add an Event..." entry opens its sub-dialog (#26531).
+            if key.as_deref() == Some(super::file_forms::SCRIPT_EVENTS) {
+                super::file_forms::follow_script_events(app, id);
             }
             if let (Some(action), Some(footer)) = (footer, family.and_then(|family| family.footer)) {
                 footer(app, ctx, id, &action);

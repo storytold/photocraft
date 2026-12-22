@@ -2534,6 +2534,11 @@ impl Session {
             if let Some((doc_id, from)) = applied_from {
                 self.note_pixel_change(doc_id, from);
             }
+            // The job's document was closed while it ran (a committed job still applies): no script
+            // event of the command runs on the document that is active now.
+            if doc.is_some() && target.is_none() {
+                crate::automate_cmds::skip_command_event(self);
+            }
             // The step is automation's when the job's own request was gated, not the caller
             // polling it now, and only for the recording that owns it: a foreign recording does
             // not get the step.
