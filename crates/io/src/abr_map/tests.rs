@@ -559,6 +559,35 @@ fn a_transparent_texture_reads_as_flattened_on_white() {
     assert!((0..8).all(|i| (flat.get(i % 4, i / 4) - clear.get(i % 4, i / 4)).abs() < 1e-3), "{:?} {:?}", flat.data, clear.data);
 }
 
+/// In a Bitmap pattern a set colour bit is black, but a set transparency bit is opaque, as the
+/// largest value is at the other depths.
+#[test]
+fn a_bitmap_textures_transparent_dots_are_white() {
+    // Pixels: opaque black, transparent black, opaque white, transparent white.
+    let tile = imported_texture(PsdPattern {
+        mode: 0,
+        depth: 1,
+        width: 4,
+        height: 1,
+        channels: vec![vec![0b1100_0000]],
+        alpha: Some(vec![0b1010_0000]),
+        ..grit_pattern()
+    });
+    assert_eq!([0, 1, 2, 3].map(|x| tile.get(x, 0) > 0.5), [false, true, true, true]);
+}
+
+/// The textures of one file share a memory allowance: one that doesn't fit is kept smaller, and one
+/// that doesn't fit even then is left out.
+#[test]
+fn textures_past_the_files_allowance_are_reduced_then_left_out() {
+    let (width, height) = (3000u32, 4u32);
+    let pattern = PsdPattern { width, height, channels: vec![vec![128; 12_000]], ..grit_pattern() };
+    let mut left = 24_000 + 2_048 + 100;
+    let mut size = || pattern_tile(&pattern, &mut left).map(|t| (t.width, t.height));
+    assert_eq!([size(), size(), size()], [Some((3000, 4)), Some((1024, 1)), None]);
+    assert_eq!(left, 100);
+}
+
 /// Every ink of a CMYK texture darkens it (its planes are stored inverted).
 #[test]
 fn each_ink_of_a_cmyk_texture_darkens_it() {
