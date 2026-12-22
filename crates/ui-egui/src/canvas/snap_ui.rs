@@ -41,6 +41,8 @@ struct Key {
     equal_gaps: bool,
     /// Whether the user slices' edges are targets (see [`snaps_to_slices`]).
     slices: bool,
+    /// The stored slice a Slice Select drag moves, left out of the slice targets (see [`dragged_slice`]).
+    skip_slice: Option<u32>,
     /// Whether the artboards are the only layer targets (see [`boards_only`]).
     boards_only: bool,
     /// A Path Selection drag leaves locked layers out (#20769); `build` checks the locks.
@@ -189,9 +191,23 @@ pub(crate) fn options(app: &PhotocraftApp, doc: Option<DocId>) -> SnapOptions {
 }
 
 /// Whether the user slices' edges are targets: View › Snap To › Slices while View › Show › Slices
-/// is visible, for a Move-tool drag (#19609). Slices hidden, or another tool, keep today's behaviour.
+/// is visible, for a Move-tool drag (#19609) and a Slice Select drag of a slice or its handles (#26588). Slices
+/// hidden, or another tool, keep today's behaviour.
 fn snaps_to_slices(app: &PhotocraftApp) -> bool {
-    app.ui.view.snap_to_of(app.session.active().map(|st| st.doc.id)).slices && app.ui.view.shows(app.active_show().slices) && moves_as_move_tool(app)
+    app.ui.view.snap_to_of(app.session.active().map(|st| st.doc.id)).slices
+        && app.ui.view.shows(app.active_show().slices)
+        && (moves_as_move_tool(app) || app.ui.tool == Tool::SliceSelect)
+}
+
+/// The stored slice a Slice Select drag moves or resizes, which is no target for itself (#26588): the slice the drag
+/// shows, else the selected one (the press selects the slice before its drag begins). `None` for another tool.
+fn dragged_slice(app: &PhotocraftApp) -> Option<u32> {
+    if app.ui.tool != Tool::SliceSelect {
+        return None;
+    }
+    let number = app.ui.slices.preview.map(|(number, _)| number).or(app.ui.slices.selected)?;
+    let st = app.session.active()?;
+    photocraft_doc::slices::resolve(&st.doc).into_iter().find(|r| r.number == number)?.id
 }
 
 /// Whether the artboards' boards are the only layer targets: while the Perspective Crop tool draws (not its Command
@@ -201,12 +217,16 @@ fn boards_only(app: &PhotocraftApp) -> bool {
     app.ui.tool == Tool::PerspectiveCrop && !moves_as_move_tool(app)
 }
 
-/// The edges of the user slices, and the canvas edges (the automatic slices' outer edges) once a
-/// user slice exists. The automatic whole-image slice alone does not pull.
-fn add_slice_targets(targets: &mut SnapTargets, doc: &photocraft_doc::Document, bounds: Rect) {
+/// The edges of the user slices but `skip` (the slice being dragged), and the canvas edges (the automatic slices' outer
+/// edges) once a user slice exists. The automatic whole-image slice alone does not pull.
+fn add_slice_targets(targets: &mut SnapTargets, doc: &photocraft_doc::Document, bounds: Rect, skip: Option<u32>) {
     let mut any = false;
     for slice in doc.slices.list.iter().filter(|s| s.origin == photocraft_doc::slices::SliceOrigin::User && !s.rect.is_empty()) {
+        // The dragged slice still counts as a user slice for the canvas edges.
         any = true;
+        if skip == Some(slice.id) {
+            continue;
+        }
         let r = slice.rect;
         for (along, position) in [(Axis::Y, r.x0), (Axis::Y, r.x1), (Axis::X, r.y0), (Axis::X, r.y1)] {
             targets.add(SnapTarget::new(along, position as f64, SnapKind::Guide));
@@ -258,6 +278,7 @@ fn add_point_type_targets(targets: &mut SnapTargets, geometry: PointTypeGuides, 
 struct BuildFlags {
     equal_gaps: bool,
     slices: bool,
+    skip_slice: Option<u32>,
     skip_locked: bool,
 }
 
@@ -267,7 +288,7 @@ fn build(
     exclude: &[LayerId],
     grid: (Point, Vec2),
     start: Option<[f64; 4]>,
-    BuildFlags { equal_gaps, slices, skip_locked }: BuildFlags,
+    BuildFlags { equal_gaps, slices, skip_slice, skip_locked }: BuildFlags,
 ) -> SnapTargets {
     let doc = &st.doc;
     let bounds = Rect::new(0.0, 0.0, doc.size.width as f64, doc.size.height as f64);
@@ -313,7 +334,7 @@ fn build(
         }
     }
     if options.on && slices {
-        add_slice_targets(&mut t, doc, bounds);
+        add_slice_targets(&mut t, doc, bounds, skip_slice);
     }
     if options.selection
         && let Some(sel) = &doc.selection
@@ -401,6 +422,7 @@ fn targets_from(
         (generation, generation != 0 && photocraft_text::try_shared().is_some())
     });
     let slices = app.session.active_index() == Some(idx) && snaps_to_slices(app);
+    let skip_slice = if slices { dragged_slice(app) } else { None };
     let skip_locked = path_drag || skip_locked(app, idx);
     let key = Key {
         doc: st.doc.id,
@@ -412,6 +434,7 @@ fn targets_from(
         start,
         equal_gaps,
         slices,
+        skip_slice,
         boards_only,
         skip_locked,
     };
@@ -427,7 +450,7 @@ fn targets_from(
     } else {
         exclude
     };
-    let targets = Arc::new(build(st, &options, exclude, grid, start, BuildFlags { equal_gaps, slices, skip_locked }));
+    let targets = Arc::new(build(st, &options, exclude, grid, start, BuildFlags { equal_gaps, slices, skip_slice, skip_locked }));
     *cache = Some(SnapCache { key, targets: targets.clone() });
     targets
 }
