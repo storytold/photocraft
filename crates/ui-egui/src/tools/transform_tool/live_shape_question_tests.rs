@@ -125,6 +125,19 @@ fn no_and_escape_cancel_the_whole_transform() {
     }
 }
 
+/// The bottom-right corner on the line between its neighbours: no transform maps the shape there, so Yes could only fail.
+#[test]
+fn a_box_that_cannot_be_applied_does_not_ask() {
+    let (mut h, shape, _) = window();
+    let (before, n) = (info(&mut h, shape), steps(&h));
+    open(&mut h, "edit.transform.distort");
+    move_corners(&mut h, [[0.0; 2], [0.0; 2], [-100.0, -100.0], [0.0; 2]]);
+    enter(&mut h);
+    assert!(question(h.state()).is_none());
+    assert!(h.state().ui.transform.is_some() && h.state().ui.status_error, "the box stays, with the reason in the status bar");
+    assert_eq!((info(&mut h, shape), steps(&h)), (before, n));
+}
+
 /// The other ways to apply a box: the options bar's or the task bar's button, and a click on the pasteboard.
 #[test]
 fn the_done_button_and_a_click_on_the_pasteboard_ask_too() {

@@ -54,10 +54,15 @@ fn distorted_live_shape(app: &PhotocraftApp) -> Option<(u64, u64)> {
         return None;
     }
     let r = t.session.rect();
-    let [a, b, c, d] = t.session.quad().map(|p| p.to_vec2());
-    // A frame without an area maps nowhere: the commit refuses it, so there is nothing to ask.
-    let distorts = r.width() > 0.0 && r.height() > 0.0 && (a + c - b - d).hypot() > PARALLELOGRAM_NOISE;
-    distorts.then_some((t.layer, t.id))
+    let quad = t.session.quad();
+    let [a, b, c, d] = quad.map(|p| p.to_vec2());
+    if (a + c - b - d).hypot() <= PARALLELOGRAM_NOISE {
+        return None;
+    }
+    // A box the engine can't map (three corners in line, a frame without an area) is refused by the commit: asking
+    // first would offer a Yes that can only fail.
+    photocraft_algo::transform::Homography::rect_to_quad([r.x0, r.y0, r.x1, r.y1], quad.map(|p| [p.x, p.y]))?;
+    Some((t.layer, t.id))
 }
 
 /// The live shape question's answer for the box of `session`: Yes applies it, No ends it as Esc does. A box that ended
