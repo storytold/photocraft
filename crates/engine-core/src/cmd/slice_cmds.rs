@@ -428,17 +428,22 @@ fn has_slices_to_combine(s: &Session) -> std::result::Result<(), String> {
 
 /// What Combine Slices makes of the slices `ids`: the id of the lower of two user slices in the
 /// stacking order, which keeps its id and place, and the bounding box of both (#26579). Layer-based
-/// slices and three or more slices weren't measured, so they're refused and change nothing.
+/// slices and three or more slices weren't measured, so they're refused and change nothing. So is
+/// a list of more than two ids or one that names a slice twice, whichever slices it resolves to.
 fn combined(doc: &Document, ids: &[u32]) -> std::result::Result<(u32, Rect), String> {
+    if ids.len() > 2 {
+        return Err("Combine Slices combines two slices at a time".into());
+    }
     let mut picked: Vec<usize> = Vec::new();
     for &id in ids {
         let at = doc.slices.list.iter().position(|sl| sl.id == id).ok_or_else(|| format!("no slice with id {id}"))?;
         if doc.slices.list[at].origin != SliceOrigin::User {
             return Err(format!("slice {id} is not a user slice; only user slices combine"));
         }
-        if !picked.contains(&at) {
-            picked.push(at);
+        if picked.contains(&at) {
+            return Err(format!("slice {id} is given twice; Combine Slices needs two different user slices"));
         }
+        picked.push(at);
     }
     picked.sort_unstable();
     match picked[..] {

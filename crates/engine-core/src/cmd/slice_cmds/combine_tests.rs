@@ -62,13 +62,26 @@ fn fewer_than_two_user_slices_is_an_error_that_changes_nothing() {
 }
 
 #[test]
+fn a_list_of_other_than_two_different_slices_is_refused_even_when_it_names_two() {
+    let (mut s, [a, b, c]) = three_slices();
+    let slices = s.active().unwrap().doc.slices.clone();
+    let steps = s.active().unwrap().history.past_len();
+    for p in [json!({"slices": [a, b, b]}), json!({"slices": [a, a, b]}), json!({"slices": [a, b, a]}), json!({"slices": [a, b, c]})] {
+        assert!(!s.is_enabled_with("slice.combine", &p), "{p}");
+        assert!(s.execute("slice.combine", p.clone()).is_err(), "{p}");
+        assert_eq!(s.active().unwrap().doc.slices, slices, "{p}");
+        assert_eq!(s.active().unwrap().history.past_len(), steps, "{p}");
+    }
+}
+
+#[test]
 fn a_refused_call_leaves_a_floating_piece_floating() {
-    let (mut s, [a, _, _]) = three_slices();
+    let (mut s, [a, b, _]) = three_slices();
     s.execute("layer.new.layer", json!({})).unwrap();
     s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
     s.execute("select.float", json!({"dx": 1})).unwrap();
     let steps = s.active().unwrap().history.past_len();
-    for p in [Value::Null, json!({}), json!({"slices": [a]})] {
+    for p in [Value::Null, json!({}), json!({"slices": [a]}), json!({"slices": [a, b, b]})] {
         assert!(s.execute("slice.combine", p.clone()).is_err(), "{p}");
         let st = s.active().unwrap();
         assert!(crate::float_cmds::floating(st).is_some(), "{p}: the selection still floats");
