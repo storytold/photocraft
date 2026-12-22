@@ -1349,6 +1349,15 @@ fn targeted_linked_mask_with_selection_transforms_mask_alone() {
     assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(10, 50, 20, 60));
 }
 
+/// A selection over nothing but the mask's default value still has pixels to move.
+#[test]
+fn a_selection_of_default_mask_pixels_transforms_them() {
+    let mut s = masked(&[Rect::new(10, 10, 20, 20)], true);
+    s.execute("select.rect", json!({"x": 40, "y": 10, "width": 10, "height": 10})).unwrap();
+    s.execute("edit.transform", json!({"dx": -30, "dy": 0, "target": "mask"})).unwrap();
+    assert!(mask_at(&s, 15, 15) > 0.99, "the revealed pixels moved over the hidden ones");
+}
+
 #[test]
 fn adjustment_layer_linked_mask_is_lone_target() {
     let mut s = crate::session();
