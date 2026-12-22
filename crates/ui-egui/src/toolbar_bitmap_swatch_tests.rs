@@ -51,6 +51,17 @@ fn bitmap_chips_draw_the_measured_grey_and_keep_the_stored_colours() {
     }
 }
 
+/// An alias of the default working grey, and an id that does not resolve and falls back to it, draw as the default.
+#[test]
+fn bitmap_chips_draw_the_default_grey_for_an_alias_and_an_unresolved_working_grey() {
+    use photocraft_engine::color_cmds::ColorExt;
+    for working in ["dotgain20", "no-such-profile"] {
+        let mut app = app_in("bitmap");
+        app.session.color_mut().settings.working_gray = working.into();
+        assert_eq!(chip_colors(&app).map(drawn), [[129, 129, 129, 255], [70, 70, 70, 255]], "{working}");
+    }
+}
+
 #[test]
 fn other_modes_draw_the_stored_colours() {
     for mode in ["rgb", "gray", "cmyk", "lab"] {
