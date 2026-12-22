@@ -116,8 +116,14 @@ pub(super) fn stops(
     let fade: Option<Vec<(f32, f32)>> = (method == GradientMethod::Smooth && tool.smoothness >= 1.0 && translucent && colours.iter().all(|(_, c)| c[3] >= 1.0))
         .then(|| {
             let mids = vec![0.5; opacity.len().saturating_sub(1)];
+            let stops: Vec<(f32, f32)> = opacity.iter().map(|(t, o)| (t.clamp(0.0, 1.0), o.clamp(0.0, 1.0))).collect();
             // The 32-bit fade keeps the curve it had.
-            if float { photocraft_io::bake_gradient_smooth_opacity(opacity, &mids) } else { bake_smooth_mask_opacity(opacity, &mids) }
+            let mut fade = if float { photocraft_io::bake_gradient_smooth_opacity(opacity, &mids) } else { bake_smooth_mask_opacity(opacity, &mids) };
+            // The curve runs through its stops; one between two of its samples would be lost.
+            fade.retain(|(t, _)| stops.iter().all(|(at, _)| at != t));
+            fade.extend(stops);
+            fade.sort_by(|a, b| a.0.total_cmp(&b.0));
+            fade
         });
     let fade: gradients::Stops = match fade {
         Some(fade) => fade.into_iter().map(|(t, o)| (t, [0.0, 0.0, 0.0, o])).collect(),

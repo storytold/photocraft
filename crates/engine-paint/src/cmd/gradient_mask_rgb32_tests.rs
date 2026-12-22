@@ -232,9 +232,11 @@ fn a_narrow_opacity_notch_and_a_fade_outside_the_colour_stops_reach_the_mask() {
     // Between two of the 96 colour samples (32/96 and 33/96), and wide enough for one pixel to hit.
     let notch = json!([[0, 100], [0.3372, 100], [0.3392, 0], [0.3412, 100], [1, 100]]);
     for depth in [16, 32] {
-        let row = drag(depth, None, json!({"stops": [[0, "#000000"], [1, "#000000"]], "transparency": notch, "method": "linear"}));
-        assert!(row[204] > 0.5, "{depth} bit: the notch at x 304 is painted over: {}", row[204]);
-        assert!(row[194] <= TOL && row[214] <= TOL, "{depth} bit: the notch is wider than its stops");
+        for method in ["smooth", "linear"] {
+            let row = drag(depth, None, json!({"stops": [[0, "#000000"], [1, "#000000"]], "transparency": notch, "method": method}));
+            assert!(row[204] > 0.5, "{method} {depth} bit: the notch at x 304 is painted over: {}", row[204]);
+            assert!(row[194] <= TOL && row[214] <= TOL, "{method} {depth} bit: the notch is wider than its stops");
+        }
         for method in ["smooth", "linear"] {
             let inset = json!({"stops": [[0.4, "#000000"], [0.6, "#000000"]], "transparency": [[0, 0], [0.4, 100], [0.6, 100], [1, 0]], "method": method});
             let row = drag(depth, None, inset);
@@ -268,5 +270,16 @@ fn smoothness_99_stays_close_to_100() {
             let off = worst(&row(99), &row(100));
             assert!(off <= 0.005, "{method} {depth} bit: {off} between Smoothness 99 and 100");
         }
+    }
+}
+
+/// Two colour stops 0.5 % apart are 300 pixels of a long drag: they keep the Smooth curve.
+#[test]
+fn a_short_segment_of_a_long_drag_keeps_the_smooth_curve() {
+    for depth in [16, 32] {
+        let row = drag(depth, None, json!({"from": [-23750, 8], "to": [36250, 8], "stops": [[0.4, "#000000"], [0.405, "#ffffff"]], "method": "smooth"}));
+        // The segment covers x 250 to 550.
+        assert!((row[300] - SMOOTH[10]).abs() <= 0.01, "{depth} bit midpoint: {}", row[300]);
+        assert!(row[149] <= TOL && row[451] >= 1.0 - TOL, "{depth} bit: the ends moved");
     }
 }

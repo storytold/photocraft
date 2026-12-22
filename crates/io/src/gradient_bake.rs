@@ -764,6 +764,8 @@ pub fn bake_deep_mask_luminance(stops: &[(f32, [f32; 3])], method: Method, smoot
     /// Samples over the whole gradient, shared out by segment length: as many as [`bake`] takes,
     /// since every painted pixel searches them.
     const STEPS: f32 = 96.0;
+    /// A short segment keeps its curve too: on a long drag it still covers many pixels.
+    const MIN_STEPS: f32 = 8.0;
     let finite = |v: f32| if v.is_finite() { v.clamp(-4.0, 4.0) } else { 0.0 };
     let luminance = |c: [f32; 3]| (c[0] * LUMINANCE[0] + c[1] * LUMINANCE[1] + c[2] * LUMINANCE[2]).clamp(0.0, 1.0);
     let mut sorted: Vec<(f32, [f32; 3])> = stops.iter().map(|(t, c)| (unit(*t), c.map(finite))).collect();
@@ -775,7 +777,7 @@ pub fn bake_deep_mask_luminance(stops: &[(f32, [f32; 3])], method: Method, smoot
         let ([(t0, p0), (t1, p1)], [(_, first), _]) = (ends, colours) else { continue };
         // The stop itself, exactly: at coincident stops this is what makes the hard step.
         out.push((*t0, luminance(*first)));
-        let steps = ((t1 - t0) * STEPS).ceil() as usize;
+        let steps = if t1 > t0 { ((t1 - t0) * STEPS).ceil().max(MIN_STEPS) as usize } else { 0 };
         for k in 1..steps {
             let u = k as f32 / steps as f32;
             let t = t0 + (t1 - t0) * u;
