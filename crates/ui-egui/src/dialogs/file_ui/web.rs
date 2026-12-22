@@ -150,6 +150,9 @@ pub(super) fn options_of(p: &Value) -> SaveForWebOptions {
     if let Some(v) = num("quality") {
         o.quality = v.round().clamp(0.0, 100.0) as u8;
     }
+    if let Some(v) = num("blur") {
+        o.blur = v.clamp(0.0, 2.0);
+    }
     if let Some(v) = text("palette").and_then(|n| by_name(&PALETTES, n)) {
         o.color_table = v;
     }
@@ -204,6 +207,7 @@ pub(super) fn params_of(o: &SaveForWebOptions, has_slices: bool) -> Value {
     let mut p = json!({
         "format": name_of(&WEB_FORMATS, o.format),
         "quality": o.quality,
+        "blur": o.blur,
         "lossless": o.lossless,
         "palette": name_of(&PALETTES, o.color_table),
         "colors": o.colors,

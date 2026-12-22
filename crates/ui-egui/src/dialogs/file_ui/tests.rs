@@ -319,6 +319,20 @@ fn the_save_for_web_dialog_seeds_from_the_remembered_preferences() {
     assert_eq!((o.format, o.colors), (WebFormat::Png8, 64));
 }
 
+/// #26487: the remembered JPEG Blur seeds the dialog, and the dialog sends it back to the export.
+#[test]
+fn the_save_for_web_dialog_remembers_the_jpeg_blur() {
+    let mut app = app();
+    app.session.prefs.edit(|p| {
+        p.dialogs.insert(WEB_COMMAND.into(), json!({"format": "jpeg", "blur": 1.25}));
+    });
+    let id = open_web(&mut app).expect("an open document");
+    let o = web_dialog(&mut app, id).current().clone();
+    assert!(o.blur > 1.2 && o.blur < 1.3, "the dialog shows the remembered Blur, got {}", o.blur);
+    let sent = web_params(&o, false).unwrap()["blur"].as_f64().unwrap_or_default();
+    assert!(sent > 1.2 && sent < 1.3, "the export gets the dialog's Blur, got {sent}");
+}
+
 /// #5305: Save for Web with the suggested name runs (and so is recorded) with only the
 /// folder, so an action saves each document under its own name; another name is kept.
 #[test]
