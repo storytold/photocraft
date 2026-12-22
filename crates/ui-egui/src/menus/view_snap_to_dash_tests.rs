@@ -109,6 +109,25 @@ fn menu_list_reports_the_targets_as_checked_in_both_modes() {
     }
 }
 
+/// The bar handed to the macOS menu bar carries the dash too: Snap off, on, and off again (#23447).
+#[test]
+fn the_macos_menu_layout_dashes_a_checked_target_while_snap_is_off() {
+    let mut app = app();
+    assert_eq!(menu(&mut app, "view.snapTo.all", json!({})), true);
+    assert_eq!(menu(&mut app, "view.snapTo.layers", json!({"on": false})), false);
+    for on in [false, true, false] {
+        set_snap(&mut app, on);
+        let ctx = app.ctx().clone();
+        let bar = crate::menus::native_menu::laid_out(&mut app, &ctx).bar;
+        let kind = |id: &str| bar.items().into_iter().find(|item| item.command.id == id).unwrap_or_else(|| panic!("missing item {id}")).kind;
+        let checked = if on { ItemKind::Check(true) } else { ItemKind::Mixed };
+        for id in TARGETS {
+            let want = if id == "view.snapTo.layers" { ItemKind::Check(false) } else { checked };
+            assert_eq!(kind(id), want, "{id} with Snap {on}");
+        }
+    }
+}
+
 #[test]
 fn the_in_window_menu_reports_a_dashed_target_as_mixed() {
     let mut session = photocraft_engine::Session::new();
