@@ -118,6 +118,19 @@ fn completion_identity_applies_remaining_settings_after_tab_reordering() {
     assert!(app.view_docs.contains(&replacement));
 }
 
+/// The re-developed document takes over the raw's floating window (Float in Window, or Open Documents as Tabs off)
+/// instead of docking.
+#[test]
+fn completion_identity_keeps_a_floating_raw_in_its_window() {
+    let (mut app, raw, _) = identity_app();
+    let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(300.0, 200.0));
+    let floated = app.ui.document_windows.float(&crate::state::ViewKey::first(raw.document), rect).unwrap();
+    let (params, result, replacement) = completed_redevelop(&mut app, &raw);
+    finish_redevelop(&mut app, &params, &raw, &result, &Default::default()).unwrap();
+    let window = app.ui.document_windows.floating.iter().find(|(group, _)| group.documents.iter().any(|key| key.doc == replacement));
+    assert_eq!(window.map(|(group, _)| group.id), Some(floated));
+}
+
 #[test]
 fn completion_identity_rejects_a_closed_replacement_without_filtering_the_active_control() {
     let (mut app, raw, control) = identity_app();

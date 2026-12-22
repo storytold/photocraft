@@ -143,6 +143,22 @@ fn the_preview_takes_the_drop_slot_and_the_full_document_keeps_its_window() {
     assert_eq!(window(&app), floated, "the full document keeps the preview's window");
 }
 
+/// Automation tells a preview from the finished document: the inspect commands mark it.
+#[test]
+fn inspect_marks_a_preview_until_the_full_document_takes_over() {
+    let mut app = app_with_a_document();
+    start_open(&mut app, "s.dng", None, OpenSource::Bytes(Arc::new(dng(true))), None, None).unwrap();
+    until_previewed(&mut app);
+    let marks = |app: &mut PhotocraftApp| {
+        let one = app.session.execute("document.inspect", json!({"document": 1})).unwrap();
+        let all = app.session.execute("session.inspect", json!({})).unwrap();
+        [one.get("preview").cloned(), all["documents"][1].get("preview").cloned(), all["documents"][0].get("preview").cloned()]
+    };
+    assert_eq!(marks(&mut app), [Some(json!(true)), Some(json!(true)), None]);
+    until_opened(&mut app);
+    assert_eq!(marks(&mut app), [None, None, None]);
+}
+
 #[test]
 fn closing_the_preview_cancels_the_open_without_leaking_a_lock_or_a_tab() {
     let mut app = app_with_a_document();

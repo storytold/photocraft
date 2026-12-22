@@ -1920,6 +1920,12 @@ impl Session {
         self.jobs().into_iter().chain(self.jobs.recent.iter().cloned()).collect()
     }
 
+    /// Whether document `doc` is a preview a running job shows while it makes the real document
+    /// ([`Self::set_job_lock`]): not the finished result.
+    pub fn is_preview(&self, doc: DocId) -> bool {
+        self.jobs.running.iter().any(|r| r.locks == Some(doc))
+    }
+
     /// The running job that locks document `doc`, if any.
     pub fn job_on(&self, doc: DocId) -> Option<JobInfo> {
         self.jobs.running.iter().find(|r| r.doc == Some(doc) || r.locks == Some(doc)).map(Running::info)

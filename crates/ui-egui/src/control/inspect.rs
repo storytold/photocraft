@@ -253,7 +253,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         "gpuFallbackNotice": app.ui.gpu_fallback_notice,
         "frame": app.frame,
         "session": photocraft_engine::inspect::session(&app.session),
-        "document": app.session.active().map(photocraft_engine::inspect::document),
+        "document": app.session.active().map(|d| photocraft_engine::inspect::session_document(&app.session, d)),
         "perf": {
             "fps": app.fps,
             "timings": app.perf,

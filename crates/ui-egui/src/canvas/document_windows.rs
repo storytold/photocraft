@@ -570,8 +570,8 @@ pub(crate) fn sync_documents(app: &mut PhotocraftApp, ids: &[DocId]) {
 }
 
 /// Hands every view of document `old` to `new`, a document taking its place (a raw open's preview and what follows
-/// it): its tabs, its floating windows where they are, and its other views. Call it before [`sync_documents`] sees
-/// `old` gone, which would close its windows and dock `new`.
+/// it, a Camera Raw re-develop): its tabs, its floating windows where they are, and its other views. Call it before
+/// [`sync_documents`] sees `old` gone, which would close its windows and dock `new`.
 pub(crate) fn retarget(app: &mut PhotocraftApp, old: DocId, new: DocId) {
     app.ui.extra_views.retarget(old, new);
     let windows = &mut app.ui.document_windows;

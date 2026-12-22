@@ -10,7 +10,7 @@ use crate::{DocState, Session};
 pub fn session(s: &Session) -> Value {
     json!({
         "active": s.active_index(),
-        "documents": s.documents().iter().enumerate().map(|(i, d)| json!({
+        "documents": s.documents().iter().enumerate().map(|(i, d)| mark_preview(s, d, json!({
             "index": i,
             "name": d.doc.name,
             "path": d.path,
@@ -18,7 +18,7 @@ pub fn session(s: &Session) -> Value {
             "height": d.doc.size.height,
             "dirty": d.is_dirty(),
             "revision": d.revision,
-        })).collect::<Vec<_>>(),
+        }))).collect::<Vec<_>>(),
         "foreground": s.tools.foreground,
         "background": s.tools.background,
         // History panel › History Options… (`history.options`).
@@ -28,6 +28,19 @@ pub fn session(s: &Session) -> Value {
 
 pub fn document(d: &DocState) -> Value {
     document_with(d, false)
+}
+
+/// [`document`] as session `s` holds it: a preview standing in for the document a job is still
+/// making ([`Session::is_preview`]) says `"preview": true`.
+pub fn session_document(s: &Session, d: &DocState) -> Value {
+    mark_preview(s, d, document(d))
+}
+
+fn mark_preview(s: &Session, d: &DocState, mut v: Value) -> Value {
+    if s.is_preview(d.doc.id) {
+        v["preview"] = json!(true);
+    }
+    v
 }
 
 /// [`document`] plus every text run and paragraph run, anti-aliasing and the full serialized

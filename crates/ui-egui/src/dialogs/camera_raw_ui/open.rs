@@ -349,8 +349,8 @@ pub(super) fn replace_raw_document(
     Ok(json!({"document": index, "docId": replacement.0, "previous": doc_id.0, "warnings": r.warnings, "wb": wb}))
 }
 
-/// After the re-develop: keep the old document's view (zoom, scroll) on the new one, report
-/// the import's notes, then apply the remaining settings.
+/// After the re-develop: keep the old document's view (zoom, scroll) and windows on the new
+/// one, report the import's notes, then apply the remaining settings.
 pub(super) fn finish_redevelop(
     app: &mut PhotocraftApp,
     params: &CameraRaw,
@@ -365,6 +365,7 @@ pub(super) fn finish_redevelop(
     for id in app.view_docs.iter_mut().filter(|id| **id == raw.document) {
         *id = replacement;
     }
+    crate::canvas::document_windows::retarget(app, raw.document, replacement);
     let warnings: Vec<String> =
         v.get("warnings").and_then(Value::as_array).map(|a| a.iter().filter_map(|w| w.as_str().map(str::to_string)).collect()).unwrap_or_default();
     crate::notices::io_warnings(app, &format!("Opened {}", raw.name), &without_develop_note(&warnings));

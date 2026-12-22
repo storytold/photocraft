@@ -28,7 +28,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                     None => s.active().ok_or(EngineError::NoDocument)?,
                 };
-                Ok(inspect::document(d))
+                Ok(inspect::session_document(s, d))
             },
             journal: false,
         },
