@@ -477,6 +477,15 @@ fn placed_warp(w: &Warp, place: &Homography, inv: &Homography, sb: [f64; 4]) -> 
         let p = at(u, v);
         hom_apply(inv, eval_extended(&m, (p[0] - b[0]) / bw, (p[1] - b[1]) / bh))
     };
+    // A narrow patch of the warp can fall between the points of an even grid, so the error is
+    // also measured at points inside each of the warp's own patches.
+    let inner = |k: &[f64]| k.windows(2).flat_map(|c| [0.25, 0.5, 0.75].map(|q| c[0] + q * (c[1] - c[0]))).collect::<Vec<f64>>();
+    let (across, down) = (inner(&m.us), inner(&m.vs));
+    let own: Vec<(f64, f64)> = down
+        .iter()
+        .flat_map(|&t| across.iter().map(move |&s| hom_apply(inv, [b[0] + s * bw, b[1] + t * bh])))
+        .map(|p| ((p[0] - sb[0]) / (sb[2] - sb[0]), (p[1] - sb[1]) / (sb[3] - sb[1])))
+        .collect();
     // The distance, in document pixels, between where the fitted `mesh` and the document warp put
     // the points that land inside the warp box (the contents): the worst of it, and the worst in
     // each patch column and patch row.
@@ -484,22 +493,20 @@ fn placed_warp(w: &Warp, place: &Homography, inv: &Homography, sb: [f64; 4]) -> 
         let k = (4 * (mesh.us.len().max(mesh.vs.len()) - 1) + 1).clamp(65, 257);
         let cell = |knots: &[f64], x: f64| knots[1..knots.len() - 1].partition_point(|&q| q < x);
         let (mut worst, mut cols, mut rows) = (0.0f64, vec![0.0f64; mesh.us.len() - 1], vec![0.0f64; mesh.vs.len() - 1]);
-        for j in 0..k {
-            for i in 0..k {
-                let (u, v) = (i as f64 / (k - 1) as f64, j as f64 / (k - 1) as f64);
-                let p = at(u, v);
-                let (s, t) = ((p[0] - b[0]) / bw, (p[1] - b[1]) / bh);
-                if !(0.0..=1.0).contains(&s) || !(0.0..=1.0).contains(&t) {
-                    continue;
-                }
-                let (want, got) = (eval_extended(&m, s, t), hom_apply(place, mesh.eval(u, v)));
-                let d = (want[0] - got[0]).hypot(want[1] - got[1]);
-                let d = if d.is_nan() { f64::INFINITY } else { d };
-                worst = worst.max(d);
-                let (ci, ri) = (cell(&mesh.us, u), cell(&mesh.vs, v));
-                cols[ci] = cols[ci].max(d);
-                rows[ri] = rows[ri].max(d);
+        let grid = (0..k).flat_map(|j| (0..k).map(move |i| (i as f64 / (k - 1) as f64, j as f64 / (k - 1) as f64)));
+        for (u, v) in grid.chain(own.iter().copied()) {
+            let p = at(u, v);
+            let (s, t) = ((p[0] - b[0]) / bw, (p[1] - b[1]) / bh);
+            if !(0.0..=1.0).contains(&s) || !(0.0..=1.0).contains(&t) {
+                continue;
             }
+            let (want, got) = (eval_extended(&m, s, t), hom_apply(place, mesh.eval(u, v)));
+            let d = (want[0] - got[0]).hypot(want[1] - got[1]);
+            let d = if d.is_nan() { f64::INFINITY } else { d };
+            worst = worst.max(d);
+            let (ci, ri) = (cell(&mesh.us, u), cell(&mesh.vs, v));
+            cols[ci] = cols[ci].max(d);
+            rows[ri] = rows[ri].max(d);
         }
         (worst, cols, rows)
     };

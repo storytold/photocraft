@@ -194,6 +194,31 @@ fn smart_object_cylinder_is_stored_in_source_space() {
     assert!(matches!(n, Some((x, y)) if x == y && x >= 13), "{n:?}");
 }
 
+/// A patch of the warp narrower than the spacing of the fit's even grid (two splits close together)
+/// is still followed under a rotated placement.
+#[test]
+fn placed_warp_follows_a_narrow_patch_of_the_warp() {
+    let (sin, cos) = 30.0f64.to_radians().sin_cos();
+    let place = Homography([cos, -sin, 500.0 - 500.0 * (cos - sin), sin, cos, 500.0 - 500.0 * (sin + cos), 0.0, 0.0, 1.0]);
+    let inv = place.inverse().unwrap();
+    let b = [0.0, 0.0, 1000.0, 1000.0];
+    let sc = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]].map(|p| hom_apply(&inv, p));
+    let sb = sc.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+    let knots = vec![0.0, 0.45, 0.47, 1.0];
+    let mut mesh = BezierMesh::fit(&|u, v| [1000.0 * u, 1000.0 * v], knots.clone(), knots);
+    // A control point inside the narrow middle patch.
+    let inside = 4 * mesh.nx() + 4;
+    mesh.points[inside][0] += 16.0;
+    let w = Warp::custom(mesh, b);
+    let stored = placed_warp(&w, &place, &inv, sb).unwrap();
+    let src = hom_apply(&inv, [460.0, 460.0]);
+    let at = stored.map(src[0], src[1]);
+    let got = hom_apply(&place, [at.0, at.1]);
+    let want = w.map(460.0, 460.0);
+    let off = (want.0 - got[0]).hypot(want.1 - got[1]);
+    assert!(off < 0.5, "off by {off} px");
+}
+
 /// The fit that keeps a rotated smart object's placement follows the document warp inside the
 /// contents also on a layer of real size, where the warp's seams cross the fit's patches at an
 /// angle (a cylinder's fold, the knots of a custom mesh): it takes more patches then, and puts
