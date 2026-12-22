@@ -390,7 +390,8 @@ class WebHostingCacheRules(unittest.TestCase):
                 return m.group(1).split(" always")[0].strip() if m else None
             return None
 
-        self.assertEqual(cache_control_for("/snippets/eframe-0123456789abcdef/inline0.js"), "no-cache")
+        for path in self.SNIPPET_PATHS:
+            self.assertEqual(cache_control_for(path), "no-cache", path)
         self.assertEqual(cache_control_for("/photocraft-web-0123456789abcdef.js"), "public, max-age=31536000, immutable")
         self.assertEqual(cache_control_for("/photocraft-web-0123456789abcdef_bg.wasm"), "public, max-age=31536000, immutable")
 
