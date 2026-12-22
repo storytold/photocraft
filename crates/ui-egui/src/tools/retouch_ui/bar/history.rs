@@ -20,6 +20,10 @@ use crate::tools::option_cells::{hint, number};
 #[path = "../../art_history_angle_invalid_entry_tests.rs"]
 mod art_history_angle_invalid_entry_tests;
 
+#[cfg(test)]
+#[path = "../art_history_angle_live_range_tests.rs"]
+mod art_history_angle_live_range_tests;
+
 /// What the History Brush paints from.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SourceCaption {
@@ -153,7 +157,12 @@ fn art_history_angle_pressure(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Opt
 /// In RGB/8, valid numbers apply as whole degrees while typing. A rejected commit keeps the last live angle.
 fn art_history_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, angle: &mut f32) -> (Option<String>, Option<RangeAlert>) {
     let range = -180.0..=180.0;
-    let mut value = Some(f64::from(*angle));
+    // What the field shows while a number typed past the range is held back from the brush at this angle (#27173): a
+    // field given another value than it showed last drops the typed text. It ends with the field's place on the bar.
+    let held_id = egui::Id::unique("art history angle held back");
+    let held = ui.data(|data| data.get_temp::<(f32, f64, egui::Id)>(held_id));
+    let held = held.filter(|(kept, _, field)| kept == angle && ui.ctx().read_response(*field).is_some());
+    let mut value = Some(held.map_or(f64::from(*angle), |(_, shown, _)| shown));
     let shown = Field::new(tl!("Angle"))
         // An inside label draws a glyph only: `SideLabel::icon` decorates a text leaf that `FieldLayout::Inside` never
         // shows, so the icon would get no slot to scrub from (#18226).
@@ -178,6 +187,15 @@ fn art_history_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, angle: &mut f32
     let edit = shown.edit;
     // Coalesce live updates and Escape with the original edit gesture.
     let key = edit.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e));
+    // A keystroke that leaves a number past the range keeps the last angle in range until the commit clamps it (#27173).
+    let held_back = shown.live_out_of_range.as_ref().is_some_and(|alert| !range.contains(&alert.typed));
+    let waits = held.is_some() && edit.events.is_empty();
+    ui.data_mut(|data| match value {
+        Some(value) if held_back || waits => {
+            data.insert_temp(held_id, (*angle, value, edit.response.id));
+        }
+        _ => data.remove::<(f32, f64, egui::Id)>(held_id),
+    });
     // The field restores its focus-start value on rejection. Keep the angle already applied to the brush.
     if edit.rejected {
         if value != Some(f64::from(*angle)) {
@@ -187,7 +205,7 @@ fn art_history_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, angle: &mut f32
         super::tone::show_invalid_angle_alert(ui, app);
         return (key, None);
     }
-    if let Some(value) = value {
+    if let Some(value) = value.filter(|_| !held_back && !waits) {
         *angle = value as f32;
     }
     if edit.escaped {
