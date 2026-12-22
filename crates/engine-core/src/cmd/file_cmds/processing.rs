@@ -3,7 +3,7 @@ use std::cell::Cell;
 use super::batch_run::{
     BatchInput, TreeNaming, batch_action, batch_inputs_tree, batch_keeps_step, batch_save_point, charge_script_step, process_document_copies, process_tree,
 };
-use super::open::import_opened;
+use super::open::{import_opened_with, opened_options, raw_open_resolution};
 use super::paths::{file_name, list_images, read_file, untitled_name};
 use super::save::SaveOpts;
 use super::{
@@ -11,6 +11,7 @@ use super::{
     str_param,
 };
 use crate::actions_cmds::ActionsExt;
+use crate::jobs::JobCtx;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "image_processor_action_tests.rs"]
@@ -549,23 +550,53 @@ pub(super) fn load_files_into_stack(s: &mut Session, p: &Value) -> Result<Value>
     if paths.is_empty() {
         return Err(EngineError::BadParams { cmd: cmd.into(), msg: "no files to load".into() });
     }
-    let mut docs = Vec::new();
-    for path in &paths {
+    let smart = p.get("createSmartObject").and_then(Value::as_bool).unwrap_or(false);
+    // "Attempt to Automatically Align Source Images": Auto-Align Layers on the loaded layers, before
+    // they go into the smart object.
+    let align = p.get("align").and_then(Value::as_bool).unwrap_or(false) && paths.len() > 1;
+    let opts = opened_options(s);
+    let raw_ppi = raw_open_resolution(s);
+    // Reading and decoding many photographs takes long: the desktop runs it on a worker, with
+    // progress and Cancel, so the window keeps drawing (#27611). No open document is involved.
+    crate::jobs::run(
+        s,
+        "Load Files into Stack",
+        false,
+        move |ctx| build_stack(ctx, cmd, &paths, &opts, raw_ppi, smart && !align),
+        move |s, stack| add_stack(s, stack, align, smart),
+    )
+}
+
+/// What Load Files into Stack's worker hands to its apply step.
+struct LoadedStack {
+    /// The new document, unnamed: its "Untitled-N" is chosen when it is added.
+    doc: Document,
+    /// The first file's layer, the top one.
+    first: Option<LayerId>,
+    /// The number of files loaded.
+    n: usize,
+}
+
+/// Reads and decodes `paths` and stacks them as layers, inside one smart object with `smart`.
+fn build_stack(ctx: &JobCtx, cmd: &str, paths: &[String], opts: &photocraft_io::ImportOptions, raw_ppi: f64, smart: bool) -> Result<LoadedStack> {
+    let n = paths.len();
+    let mut docs = Vec::with_capacity(n);
+    for (i, path) in paths.iter().enumerate() {
+        ctx.check()?;
+        ctx.progress(0.8 * i as f32 / n as f32, "Decoding");
         let bytes = read_file(path)?;
-        docs.push((file_name(path), import_opened(s, &file_name(path), &bytes)?));
+        docs.push((file_name(path), import_opened_with(opts, raw_ppi, &file_name(path), &bytes)?));
     }
     // The last file is the bottom layer and gives the stack its mode, depth, resolution and
     // profile, as the reference's Load Layers does (#13995).
     let Some((_, base)) = docs.last() else { return Err(EngineError::BadParams { cmd: cmd.into(), msg: "no files to load".into() }) };
     let w = docs.iter().map(|(_, d)| d.size.width).max().unwrap_or(1);
     let h = docs.iter().map(|(_, d)| d.size.height).max().unwrap_or(1);
-    // A new unsaved "Untitled-N" document, like Photoshop's Load Layers, not one named after a file.
-    let doc_name = untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n));
     // A 16-bit file raises an 8-bit stack to 16 bits/channel, as the reference does (#13997); a
     // 32-bit file doesn't, and a 16- or 32-bit base keeps its depth.
     let raise = base.depth == photocraft_color::SampleType::U8 && docs.iter().any(|(_, d)| d.depth == photocraft_color::SampleType::U16);
     let depth = if raise { photocraft_color::SampleType::U16 } else { base.depth };
-    let mut stack = Document::new(doc_name, photocraft_doc::Size::new(w, h), base.mode, depth);
+    let mut stack = Document::new("", photocraft_doc::Size::new(w, h), base.mode, depth);
     stack.resolution_dpi = base.resolution_dpi;
     stack.icc_profile = base.icc_profile.clone();
     // Keep the bottom source's photographic metadata with its other document settings (#26330).
@@ -575,21 +606,18 @@ pub(super) fn load_files_into_stack(s: &mut Session, p: &Value) -> Result<Value>
     stack.metadata.xmp = base.metadata.xmp.clone();
     stack.metadata.text = base.metadata.text.clone();
     let fmt = stack.pixel_format();
-    // The first file on top, the last at the bottom (layers are stored bottom first).
+    // The first file on top, the last at the bottom (layers are stored bottom first). Each decoded
+    // file is freed once its layer is made, so the pixels of all files are never held twice.
     let mut first = None;
-    for (i, (name, d)) in docs.iter().enumerate().rev() {
-        let layer = Layer::new(name.clone(), LayerContent::Raster(flattened_checked(d, fmt, cmd)?));
-        if i == 0 {
-            first = Some(layer.id);
-        }
+    while let Some((name, d)) = docs.pop() {
+        ctx.check()?;
+        ctx.progress(0.8 + 0.15 * (n - docs.len()) as f32 / n as f32, "Flattening");
+        let layer = Layer::new(name, LayerContent::Raster(flattened_checked(&d, fmt, cmd)?));
+        first = Some(layer.id);
         stack.layers.push(layer);
     }
-    let n = stack.layers.len();
-    let smart = p.get("createSmartObject").and_then(Value::as_bool).unwrap_or(false);
-    // "Attempt to Automatically Align Source Images": Auto-Align Layers on the loaded layers, before
-    // they go into the smart object.
-    let align = p.get("align").and_then(Value::as_bool).unwrap_or(false) && n > 1;
-    if smart && !align {
+    ctx.progress(0.95, "Preparing layers");
+    if smart {
         // "Create Smart Object after Loading Layers": the layers go inside one smart object, ready
         // for Layer › Smart Objects › Stack Mode. Like Photoshop, they sit at the top level of the
         // contents, with no wrapper group.
@@ -597,7 +625,17 @@ pub(super) fn load_files_into_stack(s: &mut Session, p: &Value) -> Result<Value>
         let smart = crate::smart_cmds::layers_to_smart(&stack, &top_layer_name(&layers), layers)?;
         stack.layers = vec![smart].into();
     }
-    let i = s.add_document(stack, None);
+    // The first draw asks every layer for its bounds: scan them here, not on the UI thread.
+    crate::jobs::warm_layer_bounds(&stack, || ctx.check())?;
+    Ok(LoadedStack { doc: stack, first, n })
+}
+
+/// Adds the loaded stack to the session and, with `align`, aligns its layers.
+fn add_stack(s: &mut Session, stack: LoadedStack, align: bool, smart: bool) -> Result<Value> {
+    let LoadedStack { mut doc, first, n } = stack;
+    // A new unsaved "Untitled-N" document, like Photoshop's Load Layers, not one named after a file.
+    doc.name = untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n));
+    let i = s.add_document(doc, None);
     if align {
         s.execute("select.allLayers", json!({}))?;
         // Two files: the bottom layer, now the last file, is the reference (measured, #13995). Three or more
