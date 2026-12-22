@@ -139,6 +139,27 @@ fn child_maps_built_for_a_groups_effects_count_against_the_limit() {
     }
 }
 
+/// A distant shadow's displaced map, wide with blur, counts too: the layer's other maps are tiny.
+#[test]
+fn displaced_shadow_maps_count_against_the_limit() {
+    for (limit, fits) in [(64 << 20, true), (1 << 20, false)] {
+        let mut doc = document(2000);
+        let mut layer = Layer::raster("dab", doc.pixel_format());
+        layer.surface_mut().unwrap().fill_rect(Rect::new(1000, 0, 1400, 400), &OPAQUE);
+        let Effect::DropShadow(mut far) = shadow(1000.0) else { unreachable!() };
+        far.size = 200.0;
+        layer.effects.items = vec![Effect::DropShadow(far)];
+        let effects = [PreparedEffects::new(layer.id, layer.effects.clone())];
+        doc.layers.push(layer);
+        // Whichever side the shadow falls on, one of the two areas is in it.
+        let drawn: Vec<_> = [Rect::new(100, 100, 102, 102), Rect::new(1998, 100, 2000, 102)]
+            .into_iter()
+            .map(|area| pixels(&doc, area, &PreparedStyles { effects: &effects, max_effect_bytes: Some(limit), ..Default::default() }).is_ok())
+            .collect();
+        assert_eq!(drawn.iter().all(|&ok| ok), fits, "{limit}");
+    }
+}
+
 /// Only one silhouette is read at a time, so independent layers need room for their maps and one
 /// source, not for a source per core.
 #[test]
