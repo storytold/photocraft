@@ -2568,9 +2568,9 @@ pub fn specs() -> Vec<CommandSpec> {
 
 /// Indexed Color and Bitmap paint with a 50 % opacity threshold: at or above, full paint with a hard
 /// tip (flow and softness ignored); below, nothing. Dissolve keeps scattering by opacity and hardness (#17602).
-/// A round tip is aliased, so its disc is as wide as its size wherever it lands (#19259). For every tip,
-/// partial coverage (an edge, pen pressure, a texture) is all or nothing too, so no pixel snaps to an
-/// in-between table colour.
+/// A round tip is aliased, so its disc is as wide as its size wherever it lands, and coverage that pen
+/// pressure or a texture lowers is all or nothing too, so no pixel snaps to an in-between table colour (#19259).
+/// Squashed and sampled tips were not measured and keep their coverage: a thin one could lose every pixel.
 /// For the targets [`threshold_mode`] names; returns whether the threshold applies.
 fn threshold_indexed_bitmap(brush: &mut BrushSettings) -> bool {
     if brush.mode == photocraft_color::BlendMode::Dissolve || brush.erase {
@@ -2584,23 +2584,22 @@ fn threshold_indexed_bitmap(brush: &mut BrushSettings) -> bool {
         brush.flow = 1.0;
     }
     brush.hardness = 1.0;
-    brush.aliased |= paints_round_discs(brush);
-    brush.threshold_opacity = true;
-    // The smallest size under pen pressure was measured for the Pencil only.
-    brush.pencil_pressure_floor_disabled = true;
+    if paints_round_discs(brush) {
+        brush.aliased = true;
+        brush.threshold_opacity = true;
+        // The smallest size under pen pressure was measured for the Pencil only.
+        brush.pencil_pressure_floor_disabled = true;
+    }
     true
 }
 
-/// Whether every dab of `brush` is a round disc. The aliased shapes of squashed tips were measured
-/// for the Pencil only: there a 2 or 3 px tip loses its Roundness and a thin one can miss every pixel.
+/// Whether every dab of `brush` is a round disc: a computed tip that no setting squashes. A Minimum
+/// Roundness of 100 % holds the Roundness control and jitter at a full circle.
 fn paints_round_discs(brush: &BrushSettings) -> bool {
     use photocraft_paint::brush::Control;
     let sd = &brush.shape_dynamics;
     let squashed = sd.enabled
-        && (sd.roundness.control != Control::Off
-            || sd.roundness.jitter != 0.0
-            || sd.brush_projection
-            || (sd.size.control == Control::PenTilt && sd.tilt_scale > 0.0));
+        && ((sd.roundness.is_active() && sd.roundness.minimum < 1.0) || sd.brush_projection || (sd.size.control == Control::PenTilt && sd.tilt_scale > 0.0));
     matches!(&*brush.tip, TipShape::Round) && brush.roundness >= 1.0 && !squashed
 }
 

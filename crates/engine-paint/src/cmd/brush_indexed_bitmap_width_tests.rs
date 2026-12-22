@@ -86,24 +86,45 @@ fn pen_pressure_opacity_paints_fully_or_not_at_all() {
     }
 }
 
-/// A squashed tip keeps its Roundness: a small one is flatter than it is wide, and a thin one of
-/// even size still paints.
+/// Roundness dynamics held at a full circle by their minimum still paint the full-width disc.
 #[test]
-fn squashed_tips_keep_their_roundness() {
-    for mode in ["indexed", "bitmap"] {
-        for (size, roundness) in [(3, 0.4), (10, 0.1)] {
-            let mut s = session(mode);
-            s.execute(
-                "paint.stroke",
-                json!({"points": [[50.5, 40.5]], "size": size, "color": "#000000", "opacity": 1.0,
-                    "brush": {"hardness": 1.0, "roundness": roundness, "angle": 0.0}, "seed": 19259}),
-            )
-            .unwrap();
-            let case = format!("{mode}, size {size}, roundness {roundness}");
-            let wide = painted_width(&s, 40, &case);
-            let surf = surface(&s);
-            let tall = (0..80).filter(|&y| surf.rgba(50, y) == BLACK).count();
-            assert!(tall > 0 && tall < wide, "{case}: {wide} wide, {tall} tall");
-        }
+fn roundness_dynamics_with_a_full_minimum_keep_the_disc() {
+    for roundness in [json!({"jitter": 1.0, "minimum": 1.0}), json!({"control": "penPressure", "minimum": 1.0})] {
+        let mut s = session("indexed");
+        s.execute(
+            "paint.stroke",
+            json!({"points": [[50, 40, 0.3]], "size": 21, "color": "#000000", "opacity": 1.0, "seed": 19259,
+                "brush": {"hardness": 1.0, "pressureSize": false, "shapeDynamics": {"enabled": true, "roundness": roundness}}}),
+        )
+        .unwrap();
+        let case = format!("roundness {roundness}");
+        assert_eq!(painted_width(&s, 40, &case), 21, "{case}");
+    }
+}
+
+/// A squashed tip keeps its Roundness and always paints: a small one is flatter than it is wide, and
+/// a thin one shows on a pixel row and on the boundary of two.
+#[test]
+fn squashed_tips_keep_their_roundness_and_their_paint() {
+    let painted = |size: i32, roundness: f32, at: [f64; 2]| {
+        let mut s = session("indexed");
+        s.execute(
+            "paint.stroke",
+            json!({"points": [at], "size": size, "color": "#000000", "opacity": 1.0,
+                "brush": {"hardness": 1.0, "roundness": roundness, "angle": 0.0}, "seed": 19259}),
+        )
+        .unwrap();
+        let surf = surface(&s);
+        let wide = (0..100).filter(|&x| surf.rgba(x, 40) != WHITE).count();
+        let tall = (0..80).filter(|&y| surf.rgba(50, y) != WHITE).count();
+        (wide, tall)
+    };
+    for (size, roundness) in [(3, 0.4), (10, 0.1)] {
+        let (wide, tall) = painted(size, roundness, [50.5, 40.5]);
+        assert!(tall > 0 && tall < wide, "size {size}, roundness {roundness}: {wide} wide, {tall} tall");
+    }
+    for (size, roundness) in [(2, 0.1), (2, 0.4), (3, 0.1)] {
+        let (wide, _) = painted(size, roundness, [50.0, 40.0]);
+        assert!(wide > 0, "size {size}, roundness {roundness} paints on a pixel boundary");
     }
 }
