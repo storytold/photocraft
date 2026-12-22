@@ -92,7 +92,7 @@ mod opacity_alert_tests;
 mod outer_glow_last_values_tests;
 #[cfg(test)]
 mod panel_live_tests;
-mod pattern_field;
+pub(crate) mod pattern_field;
 #[cfg(test)]
 mod pattern_overlay_drag_tests;
 #[cfg(test)]
@@ -1020,7 +1020,7 @@ fn blend_keys() -> HashMap<String, String> {
 
 /// The patterns the Pattern field offers (the document's, then the library's, deduplicated by id), as the session
 /// holds them: a reference, so the same pattern names both its row and its swatch.
-fn picker_patterns(app: &PhotocraftApp) -> Vec<&photocraft_doc::Pattern> {
+pub(crate) fn picker_patterns(app: &PhotocraftApp) -> Vec<&photocraft_doc::Pattern> {
     let mut seen = HashSet::new();
     let doc_pats = app.session.active().map(|d| d.doc.patterns.as_slice()).unwrap_or_default();
     doc_pats.iter().chain(app.session.patterns.items.iter()).filter(|p| seen.insert(&p.id)).collect()
@@ -1095,7 +1095,7 @@ pub(crate) fn pattern_presets(app: &PhotocraftApp, ctx: &egui::Context) -> Patte
 /// does not refuse that) keep their chevrons apart, and a pattern id - which a file may carry verbatim - would have to
 /// be spelled like `folder/0/Name` to be mistaken for one. A pattern listed in two folders is a row once, under the
 /// first of them, so no pattern id is ever a row twice.
-fn pattern_rows(inputs: &PatternPresets, _: &Env) -> Vec<PresetRow<String>> {
+pub(crate) fn pattern_rows(inputs: &PatternPresets, _: &Env) -> Vec<PresetRow<String>> {
     let mut rows = Vec::new();
     let mut placed = HashSet::new();
     for (at, folder) in inputs.folders.iter().enumerate() {
