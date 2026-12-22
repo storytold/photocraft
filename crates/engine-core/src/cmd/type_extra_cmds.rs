@@ -411,15 +411,18 @@ fn contours(els: &[PathEl]) -> Vec<Vec<Knot>> {
     out
 }
 
-/// The type layer's glyph outlines as a document-space path. Within each glyph, contours wound
+/// The type layer's glyph outlines, then its underlines and strikethroughs, as a document-space path. Within each glyph, contours wound
 /// like its largest contour combine and the others (counters such as the hole in "o") subtract,
 /// which reproduces the nonzero fill under Photoshop's per-subpath path operations.
 pub fn text_path(doc: &Document, t: &TextLayer) -> Path {
     let l = layout(doc, t);
     let warp = photocraft_text::render::layout_deform(&l, t);
     let mut subpaths = Vec::new();
-    for glyph in photocraft_text::render::outlines(&l, &t.transform, warp.as_ref()) {
-        let cs = contours(&glyph);
+    let glyphs = photocraft_text::render::outlines(&l, &t.transform, warp.as_ref());
+    // The lines come last, so no glyph's counter cuts a hole into them.
+    let lines = photocraft_text::render::decoration_outlines(&l, &t.transform, warp.as_ref());
+    for outline in glyphs.into_iter().chain(lines) {
+        let cs = contours(&outline);
         let Some(outer) = cs.iter().map(|k| signed_area(k)).max_by(|a, b| a.abs().total_cmp(&b.abs())) else { continue };
         let (fills, holes): (Vec<_>, Vec<_>) = cs.into_iter().partition(|k| signed_area(k).signum() == outer.signum());
         subpaths.extend(fills.into_iter().map(|knots| Subpath { closed: true, knots, op: PathOp::Combine }));
@@ -1892,6 +1895,10 @@ mod tests;
 #[cfg(test)]
 #[path = "type_extra_cmds/saved_path_tests.rs"]
 mod saved_path_tests;
+
+#[cfg(test)]
+#[path = "type_convert_decoration_tests.rs"]
+mod type_convert_decoration_tests;
 
 #[cfg(test)]
 #[path = "type_reset_character_tests.rs"]
