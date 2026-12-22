@@ -8,7 +8,7 @@ use craft::behavior::PixelSize;
 use craft::ui::dialog::{DialogId, DialogResult, StackDialog};
 use craft::ui::patterns::form_dialogs::{
     Animation, ColorTable, ColorTableEdit, Dither, HostedSaveForWeb, Resample, SaveForWebOptions, SaveForWebResult, TableMarks, WantedVariant, WebFormat,
-    WebMetadata, WebPreset, WebSlice, WebSlices, WebVariant,
+    WebMetadata, WebPixels, WebPreset, WebSlice, WebSlices, WebVariant,
 };
 use craft::ui::runtime::env::Label;
 use egui::load::SizedTexture;
@@ -398,7 +398,13 @@ fn encode(ctx: &egui::Context, app: &PhotocraftApp, source: DocId, wanted: &Want
     let ratio = (fw * fh) / (f64::from(w) * f64::from(h)).max(1.0);
     let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &encoded.rgba);
     let picture = texture(ctx, egui::Id::unique(("web-texture", doc.id.0, index)), image, egui::vec2(fw as f32, fh as f32));
-    let mut variant = WebVariant::new(index, revision, picture, (encoded.bytes as f64 * ratio) as u64).proxy(ratio > 1.001);
+    // The readout under the pointer reads the proxy's pixels as the file decodes them, with each pixel's colour table
+    // entry for an indexed format.
+    let mut pixels = WebPixels::new(w, h, encoded.rgba);
+    if wanted.request.options.format.indexed() && !encoded.indices.is_empty() {
+        pixels = pixels.indices(encoded.indices);
+    }
+    let mut variant = WebVariant::new(index, revision, picture, (encoded.bytes as f64 * ratio) as u64).proxy(ratio > 1.001).pixels(pixels);
     if let Some(colors) = encoded.colors {
         variant = variant.colors(colors as u16);
     }
@@ -611,6 +617,10 @@ pub(super) fn download_for_web(app: &mut PhotocraftApp, mut p: Value) -> Result<
     web_cmds::save_for_web_with_writer(&mut app.session, &p, &mut |path, bytes| write(path, bytes).map_err(photocraft_engine::EngineError::Other))
         .map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+#[path = "web_pixel_readout_tests.rs"]
+mod web_pixel_readout_tests;
 
 #[cfg(test)]
 mod table_tests {
