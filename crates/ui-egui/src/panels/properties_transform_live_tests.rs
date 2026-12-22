@@ -149,6 +149,37 @@ fn the_edges_round_as_measured() {
     assert_eq!(values(&h), [310.0, 288.0, 45.0, 31.0]);
 }
 
+/// The box frames what the mask shows; the values stay those of the whole layer, as measured on a layer whose mask
+/// hides its right half.
+#[test]
+fn a_masked_layer_shows_the_bounds_of_all_its_pixels() {
+    let mut h = harness(|app| {
+        pixels(app, [100, 100, 200, 150]);
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 200, "height": 600})).unwrap();
+        app.run("layer.layerMask.revealSelection", json!({})).unwrap();
+        // The new mask is the target, on its own page; the layer's pixels bring back the Transform section.
+        app.ui.mask_target = false;
+    });
+    let before = [200.0, 150.0, 100.0, 100.0];
+    assert_eq!(values(&h), before);
+    open(&mut h);
+    let framed = h.state().ui.transform.as_ref().unwrap().rect_array();
+    assert!(framed[2] < 300.0, "the box frames the shown half: {framed:?}");
+    edit(&mut h, |b| b.quad = [[100.0, 100.0], [225.0, 100.0], [225.0, 300.0], [100.0, 300.0]].map(|[x, y]| Point::new(x, y)));
+    assert_eq!(values(&h), [250.0, 200.0, 100.0, 100.0]);
+    edit(&mut h, |b| {
+        b.pivot = Point::new(225.0, 200.0);
+        *b = b.turned_about_pivot(30f64.to_radians());
+    });
+    let turned = [316.0, 299.0, 67.0, 50.0];
+    assert_eq!(values(&h), turned);
+    invoke(&mut h, "edit.transform.warp", json!({}));
+    assert!(h.state().ui.transform.as_ref().unwrap().session.warp().is_some(), "Warp mode is on");
+    assert_eq!(values(&h), turned, "Warp mode keeps them");
+    cancel(&mut h);
+    assert_eq!(values(&h), before);
+}
+
 #[test]
 fn a_distorted_box_shows_its_bounds_and_warp_mode_keeps_them() {
     let mut h = harness(|app| pixels(app, [100, 350, 100, 100]));
