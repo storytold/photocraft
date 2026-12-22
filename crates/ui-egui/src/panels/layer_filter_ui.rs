@@ -143,7 +143,9 @@ pub fn set(app: &mut PhotocraftApp, filter: LayerFilter, off: bool) -> Result<()
 }
 
 /// The active document's layers the panel lists while its filter is on, which Select › All Layers takes (#27747);
-/// `None` while it lists every layer. Only layers that have a row count: what a frame holds has none.
+/// `None` while it lists every layer. Only layers that have a row count: what a frame holds has none, and neither has
+/// what a closed group holds under a filter that keeps groups as they are (Artboard, Group;
+/// [`LayerFilter::lists_closed_contents`]). A group a reveal opens for one pass only is not seen here.
 pub(crate) fn listed_layers(app: &PhotocraftApp) -> Option<HashSet<LayerId>> {
     let filter = listing(&app.ui);
     let st = app.session.active().filter(|_| filter.active())?;
@@ -151,7 +153,9 @@ pub(crate) fn listed_layers(app: &PhotocraftApp) -> Option<HashSet<LayerId>> {
     let mut listed = HashSet::new();
     let mut rows = tree.children(None);
     while let Some(id) = rows.pop() {
-        rows.extend(tree.children(Some(&id)));
+        if filter.lists_closed_contents() || tree.is_open(&id) {
+            rows.extend(tree.children(Some(&id)));
+        }
         if tree.listed(&id, filter) {
             listed.insert(id);
         }

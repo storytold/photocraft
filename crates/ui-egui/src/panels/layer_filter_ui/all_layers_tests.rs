@@ -140,3 +140,22 @@ fn a_frames_content_is_not_listed() {
     h.state_mut().run("select.allLayers", json!({})).unwrap();
     assert_eq!(selected(&h), ["SO"], "the smart object with a row, not the frame's");
 }
+
+/// The Group filter keeps each group open or closed as it is, so what a closed group holds has no row and All Layers
+/// leaves it out; open, the group's layers have rows.
+#[test]
+fn a_closed_groups_content_is_not_listed_under_the_group_filter() {
+    let mut h = fixture();
+    filter(&mut h, json!({"by": "group"}));
+    h.state_mut().run("layer.setExpanded", json!({"all": true, "expanded": false})).unwrap();
+    h.run_steps(4);
+    deselect(&mut h);
+    h.state_mut().run("select.allLayers", json!({})).unwrap();
+    assert_eq!(selected(&h), ["HidGroup", "LockGroup"], "the closed groups, not their layers");
+
+    h.state_mut().run("layer.setExpanded", json!({"all": true, "expanded": true})).unwrap();
+    h.run_steps(4);
+    deselect(&mut h);
+    h.state_mut().run("select.allLayers", json!({})).unwrap();
+    assert_eq!(selected(&h), ["HidGroup", "InHid", "InLock", "LockGroup"], "open, their layers have rows");
+}
