@@ -37,6 +37,7 @@ pub(super) struct Resources {
     /// (bytes): when they don't fit, full refreshes go to the CPU ([`OVER_BUDGET`]).
     pub(super) layer_fit: Option<LayerFit>,
     pub(super) compositor_cache_budget: Option<u64>,
+    pub(super) foreground_composite_caching: bool,
     pub(super) compositor_focus: Option<photocraft_geom::Rect>,
     /// GPU bytes the documents' display textures may take together (see [`canvas_budget`]).
     pub(super) canvas_budget: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -390,6 +391,7 @@ impl Resources {
             compositor_budget: None,
             layer_fit: None,
             compositor_cache_budget: None,
+            foreground_composite_caching: true,
             compositor_focus: None,
             canvas_budget: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(canvas_budget(physical_memory(), None))),
             residency: Default::default(),

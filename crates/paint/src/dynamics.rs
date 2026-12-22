@@ -97,6 +97,9 @@ fn lerp_pt(a: &StrokePoint, b: &StrokePoint, f: f64) -> StrokePoint {
         tilt_x: a.tilt_x + (b.tilt_x - a.tilt_x) * ff,
         tilt_y: a.tilt_y + (b.tilt_y - a.tilt_y) * ff,
         rotation: a.rotation + (b.rotation - a.rotation) * ff,
+        // Resolve legacy presence from the original endpoint, before numeric interpolation
+        // can turn an unknown zero into a nonzero residue.
+        rotation_present: Some(if f <= 0.0 { a.rotation_present.unwrap_or(a.rotation != 0.0) } else { b.rotation_present.unwrap_or(b.rotation != 0.0) }),
         wheel: a.wheel + (b.wheel - a.wheel) * ff,
         time: a.time + (b.time - a.time) * f,
     }
@@ -123,6 +126,8 @@ fn pull(brush: &StrokePoint, p: &StrokePoint, f: f64) -> StrokePoint {
         tilt_x: brush.tilt_x + (p.tilt_x - brush.tilt_x) * ff,
         tilt_y: brush.tilt_y + (p.tilt_y - brush.tilt_y) * ff,
         rotation: (brush.rotation + dr * ff).rem_euclid(360.0),
+        // Availability belongs to this pointer, not the smoother's retained brush state.
+        rotation_present: Some(p.rotation_present.unwrap_or(p.rotation != 0.0)),
         wheel: brush.wheel + (p.wheel - brush.wheel) * ff,
         time: p.time,
     }
@@ -619,7 +624,16 @@ pub struct PathWalker {
     /// Where the last step along the path was, for [`PathWalker::end_step`]. An airbrush dab short
     /// of a segment's end does not move it, so an end that spacing reached is not stepped twice.
     stepped: Option<(f64, f64)>,
+    /// Hold back a distance step that falls on the last point so far until the path runs past it
+    /// (see [`DabGenerator::for_color_replacement`]).
+    open_end: bool,
+    /// The step [`PathWalker::open_end`] holds back, with the direction of travel it was due with.
+    held: Option<(StrokePoint, f32)>,
 }
+
+/// How close to the path's end, in pixels, a step counts as on it ([`PathWalker::open_end`]): the
+/// summed `f32` spacing drifts, and a screen round trip moves the end by a fraction of a pixel.
+const OPEN_END_SLACK: f64 = 1.0 / 256.0;
 
 impl PathWalker {
     pub fn new(build_up_interval_ms: Option<f64>) -> Self {
@@ -639,6 +653,8 @@ impl PathWalker {
             cell: None,
             end_step_tolerance: None,
             stepped: None,
+            open_end: false,
+            held: None,
         }
     }
 
@@ -776,6 +792,9 @@ impl PathWalker {
             }
             self.emit_first(f, out);
         }
+        if self.held.is_some_and(|(at, _)| (p.x - at.x).hypot(p.y - at.y) > OPEN_END_SLACK) {
+            self.release_held(out);
+        }
         if len > 1e-9 {
             // Speed spacing needs the segment's duration; without timestamps (a straight ⇧-click
             // line, or input that carries no times) the segment is spaced by distance instead.
@@ -786,6 +805,13 @@ impl PathWalker {
                         let mut emitted = 0usize;
                         while self.next_at <= len + 1e-9 && emitted < MAX_DISTANCE_STEPS_PER_SEGMENT && self.step < MAX_STEPS_PER_STROKE {
                             let q = lerp_pt(&a, &p, (self.next_at / len).min(1.0));
+                            // A pointer trembling around the held step can travel a whole spacing.
+                            self.release_held(out);
+                            if self.open_end && self.next_at > len - OPEN_END_SLACK {
+                                self.held = Some((q, self.dir));
+                                self.next_at += step_len(&q, self.step).max(self.min_distance_step);
+                                break;
+                            }
                             self.emit(q, out);
                             self.next_at += step_len(&q, self.step.saturating_sub(1)).max(self.min_distance_step);
                             emitted += 1;
@@ -841,6 +867,15 @@ impl PathWalker {
             }
         }
         self.last = Some(p);
+    }
+
+    /// Lays the step [`PathWalker::open_end`] held back, where and in the direction it was due.
+    fn release_held(&mut self, out: &mut impl FnMut(StepInput)) {
+        if let Some((at, dir)) = self.held.take() {
+            let travel = std::mem::replace(&mut self.dir, dir);
+            self.emit(at, out);
+            self.dir = travel;
+        }
     }
 
     fn note_direction(&mut self, dx: f64, dy: f64) {
@@ -922,6 +957,16 @@ fn scalar(d: &Dynamic, s: &StepInput, r: f32) -> f32 {
     let cv = dynamic_value(d, s);
     let v = (min + (1.0 - min) * cv) * (1.0 - d.jitter.clamp(0.0, 1.0) * r);
     v.max(min)
+}
+
+/// Mixer Wetness and Mix keep the configured amount when no rotation sample exists. Keep this
+/// fallback at those two controls: opacity, flow and other dynamics have independent rules.
+fn mixer_scalar(d: &Dynamic, s: &StepInput, r: f32) -> f32 {
+    if d.control == Control::Rotation && !s.point.rotation_present.unwrap_or(s.point.rotation != 0.0) {
+        scalar(&Dynamic { control: Control::Off, ..*d }, s, r)
+    } else {
+        scalar(d, s, r)
+    }
 }
 
 fn rgb_to_hsv(c: [f32; 3]) -> [f32; 3] {
@@ -1160,7 +1205,7 @@ impl DabBuilder {
                 };
                 flow *= scalar(&tr.flow, s, r(stream::FLOW));
             }
-            let (wet, mix) = if tr.enabled { (scalar(&tr.wetness, s, r(stream::WET)), scalar(&tr.mix, s, r(stream::MIX))) } else { (1.0, 1.0) };
+            let (wet, mix) = if tr.enabled { (mixer_scalar(&tr.wetness, s, r(stream::WET)), mixer_scalar(&tr.mix, s, r(stream::MIX))) } else { (1.0, 1.0) };
             if b.pressure_opacity {
                 opacity *= s.point.pressure.clamp(0.0, 1.0);
             }
@@ -1338,6 +1383,7 @@ pub fn apply_pose(b: &BrushSettings, mut p: StrokePoint) -> StrokePoint {
         }
         if pose.override_rotation || (no_pen && p.rotation == 0.0) {
             p.rotation = pose.rotation;
+            p.rotation_present = Some(true);
         }
         if pose.override_pressure || no_pen {
             p.pressure = pose.pressure;
@@ -1357,6 +1403,8 @@ pub fn resolve_no_pen(b: &BrushSettings, p: StrokePoint) -> StrokePoint {
         tilt_x: posed.tilt_x,
         tilt_y: posed.tilt_y,
         rotation: posed.rotation,
+        // The pose's rotation stands in for the pen's: Mix and Wetness read it (#17755).
+        rotation_present: posed.rotation_present,
         ..p
     }
 }
@@ -1379,8 +1427,8 @@ pub struct DabGenerator {
     /// The brush the step length is read from, apart from the builder so the walker can read it
     /// while its callback has the builder.
     step_brush: std::sync::Arc<BrushSettings>,
-    background_spacing: Option<BackgroundEraserSpacing>,
     stationary_airbrush: Option<StationaryAirbrush>,
+    background_spacing: Option<BackgroundEraserSpacing>,
 }
 
 /// The airbrush's elapsed time while the input rests. Smoothing keeps its untimed input path.
@@ -1554,6 +1602,17 @@ impl DabGenerator {
         self
     }
 
+    /// Color Replacement lays no dab on the stroke's very end: one that spacing puts there waits
+    /// until the pointer moves past it, so the end is covered by fewer dabs than the middle, as
+    /// the reference application measures (#12524). A click still lays its one dab. A small aliased
+    /// tip, which the tool doesn't offer, still draws its line pixel by pixel to the end.
+    #[must_use]
+    pub fn for_color_replacement(mut self) -> Self {
+        self.walker.open_end = true;
+        self.walker.end_step_tolerance = None;
+        self
+    }
+
     pub(crate) fn for_history_brush(mut self) -> Self {
         self.builder.history_brush = true;
         self
@@ -1617,8 +1676,8 @@ impl DabGenerator {
             dual: dual_on.then(|| DualBuilder::new(&brush)),
             scratch: Vec::new(),
             step_brush: std::sync::Arc::new(brush),
-            background_spacing: None,
             stationary_airbrush: None,
+            background_spacing: None,
         }
     }
 
@@ -2089,6 +2148,28 @@ mod smoothing_long_stroke_lag_tests;
 #[cfg(test)]
 #[path = "pen_tilt_angle_tests.rs"]
 mod pen_tilt_angle_tests;
+
+#[cfg(test)]
+mod rotation_presence_interpolation_tests {
+    use super::*;
+
+    #[test]
+    fn incoming_rotation_presence_is_resolved_before_interpolation() {
+        let previous = StrokePoint { rotation: 90.0, rotation_present: Some(true), ..Default::default() };
+        for (rotation, rotation_present, expected) in [(0.0, None, false), (90.0, None, true), (90.0, Some(false), false), (0.0, Some(true), true)] {
+            let input = StrokePoint { rotation, rotation_present, ..Default::default() };
+            for point in [pull(&previous, &input, 0.5), lerp_pt(&previous, &input, 0.5)] {
+                assert_eq!(point.rotation, (90.0 + rotation) * 0.5, "numeric rotation is unchanged for other controls");
+                assert_eq!(point.rotation_present.unwrap_or(point.rotation != 0.0), expected, "presence belongs to the original input");
+            }
+        }
+        let unknown_zero = StrokePoint { rotation: 0.0, rotation_present: None, ..Default::default() };
+        for (f, expected) in [(0.0, false), (1.0, true)] {
+            let point = lerp_pt(&unknown_zero, &previous, f);
+            assert_eq!(point.rotation_present.unwrap_or(point.rotation != 0.0), expected, "interpolation endpoints keep their own presence");
+        }
+    }
+}
 
 #[cfg(test)]
 mod corner_curve_tests {

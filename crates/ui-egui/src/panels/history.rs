@@ -230,6 +230,15 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
             if waits {
                 return;
             }
+            // Keep the existing recordable command while Actions is recording. A picker
+            // choice refers to this document's retained history and requires local confirmation.
+            if app.session.recording.target.is_none() {
+                if let Err(reason) = crate::dialogs::history_copy::open(app) {
+                    app.ui.status = reason.as_str().to_owned();
+                    app.ui.status_error = true;
+                }
+                return;
+            }
             ("history.newDocument", json!({}))
         }
         _ => return,
@@ -268,13 +277,13 @@ pub(crate) fn step_icon(step: &str) -> IconId {
 }
 
 /// Where the history stood after a snapshot click: the number of past states, the current state's
-/// name, the number of redo states and the newest past state. That last one is a new document on
-/// every step, also at the state limit, where the counts and a repeated name stay the same.
-pub(crate) type HistorySpot = (usize, Option<String>, usize, Option<usize>);
+/// id and name, the number of redo states and the newest past state. Including `current_id`
+/// distinguishes repeated same-named steps even at History States = 1 where no past state stays.
+pub(crate) type HistorySpot = (usize, u64, Option<String>, usize, Option<usize>);
 
 fn history_spot(st: &photocraft_engine::DocState) -> HistorySpot {
     let newest = st.history.past_len().checked_sub(1).and_then(|i| st.history.state(i)).map(|d| std::sync::Arc::as_ptr(&d) as usize);
-    (st.history.past_len(), st.history.entries().pop(), st.history.redo_labels().count(), newest)
+    (st.history.past_len(), st.history.current_id(), st.history.entries().pop(), st.history.redo_labels().count(), newest)
 }
 
 /// Select snapshot `id` at the history's current state, as a click on its row does (#5324).
