@@ -302,11 +302,11 @@ fn a_light_layers_exposure_is_in_the_table() {
     s.execute("layer.newAdjustmentLayer.light", json!({"exposure": 1})).unwrap();
     let light = s.active().unwrap().active_layer.unwrap();
     let shown = photocraft_compose::flatten(&s.active().unwrap().doc).get(50, 50);
-    // With 11 points the colour 0.2, 0.4, 0.6 is an entry.
+    // With 11 points the colour 0.2, 0.4, 0.6 is an entry; the document shows it in whole 8-bit levels.
     for params in [json!({"size": 11}), json!({"size": 11, "layers": [light.0]})] {
         let r = s.execute("file.export.colorLookupTables", params.clone()).unwrap();
         let entry = parse(r["cube"].as_str().unwrap())[6 * 121 + 4 * 11 + 2];
-        assert!(entry.iter().zip(shown).all(|(a, b)| (a - b).abs() < 1.0 / 1024.0), "{params}: {entry:?}, shown {shown:?}");
+        assert!(entry.iter().zip(shown).all(|(a, b)| (a - b).abs() < 1.0 / 255.0), "{params}: {entry:?}, shown {shown:?}");
     }
 }
 

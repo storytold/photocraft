@@ -190,7 +190,8 @@ fn a_group_with_a_light_layer_is_sampled_as_it_looks() {
             s.execute("layer.duplicate", json!({})).unwrap();
             s.execute(CREATE, json!({"exposure": exposure})).unwrap();
             let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
-            let children = doc.layers.split_off(doc.layers.len() - 2);
+            let below = doc.layers.len() - 2;
+            let children = doc.layers.split_off(below);
             let group = photocraft_doc::Layer::group("lit", children);
             let id = group.id;
             doc.layers.push(group);
