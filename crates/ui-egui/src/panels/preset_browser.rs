@@ -2810,6 +2810,11 @@ fn fill_ring_id(layer: u64) -> egui::Id {
     egui::Id::unique(("gradient-fill-picker-ring", layer))
 }
 
+/// Rings the gradient preset `name` in the fill picker of `layer`.
+pub(super) fn ring_fill_preset(app: &PhotocraftApp, layer: u64, name: &str) {
+    app.ctx().data_mut(|data| data.insert_temp(fill_ring_id(layer), gradient_component(name)));
+}
+
 /// A row of the gradient picker's gear menu, or its New button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum GradientGear {
@@ -2924,7 +2929,7 @@ fn export_selected_gradient(app: &mut PhotocraftApp, name: &str) {
 /// For the Gradient tool (`GradientPickerFor::Tool`) a pick selects the gradient (`gradient.presets.select`: no
 /// history state, and the panel's selection follows). For a gradient fill layer's task bar (`GradientPickerFor::Fill`)
 /// the picked preset's name is returned for the caller to apply, the picker rings it apart from the panel's selection,
-/// and New makes a preset of the layer's gradient. Returns the name picked in this pass.
+/// and New asks for a name and makes a preset of the layer's gradient. Returns the name picked in this pass.
 pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: Pos2, open: &mut bool, target: &GradientPickerFor) -> Option<String> {
     let fill = match target {
         GradientPickerFor::Tool => None,
@@ -3007,33 +3012,28 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
     }
     let selected = current(app, ui);
     match gear {
-        // The new gradient opens its rename in the picker, not in the Gradients panel.
-        Some(GradientGear::New) => {
-            let params = match fill {
-                // The layer's gradient, under the ringed preset's name.
-                Some(fill) => {
-                    let mut params = fill.stops.clone();
-                    // The ringed row's key is qualified for a legacy (subgroup) gradient: the new preset takes its bare name.
-                    let name = match &selected {
-                        Some(PresetKey::Item(key)) => gradient_parts(key).0,
-                        _ => "Custom".to_string(),
-                    };
-                    params["name"] = json!(name);
-                    params
-                }
-                None => (GRADIENTS.new_params)(),
-            };
-            if let Some(reply) = run(app, &format!("{}.new", GRADIENTS.prefix), params)
-                && let Some(name) = reply.get("name").and_then(Value::as_str)
-            {
-                let name = gradient_component(name);
-                set_current(app, ui, name.clone());
-                if fill.is_none() {
-                    app.ui.presets_ui.gradient_selection = Some(Selection::single(PresetKey::Item(name.to_string())));
-                }
-                PresetBrowser::request_rename(&ctx, browser, &PresetKey::Item(name.to_string()));
+        Some(GradientGear::New) => match fill {
+            // The layer's gradient asks for its name first, so Cancel adds nothing (#23451). The ringed row's key is
+            // qualified for a legacy (subgroup) gradient: the dialog starts with its bare name.
+            Some(fill) => {
+                let name = match &selected {
+                    Some(PresetKey::Item(key)) => gradient_parts(key).0,
+                    _ => "Custom".to_string(),
+                };
+                let _ = super::preset_panels::new_gradient_preset::open(app, fill, name);
             }
-        }
+            // The tool's new gradient opens its rename in the picker, not in the Gradients panel.
+            None => {
+                if let Some(reply) = run(app, &format!("{}.new", GRADIENTS.prefix), (GRADIENTS.new_params)())
+                    && let Some(name) = reply.get("name").and_then(Value::as_str)
+                {
+                    let name = gradient_component(name);
+                    set_current(app, ui, name.clone());
+                    app.ui.presets_ui.gradient_selection = Some(Selection::single(PresetKey::Item(name.clone())));
+                    PresetBrowser::request_rename(&ctx, browser, &PresetKey::Item(name));
+                }
+            }
+        },
         Some(GradientGear::Rename) => {
             if let Some(key) = selected {
                 PresetBrowser::request_rename(&ctx, browser, &key);
