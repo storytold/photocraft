@@ -314,13 +314,11 @@ fn perspective_identity_known_homography_and_mask() {
 }
 
 #[test]
-fn perspective_with_a_selection_moves_only_the_selected_part_of_a_linked_mask() {
-    // #3083: the mask hides a stripe inside the selection (x 12..16) and one outside it (x 40..44).
-    let mask_at = |s: &Session, x, y| {
-        let st = s.active().unwrap();
-        st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap().surface.sample_channel(x, y, 0)
-    };
-    for selected in [true, false] {
+fn perspective_warps_the_whole_layer_and_its_mask_whatever_the_selection() {
+    // #25055: the preview shows the whole layer warped, and the reference application ignores the
+    // selection on a pixel layer and keeps it, so a selection changes nothing in the result. The
+    // linked mask hides a stripe inside the selection (x 12..16) and one outside it (x 40..44).
+    let warp = |selected: bool| {
         let mut s = session(8);
         s.execute("layer.layerMask.revealAll", json!({})).unwrap();
         s.edit("mask", |doc, active| {
@@ -336,17 +334,46 @@ fn perspective_with_a_selection_moves_only_the_selected_part_of_a_linked_mask() 
         let q = [[0.0, 0.0], [30.0, 0.0], [30.0, 60.0], [0.0, 60.0]];
         let d = q.map(|p| [p[0] + 4.0, p[1]]);
         s.execute(PERSPECTIVE, json!({"planes": [{"src": q, "dst": d}], "interpolation": "bilinear"})).unwrap();
-        // The selected stripe moves with the pixels either way.
-        assert!(mask_at(&s, 17, 25) < 0.01 && mask_at(&s, 13, 25) > 0.99, "selected={selected}");
-        if selected {
-            // The unselected stripe stays over the unselected pixels.
-            assert!(mask_at(&s, 43, 25) < 0.01 && mask_at(&s, 47, 25) > 0.99);
-            assert_eq!(active_surface(&s).pixel(43, 25)[3], 1.0);
-        } else {
-            // Without a selection the whole mask moves with the layer.
-            assert!(mask_at(&s, 47, 25) < 0.01 && mask_at(&s, 43, 25) > 0.99);
-        }
+        let st = s.active().unwrap();
+        let mask = st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap().surface.clone();
+        (active_surface(&s), mask, st.doc.selection.is_some())
+    };
+    let (pixels, mask, kept) = warp(true);
+    let (whole_pixels, whole_mask, _) = warp(false);
+    assert!(kept, "the selection stays");
+    let all = Rect::new(-10, -10, 100, 70);
+    assert_eq!(pixels.read_region(all), whole_pixels.read_region(all), "the pixels outside the selection warp too");
+    assert_eq!(mask.read_region(all), whole_mask.read_region(all), "the whole linked mask warps");
+    assert!(mask.sample_channel(47, 25, 0) < 0.01 && mask.sample_channel(43, 25, 0) > 0.99, "the unselected stripe moved");
+}
+
+#[test]
+fn perspective_warp_is_unavailable_on_a_smart_object_with_a_selection() {
+    // #25055: the reference application greys Perspective Warp on a smart object while there is a
+    // selection, rather than warping only the selected part.
+    let q = [[10.0, 10.0], [60.0, 10.0], [60.0, 40.0], [10.0, 40.0]];
+    let planes = json!([{"src": q, "dst": [[12.0, 10.0], [58.0, 10.0], [60.0, 40.0], [10.0, 40.0]]}]);
+    let mut s = session(8);
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 30, "height": 60})).unwrap();
+    assert!(s.is_enabled(PERSPECTIVE), "a pixel layer warps whatever the selection");
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 30, "height": 60})).unwrap();
+    let layer = s.active().unwrap().active_layer.unwrap();
+    assert!(!s.is_enabled(PERSPECTIVE) && !s.is_enabled(PERSPECTIVE_SMART));
+    let steps = s.active().unwrap().history.past_len();
+    for (cmd, p) in [
+        (PERSPECTIVE, json!({"planes": planes, "layer": layer.0})),
+        (PERSPECTIVE_SMART, json!({"planes": planes})),
+        (PERSPECTIVE_SMART, json!({"planes": planes, "layer": layer.0})),
+    ] {
+        assert!(s.execute(cmd, p.clone()).is_err(), "{cmd} {p}");
     }
+    assert!(smart(&s).smart_filters.is_empty());
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "no history step");
+    s.execute("select.deselect", json!({})).unwrap();
+    assert!(s.is_enabled(PERSPECTIVE) && s.is_enabled(PERSPECTIVE_SMART));
+    s.execute(PERSPECTIVE_SMART, json!({"planes": planes})).unwrap();
+    assert_eq!(smart(&s).smart_filters.len(), 1);
 }
 
 #[test]
@@ -911,38 +938,33 @@ fn smart_object_warp_cancelled_while_running_leaves_the_document() {
 }
 
 #[test]
-fn perspective_and_puppet_refuse_a_selection_with_nothing_in_it() {
+fn puppet_refuses_a_selection_with_nothing_in_it() {
     // The block sits at (10, 10)..(60, 40); the selection is clear pixels away from it. The warp
     // would move nothing, so the command is refused instead of recording an empty step.
-    let q = [[62.0, 45.0], [78.0, 45.0], [78.0, 58.0], [62.0, 58.0]];
-    let d = q.map(|p| [p[0] - 3.0, p[1] - 2.0]);
-    let cases = [
-        (PERSPECTIVE, "Perspective Warp", json!({"planes": [{"src": q, "dst": d}], "interpolation": "bilinear"})),
-        (PUPPET, "Puppet Warp", json!({"pins": [{"src": [70, 50], "dst": [66, 48]}], "mode": "rigid"})),
-    ];
-    for (cmd, label, params) in cases {
-        let mut s = session(8);
-        s.execute("select.rect", json!({"x": 62, "y": 45, "width": 16, "height": 13})).unwrap();
-        let (before, past) = (active_surface(&s), s.active().unwrap().history.past_len());
-        let err = s.execute(cmd, params.clone()).expect_err(cmd).to_string();
-        let outcome = job_outcome(&mut s, cmd, params.clone());
-        let crate::jobs::JobOutcome::Failed(background_error) = outcome else { panic!("{cmd}: {outcome:?}") };
-        assert_eq!(background_error, err);
-        assert!(err.contains(&format!("Could not use {label} because the selected area is empty.")), "{cmd}: {err}");
-        assert_eq!(s.active().unwrap().history.past_len(), past, "{cmd}: no history step");
-        assert_eq!(worst(&active_surface(&s), &before, Rect::new(0, 0, 80, 60)), 0.0, "{cmd}: layer untouched");
-        // A selection that does cover the block still warps.
-        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 30, "height": 60})).unwrap();
-        let q2 = [[0.0, 0.0], [30.0, 0.0], [30.0, 60.0], [0.0, 60.0]];
-        let params = if cmd == PERSPECTIVE {
-            json!({"planes": [{"src": q2, "dst": q2.map(|p| [p[0] + 4.0, p[1]])}], "interpolation": "bilinear"})
-        } else {
-            json!({"pins": [{"src": [20, 25], "dst": [26, 29]}], "mode": "rigid"})
-        };
-        let past = s.active().unwrap().history.past_len();
-        s.execute(cmd, params).unwrap();
-        assert_eq!(s.active().unwrap().history.past_len(), past + 1, "{cmd}: a covered selection records one step");
-    }
+    let (cmd, params) = (PUPPET, json!({"pins": [{"src": [70, 50], "dst": [66, 48]}], "mode": "rigid"}));
+    let mut s = session(8);
+    s.execute("select.rect", json!({"x": 62, "y": 45, "width": 16, "height": 13})).unwrap();
+    let (before, past) = (active_surface(&s), s.active().unwrap().history.past_len());
+    let err = s.execute(cmd, params.clone()).expect_err(cmd).to_string();
+    let outcome = job_outcome(&mut s, cmd, params.clone());
+    let crate::jobs::JobOutcome::Failed(background_error) = outcome else { panic!("{cmd}: {outcome:?}") };
+    assert_eq!(background_error, err);
+    assert!(err.contains("Could not use Puppet Warp because the selected area is empty."), "{err}");
+    assert_eq!(s.active().unwrap().history.past_len(), past, "no history step");
+    assert_eq!(worst(&active_surface(&s), &before, Rect::new(0, 0, 80, 60)), 0.0, "layer untouched");
+    // A selection that does cover the block still warps.
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 30, "height": 60})).unwrap();
+    let past = s.active().unwrap().history.past_len();
+    s.execute(cmd, json!({"pins": [{"src": [20, 25], "dst": [26, 29]}], "mode": "rigid"})).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), past + 1, "a covered selection records one step");
+    // Perspective Warp ignores the selection (#25055): the same empty one leaves the block to warp.
+    let mut s = session(8);
+    s.execute("select.rect", json!({"x": 62, "y": 45, "width": 16, "height": 13})).unwrap();
+    let (before, past) = (active_surface(&s), s.active().unwrap().history.past_len());
+    let q = [[0.0, 0.0], [30.0, 0.0], [30.0, 60.0], [0.0, 60.0]];
+    s.execute(PERSPECTIVE, json!({"planes": [{"src": q, "dst": q.map(|p| [p[0] + 4.0, p[1]])}], "interpolation": "bilinear"})).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), past + 1);
+    assert!(worst(&active_surface(&s), &before, Rect::new(0, 0, 80, 60)) > 0.0, "the block warped");
 }
 
 /// #10457: with a layer mask (or the Quick Mask) targeted, Photoshop applies Liquify, Filter
@@ -1307,4 +1329,46 @@ fn liquify_and_camera_raw_add_a_smart_filter_when_the_filter_mask_is_named() {
         let commands: Vec<String> = smart(&s).smart_filters.iter().map(|f| f.command.clone()).collect();
         assert_eq!(commands, ["filter.blur.gaussianBlur", id], "{id}: added as a smart filter, as from the menu");
     }
+}
+
+#[test]
+fn linked_mask_refusal_discards_the_successful_pixel_step() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let mut s = masked_session(8, &[(20, 24)]);
+    let state = s.active().unwrap();
+    let id = state.active_layer.unwrap();
+    assert!(state.doc.layer(id).unwrap().mask.as_ref().unwrap().linked);
+    let before = state.doc.clone();
+    let history = state.history.past_len();
+    let pixels_done = Arc::new(AtomicBool::new(false));
+    let mask_called = Arc::new(AtomicBool::new(false));
+    let (pixel_step, mask_step) = (pixels_done.clone(), pixels_done.clone());
+    let mask_seen = mask_called.clone();
+    let result = run_on_layer(
+        &mut s,
+        PERSPECTIVE,
+        "Perspective Warp",
+        &json!({}),
+        true,
+        Box::new(move |surf, _, _, _| {
+            let mut changed = surf.clone();
+            changed.write_pixel(0, 0, &[0.0, 0.0, 1.0, 1.0]);
+            assert_ne!(changed.pixel(0, 0), surf.pixel(0, 0));
+            pixel_step.store(true, Ordering::Relaxed);
+            Ok(Some(changed))
+        }),
+        Some(Box::new(move |_, _, _| {
+            assert!(mask_step.load(Ordering::Relaxed));
+            mask_seen.store(true, Ordering::Relaxed);
+            Err(photocraft_raster::AllocationError::SizeOverflow.into())
+        })),
+        None,
+        |v| v,
+    );
+    assert!(matches!(result, Err(EngineError::Other(ref message)) if message.contains("not enough memory")));
+    assert!(mask_called.load(Ordering::Relaxed));
+    let after = s.active().unwrap();
+    assert!(after.doc == before);
+    assert_eq!(after.history.past_len(), history);
 }

@@ -1,12 +1,13 @@
 //! #17495: each on-canvas edit of a live gradient records one History state under the reference application's name.
-//! `gradient.fill.set` and `gradient.fill.stop` without a `gesture`, which is how the Properties panel and the control
-//! channel run them, keep "Edit Gradient Fill".
+//! Without a `gesture`, the Properties panel and control channel derive History from the changed properties.
+//! Geometry edits keep their generic description; a single stop color edit has its own description.
 
 use egui::Modifiers;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
-use crate::canvas::testing::{double_click, frame, key, move_to, press, release};
+use crate::canvas::testing::{double_click, frame, key, move_to, press, release, to_screen};
+use crate::gradient_ui::testing::above;
 use crate::state::Tool;
 use photocraft_doc::LayerId;
 use photocraft_engine::gradient_fill_cmds as cmds;
@@ -88,9 +89,10 @@ fn each_canvas_gesture_records_one_state_under_its_own_name() {
         let from = along(app, 0.25);
         drag(app, from, from.map(|v| v + 10.0))
     });
-    // A click on the line a third of the way along adds a stop.
+    // A click beside the line a third of the way along adds a stop there (#17497).
     records(&mut app, "New color stop", |app| {
-        let at = along(app, 1.0 / 3.0);
+        let on_line = along(app, 1.0 / 3.0);
+        let at = above(app, on_line, 15.0);
         press(app, at, Modifiers::NONE);
         release(app, at, Modifiers::NONE);
     });
@@ -102,16 +104,18 @@ fn each_canvas_gesture_records_one_state_under_its_own_name() {
         drag(app, from, to)
     });
     assert_eq!(stops(&mut app), 3);
-    // The same stop dragged off the line and removed: still a move.
+    // The same stop dragged off the line, past the 100 px tear-off (#17498), and removed: still a move.
     past_double_click(&mut app);
     records(&mut app, "Move color stop", |app| {
         let from = along(app, 0.2);
-        drag(app, from, [from[0] + 10.0, from[1] - 65.0])
+        let zoom = f64::from(to_screen(app, [0.0, 1.0]).y - to_screen(app, [0.0, 0.0]).y);
+        drag(app, from, [from[0] + 10.0, from[1] - 120.0 / zoom])
     });
     assert_eq!(stops(&mut app), 2, "the stop dragged off the line is removed");
-    // The midpoint, dragged along the line.
+    // The midpoint, its diamond 18 px above the line (#17496), dragged along it.
     records(&mut app, "Change gradient color spread", |app| {
-        let (from, to) = (along(app, 0.5), along(app, 0.4));
+        let (mid, to) = (along(app, 0.5), along(app, 0.4));
+        let from = above(app, mid, 18.0);
         drag(app, from, to)
     });
 }
@@ -122,13 +126,15 @@ fn a_midpoint_drag_that_leaves_the_gradient_as_it_was_records_its_state() {
     // range sits well away from the end handle.
     let (mut app, _) = app_with_fill_layer((800, 600), [100.0, 300.0], [700.0, 300.0]);
     // Dragged toward the end: a midpoint stops at 95 % of its segment.
-    let (from, to) = (along(&mut app, 0.5), along(&mut app, 0.99));
+    let (mid, to) = (along(&mut app, 0.5), along(&mut app, 0.99));
+    let from = above(&mut app, mid, 18.0);
     drag(&mut app, from, to);
     let before = get(&mut app);
     past_double_click(&mut app);
     // Dragged on toward the end: the value cannot go further, so the gradient is as it was.
     records(&mut app, "Change gradient color spread", |app| {
-        let (from, to) = (along(app, 0.95), along(app, 0.99));
+        let (mid, to) = (along(app, 0.95), along(app, 0.99));
+        let from = above(app, mid, 18.0);
         drag(app, from, to)
     });
     assert_eq!(get(&mut app), before, "the drag leaves the gradient as it was");
@@ -137,7 +143,8 @@ fn a_midpoint_drag_that_leaves_the_gradient_as_it_was_records_its_state() {
 #[test]
 fn delete_on_a_selected_stop_and_the_canvas_color_picker_record_their_states() {
     let (mut app, _) = small_document();
-    let at = along(&mut app, 1.0 / 3.0);
+    let on_line = along(&mut app, 1.0 / 3.0);
+    let at = above(&mut app, on_line, 15.0);
     press(&mut app, at, Modifiers::NONE);
     release(&mut app, at, Modifiers::NONE);
     assert_eq!(stops(&mut app), 3);
@@ -155,34 +162,35 @@ fn delete_on_a_selected_stop_and_the_canvas_color_picker_record_their_states() {
     });
 }
 
-/// Insert and the arrows were not measured: their `Set` events keep the name they had.
+/// Insert was not measured: its `Set` keeps the name it had. The arrows turn the gradient (#18678).
 #[test]
-fn insert_and_the_arrow_keys_keep_edit_gradient_fill() {
+fn insert_keeps_edit_gradient_fill_and_an_arrow_records_its_turn() {
     let (mut app, _) = small_document();
-    let at = along(&mut app, 1.0 / 3.0);
+    let on_line = along(&mut app, 1.0 / 3.0);
+    let at = above(&mut app, on_line, 15.0);
     press(&mut app, at, Modifiers::NONE);
     release(&mut app, at, Modifiers::NONE);
     assert_eq!(stops(&mut app), 3);
-    records(&mut app, "Edit Gradient Fill", |app| key(app, egui::Key::ArrowRight, Modifiers::NONE));
+    records(&mut app, "Change gradient angle", |app| key(app, egui::Key::ArrowRight, Modifiers::NONE));
     records(&mut app, "Edit Gradient Fill", |app| key(app, egui::Key::Insert, Modifiers::NONE));
     assert_eq!(stops(&mut app), 4, "Insert added a stop");
 }
 
 #[test]
-fn without_a_gesture_the_state_keeps_edit_gradient_fill() {
+fn without_a_gesture_geometry_stays_generic_and_single_stop_color_is_classified() {
     let (mut app, layer) = small_document();
     // As the control channel runs them.
     app.run(cmds::SET, json!({"layer": layer.0, "from": [20, 60], "to": [170, 70]})).unwrap();
     assert_eq!(label(&app).as_deref(), Some("Edit Gradient Fill"), "gradient.fill.set");
     app.run(cmds::STOP, json!({"layer": layer.0, "action": "color", "index": 0, "color": "#ff0000"})).unwrap();
-    assert_eq!(label(&app).as_deref(), Some("Edit Gradient Fill"), "gradient.fill.stop");
+    assert_eq!(label(&app).as_deref(), Some("Change color stop color"), "gradient.fill.stop");
     // As the Properties panel runs the stop's Color Picker.
     crate::gradient_ui::edit_stop_color(&mut app, layer, 1);
     let dialog = crate::color_picker_ui::top(&app).expect("the Properties panel's stop opens the Color Picker");
     let ctx = app.ctx().clone();
     app.framework.dialogs.set_json_field(&ctx, dialog, "color", json!("#00ff00")).unwrap();
     crate::dialogs::testing::confirm(&mut app, dialog).unwrap();
-    assert_eq!(label(&app).as_deref(), Some("Edit Gradient Fill"), "the Properties panel's Color Picker");
+    assert_eq!(label(&app).as_deref(), Some("Change color stop color"), "the Properties panel's Color Picker");
 }
 
 #[test]
