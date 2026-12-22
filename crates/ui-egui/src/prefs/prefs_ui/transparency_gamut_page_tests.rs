@@ -191,3 +191,16 @@ fn a_colour_picked_over_a_preset_chooses_custom_and_keeps_the_other_shown_colour
         assert_eq!(applied.colors(), expected);
     }
 }
+
+#[test]
+fn a_section_that_does_not_parse_keeps_the_stored_custom_pair() {
+    let mut draft = craft::ui::patterns::preferences::SettingsDraft::default();
+    draft.set(super::GRID_CUSTOM_LIGHT, &"#123456");
+    draft.set(super::GRID_CUSTOM_DARK, &"#abcdef");
+    draft.set(SIZE, &"not-a-size");
+    assert!(draft.get::<TransparencyAndGamut>("transparencyAndGamut").is_none());
+    super::choose_custom_grid(&mut draft);
+    assert_eq!(draft.get::<String>(super::GRID_CUSTOM_LIGHT).as_deref(), Some("#123456"));
+    assert_eq!(draft.get::<String>(super::GRID_CUSTOM_DARK).as_deref(), Some("#abcdef"));
+    assert!(draft.get::<CheckerColors>(super::GRID_COLORS).is_none());
+}

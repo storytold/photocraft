@@ -954,7 +954,11 @@ fn grid_colors_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex
 /// Makes the pair a preset shows the custom pair and chooses Custom, before a colour picked in one of the grid swatches
 /// goes to its custom key: the pick shows at once and the other colour stays the one shown.
 pub(super) fn choose_custom_grid(draft: &mut SettingsDraft) {
-    let grid = draft.get::<prefs::TransparencyAndGamut>("transparencyAndGamut").unwrap_or_default();
+    // A section that does not parse (a bad value set through the control client) has no pair to show: the stored custom
+    // colours stay as they are and only the picked key is written.
+    let Some(grid) = draft.get::<prefs::TransparencyAndGamut>("transparencyAndGamut") else {
+        return;
+    };
     if grid.grid_colors == prefs::CheckerColors::Custom {
         return;
     }
