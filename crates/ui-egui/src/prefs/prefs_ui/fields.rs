@@ -469,7 +469,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
             if let Some(label) = label_override(key) {
                 tweak(&mut rules, &path, |r| r.label(label));
             }
-            group_row(&mut rules, section, key, &path);
+            if section == "interface" {
+                tweak(&mut rules, &path, |r| r.group(interface_group(key)));
+            }
             if path == "interface.language" {
                 let mut pairs: Vec<(String, String)> = vec![("auto".into(), "Auto".into())];
                 pairs.extend(crate::i18n::Lang::for_picker().into_iter().map(|l| (l.code().to_string(), language_label(ctx, l.name(), l.code()))));
@@ -590,6 +592,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         r.label("Check Spelling as You Type").help("Underlines misspelled words while you edit a type layer, without changing the image").group("Spelling")
     });
     plugins_page(&mut rules);
+    workspace_page(&mut rules);
     tweak(&mut rules, TYPE_ENGINE_NOTE, |r| r.label("Text Engine").group("Text Engine").custom_rows());
     page_tooltips(&mut rules);
 
@@ -732,6 +735,24 @@ fn plugins_page(rules: &mut BTreeMap<String, SettingRule>) {
     for key in ["plugIns.useAdditionalPluginsFolder", "plugIns.additionalPluginsFolder"] {
         tweak(rules, key, |r| r.group(PLUGINS_FOLDERS_GROUP));
     }
+}
+
+/// Preferences › Workspace (#26014): the panel and tab settings in Options, the narrow options bar in More Options, as in
+/// the reference application, and PhotoCraft's own Remember workspace changes untitled below both. Groups show in the
+/// order of their first row, so `prefs::Workspace` lists its fields in this order. Each renamed row keeps its old label
+/// as a search word: Search matches one run of text, and "Auto collapse icon panels" is not inside the new label.
+fn workspace_page(rules: &mut BTreeMap<String, SettingRule>) {
+    for (key, old_label, group) in [
+        ("autoCollapseIconPanels", "Auto collapse icon panels", "Options"),
+        ("autoShowHiddenPanels", "Auto show hidden panels", "Options"),
+        ("openDocumentsAsTabs", "Open documents as tabs", "Options"),
+        ("enableFloatingDocumentWindowDocking", "Enable floating document window docking", "Options"),
+        ("largeTabs", "Large tabs", "Options"),
+        ("enableNarrowOptionsBar", "Enable narrow options bar", "More Options"),
+    ] {
+        tweak(rules, &format!("workspace.{key}"), |r| r.group(group).search_words([Word::plain(old_label)]));
+    }
+    tweak(rules, "workspace.rememberWorkspaceChanges", |r| r.untitled_group("below more options"));
 }
 
 /// Preferences › Transparency & Gamut (#25985): the grid rows in one group, the gamut warning rows in another. The two
@@ -986,36 +1007,6 @@ fn interface_group(key: &str) -> &'static str {
 const PLUGINS_GENERATOR_GROUP: &str = "Generator";
 /// Preferences › Plugins: the group of the two plug-in folder rows, after the Generator group.
 const PLUGINS_FOLDERS_GROUP: &str = "Additional Plug-ins";
-/// Puts the row of `key` in its group on the pages that group their rows (Interface, Workspace).
-fn group_row(rules: &mut BTreeMap<String, SettingRule>, section: &str, key: &str, path: &str) {
-    match section {
-        "interface" => tweak(rules, path, |r| r.group(interface_group(key))),
-        "workspace" => tweak(rules, path, |r| workspace_group(key, r)),
-        _ => {}
-    }
-}
-
-/// The Workspace group of `key`: Options for the panel and tab settings, More Options for the narrow options bar, as
-/// in Photoshop. Remember Workspace Changes has no place there, so it stands untitled below both; groups show in the
-/// order of their first row, so `prefs::Workspace` lists its fields in this order.
-fn workspace_group(key: &str, rule: SettingRule) -> SettingRule {
-    match key {
-        "enableNarrowOptionsBar" => rule.group("More Options"),
-        "rememberWorkspaceChanges" => rule.untitled_group("workspace.remember"),
-        _ => rule.group("Options"),
-    }
-}
-
-/// The Workspace labels before #26014, so Search still finds the page by them: the search matches a query as one run
-/// of text, and "Auto collapse icon panels" is not inside "Auto-Collapse Iconic Panels".
-pub(super) const WORKSPACE_SEARCH_WORDS: &[Word] = &[
-    Word::plain("Auto collapse icon panels"),
-    Word::plain("Auto show hidden panels"),
-    Word::plain("Open documents as tabs"),
-    Word::plain("Enable floating document window docking"),
-    Word::plain("Large tabs"),
-    Word::plain("Enable narrow options bar"),
-];
 
 /// Changes the rule of `key`, starting one when it has none.
 fn tweak(rules: &mut BTreeMap<String, SettingRule>, key: &str, change: impl FnOnce(SettingRule) -> SettingRule) {
@@ -1027,8 +1018,7 @@ fn tweak(rules: &mut BTreeMap<String, SettingRule>, key: &str, change: impl FnOn
 fn label_override(key: &str) -> Option<&'static str> {
     Some(match key {
         "appearanceMode" => "Appearance Mode",
-        // Workspace, as the reference application labels its checkboxes (#26014). The search still finds each one by
-        // its old sentence-case words.
+        // Workspace, as the reference application labels its checkboxes (#26014).
         "autoCollapseIconPanels" => "Auto-Collapse Iconic Panels",
         "autoShowHiddenPanels" => "Auto-Show Hidden Panels",
         "openDocumentsAsTabs" => "Open Documents as Tabs",

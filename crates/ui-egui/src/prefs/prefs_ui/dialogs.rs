@@ -420,8 +420,6 @@ pub(crate) fn preference_pages(lang: craft::i18n::Lang) -> Vec<PageInfo> {
             }
             // Cursors draws its own rows, so Search needs their words to find it by a setting (#19430).
             StandardPage::Cursors => page.info().search_words(super::custom_rows::CURSORS_SEARCH_WORDS.iter().copied()),
-            // Workspace's labels changed wording (#26014); the old ones still find the page.
-            StandardPage::Workspace => page.info().search_words(super::fields::WORKSPACE_SEARCH_WORDS.iter().copied()),
             _ => page.info(),
         })
         .collect();
