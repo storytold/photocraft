@@ -24,6 +24,8 @@ macro_rules! tl {
         $crate::i18n::t($s)
     };
 }
+mod agent_panel;
+pub(crate) mod automation_preview;
 mod brush_mode_menu;
 pub mod canvas;
 mod channel_titles;
@@ -252,16 +254,18 @@ pub use prefs::prefs_ui;
 use prefs::pressure_curve_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub use services::AgentAutomationFn;
+#[cfg(not(target_arch = "wasm32"))]
+pub use services::AgentToolsService;
 pub(crate) use services::SAVE_OPTIONS_OPEN;
 #[cfg(test)]
 pub(crate) use services::saved_revision_after_write;
 pub use services::{
     AdoptAutosaveFn, AppendTextFn, AutomationAuthorizeFn, AutomationCommandFn, AutomationLocateFn, AutomationOpenPcraftFn, AutomationReadFn,
-    AutomationServices, AutomationWriteFn, AutomationWriteLocationFn, AutosaveFn, AutosaveResultsFn, CapsLockFn, ClipboardGetFn, ClipboardGetSvgFn,
-    ClipboardSetFn, ClipboardUnreadableFn, CursorPosFn, DiscardAutosaveFn, ExportFn, ExportSettings, ExternalSvgEditor, ExternalSvgSession, ExternalVectorSave,
-    ExternalVectorSource, FileStamp, FileStampFn, FormatChoices, ImportFn, Inbox, LoadTextFn, OpenExternalSvgFn, OpenUrlFn, OsEventsFn, PenBarrelFn, PenEndFn,
-    PhotoshopShortcutsFn, PlaceInbox, PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, SaveWindowFn, Services,
-    SystemThemeFn, TabletPollFn, TrashFn, TypeClipboard, WindowFrameFn, WriteFn,
+    AutomationServices, AutomationWriteFn, AutosaveFn, AutosaveResultsFn, CapsLockFn, ClipboardGetFn, ClipboardGetSvgFn, ClipboardSetFn, ClipboardUnreadableFn,
+    CursorPosFn, DiscardAutosaveFn, ExportFn, ExportSettings, ExternalSvgEditor, ExternalSvgSession, ExternalVectorSave, ExternalVectorSource, FileStamp,
+    FileStampFn, FormatChoices, ImportFn, Inbox, LoadTextFn, OpenExternalSvgFn, OpenUrlFn, OsEventsFn, PenBarrelFn, PenEndFn, PhotoshopShortcutsFn, PlaceInbox,
+    PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, SaveWindowFn, Services, SystemThemeFn, TabletPollFn, TrashFn,
+    TypeClipboard, WindowFrameFn, WriteFn,
 };
 pub use services::{AutomationImportFn, AutomationReadResult, AutomationSaveFn};
 pub(crate) use services::{opaque_layer, saves_flat_in_place};
@@ -458,6 +462,8 @@ pub struct PhotocraftApp {
     /// screenshots, and the screenshot queue (`app/control.rs`).
     #[cfg(not(target_arch = "wasm32"))]
     control: Option<craft::automation::ControlChannel>,
+    /// Window › Agent's conversation and agent thread (`agent_panel`).
+    agent: agent_panel::Agent,
     /// A waited automation request for View Full Screen, taken by its notice when that command opens it.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) full_screen_wait_reply: Option<std::sync::mpsc::Sender<ControlResponse>>,
@@ -527,6 +533,12 @@ pub struct PhotocraftApp {
     /// session (`adjust_editors`) takes a layer's settings anew after the panel stopped showing it. A pass count would
     /// also move while the panel replays its memoized body, which is still showing it.
     pub(crate) properties_hidden: u64,
+    /// Rect of the Properties › Transform fields while a transform box is open, in the coordinates of the viewport
+    /// that shows them, with that viewport (#18645).
+    pub(crate) properties_transform_rect: Option<(egui::ViewportId, egui::Rect, egui::LayerId)>,
+    /// A Properties › Transform field was clicked while a transform box is open: Enter stays in
+    /// the panel instead of committing the box, while Escape still cancels it (#18645).
+    pub(crate) properties_transform_holds_enter: bool,
     /// The Color Picker dialog asking for a screen sample: the dialog and the field that took it.
     pub(crate) dialog_dropper: Option<(craft::ui::dialog::DialogId, String)>,
     /// The tool that was active before the foreground or background Color Picker's dropper made the Eyedropper the
@@ -600,6 +612,14 @@ pub struct PhotocraftApp {
     /// (`WindowHost::injected_pass`). It makes shortcut- and dialog-triggered commands pass the
     /// same policy as direct control calls.
     pub(crate) automation_input: bool,
+    /// Open dialogs a control request or synthetic input opened or edited: their live previews
+    /// pass the automation policy as confirming them would (`automation_preview`). Each is the
+    /// dialog's id with the host's open serial, so a later opening under the same id is not.
+    pub(crate) automation_dialogs: Vec<(craft::ui::dialog::DialogId, u64)>,
+    /// The open dialogs as they were when this UI pass's synthetic input began, so a preview
+    /// drawn during the pass is judged only for the dialogs that input opened or edited. None
+    /// outside such a pass, or when the input began mid-pass (then every open dialog is judged).
+    pub(crate) automation_pass_dialogs: Option<automation_preview::Snapshot>,
     /// The direct control-command route keeps Actions playback synchronous and dialog-free.
     pub(crate) programmatic_playback: bool,
     /// True while the control channel runs a command through `ui.menu.invoke`: the request came
@@ -913,6 +933,8 @@ mod define_custom_shape_menu_state_tests;
 mod dodge_airbrush_bar_tests;
 #[cfg(test)]
 mod dodge_bar_angle_pressure_tests;
+#[cfg(test)]
+mod export_data_sets_progress_tests;
 #[cfg(test)]
 mod exposure_refusal_translation_tests;
 #[cfg(test)]
@@ -1679,6 +1701,8 @@ mod screen_mode_tab_reveal_layout_tests;
 
 #[cfg(test)]
 mod file_info_categories_tests;
+#[cfg(test)]
+mod file_info_gps_page_tests;
 
 #[cfg(test)]
 mod file_info_raw_data_tests;

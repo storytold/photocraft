@@ -229,7 +229,9 @@ pub fn list_images_tree_filtered(dir: &Path, skip: &Path, cmd: &str, accept: imp
 }
 
 /// Opens each input in a scratch session, runs `f` on it and saves it to `output` as `format`
-/// (`"same"` keeps the input's extension). Errors per file are collected, not fatal.
+/// (`"same"` keeps the input's extension). Errors per file are collected, not fatal. A run where
+/// an output would replace another input is refused before anything is written
+/// ([`refuse_outputs_over_inputs`]).
 pub(crate) fn process_files(
     s: &Session,
     inputs: &[String],
@@ -238,9 +240,76 @@ pub(crate) fn process_files(
     save: SaveOpts,
     suffix: &str,
     f: &dyn Fn(&mut Session) -> Result<()>,
-) -> Value {
+) -> Result<Value> {
     let inputs: Vec<BatchInput> = inputs.iter().map(|path| BatchInput { path: path.clone(), rel_dir: String::new() }).collect();
-    process_tree(s, &inputs, output, format, save, TreeNaming::Suffix(suffix), &|scratch, _| f(scratch).map(|()| false))
+    refuse_outputs_over_inputs(&inputs, output, format, suffix)?;
+    Ok(process_tree(s, &inputs, output, format, save, TreeNaming::Suffix(suffix), &|scratch, _| f(scratch).map(|()| false)))
+}
+
+/// Where [`process_tree`] writes `input` with `TreeNaming::Suffix(suffix)`.
+fn planned_output(input: &BatchInput, output: &str, format: &str, suffix: &str) -> String {
+    let BatchInput { path, rel_dir } = input;
+    let ext = if format == "same" { same_format(path) } else { format.trim_start_matches('.').to_ascii_lowercase() };
+    join(&join(output, rel_dir), &format!("{}{suffix}.{ext}", stem(path)))
+}
+
+/// Err, naming both files, when an input's output is another input of the run: inputs are read one
+/// at a time, so writing it would replace a source before it is read (or one already read with a
+/// different image). An output that is its own input is the in-place case and stays allowed. Only
+/// an output that exists can be an input. It is compared with every input by file identity (a link
+/// or another name for the same file counts; a hard link does not), and with inputs of its file
+/// name (any case) by [`same_resolved_destination`](super::paths::same_resolved_destination) as well. The inputs' identities are read
+/// once, and only when some output exists.
+fn refuse_outputs_over_inputs(inputs: &[BatchInput], output: &str, format: &str, suffix: &str) -> Result<()> {
+    use std::collections::HashMap;
+    let name = |path: &str| file_name(path).to_lowercase();
+    // The inputs by file name (any case), so each existing output looks up its namesakes only.
+    let mut by_names: HashMap<String, Vec<usize>> = HashMap::new();
+    for (j, input) in inputs.iter().enumerate() {
+        by_names.entry(name(&input.path)).or_default().push(j);
+    }
+    let mut identities: Option<HashMap<FileIdentity, Vec<usize>>> = None;
+    for (i, input) in inputs.iter().enumerate() {
+        let out = planned_output(input, output, format, suffix);
+        if !std::path::Path::new(&out).exists() {
+            continue;
+        }
+        let identities = identities.get_or_insert_with(|| {
+            let mut map: HashMap<FileIdentity, Vec<usize>> = HashMap::new();
+            for (j, input) in inputs.iter().enumerate() {
+                if let Some(id) = file_identity(&input.path) {
+                    map.entry(id).or_default().push(j);
+                }
+            }
+            map
+        });
+        let by_identity = file_identity(&out).and_then(|id| identities.get(&id)).and_then(|js| js.iter().copied().find(|j| *j != i));
+        let out_name = name(&out);
+        let by_name = || {
+            let namesakes = by_names.get(&out_name).map_or(&[][..], Vec::as_slice);
+            namesakes.iter().copied().find(|&j| j != i && inputs.get(j).is_some_and(|other| super::paths::same_resolved_destination(&other.path, &out)))
+        };
+        if let Some(other) = by_identity.or_else(by_name).and_then(|j| inputs.get(j)) {
+            return Err(EngineError::Other(format!(
+                "the output of {} would replace the source file {} ({out}) before it is read; choose a different output folder (nothing was written)",
+                input.path, other.path
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// What names one existing file whatever path reaches it ([`file_identity`]).
+type FileIdentity = std::path::PathBuf;
+
+/// The path `path` resolves to once links are followed, kept as the platform's path: lossy text
+/// would merge names that differ only in bytes that are not UTF-8, and lowercasing would merge two
+/// files in a case-sensitive Windows folder. Another case of an input's name on a case-insensitive
+/// volume is caught by the file-name check in [`refuse_outputs_over_inputs`]. Two hard links of one
+/// file differ: a save replaces the output's name and leaves the other link as it was, so no source
+/// is lost. `None` when the file can't be resolved.
+fn file_identity(path: &str) -> Option<FileIdentity> {
+    std::fs::canonicalize(path).ok()
 }
 
 pub(super) enum TreeNaming<'a> {
@@ -265,10 +334,7 @@ pub(super) fn process_tree(
         TreeNaming::Suffix(suffix) => (suffix, false),
         TreeNaming::Unique => ("", true),
     };
-    let outputs = inputs.iter().map(|BatchInput { path, rel_dir }| {
-        let ext = if format == "same" { same_format(path) } else { format.trim_start_matches('.').to_ascii_lowercase() };
-        (path.as_str(), join(&join(output, rel_dir), &format!("{}{suffix}.{ext}", stem(path))))
-    });
+    let outputs = inputs.iter().map(|input| (input.path.as_str(), planned_output(input, output, format, suffix)));
     process_outputs(s, outputs, save, unique, f)
 }
 
@@ -383,7 +449,8 @@ fn process_outputs<'a>(
         f(scratch, out).map_err(FileFailure::from)
     };
     for (path, out) in outputs {
-        let options = ProcessOptions { format: None, written: (!unique).then_some(&written), ctx: None, input: None, unique };
+        let options =
+            ProcessOptions { format: None, written: (!unique).then_some(&written), ctx: None, input: None, unique, rename: None, check_before_open: true };
         let r = process_one(raw_ppi, path, &out, save, options, &run);
         match r {
             Ok(Some(PublishedOutput { path: out, warning })) => {
@@ -445,7 +512,15 @@ pub(super) fn process_document_copies(
         let notices = std::cell::RefCell::new(Vec::new());
         let input = InputPolicy { prepare: &prepare, notices: &notices, export_notice_sources: false };
         let run = |scratch: &mut Session, out: &str| f(scratch, out).map_err(FileFailure::from);
-        let options = ProcessOptions { format: Some(&ext), written: Some(&written), ctx: None, input: Some(&input), unique: false };
+        let options = ProcessOptions {
+            format: Some(&ext),
+            written: Some(&written),
+            ctx: None,
+            input: Some(&input),
+            unique: false,
+            rename: None,
+            check_before_open: true,
+        };
         match process_one(f64::from(s.prefs().raw_defaults.resolution), &path, &out, save, options, &run) {
             Ok(_) => {
                 written.record(&out, &path);
@@ -469,6 +544,13 @@ struct ProcessOptions<'a> {
     ctx: Option<&'a crate::jobs::JobCtx>,
     input: Option<&'a InputPolicy<'a>>,
     unique: bool,
+    /// The output to use instead of `out`, or `None` to keep it, asked once the input has opened
+    /// so an input that does not open fails as such; an error fails the input.
+    rename: Option<&'a dyn Fn() -> Result<Option<String>>>,
+    /// Whether `written` checks `out` before the input opens. A renumbered input's name is
+    /// checked once it has opened instead: an earlier output may have moved into `out`, and an
+    /// input that fails to open must count as such before its new name is refused.
+    check_before_open: bool,
 }
 
 /// Open and process one scratch input, collecting opening diagnostics even on failure.
@@ -481,7 +563,7 @@ fn process_one(
     options: ProcessOptions<'_>,
     f: &dyn Fn(&mut Session, &str) -> std::result::Result<bool, FileFailure>,
 ) -> std::result::Result<Option<PublishedOutput>, FileFailure> {
-    if let Some(written) = options.written {
+    if let Some(written) = options.written.filter(|_| options.check_before_open) {
         written.check(out).map_err(EngineError::Other)?;
     }
     let mut scratch = Session::new();
@@ -494,6 +576,11 @@ fn process_one(
             let doc = import_at_raw_ppi(raw_ppi, &file_name(path), &bytes)?;
             scratch.add_document(doc, Some(path.to_string()));
         }
+        let renamed = options.rename.map(|rename| rename()).transpose()?.flatten();
+        if let (Some(written), Some(renamed)) = (options.written, &renamed) {
+            written.check(renamed).map_err(EngineError::Other)?;
+        }
+        let out = renamed.as_deref().unwrap_or(out);
         if let Some(ctx) = options.ctx {
             ctx.publish_batch_preview(path, scratch.active().map(|state| state.doc.clone()));
         }
@@ -745,7 +832,7 @@ pub(super) fn process_batch_outputs(
     f: &dyn Fn(&mut Session, &str) -> Result<bool>,
 ) -> Result<Value> {
     process_batch_outputs_with(
-        BatchRun { raw_ppi, format, save, policy, input: None, check_duplicates: false, skip_write: false },
+        BatchRun { raw_ppi, format, save, policy, input: None, check_duplicates: false, rename: None, shifted: None, skip_write: false },
         outputs.into_iter().map(Ok).collect(),
         ctx,
         &|scratch, out| f(scratch, out).map_err(FileFailure::from),
@@ -759,6 +846,13 @@ struct BatchRun<'a> {
     policy: &'a BatchPolicy,
     input: Option<&'a InputPolicy<'a>>,
     check_duplicates: bool,
+    /// The output for the input at an index when it differs from the planned one, asked once
+    /// that input has opened; an error fails that input. The index counts only the inputs whose
+    /// path is valid UTF-8.
+    rename: Option<&'a dyn Fn(usize) -> Result<Option<String>>>,
+    /// The name the input at an index takes when it differs from the planned one, unchecked: such
+    /// an input is checked against what is already written once it has opened.
+    shifted: Option<&'a dyn Fn(usize) -> Result<Option<String>>>,
     /// Override Save As on with an action that holds no Save step: each input plays the action
     /// and closes unwritten, so the run writes no output, claims no output name and lists none
     /// (#23111).
@@ -775,7 +869,7 @@ fn process_batch_outputs_with(
     ctx: &crate::jobs::JobCtx,
     f: &dyn Fn(&mut Session, &str) -> std::result::Result<bool, FileFailure>,
 ) -> Result<Value> {
-    let BatchRun { raw_ppi, format, save, policy, input, check_duplicates, skip_write } = config;
+    let BatchRun { raw_ppi, format, save, policy, input, check_duplicates, rename, shifted, skip_write } = config;
     let mut written = OutputClaims::default();
     let total = outputs.len();
     let mut files = Vec::new();
@@ -783,6 +877,8 @@ fn process_batch_outputs_with(
     let mut stopped = None;
     let mut done = 0;
     let mut interrupted = Vec::new();
+    // Inputs with a usable path so far: `rename` and `shifted` index those alone.
+    let mut usable = 0;
     for (index, planned) in outputs.iter().enumerate() {
         let display_path;
         let path = match planned {
@@ -802,22 +898,35 @@ fn process_batch_outputs_with(
         }
         ctx.progress(index as f32 / total.max(1) as f32, &format!("{} of {total}: {}", index + 1, file_name(path)));
         let (out, result) = match planned {
-            Ok((input_path, output)) => (
-                Some(output),
-                process_one(
-                    raw_ppi,
-                    input_path,
-                    output,
-                    save,
-                    ProcessOptions { format: Some(format), written: check_duplicates.then_some(&written), ctx: Some(ctx), input, unique: false },
-                    f,
-                ),
-            ),
+            Ok((input_path, output)) => {
+                let input_index = usable;
+                usable += 1;
+                // The new name is asked for once the input has opened, so an input that does not
+                // open still counts as one (#14875).
+                let renamed = std::cell::RefCell::new(None);
+                let resolve = || -> Result<Option<String>> {
+                    let out = rename.map_or(Ok(None), |rename| rename(input_index))?;
+                    renamed.borrow_mut().clone_from(&out);
+                    Ok(out)
+                };
+                let options = ProcessOptions {
+                    format: Some(format),
+                    written: check_duplicates.then_some(&written),
+                    ctx: Some(ctx),
+                    input,
+                    unique: false,
+                    rename: rename.is_some().then_some(&resolve as &dyn Fn() -> Result<Option<String>>),
+                    // A name that can't be made is reported once the input has opened.
+                    check_before_open: shifted.is_none_or(|shifted| matches!(shifted(input_index), Ok(None))),
+                };
+                let result = process_one(raw_ppi, input_path, output, save, options, f);
+                (Some(renamed.take().unwrap_or_else(|| output.clone())), result)
+            }
             Err(_) => (None, Err(EngineError::Other(format!("batch input path must be valid UTF-8: {path}")).into())),
         };
         // A run whose Override Save As found no Save step writes nothing per file (#23111): its
         // results list no output and claim no output name.
-        let written_out = out.filter(|_| result.is_ok() && !skip_write);
+        let written_out = out.as_ref().filter(|_| result.is_ok() && !skip_write);
         if let Some(out) = written_out {
             written.record(out, path);
         }
@@ -1196,7 +1305,19 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         let _ = (input, check_folder_format);
         true
     };
-    let names = if save_and_close { None } else { batch_naming::plan_counting(&inputs, &output, &format, p, &counts)? };
+    let naming = if save_and_close { None } else { batch_naming::naming(&output, &format, p)? };
+    let names = naming.as_ref().map(|naming| naming.plan(&inputs, &counts)).transpose()?;
+    // The serial index each input takes when every input opens.
+    let mut next = 0;
+    let serials: Vec<Option<usize>> = inputs
+        .iter()
+        .map(|input| {
+            counts(input).then(|| {
+                next += 1;
+                next - 1
+            })
+        })
+        .collect();
     let mut save = SaveOpts::from_params(s, p, cmd)?;
     if save_and_close {
         save.tiff_layers = save_close_tiff_layers;
@@ -1208,6 +1329,8 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     // Scratch sessions know automation's gate too, so an action the steps play (`actions.play`)
     // that automation wrote keeps it there as in this session (#11578).
     let automation_gate = s.automation_gate;
+    // The hook carries the caller's interface language: the job runs on a worker thread.
+    let package_folder_name = s.package_folder_name.clone();
     let raw_ppi = raw_open_resolution(s);
     let action_prefs = s.prefs().actions.clone();
     // An empty recorded Content-Aware Fill step plays with the remembered workspace settings.
@@ -1261,8 +1384,11 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             let notices = std::cell::RefCell::new(Vec::new());
             // Whether this input's source opened read-only; Save and Close must not replace it.
             let read_only_source = std::cell::Cell::new(false);
+            // Whether this input's bytes were read, so a failure after it is in its data.
+            let bytes_read = std::cell::Cell::new(false);
             let prepare = |scratch: &mut Session, path: &str| -> Result<()> {
                 read_only_source.set(false);
+                bytes_read.set(false);
                 #[cfg(not(target_arch = "wasm32"))]
                 if check_folder_format && !super::paths::openable_name(path) {
                     return Err(EngineError::Other(format!("unsupported Batch folder input: {path}")));
@@ -1271,6 +1397,8 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 let _ = check_folder_format;
                 if quiet_profiles || quiet_raw {
                     scratch.prefs = prefs.clone();
+                    // Batch opens its inputs upright whichever of its options are on (#25913).
+                    scratch.prefs.edit(|p| p.file_handling.ignore_rotation_metadata = false);
                     scratch.color_mut().settings = color_settings.clone();
                     if quiet_profiles {
                         scratch.color_mut().settings.ask_on_mismatch = false;
@@ -1286,6 +1414,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                     scratch.batch_open = Some(crate::state::BatchOpen { path: path.to_string(), sources: Vec::new(), raw_ppi, read_only: false });
                 } else {
                     let bytes = read_file(path)?;
+                    bytes_read.set(true);
                     if quiet_profiles || quiet_raw {
                         super::open::open_bytes_as(scratch, &file_name(path), &bytes, None, Some(path.to_string()))?;
                         read_only_source.set(scratch.active().is_some_and(|state| state.source_read_only));
@@ -1297,7 +1426,37 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 Ok(())
             };
-            let input = InputPolicy { prepare: &prepare, notices: &notices, export_notice_sources };
+            // An input whose data does not open (corrupt or truncated) fails before its action
+            // starts, so it gives its serial number and letter to the next input (#14875). A
+            // missing or unreadable input keeps its number; one refused by its name took none.
+            let failed_opens = std::cell::Cell::new(0usize);
+            let open = |scratch: &mut Session, path: &str| -> Result<()> {
+                let result = prepare(scratch, path);
+                if result.is_err() && bytes_read.get() {
+                    failed_opens.set(failed_opens.get() + 1);
+                }
+                result
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            let sources = std::cell::OnceCell::new();
+            // The name the input at `index` takes after the inputs that failed to open so far, when it moved.
+            let shifted = |index: usize| -> Result<Option<String>> {
+                let failed = failed_opens.get();
+                let (Some(naming), Some(Some(serial)), Some(input)) = (&naming, serials.get(index), inputs.get(index)) else { return Ok(None) };
+                if failed == 0 {
+                    return Ok(None);
+                }
+                naming.name(input, serial.saturating_sub(failed), true).map(Some)
+            };
+            let rename = |index: usize| -> Result<Option<String>> {
+                let Some(out) = shifted(index)? else { return Ok(None) };
+                // The planned names were checked against the inputs and the error log; check the new one too.
+                #[cfg(not(target_arch = "wasm32"))]
+                batch_naming::check_replaces_no_input(sources.get_or_init(|| batch_naming::input_identities(&inputs)), &out)?;
+                validate_error_log(&policy, std::iter::empty::<&Path>(), [out.clone()])?;
+                Ok(Some(out))
+            };
+            let input = InputPolicy { prepare: &open, notices: &notices, export_notice_sources };
             let run = |scratch: &mut Session, out: &str| -> std::result::Result<bool, FileFailure> {
                 let source_id = scratch.active().map(|state| state.doc.id);
                 let source_path = scratch
@@ -1362,6 +1521,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 };
                 scratch.authorize = authorize;
                 scratch.automation_gate = automation_gate;
+                scratch.package_folder_name = package_folder_name.clone();
                 *scratch.actions_mut() = actions.clone();
                 scratch.recording = run.clone();
                 scratch.recording.playback_steps = carried.get();
@@ -1457,7 +1617,17 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 result
             };
             let mut result = process_batch_outputs_with(
-                BatchRun { raw_ppi, format: &format, save, policy: &policy, input: Some(&input), check_duplicates, skip_write: override_saves_nothing },
+                BatchRun {
+                    raw_ppi,
+                    format: &format,
+                    save,
+                    policy: &policy,
+                    input: Some(&input),
+                    check_duplicates,
+                    rename: Some(&rename),
+                    shifted: Some(&shifted),
+                    skip_write: override_saves_nothing,
+                },
                 planned,
                 ctx,
                 &run,
@@ -1815,6 +1985,7 @@ impl OpenedBatch {
                     (state.doc.clone(), state.revision)
                 }
             };
+            ensure_opened_output_does_not_replace_another_document(s, *id, out)?;
             let ext = if self.format == "same" { same_format(path) } else { self.format.trim_start_matches('.').to_ascii_lowercase() };
             save_doc_as(&doc, out, &ext, self.save)?;
             wrote = Some((doc.id.0, revision));
@@ -1860,6 +2031,15 @@ impl OpenedBatch {
     /// unsaved changes are not a reason to keep the tab. A failed step or write, a document with no
     /// file of its own and a document no longer at the revision that copy holds all keep their tabs.
     fn finish(self, s: &mut Session, stopped: Option<String>) -> Value {
+        // A Save As completed while Stop for Errors was waiting can make a live document claim the
+        // error-log path. Check while every such document is still open, before closing any tabs.
+        let log_validation_failure = validate_error_log(
+            &self.policy,
+            self.originals.iter().map(|(_, _, path)| path.as_str()).chain(s.documents().iter().filter_map(|state| state.path.as_deref())),
+            self.planned.iter().flat_map(|paths| paths.iter().map(String::as_str)),
+        )
+        .err()
+        .map(|error| error.to_string());
         // Closing waits for the end of the run: a step that picks a tab by index still sees the tabs
         // it was recorded against, and a step that closed the document itself leaves nothing to close.
         for (id, revision) in &self.closed {
@@ -1884,14 +2064,15 @@ impl OpenedBatch {
         {
             s.set_active(position);
         }
-        let log_failure = error_log_failure(self.policy.error_log.as_deref(), &self.errors);
+        let log_failure = log_validation_failure.or_else(|| error_log_failure(self.policy.error_log.as_deref(), &self.errors));
         let skipped = self.originals.iter().skip(self.done).map(|(_, name, _)| name.clone()).collect();
         let mut result =
             batch_outcome(self.files, self.errors, stopped.map(|at| (at, skipped)), self.policy.error_log.as_deref().filter(|_| log_failure.is_none()));
         if let Some(error) = log_failure {
             result["errorLogError"] = json!(error);
         }
-        // The same plan the log guard was checked against, as a folder-source run reports it.
+        // Keep the run's complete output plan visible even when an input fails or the user stops,
+        // matching the folder-source report of the plan checked by the log guard.
         if let Some(paths) = &self.planned {
             result["plannedOutputs"] = json!(paths);
         }
@@ -1899,6 +2080,16 @@ impl OpenedBatch {
         mark_script_limit(s, &mut result);
         result
     }
+}
+
+/// An Opened Files run may pause while the user edits another document or completes Save As.
+/// Recheck live paths at the write boundary so a document that claimed this planned destination
+/// during the pause cannot be overwritten when the batch resumes.
+fn ensure_opened_output_does_not_replace_another_document(s: &Session, id: u64, out: &str) -> Result<()> {
+    if s.documents().iter().any(|state| state.doc.id.0 != id && state.path.as_deref().is_some_and(|path| super::paths::same_destination(path, out))) {
+        return Err(EngineError::Other(format!("output would replace another open document: {out}; choose a different output folder")));
+    }
+    Ok(())
 }
 
 /// A Batch run from a script charges each step it executes to the script's total, as nested

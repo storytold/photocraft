@@ -184,6 +184,8 @@ pub mod timeline_cmds;
 pub mod transform_cmds;
 #[cfg(test)]
 mod transform_preset_history_name_tests;
+#[cfg(test)]
+mod transform_preset_refusal_tests;
 pub mod type_cmds;
 #[cfg(test)]
 mod type_create_special_modes_refused_tests;
