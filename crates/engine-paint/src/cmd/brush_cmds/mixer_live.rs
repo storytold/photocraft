@@ -453,7 +453,7 @@ pub(super) fn sample(s: &mut Session, p: &Value) -> Result<Value> {
         for row in 0..64 {
             for col in 0..64 {
                 let mut u = ((col as f32 + 0.5) / 32.0 - 1.0) * dab.radius;
-                let mut v = ((row as f32 + 0.5) / 32.0 - 1.0) * (dab.radius * dab.roundness).max(0.5);
+                let mut v = ((row as f32 + 0.5) / 32.0 - 1.0) * (dab.radius * dab.roundness * dab.height_factor()).max(0.5);
                 if dab.flip_x {
                     u = -u;
                 }

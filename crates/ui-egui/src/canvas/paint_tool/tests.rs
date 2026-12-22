@@ -379,7 +379,7 @@ fn brush_drag_shows_the_real_stroke_and_commits_it() {
 
 #[test]
 fn live_stroke_uses_pen_tilt_and_redraws_partially() {
-    // Pen tilt drives the size; the preview must use the tilt the commit gets, and each step
+    // Size on Pen Tilt: the preview must use the tilt the commit gets, and each step
     // redraws only the pixels it touched.
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     let ctx = app.ctx().clone();
@@ -404,8 +404,8 @@ fn live_stroke_uses_pen_tilt_and_redraws_partially() {
     assert!(redrawn_since(&mut app, &ctx, seen).is_some(), "the commit redraws only the stroke");
     let doc = app.session.documents()[0].doc.clone();
     let (a, b) = (doc.layers[0].surface().unwrap(), shown.layers[0].surface().unwrap());
-    // 60° tilt shrinks the dab well below 30 px: the preview shows that size, as committed.
-    assert!(a.rgba(500, 45)[3] > 0.5 && a.rgba(500, 45 + 12)[3] == 0.0);
+    // At Tilt Scale 0 % a 60° tilt keeps the full 30 px (#16714): the preview shows that, as committed.
+    assert!(a.rgba(500, 45)[3] > 0.5 && a.rgba(500, 45 + 12)[3] > 0.5 && a.rgba(500, 45 + 18)[3] == 0.0);
     assert!((0..90).all(|y| (0..700).all(|x| a.rgba(x, y) == b.rgba(x, y))), "commit matches the preview");
 }
 

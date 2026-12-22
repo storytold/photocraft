@@ -186,7 +186,7 @@ pub fn load_at(load: &[[f32; 4]], dab: &crate::Dab, x: f32, y: f32) -> [f32; 4] 
     }
     let (sin, cos) = dab.angle.sin_cos();
     let mut u = (dx * cos - dy * sin) / dab.radius.max(0.01);
-    let mut v = (dx * sin + dy * cos) / (dab.radius * dab.roundness).max(0.5);
+    let mut v = (dx * sin + dy * cos) / (dab.radius * dab.roundness * dab.height_factor()).max(0.5);
     if dab.flip_x {
         u = -u;
     }

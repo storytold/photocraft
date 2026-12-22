@@ -124,11 +124,14 @@ pub fn grid_center(x: f64, y: f64, diameter: f32) -> (f32, f32) {
 /// An enlarged thin ellipse can have an even major diameter but an odd minor one. Snap each
 /// rotated extent independently so the old circular anchoring cannot leave every pixel outside.
 /// Brush Projection retains its existing center: these extents do not include its compression.
+/// A tip stretched in height ([`Dab::height`]) snaps each of its own extents too.
 fn aliased_dab_center(d: &Dab, enlarged: bool) -> (f32, f32) {
-    if !enlarged || d.roundness >= 1.0 || d.radius <= 0.0 || d.proj_scale < 0.999 {
+    let height_factor = d.height_factor();
+    let round = height_factor == 1.0 && (!enlarged || d.roundness >= 1.0);
+    if round || d.radius <= 0.0 || d.proj_scale < 0.999 {
         return grid_center(d.center.x, d.center.y, 2.0 * d.radius);
     }
-    let ro = d.roundness.max(0.5 / d.radius).min(1.0);
+    let ro = d.roundness.max(0.5 / d.radius).min(1.0) * height_factor;
     let (sn, cs) = d.angle.sin_cos();
     let width = 2.0 * d.radius * cs.hypot(ro * sn);
     let height = 2.0 * d.radius * sn.hypot(ro * cs);
@@ -401,6 +404,7 @@ impl BrushContext {
             && !b.pressure_size
             && d.angle == 0.0
             && d.roundness == 1.0
+            && d.height_factor() == 1.0
             && !d.flip_x
             && !d.flip_y
             && d.proj_scale >= 0.999
@@ -509,8 +513,13 @@ impl BrushContext {
         } else {
             reach
         };
-        let square = rect_around(d, reach);
-        match mips.and_then(|m| self.sampled_extent(m, d, dual)) {
+        let height_factor = d.height_factor();
+        let square = rect_around(d, reach * height_factor);
+        let extent = match mips {
+            Some(m) => self.sampled_extent(m, d, dual),
+            None => tall_extent(d, reach),
+        };
+        match extent {
             // The square contains the sampled support; the rotated tip's own box can trim its
             // empty parts (a long or squashed tip, or an angle near a right angle).
             Some((rx, ry)) => {
@@ -537,7 +546,7 @@ impl BrushContext {
         let inv_scale = tw.max(th) / (2.0 * r);
         // |u| and |v| in the dab's pixels (`px`, `py` of `rasterize_into` within [-1, size + 1]).
         let (hx, hy) = self.sampled_hotspot(m, d, dual);
-        let (u, v) = ((hx.max(tw - hx) + 1.0) / inv_scale, (hy.max(th - hy) + 1.0) * ro / inv_scale);
+        let (u, v) = ((hx.max(tw - hx) + 1.0) / inv_scale, (hy.max(th - hy) + 1.0) * ro * d.height_factor() / inv_scale);
         let (sn, cs) = d.angle.sin_cos();
         let (rx, ry) = (u * cs.abs() + v * sn.abs(), u * sn.abs() + v * cs.abs());
         (rx.is_finite() && ry.is_finite()).then_some((rx, ry))
@@ -584,6 +593,7 @@ impl BrushContext {
             && !b.square
             && d.roundness.max(0.5 / r).min(1.0) >= 1.0
             && d.angle == 0.0
+            && d.height_factor() == 1.0
             && !pencil_pressure_floor_applies(b, d.pressure);
         let rm = float_round.then(|| float_radius_with_pencil_minimum(b, d)).flatten().unwrap_or(axis_rm);
         let profile = if b.erase && b.build_up && !dual && self.u8_target {
@@ -598,7 +608,7 @@ impl BrushContext {
             Some(m) => {
                 let (w0, h0, _) = &m.levels[0];
                 let big = *w0.max(h0) as f32;
-                (m.level_for(2.0 * r * ro.max(0.25)), big / (2.0 * r), *w0 as f32, *h0 as f32)
+                (m.level_for(2.0 * r * ro.clamp(0.25, 1.0)), big / (2.0 * r), *w0 as f32, *h0 as f32)
             }
             None => (0, 1.0, 1.0, 1.0),
         };
@@ -615,6 +625,7 @@ impl BrushContext {
             && proj.is_none()
             // Rotation preserves a circle's distance; ellipses still need the transform.
             && (d.angle == 0.0 || ro == 1.0)
+            && d.height_factor() == 1.0
             && d.angle.is_finite()
             && d.radius.is_finite()
             && d.roundness.is_finite()
@@ -1855,12 +1866,26 @@ fn render_with_renderer(
     r.composite(&pre, target, selection, lock_transparency, true)
 }
 
-/// Effective roundness and minor semi-axis of `d` (#17758: a 2 or 3 px computed Pencil tip is always the full square).
+/// Half the width and height of the pixels a computed tip stretched in height can paint: `reach`
+/// across and `reach × height` down, turned as the dab is. `None` for an unstretched tip (it
+/// keeps its square), Brush Projection or values that aren't finite.
+fn tall_extent(d: &Dab, reach: f32) -> Option<(f32, f32)> {
+    let height_factor = d.height_factor();
+    if height_factor == 1.0 || d.proj_scale < 0.999 {
+        return None;
+    }
+    let (sn, cs) = d.angle.sin_cos();
+    let (rx, ry) = (reach * (cs.abs() + height_factor * sn.abs()), reach * (sn.abs() + height_factor * cs.abs()));
+    (rx.is_finite() && ry.is_finite()).then_some((rx, ry))
+}
+
+/// Effective height over width (roundness × [`Dab::height`], above 1 for a tall tip) and minor
+/// semi-axis of `d` (#17758: a 2 or 3 px computed Pencil tip is always the full square).
 fn dab_axes(d: &Dab, aliased: bool, sampled: bool) -> (f32, f32) {
     let small_pencil = aliased && !sampled && (2.0..=3.0).contains(&(2.0 * d.radius).round());
     let ro = if small_pencil { 1.0 } else { d.roundness.max(0.5 / d.radius).min(1.0) };
-    let rm = if small_pencil { d.radius.max(0.5) } else { (d.radius * ro).max(0.5) };
-    (ro, rm)
+    let rm = if small_pencil { d.radius.max(0.5) } else { (d.radius * (ro * d.height_factor()).min(1.0)).max(0.5) };
+    (ro * d.height_factor(), rm)
 }
 
 // With zero angle, the transform only changes signs. For circles, any rotation preserves
@@ -2071,6 +2096,9 @@ impl GeneralTip<'_> {
         let b = &ctx.brush;
         let wet_hardness = if wet { ctx.wet_hardness() } else { None };
         let y = y0 + yy as i32;
+        // Weights of the tip's two axes in the distance, in units of its minor semi-axis: `ro` is
+        // the height over the width.
+        let (ax, ay) = (ro.min(1.0), (1.0 / ro).min(1.0));
         let dy = y as f32 + 0.5 - cy;
         let (first, end) = self.sampled_run(dy, row.len());
         for (xx, dst) in row.iter_mut().enumerate().take(end).skip(first) {
@@ -2087,7 +2115,7 @@ impl GeneralTip<'_> {
                     (1.0, 0.0)
                 }
                 None if small => {
-                    let d2 = (u * ro).powi(2) + v * v;
+                    let d2 = (u * ax).powi(2) + (v * ay).powi(2);
                     if d2 >= small_reach2 {
                         continue;
                     }
@@ -2095,7 +2123,7 @@ impl GeneralTip<'_> {
                     for sy in SUBPIXEL {
                         for sx in SUBPIXEL {
                             let (su, sv) = self.to_tip(dx + sx, dy + sy);
-                            let sd = ((su * ro).powi(2) + sv * sv).sqrt();
+                            let sd = ((su * ax).powi(2) + (sv * ay).powi(2)).sqrt();
                             // Each sample takes the tip's own edge, so the covered area
                             // changes smoothly with the dab's position.
                             sum += profile.falloff(sd);
@@ -2109,7 +2137,14 @@ impl GeneralTip<'_> {
                 // and 3, tips already 3 px across, angle 0, and unmeasured thin tips) keeps the
                 // test below. The tip is picked by its own roundness: `ro` is raised to 0.5 / radius,
                 // which turns a 10 % tip of size 4 into 25 %.
-                None if aliased && ro < 1.0 && d.angle != 0.0 && d.radius > 1.5 && d.radius * ro < 1.5 && measured_thin_tip(d.radius, d.roundness, d.angle) => {
+                None if aliased
+                    && ro < 1.0
+                    && d.height_factor() == 1.0
+                    && d.angle != 0.0
+                    && d.radius > 1.5
+                    && d.radius * ro < 1.5
+                    && measured_thin_tip(d.radius, d.roundness, d.angle) =>
+                {
                     let e2 = (u / d.radius).powi(2) + (v / 1.5).powi(2);
                     if e2.is_nan() || e2 > 1.0 {
                         continue;
@@ -2117,7 +2152,7 @@ impl GeneralTip<'_> {
                     (1.0, e2.sqrt())
                 }
                 None => {
-                    let d2 = (u * ro).powi(2) + v * v;
+                    let d2 = (u * ax).powi(2) + (v * ay).powi(2);
                     if d2 >= reach2 {
                         continue;
                     }

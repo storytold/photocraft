@@ -180,6 +180,9 @@ pub struct Dab {
     /// Radians, counter-clockwise.
     pub angle: f32,
     pub roundness: f32,
+    /// Multiplier of the tip's height along its own vertical axis, before the angle
+    /// (Tilt Scale); 1 = as set. Read through [`Dab::height_factor`].
+    pub height: f32,
     pub flip_x: bool,
     pub flip_y: bool,
     /// Opacity ceiling this dab builds up to (Transfer › Opacity).
@@ -213,6 +216,7 @@ impl Dab {
             alpha,
             angle: 0.0,
             roundness: 1.0,
+            height: 1.0,
             flip_x: false,
             flip_y: false,
             opacity: 1.0,
@@ -226,6 +230,12 @@ impl Dab {
             pressure: 1.0,
             timed: false,
         }
+    }
+
+    /// [`Dab::height`] held to what Tilt Scale can ask for (1 to 3), so a bad value from a
+    /// caller can't blow up the dab's bounds.
+    pub fn height_factor(&self) -> f32 {
+        if self.height.is_finite() { self.height.clamp(1.0, 3.0) } else { 1.0 }
     }
 }
 
