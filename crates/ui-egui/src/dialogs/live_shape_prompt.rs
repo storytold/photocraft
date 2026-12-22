@@ -4,6 +4,7 @@
 //! runs the command the click or drag would have run; No changes nothing. The Delete Anchor Point
 //! tool asks it before `path.deleteAnchor`; Direct Selection's anchor, handle and segment drags
 //! and nudges ask the same question before their command, sharing its answer preference (`PREF`).
+//! Applying a Free Transform box that distorts the shape asks it too (#25350); there No cancels the transform.
 
 use craft::behavior::IconId;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
@@ -19,10 +20,17 @@ pub const PREF: &str = "path.deleteAnchor.liveShape";
 
 const QUESTION: &str = "This operation will turn a live shape into a regular path. Continue?";
 
-/// What the question asked about: running `command` with `params` on `layer`. The layer id means
-/// something only in `document` (another may become active meanwhile), and the knot index only in
-/// this `revision` of it (an edit meanwhile can shift the anchors).
-pub(crate) struct LiveShapeAsk {
+/// What the question asked about.
+pub(crate) enum LiveShapeAsk {
+    Edit(PathEdit),
+    /// Applying the Free Transform box of this session (`FreeTransform::id`).
+    Transform(u64),
+}
+
+/// Running `command` with `params` on `layer`. The layer id means something only in `document`
+/// (another may become active meanwhile), and the knot index only in this `revision` of it (an edit
+/// meanwhile can shift the anchors).
+pub(crate) struct PathEdit {
     layer: u64,
     document: u64,
     revision: u64,
@@ -50,7 +58,18 @@ pub fn ask_edit(app: &mut PhotocraftApp, r: PathRef, command: &'static str, para
     open(app, r, "Direct Selection", command, params)
 }
 
-/// The one question of the family. `params` are what `app.run` gets when Yes answers: for a
+/// Ask before the Free Transform box of `session` turns the live shape `layer` into a path. True when the question is
+/// open, so the box waits for the answer; false when it is applied now: the layer is not a live shape or "Don't show
+/// again" was ticked.
+pub(crate) fn ask_transform(app: &mut PhotocraftApp, layer: u64, session: u64) -> bool {
+    if !is_live(app, PathRef::Layer(layer)) || alerts::dismissed(app, PREF) {
+        return false;
+    }
+    show(app, "Free Transform", LiveShapeAsk::Transform(session));
+    true
+}
+
+/// The question before a path edit. `params` are what `app.run` gets when Yes answers: for a
 /// Direct Selection edit the target is merged at answer time, as `edits::command` does.
 fn open(app: &mut PhotocraftApp, r: PathRef, title: &str, command: &'static str, params: &Value) -> bool {
     let PathRef::Layer(layer) = r else { return false };
@@ -58,26 +77,42 @@ fn open(app: &mut PhotocraftApp, r: PathRef, title: &str, command: &'static str,
     if !is_live(app, r) || alerts::dismissed(app, PREF) {
         return false;
     }
+    show(app, title, LiveShapeAsk::Edit(PathEdit { layer, document, revision, command, params: params.clone() }));
+    true
+}
+
+/// Opens the one question of the family.
+fn show(app: &mut PhotocraftApp, title: &str, ask: LiveShapeAsk) {
     let prompt = StandardPrompt::custom(tl!(QUESTION).to_owned())
         .title(tl!(title).to_owned())
         .icon(IconId::new("info"))
         .button(PromptChoice::Proceed, tl!("Yes").to_owned())
         .button(PromptChoice::Cancel, tl!("No").to_owned())
         .dont_show_again()
-        .tag(LiveShapeAsk { layer, document, revision, command, params: params.clone() });
+        .tag(ask);
     // An `Err` is a question already open (this one or another family's): the click waits for it.
     let _ = alerts::open_prompt(app, prompt);
-    true
 }
 
 /// The `PROMPTS` entry: Yes deletes the anchor in one "Delete Anchor Point" step and keeps a ticked
-/// "Don't show again"; No changes nothing. `false` for another family's answer.
+/// "Don't show again"; No changes nothing. For a transform Yes applies the box and No cancels it.
+/// `false` for another family's answer.
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(ask) = answer.take_tag::<LiveShapeAsk>() else { return false };
-    if answer.choice != PromptChoice::Proceed {
+    let yes = answer.choice == PromptChoice::Proceed;
+    let edit = match ask {
+        LiveShapeAsk::Edit(edit) => edit,
+        LiveShapeAsk::Transform(session) => {
+            if crate::transform_tool::answer_live_shape(app, session, yes) && answer.skip {
+                alerts::remember_skip(app, PREF);
+            }
+            return true;
+        }
+    };
+    if !yes {
         return true;
     }
-    match confirm(app, ask) {
+    match confirm(app, edit) {
         Ok(()) if answer.skip => alerts::remember_skip(app, PREF),
         Ok(()) => {}
         Err(error) => alerts::report_error(app, error),
@@ -85,7 +120,7 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     true
 }
 
-fn confirm(app: &mut PhotocraftApp, ask: LiveShapeAsk) -> Result<(), String> {
+fn confirm(app: &mut PhotocraftApp, ask: PathEdit) -> Result<(), String> {
     let stale = app.session.active().map(|st| (st.doc.id.0, st.revision)) != Some((ask.document, ask.revision));
     if stale {
         if ask.command == "path.deleteAnchor" {

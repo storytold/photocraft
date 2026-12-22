@@ -23,6 +23,52 @@ fn unwarped_type(app: &PhotocraftApp, layer: u64) -> bool {
     app.session.active().and_then(|st| st.doc.layer(LayerId(layer))).is_some_and(|l| matches!(&l.content, LayerContent::Text(text) if text.warp.is_none()))
 }
 
+/// The user applies the box (Enter, a double-click, the options bar, the Contextual Task Bar, a click that applies
+/// it): as [`commit`], but a box that would turn the one live shape it moves into a regular path asks first
+/// (#25350). What applies the box on its way to something else (another tool, layer or document, a save, a new
+/// layer) needs it settled at once and calls [`commit`]: not measured in the reference, so it does not ask.
+pub fn apply_box(app: &mut PhotocraftApp) {
+    if let Some((layer, session)) = distorted_live_shape(app)
+        && crate::dialogs::live_shape_prompt::ask_transform(app, layer, session)
+    {
+        return;
+    }
+    commit(app);
+}
+
+/// The layer and session id of an open box that distorts one live shape layer: its corners are no longer a
+/// parallelogram, which the shape's parameters can't describe. A move, scale, rotation or skew is not that, and Warp,
+/// a box over several layers, a mask, a path and a selection were not measured: they apply as before.
+fn distorted_live_shape(app: &PhotocraftApp) -> Option<(u64, u64)> {
+    let t = app.ui.transform.as_ref()?;
+    if !t.layers.is_empty() || t.selection || t.path.is_some() || t.target.is_some() || t.content_aware.is_some() {
+        return None;
+    }
+    let warps = t.session.warp().is_some() || app.transform_preview.as_ref().is_some_and(|pv| pv.held.is_some());
+    if warps || t.untouched() || committing(app).is_some() || transform_document(app) != app.active_doc_id().ok() {
+        return None;
+    }
+    let r = t.session.rect();
+    let quad = t.session.quad().map(|p| [p.x, p.y]);
+    // A frame without an area maps nowhere: the commit refuses it, so there is nothing to ask.
+    let distorts = r.width() > 0.0 && r.height() > 0.0 && rect_to_quad_affine([r.x0, r.y0, r.x1, r.y1], quad).is_none();
+    distorts.then_some((t.layer, t.id))
+}
+
+/// The live shape question's answer for the box of `session`: Yes applies it, No ends it as Esc does. A box that ended
+/// or was applied meanwhile is left alone. `true` when the transform was applied, or is being applied.
+pub(crate) fn answer_live_shape(app: &mut PhotocraftApp, session: u64, yes: bool) -> bool {
+    if app.ui.transform.as_ref().is_none_or(|t| t.id != session) {
+        return false;
+    }
+    if !yes {
+        cancel(app);
+        return false;
+    }
+    commit(app);
+    app.ui.transform.is_none() || committing(app).is_some()
+}
+
 pub fn commit(app: &mut PhotocraftApp) {
     if committing(app).is_some() {
         return;
@@ -229,7 +275,7 @@ pub fn apply_click(app: &mut PhotocraftApp, at: Point) {
     let at = [at.x, at.y];
     let Some(t) = app.ui.transform.as_ref() else { return };
     if on_pasteboard(app, at) || on_other_layer(app, t, at) {
-        commit(app);
+        apply_box(app);
     }
 }
 
@@ -240,7 +286,7 @@ pub fn apply_far_press(app: &mut PhotocraftApp, at: Point) {
     let Some(t) = app.ui.transform.as_ref() else { return };
     let layer_box = !t.selection && t.path.is_none() && t.target.is_none();
     if layer_box && app.session.active().is_some_and(|st| boards_span(&st.doc).is_none()) {
-        commit(app);
+        apply_box(app);
     } else {
         apply_click(app, at);
     }
@@ -847,6 +893,10 @@ fn step(app: &mut PhotocraftApp, redo: bool) -> serde_json::Value {
     }
     json!({"transform": app.ui.transform})
 }
+
+#[cfg(test)]
+#[path = "live_shape_question_tests.rs"]
+mod live_shape_question_tests;
 
 #[cfg(test)]
 #[path = "warp_history_name_tests.rs"]
