@@ -2,6 +2,7 @@ use egui::accesskit::{Role, Toggled};
 use egui::{Event, Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_geom::Rect;
 use serde_json::json;
 
 use crate::{PhotocraftApp, adjust_dialog, dialogs};
@@ -49,11 +50,30 @@ fn buttons_and_preview_sit_in_a_right_hand_column_and_alt_p_toggles_preview() {
     }
 }
 
+fn pixel(app: &PhotocraftApp) -> f32 {
+    photocraft_compose::render(&app.session.active().unwrap().doc, Rect::new(0, 0, 1, 1)).px[0][0]
+}
+
 #[test]
-fn enter_confirms_and_the_levels_default_stays_four() {
+fn enter_applies_the_default_levels() {
     let mut h = open();
     assert_eq!(adjust_dialog::open_params(h.state()).unwrap()["levels"].as_f64(), Some(4.0));
+    let before = pixel(h.state());
     h.key_press(Key::Enter);
     h.run_steps(5);
     assert!(adjust_dialog::open_value(h.state()).is_none());
+    assert!((pixel(h.state()) - before).abs() > 1.5 / 255.0, "Enter confirms, so the document changes");
+}
+
+#[test]
+fn a_slider_press_hands_focus_to_the_levels_field() {
+    let mut h = open();
+    let slider = h.get_by_role(Role::Slider).rect().center();
+    h.event(Event::PointerMoved(slider));
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: slider, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(4);
+    assert!(h.get_by_role_and_label(Role::SpinButton, "Levels").is_focused());
 }

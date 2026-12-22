@@ -26,7 +26,7 @@ use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, PopupMark, ToggleButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, FieldLayout, PopupKind, Props as _, Show as _, ShowContainer as _, SideLabel, TooltipSpec, Trigger};
-use craft::ui::form::{Field, FieldGroup, SliderField};
+use craft::ui::form::{AfterSlider, Field, FieldGroup, SliderField};
 use craft::ui::layout_components::Row;
 use craft::ui::menu::Menu;
 use craft::ui::runtime::env::{Env, Label, UnitKind, WheelScope, with_env};
@@ -647,34 +647,38 @@ pub fn dialog_editor(kind: &str, setup: EditorSetup) -> impl Fn(&mut Ui, &mut Ad
 pub(crate) fn exposure_dialog_rows(ui: &mut Ui, value: &mut AdjustValue) -> bool {
     let AdjustValue::Exposure { values } = value else { return false };
     let fields = AdjustField::exposure(&Env::of(ui).words::<AdjustWords>());
-    side_dialog_rows(ui, fields, values, "exposure")
+    side_dialog_rows(ui, tl!("Exposure"), &fields, values, "exposure")
 }
 
 /// The modal Posterize controls: the Levels field and slider, as in Properties.
 pub(crate) fn posterize_dialog_rows(ui: &mut Ui, value: &mut AdjustValue) -> bool {
     let AdjustValue::Posterize { values } = value else { return false };
     let fields = AdjustField::posterize(&Env::of(ui).words::<AdjustWords>());
-    side_dialog_rows(ui, fields, values, "levels")
+    side_dialog_rows(ui, tl!("Posterize"), &fields, values, "levels")
 }
 
-/// The slider rows of a side-button adjustment dialog; the `select_key` field selects its text on focus.
-fn side_dialog_rows(ui: &mut Ui, fields: impl IntoIterator<Item = AdjustField>, values: &mut [f64], select_key: &str) -> bool {
+/// The slider rows of a side-button adjustment dialog, in a group named for the adjustment; the `select_key` field
+/// selects its text on focus, and focus moves to a row's number field after a slider press, as in the other dialogs.
+fn side_dialog_rows(ui: &mut Ui, name: &'static str, fields: &[AdjustField], values: &mut [f64], select_key: &str) -> bool {
     let mut submitted = false;
     with_env(
         ui,
         |scope| scope.wheel = Some(WheelScope::Free),
         |ui| {
-            for (field, value) in fields.into_iter().zip(values) {
-                // The row's own step, as `AdjustSliders` takes it: 0.01 for a range 10 wide or less, else 1 (Levels).
-                let step = field.step.unwrap_or(if field.range.end() - field.range.start() <= 10.0 { 0.01 } else { 1.0 });
-                let slider = SliderField::new(field.label, Bind::bound(value).reset(field.default), field.range)
-                    .id_salt(field.key)
-                    .step(step)
-                    .wheel_step(step.max(0.01));
-                let slider = if field.key == select_key { slider.select_on_focus() } else { slider };
-                let edit = slider.show(ui).edit;
-                submitted |= edit.submitted && !edit.unparsed;
-            }
+            FieldGroup::new(name).show(ui, |ui, _| {
+                for (field, value) in fields.iter().zip(values.iter_mut()) {
+                    // The row's own step, as `AdjustSliders` takes it: 0.01 for a range 10 wide or less, else 1 (Levels).
+                    let step = field.step.unwrap_or(if field.range.end() - field.range.start() <= 10.0 { 0.01 } else { 1.0 });
+                    let slider = SliderField::new(field.label.clone(), Bind::bound(value).reset(field.default), field.range.clone())
+                        .id_salt(field.key)
+                        .step(step)
+                        .wheel_step(step.max(0.01))
+                        .after_slider(AfterSlider::FocusNumber);
+                    let slider = if field.key == select_key { slider.select_on_focus() } else { slider };
+                    let edit = slider.show(ui).edit;
+                    submitted |= edit.submitted && !edit.unparsed;
+                }
+            });
         },
     );
     submitted
