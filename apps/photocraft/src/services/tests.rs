@@ -622,6 +622,8 @@ fn an_svg_read_failure_uses_valid_text_or_returns_the_error() {
 #[test]
 fn an_unrenderable_native_svg_falls_back_to_svg_text() {
     let invalid = b"<svg width='40' height='20'><g></svg>".to_vec();
+    let artwork = clipboard_svg(Ok(Some(invalid.clone())), || Ok(Some(HALF_RED.into()))).unwrap().unwrap();
+    assert_eq!(artwork, HALF_RED.as_bytes());
     let image = clipboard_svg_image(Ok(Some(invalid.clone())), || Ok(Some(HALF_RED.into()))).unwrap().unwrap();
     assert_eq!(pixel(&image, 5, 10), [255, 0, 0, 255]);
     assert!(clipboard_svg_image(Ok(Some(invalid)), || Ok(None)).is_err());
@@ -764,6 +766,8 @@ fn svg_clipboard_text_accepts_a_long_xml_preamble() {
         assert_eq!((img.0, img.1), (40, 20));
         assert_eq!(pixel(&img, 5, 10), [255, 0, 0, 255]);
         assert_eq!(pixel(&img, 30, 10), [0, 0, 0, 0]);
+        let native = clipboard_svg_image(Ok(Some(text.into_bytes())), || Ok(None)).unwrap().unwrap();
+        assert_eq!(native, img);
     }
     assert!(from_text(&format!("<!--{padding}<svg/>--><not-svg/>")).is_none());
     assert!(from_text(&format!("<!--{padding}--><svg><g></svg>")).is_none());

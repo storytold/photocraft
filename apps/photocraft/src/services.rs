@@ -682,10 +682,14 @@ fn checked_clipboard_svg(bytes: Vec<u8>) -> Result<Option<Vec<u8>>, String> {
     if !photocraft_io::svg::is_svg(&bytes) {
         return Ok(None);
     }
+    bounded_clipboard_svg(bytes).map(Some)
+}
+
+fn bounded_clipboard_svg(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     if bytes.len() as u64 > MAX_VECTOR_CLIPBOARD_SVG_BYTES {
         return Err(SVG_CLIPBOARD_TOO_LARGE.into());
     }
-    Ok(Some(bytes))
+    Ok(bytes)
 }
 
 fn read_native_svg(clipboard: &mut Clipboard) -> Result<Option<Vec<u8>>, String> {
@@ -708,7 +712,13 @@ fn with_svg_fallback<T>(native: Result<Option<T>, String>, fallback: impl FnOnce
 
 /// Prefer the system SVG flavor and try SVG text if it is unavailable or rejected.
 fn clipboard_svg(native: Result<Option<Vec<u8>>, String>, read_text: impl FnOnce() -> Result<Option<String>, String>) -> Result<Option<Vec<u8>>, String> {
-    let native = native.and_then(|bytes| bytes.map_or(Ok(None), checked_clipboard_svg));
+    let native = native.and_then(|bytes| {
+        let svg = bytes.map_or(Ok(None), checked_clipboard_svg)?;
+        if let Some(bytes) = svg.as_deref() {
+            photocraft_io::svg::check_svg_xml(bytes).map_err(|error| error.to_string())?;
+        }
+        Ok(svg)
+    });
     with_svg_fallback(native, || svg_clipboard_source(read_text()?))
 }
 
@@ -717,7 +727,7 @@ fn clipboard_svg_image(
     read_text: impl FnOnce() -> Result<Option<String>, String>,
 ) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
     let native = native.and_then(|bytes| {
-        let bytes = bytes.map_or(Ok(None), checked_clipboard_svg)?;
+        let bytes = bytes.map(bounded_clipboard_svg).transpose()?;
         bytes
             .as_deref()
             .map(|bytes| crate::crash_guard::guard("Paste", || photocraft_io::svg::rasterize_rgba8(bytes).map_err(|error| error.to_string())))
