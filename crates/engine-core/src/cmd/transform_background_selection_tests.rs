@@ -78,7 +78,7 @@ fn black_pixels_of_a_background_without_alpha_move_too() {
 fn a_feathered_selection_leaves_the_background_opaque() {
     for (cmd, p) in edits() {
         let mut s = session(8);
-        s.execute("select.feather", json!({"radius": 4})).unwrap();
+        s.execute("select.modify.feather", json!({"radius": 4})).unwrap();
         s.execute(cmd, p).unwrap();
         assert!(s.active().unwrap().doc.background().is_some(), "{cmd}");
         for x in 0..100 {
