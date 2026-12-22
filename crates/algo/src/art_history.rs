@@ -594,7 +594,8 @@ fn coverage_at(dab: &Dab, x: i32, y: i32, hardness: f32) -> f32 {
     let dx = x as f32 + 0.5 - dab.x;
     let dy = y as f32 + 0.5 - dab.y;
     let d = dx.hypot(dy);
-    if !d.is_finite() || d >= dab.radius + 0.5 {
+    // A dab pressed down to nothing covers nothing, not half the pixel it is centred on.
+    if !d.is_finite() || dab.radius <= 0.0 || d >= dab.radius + 0.5 {
         return 0.0;
     }
     let edge = (dab.radius + 0.5 - d).clamp(0.0, 1.0);

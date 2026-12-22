@@ -197,3 +197,12 @@ fn a_light_press_reads_less_of_the_far_side_of_an_edge() {
     let (light, half, full) = (red(0.25), red(0.5), red(1.0));
     assert!(light < half && half < full, "{light} < {half} < {full}");
 }
+
+/// A pen lifting off reports pressure 0: that event must not leave a dot behind.
+#[test]
+fn a_press_without_pressure_paints_nothing() {
+    for style in [Style::Dab, Style::LooseLong] {
+        let dest = stamped(&tap([20.5, 20.5], 0.0, 21.0, 0.0, style, 1, SIZE_ONLY), 80, 40);
+        assert!(dest.iter().all(|&v| v == 0.0), "{style:?}");
+    }
+}
