@@ -171,15 +171,27 @@ pub fn grid_square(x: f64, y: f64, diameter: f32) -> [f64; 4] {
     [f64::from(cx) - h, f64::from(cy) - h, f64::from(cx) + h, f64::from(cy) + h]
 }
 
+/// The Eraser's Block edge at 33.33 % zoom as the reference measures it: 47 document pixels, not 16 / zoom = 48 (#21054).
+/// The fraction, too small to change a pixel, marks the measured case: [`block_square`] places this edge in its own way,
+/// and an ordinary edge of 47 pixels must not match it.
+pub const BLOCK_EDGE_AT_ONE_THIRD: f32 = 47.0 + 1.0 / 1024.0;
+
+/// The Eraser's Block edge at 66.67 % zoom: half a pixel under 16 / zoom = 24, so that rounding each edge gives 23 or 24
+/// pixels by the pointer's sub-pixel position, as the reference measures (#21054).
+pub const BLOCK_EDGE_AT_TWO_THIRDS: f32 = 23.5;
+
 /// The whole-pixel square `[x0, y0, x1, y1]` the Eraser's Block covers with the pointer at
 /// (`x`, `y`), for a block `edge` of 16 screen pixels in document pixels (`16 / zoom`, not
 /// rounded): the 16 screen pixels from 7 before the pointer's to 8 after it, so its edges lie
 /// `7 / 16` of the edge before the pointer and `9 / 16` after it, each rounded to the nearest
 /// pixel edge on its own (#17667). Its width then follows the pointer's sub-pixel position where
 /// `edge` is not whole (5 or 6 pixels at 300 %). Never less than one pixel.
+///
+/// [`BLOCK_EDGE_AT_ONE_THIRD`] has its own measured place: 23 pixels on each side of the pixel under the middle of
+/// the pointer's screen pixel, which is 1.5 document pixels after (`x`, `y`) (#21054).
 pub fn block_square(x: f64, y: f64, edge: f32) -> [f64; 4] {
     let e = if edge.is_finite() { f64::from(edge).clamp(1.0, 100_000.0) } else { 1.0 };
-    let (before, after) = (e * 7.0 / 16.0, e * 9.0 / 16.0);
+    let (before, after) = if edge == BLOCK_EDGE_AT_ONE_THIRD { (22.0, 25.0) } else { (e * 7.0 / 16.0, e * 9.0 / 16.0) };
     let span = |v: f64| {
         let lo = grid_cell(v - before, 0.0);
         (lo, grid_cell(v + after, 0.0).max(lo + 1.0))
@@ -206,17 +218,26 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Apply Wet Edges at the nearest-dab depth (0 at the centre, 1 at the rim). `hardness` is the plain round tip's
-/// ([`BrushContext::wet_hardness`]), and `None` keeps the profile of the other tips. The measured hard and soft
-/// curves are the ends; a hardness between them blends the two, so no step of Size or Hardness jumps.
+/// Apply Wet Edges. `measured` brushes ([`BrushContext::wet_hardness`]) follow a tone curve on the dry coverage
+/// (#17439): one and a half times the paint up to half coverage, then easing down to 59 % where the tip covers
+/// fully. The dark rim is where the coverage passes one half, so size and hardness shape it through the dry
+/// stroke alone. The other brushes keep their gain by the nearest-dab radius `rn` (0 at the centre, 1 at the rim).
 #[inline]
-fn wet_coverage(coverage: f32, rn: f32, hardness: Option<f32>) -> f32 {
-    let Some(hardness) = hardness else { return coverage * (0.5 + 0.5 * smoothstep(0.5, 1.0, rn)) };
-    let r = rn.clamp(0.0, 1.0);
-    let hard = 0.59 + 0.14 * smoothstep(0.8, 1.0, r);
-    let r2 = r * r;
-    let soft = (0.59 + 0.3 * r2 + 2.5 * r2 * r2).min(1.5);
-    (coverage * (soft + (hard - soft) * hardness)).min(1.0)
+fn wet_coverage(coverage: f32, rn: f32, measured: bool) -> f32 {
+    if !measured {
+        return wet_depth_gain(coverage, rn);
+    }
+    if coverage <= 0.5 {
+        return 1.5 * coverage;
+    }
+    let t = 2.0 * coverage.min(1.0) - 1.0;
+    0.75 - 0.16 * t * t
+}
+
+/// The Wet Edges gain by the radius of the dab, for the brushes whose Wet Edges were not measured (and for Color
+/// Replacement with Anti-alias off on those, whose tip coverage is forced to full, #13160).
+fn wet_depth_gain(coverage: f32, rn: f32) -> f32 {
+    coverage * (0.5 + 0.5 * smoothstep(0.5, 1.0, rn))
 }
 
 /// Combine brush coverage `v` with a mask value `t` (texture/dual tip) at `depth`.
@@ -489,9 +510,8 @@ impl BrushContext {
         if self.uses_pixel_hotspot(m, d, dual) { sampled_pixel_hotspot(*w as f32, *h as f32) } else { (x, y) }
     }
 
-    /// The hardness the Wet Edges profile follows: #17316 measured a plain round brush at full flow and opacity,
-    /// with no size dynamics, hard at 30 and 60 px and soft at 60 px. The profile is in radii, so every size of
-    /// that brush takes it. `None` for any other brush.
+    /// The tip's hardness for a brush whose Wet Edges were measured: a plain round brush at full flow and opacity,
+    /// with no size dynamics, at 30 and 60 px (#17316, #17439). `None` for any other brush.
     #[inline]
     fn wet_hardness(&self) -> Option<f32> {
         let b = &self.brush;
@@ -623,6 +643,16 @@ impl BrushContext {
         if let Some(dp) = depth.as_deref_mut() {
             dp.clear();
             dp.resize(w * h, 0.0);
+        }
+        if let Some(fine) = d.fine.filter(|_| !dual && w > 0) {
+            for (yy, row) in out.chunks_exact_mut(w).enumerate() {
+                let dy = f64::from(rect.y0) + yy as f64 + 0.5 - d.center.y;
+                for (xx, dst) in row.iter_mut().enumerate() {
+                    let dx = f64::from(rect.x0) + xx as f64 + 0.5 - d.center.x;
+                    *dst = fine.falloff(dx.hypot(dy) as f32) * d.alpha;
+                }
+            }
+            return;
         }
         let b = &self.brush;
         let (hardness, mips) = if dual { (b.dual_brush.hardness, self.dual_tip.as_deref()) } else { (b.hardness, self.tip.as_deref()) };
@@ -796,7 +826,10 @@ impl BrushContext {
 
     /// The dab's strength at each pixel it covers once its own tip edge is forced to full coverage
     /// (the `mods` map of [`Footprint`], #13160): the per-tip Texture combine and the Wet Edges
-    /// factor at the dab's depth, times the dab's alpha. `None` when the brush carries neither
+    /// factor at the dab's depth, times the dab's alpha. A brush with measured Wet Edges
+    /// ([`wet_hardness`](Self::wet_hardness)) takes the coverage curve of [`wet_coverage`] on the dab's own
+    /// coverage, never below one half: the strength of Anti-alias on inside the tip, and the ring's peak on
+    /// every pixel further out, so the edge stays hard. `None` when the brush carries neither
     /// modulation — then the value the dab leaves at a fully covered pixel is just its alpha.
     fn dab_modulations(&self, d: &Dab, rect: Rect) -> Option<Vec<f32>> {
         let b = &self.brush;
@@ -814,7 +847,7 @@ impl BrushContext {
         self.rasterize_into(d, false, rect, &mut scratch, Some(&mut depth));
         let w = rect.width() as usize;
         let mut mods = vec![0.0f32; scratch.len()];
-        let hardness = self.wet_hardness();
+        let measured = self.wet_hardness().is_some();
         for (i, (sc, dp)) in scratch.iter().zip(depth.iter()).enumerate() {
             if *sc <= 0.0 {
                 continue;
@@ -826,7 +859,12 @@ impl BrushContext {
                 val = texture_combine(b.texture.mode, 1.0, self.texture_at(rect.x0 + (i % w) as i32, rect.y0 + (i / w) as i32), d.depth);
             }
             if wet {
-                val = wet_coverage(val, 1.0 - *dp, hardness);
+                // A measured brush takes the same coverage curve as with Anti-alias on (the scratch holds the
+                // coverage times the alpha, which `mods` applies below). Below half coverage the curve fades
+                // with the tip's edge, which is forced here, so it stays at the ring's peak.
+                // The other brushes keep the gain by the radius at full coverage.
+                let coverage = if measured { (*sc / d.alpha).clamp(0.5, 1.0) } else { val };
+                val = wet_coverage(coverage, 1.0 - *dp, measured);
             }
             mods[i] = val * d.alpha;
         }
@@ -845,7 +883,7 @@ impl BrushContext {
     pub fn stroke_mask_wet(&self, c: f32, depth: Option<f32>, dual: Option<f32>, x: i32, y: i32) -> f32 {
         let b = &self.brush;
         let mut m = match depth {
-            Some(dp) => wet_coverage(c, 1.0 - dp, self.wet_hardness()),
+            Some(dp) => wet_coverage(c, 1.0 - dp, self.wet_hardness().is_some()),
             None => c,
         };
         if let Some(dv) = dual {
@@ -1493,6 +1531,16 @@ impl StrokeRenderer {
         // pixel and the stroke darkens its own rim when composited, not every dab's.
         let wet = self.ctx.brush.wet_edges;
         self.ctx.rasterize_into(dab, false, rect, &mut self.scratch, wet.then_some(&mut self.depth_scratch));
+        if dab.fine.is_some() && !rect.is_empty() {
+            // `accumulate` adds `v · (ceiling − c)`: the share that lifts `c` to this dab's own
+            // strength, so overlapping dabs leave the strongest one.
+            for (row, y) in self.scratch.chunks_exact_mut(rect.width() as usize).zip(rect.y0..) {
+                for (v, x) in row.iter_mut().zip(rect.x0..) {
+                    let room = dab.opacity - self.cov.get(x, y);
+                    *v = if room > 0.0 { (1.0 - (1.0 - *v) * dab.opacity / room).max(0.0) } else { 0.0 };
+                }
+            }
+        }
         let mut native = [0.0f32; 8];
         let col = match (self.per_dab_color, self.fmt) {
             (true, Some(fmt)) => {
@@ -2257,7 +2305,7 @@ impl GeneralTip<'_> {
             ..
         } = self;
         let b = &ctx.brush;
-        let wet_hardness = if wet { ctx.wet_hardness() } else { None };
+        let wet_measured = wet && ctx.wet_hardness().is_some();
         let y = y0 + yy as i32;
         let dy = y as f32 + 0.5 - cy;
         let (first, end) = self.sampled_run(dy, row.len());
@@ -2345,7 +2393,7 @@ impl GeneralTip<'_> {
                 val = texture_combine_for_tip(b.texture.mode, val, ctx.texture_at(x, y), d.depth, mips.is_some() || aliased || b.hardness >= 1.0);
             }
             if wet {
-                val = wet_coverage(val, rn, wet_hardness);
+                val = wet_coverage(val, rn, wet_measured);
             }
             if let Some(slot) = depth_row.as_deref_mut().and_then(|dp| dp.get_mut(xx)) {
                 *slot = (1.0 - rn).clamp(0.0, 1.0);

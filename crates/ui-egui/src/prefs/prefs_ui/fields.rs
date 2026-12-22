@@ -230,6 +230,7 @@ const FILE_HANDLING_KEY_ORDER: &[&str] = &[
     "autosaveMinutes",
     "doNotAppendCopy",
     "ignoreExifProfileTag",
+    "ignoreRotationMetadata",
     "askBeforeSavingLayeredTiff",
     "maximizePsdCompatibility",
     "recentFileCount",
@@ -592,14 +593,12 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     for path in ["tools.pressureCurve", "scratchDisks.disks", "fileHandling.recentFiles", "type.favoriteFonts"] {
         tweak(&mut rules, path, |r| r.custom());
     }
-    // Transparency & Gamut › Grid Colors (#25986): Custom…, separators and a checker icon per entry.
-    tweak(&mut rules, super::custom_rows::GRID_COLORS, |r| r.custom());
+    transparency_gamut_page(&mut rules);
     // RAW Defaults › Resolution handles typed commas and range alerts (#18027) and draws its unit
     // selector alongside the number.
     tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
     tweak(&mut rules, "rawDefaults.resolutionUnit", |r| r.hidden());
     tweak(&mut rules, RECENT_FONTS, |r| r.custom());
-    tweak(&mut rules, super::custom_rows::GAMUT_OPACITY, |r| r.custom());
     // History States and Cache Levels alert on a value typed past their range (#25960).
     for path in [super::custom_rows::HISTORY_STATES, super::custom_rows::CACHE_LEVELS] {
         tweak(&mut rules, path, |r| r.custom());
@@ -730,6 +729,19 @@ fn plugins_page(rules: &mut BTreeMap<String, SettingRule>) {
     }
 }
 
+/// Preferences › Transparency & Gamut (#25985): the grid rows in one group, the gamut warning rows in another. The two
+/// stored custom colours share the Grid Colors row with the live sample.
+fn transparency_gamut_page(rules: &mut BTreeMap<String, SettingRule>) {
+    use super::custom_rows::{GAMUT_COLOR, GAMUT_OPACITY, GRID_COLORS, GRID_CUSTOM_DARK, GRID_CUSTOM_LIGHT};
+    tweak(rules, "transparencyAndGamut.gridSize", |r| r.label("Grid Size:").group("Transparency Settings"));
+    tweak(rules, GRID_COLORS, |r| r.label("Grid Colors:").group("Transparency Settings").custom());
+    for path in [GRID_CUSTOM_LIGHT, GRID_CUSTOM_DARK] {
+        tweak(rules, path, |r| r.hidden());
+    }
+    tweak(rules, GAMUT_COLOR, |r| r.label("Color:").group("Gamut Warning").custom());
+    tweak(rules, GAMUT_OPACITY, |r| r.label("Opacity:").group("Gamut Warning").custom());
+}
+
 fn tools_page(rules: &mut BTreeMap<String, SettingRule>) {
     // Preferences › Tools (#18997): the reference application's Options box with its labels, the rows in the field
     // order of `prefs::Tools` down the left column, and General's Zoom with Scroll Wheel, Animated Zoom and Zoom Resizes
@@ -772,6 +784,7 @@ fn file_handling_page(rules: &mut BTreeMap<String, SettingRule>) {
     row(rules, "autosaveMinutes", &|r| r.label("Recovery Interval").minutes(&craft::platform::autosave::INTERVAL_CHOICES_MINUTES).group(SAVING));
     row(rules, "doNotAppendCopy", &|r| r.group(SAVING));
     row(rules, "ignoreExifProfileTag", &|r| r.label("Ignore EXIF Profile Tag").group(COMPATIBILITY));
+    row(rules, "ignoreRotationMetadata", &|r| r.label("Ignore Rotation Metadata").group(COMPATIBILITY));
     row(rules, "askBeforeSavingLayeredTiff", &|r| r.label("Ask Before Saving Layered TIFF Files").group(COMPATIBILITY));
     row(rules, "maximizePsdCompatibility", &|r| {
         r.label("Maximize PSD and PSB File Compatibility").choices(&[("never", "Never"), ("always", "Always"), ("ask", "Ask")]).group(COMPATIBILITY)

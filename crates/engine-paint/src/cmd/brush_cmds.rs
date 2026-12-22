@@ -196,6 +196,7 @@ pub fn merge_brush(base: &BrushSettings, patch: &Value, cmd: &str) -> Result<Bru
     if let Some(t) = tip {
         out.tip = t;
     }
+    out.drop_stale_tip_name(touches(&["tip"]) && !touches(&["tipName"]));
     if let Some(t) = dual_tip {
         out.dual_brush.tip = t;
     }
@@ -807,9 +808,23 @@ pub const BLOCK_SCREEN_PX: f64 = 16.0;
 /// The Eraser's Block edge in document pixels at view `zoom`: `16 / zoom`, not rounded, at least
 /// one pixel (a zoom that is not a positive number counts as 100 %). Each square's edges are
 /// rounded on their own around the pointer ([`photocraft_paint::block_square`], #17667).
-pub fn block_size(zoom: f64) -> f32 {
+///
+/// `zoom` is in screen points per document pixel. At 33.33 % and 66.67 % on a display with a `display_scale` of 1 the
+/// measured edges apply instead (#21054); a scaled display reaches the same `zoom` at other view zooms, where the
+/// square is the plain `16 / zoom`.
+pub fn block_size(zoom: f64, display_scale: f64) -> f32 {
     let zoom = if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 };
-    (BLOCK_SCREEN_PX / zoom).clamp(1.0, f64::from(photocraft_paint::brush::MAX_BRUSH_SIZE)) as f32
+    // Any zoom shown as 33.33 % or 66.67 %, typed or from the zoom steps.
+    let at = |step: f64| display_scale == 1.0 && (zoom - step).abs() < 5e-5;
+    if at(1.0 / 3.0) {
+        return photocraft_paint::BLOCK_EDGE_AT_ONE_THIRD;
+    }
+    if at(2.0 / 3.0) {
+        return photocraft_paint::BLOCK_EDGE_AT_TWO_THIRDS;
+    }
+    let size = (BLOCK_SCREEN_PX / zoom).clamp(1.0, f64::from(photocraft_paint::brush::MAX_BRUSH_SIZE)) as f32;
+    // That value is the measured case's own (see its docs).
+    if size == photocraft_paint::BLOCK_EDGE_AT_ONE_THIRD { size.next_up() } else { size }
 }
 
 /// The Eraser's Block mode (`"block": true`): a hard, aliased square of
@@ -818,11 +833,11 @@ pub fn block_size(zoom: f64) -> f32 {
 /// ([`photocraft_paint::block_square`]). Size, opacity, flow, hardness and dynamics don't apply.
 /// Colour, erase, smoothing and the seed are the resolved brush's.
 fn block_brush(b: BrushSettings, p: &Value) -> Result<BrushSettings> {
-    let zoom = match p.get("zoom") {
-        None => 1.0,
-        Some(v) => v.as_f64().filter(|z| z.is_finite() && *z > 0.0).ok_or_else(|| bad("paint.pencil", "`zoom` must be a positive number"))?,
+    let positive = |key: &str| match p.get(key) {
+        None => Ok(1.0),
+        Some(v) => v.as_f64().filter(|z| z.is_finite() && *z > 0.0).ok_or_else(|| bad("paint.pencil", format!("`{key}` must be a positive number"))),
     };
-    let size = block_size(zoom);
+    let size = block_size(positive("zoom")?, positive("displayScale")?);
     Ok(BrushSettings {
         size,
         aliased: true,
@@ -1909,7 +1924,8 @@ fn define_from_selection_with_renderer_budget(
     render: impl FnOnce(&Document, Rect, &mut dyn FnMut(Buffer) -> BrushBandResult) -> BrushRenderResult,
 ) -> Result<Value> {
     let name = name_param(p, "brush.defineFromSelection")?;
-    let (brush, tw, th) = sample_selection_brush_with_renderer(s, native_gray, preparation_bytes, render)?;
+    let (mut brush, tw, th) = sample_selection_brush_with_renderer(s, native_gray, preparation_bytes, render)?;
+    brush.tip_name = Some(name.clone());
     // Defining a tip adds a preset, even when its name already exists.
     s.tools.pending_preset_entry = None;
     s.tools.current_preset_occurrence = s.tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(&name)).count();
@@ -2428,6 +2444,22 @@ pub fn brush_patch(old: &BrushSettings, new: &BrushSettings) -> Value {
     if let Some(pose) = patch.get_mut("pose").and_then(Value::as_object_mut) {
         pose.remove("overrideTilt");
     }
+    // Replacing the tip without naming `tipName` clears it in `merge_brush`, so keep an
+    // unchanged sampled tip name when switching between two tips that share one.
+    if !skip.0
+        && let Some(obj) = patch.as_object_mut()
+        && !obj.contains_key("tipName")
+        && let Some(name) = &new.tip_name
+    {
+        obj.insert("tipName".into(), json!(name));
+    }
+    // A brush without a tip name has no `tipName` key to diff, so name the clearing of one.
+    if old.tip_name.is_some()
+        && new.tip_name.is_none()
+        && let Some(obj) = patch.as_object_mut()
+    {
+        obj.insert("tipName".into(), Value::Null);
+    }
     patch
 }
 
@@ -2479,7 +2511,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "paint.pencil",
             "Pencil",
-            r##"{"points":[[x,y,pressure?,tiltX?,tiltY?,rotation?,timeMs?,wheel?],…],"brush":{…}?,"preset":name?,"size":0.5..5000 px?,"opacity":0..1?,"color":"#rrggbb"?=foreground,"mode":"normal|multiply|screen|…|behind (paints beneath existing pixels)|clear (erases with this brush)"="normal","erase":bool?,"block":bool=false (a hard 16×16 screen-px square, 16/zoom doc px, from 7 screen px before each point to 9 after, each edge rounded; size, opacity, flow, hardness and dynamics ignored: the Eraser's Block mode),"zoom":view zoom=1,"autoErase":bool=false,"autoEraseBackground":bool? (reuse an Auto Erase choice from an earlier segment),"seed":u64?,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
+            r##"{"points":[[x,y,pressure?,tiltX?,tiltY?,rotation?,timeMs?,wheel?],…],"brush":{…}?,"preset":name?,"size":0.5..5000 px?,"opacity":0..1?,"color":"#rrggbb"?=foreground,"mode":"normal|multiply|screen|…|behind (paints beneath existing pixels)|clear (erases with this brush)"="normal","erase":bool?,"block":bool=false (a hard 16×16 screen-px square, 16/zoom doc px, from 7 screen px before each point to 9 after, each edge rounded; size, opacity, flow, hardness and dynamics ignored: the Eraser's Block mode; 47 px at zoom 1/3 and 23 or 24 px at 2/3),"zoom":view zoom in screen points per px=1,"displayScale":f64=1 (screen pixels per point; with block, the 1/3 and 2/3 sizes apply only at 1),"autoErase":bool=false,"autoEraseBackground":bool? (reuse an Auto Erase choice from an earlier segment),"seed":u64?,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
             crate::cmd::has_paintable_or_ink_erase,
             pencil,
             true
@@ -2568,6 +2600,9 @@ pub fn specs() -> Vec<CommandSpec> {
 
 /// Indexed Color and Bitmap paint with a 50 % opacity threshold: at or above, full paint with a hard
 /// tip (flow and softness ignored); below, nothing. Dissolve keeps scattering by opacity and hardness (#17602).
+/// A plain round tip is aliased, so its disc is as wide as its size wherever it lands, and coverage that pen
+/// pressure lowers is all or nothing too, so no pixel snaps to an in-between table colour (#19259). The other
+/// tips of [`paints_plain_discs`] were not measured and keep their coverage: a faint dab could lose every pixel.
 /// For the targets [`threshold_mode`] names; returns whether the threshold applies.
 fn threshold_indexed_bitmap(brush: &mut BrushSettings) -> bool {
     if brush.mode == photocraft_color::BlendMode::Dissolve || brush.erase {
@@ -2581,7 +2616,25 @@ fn threshold_indexed_bitmap(brush: &mut BrushSettings) -> bool {
         brush.flow = 1.0;
     }
     brush.hardness = 1.0;
+    if paints_plain_discs(brush) {
+        brush.aliased = true;
+        brush.threshold_opacity = true;
+        // The smallest size under pen pressure was measured for the Pencil only.
+        brush.pencil_pressure_floor_disabled = true;
+    }
     true
+}
+
+/// Whether every dab of `brush` is a plain round disc: a computed tip that no setting squashes, with no
+/// Dual Brush, Texture or Wet Edges to thin its coverage. A Minimum Roundness of 100 % holds the Roundness
+/// control and jitter at a full circle.
+fn paints_plain_discs(brush: &BrushSettings) -> bool {
+    use photocraft_paint::brush::Control;
+    let sd = &brush.shape_dynamics;
+    let squashed = sd.enabled
+        && ((sd.roundness.is_active() && sd.roundness.minimum < 1.0) || sd.brush_projection || (sd.size.control == Control::PenTilt && sd.tilt_scale > 0.0));
+    let thinned = brush.dual_brush.enabled || brush.texture.enabled || brush.wet_edges;
+    matches!(&*brush.tip, TipShape::Round) && brush.roundness >= 1.0 && !squashed && !thinned
 }
 
 /// Threshold an RGB brush colour to pure black or pure white for a Bitmap document (#17601):
@@ -2757,6 +2810,10 @@ mod brush_color_channel_tests;
 
 #[cfg(test)]
 mod define_brush_spacing_tests;
+
+#[cfg(test)]
+#[path = "brush_indexed_bitmap_width_tests.rs"]
+mod brush_indexed_bitmap_width_tests;
 
 #[cfg(test)]
 #[path = "../eraser_mask_gray_level_tests.rs"]
