@@ -546,6 +546,16 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("artboards can't be copied into an artboard"));
     }
     let center_outside = p.get("centerOutside").and_then(Value::as_bool).unwrap_or(false);
+    // Duplicate Layer's Artboard = Canvas with the destination's active layer outside every artboard, or an artboard
+    // itself active: one layer is never centred, and its place picks its artboard (#27138). Several layers or a group,
+    // and a layer without pixel bounds, were not measured.
+    let active_board = dest_active.filter(|a| ddoc.layer(*a).is_some_and(|l| l.artboard().is_some()));
+    let by_place = center_outside
+        && board.is_none()
+        && p.get("artboard").is_none()
+        && ddoc.has_artboards()
+        && dest_active.is_some_and(|a| active_board.is_some() || ddoc.artboard_of(a).is_none())
+        && matches!(copies.layers.as_slice(), [l] if !matches!(l.content, LayerContent::Group(_)));
     let (placed, measured, outside) = if center_outside || board.is_some() {
         let sample = sdoc.pixel_format().sample;
         let paints = photocraft_compose::shape_paint::ShapePaints::new(&sdoc);
@@ -561,6 +571,8 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         (content, content, false)
     };
+    let by_place = by_place && !measured.is_empty();
+    let outside = outside && !by_place;
     let (dx, dy) = if let Some((_, b)) = board {
         let (c, d) = (center(placed), center(Rect::new(0, 0, b.x1.saturating_sub(b.x0), b.y1.saturating_sub(b.y0))));
         let (bx, by) = (f64::from(b.x0), f64::from(b.y0));
@@ -588,6 +600,9 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     if board.is_some() && !(fits(moved.x0, dx) && fits(moved.x1, dx) && fits(moved.y0, dy) && fits(moved.y1, dy)) {
         return Err(bad("the copies would land outside the coordinates a layer can have on that artboard"));
     }
+    let landing = if by_place { board_taking(&ddoc, measured, dx, dy) } else { board };
+    // Kept out of every artboard, the copy goes directly above an active one even where its centre is on a board.
+    let place = if by_place && active_board.is_some() { crate::layer_place::Place::AboveArtboard } else { crate::layer_place::Place::AutoEditable };
     let color = CopyColor::new(s, &sdoc, &ddoc);
     // One layer or several, the step is "Duplicate Layer" (#14611).
     let label = "Duplicate Layer";
@@ -607,7 +622,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
             translate_copies(&mut copies, &work_dest, dx, dy);
             Ok(copies)
         },
-        move |s, copies| land_copies(s, src, &sdoc, &ddoc, copies, typed, label, (dx, dy), board, activate),
+        move |s, copies| land_copies(s, src, &sdoc, &ddoc, copies, typed, label, (dx, dy), landing, place, activate),
     )
 }
 
@@ -624,6 +639,7 @@ fn land_copies(
     label: &str,
     (dx, dy): (i32, i32),
     board: Option<(LayerId, Rect)>,
+    first_place: crate::layer_place::Place,
     activate: bool,
 ) -> Result<Value> {
     // The documents may have moved in the tab list while the job ran: find them again by id.
@@ -680,7 +696,7 @@ fn land_copies(
         let mut above = *active;
         let mut new = Vec::with_capacity(copies.layers.len());
         // The first copy goes where a new layer would; the rest stack above it.
-        let mut place = crate::layer_place::Place::AutoEditable;
+        let mut place = first_place;
         let mut layers = copies.layers.into_iter();
         // Into an artboard (#14613): above the active layer when it is on that board, else on top of the board's own
         // layers.
@@ -825,6 +841,18 @@ pub(crate) fn duplicate_to_new_document(s: &mut Session, p: &Value) -> Result<Va
     Ok(out)
 }
 
+/// The topmost artboard of `ddoc` whose rectangle takes more than a tenth of the width and more than a tenth of the
+/// height of `bounds` moved by `dx`, `dy`, as measured in the reference application (#27138).
+fn board_taking(ddoc: &Document, bounds: Rect, dx: i32, dy: i32) -> Option<(LayerId, Rect)> {
+    // Tenfold in i64: exact, and out of reach of any coordinate.
+    let takes = |(a0, a1): (i32, i32), (b0, b1): (i32, i32), d: i32| {
+        let (a0, a1) = (i64::from(a0) + i64::from(d), i64::from(a1) + i64::from(d));
+        10 * (a1.min(i64::from(b1)) - a0.max(i64::from(b0))) > a1 - a0
+    };
+    let on = |b: Rect| takes((bounds.x0, bounds.x1), (b.x0, b.x1), dx) && takes((bounds.y0, bounds.y1), (b.y0, b.y1), dy);
+    ddoc.artboards().into_iter().rev().map(|(id, _, board)| (id, board.rect)).find(|(_, rect)| on(*rect))
+}
+
 /// The destination's artboard `artboard` names (#14613), with its rectangle; `None` when the param is absent or
 /// null. A name that is not one of the destination's top-level artboards is an error; with several of that name,
 /// the lowest in the stack.
@@ -847,7 +875,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Copy Layers to Document",
         menu: &[],
         shortcut: None,
-        params: r##"{"document":index (destination),"layers":[id,…]?=the source's selected layers,"source":index?=active,"selectionOnly":bool=false (copy selected pixels from one raster layer),"center":bool=false (centre on the destination's canvas),"centerOutside":bool=false (centre only copies that would land wholly off the destination's canvas; without `artboard`, a destination whose active layer is inside an artboard takes the copies into that artboard as `artboard` does),"at":[x,y]? (centre the copies on this point),"offset":[dx,dy]?=[0,0] (from their place in the source),"name":str? (one layer: the copy's name),"activate":bool=true (false: the active document stays active),"artboard":str? (an artboard of the destination, by name: the copies go inside it at their source position offset by its origin, centred in it when that puts them wholly off it)}"##,
+        params: r##"{"document":index (destination),"layers":[id,…]?=the source's selected layers,"source":index?=active,"selectionOnly":bool=false (copy selected pixels from one raster layer),"center":bool=false (centre on the destination's canvas),"centerOutside":bool=false (centre only copies that would land wholly off the destination's canvas; without `artboard`, a destination whose active layer is inside an artboard takes the copies into that artboard as `artboard` does; with a layer outside every artboard or an artboard itself active there, one layer is never centred and goes into the topmost artboard that takes more than a tenth of its width and of its height),"at":[x,y]? (centre the copies on this point),"offset":[dx,dy]?=[0,0] (from their place in the source),"name":str? (one layer: the copy's name),"activate":bool=true (false: the active document stays active),"artboard":str? (an artboard of the destination, by name: the copies go inside it at their source position offset by its origin, centred in it when that puts them wholly off it)}"##,
         enabled,
         run: copy_to_document,
         journal: true,
