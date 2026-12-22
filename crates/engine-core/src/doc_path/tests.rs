@@ -528,3 +528,22 @@ fn an_embedded_origin_does_not_keep_the_bytes_alive() {
     s.execute("layer.new.layer", json!({})).unwrap();
     assert_eq!(held.strong_count(), 0);
 }
+
+/// A linked file that changed after the contents were embedded shows as out of date as soon as they are opened.
+#[test]
+fn edit_contents_notes_a_link_that_changed_since() {
+    let d = dir("embedded-origin-stale");
+    png(&d.join("red.png"), |_| [255, 0, 0]);
+    let (mut inner, id) = document(&d, &d.join("red.png"));
+    relink(&mut inner, id, "red.png");
+    let inner_file = d.join("inner.pcraft");
+    inner.execute("file.saveACopy", json!({"path": inner_file.to_string_lossy()})).unwrap();
+
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    s.execute("file.placeEmbedded", json!({"path": inner_file.to_string_lossy(), "smartObject": true})).unwrap();
+    png(&d.join("red.png"), |x| if x % 2 == 0 { [0, 0, 255] } else { [0, 200, 9] });
+    s.execute("layer.smartObjects.editContents", json!({})).unwrap();
+    let child = s.active().unwrap().doc.id.0;
+    assert!(s.link_out_of_date.iter().any(|(doc, path)| *doc == child && path == "red.png"), "{:?}", s.link_out_of_date);
+}

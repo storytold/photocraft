@@ -575,6 +575,9 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
     let origin = s.smart_origin(parent, contents_id, &bytes);
     if let (Some(origin), Some(st)) = (origin, s.docs.get_mut(index)) {
         st.link_base = Some(origin);
+        // Opening looked at the links before they could be resolved: look again, so a file that changed since shows
+        // as out of date.
+        crate::link_watch::note_opened(s, index);
     }
     // Admission may replace an ID already owned by another open document.
     let child_id = s.documents().get(index).ok_or(EngineError::NoDocument)?.doc.id;
