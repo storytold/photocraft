@@ -450,7 +450,8 @@ mod tests {
         }
 
         // Authorization still guards `updates.status` despite the modal exemption.
-        app.services.automation_command = Some(Box::new(|id, _| if id == "updates.status" { Err("denied by policy".into()) } else { Ok(()) }));
+        app.services.automation_command =
+            Some(Box::new(|id, _| if id == "updates.status" { Err(photocraft_engine::EngineError::Other("denied by policy".into())) } else { Ok(()) }));
         let denied = call(&mut app, "engine.execute", serde_json::json!({"command": "updates.status"}));
         assert_eq!(denied["ok"], false, "{denied}");
         assert!(denied["error"].as_str().is_some_and(|e| e.contains("denied by policy")), "{denied}");
