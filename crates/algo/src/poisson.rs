@@ -229,15 +229,18 @@ pub fn seamless_clone(w: usize, h: usize, ch: usize, src: &[f32], dst: &[f32], m
 }
 
 /// A boundary pixel whose mismatch is at least this large (normalised units) and more than
-/// [`TRIM_FACTOR`] times the median boundary mismatch is not trusted by [`seamless_clone_trimmed`].
+/// [`TRIM_FACTOR`] times the median boundary mismatch, and whose source colour is none that the
+/// boundary has, is not trusted by [`seamless_clone_trimmed`].
 const TRIM_FLOOR: f32 = 0.1;
 const TRIM_FACTOR: f32 = 3.0;
 
 /// [`seamless_clone`] for a source that may be wrong along part of the boundary, such as a
 /// translated patch whose window runs off the textured area into a different background. A few
-/// boundary pixels whose mismatch far exceeds that of the rest would otherwise pull their colour
-/// across the whole region; there the source is replaced by the destination, as far into the region as
-/// the disagreement reaches.  Without such pixels it equals [`seamless_clone`].
+/// boundary pixels whose mismatch far exceeds that of the rest, and whose source colour the boundary
+/// does not have, would otherwise pull their colour across the whole region; there the source is
+/// replaced by the destination, as far into the region as the disagreement reaches. Without such
+/// pixels (also when the source colour is one the boundary has, as where a line or an edge of the
+/// destination crosses the boundary) it equals [`seamless_clone`].
 pub fn seamless_clone_trimmed(w: usize, h: usize, ch: usize, src: &[f32], dst: &[f32], mask: &[bool]) -> Vec<f32> {
     assert_eq!(src.len(), w * h * ch);
     assert_eq!(dst.len(), w * h * ch);
@@ -252,17 +255,6 @@ pub fn seamless_clone_trimmed(w: usize, h: usize, ch: usize, src: &[f32], dst: &
     sorted.sort_by(f32::total_cmp);
     let median = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
     let limit = (median * TRIM_FACTOR).max(TRIM_FLOOR);
-    let dropped = boundary.iter().filter(|&&i| mismatch(i) > limit).count();
-    // Trust nothing less than half of the boundary: then there is nothing to tell the outliers from.
-    if dropped == 0 || dropped * 2 > boundary.len() {
-        return seamless_clone(w, h, ch, src, dst, mask);
-    }
-    // Where the source disagrees with the surroundings by that much, take the destination
-    // instead: the whole connected stretch of disagreeing pixels reaching into the region from
-    // those boundary pixels, and one pixel more, so none of the foreign colour is carried in.
-    // Inside the region the destination is what is being removed, not the surroundings: a source
-    // pixel with a colour the surroundings have is not foreign however far it is from the spot, and
-    // a destination pixel with none is taken from the surroundings carried in instead.
     // The distinct surroundings colours, binned in a grid of cells `limit` wide over the first three
     // channels: a colour within `limit` of another lies in the same or a neighbouring cell, so a
     // lookup compares with the few colours nearby instead of the whole boundary.
@@ -298,8 +290,22 @@ pub fn seamless_clone_trimmed(w: usize, h: usize, ch: usize, src: &[f32], dst: &
         }
         true
     };
+    // A boundary pixel is not trusted only if its source colour is also none that the surroundings
+    // have, such as another background: a dark line or an edge that crosses the dab's boundary shows a
+    // colour the boundary itself carries, and there the plain solve fades it smoothly into the dab.
+    let foreign_start: Vec<usize> = boundary.iter().copied().filter(|&i| mismatch(i) > limit && off_palette(&src[i * ch..(i + 1) * ch])).collect();
+    // Trust nothing less than half of the boundary: then there is nothing to tell the outliers from.
+    if foreign_start.is_empty() || foreign_start.len() * 2 > boundary.len() {
+        return seamless_clone(w, h, ch, src, dst, mask);
+    }
+    // Where the source disagrees with the surroundings by that much, take the destination
+    // instead: the whole connected stretch of disagreeing pixels reaching into the region from
+    // those boundary pixels, and one pixel more, so none of the foreign colour is carried in.
+    // Inside the region the destination is what is being removed, not the surroundings: a source
+    // pixel with a colour the surroundings have is not foreign however far it is from the spot, and
+    // a destination pixel with none is taken from the surroundings carried in instead.
     let mut foreign = vec![false; w * h];
-    let mut queue: Vec<usize> = boundary.iter().copied().filter(|&i| mismatch(i) > limit).collect();
+    let mut queue = foreign_start;
     queue.iter().for_each(|&i| foreign[i] = true);
     while let Some(i) = queue.pop() {
         let (x, y) = (i % w, i / w);
@@ -481,6 +487,17 @@ mod tests {
         let trimmed = seamless_clone_trimmed(w, h, ch, &src, &dst, &mask);
         let error = (0..w * h).filter(|&i| mask[i]).map(|i| (trimmed[i] - dst[i]).abs()).fold(0.0f32, f32::max);
         assert!(error < 0.05, "clean 0.75 stripe texture was replaced: max error {error}");
+    }
+
+    #[test]
+    fn trimmed_clone_leaves_a_line_crossing_the_boundary_to_the_plain_solve() {
+        // A dark line of the destination crosses the boundary on both sides. The source has no line but
+        // only colours the boundary has, so nothing in it is foreign: the result is the plain solve's.
+        let (w, h, ch) = (48, 24, 1);
+        let mask: Vec<bool> = (0..w * h).map(|i| (6..42).contains(&(i % w)) && (4..20).contains(&(i / w))).collect();
+        let dst: Vec<f32> = (0..w * h).map(|i| if (11..13).contains(&(i / w)) { 0.1 } else { 0.6 }).collect();
+        let src: Vec<f32> = (0..w * h).map(|i| 0.6 + if (i % w / 4) % 2 == 0 { 0.02 } else { -0.02 }).collect();
+        assert_eq!(seamless_clone_trimmed(w, h, ch, &src, &dst, &mask), seamless_clone(w, h, ch, &src, &dst, &mask));
     }
 
     #[test]
