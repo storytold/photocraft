@@ -138,5 +138,8 @@ mod slice_file_name_tests;
 mod save_for_web_enabled_tests;
 
 #[cfg(test)]
+mod wbmp_dither_tests;
+
+#[cfg(test)]
 #[path = "web_cmds/srgb_composite_convert_tests.rs"]
 mod srgb_composite_convert_tests;

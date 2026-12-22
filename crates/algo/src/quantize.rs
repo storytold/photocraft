@@ -602,6 +602,8 @@ pub enum BitmapMethod {
     Threshold,
     Pattern,
     Diffusion,
+    /// A 50% threshold of the gray plus fixed per-pixel noise, so the result is the same on every run.
+    Noise,
     /// Halftone screen: lines per pixel-cell size, angle in degrees, dot shape.
     Halftone {
         cell: f32,
@@ -652,6 +654,12 @@ pub fn to_bitmap(gray: &mut [f32], w: usize, method: BitmapMethod) {
     BitmapStrips::new(w, method).convert(gray);
 }
 
+/// [`to_bitmap`] with the dither at `amount` (0..=1, clamped): it scales the error diffusion passes on and the noise
+/// added, so 0 gives the 50% threshold and a higher amount turns more pixels away from it. Other methods ignore it.
+pub fn to_bitmap_amount(gray: &mut [f32], w: usize, method: BitmapMethod, amount: f32) {
+    BitmapStrips::new(w, method).amount(amount).convert(gray);
+}
+
 /// Image › Mode › Bitmap fed in strips of whole rows, top to bottom, so a huge image never needs a
 /// full-size gray plane (#8477): [`BitmapStrips::convert`] turns each strip to 0/1 in place,
 /// carrying error diffusion's error into the next strip. The result is the same however the image
@@ -661,11 +669,15 @@ pub struct BitmapStrips<'a> {
     kind: StripKind<'a>,
     /// Image row of the next strip's first row.
     y: usize,
+    /// Strength of diffusion and noise, 0..=1.
+    amount: f32,
 }
 
 enum StripKind<'a> {
     Threshold,
     Pattern,
+    /// A 50% threshold after adding noise in -0.5..0.5 times the amount.
+    Noise,
     /// Floyd–Steinberg: the error each pixel of the last converted row passes down.
     Diffusion {
         errs: Vec<f32>,
@@ -691,6 +703,7 @@ impl<'a> BitmapStrips<'a> {
         let kind = match method {
             BitmapMethod::Threshold => StripKind::Threshold,
             BitmapMethod::Pattern => StripKind::Pattern,
+            BitmapMethod::Noise => StripKind::Noise,
             BitmapMethod::Diffusion => StripKind::Diffusion { errs: Vec::new() },
             BitmapMethod::Halftone { cell, angle, shape } => {
                 let (sin, cos) = angle.to_radians().sin_cos();
@@ -701,7 +714,14 @@ impl<'a> BitmapStrips<'a> {
                 StripKind::Halftone { cell: cell.max(2.0), sin, cos, shape, table }
             }
         };
-        Self { w, kind, y: 0 }
+        Self { w, kind, y: 0, amount: 1.0 }
+    }
+
+    /// Diffusion and noise at `amount` (0..=1, clamped; 1 when not set), see [`to_bitmap_amount`].
+    #[must_use]
+    pub fn amount(mut self, amount: f32) -> Self {
+        self.amount = if amount.is_nan() { 1.0 } else { amount.clamp(0.0, 1.0) };
+        self
     }
 
     /// Bitmap's Custom Pattern: each gray value turns white where it reaches the threshold `map`
@@ -710,12 +730,12 @@ impl<'a> BitmapStrips<'a> {
     pub fn custom(w: usize, map: &'a [f32], mw: usize, mh: usize) -> Self {
         let fits = mw > 0 && mh > 0 && mw.checked_mul(mh) == Some(map.len());
         let kind = if fits { StripKind::Custom { map, mw, mh } } else { StripKind::Threshold };
-        Self { w, kind, y: 0 }
+        Self { w, kind, y: 0, amount: 1.0 }
     }
 
     /// Converts the next rows (gray 0..=1, `w` wide; a short last row is allowed) to 0/1 in place.
     pub fn convert(&mut self, gray: &mut [f32]) {
-        let (w, y0) = (self.w, self.y);
+        let (w, y0, amount) = (self.w, self.y, self.amount);
         if w == 0 {
             // No rows to lay a pattern or diffuse along: a 50% threshold.
             gray.iter_mut().for_each(|v| *v = if *v >= 0.5 { 1.0 } else { 0.0 });
@@ -733,6 +753,11 @@ impl<'a> BitmapStrips<'a> {
                     *v = if *v > bayer8(x, y0 + r) + 0.5 { 1.0 } else { 0.0 };
                 }
             }),
+            StripKind::Noise => crate::par::chunks_mut(gray, w, par, |r, row| {
+                for (x, v) in row.iter_mut().enumerate() {
+                    *v = if *v + (hash01(x, y0 + r, 7) - 0.5) * amount >= 0.5 { 1.0 } else { 0.0 };
+                }
+            }),
             StripKind::Diffusion { errs } => {
                 // The previous strip's last row passes its error down to this strip's first.
                 let first = w.min(gray.len());
@@ -741,7 +766,7 @@ impl<'a> BitmapStrips<'a> {
                 while !rest.is_empty() {
                     let n = w.min(rest.len());
                     let (row, tail) = std::mem::take(&mut rest).split_at_mut(n);
-                    diffuse_row(row, errs);
+                    diffuse_row(row, errs, amount);
                     let below = w.min(tail.len());
                     pass_down(errs, tail.get_mut(..below).unwrap_or_default());
                     rest = tail;
@@ -777,13 +802,14 @@ impl<'a> BitmapStrips<'a> {
 }
 
 /// One Floyd–Steinberg row, in place: each pixel takes its error from the left (7/16), and
-/// `errs` gets the error it passes down to the next row ([`pass_down`]).
-fn diffuse_row(row: &mut [f32], errs: &mut Vec<f32>) {
+/// `errs` gets the error it passes down to the next row ([`pass_down`]). The error passed on is
+/// scaled by `amount`.
+fn diffuse_row(row: &mut [f32], errs: &mut Vec<f32>, amount: f32) {
     errs.clear();
     for x in 0..row.len() {
         let old = row[x];
         let new = if old >= 0.5 { 1.0 } else { 0.0 };
-        let e = old - new;
+        let e = (old - new) * amount;
         row[x] = new;
         if let Some(next) = row.get_mut(x + 1) {
             *next += e * 7.0 / 16.0;
