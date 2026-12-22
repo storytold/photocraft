@@ -8,8 +8,15 @@ use super::count_tests::{call, right_click};
 use super::{MEASURED_SELECTION_MENU, MenuKind, Tool, rows};
 use crate::PhotocraftApp;
 
-const GREY_IN_BOTH: [&str; 6] =
-    ["select.selectAndMask", "layer.new.layerViaCopy", "layer.new.layerViaCut", "layer.new.layer", "edit.contentAwareFill", "filter.lastFilter"];
+const GREY_IN_BOTH: [&str; 7] = [
+    "select.selectAndMask",
+    "layer.new.layerViaCopy",
+    "layer.new.layerViaCut",
+    "layer.new.layer",
+    "edit.contentAwareFill",
+    "edit.generativeFill",
+    "filter.lastFilter",
+];
 
 fn open_menu(mode: ColorMode, tool: Tool, selected: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());

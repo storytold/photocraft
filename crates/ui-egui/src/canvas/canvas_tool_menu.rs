@@ -754,9 +754,8 @@ macro_rules! selection_menu {
 }
 
 /// The selection menu the selection tools without a measured table of their own (Magic Wand,
-/// Quick Selection, Content-Aware Move outside its selection) show with an active selection. Its
-/// Generative Fill row has no PhotoCraft command and is left out. Rows stay visible and follow
-/// their menu-bar twins.
+/// Quick Selection, Content-Aware Move outside its selection) show with an active selection. Rows
+/// stay visible and follow their menu-bar twins; AI Fill… is greyed until its command exists (#41).
 pub const SELECTION_MENU: &[Row] = selection_menu![
     Some(("Distort", "edit.transform.distort")),
     Some(("Perspective", "edit.transform.perspective")),
@@ -765,6 +764,7 @@ pub const SELECTION_MENU: &[Row] = selection_menu![
     Some(("Fill…", "edit.fill")),
     Some(("Stroke…", "edit.stroke")),
     Some(("Content-Aware Fill…", "edit.contentAwareFill")),
+    Some(("AI Fill…", "edit.generativeFill")),
 ];
 
 /// The Perspective Crop session's menu (#11805): Crop, then Cancel, no separator.
@@ -900,12 +900,13 @@ fn patch_mode(command: &str) -> Option<&'static str> {
 /// the Object Selection tool (#12866), the Quick Selection tool (#12935), the Horizontal Type
 /// tool away from text (#12042) and the marquee and lasso tools (#19566), which add mode
 /// restrictions in Indexed and Bitmap (#19572): no Distort or Perspective, and Delete and Fill
-/// Selection after the fills.
+/// Selection after the fills. AI Fill… is greyed until its command exists (#41).
 pub const MEASURED_SELECTION_MENU: &[Row] = selection_menu![
     None,
     Some(("Fill…", "edit.fill")),
     Some(("Stroke…", "edit.stroke")),
     Some(("Content-Aware Fill…", "edit.contentAwareFill")),
+    Some(("AI Fill…", "edit.generativeFill")),
     Some(("Delete and Fill Selection", "edit.deleteAndFillSelection")),
 ];
 
@@ -1915,6 +1916,7 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
                         | "layer.new.layerViaCut"
                         | "layer.new.layer"
                         | "edit.contentAwareFill"
+                        | "edit.generativeFill"
                         | "filter.lastFilter"
                 ) || (st.doc.mode == ColorMode::Bitmap && command == "edit.freeTransform")
             }
