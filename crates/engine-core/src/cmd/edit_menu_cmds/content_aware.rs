@@ -50,6 +50,30 @@ fn group_locked(doc: &Document, id: LayerId) -> bool {
     group.all || group.pixels
 }
 
+/// The refusal a lock gives a fill of layer `id` with this `output`.
+fn locked_refusal(doc: &Document, id: LayerId, output: &str) -> Result<()> {
+    let locks = doc.effective_locks(id);
+    // A layer locked on its own refuses every output, Output To New Layer too (#20831): only a
+    // group's lock leaves the new layer to the group check below.
+    let own = doc.layer(id).is_some_and(|l| l.locks.all || l.locks.pixels);
+    if own || (output != "new" && (locks.all || locks.pixels)) {
+        return Err(EngineError::Other(CAF_LOCKED_OUTPUT.into()));
+    }
+    // The new layer goes in the source's group, which a lock there keeps closed, as other insertions do.
+    if output == "new" && group_locked(doc, id) {
+        return Err(EngineError::Other(CAF_LOCKED_GROUP.into()));
+    }
+    Ok(())
+}
+
+/// The lock refusal of `edit.contentAwareFill` run with `p`, for a check before a floating selection
+/// drops: the command stays available on a locked layer (#23469), so its precondition doesn't stop it.
+pub(crate) fn content_aware_fill_refusal(s: &Session, p: &Value) -> Result<()> {
+    let Some(st) = s.active() else { return Ok(()) };
+    let Some(id) = crate::commands::explicit_layer(s, p)?.or(st.active_layer) else { return Ok(()) };
+    locked_refusal(&st.doc, id, str_or(p, "output", "current"))
+}
+
 fn has_fill_area(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     if d.doc.selection.as_ref().is_none_or(|m| m.content_bounds().is_empty()) {
@@ -583,17 +607,7 @@ fn content_aware_fill_as(s: &mut Session, p: &Value, cmd: &'static str, label: &
     let doc = st.doc.clone();
     // Check the params before the job starts.
     let CafParams { output, .. } = caf_params(&doc, id, p, cmd)?;
-    let locks = doc.effective_locks(id);
-    // A layer locked on its own refuses every output, Output To New Layer too (#20831): only a
-    // group's lock leaves the new layer to the group check below.
-    let own = doc.layer(id).is_some_and(|l| l.locks.all || l.locks.pixels);
-    if own || (output != "new" && (locks.all || locks.pixels)) {
-        return Err(EngineError::Other(CAF_LOCKED_OUTPUT.into()));
-    }
-    // The new layer goes in the source's group, which a lock there keeps closed, as other insertions do.
-    if output == "new" && group_locked(&doc, id) {
-        return Err(EngineError::Other(CAF_LOCKED_GROUP.into()));
-    }
+    locked_refusal(&doc, id, &output)?;
     let p = p.clone();
     // A background job when started with `Session::start` (#210): working out the fill area and
     // the sampling area, reading the pixels and the PatchMatch fill run on a worker against the

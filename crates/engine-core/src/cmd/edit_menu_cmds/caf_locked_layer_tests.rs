@@ -55,3 +55,28 @@ fn a_layer_locked_on_its_own_keeps_the_fill_available_and_takes_no_output() {
         assert!(s.active().unwrap().doc.walk().len() > layers, "{lock}: the unlocked layer fills to a new layer");
     }
 }
+
+/// Lock pixels lets `select.float` run, so a refused fill must leave the piece floating: dropping it
+/// would change the locked layer, move the selection and add a History step (#13169, #23469).
+#[test]
+fn a_refused_fill_on_a_locked_layer_leaves_a_floating_selection_floating() {
+    let mut s = caf_session();
+    // A locked Background takes no float; an ordinary layer does.
+    s.execute("layer.new.layerFromBackground", json!({})).unwrap();
+    let layer = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
+    s.execute("select.float", json!({"dx": 5})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let past = s.active().unwrap().history.past_len();
+    for output in ["current", "new", "duplicate"] {
+        // As the workspace runs it, naming its layer, and on the active layer.
+        for params in [fill(layer, output), json!({"output": output})] {
+            let refusal = s.execute("edit.contentAwareFill", params).unwrap_err().to_string();
+            assert!(refusal.contains("locked"), "{output}: {refusal}");
+            let st = s.active().unwrap();
+            assert!(st.floating.is_some(), "{output}: the piece dropped");
+            assert!(std::sync::Arc::ptr_eq(&before, &st.doc), "{output}: the document changed");
+            assert_eq!(st.history.past_len(), past, "{output}: a step was recorded");
+        }
+    }
+}
