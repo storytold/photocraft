@@ -58,7 +58,7 @@ impl Filter {
 /// The pixels of `src` inside `bounds`, scaled by `sx` × `sy` (both positive) and moved so that
 /// `bounds`' top-left corner lands at `(x0, y0)`, with `filter` on each axis (the module's rules).
 /// `None` when the source has no alpha, the result would be empty or larger than
-/// [`MAX_SAMPLES`], the placement isn't finite or `ctl` is cancelled: the caller draws those another way (and
+/// [`MAX_SAMPLES`], a resized axis has fewer than [`THINNEST`] samples, the placement isn't finite or `ctl` is cancelled: the caller draws those another way (and
 /// reports a cancel).
 pub fn scale(src: &Surface, bounds: Rect, place: [f64; 4], filter: Filter, ctl: &Interrupt) -> Option<Surface> {
     scale_in_bands(src, bounds, place, filter, BAND_SAMPLES, ctl)
@@ -86,6 +86,9 @@ fn scale_in_bands(src: &Surface, bounds: Rect, [sx, sy, x0, y0]: [f64; 4], filte
     }
     let (w, h) = (bounds.width() as usize, bounds.height() as usize);
     let (nx, ny) = (rect.width() as usize, rect.height() as usize);
+    if (nx != w && w < THINNEST) || (ny != h && h < THINNEST) {
+        return None;
+    }
     let biggest = w.max(nx).checked_mul(h.max(ny))?.checked_mul(n)?;
     if biggest > MAX_SAMPLES {
         return None;
@@ -198,6 +201,11 @@ fn zeros(len: usize) -> Option<Vec<f32>> {
     px.resize(len, 0.0);
     Some(px)
 }
+
+/// The fewest source samples a resized axis needs: the kernel at full scale reads five, and on a
+/// thinner one every result would mix in the transparency beyond an edge, so a one-pixel column
+/// pulled out into a band would fade away (#3773). The general transform path repeats the edge there.
+const THINNEST: usize = 5;
 
 /// The weights' unit: 14 bits.
 pub(crate) const ONE: i64 = 1 << 14;
@@ -700,6 +708,16 @@ mod tests {
         let always = || true;
         for place in [[1.6, 1.3, 0.0, 0.0], [1.0, 1.6, 0.0, 0.0], [0.5, 0.1, 0.0, 0.0]] {
             assert!(scale(&src, Rect::new(0, 0, 64, 64), place, Filter::Automatic, &Interrupt::cancel_only(&always)).is_none(), "{place:?}");
+        }
+    }
+
+    #[test]
+    fn an_axis_thinner_than_the_kernel_is_left_to_the_general_path() {
+        let src = layer(PixelFormat::RGBA8, 0, 0, 8, 1, [1.0; 4]);
+        let bounds = Rect::new(0, 0, 8, 1);
+        for filter in [Filter::Smoother, Filter::Sharper, Filter::Automatic] {
+            assert!(scale(&src, bounds, [1.0, 50.0, 0.0, 0.0], filter, &Interrupt::NONE).is_none(), "{filter:?}: the row is stretched");
+            assert!(scale(&src, bounds, [3.0, 1.0, 0.0, 0.0], filter, &Interrupt::NONE).is_some(), "{filter:?}: the row keeps its height");
         }
     }
 
