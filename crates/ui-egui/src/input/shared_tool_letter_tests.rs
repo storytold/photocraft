@@ -287,3 +287,43 @@ fn a_further_key_picks_within_its_own_letters_group() {
     tap(&mut h, Key::K, Modifiers::SHIFT);
     assert_eq!(h.state().ui.tool, Tool::Move);
 }
+
+/// Q is a further key of Blur and Sharpen and no tool's main key: Q picks within the two, whatever their main keys, and
+/// Blur's own main key N still selects Blur (#21295).
+#[test]
+fn a_letter_tools_have_only_as_a_further_key_picks_within_them() {
+    for shift_switch in [true, false] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("prefs.set", json!({"path": "shortcuts.select.editInQuickMaskMode", "value": ""})).unwrap();
+        app.run("prefs.set", json!({"path": format!("shortcuts.{}", crate::tool_shortcuts::PREVIEW_MODE), "value": ""})).unwrap();
+        assign(&mut app, "N", &[Tool::Blur]);
+        assign_further(&mut app, "Q", Tool::Blur);
+        assign_further(&mut app, "Q", Tool::Sharpen);
+        app.session.edit_prefs(|prefs| prefs.tools.use_shift_key_for_tool_switch = shift_switch);
+        let mut h = app_harness(app);
+        h.state_mut().ui.tool = Tool::Move;
+        tap(&mut h, Key::Q, Modifiers::NONE);
+        assert_eq!(h.state().ui.tool, Tool::Blur);
+        tap(&mut h, Key::Q, if shift_switch { Modifiers::SHIFT } else { Modifiers::NONE });
+        assert_eq!(h.state().ui.tool, Tool::Sharpen);
+        tap(&mut h, Key::V, Modifiers::NONE);
+        tap(&mut h, Key::Q, Modifiers::NONE);
+        assert_eq!(h.state().ui.tool, Tool::Sharpen, "Q comes back to its group's last tool");
+        tap(&mut h, Key::N, Modifiers::NONE);
+        assert_eq!(h.state().ui.tool, Tool::Blur);
+    }
+}
+
+/// Brush keeps B with its group and has Q for itself: Q selects Brush also when B's last tool is another (#21295).
+#[test]
+fn a_further_key_of_the_groups_first_tool_selects_it() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("prefs.set", json!({"path": "shortcuts.select.editInQuickMaskMode", "value": ""})).unwrap();
+    assign_further(&mut app, "Q", Tool::Brush);
+    let mut h = app_harness(app);
+    h.state_mut().ui.tool = Tool::Brush;
+    tap(&mut h, Key::B, Modifiers::SHIFT);
+    assert_ne!(h.state().ui.tool, Tool::Brush);
+    tap(&mut h, Key::Q, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+}

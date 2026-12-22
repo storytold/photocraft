@@ -62,22 +62,48 @@ pub(crate) fn tools_for_letter(app: &PhotocraftApp, letter: char) -> Vec<Tool> {
     group
 }
 
-/// Whether `key`, a further key of `tool`, is another tool's main letter. That tool's command takes the press then, so
-/// the fired command tells which letter it was; `tool` is still in the letter's group ([`picks`]).
-pub(crate) fn yields_key(app: &PhotocraftApp, tool: Tool, key: &str) -> bool {
-    let main_letter = |t: Tool| shortcut(app, t).as_deref().and_then(single_letter);
-    single_letter(key).is_some_and(|letter| main_letter(tool) != Some(letter) && Tool::ALL.into_iter().any(|t| t != tool && main_letter(t) == Some(letter)))
+/// The letter that is `tool`'s main key, if it is one.
+fn main_letter(app: &PhotocraftApp, tool: Tool) -> Option<char> {
+    shortcut(app, tool).as_deref().and_then(single_letter)
 }
 
-/// The letter whose group a key press that fired `tool`'s command picks from; `None` when the key is `tool`'s alone.
-/// A shared letter fires the first tool it is bound to ([`yields_key`]), and the fired command does not say which key it
-/// was: a tool with several letters was fired by one it is the first to have, its main key before the further ones.
+/// The letter whose group a press of `tool`'s own command picks from; `None` when its main key is no letter or is
+/// `tool`'s alone. The command has only the main key: further letters are bound apart ([`further_letters`]).
 pub(crate) fn fired_letter(app: &PhotocraftApp, tool: Tool) -> Option<char> {
-    let held = held_letters(app, tool);
-    let bound = |t: Tool, letter: char| held_letters(app, t).contains(&letter) && !yields_key(app, t, letter.encode_utf8(&mut [0; 4]));
-    let fires = |letter: char| Tool::ALL.into_iter().find(|t| bound(*t, letter)) == Some(tool);
-    let letter = held.iter().copied().find(|l| fires(*l)).or_else(|| held.first().copied())?;
-    picks(app, tool, letter).then_some(letter)
+    main_letter(app, tool).filter(|letter| picks(app, tool, *letter))
+}
+
+/// Whether `key` is a further letter of `tool`. A fired tool command does not say which of its keys was pressed, so
+/// these are not bound on the tool's command.
+pub(crate) fn is_further_letter(app: &PhotocraftApp, tool: Tool, key: &str) -> bool {
+    single_letter(key).is_some_and(|letter| main_letter(app, tool) != Some(letter))
+}
+
+/// The letters tools have only as further keys. Each is bound on a command of its own ([`pick_letter_id`]); a further
+/// letter that is another tool's main key comes with that tool's command, which picks within the same group.
+pub(crate) fn further_letters(app: &PhotocraftApp) -> Vec<char> {
+    ('A'..='Z').filter(|letter| holder(app, *letter).is_some() && !Tool::ALL.into_iter().any(|t| main_letter(app, t) == Some(*letter))).collect()
+}
+
+/// The first tool that has `letter`, as its main or a further key.
+pub(crate) fn holder(app: &PhotocraftApp, letter: char) -> Option<Tool> {
+    Tool::ALL.into_iter().find(|t| held_letters(app, *t).contains(&letter))
+}
+
+/// The id of the command a press of `letter` runs where no tool has it as its main key.
+pub(crate) fn pick_letter_id(letter: char) -> String {
+    format!("tools.pickLetter.{}", letter.to_ascii_lowercase())
+}
+
+/// The letter a [`pick_letter_id`] names, upper case.
+pub(crate) fn pick_letter(id: &str) -> Option<char> {
+    single_letter(id.strip_prefix("tools.pickLetter.")?)
+}
+
+/// The runtime's rows of the [`pick_letter_id`] commands, with no default key. The Keyboard Shortcuts dialog does not
+/// list them: it shows the letters on the tools that have them.
+pub(crate) fn pick_letter_defs() -> impl Iterator<Item = CommandDef> {
+    ('A'..='Z').map(|letter| CommandDef::new(CommandRef::new(pick_letter_id(letter)), format!("Select Tool ({letter})"), Scope::app()))
 }
 
 /// The first tool, in toolbar order, that `letter` picks ([`picks`]): the one its Shift+letter row names.

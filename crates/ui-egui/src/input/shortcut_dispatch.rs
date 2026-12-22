@@ -481,9 +481,11 @@ pub(crate) fn bridged_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
 /// list's revision moved.
 ///
 /// The tool rows join the one group of [`crate::panels::tool_commands::ToolCommand`], so tools of different default
-/// groups that share a letter cycle and each shows it in its tooltip (#21295).
+/// groups that share a letter cycle and each shows it in its tooltip (#21295). The commands of the tools' further letters
+/// join the rows.
 pub(crate) fn catalog(mut rows: Vec<CommandDef>, generation: u64) -> Option<AppCatalog> {
     share_tool_keys(&mut rows);
+    rows.extend(crate::tool_shortcuts::pick_letter_defs());
     // `command_rows` gives each id once and every row the app scope, the two things `new` refuses; a refusal leaves the
     // runtime with no app catalog.
     AppCatalog::new(rows, generation).ok()
@@ -521,12 +523,12 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
         }
     }
     // A tool's key is bound on the rail's tool command (`panels::tool_commands`), which answers to the saved
-    // `tools.select.<tool>` id: the saved entry is that command's too. A further key that is another tool's main letter
-    // is bound on that tool alone; the press picks within the letter's group, which has both (#21295).
+    // `tools.select.<tool>` id: the saved entry is that command's too. A further letter is bound apart, below, as
+    // the fired command does not say which of the tool's keys was pressed (#21295).
     for tool in Tool::ALL {
         let saved = crate::tool_shortcuts::id(tool);
         if let Some(mut keys) = overrides.get(&saved).map(<[String]>::to_vec) {
-            keys.retain(|key| !crate::tool_shortcuts::yields_key(app, tool, key));
+            keys.retain(|key| !crate::tool_shortcuts::is_further_letter(app, tool, key));
             overrides.insert(saved.as_str(), keys.clone());
             overrides.insert(CommandRef::from(crate::panels::tool_commands::command_of(tool)).key(), keys);
         }
@@ -558,6 +560,12 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
         .filter(|(id, key)| id.starts_with(crate::actions::SHORTCUT_PREFIX) && !key.is_empty())
         .filter_map(|(_, key)| Chord::parse(key).ok())
         .collect();
+    for letter in crate::tool_shortcuts::further_letters(app) {
+        let key = letter.to_string();
+        if !held_by_action(&taken, &key) {
+            overrides.insert(crate::tool_shortcuts::pick_letter_id(letter), vec![key]);
+        }
+    }
     for (id, bridged) in RUNTIME_COMMANDS {
         let main = crate::shortcuts::effective_shortcut(app, id, crate::shortcuts::default_shortcut(id).as_deref());
         let mut keys: Vec<String> = main.iter().cloned().collect();
@@ -943,8 +951,9 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
         let keyed_tool = || (f.source == FireSource::Key).then(|| crate::panels::tool_commands::ToolCommand::from_ref(&f.command)).flatten();
         // The tool does not change while a menu is open: a letter none of its rows takes (a greyed one) picks no tool
         // behind it (#20022).
-        let tool_key =
-            f.source == FireSource::Key && (crate::tool_shortcuts::tool(id).is_some() || keyed_tool().is_some() || next_in_group_letter(id).is_some());
+        let further_letter = crate::tool_shortcuts::pick_letter(id);
+        let tool_key = f.source == FireSource::Key
+            && (crate::tool_shortcuts::tool(id).is_some() || keyed_tool().is_some() || next_in_group_letter(id).is_some() || further_letter.is_some());
         if tool_key && f.phase == FirePhase::Press && menu_open(ctx) {
             continue;
         }
@@ -963,6 +972,23 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
                 FirePhase::Release => {
                     crate::spring_tools::command_released(app, id, crate::tool_shortcuts::fired_letter(app, tool).unwrap_or(tool.key()), f.time)
                 }
+                FirePhase::Repeat => {}
+            }
+            continue;
+        }
+        if let Some(letter) = further_letter {
+            match f.phase {
+                FirePhase::Press if crate::tool_shortcuts::tools_for_letter(app, letter).is_empty() => {
+                    if let Some(tool) = crate::tool_shortcuts::holder(app, letter) {
+                        crate::tool_memory::select(app, tool);
+                    }
+                }
+                FirePhase::Press => {
+                    let step = tool_step(app, f);
+                    pick_tool(app, letter, step, true, f.time);
+                    crate::spring_tools::held_by(app, id, letter);
+                }
+                FirePhase::Release => crate::spring_tools::command_released(app, id, letter, f.time),
                 FirePhase::Repeat => {}
             }
             continue;
@@ -1045,30 +1071,17 @@ pub(crate) fn brush_shortcut_repeats(app: &mut PhotocraftApp, input: &egui::RawI
 /// Nothing for a letter no tool has. The field took the press, so the shortcut runtime never fires it itself.
 pub(crate) fn tap_tool_letter(app: &mut PhotocraftApp, letter: char, shift: bool, at: f64) {
     let letter = letter.to_ascii_uppercase();
-    // The tool's own main key, or an alternate key the user gave it, as outside the field.
-    let key = letter.to_string();
-    let own = Tool::ALL.into_iter().find(|tool| {
-        let id = crate::tool_shortcuts::id(*tool);
-        let main = crate::shortcuts::effective_shortcut(app, &id, None);
-        (!crate::tool_shortcuts::uses_default(app, *tool) && main.as_deref() == Some(key.as_str()))
-            || app.session.prefs().alternates(&id, main.as_deref()).contains(&key)
-    });
-    // The letter's group as `pick_tool` reads it: its default tools, or the tools the user gave it together (#23820).
-    let group = Tool::ALL.into_iter().filter(|tool| crate::tool_shortcuts::picks(app, *tool, letter)).count();
-    let (command, cycle) = match own {
-        Some(tool) if !shift && !crate::tool_shortcuts::picks(app, tool, letter) => (CommandRef::new(crate::tool_shortcuts::id(tool)), false),
-        _ if group == 0 => return,
-        _ if shift => (CommandRef::new(next_in_group_id(letter)), false),
-        _ => {
-            // The tool the key fires outside the field: the first that has the letter.
-            let Some(tool) = Tool::ALL.into_iter().find(|tool| crate::tool_shortcuts::picks(app, *tool, letter)) else { return };
-            (CommandRef::new(crate::tool_shortcuts::id(tool)), group > 1)
-        }
+    // The letter's own command, as a further letter fires it: it picks within the letter's group, or selects the one
+    // tool that has the letter (#23820, #21295).
+    let command = if shift && !crate::tool_shortcuts::tools_for_letter(app, letter).is_empty() {
+        next_in_group_id(letter)
+    } else if !shift && crate::tool_shortcuts::holder(app, letter).is_some() {
+        crate::tool_shortcuts::pick_letter_id(letter)
+    } else {
+        return;
     };
     for phase in [FirePhase::Press, FirePhase::Release] {
-        let mut fired = Fired::new(command.clone(), FireSource::Key, phase, at);
-        fired.cycle = cycle;
-        app.framework.fired.push(fired);
+        app.framework.fired.push(Fired::new(CommandRef::new(command.clone()), FireSource::Key, phase, at));
     }
 }
 
@@ -1076,7 +1089,9 @@ pub(crate) fn tap_tool_letter(app: &mut PhotocraftApp, letter: char, shift: bool
 /// group's current tool (Shift+letter is [`next_in_group_id`]'s row); with it off the plain letter cycles a group
 /// whose tools share the letter.
 fn tool_step(app: &PhotocraftApp, fired: &Fired) -> PickStep {
-    if app.session.prefs().tools.use_shift_key_for_tool_switch { PickStep::Last } else { PickStep::of(fired) }
+    // A further letter's command is one command for its whole group, so it cycles without `Fired::cycle`.
+    let cycles = fired.cycle || crate::tool_shortcuts::pick_letter(&fired.command.id).is_some();
+    if cycles && !app.session.prefs().tools.use_shift_key_for_tool_switch { PickStep::Next } else { PickStep::Last }
 }
 
 /// A pending Perspective Crop quad takes Undo's key and the tool letters (plain or with their Shift step) and runs
@@ -1090,6 +1105,10 @@ fn held_by_perspective_crop(app: &PhotocraftApp, f: &Fired) -> bool {
     let id = bridge_of(&f.command).map_or(f.command.id.as_str(), |(id, _)| id);
     if id == "edit.undo" || next_in_group_letter(id).is_some() {
         return true;
+    }
+    if let Some(letter) = crate::tool_shortcuts::pick_letter(id) {
+        // Outside the options-bar fields only a user's further letter fires it; a field fires it for every letter.
+        return Tool::ALL.into_iter().any(|tool| tool.key() == letter && crate::tool_shortcuts::uses_default(app, tool));
     }
     let keyed = crate::panels::tool_commands::ToolCommand::from_ref(&f.command).map(crate::panels::tool_commands::tool_of);
     crate::tool_shortcuts::tool(id).or(keyed).is_some_and(|tool| crate::tool_shortcuts::uses_default(app, tool))
