@@ -147,6 +147,8 @@ pub(crate) fn listing(_app: &PhotocraftApp, folder: &Path) -> Vec<PathBuf> {
 }
 
 #[cfg(test)]
+mod background_tests;
+#[cfg(test)]
 mod statistics_two_files_tests;
 #[cfg(test)]
 mod tests;
