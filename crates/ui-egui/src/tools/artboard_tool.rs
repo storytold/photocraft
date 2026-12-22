@@ -230,7 +230,10 @@ pub(crate) fn show_overlay(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egu
         return;
     }
     let boards = items(app);
-    let mut overlay = ArtboardOverlay::new(tl!("Artboards"), &boards.items, &boards.selected).rules(ArtboardRules::PHOTOSHOP);
+    // ⌥ on a label drag copies the board (#25457); the tool's own drags keep `PHOTOSHOP`'s rules.
+    let mut rules = ArtboardRules::PHOTOSHOP;
+    rules.alt_copies = true;
+    let mut overlay = ArtboardOverlay::new(tl!("Artboards"), &boards.items, &boards.selected).rules(rules);
     if let Some(color) = crate::canvas::snap_ui::smart_guide_color(app) {
         overlay = overlay.smart_guide_color(color);
     }
@@ -296,10 +299,18 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
                 }
                 app.run("layer.new.artboard", bar::with_background(app, params))
             }
-            ArtboardEvent::Move { indices, event, .. } => {
+            ArtboardEvent::Move { indices, event, copy, .. } => {
                 let Some(by) = finished(&event) else { continue };
                 let (dx, dy) = (by.x.round() as i64, by.y.round() as i64);
                 let single = indices.len() == 1;
+                // ⌥ on one board's label drops a copy where the drag ends (#25457). Several boards keep moving: not
+                // measured.
+                if let ([index], true) = (indices.as_slice(), copy && (dx, dy) != (0, 0)) {
+                    let (Some(id), Some(item)) = (id_of(*index), boards.items.get(*index)) else { continue };
+                    let result = copy_board(app, id, pixel_edges(item.rect), dx, dy);
+                    report(app, result);
+                    continue;
+                }
                 let mut last = Ok(json!({}));
                 for index in indices {
                     let (Some(id), Some(item)) = (id_of(index), boards.items.get(index)) else { continue };
@@ -345,6 +356,36 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
     }
 }
 
+/// An ⌥-drag of the label of board `id` (edges `at`) by `dx`, `dy`: a copy of the board and its contents lands at the
+/// dropped place, above the original, which stays where it was. The copy is selected, and the copy and its move are one
+/// history state named "Move", as with the Move tool's ⌥-drag (#25457).
+fn copy_board(app: &mut PhotocraftApp, id: LayerId, at: [i64; 4], dx: i64, dy: i64) -> Result<Value, String> {
+    let past_len = |app: &PhotocraftApp| app.session.active().map(|st| st.history.past_len());
+    let Some(before) = past_len(app) else { return Ok(json!({})) };
+    let copied = app.run("layer.duplicate", json!({"layer": id.0, "inPlace": true}))?;
+    // The state just before the copy's: in non-linear history the copy's step also moved the later states in front of
+    // it, and those must stay.
+    let from = past_len(app).and_then(|n| n.checked_sub(1)).unwrap_or(before).max(before);
+    let Some(copy) = copied["layer"].as_u64() else { return Ok(copied) };
+    let moved = app.run("layer.artboard.set", json!({"layer": copy, "x": at[0].saturating_add(dx), "y": at[1].saturating_add(dy)}));
+    if moved.is_err() {
+        // No copy left on top of the original.
+        app.session.rollback();
+        return moved;
+    }
+    if let Some(st) = app.session.active_mut() {
+        while st.history.past_len() > from + 1 {
+            if !st.history.purge_last() {
+                break;
+            }
+        }
+        if st.history.past_len() == from + 1 {
+            st.history.set_current_label(tl!("Move"));
+        }
+    }
+    moved
+}
+
 /// The states of the Artboard tool's commands: Add New Artboard is checked while the placing mode is on.
 pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
     // PLAN: assumed `From<ArtboardCommand> for CommandRef` (the command derive).
@@ -380,6 +421,9 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
     true
 }
 
+#[cfg(test)]
+#[path = "artboard_label_alt_copy_tests.rs"]
+mod artboard_label_alt_copy_tests;
 #[cfg(test)]
 #[path = "artboard_label_drag_history_tests.rs"]
 mod artboard_label_drag_history_tests;

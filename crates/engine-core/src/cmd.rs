@@ -153,6 +153,9 @@ mod rotate_canvas_bitmap_tests;
 #[cfg(test)]
 mod solid_fill_behind_tests;
 #[cfg(test)]
+mod solid_fill_name_counter_tests;
+
+#[cfg(test)]
 mod solid_fill_edit_history_name_tests;
 #[cfg(test)]
 mod vibrance_use_legacy_tests;
@@ -181,6 +184,8 @@ pub mod timeline_cmds;
 pub mod transform_cmds;
 #[cfg(test)]
 mod transform_preset_history_name_tests;
+#[cfg(test)]
+mod transform_preset_refusal_tests;
 pub mod type_cmds;
 #[cfg(test)]
 mod type_create_special_modes_refused_tests;
