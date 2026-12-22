@@ -147,7 +147,8 @@ fn percent(p: &Value, key: &str, range: [f32; 2]) -> Result<Option<f32>> {
 }
 
 /// Changes the spacing of a Block layer. The lines keep their words and span the box; the box
-/// becomes as tall (vertical type: as wide) as they need.
+/// becomes as tall (vertical type: as wide) as they need, and the result says `boxResized`. Type
+/// in a shape keeps the shape and is fitted into it again.
 fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let word = percent(p, "wordSpacing", [DynamicText::WORD_SPACING_MIN, DynamicText::WORD_SPACING_MAX])?;
     let line = percent(p, "lineSpacing", [DynamicText::LINE_SPACING_MIN, DynamicText::LINE_SPACING_MAX])?;
@@ -160,12 +161,19 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let t = text_param(s, p)?;
     let Some(now) = block_of(t) else { return Err(EngineError::Other("the type layer is not Dynamic Text in the Block layout".into())) };
     let next = DynamicText { word_spacing: word.unwrap_or(now.word_spacing), line_spacing: line.unwrap_or(now.line_spacing), ..now };
+    let result = |t: &TextLayer, resized: bool| {
+        let mut r = state(t);
+        r["boxResized"] = json!(resized);
+        r
+    };
     if next == now {
-        return Ok(state(t));
+        return Ok(result(t, false));
     }
     with_text(s, p, label, |t, dpi| {
-        let extent = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).block_extent(t, next, dpi);
-        if let (Some(extent), TextShape::Box { x, width, height, .. }) = (extent.filter(|e| e.is_finite()), &mut t.shape) {
+        let boxed = matches!(t.shape, TextShape::Box { .. });
+        let measure = || photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).block_extent(t, next, dpi);
+        let extent = boxed.then(measure).flatten().filter(|e| e.is_finite());
+        if let (Some(extent), TextShape::Box { x, width, height, .. }) = (extent, &mut t.shape) {
             let extent = extent.max(1.0);
             if t.orientation == Orientation::Vertical {
                 // The first column stays at the box's right edge.
@@ -176,7 +184,7 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         t.dynamic = Some(next);
-        Ok(state(t))
+        Ok(result(t, extent.is_some()))
     })
 }
 
@@ -190,7 +198,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.dynamicText.set",
             "Dynamic Text Spacing",
             &[],
-            r##"{"layer":id?,"wordSpacing":0..300? (percent; 100 is the font's own word space),"lineSpacing":0..200? (percent of the line above; 25 on a new conversion)} (Block layout only; the text box becomes as tall as the block needs)"##,
+            r##"{"layer":id?,"wordSpacing":0..300? (percent; 100 is the font's own word space),"lineSpacing":0..200? (percent of the line above; 25 on a new conversion)} (Block layout only; a text box becomes as tall as the block needs, and boxResized in the result says so; type in a shape is fitted into the shape again)"##,
             is_block,
             set,
         ),

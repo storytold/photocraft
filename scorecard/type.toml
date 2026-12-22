@@ -79,7 +79,7 @@ id = "TYPE-218-11"
 target = "Dynamic Text: text sized line by line to fill its box, in the Block, Circle, Arch and Bow layouts, with word and line spacing, PSD round trip"
 status = "partial"
 issue = 6653
-note = "Block (text layout/block.rs): line breaks are chosen for the box, every line spans it, a block taller than the box is shrunk, and the layer keeps its text and type sizes. type.dynamicText.block, .off and .set (engine-core type_dynamic_cmds.rs), the toggle in the type task bar and the Type options bar (#16203), Properties > Dynamic Text with Dynamic fit, Word spacing and Line spacing, Type > Convert to Dynamic Text > Block; read from and saved to PSD. Missing: Circle, Arch and Bow are kept from a PSD but drawn as ordinary type, with an import warning, and their menu rows are greyed"
+note = "Block (text layout/block.rs): line breaks are chosen for the box, every line spans it, a block taller than the box is shrunk as a whole (its lines are then narrower than the box), and the layer keeps its text and type sizes; text over 32 KiB or 1024 lines is laid out as ordinary type. type.dynamicText.block, .off and .set (engine-core type_dynamic_cmds.rs), the toggle in the type task bar and the Type options bar (#16203), Properties > Dynamic Text with Dynamic fit, Word spacing and Line spacing, Type > Convert to Dynamic Text > Block; read from and saved to PSD. Missing: Circle, Arch and Bow are kept from a PSD with the pixels the file has until the text is edited, and drawn as ordinary type without them, with an import warning; their menu rows are greyed"
 
 [[item]]
 id = "TYPE-10996-2"

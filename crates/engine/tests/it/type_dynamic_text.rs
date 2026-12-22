@@ -91,7 +91,7 @@ fn spacing_sizes_the_box_to_the_block() {
     let breaks = |t: &TextLayer| lines(t).into_iter().map(|(s, _)| s).collect::<Vec<_>>();
     let words = breaks(text(&s));
     let mut height = |p: Value| {
-        s.execute("type.dynamicText.set", p).unwrap();
+        assert_eq!(s.execute("type.dynamicText.set", p).unwrap()["boxResized"], json!(true));
         let t = text(&s);
         assert_eq!(breaks(t), words);
         assert!(lines(t).iter().all(|(_, w)| (w - 300.0).abs() < 0.5), "the lines span the box again: {:?}", lines(t));
