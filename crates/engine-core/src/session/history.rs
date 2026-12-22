@@ -125,22 +125,20 @@ impl Session {
         let changed = st.history.current_visibility().to_vec();
         let left = st.history.row_id(st.history.past_len());
         let doc = st.doc.clone();
+        let cleared = st.history.is_cleared();
+        let samplers = if cleared { None } else { st.history.current_color_sampler_change().cloned() };
         match step(&mut st.history, doc) {
             // Undo Clear History: the list comes back, the document is the same one. Not an
             // edit: keep a clean document clean (the revision still moves for the panels).
-            Some((d, layers)) if Arc::ptr_eq(&d, &st.doc) => {
+            Some((_, layers)) if cleared => {
                 restore_target(st, layers);
-                let clean = !st.is_dirty();
-                st.revision += 1;
-                st.record_unknown_damage();
-                if clean {
-                    st.saved_revision = st.revision;
-                }
-                st.last_damage = Some(photocraft_geom::Rect::EMPTY);
-                st.record_damage();
+                st.bump_view_revision(!st.is_dirty());
                 true
             }
             Some((mut d, layers)) => {
+                if let Some(change) = samplers {
+                    st.color_samplers = change.before().to_vec();
+                }
                 // Save As changes file identity outside history, just like the saved path.
                 if d.name != st.doc.name {
                     Arc::make_mut(&mut d).name.clone_from(&st.doc.name);
@@ -152,15 +150,14 @@ impl Session {
                 // Pixels this step can have touched, so the canvas recomposites only that
                 // (it recomposited everything before).
                 let damage = crate::damage::step_damage(&d, &st.doc);
+                let view_only = Arc::ptr_eq(&d, &st.doc);
                 let before = std::mem::replace(st.doc_mut(), d);
                 let keep_clean = st.keeps_clean(&before);
                 restore_target(st, layers);
                 channel_cmds::restore_view_after_undo(st, left);
                 crate::symmetry_cmds::restore_state_symmetry(st);
                 crate::extra_cmds::restore_show_only_after_undo(st, left);
-                st.bump_revision(keep_clean);
-                st.last_damage = damage;
-                st.record_damage();
+                st.finish_history_move(view_only, keep_clean, damage);
                 true
             }
             None => false,
@@ -190,6 +187,9 @@ impl Session {
         let doc = st.doc.clone();
         match step(&mut st.history, doc) {
             Some((mut d, layers)) => {
+                if let Some(change) = st.history.current_color_sampler_change() {
+                    st.color_samplers = change.after().to_vec();
+                }
                 if d.name != st.doc.name {
                     Arc::make_mut(&mut d).name.clone_from(&st.doc.name);
                 }
@@ -200,6 +200,7 @@ impl Session {
                     crate::extra_cmds::carry_renamed_visibility(st, &mut d, left, false);
                 }
                 let damage = crate::damage::step_damage(&st.doc, &d);
+                let view_only = Arc::ptr_eq(&d, &st.doc);
                 let before = std::mem::replace(st.doc_mut(), d);
                 let keep_clean = st.keeps_clean(&before);
                 // Before `restore_target` checks the view against the redone channels.
@@ -207,9 +208,7 @@ impl Session {
                 restore_target(st, layers);
                 crate::symmetry_cmds::restore_state_symmetry(st);
                 crate::extra_cmds::restore_show_only_after_redo(st, left);
-                st.bump_revision(keep_clean);
-                st.last_damage = damage;
-                st.record_damage();
+                st.finish_history_move(view_only, keep_clean, damage);
                 true
             }
             None => false,
@@ -218,6 +217,25 @@ impl Session {
 }
 
 impl Session {
+    /// Replaces the active document's Color Sampler points with `points` as one history step
+    /// `label`. The step keeps the lists on both sides, for Undo and Redo; no pixels change and a
+    /// clean document stays clean.
+    pub fn edit_color_samplers(&mut self, label: &str, points: Vec<[f64; 2]>) -> crate::Result<()> {
+        crate::actions_cmds::before_action_edit(self);
+        let st = self.active_mut().ok_or(crate::EngineError::NoDocument)?;
+        let change = photocraft_ops::ColorSamplerChange::new(&st.color_samplers, &points);
+        let layers = st.layer_target();
+        let from = st.history.row_id(st.history.past_len());
+        st.history.set_current_layers(layers.clone());
+        st.history.record_with_color_samplers(label, st.doc.clone(), layers, Some(change));
+        st.color_samplers = points;
+        st.trim_history();
+        st.coalesce = None;
+        crate::symmetry_cmds::state_made(st, from, st.symmetry.clone());
+        st.bump_view_revision(!st.is_dirty());
+        Ok(())
+    }
+
     /// Take back the step a compound command just recorded, after its later part failed: the
     /// document before the command is current again, nothing is left to redo, and in non-linear
     /// history the later states that step moved stay where they were (an undo would land on the
@@ -241,6 +259,7 @@ impl Session {
         // The step taken back (and the later states it moved, in non-linear history): the layers
         // whose visibility it changed get it back, the unrecorded changes stay, as for Undo.
         let changed = st.history.current_visibility().to_vec();
+        let samplers = st.history.recorded_color_sampler_change().cloned();
         let Some((mut d, layers)) = st.history.rollback() else {
             let undone = self.undo();
             if undone && let Some(st) = self.active_mut() {
@@ -248,6 +267,9 @@ impl Session {
             }
             return undone;
         };
+        if let Some(change) = samplers {
+            st.color_samplers = change.before().to_vec();
+        }
         if d.name != st.doc.name {
             Arc::make_mut(&mut d).name.clone_from(&st.doc.name);
         }
@@ -255,14 +277,13 @@ impl Session {
             carry_visibility(&st.doc, &mut d, &changed);
         }
         let damage = crate::damage::step_damage(&d, &st.doc);
+        let view_only = Arc::ptr_eq(&d, &st.doc);
         let before = std::mem::replace(st.doc_mut(), d);
         // Taking back a selection-only step keeps a clean document clean, as Undo does (#6865).
         let keep_clean = st.keeps_clean(&before);
         restore_target(st, layers);
         crate::symmetry_cmds::restore_state_symmetry(st);
-        st.bump_revision(keep_clean);
-        st.last_damage = damage;
-        st.record_damage();
+        st.finish_history_move(view_only, keep_clean, damage);
         true
     }
 }

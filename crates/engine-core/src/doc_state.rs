@@ -94,8 +94,8 @@ pub struct DocState {
     /// (view state: the document is unchanged until `select.drop`).
     pub floating: Option<float_cmds::Floating>,
     /// Color Sampler points (`view.colorSamplers.*`, #1046): numbered sample positions in document
-    /// pixel coordinates. Per-document view state: discarded when the document closes, never saved
-    /// to `.pcraft` or PSD, and not a history step.
+    /// pixel coordinates. Per-document view state, discarded when the document closes.
+    /// Sampler commands record changes to this list in History.
     pub color_samplers: Vec<[f64; 2]>,
     /// Layer Mask Display Options (`channel.options {"channel":"mask"}`): this document's rubylith
     /// colour and opacity, for all its layer masks. Not history: undo leaves it.
@@ -471,6 +471,17 @@ impl DocState {
         self.bump_revision(keep_clean);
         self.last_damage = Some(photocraft_geom::Rect::EMPTY);
         self.record_damage();
+    }
+    /// The next revision after a move to another history state. `view_only`: the two states share
+    /// one document (a step that edited only the Color Samplers), so only the view moved.
+    pub(crate) fn finish_history_move(&mut self, view_only: bool, keep_clean: bool, damage: Option<photocraft_geom::Rect>) {
+        if view_only {
+            self.bump_view_revision(!self.is_dirty());
+        } else {
+            self.bump_revision(keep_clean);
+            self.last_damage = damage;
+            self.record_damage();
+        }
     }
     /// The targeted layers, as history stores them with each state.
     pub(crate) fn layer_target(&self) -> LayerTarget {
