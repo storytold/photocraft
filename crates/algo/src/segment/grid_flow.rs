@@ -107,7 +107,8 @@ pub(super) fn cut(
     for (p, net) in grid.iter_mut().zip(&terminal) {
         p.sink = (-net).max(0.0);
     }
-    let mut excess: Vec<f64> = terminal.iter().map(|net| f64::from(net.max(0.0))).collect();
+    // What is too little to push stays out, as in the general solver: added to a flow, it could tip it.
+    let mut excess: Vec<f64> = terminal.iter().map(|net| if *net > EPS { f64::from(*net) } else { 0.0 }).collect();
 
     let mut dist = vec![FAR; grid.len()];
     distances(&grid, &mut dist, &at);
@@ -273,6 +274,19 @@ mod tests {
         let ours = cut(&img, &cost, &cost, &fixed, &weight, &|| false);
         assert_eq!(ours, Some(grid_cut_impl::<false>(&img, &cost, &cost, &fixed, weight, &|| false, true)));
         assert!(!ours.unwrap().unwrap()[1]);
+    }
+
+    /// Costs too small to push don't add up to a flow that tips the selection.
+    #[test]
+    fn negligible_costs_do_not_add_up() {
+        let (w, h) = (4096, 1);
+        let img = RgbImage::from_fn(w, h, |x, _| [if x == 1 || x >= 3 { 1.0 } else { 0.0 }, 0.0, 0.0]);
+        let (mut cost_fg, mut cost_bg) = (vec![0.0; w], vec![0.0; w]);
+        cost_bg[..3].copy_from_slice(&[1.0, 6e-6, 6e-6]);
+        cost_fg[3] = 1.0;
+        let weight = |d2: f32| if d2 > 0.0 { 2.0 } else { 0.0 };
+        let ours = cut(&img, &cost_fg, &cost_bg, &vec![FREE; w], &weight, &|| false);
+        assert_eq!(ours, Some(grid_cut_impl::<false>(&img, &cost_fg, &cost_bg, &vec![FREE; w], weight, &|| false, true)));
     }
 
     #[test]
