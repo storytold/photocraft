@@ -245,6 +245,18 @@ pub fn warp_surface_clipped_for_crop_method_in_canvas(
     crop_method_warp(src, src_rect, h, method, clip, Some(canvas))
 }
 
+/// Whether a tile reads its source footprint as one dense window. The crop sampler visits the sparse
+/// surface directly when a highly reduced tile would need more than 64 MB of dense source samples; any
+/// other footprint past `MAX_DENSE_WINDOW_SAMPLES` (a tile straddling the inverse horizon reads the whole
+/// source) is sampled tile by tile as well, never materialised.
+fn dense_window(foot: Rect, channels: usize, crop_bilinear: bool) -> bool {
+    let samples = u64::from(foot.width()).saturating_mul(u64::from(foot.height())).saturating_mul(channels as u64);
+    samples <= if crop_bilinear { 1 << 24 } else { MAX_DENSE_WINDOW_SAMPLES }
+}
+
+/// Most source samples (256 MiB of floats) a transform tile reads as one dense window.
+const MAX_DENSE_WINDOW_SAMPLES: u64 = 1 << 26;
+
 fn crop_method_warp(
     src: &Surface,
     src_rect: Rect,
@@ -1019,8 +1031,7 @@ fn warp(
         // Premultiplied source window.
         // The crop sampler can visit the sparse surface directly when a highly reduced tile would
         // need more than 64 MB of dense source samples. Other interpolation paths keep their reads.
-        let dense =
-            crop_keys.is_none() && (!crop_bilinear || u64::from(foot.width()).saturating_mul(u64::from(foot.height())).saturating_mul(n as u64) <= (1 << 24));
+        let dense = crop_keys.is_none() && dense_window(foot, n, crop_bilinear);
         let mut px = if dense { src_ref.try_read_region(foot)? } else { Vec::new() };
         for p in px.chunks_exact_mut(n) {
             let al = p[a];
