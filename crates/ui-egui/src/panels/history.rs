@@ -276,6 +276,8 @@ pub(crate) fn step_icon(step: &str) -> IconId {
         "Move all layer effects" | "Duplicate all layer effects" => "layers",
         s if s.contains("Layer") => "layers",
         s if s.contains("Select") || s.contains("Marquee") || s.contains("Deselect") || s.contains("Lasso") => "rect_dashed",
+        // Select > Modify > Border's and Feather's steps are named without "Select" in them (#26943, #29826).
+        "Border" | "Feather" => "rect_dashed",
         // The selections the Patch and Content-Aware Move tools draw (select.lasso's historyName).
         "Patch Tool" | "Content-Aware Move Tool" => "rect_dashed",
         s if s.contains("Fill") => "paint_bucket",
