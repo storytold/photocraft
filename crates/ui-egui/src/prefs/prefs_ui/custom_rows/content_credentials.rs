@@ -1,12 +1,14 @@
 //! History & Content Credentials › Content Credentials (Beta): Document Settings (#16838): the three radios, the Ask
 //! when opening row (greyed unless None is selected, keeping its value) and the page's Description box, which shows the
-//! group's text while the pointer is on one of its controls. Every control edits the open Preferences draft.
+//! group's text while the pointer is on one of its controls or one of them has keyboard focus. Every control edits the
+//! open Preferences draft.
 
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::preferences::SettingsDraft;
+use craft::ui::runtime::focus;
 use craft::ui::sections::GroupBox;
 use photocraft_engine::prefs::CredentialsDocuments;
 
@@ -38,7 +40,8 @@ pub(in super::super) const DESCRIPTION_TITLE: &str = "Description";
 /// and PhotoCraft has neither.
 pub(in super::super) const DESCRIPTION: &str = "Content Credentials attach information about who made a document and how it \
 was edited, so that others can see where it came from. Choose whether PhotoCraft saves them to no documents, only to saved documents that \
-already have Content Credentials, or to those and to new documents too.";
+already have Content Credentials, or to those and to new documents too. PhotoCraft cannot attach them to saved files yet; saving \
+a document that has them on tells you so.";
 
 /// Draws the group and, under it, the Description box.
 pub(in super::super) fn rows(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
@@ -49,7 +52,8 @@ pub(in super::super) fn rows(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         RadioGroup::new(tl!(TITLE), Bind::bound(&mut document)).show(ui, |ui, _| {
             Stack::new().show(ui, |ui, _| {
                 for (value, label, tooltip) in RADIOS {
-                    hovered |= Radio::new(value).label(tl!(label)).tooltip(tl!(tooltip)).show(ui).contains_pointer();
+                    let radio = Radio::new(value).label(tl!(label)).tooltip(tl!(tooltip)).show(ui);
+                    hovered |= radio.contains_pointer() || focus::is_focused(ui.ctx(), radio.id);
                 }
             });
         });
@@ -59,13 +63,8 @@ pub(in super::super) fn rows(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         let mut checked = ask;
         Row::new().show(ui, |ui, _| {
             hovered |= Text::new(tl!(ASK_LABEL)).tooltip(tl!(CHOOSE_TIP)).enabled(enabled).show(ui).contains_pointer();
-            hovered |= Checkbox::new(Bind::bound(&mut checked))
-                .label(tl!(ASK_CHECKBOX))
-                .tooltip(tl!(CHOOSE_TIP))
-                .enabled(enabled)
-                .show(ui)
-                .response
-                .contains_pointer();
+            let checkbox = Checkbox::new(Bind::bound(&mut checked)).label(tl!(ASK_CHECKBOX)).tooltip(tl!(CHOOSE_TIP)).enabled(enabled).show(ui).response;
+            hovered |= checkbox.contains_pointer() || focus::is_focused(ui.ctx(), checkbox.id);
         });
         if enabled && checked != ask {
             draft.set(ASK_WHEN_OPENING, &checked);
@@ -75,8 +74,9 @@ pub(in super::super) fn rows(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         draft.set(DOCUMENT, &document);
     }
     GroupBox::new(tl!(DESCRIPTION_TITLE), None).fill(false).show(ui, |ui, _| {
-        // Empty while the pointer is elsewhere, as the reference's box is for the History Log controls. The text keeps
-        // its room either way, so the box doesn't change size (and clip the text) as the pointer moves.
+        // Empty while the pointer is elsewhere and no control of the group has keyboard focus, as the reference's box is
+        // for the History Log controls. The text keeps its room either way, so the box doesn't change size (and clip the
+        // text) as the pointer moves.
         ui.scope(|ui| {
             if !hovered {
                 ui.set_invisible();

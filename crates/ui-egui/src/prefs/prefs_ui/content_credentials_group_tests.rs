@@ -182,3 +182,28 @@ fn the_description_names_nothing_photocraft_lacks() {
     }
     assert!(DESCRIPTION.contains("PhotoCraft"));
 }
+
+/// Keyboard users see the Description too: it fills while one of the group's controls has keyboard focus, with the
+/// pointer elsewhere, and empties again when the focus leaves the group.
+#[test]
+fn focusing_a_control_of_the_group_fills_the_description_box() {
+    for (role, label) in [(Role::RadioButton, NONE), (Role::RadioButton, ALL), (Role::CheckBox, ASK_CHECKBOX)] {
+        let mut h = window("none", true);
+        hover(&mut h, egui::pos2(2.0, 998.0));
+        assert!(!description_shown(&h), "empty before {label} has focus");
+        h.get_by_role_and_label(Role::Group, TITLE).get_by_role_and_label(role, label).focus();
+        h.run_steps(3);
+        assert!(h.get_by_role_and_label(Role::Group, TITLE).get_by_role_and_label(role, label).is_focused(), "{label} has focus");
+        assert!(description_shown(&h), "focus on {label}");
+        h.get_by_label("Cancel").focus();
+        h.run_steps(3);
+        assert!(!description_shown(&h), "focus left the group from {label}");
+    }
+}
+
+/// The Description says PhotoCraft can't attach Content Credentials to saved files yet, so the radios don't promise
+/// what a save then warns it couldn't do.
+#[test]
+fn the_description_says_photocraft_cannot_attach_them_yet() {
+    assert!(DESCRIPTION.contains("cannot attach them to saved files yet"), "{DESCRIPTION:?}");
+}
