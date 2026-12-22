@@ -1252,6 +1252,22 @@ fn saving_over_the_file_of_another_open_document_detaches_it() {
     assert_eq!(*written.borrow(), [a.clone(), a]);
 }
 
+/// A Save a Copy the user approved over the document's own file plays back: its step says so (#17197).
+#[test]
+fn a_recorded_copy_over_the_own_file_replays() {
+    let (mut app, files, written) = app();
+    let own = joined("/pics", "a.psd");
+    app.save_as(Some(own.clone())).unwrap();
+    let ctx = egui::Context::default();
+    menus::invoke(&mut app, &ctx, "file.saveACopy", json!({})).unwrap();
+    answer(&files, chose(&own));
+    app.poll_file_dialog();
+    let (command, step) = app.session.journal.last().cloned().unwrap();
+    assert_eq!(command, "file.saveACopy");
+    app.replay_save(&command, &step).unwrap();
+    assert_eq!(written.borrow().len(), 3, "Save As, the copy and its replay");
+}
+
 #[test]
 fn cancelling_multi_layer_quick_export_writes_nothing() {
     let (mut app, files, written) = app();
