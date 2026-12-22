@@ -691,6 +691,28 @@ impl<'a> Mask<'a> {
     }
 }
 
+/// The pixel `px` (its colour channels, then its alpha if `has_alpha`) painted with coverage `k` in the native colour
+/// `values`, of which the first `colors` count.
+fn mix_native(px: &[f32; 8], (values, colors): (&[f32; 4], usize), k: f32, keep_alpha: bool, has_alpha: bool) -> [f32; 8] {
+    let mut out = *px;
+    let alpha = if has_alpha { px[colors] } else { 1.0 };
+    let out_alpha = k + alpha * (1.0 - k);
+    let weight = if keep_alpha || !has_alpha {
+        k
+    } else if out_alpha > 0.0 {
+        k / out_alpha
+    } else {
+        0.0
+    };
+    for (channel, value) in values.iter().enumerate().take(colors) {
+        out[channel] = px[channel] * (1.0 - weight) + value * weight;
+    }
+    if has_alpha {
+        out[colors] = if keep_alpha { alpha } else { out_alpha };
+    }
+    out
+}
+
 /// Blend into one tile's encoded pixels (`bytes`, the tile at `origin`) over `tr`.
 pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin: Rect, tr: Rect, source: &Source, mask: Option<&Mask>, b: Blend) {
     let Blend { mode, opacity, keep_alpha, restore, threshold, mask_target } = b;
@@ -748,22 +770,8 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
                     }
                     k = 1.0;
                 }
-                let alpha = if fmt.alpha { px[*colors] } else { 1.0 };
-                let out_alpha = k + alpha * (1.0 - k);
-                let weight = if keep_alpha || !fmt.alpha {
-                    k
-                } else if out_alpha > 0.0 {
-                    k / out_alpha
-                } else {
-                    0.0
-                };
-                for (channel, value) in values.iter().enumerate().take(*colors) {
-                    enc[channel] = px[channel] * (1.0 - weight) + value * weight;
-                }
-                if fmt.alpha {
-                    enc[*colors] = if keep_alpha { alpha } else { out_alpha };
-                }
-                photocraft_raster::encode_pixel(fmt, &enc[..n.min(8)], pb);
+                let mixed = mix_native(&px, (values, *colors), k, keep_alpha, fmt.alpha);
+                photocraft_raster::encode_pixel(fmt, &mixed[..n.min(8)], pb);
                 continue;
             }
             let d = to_rgba(fmt, &px[..n.min(8)]);
