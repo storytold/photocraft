@@ -624,7 +624,14 @@ pub struct PathWalker {
     /// Where the last step along the path was, for [`PathWalker::end_step`]. An airbrush dab short
     /// of a segment's end does not move it, so an end that spacing reached is not stepped twice.
     stepped: Option<(f64, f64)>,
+    /// Hold back a distance step that falls on the last point so far until the path runs past it
+    /// (see [`DabGenerator::for_color_replacement`]).
+    open_end: bool,
 }
+
+/// How close to the path's end, in pixels, a step counts as on it ([`PathWalker::open_end`]): the
+/// summed `f32` spacing drifts, and a screen round trip moves the end by a fraction of a pixel.
+const OPEN_END_SLACK: f64 = 1.0 / 256.0;
 
 impl PathWalker {
     pub fn new(build_up_interval_ms: Option<f64>) -> Self {
@@ -644,6 +651,7 @@ impl PathWalker {
             cell: None,
             end_step_tolerance: None,
             stepped: None,
+            open_end: false,
         }
     }
 
@@ -789,15 +797,16 @@ impl PathWalker {
                 None => {
                     if !self.grid.is_some_and(|g| self.grid_steps(&a, &p, g, out)) {
                         let mut emitted = 0usize;
-                        while self.next_at <= len + 1e-9 && emitted < MAX_DISTANCE_STEPS_PER_SEGMENT && self.step < MAX_STEPS_PER_STROKE {
-                            let q = lerp_pt(&a, &p, (self.next_at / len).min(1.0));
+                        let end = if self.open_end { len - OPEN_END_SLACK } else { len + 1e-9 };
+                        while self.next_at <= end && emitted < MAX_DISTANCE_STEPS_PER_SEGMENT && self.step < MAX_STEPS_PER_STROKE {
+                            let q = lerp_pt(&a, &p, (self.next_at / len).clamp(0.0, 1.0));
                             self.emit(q, out);
                             self.next_at += step_len(&q, self.step.saturating_sub(1)).max(self.min_distance_step);
                             emitted += 1;
                         }
                         // Cut short: the rest of the segment is skipped, spacing restarts at its end.
                         // Only when the cap held back a step that was still due; a segment that ends right at the cap keeps its carry-over.
-                        let cut_short = emitted == MAX_DISTANCE_STEPS_PER_SEGMENT && self.next_at <= len + 1e-9;
+                        let cut_short = emitted == MAX_DISTANCE_STEPS_PER_SEGMENT && self.next_at <= end;
                         self.next_at = if cut_short { step_len(&p, self.step.saturating_sub(1)).max(self.min_distance_step) } else { self.next_at - len };
                     }
                 }
@@ -1569,6 +1578,15 @@ impl DabGenerator {
         // Treat a dab already within a small fraction of a document pixel as the endpoint.
         // A screen round trip can otherwise make a second dab build up almost on top of it.
         self.walker.end_step_tolerance = Some(1.0 / 256.0);
+        self
+    }
+
+    /// Color Replacement lays no dab on the stroke's very end: one that spacing puts there waits
+    /// until the pointer moves past it, so the end is covered by fewer dabs than the middle, as
+    /// the reference application measures (#12524). A click still lays its one dab.
+    #[must_use]
+    pub fn for_color_replacement(mut self) -> Self {
+        self.walker.open_end = true;
         self
     }
 
