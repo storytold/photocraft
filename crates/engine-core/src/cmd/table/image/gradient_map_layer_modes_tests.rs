@@ -49,5 +49,5 @@ fn gradient_map_layer_is_still_made_in_the_supported_modes() {
 #[test]
 fn other_adjustment_layers_stay_enabled_in_32_bit_rgb() {
     let s = document("rgb", 32);
-    assert!(s.is_enabled("layer.newAdjustmentLayer.invert"));
+    assert!(s.is_enabled("layer.newAdjustmentLayer.posterize"));
 }

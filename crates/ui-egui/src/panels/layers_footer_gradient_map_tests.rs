@@ -8,18 +8,18 @@ use crate::PhotocraftApp;
 
 const GRADIENT_MAP: &str = "layer.newAdjustmentLayer.gradientMap";
 
-fn app(depth: u32) -> PhotocraftApp {
+fn app(depth: u32) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 48, "mode": "rgb", "depth": depth})).unwrap();
     app
 }
 
-/// Why the footer's Gradient Map entry is greyed, `None` while it is enabled. The Invert entry is always enabled.
+/// Why the footer's Gradient Map entry is greyed, `None` while it is enabled. The Posterize entry stays enabled.
 fn refusal(app: &PhotocraftApp) -> Option<String> {
     let tree = super::layers_tree::PhotoLayers::new(app, app.session.active().unwrap(), &Default::default(), false, None);
     let menu = tree.footer().adjustment_menu;
     let entry = |id: &str| menu.iter().find(|e| e.value().is_some_and(|v| v.as_str() == id)).unwrap();
-    assert!(entry("layer.newAdjustmentLayer.invert").is_enabled());
+    assert!(entry("layer.newAdjustmentLayer.posterize").is_enabled());
     let gradient_map = entry(GRADIENT_MAP);
     let why = gradient_map.why_disabled().map(|why| why.as_str().to_string());
     assert_eq!(gradient_map.is_enabled(), why.is_none(), "a greyed entry says why");
