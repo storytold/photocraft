@@ -50,6 +50,13 @@ fn user_letter(app: &PhotocraftApp, tool: Tool) -> Option<char> {
     chars.next().is_none().then(|| c.to_ascii_uppercase())
 }
 
+/// The tools whose keys Edit › Toolbar turned off: its extra tools while Disable Shortcuts for Hidden Toolbar Extras is
+/// on, or while the "…" slot is hidden, when the dialog holds that checkbox on, else none (#12594).
+pub(crate) fn keys_off(app: &PhotocraftApp) -> Vec<Tool> {
+    let toolbar = &app.session.prefs().toolbar;
+    if toolbar.disable_hidden_shortcuts || !toolbar.show_more { crate::panels::toolbar::extra_tools(toolbar) } else { Vec::new() }
+}
+
 /// The first tool, in toolbar order, that the tool keys give `letter` ([`letter`]): the one its Shift+letter row names.
 pub(crate) fn first_with_letter(app: &PhotocraftApp, letter: char) -> Option<Tool> {
     Tool::ALL.into_iter().filter(|t| self::letter(app, *t) == Some(letter)).min_by_key(|t| crate::panels::toolbar::toolbar_position(*t))
