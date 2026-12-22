@@ -8,7 +8,7 @@ use craft::behavior::PixelSize;
 use craft::ui::dialog::{DialogId, DialogResult, StackDialog};
 use craft::ui::patterns::form_dialogs::{
     Animation, ColorTable, ColorTableEdit, Dither, HostedSaveForWeb, Resample, SaveForWebOptions, SaveForWebResult, TableMarks, WantedVariant, WebFormat,
-    WebMetadata, WebPreset, WebSlice, WebSlices, WebVariant,
+    WebMetadata, WebPreset, WebPreviewColor, WebSlice, WebSlices, WebVariant,
 };
 use craft::ui::runtime::env::Label;
 use egui::load::SizedTexture;
@@ -459,10 +459,23 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let animated = app.session.documents().iter().find(|st| st.doc.id == source).is_some_and(|st| st.doc.timeline.as_ref().is_some_and(|t| t.duration >= 2));
     let shifted = app.ui.web_table.of(id);
     let variants: Vec<WebVariant> = wanted.iter().map(|w| encode(ctx, app, source, w, animated.then_some(frame as usize), shifted)).collect();
+    show_preview_color_notice(app, &wanted);
     if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id) {
         for variant in variants {
             dialog.set_variant(variant);
         }
+    }
+}
+
+/// Says in the status line when the panes do not simulate the chosen preview colour (#26492, AGENTS.md rule 15), and
+/// takes that notice away once an entry they show is chosen again. Other status text is left alone.
+fn show_preview_color_notice(app: &mut PhotocraftApp, wanted: &[WantedVariant]) {
+    let Some(color) = wanted.last().map(|w| w.request.options.preview_color) else { return };
+    if let Some(notice) = web_preview::preview_color_notice(color) {
+        app.ui.status = notice;
+        app.ui.status_error = false;
+    } else if WebPreviewColor::ALL.into_iter().filter_map(web_preview::preview_color_notice).any(|notice| notice == app.ui.status) {
+        app.ui.status.clear();
     }
 }
 
@@ -611,6 +624,10 @@ pub(super) fn download_for_web(app: &mut PhotocraftApp, mut p: Value) -> Result<
     web_cmds::save_for_web_with_writer(&mut app.session, &p, &mut |path, bytes| write(path, bytes).map_err(photocraft_engine::EngineError::Other))
         .map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+#[path = "web_preview_color_tests.rs"]
+mod web_preview_color_tests;
 
 #[cfg(test)]
 mod table_tests {
