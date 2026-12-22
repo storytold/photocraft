@@ -133,11 +133,20 @@ impl WebSettings {
         if let Some(f) = s("format") {
             st.format = WebFormat::from_id(f).ok_or_else(|| bad(cmd, format!("unknown format `{f}` (gif|png8|png24|jpeg|wbmp|webp)")))?;
         }
-        if let Some(k) = s("palette") {
+        // `custom` is the table edited by hand: its colours come from `colorTable`, which it requires (checked below).
+        let custom = s("palette") == Some("custom");
+        if let Some(k) = s("palette").filter(|_| !custom) {
             st.palette = match k {
                 "restrictive" | "web" => PaletteKind::Web,
+                "blackWhite" => PaletteKind::BlackWhite,
+                "grayscale" => PaletteKind::Grayscale,
                 k => PaletteKind::from_id(k).ok_or_else(|| {
-                    bad(cmd, format!("unknown palette `{k}` (perceptual|selective|adaptive|restrictive|exact|systemMac|systemWindows|uniform)"))
+                    bad(
+                        cmd,
+                        format!(
+                            "unknown palette `{k}` (perceptual|selective|adaptive|restrictive|exact|custom|blackWhite|grayscale|systemMac|systemWindows|uniform)"
+                        ),
+                    )
                 })?,
             };
         }
@@ -207,6 +216,9 @@ impl WebSettings {
                     .collect::<Result<Vec<_>>>()?,
             );
         }
+        if custom && st.color_table.is_none() {
+            return Err(bad(cmd, "palette `custom` requires colorTable"));
+        }
         if let Some(edits) = p.get("colorTableEdits") {
             let edits = edits
                 .as_object()
@@ -243,6 +255,8 @@ impl WebSettings {
             PaletteKind::Perceptual => "perceptual",
             PaletteKind::Selective => "selective",
             PaletteKind::Adaptive => "adaptive",
+            PaletteKind::BlackWhite => "blackWhite",
+            PaletteKind::Grayscale => "grayscale",
         };
         let dither = match self.dither {
             Dither::None => "none",
@@ -317,3 +331,7 @@ pub fn preset_settings(name: &str) -> Option<WebSettings> {
         _ => return None,
     })
 }
+
+#[cfg(test)]
+#[path = "reduction_list_tests.rs"]
+mod reduction_list_tests;

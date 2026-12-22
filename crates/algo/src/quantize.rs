@@ -27,6 +27,10 @@ pub enum PaletteKind {
     Selective,
     /// RGB median cut weighted by frequency.
     Adaptive,
+    /// Black and white only (Save for Web's Black - White).
+    BlackWhite,
+    /// Evenly spaced greys from black to white, as many as the colour count allows (Save for Web's Grayscale).
+    Grayscale,
 }
 
 impl PaletteKind {
@@ -152,6 +156,17 @@ pub fn windows_palette() -> Vec<Rgb8> {
     }
     v.push(WHITE);
     v
+}
+
+/// `n` (2 to 256) evenly spaced greys from black to white.
+pub fn grayscale_palette(n: usize) -> Vec<Rgb8> {
+    let n = n.clamp(2, 256);
+    (0..n)
+        .map(|i| {
+            let v = (i as f32 * 255.0 / (n - 1) as f32).round() as u8;
+            [v, v, v]
+        })
+        .collect()
 }
 
 /// Up to `n` colours on an equal-step RGB grid.
@@ -420,6 +435,8 @@ pub fn build_palette(px: &[[f32; 4]], kind: PaletteKind, colors: usize, forced: 
         PaletteKind::SystemWindows => windows_palette(),
         PaletteKind::Web => web_palette(),
         PaletteKind::Uniform => uniform_palette(room.max(8)),
+        PaletteKind::BlackWhite => vec![[0, 0, 0], [255, 255, 255]],
+        PaletteKind::Grayscale => grayscale_palette(room),
         PaletteKind::Adaptive => {
             if hist.len() <= room {
                 hist.iter().map(|h| h.0).collect()
