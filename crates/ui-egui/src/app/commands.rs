@@ -379,11 +379,19 @@ impl PhotocraftApp {
         if id == "layer.duplicate" {
             crate::type_tool::commit_before_reading(self);
         }
+        // The clipboard commands read the document's pixels, and the reference application
+        // greys them while a Free Transform box is open rather than committing the box and
+        // copying (#12876): Cut, Copy and Copy Merged do nothing, the box stays as it was and
+        // the clipboard keeps what it held. Committing first would put the transform in History
+        // for a command the user did not ask to run.
+        if self.ui.transform.is_some() && transform_tool::reads_the_pixels(id) {
+            return Ok(Value::Null);
+        }
         // A new layer while Free Transform is open applies the transform first, as Photoshop does
         // (#5667): History reads the transform (or Place Embedded), then New Layer. Only for a
         // command that can run; a transform refused or still being applied keeps the box open and
         // the command doesn't run.
-        if photocraft_engine::PRECHECKED.contains(&id) && self.ui.transform.is_some() {
+        if self.ui.transform.is_some() && photocraft_engine::PRECHECKED.contains(&id) {
             // Bad params or a command that can't run leave the box as it is.
             self.session.precheck(id, &params)?;
             let asked = crate::dialogs::live_shape_prompt::open_question(self);
