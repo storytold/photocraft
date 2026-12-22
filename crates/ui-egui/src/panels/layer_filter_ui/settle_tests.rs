@@ -162,4 +162,72 @@ fn an_auto_select_drag_does_not_move_a_hidden_layer() {
 
     assert_eq!(drag(&mut app, 150.0), 1, "Bottom is listed");
     assert_eq!(selected(&app), ["Bottom"]);
+    assert!(!app.ui.status_error);
+    testing::click(&mut app, [350.0, 150.0], Modifiers::SHIFT);
+    assert_eq!(selected(&app), ["Bottom"], "Shift adds no hidden layer");
+    assert!(app.ui.status_error, "the status bar says why");
+}
+
+#[test]
+fn select_layer_under_cursor_does_not_pick_a_hidden_layer() {
+    let mut h = window("Bottom", pixel());
+    let at = testing::to_screen(h.state(), [350.0, 150.0]);
+    h.hover_at(at);
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    let picked = crate::menus::invoke(h.state_mut(), &ctx, "layer.selectUnderCursor", Value::Null).unwrap();
+    assert_eq!(picked["layer"], layer_id(h.state(), "SO").0, "the pointer is over SO");
+    h.run_steps(2);
+    assert!(selected(h.state()).is_empty(), "{:?}", selected(h.state()));
+}
+
+/// Commands that run before the selection settles: the explicit pick stays, whatever ran before it, and a later command
+/// that makes a hidden layer active does not profit from it.
+#[test]
+fn an_explicit_pick_stays_after_an_edit_in_the_same_frame() {
+    let mut h = window("SO", smart());
+    let top = layer_id(h.state(), "Top").0;
+    h.state_mut().run("layer.setProps", json!({"opacity": 0.5})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer": top})).unwrap();
+    h.run_steps(4);
+    assert_eq!(selected(h.state()), ["Top"]);
+
+    h.state_mut().run("layer.select", json!({"layer": top})).unwrap();
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(selected(h.state()).is_empty(), "{:?}", selected(h.state()));
+}
+
+/// Each document keeps what its filter left: another one shown in between hides nothing from the check.
+#[test]
+fn a_document_activated_in_the_same_frame_settles_too() {
+    let mut h = window("SO", smart());
+    h.state_mut().run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    h.run_steps(4);
+    h.state_mut().run("document.activate", json!({"document": 0})).unwrap();
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(selected(h.state()).is_empty(), "{:?}", selected(h.state()));
+}
+
+/// The filter deselects, not the user: the recorded action has no step for it.
+#[test]
+fn a_recorded_action_has_no_step_for_the_deselection() {
+    let mut h = window("SO", smart());
+    h.state_mut().run("actions.record", json!({"name": "Add"})).unwrap();
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(selected(h.state()).is_empty());
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    let stopped = h.state_mut().run("actions.stop", json!({})).unwrap();
+    assert_eq!(stopped["steps"], 2, "the two New Layer steps: {stopped}");
+}
+
+/// Under Isolate Layers a new layer stays selected, as in the reference application.
+#[test]
+fn a_new_layer_stays_selected_while_layers_are_isolated() {
+    let mut h = window("Top", json!({"by": "selected"}));
+    h.state_mut().run("layer.new.layer", json!({"name": "Made"})).unwrap();
+    h.run_steps(4);
+    assert_eq!(selected(h.state()), ["Made"]);
 }
