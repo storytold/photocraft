@@ -224,6 +224,72 @@ fn endpoint_clipping_neutral_pick_resets_tinted_gammas_but_preserves_degenerate_
 }
 
 #[test]
+fn repeat_gray_pick_preserves_highlight_gammas_above_input_white() {
+    let gamma = 1.2f32.ln() / 1.4f32.ln();
+    let base = json!({
+        "red": {"inWhite": 150, "gamma": 1.0},
+        "green": {"inWhite": 150, "gamma": gamma},
+        "blue": {"inWhite": 150, "gamma": gamma},
+    });
+    let sample = [210.0f32 / 255.0, 180.0 / 255.0, 180.0 / 255.0];
+    let render = |adj: &Adjustment| -> [f32; 3] {
+        let Adjustment::Levels { per_channel, .. } = adj else { panic!("expected Levels") };
+        std::array::from_fn(|i| photocraft_compose::adjust::levels_float(&per_channel[i], sample[i]))
+    };
+    let before = from_params("levels", &base, None, ColorMode::Rgb).unwrap();
+    for value in render(&before) {
+        assert!((value - 1.4).abs() < 1e-3, "base sample should render near 1.4, got {:?}", render(&before));
+    }
+
+    let gray = levels_eyedropper(&base, CurvesEyedropper::NeutralGray, sample, ColorMode::Rgb).unwrap();
+    let Adjustment::Levels { per_channel, .. } = &gray else { panic!("expected Levels") };
+    for (channel, expected) in per_channel.iter().zip([1.0f32, gamma, gamma]) {
+        assert!((channel.gamma - expected).abs() < 1e-4, "gamma {expected:.4} changed to {:.4}", channel.gamma);
+    }
+    for value in render(&gray) {
+        assert!((value - 1.4).abs() < 1e-3, "repeat pick rendered {:?}, not neutral 1.4", render(&gray));
+    }
+}
+
+#[test]
+fn gray_pick_uses_threshold_for_equal_input_endpoints() {
+    let base = json!({
+        "red": {"inBlack": 128, "inWhite": 128, "gamma": 2.0},
+    });
+    let sample = [128.25f32 / 255.0, 128.0 / 255.0, 128.0 / 255.0];
+    let gray = levels_eyedropper(&base, CurvesEyedropper::NeutralGray, sample, ColorMode::Rgb).unwrap();
+    let Adjustment::Levels { per_channel, .. } = gray else { panic!("expected Levels") };
+
+    let target = rgb_luma([0.0, 128.0 / 255.0, 128.0 / 255.0]);
+    assert!((target - 0.395).abs() < 0.002, "threshold target drifted to {target}");
+    for channel in &per_channel[1..] {
+        let out = photocraft_compose::adjust::levels(channel, 128.0 / 255.0);
+        assert!((out - target).abs() < 1e-4, "green/blue rendered {out}, expected {target}");
+    }
+    assert_eq!(per_channel[0].gamma, 2.0);
+    let red = photocraft_compose::adjust::levels_q(&per_channel[0], 128.25 / 255.0, Some(255.0));
+    assert!(red < 1e-4, "red threshold rendered {red}");
+}
+
+#[test]
+fn gray_pick_keeps_prior_gamma_when_target_above_output_span() {
+    let base = json!({
+        "green": {"outWhite": 51, "gamma": 1.8},
+    });
+    let sample = [0.5f32; 3];
+    let gray = levels_eyedropper(&base, CurvesEyedropper::NeutralGray, sample, ColorMode::Rgb).unwrap();
+    let Adjustment::Levels { per_channel, .. } = gray else { panic!("expected Levels") };
+
+    let target = rgb_luma([0.5, 0.1, 0.5]);
+    assert!((target - 0.2139).abs() < 0.001);
+    assert!((per_channel[1].gamma - 1.8).abs() < 1e-3, "green gamma reset to {}", per_channel[1].gamma);
+    for channel in [&per_channel[0], &per_channel[2]] {
+        let out = photocraft_compose::adjust::levels(channel, 0.5);
+        assert!((out - target).abs() < 1e-4, "channel rendered {out}, expected {target}");
+    }
+}
+
+#[test]
 fn narrow_output_span_neutral_pick_sets_exact_unit_gamma() {
     let narrow = |out_black: u8, out_white: u8, gammas: [f32; 3]| {
         json!({
