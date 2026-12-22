@@ -174,6 +174,16 @@ pub(super) enum Entry {
     Frame,
 }
 
+/// The mask, alpha channel or Quick Mask that opens a box of its own for `target_params`. Several selected layers
+/// transform together (`begin_several`): a mask target only applies to a single layer, while a channel or Quick Mask
+/// target still transforms on its own.
+fn lone_surface<'a>(st: &'a photocraft_engine::DocState, target_params: &Value) -> Result<Option<&'a photocraft_raster::Surface>, String> {
+    if st.selected_layers().len() > 1 && !photocraft_engine::channel_cmds::is_channel_target(target_params) {
+        return Ok(None);
+    }
+    photocraft_engine::transform_cmds::lone_target(&st.doc, st.active_layer, target_params).map_err(|e| e.to_string())
+}
+
 fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Result<(), String> {
     if app.transform_preparing.is_some() {
         return Err("Free Transform is still preparing the layer".into());
@@ -190,7 +200,13 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     let target = crate::canvas::paint_target(app);
     let st = app.session.active().ok_or("no document")?;
     let (mut doc, document_path) = (st.doc.clone(), st.path.clone());
-    let lone = photocraft_engine::transform_cmds::lone_target(&doc, st.active_layer, &json!({ "target": target })).map_err(|e| e.to_string())?.cloned();
+    let target_params = json!({ "target": target });
+    let lone = lone_surface(st, &target_params)?.cloned();
+    if lone.is_some() && photocraft_engine::transform_cmds::linked_mask_locked(&doc, st.active_layer, &target_params) {
+        // As on the layer path below: refuse before the box opens.
+        crate::dialogs::alerts::alert(app, tl!(LOCKED));
+        return Err(LOCKED.into());
+    }
     if let Some(surf) = lone {
         return begin_lone(app, ctx, doc, surf, target, entry);
     }
@@ -640,7 +656,7 @@ fn opening_warp_refusal(app: &PhotocraftApp) -> Option<&'static str> {
     let st = app.session.active()?;
     let id = st.active_layer?;
     let target = crate::canvas::paint_target(app);
-    if photocraft_engine::transform_cmds::lone_target(&st.doc, Some(id), &json!({ "target": target })).ok()?.is_some() {
+    if lone_surface(st, &json!({ "target": target })).ok()?.is_some() {
         return None;
     }
     let targets = photocraft_engine::transform_cmds::box_targets(&st.doc, &photocraft_engine::transform_cmds::selection_targets(st));
@@ -660,7 +676,7 @@ pub fn begin_copy(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
     let target = crate::canvas::paint_target(app);
     let linked = !selection
         && app.session.active().is_some_and(|st| {
-            let lone = photocraft_engine::transform_cmds::lone_target(&st.doc, st.active_layer, &json!({ "target": target }));
+            let lone = lone_surface(st, &json!({ "target": target }));
             let targets = photocraft_engine::transform_cmds::selection_targets(st);
             matches!(lone, Ok(None)) && photocraft_engine::transform_cmds::box_targets(&st.doc, &targets) != targets
         });

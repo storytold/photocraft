@@ -102,10 +102,10 @@ pub(crate) fn admit_greyed_smart_object(s: &Session, id: &str, p: &Value) -> Res
     if !layer.visible {
         return Err(EngineError::Disabled(id.to_string(), HIDDEN_SMART_OBJECT.into()));
     }
-    // An unlinked layer mask or a vector mask turns without moving the layer; the layer's pixels, a linked mask and a
-    // filter mask move the whole layer, which a lock in place keeps. A target the layer lacks fails as the command does.
+    // An unlinked layer mask or a vector mask turns without moving the layer; the layer's pixels, a linked mask (by
+    // itself too, with a selection) and a filter mask are kept by a lock in place. A target the layer lacks fails as the command does.
     let alone = p.get("target").and_then(Value::as_str) == Some("vectorMask") || lone_target(&st.doc, Some(layer.id), &p).map_or(true, |t| t.is_some());
-    if !alone && locked_for_transform(&st.doc, layer.id) {
+    if (!alone && locked_for_transform(&st.doc, layer.id)) || linked_mask_locked(&st.doc, Some(layer.id), &p) {
         return Err(EngineError::Disabled(id.to_string(), format!("layer \"{}\" is locked", layer.name)));
     }
     Ok(())
@@ -443,8 +443,10 @@ pub(crate) fn move_gray_selected(
 }
 
 /// The surface Free Transform moves by itself when the params target one (`"target"`): an
-/// unlinked layer mask, an alpha channel or the Quick Mask. `None` means the layer, with its
-/// linked masks (a targeted *linked* mask moves together with its layer, as in Photoshop).
+/// unlinked layer mask, a targeted mask limited by a selection or on an adjustment layer (which
+/// has no pixels of its own), an alpha channel or the Quick Mask. `None` means the layer, with its
+/// linked masks (a targeted *linked* mask without a selection moves together with its layer, as in
+/// Photoshop).
 pub fn lone_target<'a>(doc: &'a Document, layer: Option<LayerId>, p: &Value) -> Result<Option<&'a Surface>> {
     use crate::channel_cmds::Target;
     match crate::channel_cmds::target_of(p) {
@@ -453,7 +455,8 @@ pub fn lone_target<'a>(doc: &'a Document, layer: Option<LayerId>, p: &Value) -> 
             let id = layer.ok_or_else(|| EngineError::Other("no active layer".into()))?;
             let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
             let m = l.mask.as_ref().ok_or_else(|| EngineError::Other("layer has no mask".into()))?;
-            Ok((!m.linked).then_some(&m.surface))
+            let alone = !m.linked || doc.selection.is_some() || matches!(l.content, LayerContent::Adjustment(_));
+            Ok(alone.then_some(&m.surface))
         }
         // A filter mask is not transformed on its own: the smart object transforms, as in Photoshop.
         Target::FilterMask => Ok(None),
@@ -464,6 +467,19 @@ pub fn lone_target<'a>(doc: &'a Document, layer: Option<LayerId>, p: &Value) -> 
             .ok_or_else(|| EngineError::Other(format!("no alpha channel {i} (document has {})", doc.channels.len()))),
         Target::QuickMask => doc.quick_mask.as_ref().map(|c| Some(&c.surface)).ok_or_else(|| EngineError::Other("not in Quick Mask mode".into())),
     }
+}
+
+/// Is `layer`'s targeted *linked* mask a lone target of Free Transform (see [`lone_target`]) on a layer that is
+/// locked in place ([`locked_for_transform`])? The mask moves in the layer's place then, so it is refused as
+/// the layer is. An unlinked mask moves by itself whatever the layer's locks, as before.
+pub fn linked_mask_locked(doc: &Document, layer: Option<LayerId>, p: &Value) -> bool {
+    use crate::channel_cmds::Target;
+    let Some(id) = layer else { return false };
+    let linked = doc.layer(id).and_then(|l| l.mask.as_ref()).is_some_and(|m| m.linked);
+    matches!(crate::channel_cmds::target_of(p), Target::Mask)
+        && linked
+        && lone_target(doc, layer, p).is_ok_and(|t| t.is_some())
+        && locked_for_transform(doc, id)
 }
 
 /// [`lone_target`], mutably.
@@ -1341,6 +1357,10 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
     let explicit = crate::commands::explicit_layer(s, p)?;
     let id = explicit.or(st.active_layer);
     let lone = if many.is_some() { None } else { lone_target(&st.doc, id, p)? };
+    if linked_mask_locked(&st.doc, id, p) {
+        let name = id.and_then(|id| st.doc.layer(id)).map_or("", |l| l.name.as_str());
+        return Err(EngineError::Other(format!("layer \"{name}\" is locked")));
+    }
     let id = match (id, lone.is_some() && crate::channel_cmds::is_channel_target(p)) {
         (_, true) => None,
         (Some(id), false) => Some(id),
