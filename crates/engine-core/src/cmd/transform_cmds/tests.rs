@@ -1415,7 +1415,9 @@ fn an_adjustment_mask_moves_with_its_linked_vector_mask() {
     };
     let square = photocraft_doc::vector::Path::new(vec![photocraft_doc::vector::Subpath::polygon(&[(10.0, 10.0), (40.0, 10.0), (40.0, 40.0), (10.0, 40.0)])]);
     s.edit("path", |doc, active| {
-        doc.layer_mut(active.unwrap()).unwrap().vector_mask.as_mut().unwrap().path = square;
+        let layer = doc.layer_mut(active.unwrap()).unwrap();
+        layer.vector_mask.as_mut().unwrap().path = square;
+        layer.mask.as_mut().unwrap().surface.fill_rect(Rect::new(10, 10, 40, 40), &[0.0]);
         Ok(())
     })
     .unwrap();

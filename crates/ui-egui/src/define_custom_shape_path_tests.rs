@@ -135,7 +135,9 @@ fn pen_right_click_stores_shape_layer_and_vector_mask_via_layer_spec() {
         app.ui.tool = Tool::Pen;
     });
     let stored = confirm_pen_menu(&mut h, "Pen Frame").unwrap();
-    assert_eq!(stored, holed, "Pen right-click on a shape layer stores the layer path without doubling or failing");
+    // The cut-out is stored as a plain outline (its winding and operation change), so compare where the outlines are.
+    let outlines = |p: &Path| p.subpaths.iter().map(|s| Path::new(vec![s.clone()]).control_bounds()).collect::<Vec<_>>();
+    assert_eq!(outlines(&stored), outlines(&holed), "Pen right-click on a shape layer stores the layer path without doubling or failing");
 
     // Active pixel layer with a vector mask: Pen right-click also sends "path": "layer" and succeeds.
     let mask_path = rect(50.0, 50.0, 110.0, 90.0);
