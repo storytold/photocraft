@@ -5,7 +5,7 @@ use photocraft_color::{Color, ColorMode, SampleType};
 use photocraft_doc::{Document, Layer, Size};
 
 #[test]
-fn move_drag_with_all_inks_targeted_preserves_the_ink_plates() {
+fn move_drag_with_all_inks_targeted_previews_and_commits_the_whole_picture() {
     let mut app = photo(64, 64, 8);
     app.run("image.mode.multichannel", json!({})).unwrap();
     let st = app.session.active().unwrap();
@@ -14,8 +14,16 @@ fn move_drag_with_all_inks_targeted_preserves_the_ink_plates() {
     let m = egui::Modifiers::NONE;
     crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 16.0, y: 16.0, pressure: 1.0 }, m);
     crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 24.0, y: 16.0, pressure: 1.0 }, m);
-    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 24.0, y: 16.0 }, m);
+    let (preview, _) = crate::canvas::display_doc(&mut app, 0);
+    for (shifted, original) in preview.channels.iter().zip(&before.channels) {
+        assert_eq!(shifted.surface.sample_channel(4, 16, 0), 0.0, "the move uncovers paper");
+        assert_eq!(shifted.surface.sample_channel(12, 16, 0), original.surface.sample_channel(4, 16, 0));
+    }
     assert_eq!(app.session.active().unwrap().doc.channels, before.channels);
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 24.0, y: 16.0 }, m);
+    let st = app.session.active().unwrap();
+    assert!(st.channel_view.all_inks);
+    assert_eq!(st.doc.channels, preview.channels);
 }
 
 #[test]

@@ -51,11 +51,23 @@ fn implicit_geometry_keeps_the_multichannel_all_inks_target() {
     let st = s.active().unwrap();
     assert!(st.channel_view.all_inks);
     let before = st.doc.clone();
-    for (command, args) in [("layer.translate", json!({"dx": 2})), ("edit.transform.rotate90Cw", json!({}))] {
-        // The composite may refuse the edit. In either case it must preserve all ink planes.
-        let _ = s.execute(command, args);
-        assert_eq!(s.active().unwrap().doc.channels, before.channels, "{command} changed a single ink");
+    let _ = s.execute("edit.transform.rotate90Cw", json!({}));
+    assert_eq!(s.active().unwrap().doc.channels, before.channels, "the rotation must not target only the first ink");
+
+    s.execute("layer.translate", json!({"dx": 2})).unwrap();
+    let moved = s.active().unwrap();
+    assert!(moved.channel_view.all_inks);
+    for (shifted, original) in moved.doc.channels.iter().zip(&before.channels) {
+        for y in 0..8 {
+            for x in 0..12 {
+                let expected = if x < 2 { 0.0 } else { original.surface.sample_channel(x - 2, y, 0) };
+                assert_eq!(shifted.surface.sample_channel(x, y, 0), expected, "{} at ({x}, {y})", original.name);
+            }
+        }
     }
+    assert!(s.undo());
+    assert_eq!(s.active().unwrap().doc.channels, before.channels);
+
     s.execute("layer.translate", json!({"dx": 2, "target": {"channel": 0}})).unwrap();
     let after = &s.active().unwrap().doc.channels;
     assert_ne!(after[0].surface, before.channels[0].surface);
