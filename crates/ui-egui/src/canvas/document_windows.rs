@@ -569,6 +569,21 @@ pub(crate) fn sync_documents(app: &mut PhotocraftApp, ids: &[DocId]) {
     });
 }
 
+/// Hands every view of document `old` to `new`, a document taking its place (a raw open's preview and what follows
+/// it): its tabs, its floating windows where they are, and its other views. Call it before [`sync_documents`] sees
+/// `old` gone, which would close its windows and dock `new`.
+pub(crate) fn retarget(app: &mut PhotocraftApp, old: DocId, new: DocId) {
+    app.ui.extra_views.retarget(old, new);
+    let windows = &mut app.ui.document_windows;
+    for group in windows.docked.iter_mut().chain(windows.floating.iter_mut().map(|(group, _)| group)) {
+        // A view an earlier sync already gave `new` makes way for the ones handed over.
+        group.documents.retain(|key| key.doc != new);
+        for key in group.documents.iter_mut().chain(group.shown.as_mut()).filter(|key| key.doc == old) {
+            key.doc = new;
+        }
+    }
+}
+
 /// Whether the main window's document area shows the active document in place of the floating windows: in Full
 /// Screen Mode With Menu Bar and Full Screen Mode while every open document floats (#16846). The windows are not
 /// shown then, and they keep their places and sizes, so Standard Screen Mode floats them again where they were. A mix

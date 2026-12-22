@@ -350,6 +350,16 @@ impl ExtraViews {
         self.fronts.retain(|(d, _)| ids.contains(d));
     }
 
+    /// Hands `old`'s views to `new`, the document taking its place, before [`Self::retain_documents`] drops them.
+    pub(crate) fn retarget(&mut self, old: DocId, new: DocId) {
+        for (key, _) in self.others.iter_mut().filter(|(key, _)| key.doc == old) {
+            key.doc = new;
+        }
+        for (doc, _) in self.fronts.iter_mut().filter(|(doc, _)| *doc == old) {
+            *doc = new;
+        }
+    }
+
     /// Every kept view with its key.
     pub fn iter(&self) -> impl Iterator<Item = &(ViewKey, View)> {
         self.others.iter()

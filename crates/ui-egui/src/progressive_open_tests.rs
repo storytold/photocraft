@@ -122,6 +122,27 @@ fn export_as_refuses_to_save_a_progressive_raw_preview() {
     assert!(crate::export_dialog::open(&mut app).is_ok(), "the full RAW can be exported");
 }
 
+/// A raw dropped before a tab shows there from its first preview on, and with Open Documents as Tabs off the full
+/// document takes over the preview's own window.
+#[test]
+fn the_preview_takes_the_drop_slot_and_the_full_document_keeps_its_window() {
+    let mut app = app_with_a_document();
+    app.session.edit_prefs(|p| p.workspace.open_documents_as_tabs = false);
+    let first = app.session.documents()[0].doc.id;
+    start_open(&mut app, "s.dng", None, OpenSource::Bytes(Arc::new(dng(true))), Some(0), None).unwrap();
+    until_previewed(&mut app);
+    assert_eq!(app.session.documents()[1].doc.id, first, "the preview stands before the tab it was dropped on");
+    let window = |app: &PhotocraftApp| {
+        let id = app.session.documents()[0].doc.id;
+        app.ui.document_windows.floating.iter().find(|(group, _)| group.documents.iter().any(|key| key.doc == id)).map(|(group, _)| group.id)
+    };
+    let floated = window(&app);
+    assert!(floated.is_some(), "the preview floats");
+    until_opened(&mut app);
+    assert_eq!(app.session.documents()[1].doc.id, first);
+    assert_eq!(window(&app), floated, "the full document keeps the preview's window");
+}
+
 #[test]
 fn closing_the_preview_cancels_the_open_without_leaking_a_lock_or_a_tab() {
     let mut app = app_with_a_document();

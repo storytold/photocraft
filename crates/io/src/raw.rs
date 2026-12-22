@@ -596,10 +596,10 @@ fn import_raw_with_inner(name: &str, bytes: &[u8], opts: &DevelopOptions, keep: 
 // ------------------------------------------------------------------------------ progressive open
 
 /// What the preview stages of an interactive open learned, for the full develop that follows on
-/// the same thread: the file, the demosaic method it fits with, the sensor and the fitted look.
+/// the same thread: the file, the settings it decodes and fits with, the sensor and the fitted look.
 struct Predecoded {
     fingerprint: Fingerprint,
-    demosaic: Demosaic,
+    opts: DevelopOptions,
     sensor: Sensor,
     look: Option<CameraLook>,
 }
@@ -609,10 +609,12 @@ thread_local! {
 }
 
 /// Hands the full develop the sensor and look the preview stages made for `bytes`, once. Another
-/// file or demosaic method, or `opts` that name a look, finds nothing (and drops the stash).
+/// file, or settings that differ from the previews' (demosaic method, limits, white balance, a
+/// named look, ...), find nothing (and drop the stash): the limits guard the decode and the look
+/// was fitted under the white balance.
 fn take_predecoded(bytes: &[u8], opts: &DevelopOptions) -> Option<(Sensor, Option<CameraLook>)> {
     let p = PREDECODED.with(|p| p.borrow_mut().take())?;
-    (p.demosaic == opts.demosaic && opts.camera_look.is_none() && p.fingerprint == Fingerprint::of(bytes)).then_some((p.sensor, p.look))
+    (p.opts == *opts && p.fingerprint == Fingerprint::of(bytes)).then_some((p.sensor, p.look))
 }
 
 /// Drops the sensor and look [`publish_previews`] left for the full develop, for an open that
@@ -648,7 +650,7 @@ fn half_preview(name: &str, bytes: &[u8], demosaic: Demosaic) -> Option<ImportRe
     let half = photocraft_raw::develop_half(&sensor, &DevelopOptions { camera_look: look.clone(), ..opts });
     let format = photocraft_raw::identify(bytes);
     let r = half.ok().and_then(|dev| developed_document(name, bytes, format, dev, "half-size preview").ok());
-    PREDECODED.with(|p| *p.borrow_mut() = Some(Predecoded { fingerprint: Fingerprint::of(bytes), demosaic, sensor, look }));
+    PREDECODED.with(|p| *p.borrow_mut() = Some(Predecoded { fingerprint: Fingerprint::of(bytes), opts, sensor, look }));
     r
 }
 
@@ -761,6 +763,22 @@ mod tests {
     fn dng_bytes() -> Vec<u8> {
         let (w, h) = (48, 32);
         DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 30000)).build()
+    }
+
+    /// The stash belongs to the settings the previews decoded and fitted with: a develop with other
+    /// limits or another white balance decodes afresh.
+    #[test]
+    fn the_stash_is_not_used_for_other_develop_settings() {
+        let bytes = dng_bytes();
+        let same = DevelopOptions { limits: limits(), ..DevelopOptions::default() };
+        let other_limits = DevelopOptions { limits: Limits { max_pixels: 1 << 20, ..limits() }, ..same.clone() };
+        let other_white = DevelopOptions { white_balance: WhiteBalance::Multipliers([2.0, 1.0, 1.5]), ..same };
+        for opts in [other_limits, other_white] {
+            drop(previews_of(&bytes));
+            let before = decodes_on_this_thread();
+            import_raw_with("a.dng", &bytes, &opts).unwrap();
+            assert_eq!(decodes_on_this_thread() - before, 1, "{opts:?}");
+        }
     }
 
     /// The DNG with a real JPEG (`jw` x `jh`) appended and referenced as IFD0's JPEGInterchangeFormat.

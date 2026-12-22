@@ -989,12 +989,17 @@ fn show_previews(app: &mut PhotocraftApp) {
             }
             None => {
                 app.jobs.previews.push((job, new));
-                app.session.set_job_lock(job, Some(new));
                 if watching {
                     app.jobs.focus = None;
                 } else if let Some(b) = before {
                     app.session.set_active(b);
                 }
+                // A file dropped between two tabs shows there from its first preview on. This follows the focus
+                // restore, which goes by position; the active document keeps the focus through the move.
+                if let Some(to) = app.jobs.opens.iter().find(|o| o.job == job).and_then(|o| o.slot) {
+                    let _ = app.session.execute("document.move", json!({"document": index, "to": to}));
+                }
+                app.session.set_job_lock(job, Some(new));
             }
         }
         app.sync_views();
@@ -1002,7 +1007,7 @@ fn show_previews(app: &mut PhotocraftApp) {
 }
 
 /// Puts document `new` (already open) at the tab position of `old`, keeps `old`'s view (zoom,
-/// scroll) and closes `old`. The opening `job`, if any, locks `new` afterwards.
+/// scroll) and its windows, and closes `old`. The opening `job`, if any, locks `new` afterwards.
 fn swap_in_place(app: &mut PhotocraftApp, job: Option<JobId>, old: DocId, new: DocId) {
     let pos = |app: &PhotocraftApp, id: DocId| app.session.documents().iter().position(|st| st.doc.id == id);
     // The lock must not follow `old` into its close (that would cancel the open) nor refuse the move.
@@ -1015,6 +1020,7 @@ fn swap_in_place(app: &mut PhotocraftApp, job: Option<JobId>, old: DocId, new: D
         for id in app.view_docs.iter_mut().filter(|id| **id == old) {
             *id = new;
         }
+        crate::canvas::document_windows::retarget(app, old, new);
         if let Some(i) = pos(app, old) {
             app.session.close(i);
         }
