@@ -91,6 +91,15 @@ fn marquee_and_lasso_grey_the_measured_rows_in_indexed_and_bitmap() {
     }
 }
 
+/// AI Fill… has no command yet (#41), so its row is greyed in every mode: the mode rule is checked
+/// on its own, so that it holds once the command exists.
+#[test]
+fn the_mode_rule_greys_ai_fill_in_indexed_and_bitmap_only() {
+    for (mode, greyed) in [(ColorMode::Indexed, true), (ColorMode::Bitmap, true), (ColorMode::Rgb, false), (ColorMode::Grayscale, false)] {
+        assert_eq!(super::selection_menu_mode_blocks(mode, "edit.generativeFill"), greyed, "{mode:?}");
+    }
+}
+
 #[test]
 fn other_modes_tools_and_the_menu_without_a_selection_keep_their_existing_rules() {
     for (mode, tool, selected) in [

@@ -1510,6 +1510,21 @@ pub fn selection_rows(tool: Tool, has_selection: bool) -> &'static [Row] {
     }
 }
 
+/// Does the marquee and lasso selection menu grey `command` in a document of `mode` (#19572)?
+fn selection_menu_mode_blocks(mode: ColorMode, command: &str) -> bool {
+    match command {
+        "select.selectAndMask"
+        | "layer.new.layerViaCopy"
+        | "layer.new.layerViaCut"
+        | "layer.new.layer"
+        | "edit.contentAwareFill"
+        | "edit.generativeFill"
+        | "filter.lastFilter" => matches!(mode, ColorMode::Indexed | ColorMode::Bitmap),
+        "edit.freeTransform" => mode == ColorMode::Bitmap,
+        _ => false,
+    }
+}
+
 /// The rows of an open menu. The crop, layer and brush-mode menus build theirs per menu: empty here.
 pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
     match &menu.kind {
@@ -1906,23 +1921,7 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         )
         && app.session.active().is_some_and(|st| st.doc.selection.is_some());
     // #19572: these selection-menu rows stay visible in Indexed and Bitmap documents.
-    if selection_menu
-        && app.session.active().is_some_and(|st| match st.doc.mode {
-            ColorMode::Indexed | ColorMode::Bitmap => {
-                matches!(
-                    command,
-                    "select.selectAndMask"
-                        | "layer.new.layerViaCopy"
-                        | "layer.new.layerViaCut"
-                        | "layer.new.layer"
-                        | "edit.contentAwareFill"
-                        | "edit.generativeFill"
-                        | "filter.lastFilter"
-                ) || (st.doc.mode == ColorMode::Bitmap && command == "edit.freeTransform")
-            }
-            _ => false,
-        })
-    {
+    if selection_menu && app.session.active().is_some_and(|st| selection_menu_mode_blocks(st.doc.mode, command)) {
         return false;
     }
     // #19571: the selection menu greys rows by the active layer's state; Last Filter follows the
