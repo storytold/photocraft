@@ -82,10 +82,10 @@ impl Rig {
 
 #[test]
 fn a_click_on_the_label_selects_the_board_of_the_selected_layers() {
-    for both in [false, true] {
+    for case in 0..3 {
         // A new document each time: a second press right after the first is a double click, which renames the board.
         let mut rig = rig();
-        let layers = if both { vec![rig.a, rig.b] } else { vec![rig.a] };
+        let layers = [vec![rig.a], vec![rig.a, rig.b], vec![rig.board1, rig.a]][case].clone();
         rig.select(&layers);
         let steps = rig.steps();
         rig.press_label(rig.board1, 0.0);
