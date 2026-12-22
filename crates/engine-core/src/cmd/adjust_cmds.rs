@@ -671,9 +671,9 @@ pub(crate) fn brightness_contrast_enabled_with(s: &Session, p: &Value) -> Option
 
 /// Image › Adjustments › Posterize's id.
 pub(crate) const POSTERIZE_ID: &str = "image.adjustments.posterize";
-/// The reference application's alert for Posterize in a 32-bit document or on a hidden pixel layer.
+/// The alert for Posterize in a 32-bit document or on a hidden pixel layer.
 pub const POSTERIZE_UNAVAILABLE: &str = "The command \"Posterize\" is not currently available.";
-/// The reference application's alert for Posterize on an empty pixel layer.
+/// The alert for Posterize on an empty pixel layer.
 pub const POSTERIZE_EMPTY: &str = "Could not complete the Posterize command because the active layer is empty.";
 
 /// Posterize's precondition with no params: the Channels panel's target, as
@@ -684,10 +684,10 @@ pub(crate) fn posterize_enabled(s: &Session) -> std::result::Result<(), String> 
 }
 
 /// Posterize's precondition for a call with `p` (#25893): [`has_adjustable`]'s, and a 32-bit
-/// document or a hidden pixel layer (the active one or the one `"layer"` names) greys the item, as
-/// in the reference application (a Bitmap document is refused earlier, by `Session::precondition`).
+/// document or a hidden pixel layer (the active one or the one `"layer"` names) greys the item (a
+/// Bitmap document is refused earlier, by `Session::precondition`).
 /// `None` for a layer mask or a filter mask, which keep their own checks. A layer inside a hidden
-/// group and a hidden smart object keep today's behaviour (not measured).
+/// group and a hidden smart object keep today's behaviour.
 pub(crate) fn posterize_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
     use crate::channel_cmds::Target;
     use photocraft_color::SampleType;
@@ -709,7 +709,8 @@ pub(crate) fn posterize_enabled_with(s: &Session, p: &Value) -> Option<std::resu
 }
 
 /// Posterize with `p` (its target filled in) stops on an empty pixel layer before it edits
-/// anything (#25893). Its other refusals are the precondition's, which `execute` checks first.
+/// anything (#25893). Its other refusals are the precondition's, which `execute` checks first. Also
+/// run before a floating selection is dropped (`Session::admit`), so a refusal leaves it floating.
 pub(crate) fn posterize_empty_refusal(s: &Session, p: &Value) -> Result<()> {
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
         return Ok(());
@@ -718,6 +719,8 @@ pub(crate) fn posterize_empty_refusal(s: &Session, p: &Value) -> Result<()> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     if matches!(layer.content, LayerContent::Raster(_)) && crate::layer_multi_cmds::layer_bounds(layer).is_none() {
+        // A locked layer keeps its lock message.
+        crate::commands::check_pixels_unlocked(&d.doc, id)?;
         return Err(EngineError::Other(POSTERIZE_EMPTY.into()));
     }
     Ok(())

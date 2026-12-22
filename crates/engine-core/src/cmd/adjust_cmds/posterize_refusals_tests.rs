@@ -62,6 +62,30 @@ fn an_empty_pixel_layer_stops_with_the_empty_layer_alert() {
 }
 
 #[test]
+fn a_locked_empty_layer_keeps_the_lock_message() {
+    let mut s = session(8);
+    s.execute("layer.new.layer", json!({"name": "Empty"})).unwrap();
+    s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
+    let before = steps(&s);
+    let error = s.execute(POSTERIZE, json!({"levels": 4})).expect_err("Posterize is refused").to_string();
+    assert_ne!(error, POSTERIZE_EMPTY);
+    assert_eq!(steps(&s), before, "no history state");
+}
+
+#[test]
+fn an_empty_layer_refusal_leaves_a_floating_selection_floating() {
+    let mut s = session(8);
+    s.execute("layer.new.layer", json!({"name": "Empty"})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    let before = steps(&s);
+    let error = s.execute(POSTERIZE, json!({"levels": 4})).expect_err("Posterize is refused").to_string();
+    assert_eq!(error, POSTERIZE_EMPTY);
+    assert_eq!(steps(&s), before, "no history state");
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece still floats");
+}
+
+#[test]
 fn eight_and_sixteen_bit_documents_still_posterize() {
     for depth in [8, 16] {
         let mut s = session(depth);
