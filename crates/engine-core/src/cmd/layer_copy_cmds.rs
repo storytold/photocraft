@@ -552,6 +552,43 @@ fn copy_placement(
     (!bounds.is_empty()).then_some(CopyPlacement::Bounds(bounds))
 }
 
+/// The bounds that decide where `layers`, copied together from `doc`, land: those of the copies that count, and the whole
+/// canvas for one a fixed mask keeps in place. Empty when nothing has a place.
+fn placing_bounds(layers: &[Layer], doc: &Document, dest: Rect, paints: &photocraft_compose::shape_paint::ShapePaints<'_>, measured: &mut Rect) -> Vec<Rect> {
+    let (mut each, mut shows) = (Vec::new(), false);
+    for l in layers {
+        if matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Filter(_)) {
+            *measured = measured.union(&moving_pixels(l, doc, paints));
+            continue;
+        }
+        let counts = counts_for_placement(l);
+        match copy_placement(l, doc, dest, paints, measured) {
+            Some(CopyPlacement::Stationary) => {
+                shows = true;
+                each.push(doc.bounds());
+            }
+            Some(CopyPlacement::Unbounded(bounds) | CopyPlacement::Bounds(bounds)) if counts => {
+                shows = true;
+                if !bounds.is_empty() {
+                    each.push(bounds);
+                }
+            }
+            _ => {}
+        }
+    }
+    // Adjustment layers copied on their own, or beside layers that show nothing, are placed by their masks.
+    if !shows {
+        for l in layers.iter().filter(|l| matches!(l.content, LayerContent::Adjustment(_))) {
+            match copy_placement(l, doc, dest, paints, measured) {
+                Some(CopyPlacement::Stationary) => each.push(doc.bounds()),
+                Some(CopyPlacement::Unbounded(bounds) | CopyPlacement::Bounds(bounds)) if !bounds.is_empty() => each.push(bounds),
+                _ => {}
+            }
+        }
+    }
+    each
+}
+
 /// The bounds of what `layer`'s linked masks and its children's hold other than their default value: a translation
 /// moves them with the layer.
 fn linked_mask_bounds(layer: &Layer) -> Rect {
@@ -695,37 +732,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         let mut measured = Rect::EMPTY;
         // Unlinked masks stay in document coordinates, even when the board has an offset.
         let target = board.map_or_else(|| ddoc.bounds(), |(_, b)| b);
-        let (mut each, mut shows) = (Vec::new(), false);
-        for l in &copies.layers {
-            if matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Filter(_)) {
-                measured = measured.union(&moving_pixels(l, &sdoc, &paints));
-                continue;
-            }
-            let counts = counts_for_placement(l);
-            match copy_placement(l, &sdoc, target, &paints, &mut measured) {
-                Some(CopyPlacement::Stationary) => {
-                    shows = true;
-                    each.push(sdoc.bounds());
-                }
-                Some(CopyPlacement::Unbounded(bounds) | CopyPlacement::Bounds(bounds)) if counts => {
-                    shows = true;
-                    if !bounds.is_empty() {
-                        each.push(bounds);
-                    }
-                }
-                _ => {}
-            }
-        }
-        // Adjustment layers copied on their own, or beside layers that show nothing, are placed by their masks.
-        if !shows {
-            for l in copies.layers.iter().filter(|l| matches!(l.content, LayerContent::Adjustment(_))) {
-                match copy_placement(l, &sdoc, target, &paints, &mut measured) {
-                    Some(CopyPlacement::Stationary) => each.push(sdoc.bounds()),
-                    Some(CopyPlacement::Unbounded(bounds) | CopyPlacement::Bounds(bounds)) if !bounds.is_empty() => each.push(bounds),
-                    _ => {}
-                }
-            }
-        }
+        let each = placing_bounds(&copies.layers, &sdoc, target, &paints, &mut measured);
         let placed = each.iter().fold(Rect::EMPTY, |a, b| a.union(b));
         // Into an artboard (#14613): the copies keep their source coordinates relative to the board's origin, and are
         // centred in the board when that puts every one of them wholly off it. Measured against the board moved to the
