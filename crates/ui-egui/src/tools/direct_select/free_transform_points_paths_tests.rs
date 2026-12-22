@@ -486,6 +486,30 @@ fn yes_after_a_document_switch_transforms_in_the_boxs_document() {
     assert_eq!(sorted(anchors(&shape(&app, layer).0, 0)), vec![[550.0, 50.0], [570.0, 220.0], [750.0, 200.0], [770.0, 70.0]], "the box's transform");
 }
 
+/// The document switched to asks a question of its own: the box left behind waits for that answer instead of
+/// being dropped, then asks and applies in its own document.
+#[test]
+fn a_box_left_by_a_document_switch_waits_for_another_open_question() {
+    let (mut app, layer) = shape_app();
+    select_two_shape_corners(&mut app, layer);
+    let home = app.session.active_index().unwrap();
+    open_box(&mut app);
+    nudge_box(&mut app);
+    app.session.execute("file.new", json!({"width": 100, "height": 100})).unwrap();
+    app.sync_views();
+    let other = alerts::open_prompt(&mut app, craft::ui::dialog::StandardPrompt::custom("Another question?".to_owned())).expect("no question was open");
+    crate::transform_tool::end_if_left(&mut app);
+    assert!(app.ui.transform.is_some(), "the box waits");
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.cancel_by_id(&ctx, other);
+    crate::transform_tool::end_if_left(&mut app);
+    let id = question(&app).expect("the live-shape question");
+    answer(&mut app, id, true);
+    assert!(app.session.set_active(home));
+    app.sync_views();
+    assert_eq!(sorted(anchors(&shape(&app, layer).0, 0)), vec![[550.0, 50.0], [570.0, 220.0], [750.0, 200.0], [770.0, 70.0]], "the box's transform");
+}
+
 /// Edit › Menus names the submenu Edit > Transform: hidden or coloured there, it stays so while it
 /// reads Transform Points.
 #[test]

@@ -517,6 +517,13 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
         return;
     }
     let Some(st) = app.session.active() else { return cancel(app) };
+    // Free Transform Points on a layer's path may have to ask the live-shape question, which can't open over
+    // another one (a file just opened may ask its own): the box waits for that answer instead of being refused
+    // and dropped (#16902).
+    let asks = t.path.as_ref().is_some_and(|p| crate::vector_ui::free_transform_point_anchors(p).is_some() && layer_path_target(p).is_some());
+    if asks && crate::dialogs::alerts::prompt_open(app) {
+        return;
+    }
 
     let layer = LayerId(t.layer);
     let made = t.made;
