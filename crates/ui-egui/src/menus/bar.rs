@@ -5,12 +5,14 @@ use super::items;
 use super::menu_gate;
 
 /// Mnemonic letters of the top-level menus (File F, Edit E, …), followed by the English command-specific letters: the B
-/// of "Background", the A of Group from Layers (#18189), and the rows whose Photoshop letter is not the first free one
-/// (Alt+L, K links layers; Alt+L, F flattens, #15406; Smart Objects keeps its B once Link Layers holds K and Mask All
-/// Objects moves on). Titles and submenus are named by their English label, rows by their command id. A preferred
-/// letter is held before any row takes its first free letter, so it only falls back when the shown label lacks it or an
-/// earlier row prefers the same letter.
-pub(super) const PREFERRED: [(&str, char); 17] = [
+/// of "Background", the A of Group from Layers (#18189), and the rows whose letter in the reference application is not
+/// the first free one (Alt+L, K links layers; Alt+L, F flattens, #15406; Smart Objects keeps its B once Link Layers
+/// holds K and Mask All Objects moves on). Edit's submenus hold a letter because the rows above them take every one of
+/// theirs (Alt+E, A opens Transform, titled Transform Points while anchors are selected, #27033); Stroke and Find and
+/// Replace Text hold one so that no row without a shortcut loses its letter to them. Titles and submenus are named by
+/// their English label, rows by their command id. A preferred letter is held before any row takes its first free
+/// letter, so it only falls back when the shown label lacks it or an earlier row prefers the same letter.
+pub(super) const PREFERRED: [(&str, char); 25] = [
     ("File", 'F'),
     ("Edit", 'E'),
     ("Image", 'I'),
@@ -28,6 +30,14 @@ pub(super) const PREFERRED: [(&str, char); 17] = [
     ("Smart Objects", 'B'),
     ("layer.linkLayers", 'K'),
     ("layer.flattenImage", 'F'),
+    ("Paste Special", 'S'),
+    ("Transform", 'A'),
+    ("Transform Points", 'A'),
+    ("Purge", 'G'),
+    ("Presets", 'E'),
+    ("Preferences", 'N'),
+    ("edit.stroke", 'K'),
+    ("edit.findAndReplaceText", 'X'),
 ];
 
 fn mnemonic_letters(language: &str) -> &'static [(&'static str, char)] {
