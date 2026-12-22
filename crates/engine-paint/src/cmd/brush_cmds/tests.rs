@@ -1911,6 +1911,11 @@ fn picking_a_preset_whose_tip_file_is_broken_keeps_the_current_brush() {
     let err = t.execute("tools.setBrush", json!({"preset": "Lost"})).unwrap_err().to_string();
     assert!(err.contains(&key), "{err}");
     assert_eq!(*t.tools.brush, before, "a failed pick leaves the brush alone");
+
+    // A tip grid's click names the preset before it sets the brush.
+    let current = t.tools.current_preset.clone();
+    assert!(t.execute("brush.presets.setCurrent", json!({"name": "Lost"})).is_err());
+    assert_eq!(t.tools.current_preset, current, "nor does it become the current preset");
 }
 
 #[test]

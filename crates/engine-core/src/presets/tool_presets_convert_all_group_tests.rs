@@ -366,3 +366,67 @@ fn a_restart_and_a_preset_file_keep_every_namesake() {
         assert_eq!(own(&target), saved, "{run} import");
     }
 }
+
+fn import(s: &mut Session, file: &Value) {
+    s.execute("edit.presets.exportImportPresets", json!({"action": "import", "data": file["data"]})).unwrap();
+}
+
+/// Presets named like a default brush join it on import; a backup of the default brush itself, changed in place,
+/// still replaces it.
+#[test]
+fn a_preset_file_replaces_a_default_brush_only_by_its_own_changed_copy() {
+    let factory = session().tools.presets.iter().find(|p| p.builtin).unwrap().clone();
+    let mut s = session();
+    s.execute("tool.presets.new", json!({"name": factory.name, "tool": "brush"})).unwrap();
+    convert_all(&mut s);
+    convert_all(&mut s);
+    let all = (*s.tools.presets).clone();
+    let file = s.execute("edit.presets.exportImportPresets", json!({"action": "export"})).unwrap();
+    import(&mut s, &file);
+    assert_eq!(*s.tools.presets, all, "imported over itself");
+    let mut fresh = session();
+    import(&mut fresh, &file);
+    assert_eq!(*fresh.tools.presets, all, "imported into a new library");
+
+    let changed = std::sync::Arc::make_mut(&mut *s.tools.presets).iter_mut().find(|p| **p == factory).unwrap();
+    (changed.builtin, changed.brush.size) = (false, factory.brush.size + 7.0);
+    s.brush_presets_changed();
+    let all = (*s.tools.presets).clone();
+    let file = s.execute("edit.presets.exportImportPresets", json!({"action": "export"})).unwrap();
+    let mut fresh = session();
+    import(&mut fresh, &file);
+    assert_eq!(*fresh.tools.presets, all, "the changed default takes the default's place");
+}
+
+/// A namesake in the file's own group is replaced before one of another group, whatever the order of the file.
+#[test]
+fn a_preset_file_replaces_the_namesake_of_the_same_group() {
+    let mut s = namesakes("Twin");
+    let file = s.execute("edit.presets.exportImportPresets", json!({"action": "export"})).unwrap();
+    let saved = (*s.tools.presets).clone();
+    let lib = std::sync::Arc::make_mut(&mut *s.tools.presets);
+    let own = lib.iter().position(|p| p.name == "Twin").unwrap();
+    let moved = lib.remove(own);
+    lib.push(moved);
+    s.brush_presets_changed();
+    let before = (*s.tools.presets).clone();
+    import(&mut s, &file);
+    assert_eq!(*s.tools.presets, before, "each keeps its place and its group");
+    assert_eq!(before.len(), saved.len());
+}
+
+#[test]
+fn an_import_that_moves_the_current_preset_to_another_group_saves_the_brush_again() {
+    let mut s = namesakes("Twin");
+    let file = s.execute("edit.presets.exportImportPresets", json!({"action": "export"})).unwrap();
+    let mut target = session();
+    let mut own = s.tools.presets.iter().find(|p| p.name == "Twin").unwrap().clone();
+    own.group = "Mine".into();
+    std::sync::Arc::make_mut(&mut *target.tools.presets).push(own);
+    target.brush_presets_changed();
+    target.tools.current_preset = Some("Twin".into());
+    let revision = target.tools.brush_rev;
+    import(&mut target, &file);
+    assert_eq!(target.tools.remembered_preset_entry(), Some((Some(String::new()), 0)), "the preset is in the file's group now");
+    assert_ne!(target.tools.brush_rev, revision, "the remembered reference is saved again");
+}

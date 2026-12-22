@@ -153,3 +153,19 @@ fn the_gear_box_hides_the_row_and_saves_the_view() {
     assert!(h.query_by_label("Recent brushes").is_none(), "the row is hidden");
     assert_eq!(h.state().session.prefs().brush_picker["recent_row"], json!(false), "remembered with the picker's view");
 }
+
+#[test]
+fn a_deleted_preset_leaves_the_row_while_another_spelling_stays() {
+    let mut app = app();
+    let n = names(&app);
+    let shouted = n[0].to_ascii_uppercase();
+    let mut twin = app.session.tools.presets[0].clone();
+    twin.name = shouted.clone();
+    std::sync::Arc::make_mut(&mut *app.session.tools.presets).push(twin);
+    pick(&mut app, &n[0]);
+    pick(&mut app, &n[1]);
+    app.run("brush.presets.delete", json!({ "name": n[0] })).unwrap();
+    note_recent(&mut app);
+    assert!(names(&app).contains(&shouted), "the other spelling stays in the library");
+    assert_eq!(recent(&app), [n[1].clone()], "its entry does not stand for the other spelling");
+}
