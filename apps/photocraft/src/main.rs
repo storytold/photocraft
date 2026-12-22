@@ -1118,6 +1118,9 @@ pub(crate) fn no_child_spawns() -> std::sync::RwLockWriteGuard<'static, ()> {
 }
 
 #[cfg(test)]
+mod save_dialog_default_type_tests;
+
+#[cfg(test)]
 mod tests {
     use photocraft_engine::prefs::SavedPrefsExt;
 
