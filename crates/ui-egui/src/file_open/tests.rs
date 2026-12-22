@@ -2298,14 +2298,14 @@ fn a_multi_page_pdf_dropped_on_the_canvas_is_placed_page_by_page() {
 }
 
 #[test]
-fn a_multi_page_pdf_keeps_the_drop_point_on_the_artboard_for_every_page() {
+fn every_page_of_a_dropped_pdf_is_centred_on_the_artboard() {
     let (mut app, _) = app_with(Vec::new());
     app.run("file.new", json!({"width": 1000, "height": 900, "depth": 8})).unwrap();
     let ctx = app.ctx().clone();
     let doc = app.session.active().unwrap().doc.id;
     let result = app.run("layer.new.artboard", json!({"rect":[20,20,800,800],"name":"Target"})).unwrap();
     let id = photocraft_doc::LayerId(result["layer"].as_u64().unwrap());
-    let target = CanvasDropTarget::Artboard { id, at: [300.0, 350.0] };
+    let target = CanvasDropTarget::Artboard(id);
     let source = Box::new(DropPlace::Bytes("two.pdf".into(), painted_pdf(&[(80, 60), (60, 80)])));
     app.drop_places.push_back((doc, DropPlace::At { source, target }));
     for _ in 0..2 {
@@ -2315,7 +2315,8 @@ fn a_multi_page_pdf_keeps_the_drop_point_on_the_artboard_for_every_page() {
         let layer = st.active_layer.unwrap();
         assert_eq!(st.doc.artboard_of(layer), Some(id));
         let b = photocraft_compose::layer_bounds(st.doc.layer(layer).unwrap(), st.doc.bounds());
-        assert!((b.x0 + b.x1 - 600).abs() <= 2 && (b.y0 + b.y1 - 700).abs() <= 2, "{b:?}");
+        let board = st.doc.layer(id).unwrap().artboard().unwrap().rect;
+        assert!((b.x0 + b.x1 - board.x0 - board.x1).abs() <= 2 && (b.y0 + b.y1 - board.y0 - board.y1).abs() <= 2, "{b:?} on {board:?}");
         crate::transform_tool::commit(&mut app);
     }
     assert!(app.drop_places.is_empty());
