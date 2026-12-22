@@ -1,5 +1,6 @@
 //! #17545: Enter with the Gradient tool opens the gradient preset picker at the pointer; Enter again closes it.
 
+use craft::ui::runtime::{focus, keys};
 use egui::{Key, Modifiers};
 
 use crate::PhotocraftApp;
@@ -15,6 +16,28 @@ pub(crate) fn opened_at(app: &PhotocraftApp) -> Option<egui::Pos2> {
 pub(crate) fn toggle(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let at = ctx.pointer_hover_pos().or_else(|| ctx.input(|i| i.pointer.latest_pos())).unwrap_or_else(|| app.last_canvas_rect.center());
     app.gradient.enter_picker = Some([at.x, at.y]);
+    ctx.data_mut(|data| data.remove::<egui::Id>(opening_focus_id()));
+}
+
+/// Whether a text field, such as the picker's name field, has the focus and with it the Enter key.
+pub(crate) fn typing(ctx: &egui::Context) -> bool {
+    focus::focused_rec(ctx).is_some_and(|rec| rec.stop.text)
+}
+
+/// Where the control that got the focus as the picker opened is kept.
+fn opening_focus_id() -> egui::Id {
+    egui::Id::unique("photocraft.gradient_enter_picker_opening_focus")
+}
+
+/// Whether a new Enter press arrived while the control the picker's opening focused still has that focus. A key, a
+/// press or a menu that moved the focus leaves Enter to the control it is on.
+fn enter_on_opening_focus(ctx: &egui::Context) -> bool {
+    let Some(focused) = focus::focused_rec(ctx).filter(|rec| !rec.stop.text && focus::focus_came_with_open(ctx)) else { return false };
+    let first = ctx.data_mut(|data| *data.get_temp_mut_or_insert_with(opening_focus_id(), || focused.stop.id));
+    first == focused.stop.id
+        && keys::pass_events(ctx)
+            .iter()
+            .any(|(_, event)| matches!(event, egui::Event::Key { key: Key::Enter, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none()))
 }
 
 /// Draws the Enter-opened picker while it is open; another tool, or a close from the picker, clears it.
@@ -25,9 +48,15 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         return;
     }
     // Enter closes without selecting a preset (same-frame open already consumed Enter in `handle`).
-    if ui.input(|i| i.modifiers.is_none() && i.key_pressed(Key::Enter)) {
+    if !typing(ui.ctx()) && ui.input(|i| i.modifiers.is_none() && i.key_pressed(Key::Enter)) {
         let _ = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
         app.gradient.enter_picker = None;
+        return;
+    }
+    // The focused control takes Enter before the check above sees it: while the focus is still where the picker's
+    // opening put it, Enter closes the picker instead of pressing that control (#27162).
+    if enter_on_opening_focus(ui.ctx()) {
+        crate::input::gradient_enter::close(app, ui.ctx());
         return;
     }
     let mut open = true;
