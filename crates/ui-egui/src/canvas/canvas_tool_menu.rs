@@ -99,6 +99,9 @@ pub struct CanvasToolMenu {
     pub has_path: bool,
     #[serde(default)]
     pub path_name: Option<String>,
+    /// Whether `path_name` "layer" is a saved path called that, not the active layer's own path (#23869).
+    #[serde(default)]
+    pub path_saved: bool,
     /// The selected tool when Space holds the Hand over it (`tool` is then the Hand): the menu
     /// closes when that tool changes (#11271).
     #[serde(default)]
@@ -1085,27 +1088,16 @@ fn shape_menu_measured(app: &PhotocraftApp, tool: Tool, doc: [f64; 2]) -> bool {
 
 /// Is document point `doc` on a shape (as Path Selection picks one) or on a corner radius widget?
 /// The Rectangle's right-click there wasn't measured (#13341), so it opens nothing, as before. The
-/// widgets sit inside the corners of the selected live shapes (`shape_controls::corner_targets`), so
-/// a point inside one of those outlines counts as on a widget.
+/// widgets sit inside the sharp outline of a selected live shape (`shape_controls::corner_targets`;
+/// a polygon has one widget, so its corners alone give no outline), so a point inside that outline
+/// counts as on a widget.
 fn rectangle_keeps_right_click(app: &PhotocraftApp, doc: [f64; 2]) -> bool {
     if !doc.iter().all(|v| v.is_finite()) {
         return false;
     }
     let tol = crate::path_components::press_tolerance(app);
     let on_shape = app.session.active().is_some_and(|st| crate::vector_ui::pick_shape_at(&st.doc, doc, tol).is_some());
-    on_shape || crate::shape_controls::corner_targets(app).iter().any(|t| inside_corners(&t.corners, doc))
-}
-
-/// Is `p` inside the polygon through the corners' vertices (even-odd)?
-fn inside_corners(corners: &[craft::draw::ui::corner::CornerPoint], p: [f64; 2]) -> bool {
-    let mut inside = false;
-    for (i, c) in corners.iter().enumerate() {
-        let (a, b) = (c.vertex, corners[(i + 1) % corners.len()].vertex);
-        if (a.y > p[1]) != (b.y > p[1]) && p[0] < (b.x - a.x) * (p[1] - a.y) / (b.y - a.y) + a.x {
-            inside = !inside;
-        }
-    }
-    inside
+    on_shape || crate::shape_controls::inside_widget_shape(app, doc)
 }
 
 /// The label a row shows, untranslated. The Pen's transform row names what it acts on, as in
@@ -1185,8 +1177,8 @@ fn selected_components(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec
     let st = app.session.active()?;
     let same = match target {
         PathRef::Work => name == "work",
-        PathRef::Saved(i) => st.doc.paths.get(i).is_some_and(|p| p.name == name),
-        PathRef::Layer(id) => name == "layer" && st.active_layer.is_some_and(|a| a.0 == id),
+        PathRef::Saved(i) => st.doc.paths.get(i).is_some_and(|p| p.name == name && (name != "layer" || menu.path_saved)),
+        PathRef::Layer(id) => name == "layer" && !menu.path_saved && st.active_layer.is_some_and(|a| a.0 == id),
         _ => false,
     };
     let components: Vec<_> = path.components().into_iter().filter(|c| heads.contains(&c.start)).collect();
@@ -2009,13 +2001,13 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
     });
     let shape = shape_layer.is_some();
     let can_mask = layer.is_some_and(|l| !matches!(l.content, LayerContent::Shape(_))) && !locked;
-    let saved = menu.path_name.as_deref().is_some_and(|n| n != "work" && n != "layer");
+    let saved = menu.path_name.as_deref().is_some_and(|n| n != "work" && (n != "layer" || menu.path_saved));
     let has_path = menu.has_path;
     let pending = pen_pending(app);
     let pending_layer = pending && (app.ui.tool_options.vector_mode == craft::draw::ui::VectorMode::Shape || app.ui.vector_mask_target);
     match command {
         "layer.vectorMask.fromPath" => has_path && can_mask && !pending_layer,
-        "path.delete" => has_path && !pending_layer && (pending || menu.path_name.as_deref() != Some("layer")),
+        "path.delete" => has_path && !pending_layer && (pending || menu.path_name.as_deref() != Some("layer") || menu.path_saved),
         "edit.defineCustomShape" | "path.toSelection" | "path.transform" | "paint.symmetryFromPath" => has_path,
         // #13289: Path Selection lists both enabled with or without a targeted path (what they do then was not measured
         // and is unchanged).
@@ -2063,6 +2055,11 @@ fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: 
             }
             opened
         }
+        // A right-click while the picker is open closes it rather than moving it to the new point (#23076).
+        Some(ContextPopup::BrushPicker) if app.ui.brush_picker.is_some() => {
+            crate::brush_picker::close(app);
+            false
+        }
         Some(ContextPopup::BrushPicker) => {
             crate::brush_picker::open(app, [at.x, at.y]);
             true
@@ -2099,6 +2096,7 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
         has_selection: false,
         has_path: false,
         path_name: None,
+        path_saved: false,
         under: None,
         sampler: None,
         sampler_at: None,
@@ -2215,6 +2213,7 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
 fn capture(app: &mut PhotocraftApp, menu: &mut CanvasToolMenu, doc: [f64; 2], point: Option<(PathRef, BezierHit)>) {
     menu.has_selection = app.session.active().is_some_and(|s| s.doc.selection.is_some());
     menu.path_name = crate::vector_ui::active_path_name(app);
+    menu.path_saved = crate::vector_ui::active_path_is_saved(app);
     menu.has_path = menu.path_name.is_some() || pen_pending(app);
     if point_menu(menu.tool) && menu.has_path {
         menu.point = point.and_then(|(target, hit)| point_at(app, target, hit));
@@ -2395,10 +2394,10 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: b
             let on = !type_checked(app, command);
             // While editing, the selection's characters are styled; over a committed type layer
             // the same run takes the whole layer, which is what formatting_params scopes to with
-            // no selection (#12043).
-            let mut p = crate::type_tool::formatting_params(app).ok_or("No type to format")?;
-            p[if bold { "fauxBold" } else { "fauxItalic" }] = json!(on);
-            app.run("type.setStyle", p)?;
+            // no selection (#12043). Route through `apply_to_target` so the faux toggle is also
+            // kept for new type (#26425), matching the Character panel and menu.
+            let key = if bold { "fauxBold" } else { "fauxItalic" };
+            crate::type_tool::apply_to_target(app, json!({ key: on }))?;
         }
         "edit.paste" if editing => {
             if !crate::type_tool::paste_from_menu(ctx) {
@@ -2540,12 +2539,12 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
         && !pending
         && let Some(subpaths) = selected_subpaths(app, menu)
     {
-        pen_dialogs::open_subpaths(app, command, &name, &subpaths);
+        pen_dialogs::open_subpaths(app, command, &name, &subpaths, menu.path_saved);
         return Ok(());
     }
     match command {
         "edit.defineCustomShape" | "path.toSelection" | "path.fill" | "path.stroke" | "path.clippingPath.set" | "path.transform" => {
-            pen_dialogs::open(app, command, &name);
+            pen_dialogs::open_target(app, command, &name, !pending && menu.path_saved);
         }
         // The engine refuses these with no layer named unless two or more shape layers are selected and nothing
         // else (#18450), but the row is enabled for one shape layer with several components, whatever else is
@@ -2678,8 +2677,35 @@ pub fn entries(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Vec<Entry<String>>
     out
 }
 
+/// A canvas menu request: the tool host's [`ContextRequest`], or a right drag the host no longer reports.
+#[derive(Clone, Copy)]
+struct Asked {
+    at: Pos2,
+    mods: Mods,
+    momentary: Option<MomentaryTool>,
+    source: ContextSource,
+}
+
+impl From<ContextRequest> for Asked {
+    fn from(request: ContextRequest) -> Self {
+        Asked { at: request.at, mods: request.mods, momentary: request.momentary, source: request.source }
+    }
+}
+
+/// A secondary press the tool did not take that came up after moving past the click distance. The tool host asks for
+/// the canvas menu only when such a press ends as a click; a right press here opens the menu however far it moved
+/// before the button came up (a high-DPI mouse's click, a drag that ends elsewhere). A press the tool or a stand-in
+/// took ran a gesture and asks for nothing; one made with a momentary tool held, or with a modifier held (the colour
+/// HUD's Shift+Alt drag), keeps the host's click rule.
+fn refused_secondary_drag(ctx: &Context, app: &PhotocraftApp, canvas: &CanvasOutput, host: &ToolHostResponse) -> Option<Asked> {
+    let PressPhase::Release { start, pos, click: false, .. } = canvas.press.phase else { return None };
+    let plain = craft::ui::runtime::pointer::mods(ctx) == Mods::NONE;
+    let refused = start.button == PointerButton::Secondary && plain && host.gesture.is_none() && app.canvas_tools.momentary.held().is_none();
+    refused.then_some(Asked { at: pos, mods: Mods::NONE, momentary: None, source: ContextSource::Pointer })
+}
+
 /// Takes an ordinary Eyedropper right-click in another document's tile without changing the active document.
-fn eyedropper_inactive_tile(app: &mut PhotocraftApp, canvas: &CanvasOutput, request: ContextRequest) -> bool {
+fn eyedropper_inactive_tile(app: &mut PhotocraftApp, canvas: &CanvasOutput, request: Asked) -> bool {
     if request.source != ContextSource::Pointer
         || request.mods != Mods::NONE
         || !matches!(canvas.press.phase, PressPhase::Release { start, click: true, .. } if start.button == PointerButton::Secondary)
@@ -2743,8 +2769,8 @@ pub(crate) fn run(
         let doc = view.to_doc(at);
         open_at(app, tool, mods, at, [doc.x, doc.y], None);
     }
-    // A right press that ended a Gradient drag made the gradient instead (#18703).
-    if let Some(request) = host.context.filter(|_| !app.canvas_tools.gradient.ended_by_right_press()) {
+    let asked = host.context.map(Asked::from).or_else(|| refused_secondary_drag(ui.ctx(), app, canvas, host));
+    if let Some(request) = asked {
         // The modifier that activates a held Zoom is part of the shortcut, so it cannot also
         // turn the Zoom context click into a layer picker. The selected Hand's own ⌘ and ⌥ zoom
         // holds no key: its right-click is routed like any other modified one.
@@ -2854,6 +2880,9 @@ mod path_selection_states_tests;
 
 #[cfg(test)]
 mod make_selection_dialog_tests;
+
+#[cfg(test)]
+mod saved_layer_path_tests;
 
 #[cfg(test)]
 mod type_layer_menu_tests;

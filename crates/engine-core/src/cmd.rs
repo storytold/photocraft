@@ -40,6 +40,8 @@ pub mod atn_cmds;
 pub mod automate_cmds;
 pub mod background_cmds;
 #[cfg(test)]
+mod black_white_refusals_tests;
+#[cfg(test)]
 mod brightness_contrast_refusals_tests;
 pub mod brush_preset_cmds;
 pub mod channel_cmds;
@@ -132,6 +134,8 @@ mod ops;
 mod params;
 pub mod pattern_cmds;
 pub mod pattern_fill_cmds;
+#[cfg(test)]
+mod pattern_fill_name_counter_tests;
 pub mod perspective_crop_cmds;
 #[cfg(test)]
 mod perspective_crop_refuse_tests;
@@ -148,6 +152,11 @@ pub mod render_cmds;
 mod rotate_canvas_bitmap_tests;
 #[cfg(test)]
 mod solid_fill_behind_tests;
+#[cfg(test)]
+mod solid_fill_name_counter_tests;
+
+#[cfg(test)]
+mod solid_fill_edit_history_name_tests;
 #[cfg(test)]
 mod vibrance_use_legacy_tests;
 
@@ -175,6 +184,8 @@ pub mod timeline_cmds;
 pub mod transform_cmds;
 #[cfg(test)]
 mod transform_preset_history_name_tests;
+#[cfg(test)]
+mod transform_preset_refusal_tests;
 pub mod type_cmds;
 #[cfg(test)]
 mod type_create_special_modes_refused_tests;

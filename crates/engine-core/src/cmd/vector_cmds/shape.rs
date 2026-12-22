@@ -170,9 +170,13 @@ pub(crate) fn translate_vectors_wrapped(doc: &Document, l: &mut Layer, dx: f64, 
 
 /// Moves a shape by `(dx, dy)`. A whole-pixel move shifts the rendered pixels as they are, so a
 /// shape from a PSD keeps Photoshop's anti-aliasing (as moved type does). The render is cut at
-/// the canvas, so a shape reaching past it renders again, as does a fractional move.
+/// the canvas, so a shape reaching past it renders again, as does a fractional move, and so does
+/// a shape painted with an unlinked pattern: that pattern stays where the document tiles it while
+/// the shape moves over it.
 pub(crate) fn shift_shape(doc: &Document, sh: &mut ShapeLayer, dx: f64, dy: f64) {
     transform_shape(sh, &Affine::translate(dx, dy));
+    let unlinked = |f: &Fill| matches!(f, Fill::Pattern { link: false, .. });
+    let fixed_paint = sh.fill.as_ref().is_some_and(unlinked) || sh.stroke.as_ref().is_some_and(|s| unlinked(&s.paint));
     let whole = |v: f64| (v.fract() == 0.0 && v.abs() <= f64::from(i32::MAX)).then_some(v as i32);
     let canvas = doc.bounds();
     let inside = sh.cache.as_ref().is_some_and(|c| {
@@ -188,7 +192,7 @@ pub(crate) fn shift_shape(doc: &Document, sh: &mut ShapeLayer, dx: f64, dy: f64)
             && (y1 + stroke_pad) < canvas.y1 as f64
     });
     match (&mut sh.cache, whole(dx), whole(dy)) {
-        (Some(c), Some(dx), Some(dy)) if inside && stays_inside => *c = crate::layer_multi_cmds::shift_surface(c, dx, dy),
+        (Some(c), Some(dx), Some(dy)) if inside && stays_inside && !fixed_paint => *c = crate::layer_multi_cmds::shift_surface(c, dx, dy),
         _ => refresh_shape(doc, sh),
     }
 }
@@ -249,6 +253,30 @@ pub fn line_frame_size(live: &LiveShape) -> Option<(f64, f64)> {
     line_frame(live).map(|f| (f.length, f.thickness))
 }
 
+/// The smallest W and H (length and thickness, as [`line_frame_size`] measures them) a resize with
+/// [`line_frame_scale`] can give a live line and keep it live: a line with an arrowhead can't be
+/// shorter than 1 px, or its arrowheads shorter or narrower than 0.1 px (the shaft has no minimum),
+/// as the live line is drawn with those minimums. `(0, 0)` for a line with no arrowhead;
+/// `None` for another live shape or a degenerate line.
+pub fn line_frame_min_size(live: &LiveShape) -> Option<(f64, f64)> {
+    let LineFrame { length, thickness, .. } = line_frame(live)?;
+    match live {
+        LiveShape::ArrowLine { start, end, width, length: head, .. } if *start || *end => {
+            let along = (1.0 / length).max(0.1 / head);
+            let across = 0.1 / width;
+            Some((length * along, thickness * across))
+        }
+        _ => Some((0.0, 0.0)),
+    }
+}
+
+/// Whether [`transform_shape`] keeps `live` a live shape under `a`.
+fn keeps_live(live: &LiveShape, a: &Affine) -> bool {
+    let mut sh = ShapeLayer { live: Some(live.clone()), ..ShapeLayer::default() };
+    transform_shape(&mut sh, a);
+    sh.live.is_some()
+}
+
 /// The transform that resizes a live line in its own rotated frame to `new_length` (W) by
 /// `new_thickness` (H), for `shape.edit {"transform": m}` (#13250; the Properties Transform of a
 /// line, #13265, builds on it). Along the line it scales about the start, so the start stays put
@@ -280,12 +308,19 @@ pub fn line_frame_scale(live: &LiveShape, new_length: f64, new_thickness: f64) -
     let pivot = [from[0] - thickness / 2.0 * n[0], from[1] - thickness / 2.0 * n[1]];
     let e = pivot[0] - (a * pivot[0] + b * pivot[1]);
     let f = pivot[1] - (b * pivot[0] + d * pivot[1]);
-    let m = [a, b, b, d, e, f];
-    m.iter().all(|v| v.is_finite()).then_some(Affine { m })
+    let m = Affine { m: [a, b, b, d, e, f] };
+    if !m.m.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    // A size the live line can't be drawn at (an arrowhead under 0.1 px, [`line_frame_min_size`])
+    // would leave the outline resized but drop its live controls: no edit. A line that is
+    // already not drawable that way resizes as before.
+    (keeps_live(live, &m) || !keeps_live(live, &Affine::IDENTITY)).then_some(m)
 }
 
 /// Whether `m` scales a live line only along and across itself (a non-trivial [`line_frame_scale`]):
-/// its direction and normal map onto themselves with positive factors, not both 1.
+/// its direction and normal map onto themselves with positive factors, not both 1, and
+/// [`transform_shape`] keeps the line live under it.
 fn is_line_frame_scale(live: &LiveShape, m: &[f64; 6]) -> bool {
     let Some(LineFrame { u, n, .. }) = line_frame(live) else { return false };
     let [a, b, c, d, _, _] = *m;
@@ -297,10 +332,16 @@ fn is_line_frame_scale(live: &LiveShape, m: &[f64; 6]) -> bool {
         (along.is_finite() && along > 1e-12 && across.abs() <= 1e-9 * along.max(1.0)).then_some(along)
     };
     match (factor(u), factor(n)) {
-        (Some(sa), Some(sp)) => (sa - 1.0).abs() > 1e-12 || (sp - 1.0).abs() > 1e-12,
+        (Some(sa), Some(sp)) => ((sa - 1.0).abs() > 1e-12 || (sp - 1.0).abs() > 1e-12) && keeps_live(live, &Affine { m: *m }),
         _ => false,
     }
 }
+
+/// Relative tolerance of the arrow minimum-size checks in [`transform_shape`] (before and after
+/// the transform): a size equal to [`line_frame_min_size`] can land a few ulps under its minimum
+/// after the scale arithmetic, and is drawn the same once clamped. The renderer uses the same one,
+/// so a line kept live here is still drawn when it is regenerated.
+const MIN_TOL: f64 = vector::shapes::ARROW_MIN_TOLERANCE;
 
 /// Applies an affine transform to a shape's path, keeping the live shape when the transform
 /// is a translation plus axis-aligned scale (otherwise the shape stops being parametric).
@@ -316,11 +357,11 @@ pub fn transform_shape(sh: &mut ShapeLayer, a: &Affine) {
         if !weight.is_finite()
             || *weight < 0.0
             || !width.is_finite()
-            || *width < 0.1
+            || *width < 0.1 * (1.0 - MIN_TOL)
             || !length.is_finite()
-            || *length < 0.1
+            || *length < 0.1 * (1.0 - MIN_TOL)
             || !original_length.is_finite()
-            || original_length < 1.0
+            || original_length < 1.0 - MIN_TOL
         {
             sh.live = None;
         }
@@ -443,14 +484,16 @@ pub fn transform_shape(sh: &mut ShapeLayer, a: &Affine) {
         && (*start || *end)
     {
         let line_length = (to[0] - from[0]).hypot(to[1] - from[1]);
+        // A relative tolerance: a size equal to `line_frame_min_size` can land a few ulps under
+        // the minimum after the scale arithmetic, and is drawn the same once clamped.
         if !weight.is_finite()
             || *weight < 0.0
             || !width.is_finite()
-            || *width < 0.1
+            || *width < 0.1 * (1.0 - MIN_TOL)
             || !length.is_finite()
-            || *length < 0.1
+            || *length < 0.1 * (1.0 - MIN_TOL)
             || !line_length.is_finite()
-            || line_length < 1.0
+            || line_length < 1.0 - MIN_TOL
         {
             sh.live = None;
         }
@@ -559,14 +602,15 @@ fn default_name(kind: &str) -> &'static str {
 }
 
 /// The label of a shape addition (`addTo`): Add Shape, or the tool's own step named by
-/// `addHistoryName`. The Polygon (#13320) and Triangle (#16975) tools can name their
-/// press-modifier additions "Polygon Tool" and "Triangle Tool", respectively.
+/// `addHistoryName`. The Polygon (#13320), Triangle (#16975) and Ellipse (#26360) tools can name
+/// their press-modifier additions "Polygon Tool", "Triangle Tool" and "Ellipse Tool", respectively.
 fn addition_history_name(p: &Value, cmd: &str) -> Result<&'static str> {
     match p.get("addHistoryName") {
         None | Some(Value::Null) => Ok("Add Shape"),
         Some(v) if v.as_str() == Some("Polygon Tool") => Ok("Polygon Tool"),
         Some(v) if v.as_str() == Some("Triangle Tool") => Ok("Triangle Tool"),
-        Some(_) => Err(bad(cmd, "`addHistoryName` must be \"Polygon Tool\" or \"Triangle Tool\"")),
+        Some(v) if v.as_str() == Some("Ellipse Tool") => Ok("Ellipse Tool"),
+        Some(_) => Err(bad(cmd, "`addHistoryName` must be \"Polygon Tool\", \"Triangle Tool\" or \"Ellipse Tool\"")),
     }
 }
 
@@ -580,7 +624,7 @@ fn aligned_param(cmd: &str, p: &Value) -> Result<Option<bool>> {
 }
 
 /// Creates a shape layer, or adds path components to the shape identified by `addTo`.
-/// Line Tool and Custom Shape Tool additions keep the tool's History name. Polygon and Triangle press-modifier additions take
+/// Line Tool and Custom Shape Tool additions keep the tool's History name. Polygon, Triangle and Ellipse press-modifier additions take
 /// the one `addHistoryName` names ([`addition_history_name`]). Other shape additions use Add Shape.
 pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.create";
@@ -603,7 +647,8 @@ pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(target) = add_to {
         let op = p.get("op").and_then(Value::as_str).map_or(Some(PathOp::Combine), op_from).ok_or_else(|| bad(CMD, "unknown `op`"))?;
         let id = LayerId(target);
-        let label = if (kind == "line" && label == "Line Tool") || label == "Custom Shape Tool" { label } else { add_label };
+        // A Line tool drag keeps its step, also when its arrow was joined into one `path` component.
+        let label = if (matches!(kind, "line" | "path") && label == "Line Tool") || label == "Custom Shape Tool" { label } else { add_label };
         with_shape(s, id, label, |sh, _| {
             // An addition keeps the target layer's Align Edges unless the param says otherwise.
             if let Some(enabled) = use_aligned_rendering {
@@ -877,7 +922,7 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     if label != "Edit Shape"
         && p.get("coalesce").is_some_and(|k| !k.is_null())
         && let Some(st) = s.active_mut()
-        && st.history.undo_label() == Some("Edit Shape")
+        && st.history.undo_label().unwrap_or(st.history.current_label()) == "Edit Shape"
     {
         st.history.set_current_label(label);
     }
@@ -1318,3 +1363,7 @@ mod arrow_affine_regression_tests {
         assert!((perpendicular - 2.0).abs() < 1e-10);
     }
 }
+
+#[cfg(test)]
+#[path = "line_frame_live_tests.rs"]
+mod line_frame_live_tests;

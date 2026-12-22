@@ -218,7 +218,12 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         ..panel("channels", || tl!("Channels").to_string(), "squares_subtract", 110.0, super::channels_panel::show)
     },
     panel("paths", || tl!("Paths").to_string(), "pen_tool", 110.0, crate::vector_ui::paths_panel),
-    PanelEntry { heights: Some(BRUSHES_HEIGHTS), ..panel("brushes", || tl!("Brushes").to_string(), "brush", 70.0, super::brush_panel::brushes::panel) },
+    PanelEntry {
+        heights: Some(BRUSHES_HEIGHTS),
+        states: super::brush_panel::export::source_states,
+        run: super::brush_panel::export::run_fired,
+        ..panel("brushes", || tl!("Brushes").to_string(), "brush", 70.0, super::brush_panel::brushes::panel)
+    },
     PanelEntry {
         rows: super::brush_panel::panel_rows,
         states: super::brush_panel::source_states,
@@ -267,6 +272,9 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     panel("timeline", || tl!("Timeline").to_string(), "split_horizontal", LEAST, super::timeline_ui::body),
     floating("modifierKeys", || tl!("Modifier Keys").to_string(), "keyboard", [240.0, 140.0], |app, ui| scrolled(app, ui, crate::modifier_keys::panel)),
     floating("gradientEditor", || tl!("Gradient Editor").to_string(), "blend", [520.0, 440.0], |app, ui| scrolled(app, ui, crate::gradient_ui::editor::show)),
+    // Window › Agent docks at the foot of the expanded column (`full_layout`); it lays out and scrolls its own
+    // conversation.
+    panel(crate::agent_panel::PANEL, || tl!("Agent").to_string(), "robot", 160.0, crate::agent_panel::body),
     floating("measurementLog", || tl!("Measurement Log").to_string(), "ruler", [620.0, 320.0], crate::tools::analysis::log_panel::body),
 ];
 
@@ -424,7 +432,9 @@ fn workspace_group(key: &str) -> Group<String> {
 /// so every closed panel keeps the place it comes back to.
 fn full_layout() -> Layout<String> {
     let toolbar = Column::new(vec![Group::new(vec![TOOLBAR.to_owned()], 0)]).with_steps(1);
-    let expanded = Column::new(EXPANDED_GROUPS.iter().map(|key| workspace_group(key)).collect());
+    // Window › Agent's place, at the foot of the expanded column; no built-in workspace shows it.
+    let agent = Group::new(vec![crate::agent_panel::PANEL.to_owned()], 0);
+    let expanded = Column::new(EXPANDED_GROUPS.iter().map(|key| workspace_group(key)).chain(std::iter::once(agent)).collect());
     let icons =
         Column::new(LEGACY_GROUPS.iter().map(|(key, _)| *key).filter(|key| !EXPANDED_GROUPS.contains(key)).map(workspace_group).collect()).with_iconic(true);
     let canvas =

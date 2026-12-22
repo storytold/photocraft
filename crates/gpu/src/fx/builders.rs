@@ -14,10 +14,8 @@ fn flag(v: bool) -> f32 {
 
 impl B {
     /// Drop or Inner Shadow stages. Returns the number of maps written.
-    pub(super) fn shadow(&mut self, s: &Shadow, light: &GlobalLight, inner: bool) -> usize {
+    pub(super) fn shadow(&mut self, s: &Shadow, (dx, dy): (f32, f32), inner: bool) -> usize {
         // shadow_map
-        let angle = if s.use_global_light { light.angle } else { s.angle };
-        let (dx, dy) = offset(angle, s.distance);
         // #14933: a Size 1 inner shadow with Choke 0. `blur_kernel(1.0)` is the identity, and the
         // `× shape` step below would then remove the whole shadow, exactly as on the CPU. Both
         // compositors expand the inverted shape by the ¼–½–¼ taps instead
@@ -49,7 +47,7 @@ impl B {
             return self.blur(src, bw);
         }
         // The shifted map's distance field is the field shifted by the same whole pixels.
-        let f = self.field(if inner { FieldKind::ChokeInside } else { FieldKind::Spread }, r);
+        let f = self.field(if inner { FieldKind::ChokeInside } else { FieldKind::StrokeOutside }, r);
         let d = if dx == 0.0 && dy == 0.0 {
             f
         } else {
@@ -62,6 +60,17 @@ impl B {
     /// Outer or Inner Glow stages, Precise or Softer. Returns the number of maps written.
     pub(super) fn glow(&mut self, g: &Glow, inner: bool) -> usize {
         // glow_map
+        if fx::precise_inner_glow_uses_alpha(g, inner) {
+            let d = self.field(FieldKind::Inside, g.size);
+            let mut s = stage(Kernel::MGlow, Some(d), Some(In::Shape), [0.0, g.size + 1.0, 0.0, 0.0], 1);
+            s.p1[0] = 1.0;
+            s.p1[1] = fx::PRECISE_INNER_GLOW_ALPHA_OFFSET;
+            s.p1[2] = fx::PRECISE_INNER_GLOW_PATCH_SLACK;
+            s.p1[3] = fx::PRECISE_INNER_GLOW_PATCH_LIMIT;
+            s.out = Some(0);
+            self.stages.push(s);
+            return 1;
+        }
         let center = inner && g.source == GlowSource::Center;
         let m = match g.technique {
             GlowTechnique::Softer if inner && g.source == GlowSource::Edge && g.size == 1.0 && g.spread == 0.0 => {
@@ -70,7 +79,9 @@ impl B {
             }
             GlowTechnique::Precise => {
                 let d = self.field(if inner { FieldKind::Inside } else { FieldKind::Outside }, g.size);
-                let solid = g.size * g.spread;
+                // #24009: the solid part is whole pixels, as `spread_split` rounds it for Softer
+                // and as the CPU's `glow_map` now does; the GPU must match it.
+                let solid = (g.size * g.spread).round();
                 let soft = (g.size + 1.0 - solid).max(1e-3);
                 let alpha_distance_scale = fx::precise_outer_glow_alpha_distance_scale(g, inner);
                 if alpha_distance_scale > 0.0 {
@@ -89,8 +100,8 @@ impl B {
                 // #14951: an Anti-aliased Outer Glow takes the CPU's sub-pixel source offset, on
                 // the CPU's gate only (`fx::aa_shift`: the outer Softer path, the Gaussian contour,
                 // and a Size and Spread that leave the map a shift plus a blur that is not the
-                // identity; a zero offset adds no stage), and the Inner Glow (#14927) keeps today's
-                // map. At a Spread that dilates the CPU recomputes its dilation distance on the
+                // identity; a zero offset adds no stage). At a Spread that dilates the CPU recomputes
+                // its dilation distance on the
                 // offset map while this path hands `dilate` the whole-pixel `StrokeOutside` field of
                 // the unshifted shape, and at a blur of width 1 the offset would be the whole map:
                 // both neighbours take no offset here, which is what keeps them equal on both
@@ -109,7 +120,7 @@ impl B {
             }
         };
         // The same transfer as the CPU's `glow_map`, reach cap included (#11361).
-        self.finish_glow(m, fx::glow_paint_lut(g, inner), inner, center);
+        self.finish_glow(m, fx::glow_paint_lut(g, inner), inner, center, inner && fx::inner_glow_pixel_area(g));
         1
     }
 

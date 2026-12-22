@@ -830,6 +830,7 @@ impl Loader<'_> {
             mode: m.mode,
             depth: m.depth,
             icc_profile: self.opt_blob(&m.icc_profile)?,
+            gray_before_linear: None,
             layers: layers.into(),
             channels,
             guides: m.guides.clone(),
@@ -858,6 +859,7 @@ impl Loader<'_> {
             notes: m.notes.clone(),
             text_styles: m.text_styles.clone(),
             slices,
+            from_artboard: Vec::new(),
         };
         // Saved only while they held for the layer as saved, so they pair with its pixels as
         // loaded. Optional side data: indices of a layer the file doesn't hold, or damaged ones,

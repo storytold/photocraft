@@ -192,10 +192,16 @@ fn apply_line_transform(app: &mut PhotocraftApp, layer: &Layer, rect: Rect, tol:
             && let Some((length, thickness)) = photocraft_engine::vector_cmds::line_frame_size(&live)
         {
             let (to_length, to_thickness) = (if w_changed { aw } else { length }, if h_changed { ah } else { thickness });
-            if let Some(m) = photocraft_engine::vector_cmds::line_frame_scale(&live, to_length, to_thickness)
-                && m != photocraft_geom::Affine::IDENTITY
-            {
-                run(app, "shape.edit", json!({"layer": layer.id.0, "transform": m.m}));
+            match photocraft_engine::vector_cmds::line_frame_scale(&live, to_length, to_thickness) {
+                Some(m) if m != photocraft_geom::Affine::IDENTITY => run(app, "shape.edit", json!({"layer": layer.id.0, "transform": m.m})),
+                Some(_) => {}
+                // A size under the line's minimum is no edit, and says why.
+                None => {
+                    if let Some(message) = crate::tools::shape_options::line_size_limit(&live, to_length, to_thickness) {
+                        app.ui.status = message;
+                        app.ui.status_error = true;
+                    }
+                }
             }
         }
         apply_move(app, layer, before, after);
@@ -377,11 +383,12 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
             apply_transform(app, layer, linked, *tol, &out.events);
         }
     }
-    // The flip commands act on the active layer, which is the layer shown here, and take no
-    // `layer` parameter (their schema is closed: an unknown key is an error). `pixels` keeps a
-    // targeted mask, alpha channel or Quick Mask from taking the flip instead of the line.
+    // The flip acts on the line shown here (#24703): without `layer` it would take every selected
+    // layer and mirror them about their combined box. A named layer takes the layers linked to it
+    // along, about the line's box, as Free Transform does (#11217). `pixels` keeps a targeted mask,
+    // alpha channel or Quick Mask from taking the flip instead of the line.
     if let Some(id) = flip {
-        run(app, id, json!({"target": "pixels"}));
+        run(app, id, json!({"layer": layer.id.0, "target": "pixels"}));
     }
 }
 
@@ -505,7 +512,7 @@ pub(crate) fn components_transform(app: &mut PhotocraftApp, ui: &mut egui::Ui) -
 /// The box of the path components Path Selection has selected, which the Transform section shows and edits instead of
 /// the layer's (#13296); `None` with none selected, with another tool, or for a live shape's components, which keep
 /// the shape's own Properties.
-fn component_box(app: &PhotocraftApp) -> Option<[f64; 4]> {
+pub(crate) fn component_box(app: &PhotocraftApp) -> Option<[f64; 4]> {
     if app.ui.tool != crate::state::Tool::PathSelection {
         return None;
     }
@@ -641,6 +648,7 @@ pub(super) fn combine_shapes(app: &PhotocraftApp, ui: &mut egui::Ui) {
             ] {
                 IconButton::command(craft::behavior::IconId::new(icon), CommandRef::new(command))
                     .enabled(crate::menus::is_enabled(app, command))
+                    .label(tl!(label))
                     .tooltip(craft::ui::contract::TooltipSpec::new(tl!(label).to_string()))
                     .show(ui);
             }
@@ -705,8 +713,8 @@ fn quick_actions_section(app: &PhotocraftApp, ui: &mut egui::Ui, content: &Layer
     Section::new(tl!("Quick Actions")).show(ui, |ui, _| {
         let columns = if ui.available_width() >= TWO_COLUMNS_FROM { TWO_COLUMNS } else { ONE_COLUMN };
         Grid::new(columns).label(tl!("Quick Actions")).sizing(Sizing::FillWidth).show(ui, |ui, _| {
-            for (_, id) in &actions {
-                Button::command(CommandRef::new(*id)).sizing(Sizing::FillWidth).show(ui);
+            for &(label, id) in &actions {
+                Button::command(CommandRef::new(id)).label(tl!(label)).sizing(Sizing::FillWidth).show(ui);
             }
         });
     });

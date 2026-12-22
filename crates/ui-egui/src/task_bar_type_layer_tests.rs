@@ -153,6 +153,16 @@ fn bar_stays_inside_the_canvas_when_the_layer_leaves_the_view() {
 }
 
 #[test]
+fn dragging_size_previews_the_selected_layer_in_one_undo_step() {
+    let (mut h, id) = harness(Tool::Move);
+    let (before, steps) = (style(&h, id).size_pt, history(&h));
+    super::drag_size(&mut h, |h| style(h, id).size_pt);
+    assert_eq!(history(&h), steps + 1, "one step for the whole drag");
+    assert!(h.state_mut().session.undo());
+    assert_eq!(style(&h, id).size_pt, before);
+}
+
+#[test]
 fn an_out_of_range_size_is_clamped_with_an_alert_in_one_step() {
     let (mut h, id) = harness(Tool::Move);
     let (before, steps) = (style(&h, id).size_pt, history(&h));
