@@ -95,13 +95,13 @@ impl HazeColours {
     }
 
     /// The haze colour for layer `id` applied to `buf`: the prepared one, or else `buf`'s own
-    /// (recorded when this is a recorder). `hdr`: `buf` holds a 32-bit document's linear samples.
-    fn colour(&self, id: photocraft_doc::LayerId, buf: &Buffer, hdr: bool) -> [f32; 3] {
+    /// (recorded when this is a recorder). `linear`: `buf` holds linear light, not encoded samples.
+    fn colour(&self, id: photocraft_doc::LayerId, buf: &Buffer, linear: bool) -> [f32; 3] {
         let mut colours = self.colours.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(c) = colours.as_ref().and_then(|m| m.get(&id)) {
             return *c;
         }
-        let own = adjust::clarity::haze_of(buf, hdr);
+        let own = adjust::clarity::haze_of(buf, linear);
         if self.record
             && let Some(m) = colours.as_mut()
         {
@@ -202,7 +202,7 @@ impl<'a> Ctx<'a> {
     /// whole image gets the colour found for that layer.
     pub(crate) fn apply_layer_adjustment(&self, id: photocraft_doc::LayerId, adj: &photocraft_doc::Adjustment, buf: &mut Buffer) {
         if adjust::whole_image(adj) {
-            let haze = self.haze.colour(id, buf, self.depth == photocraft_color::SampleType::F32);
+            let haze = self.haze.colour(id, buf, self.transfer.is_linear());
             adjust::clarity::with_haze(haze, || self.apply_adjustment(adj, buf));
         } else {
             self.apply_adjustment(adj, buf);

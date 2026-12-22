@@ -67,6 +67,10 @@ impl Transfer {
             _ => Transfer::Srgb,
         }
     }
+    /// Whether the samples are linear light already (a 32-bit document's).
+    pub(crate) fn is_linear(self) -> bool {
+        self == Transfer::Gamma(1.0)
+    }
     /// The tone curve Exposure linearises through: RGB documents use a pure 2.2 power, not the
     /// sRGB curve (psd-tools adjustment_nested_composition_4: an offset of 0.1738 lifts 76 to 134,
     /// not 136; ag-psd masks), grey documents their dot-gain gamma.
@@ -340,7 +344,7 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                 p[..3].copy_from_slice(&o);
             }
         }
-        Adjustment::ClarityDehaze { clarity: amount, dehaze } => clarity::apply(buf, *amount, *dehaze, depth),
+        Adjustment::ClarityDehaze { clarity: amount, dehaze } => clarity::apply(buf, *amount, *dehaze, depth, transfer.is_linear()),
         // Without the document's canvas (a lone buffer, a colour preview) the buffer is the frame;
         // the compositor passes the canvas (`Ctx::apply_adjustment`).
         Adjustment::RawDevelop { settings } => {

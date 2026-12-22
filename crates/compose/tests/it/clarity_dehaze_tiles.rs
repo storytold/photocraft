@@ -2,7 +2,7 @@
 //! render of part of the canvas must still give exactly what one render of the whole canvas
 //! gives: a tile that only saw its own pixels would show seams along the tile grid.
 use photocraft_color::{ColorMode, SampleType};
-use photocraft_compose::{Buffer, forget_haze, render, render_bands, render_tiled};
+use photocraft_compose::{Buffer, forget_haze, render, render_bands, render_layer, render_tiled};
 use photocraft_doc::{Adjustment, Document, Effect, Layer, LayerContent, LayerMask};
 use photocraft_geom::{Rect, Size};
 
@@ -235,4 +235,14 @@ fn a_mask_the_reduced_copy_drops_still_gets_the_shared_haze_colour() {
     dehaze.mask = Some(mask);
     doc.layers.push(dehaze);
     assert!(max_diff(&render(&doc, far), &before) > 0.02, "the grey deepens against the white at the other end");
+}
+
+#[test]
+fn a_group_rendered_alone_dehazes_its_encoded_samples_like_the_document() {
+    // Commands that read one layer's colours render it without the document's depth.
+    let mut doc = checkered(SampleType::U8, None);
+    let photo = doc.layers.pop().unwrap();
+    doc.layers.push(Layer::group("group", vec![photo, dehaze_layer()]));
+    let alone = render_layer(&doc.layers[0], doc.bounds());
+    assert!(max_diff(&alone, &render(&doc, doc.bounds())) < 0.01, "up to the rounding to 8-bit levels");
 }

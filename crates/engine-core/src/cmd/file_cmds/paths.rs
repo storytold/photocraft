@@ -179,16 +179,45 @@ pub fn losses_at(doc: &photocraft_doc::Document, path: &str) -> Vec<String> {
 
 /// What PSD's layer blocks (also a layered TIFF's) can't keep of `doc`.
 fn layered_losses(doc: &photocraft_doc::Document) -> Vec<String> {
-    use photocraft_doc::{Adjustment, LayerContent};
     let mut out = Vec::new();
     if has_surface_mockups(doc) {
         out.push("editable surface mockups".into());
     }
     // Written without their settings until a file shows the block's layout (#22746).
-    if doc.walk().iter().any(|(_, _, l)| matches!(&l.content, LayerContent::Adjustment(Adjustment::ClarityDehaze { .. }))) {
+    if has_clarity_dehaze(doc, NESTED_CONTENTS) {
         out.push("Clarity and dehaze adjustment layers".into());
     }
     out
+}
+
+/// How deep smart object contents are searched: as deep as the PSD export converts them.
+const NESTED_CONTENTS: u32 = 8;
+
+/// Whether `doc` holds a Clarity and dehaze layer, also in the native contents of its smart
+/// objects, which a PSD holds converted. Linked files are left alone: they keep their own.
+fn has_clarity_dehaze(doc: &photocraft_doc::Document, depth: u32) -> bool {
+    use photocraft_doc::{Adjustment, LayerContent, SmartSource};
+    doc.walk().iter().any(|(_, _, l)| match &l.content {
+        LayerContent::Adjustment(a) => matches!(a, Adjustment::ClarityDehaze { .. }),
+        LayerContent::Smart(sm) => {
+            matches!(&sm.source, SmartSource::Embedded { bytes, .. } if depth > 0 && photocraft_format::is_pcraft(bytes) && contents_have_clarity_dehaze(bytes, depth - 1))
+        }
+        _ => false,
+    })
+}
+
+/// [`has_clarity_dehaze`] of a native file's bytes: from its manifest, and loaded only when it
+/// holds smart objects of its own.
+fn contents_have_clarity_dehaze(bytes: &[u8], depth: u32) -> bool {
+    use photocraft_format::manifest::{ContentM, LayerM, SmartSourceM};
+    fn any(layers: &[LayerM], test: fn(&ContentM) -> bool) -> bool {
+        layers.iter().any(|l| test(&l.content) || matches!(&l.content, ContentM::Group { children, .. } if any(children, test)))
+    }
+    let Ok(manifest) = photocraft_format::read_manifest(bytes) else { return false };
+    let layers = &manifest.document.layers;
+    any(layers, |c| matches!(c, ContentM::Adjustment { adjustment: photocraft_doc::Adjustment::ClarityDehaze { .. } }))
+        || (any(layers, |c| matches!(c, ContentM::Smart { source: SmartSourceM::Embedded { .. }, .. }))
+            && photocraft_format::load_from_bytes(bytes).is_ok_and(|d| has_clarity_dehaze(&d, depth)))
 }
 
 /// A surface mockup remains editable only in the native format.

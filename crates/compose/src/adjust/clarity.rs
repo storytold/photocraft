@@ -111,9 +111,10 @@ pub fn whole_image(dehaze: f32) -> bool {
 }
 
 /// Applies Clarity and Dehaze to `buf` (straight-alpha colour; alpha is kept). In a 32-bit
-/// document (`depth` F32) nothing is clipped at 1. Dehaze works against the colour [`with_haze`]
+/// document (`depth` F32) nothing is clipped at 1. `linear`: the samples are linear light
+/// (a 32-bit document's own), not encoded. Dehaze works against the colour [`with_haze`]
 /// set, or else the brightest of `buf` ([`haze_of`]).
-pub fn apply(buf: &mut Buffer, clarity: f32, dehaze: f32, depth: Option<SampleType>) {
+pub fn apply(buf: &mut Buffer, clarity: f32, dehaze: f32, depth: Option<SampleType>, linear: bool) {
     let (clarity, dehaze) = (amount(clarity), amount(dehaze));
     if clarity == 0.0 && dehaze == 0.0 {
         return;
@@ -124,8 +125,8 @@ pub fn apply(buf: &mut Buffer, clarity: f32, dehaze: f32, depth: Option<SampleTy
     }
     let hdr = depth == Some(SampleType::F32);
     if dehaze != 0.0 {
-        let haze = HAZE.with(Cell::get).unwrap_or_else(|| haze_of(buf, hdr));
-        dehaze_against_haze(&mut buf.px, haze, dehaze, hdr);
+        let haze = HAZE.with(Cell::get).unwrap_or_else(|| haze_of(buf, linear));
+        dehaze_against_haze(&mut buf.px, haze, dehaze, hdr, linear);
     }
     if clarity != 0.0 {
         local_contrast(&mut buf.px, w, h, clarity, hdr);
@@ -317,23 +318,22 @@ fn typical_bins(bins: &[u16], w: usize, h: usize) -> Vec<u16> {
     out
 }
 
-/// Linear light of a sample, held at 0 or above. A 32-bit document (`hdr`) stores linear light
-/// already; the others store it encoded.
-fn linear(v: f32, hdr: bool) -> f32 {
-    match (v.is_finite(), hdr) {
+/// Linear light of a sample (`stored_linear`: it is that already, else encoded), held at 0 or above.
+fn linear(v: f32, stored_linear: bool) -> f32 {
+    match (v.is_finite(), stored_linear) {
         (false, _) => 0.0,
         (true, true) => v.max(0.0),
         (true, false) => srgb_to_linear(v.max(0.0)),
     }
 }
 
-/// The haze colour of `buf`, per channel in linear light: the brightest covered value. `hdr`: the
-/// samples are a 32-bit document's, linear already.
-pub fn haze_of(buf: &Buffer, hdr: bool) -> [f32; 3] {
+/// The haze colour of `buf`, per channel in linear light: the brightest covered value.
+/// `stored_linear`: the samples are linear light already.
+pub fn haze_of(buf: &Buffer, stored_linear: bool) -> [f32; 3] {
     let mut haze = [0.0f32; 3];
     for p in buf.px.iter().filter(|p| coverage(p) > 0.0) {
         for (h, v) in haze.iter_mut().zip(&p[..3]) {
-            *h = h.max(linear(*v, hdr));
+            *h = h.max(linear(*v, stored_linear));
         }
     }
     haze
@@ -369,12 +369,12 @@ fn curve(amount: f32, d: f32) -> (f32, f32) {
 }
 
 /// Dehaze against the haze colour `a` (linear light), `amount` in −1..=1 (negative adds haze).
-fn dehaze_against_haze(px: &mut [[f32; 4]], a: [f32; 3], amount: f32, hdr: bool) {
+fn dehaze_against_haze(px: &mut [[f32; 4]], a: [f32; 3], amount: f32, hdr: bool, stored_linear: bool) {
     for p in px.iter_mut() {
         if coverage(p) <= 0.0 {
             continue;
         }
-        let rel: [Option<f32>; 3] = std::array::from_fn(|c| (a[c] > 0.0).then(|| linear(p[c], hdr) / a[c]));
+        let rel: [Option<f32>; 3] = std::array::from_fn(|c| (a[c] > 0.0).then(|| linear(p[c], stored_linear) / a[c]));
         let d = rel.iter().flatten().fold(1.0f32, |m, v| m.min(*v)).clamp(0.0, 1.0);
         let (exponent, scale) = curve(amount, d);
         for c in 0..3 {
@@ -383,7 +383,7 @@ fn dehaze_against_haze(px: &mut [[f32; 4]], a: [f32; 3], amount: f32, hdr: bool)
                 continue;
             }
             let out = (1.0 - scale * (1.0 - x).powf(exponent)).max(0.0) * a[c];
-            let out = if hdr { out } else { linear_to_srgb(out) };
+            let out = if stored_linear { out } else { linear_to_srgb(out) };
             p[c] = clip(if out.is_finite() { out } else { p[c] }, hdr);
         }
     }
@@ -455,7 +455,7 @@ mod tests {
                 b.px[(y * n + x) as usize] = [50.0, 50.0, 50.0, 1.0];
             }
         }
-        apply(&mut b, 100.0, 100.0, Some(SampleType::F32));
+        apply(&mut b, 100.0, 100.0, Some(SampleType::F32), true);
         let least = b.px.iter().flat_map(|p| p[..3].iter().copied()).fold(f32::INFINITY, f32::min);
         assert!(least >= 0.0, "least value {least}");
         assert!(b.px.iter().any(|p| p[0] > 1.0), "highlights stay above 1");
@@ -465,7 +465,7 @@ mod tests {
     fn a_32_bit_value_below_0_is_lifted_where_clarity_adds_nothing() {
         // A negative pixel (from an Exposure layer below, say) has no midtones for Clarity to work on.
         let mut b = Buffer::filled(Rect::new(0, 0, 16, 16), [-0.25, -0.25, -0.25, 1.0]);
-        apply(&mut b, 60.0, 0.0, Some(SampleType::F32));
+        apply(&mut b, 60.0, 0.0, Some(SampleType::F32), true);
         let least = b.px.iter().flat_map(|p| p[..3].iter().copied()).fold(f32::INFINITY, f32::min);
         assert!(least >= 0.0, "least value {least}");
     }
@@ -474,7 +474,7 @@ mod tests {
     fn zero_is_identity() {
         let mut b = edge(64);
         let before = b.clone();
-        apply(&mut b, 0.0, 0.0, None);
+        apply(&mut b, 0.0, 0.0, None, false);
         assert_eq!(b, before);
         assert_eq!(reach(0.0), 0);
         assert!(!whole_image(0.0));
@@ -489,9 +489,9 @@ mod tests {
         let before = edge(n);
         let gap = |b: &Buffer| b.px[outside][0] - b.px[inside][0];
         let mut more = edge(n);
-        apply(&mut more, 80.0, 0.0, None);
+        apply(&mut more, 80.0, 0.0, None, false);
         let mut less = edge(n);
-        apply(&mut less, -80.0, 0.0, None);
+        apply(&mut less, -80.0, 0.0, None, false);
         assert!(gap(&more) > gap(&before), "{} vs {}", gap(&more), gap(&before));
         assert!(gap(&less) < gap(&before), "{} vs {}", gap(&less), gap(&before));
         // Farther from the edge than the blur reaches, nothing changes.
@@ -512,9 +512,9 @@ mod tests {
         };
         let before = hazy(0.5);
         let mut clearer = hazy(0.5);
-        apply(&mut clearer, 0.0, 70.0, None);
+        apply(&mut clearer, 0.0, 70.0, None, false);
         let mut hazier = hazy(0.5);
-        apply(&mut hazier, 0.0, -70.0, None);
+        apply(&mut hazier, 0.0, -70.0, None, false);
         assert!(clearer.px[820][0] < before.px[820][0]);
         assert!(hazier.px[820][0] > before.px[820][0]);
         // Saturation (the spread of the channels) grows with Dehaze and shrinks with haze.
@@ -531,7 +531,7 @@ mod tests {
         for d in [100.0, -100.0] {
             let before = edge(96);
             let mut b = edge(96);
-            apply(&mut b, 0.0, d, None);
+            apply(&mut b, 0.0, d, None, false);
             assert_eq!(b.px[0], before.px[0], "dehaze {d}: the ground");
             let centre = 48 * 96 + 48;
             assert!((b.px[centre][0] < before.px[centre][0]) == (d > 0.0), "dehaze {d}: the square");
@@ -549,14 +549,14 @@ mod tests {
             b
         };
         let mut lone = grey(false);
-        apply(&mut lone, 0.0, 100.0, None);
+        apply(&mut lone, 0.0, 100.0, None, false);
         assert_eq!(lone.px[899], [0.5, 0.5, 0.5, 1.0], "grey is the haze colour without white");
         let mut far = grey(true);
-        apply(&mut far, 0.0, 100.0, None);
+        apply(&mut far, 0.0, 100.0, None, false);
         assert!(far.px[899][0] < 0.4, "{:?}", far.px[899]);
         // The colour handed to a tile is used instead of the tile's own.
         let mut tile = grey(false);
-        with_haze(haze_of(&grey(true), false), || apply(&mut tile, 0.0, 100.0, None));
+        with_haze(haze_of(&grey(true), false), || apply(&mut tile, 0.0, 100.0, None, false));
         assert_eq!(tile.px[899], far.px[899]);
     }
 
@@ -570,8 +570,8 @@ mod tests {
                 *c = srgb_to_linear(*c);
             }
         }
-        apply(&mut encoded, 0.0, 60.0, None);
-        apply(&mut stored_linear, 0.0, 60.0, Some(SampleType::F32));
+        apply(&mut encoded, 0.0, 60.0, None, false);
+        apply(&mut stored_linear, 0.0, 60.0, Some(SampleType::F32), true);
         for c in 0..3 {
             let (e, l) = (srgb_to_linear(encoded.px[7][c]), stored_linear.px[7][c]);
             assert!((e - l).abs() < 1e-4, "channel {c}: {e} encoded, {l} linear");
@@ -588,14 +588,14 @@ mod tests {
             }
         }
         let before = step.clone();
-        apply(&mut step, 100.0, 0.0, None);
+        apply(&mut step, 100.0, 0.0, None, false);
         for x in [0, 150, 189, 211, 250, 399] {
             assert_eq!(step.px[400 + x], before.px[400 + x], "x {x}");
         }
         assert!(step.px[400 + 199][0] < 0.3 && step.px[400 + 200][0] > 0.7);
         // A square inside a larger ground: its centre, far from its edges, still darkens.
         let mut square = edge(256);
-        apply(&mut square, 100.0, 0.0, None);
+        apply(&mut square, 100.0, 0.0, None, false);
         assert!(square.px[128 * 256 + 128][0] < 0.3 - 0.02, "{:?}", square.px[128 * 256 + 128]);
     }
 
@@ -608,7 +608,7 @@ mod tests {
         let n = 3 * r;
         let haze = haze_of(&edge(n), false);
         let mut whole = edge(n);
-        apply(&mut whole, c, d, None);
+        apply(&mut whole, c, d, None, false);
         let crop = Rect::new(r / 2, r / 2, n, n);
         let mut part = Buffer::filled(crop, [0.0; 4]);
         let full = edge(n);
@@ -617,7 +617,7 @@ mod tests {
                 part.px[((y - crop.y0) * crop.width() as i32 + x - crop.x0) as usize] = full.get(x, y);
             }
         }
-        with_haze(haze, || apply(&mut part, c, d, None));
+        with_haze(haze, || apply(&mut part, c, d, None, false));
         for y in crop.y0 + r..crop.y1 {
             for x in crop.x0 + r..crop.x1 {
                 assert_eq!(part.get(x, y), whole.get(x, y), "({x}, {y})");

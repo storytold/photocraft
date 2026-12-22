@@ -3920,6 +3920,23 @@ fn only_the_native_format_holds_a_clarity_and_dehaze_layer() {
         assert!(!holds_at(&adjusted, p) && !losses_at(&adjusted, p).is_empty(), "{p}");
     }
     assert!(holds_at(&adjusted, "a.pcraft"));
+
+    // A PSD holds a smart object's native contents converted, so they lose the layer too.
+    let smart = |contents: &photocraft_doc::Document| {
+        let bytes = Arc::new(photocraft_format::save_to_bytes(contents, &Default::default()).unwrap());
+        let source = photocraft_doc::SmartSource::Embedded { file_name: "contents.pcraft".into(), bytes };
+        let mut d = photocraft_doc::Document::new("parent", contents.size, contents.mode, contents.depth);
+        d.layers.push(photocraft_doc::Layer::new(
+            "smart",
+            photocraft_doc::LayerContent::Smart(photocraft_doc::SmartObject::new(source, photocraft_geom::Affine::IDENTITY, None)),
+        ));
+        d
+    };
+    let inside = smart(&adjusted);
+    assert!(!holds_at(&inside, "a.psd"), "in a smart object");
+    assert!(!holds_at(&smart(&inside), "a.psd"), "in a smart object's smart object");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(holds_at(&smart(&smart(doc(&s))), "a.psd"), "without the layer");
 }
 
 #[test]
