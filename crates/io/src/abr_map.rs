@@ -30,6 +30,12 @@ pub const MAX_GROUP_NAME_BYTES: usize = 256;
 /// drawn at its own scale whatever the brush size, so every pixel it loses blurs the grain on the
 /// canvas. The cap only bounds memory (32 MiB a texture).
 pub const MAX_PATTERN_EDGE: u32 = 4096;
+/// The edge limit once a file's textures have used most of [`MAX_TEXTURE_BYTES`].
+const REDUCED_PATTERN_EDGE: u32 = 1024;
+/// Bytes the textures of one file may take together. The reader's budget counts samples as the file
+/// stores them, and a 1-bit sample takes 16 times as much here. A texture that doesn't fit is
+/// reduced to [`REDUCED_PATTERN_EDGE`], and left out when that doesn't fit either.
+const MAX_TEXTURE_BYTES: usize = 1 << 30;
 
 /// The presets read from one file plus everything that could not be mapped.
 #[derive(Clone, Debug, Default)]
@@ -80,7 +86,14 @@ pub fn map_file(f: &AbrFile, group: &str) -> AbrImport {
 pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrupt) -> Result<AbrImport, photocraft_raster::Cancelled> {
     let group = bound_group_name(group);
     let mut out = AbrImport { version: f.version, warnings: f.warnings.clone(), ..Default::default() };
-    let mut m = Mapper { file: f, warnings: BTreeSet::new(), unknown: BTreeSet::new(), tips: Default::default(), textures: Default::default() };
+    let mut m = Mapper {
+        file: f,
+        warnings: BTreeSet::new(),
+        unknown: BTreeSet::new(),
+        tips: Default::default(),
+        textures: Default::default(),
+        texture_bytes: MAX_TEXTURE_BYTES,
+    };
     let total = f.legacy.len().max(f.samples.len()).max(f.presets.len()).max(1) as f32;
     let step = |i: usize| -> Result<(), photocraft_raster::Cancelled> {
         ctl.check()?;
@@ -366,6 +379,8 @@ struct Mapper<'a> {
     tips: std::collections::HashMap<*const AbrSample, (photocraft_paint::tile::GrayTile, f32)>,
     /// Textures already converted, by pattern, for the same reason (`None`: not readable).
     textures: std::collections::HashMap<*const PsdPattern, Option<GrayTile>>,
+    /// Bytes left of [`MAX_TEXTURE_BYTES`].
+    texture_bytes: usize,
 }
 
 /// The name the file gives the sampled `tip` of the tip object `t`, not the preset's (#20184): `None`
@@ -438,14 +453,15 @@ impl Mapper<'_> {
         let found =
             self.file.patterns.iter().find(|p| !id.is_empty() && p.id == id).or_else(|| self.file.patterns.iter().find(|p| !name.is_empty() && p.name == name));
         let tile = found.and_then(|p| {
-            let tile = self.textures.entry(std::ptr::from_ref(p)).or_insert_with(|| pattern_tile(p)).clone()?;
+            let tile = self.textures.entry(std::ptr::from_ref(p)).or_insert_with(|| pattern_tile(p, &mut self.texture_bytes)).clone()?;
             Some((tile, p.width.max(p.height)))
         });
         match tile {
             Some((tile, edge)) => {
-                let reduced = edge as f32 / tile.width.max(tile.height) as f32;
+                let kept = tile.width.max(tile.height);
+                let reduced = edge as f32 / kept as f32;
                 if reduced > 1.0 {
-                    self.warnings.insert(format!("textures larger than {MAX_PATTERN_EDGE} px were downsampled"));
+                    self.warnings.insert(format!("textures larger than {kept} px were downsampled"));
                 }
                 (Pattern::Tile(tile), reduced)
             }
@@ -665,14 +681,27 @@ impl Mapper<'_> {
     }
 }
 
-/// Box-downsample a `w × h` plane so neither side exceeds `max`.
-fn fit(w: u32, h: u32, v: Vec<f32>, max: u32) -> (u32, u32, Vec<f32>) {
+/// `w × h` reduced, if needed, so that neither side exceeds `max`.
+fn fitted_size(w: u32, h: u32, max: u32) -> (u32, u32) {
     if w <= max && h <= max {
-        return (w, h, v);
+        return (w, h);
     }
     let k = (w.max(h) as f32 / max as f32).max(1.0);
-    let (nw, nh) = (((w as f32 / k).round() as u32).clamp(1, max), ((h as f32 / k).round() as u32).clamp(1, max));
-    let mut out = vec![0.0f32; nw as usize * nh as usize];
+    (((w as f32 / k).round() as u32).clamp(1, max), ((h as f32 / k).round() as u32).clamp(1, max))
+}
+
+/// Box-downsample a `w × h` plane so neither side exceeds `max`.
+fn fit(w: u32, h: u32, v: Vec<f32>, max: u32) -> (u32, u32, Vec<f32>) {
+    let (nw, nh) = fitted_size(w, h, max);
+    if (nw, nh) == (w, h) {
+        return (w, h, v);
+    }
+    (nw, nh, box_reduced((w, h), (nw, nh), |i| v.get(i).copied()).collect())
+}
+
+/// The `w × h` plane whose sample `i` is `at(i)`, box-downsampled to `nw × nh`, in row order. Reads
+/// the plane as it goes, so a large one is never held in memory as floats.
+fn box_reduced((w, h): (u32, u32), (nw, nh): (u32, u32), at: impl Fn(usize) -> Option<f32>) -> impl Iterator<Item = f32> {
     // Source rows/columns `[i * n / m, (i + 1) * n / m)` (at least one) for output index `i` of
     // `m`; in u64, as `(i + 1) * n` passes u32 for a plane over 2^32 / `max` long. The parsers'
     // edge caps keep today's inputs below that, but this function should not depend on them.
@@ -680,79 +709,74 @@ fn fit(w: u32, h: u32, v: Vec<f32>, max: u32) -> (u32, u32, Vec<f32>) {
         let at = |k: u32| usize::try_from(u64::from(k) * u64::from(n) / u64::from(m)).unwrap_or(usize::MAX);
         (at(i), at(i + 1).max(at(i).saturating_add(1)).min(n as usize))
     };
-    for y in 0..nh {
-        let (y0, y1) = span(y, h, nh);
-        for x in 0..nw {
-            let (x0, x1) = span(x, w, nw);
-            let (mut sum, mut n) = (0.0, 0usize);
-            for yy in y0..y1 {
-                for xx in x0..x1 {
-                    if let Some(s) = v.get(yy * w as usize + xx) {
-                        sum += s;
-                        n += 1;
-                    }
+    (0..nh).flat_map(move |y| (0..nw).map(move |x| (x, y))).map(move |(x, y)| {
+        let ((x0, x1), (y0, y1)) = (span(x, w, nw), span(y, h, nh));
+        let (mut sum, mut n) = (0.0, 0usize);
+        for yy in y0..y1 {
+            for xx in x0..x1 {
+                if let Some(s) = at(yy * w as usize + xx) {
+                    sum += s;
+                    n += 1;
                 }
             }
-            out[(y * nw + x) as usize] = if n > 0 { sum / n as f32 } else { 0.0 };
         }
-    }
-    (nw, nh, out)
+        if n > 0 { sum / n as f32 } else { 0.0 }
+    })
 }
 
-/// A pattern as a grayscale texture tile (luminance over white, so transparent areas are white).
-fn pattern_tile(p: &PsdPattern) -> Option<GrayTile> {
+/// A pattern as a grayscale texture tile (luminance over white, so transparent areas are white),
+/// taking its bytes from `left`; `None` when it isn't readable or doesn't fit.
+fn pattern_tile(p: &PsdPattern, left: &mut usize) -> Option<GrayTile> {
     let (w, h) = (p.width, p.height);
-    let n = w as usize * h as usize;
-    if n == 0 {
+    if w == 0 || h == 0 || !matches!(p.depth, 1 | 8 | 16 | 32) {
         return None;
     }
-    let samples = |ch: &[u8]| -> Option<Vec<f32>> {
-        Some(match p.depth {
-            // Bitmap mode: rows padded to whole bytes, a set bit is black (as `pattern_map` reads it).
-            1 => {
-                let row = (w as usize).div_ceil(8);
-                let set = |i: usize| ch.get(i / w as usize * row + i % w as usize / 8).map(|b| b & (0x80 >> (i % w as usize % 8)) != 0);
-                (0..n).map_while(set).map(|black| if black { 0.0 } else { 1.0 }).collect()
+    // Rows of 1-bit samples are padded to whole bytes.
+    let row = (w as usize).checked_mul(usize::from(p.depth))?.div_ceil(8);
+    let len = row.checked_mul(h as usize)?;
+    let whole = |ch: &Vec<u8>| ch.len() >= len;
+    // The planes the colour mode needs. CMYK planes are stored inverted (0 = full ink).
+    let colours = match p.mode {
+        3 => 3,
+        4 => 4,
+        _ => 1,
+    };
+    let planes = p.channels.get(..colours).filter(|c| c.iter().all(whole))?;
+    let palette = if p.mode == 2 { Some(p.palette.as_deref()?) } else { None };
+    let alpha = p.alpha.as_ref().filter(|a| whole(a));
+    // Sample `i` of a plane, 0–1; a set bit is 1.
+    let sample = |ch: &[u8], i: usize| -> f32 {
+        match p.depth {
+            1 => f32::from(ch[i / w as usize * row + i % w as usize / 8] >> (7 - i % w as usize % 8) & 1),
+            8 => f32::from(ch[i]) / 255.0,
+            16 => f32::from(u16::from_be_bytes([ch[2 * i], ch[2 * i + 1]])) / 65535.0,
+            _ => f32::from_be_bytes([ch[4 * i], ch[4 * i + 1], ch[4 * i + 2], ch[4 * i + 3]]).clamp(0.0, 1.0),
+        }
+    };
+    let gray = |i: usize| -> f32 {
+        // In a Bitmap colour plane a set bit is black (as `pattern_map` reads it).
+        let c = |k: usize| if p.depth == 1 { 1.0 - sample(&planes[k], i) } else { sample(&planes[k], i) };
+        let luminance = |r: f32, g: f32, b: f32| 0.299 * r + 0.587 * g + 0.114 * b;
+        let v = match (p.mode, palette) {
+            (3, _) => luminance(c(0), c(1), c(2)),
+            (4, _) => luminance(c(0), c(1), c(2)) * c(3),
+            (_, Some(pal)) => {
+                let k = usize::from(planes[0].get(i).copied().unwrap_or(0)) * 3;
+                let c = |o: usize| f32::from(pal.get(k + o).copied().unwrap_or(0)) / 255.0;
+                luminance(c(0), c(1), c(2))
             }
-            8 => ch.iter().take(n).map(|&b| f32::from(b) / 255.0).collect(),
-            16 => ch.as_chunks::<2>().0.iter().take(n).map(|b| f32::from(u16::from_be_bytes(*b)) / 65535.0).collect(),
-            32 => ch.as_chunks::<4>().0.iter().take(n).map(|b| f32::from_be_bytes(*b).clamp(0.0, 1.0)).collect(),
-            _ => return None,
-        })
-        .filter(|v: &Vec<f32>| v.len() == n)
+            _ => c(0),
+        };
+        // The colour stored under transparent pixels isn't seen, so it must not reach the texture.
+        // Alpha is opaque at its largest value at every depth, 1 bit included.
+        let a = alpha.map_or(1.0, |a| sample(a, i));
+        1.0 - a + v * a
     };
-    let plane = |c: usize| samples(p.channels.get(c)?);
-    let mut gray: Vec<f32> = match p.mode {
-        3 => {
-            let (r, g, b) = (plane(0)?, plane(1)?, plane(2)?);
-            (0..n).map(|i| 0.299 * r[i] + 0.587 * g[i] + 0.114 * b[i]).collect()
-        }
-        2 => {
-            let pal = p.palette.as_deref()?;
-            let idx = p.channels.first()?;
-            (0..n)
-                .map(|i| {
-                    let k = usize::from(idx.get(i).copied().unwrap_or(0)) * 3;
-                    let c = |o: usize| f32::from(pal.get(k + o).copied().unwrap_or(0)) / 255.0;
-                    0.299 * c(0) + 0.587 * c(1) + 0.114 * c(2)
-                })
-                .collect()
-        }
-        4 => {
-            // CMYK planes are stored inverted (0 = full ink).
-            let (c, m, y, k) = (plane(0)?, plane(1)?, plane(2)?, plane(3)?);
-            (0..n).map(|i| (0.299 * c[i] + 0.587 * m[i] + 0.114 * y[i]) * k[i]).collect()
-        }
-        _ => plane(0)?,
-    };
-    // The colour stored under transparent pixels isn't seen, so it must not reach the texture.
-    if let Some(alpha) = p.alpha.as_deref().and_then(samples) {
-        for (g, a) in gray.iter_mut().zip(alpha) {
-            *g = 1.0 - a + *g * a;
-        }
-    }
-    let (w, h, gray) = fit(w, h, gray, MAX_PATTERN_EDGE);
-    Some(GrayTile { width: w, height: h, data: gray.iter().map(|x| (x.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).collect() })
+    let bytes = |(nw, nh): (u32, u32)| nw as usize * nh as usize * size_of::<u16>();
+    let size = [MAX_PATTERN_EDGE, REDUCED_PATTERN_EDGE].into_iter().map(|max| fitted_size(w, h, max)).find(|&size| bytes(size) <= *left)?;
+    *left -= bytes(size);
+    let data = box_reduced((w, h), size, |i| Some(gray(i))).map(|x| (x.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).collect();
+    Some(GrayTile { width: size.0, height: size.1, data })
 }
 
 #[cfg(test)]
