@@ -260,22 +260,29 @@ pub(crate) fn sync_transform_panel_focus(app: &mut PhotocraftApp, ctx: &egui::Co
         app.properties_transform_holds_enter = false;
         return;
     }
-    let Some((viewport, rect)) = app.properties_transform_rect else {
+    let Some((viewport, rect, layer)) = app.properties_transform_rect else {
         app.properties_transform_holds_enter = false;
         return;
     };
     let here = ctx.viewport_id() == viewport;
-    let hit = rect.expand(1.0);
+    // On the fields themselves, not on a window or popup drawn over them.
+    let on_fields = |at: egui::Pos2| here && rect.expand(1.0).contains(at) && ctx.layer_id_at(at).is_none_or(|top| top == layer);
     if !app.dialog_open()
         && !ctx.any_popup_open()
         && let Some(press) = craft::ui::runtime::pointer::press_state(ctx).press.filter(|p| p.button == craft::behavior::PointerButton::Primary)
     {
-        let inside = here && hit.contains(press.origin);
+        let inside = on_fields(press.origin);
         app.properties_transform_holds_enter = inside;
         if inside && let Some(id) = ctx.memory(|m| m.focused()) {
             ctx.memory_mut(|m| m.surrender_focus(id));
         }
         return;
+    }
+    // Another button elsewhere, or another window that takes the keyboard (its canvas has no focused widget to tell by).
+    let (pressed, at, took_keyboard) =
+        ctx.input(|i| (i.pointer.any_pressed(), i.pointer.interact_pos(), i.raw.events.iter().any(|event| matches!(event, egui::Event::WindowFocused(true)))));
+    if (pressed && !at.is_some_and(on_fields)) || (took_keyboard && !here) {
+        app.properties_transform_holds_enter = false;
     }
     // Each viewport remembers its own focused widget: only the one of the window with the keyboard counts.
     if app.properties_transform_holds_enter
@@ -331,7 +338,7 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
         None => Some(egui::Rect::NOTHING),
     };
     if boxed && !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
-        app.properties_transform_rect = rect.map(|rect| (ui.ctx().viewport_id(), rect));
+        app.properties_transform_rect = rect.map(|rect| (ui.ctx().viewport_id(), rect, ui.layer_id()));
         if rect.is_none() {
             app.properties_transform_holds_enter = false;
         }

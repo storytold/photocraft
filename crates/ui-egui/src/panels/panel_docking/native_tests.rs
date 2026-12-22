@@ -370,7 +370,7 @@ fn enter_stays_in_a_floated_properties_transform_field_only_for_a_click_in_its_w
     let viewport = desktop.float_and_focus("properties");
     desktop.steps(4);
     assert!(desktop.h.state().ui.transform.is_some(), "Free Transform is open");
-    let (rect_viewport, rect) = desktop.h.state().properties_transform_rect.expect("the floated panel shows the fields");
+    let (rect_viewport, rect, _) = desktop.h.state().properties_transform_rect.expect("the floated panel shows the fields");
     assert_eq!(rect_viewport, viewport, "the rect is the floated window's");
     let holds = |desktop: &Desktop| desktop.h.state().properties_transform_holds_enter;
 
@@ -411,6 +411,17 @@ fn enter_stays_in_a_floated_properties_transform_field_only_for_a_click_in_its_w
     desktop.h.ctx.memory_mut(|m| m.request_focus(control));
     desktop.steps(1);
     assert!(!holds(&desktop), "focus in the main window ends the hold");
+
+    // The main window takes the keyboard with no press and no focused control, as after Alt+Tab: Enter is the box's.
+    desktop.h.ctx.memory_mut(|m| m.surrender_focus(control));
+    desktop.host.borrow_mut().focus = Some(viewport);
+    desktop.send(viewport, vec![Event::PointerMoved(over), button(true)]);
+    desktop.send(viewport, vec![button(false)]);
+    assert!(holds(&desktop), "a click in the fields holds Enter again");
+    desktop.host.borrow_mut().focus = None;
+    desktop.h.event(Event::WindowFocused(true));
+    desktop.steps(1);
+    assert!(!holds(&desktop), "the main window taking the keyboard ends the hold");
 
     // A click anywhere in the main window gives Enter back to the box.
     desktop.host.borrow_mut().focus = Some(viewport);

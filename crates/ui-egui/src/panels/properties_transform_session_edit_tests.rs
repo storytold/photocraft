@@ -447,7 +447,7 @@ fn the_transform_fields_rect_follows_the_panel_when_it_moves() {
     h.run_steps(6);
     let after = width(&h);
     assert!((after.y - before.y).abs() > 1.0, "the minimized Color panel moves the Properties fields");
-    let (_, rect) = h.state().properties_transform_rect.expect("the fields still show");
+    let (_, rect, _) = h.state().properties_transform_rect.expect("the fields still show");
     assert!(rect.expand(1.0).contains(egui::pos2(after.x, after.y)), "the rect holds the fields where they are now");
     assert!(!rect.expand(1.0).contains(egui::pos2(before.x, before.y)), "and not where they were");
     click(&mut h, before);
@@ -502,4 +502,54 @@ fn a_click_where_scrolled_out_transform_fields_would_be_holds_nothing() {
     // The hidden part stands above the shown one, over the panel's header.
     click(&mut h, egui::pos2(shown.center().x, shown.min.y - 4.0));
     assert!(!h.state().properties_transform_holds_enter, "a click above the shown part holds nothing");
+}
+
+/// A right click away from the fields ends the hold as a click does; one on them keeps it (#18645).
+#[test]
+fn a_right_click_elsewhere_gives_enter_back_to_the_box() {
+    let mut h = harness(Kind::Pixels);
+    open(&mut h);
+    let at = field_at(&h, "Width", true);
+    click(&mut h, at);
+    let right_press = |h: &mut H, at: Pos2| {
+        h.hover_at(at);
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(1);
+        }
+        h.state().properties_transform_holds_enter
+    };
+    assert!(right_press(&mut h, at), "on the fields Enter stays held");
+    let header = egui::pos2(at.x, h.state().properties_transform_rect.expect("the fields show").1.min.y - 12.0);
+    assert!(!right_press(&mut h, header), "a right click on the section's header ends the hold");
+}
+
+/// A box opened in the frame that ended the one before it starts without that one's hold on Enter (#18645).
+#[test]
+fn a_box_opened_in_the_frame_the_last_one_ended_takes_enter() {
+    let mut h = harness(Kind::Pixels);
+    open(&mut h);
+    let at = field_at(&h, "Width", true);
+    click(&mut h, at);
+    assert!(h.state().properties_transform_holds_enter, "a click in the fields holds Enter");
+    crate::transform_tool::cancel(h.state_mut());
+    open(&mut h);
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    assert!(!is_open(&h), "Enter applies the new box");
+}
+
+/// A screen reader's click on the bar's commit button applies the box while a Properties click holds Enter: the hold is
+/// on the key, not on the button (#18645).
+#[test]
+fn an_accessible_click_on_the_commit_button_applies_the_box_while_enter_is_held() {
+    let mut h = harness(Kind::Pixels);
+    open(&mut h);
+    let at = field_at(&h, "Width", true);
+    click(&mut h, at);
+    assert!(h.state().properties_transform_holds_enter, "a click in the fields holds Enter");
+    h.get_by_role_and_label(Role::Button, "Commit transform").click_accesskit();
+    settle(&mut h);
+    assert!(!is_open(&h), "the commit button applies the box");
 }

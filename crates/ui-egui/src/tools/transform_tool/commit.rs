@@ -33,6 +33,8 @@ pub fn commit(app: &mut PhotocraftApp) {
         return;
     }
     let Some(mut t) = app.ui.transform.take() else { return };
+    // A box opened later in this frame starts without a Properties click's hold on Enter (#18645).
+    app.properties_transform_holds_enter = false;
     let mut preview = app.transform_preview.take();
     // Read before the session's commit. A smart object's box opens away from its frame's
     // corners, so compare against the opened placement and preserve the identity step (#17911).
@@ -626,6 +628,7 @@ pub fn cancel(app: &mut PhotocraftApp) {
         crate::jobs_ui::cancel(app, job);
         return;
     }
+    app.properties_transform_holds_enter = false;
     let transform = app.ui.transform.take().map(|mut t| {
         let _ = t.session.discard();
         t

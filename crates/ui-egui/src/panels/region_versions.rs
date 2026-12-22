@@ -51,12 +51,12 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
             body.app.properties_transform_rect = None;
         }
         super::panel_docking::body(body.app, ui, body.id);
-        if tracked { body.app.properties_transform_rect.map(|(_, rect)| rect) } else { None }
+        if tracked { body.app.properties_transform_rect.map(|(_, rect, _)| rect) } else { None }
     })
     .show(ui);
     if id == "properties" && real_pass(ui) {
-        let viewport = ui.ctx().viewport_id();
-        app.properties_transform_rect = fields.flatten().map(|rect| (viewport, rect));
+        let (viewport, layer) = (ui.ctx().viewport_id(), ui.layer_id());
+        app.properties_transform_rect = fields.flatten().map(|rect| (viewport, rect, layer));
     }
 }
 
