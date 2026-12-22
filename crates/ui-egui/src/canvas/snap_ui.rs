@@ -570,9 +570,6 @@ mod snap_slices_target_tests;
 #[path = "snap_start_position_tests.rs"]
 mod snap_start_position_tests;
 #[cfg(test)]
-#[path = "snap_layer_slice_target_tests.rs"]
-mod snap_layer_slice_target_tests;
-#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -582,3 +579,7 @@ mod snap_type_baseline_tests;
 #[cfg(test)]
 #[path = "../single_line_marquee_snap_tests.rs"]
 mod single_line_marquee_snap_tests;
+
+#[cfg(test)]
+#[path = "snap_layer_slice_target_tests.rs"]
+mod snap_layer_slice_target_tests;
