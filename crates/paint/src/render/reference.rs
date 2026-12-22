@@ -38,7 +38,7 @@ impl BrushContext {
         let (hardness, mips) = if dual { (b.dual_brush.hardness, self.dual_tip.as_deref()) } else { (b.hardness, self.tip.as_deref()) };
         let aliased = b.aliased && !dual;
         let wet = b.wet_edges && !dual && depth.is_none();
-        let wet_hardness = if wet { self.wet_hardness() } else { None };
+        let wet_measured = wet && self.wet_hardness().is_some();
         let noise = b.noise && !dual;
         let tex_tip = !dual && b.texture.enabled && b.texture.each_tip && self.texture.is_some();
         let (cx, cy) = if aliased { grid_center(d.center.x, d.center.y, 2.0 * d.radius) } else { (d.center.x as f32, d.center.y as f32) };
@@ -143,7 +143,7 @@ impl BrushContext {
                     val = mask_combine(b.texture.mode, val, self.texture_at(x, y), d.depth);
                 }
                 if wet {
-                    val = wet_coverage(val, rn, wet_hardness);
+                    val = wet_coverage(val, rn, wet_measured);
                 }
                 if let Some(slot) = depth.as_deref_mut().and_then(|dp| dp.get_mut(yy * w + xx)) {
                     *slot = (1.0 - rn).clamp(0.0, 1.0);

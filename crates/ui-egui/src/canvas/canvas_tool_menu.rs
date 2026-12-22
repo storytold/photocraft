@@ -753,10 +753,9 @@ macro_rules! selection_menu {
     };
 }
 
-/// The selection menu the selection tools without a measured table of their own (Magic Wand,
-/// Quick Selection, Content-Aware Move outside its selection) show with an active selection. Its
-/// Generative Fill row has no PhotoCraft command and is left out. Rows stay visible and follow
-/// their menu-bar twins.
+/// The selection menu of the tools `selection_rows` has no measured table for: the Content-Aware
+/// Move tool outside its selection. Rows stay visible and follow their menu-bar twins; AI Fill… is
+/// greyed until its command exists (#41).
 pub const SELECTION_MENU: &[Row] = selection_menu![
     Some(("Distort", "edit.transform.distort")),
     Some(("Perspective", "edit.transform.perspective")),
@@ -765,6 +764,7 @@ pub const SELECTION_MENU: &[Row] = selection_menu![
     Some(("Fill…", "edit.fill")),
     Some(("Stroke…", "edit.stroke")),
     Some(("Content-Aware Fill…", "edit.contentAwareFill")),
+    Some(("AI Fill…", "edit.generativeFill")),
 ];
 
 /// The Perspective Crop session's menu (#11805): Crop, then Cancel, no separator.
@@ -900,12 +900,13 @@ fn patch_mode(command: &str) -> Option<&'static str> {
 /// the Object Selection tool (#12866), the Quick Selection tool (#12935), the Horizontal Type
 /// tool away from text (#12042) and the marquee and lasso tools (#19566), which add mode
 /// restrictions in Indexed and Bitmap (#19572): no Distort or Perspective, and Delete and Fill
-/// Selection after the fills.
+/// Selection after the fills. AI Fill… is greyed until its command exists (#41).
 pub const MEASURED_SELECTION_MENU: &[Row] = selection_menu![
     None,
     Some(("Fill…", "edit.fill")),
     Some(("Stroke…", "edit.stroke")),
     Some(("Content-Aware Fill…", "edit.contentAwareFill")),
+    Some(("AI Fill…", "edit.generativeFill")),
     Some(("Delete and Fill Selection", "edit.deleteAndFillSelection")),
 ];
 
@@ -1048,11 +1049,16 @@ fn shape_layer_row(command: &str) -> bool {
     )
 }
 
-/// Shape tools whose right-click opens [`SHAPE_MENU`]: the Line (#13249), the Rectangle (#13341),
-/// the Triangle (#13367), the Polygon (#13323) and the Star (#16874). The other shape tools join
-/// here once measured.
+/// Is the active document's active layer a pixel layer?
+fn active_is_pixel_layer(app: &PhotocraftApp) -> bool {
+    app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)))
+}
+
+/// Shape tools whose right-click opens [`SHAPE_MENU`]: the Line (#13249), the Ellipse (#13232),
+/// the Rectangle (#13341), the Triangle (#13367), the Polygon (#13323) and the Star (#16874). The
+/// other shape tools join here once measured.
 pub fn shape_tool_menu(tool: Tool) -> bool {
-    matches!(tool, Tool::Line | Tool::Rectangle | Tool::Triangle | Tool::Polygon | Tool::Star)
+    matches!(tool, Tool::Line | Tool::EllipseShape | Tool::Rectangle | Tool::Triangle | Tool::Polygon | Tool::Star)
 }
 
 /// Shape tools whose menu was measured in Path mode too, over a Work Path with a pixel layer
@@ -1072,14 +1078,16 @@ fn polygon_path_menu(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
 /// measured: in Shape mode over a pixel or shape layer, and for [`shape_menu_in_path_mode`]'s tools
 /// in Path mode over a pixel layer with the Work Path shown. Pixels mode, Path mode elsewhere and
 /// other layer kinds keep opening nothing; so does the Rectangle's right-click on a shape or on a
-/// corner radius widget, which #13341 left unmeasured.
+/// corner radius widget, which #13341 left unmeasured, and the Ellipse's on a pixel layer with a
+/// path active or being drawn, which #13232 left unmeasured.
 fn shape_menu_measured(app: &PhotocraftApp, tool: Tool, doc: [f64; 2]) -> bool {
     use craft::draw::ui::VectorMode;
     let Some(st) = app.session.active() else { return false };
     let Some(layer) = st.active_layer.and_then(|id| st.doc.layer(id)) else { return false };
     let pixel = matches!(layer.content, LayerContent::Raster(_));
+    let ellipse_path = tool == Tool::EllipseShape && (crate::vector_ui::active_path_name(app).is_some() || pen_pending(app));
     let opens = match app.ui.tool_options.shape_mode {
-        VectorMode::Shape => pixel || matches!(layer.content, LayerContent::Shape(_)),
+        VectorMode::Shape => (pixel && !ellipse_path) || matches!(layer.content, LayerContent::Shape(_)),
         VectorMode::Path => shape_menu_in_path_mode(tool) && pixel && crate::vector_ui::active_path_name(app).as_deref() == Some("work"),
         _ => false,
     };
@@ -1509,6 +1517,21 @@ pub fn selection_rows(tool: Tool, has_selection: bool) -> &'static [Row] {
     }
 }
 
+/// Does the marquee and lasso selection menu grey `command` in a document of `mode` (#19572)?
+fn selection_menu_mode_blocks(mode: ColorMode, command: &str) -> bool {
+    match command {
+        "select.selectAndMask"
+        | "layer.new.layerViaCopy"
+        | "layer.new.layerViaCut"
+        | "layer.new.layer"
+        | "edit.contentAwareFill"
+        | "edit.generativeFill"
+        | "filter.lastFilter" => matches!(mode, ColorMode::Indexed | ColorMode::Bitmap),
+        "edit.freeTransform" => mode == ColorMode::Bitmap,
+        _ => false,
+    }
+}
+
 /// The rows of an open menu. The crop, layer and brush-mode menus build theirs per menu: empty here.
 pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
     match &menu.kind {
@@ -1905,22 +1928,7 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         )
         && app.session.active().is_some_and(|st| st.doc.selection.is_some());
     // #19572: these selection-menu rows stay visible in Indexed and Bitmap documents.
-    if selection_menu
-        && app.session.active().is_some_and(|st| match st.doc.mode {
-            ColorMode::Indexed | ColorMode::Bitmap => {
-                matches!(
-                    command,
-                    "select.selectAndMask"
-                        | "layer.new.layerViaCopy"
-                        | "layer.new.layerViaCut"
-                        | "layer.new.layer"
-                        | "edit.contentAwareFill"
-                        | "filter.lastFilter"
-                ) || (st.doc.mode == ColorMode::Bitmap && command == "edit.freeTransform")
-            }
-            _ => false,
-        })
-    {
+    if selection_menu && app.session.active().is_some_and(|st| selection_menu_mode_blocks(st.doc.mode, command)) {
         return false;
     }
     // #19571: the selection menu greys rows by the active layer's state; Last Filter follows the
@@ -1983,6 +1991,12 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         // Measured enabled over a pixel layer too, where the menu bar greys it (#13249).
         if command == "view.newGuidesFromShape" {
             return app.session.active().is_some();
+        }
+        // Copy Fill and Paste Fill are measured enabled over a pixel layer as well (#13705, #13706),
+        // copied fill or not; Copy Complete Stroke and Paste Complete Stroke grey there. While a Pen
+        // path is being drawn, which wasn't measured, they stay greyed like the other style rows.
+        if matches!(command, "path.style.copyFill" | "path.style.pasteFill") && active_is_pixel_layer(app) {
+            return !pen_pending(app);
         }
         if shape_layer_row(command) {
             return crate::menus::is_enabled(app, command);
@@ -2527,6 +2541,13 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
         app.run(command, json!({}))?;
         return Ok(());
     }
+    // The shape menu's fill rows act on the active layer, not on a path. Over a pixel layer, where
+    // they stay live (#13705), there is no path to name: they run as they are, and the command
+    // reports the layer it can't use, as New Guides From Shape does there.
+    if shape_tool_menu(menu.tool) && matches!(command, "path.style.copyFill" | "path.style.pasteFill") {
+        app.run(command, json!({}))?;
+        return Ok(());
+    }
     let pending = pen_pending(app);
     let pending_layer = pending && (app.ui.tool_options.vector_mode == craft::draw::ui::VectorMode::Shape || app.ui.vector_mask_target);
     if pending && !crate::vector_ui::pen_commit(app, false) {
@@ -2937,6 +2958,12 @@ mod wand_menu_tests;
 
 #[cfg(test)]
 mod line_menu_tests;
+
+#[cfg(test)]
+mod ellipse_menu_tests;
+
+#[cfg(test)]
+mod shape_fill_rows_tests;
 
 #[cfg(test)]
 #[path = "star_canvas_menu_tests.rs"]

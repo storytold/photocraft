@@ -936,6 +936,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             app.ui.status_error = false;
         }
         JobOutcome::Done(v) if e.command == "brush.presets.importAbr" => {
+            app.brush_import_landed(&v);
             let n = v.get("count").and_then(Value::as_u64).unwrap_or(0);
             let group = v.get("group").and_then(Value::as_str).unwrap_or_default();
             let imported = crate::i18n::fmt(
