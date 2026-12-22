@@ -18,6 +18,9 @@ use crate::menus::is_live;
 pub const HEADLESS: &[(&str, &str, &str, &str)] = &[
     ("type.convertTextShape", "no", "window", "Type menu convert slot; engine convert ids stay for automation"),
     ("layer.newAdjustmentLayer.clarityDehaze", "no", "engine-gap", "no Clarity and dehaze adjustment kind yet; the row is greyed (#17622)"),
+    ("type.dynamicText.circle", "no", "engine-gap", "the text engine lays out Block only; the row is greyed (#6653)"),
+    ("type.dynamicText.arch", "no", "engine-gap", "the text engine lays out Block only; the row is greyed (#6653)"),
+    ("type.dynamicText.bow", "no", "engine-gap", "the text engine lays out Block only; the row is greyed (#6653)"),
 ];
 
 /// Why a non-engine id needs a desktop window, when the desktop serves it as a panel, a workspace

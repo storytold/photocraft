@@ -189,6 +189,7 @@ mod transform_preset_refusal_tests;
 pub mod type_cmds;
 #[cfg(test)]
 mod type_create_special_modes_refused_tests;
+pub mod type_dynamic_cmds;
 pub mod type_edit_steps;
 pub mod type_extra_cmds;
 #[cfg(test)]

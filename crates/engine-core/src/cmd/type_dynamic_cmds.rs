@@ -1,0 +1,166 @@
+//! Dynamic Text on a type layer: the Block layout, which sizes every line to span the text box
+//! (`photocraft_text` lays it out), its word and line spacing, and switching it off. The layer
+//! keeps its text and its own type sizes throughout.
+
+use photocraft_doc::text::{DynamicLayout, DynamicText, Orientation, TextShape};
+use photocraft_doc::{LayerContent, TextLayer};
+use serde_json::{Value, json};
+
+use crate::commands::{CommandSpec, layer_param};
+use crate::type_extra_cmds::{active_text, point_to_box, with_text};
+use crate::{EngineError, Result, Session};
+
+/// One type layer is selected and it can be edited.
+fn one_text(s: &Session) -> std::result::Result<&TextLayer, String> {
+    let t = active_text(s)?;
+    let d = s.active().ok_or("no document open")?;
+    let several = d.selected_layers().iter().filter(|id| d.doc.layer(**id).is_some_and(|l| matches!(l.content, LayerContent::Text(_)))).count() > 1;
+    if several {
+        return Err("select one type layer".into());
+    }
+    if d.active_layer.is_some_and(|id| d.doc.effective_locks(id).all) {
+        return Err("the layer is locked".into());
+    }
+    Ok(t)
+}
+
+fn can_be_block(s: &Session) -> std::result::Result<(), String> {
+    match one_text(s)?.shape {
+        TextShape::Path { .. } => Err("release the type layer from its path first".into()),
+        _ => Ok(()),
+    }
+}
+
+fn is_dynamic(s: &Session) -> std::result::Result<(), String> {
+    one_text(s)?.dynamic.map(|_| ()).ok_or_else(|| "the type layer is not Dynamic Text".into())
+}
+
+fn is_block(s: &Session) -> std::result::Result<(), String> {
+    block_of(one_text(s)?).map(|_| ()).ok_or_else(|| "the type layer is not Dynamic Text in the Block layout".into())
+}
+
+fn block_of(t: &TextLayer) -> Option<DynamicText> {
+    t.dynamic.filter(|d| d.layout == DynamicLayout::Block)
+}
+
+/// Makes `t` ordinary type again. Its saved type record has to say so as well: a layer without a
+/// layout takes the one its record holds (`restore_dynamic_text`).
+pub(crate) fn turn_off(t: &mut TextLayer, dpi: f32) {
+    t.dynamic = None;
+    if t.psd_raw.is_some() {
+        t.psd_raw = photocraft_text::psd::build_tysh(t, dpi, None).map(std::sync::Arc::new);
+    }
+}
+
+fn state(t: &TextLayer) -> Value {
+    match t.dynamic {
+        // Percent, as the command takes them, without the binary noise of the stored fraction.
+        Some(d) if d.layout == DynamicLayout::Block => {
+            let percent = |v: f32| (f64::from(v) * 1e4).round() / 1e2;
+            json!({"dynamicText": "block", "wordSpacing": percent(d.word_spacing), "lineSpacing": percent(d.line_spacing)})
+        }
+        Some(d) => json!({"dynamicText": format!("{:?}", d.layout).to_lowercase()}),
+        None => json!({"dynamicText": "off"}),
+    }
+}
+
+/// The type layer a command names.
+fn text_param<'a>(s: &'a Session, p: &Value) -> Result<&'a TextLayer> {
+    let id = layer_param(s, p)?;
+    match s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
+        Some(LayerContent::Text(t)) => Ok(t),
+        Some(_) => Err(EngineError::Other("the layer is not a type layer".into())),
+        None => Err(EngineError::NoLayer(id)),
+    }
+}
+
+fn block(s: &mut Session, p: &Value) -> Result<Value> {
+    let t = text_param(s, p)?;
+    if block_of(t).is_some() {
+        // Already laid out so: nothing to undo.
+        return Ok(state(t));
+    }
+    with_text(s, p, "Convert to Dynamic Text Block", |t, dpi| {
+        match t.shape {
+            TextShape::Path { .. } => return Err(EngineError::Other("release the type layer from its path first".into())),
+            TextShape::Point => {
+                point_to_box(t, dpi);
+            }
+            TextShape::Box { .. } | TextShape::Area { .. } => {}
+        }
+        t.dynamic = Some(DynamicText::new(DynamicLayout::Block));
+        Ok(state(t))
+    })
+}
+
+fn off(s: &mut Session, p: &Value) -> Result<Value> {
+    let t = text_param(s, p)?;
+    if t.dynamic.is_none() {
+        return Ok(state(t));
+    }
+    with_text(s, p, "Turn Off Dynamic Text", |t, dpi| {
+        turn_off(t, dpi);
+        Ok(state(t))
+    })
+}
+
+/// `key` as a percentage in `range`, as the fraction the layer stores; `None` when it is absent.
+fn percent(p: &Value, key: &str, range: [f32; 2]) -> Result<Option<f32>> {
+    let Some(v) = p.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
+    let [min, max] = range.map(|v| f64::from(v) * 100.0);
+    match v.as_f64() {
+        Some(n) if (min..=max).contains(&n) => Ok(Some((n / 100.0) as f32)),
+        _ => Err(EngineError::BadParams { cmd: "type.dynamicText.set".into(), msg: format!("{key} must be a number from {min} to {max} (percent)") }),
+    }
+}
+
+/// Changes the spacing of a Block layer. The lines keep their words and span the box; the box
+/// becomes as tall (vertical type: as wide) as they need.
+fn set(s: &mut Session, p: &Value) -> Result<Value> {
+    let word = percent(p, "wordSpacing", [DynamicText::WORD_SPACING_MIN, DynamicText::WORD_SPACING_MAX])?;
+    let line = percent(p, "lineSpacing", [DynamicText::LINE_SPACING_MIN, DynamicText::LINE_SPACING_MAX])?;
+    let label = match (word, line) {
+        (Some(_), None) => "Set Dynamic Text Word Spacing",
+        (None, Some(_)) => "Set Dynamic Text Line Spacing",
+        (Some(_), Some(_)) => "Set Dynamic Text Spacing",
+        (None, None) => return Err(EngineError::BadParams { cmd: "type.dynamicText.set".into(), msg: "give wordSpacing or lineSpacing".into() }),
+    };
+    let t = text_param(s, p)?;
+    let Some(now) = block_of(t) else { return Err(EngineError::Other("the type layer is not Dynamic Text in the Block layout".into())) };
+    let next = DynamicText { word_spacing: word.unwrap_or(now.word_spacing), line_spacing: line.unwrap_or(now.line_spacing), ..now };
+    if next == now {
+        return Ok(state(t));
+    }
+    with_text(s, p, label, |t, dpi| {
+        let extent = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).block_extent(t, next, dpi);
+        if let (Some(extent), TextShape::Box { x, width, height, .. }) = (extent.filter(|e| e.is_finite()), &mut t.shape) {
+            let extent = extent.max(1.0);
+            if t.orientation == Orientation::Vertical {
+                // The first column stays at the box's right edge.
+                *x += *width - extent;
+                *width = extent;
+            } else {
+                *height = extent;
+            }
+        }
+        t.dynamic = Some(next);
+        Ok(state(t))
+    })
+}
+
+pub fn specs() -> Vec<CommandSpec> {
+    const LP: &str = r##"{"layer":id?}"##;
+    let spec = |id, label, menu, params, enabled, run| CommandSpec { id, label, menu, shortcut: None, params, enabled, run, journal: true };
+    vec![
+        spec("type.dynamicText.block", "Block", &["Type", "Convert to Dynamic Text"], LP, can_be_block, block),
+        spec("type.dynamicText.off", "Turn Off Dynamic Text", &[], LP, is_dynamic, off),
+        spec(
+            "type.dynamicText.set",
+            "Dynamic Text Spacing",
+            &[],
+            r##"{"layer":id?,"wordSpacing":0..300? (percent; 100 is the font's own word space),"lineSpacing":0..200? (percent of the line above; 25 on a new conversion)} (Block layout only; the text box becomes as tall as the block needs)"##,
+            is_block,
+            set,
+        ),
+    ]
+}

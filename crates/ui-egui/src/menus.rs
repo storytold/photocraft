@@ -197,6 +197,9 @@ mod open_recent_position_tests;
 mod open_recent_numbering_tests;
 
 #[cfg(test)]
+mod dynamic_text_menu_tests;
+
+#[cfg(test)]
 mod layer_style_check_marks_tests;
 
 #[cfg(test)]

@@ -585,12 +585,12 @@ impl Ctx<'_> {
         }
     }
 
-    /// Tells that a layer's Dynamic Text layout is kept and saved but not drawn: `drawn` says
-    /// whether the layer shows the file's pixels (else it is drawn as ordinary type).
+    /// Tells that a layer's Dynamic Text layout is kept and saved but not drawn (Block is): `drawn`
+    /// says whether the layer shows the file's pixels (else it is drawn as ordinary type).
     fn warn_dynamic_layout(&mut self, name: &str, layout: photocraft_doc::text::DynamicLayout, drawn: bool) {
         use photocraft_doc::text::DynamicLayout;
         let layout = match layout {
-            DynamicLayout::Block => "block",
+            DynamicLayout::Block => return,
             DynamicLayout::Circle => "circle",
             DynamicLayout::Arch => "arch",
             DynamicLayout::Bow => "bow",

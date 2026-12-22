@@ -13,6 +13,8 @@
 //! font's vertical alternates (`vert`) for punctuation, brackets and the long-vowel mark. Roman
 //! letters stand upright one per em unless the run sets `rotate_roman`. Lines, clusters, carets
 //! and hit tests stay in line space; [`TextLayout::to_text`] / [`TextLayout::to_line`] convert.
+//!
+//! **Dynamic Text** in its Block layout sizes every line to span its box (`block`).
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -25,6 +27,7 @@ use skrifa::raw::types::Tag;
 use crate::fonts::FontDb;
 
 mod area;
+mod block;
 mod lines;
 mod navigate;
 mod paragraphs;
@@ -151,7 +154,8 @@ pub struct TextLayout {
     pub decorations: Vec<DecorationRect>,
     pub lines: Vec<LineInfo>,
     pub clusters: Vec<ClusterInfo>,
-    /// Resolved character styles (one per run of the layer).
+    /// Resolved character styles (one per run of the layer; Dynamic Text Block has one per run of
+    /// each line, at the size the line is drawn at).
     pub styles: Vec<CharStyle>,
     /// Byte offset in the layer text where each run of [`Self::styles`] starts.
     pub run_starts: Vec<usize>,
@@ -353,6 +357,9 @@ impl Layouter {
 
     /// Lays out text runs into positioned glyphs, shaped lines, and decoration rectangles at target DPI.
     pub fn layout(&mut self, fonts: &mut FontDb, t: &TextLayer, dpi: f32) -> TextLayout {
+        if let Some(block) = self.layout_block(fonts, t, dpi) {
+            return block;
+        }
         let k = if dpi.is_finite() && dpi > 0.0 { dpi / 72.0 } else { 1.0 };
         let runs = t.char_runs();
         let paras = t.paragraph_runs();

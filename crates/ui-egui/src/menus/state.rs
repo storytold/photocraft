@@ -426,6 +426,18 @@ pub(super) fn last_transform_mode(app: &PhotocraftApp) -> Option<String> {
     app.ctx().data_mut(|data| data.get_temp_mut_or_default::<TransformModeMemory>(transform_modes_id()).get(&document).cloned())
 }
 
+/// The layout a Type › Convert to Dynamic Text row names.
+fn dynamic_layout(name: &str) -> Option<photocraft_doc::text::DynamicLayout> {
+    use photocraft_doc::text::DynamicLayout as L;
+    Some(match name {
+        "block" => L::Block,
+        "circle" => L::Circle,
+        "arch" => L::Arch,
+        "bow" => L::Bow,
+        _ => return None,
+    })
+}
+
 /// Is a UI-level toggle currently on (for checkmarks)?
 pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     use photocraft_doc::{ColorMode, LayerContent, SampleType, StackMode};
@@ -464,6 +476,11 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         let last = last_transform_mode(app);
         let free_controls = last.is_none() && crate::canvas::transform_controls_frame(app).is_some();
         return Some(last.is_some_and(|command| command == id) || (free_controls && id == "edit.freeTransform"));
+    }
+    // Type › Convert to Dynamic Text checks the layout the active type layer has.
+    if let Some(layout) = id.strip_prefix("type.dynamicText.").and_then(dynamic_layout) {
+        let active = app.session.active().and_then(|st| st.doc.layer(st.active_layer?));
+        return Some(active.is_some_and(|l| matches!(&l.content, LayerContent::Text(t) if t.dynamic.is_some_and(|d| d.layout == layout))));
     }
     // Edit › Transform › Warp is checked while its Warp session is open (#18200).
     if id == "edit.transform.warp" {
