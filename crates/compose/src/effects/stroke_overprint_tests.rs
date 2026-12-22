@@ -314,3 +314,41 @@ fn rgb_layer_in_a_cmyk_document_keeps_today_s_pixels() {
         assert_eq!(off.px, on.px, "an RGB layer in a CMYK document, {blend:?}: Overprint changed a pixel the issue did not measure");
     }
 }
+
+/// The band an Overprint-off stroke leaves is opaque for what paints over it: an inner bevel's
+/// Screen highlight and Multiply shadow blend with the band's colour, exactly as over a Normal
+/// stroke of that colour, not with an empty pixel.
+#[test]
+fn an_inner_bevel_blends_with_the_band_of_a_multiply_stroke() {
+    let bevel = || {
+        Effect::BevelEmboss(photocraft_doc::Bevel {
+            enabled: true,
+            style: photocraft_doc::BevelStyle::InnerBevel,
+            technique: photocraft_doc::BevelTechnique::ChiselHard,
+            depth: 1.0,
+            up: true,
+            size: 8.0,
+            soften: 0.0,
+            angle: 90.0,
+            altitude: 30.0,
+            use_global_light: false,
+            gloss_contour: photocraft_doc::Contour::Linear,
+            gloss_anti_alias: false,
+            highlight: FxCommon::new(BlendMode::Screen, 0.75),
+            highlight_color: Color::rgb(1.0, 1.0, 0.0),
+            shadow: FxCommon::new(BlendMode::Multiply, 0.75),
+            shadow_color: Color::rgb(1.0, 0.0, 0.0),
+            contour: None,
+            texture: None,
+        })
+    };
+    let with = |blend: BlendMode, paint: Color| flatten(&measured(vec![stroke(10.0, StrokePosition::Inside, blend, 1.0, false, FxPaint::Color(paint)), bevel()]));
+    let multiply = with(BlendMode::Multiply, Color::rgb(0.0, 0.0, 1.0));
+    // Blue multiplied with the grey under the layer.
+    let normal = with(BlendMode::Normal, Color::rgb(0.0, 0.0, GREY));
+    for y in [76, 78, 221, 223] {
+        assert_px(&multiply, 200, y, levels(&normal, 200, y));
+    }
+    // The highlight adds to the band's blue: Screen keeps it, a plain yellow would lower it.
+    assert!(levels(&multiply, 200, 78)[0] > 20.0 && levels(&multiply, 200, 78)[2] >= 127.0, "{:?}", levels(&multiply, 200, 78));
+}

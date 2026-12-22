@@ -365,12 +365,14 @@ pub(super) fn blends_inside(layer: &Layer) -> bool {
 /// inside it: the issue measured one stroke, and an upper stroke blending over a lower one's
 /// knocked-out band is a rule it did not measure (`stacked_inside_strokes_keep_today_s_pixels`). So
 /// is a stroke at 0 % opacity, which today paints nothing
-/// (`zero_opacity_inside_stroke_keeps_the_layer_s_own_pixels`). The GPU planner calls this too, so
-/// the two agree on which rule applies.
+/// (`zero_opacity_inside_stroke_keeps_the_layer_s_own_pixels`). A Normal stroke without Overprint
+/// replaces the layer under its band already (#6735), so the default stroke stays on the path the
+/// GPU draws too. The GPU planner calls this as well, so the two agree on which rule applies.
 pub fn stroke_overprint_shown(layer: &Layer, st: &photocraft_doc::StrokeFx, doc_mode: photocraft_color::ColorMode) -> bool {
     let inside_strokes = layer.effects.items.iter().filter(|e| e.enabled() && matches!(e, Effect::Stroke(s) if stroke_widths(s).0 > 0.0)).count();
     doc_mode == photocraft_color::ColorMode::Rgb
         && layer.blend == BlendMode::Normal
+        && (st.overprint || st.common.blend != BlendMode::Normal)
         && matches!(st.paint, FxPaint::Color(_))
         && st.common.opacity > 0.0
         && inside_strokes == 1
@@ -937,22 +939,14 @@ impl<'a> EffectPass<'a> {
                     // over orange, 0.0.0 in Multiply).
                     paint_fx(lay, &shown, &st.paint, frame, self.anchor, self.big, blend, stroke_opacity, self.patterns);
                 } else {
-                    // Overprint off: the stroke blended with what lies under the layer (64.64.192 and
-                    // 0.0.128), and the layer's own pixels knocked out under the band.
+                    // Overprint off: the stroke blended with what lies under the layer (0.0.128 in
+                    // Multiply) replaces the layer's own pixels. `lay` carries the result: a knocked-out
+                    // band would leave an inner bevel nothing to blend with, and would
+                    // come back empty from a premerged layer's final merge (#23867).
                     paint_fx(work, &shown, &st.paint, frame, self.anchor, self.big, blend, stroke_opacity, self.patterns);
-                    for (p, cov) in lay.px.iter_mut().zip(&shown.v) {
+                    for ((lp, wp), cov) in lay.px.iter_mut().zip(&work.px).zip(&shown.v) {
                         if *cov > 0.0 {
-                            p[3] *= 1.0 - cov.clamp(0.0, 1.0);
-                        }
-                    }
-                    // A premerged layer mixes `lay` towards `work` by the shape's coverage in the
-                    // final merge (#23867), so the knocked-out band would come back empty there:
-                    // `lay` carries the band's result instead.
-                    if premerge {
-                        for ((lp, wp), cov) in lay.px.iter_mut().zip(&work.px).zip(&shown.v) {
-                            if *cov > 0.0 {
-                                *lp = *wp;
-                            }
+                            *lp = *wp;
                         }
                     }
                 }
