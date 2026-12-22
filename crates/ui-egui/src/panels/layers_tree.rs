@@ -53,9 +53,15 @@ fn footer_adjustments() -> impl Iterator<Item = (&'static str, &'static str, Ico
     })
 }
 
-/// The footer's new-adjustment menu commands the active document refuses, which the menu greys.
-fn footer_refused(app: &PhotocraftApp) -> Vec<&'static str> {
-    footer_adjustments().map(|(id, ..)| id).chain(FOOTER_FILLS).filter(|id| !crate::menus::is_enabled(app, id)).collect()
+/// The footer's new-adjustment menu commands the active document refuses, which the menu greys, each with the
+/// command's reason when it gives one (#26481).
+fn footer_refused(app: &PhotocraftApp) -> Vec<(&'static str, Option<String>)> {
+    footer_adjustments()
+        .map(|(id, ..)| id)
+        .chain(FOOTER_FILLS)
+        .filter(|id| !crate::menus::is_enabled(app, id))
+        .map(|id| (id, app.session.disabled_reason(id)))
+        .collect()
 }
 
 /// The blend mode a panel key names.
@@ -124,7 +130,7 @@ struct LayersFacts<'a> {
     vector_mask_target: bool,
     new_layer_enabled: bool,
     /// The footer menu's commands the active document refuses ([`footer_refused`]).
-    footer_refused: Vec<&'static str>,
+    footer_refused: Vec<(&'static str, Option<String>)>,
     link_enabled: bool,
     #[memo_props(hash = "a plain model id")]
     hovered: Option<LayerId>,
@@ -243,7 +249,7 @@ pub(crate) struct PhotoLayers {
     mask_shown_alone: bool,
     new_layer_enabled: bool,
     /// The footer menu's commands the active document refuses ([`footer_refused`]).
-    footer_refused: Vec<&'static str>,
+    footer_refused: Vec<(&'static str, Option<String>)>,
     link_enabled: bool,
     hovered: Option<LayerId>,
     /// A Type Mask session's working text, which the panel never lists.
@@ -699,12 +705,13 @@ impl LayerTree for PhotoLayers {
             (adjustments, styles)
         });
         // The language cache is shared across documents. Only this document's copy greys the entries whose command it
-        // refuses, as the Layer menu does (#26481, #26555, #26584, #26900).
+        // refuses, as the Layer menu does, and names the command's reason (#26481, #26555, #26584, #26900).
         footer.adjustment_menu = adjustments
             .into_iter()
-            .map(|entry| match entry.value() {
-                Some(id) if self.footer_refused.contains(&id.as_str()) => entry.enabled(false),
-                _ => entry,
+            .map(|entry| match entry.value().and_then(|id| self.footer_refused.iter().find(|(refused, _)| refused == id)) {
+                Some((_, Some(why))) => entry.disabled_reason(tl!(why).to_string()),
+                Some((_, None)) => entry.enabled(false),
+                None => entry,
             })
             .collect();
         // The ten effect entries are check items, ticked when the active layer already has that effect, like the
