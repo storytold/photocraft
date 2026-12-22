@@ -44,7 +44,8 @@ impl GridSelection {
 }
 
 /// Gives the session `warp` as its new warp (one `TransformEdit::Warp`), keeping whether it is on
-/// a type layer and whether it replaces a stored warp. The one place the warp glue writes the session's warp.
+/// a type layer, whether it replaces a stored warp and the box it was entered from. The one place the warp glue writes
+/// the session's warp.
 pub(super) fn set_warp(app: &mut PhotocraftApp, warp: Warp) {
     let now = app.nudge_bundle.now;
     let current = app.ui.transform.as_ref().and_then(|t| t.session.warp());
@@ -52,6 +53,7 @@ pub(super) fn set_warp(app: &mut PhotocraftApp, warp: Warp) {
     let on_type = current.map_or_else(|| warps_type(app), |w| w.on_type);
     let warp = SessionWarp { replaces_stored, ..SessionWarp::new(warp, on_type) };
     if let Some(t) = app.ui.transform.as_mut() {
+        let warp = warp.entered_from(t.changed_quad());
         t.session.apply(TransformEdit::Warp(warp), now);
         if let Some(pv) = app.transform_preview.as_mut() {
             pv.warp_grid.sync(t.session.warp());
