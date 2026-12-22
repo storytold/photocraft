@@ -57,9 +57,35 @@ fn has_text(s: &Session) -> std::result::Result<(), String> {
     active_text(s).map(|_| ())
 }
 
+/// Convert to Shape and the paragraph/point converts leave a type layer under Lock All alone, its own or an
+/// enclosing group's (#27912).
+fn active_text_unlocked(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    let id = d.active_layer.ok_or("no layer selected")?;
+    check_text_unlocked(&d.doc, id).map_err(|e| e.to_string())
+}
+
+fn can_convert_to_shape(s: &Session) -> std::result::Result<(), String> {
+    has_text(s)?;
+    active_text_unlocked(s)
+}
+
+/// Rasterize Type Layer refuses only the layer's own Lock All: inside a locked group it stays available, as in the
+/// reference application (#27912).
+fn check_rasterizable(doc: &Document, id: LayerId) -> Result<()> {
+    if doc.layer(id).is_some_and(|l| l.locks.all) { check_text_unlocked(doc, id) } else { Ok(()) }
+}
+
+fn can_rasterize_type(s: &Session) -> std::result::Result<(), String> {
+    has_text(s)?;
+    let d = s.active().ok_or("no document open")?;
+    let id = d.active_layer.ok_or("no layer selected")?;
+    check_rasterizable(&d.doc, id).map_err(|e| e.to_string())
+}
+
 fn has_point_text(s: &Session) -> std::result::Result<(), String> {
     match active_text(s)?.shape {
-        TextShape::Point => Ok(()),
+        TextShape::Point => active_text_unlocked(s),
         TextShape::Box { .. } => Err("the type layer is already paragraph text".into()),
         TextShape::Path { .. } | TextShape::Area { .. } => Err("release the type layer from its path first".into()),
     }
@@ -67,7 +93,7 @@ fn has_point_text(s: &Session) -> std::result::Result<(), String> {
 
 fn has_box_text(s: &Session) -> std::result::Result<(), String> {
     match active_text(s)?.shape {
-        TextShape::Box { .. } => Ok(()),
+        TextShape::Box { .. } => active_text_unlocked(s),
         TextShape::Point => Err("the type layer is already point text".into()),
         TextShape::Path { .. } => Err("the type layer is path text".into()),
         TextShape::Area { .. } => Err("the type layer is area type; release it from its path first".into()),
@@ -333,7 +359,7 @@ fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn has_point_or_box_text(s: &Session) -> std::result::Result<(), String> {
     match active_text(s)?.shape {
-        TextShape::Point | TextShape::Box { .. } => Ok(()),
+        TextShape::Point | TextShape::Box { .. } => active_text_unlocked(s),
         TextShape::Path { .. } | TextShape::Area { .. } => Err("release the type layer from its path first".into()),
     }
 }
@@ -443,6 +469,7 @@ fn create_work_path(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn convert_to_shape(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
+    check_text_unlocked(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
     let n = s.edit("Convert to Shape", |doc, _| {
         let snapshot = doc.clone();
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
@@ -1797,8 +1824,12 @@ pub fn specs() -> Vec<CommandSpec> {
             NumeralsStyle::TabularOldstyle
         )),
         spec!("type.createWorkPath", "Create Work Path", &["Type"], LP, has_text, create_work_path),
-        spec!("type.convertToShape", "Convert to Shape", &["Type"], LP, has_text, convert_to_shape),
-        spec!("type.rasterizeTypeLayer", "Rasterize Type Layer", &["Type"], LP, has_text, |s, p| s.execute("type.rasterize", p.clone())),
+        spec!("type.convertToShape", "Convert to Shape", &["Type"], LP, can_convert_to_shape, convert_to_shape),
+        spec!("type.rasterizeTypeLayer", "Rasterize Type Layer", &["Type"], LP, can_rasterize_type, |s, p| {
+            let id = layer_param(s, p)?;
+            check_rasterizable(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
+            s.execute("type.rasterize", p.clone())
+        }),
         spec!("type.convertToParagraphText", "Convert to Paragraph Text", &["Type"], LP, has_point_text, to_paragraph),
         spec!("type.convertToPointText", "Convert to Point Text", &["Type"], LP, has_box_text, to_point),
         spec!("type.togglePointParagraph", "Toggle Point/Paragraph Text", &[], LP, has_point_or_box_text, toggle_point_paragraph),
@@ -1876,6 +1907,10 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "type_convert_paragraph_box_tests.rs"]
 mod type_convert_paragraph_box_tests;
+
+#[cfg(test)]
+#[path = "type_convert_locked_layer_tests.rs"]
+mod type_convert_locked_layer_tests;
 
 #[cfg(test)]
 #[path = "type_convert_point_wrap_tests.rs"]
