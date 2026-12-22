@@ -1102,6 +1102,10 @@ fn min_max_ink(src: &Image, out: Rect, ctx: &Ctx, radius: f32, max: bool, preser
     res
 }
 
+/// Most effects a Filter Gallery stack may hold. Every effect runs over the whole working window of
+/// every tile, so the work is effects times pixels; Photoshop's own gallery is used with a handful.
+pub const MAX_GALLERY_EFFECTS: usize = 1024;
+
 /// Output tile size used by [`apply`].
 pub const TILE: i32 = 256;
 
@@ -1507,6 +1511,11 @@ fn apply_tiled_with_impl(
     };
     // Every windowed filter: a Filter Gallery stack sums its effects' reach, and a radius is
     // caller-supplied, so a short parameter set can ask for a huge source window per tile.
+    if let FilterParams::FilterGallery { effects } = params
+        && effects.len() > MAX_GALLERY_EFFECTS
+    {
+        return None;
+    }
     if let Halo::Radius(reach) = halo {
         let (w, h) = (area.width().min(tile as u32) as usize, area.height().min(tile as u32) as usize);
         // A Filter Gallery applies every effect to one working window. Beside the source read (`channels`

@@ -366,3 +366,14 @@ fn homography_is_identity() {
     assert!(!Homography([1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]).is_identity());
     assert!(!Homography([1.0, 0.1, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]).is_identity());
 }
+
+#[test]
+fn a_footprint_past_the_window_budget_is_sampled_not_read_dense() {
+    // 2^20 x 2^20 RGBA samples would be 16 TiB of floats; only the arithmetic runs here.
+    let huge = Rect::new(0, 0, 1 << 20, 1 << 20);
+    assert!(!dense_window(huge, 4, false));
+    assert!(!dense_window(huge, 4, true));
+    let small = Rect::new(0, 0, 512, 512);
+    assert!(dense_window(small, 4, false));
+    assert!(dense_window(small, 4, true));
+}
