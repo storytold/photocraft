@@ -502,3 +502,19 @@ fn a_negative_half_pixel_edge_rounds_up_with_every_bicubic() {
         }
     }
 }
+
+/// An axis that keeps its size keeps its detail while the other one shrinks: a mirrored one-pixel line stays one
+/// pixel wide with every bicubic.
+#[test]
+fn an_axis_that_keeps_its_size_is_not_filtered_beside_one_that_shrinks() {
+    let r = Rect::new(0, 0, 20, 20);
+    let mut src = Surface::new(photocraft_color::PixelFormat::RGBA8);
+    src.fill_rect(r, &[0.0, 0.0, 0.0, 1.0]);
+    src.fill_rect(Rect::new(8, 0, 9, 20), &[1.0, 1.0, 1.0, 1.0]);
+    let mirrored = Homography([-1.0, 0.0, 20.0, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0]);
+    for interp in [Interp::BicubicSmoother, Interp::BicubicSharper, Interp::BicubicAutomatic] {
+        let out = warp_surface(&src, r, &mirrored, interp).unwrap();
+        let row = [10, 11, 12].map(|x| (out.pixel(x, 5)[0] * 255.0).round());
+        assert_eq!(row, [0.0, 255.0, 0.0], "{interp:?}");
+    }
+}

@@ -1040,10 +1040,11 @@ fn warp(
         return Ok(out);
     }
     // An axis reduced above is read at about 1:1 with plain Bicubic, as Bicubic reads its reduced
-    // image; one that grows samples with its filter's own kernel.
+    // image, and so is one that keeps its size; one that grows samples with its filter's own kernel.
+    let plain = |k: f64| k < 0.999 || (axes.is_some() && k <= 1.0);
     let (kernel_x, kernel_y) = (
-        if kx < 0.999 { sampling_kernel(Resample::Bicubic) } else { sampling_kernel(method_x) },
-        if ky < 0.999 { sampling_kernel(Resample::Bicubic) } else { sampling_kernel(method_y) },
+        if plain(kx) { sampling_kernel(Resample::Bicubic) } else { sampling_kernel(method_x) },
+        if plain(ky) { sampling_kernel(Resample::Bicubic) } else { sampling_kernel(method_y) },
     );
     let Some(inv) = h.inverse() else { return Ok(out) };
     // Destination bounds: the warped corners (plus a pixel for filter support).
