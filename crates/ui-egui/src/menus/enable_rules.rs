@@ -63,6 +63,7 @@ pub(crate) fn locked_dialog_refusal(app: &crate::PhotocraftApp, id: &str) -> Opt
 /// - several layers selected with a type layer among them: Select and Mask, Layer Via Cut, Fill,
 ///   Stroke, Content-Aware Fill, Delete and Fill Selection and the filters;
 /// - a type layer or smart object: Free Transform;
+/// - a single shape layer that is visible and unlocked: Free Transform (#27744);
 /// - a hidden pixel layer: Select and Mask, Free Transform, Fill, Stroke, Content-Aware Fill and the
 ///   filters;
 /// - a pixel layer with its own Lock All or lock pixels: Free Transform (the filters already grey
@@ -70,8 +71,8 @@ pub(crate) fn locked_dialog_refusal(app: &crate::PhotocraftApp, id: &str) -> Opt
 /// - a targeted layer mask: Layer Via Cut and Delete and Fill Selection.
 ///
 /// The hidden, locked and kind rules apply while the layer's own pixels are the target. States not
-/// measured keep their state: several pixel layers, a lock or visibility held by a group, hidden
-/// type, smart or adjustment layers, and the menu bar.
+/// measured keep their state: several pixel or shape layers, a hidden or locked shape layer, a lock
+/// or visibility held by a group, hidden type, smart or adjustment layers, and the menu bar.
 pub(crate) fn selection_menu_layer_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
     const ROWS: [&str; 8] = [
         "select.selectAndMask",
@@ -106,6 +107,7 @@ pub(crate) fn selection_menu_layer_blocks(app: &crate::PhotocraftApp, id: &str) 
             filter || matches!(id, "select.selectAndMask" | "edit.freeTransform" | "edit.fill" | "edit.stroke" | "edit.contentAwareFill")
         }
         LayerContent::Raster(_) => (layer.locks.all || layer.locks.pixels) && id == "edit.freeTransform",
+        LayerContent::Shape(_) => id == "edit.freeTransform" && selected.len() == 1 && layer.visible && layer.locks == Default::default(),
         _ => false,
     }
 }
@@ -472,6 +474,10 @@ mod fill_layer_transform_greying_tests;
 #[cfg(test)]
 #[path = "free_transform_artboard_tests.rs"]
 mod free_transform_artboard_tests;
+
+#[cfg(test)]
+#[path = "shape_selection_menu_greying_tests.rs"]
+mod shape_selection_menu_greying_tests;
 
 #[cfg(test)]
 mod tests {
