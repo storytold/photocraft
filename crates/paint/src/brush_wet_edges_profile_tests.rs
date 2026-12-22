@@ -111,7 +111,9 @@ fn soft_wet_stroke_has_the_measured_outer_ring_and_falloff() {
 /// sits where the tip's own falloff passes half coverage, so it moves inwards as the tip gets softer.
 #[test]
 fn every_hardness_has_the_measured_ring_and_interior() {
-    let rows: [(f32, f32, &[(i32, f32)]); 5] = [
+    // Size, hardness, and the measured grey level at each y.
+    type Row = (f32, f32, &'static [(i32, f32)]);
+    let rows: [Row; 5] = [
         (60.0, 0.25, &[(74, 63.0), (78, 74.0), (82, 95.0), (86, 103.0), (90, 105.0), (100, 105.0)]),
         (60.0, 0.5, &[(72, 63.0), (74, 71.0), (76, 89.0), (78, 101.0), (82, 105.0), (100, 105.0)]),
         (60.0, 0.75, &[(71, 63.0), (72, 74.0), (73, 92.0), (74, 102.0), (76, 105.0), (100, 105.0)]),

@@ -806,7 +806,8 @@ impl BrushContext {
     /// (the `mods` map of [`Footprint`], #13160): the per-tip Texture combine and the Wet Edges
     /// factor at the dab's depth, times the dab's alpha. A brush with measured Wet Edges
     /// ([`wet_hardness`](Self::wet_hardness)) takes the coverage curve of [`wet_coverage`] on the dab's own
-    /// coverage instead, as with Anti-alias on. `None` when the brush carries neither
+    /// coverage, never below one half: the strength of Anti-alias on inside the tip, and the ring's peak on
+    /// every pixel further out, so the edge stays hard. `None` when the brush carries neither
     /// modulation — then the value the dab leaves at a fully covered pixel is just its alpha.
     fn dab_modulations(&self, d: &Dab, rect: Rect) -> Option<Vec<f32>> {
         let b = &self.brush;
@@ -836,10 +837,12 @@ impl BrushContext {
                 val = texture_combine(b.texture.mode, 1.0, self.texture_at(rect.x0 + (i % w) as i32, rect.y0 + (i / w) as i32), d.depth);
             }
             if wet {
-                // A measured brush takes the same coverage curve as with Anti-alias on, on the dab's own
-                // unforced coverage (the scratch holds it times the alpha, which `mods` applies below).
+                // A measured brush takes the same coverage curve as with Anti-alias on (the scratch holds the
+                // coverage times the alpha, which `mods` applies below). Below half coverage the curve fades
+                // with the tip's edge, which is forced here, so it stays at the ring's peak.
                 // The other brushes keep the gain by the radius at full coverage.
-                val = if measured { wet_coverage((*sc / d.alpha).min(1.0), 1.0 - *dp, true) } else { wet_coverage(val, 1.0 - *dp, false) };
+                let coverage = if measured { (*sc / d.alpha).clamp(0.5, 1.0) } else { val };
+                val = wet_coverage(coverage, 1.0 - *dp, measured);
             }
             mods[i] = val * d.alpha;
         }

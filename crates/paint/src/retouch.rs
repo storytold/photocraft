@@ -88,7 +88,7 @@ pub struct Footprint {
     pub cov: Vec<f32>,
     /// `cov` with the tip's own edge forced to full coverage: the dab's non-edge modulation (per-tip
     /// Texture combine × Wet Edges at the dab's depth, or for a measured plain round tip the Wet Edges
-    /// coverage curve on the dab's own coverage) times flow/pressure, per pixel (#13160).
+    /// coverage curve on the dab's own coverage, at least one half) times flow/pressure, per pixel (#13160).
     /// `None` when the brush carries neither, and for every footprint not built by a runner that
     /// asks for the map ([`crate::BrushContext::footprint_with_mods`], [`apply_dab_stroke_with_mods`]):
     /// the modulation is then 1 and the value is the dab's alpha.
