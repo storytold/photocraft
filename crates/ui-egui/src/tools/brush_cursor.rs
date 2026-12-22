@@ -164,6 +164,13 @@ fn build(brush: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -
     let hardness = f64::from(brush.hardness).clamp(0.0, 1.0);
     let mix = |soft: f64, hard: f64| soft + (hard - soft) * hardness;
     let large = ((size.max(40.0) / 40.0).ln() / 50.0_f64.ln()).clamp(0.0, 1.0);
+    if !is_plain(brush) {
+        // A shaped or angled tip with nothing to trace keeps the placeholder ring it had before #25431, which only
+        // measured plain round tips.
+        let normal = radius * (0.68 + 0.30 * hardness + large * (0.101 - 0.083 * hardness));
+        let full = (radius * (1.0 + 0.5 * (1.0 - hardness))).max(normal);
+        return BrushTip::new(size, BrushTipOutline::round(normal, full));
+    }
     let normal = mix((0.68 * radius).max(0.7825 * radius - 1.5), radius * (0.98 + 0.018 * large));
     let full = mix((1.5 * radius).max(1.65 * radius - 2.0), radius).max(normal);
     BrushTip::new(size, BrushTipOutline::round(normal, full))
