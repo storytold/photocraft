@@ -84,6 +84,17 @@ fn light_dabs_do_not_build_up() {
 }
 
 #[test]
+fn flattened_and_projected_tips_keep_their_shape() {
+    let flat = Stroke { brush: BrushSettings { roundness: 0.5, ..eraser(13.0) }, ..stroke_at(13.0, 0.2, 100.5) };
+    assert_legacy_coverage(&flat);
+    let mut projected = stroke_at(13.0, 0.2, 100.5);
+    projected.brush.shape_dynamics.enabled = true;
+    projected.brush.shape_dynamics.brush_projection = true;
+    projected.points.iter_mut().for_each(|p| p.tilt_y = 60.0);
+    assert_legacy_coverage(&projected);
+}
+
+#[test]
 fn pressing_harder_never_erases_less() {
     for y in [100.0, 100.5] {
         let mut previous = Vec::new();

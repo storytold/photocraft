@@ -1145,8 +1145,9 @@ impl DabBuilder {
                     }
                 }
             }
-            // Jittered sizes and flattened tips were not measured: they keep the plain dab.
-            let fine = if self.eraser && diameter == base_d && roundness >= 1.0 { eraser_fine_dab(b, s, base_d) } else { None };
+            // Jittered sizes, flattened and projected tips were not measured: they keep the plain dab.
+            let plain_circle = diameter == base_d && roundness >= 1.0 && proj_scale >= 0.999;
+            let fine = if self.eraser && plain_circle { eraser_fine_dab(b, s, base_d) } else { None };
             let radius = fine.map_or((diameter / 2.0).max(0.5), |(shape, _)| shape.core + shape.shoulder);
             // Scatter.
             let mut c = Point::new(s.point.x, s.point.y);
@@ -1306,7 +1307,7 @@ fn eraser_small_dab_ceiling(b: &BrushSettings, s: &StepInput, pressure_diameter:
 /// reference spreads such a dab over about three rows, clears none of them fully below 3 px, and
 /// lets neither overlapping dabs nor the Spacing build it up (#19086). The rows are (diameter,
 /// strength, core, shoulder), fitted to taps and strokes measured at sub-pixel positions; the last
-/// one meets the plain dab. A tip set below that size keeps its plain dab.
+/// one meets a stroke of plain dabs, whose edge builds up to that width. A tip set below that size keeps its plain dab.
 fn eraser_fine_dab(b: &BrushSettings, s: &StepInput, diameter: f32) -> Option<(FineDab, f32)> {
     const FINE: [[f32; 4]; 8] = [
         [0.0, 0.0, 0.0, 0.95],
