@@ -551,7 +551,9 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             out
         }
         ("posterize", AdjustValue::Posterize { values }) => {
-            let fields = AdjustField::posterize(&Env::of(ui).words::<AdjustWords>());
+            let words = Env::of(ui).words::<AdjustWords>();
+            // The dialog refuses letters and commits text it cannot read as 2 (#25895); Properties keeps its own rules (#25887).
+            let fields = if context.is_dialog() { AdjustField::posterize_dialog(&words) } else { AdjustField::posterize(&words) };
             let out = AdjustSliders::new("Posterize", &fields, Bind::bound(values)).context(context).show(ui);
             lifted(out.events, |values| AdjustValue::Posterize { values })
         }
@@ -827,3 +829,6 @@ mod curve_field_levels_tests;
 
 #[cfg(test)]
 mod hue_saturation_reset_tests;
+
+#[cfg(test)]
+mod posterize_levels_text_tests;
