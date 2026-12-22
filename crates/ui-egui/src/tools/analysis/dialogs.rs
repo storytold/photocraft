@@ -181,9 +181,9 @@ pub(crate) fn command(kind: Kind, f: &DialogFields) -> Option<(&'static str, Val
     })
 }
 
-/// A marker's font choice names an installed family; otherwise it uses the usual type fallback.
-fn marker_font<'a>(selected: &'a str, text: &mut photocraft_text::TextEngine) -> &'a str {
-    if text.has_family(selected) { selected } else { photocraft_text::fonts::DEFAULT_FAMILY }
+/// A marker's font choice if that family is installed. Otherwise none, so the type layer takes the saved type default.
+fn marker_font<'a>(selected: &'a str, text: &mut photocraft_text::TextEngine) -> Option<&'a str> {
+    text.has_family(selected).then_some(selected)
 }
 
 /// OK: runs the dialog's command; an engine refusal goes to the status line. Place Scale Marker on a document that

@@ -81,14 +81,14 @@ fn font_and_size_are_fixed_order_dropdowns_that_reach_the_type_layer() {
 }
 
 #[test]
-fn missing_families_use_the_default_and_available_families_keep_their_name() {
+fn missing_families_are_left_to_the_type_default_and_available_families_keep_their_name() {
     let mut text = photocraft_text::TextEngine::new();
-    assert_eq!(marker_font("Courier", &mut text), DEFAULT_FAMILY);
+    assert_eq!(marker_font("Courier", &mut text), None);
     // Use an already bundled font in a private test database; no global or system font installation.
     for family in ["Arial", "Times New Roman"] {
-        assert_eq!(marker_font(family, &mut text), DEFAULT_FAMILY);
+        assert_eq!(marker_font(family, &mut text), None);
         assert!(!text.register_font_data_as(photocraft_text::fonts::INTER_REGULAR.to_vec(), family).is_empty());
-        assert_eq!(marker_font(family, &mut text), family);
+        assert_eq!(marker_font(family, &mut text), Some(family));
     }
 }
 
