@@ -85,3 +85,25 @@ fn pen_pressure_opacity_paints_fully_or_not_at_all() {
         }
     }
 }
+
+/// A squashed tip keeps its Roundness: a small one is flatter than it is wide, and a thin one of
+/// even size still paints.
+#[test]
+fn squashed_tips_keep_their_roundness() {
+    for mode in ["indexed", "bitmap"] {
+        for (size, roundness) in [(3, 0.4), (10, 0.1)] {
+            let mut s = session(mode);
+            s.execute(
+                "paint.stroke",
+                json!({"points": [[50.5, 40.5]], "size": size, "color": "#000000", "opacity": 1.0,
+                    "brush": {"hardness": 1.0, "roundness": roundness, "angle": 0.0}, "seed": 19259}),
+            )
+            .unwrap();
+            let case = format!("{mode}, size {size}, roundness {roundness}");
+            let wide = painted_width(&s, 40, &case);
+            let surf = surface(&s);
+            let tall = (0..80).filter(|&y| surf.rgba(50, y) == BLACK).count();
+            assert!(tall > 0 && tall < wide, "{case}: {wide} wide, {tall} tall");
+        }
+    }
+}
