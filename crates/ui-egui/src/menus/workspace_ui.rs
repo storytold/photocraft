@@ -527,6 +527,11 @@ pub(crate) fn switcher_entries(set: &WorkspaceSet<String>) -> Vec<Entry<Switcher
     rows
 }
 
+/// Window › Workspace's reset entry: the English label with the active workspace's name (#27190).
+pub(crate) fn reset_label(set: &WorkspaceSet<String>) -> Option<String> {
+    set.find(&set.current).map(|w| format!("Reset {}", w.name))
+}
+
 /// The state of each workspace command, for the command source.
 pub fn states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
     workspace_states(&app.workspaces.set).into_iter().map(|(command, state)| (CommandRef::from(command), state)).collect()

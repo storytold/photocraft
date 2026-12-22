@@ -589,6 +589,13 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
     {
         return crate::i18n::fmt(crate::i18n::tr(lang, "New Window for {name}"), &[("name", name)]);
     }
+    // The switcher's text around the workspace's name, not the command id's Reset Workspace (#27190).
+    if id == "workspace.reset"
+        && label != "Reset Workspace"
+        && let Some(name) = label.strip_prefix("Reset ")
+    {
+        return crate::i18n::tr(lang, "Reset {}").replacen("{}", name, 1);
+    }
     // Its own text, not the command id's Free Transform (#19685).
     if id == "edit.freeTransform" && label == "Free Transform Path" {
         return crate::i18n::tr(lang, label).to_string();

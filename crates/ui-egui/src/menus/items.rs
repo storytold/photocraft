@@ -371,7 +371,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     // Window › Workspace: saved workspaces follow the presets, checked while current.
     let set = &app.workspaces.set;
     if !set.saved.is_empty()
-        && let Some(after) = rows.iter().position(|i| i.command.id == "window.workspace.motion")
+        && let Some(after) = rows.iter().position(|i| i.command.id == "window.workspace.pixelArt")
     {
         let wp = ["Window", "Workspace"];
         let entries = set.saved.iter().map(|w| {
@@ -510,6 +510,13 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
     let background = app.session.active().is_none_or(|st| st.doc.background().is_some());
     let other = if background { "layer.new.backgroundFromLayer" } else { "layer.new.layerFromBackground" };
     rows.retain(|r| r.command.id != other);
+    // Window › Workspace's reset entry names the workspace it resets, as the switcher's does (#27190). The command lists
+    // keep "Reset Workspace".
+    if let Some(label) = crate::workspace_ui::reset_label(&app.workspaces.set)
+        && let Some(item) = find(&mut rows, "workspace.reset")
+    {
+        item.label = label;
+    }
     // Each menu that lost an item ends with Show All Menu Items, but the one shown whole (#14333).
     let show_all = |path: &[String]| {
         let at: Vec<&str> = path.iter().map(String::as_str).collect();

@@ -231,6 +231,9 @@ mod type_point_overflow_prompt_tests;
 mod arrange_menu_icons_tests;
 
 #[cfg(test)]
+mod workspace_menu_entries_tests;
+
+#[cfg(test)]
 mod combine_shapes_menu_entries_tests;
 
 #[cfg(test)]
