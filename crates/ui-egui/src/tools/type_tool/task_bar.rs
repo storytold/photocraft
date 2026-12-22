@@ -18,7 +18,8 @@
 use craft::behavior::kurbo::Point;
 use craft::behavior::overlay::{Align, Side};
 use craft::behavior::{EditEvent, IconId};
-use craft::font_manager::picker::FontPicker;
+pub use craft::font_manager::picker::HostFontRow;
+use craft::font_manager::picker::{FontPicker, HostFontGroup};
 use craft::keymap::CommandRef;
 use craft::text::ui::character::{CharacterChange, CharacterWords};
 use craft::theme::Srgba;
@@ -46,6 +47,22 @@ const MORE_OPTIONS_ICON: &str = "adjustments";
 /// Whether the More text options popover is open, kept by the framework per viewer.
 #[derive(Clone, Copy, Default)]
 struct MoreOptionsOpen(bool);
+
+/// Receives listed and served families. Return face rows keyed by the actual family
+/// name, with a localised label if available. The host can cache the returned rows.
+pub type FontShortcuts = fn(&[String], &[String]) -> std::sync::Arc<Vec<HostFontRow>>;
+
+fn shortcut_family<'a>(rows: &'a [HostFontRow], key: &str) -> Option<&'a str> {
+    rows.iter().find(|row| row.key == key && matches!(row.kind, craft::font_manager::picker::HostFontKind::Face(_))).map(|row| row.key.as_str())
+}
+
+fn remember_font_pick(ctx: &egui::Context, id: egui::Id, shortcut: Option<&str>, catalogue_step: bool) {
+    if let Some(key) = shortcut {
+        ctx.data_mut(|data| data.insert_temp(id, key.to_owned()));
+    } else if catalogue_step {
+        ctx.data_mut(|data| data.remove::<String>(id));
+    }
+}
 
 /// The type layer the bar is for: the edited layer while a text edit is live, else the one selected layer when it is
 /// a type layer (see the module docs for the conditions).
@@ -275,9 +292,28 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
 
     // 1. Font family: the options bar's font picker, so a hovered family previews on the text as there (#23441).
     let mut font_state = super::fonts::font_state(app);
+    let shortcuts = app.services.font_shortcuts.map(|rows| {
+        let source = font_state.source();
+        rows(&source.catalog.listed_families(), source.served)
+    });
+    let rows = shortcuts.as_deref().map(Vec::as_slice).unwrap_or_default();
+    let document = app.session.active().map(|state| state.doc.id.0);
+    let shortcut_id = egui::Id::unique("photocraft.type-task-bar.font-shortcut").with((document, layer));
     let pick = {
         let source = font_state.source();
+        let last = ui.ctx().data(|data| data.get_temp::<String>(shortcut_id));
+        let current = last.as_deref().filter(|key| *key == fam).and_then(|key| shortcut_family(rows, key));
+        if last.is_some() && current.is_none() {
+            ui.ctx().data_mut(|data| data.remove::<String>(shortcut_id));
+        }
+        let group = [HostFontGroup::new(None, rows)];
         let mut field = FontPicker::new(label(tl!("Font")), Bind::bound(&mut fam), source.catalog).served(source.served).scripts(source.scripts);
+        if !rows.is_empty() {
+            field = field.host(&group);
+            if let Some(key) = current {
+                field = field.current_host(key.to_owned());
+            }
+        }
         if let Some(settings) = source.settings {
             field = field.settings(settings);
         }
@@ -291,7 +327,10 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
     };
     super::fonts::finish_font_state(app, font_state);
     super::values::follow_family(app, crate::type_font_preview::PreviewOwner::TaskBar, pick.preview, pick.rested.as_deref());
-    if let Some(picked) = pick.picked {
+    let shortcut = pick.host_picked.as_deref().and_then(|key| shortcut_family(rows, key));
+    let catalogue_step = pick.picked.is_some() || pick.edit.events.began() || pick.edit.events.value().is_some();
+    remember_font_pick(ui.ctx(), shortcut_id, shortcut, catalogue_step);
+    if let Some(picked) = pick.picked.or_else(|| shortcut.map(str::to_owned)) {
         fam = picked;
         app.ui.tool_options.type_font = fam.clone();
         let st = styles(&fam);
@@ -483,6 +522,30 @@ fn more_toggles(words: &CharacterWords) -> [(&'static str, &'static str, Label);
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_catalogue_pick_leaves_the_shortcut_even_when_the_family_is_unchanged() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("shortcut-selection");
+        remember_font_pick(&ctx, id, Some("Family A"), false);
+        remember_font_pick(&ctx, id, None, false);
+        assert_eq!(ctx.data(|data| data.get_temp::<String>(id)).as_deref(), Some("Family A"));
+        remember_font_pick(&ctx, id, None, true);
+        assert!(ctx.data(|data| data.get_temp::<String>(id)).is_none());
+    }
+
+    #[test]
+    fn font_shortcuts_select_by_family_even_when_labels_match() {
+        let rows = [
+            HostFontRow::face("Family A", label("Shared name"), None),
+            HostFontRow::face("Family B", label("Shared name"), None),
+            HostFontRow::action("Import", label("Import")),
+        ];
+        assert_eq!(shortcut_family(&rows, "Family B"), Some("Family B"));
+        assert_eq!(shortcut_family(&rows, "Shared name"), None);
+        assert_eq!(shortcut_family(&rows, "Import"), None);
+        assert_eq!(shortcut_family(&rows, "Removed"), None);
+    }
 
     fn app_with_doc() -> Box<PhotocraftApp> {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
