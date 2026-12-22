@@ -37,6 +37,20 @@ const GUIDE: f32 = 1.3559;
 const RANGE: f32 = 1.0152;
 /// Brightness levels of the piecewise-linear edge-aware average.
 const LEVELS: usize = 17;
+/// Share of the pixel's own (lightly blurred) brightness the Shadows neighbourhood keeps once its Gaussian is far wider
+/// than the image (#26557).
+const OWN_SHARE: f32 = 0.5;
+/// The Gaussian's σ, in longer image sides, where the own share sets in and where it is full. The reference was
+/// measured at σ = 5.58 sides (Radius 2500 on a 512 px wide image); narrower Gaussians keep the plain average.
+const OWN_SHARE_SIDES: (f32, f32) = (4.0, 5.5);
+
+/// The share of its own brightness a Shadows neighbourhood of `radius` keeps on a `w × h` image: none at Radius 100
+/// and below, and none until σ passes [`OWN_SHARE_SIDES`].
+fn own_share(w: usize, h: usize, radius: f32) -> f32 {
+    let (from, full) = OWN_SHARE_SIDES;
+    let sides = SPATIAL * radius / w.max(h).max(1) as f32;
+    OWN_SHARE * ((sides - from) / (full - from)).clamp(0.0, 1.0) * (radius / 100.0 - 1.0).clamp(0.0, 1.0)
+}
 
 /// Accumulate weighted brightness and total weight for one guide level on the reduced grid.
 fn reduce_level(lum: &[f32], width: usize, scale: usize, guide: f32, grid: &mut [[f32; 2]]) {
@@ -64,8 +78,9 @@ fn reduce_level(lum: &[f32], width: usize, scale: usize, guide: f32, grid: &mut 
     }
 }
 
-/// Edge-aware neighbourhood brightness of `lum` (`w × h`) for Photoshop's Radius.
-fn neighbourhood(lum: &[f32], w: usize, h: usize, radius: f32) -> Vec<f32> {
+/// Edge-aware neighbourhood brightness of `lum` (`w × h`) for Photoshop's Radius. `share` is the part of the pixel's
+/// own brightness it keeps ([`own_share`] for Shadows, 0 for Highlights).
+fn neighbourhood(lum: &[f32], w: usize, h: usize, radius: f32, share: f32) -> Vec<f32> {
     let mut guide = lum.to_vec();
     gauss_blur_n(&mut guide, w, h, 1, GUIDE);
     let sigma = SPATIAL * radius;
@@ -110,6 +125,14 @@ fn neighbourhood(lum: &[f32], w: usize, h: usize, radius: f32) -> Vec<f32> {
             *o = at(k) * (1.0 - f) + at(k + 1) * f;
         }
     });
+    // A Gaussian far wider than the image makes the average the same everywhere. The reference application's Shadows
+    // then still keep half of the pixel's own brightness, so they level out instead of lifting less and less (#26557,
+    // measured at Radius 2500 on a 512 px wide image). Highlights were not measured there and keep the plain average.
+    if share > 0.0 {
+        for (o, g) in out.iter_mut().zip(&guide) {
+            *o += (g - *o) * share;
+        }
+    }
     out
 }
 
@@ -256,9 +279,11 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
         return;
     }
     let lum: Vec<f32> = px.iter().map(|q| (q[0].max(q[1]).max(q[2]) + luma([q[0], q[1], q[2]])) / 2.0).collect();
-    let ls = (sa > 0.0).then(|| neighbourhood(&lum, w, h, p.shadow_radius));
-    let share_neighbourhood = ls.is_some() && (p.highlight_radius - p.shadow_radius).abs() < 1e-3;
-    let highlight = (ha > 0.0 && !share_neighbourhood).then(|| neighbourhood(&lum, w, h, p.highlight_radius));
+    let own = own_share(w, h, p.shadow_radius);
+    let ls = (sa > 0.0).then(|| neighbourhood(&lum, w, h, p.shadow_radius, own));
+    // Highlights use the Shadows neighbourhood at the same Radius only while it is the plain average.
+    let share_neighbourhood = ls.is_some() && own == 0.0 && (p.highlight_radius - p.shadow_radius).abs() < 1e-3;
+    let highlight = (ha > 0.0 && !share_neighbourhood).then(|| neighbourhood(&lum, w, h, p.highlight_radius, 0.0));
     let lh = if ha > 0.0 && share_neighbourhood { ls.as_deref() } else { highlight.as_deref() };
     let (ms, mh) = (tonal_mask(p.shadow_tone), tonal_mask(p.highlight_tone));
     let (ss, hs) = (strength(sa), strength(ha));
@@ -480,3 +505,7 @@ mod tests {
 #[cfg(test)]
 #[path = "shadows_highlights_clip_gate_tests.rs"]
 mod clip_gate_tests;
+
+#[cfg(test)]
+#[path = "shadows_highlights_large_radius_tests.rs"]
+mod large_radius_tests;
