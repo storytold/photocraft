@@ -505,3 +505,7 @@ mod no_cursor_while_painting_tests;
 #[cfg(test)]
 #[path = "brush_cursor_soft_size_tests.rs"]
 mod brush_cursor_soft_size_tests;
+
+#[cfg(test)]
+#[path = "brush_cursor_small_tip_limit_tests.rs"]
+mod brush_cursor_small_tip_limit_tests;
