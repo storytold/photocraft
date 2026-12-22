@@ -518,5 +518,8 @@ fn take_divide(app: &mut PhotocraftApp) {
 mod tests;
 
 #[cfg(test)]
+mod resize_aspect_tests;
+
+#[cfg(test)]
 #[path = "slice_auto_slice_overlay_tests.rs"]
 mod slice_auto_slice_overlay_tests;
