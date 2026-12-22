@@ -4,7 +4,7 @@ use craft::behavior::{EditEvent, Mixed};
 use craft::color_ui::ui::{Paint, PaintChip};
 use craft::draw::stroke::StrokeStyle;
 use craft::draw::ui::RADIUS_RANGE;
-use craft::draw::ui::shape::{LINE_WEIGHT_RANGE, ShapeAppearance, ShapeBar, ShapeChange, ShapePaint, ShapeToolSettings, ShapeWords};
+use craft::draw::ui::shape::{LINE_WEIGHT_RANGE, ShapeAppearance, ShapeBar, ShapeChange, ShapePaint, ShapeToolSettings, ShapeWords, StrokeCells};
 use craft::draw::ui::shape_drag::ShapeKind;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, bind_tracked};
 use craft::ui::dialog::{Alert, HostedAlert};
@@ -138,6 +138,21 @@ fn paint_edit(stroke: bool, change: &PaintChange, width: f32, inks: Option<[f32;
         (true, PaintChange::None) => json!({"stroke": null}),
         (true, PaintChange::Color(c)) => json!({"stroke": {"color": crate::shape_paint_ui::solid_param(*c, inks), "width": enabled_stroke_width(width)}}),
         (true, PaintChange::Gradient(g)) => json!({"stroke": {"color": paint_param(g), "width": enabled_stroke_width(width)}}),
+    }
+}
+
+/// Runs `shape.edit` with `p` on the selected shape layer `s`; the edits of one field in one gesture
+/// are one History step. False, with the reason in the status bar, when the engine refused it.
+fn edit_selected<T>(app: &mut PhotocraftApp, s: &SelectedShape, mut p: Value, field: &str, event: &EditEvent<T>) -> bool {
+    p["layer"] = json!(s.layer.0);
+    p["coalesce"] = json!(crate::history_keys::coalesce(&format!("shape-options-{:?}-{}-{field}", s.doc, s.layer.0), event));
+    match app.run("shape.edit", p) {
+        Ok(_) => true,
+        Err(e) => {
+            app.ui.status = e;
+            app.ui.status_error = true;
+            false
+        }
     }
 }
 
@@ -336,8 +351,15 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
         for event in &events {
             let Some(value) = number_proposal(event) else { continue };
             let (length, thickness) = if axis == "w" { (value, h) } else { (w, value) };
-            // A cleared, zero, negative or non-finite value is not a size: no edit.
-            let Some(m) = photocraft_engine::vector_cmds::line_frame_scale(&live, length, thickness) else { continue };
+            // A cleared, zero, negative or non-finite value is not a size: no edit. A size under the
+            // line's minimum is no edit either, and says why.
+            let Some(m) = photocraft_engine::vector_cmds::line_frame_scale(&live, length, thickness) else {
+                if let Some(message) = line_size_limit(&live, length, thickness) {
+                    app.ui.status = message;
+                    app.ui.status_error = true;
+                }
+                continue;
+            };
             if m == photocraft_geom::Affine::IDENTITY {
                 continue;
             }
@@ -363,6 +385,24 @@ fn keep_length_units(app: &mut PhotocraftApp, out: &craft::draw::ui::shape::Shap
     }
 }
 
+/// Why a live line can't be resized to `length` (W) by `thickness` (H): the size is positive and
+/// finite but under [`line_frame_min_size`](photocraft_engine::vector_cmds::line_frame_min_size), the
+/// smallest an arrowhead line keeps its live controls at. `None` when the size is not a size or is not
+/// too small.
+pub(crate) fn line_size_limit(live: &photocraft_doc::LiveShape, length: f64, thickness: f64) -> Option<String> {
+    let valid = |v: f64| v.is_finite() && v > 0.0;
+    if !valid(length) || !valid(thickness) {
+        return None;
+    }
+    let (min_w, min_h) = photocraft_engine::vector_cmds::line_frame_min_size(live)?;
+    (length < min_w || thickness < min_h).then(|| {
+        crate::i18n::fmt(
+            tl!("A line with arrowheads can't be shorter than {w} px or thinner than {h} px."),
+            &[("w", &format!("{:.2}", (min_w * 100.0).ceil() / 100.0)), ("h", &format!("{:.2}", (min_h * 100.0).ceil() / 100.0))],
+        )
+    })
+}
+
 pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, paint: bool) {
     // Path mode edits only the next outline: an active shape layer is not the target.
     let target = if paint { selected_shape(&app.session) } else { None };
@@ -371,14 +411,7 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
     // The tool's own colours (#6695): the foreground and background are not the next shape's paint.
     let o = &app.ui.tool_options;
     let (fg, bg) = (o.shape_fill_color, o.shape_stroke_color);
-    let (fill, stroke) = match &target {
-        Some(s) => (s.fill.clone(), s.stroke.clone()),
-        None => {
-            let fill = o.shape_fill_gradient.clone().unwrap_or_else(|| solid(fg));
-            let stroke = o.shape_stroke_gradient.clone().unwrap_or_else(|| solid(bg));
-            (o.shape_fill.then_some(fill), (o.stroke_width > 0.0).then(|| o.shape_stroke.stroke(o.stroke_width, stroke)))
-        }
-    };
+    let (fill, stroke) = shown_paints(o, target.as_ref());
     let width = stroke.as_ref().map_or(0.0, |s| s.width);
     let has_stroke = stroke.is_some();
     // The Rectangle tool's Radius is the next rectangle's (#13338); the active shape is edited only from the
@@ -494,15 +527,8 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
             ShapeChange::Weight(w) => app.ui.tool_options.line_weight = *w as f32,
             _ => {}
         }
-        if let (Some(mut p), Some(s)) = (edit, &target) {
-            p["layer"] = json!(s.layer.0);
-            let key = crate::history_keys::coalesce(&format!("shape-options-{:?}-{}-{}", s.doc, s.layer.0, field_of(change)), event);
-            p["coalesce"] = json!(key);
-            if let Err(e) = app.run("shape.edit", p) {
-                app.ui.status = e;
-                app.ui.status_error = true;
-                applied = false;
-            }
+        if let (Some(p), Some(s)) = (edit, &target) {
+            applied &= edit_selected(app, s, p, field_of(change), event);
         }
         // A swatch picked in a Fill/Stroke popover joins the Recently Used Colors once it was applied.
         if applied && committed {
@@ -550,21 +576,113 @@ fn paint_proposal(event: &EditEvent<Paint>) -> Option<&Paint> {
     }
 }
 
+/// The fill and stroke the bar shows: the selected shape layer's, or with none the tool defaults the
+/// next shape is painted with.
+fn shown_paints(o: &crate::state::ToolOptions, target: Option<&SelectedShape>) -> (Option<Fill>, Option<photocraft_doc::ShapeStroke>) {
+    match target {
+        Some(s) => (s.fill.clone(), s.stroke.clone()),
+        None => {
+            let fill = o.shape_fill_gradient.clone().unwrap_or_else(|| solid(o.shape_fill_color));
+            let stroke = o.shape_stroke_gradient.clone().unwrap_or_else(|| solid(o.shape_stroke_color));
+            (o.shape_fill.then_some(fill), (o.stroke_width > 0.0).then(|| o.shape_stroke.stroke(o.stroke_width, stroke)))
+        }
+    }
+}
+
+/// The selected shape layer's path size (W, H), as the Pen bar shows it when no shape is being drawn.
+pub(crate) fn selected_shape_size(session: &photocraft_engine::Session) -> Option<(f64, f64)> {
+    let st = session.active()?;
+    let LayerContent::Shape(sh) = &st.doc.layer(st.active_layer?)?.content else { return None };
+    photocraft_text::area::path_bounds(&sh.path).map(|(x0, y0, x1, y1)| (x1 - x0, y1 - y0))
+}
+
+/// The Pen family's Shape-mode stroke width and stroke type cells (#12907), in the Shape tools' unit
+/// (#16812, #16814). Like the swatches they set the next Pen shape's stroke and, with a shape layer
+/// selected, show and edit its stroke (#26846).
+pub(crate) fn pen_stroke_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, ppi: f64) {
+    let target = selected_shape(&app.session);
+    let o = &app.ui.tool_options;
+    let bg = o.shape_stroke_color;
+    let (_, stroke) = shown_paints(o, target.as_ref());
+    let has_stroke = stroke.is_some();
+    let width = stroke.as_ref().map_or(0.0, |s| s.width);
+    let style = stroke.as_ref().map_or_else(|| o.shape_stroke.clone(), StrokeOptions::from);
+    let look = ShapeAppearance::new(Paint::None, Paint::None, f64::from(width)).stroke_style((&style).into());
+    let unit = o.shape_stroke_width_unit;
+    let out = StrokeCells::new(&look, ppi).corners(true).bar_field().length_unit(unit).stroke_open(Bind::bound(&mut app.ui.shape_stroke_open)).show(ui);
+    if let Some(unit) = out.unit {
+        app.ui.tool_options.shape_stroke_width_unit = unit;
+    }
+    for event in &out.events {
+        let Some(change) = proposal(event) else { continue };
+        // A cancelled gesture restoring what the cells already show reached no edit: run nothing.
+        if matches!(event, EditEvent::Cancel { .. }) && already_shown(change, ShapeKind::Custom, &look, &ShapeToolSettings::default()) {
+            continue;
+        }
+        let stroke_param = |p: &mut Value| {
+            if !has_stroke {
+                p["color"] = app.ui.tool_options.shape_stroke_gradient.as_ref().map_or_else(|| json!(bg), paint_param);
+            }
+        };
+        let (edit, new_width, new_style) = match change {
+            ShapeChange::StrokeWidth(w) => {
+                // A 0 px "change" (an arrow step clamped at the minimum) must not add a stroke.
+                let edit = (has_stroke || *w > 0.0).then(|| {
+                    let mut p = json!({"width": w});
+                    stroke_param(&mut p);
+                    json!({"stroke": p})
+                });
+                (edit, Some(*w as f32), None)
+            }
+            ShapeChange::StrokeStyle { style, width: enabled, .. } => {
+                let options = StrokeOptions::from_style(style);
+                let mut p = options.params();
+                if let Some(w) = enabled {
+                    p["width"] = json!(w);
+                }
+                stroke_param(&mut p);
+                (Some(json!({"stroke": p})), enabled.map(|w| w as f32), Some(options))
+            }
+            _ => continue,
+        };
+        // The next shape's stroke changes only when the selected layer took the edit (a locked
+        // layer refuses it), as the full Color Picker does. With a layer selected the bar shows the
+        // layer's stroke, so only a committed value reaches the next shape: a running gesture's
+        // steps and a cancel's restore (the layer's width) leave the next shape's stroke alone.
+        let committed = !matches!(event, EditEvent::Update { .. } | EditEvent::Cancel { .. });
+        let applied = match (edit, &target) {
+            (Some(p), Some(s)) => edit_selected(app, s, p, field_of(change), event),
+            _ => true,
+        };
+        if applied && (target.is_none() || committed) {
+            let o = &mut app.ui.tool_options;
+            if let Some(w) = new_width {
+                o.stroke_width = w;
+            }
+            if let Some(style) = new_style {
+                o.shape_stroke = style;
+            }
+        }
+    }
+    if let Some(alert) = out.out_of_range {
+        crate::option_cells::range_alert(app, ui, &alert);
+    }
+}
+
 /// The Pen family's Shape-mode Fill and Stroke swatches (#12907): the shape tools' chips with the
 /// same popups (Recently Used Colors, the Swatches list, the Gradient tab and Color Picker…),
 /// under the reference's "Fill:" and "Stroke:" labels. A pick writes the tool's shape fill and
-/// stroke defaults — the paints `vector_ui::shapes` gives the next Pen shape — and runs no
-/// document command: as in the Shape tools' bar with no shape layer selected, only the tool
-/// changes.
+/// stroke defaults — the paints `vector_ui::shapes` gives the next Pen shape. With a shape layer
+/// selected the swatches show its paints and a pick edits it too, as the Shape tools' bar does
+/// (#26846, measured).
 pub(crate) fn pen_paint_swatches(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let target = selected_shape(&app.session);
     let o = &app.ui.tool_options;
     let (fg, bg) = (o.shape_fill_color, o.shape_stroke_color);
-    // The same tool-default paints the Shape tools' bar shows when no shape layer is selected.
-    let fill = o.shape_fill_gradient.clone().unwrap_or_else(|| solid(fg));
-    let stroke_paint = o.shape_stroke_gradient.clone().unwrap_or_else(|| solid(bg));
-    let (fill, stroke) = (o.shape_fill.then_some(fill), (o.stroke_width > 0.0).then(|| o.shape_stroke.stroke(o.stroke_width, stroke_paint)));
-    let width = stroke.as_ref().map_or(0.0, |s| f64::from(s.width));
-    let appearance = ShapeAppearance::new(paint_of(fill.as_ref()), paint_of(stroke.as_ref().map(|s| &s.paint)), width).stroke_style((&o.shape_stroke).into());
+    let (fill, stroke) = shown_paints(o, target.as_ref());
+    let width = stroke.as_ref().map_or(0.0, |s| s.width);
+    let style = stroke.as_ref().map_or_else(|| o.shape_stroke.clone(), StrokeOptions::from);
+    let appearance = ShapeAppearance::new(paint_of(fill.as_ref()), paint_of(stroke.as_ref().map(|s| &s.paint)), f64::from(width)).stroke_style((&style).into());
     let sampled = [ShapePaint::Fill, ShapePaint::Stroke].into_iter().find_map(|p| crate::screen_picker::take(app, ("pen-bar", p)).map(|c| (p, c)));
     let recent_colors: Vec<craft::theme::Srgba> =
         crate::paint_picker::recent_colors(&app.session).into_iter().map(|c| srgba([c[0], c[1], c[2], 1.0])).collect();
@@ -609,9 +727,15 @@ pub(crate) fn pen_paint_swatches(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 continue;
             }
             let Some(change) = paint_change(paint, &gradient) else { continue };
-            let original = inks[usize::from(is_stroke)].filter(|_| !matches!(event, EditEvent::Update { .. } | EditEvent::Cancel { .. }));
-            let applied = apply_tool_paint(app, is_stroke, &change, original);
-            if applied && !matches!(event, EditEvent::Update { .. } | EditEvent::Cancel { .. }) {
+            let committed = !matches!(event, EditEvent::Update { .. } | EditEvent::Cancel { .. });
+            let original = inks[usize::from(is_stroke)].filter(|_| committed);
+            // The selected layer first: the next shape's paint changes only when the layer took
+            // the edit (a locked layer refuses it), as the full Color Picker does, and with a layer
+            // selected only on a committed pick, as in the stroke cells.
+            let field = if is_stroke { "stroke" } else { "fill" };
+            let edited = target.as_ref().is_none_or(|s| edit_selected(app, s, paint_edit(is_stroke, &change, width, original), field, event));
+            let applied = edited && ((target.is_some() && !committed) || apply_tool_paint(app, is_stroke, &change, original));
+            if applied && committed {
                 match &change {
                     PaintChange::Color(c) => recent = Some([c[0], c[1], c[2]]),
                     PaintChange::Gradient(g) => remembered.push(g.clone()),
@@ -623,9 +747,9 @@ pub(crate) fn pen_paint_swatches(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             crate::screen_picker::hold(app, ui.ctx(), ("pen-bar", which), gesture);
         }
         if out.pick_color.is_some() {
-            // The full Color Picker starts from the tool's paint; no layer is edited.
+            // The full Color Picker starts from the selected layer's paint, else the tool's.
             if let Some((which, fallback)) = paint_dialog_target(which, fg, bg) {
-                crate::shape_fill_ui::open_paint(app, which, None, true, fallback);
+                crate::shape_fill_ui::open_paint(app, which, target.as_ref().map(|s| s.layer), true, fallback);
             }
         }
     }

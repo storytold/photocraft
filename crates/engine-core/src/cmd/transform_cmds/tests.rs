@@ -937,9 +937,11 @@ fn transform_targets_fail_gracefully() {
     assert!(s.execute("edit.transform", json!({"matrix": m, "target": "mask"})).is_err(), "no mask");
     assert!(s.execute("edit.transform", json!({"matrix": m, "target": {"channel": 9}})).is_err());
     assert!(s.execute("edit.transform", json!({"matrix": m, "target": "quickMask"})).is_err());
-    // Unknown target shapes fall back to the pixels.
-    s.execute("edit.transform", json!({"matrix": m, "target": 7})).unwrap();
-    s.execute("edit.transform", json!({"matrix": m, "target": {"channel": "x"}})).unwrap();
+    // Unknown target shapes are parameter errors, not the pixels (#26493).
+    for target in [json!(7), json!({"channel": "x"})] {
+        let err = s.execute("edit.transform", json!({"matrix": m, "target": target})).unwrap_err();
+        assert_eq!(err.automation_code(), crate::error::AutomationErrorCode::InvalidParameters, "{err}");
+    }
     // Selections that miss the mask entirely transform nothing, without panicking.
     let mut s = masked(&[Rect::new(10, 10, 20, 20)], false);
     s.execute("select.rect", json!({"x": 80, "y": 80, "width": 5, "height": 5})).unwrap();
@@ -1270,4 +1272,56 @@ fn step_name_transform_path_is_the_only_name_taken() {
         assert!(s.execute("edit.transform", wrong).is_err(), "{bad_name}");
     }
     assert_eq!(s.active().unwrap().history.past_len(), steps, "a refused name changes nothing");
+}
+
+// ---- The box frames what a layer mask shows (#12724) ----
+
+/// The active layer's Free Transform box.
+fn active_frame(s: &Session) -> Rect {
+    let st = s.active().unwrap();
+    transform_frame(&st.doc, st.doc.layer(st.active_layer.unwrap()).unwrap())
+}
+
+#[test]
+fn the_box_frames_only_what_a_painted_mask_shows() {
+    let content = active_bounds(&masked(&[], true));
+    let s = masked(&[Rect::new(0, 0, 20, 100)], true);
+    let frame = active_frame(&s);
+    assert!(!frame.is_empty() && frame.intersect(&content) == frame, "the box lies over the pixels: {frame:?} in {content:?}");
+    assert!(frame.x0 >= 20 && frame.width() < content.width(), "the hidden left part is left out: {frame:?}");
+    assert_eq!((frame.y0, frame.y1, frame.x1), (content.y0, content.y1, content.x1), "the shown part keeps its edges");
+}
+
+#[test]
+fn the_box_frames_a_mask_made_from_a_selection() {
+    let mut s = session();
+    let content = active_bounds(&s);
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 15, "height": 100})).unwrap();
+    s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.selection.is_none(), "the mask takes the selection, so it doesn't frame the box");
+    let frame = active_frame(&s);
+    assert!(!frame.is_empty() && frame.x1 <= 15 && frame.width() < content.width(), "only the revealed part is framed: {frame:?} of {content:?}");
+}
+
+#[test]
+fn an_unlinked_disabled_or_all_hiding_mask_leaves_the_box_on_the_pixels() {
+    let content = active_bounds(&masked(&[], true));
+    assert_eq!(active_frame(&masked(&[Rect::new(0, 0, 20, 100)], false)), content, "an unlinked mask stays put while the pixels move");
+    let mut off = masked(&[Rect::new(0, 0, 20, 100)], true);
+    off.edit("disable", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().mask.as_mut().unwrap().enabled = false;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(active_frame(&off), content, "a disabled mask hides nothing");
+    assert_eq!(active_frame(&masked(&[Rect::new(0, 0, 100, 100)], true)), content, "a layer whose mask hides it all still gets a box");
+}
+
+#[test]
+fn flip_horizontal_mirrors_a_masked_layer_about_what_shows() {
+    let mut s = masked(&[Rect::new(0, 0, 20, 100)], true);
+    let (shown, pixels) = (active_frame(&s), active_bounds(&s));
+    s.execute("edit.transform.flipHorizontal", json!({})).unwrap();
+    assert_eq!(active_frame(&s), shown, "the visible part flips in place");
+    assert!(active_bounds(&s).x0 > pixels.x0, "the hidden pixels swing out past the shown ones: {:?} from {pixels:?}", active_bounds(&s));
 }

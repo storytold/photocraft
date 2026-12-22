@@ -37,13 +37,71 @@ pub(super) struct PrefPages {
 }
 
 /// The General page adds a button after its engine-backed settings. Its placeholder never becomes a preference.
-#[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
+#[derive(Deserialize, Default, Clone, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 struct GeneralPage {
     #[serde(flatten)]
     settings: prefs::General,
     reset_warning_dialogs: bool,
 }
+
+/// The window takes the rows' order from the keys' order: the dropdowns, the Options box's left column and then its
+/// right one as the reference application orders them (#25918), the rest after, and the button last.
+impl Serialize for GeneralPage {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{Error as _, SerializeMap as _};
+        let Value::Object(fields) = serde_json::to_value(&self.settings).map_err(S::Error::custom)? else {
+            return Err(S::Error::custom("the General settings are not a table"));
+        };
+        let mut map = serializer.serialize_map(None)?;
+        for key in GENERAL_KEY_ORDER {
+            if let Some(value) = fields.get(*key) {
+                map.serialize_entry(key, value)?;
+            }
+        }
+        for (key, value) in fields.iter().filter(|(key, _)| !GENERAL_KEY_ORDER.contains(&key.as_str())) {
+            map.serialize_entry(key, value)?;
+        }
+        map.serialize_entry("resetWarningDialogs", &self.reset_warning_dialogs)?;
+        map.end()
+    }
+}
+
+/// The General keys in the page's row order (serde_json's map sorts them).
+const GENERAL_KEY_ORDER: &[&str] = &[
+    "colorPicker",
+    "imageInterpolation",
+    "autoShowHomeScreen",
+    "skipTransformWhenPlacing",
+    "useLegacyFreeTransform",
+    "beepWhenDone",
+    "exportClipboard",
+    "resizeImageDuringPlace",
+    "alwaysCreateSmartObjectsWhenPlacing",
+];
+
+/// The Options box of General (#25918): its left column, then its right one, with the reference application's labels.
+/// Settings PhotoCraft lacks leave their slot out.
+const GENERAL_OPTIONS_LEFT: [(&str, &str); 3] = [
+    ("autoShowHomeScreen", "Auto show the Home Screen"),
+    ("skipTransformWhenPlacing", "Skip Transform when Placing"),
+    ("useLegacyFreeTransform", "Use Legacy Free Transform"),
+];
+const GENERAL_OPTIONS_RIGHT: [(&str, &str); 4] = [
+    ("beepWhenDone", "Beep When Done"),
+    ("exportClipboard", "Export Clipboard"),
+    ("resizeImageDuringPlace", "Resize Image During Place"),
+    ("alwaysCreateSmartObjectsWhenPlacing", "Always Create Smart Objects when Placing"),
+];
+const GENERAL_OPTIONS_GROUP: &str = "Options";
+
+/// The three zoom settings General stores and the Tools page shows (#25918): the stand-in key on Tools, the stored
+/// key and the label.
+const TOOLS_ZOOM_ROWS: [(&str, &str, &str); 3] = [
+    ("tools.zoomWithScrollWheel", "general.zoomWithScrollWheel", "Zoom with Scroll Wheel"),
+    ("tools.animatedZoom", "general.animatedZoom", "Animated Zoom"),
+    ("tools.zoomResizesWindows", "general.zoomResizesWindows", "Zoom Resizes Windows"),
+];
 
 /// The Tools page (#18997): Enable Gestures first, then the engine's Tools settings in their field order, with Use
 /// WinTab after Use Paintbrush Tip to Erase. Enable Gestures shows `enhancedControls.touchGestures`, the one value: its
@@ -54,19 +112,29 @@ struct GeneralPage {
 struct ToolsPage {
     enable_gestures: bool,
     use_win_tab: bool,
+    zoom_with_scroll_wheel: bool,
+    animated_zoom: bool,
+    zoom_resizes_windows: bool,
     #[serde(flatten)]
     settings: prefs::Tools,
 }
 
 impl Default for ToolsPage {
     fn default() -> Self {
-        Self::of(&prefs::EnhancedControls::default(), &prefs::Tools::default())
+        Self::of(&prefs::EnhancedControls::default(), &prefs::General::default(), &prefs::Tools::default())
     }
 }
 
 impl ToolsPage {
-    fn of(enhanced: &prefs::EnhancedControls, tools: &prefs::Tools) -> Self {
-        Self { enable_gestures: enhanced.touch_gestures, use_win_tab: tools.tablet_input == prefs::TabletInput::WinTab, settings: tools.clone() }
+    fn of(enhanced: &prefs::EnhancedControls, general: &prefs::General, tools: &prefs::Tools) -> Self {
+        Self {
+            enable_gestures: enhanced.touch_gestures,
+            use_win_tab: tools.tablet_input == prefs::TabletInput::WinTab,
+            zoom_with_scroll_wheel: general.zoom_with_scroll_wheel,
+            animated_zoom: general.animated_zoom,
+            zoom_resizes_windows: general.zoom_resizes_windows,
+            settings: tools.clone(),
+        }
     }
 }
 
@@ -86,6 +154,12 @@ impl Serialize for ToolsPage {
             }
             if *key == "eraseWithBrushTipOnStylusEraser" {
                 map.serialize_entry("useWinTab", &self.use_win_tab)?;
+            }
+            // The right column starts with General's three zoom settings, then Zoom Clicked Point to Center (#25918).
+            if *key == "springLoadedTimingMs" {
+                map.serialize_entry("zoomWithScrollWheel", &self.zoom_with_scroll_wheel)?;
+                map.serialize_entry("animatedZoom", &self.animated_zoom)?;
+                map.serialize_entry("zoomResizesWindows", &self.zoom_resizes_windows)?;
             }
         }
         for (key, value) in fields.iter().filter(|(key, _)| !TOOLS_KEY_ORDER.contains(&key.as_str())) {
@@ -268,7 +342,7 @@ impl PrefPages {
                 rich_tooltips: prefs.notifications.rich_tooltips,
                 ..Default::default()
             },
-            tools: ToolsPage::of(&prefs.enhanced_controls, &prefs.tools),
+            tools: ToolsPage::of(&prefs.enhanced_controls, &prefs.general, &prefs.tools),
             history_log: prefs.history_log.clone(),
             file_handling: FileHandlingPage::of(&prefs.file_handling),
             export: prefs.export.clone(),
@@ -300,6 +374,8 @@ impl PrefPages {
             // Tools › Enable Gestures edits the Enhanced Controls setting it shows, and Use WinTab the tablet input
             // (#18997).
             let key = if key == ENABLE_GESTURES { TOUCH_GESTURES.to_string() } else { key };
+            // Tools › the zoom rows edit the General settings they show (#25918).
+            let key = TOOLS_ZOOM_ROWS.iter().find(|(shown, _, _)| *shown == key).map_or(key, |(_, stored, _)| stored.to_string());
             // File Handling › File Extension edits the check box it stands in for (#25903).
             if key == FILE_EXTENSION {
                 match value.and_then(|value| serde_json::to_value(&value).ok()) {
@@ -345,6 +421,16 @@ fn language_label(ctx: &egui::Context, native: &str, code: &str) -> String {
     if can_draw { native.to_string() } else { code.to_string() }
 }
 
+/// The labelled entries of a choice setting, in the order the dropdown lists them. Color Picker lists the system's
+/// picker first and our own second, as the reference application does (#25920); the stored ids and the default stay.
+fn labelled_choices<'a>(path: &str, options: &[&'a str]) -> Vec<(&'a str, String)> {
+    let mut labelled: Vec<(&str, String)> = options.iter().map(|id| (*id, choice_label(id))).collect();
+    if path == "general.colorPicker" {
+        labelled.sort_by_key(|(id, _)| *id != "system");
+    }
+    labelled
+}
+
 /// The rules of every setting from the engine's schema: choices, ranges, colours, hidden settings, the ones read
 /// at launch, and the labels and groups the window shows.
 pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
@@ -366,7 +452,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
                 let refs: Vec<(&str, &str)> = pairs.iter().map(|(id, label)| (id.as_str(), label.as_str())).collect();
                 tweak(&mut rules, &path, |r| r.choices(&refs));
             } else if let Some(options) = prefs::choices(&path) {
-                let labelled: Vec<(&str, String)> = options.iter().map(|id| (*id, choice_label(id))).collect();
+                let labelled = labelled_choices(&path, options);
                 let refs: Vec<(&str, &str)> = labelled.iter().map(|(id, label)| (*id, label.as_str())).collect();
                 tweak(&mut rules, &path, |r| r.choices(&refs));
             } else if let Some((lo, hi)) = prefs::range(&path) {
@@ -417,8 +503,11 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, the pasteboard menu sets the
     // canvas colours of the other screen modes and of artboards, View › Rulers sets showRulers, and the Graphics block
     // (the backend's row) draws the adapter on Linux, and the recent files' open times show on Home.
+    // Canvas Color draws its own dropdown, whose Select Custom Color… sets the custom colour (#25946).
+    tweak(&mut rules, "interface.canvasColor", |r| r.custom());
     for path in [
         "interface.theme",
+        "interface.canvasCustomColor",
         "interface.fullScreenWithMenusCanvasColor",
         "interface.fullScreenWithMenusCanvasCustomColor",
         "interface.fullScreenCanvasColor",
@@ -452,6 +541,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     if cfg!(target_arch = "wasm32") {
         tweak(&mut rules, "performance.lowLatencyDrawing", |r| r.hidden());
     }
+    tweak(&mut rules, "performance.foregroundCompositeCaching", |r| {
+        r.label("Foreground composite caching").help("Reuse rendered layers above the edited layer to speed up GPU compositing.")
+    });
     tweak(&mut rules, "tools.eraseWithBrushTipOnStylusEraser", |r| {
         r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
             .help("With a pen tablet, use the active paintbrush tip when erasing with the stylus eraser end.")
@@ -473,27 +565,30 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, "type.checkSpellingAsYouType", |r| {
         r.label("Check Spelling as You Type").help("Underlines misspelled words while you edit a type layer, without changing the image").group("Spelling")
     });
+    plugins_page(&mut rules);
     tweak(&mut rules, TYPE_ENGINE_NOTE, |r| r.label("Text Engine").group("Text Engine").custom_rows());
-    // The window shows a rule's help as the control's hover text (`setting.<path>.help`), hidden while tooltips are
-    // off. The rows the app draws itself (Pressure Curve) put their tips on their own controls.
-    for (key, text) in TOOLS_HELP {
-        tweak(&mut rules, &format!("tools.{key}"), |r| r.help(text));
-    }
+    page_tooltips(&mut rules);
 
     // Rows the app draws itself (`PrefsCustom`).
     for path in ["tools.pressureCurve", "scratchDisks.disks", "fileHandling.recentFiles", "type.favoriteFonts"] {
         tweak(&mut rules, path, |r| r.custom());
     }
+    // Transparency & Gamut › Grid Colors (#25986): Custom…, separators and a checker icon per entry.
+    tweak(&mut rules, super::custom_rows::GRID_COLORS, |r| r.custom());
     // RAW Defaults › Resolution handles typed commas and range alerts (#18027) and draws its unit
     // selector alongside the number.
     tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
     tweak(&mut rules, "rawDefaults.resolutionUnit", |r| r.hidden());
     tweak(&mut rules, RECENT_FONTS, |r| r.custom());
+    tweak(&mut rules, super::custom_rows::GAMUT_OPACITY, |r| r.custom());
     // History States and Cache Levels alert on a value typed past their range (#25960).
     for path in [super::custom_rows::HISTORY_STATES, super::custom_rows::CACHE_LEVELS] {
         tweak(&mut rules, path, |r| r.custom());
     }
     for path in ["guidesGridAndSlices.gridlineEvery", "guidesGridAndSlices.subdivisions"] {
+        tweak(&mut rules, path, |r| r.custom());
+    }
+    for path in ["unitsAndRulers.columnWidth", "unitsAndRulers.gutter", "unitsAndRulers.printResolution", "unitsAndRulers.screenResolution"] {
         tweak(&mut rules, path, |r| r.custom());
     }
     tweak(&mut rules, "guidesGridAndSlices.gridUnit", |r| r.custom_rows());
@@ -565,6 +660,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, super::custom_rows::SPRING_TIMING, |r| r.label("Timing Sensitivity").custom_rows().shown_when("tools.springLoadedToolShortcuts", "true"));
 
     tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label("Reset All Warning Dialogs").custom_rows());
+    general_page(&mut rules);
     // Preferences › Notifications (#17388): the page's one switch, and the two lines that stand beside it.
     // The intro and the System alerts row have no setting behind them, so the window draws their label and
     // description and no control.
@@ -584,10 +680,40 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
 }
 
 /// Preferences › Tools' rows (#18997, #18999): labels, groups, columns and the Use WinTab stand-in.
+fn general_page(rules: &mut BTreeMap<String, SettingRule>) {
+    // Preferences › General (#25918): the dropdowns, then the reference application's Options box in two columns,
+    // then the Reset All Warning Dialogs button and Automatically Check for Updates below it. The three zoom settings
+    // show on Tools instead.
+    tweak(rules, "general.imageInterpolation", |r| r.label("Image Interpolation"));
+    for (key, label) in GENERAL_OPTIONS_LEFT {
+        tweak(rules, &format!("general.{key}"), |r| r.label(label).group(GENERAL_OPTIONS_GROUP));
+    }
+    for (key, label) in GENERAL_OPTIONS_RIGHT {
+        tweak(rules, &format!("general.{key}"), |r| r.label(label).group(GENERAL_OPTIONS_GROUP).second_column());
+    }
+    tweak(rules, RESET_WARNING_DIALOGS_ROW, |r| r.untitled_group("below options"));
+    tweak(rules, "general.automaticallyCheckUpdates", |r| r.untitled_group("below options"));
+    for (shown, stored, label) in TOOLS_ZOOM_ROWS {
+        // The stored keys are hidden here, so Reset Section on General must not carry them back to their defaults
+        // unseen (and leave the Tools stand-ins showing the old values until Apply); Reset Section on Tools resets
+        // them through the stand-in rows.
+        tweak(rules, stored, |r| r.hidden().keep_on_reset());
+        tweak(rules, shown, |r| r.label(label).group(TOOLS_OPTIONS_GROUP).second_column());
+    }
+}
+
+/// Preferences › Plugins: Enable Generator in its own group, the plug-in folder rows in a group after it (#25976).
+fn plugins_page(rules: &mut BTreeMap<String, SettingRule>) {
+    tweak(rules, "plugIns.generatorEnabled", |r| r.help("Enable Generator Plug-Ins.").group(PLUGINS_GENERATOR_GROUP));
+    for key in ["plugIns.useAdditionalPluginsFolder", "plugIns.additionalPluginsFolder"] {
+        tweak(rules, key, |r| r.group(PLUGINS_FOLDERS_GROUP));
+    }
+}
+
 fn tools_page(rules: &mut BTreeMap<String, SettingRule>) {
     // Preferences › Tools (#18997): the reference application's Options box with its labels, the rows in the field
-    // order of `prefs::Tools` down the left column and Zoom Clicked Point to Center in the right one; the Zoom with
-    // Scroll Wheel, Animated Zoom and Zoom Resizes Windows rows stay on General. Show Transformation Values stands below
+    // order of `prefs::Tools` down the left column, and General's Zoom with Scroll Wheel, Animated Zoom and Zoom Resizes
+    // Windows (#25918) above Zoom Clicked Point to Center in the right one. Show Transformation Values stands below
     // the box, and PhotoCraft's own rows follow in a group of their own.
     for (key, label) in TOOLS_OPTIONS {
         tweak(rules, &format!("tools.{key}"), |r| r.label(label).group(TOOLS_OPTIONS_GROUP));
@@ -641,6 +767,7 @@ fn file_handling_page(rules: &mut BTreeMap<String, SettingRule>) {
         "rasterizeSvgGroupsDeeperThan",
         "recentFiles",
         "lutFolder",
+        "scriptsFolder",
     ] {
         row(rules, key, &|r| r.group(FILE_HANDLING_OWN_GROUP));
     }
@@ -692,7 +819,7 @@ const TRANSFORMATION_CHOICES: [(&str, &str); 6] =
     [("never", "Never"), ("", ""), ("topLeft", "Top Left"), ("topRight", "Top Right"), ("bottomLeft", "Bottom Left"), ("bottomRight", "Bottom Right")];
 
 /// The English hover text of the Tools rows the window draws, by key.
-const TOOLS_HELP: [(&str, &str); 18] = [
+const TOOLS_HELP: [(&str, &str); 21] = [
     ("enableGestures", "Lets touch gestures on a touch screen or trackpad pan and zoom the document."),
     (
         "useWinTab",
@@ -701,6 +828,9 @@ const TOOLS_HELP: [(&str, &str); 18] = [
     ("showTooltips", "Shows a short explanation when the pointer rests on a control."),
     ("useShiftKeyForToolSwitch", "Pressing a tool's shortcut again moves to the next tool of its group only while Shift is held."),
     ("zoomClickedPointToCenter", "A click with the Zoom tool also moves the clicked point to the middle of the view."),
+    ("zoomWithScrollWheel", "Turning the scroll wheel zooms the document instead of scrolling it."),
+    ("animatedZoom", "Zooming with the wheel eases to the new magnification instead of jumping to it."),
+    ("zoomResizesWindows", "Zooming in or out with the keyboard shortcuts also resizes the document's window to fit."),
     ("enableFlickPanning", "A quick throw with the Hand tool keeps the document gliding after you let go."),
     ("varyRoundBrushHardnessOnHud", "Dragging up or down while resizing a round brush on the canvas changes its hardness; off, it changes opacity."),
     ("disableBrushOpacityOnHud", "Dragging up or down while resizing a brush on the canvas leaves its opacity as it is."),
@@ -717,6 +847,47 @@ const TOOLS_HELP: [(&str, &str); 18] = [
     ("useTabletPressure", "A pen's pressure, tilt and rotation shape the stroke; off, a pen paints like a mouse."),
     ("bundleNudges", "Arrow-key nudges made in quick succession become one History step."),
     ("nudgeBundlePauseMs", "The longest pause between two nudges that still joins them into one History step."),
+];
+
+/// English hover text of the Workspace rows the window draws.
+const WORKSPACE_HELP: [(&str, &str); 6] = [
+    ("autoCollapseIconPanels", "Closes expanded icon panels when you click outside them."),
+    ("autoShowHiddenPanels", "Reveals hidden panels when the pointer reaches their edge of the workspace."),
+    ("openDocumentsAsTabs", "Opens documents in tabs instead of separate floating windows."),
+    ("largeTabs", "Increases the size of document tabs."),
+    ("enableNarrowOptionsBar", "Uses compact options bar controls to leave more room in the workspace."),
+    ("rememberWorkspaceChanges", "Saves changes to the workspace layout so they can be restored at the next launch."),
+];
+
+/// A rule's help is the control's translated hover text and accessible description. Rows the app
+/// draws itself (such as Pressure Curve) put their tips on their own controls.
+fn page_tooltips(rules: &mut BTreeMap<String, SettingRule>) {
+    for (section, rows) in [("tools", TOOLS_HELP.as_slice()), ("workspace", WORKSPACE_HELP.as_slice()), ("interface", INTERFACE_HELP.as_slice())] {
+        for (key, text) in rows {
+            tweak(rules, &format!("{section}.{key}"), |r| r.help(*text));
+        }
+    }
+}
+
+/// The English hover text of the Interface rows the window draws, by key (#25954).
+const INTERFACE_HELP: [(&str, &str); 17] = [
+    ("canvasColor", "The colour around the document in the standard screen mode."),
+    ("canvasCustomColor", "The colour Custom uses for the area around the document."),
+    ("canvasBorder", "How the edge of the document is marked against the area around it."),
+    ("language", "The language of menus, panels and dialogs; Auto follows the system."),
+    ("uiFontSize", "The size of the text in menus, panels and dialogs."),
+    ("uiScale", "Makes the whole interface larger or smaller."),
+    ("showCanvasDots", "Draws a faint dot pattern on the area around the document; off, it is one flat colour."),
+    ("showHomeRecentFiles", "Lists recently opened files on the Home screen; File › Open Recent keeps them either way."),
+    ("showChannelsInColor", "Shows each colour channel in its own colour in the Channels panel instead of in grey."),
+    ("dynamicColorSliders", "Colour sliders preview the colours each position would give."),
+    ("showMenuColors", "Shows the colours given to menu items with Edit › Menus."),
+    ("clipThumbnailsToLayerBounds", "Layer thumbnails frame the layer's own pixels instead of the whole canvas."),
+    ("showBoundingBoxWhenDraggingLayer", "While dragging a layer with the Move tool, shows only its outline until you let go."),
+    ("systemTitleBar", "Uses the system's title bar and window buttons instead of PhotoCraft's own."),
+    ("showFileNameInTitle", "Shows the active document's file name in the window title."),
+    ("notificationAutoHide", "Notices in the corner of the window close by themselves unless the pointer rests on them."),
+    ("notificationDurationSeconds", "How long a notice stays on screen before it closes by itself."),
 ];
 
 /// The group of the Type page's reference rows (#17392).
@@ -766,6 +937,11 @@ fn interface_group(key: &str) -> &'static str {
     }
 }
 
+/// Preferences › Plugins: the group of Enable Generator.
+const PLUGINS_GENERATOR_GROUP: &str = "Generator";
+/// Preferences › Plugins: the group of the two plug-in folder rows, after the Generator group.
+const PLUGINS_FOLDERS_GROUP: &str = "Additional Plug-ins";
+
 /// Changes the rule of `key`, starting one when it has none.
 fn tweak(rules: &mut BTreeMap<String, SettingRule>, key: &str, change: impl FnOnce(SettingRule) -> SettingRule) {
     let rule = rules.remove(key).unwrap_or_else(|| SettingRule::new(key));
@@ -786,6 +962,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "darkTheme" => "Dark Theme",
         "lightTheme" => "Light Theme",
         "automaticallyCheckUpdates" => "Automatically Check for Updates",
+        "createNewLayerWhenBrushing" => "Create new layer when brushing",
         // Units & Rulers › Column Size (in points), as translated for New Guide Layout.
         "columnWidth" => "Column width",
         // Export › Quick Export Color Space, as the reference application writes it (#13783).
@@ -832,6 +1009,10 @@ fn label_override(key: &str) -> Option<&'static str> {
 pub(super) fn choice_label(v: &str) -> String {
     match v {
         "windowsInk" => "Windows Ink (default)".into(),
+        // General › Color Picker (#25920): the system's picker under the system's name on Windows (elsewhere not
+        // measured, so it keeps "System"), and our own picker under ours.
+        "system" if cfg!(target_os = "windows") => "Windows".into(),
+        "adobe" => "PhotoCraft".into(),
         "winTab" => "WinTab".into(),
         "exr" => "EXR".into(),
         // Export › Quick Export Format, as the reference application lists them (#13783).
@@ -915,6 +1096,13 @@ mod language_label_tests {
 }
 
 #[cfg(test)]
+#[path = "general_page_tests.rs"]
+mod general_page_tests;
+
+#[cfg(test)]
+#[path = "../color_picker_choice_tests.rs"]
+mod color_picker_choice_tests;
+#[cfg(test)]
 #[path = "../raw_defaults_labels_tests.rs"]
 mod raw_defaults_labels_tests;
 
@@ -926,5 +1114,21 @@ mod file_handling_layout_tests;
 mod tools_page_layout_tests;
 
 #[cfg(test)]
+#[path = "plugins_page_groups_tests.rs"]
+mod plugins_page_groups_tests;
+
+#[cfg(test)]
 #[path = "../raw_workflow_presets_tests.rs"]
 mod raw_workflow_presets_tests;
+
+#[cfg(test)]
+#[path = "gamut_opacity_field_tests.rs"]
+mod gamut_opacity_field_tests;
+
+#[cfg(test)]
+#[path = "transparency_grid_colors_menu_tests.rs"]
+mod transparency_grid_colors_menu_tests;
+
+#[cfg(test)]
+#[path = "interface_tooltips_tests.rs"]
+mod interface_tooltips_tests;
