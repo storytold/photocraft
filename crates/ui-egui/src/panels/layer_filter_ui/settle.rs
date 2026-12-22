@@ -13,16 +13,23 @@ use craft::layers::ui::tree::LayerTree as _;
 use craft::ui::contract::Revision;
 use photocraft_doc::{DocId, Document, LayerId};
 use photocraft_engine::link_watch::LinkWatchExt as _;
+use serde_json::Value;
 
 use crate::PhotocraftApp;
 
-/// The open documents with a filter on, as [`settle`] last left each, and what commands did to the active one's layer
-/// selection since.
+/// The open documents with a filter on, as [`settle`] last left each, and what commands did to their layer selections
+/// since.
 #[derive(Default)]
 pub(crate) struct Settled {
     seen: HashMap<DocId, Seen>,
-    selection_changed: bool,
-    /// The hidden layers a `layer.select` picked since: they stay selected.
+    pending: HashMap<DocId, Pending>,
+}
+
+#[derive(Default)]
+struct Pending {
+    /// A command other than `layer.select` changed the selection.
+    changed: bool,
+    /// The hidden layers a `layer.select` picked: they stay selected.
     picked: Vec<LayerId>,
 }
 
@@ -43,21 +50,56 @@ fn deselects(filter: &LayerFilter) -> bool {
     filter.active() && filter.by != FilterBy::Selected
 }
 
-/// The document and layer selection a command starts with, for [`after_command`]; `None` while the filter deselects
-/// nothing.
-pub(crate) fn before_command(app: &PhotocraftApp) -> Option<(DocId, Vec<LayerId>)> {
-    app.session.active().filter(|_| deselects(super::listing(&app.ui))).map(|st| (st.doc.id, st.selected_layers().to_vec()))
+/// The document and layer selection a command starts with, for [`after_command`].
+pub(crate) struct Before {
+    doc: DocId,
+    selected: Vec<LayerId>,
+    pick: Option<Pick>,
 }
 
-/// Note a command that changed the layer selection. `layer.select` names its layers, so it may pick a hidden one.
-pub(crate) fn after_command(app: &mut PhotocraftApp, id: &str, before: Option<(DocId, Vec<LayerId>)>) {
-    let Some((doc, selected)) = before else { return };
-    if id == "layer.select" {
-        app.layer_filter_settled.picked = hidden(app);
-    } else if app.session.active().is_some_and(|st| st.doc.id == doc && st.selected_layers() != selected) {
-        app.layer_filter_settled.selection_changed = true;
-        app.layer_filter_settled.picked.clear();
+/// Which layers a `layer.select` picks, of those selected after it.
+#[derive(Clone, Copy, PartialEq)]
+enum Pick {
+    /// All: it replaces the selection.
+    All,
+    /// The new ones and the active one, which it names.
+    Named,
+    /// The new ones: it may also take the named layer out.
+    New,
+}
+
+/// What [`after_command`] needs to know of the command `id`; `None` while the filter deselects nothing.
+pub(crate) fn before_command(app: &PhotocraftApp, id: &str, params: &Value) -> Option<Before> {
+    let st = app.session.active().filter(|_| deselects(super::listing(&app.ui)))?;
+    let pick = (id == "layer.select").then(|| match params.get("mode").and_then(Value::as_str) {
+        _ if params.get("layers").is_some() => Pick::All,
+        None | Some("replace") => Pick::All,
+        Some("add" | "range") => Pick::Named,
+        Some(_) => Pick::New,
+    });
+    Some(Before { doc: st.doc.id, selected: st.selected_layers().to_vec(), pick })
+}
+
+/// Note a command that changed the layer selection. `layer.select` names its layers, so it may pick a hidden one; a
+/// hidden layer that was selected already and that it does not name is no pick.
+pub(crate) fn after_command(app: &mut PhotocraftApp, before: Option<Before>, ok: bool) {
+    let Some(Before { doc, selected, pick }) = before else { return };
+    let Some(st) = app.session.active().filter(|st| st.doc.id == doc) else { return };
+    let Some(pick) = pick else {
+        if st.selected_layers() != selected {
+            app.layer_filter_settled.pending.insert(doc, Pending { changed: true, picked: Vec::new() });
+        }
+        return;
+    };
+    if !ok {
+        return;
     }
+    let active = st.active_layer;
+    let hidden = hidden(app);
+    let pending = app.layer_filter_settled.pending.entry(doc).or_default();
+    let earlier = std::mem::take(&mut pending.picked);
+    let picks = |layer: &LayerId| pick == Pick::All || !selected.contains(layer) || (pick == Pick::Named && active == Some(*layer));
+    pending.picked = hidden.into_iter().filter(|layer| picks(layer) || earlier.contains(layer)).collect();
 }
 
 /// Whether something still works on the active layer: a press, a text edit, Free Transform, a dialog, an action between
@@ -83,22 +125,23 @@ pub(crate) fn settle(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let id = st.doc.id;
     if !deselects(filter) {
         app.layer_filter_settled.seen.remove(&id);
-        app.layer_filter_settled.selection_changed = false;
-        app.layer_filter_settled.picked.clear();
+        app.layer_filter_settled.pending.remove(&id);
         return;
     }
     let links = [app.session.missing_links_revision(), app.session.out_of_date_links_revision()];
-    let Settled { seen, selection_changed, picked } = &app.layer_filter_settled;
+    let Settled { seen, pending } = &app.layer_filter_settled;
+    let pending = pending.get(&id);
     // A filter change deselects what it hides itself (`super::set`).
     let seen = seen.get(&id).filter(|seen| seen.filter == *filter);
-    let changed = *selection_changed || seen.is_some_and(|seen| seen.links != links || !std::ptr::eq(seen.doc.as_ptr(), Arc::as_ptr(&st.doc)));
+    let changed = pending.is_some_and(|pending| pending.changed)
+        || seen.is_some_and(|seen| seen.links != links || !std::ptr::eq(seen.doc.as_ptr(), Arc::as_ptr(&st.doc)));
     if !changed && seen.is_some_and(|seen| seen.selected == st.selected_layers() && seen.active == st.active_layer) {
         return;
     }
     if held(app, ctx) {
         return;
     }
-    let known = |layer: &LayerId| picked.contains(layer) || seen.is_some_and(|seen| seen.hidden.contains(layer));
+    let known = |layer: &LayerId| pending.is_some_and(|pending| pending.picked.contains(layer)) || seen.is_some_and(|seen| seen.hidden.contains(layer));
     if changed && hidden(app).iter().any(|layer| !known(layer)) {
         let _ = deselect_hidden(app);
         ctx.request_repaint();
@@ -106,9 +149,10 @@ pub(crate) fn settle(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let hidden = hidden(app);
     let filter = super::listing(&app.ui).clone();
     let settled = &mut app.layer_filter_settled;
-    settled.selection_changed = false;
-    settled.picked.clear();
-    settled.seen.retain(|id, _| app.session.documents().iter().any(|st| st.doc.id == *id));
+    let open = |id: &DocId| app.session.documents().iter().any(|st| st.doc.id == *id);
+    settled.pending.remove(&id);
+    settled.pending.retain(|id, _| open(id));
+    settled.seen.retain(|id, _| open(id));
     if let Some(st) = app.session.active() {
         let (selected, active) = (st.selected_layers().to_vec(), st.active_layer);
         settled.seen.insert(id, Seen { doc: Arc::downgrade(&st.doc), filter, links, selected, active, hidden });

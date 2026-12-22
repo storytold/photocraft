@@ -198,6 +198,40 @@ fn an_explicit_pick_stays_after_an_edit_in_the_same_frame() {
     assert!(selected(h.state()).is_empty(), "{:?}", selected(h.state()));
 }
 
+/// A hidden layer that a command left selected is no pick of a `layer.select` that only adds to the selection or fails.
+#[test]
+fn a_pick_spares_no_hidden_layer_it_does_not_name() {
+    let mut h = window("SO", smart());
+    let so = layer_id(h.state(), "SO").0;
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer": so, "mode": "add"})).unwrap();
+    assert_eq!(selected(h.state()).len(), 2);
+    h.run_steps(4);
+    assert_eq!(selected(h.state()), ["SO"]);
+
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer": 999_999})).unwrap_err();
+    h.run_steps(4);
+    assert!(selected(h.state()).is_empty(), "{:?}", selected(h.state()));
+}
+
+/// A pick waits with its document: another one that settles first does not drop it.
+#[test]
+fn an_explicit_pick_stays_when_another_document_settles_first() {
+    let mut h = window("SO", smart());
+    let top = layer_id(h.state(), "Top").0;
+    h.state_mut().run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    h.run_steps(4);
+    h.state_mut().run("document.activate", json!({"document": 0})).unwrap();
+    h.state_mut().run("layer.setProps", json!({"opacity": 0.5})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer": top})).unwrap();
+    h.state_mut().run("document.activate", json!({"document": 1})).unwrap();
+    h.run_steps(4);
+    h.state_mut().run("document.activate", json!({"document": 0})).unwrap();
+    h.run_steps(4);
+    assert_eq!(selected(h.state()), ["Top"]);
+}
+
 /// Each document keeps what its filter left: another one shown in between hides nothing from the check.
 #[test]
 fn a_document_activated_in_the_same_frame_settles_too() {
