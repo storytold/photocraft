@@ -716,6 +716,7 @@ fn composite_layer_effects_with<A: BufferAlloc>(layer: &Layer, clipped: &[Layer]
         effects_frames(layer, cx.canvas),
         cx.patterns,
         alloc,
+        cx.mode,
     )?;
     if let Some((_, mask)) = parts {
         recycle_mask(mask);
@@ -898,6 +899,7 @@ fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx:
             effects_frames(layer, cx.canvas),
             cx.patterns,
             alloc,
+            cx.mode,
         )?;
         if let Some((_, mask)) = parts {
             recycle_mask(mask);
