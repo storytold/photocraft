@@ -71,6 +71,16 @@ fn a_group_is_named_as_the_source() {
     refused(&mut app, "Could not use the healing brush because the source is a group.");
 }
 
+/// Pattern mode reads no source, so an earlier Alt-click must not make the alert name one.
+#[test]
+fn a_group_in_pattern_mode_is_not_named_as_the_source() {
+    let mut app = app(Tool::Healing);
+    set_source(&mut app, 50.0, 32.0);
+    app.run("layer.new.group", json!({})).unwrap();
+    app.ui.tool_options.healing_source = "pattern".into();
+    refused(&mut app, "Could not use the Healing Brush Tool because the target layer is a group.");
+}
+
 #[test]
 fn a_hidden_group_keeps_the_status_bar_error() {
     let mut app = app(Tool::Healing);

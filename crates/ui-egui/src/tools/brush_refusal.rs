@@ -281,7 +281,10 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
     // Without a source it is the no-source alert's case (#12109); that and a hidden group keep today's messages (the
     // status bar for a hidden one, `refuse_group`'s alert for a shown one).
     if tool == Tool::Healing && app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(photocraft_doc::Layer::is_group) {
-        let measured = !hidden && app.ui.clone_source.is_some() && app.ui.tool_options.clone_sample == "current" && group_pixels_targeted(app);
+        let options = &app.ui.tool_options;
+        // Pattern mode reads no source, though an earlier Alt-click may have left one set; it was not measured.
+        let from_source = options.healing_source == "sampled" && options.clone_sample == "current" && app.ui.clone_source.is_some();
+        let measured = !hidden && from_source && group_pixels_targeted(app);
         return measured.then(|| crate::i18n::fmt(tl!(CLONE_STAMP_GROUP), &[("tool", name)]));
     }
     // The Clone Stamp's group alert was measured with Sample: Current Layer and a shown group only (#12608): a hidden
