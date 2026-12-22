@@ -97,12 +97,17 @@ pub(crate) fn stop(app: &mut PhotocraftApp) -> bool {
     true
 }
 
+/// Takes the Esc of the running window that ends a waiting paced playback; the caller stops it.
+pub(crate) fn escape(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
+    pending(app) && !app.dialog_open() && crate::window_keys::take_escape(ctx)
+}
+
 /// Once per frame: play the next step when its wait is over, or end the playback on Esc, an edit of
 /// the action list or a new recording. A frame's Esc belongs to its first pass; a second pass of the frame finds
 /// the wait already ended (or no Esc) and applies only its own input.
 pub(crate) fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(timer) = app.paused_playbacks.timer else { return };
-    let esc = !app.dialog_open() && crate::window_keys::take_escape(ctx);
+    let esc = escape(app, ctx);
     let changed = timer.rev != app.session.actions().list.revision() || app.session.recording.target.is_some();
     if esc || changed || !app.paused_playbacks.paused.contains_key(&timer.token) {
         stop(app);
