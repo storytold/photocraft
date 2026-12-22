@@ -813,6 +813,10 @@ mod mask_active_layer_style_tests;
 mod new_text_active_style_tests;
 
 #[cfg(test)]
+#[path = "new_text_default_type_styles_tests.rs"]
+mod new_text_default_type_styles_tests;
+
+#[cfg(test)]
 #[path = "new_text_topmost_selected_tests.rs"]
 mod new_text_topmost_selected_tests;
 
