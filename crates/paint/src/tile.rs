@@ -387,8 +387,11 @@ impl PatternImage {
         }
         let span = 1.0 / f64::from(scale);
         // Each pass averages the columns and transposes, so two passes average both axes.
-        let columns = averaged_columns(&self.data, self.width, self.height, span);
-        Self { data: averaged_columns(&columns, self.height, self.width, span), ..self }
+        // The source goes before the second pass: a large pattern is never held three times.
+        let Self { width, height, data } = self;
+        let columns = averaged_columns(&data, width, height, span);
+        drop(data);
+        Self { data: averaged_columns(&columns, height, width, span), width, height }
     }
 
     #[inline]
