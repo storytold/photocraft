@@ -27,31 +27,40 @@ fn a_scaled_down_opaque_source_keeps_its_border_opaque() {
     }
 }
 
-/// A placement only scaled and moved is drawn in its box snapped out to whole pixels and nothing
-/// past it. Measured in the reference application (#13273): a 40 x 40 px square scaled 55.5 %
-/// from its top-left at a 0.3 px offset covers exactly x and y 20..=42, transparent outside.
+/// A placement only scaled and moved is drawn as its box with each edge rounded to the nearest
+/// whole pixel, solid to the edge and with nothing past it, and Convert to Layers keeps that box.
+/// The 0.3 px case was measured in the reference application (#13273); files it saved round an edge
+/// the other way too, dropping a row the placement covers less than half of.
 #[test]
-fn a_scaled_placement_draws_nothing_past_its_snapped_box() {
+fn a_scaled_placement_fills_its_box_rounded_to_whole_pixels() {
     let image = photocraft_codecs::Image::from_u8(40, 40, photocraft_codecs::ChannelLayout::Rgb, [200, 90, 40].repeat(40 * 40)).unwrap();
     let png = photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).unwrap();
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("square.png");
     std::fs::write(&path, &png).unwrap();
-    for depth in DEPTHS {
-        for interpolation in ["bicubic", "bilinear"] {
-            let mut s = crate::session();
-            s.execute("file.new", json!({"width": W, "height": H, "mode": "rgb", "depth": depth})).unwrap();
-            s.execute("file.placeEmbedded", json!({"path": path, "scale": 100, "center": [40, 40], "smartObject": true})).unwrap();
-            s.execute("edit.transform", json!({"scaleX": 55.5, "scaleY": 55.5, "reference": "topLeft", "dx": 0.3, "dy": 0.3, "interpolation": interpolation}))
-                .unwrap();
-            let state = s.active().unwrap();
-            let surface = state.doc.layer(state.active_layer.unwrap()).unwrap().surface().unwrap();
-            let b = surface.content_bounds();
-            assert_eq!(b, Rect::new(20, 20, 43, 43), "depth {depth}, {interpolation}: drawn outside the snapped box");
-            for i in 20..=42 {
-                for (x, y) in [(20, i), (42, i), (i, 20), (i, 42)] {
-                    assert!(surface.rgba(x, y)[3] > 0.0, "depth {depth}, {interpolation}: edge pixel ({x}, {y}) of the box left empty");
-                }
+    // The square is 22.2 px wide once scaled, from 20 plus the offset.
+    for (offset, x0, x1) in [(0.3, 20, 43), (0.1, 20, 42), (0.7, 21, 43)] {
+        for depth in DEPTHS {
+            for interpolation in ["bicubic", "bilinear"] {
+                let mut s = crate::session();
+                s.execute("file.new", json!({"width": W, "height": H, "mode": "rgb", "depth": depth})).unwrap();
+                s.execute("file.placeEmbedded", json!({"path": path, "scale": 100, "center": [40, 40], "smartObject": true})).unwrap();
+                let transform = json!({"scaleX": 55.5, "scaleY": 55.5, "reference": "topLeft", "dx": offset, "dy": offset, "interpolation": interpolation});
+                s.execute("edit.transform", transform).unwrap();
+                let check = |s: &Session, what: &str| {
+                    let layer = active_layer(s);
+                    let surface = layer.surface().unwrap();
+                    let case = format!("{what}, offset {offset}, depth {depth}, {interpolation}");
+                    assert_eq!(surface.content_bounds(), Rect::new(x0, x0, x1, x1), "{case}");
+                    for i in x0..x1 {
+                        for (x, y) in [(x0, i), (x1 - 1, i), (i, x0), (i, x1 - 1)] {
+                            assert!(surface.rgba(x, y)[3] > 0.99, "{case}: edge pixel ({x}, {y}) is faded");
+                        }
+                    }
+                };
+                check(&s, "smart object");
+                convert_to_layers(&mut s);
+                check(&s, "converted");
             }
         }
     }
