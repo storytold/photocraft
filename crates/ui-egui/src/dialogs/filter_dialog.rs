@@ -1757,8 +1757,14 @@ fn samples_on_its_own(doc: &Document, layer: &photocraft_doc::Layer) -> bool {
                         && layer.effects.items.is_empty()
                         && doc.path_of(layer.id).is_some_and(|path| path.split_last().is_some_and(|(_, parents)| doc.shown_at(parents)))))
         }
-        // A fill, type or shape layer shown at no opacity renders transparent too.
-        _ => layer.visible && layer.opacity > 0.0,
+        // A fill, type or shape layer shown at no opacity renders transparent too, and so does one at no fill: its pixels
+        // are drawn at Opacity x Fill. What still draws then is an effect and a shape's vector stroke (the compositor
+        // keeps the stroke at zero Fill, `split_layer_fill`), so a stroked shape stays eligible.
+        _ => {
+            let stroked =
+                matches!(&layer.content, LayerContent::Shape(shape) if shape.stroke.as_ref().is_some_and(|stroke| stroke.width > 0.0 && stroke.opacity > 0.0));
+            layer.visible && layer.opacity > 0.0 && (layer.fill_opacity > 0.0 || photocraft_compose::effects::has_effects(layer) || stroked)
+        }
     }
 }
 
