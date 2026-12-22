@@ -679,3 +679,6 @@ mod inner_glow_gradient_render_tests;
 
 #[cfg(test)]
 mod pattern_overlay_resampling_tests;
+
+#[cfg(test)]
+mod bevel_outer_band_tests;
