@@ -8,7 +8,8 @@ use crate::image::Image;
 use crate::{Ctx, HsbModel};
 
 /// Custom: `Σ kernel·pixel / scale + offset/255` per colour channel (alpha
-/// kept). Kernels shorter than 25 entries are zero-padded. CMYK samples are
+/// kept). Kernels shorter than 25 entries are zero-padded. A fully transparent
+/// neighbour has no colour, so the centre pixel's colour stands in for it. CMYK samples are
 /// ink, so there it runs on `1 - ink` and a positive offset brightens.
 pub(crate) fn custom(src: &Image, out: Rect, ctx: &Ctx, kernel: &[f32], scale: f32, offset: f32) -> Vec<f32> {
     let n = src.ch;
@@ -24,7 +25,15 @@ pub(crate) fn custom(src: &Image, out: Rect, ctx: &Ctx, kernel: &[f32], scale: f
         for (c, v) in px.iter_mut().enumerate().take(cc) {
             // CMYK: convolve brightness (1 - ink), then back to ink.
             let lum = |v: f32| if sub { 1.0 - v } else { v };
-            let sum: f32 = k.iter().map(|&(dx, dy, w)| lum(src.get(x + dx, y + dy, c)) * w).sum();
+            let sum: f32 = k
+                .iter()
+                .map(|&(dx, dy, w)| {
+                    let (nx, ny) = (x + dx, y + dy);
+                    let empty = ctx.alpha && src.get(nx, ny, cc) <= 0.0;
+                    let (sx, sy) = if empty { (x, y) } else { (nx, ny) };
+                    lum(src.get(sx, sy, c)) * w
+                })
+                .sum();
             *v = lum(sum / s + off);
         }
     }
@@ -163,7 +172,11 @@ fn custom_rgb8(src: &Image, out: Rect, ctx: &Ctx, kernel: &[f32], scale: f32, of
     for (i, px) in res.chunks_exact_mut(src.ch).enumerate() {
         let (x, y) = xy(out, i);
         for (c, v) in px.iter_mut().enumerate().take(ncol(ctx, src.ch)) {
-            let level = |dx: i32, dy: i32| (src.get(x + dx, y + dy, c) * 255.0).round() as i64;
+            let level = |dx: i32, dy: i32| {
+                let empty = ctx.alpha && src.get(x + dx, y + dy, src.ch - 1) <= 0.0;
+                let (sx, sy) = if empty { (x, y) } else { (x + dx, y + dy) };
+                (src.get(sx, sy, c) * 255.0).round() as i64
+            };
             let sum: i64 = cells.iter().map(|&(dx, dy, weight)| weight * level(dx, dy)).sum();
             let divided = ((sum + scale / 2) * factor) >> bits;
             *v = (divided + offset).clamp(0, 255) as f32 / 255.0;
