@@ -804,10 +804,9 @@ macro_rules! selection_menu {
     };
 }
 
-/// The selection menu the selection tools without a measured table of their own (Magic Wand,
-/// Quick Selection, Content-Aware Move outside its selection) show with an active selection. Its
-/// Generative Fill row has no PhotoCraft command and is left out. Rows stay visible and follow
-/// their menu-bar twins.
+/// The selection menu of the tools `selection_rows` has no measured table for: the Content-Aware
+/// Move tool outside its selection. Rows stay visible and follow their menu-bar twins; AI Fill… is
+/// greyed until its command exists (#41).
 pub const SELECTION_MENU: &[Row] = selection_menu![
     Some(("Distort", "edit.transform.distort")),
     Some(("Perspective", "edit.transform.perspective")),
@@ -816,6 +815,7 @@ pub const SELECTION_MENU: &[Row] = selection_menu![
     Some(("Fill…", "edit.fill")),
     Some(("Stroke…", "edit.stroke")),
     Some(("Content-Aware Fill…", "edit.contentAwareFill")),
+    Some(("AI Fill…", "edit.generativeFill")),
 ];
 
 /// The Perspective Crop session's menu (#11805): Crop, then Cancel, no separator.
@@ -951,12 +951,13 @@ fn patch_mode(command: &str) -> Option<&'static str> {
 /// the Object Selection tool (#12866), the Quick Selection tool (#12935), the Horizontal Type
 /// tool away from text (#12042) and the marquee and lasso tools (#19566), which add mode
 /// restrictions in Indexed and Bitmap (#19572): no Distort or Perspective, and Delete and Fill
-/// Selection after the fills.
+/// Selection after the fills. AI Fill… is greyed until its command exists (#41).
 pub const MEASURED_SELECTION_MENU: &[Row] = selection_menu![
     None,
     Some(("Fill…", "edit.fill")),
     Some(("Stroke…", "edit.stroke")),
     Some(("Content-Aware Fill…", "edit.contentAwareFill")),
+    Some(("AI Fill…", "edit.generativeFill")),
     Some(("Delete and Fill Selection", "edit.deleteAndFillSelection")),
 ];
 
@@ -1658,6 +1659,21 @@ pub fn selection_rows(tool: Tool, has_selection: bool) -> &'static [Row] {
     }
 }
 
+/// Does the marquee and lasso selection menu grey `command` in a document of `mode` (#19572)?
+fn selection_menu_mode_blocks(mode: ColorMode, command: &str) -> bool {
+    match command {
+        "select.selectAndMask"
+        | "layer.new.layerViaCopy"
+        | "layer.new.layerViaCut"
+        | "layer.new.layer"
+        | "edit.contentAwareFill"
+        | "edit.generativeFill"
+        | "filter.lastFilter" => matches!(mode, ColorMode::Indexed | ColorMode::Bitmap),
+        "edit.freeTransform" => mode == ColorMode::Bitmap,
+        _ => false,
+    }
+}
+
 /// The rows of an open menu. The crop, layer and brush-mode menus build theirs per menu: empty here.
 pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
     match &menu.kind {
@@ -2054,22 +2070,7 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         )
         && app.session.active().is_some_and(|st| st.doc.selection.is_some());
     // #19572: these selection-menu rows stay visible in Indexed and Bitmap documents.
-    if selection_menu
-        && app.session.active().is_some_and(|st| match st.doc.mode {
-            ColorMode::Indexed | ColorMode::Bitmap => {
-                matches!(
-                    command,
-                    "select.selectAndMask"
-                        | "layer.new.layerViaCopy"
-                        | "layer.new.layerViaCut"
-                        | "layer.new.layer"
-                        | "edit.contentAwareFill"
-                        | "filter.lastFilter"
-                ) || (st.doc.mode == ColorMode::Bitmap && command == "edit.freeTransform")
-            }
-            _ => false,
-        })
-    {
+    if selection_menu && app.session.active().is_some_and(|st| selection_menu_mode_blocks(st.doc.mode, command)) {
         return false;
     }
     // #19571: the selection menu greys rows by the active layer's state; Last Filter follows the
