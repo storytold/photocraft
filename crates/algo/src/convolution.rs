@@ -357,7 +357,13 @@ mod tests {
             ColorMode::Duotone,
         ] {
             for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
-                let s = surface(mode, depth, r);
+                let mut s = surface(mode, depth, r);
+                // The unweighted kernel reads colour under alpha 0 and Custom does not, so keep every pixel visible.
+                let mut data = s.read_region(r);
+                for px in data.chunks_exact_mut(s.channels()) {
+                    px[s.channels() - 1] = 0.5;
+                }
+                s.try_write_region(r, &data).unwrap();
                 let mut p = params(s.channels());
                 p.kernel[12] = 2.;
                 p.kernel[6] = -0.25;
