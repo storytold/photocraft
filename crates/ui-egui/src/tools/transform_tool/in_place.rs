@@ -291,8 +291,9 @@ fn blends_through(layer: &Layer, mode: ColorMode) -> bool {
     layer.blend == BlendMode::PassThrough && matches!(&layer.content, LayerContent::Group(g) if g.children.iter().any(|c| meets_layers_below(c, mode)))
 }
 
-/// Whether `layer` or something in it depends on what is under it: a blend mode, an adjustment or
-/// filter layer, Blend If, or advanced blending (a knockout, restricted channels).
+/// Whether `layer` or something in it depends on what is under it: a blend mode, an adjustment,
+/// Blend If, or advanced blending (a knockout, restricted channels). A filter layer counts too: it
+/// filters the group's own pixels, by a size in document pixels that doesn't scale with the box.
 fn meets_layers_below(layer: &Layer, mode: ColorMode) -> bool {
     layer.visible
         && (!plain(layer)

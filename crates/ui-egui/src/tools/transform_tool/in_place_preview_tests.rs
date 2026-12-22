@@ -105,9 +105,9 @@ fn a_box_far_from_the_origin_previews_at_a_third() {
     compare(&mut app, 1.0 / 3.0);
 }
 
-/// Blend If and a filter layer take the layers under the group into account without a blend mode.
+/// Blend If takes the layers under the group into account without a blend mode.
 #[test]
-fn blend_if_and_a_filter_layer_in_the_group_reach_the_layers_under_it() {
+fn blend_if_in_the_group_reads_the_layers_under_it() {
     let mut app = document();
     let mut g = group(BlendMode::Normal, Vec::new());
     // Shown over white only, not over the orange square.
@@ -117,12 +117,33 @@ fn blend_if_and_a_filter_layer_in_the_group_reach_the_layers_under_it() {
     open_box(&mut app);
     move_box(&mut app, 40.0, 40.0);
     compare(&mut app, 1.0);
+}
 
+/// A filter layer in the group filters the group at its new size: the blur is as wide as after the
+/// commit, not scaled with the box.
+#[test]
+fn a_filter_layer_in_a_scaled_group_previews_as_committed() {
     let mut app = document();
     let blur = FilterLayer { command: "filter.blur.gaussianBlur".into(), params: json!({"radius": 4.0}) };
     add(&mut app, group(BlendMode::Normal, vec![Layer::new("blur", LayerContent::Filter(blur))]));
     open_box(&mut app);
-    assert!(styled_composite(&app, 1.0).is_some());
+    // Three times as wide and high from its top left corner at 20,20.
+    app.ui.transform.as_mut().unwrap().edit_box(|b| {
+        let [x, y] = [b.quad[0].x, b.quad[0].y];
+        for p in &mut b.quad {
+            (p.x, p.y) = (x + (p.x - x) * 3.0, y + (p.y - y) * 3.0);
+        }
+    });
+    // Across the scaled square's right edge.
+    let points: Vec<(i32, i32)> = (120..160).step_by(2).map(|x| (x, 70)).collect();
+    let shown = preview_points(&app, 1.0, &points);
+    commit(&mut app);
+    assert!(app.ui.transform.is_none(), "{}", app.ui.status);
+    let committed: Vec<_> = points.iter().map(|&(x, y)| document_at(&app, x, y)).collect();
+    assert!(committed.windows(2).filter(|w| w[0] != w[1]).count() > 2, "the edge is blurred: {committed:?}");
+    for ((at, p), c) in points.iter().zip(&shown).zip(&committed) {
+        assert!(p.iter().zip(c).all(|(a, b)| a.abs_diff(*b) <= 4), "at {at:?}: preview {p:?}, committed {c:?}");
+    }
 }
 
 #[test]
