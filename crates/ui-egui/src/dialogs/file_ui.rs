@@ -154,6 +154,9 @@ mod tests;
 mod web_slice_name_tests;
 
 #[cfg(test)]
+mod web_metadata_list_tests;
+
+#[cfg(test)]
 mod custom_paper_tests;
 
 #[cfg(test)]

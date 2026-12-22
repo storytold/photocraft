@@ -35,8 +35,13 @@ const PALETTES: [(ColorTable, &str); 5] = [
     (ColorTable::Exact, "exact"),
 ];
 const DITHERS: [(Dither, &str); 4] = [(Dither::None, "none"), (Dither::Diffusion, "diffusion"), (Dither::Pattern, "pattern"), (Dither::Noise, "noise")];
-const METADATA: [(WebMetadata, &str); 4] =
-    [(WebMetadata::None, "none"), (WebMetadata::Copyright, "copyright"), (WebMetadata::CopyrightAndContact, "copyrightAndContact"), (WebMetadata::All, "all")];
+const METADATA: [(WebMetadata, &str); 5] = [
+    (WebMetadata::None, "none"),
+    (WebMetadata::Copyright, "copyright"),
+    (WebMetadata::CopyrightAndContact, "copyrightAndContact"),
+    (WebMetadata::AllExceptCameraInfo, "allExceptCameraInfo"),
+    (WebMetadata::All, "all"),
+];
 /// The five methods Photoshop's Save for Web lists; the dialog offers no others.
 const RESAMPLES: [(Resample, &str); 5] = [
     (Resample::NearestNeighbor, "nearest"),
