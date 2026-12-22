@@ -160,3 +160,22 @@ fn isolate_layers_sets_the_type_to_selected_and_turns_it_off_again() {
     h.run_steps(4);
     assert_eq!(rows(&h), ["Other"]);
 }
+
+/// #27800: a listed layer that is deleted leaves the list, undo lists and selects it again, and redo takes the row
+/// away again.
+#[test]
+fn undoing_a_delete_brings_the_row_back_under_selected() {
+    let mut h = fixture();
+    pick_type(&mut h, "Selected");
+    select(&mut h, &["Loose"]);
+    h.state_mut().run("layer.delete", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(rows(&h), ["Deep"]);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(rows(&h), ["Loose", "Deep"], "the restored layer has its row again");
+    assert_eq!(selected(&h), ["Loose"]);
+    h.state_mut().run("edit.redo", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(rows(&h), ["Deep"]);
+}

@@ -79,6 +79,7 @@ fn isolate_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     let on = p.get("on").and_then(Value::as_bool).unwrap_or(st.isolated_layers.is_empty());
     st.isolated_layers = if on { st.selected_layers().to_vec() } else { Vec::new() };
+    st.isolated_removed.clear();
     // A filter of the Layers panel's rows, but turning it on or off marks the document modified.
     st.bump_view_revision(false);
     Ok(json!({ "isolated": !st.isolated_layers.is_empty(), "layers": st.isolated_layers.iter().map(|l| l.0).collect::<Vec<_>>() }))
@@ -99,14 +100,16 @@ pub fn isolation_shows(doc: &Document, isolated: &[LayerId], id: LayerId) -> boo
 /// an isolated layer drops it from the isolation, and the isolation ends when its last one went,
 /// so the Layers panel never filters to rows that are gone. Isolation is view state keyed on layer
 /// ids, like the Layers panel's selection, which [`crate::fix_selection`] keeps valid; it runs
-/// there after the document or a history state replaced it.
+/// there after the document or a history state replaced it. A dropped layer that is back (undo of
+/// its delete, redo of its creation) is listed again (#27800): ids are never reused, so it is the
+/// same layer.
 pub(crate) fn prune_isolation(st: &mut DocState) {
-    if st.isolated_layers.is_empty() {
+    if st.isolated_layers.is_empty() && st.isolated_removed.is_empty() {
         return;
     }
-    // The Arc clone keeps the borrow of the document apart from the list's mutable one.
-    let doc = st.doc.clone();
-    st.isolated_layers.retain(|id| doc.layer(*id).is_some());
+    let mut seen = std::collections::HashSet::new();
+    let listed = std::mem::take(&mut st.isolated_layers).into_iter().chain(std::mem::take(&mut st.isolated_removed)).filter(|id| seen.insert(*id));
+    (st.isolated_layers, st.isolated_removed) = listed.partition(|id| st.doc.layer(*id).is_some());
 }
 
 // ---------------------------------------------------------------- Transform Selection
@@ -467,6 +470,41 @@ mod tests {
         let r = s.execute("select.isolateLayers", json!({"on": false})).unwrap();
         assert_eq!(r["isolated"], json!(false));
         assert!(s.active().unwrap().isolated_layers.is_empty());
+    }
+
+    /// #27800: undoing the delete of an isolated layer lists it again and redo drops it again, also when
+    /// it was the last one and with other steps in between; turning the isolation off forgets it.
+    #[test]
+    fn undoing_the_delete_of_an_isolated_layer_lists_it_again() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let first = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let second = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.select", json!({"layers": [first.0, second.0]})).unwrap();
+        s.execute("select.isolateLayers", json!({})).unwrap();
+        let listed = |s: &Session| {
+            let mut ids = s.active().unwrap().isolated_layers.clone();
+            ids.sort();
+            ids
+        };
+        s.execute("layer.delete", json!({"layer": first.0})).unwrap();
+        s.execute("layer.delete", json!({"layer": second.0})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        assert!(listed(&s).is_empty());
+        assert!(s.undo(), "the New Layer step undoes");
+        assert!(listed(&s).is_empty(), "neither layer is back yet");
+        assert!(s.undo(), "the second delete undoes");
+        assert_eq!(listed(&s), [second]);
+        assert!(s.undo(), "the first delete undoes");
+        assert_eq!(listed(&s), [first, second]);
+        assert!(s.redo(), "the first delete redoes");
+        assert_eq!(listed(&s), [second]);
+
+        s.execute("select.isolateLayers", json!({"on": false})).unwrap();
+        assert!(s.undo(), "the first delete undoes again");
+        assert!(listed(&s).is_empty(), "the isolation was turned off, so nothing comes back into it");
     }
 
     fn rect_sel() -> Session {

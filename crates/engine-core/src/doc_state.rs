@@ -73,6 +73,9 @@ pub struct DocState {
     pub isolated_layers: Vec<LayerId>,
     /// Painting symmetry preset or sampled path (tool state, not document pixels).
     pub symmetry: Option<symmetry_cmds::PaintingSymmetry>,
+    /// The layers that left [`Self::isolated_layers`] because the document no longer held them: an undo or redo that
+    /// brings one back lists it again. View state, not history.
+    pub(crate) isolated_removed: Vec<LayerId>,
     /// The symmetry Symmetry Off last turned off, which Last Used Symmetry brings back (#17379).
     /// Tool state, like `symmetry`.
     pub last_symmetry: Option<symmetry_cmds::PaintingSymmetry>,
@@ -273,6 +276,7 @@ impl DocState {
             state_symmetry: Vec::new(),
             edit_from: None,
             isolated_layers: Vec::new(),
+            isolated_removed: Vec::new(),
             symmetry,
             last_symmetry: None,
             symmetry_hidden: false,
