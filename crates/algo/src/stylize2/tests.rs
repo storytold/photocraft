@@ -245,7 +245,7 @@ fn anisotropic_diffuse_averages_premultiplied_alpha() {
         ([1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0], [0.5, 0.5, 0.5, 1.0]),
     ] {
         let mut src = Image::new(rect, 4);
-        for (i, px) in src.data.chunks_exact_mut(4).enumerate() {
+        for (i, px) in src.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             px.copy_from_slice(if i == 4 { &centre } else { &ring });
         }
         // Every neighbour is identical, so the seeded tie-break cannot matter.
@@ -262,7 +262,8 @@ fn anisotropic_diffuse_averages_premultiplied_alpha() {
 #[test]
 fn anisotropic_diffuse_premultiplied_alpha_layouts() {
     let rect = Rect::new(0, 0, 3, 3);
-    let cases: [(ColorMode, bool, &[f32], &[f32], &[f32]); 5] = [
+    type LayoutCase = (ColorMode, bool, &'static [f32], &'static [f32], &'static [f32]);
+    let cases: [LayoutCase; 5] = [
         // Unequal semi-transparent: premul 0.5*(0.75+0)=0.375, alpha 0.5, colour 0.75.
         (ColorMode::Rgb, true, &[1.0, 1.0, 1.0, 0.75], &[0.0, 0.0, 0.0, 0.25], &[0.75, 0.75, 0.75, 0.5]),
         (ColorMode::Grayscale, true, &[1.0, 1.0], &[0.0, 0.0], &[1.0, 0.5]),
