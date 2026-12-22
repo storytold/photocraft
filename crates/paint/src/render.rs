@@ -171,15 +171,25 @@ pub fn grid_square(x: f64, y: f64, diameter: f32) -> [f64; 4] {
     [f64::from(cx) - h, f64::from(cy) - h, f64::from(cx) + h, f64::from(cy) + h]
 }
 
+/// The Eraser's Block edge at 33.33 % zoom as the reference measures it: 47 document pixels, not 16 / zoom = 48 (#21054).
+pub const BLOCK_EDGE_AT_ONE_THIRD: f32 = 47.0;
+
+/// The Eraser's Block edge at 66.67 % zoom: half a pixel under 16 / zoom = 24, so that rounding each edge gives 23 or 24
+/// pixels by the pointer's sub-pixel position, as the reference measures (#21054).
+pub const BLOCK_EDGE_AT_TWO_THIRDS: f32 = 23.5;
+
 /// The whole-pixel square `[x0, y0, x1, y1]` the Eraser's Block covers with the pointer at
 /// (`x`, `y`), for a block `edge` of 16 screen pixels in document pixels (`16 / zoom`, not
 /// rounded): the 16 screen pixels from 7 before the pointer's to 8 after it, so its edges lie
 /// `7 / 16` of the edge before the pointer and `9 / 16` after it, each rounded to the nearest
 /// pixel edge on its own (#17667). Its width then follows the pointer's sub-pixel position where
 /// `edge` is not whole (5 or 6 pixels at 300 %). Never less than one pixel.
+///
+/// [`BLOCK_EDGE_AT_ONE_THIRD`] has its own measured place: 23 pixels on each side of the pixel under the middle of
+/// the pointer's screen pixel, which is 1.5 document pixels after (`x`, `y`) (#21054).
 pub fn block_square(x: f64, y: f64, edge: f32) -> [f64; 4] {
     let e = if edge.is_finite() { f64::from(edge).clamp(1.0, 100_000.0) } else { 1.0 };
-    let (before, after) = (e * 7.0 / 16.0, e * 9.0 / 16.0);
+    let (before, after) = if edge == BLOCK_EDGE_AT_ONE_THIRD { (22.0, 25.0) } else { (e * 7.0 / 16.0, e * 9.0 / 16.0) };
     let span = |v: f64| {
         let lo = grid_cell(v - before, 0.0);
         (lo, grid_cell(v + after, 0.0).max(lo + 1.0))

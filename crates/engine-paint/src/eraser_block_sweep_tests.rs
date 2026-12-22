@@ -194,7 +194,7 @@ fn a_vertical_band_is_one_square_wide_and_has_no_gaps() {
 #[test]
 fn a_zoomed_out_square_over_a_hundred_pixels_still_ends_on_its_full_square() {
     let zoom = 0.08;
-    let size = crate::brush_cmds::block_size(zoom);
+    let size = crate::brush_cmds::block_size(zoom, 1.0);
     assert!(size > 100.0, "the square is the case under test: {size}");
     for end in [[701.0, 523.0], [655.0, 640.0], [300.0, 777.0]] {
         let mut s = crate::session();
@@ -229,7 +229,7 @@ fn swept_cells(a: [f64; 2], b: [f64; 2], size: f32, step: f64) -> std::collectio
 #[test]
 fn a_small_square_at_high_zoom_covers_what_a_fine_walk_covers() {
     let zoom = 8.0;
-    let size = crate::brush_cmds::block_size(zoom);
+    let size = crate::brush_cmds::block_size(zoom, 1.0);
     assert!(size <= 2.0, "the square is the case under test: {size}");
     let mut s = doc();
     s.execute("paint.pencil", json!({"erase": true, "block": true, "zoom": zoom, "points": [[100, 100], [110, 105]]})).unwrap();
