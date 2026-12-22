@@ -115,6 +115,10 @@ fn live_bytes(doc: &Document, ids: &[LayerId], aim: MoveAim) -> u64 {
     let mut total = 0u64;
     for id in ids {
         let Some(root) = doc.layer(*id) else { continue };
+        if photocraft_engine::layer_multi_cmds::moves_inks(doc, *id) {
+            let inks = doc.channels.iter().filter(|c| c.spot.is_some());
+            total = inks.fold(total, |sum, c| sum.saturating_add(shift_bytes(&c.surface)));
+        }
         let moving = if photocraft_engine::layer_multi_cmds::moves_mask_alone(root, aim) {
             let mask = root.mask.as_ref().filter(|_| aim == MoveAim::Mask);
             total = total.saturating_add(mask.map_or(0, |m| shift_bytes(&m.surface)));
@@ -539,7 +543,9 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
             .unwrap_or(0);
         let mockups = photocraft_engine::layer_multi_cmds::affected_mockups(&doc, &ids, false);
         let dependent = mockups.iter().any(|id| !moving.contains(id));
-        let bounds = if dependent { None } else { bounds };
+        // A Multichannel Background moves the inks, which print anywhere on the canvas.
+        let inks = ids.iter().any(|id| photocraft_engine::layer_multi_cmds::moves_inks(&doc, *id));
+        let bounds = if dependent || inks { None } else { bounds };
         let bounds = bounds.map(|b| if b.is_empty() { b } else { b.inflate(reach) });
         let too_big = over_live_limit(&doc, &whole, &alone, aim, LIVE_LIMIT) || costly_to_redraw(&doc, bounds);
         // The drag's snapshot: the layers' area as they paint it, wherever it reaches. Pattern
