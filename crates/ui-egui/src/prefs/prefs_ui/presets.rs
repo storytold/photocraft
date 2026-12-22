@@ -1,6 +1,6 @@
 //! Edit › Presets › Preset Manager and Export/Import Presets, as hosted dialogs read back by `take`.
 
-use craft::ui::contract::{Bind, Entry};
+use craft::ui::contract::{Bind, Entry, SelectMode};
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::patterns::presets::{HostedPresetManager, PresetEvent};
@@ -41,9 +41,11 @@ fn load_names(app: &mut PhotocraftApp, kind: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Opens the Preset Manager on Brushes.
+/// Opens the Preset Manager on Brushes. Shift+click selects a range from the anchor and Ctrl+click toggles one preset,
+/// so Delete acts on several at once (#26026).
 pub(crate) fn open_manager(app: &mut PhotocraftApp) -> DialogId {
     let mut manager = Manager::new(tl!("Preset Manager"), kinds(), "brushes".to_string());
+    manager.select(SelectMode::Multi);
     manager.names(load_names(app, "brushes"));
     manager.actions(actions_for("brushes"));
     app.framework.dialogs.open(manager)
@@ -98,10 +100,22 @@ fn take_manager(app: &mut PhotocraftApp) {
     let kind_changed = taken.kind.is_some();
     let kind = taken.kind.unwrap_or(shown);
     // Events of a pass that also changed the kind name rows of the old list, which the new kind's rows replace.
+    let mut deleted = Vec::new();
     if !kind_changed {
         for event in taken.events {
-            run_event(app, &kind, event);
+            match event {
+                PresetEvent::Delete(index) => deleted.push(index),
+                event => run_event(app, &kind, event),
+            }
         }
+    }
+    // Delete with several presets selected reports each of them in one pass. They go from the last, so each delete
+    // leaves the indices before it in place and exactly the selected presets go (#26026).
+    deleted.sort_unstable_by(|a, b| b.cmp(a));
+    deleted.dedup();
+    let any_deleted = !deleted.is_empty();
+    for index in deleted {
+        run_event(app, &kind, PresetEvent::Delete(index));
     }
     // Load… is the first and only action, offered for Brushes.
     if taken.actions.contains(&0) {
@@ -110,6 +124,9 @@ fn take_manager(app: &mut PhotocraftApp) {
     let names = load_names(app, &kind);
     if let Some(manager) = app.framework.dialogs.get_mut::<Manager>() {
         manager.names(names);
+        if any_deleted {
+            manager.clear_selection();
+        }
         if kind_changed {
             manager.actions(actions_for(&kind));
         }
@@ -166,3 +183,7 @@ fn confirm_io(app: &mut PhotocraftApp, f: &DialogFields) -> Result<Value, String
 #[cfg(test)]
 #[path = "preset_manager_shape_tests.rs"]
 mod preset_manager_shape_tests;
+
+#[cfg(test)]
+#[path = "preset_manager_multi_select_tests.rs"]
+mod preset_manager_multi_select_tests;
