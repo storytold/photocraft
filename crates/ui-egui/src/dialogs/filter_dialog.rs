@@ -1762,11 +1762,12 @@ fn samples_on_its_own(doc: &Document, layer: &photocraft_doc::Layer) -> bool {
         // keeps the stroke at zero Fill, `split_layer_fill`), so a stroked shape stays eligible.
         _ => {
             // The stroke must leave a mark: a clear paint, or one so faint the document's depth stores no alpha, draws nothing
-            // (`shape_may_draw`, which reads a pattern as clear, so a pattern stroke is taken as drawing, as the pick tools do).
+            // (`shape_may_draw` reads a pattern as clear, so a pattern stroke counts when the document holds a pattern that can paint).
             let stroked = matches!(&layer.content, LayerContent::Shape(shape) if shape.stroke.as_ref().is_some_and(|stroke| {
                 stroke.width > 0.0
                     && stroke.opacity > 0.0
-                    && (matches!(stroke.paint, photocraft_doc::Fill::Pattern { .. })
+                    && (matches!(&stroke.paint, photocraft_doc::Fill::Pattern { id, name, .. }
+                        if photocraft_doc::pattern::find(&doc.patterns, id, name).is_some_and(photocraft_doc::pattern::Pattern::is_paintable))
                         || photocraft_vector::shape_may_draw(
                             &photocraft_doc::ShapeLayer { stroke: Some(stroke.clone()), fill: None, ..Default::default() },
                             doc.pixel_format().sample,

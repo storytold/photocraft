@@ -245,8 +245,8 @@ fn a_source_whose_active_layer_cannot_show_a_pixel_starts_on_merged() {
 }
 
 /// CodeRabbit: a fill or shape layer at no Fill renders transparent in the sample, like a raster one; only an effect, or a
-/// shape's vector stroke (which the compositor keeps at zero Fill), still draws. A stroke painted with a clear colour
-/// draws nothing, so it does not count (CodeRabbit's second review on #26615).
+/// shape's vector stroke (which the compositor keeps at zero Fill), still draws. A stroke painted with a clear colour,
+/// or with a pattern the document does not hold, draws nothing, so it does not count (CodeRabbit's reviews on #26615).
 #[test]
 fn a_source_whose_active_non_raster_layer_has_no_fill_starts_on_merged() {
     use photocraft_doc::{Fill, LayerContent, Path, ShapeLayer, ShapeStroke, Subpath};
@@ -263,6 +263,8 @@ fn a_source_whose_active_non_raster_layer_has_no_fill_starts_on_merged() {
         "shape stroked no fill",
         "shape stroke at no width",
         "shape stroke in a clear paint",
+        "shape stroke in a missing pattern",
+        "shape stroke in a pattern",
         "shape no fill with an effect",
     ];
     for name in names {
@@ -271,6 +273,14 @@ fn a_source_whose_active_non_raster_layer_has_no_fill_starts_on_merged() {
             n if n.starts_with("fill") => LayerContent::Fill(Fill::Solid(Color::rgb(1.0, 0.0, 0.0))),
             "shape stroked no fill" => shape(stroke()),
             "shape stroke at no width" => shape(Some(ShapeStroke { width: 0.0, ..ShapeStroke::default() })),
+            "shape stroke in a missing pattern" | "shape stroke in a pattern" => {
+                let tile = photocraft_doc::Pattern::new("Dots", photocraft_doc::Surface::new(doc.pixel_format()), 4, 4);
+                let paint = Fill::Pattern { name: tile.name.clone(), scale: 1.0, id: tile.id.clone(), angle: 0.0, link: true, phase: (0.0, 0.0) };
+                if name == "shape stroke in a pattern" {
+                    doc.patterns.push(tile);
+                }
+                shape(Some(ShapeStroke { width: 2.0, paint, ..ShapeStroke::default() }))
+            }
             "shape stroke in a clear paint" => {
                 let mut clear = Color::rgb(0.0, 0.0, 1.0);
                 clear.alpha = 0.0;
@@ -295,12 +305,12 @@ fn a_source_whose_active_non_raster_layer_has_no_fill_starts_on_merged() {
     session.add_document(Document::with_background("target", Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE), None);
     let mut app = PhotocraftApp::new(session, Default::default());
     let id = crate::filter_dialog::open(&mut app, MATCH_COLOR).unwrap();
-    for name in ["fill no fill", "shape no fill", "shape stroke at no width", "shape stroke in a clear paint"] {
+    for name in ["fill no fill", "shape no fill", "shape stroke at no width", "shape stroke in a clear paint", "shape stroke in a missing pattern"] {
         let index = index_of(&app, name).to_string();
         set(&mut app, id, "source", json!(index));
         assert!(field(&app, id, "sourceLayer").is_null(), "{name}: nothing draws, so Layer stays on Merged");
     }
-    for name in ["fill half fill", "shape stroked no fill", "shape no fill with an effect"] {
+    for name in ["fill half fill", "shape stroked no fill", "shape stroke in a pattern", "shape no fill with an effect"] {
         let index = index_of(&app, name).to_string();
         set(&mut app, id, "source", json!(index));
         assert!(!field(&app, id, "sourceLayer").is_null(), "{name}: something draws, so it is still the start layer");
