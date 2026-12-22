@@ -1761,8 +1761,17 @@ fn samples_on_its_own(doc: &Document, layer: &photocraft_doc::Layer) -> bool {
         // are drawn at Opacity x Fill. What still draws then is an effect and a shape's vector stroke (the compositor
         // keeps the stroke at zero Fill, `split_layer_fill`), so a stroked shape stays eligible.
         _ => {
-            let stroked =
-                matches!(&layer.content, LayerContent::Shape(shape) if shape.stroke.as_ref().is_some_and(|stroke| stroke.width > 0.0 && stroke.opacity > 0.0));
+            // The stroke must leave a mark: a clear paint, or one so faint the document's depth stores no alpha, draws nothing
+            // (`shape_may_draw`, which reads a pattern as clear, so a pattern stroke is taken as drawing, as the pick tools do).
+            let stroked = matches!(&layer.content, LayerContent::Shape(shape) if shape.stroke.as_ref().is_some_and(|stroke| {
+                stroke.width > 0.0
+                    && stroke.opacity > 0.0
+                    && (matches!(stroke.paint, photocraft_doc::Fill::Pattern { .. })
+                        || photocraft_vector::shape_may_draw(
+                            &photocraft_doc::ShapeLayer { stroke: Some(stroke.clone()), fill: None, ..Default::default() },
+                            doc.pixel_format().sample,
+                        ))
+            }));
             layer.visible && layer.opacity > 0.0 && (layer.fill_opacity > 0.0 || photocraft_compose::effects::has_effects(layer) || stroked)
         }
     }
