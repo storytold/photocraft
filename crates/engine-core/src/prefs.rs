@@ -2023,6 +2023,9 @@ pub struct ToolbarCustomization {
     pub show_screen_mode: bool,
     /// Draw the "Add or generate images" button at the bottom of the toolbar's footer (#25470).
     pub show_add_images: bool,
+    /// Disable Shortcuts for Hidden Toolbar Extras (#12594): the tools in Extra Tools answer no key, and Shift+letter
+    /// steps past them. Off by default, so an extra tool keeps its letter.
+    pub disable_hidden_shortcuts: bool,
 }
 
 impl Default for ToolbarCustomization {
@@ -2039,6 +2042,7 @@ impl Default for ToolbarCustomization {
             show_quick_mask: true,
             show_screen_mode: true,
             show_add_images: true,
+            disable_hidden_shortcuts: false,
         }
     }
 }
