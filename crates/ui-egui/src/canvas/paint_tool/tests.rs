@@ -515,8 +515,8 @@ fn painting_a_group_is_refused_at_the_press_with_a_message() {
             // The Red Eye tool's measured alert (#12574).
             Tool::RedEye => "Could not use the red eye removal tool because the pixels in a group cannot be edited without merging the group.".to_string(),
             Tool::Pencil => "Could not use the pencil because the pixels in a group cannot be edited without merging the group.".to_string(),
-            Tool::Eraser => "Could not use the eraser because the pixels in a group cannot be edited without merging the group.".to_string(),
-            _ => unreachable!("no expected text for {tool:?}"),
+            // The Eraser.
+            _ => "Could not use the eraser because the pixels in a group cannot be edited without merging the group.".to_string(),
         };
         assert_eq!(errors(&app)[seen..], [want], "{tool:?}");
         assert!(!testing::in_gesture(&app) && app.live_stroke.is_none(), "{tool:?} starts no stroke");

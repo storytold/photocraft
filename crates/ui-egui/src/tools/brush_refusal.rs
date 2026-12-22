@@ -168,14 +168,10 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
         return Some(crate::i18n::fmt(tl!(BITMAP), &[("tool", tl!("gradient tool"))]));
     }
     if tool == Tool::Remove {
-        if !hidden && !app.ui.tool_options.sample_all.remove && group_pixels_targeted(app) {
-            return Some(tl!(REMOVE_GROUP).to_owned());
-        }
-        // The lock was measured on a pixel layer only: a hidden target, a type, shape, Smart Object
-        // or fill layer keep today's behaviour.
-        let st = app.session.active()?;
-        let pixel_layer = st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_)));
-        return (!hidden && pixel_layer && layer_refusal(app, tool) == Some(LOCKED)).then(|| tl!(REMOVE_LOCKED).to_string());
+        return remove_alert(app, hidden);
+    }
+    if let Some(message) = named_group_alert(app, tool, hidden) {
+        return Some(message);
     }
     if tool == Tool::Brush && photocraft_engine::hidden_target::hidden_alpha_target(&app.session) {
         return Some(tl!("Could not use the brush tool because the target channel is hidden.").to_owned());
@@ -221,19 +217,6 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
     if !hidden && tool == Tool::Pencil && !app.vector_mask_targeted() && adjustment_content_targeted(app) {
         return Some(crate::i18n::fmt(tl!(CONTENT), &[("tool", tl!("pencil"))]));
     }
-    // The Pencil and the Eraser over a shown group's pixels (#13090). Kept before `tool_name`, which would also turn on
-    // their hidden and locked alerts.
-    let own_group_name = match tool {
-        Tool::Pencil => Some(tl!("pencil")),
-        Tool::Eraser => Some(tl!("eraser")),
-        _ => None,
-    };
-    if !hidden
-        && let Some(name) = own_group_name
-        && group_pixels_targeted(app)
-    {
-        return Some(crate::i18n::fmt(tl!(GROUP), &[("tool", name)]));
-    }
     // The History Brush's measured alerts (#12850), on a layer's pixels only: a mask or channel
     // target, and Indexed or Bitmap documents (not measured), keep today's messages.
     let history_brush_measured_mode =
@@ -278,16 +261,10 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
     if tool == Tool::ArtHistoryBrush && pixels_target(&crate::canvas::paint_target(app)) && art_history_16_bit_first(app) {
         return Some(tl!(photocraft_engine::hidden_target::ART_HISTORY_BITS16).to_owned());
     }
-    // The Healing Brush names a shown group as its source once a source is set, with Sample: Current Layer (#13090).
-    // Without a source it is the no-source alert's case (#12109); that and a hidden group keep today's messages (the
-    // status bar for a hidden one, `refuse_group`'s alert for a shown one).
+    // A group the Healing Brush does not sample (`named_group_alert`) is the no-source alert's case (#12109): it keeps
+    // today's messages (the status bar for a hidden one, `refuse_group`'s alert for a shown one).
     if tool == Tool::Healing && app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(photocraft_doc::Layer::is_group) {
-        let options = &app.ui.tool_options;
-        // Pattern mode reads no source, though an earlier Alt-click may have left one set; it was not measured. The
-        // source is the active Clone Source slot's, the one the stroke reads.
-        let from_source = options.healing_source == "sampled" && options.clone_sample == "current" && app.session.presets().clone.active().source.is_some();
-        let measured = !hidden && from_source && group_pixels_targeted(app);
-        return measured.then(|| crate::i18n::fmt(tl!(CLONE_STAMP_GROUP), &[("tool", name)]));
+        return None;
     }
     // The Clone Stamp's group alert was measured with Sample: Current Layer and a shown group only (#12608): a hidden
     // group, or Current & Below / All Layers, keep today's messages (the status bar, `refuse_group`'s alert).
@@ -319,6 +296,40 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
     };
     // The Color Replacement tool says a group differently (#11924).
     let template = if tool == Tool::ColorReplacement && template == GROUP { TARGET_GROUP } else { template };
+    Some(crate::i18n::fmt(tl!(template), &[("tool", name)]))
+}
+
+/// The Remove tool's alerts: a shown group with Sample All Layers off (#13090), and Lock All on a pixel layer (#12552).
+/// A hidden target, a type, shape, Smart Object or fill layer were not measured and keep today's behaviour.
+fn remove_alert(app: &PhotocraftApp, hidden: bool) -> Option<String> {
+    if hidden {
+        return None;
+    }
+    if group_pixels_targeted(app) {
+        return (!app.ui.tool_options.sample_all.remove).then(|| tl!(REMOVE_GROUP).to_owned());
+    }
+    let st = app.session.active()?;
+    let pixel_layer = st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_)));
+    (pixel_layer && layer_refusal(app, Tool::Remove) == Some(LOCKED)).then(|| tl!(REMOVE_LOCKED).to_string())
+}
+
+/// The Pencil's, the Eraser's and the Healing Brush's alerts over a shown group's pixels (#13090). The first two are
+/// kept out of [`tool_name`], which would also turn on their hidden and locked alerts.
+fn named_group_alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
+    if hidden || !group_pixels_targeted(app) {
+        return None;
+    }
+    let options = &app.ui.tool_options;
+    let (template, name) = match tool {
+        Tool::Pencil => (GROUP, tl!("pencil")),
+        Tool::Eraser => (GROUP, tl!("eraser")),
+        // Measured with a sampled source and Sample: Current Layer. Pattern mode reads no source, and the source is the
+        // active Clone Source slot's, the one the stroke reads.
+        Tool::Healing if options.healing_source == "sampled" && options.clone_sample == "current" && app.session.presets().clone.active().source.is_some() => {
+            (CLONE_STAMP_GROUP, tl!("healing brush"))
+        }
+        _ => return None,
+    };
     Some(crate::i18n::fmt(tl!(template), &[("tool", name)]))
 }
 
