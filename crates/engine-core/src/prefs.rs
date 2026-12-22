@@ -2706,6 +2706,16 @@ pub struct ScriptBinding {
     pub name: String,
 }
 
+/// A custom event added with the Script Events Manager's "Add an Event..." (#26531).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CustomScriptEvent {
+    /// The Event Name field: what the event list shows.
+    pub name: String,
+    /// The Descriptive Label field: the event a binding stores, the id of the command that fires it.
+    pub label: String,
+}
+
 /// Preferences › Script Events Manager.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -2713,6 +2723,8 @@ pub struct ScriptEvents {
     /// "Enable Events to Run Scripts/Actions".
     pub enabled: bool,
     pub bindings: Vec<ScriptBinding>,
+    /// Custom events, in the order they were added. Remove All keeps them.
+    pub custom: Vec<CustomScriptEvent>,
 }
 
 /// Removes every null from `v`: object entries holding null and null list items, at any depth.

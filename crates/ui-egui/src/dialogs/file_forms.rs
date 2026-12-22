@@ -1,11 +1,14 @@
 //! The File-menu forms that run a command from a few values: Contact Sheet II, Create Droplet, Script Events
 //! Manager, Package and Export Paths to File. Each is a hosted command form whose key is the command id; OK runs
-//! the command through the `filter_dialog` family runner.
+//! the command through the `filter_dialog` family runner. Script Events Manager's "Add an Event..." sub-dialog
+//! (#26531) is of this family too.
+
+use std::sync::{Arc, Mutex, PoisonError};
 
 use craft::host::{PickRequest, Picked};
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Show as _, ShowContainer as _, clicked};
-use craft::ui::dialog::{Alert, DialogId};
+use craft::ui::dialog::{Alert, DialogId, StackDialog};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Stack;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
@@ -19,13 +22,20 @@ use crate::menus::view_cmds::dialogs::label_of;
 
 const CONTACT_SHEET: &str = crate::dialogs::contact_sheet_ui::COMMAND;
 pub(crate) const CREATE_DROPLET: &str = "file.automate.createDroplet";
-const SCRIPT_EVENTS: &str = "file.scripts.scriptEventsManager";
+pub(crate) const SCRIPT_EVENTS: &str = "file.scripts.scriptEventsManager";
+/// The "Add an Event" sub-dialog of Script Events Manager (not a command of its own).
+pub(crate) const ADD_EVENT: &str = "file.scripts.scriptEventsManager.addEvent";
+/// The Event entry that opens "Add an Event"; never a value OK sends.
+pub(crate) const ADD_AN_EVENT: &str = photocraft_engine::automate_cmds::ADD_EVENT_ENTRY;
+/// The sub-dialog's two fields.
+pub(crate) const EVENT_NAME: &str = "eventName";
+pub(crate) const EVENT_LABEL: &str = "eventLabel";
 const PACKAGE: &str = "file.package";
 const PATHS_TO_FILE: &str = "file.export.pathsToIllustrator";
 
 /// Whether `key` is the command id of one of these forms.
 pub(crate) fn owns(key: &str) -> bool {
-    matches!(key, CONTACT_SHEET | CREATE_DROPLET | SCRIPT_EVENTS | PACKAGE | PATHS_TO_FILE)
+    matches!(key, CONTACT_SHEET | CREATE_DROPLET | SCRIPT_EVENTS | ADD_EVENT | PACKAGE | PATHS_TO_FILE)
 }
 
 /// The folder of the active document, else the working directory.
@@ -231,6 +241,9 @@ const NO_ERROR_LOG: &str = "You must specify a file to log errors to.";
 /// of this family answer `Ok` and close as they do today. The folder is asked for only with Destination
 /// on Folder (#13711): None and Save and Close take no folder, and their Output row is greyed.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    if result.key == ADD_EVENT {
+        return check_add_event(app, result);
+    }
     if result.key != CREATE_DROPLET {
         return Ok(());
     }
@@ -288,15 +301,133 @@ pub(crate) fn droplet_path_request(key: Option<&str>, action: Option<&str>) -> O
 pub(crate) fn open_script_events(app: &mut PhotocraftApp) -> DialogId {
     use photocraft_engine::automate_cmds::EVENTS;
 
-    let enabled = app.session.prefs().script_events.enabled;
-    let events = EVENTS.iter().map(|(id, label)| ((*id).to_owned(), Label::from(tl!(label)))).collect();
-    let rows = vec![
+    let prefs = &app.session.prefs().script_events;
+    let enabled = prefs.enabled;
+    let mut events: Vec<(String, Label)> = EVENTS.iter().map(|(id, label)| ((*id).to_owned(), Label::from(tl!(label)))).collect();
+    // Custom events added in earlier opens follow Everything (#26531). Each shows its Event Name as typed and stores
+    // its Descriptive Label.
+    events.extend(prefs.custom.iter().map(|event| (event.label.clone(), Label::from(event.name.clone()))));
+    let state = Arc::new(Mutex::new(AddEventState { added: Vec::new(), last: EVENTS[0].0.to_owned() }));
+    app.ctx().data_mut(|data| data.insert_temp(add_event_state_id(), state.clone()));
+    let title = Label::from(tl!("Script Events Manager").to_string());
+    params::open_param(app, SCRIPT_EVENTS, DialogFields::new(), Value::Null, move |fields: &mut DialogFields| {
+        let added = state.lock().unwrap_or_else(PoisonError::into_inner).added.clone();
+        ParamDialog::command(SCRIPT_EVENTS, title.clone(), script_events_rows(enabled, &events, &added)).values(Bind::bound(fields))
+    })
+}
+
+/// The Script Events Manager rows. The Event list holds `events` (built-in, then the custom events kept from earlier
+/// opens), a separator, "Add an Event...", then the events `added` in this open, as `(stored event, shown name)`.
+fn script_events_rows(enabled: bool, events: &[(String, Label)], added: &[(String, String)]) -> Vec<Param> {
+    use photocraft_engine::automate_cmds::EVENTS;
+
+    let mut options = events.to_vec();
+    let separator = options.len();
+    options.push((ADD_AN_EVENT.to_owned(), Label::from(tl!("Add an Event..."))));
+    options.extend(added.iter().map(|(label, name)| (label.clone(), Label::from(name.clone()))));
+    let event = Param::new("event", tl!("Event"), ParamKind::choice(options, Some(EVENTS[0].0.into()))).not_remembered().separated_at(separator);
+    vec![
         Param::new("enabled", tl!("Enabled"), ParamKind::bool(enabled)),
-        Param::new("event", tl!("Event"), ParamKind::choice(events, Some(EVENTS[0].0.into()))).not_remembered(),
+        event,
         Param::new("script", tl!("Script"), ParamKind::text("")),
         Param::new("name", tl!("Name"), ParamKind::text("")),
+    ]
+}
+
+/// What the open Script Events Manager shares with its "Add an Event" sub-dialog.
+#[derive(Default)]
+struct AddEventState {
+    /// The events added in this open, as `(stored event, shown name)`: they are listed below "Add an Event...".
+    added: Vec<(String, String)>,
+    /// The Event entry chosen before "Add an Event...", which Cancel returns to.
+    last: String,
+}
+
+fn add_event_state_id() -> egui::Id {
+    egui::Id::unique("pc-script-events-add-event")
+}
+
+fn add_event_state(ctx: &egui::Context) -> Option<Arc<Mutex<AddEventState>>> {
+    ctx.data(|data| data.get_temp::<Arc<Mutex<AddEventState>>>(add_event_state_id()))
+}
+
+/// The open Script Events Manager, if one is open.
+fn script_events_dialog(app: &PhotocraftApp) -> Option<DialogId> {
+    let dialogs = &app.framework.dialogs;
+    dialogs.stack().ids().find(|id| dialogs.get_by_id::<HostedParamDialog>(*id).and_then(<HostedParamDialog as StackDialog>::key) == Some(SCRIPT_EVENTS))
+}
+
+/// Run after each pass of the Script Events Manager `id`: choosing "Add an Event..." puts the Event list back on the
+/// entry chosen before and opens the "Add an Event" sub-dialog (#26531), so Cancel there leaves that entry chosen.
+pub(crate) fn follow_script_events(app: &mut PhotocraftApp, id: DialogId) {
+    let Some(event) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).and_then(|dialog| dialog.fields().text("event").map(str::to_owned)) else {
+        return;
+    };
+    let Some(state) = add_event_state(app.ctx()) else { return };
+    let last = {
+        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+        if event != ADD_AN_EVENT {
+            state.last = event;
+            return;
+        }
+        state.last.clone()
+    };
+    if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
+        dialog.set_field("event", FieldValue::Text(last));
+    }
+    open_add_event(app, id);
+}
+
+/// The "Add an Event" sub-dialog of the Script Events Manager `parent`: Event Name, Descriptive Label and a note that
+/// any scriptable event can be entered. Closing the manager closes it too, so it never adds an event on its own.
+fn open_add_event(app: &mut PhotocraftApp, parent: DialogId) -> DialogId {
+    let rows = vec![
+        Param::new(EVENT_NAME, tl!("Event Name"), ParamKind::text("")),
+        Param::new(EVENT_LABEL, tl!("Descriptive Label"), ParamKind::text("")),
+        Param::content_line("note", tl!("You can enter any event that scripts can respond to.")),
     ];
-    open_form(app, SCRIPT_EVENTS, tl!("Script Events Manager"), rows)
+    let title = Label::from(tl!("Add an Event").to_string());
+    params::open_param_child(app, ADD_EVENT, DialogFields::new(), parent, move |fields: &mut DialogFields| {
+        ParamDialog::command(ADD_EVENT, title.clone(), rows.clone()).values(Bind::bound(fields))
+    })
+}
+
+/// "Add an Event"'s OK: an empty Event Name, then an empty Descriptive Label, is refused with the reference
+/// application's alert, and the sub-dialog stays open. So is a Descriptive Label the Event list already stores, which
+/// the engine refuses too.
+fn check_add_event(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    let (name, label) = add_event_values(result);
+    let Err(missing) = photocraft_engine::automate_cmds::check_custom_event(&app.session.prefs().script_events, &name, &label) else {
+        return Ok(());
+    };
+    let _ = crate::dialogs::alerts::show(app, Alert::new(tl!("Add an Event"), tl!(missing)));
+    Err(Label::from(tl!(missing).to_owned()))
+}
+
+/// The Event Name and Descriptive Label "Add an Event" holds, trimmed as the engine keeps them.
+fn add_event_values(result: &ParamResult) -> (String, String) {
+    let field = |key: &str| result.fields.text(key).map(str::trim).unwrap_or_default().to_owned();
+    (field(EVENT_NAME), field(EVENT_LABEL))
+}
+
+/// "Add an Event"'s OK once accepted: the engine keeps the event in preferences, and the open Script Events Manager
+/// lists it below "Add an Event..." and chooses it.
+fn add_event(app: &mut PhotocraftApp, result: &ParamResult) {
+    let (name, label) = add_event_values(result);
+    if let Err(error) = app.run(SCRIPT_EVENTS, json!({"addEvent": {"name": name, "label": label}})) {
+        crate::notices::error(app, error);
+        return;
+    }
+    if let Some(state) = add_event_state(app.ctx()) {
+        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.added.push((label.clone(), name));
+        state.last = label.clone();
+    }
+    if let Some(id) = script_events_dialog(app)
+        && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id)
+    {
+        dialog.set_field("event", FieldValue::Text(label));
+    }
 }
 
 /// File › Package on the web build, which has no folder picker (the desktop asks with one, #14074).
@@ -380,7 +511,9 @@ fn saved_path_value(name: &str) -> String {
 /// The `ParamFamily::run` of these forms: Paths to Illustrator's OK asks for the file first (#13778); the others run
 /// their command through the generic filter family.
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
-    if result.key != PATHS_TO_FILE {
+    if result.key == ADD_EVENT {
+        add_event(app, &result);
+    } else if result.key != PATHS_TO_FILE {
         crate::dialogs::filter_dialog::run(app, ctx, result);
     } else if let Err(error) = export_paths(app, &result) {
         crate::notices::error(app, error);
@@ -439,6 +572,9 @@ mod paths_export_save_dialog_tests;
 #[cfg(test)]
 #[path = "droplet_output_choose_tests.rs"]
 mod droplet_output_choose_tests;
+#[cfg(test)]
+#[path = "script_events_add_event_tests.rs"]
+mod script_events_add_event_tests;
 #[cfg(test)]
 #[path = "script_events_event_list_tests.rs"]
 mod script_events_event_list_tests;

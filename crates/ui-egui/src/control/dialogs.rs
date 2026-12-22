@@ -357,6 +357,14 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
         let align = fields.get(sources::ALIGN).cloned().unwrap_or(Value::Bool(true));
         return Some((sources::COMMAND.to_owned(), json!({"paths": paths, "useOpenDocuments": false, "align": align})));
     }
+    // Script Events Manager's "Add an Event" sub-dialog is no command, but its OK keeps a custom event in the Script
+    // Events preferences (#26531): it is judged as the manager command it runs, with the values it gives it.
+    if key == crate::dialogs::file_forms::ADD_EVENT {
+        use crate::dialogs::file_forms::{EVENT_LABEL, EVENT_NAME, SCRIPT_EVENTS};
+        let fields = fields_of(app, id);
+        let text = |key: &str| fields.get(key).and_then(Value::as_str).map(str::trim).unwrap_or_default().to_owned();
+        return Some((SCRIPT_EVENTS.to_owned(), json!({"addEvent": {"name": text(EVENT_NAME), "label": text(EVENT_LABEL)}})));
+    }
     // An adjustment layer's New Layer step is judged as the command its OK runs, with the values it gives it.
     if host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some() && key.starts_with(crate::dialogs::new_layer_ui::STEP_PREFIX) {
         // The values it runs with: opacity as a fraction, the mode normalized, the name trimmed.

@@ -40,7 +40,10 @@ fn event_list_shows_the_names_in_order_and_keeps_the_command_ids() {
     h.get_by_role_and_label(Role::ComboBox, tl!("Event")).click();
     h.run_steps(3);
     let shown: Vec<_> = h.query_all_by_role(Role::ListBoxOption).map(|n| n.accesskit_node().label().unwrap()).collect();
-    assert_eq!(shown, expected.into_iter().map(|(_, name)| tl!(name)).collect::<Vec<_>>());
+    // "Add an Event..." ends the list (#26531).
+    let mut names: Vec<_> = expected.into_iter().map(|(_, name)| tl!(name)).collect();
+    names.push(tl!("Add an Event..."));
+    assert_eq!(shown, names);
 }
 
 #[test]
