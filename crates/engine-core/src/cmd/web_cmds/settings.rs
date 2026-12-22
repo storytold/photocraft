@@ -75,6 +75,9 @@ pub struct WebSettings {
     pub web_snap: f32,
     /// JPEG and lossy WebP quality 0..=100.
     pub quality: u8,
+    /// JPEG: how much the image is softened before it is encoded, 0..=2 with two decimals (the blur's sigma in
+    /// pixels); 0 leaves it as it is.
+    pub blur: f32,
     /// WebP: lossless instead of lossy at `quality`.
     pub lossless: bool,
     pub progressive: bool,
@@ -99,6 +102,7 @@ impl Default for WebSettings {
             interlaced: false,
             web_snap: 0.0,
             quality: 60,
+            blur: 0.0,
             lossless: false,
             progressive: false,
             optimized: true,
@@ -188,6 +192,9 @@ impl WebSettings {
         if let Some(q) = p.get("quality").and_then(Value::as_f64) {
             st.quality = q.clamp(0.0, 100.0).round() as u8;
         }
+        if let Some(b) = p.get("blur").and_then(Value::as_f64).filter(|b| b.is_finite()) {
+            st.blur = ((b.clamp(0.0, 2.0) * 100.0).round() / 100.0) as f32;
+        }
         if let Some(m) = s("metadata") {
             st.metadata = match m {
                 "none" => WebMetadata::None,
@@ -258,7 +265,7 @@ impl WebSettings {
             WebMetadata::All => "all",
         };
         let matte = self.matte.map_or("none".to_string(), |c| format!("#{:02x}{:02x}{:02x}", to8(c[0]), to8(c[1]), to8(c[2])));
-        let mut p = json!({"format": format, "palette": palette, "colors": self.colors, "dither": dither, "ditherAmount": (self.dither_amount * 100.0).round(), "transparency": self.transparency, "matte": matte, "interlaced": self.interlaced, "webSnap": (self.web_snap * 100.0).round(), "quality": self.quality, "lossless": self.lossless, "progressive": self.progressive, "optimized": self.optimized, "embedIcc": self.embed_icc, "metadata": metadata, "convertToSrgb": self.convert_to_srgb});
+        let mut p = json!({"format": format, "palette": palette, "colors": self.colors, "dither": dither, "ditherAmount": (self.dither_amount * 100.0).round(), "transparency": self.transparency, "matte": matte, "interlaced": self.interlaced, "webSnap": (self.web_snap * 100.0).round(), "quality": self.quality, "blur": (f64::from(self.blur) * 100.0).round() / 100.0, "lossless": self.lossless, "progressive": self.progressive, "optimized": self.optimized, "embedIcc": self.embed_icc, "metadata": metadata, "convertToSrgb": self.convert_to_srgb});
         if let Some(table) = &self.color_table {
             p["colorTable"] = json!(table.iter().map(|c| rgb_hex(*c)).collect::<Vec<_>>());
         }
