@@ -552,3 +552,158 @@ fn a_filter_layer_does_not_stop_a_masked_adjustment_from_being_centred() {
     let invert = masked_invert(&mut s, 250, 150, 40, 20);
     assert_eq!(copy(&mut s, &[LayerId(filter), invert], true)["offset"], json!([-170, -110]));
 }
+
+/// Group "G" of P, at 300,200, and X above it, at 20,200, both 40×40. Returns the group, P and X.
+fn group_of_two(p: (i64, i64), x: (i64, i64)) -> (Session, LayerId, LayerId, LayerId) {
+    let (mut s, ids) = docs(&[("P", p.0, p.1, 40, 40), ("X", x.0, x.1, 40, 40)]);
+    s.execute("layer.select", json!({"layers": [ids[0].0, ids[1].0]})).unwrap();
+    let group = LayerId(s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap());
+    assert_eq!(s.documents()[0].doc.layer(group).unwrap().children().map(|c| c.len()), Some(2));
+    (s, group, ids[0], ids[1])
+}
+
+fn change(s: &mut Session, id: LayerId, f: impl FnOnce(&mut photocraft_doc::Layer)) {
+    s.edit("Change layer", |doc, _| {
+        f(doc.layer_mut(id).unwrap());
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn mask_showing(r: Rect) -> photocraft_doc::LayerMask {
+    let mut mask = photocraft_doc::LayerMask::hide_all();
+    mask.surface.fill_rect(r, &[1.0]);
+    mask
+}
+
+/// A 20 px stroke around the layer.
+fn stroke(l: &mut photocraft_doc::Layer) {
+    use photocraft_doc::{Effect, Effects, FxCommon, FxPaint, StrokeFx, StrokePosition};
+    let stroke = StrokeFx {
+        common: FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+        size: 20.0,
+        position: StrokePosition::Outside,
+        paint: FxPaint::Color(photocraft_color::Color::rgb(1.0, 1.0, 0.0)),
+        overprint: false,
+        fill: Default::default(),
+    };
+    l.effects = Effects { enabled: true, items: vec![Effect::Stroke(stroke)], ..Default::default() };
+}
+
+const BOTH: [i32; 2] = [-80, -170];
+const P_ALONE: [i32; 2] = [-220, -170];
+
+/// Measured in the reference application (#27850): in a group, only layers that show and are not clipped to another
+/// decide where the copy is centred, whatever their opacity and effects.
+#[test]
+fn hidden_and_clipped_layers_in_a_group_only_follow_it() {
+    type Change<'a> = &'a dyn Fn(&mut photocraft_doc::Layer);
+    let cases: [(&str, Change<'_>, [i32; 2]); 5] = [
+        ("visible", &|_| {}, BOTH),
+        ("hidden", &|l| l.visible = false, P_ALONE),
+        ("clipped", &|l| l.clipped = true, P_ALONE),
+        ("0 % opacity", &|l| l.opacity = 0.0, BOTH),
+        ("stroke", &stroke, BOTH),
+    ];
+    for (case, f, offset) in cases {
+        let (mut s, group, _, x) = group_of_two((300, 200), (20, 200));
+        change(&mut s, x, f);
+        assert_eq!(copy(&mut s, &[group], true)["offset"], json!(offset), "{case}");
+    }
+    // A hidden layer on the destination's canvas does not keep the visible one off it.
+    let (mut s, group, _, x) = group_of_two((300, 200), (20, 20));
+    change(&mut s, x, |l| l.visible = false);
+    assert_eq!(copy(&mut s, &[group], true)["offset"], json!(P_ALONE));
+    // The lowest layer has nothing to clip to: it counts even when marked as clipped.
+    let (mut s, group, p, _) = group_of_two((300, 200), (20, 200));
+    change(&mut s, p, |l| l.clipped = true);
+    assert_eq!(copy(&mut s, &[group], true)["offset"], json!(BOTH));
+}
+
+/// A smart object counts like the pixels it shows.
+#[test]
+fn a_smart_object_in_a_group_counts() {
+    let (mut s, group, _, x) = group_of_two((300, 200), (20, 200));
+    s.execute("layer.select", json!({"layer": x.0})).unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    assert_eq!(copy(&mut s, &[group], true)["offset"], json!(BOTH));
+}
+
+/// A masked layer in a group counts with the part its pixel or vector mask shows, also with an effect on it.
+#[test]
+fn a_masked_layer_in_a_group_counts_with_what_its_mask_shows() {
+    for (vector, stroked) in [(false, false), (true, false), (false, true)] {
+        let (mut s, group, _, x) = group_of_two((300, 200), (20, 200));
+        if vector {
+            let path = json!({"subpaths": [{"closed": true, "knots": [[50, 230], [60, 230], [60, 240], [50, 240]]}]});
+            s.execute("layer.vectorMask.add", json!({"layer": x.0, "path": path})).unwrap();
+        } else {
+            change(&mut s, x, |l| l.mask = Some(mask_showing(Rect::new(50, 230, 60, 240))));
+        }
+        if stroked {
+            change(&mut s, x, stroke);
+        }
+        assert_eq!(copy(&mut s, &[group], true)["offset"], json!([-95, -170]), "vector {vector}, stroke {stroked}");
+    }
+}
+
+/// A hidden group has no place of its own, at any depth: alone it stays where it is, beside others it follows.
+#[test]
+fn a_hidden_group_does_not_decide_the_placement() {
+    let (mut s, group, _, _) = group_of_two((300, 200), (20, 200));
+    change(&mut s, group, |l| l.visible = false);
+    assert_eq!(copy(&mut s, &[group], true)["offset"], json!([0, 0]));
+
+    let (mut s, group, p, x) = group_of_two((300, 200), (20, 200));
+    change(&mut s, p, |l| l.visible = false);
+    change(&mut s, x, |l| l.visible = false);
+    assert_eq!(copy(&mut s, &[group], true)["offset"], json!([0, 0]), "a group of hidden layers");
+
+    for nested in [true, false] {
+        let (mut s, ids) = docs(&[("P", 300, 200, 40, 40), ("X", 20, 200, 40, 40)]);
+        let mut wrap = |ids: &[u64]| {
+            s.execute("layer.select", json!({"layers": ids})).unwrap();
+            LayerId(s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap())
+        };
+        let hidden = wrap(&[ids[1].0]);
+        let copied = if nested { vec![wrap(&[ids[0].0, hidden.0])] } else { vec![ids[0], hidden] };
+        change(&mut s, hidden, |l| l.visible = false);
+        assert_eq!(copy(&mut s, &copied, true)["offset"], json!(P_ALONE), "nested {nested}");
+    }
+}
+
+/// A hidden or clipped layer that is copied itself, not as part of a group, counts.
+#[test]
+fn a_hidden_or_clipped_layer_copied_itself_counts() {
+    for hidden in [true, false] {
+        for alone in [true, false] {
+            let (mut s, ids) = docs(&[("P", 300, 200, 40, 40), ("X", 20, 200, 40, 40)]);
+            change(&mut s, ids[1], |l| if hidden { l.visible = false } else { l.clipped = true });
+            let (layers, offset) = if alone { (&ids[1..], [60, -170]) } else { (&ids[..], BOTH) };
+            assert_eq!(copy(&mut s, layers, true)["offset"], json!(offset), "hidden {hidden}, alone {alone}");
+        }
+    }
+}
+
+/// Measured in the reference application: a masked layer copied itself is placed by what its mask shows as well. A
+/// disabled mask is ignored, and a layer whose mask hides all of it does not count.
+#[test]
+fn only_what_an_enabled_mask_shows_of_a_layer_is_placed() {
+    let shows = Rect::new(50, 230, 60, 240);
+    let hides_all = Rect::new(100, 100, 110, 110);
+    for (case, grouped, shown, enabled, offset) in [
+        ("group, disabled", true, shows, false, BOTH),
+        ("group, hides all", true, hides_all, true, P_ALONE),
+        ("selected", false, shows, true, [-95, -170]),
+        ("selected, hides all", false, hides_all, true, P_ALONE),
+    ] {
+        let (mut s, group, p, x) = group_of_two((300, 200), (20, 200));
+        change(&mut s, x, |l| l.mask = Some(photocraft_doc::LayerMask { enabled, ..mask_showing(shown) }));
+        let layers = if grouped { vec![group] } else { vec![p, x] };
+        assert_eq!(copy(&mut s, &layers, true)["offset"], json!(offset), "{case}");
+    }
+    // Pixels on the destination's canvas that the mask hides do not keep the layer there.
+    let (mut s, ids) = docs(&[("X", 20, 20, 100, 200)]);
+    change(&mut s, ids[0], |l| l.mask = Some(mask_showing(Rect::new(50, 200, 60, 210))));
+    assert_eq!(copy(&mut s, &ids, true)["offset"], json!([45, -155]));
+}
