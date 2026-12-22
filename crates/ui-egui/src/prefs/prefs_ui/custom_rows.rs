@@ -968,13 +968,17 @@ pub(super) fn grid_pair_for(draft: &SettingsDraft, key: &str) -> Option<[[u8; 3]
     matches!(key, GRID_PICK_PAIR | GRID_CUSTOM_LIGHT | GRID_CUSTOM_DARK).then(|| grid_settings(draft).colors())
 }
 
-/// An accepted edit copies `pair`, the colors shown when the edit began, into Custom and replaces the chosen color.
+/// An accepted edit on a preset copies `pair`, the colors shown when the edit began, into Custom and replaces the chosen
+/// color. With Custom active the other color stays as it is now, so a newer change to it is kept.
 /// The second picker, when requested, therefore starts from the other color of that same pair.
 pub(super) fn grid_color_picked(ctx: &egui::Context, draft: &mut SettingsDraft, key: &str, pair: [[u8; 3]; 2], color: Srgba) -> Option<ColorRequest> {
-    let [light, dark] = pair;
-    if grid_settings(draft).grid_colors != prefs::CheckerColors::Custom {
+    let now = grid_settings(draft);
+    let [light, dark] = if now.grid_colors == prefs::CheckerColors::Custom {
+        now.colors()
+    } else {
         craft::ui::runtime::access::announce(ctx, tl!("Grid colors is now Custom."), craft::ui::runtime::access::Politeness::Polite);
-    }
+        pair
+    };
     let target = if key == GRID_CUSTOM_DARK { GRID_CUSTOM_DARK } else { GRID_CUSTOM_LIGHT };
     let [r, g, b] = light;
     draft.set(GRID_CUSTOM_LIGHT, &Rgba::rgb(r, g, b).to_hex());

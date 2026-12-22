@@ -196,3 +196,16 @@ fn a_preset_saved_while_the_first_picker_is_open_does_not_mix_into_the_pair() {
     escape(&mut h);
     assert_eq!(shown(&h).colors(), [[0x23, 0x45, 0x67], [0x66; 3]]);
 }
+
+#[test]
+fn a_custom_color_saved_while_the_other_swatch_is_picked_is_kept() {
+    let mut h = prefs_window("custom");
+    h.get_by_role_and_label(Role::ColorWell, "Custom light").click();
+    h.run_steps(4);
+    let id = picker(&h, "#123456");
+    h.state_mut().run("prefs.set", json!({"values": {"transparencyAndGamut.customDark": "#654321"}})).unwrap();
+    h.run_steps(3);
+    accept(&mut h, id, "#2468ac");
+    apply(&mut h);
+    assert_eq!(saved(&h).colors(), [[0x24, 0x68, 0xac], [0x65, 0x43, 0x21]]);
+}
