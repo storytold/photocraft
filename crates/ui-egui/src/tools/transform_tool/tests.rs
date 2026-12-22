@@ -3130,6 +3130,9 @@ mod warp_remove_split_tests;
 #[path = "group_warp_greyed_tests.rs"]
 mod group_warp_greyed_tests;
 
+#[path = "warp_point_enter_tests.rs"]
+mod warp_point_enter_tests;
+
 #[path = "warp_bend_handle_tests.rs"]
 mod warp_bend_handle_tests;
 
