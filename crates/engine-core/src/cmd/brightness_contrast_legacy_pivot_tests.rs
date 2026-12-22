@@ -199,6 +199,19 @@ fn smart_filter_keeps_the_fixed_pivot() {
     near(level(&s, 2, 2), (luma([255.0, 0.0, 0.0]) / 2.0).round() as i32);
 }
 
+#[test]
+fn a_smart_objects_cached_pixels_do_not_set_the_preview_pivot() {
+    use crate::adjust_cmds::legacy_contrast_pivot_at_full_size;
+    let mut s = strips();
+    let params = json!({"legacy": true, "contrast": 40});
+    assert!(legacy_contrast_pivot_at_full_size(&s, &params).is_some());
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let st = s.active().unwrap();
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    assert!(matches!(&layer.content, photocraft_doc::LayerContent::Smart(smart) if smart.cache.is_some()));
+    assert_eq!(legacy_contrast_pivot_at_full_size(&s, &params), None);
+}
+
 /// A preview's scratch session runs the command on a reduced proxy with the pivot measured on the
 /// full-size document: legacy Brightness/Contrast takes it in place of its own measurement, which
 /// [`crate::adjust_cmds::legacy_contrast_pivot_at_full_size`] gives as the command takes it; the

@@ -116,7 +116,7 @@ pub(super) fn destructive_adjust(s: &mut Session, label: &str, adj: Adjustment, 
 /// The pivot (0..1) destructive legacy Brightness/Contrast with `p` scales contrast about on the
 /// active document (#14346), as [`destructive_adjust`] measures it on the full-size pixels: `None`
 /// where it keeps the fixed pivot (a colour channel, a layer or filter mask, an alpha channel or
-/// Quick Mask, not Use Legacy, a depth or mode other than 8-bit RGB, no pixel that counts).
+/// Quick Mask, a Smart Object, not Use Legacy, a depth or mode other than 8-bit RGB, no pixel that counts).
 ///
 /// It depends on the pixels, the layer, the target and the selection, never on the Brightness and
 /// Contrast values, so a live preview measures it once for them and runs the command on its
@@ -128,7 +128,7 @@ pub(crate) fn legacy_contrast_pivot_at_full_size(s: &Session, p: &Value) -> Opti
     }
     let id = layer_param(s, p).ok()?;
     let doc = &s.active()?.doc;
-    let surf = doc.layer(id)?.surface()?;
+    let LayerContent::Raster(surf) = &doc.layer(id)?.content else { return None };
     let legacy = p.get("legacy").and_then(Value::as_bool) == Some(true);
     let adj = Adjustment::BrightnessContrast { brightness: 0.0, contrast: 0.0, legacy };
     pixels::legacy_contrast_pivot(surf, &adj, doc.selection.as_ref(), doc.mode)

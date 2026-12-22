@@ -686,13 +686,13 @@ fn an_addressed_layer_or_mask_is_its_own_preview_session() {
 }
 
 /// #14346: legacy Brightness/Contrast pivots at the mean luma of the pixels it adjusts, so its
-/// preview runs at full size, but only when the command edits the layer's pixels. An alpha channel
+/// worker runs at full size, but only when the command edits the layer's pixels. An alpha channel
 /// (or the Quick Mask) keeps the fixed pivot and the document's proxy; a vector-mask target, which
 /// the engine routes to the pixels, gets the full-size mean-pivot preview.
 #[test]
 fn legacy_brightness_contrast_previews_at_full_size_only_where_it_pivots_at_the_mean() {
     use photocraft_engine::channel_cmds::ChannelTarget;
-    let case = |legacy: bool, target: Option<ChannelTarget>, more: &[usize]| {
+    let case = |legacy: bool, target: Option<ChannelTarget>, more: &[usize], mean_pivot: bool| {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.background_jobs = false;
         app.run("file.new", json!({"width": 2400, "height": 2200})).unwrap();
@@ -714,29 +714,32 @@ fn legacy_brightness_contrast_previews_at_full_size_only_where_it_pivots_at_the_
         let st = app.session.active().unwrap();
         let direct = direct_filter_preview_factor(&app, &st.doc, "image.adjustments.brightnessContrast", &params);
         let (k, _, _) = ensure_filter_preview(&mut app, 0, &ctx).expect("a preview");
-        (k, direct)
+        assert_eq!(k, direct, "inline previews retain the document's proxy");
+        assert_eq!(app.mean_pivot.is_some(), mean_pivot, "only eligible targets need a full-size measurement: {target:?}, {more:?}");
+        assert!(direct > 1, "big enough for a proxy");
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            app.filter_preview = None;
+            app.background_jobs = true;
+            drive_until(&mut app, &ctx, "the worker preview", |a| a.filter_preview.is_some());
+            let (k, _, _) = ensure_filter_preview(&mut app, 0, &ctx).expect("a worker preview");
+            assert_eq!(k, if mean_pivot { 1 } else { direct }, "worker resolution for {target:?}, {more:?}, legacy={legacy}");
+        }
     };
-    let (k, direct) = case(true, None, &[]);
-    assert_eq!((k, direct > 1), (1, true), "legacy on the pixels: the mean pivot needs every pixel");
-    let (k, direct) = case(true, Some(ChannelTarget::VectorMask), &[]);
-    assert_eq!((k, direct > 1), (1, true), "a vector-mask target edits the pixels too");
-    let (k, direct) = case(true, Some(ChannelTarget::Alpha(0)), &[]);
-    assert!(direct > 1, "big enough for a proxy");
-    assert_eq!(k, direct, "an alpha channel keeps the fixed pivot and the proxy");
+    case(true, None, &[], true);
+    case(true, Some(ChannelTarget::VectorMask), &[], true);
+    case(true, Some(ChannelTarget::Alpha(0)), &[], false);
     for more in [&[][..], &[1][..]] {
-        let (k, direct) = case(true, Some(ChannelTarget::Color(0)), more);
-        assert!(direct > 1);
-        assert_eq!(k, direct, "colour channels {more:?} keep the fixed pivot and the proxy");
+        case(true, Some(ChannelTarget::Color(0)), more, false);
     }
-    let (k, direct) = case(false, None, &[]);
-    assert_eq!(k, direct, "the fixed pivot keeps the proxy");
+    case(false, None, &[], false);
 }
 
 #[test]
 fn legacy_mean_preview_uses_the_recorded_layer_when_another_layer_is_active() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.background_jobs = false;
-    app.run("file.new", json!({"width": 2400, "height": 2200})).unwrap();
+    app.run("file.new", json!({"width": 2400, "height": 2200, "background": "white"})).unwrap();
     let raster = app.session.active().unwrap().active_layer.unwrap();
     app.run("layer.duplicate", json!({})).unwrap();
     app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
@@ -751,7 +754,16 @@ fn legacy_mean_preview_uses_the_recorded_layer_when_another_layer_is_active() {
     let ctx = app.ctx().clone();
     assert!(direct_filter_preview_factor(&app, &app.session.active().unwrap().doc, command, &params) > 1);
     let (k, _, _) = ensure_filter_preview(&mut app, 0, &ctx).expect("the named raster gets a preview");
-    assert_eq!(k, 1, "the named layer needs its exact mean");
+    assert!(k > 1, "the inline preview uses the proxy");
+    assert!(app.mean_pivot.as_ref().is_some_and(|(_, pivot)| pivot.is_some()), "the named raster supplies its exact mean");
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app.filter_preview = None;
+        app.background_jobs = true;
+        drive_until(&mut app, &ctx, "the named raster preview", |a| a.filter_preview.is_some());
+        let (k, _, _) = ensure_filter_preview(&mut app, 0, &ctx).expect("the named raster gets a worker preview");
+        assert_eq!(k, 1, "the worker previews the named raster at full size");
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

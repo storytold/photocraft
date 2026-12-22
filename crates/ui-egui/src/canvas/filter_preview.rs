@@ -142,11 +142,10 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
             .ok()
             .filter(|layer| crate::dialogs::adjust_preview::mean_pivot_command(app, idx, *layer, kind, &params))
     });
-    // The web build computes the preview inline on the UI thread, where a full-size run for every
-    // value would stall the page: it keeps the document's proxy and gives the command the pivot
-    // measured once on the full-size pixels, reused until the document, layer or selection changes.
+    // Web and explicitly inline desktop sessions compute on the UI thread. Keep the proxy and
+    // reuse the full-size pivot until the document, layer or selection changes.
     let proxy_pivot = mean_pivot_layer
-        .filter(|_| cfg!(target_arch = "wasm32") && refused.is_none())
+        .filter(|_| (cfg!(target_arch = "wasm32") || !app.background_jobs) && refused.is_none())
         .map(|layer| crate::dialogs::adjust_preview::mean_pivot_at_full_size(app, idx, layer, &params));
     let st = app.session.documents().get(idx)?;
     let bounds = st.doc.bounds();
