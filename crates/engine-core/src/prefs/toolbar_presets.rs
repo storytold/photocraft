@@ -156,6 +156,7 @@ pub(super) fn write(prefs: &Preferences) -> Result<Vec<u8>, String> {
         toolbar: groups(&layout.toolbar),
         extras: groups(&layout.extras),
         disable_extras_shortcuts: custom.disable_hidden_shortcuts,
+        ..ToolbarPreset::default()
     })
     .map_err(|e| format!("could not write the toolbar preset: {e}"))
 }
