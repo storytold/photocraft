@@ -80,11 +80,11 @@ mod layers_pixels_after_mask_tests;
 pub(crate) mod layers_tree;
 pub(super) mod mask_props_ui;
 pub mod mask_thumbs_ui;
+#[cfg(test)]
+mod narrow_options_bar_icons_tests;
 mod navigator;
 pub(crate) mod options_bar;
 pub(super) mod panel_docking;
-#[cfg(test)]
-mod posterize_layer_reset_buttons_tests;
 pub(crate) mod preset_browser;
 pub mod preset_panels;
 mod properties;
@@ -224,6 +224,9 @@ mod mask_properties_tests;
 
 #[cfg(test)]
 mod color_lookup_layer_props_tests;
+
+#[cfg(test)]
+mod color_lookup_layer_order_captions_tests;
 
 #[cfg(test)]
 mod properties_transform_session_edit_tests;

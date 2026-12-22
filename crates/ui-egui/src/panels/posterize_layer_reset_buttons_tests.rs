@@ -29,9 +29,9 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
                 .is_some_and(|l| matches!(l.content, LayerContent::Adjustment(_)));
             crate::i18n::with_language(crate::i18n::Lang::EN, || {
                 if properties {
-                    super::properties::panel(app, ui);
+                    crate::panels::properties::panel(app, ui);
                 } else {
-                    super::properties::adjustments::panel(app, ui);
+                    crate::panels::properties::adjustments::panel(app, ui);
                 }
             });
         },
@@ -53,6 +53,7 @@ fn disabled(h: &Harness<'_, Box<PhotocraftApp>>, label: &str) -> bool {
 fn reset_greys_previous_state_and_reset_again() {
     let mut h = harness();
     let id = h.state().session.active().unwrap().active_layer.unwrap();
+    let opening = h.state().adjust_previous.as_ref().unwrap().found.clone();
     assert!(disabled(&h, "View previous state") && disabled(&h, "Reset to defaults"), "greyed on a new layer");
 
     h.state_mut().run("layer.setAdjustment", json!({"layer": id.0, "levels": 6})).unwrap();
@@ -67,6 +68,7 @@ fn reset_greys_previous_state_and_reset_again() {
     };
     assert_ne!(levels, 6, "Reset changed the levels");
     assert!(disabled(&h, "View previous state") && disabled(&h, "Reset to defaults"), "greyed after Reset");
+    assert_eq!(h.state().adjust_previous.as_ref().unwrap().found, opening, "View previous state keeps the opening settings");
 
     h.state_mut().run("layer.setAdjustment", json!({"layer": id.0, "levels": 6})).unwrap();
     h.run_steps(4);

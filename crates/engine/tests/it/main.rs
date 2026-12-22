@@ -124,7 +124,9 @@ mod layers_thumbnail_history_names;
 mod live_dab_matches_replay;
 mod live_gradient_frame_damage;
 mod live_line_transform;
+mod load_stack_align_canvas;
 mod load_stack_smart_name;
+mod load_stack_smart_object_name;
 mod magnetic_lasso_composite;
 mod mask_lock_all;
 mod measurement_channel_histograms;
@@ -208,6 +210,8 @@ mod pdn;
 mod pen_path_append;
 mod pencil_grayscale_foreground;
 mod pencil_indexed_opacity_threshold;
+#[path = "../../src/photo_filter_layer_enabled_modes_tests.rs"]
+mod photo_filter_layer_enabled_modes_tests;
 mod photoshop_oracles;
 mod pixel_lock_edits;
 mod place_steps_measure;

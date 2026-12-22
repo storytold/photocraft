@@ -9,7 +9,7 @@
 
 pub mod export;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use craft_psd::abr::{self, AbrFile, AbrSample, LegacyTip};
 use craft_psd::descriptor::{Descriptor, Value};
@@ -89,9 +89,10 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
         // Legacy records carry tip settings, with no options-bar tool settings to capture.
         for (i, b) in f.legacy.iter().enumerate() {
             step(i)?;
-            let spacing = if b.spacing == 0 { 0.25 } else { f32::from(b.spacing) / 100.0 };
+            // 1..1000 %, as the descriptor brushes are clamped: the raw percent goes up to 65535.
+            let spacing = if b.spacing == 0 { 0.25 } else { (f32::from(b.spacing) / 100.0).clamp(0.01, 10.0) };
             let base = BrushSettings { pressure_size: false, spacing, ..Default::default() };
-            let (brush, default_name) = match &b.tip {
+            let (mut brush, default_name) = match &b.tip {
                 LegacyTip::Computed { diameter, hardness, angle, roundness } => (
                     BrushSettings {
                         size: f32::from((*diameter).max(1)),
@@ -107,7 +108,12 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
                     (BrushSettings { size, tip: tip.into(), aliased: !b.anti_alias, ..base }, format!("Sampled Brush {}", i + 1))
                 }
             };
-            let name = if b.name.trim().is_empty() { default_name } else { b.name.trim().to_string() };
+            let own_name = Some(b.name.trim()).filter(|n| !n.is_empty()).map(str::to_string);
+            if !matches!(*brush.tip, TipShape::Round) {
+                // The made-up default names the preset, not the tip (#20184).
+                brush.tip_name.clone_from(&own_name);
+            }
+            let name = own_name.unwrap_or(default_name);
             out.presets.push(BrushPreset {
                 name,
                 brush,
@@ -133,9 +139,14 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
             });
         }
     } else {
+        let mut unsupported: BTreeMap<UnsupportedTip, Vec<String>> = BTreeMap::new();
         for (i, d) in f.presets.iter().enumerate() {
             step(i)?;
             let name = text(d, "Nm  ").filter(|n| !n.trim().is_empty()).map(|n| n.trim().to_string()).unwrap_or_else(|| format!("Brush {}", i + 1));
+            if let Some(kind) = obj(d, "Brsh").and_then(unsupported_tip) {
+                unsupported.entry(kind).or_default().push(name);
+                continue;
+            }
             match m.preset(d) {
                 // The file's folders nest inside `group`, as Photoshop nests them inside a folder
                 // named after the imported file.
@@ -160,6 +171,13 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
                 }
             }
         }
+        for (kind, names) in unsupported {
+            let tip = kind.label();
+            let count = names.len();
+            let noun = if count == 1 { "preset" } else { "presets" };
+            let quoted = names.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ");
+            out.warnings.push(format!("{count} {tip} tip {noun} skipped ({tip} tips are not supported): {quoted}"));
+        }
     }
     out.warnings.extend(m.warnings);
     if !m.unknown.is_empty() {
@@ -167,6 +185,50 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
     }
     ctl.progress(1.0);
     Ok(out)
+}
+
+/// Brush tip kinds that PhotoCraft does not implement yet (#25339, #1660).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum UnsupportedTip {
+    Bristle,
+    Erodible,
+    Airbrush,
+}
+
+impl UnsupportedTip {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Bristle => "bristle",
+            Self::Erodible => "erodible",
+            Self::Airbrush => "airbrush",
+        }
+    }
+}
+
+/// Identify an unsupported tip descriptor (`dBrush` = bristle; `dTips` = erodible or airbrush).
+fn unsupported_tip(t: &Descriptor) -> Option<UnsupportedTip> {
+    if t.class_id.is("dBrush") {
+        return Some(UnsupportedTip::Bristle);
+    }
+    if !t.class_id.is("dTips") {
+        return None;
+    }
+    match num(t, "dtipsType").map(|v| v as i64) {
+        Some(1) => Some(UnsupportedTip::Airbrush),
+        Some(0) => Some(UnsupportedTip::Erodible),
+        _ => {
+            if get(t, "dtipsErodibleTipHeightMap").is_some() || get(t, "dtipsErodibleTipCustomized").is_some() {
+                Some(UnsupportedTip::Erodible)
+            } else if ["dtipsAirbrushCutoffAngle", "dtipsAirbrushGranularity", "dtipsAirbrushStreakiness", "dtipsAirbrushSplatSize", "dtipsAirbrushSplatCount"]
+                .iter()
+                .any(|k| get(t, k).is_some())
+            {
+                Some(UnsupportedTip::Airbrush)
+            } else {
+                Some(UnsupportedTip::Erodible)
+            }
+        }
+    }
 }
 
 // ------------------------------------------------------------------ descriptor helpers
@@ -302,6 +364,13 @@ struct Mapper<'a> {
     tips: std::collections::HashMap<*const AbrSample, (photocraft_paint::tile::GrayTile, f32)>,
 }
 
+/// The name the file gives the sampled `tip` of the tip object `t`, not the preset's (#20184): `None`
+/// for a computed or an unnamed tip.
+fn sampled_tip_name(t: &Descriptor, tip: &TipShape) -> Option<String> {
+    let name = text(t, "Nm  ").filter(|_| !matches!(tip, TipShape::Round))?;
+    Some(name.trim().to_string()).filter(|n| !n.is_empty())
+}
+
 impl Mapper<'_> {
     /// A sampled tip (downsampled to [`MAX_TIP_EDGE`]) and its size (larger side).
     fn tip(&mut self, s: &AbrSample) -> (TipShape, f32) {
@@ -409,6 +478,7 @@ impl Mapper<'_> {
         let mut b = BrushSettings { pressure_size: false, spacing: 0.25, ..Default::default() };
         if let Some(t) = obj(d, "Brsh") {
             let (tip, sampled_size) = self.tip_shape(t)?;
+            b.tip_name = sampled_tip_name(t, &tip);
             b.tip = tip.into();
             b.size = num(t, "Dmtr").map(|v| v as f32).or(sampled_size).unwrap_or(b.size).clamp(0.5, 5000.0);
             if let Some(v) = pct(t, "Hrdn") {
@@ -670,6 +740,10 @@ fn pattern_tile(p: &PsdPattern) -> Option<GrayTile> {
 mod tests;
 
 #[cfg(test)]
+#[path = "abr_unsupported_tip_warning_tests.rs"]
+mod abr_unsupported_tip_warning_tests;
+
+#[cfg(test)]
 mod fit_tests {
     use super::fit;
 
@@ -737,6 +811,27 @@ mod preset_capture_tests {
             assert_eq!(picked.size, preset.brush.size);
             assert_eq!(picked.tip, preset.brush.tip);
         }
+    }
+
+    /// A sampled tip is named by the file's tip name, not by the preset that uses it (#20184).
+    #[test]
+    fn abr_sampled_tip_name_is_the_tips_own_name() {
+        use craft_psd::descriptor::UnicodeString;
+        let text = |s: &str| Value::Text(UnicodeString::new_nul(s));
+        let sample = AbrSample { id: "tip-id".into(), width: 1, height: 1, depth: 8, data: vec![255] };
+        let preset = |tip_name: Option<&str>| {
+            let mut brsh = Descriptor::new("sampledBrush").with("sampledData", text("tip-id"));
+            if let Some(n) = tip_name {
+                brsh = brsh.with("Nm  ", text(n));
+            }
+            Descriptor::new("brushPreset").with("Nm  ", text("Preset name")).with("Brsh", Value::Descriptor(brsh))
+        };
+        let file = AbrFile { version: 6, samples: vec![sample], presets: vec![preset(Some("Leaf tip")), preset(None)], ..Default::default() };
+        let imported = map_file(&file, "Synthetic");
+        let [named, unnamed] = imported.presets.as_slice() else { panic!("two presets: {:?}", imported.warnings) };
+        assert_eq!(named.name, "Preset name");
+        assert_eq!(named.brush.tip_display_name(), "Leaf tip");
+        assert_eq!(unnamed.brush.tip_display_name(), "Sampled Brush");
     }
 
     #[test]

@@ -141,6 +141,25 @@ fn color_lookup_with_an_overflowing_stored_size_uploads_no_table() {
     }
 }
 
+/// The GPU plan leaves a Color Lookup's 3D LUT out in 8-bit CMYK and Lab documents, as the CPU does, and keeps it for
+/// RGB and for the depths nobody measured (#25617).
+#[test]
+fn color_lookup_is_identity_in_8_bit_cmyk_and_lab_only() {
+    let table: Vec<f32> = (0..8).flat_map(|i| [1.0 - (i % 2) as f32, 1.0 - ((i / 2) % 2) as f32, 1.0 - (i / 4) as f32]).collect();
+    let a =
+        Adjustment::ColorLookup { name: "Inverted".into(), lut: Some(std::sync::Arc::new(table)), size: 2, tetrahedral: false, dither: false, source: None };
+    for (mode, depth, applied) in [
+        (ColorMode::Cmyk, SampleType::U8, false),
+        (ColorMode::Lab, SampleType::U8, false),
+        (ColorMode::Rgb, SampleType::U8, true),
+        (ColorMode::Cmyk, SampleType::U16, true),
+        (ColorMode::Lab, SampleType::F32, true),
+    ] {
+        let (kind, _, rows) = adjustment_program(&a, Transfer::Srgb, depth, mode);
+        assert_eq!((kind, rows.is_some()), if applied { (16, true) } else { (0, false) }, "{mode:?} {depth:?}");
+    }
+}
+
 #[test]
 fn root_checkpoints_have_only_one_live_input_and_keep_clips_whole() {
     for mode in [BlendMode::Normal, BlendMode::PassThrough] {
@@ -694,7 +713,7 @@ fn cached_adjustment_rows_match_freshly_built_tables() {
         for a in row_cached_adjustments() {
             let fresh: Vec<Vec<f32>> = match &a {
                 Adjustment::Levels { .. } | Adjustment::Curves { .. } => adjust::tone_luts_depth(&a, Some(depth)).into_iter().take(3).collect(),
-                Adjustment::HueSaturation { ranges, .. } => adjust::hue_range_tables(ranges).into_iter().collect(),
+                Adjustment::HueSaturation { ranges, .. } => adjust::hue_range_tables(ranges, depth == SampleType::F32).into_iter().collect(),
                 Adjustment::ColorBalance { shadows, midtones, highlights, preserve_luminosity } => {
                     let curves = adjust::BalanceCurve::rgb([*shadows, *midtones, *highlights], *preserve_luminosity);
                     (0..3).map(|ch| (0..4096).map(|k| curves[ch].eval(k as f32 / 4095.0)).collect()).collect()
@@ -729,8 +748,10 @@ fn row_keys_cover_exactly_what_the_rows_are_built_from() {
     // Levels and Curves round to the document's quantum, so their keys hold the depth.
     assert_ne!(key(&levels, SampleType::U8), key(&levels, SampleType::U16));
     assert_ne!(key(&curves, SampleType::U16), key(&curves, SampleType::F32));
-    // Hue/Saturation range tables and Color Balance curves don't depend on depth.
-    assert_eq!(key(&hue_sat, SampleType::U8), key(&hue_sat, SampleType::F32));
+    // Hue/Saturation range tables add their saturations differently at 32 bits only; Color Balance
+    // curves don't depend on depth.
+    assert_eq!(key(&hue_sat, SampleType::U8), key(&hue_sat, SampleType::U16));
+    assert_ne!(key(&hue_sat, SampleType::U16), key(&hue_sat, SampleType::F32));
     assert_eq!(key(&balance, SampleType::U8), key(&balance, SampleType::U16));
     // Dragging the master Hue/Saturation sliders leaves the range tables (and their entry) alone.
     let Adjustment::HueSaturation { ranges, .. } = &hue_sat else { panic!("Hue/Saturation") };

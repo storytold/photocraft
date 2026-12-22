@@ -621,9 +621,9 @@ fn an_actions_file_that_failed_to_load_is_not_overwritten() {
     assert!(!s.preset_store_mut().unwrap().take_warnings().is_empty());
 }
 
-// A PhotoCraft actions file that keyed calls and shortcuts by stored action id loads with names
-// only: the calls and the `actions.playById:<id>` keys move to the names loading gave the ids, and
-// the file is written back once without them.
+// A PhotoCraft actions file that keyed calls and shortcuts by stored action id loads without them:
+// the calls and the `actions.playById:<id>` keys move to the actions loading gave the ids, and the
+// file is written back once without them.
 #[test]
 fn stored_action_ids_move_to_names_on_load() {
     let id = "0123456789abcdef0123456789abcdef";
@@ -641,9 +641,10 @@ fn stored_action_ids_move_to_names_on_load() {
     });
     s.attach_preset_store(open(Box::new(mem.clone())));
     let names: Vec<&str> = s.actions().list.actions().iter().map(|action| action.name.as_str()).collect();
-    assert_eq!(names, ["Same", "Same 2", "Caller"]);
-    assert_eq!(s.actions().list.actions()[2].steps[0].params, json!({"action": "Same 2"}));
-    assert_eq!(s.prefs().shortcuts.get("actions.play:Same 2").map(String::as_str), Some("F6"));
+    assert_eq!(names, ["Same", "Same", "Caller"], "loading keeps both names (#26172)");
+    assert_eq!(s.actions().list.actions()[2].steps[0].params, json!({"action": 1}), "the call reaches the second Same by its row");
+    let key = crate::actions_cmds::play_shortcut_id(s.actions().list.actions(), 1).unwrap();
+    assert_eq!(s.prefs().shortcuts.get(&key).map(String::as_str), Some("F6"), "the key is the second Same's own");
     assert!(!s.prefs().shortcuts.keys().any(|key| key.starts_with("actions.playById:")));
     let saved = String::from_utf8(mem.files.lock().unwrap()[ACTIONS_FILE].clone()).unwrap();
     assert!(!saved.contains(id), "{saved}");
