@@ -502,6 +502,17 @@ impl CanvasTool for Preflight<'_, '_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let tool = self.tool;
         let doc = cx.space().map(|space| space.view.to_doc(pointer.pos));
+        // A middle press reaches a tool only while the ⌥ + middle-click pick has the button (`middle_pick::owns_middle`):
+        // it picks the layer under the pointer, and the tool never sees the press, its drag or its release.
+        if pointer.button == PointerButton::Middle {
+            if self.own_tool
+                && let Some(doc) = doc
+            {
+                let ctx = self.scope.ctx().clone();
+                self.scope.with_app(|app| super::middle_pick::press(app, &ctx, pointer, doc));
+            }
+            return ToolAction::Done;
+        }
         if self.selected_canvas
             && let Some(press) = color_hud_press(tool, pointer.button, pointer.mods)
         {
@@ -598,6 +609,10 @@ impl CanvasTool for Preflight<'_, '_> {
     }
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
+        if button == PointerButton::Middle {
+            // Not while a dialog pick, Free Transform or symmetry session stands in for the selected tool.
+            return self.own_tool && self.scope.with_app(|app| super::middle_pick::takes(app, mods));
+        }
         if self.selected_canvas && color_hud_press(self.tool, button, mods).is_some() {
             return true;
         }
@@ -997,7 +1012,10 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     // and an actual held Space command still routes independently inside Momentary.
     let hand_hud_press =
         primary && tool == Tool::Hand && out.press.phase.start().is_some_and(|start| color_hud_press(tool, start.button, out.press.mods).is_some());
-    tools.momentary.hand_selected(tool == Tool::Hand && app.ui.transform.is_none() && !dialog_picks && !hand_hud_press);
+    // An Alt + middle press is the layer pick (`middle_pick`), not the selected Hand's Alt zoom out.
+    let middle_pick_press =
+        out.press.phase.start().is_some_and(|start| start.button == PointerButton::Middle && super::middle_pick::takes(app, out.press.mods));
+    tools.momentary.hand_selected(tool == Tool::Hand && app.ui.transform.is_none() && !dialog_picks && !hand_hud_press && !middle_pick_press);
     let mut momentary_navigation = navigation;
     if !app.ui.tool_options.zoom_scrubby {
         let mods = pointer::mods(&ctx);

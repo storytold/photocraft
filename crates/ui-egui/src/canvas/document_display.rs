@@ -9,7 +9,7 @@ use craft::behavior::{CanvasView, GesturePhase, PixelSize};
 use craft::host::target::{Caps, WindowChrome, WindowState};
 use craft::imaging::ui::SelectionOverlay;
 use craft::ui::canvas::{
-    Autoscroll, Canvas, CanvasOutput, CanvasScrollbars, CanvasSpace, CoveredEdges, Extent, NavigationOptions, PageBorder, PageFrame, Pasteboard,
+    Autoscroll, Canvas, CanvasOutput, CanvasScrollbars, CanvasSpace, CoveredEdges, Extent, MiddlePress, NavigationOptions, PageBorder, PageFrame, Pasteboard,
     PasteboardColor, PixelRect, RasterDisplay, RasterSource, RotateView, ScrollBounds, ToolHost, ToolHostResponse, ViewTarget, WheelScheme, canvas_space,
     easing_view, ruler_guide, tool_pass,
 };
@@ -442,7 +442,12 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         }
     }
     let label = super::tabs::tab_title_at(app, idx, view.zoom * 100.0);
-    let navigation = navigation(app);
+    let mut navigation = navigation(app);
+    // ⌥ + middle-click picks a layer: while the chord is held the middle button is the tool's (its preflight picks)
+    // instead of the canvas's pan.
+    if super::middle_pick::owns_middle(app, ctx) {
+        navigation.middle_press = MiddlePress::Tool;
+    }
     let follows_pointer = view_follows_pointer(app, idx);
     // The document grid uses device pixels, just like 100% zoom. Checker paints in this viewport's points.
     let checker = checkerboard(app).map(|mut checker| {

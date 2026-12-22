@@ -43,6 +43,7 @@ mod guide_snap_distance_tests;
 #[cfg(test)]
 mod guide_snap_selected_layer_tests;
 pub mod layer_pick_ui;
+pub mod middle_pick;
 pub mod move_ui;
 mod navigator;
 mod open_fit;
