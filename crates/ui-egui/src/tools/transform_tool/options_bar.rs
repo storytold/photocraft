@@ -351,7 +351,9 @@ fn warp_edit(app: &mut PhotocraftApp, edit: WarpFieldsEdit) {
             return;
         }
         WarpFieldsEdit::Grid(n) => {
-            let _ = change_grid(app, n, n);
+            if let Err(error) = change_grid(app, n, n) {
+                crate::dialogs::alerts::report_error(app, error);
+            }
             return;
         }
         // Grid › Custom… asks for the columns and rows first (#12502).
