@@ -274,6 +274,9 @@ impl PhotocraftApp {
 
     /// Runs the job of `id`, with `target` focused when given, keeping the engine's typed error.
     fn run_job(&mut self, target: Option<DocId>, id: &str, params: Value) -> EngineResult<Value> {
+        if crate::paint_mouse::is_mixer_toggle(id) {
+            return crate::paint_mouse::run_mixer_toggle(self, id, params);
+        }
         let Some(target) = target else { return jobs_ui::run_typed(self, id, params) };
         let mut typed = None;
         let refocused = self.with_document(target, |app| {
@@ -463,8 +466,6 @@ impl PhotocraftApp {
             actions::runner::run_view(self, id, params).map_err(EngineError::Other)
         } else if id == "tool.presets.select" {
             crate::preset_panels::tool_presets::run_selection(self, params)
-        } else if crate::paint_mouse::is_mixer_toggle(id) {
-            crate::paint_mouse::run_mixer_toggle(self, id, params)
         } else {
             self.run_job(target, id, params)
         };
