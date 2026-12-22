@@ -154,3 +154,19 @@ fn a_further_key_typed_in_the_field_picks_within_its_group() {
     h.run_steps(4);
     assert_eq!(h.state().ui.tool, Tool::Frame, "K's last tool, not one of V's");
 }
+
+/// The letter of a tool whose keys are off picks nothing from the field either (#12594).
+#[test]
+fn a_hidden_tools_own_letter_typed_in_the_field_picks_nothing() {
+    for (off, want) in [(false, Tool::Blur), (true, Tool::RectMarquee)] {
+        let mut h = harness(Tool::RectMarquee);
+        let id = crate::tool_shortcuts::id(Tool::Blur);
+        h.state_mut().run("edit.keyboardShortcuts", json!({"set": {id: "Q"}})).unwrap();
+        h.state_mut().run("edit.toolbar", json!({"reset": true, "extras": [["Blur"]], "disableHiddenShortcuts": off})).unwrap();
+        h.run_steps(2);
+        focus_field(&mut h, "Feather");
+        type_text(&mut h, "q");
+        h.run_steps(4);
+        assert_eq!(h.state().ui.tool, want, "keys off: {off}");
+    }
+}

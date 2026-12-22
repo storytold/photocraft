@@ -412,6 +412,10 @@ mod quick_mask_tint_tests;
 mod chain_icon_tests;
 
 #[cfg(test)]
+#[path = "layers_background_lock_hint_tests.rs"]
+mod background_lock_hint_tests;
+
+#[cfg(test)]
 #[path = "layers_shape_transform_greyed_tests.rs"]
 mod shape_transform_greyed_tests;
 

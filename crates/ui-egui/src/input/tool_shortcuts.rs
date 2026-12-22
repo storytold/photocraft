@@ -45,6 +45,13 @@ fn single_letter(key: &str) -> Option<char> {
     chars.next().is_none().then(|| c.to_ascii_uppercase())
 }
 
+/// The tools whose keys Edit › Toolbar turned off: its extra tools while Disable Shortcuts for Hidden Toolbar Extras is
+/// on, or while the "…" slot is hidden, when the dialog holds that checkbox on, else none (#12594).
+pub(crate) fn keys_off(app: &PhotocraftApp) -> Vec<Tool> {
+    let toolbar = &app.session.prefs().toolbar;
+    if toolbar.disable_hidden_shortcuts || !toolbar.show_more { crate::panels::toolbar::extra_tools(toolbar) } else { Vec::new() }
+}
+
 /// Whether `letter` picks `tool` through the tool keys (group memory, Shift cycling, spring-loading): its default
 /// while unchanged, or a letter the user gave it, as its main or a further key, that another tool has as well,
 /// whichever toolbar group that one is in (#14208, #21295). A key only `tool` has stays an ordinary shortcut that
@@ -84,14 +91,18 @@ pub(crate) fn is_further_letter(app: &PhotocraftApp, tool: Tool, key: &str) -> b
 }
 
 /// The letters tools have only as further keys. Each is bound on a command of its own ([`pick_letter_id`]); a further
-/// letter that is another tool's main key comes with that tool's command, which picks within the same group.
+/// letter that is another tool's main key comes with that tool's command, which picks within the same group. The command
+/// of a tool whose keys are off ([`keys_off`]) has no key, so its main letter needs one here for the tools that share it.
 pub(crate) fn further_letters(app: &PhotocraftApp) -> Vec<char> {
-    ('A'..='Z').filter(|letter| holder(app, *letter).is_some() && !Tool::ALL.into_iter().any(|t| main_letter(app, t) == Some(*letter))).collect()
+    let off = keys_off(app);
+    let is_main = |letter: char| Tool::ALL.into_iter().any(|t| !off.contains(&t) && main_letter(app, t) == Some(letter));
+    ('A'..='Z').filter(|letter| holder(app, *letter).is_some() && !is_main(*letter)).collect()
 }
 
-/// The first tool that has `letter`, as its main or a further key.
+/// The first tool that has `letter`, as its main or a further key, and whose keys are not off ([`keys_off`]).
 pub(crate) fn holder(app: &PhotocraftApp, letter: char) -> Option<Tool> {
-    Tool::ALL.into_iter().find(|t| held_letters(app, *t).contains(&letter))
+    let off = keys_off(app);
+    Tool::ALL.into_iter().find(|t| !off.contains(t) && held_letters(app, *t).contains(&letter))
 }
 
 /// The id of the command a press of `letter` runs where no tool has it as its main key.

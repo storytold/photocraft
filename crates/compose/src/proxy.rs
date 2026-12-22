@@ -133,6 +133,22 @@ pub fn proxy_document(doc: &Document, k: u32) -> Document {
     p
 }
 
+// Grain samples document coordinates and resolves its noise scale against the original canvas.
+fn needs_grain_grid(layer: &Layer, editing: Option<photocraft_doc::LayerId>) -> bool {
+    matches!(&layer.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Grain { amount, .. })
+        if editing == Some(layer.id) || (amount.is_finite() && *amount > 0.0))
+}
+
+/// Whether `doc` shows a Grain layer that adds grain: a reduced copy would draw it coarser and stronger.
+pub fn has_active_grain(doc: &Document) -> bool {
+    crate::visible_layers(&doc.layers).iter().any(|l| needs_grain_grid(l, None))
+}
+
+/// A live edit can turn on Grain even if its committed amount is still zero.
+pub fn grain_needs_full_preview(doc: &Document, editing: photocraft_doc::LayerId) -> bool {
+    crate::visible_layers(&doc.layers).iter().any(|l| needs_grain_grid(l, Some(editing)))
+}
+
 /// Whether a proxy composite is a faithful reduction of `doc`: layer effects (whose sizes are in
 /// document pixels), filter layers (whose filters' sizes are too) and nonempty vector masks (paths
 /// in document coordinates) would not scale with it. Empty vector masks have constant coverage,
@@ -141,7 +157,10 @@ pub fn proxy_document(doc: &Document, k: u32) -> Document {
 pub fn proxy_faithful(doc: &Document) -> bool {
     // Hidden layers (and what they hold) are not composited, so they don't count.
     crate::visible_layers(&doc.layers).iter().all(|l| {
-        !crate::effects::has_effects(l) && !crate::filter_layer::is_filter(l) && l.vector_mask.as_ref().is_none_or(|v| !v.enabled || v.path.is_empty())
+        !needs_grain_grid(l, None)
+            && !crate::effects::has_effects(l)
+            && !crate::filter_layer::is_filter(l)
+            && l.vector_mask.as_ref().is_none_or(|v| !v.enabled || v.path.is_empty())
     })
 }
 
@@ -273,6 +292,25 @@ mod tests {
             }
             assert_eq!(doc.quick_mask.as_ref().unwrap().surface.pixel(7, 0), vec![1.0], "source stays intact");
         }
+    }
+
+    #[test]
+    fn visible_grain_uses_the_original_pixel_grid_even_during_the_first_drag() {
+        let mut doc = two_colors(Size::new(32, 16), SampleType::U8);
+        let grain = |amount| LayerContent::Adjustment(photocraft_doc::Adjustment::Grain { amount, size: 50.0, roughness: 50.0, seed: Some(3) });
+        let layer = Layer::new("Grain", grain(0.0));
+        let id = layer.id;
+        let other = doc.layers[0].id;
+        doc.layers.push(layer);
+        assert!(proxy_faithful(&doc));
+        assert!(!grain_needs_full_preview(&doc, other));
+        assert!(grain_needs_full_preview(&doc, id));
+        doc.layer_mut(id).unwrap().content = grain(40.0);
+        assert!(!proxy_faithful(&doc));
+        assert!(grain_needs_full_preview(&doc, other));
+        doc.layer_mut(id).unwrap().visible = false;
+        assert!(proxy_faithful(&doc));
+        assert!(!grain_needs_full_preview(&doc, other));
     }
 
     #[test]

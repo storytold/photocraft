@@ -263,3 +263,52 @@ fn bake_cube_keeps_the_adjustment_table_on_a_canvas_too_small_for_the_lattice() 
     let adjustments: Vec<&Layer> = doc.layers.iter().filter(|l| l.visible && matches!(l.content, LayerContent::Adjustment(_))).collect();
     assert_eq!(cube, bake_cube_layers(41, "t", &adjustments, doc.depth), "the adjustment-only table");
 }
+
+/// Grain follows the pixel position, so a table with it would be speckled: both exports leave it out and say so.
+#[test]
+fn a_grain_layer_is_left_out_of_the_table_and_named() {
+    let (mut s, invert) = session();
+    let plain = entries(&mut s);
+    let made = s.execute("layer.newAdjustmentLayer.grain", json!({"amount": 80})).unwrap();
+    let grain = made["layer"].as_u64().unwrap();
+    for params in [json!({"size": 7}), json!({"size": 7, "layers": [invert.0, grain]})] {
+        let r = s.execute("file.export.colorLookupTables", params.clone()).unwrap();
+        let table = parse(r["cube"].as_str().unwrap());
+        assert_eq!(table.len(), plain.len(), "{params}: the table lost or gained entries");
+        assert!(table.iter().flatten().zip(plain.iter().flatten()).all(|(a, b)| (a - b).abs() < 1.0 / 4096.0), "{params}: grain reached the table");
+        assert_eq!(r["layerCount"], 1, "{params}");
+        assert!(r["warnings"][0].as_str().unwrap().contains("Grain 1"), "{params}: {}", r["warnings"]);
+    }
+    assert!(s.execute("file.export.colorLookupTables", json!({"size": 7, "layers": [grain]})).is_err());
+}
+
+/// An adjustment clipped to a Grain layer stays in the table when the grain is left out.
+#[test]
+fn a_layer_clipped_to_a_grain_layer_stays_in_the_table() {
+    let (mut s, _) = session();
+    let plain = entries(&mut s);
+    s.execute("layer.newAdjustmentLayer.grain", json!({"amount": 80})).unwrap();
+    edit(&mut s, |d| {
+        d.layers.swap(1, 2);
+        d.layers[2].clipped = true;
+        assert!(adds_grain(&d.layers[1]), "the Grain layer is the clipping base");
+    });
+    let r = s.execute("file.export.colorLookupTables", json!({"size": 7})).unwrap();
+    let table = parse(r["cube"].as_str().unwrap());
+    assert_eq!(table.len(), plain.len());
+    assert!(table.iter().zip(&plain).all(|(a, b)| near(*a, *b)), "the clipped Invert is missing or grain reached the table");
+    assert_eq!(r["layerCount"], 1);
+    assert!(r["warnings"][0].as_str().unwrap().contains("Grain 1"), "{}", r["warnings"]);
+}
+
+/// Only the noise is left out: a Grain layer's blend mode changes colours evenly, so the table keeps it.
+#[test]
+fn a_grain_layers_blend_mode_stays_in_the_table() {
+    let (mut s, _) = session();
+    s.execute("layer.newAdjustmentLayer.grain", json!({"amount": 80})).unwrap();
+    edit(&mut s, |d| d.layers[2].blend = photocraft_color::BlendMode::Multiply);
+    let e = entries(&mut s);
+    for (r, g, b) in [(0, 0, 0), (3, 3, 3), (1, 4, 6)] {
+        assert!(near(at(&e, r, g, b), input(r, g, b).map(|v| (1.0 - v) * (1.0 - v))), "({r},{g},{b}): {:?}", at(&e, r, g, b));
+    }
+}

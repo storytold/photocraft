@@ -23,7 +23,8 @@ const SAVING: [&str; 6] = [
     "Do not append \"copy\" to filename when saving a copy",
 ];
 
-const COMPATIBILITY: [&str; 3] = ["Ignore EXIF Profile Tag", "Ask Before Saving Layered TIFF Files", "Maximize PSD and PSB File Compatibility"];
+const COMPATIBILITY: [&str; 4] =
+    ["Ignore EXIF Profile Tag", "Ignore Rotation Metadata", "Ask Before Saving Layered TIFF Files", "Maximize PSD and PSB File Compatibility"];
 
 fn page() -> H {
     let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1400.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
