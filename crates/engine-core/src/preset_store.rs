@@ -1635,7 +1635,7 @@ impl PresetStoreExt for Session {
         // The list stays shared (`make_mut` is taken at the first write) when the store changes nothing.
         // A user may have selected a brush while the store was loading. Capture the live tip
         // after copy-on-write so its source follows the entry through the merge and sort.
-        let live_source = self.tools.current_preset.as_ref().filter(|_| self.tools.pending_preset_entry.is_none()).and_then(|name| {
+        let mut live_source = self.tools.current_preset.as_ref().filter(|_| self.tools.pending_preset_entry.is_none()).and_then(|name| {
             Arc::make_mut(&mut *self.tools.presets)
                 .iter()
                 .filter(|p| p.name.eq_ignore_ascii_case(name))
@@ -1668,7 +1668,7 @@ impl PresetStoreExt for Session {
                     // The saved version of a default brush takes its place, also for what was picked from it.
                     let lib = std::sync::Arc::make_mut(&mut *self.tools.presets);
                     let (old, new) = (lib[i].brush.tip.source(), p.brush.tip.source());
-                    noted_sources.iter_mut().filter(|s| **s == Some(old)).for_each(|s| *s = Some(new));
+                    noted_sources.iter_mut().chain([&mut live_source]).filter(|s| **s == Some(old)).for_each(|s| *s = Some(new));
                     lib[i] = p
                 }
                 Some(_) if !p.builtin => {

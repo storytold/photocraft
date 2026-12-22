@@ -153,6 +153,10 @@ fn attaching_the_library_keeps_the_live_or_remembered_duplicate_selected() {
     Arc::make_mut(&mut *live.tools.presets).push(sampled("D", first, tip8(2, 2, 3)));
     live.tools.current_preset = Some("D".into());
     let builtin = live.tools.presets[0].name.clone();
+    let mut on_default = crate::session();
+    on_default.tools.current_preset = Some(builtin.clone());
+    on_default.attach_preset_store(open(Box::new(mem.clone())));
+    assert_eq!(on_default.tools.current_preset.as_ref(), Some(&builtin), "its saved version took the default brush's place");
     live.tools.tool_presets = vec![("Eraser".into(), "D".into(), 1), ("Pencil".into(), builtin.clone(), 0)];
     live.tools.followed_presets = vec![crate::FollowedPreset { noted: ("D".into(), 0), now: Some(("D".into(), 0)) }];
     live.attach_preset_store(open(Box::new(mem.clone())));
