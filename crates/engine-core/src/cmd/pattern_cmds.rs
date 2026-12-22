@@ -586,6 +586,41 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"deleted": pat.id}))
 }
 
+/// `pattern.duplicate`: the Pattern Fill dialog's "Create a new preset from this pattern" runs it.
+pub const DUPLICATE: &str = "pattern.duplicate";
+
+/// A new id for the `n`th candidate copy of the pattern `source`. A pattern's own id comes from its name and
+/// pixels, which a copy repeats, so a copy's id comes from the source's id and a counter instead: the same on every
+/// run, so a recorded or scripted copy reads the same.
+fn copy_id(source: &str, n: u32) -> String {
+    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+    let half = |salt: u8| {
+        let mut h = DefaultHasher::new();
+        (salt, source, n).hash(&mut h);
+        h.finish()
+    };
+    let (h1, h2) = (half(1), half(2));
+    format!("{:08x}-{:04x}-{:04x}-{:04x}-{:012x}", (h1 >> 32) as u32, (h1 >> 16) as u16, h1 as u16, (h2 >> 48) as u16, h2 & 0xffff_ffff_ffff)
+}
+
+/// Adds a copy of a pattern at the end of the library: the same name and pixels under a new id, which no library
+/// pattern, saved pattern or open document's pattern has. Documents are not changed, so it is no History step and
+/// a dialog's Cancel keeps the copy.
+fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
+    let key = p.get("pattern").and_then(Value::as_str).filter(|k| !k.trim().is_empty()).ok_or_else(|| bad(DUPLICATE, "missing `pattern` (id or name)"))?;
+    let mut pat = resolve_or_named(s, key, &json!({})).map_err(|e| bad(DUPLICATE, e))?;
+    let taken = |id: &str| {
+        s.patterns.items.iter().any(|q| q.id == id)
+            || s.patterns.stored.contains_key(id)
+            || s.documents().iter().any(|d| d.doc.patterns.iter().any(|q| q.id == id))
+    };
+    let id = (1..=1024).map(|n| copy_id(&pat.id, n)).find(|id| !taken(id)).ok_or_else(|| bad(DUPLICATE, "could not make a new pattern id"))?;
+    pat.id = id.clone();
+    let out = info(&pat, (pat.width, pat.height), false, true);
+    s.patterns.items.push(pat);
+    Ok(json!({"pattern": id, "info": out}))
+}
+
 fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "pattern.import";
     // A file on disk, or its bytes (a dropped file, the web build).
@@ -857,6 +892,16 @@ pub fn specs() -> Vec<CommandSpec> {
             enabled: has_pattern,
             journal: true,
             run: rename,
+        },
+        CommandSpec {
+            id: DUPLICATE,
+            label: "Duplicate Pattern",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"pattern":id|name} → {"pattern":id,info} (adds a copy at the end of the library: the same name and pixels under a new id; documents are not changed)"##,
+            enabled: has_pattern,
+            journal: true,
+            run: duplicate,
         },
         CommandSpec {
             id: "pattern.delete",
