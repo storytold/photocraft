@@ -280,7 +280,7 @@ fn build(
     }
     if options.layers {
         for (path, _, l) in doc.walk() {
-            if !l.visible || exclude.contains(&l.id) || (skip_locked && doc.locks_at(&path).all) {
+            if !doc.shown_at(&path) || exclude.contains(&l.id) || (skip_locked && doc.locks_at(&path).all) {
                 continue;
             }
             if let Some(r) = target_rect_of(doc, l) {
@@ -552,6 +552,9 @@ mod snap_centre_line_tests;
 #[cfg(test)]
 #[path = "snap_equal_spacing_snap_tests.rs"]
 mod snap_equal_spacing_snap_tests;
+#[cfg(test)]
+#[path = "snap_hidden_group_target_tests.rs"]
+mod snap_hidden_group_target_tests;
 #[cfg(test)]
 #[path = "snap_perspective_crop_artboard_tests.rs"]
 mod snap_perspective_crop_artboard_tests;
