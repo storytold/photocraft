@@ -84,11 +84,13 @@ fn a_hidden_or_locked_group_and_an_artboard_block_in_other_modes_too() {
         ("layer.setProps", json!({"visible": false})),
         ("layer.lockLayers", json!({"all": true})),
         ("image.mode.bits16", json!({})),
-        ("image.mode.cmyk", json!({"flatten": false})),
+        ("image.mode.cmyk", json!({})),
         ("layer.new.artboardFromLayers", json!({"name": "Board"})),
     ] {
         let mut h = group();
         h.state_mut().run(command, params).unwrap();
+        let state = h.state().session.active().unwrap();
+        assert!(state.doc.layer(state.active_layer.unwrap()).unwrap().is_group(), "a group or artboard is active after {command}");
         for tool in [Tool::Brush, Tool::SpotHealing, Tool::PaintBucket] {
             assert_eq!(cursor(&mut h, tool), BLOCKED, "{tool:?} after {command}");
         }
