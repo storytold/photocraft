@@ -494,3 +494,38 @@ fn stationary_inverted_vector_mask_only_blocks_centring_when_it_reaches_the_dest
         assert_eq!(copy(&mut s, &[group], true)["offset"], json!(offset), "path at {x}, feather {feather}");
     }
 }
+
+/// A group whose content its masks clip away shows nothing: neither an outer group's mask nor a fixed one on it keeps
+/// the other copies off the canvas.
+#[test]
+fn a_group_with_nothing_to_show_does_not_stop_the_others_from_being_centred() {
+    let group = |s: &mut Session, id: LayerId, shows: Rect, linked: bool| {
+        let g = LayerId(s.execute("layer.groupLayers", json!({"layer": id.0})).unwrap()["layer"].as_u64().unwrap());
+        s.edit("Mask group", |doc, _| {
+            let mut mask = photocraft_doc::LayerMask::hide_all();
+            mask.surface.fill_rect(shows, &[1.0]);
+            mask.linked = linked;
+            doc.layer_mut(g).unwrap().mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+        g
+    };
+    for linked in [true, false] {
+        let (mut s, ids) = docs(&[("Clipped", 250, 150, 40, 20), ("Off canvas", 250, 150, 40, 20)]);
+        let inner = group(&mut s, ids[0], Rect::new(350, 250, 390, 270), true);
+        let outer = group(&mut s, inner, Rect::new(20, 20, 60, 40), linked);
+        assert_eq!(copy(&mut s, &[outer, ids[1]], true)["offset"], json!([-170, -110]), "outer mask linked: {linked}");
+    }
+}
+
+/// A fill without a mask of its own takes the place its group's mask gives it.
+#[test]
+fn a_group_mask_places_the_unmasked_fill_inside_it() {
+    let (mut s, _) = docs(&[]);
+    let fill = s.execute("layer.newFillLayer.solidColor", json!({"color": "#3366cc"})).unwrap()["layer"].as_u64().unwrap();
+    let group = LayerId(s.execute("layer.groupLayers", json!({"layer": fill})).unwrap()["layer"].as_u64().unwrap());
+    let path = json!({"subpaths": [{"closed": true, "knots": [[250, 150], [290, 150], [290, 170], [250, 170]]}]});
+    s.execute("layer.vectorMask.add", json!({"layer": group.0, "path": path})).unwrap();
+    assert_eq!(copy(&mut s, &[group], true)["offset"], json!([-170, -110]));
+}

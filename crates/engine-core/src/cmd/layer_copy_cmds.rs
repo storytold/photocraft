@@ -419,6 +419,8 @@ fn counts_for_placement(layer: &Layer) -> bool {
 enum CopyPlacement {
     /// Moving an ancestor would separate its mask from a stationary descendant.
     Stationary,
+    /// A fill or adjustment that no mask limits: a group's mask can still bound it.
+    Unbounded,
     Bounds(Rect),
 }
 
@@ -426,6 +428,7 @@ enum CopyPlacement {
 /// pixels, but a linked mask that hides everything outside its bounds gives them a place.
 /// Accumulate the full moving pixels separately for the artboard coordinate check, even when
 /// a group clips them or a stationary mask prevents centring. Measure each shape only once.
+/// `None`: nothing to show, which no mask further up brings back.
 fn copy_placement(
     layer: &Layer,
     doc: &Document,
@@ -439,7 +442,7 @@ fn copy_placement(
     };
     // A stationary mask can clip the translated content even when its own bounds
     // are not finite. Keep the canvas fallback in the joint placement decision.
-    let mut stationary = matches!(&layer.content, LayerContent::Fill(_) | LayerContent::Adjustment(_) | LayerContent::Group(_))
+    let fixed_mask = matches!(&layer.content, LayerContent::Fill(_) | LayerContent::Adjustment(_) | LayerContent::Group(_))
         && (layer.mask.as_ref().is_some_and(|m| {
             // A Reveal All mask can only clip where its edits reach the destination.
             m.enabled
@@ -456,17 +459,21 @@ fn copy_placement(
             };
             m.enabled && !m.linked && m.density > 0.0 && clips
         }));
-    let content = match &layer.content {
-        LayerContent::Fill(_) | LayerContent::Adjustment(_) => None,
+    let (content, unbounded) = match &layer.content {
+        LayerContent::Fill(_) | LayerContent::Adjustment(_) => (Rect::EMPTY, true),
         LayerContent::Group(g) => {
-            let mut bounds = Rect::EMPTY;
+            let (mut bounds, mut unbounded, mut stationary) = (Rect::EMPTY, false, false);
             for child in g.children.iter().filter(|l| counts_for_placement(l)).filter_map(|l| copy_placement(l, doc, dest, paints, measured)) {
                 match child {
                     CopyPlacement::Stationary => stationary = true,
+                    CopyPlacement::Unbounded => unbounded = true,
                     CopyPlacement::Bounds(rect) => bounds = bounds.union(&rect),
                 }
             }
-            (!bounds.is_empty()).then_some(bounds)
+            if stationary {
+                return Some(CopyPlacement::Stationary);
+            }
+            (bounds, unbounded)
         }
         _ => {
             let bounds = crate::damage::align_bounds_with(layer, doc, paints, doc.pixel_format().sample)?;
@@ -474,7 +481,10 @@ fn copy_placement(
             return Some(CopyPlacement::Bounds(bounds));
         }
     };
-    if stationary {
+    if content.is_empty() && !unbounded {
+        return None;
+    }
+    if fixed_mask {
         return Some(CopyPlacement::Stationary);
     }
     // A linked mask moves with the group and clips the union of its children.
@@ -486,7 +496,13 @@ fn copy_placement(
         .and_then(|m| m.path.control_bounds().map(|bounds| (m, bounds)));
     let pixel = pixel.map(|m| feather(photocraft_compose::bounds::content_bounds(&m.surface), m.feather));
     let vector = vector.map(|(m, (x0, y0, x1, y1))| feather(Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32), m.feather));
-    [content, pixel, vector].into_iter().flatten().reduce(|a, b| a.intersect(&b)).filter(|r| !r.is_empty()).map(CopyPlacement::Bounds)
+    let bounds = match [pixel, vector].into_iter().flatten().reduce(|a, b| a.intersect(&b)) {
+        Some(mask) if unbounded => mask,
+        Some(mask) => mask.intersect(&content),
+        None if content.is_empty() => return Some(CopyPlacement::Unbounded),
+        None => content,
+    };
+    (!bounds.is_empty()).then_some(CopyPlacement::Bounds(bounds))
 }
 
 /// The bounds of what `layer`'s linked masks and its children's hold other than their default value: a translation
@@ -641,9 +657,10 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
             .iter()
             .filter(|l| if counted { counts_for_placement(l) } else { matches!(l.content, LayerContent::Adjustment(_)) })
             .filter_map(|l| copy_placement(l, &sdoc, target, &paints, &mut measured))
-            .map(|placement| match placement {
-                CopyPlacement::Stationary => sdoc.bounds(),
-                CopyPlacement::Bounds(bounds) => bounds,
+            .filter_map(|placement| match placement {
+                CopyPlacement::Stationary => Some(sdoc.bounds()),
+                CopyPlacement::Unbounded => None,
+                CopyPlacement::Bounds(bounds) => Some(bounds),
             })
             .collect();
         let joint = each.iter().fold(Rect::EMPTY, |a, b| a.union(b));
