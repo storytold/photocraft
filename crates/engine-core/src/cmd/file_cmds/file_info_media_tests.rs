@@ -197,3 +197,75 @@ fn file_info_media_refuses_an_existing_empty_alternate_timecode() {
 fn file_info_media_refuses_an_existing_literal_alternate_timecode() {
     assert_file_info_refuses_an_unsupported_alternate_timecode("<dm:altTimecode>01:02:03:04</dm:altTimecode>");
 }
+
+#[test]
+fn file_info_media_dates_refuse_noncanonical_time_precision_without_writing() {
+    let before = packet();
+    for (key, typed) in [("releaseDate", "2024-05-06 07:8:09"), ("shotDate", "2024-05-06T07:08:9")] {
+        let mut session = with_packet(Some(&before));
+        let history = session.active().unwrap().history.past_len();
+        let edit = json!({(key): typed, "artist": "Synthetic Ensemble"});
+        let preview = checked_file_info_preview(Some(&before), &edit);
+        let accepted = session.execute("file.fileInfo", edit);
+        assert!(matches!(accepted, Err(EngineError::BadParams { msg, .. }) if msg.starts_with(key)), "{typed}");
+        assert!(preview.is_err(), "Raw Data must refuse the same date as OK");
+        assert_eq!(document(&session).metadata.xmp.as_deref(), Some(before.as_str()));
+        assert_eq!(session.active().unwrap().history.past_len(), history);
+    }
+}
+
+#[test]
+fn file_info_media_dates_keep_valid_partial_and_full_precision() {
+    let mut session = with_packet(Some(&packet()));
+    for key in ["releaseDate", "shotDate"] {
+        for (typed, stored) in [
+            ("2024", "2024"),
+            ("2024-05", "2024-05"),
+            ("2024-05-06", "2024-05-06"),
+            ("2024/05/06 07:08:09", "2024-05-06T07:08:09"),
+            ("2024-05-06T07:08", "2024-05-06T07:08"),
+            ("2024-05-06T07:08:09.123Z", "2024-05-06T07:08:09.123Z"),
+        ] {
+            let current = document(&session).metadata.xmp.clone().unwrap();
+            let edit = json!({(key): typed});
+            let preview = checked_file_info_preview(Some(&current), &edit).unwrap();
+            assert_eq!(session.execute("file.fileInfo", edit).unwrap()[key], stored);
+            assert_eq!(document(&session).metadata.xmp.as_deref(), Some(preview.as_str()));
+        }
+    }
+}
+
+fn packet_envelope(packet: &str) -> (String, String, Vec<String>) {
+    let xml = roxmltree::Document::parse(packet).unwrap();
+    let tag = xml.root_element().tag_name();
+    let instructions =
+        xml.descendants().filter_map(|node| node.pi()).filter(|pi| pi.target == "xpacket").map(|pi| pi.value.unwrap_or_default().to_owned()).collect();
+    (tag.namespace().unwrap_or_default().to_owned(), tag.name().to_owned(), instructions)
+}
+
+#[test]
+fn file_info_media_uses_the_basic_packet_envelope_only_for_a_fresh_packet() {
+    for initial in [None, Some(" \n")] {
+        let mut session = with_packet(initial);
+        let basic = checked_file_info_preview(initial, &json!({"title": "Synthetic Title"})).unwrap();
+        let unchanged = checked_file_info_preview(initial, &json!({})).unwrap();
+        let expected = packet_envelope(&basic);
+        assert!(!expected.2.is_empty(), "the standard starting packet has xpacket instructions");
+        assert_eq!(packet_envelope(&unchanged), expected);
+        let edit = json!({"artist": "Synthetic Ensemble"});
+        let preview = checked_file_info_preview(initial, &edit).unwrap();
+        assert_eq!(document(&session).metadata.xmp.as_deref(), initial, "preview never writes");
+        assert_eq!(session.execute("file.fileInfo", edit).unwrap()["artist"], "Synthetic Ensemble");
+        assert_eq!(document(&session).metadata.xmp.as_deref(), Some(preview.as_str()));
+        assert_eq!(packet_envelope(&preview), expected, "a media-only edit starts from the same packet envelope as Basic");
+    }
+
+    let before = packet();
+    let mut session = with_packet(Some(&before));
+    let edit = json!({"artist": "Synthetic Ensemble"});
+    let preview = checked_file_info_preview(Some(&before), &edit).unwrap();
+    assert_eq!(session.execute("file.fileInfo", edit).unwrap()["artist"], "Synthetic Ensemble");
+    assert_eq!(document(&session).metadata.xmp.as_deref(), Some(preview.as_str()));
+    assert_eq!(packet_envelope(&preview), packet_envelope(&before), "an existing packet keeps its own envelope");
+    assert!(preview.contains(FOREIGN));
+}

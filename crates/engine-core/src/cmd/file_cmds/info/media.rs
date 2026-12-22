@@ -94,13 +94,18 @@ pub fn normalize_media_date(raw: &str) -> Option<String> {
             return None;
         }
     }
-    let exact = bytes.get(4) == Some(&b'-') && bytes.get(7) == Some(&b'-') && bytes.get(10) == Some(&b'T') && bytes.get(13) == Some(&b':');
+    let exact = bytes.get(4) == Some(&b'-')
+        && bytes.get(7) == Some(&b'-')
+        && bytes.get(10) == Some(&b'T')
+        && bytes.get(13) == Some(&b':')
+        && [5..7, 8..10, 11..13, 14..16].into_iter().all(|range| bytes.get(range).is_some_and(|part| part.iter().all(u8::is_ascii_digit)));
     if !exact || !bytes.get(..4)?.iter().all(u8::is_ascii_digit) {
         return None;
     }
     let with_seconds = match bytes.get(16) {
         None | Some(b'Z' | b'+' | b'-') => format!("{}:00{}", normalized.get(..16)?, normalized.get(16..)?),
-        _ => normalized.clone(),
+        Some(b':') if bytes.get(17..19).is_some_and(|seconds| seconds.iter().all(u8::is_ascii_digit)) => normalized.clone(),
+        _ => return None,
     };
     (NaiveDateTime::parse_from_str(&with_seconds, "%Y-%m-%dT%H:%M:%S%.f").is_ok() || DateTime::parse_from_rfc3339(&with_seconds).is_ok()).then_some(normalized)
 }
@@ -322,7 +327,7 @@ pub(super) fn rewrite(packet: &str, edits: &[Edit]) -> Result<Option<String>> {
     if edits.is_empty() {
         return Ok(None);
     }
-    let packet = if packet.trim().is_empty() { "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"></rdf:RDF>" } else { packet };
+    let packet = if packet.trim().is_empty() { super::EMPTY_PACKET } else { packet };
     let document = parse(packet).ok_or_else(|| bad("media", "the existing XMP packet cannot be edited safely"))?;
     let root = rdf(&document).ok_or_else(|| bad("media", "the existing XMP packet has no RDF metadata"))?;
     let mut replacements = Vec::new();
