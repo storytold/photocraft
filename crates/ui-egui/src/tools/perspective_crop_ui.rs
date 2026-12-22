@@ -198,8 +198,7 @@ pub(crate) struct CloseDocument {
 /// the answer, and goes on to the unsaved-changes question as ever. Clicked corners without a quad don't ask, and
 /// neither does closing another document or a prompt that is already up (not measured).
 ///
-/// The reference orders the prompt Crop, Cancel, Don't Crop, so Don't Crop takes the `Other` role: Windows puts it
-/// after Cancel, and the other platforms keep their own order for it.
+/// The reference orders the prompt Crop, Cancel, Don't Crop: the prompt keeps that order on every platform (#21052).
 pub(crate) fn ask_before_close(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
     if id != "file.close" || app.discard.is_some() || menu_document(app).is_none() {
         return false;
@@ -213,9 +212,10 @@ pub(crate) fn ask_before_close(app: &mut PhotocraftApp, id: &str, params: &Value
     let prompt = StandardPrompt::custom(tl!("Crop the image before closing?").to_owned())
         .title(tl!("PhotoCraft").to_owned())
         .button(PromptChoice::Proceed, tl!("Crop").to_owned())
-        .button(PromptChoice::Alternate, tl!("Don't Crop").to_owned())
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .button(PromptChoice::Alternate, tl!("Don't Crop").to_owned())
         .alternate_role(DialogRole::Other)
+        .preserve_button_order(true)
         .tag(CloseDocument { doc, params: params.clone() });
     // One prompt at a time: a second close while it is up leaves it as it is.
     let _ = crate::dialogs::alerts::open_prompt(app, prompt);
