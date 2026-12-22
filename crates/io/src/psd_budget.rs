@@ -213,12 +213,65 @@ fn generative_variations(budget: &mut ImportBudget, data: &[u8], format: photocr
     Ok(())
 }
 
+/// The merged image of a file opened as its layers, read for its extra (alpha, spot, Quick Mask)
+/// channels. It is never expanded to floats whole: each extra plane is copied into its tiles as
+/// bytes.
+fn merged_beside_layers(budget: &mut ImportBudget, h: &craft_psd::Header, cc: u64, sample: u64, encoded: u64) -> Result<(), IoError> {
+    let pixels = mul(u64::from(h.width), u64::from(h.height))?;
+    let channels = u64::from(h.channels);
+    let canvas = Rect::from_xywh(0, 0, h.width, h.height);
+    budget.surface(canvas, channels.saturating_sub(cc), sample)?;
+    // The surface made from the merged image when no layer record gives a layer.
+    budget.surface(canvas, cc + 1, sample)?;
+    // The decoded planes and the encoded bytes both stay alive while layers and channels are built.
+    let decoded = mul(mul(h.row_bytes() as u64, u64::from(h.height))?, channels)?;
+    budget.retain(decoded)?;
+    budget.retain(encoded)?;
+    // Decoding: a file read from its source holds a second copy of the encoded bytes, beside the
+    // RLE row index or the inflate buffer.
+    let row_index = mul(mul(u64::from(h.height), channels)?, size_of::<usize>() as u64)?;
+    let inflate = inflate_scratch(decoded, 1)?;
+    budget.scratch(encoded.checked_add(row_index).and_then(|b| b.checked_add(inflate)).ok_or_else(overflow)?);
+    // Building: that fallback surface's interleaved pixels, one tile row of them as floats (to
+    // take the white matte out), and one extra plane in native byte order.
+    let interleaved = mul(pixels, mul(cc + 2, sample)?)?;
+    let band = mul(mul(u64::from(h.width), u64::from(h.height).min(TILE_SIZE as u64))?, mul(cc + 1, sample * 3 + 12)?)?;
+    budget.scratch(interleaved.checked_add(band).ok_or_else(overflow)?);
+    Ok(())
+}
+
+/// The merged image of a file opened from it alone: one without layers, or in a mode whose layers
+/// are not read.
+fn merged_as_document(budget: &mut ImportBudget, h: &craft_psd::Header, cc: u64, sample: u64) -> Result<(), IoError> {
+    let pixels = mul(u64::from(h.width), u64::from(h.height))?;
+    let channels = u64::from(h.channels);
+    let canvas = Rect::from_xywh(0, 0, h.width, h.height);
+    // Multichannel and extra channels become individual grayscale surfaces. Reserving
+    // their tiles separately matters for images smaller than a tile.
+    budget.surface(canvas, channels.max(cc + 1), sample.max(1))?;
+    // A fallback surface can coexist with the layers when none produced usable pixels.
+    budget.surface(canvas, cc + 1, sample.max(1))?;
+    // The merged planes stay alive while layers are built.
+    let merged = mul(mul(h.row_bytes() as u64, u64::from(h.height))?, channels)?;
+    budget.retain(merged)?;
+    // Include float expansion/readback and RGBA fallback, even for packed bitmap input.
+    let converted = mul(pixels, mul(channels.max(cc + 1), sample * 3 + 12)?)?;
+    budget.scratch(converted.checked_add(inflate_scratch(merged, 1)?).ok_or_else(overflow)?);
+    Ok(())
+}
+
 /// Computes the conservative preflight pixel memory and workspace estimate for `file`.
 ///
 /// No decoding here: even a compact ZIP stream must be refused before inflation. Layers and masks
 /// are decoded into their tiles a band of rows at a time, so their workspace is one band's
 /// buffers plus the whole planes of any ZIP channels. The merged image is still decoded whole.
 pub fn estimate(file: &PsdFile) -> Result<PsdMemoryEstimate, IoError> {
+    estimate_with_merged(file, file.image_data.encoded_len())
+}
+
+/// [`estimate`] while the merged image is still unread and `file.image_data` empty, as an import's
+/// preflight sees the file: `merged_len` is the length of its encoded bytes.
+pub(crate) fn estimate_with_merged(file: &PsdFile, merged_len: u64) -> Result<PsdMemoryEstimate, IoError> {
     let mut budget = ImportBudget::default();
     let h = &file.header;
     h.validate()?;
@@ -292,20 +345,11 @@ pub fn estimate(file: &PsdFile) -> Result<PsdMemoryEstimate, IoError> {
         }
     }
     if super::psd_import::merged_needed(file) {
-        let pixels = mul(u64::from(h.width), u64::from(h.height))?;
-        let channels = u64::from(h.channels);
-        let canvas = Rect::from_xywh(0, 0, h.width, h.height);
-        // Multichannel and extra channels become individual grayscale surfaces. Reserving
-        // their tiles separately matters for images smaller than a tile.
-        budget.surface(canvas, channels.max(cc + 1), sample.max(1))?;
-        // A fallback surface can coexist with the layers when none produced usable pixels.
-        budget.surface(canvas, cc + 1, sample.max(1))?;
-        // The merged planes stay alive while layers are built.
-        let merged = mul(mul(h.row_bytes() as u64, u64::from(h.height))?, channels)?;
-        budget.retain(merged)?;
-        // Include float expansion/readback and RGBA fallback, even for packed bitmap input.
-        let converted = mul(pixels, mul(channels.max(cc + 1), sample * 3 + 12)?)?;
-        budget.scratch(converted.checked_add(inflate_scratch(merged, 1)?).ok_or_else(overflow)?);
+        if super::psd_import::can_recover_layers(file) {
+            merged_beside_layers(&mut budget, h, cc, sample, merged_len)?;
+        } else {
+            merged_as_document(&mut budget, h, cc, sample)?;
+        }
     }
     let mut patterns = craft_psd::patterns::PatternBudget::default();
     for block in file.global_blocks.iter().filter(|b| crate::pattern_map::PATTERN_KEYS.contains(&b.key)) {

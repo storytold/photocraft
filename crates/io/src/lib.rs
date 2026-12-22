@@ -812,6 +812,10 @@ fn import_for_open_with_as(
     Ok((result, damaged))
 }
 
+/// Whether to decode a parsed file's merged image, asked before any of its pixels are read. Also
+/// given that image's compression and the length of its encoded bytes.
+type MergedPreflight<'a> = &'a dyn Fn(&PsdFile, Option<craft_psd::Compression>, u64) -> craft_psd::Result<bool>;
+
 /// The PSD/PSB part of an import, from a parse that takes [`PsdFile::from_bytes_and_merged_recovering`]'s
 /// `want` and `recover`: of the file's bytes, or of the file itself ([`import_file_for_open_with`]).
 fn import_psd(
@@ -819,7 +823,7 @@ fn import_psd(
     ctl: &photocraft_raster::Interrupt,
     damaged: &mut bool,
     opts: &ImportOptions,
-    parse: impl FnOnce(&dyn Fn(&PsdFile) -> craft_psd::Result<bool>, &dyn Fn(&PsdFile) -> bool) -> craft_psd::Result<(PsdFile, Option<craft_psd::Result<Vec<u8>>>)>,
+    parse: impl FnOnce(MergedPreflight<'_>, &dyn Fn(&PsdFile) -> bool) -> craft_psd::Result<(PsdFile, Option<craft_psd::Result<Vec<u8>>>)>,
 ) -> Result<ImportResult, IoError> {
     let preflight_error = std::cell::RefCell::new(None);
     let admission_guard: std::cell::RefCell<Option<psd_gate::AdmissionGuard>> = std::cell::RefCell::new(None);
@@ -829,12 +833,12 @@ fn import_psd(
     let nested = std::cell::Cell::new(false);
 
     let parsed = parse(
-        &|file| {
+        &|file, _, merged_len| {
             // Only an import that keeps the layer tree is bound by the group nesting cap.
             let depth = if psd_import::can_recover_layers(file) { psd_import::check_group_depth(file) } else { Ok(()) };
             let preflight_check: Result<bool, IoError> = (|| {
                 depth?;
-                let est = psd_budget::estimate(file)?;
+                let est = psd_budget::estimate_with_merged(file, merged_len)?;
 
                 if psd_gate::in_enclosing_attempt() {
                     // Nested import: it spends the enclosing attempt's remaining allowance and
@@ -1088,7 +1092,7 @@ pub fn import_source_with_options(
 ) -> Result<(ImportResult, bool), IoError> {
     ctl.check().map_err(|_| IoError::Cancelled)?;
     let mut damaged = false;
-    let r = import_psd(name, ctl, &mut damaged, opts, |want, recover| PsdFile::from_source_and_merged_preflight(source, want, recover))?;
+    let r = import_psd(name, ctl, &mut damaged, opts, |want, recover| PsdFile::from_source_and_merged_preflight_info(source, want, recover))?;
     ctl.check().map_err(|_| IoError::Cancelled)?;
     ctl.progress(1.0);
     Ok((r, damaged))
@@ -1225,7 +1229,9 @@ fn import_stages(
             }
             Ok(ImportResult { warnings: open_warnings(&document), document, source_read_only: false, preview_only: false })
         }
-        Route::Psd | Route::NamedPsd => import_psd(name, ctl, damaged, opts, |want, recover| PsdFile::from_bytes_and_merged_preflight(bytes, want, recover)),
+        Route::Psd | Route::NamedPsd => {
+            import_psd(name, ctl, damaged, opts, |want, recover| PsdFile::from_bytes_and_merged_preflight_info(bytes, want, recover))
+        }
         Route::Affinity => affinity::import(name, bytes, ctl),
         Route::Ora => ora::import(name, bytes, ctl),
         Route::Kra => kra::import(name, bytes, ctl),
