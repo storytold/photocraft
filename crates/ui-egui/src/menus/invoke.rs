@@ -69,6 +69,7 @@ fn keeps_box_drag(id: &str) -> bool {
         photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND,
         "view.darkenInterface",
         "view.lightenInterface",
+        "updates.status",
     ];
     VIEW.contains(&id) || ["window.panel.", "window.toggle.", "type.panels."].iter().any(|prefix| id.starts_with(prefix))
 }
@@ -135,7 +136,7 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
         crate::type_tool::remember_opentype_result(app, &r);
     }
     // The palette's empty-query list (UI-217-7); opening the palette isn't a command to recall.
-    if id != "edit.search" {
+    if !matches!(id, "edit.search" | "updates.status") {
         crate::palette::note_recent(app, id);
     }
     Ok(r)
@@ -269,6 +270,9 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     }
     if id == "help.checkForUpdates" {
         return Some(crate::updates_ui::check(app, ctx, params.clone()));
+    }
+    if id == "updates.status" {
+        return Some(crate::updates_ui::status(app, params));
     }
     // Layer › Copy CSS: the engine writes the CSS, the clipboard is the shell's (#9372).
     if id == photocraft_engine::layer_css_cmds::ID {
