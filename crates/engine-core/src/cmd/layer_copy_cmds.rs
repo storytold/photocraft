@@ -966,8 +966,9 @@ fn destination_artboard(ddoc: &Document, p: &Value) -> Result<Option<(LayerId, R
     }
 }
 
-/// A journaled step names the artboard its `artboardId` picked: ids mean nothing in another document.
-pub(crate) fn portable_artboard(s: &Session, id: &str, params: &mut Value) {
+/// The `run_params` hook: a journaled step names the artboard its `artboardId` picked, since ids mean nothing in another
+/// document. Resolved as the copy starts: `document` is a tab index, and the tabs can move while the copy runs as a job.
+pub(crate) fn journal_artboard(s: &Session, id: &str, params: &mut Value) {
     if id != CMD {
         return;
     }

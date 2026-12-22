@@ -148,7 +148,6 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     {
         object.remove("target");
     }
-    crate::layer_copy_cmds::portable_artboard(s, id, &mut params);
     let Some(doc) = before.doc.as_deref() else { return params };
     if id == crate::perspective_crop_cmds::CMD
         && s.recording.target.is_some()

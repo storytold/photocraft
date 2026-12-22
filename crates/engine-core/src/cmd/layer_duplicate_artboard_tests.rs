@@ -124,6 +124,32 @@ fn an_id_picks_one_of_several_artboards_of_a_name_and_the_name_means_the_topmost
     }
 }
 
+/// The destination's tab moves while the copy runs as a job: the step still names the artboard picked by id.
+#[test]
+fn a_tab_moved_during_the_copy_keeps_the_artboards_name_in_the_step() {
+    let (mut s, [top, _, _]) = session();
+    s.execute("file.new", json!({"width": 20, "height": 20, "name": "spare"})).unwrap();
+    let (one, _) = board(&s, "AB One");
+    s.set_active(0);
+    let job = match s.start("layer.copyToDocument", json!({"document": 1, "layers": [top.0], "artboardId": one.0})).unwrap() {
+        crate::jobs::Started::Job(id) => id,
+        crate::jobs::Started::Done(v) => panic!("expected a background job, ran inline: {v}"),
+    };
+    assert_eq!(s.move_document(1, 2), Some(2));
+    let began = std::time::Instant::now();
+    let event = loop {
+        if let Some(e) = s.poll_jobs().into_iter().find(|e| e.id == job) {
+            break e;
+        }
+        assert!(began.elapsed() < std::time::Duration::from_secs(60), "the copy job did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    };
+    assert!(matches!(event.outcome, crate::jobs::JobOutcome::Done(_)), "{:?}", event.outcome);
+    let (id, step) = s.journal.last().unwrap();
+    assert_eq!(id, "layer.copyToDocument");
+    assert_eq!((step.get("artboard"), step.get("artboardId")), (Some(&json!("AB One")), None));
+}
+
 #[test]
 fn a_name_that_is_not_an_artboard_of_the_destination_is_an_error() {
     let (mut s, [top, _, _]) = session();
