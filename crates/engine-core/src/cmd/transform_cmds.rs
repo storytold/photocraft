@@ -33,6 +33,84 @@ fn bad(msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: "edit.transform".into(), msg: msg.into() }
 }
 
+/// Edit › Transform's flips and rotations: one-shot transforms that take a `"target"` and a `"layer"`.
+pub(crate) const PRESETS: [&str; 5] =
+    ["edit.transform.rotate180", "edit.transform.rotate90Cw", "edit.transform.rotate90Ccw", "edit.transform.flipHorizontal", "edit.transform.flipVertical"];
+
+/// Free Transform's and the presets' `"target"` and `"layer"`, checked before anything runs (#26493): a target
+/// that is none of the ones they know (`"mask "`, `5`, `{"foo":1}`) would read as the layer's pixels and turn
+/// them, and a layer the document doesn't have would fail later as an internal error.
+pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != "edit.transform" && !PRESETS.contains(&id) {
+        return Ok(());
+    }
+    let bad = |msg: String| EngineError::BadParams { cmd: id.to_string(), msg };
+    // Free Transform moves only the targets it resolves itself: a vector mask or colour channel target would read as
+    // the layer's pixels there and scale them, so only the presets (which turn those themselves) take them.
+    let preset = id != "edit.transform";
+    let known = match p.get("target") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(t)) => matches!(t.as_str(), "pixels" | "mask" | "filterMask" | "quickMask") || (preset && t == "vectorMask"),
+        Some(Value::Object(o)) if o.len() == 1 => match o.iter().next() {
+            Some((key, v)) if key == "channel" => v.as_u64().is_some_and(|i| usize::try_from(i).is_ok()),
+            // A colour channel target (`{"color":i}`, `{"colors":[…]}`), checked as such where it is resolved.
+            Some((key, _)) => preset && matches!(key.as_str(), "color" | "colors"),
+            None => false,
+        },
+        _ => false,
+    };
+    if !known {
+        let got = p.get("target").map(Value::to_string).unwrap_or_default();
+        let known =
+            if preset { "\"pixels\", \"mask\", \"vectorMask\", \"filterMask\", \"quickMask\"" } else { "\"pixels\", \"mask\", \"filterMask\", \"quickMask\"" };
+        return Err(bad(format!("`target` must be {known} or {{\"channel\": i}}, got {got}")));
+    }
+    let Some(st) = s.active() else { return Ok(()) };
+    match crate::commands::explicit_layer(s, p) {
+        Ok(Some(layer)) if st.doc.layer(layer).is_none() => Err(bad(format!("no layer {}", layer.0))),
+        Err(EngineError::Other(msg)) => Err(bad(msg)),
+        other => other.map(|_| ()),
+    }
+}
+
+/// The menu's reason for greying Edit › Transform on a hidden smart object (#25418).
+pub const HIDDEN_SMART_OBJECT: &str = "This command is unavailable because the target layer is hidden.";
+
+/// A flip or rotation of a hidden smart object (#25418) or of one locked in place (#25417) is refused before it
+/// runs: the menu greys Edit › Transform for both, and a script or agent is refused the same way (#26504), as a
+/// disabled command. As the menu's rules: a targeted alpha channel, colour channel or the Quick Mask turns instead of
+/// the layer, and with several layers selected (none named) neither applies. Transform Again, greyed by the same
+/// rule, is refused the same way.
+pub(crate) fn admit_greyed_smart_object(s: &Session, id: &str, p: &Value) -> Result<()> {
+    let again = id == "edit.transform.again";
+    if !again && !PRESETS.contains(&id) {
+        return Ok(());
+    }
+    let Some(st) = s.active() else { return Ok(()) };
+    // Transform Again takes no params: it moves the selected layers, or the panel's alpha channel or Quick Mask.
+    let p = if again { with_panel_target(s, &Value::Null) } else { crate::channel_cmds::inject_target(s, id, p.clone()) };
+    if matches!(p.get("target"), Some(Value::Object(_))) || p.get("target").and_then(Value::as_str) == Some("quickMask") {
+        return Ok(());
+    }
+    let named = crate::commands::explicit_layer(s, &p)?;
+    if named.is_none() && st.selected_layers().len() > 1 {
+        return Ok(());
+    }
+    let Some(layer) = named.or(st.active_layer).and_then(|l| st.doc.layer(l)).filter(|l| matches!(l.content, LayerContent::Smart(_))) else {
+        return Ok(());
+    };
+    if !layer.visible {
+        return Err(EngineError::Disabled(id.to_string(), HIDDEN_SMART_OBJECT.into()));
+    }
+    // An unlinked layer mask or a vector mask turns without moving the layer; the layer's pixels, a linked mask and a
+    // filter mask move the whole layer, which a lock in place keeps. A target the layer lacks fails as the command does.
+    let alone = p.get("target").and_then(Value::as_str) == Some("vectorMask") || lone_target(&st.doc, Some(layer.id), &p).map_or(true, |t| t.is_some());
+    if !alone && locked_for_transform(&st.doc, layer.id) {
+        return Err(EngineError::Disabled(id.to_string(), format!("layer \"{}\" is locked", layer.name)));
+    }
+    Ok(())
+}
+
 /// Layers a transform moves as a whole, even with a selection: groups, and the kinds that keep the
 /// transform instead of pixels (type, shapes, smart objects), and generative layers, which move
 /// every variation as a smart object moves its source (#17243). Only pixel layers move just the
@@ -77,8 +155,30 @@ pub fn transform_frame(doc: &Document, layer: &Layer) -> Rect {
 /// [`transform_frame`] from the layer's content, which a point type layer's text box is not: the
 /// frame of each of several layers, and what the frame commands size from (#20036).
 pub fn content_frame(doc: &Document, layer: &Layer) -> Rect {
-    let b = transform_bounds(doc, layer);
+    let b = shown_through_mask(layer, transform_bounds(doc, layer));
     if moves_whole(layer) { b } else { framed_by_selection(doc, b) }
+}
+
+/// `bounds` cut to where the layer's own mask shows it, so the box frames what is visible rather
+/// than the pixels the mask hides (#12724). Only a linked mask, which moves with what it masks,
+/// and only an enabled one at full density (below it the hidden pixels show through). A smart
+/// object's box stays its placed bounds and a frame's its geometry. Unchanged when the mask hides
+/// all of `bounds`, so the layer still gets a box.
+fn shown_through_mask(layer: &Layer, bounds: Rect) -> Rect {
+    if layer.frame.is_some() || matches!(layer.content, LayerContent::Smart(_)) || bounds.is_empty() {
+        return bounds;
+    }
+    let Some(m) = layer.mask.as_ref().filter(|m| m.enabled && m.linked && m.density >= 1.0) else { return bounds };
+    // A feathered mask shows its layer up to the blur's reach past its painted pixels.
+    let sigma = photocraft_vector::feather::feather_sigma(m.feather);
+    let grow = |r: Rect| if sigma > 0.0 { photocraft_vector::feather::grow(r, sigma) } else { r };
+    match photocraft_compose::bounds::nonzero_bounds(&m.surface, grow(bounds)) {
+        Some(shown) => match grow(shown).intersect(&bounds) {
+            r if r.is_empty() => bounds,
+            r => r,
+        },
+        None => bounds,
+    }
 }
 
 /// The text box Free Transform frames on a lone point type layer, as in Photoshop (#20036): from
@@ -576,11 +676,7 @@ fn check_budget_with_limit(src: Rect, h: &Homography, what: &str, format: PixelF
 /// [`check_budget`] for every warp [`transform_layer`] would make of `l` (for a group, of every
 /// layer inside it), so a transform that doesn't fit is refused before any layer is built and a
 /// group that partly fits isn't half-transformed.
-fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography) -> Result<()> {
-    check_layer_budget_with_redraw(doc_sel, l, h, None)
-}
-
-fn check_layer_budget_with_redraw(doc_sel: Option<&Surface>, l: &Layer, h: &Homography, redraw: Option<(Affine, f32, PixelFormat)>) -> Result<()> {
+fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography, redraw: Option<(Affine, f32, PixelFormat)>) -> Result<()> {
     if h.is_identity() {
         return Ok(());
     }
@@ -654,7 +750,7 @@ pub(crate) fn transform_layer(doc_sel: Option<&Surface>, group: Locks, l: &mut L
 /// [`transform_layer`] of a smart object's unpacked contents, whose canvas is `canvas`: a pixel
 /// layer that reaches the canvas edge keeps it when shrunk, as the smart object's render does.
 pub(crate) fn transform_layer_in_canvas(l: &mut Layer, h: &Homography, affine: Option<Affine>, interp: Interp, canvas: Rect) -> Result<()> {
-    check_layer_budget(None, l, h)?;
+    check_layer_budget(None, l, h, None)?;
     apply_transform(None, Locks::default(), l, h, affine, LayerInterpolation { canvas: Some(canvas), ..LayerInterpolation::uniform(interp) }, &Interrupt::NONE)
 }
 
@@ -669,7 +765,7 @@ fn transform_layer_with(
     interp: Interp,
     ctl: &Interrupt,
 ) -> Result<()> {
-    check_layer_budget(doc_sel, l, h)?;
+    check_layer_budget(doc_sel, l, h, None)?;
     apply_transform(doc_sel, group, l, h, affine, LayerInterpolation::uniform(interp), ctl)
 }
 
@@ -904,7 +1000,7 @@ pub(crate) fn transform_by_map(doc: &mut Document, id: LayerId, h: &Homography, 
     let redraw = affine.map(|a| (a, doc.resolution_dpi, doc.pixel_format()));
     let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
     // Price the smart object caches before they are taken: the fallback warp below isn't budgeted.
-    check_layer_budget_with_redraw(None, l, h, redraw)?;
+    check_layer_budget(None, l, h, redraw)?;
     let taken = crate::smart_cmds::take_caches(std::slice::from_mut(l));
     apply_transform(None, group, l, h, affine, LayerInterpolation::uniform(interp), &Interrupt::NONE)?;
     let snapshot = doc.clone();
@@ -1334,7 +1430,7 @@ fn transform_doc(
     let redraw = affine.map(|a| (a, doc.resolution_dpi, doc.pixel_format()));
     for &id in ids {
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        check_layer_budget_with_redraw(layer_sel(l), l, h, redraw)?;
+        check_layer_budget(layer_sel(l), l, h, redraw)?;
     }
     let mut taken = Vec::new();
     for &id in ids {
@@ -1371,7 +1467,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Free Transform",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection, using each horizontal paragraph box),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"="bicubic" (Photoshop's bicubic variants render as Bicubic),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs; default "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target (an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask moves with its layer)}"##,
+        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection, using each horizontal paragraph box),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"="bicubic" (Photoshop's bicubic variants render as Bicubic),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs; default "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target (a filter mask moves its smart object; an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask moves with its layer)}"##,
         enabled: has_layer,
         journal: true,
         run: transform,

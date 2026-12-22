@@ -1,5 +1,6 @@
 use super::customize::{keyboard_shortcuts, menus};
 use super::files::{file_target, writable};
+use super::saved::Candidate;
 use super::toolbar_presets;
 use super::validate::{GRIDLINE_EVERY, SECTIONS, check_gridline_range, get_path, keyed};
 use super::{CommandSpec, EngineError, Map, Result, Session, ToolbarCustomization, Value, json};
@@ -87,41 +88,12 @@ fn prefs_set(s: &mut Session, p: &Value) -> Result<Value> {
     if changes.is_empty() {
         return Err(bad(cmd, "give `path` and `value`, or `values: {path: value, …}`"));
     }
-    // All or nothing: validate against a scratch copy first.
-    let (saved_prefs, saved_color) = (s.prefs().clone(), s.color().settings.clone());
-    let mut color_changed = false;
-    for (path, v) in &changes {
-        match super::saved::set_pref(s, path, v.clone(), false) {
-            Ok(touched) => color_changed |= touched,
-            Err(e) => {
-                s.prefs.edit(|p| *p = saved_prefs);
-                s.color_mut().settings = saved_color;
-                return Err(bad(cmd, e));
-            }
-        }
+    // All or nothing: the whole batch is staged and checked on a copy before the session keeps it.
+    let (candidate, color_changed) = stage_changes(s, &changes).map_err(|e| bad(cmd, e))?;
+    if color_changed {
+        s.color_mut().settings = candidate.color;
     }
-    // Preserve the historical API: a client setting writeXmpSidecars still means that
-    // adjacent sidecars are used, with `false` meaning read-only. The new ignore choice is
-    // explicit and takes precedence over the legacy key in the same request.
-    let (sets_write, sets_ignore) = changes.iter().fold((false, false), |(write, ignore), (path, value)| {
-        let (sets_write, sets_ignore) = raw_sidecar_keys(path, value);
-        (write || sets_write, ignore || sets_ignore)
-    });
-    if sets_ignore && s.prefs().raw_defaults.ignore_xmp_sidecars {
-        s.prefs.edit(|prefs| prefs.raw_defaults.write_xmp_sidecars = false);
-    } else if !sets_ignore && sets_write {
-        s.prefs.edit(|prefs| prefs.raw_defaults.ignore_xmp_sidecars = false);
-    }
-    if color_changed && let Err(e) = crate::color_cmds::validate_settings(&s.color().settings) {
-        s.prefs.edit(|p| *p = saved_prefs);
-        s.color_mut().settings = saved_color;
-        return Err(bad(cmd, e));
-    }
-    if let Err(e) = validate_grid_edit(&changes, saved_prefs.guides_grid_and_slices.grid_unit, &s.prefs().guides_grid_and_slices) {
-        s.prefs.edit(|p| *p = saved_prefs);
-        s.color_mut().settings = saved_color;
-        return Err(bad(cmd, e));
-    }
+    s.prefs.edit(|p| *p = candidate.prefs);
     // `colorSettings.blendTextGamma` and `spotDotGain` live in the compositor too, as
     // `edit.colorSettings` sets them. Process-wide: only a colour change moves them, so another
     // session's values survive this one's unrelated preferences.
@@ -133,6 +105,40 @@ fn prefs_set(s: &mut Session, p: &Value) -> Result<Value> {
     let view = super::saved::prefs_view(s);
     let out: Map<String, Value> = changes.iter().map(|(k, _)| (k.clone(), get_path(&view, k).cloned().unwrap_or(Value::Null))).collect();
     Ok(Value::Object(out))
+}
+
+/// Whether `prefs.set` would take `values` (dotted paths to values, as its `values`), without changing the session:
+/// `Err` is its refusal's message. A value it holds to a range (hover width) is taken, as `prefs.set` takes it.
+pub fn check_values(s: &Session, values: &Map<String, Value>) -> std::result::Result<(), String> {
+    let changes: Vec<(String, Value)> = values.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    stage_changes(s, &changes).map(|_| ())
+}
+
+/// The preferences and colour settings `changes` would leave, each value and the whole batch checked as `prefs.set`
+/// checks them, and whether the colour settings changed.
+fn stage_changes(s: &Session, changes: &[(String, Value)]) -> std::result::Result<(Candidate, bool), String> {
+    let mut candidate = Candidate::of(s);
+    let mut color_changed = false;
+    for (path, v) in changes {
+        color_changed |= super::saved::stage_pref(s, &mut candidate, path, v.clone(), false)?;
+    }
+    // Preserve the historical API: a client setting writeXmpSidecars still means that
+    // adjacent sidecars are used, with `false` meaning read-only. The new ignore choice is
+    // explicit and takes precedence over the legacy key in the same request.
+    let (sets_write, sets_ignore) = changes.iter().fold((false, false), |(write, ignore), (path, value)| {
+        let (sets_write, sets_ignore) = raw_sidecar_keys(path, value);
+        (write || sets_write, ignore || sets_ignore)
+    });
+    if sets_ignore && candidate.prefs.raw_defaults.ignore_xmp_sidecars {
+        candidate.prefs.raw_defaults.write_xmp_sidecars = false;
+    } else if !sets_ignore && sets_write {
+        candidate.prefs.raw_defaults.ignore_xmp_sidecars = false;
+    }
+    if color_changed {
+        crate::color_cmds::validate_settings(&candidate.color)?;
+    }
+    validate_grid_edit(changes, s.prefs().guides_grid_and_slices.grid_unit, &candidate.prefs.guides_grid_and_slices)?;
+    Ok((candidate, color_changed))
 }
 
 /// Gridline Every can arrive before Grid Unit, so check the final pair. A legacy spacing

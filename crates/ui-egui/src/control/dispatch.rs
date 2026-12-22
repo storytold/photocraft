@@ -204,9 +204,13 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
     }
     // A bare click on a row `ui.menu.list` reports greyed does nothing in the menu, so it refuses here with the reason
     // instead of opening a dialog whose OK can only fail (#26187). A request with params is a call for that command and
-    // goes on to its own checks, and with no document open the command's own no-document reply stands.
-    if req.method == "ui.menu.invoke"
-        && params.as_object().is_none_or(serde_json::Map::is_empty)
+    // goes on to its own checks, and with no document open the command's own no-document reply stands. `engine.execute`
+    // of a menu-only id (Free Transform, which opens a box) runs it as that menu click, so it refuses the same (#26504).
+    // Free Transform's route takes no params, so `{"x":1}` refuses too instead of skipping to the menu's own checks,
+    // which miss the lock in place; other menu-only ids with params (`view.snapTo.grid {"on": true}`) are their own calls.
+    let bare = params.as_object().is_none_or(serde_json::Map::is_empty);
+    let menu_only = photocraft_engine::commands::find(id).is_none() && (bare || (req.method == "engine.execute" && id == "edit.freeTransform"));
+    if ((req.method == "ui.menu.invoke" && bare) || menu_only)
         && app.session.active().is_some()
         && crate::menu_catalog::CATALOG.iter().any(|item| item.3 == id)
         && !crate::menus::is_enabled(app, id)
@@ -580,7 +584,7 @@ impl ToolSet {
         let (marquee_style, marquee_size) = marquee_params(app, p)?;
         Ok(Self {
             use_aligned_rendering: bool_field(p, "useAlignedRendering")?,
-            gradient_blend: gradient_blend_param(p)?,
+            gradient_blend: gradient_blend_param(app, p)?,
             shape_stroke: shape_stroke_param(app, p)?,
             frame_shape: frame_shape_param(p)?,
             frame_sides: frame_sides_param(p)?,
@@ -809,13 +813,26 @@ fn marquee_params(app: &PhotocraftApp, p: &Value) -> std::result::Result<(Option
     Ok((style, size))
 }
 
-fn gradient_blend_param(p: &Value) -> std::result::Result<Option<photocraft_color::BlendMode>, String> {
+/// The Gradient tool's Mode: a mode its list greys for the document or target is refused, as the list can't pick it (#26504).
+fn gradient_blend_param(app: &PhotocraftApp, p: &Value) -> std::result::Result<Option<photocraft_color::BlendMode>, String> {
     let Some(value) = p.get("gradientBlendMode") else { return Ok(None) };
     let Some(name) = value.as_str() else { return Err("gradientBlendMode must be a blend mode name".into()) };
-    photocraft_engine::commands::parse_blend(name)
+    let mode = photocraft_engine::commands::parse_blend(name)
         .filter(|m| photocraft_color::BlendMode::LAYER_MODES.contains(m))
-        .map(Some)
-        .ok_or_else(|| format!("unknown gradient blend mode `{name}`"))
+        .ok_or_else(|| format!("unknown gradient blend mode `{name}`"))?;
+    // The mask target fields of the same request apply after the mode: check it against the target they leave. A vector
+    // mask target untargets the layer mask; a `false` one keeps the current target. A filter mask target applies last and
+    // moves a layer mask target (also the Channels panel's) onto the filter mask (`select_filter_mask_target`). A
+    // `frameTarget` with a frame selected runs first: it makes the frame or its content the active layer and untargets
+    // the mask (`frame_tool::select_result`), unless `maskTarget` targets it again.
+    let flag = |key| p.get(key).and_then(Value::as_bool);
+    let filter_mask = flag("filterMaskTarget") == Some(true);
+    let layer = frame_target_param(p)?.and_then(|target| crate::frame_tool::selected_target_layer(app, target));
+    let mask_target = if flag("vectorMaskTarget") == Some(true) { Some(false) } else { flag("maskTarget").or(layer.map(|_| false)) };
+    if crate::gradient_ui::mode_greyed(app, mode, mask_target, filter_mask, layer) {
+        return Err(format!("gradient blend mode `{name}` is not available for this document or target"));
+    }
+    Ok(Some(mode))
 }
 
 fn shape_stroke_param(app: &PhotocraftApp, p: &Value) -> std::result::Result<Option<Option<photocraft_doc::ShapeStroke>>, String> {
@@ -1344,11 +1361,13 @@ fn picker_param(p: &Value) -> std::result::Result<Option<Option<[f32; 2]>>, Stri
 
 /// Validate `brushSize` before applying a mixed update. The journaled
 /// `tools.setBrush` command stores the size as f32, so a finite f64 that rounds
-/// to infinity must be rejected here. Nonnumeric values remain a no-op (#744).
+/// to infinity must be rejected here, and so must a size below the brush's minimum (#26499), which the command
+/// would refuse only after the other fields were applied. Nonnumeric values remain a no-op (#744).
 fn brush_size_param(p: &Value) -> std::result::Result<Option<f64>, String> {
     let Some(size) = p.get("brushSize").and_then(Value::as_f64) else { return Ok(None) };
-    if !(size as f32).is_finite() || size > f64::from(photocraft_paint::MAX_BRUSH_SIZE) {
-        return Err(format!("brushSize must be finite as f32 and at most {} px", photocraft_paint::MAX_BRUSH_SIZE));
+    let min = photocraft_engine::brush_defs::MIN_BRUSH_SIZE;
+    if !(size as f32).is_finite() || size < f64::from(min) || size > f64::from(photocraft_paint::MAX_BRUSH_SIZE) {
+        return Err(format!("brushSize must be between {min} and {} px", photocraft_paint::MAX_BRUSH_SIZE));
     }
     Ok(Some(size))
 }
@@ -1877,10 +1896,30 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
         if !crate::preset_files_ui::is_preset_file(&name) {
             let recent = automation_location(app, path);
             app.opened_from_listed(path, recent.as_deref());
+            // The file the tab writes back to, by where it is: a root-relative request path names a
+            // file in the working directory to File › Save and to the comparison of files (#21863).
+            // With a write-location service that names no location (the file's path isn't lossless
+            // text), the tab records no file, as an automation save does: File › Save asks where to
+            // save. The request path is the file only when no such service is configured.
+            let save_path = match (save_path, app.services.automation_write_location.as_ref()) {
+                (Some(request), Some(locate)) => locate(&request),
+                (save_path, _) => save_path,
+            };
+            let mut recorded = None;
             if let Some(state) = app.session.active_mut()
                 && state.path.is_some()
             {
                 state.path = save_path;
+                recorded = Some((state.doc.id, state.path.clone()));
+            }
+            // `opened_from_listed` stamped the request path; File › Save checks the recorded one for
+            // another app's changes, so stamp the file it names, or drop the stamp when it names none.
+            match recorded {
+                Some((doc, Some(own))) => app.remember_stamp(doc, &own),
+                Some((doc, None)) => {
+                    app.disk_stamps.remove(&doc);
+                }
+                None => {}
             }
         }
         Ok(json!({"path": path, "name": name, "warnings": warnings}))

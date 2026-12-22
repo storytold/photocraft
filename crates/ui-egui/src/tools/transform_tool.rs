@@ -192,11 +192,19 @@ pub struct OpenPreview {
     /// Each warp Warp mode went on as from a held one, with that hold ([`enter_warp`]): an Undo of that step holds
     /// it again.
     resumed: Vec<(Warp, HeldWarp)>,
+    /// Editable type set again at the box's scale in the background (#5901, #25135).
+    sharpening: Option<sharp_type::Sharpening>,
 }
 
 /// Whether the open box can draw its moving pixels and the document underneath them.
 pub fn preview_ready(app: &PhotocraftApp) -> bool {
     app.transform_preview.as_ref().is_some_and(OpenPreview::ready)
+}
+
+/// The size of the open box's moving texels, which changes when editable type set again at the
+/// box's scale replaces them (sharp_type.rs): the canvas is drawn again to show them.
+pub fn preview_texels(app: &PhotocraftApp) -> Option<[usize; 2]> {
+    app.transform_preview.as_ref().map(|pv| pv.textures.size())
 }
 
 impl OpenPreview {
@@ -234,6 +242,7 @@ impl OpenPreview {
             held: None,
             redo_holds: Vec::new(),
             resumed: Vec::new(),
+            sharpening: None,
         }
     }
 

@@ -303,8 +303,9 @@ pub(super) fn set_path(root: &mut Value, path: &str, value: Value) -> std::resul
     Ok(())
 }
 
-/// Validate one value for `path` before it is stored (choices, ranges, colours).
-pub(super) fn check_value(path: &str, v: &Value) -> std::result::Result<(), String> {
+/// Validate one value for `path` before it is stored (choices, ranges, colours): the check `prefs.set` runs on each
+/// value, with its message.
+pub fn check_value(path: &str, v: &Value) -> std::result::Result<(), String> {
     if path == "tools"
         && let Some(timing) = v.get("springLoadedTimingMs")
     {
