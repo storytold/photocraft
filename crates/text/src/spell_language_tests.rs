@@ -195,5 +195,17 @@ fn untagged_words_without_latin_letters_are_not_reported() {
     let reported =
         |tag| misspellings_for_layer(&layer(text, &[(text.len(), tag)]), &HashSet::new(), 1).into_iter().map(|m| m.misspelling.word).collect::<Vec<_>>();
     assert_eq!(reported(None), ["teh"]);
-    assert!(reported(Some("en-US")).len() > 1);
+    assert_eq!(
+        reported(Some("en-US")),
+        ["\u{C5EC}\u{B984}", "\u{C138}\u{C77C}", "teh", "\u{3072}\u{3089}\u{304C}\u{306A}", "\u{6F22}\u{5B57}", "\u{440}\u{443}\u{441}"]
+    );
+}
+
+/// Whether a letter is Latin is its Unicode script, not its block: phonetic extensions hold Latin
+/// and Greek small capitals.
+#[test]
+fn an_untagged_word_is_examined_for_letters_of_the_latin_script() {
+    let text = "\u{1D1B}\u{1D07}\u{1D22} \u{AB65}\u{AB65} \u{FF54}\u{FF45}\u{FF48}";
+    let found = misspellings_for_layer(&layer(text, &[(text.len(), None)]), &HashSet::new(), 1);
+    assert_eq!(found.iter().map(|m| m.misspelling.word.as_str()).collect::<Vec<_>>(), ["\u{1D1B}\u{1D07}\u{1D22}", "\u{FF54}\u{FF45}\u{FF48}"]);
 }

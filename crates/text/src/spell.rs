@@ -204,9 +204,7 @@ fn examined_words(layer: &photocraft_doc::TextLayer, skip: Skip) -> Vec<(usize, 
 
 /// Whether `c` is a letter of the Latin script, full-width forms included.
 fn is_latin(c: char) -> bool {
-    c.is_alphabetic()
-        && matches!(c, 'A'..='Z' | 'a'..='z' | '\u{AA}' | '\u{BA}' | '\u{C0}'..='\u{2AF}' | '\u{1E00}'..='\u{1EFF}' | '\u{2C60}'..='\u{2C7F}'
-            | '\u{A722}'..='\u{A7FF}' | '\u{AB30}'..='\u{AB6F}' | '\u{FB00}'..='\u{FB06}' | '\u{FF21}'..='\u{FF3A}' | '\u{FF41}'..='\u{FF5A}')
+    c.is_ascii_alphabetic() || (c.is_alphabetic() && crate::opentype_features::unicode_script(c) == Some(skrifa::Tag::new(b"Latn")))
 }
 
 /// The words of `layer` (byte ranges) with the language tag of the run their first character is in.
