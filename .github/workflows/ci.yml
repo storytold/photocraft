@@ -228,8 +228,11 @@ jobs:
       exclude: photocraft-web photocraft-web-boot ${{ needs.platforms.outputs.windows_gpu == 'false' && 'photocraft-gpu' || '' }} ${{ needs.platforms.outputs.windows_skip }}
       full_sweep: ${{ (inputs.full_sweep || github.event_name == 'schedule') && '1' || '0' }}
       craft_fonts_ref: cc9269cd8d8258785dac603fba3122e5d2556795
-      use_k8s: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
-      use_sccache: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      # Hosted runners on main too: artcraft-k8s-main never picks up a job from this reusable workflow,
+      # so the run waits 24 h and is cancelled. sccache stays off there, as on pull requests: without
+      # the cluster cache it would fill the repository's 10 GB Actions cache.
+      use_k8s: false
+      use_sccache: false
 
   # Keeps one Actions cache entry per family on main, so the repository stays within its 10 GB
   # budget and GitHub never evicts an entry a run still needs (an evicted xwin SDK entry makes the

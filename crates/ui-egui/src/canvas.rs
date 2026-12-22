@@ -277,6 +277,9 @@ mod doc_window_dialog_tests;
 mod lasso_floating_window_tests;
 
 #[cfg(test)]
+mod document_window_input_tests;
+
+#[cfg(test)]
 mod document_window_title_tests;
 
 #[cfg(test)]
