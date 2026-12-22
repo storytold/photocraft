@@ -274,6 +274,7 @@ fn a_grain_layer_is_left_out_of_the_table_and_named() {
     for params in [json!({"size": 7}), json!({"size": 7, "layers": [invert.0, grain]})] {
         let r = s.execute("file.export.colorLookupTables", params.clone()).unwrap();
         let table = parse(r["cube"].as_str().unwrap());
+        assert_eq!(table.len(), plain.len(), "{params}: the table lost or gained entries");
         assert!(table.iter().flatten().zip(plain.iter().flatten()).all(|(a, b)| (a - b).abs() < 1.0 / 4096.0), "{params}: grain reached the table");
         assert_eq!(r["layerCount"], 1, "{params}");
         assert!(r["warnings"][0].as_str().unwrap().contains("Grain 1"), "{params}: {}", r["warnings"]);
