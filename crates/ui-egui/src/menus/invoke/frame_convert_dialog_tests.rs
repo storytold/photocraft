@@ -175,6 +175,22 @@ fn recorded_step_without_a_size_opens_on_the_layers_size() {
     }
 }
 
+/// A step that names its layer opens on that layer's size, not the active layer's.
+#[test]
+fn recorded_step_naming_a_layer_opens_on_that_layers_size() {
+    let (mut h, _, _) = dialog(false);
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(4);
+    h.state_mut().run("layer.new.layer", json!({"name": "Other"})).unwrap();
+    for layer in [json!("Rect"), json!({"name": "Rect"})] {
+        let step = json!({"layer": layer, "name": "Framed"});
+        let id = crate::panels::actions::open_recorded_editor(h.state_mut(), COMMAND, &step).unwrap();
+        h.run_steps(4);
+        let size = (fields(h.state(), id).number("width"), fields(h.state(), id).number("height"));
+        assert_eq!(size, (Some(80.0), Some(60.0)), "{step}");
+    }
+}
+
 /// #19453: the Width the step editor filled in itself is sent only once changed; the Height the step
 /// recorded is always sent.
 #[test]

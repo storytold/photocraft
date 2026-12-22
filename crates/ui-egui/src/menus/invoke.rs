@@ -255,16 +255,14 @@ pub(crate) fn seed_frame_size(app: &PhotocraftApp, command: &str, values: &mut V
     if command != "layer.frame.convert" {
         return None;
     }
+    // The layer the step converts, by id or name; one the document lacks seeds nothing, as the step will fail.
+    let named = photocraft_engine::cmd::explicit_layer(&app.session, values).ok()?;
     let map = values.as_object_mut()?;
     if map.contains_key("width") && map.contains_key("height") {
         return None;
     }
     let st = app.session.active()?;
-    let id = match map.get("layer").and_then(Value::as_u64) {
-        Some(id) => Some(photocraft_doc::LayerId(id)),
-        None => st.active_layer,
-    };
-    let layer = id.and_then(|id| st.doc.layer(id))?;
+    let layer = named.or(st.active_layer).and_then(|id| st.doc.layer(id))?;
     let (width, height) = frame_convert_size(&st.doc, layer);
     let seeded = [("width", width), ("height", height)].map(|(key, v)| {
         if map.contains_key(key) {
