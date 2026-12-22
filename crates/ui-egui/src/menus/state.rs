@@ -330,6 +330,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         | "window.panel.closeOthers"
         | "window.panel.minimize"
         | "window.panel.iconic" => !app.workspaces.set.locked,
+        "color.picker.foreground" | "color.picker.background" => true,
         "file.open" | "file.exit" | "file.clearRecent" | "file.removeRecent" | "help.about" | "help.systemInfo" | "edit.search" => true,
         "help.checkForUpdates" => app.updates_rt.available(),
         crate::agent_panel::COMMAND => crate::agent_panel::offered(app),
