@@ -134,6 +134,60 @@ impl Homography {
     }
 }
 
+/// The Image Size filter a method reduces with, or `None` for Nearest and Bilinear, which sample
+/// the source directly.
+fn reducer(interp: Interp) -> Option<Resample> {
+    match interp {
+        Interp::Nearest | Interp::Bilinear => None,
+        Interp::Bicubic => Some(Resample::Bicubic),
+        Interp::BicubicSmoother => Some(Resample::BicubicSmoother),
+        Interp::BicubicSharper => Some(Resample::BicubicSharper),
+        Interp::BicubicAutomatic => Some(Resample::BicubicAutomatic),
+    }
+}
+
+/// The scale per axis of an affine `h` that keeps the axes (no rotation or skew, maybe a flip),
+/// or `None` for any other, including one with any projective term.
+fn axis_scales(h: &Homography) -> Option<(f64, f64)> {
+    let m = &normalized(h)?.0;
+    let tiny = |v: f64| v.abs() < 1e-9;
+    // No projective term at all: a tiny one dropped here would move pixels far from the origin by many pixels.
+    (tiny(m[1]) && tiny(m[3]) && m[6] == 0.0 && m[7] == 0.0).then(|| (m[0].abs(), m[4].abs()))
+}
+
+/// `h` scaled so its last entry is 1 (the same map), or `None` when that entry is zero or not finite.
+fn normalized(h: &Homography) -> Option<Homography> {
+    let w = h.0[8];
+    (w.is_finite() && w.abs() > 1e-12).then(|| Homography(h.0.map(|v| v / w)))
+}
+
+/// The Keys kernel (`a`, stretch) one axis samples with after any reduction: Bicubic's own, or
+/// Smoother's or Sharper's at full scale.
+fn sampling_kernel(method: Resample) -> (f64, f64) {
+    match method {
+        Resample::BicubicSmoother => (-0.625, 1.15),
+        Resample::BicubicSharper => (-1.0, 1.05),
+        _ => (-0.75, 1.0),
+    }
+}
+
+/// The normalised weights of the Keys kernel `(a, stretch)` for a sample at `t` (0..1) past
+/// source pixel `i`: the taps from `i + 1 − n` to `i + n`, `n` = ⌈2·stretch⌉ (at most 3).
+fn keys_taps(t: f64, (a, stretch): (f64, f64)) -> ([f64; 6], i32) {
+    let n = ((2.0 * stretch).ceil() as i32).clamp(2, 3);
+    let mut w = [0.0; 6];
+    let mut total = 0.0;
+    for (k, wk) in w.iter_mut().enumerate().take((2 * n) as usize) {
+        let x = (t - (k as i32 + 1 - n) as f64) / stretch;
+        *wk = crate::resample::keys_weight(x, a);
+        total += *wk;
+    }
+    if total.abs() > 1e-12 {
+        w.iter_mut().for_each(|v| *v /= total);
+    }
+    (w, n)
+}
+
 /// Photoshop's Bicubic: the Keys cubic at a = −0.75 (Catmull-Rom is −0.5), the weights of the
 /// four source pixels around a sample `t` (0..1) past the second. Measured on Photoshop 27.11's
 /// Free Transform: a 200 % step edge matches within 0.5 levels; Catmull-Rom was 6 off.
@@ -848,6 +902,28 @@ fn warp(
     if src_rect.is_empty() || clip.is_some_and(|c| c.is_empty()) {
         return Ok(out);
     }
+    // A plain move has no scale for the variants to filter by: it keeps Bicubic's sampling.
+    let interp = if axis_scales(h) == Some((1.0, 1.0)) { interp.without_variants() } else { interp };
+    // A transform that keeps the axes (a scale and a move) with Smoother, Sharper or Automatic is
+    // drawn as the reference application draws it: Image Size's passes into the snapped box.
+    if clip.is_none() && canvas.is_none() && crop_method.is_none() {
+        let filter = match interp {
+            Interp::BicubicSmoother => Some(crate::scale_axes::Filter::Smoother),
+            Interp::BicubicSharper => Some(crate::scale_axes::Filter::Sharper),
+            Interp::BicubicAutomatic => Some(crate::scale_axes::Filter::Automatic),
+            _ => None,
+        };
+        if let (Some(filter), Some((sx, sy)), Some(n)) = (filter, axis_scales(h), normalized(h))
+            && n.0[0] > 0.0
+            && n.0[4] > 0.0
+        {
+            let m = &n.0;
+            let place = [sx, sy, m[0] * f64::from(src_rect.x0) + m[2], m[4] * f64::from(src_rect.y0) + m[5]];
+            if let Some(done) = crate::scale_axes::scale(src, src_rect, place, filter, ctl) {
+                return Ok(done);
+            }
+        }
+    }
     // An ordinary 8-bit axis-aligned scale has hard, opaque edges at its rounded corner extents
     // rather than soft fractional edge coverage (#25183), measured for reductions. Keep other depths,
     // enlargements (not measured), pure
@@ -892,6 +968,18 @@ fn warp(
     // 4×4 kernel at 50 % aliased (Photoshop 27.11 Free Transform, 50 % of an impulse image).
     // Free Transform's Bilinear samples directly (exact at 50 % without a prefilter).
     // Perspective Crop's Bilinear reduction is averaged per output pixel below.
+    // Bicubic Automatic picks Sharper or Smoother per axis on a transform that keeps the axes,
+    // and is Bicubic on any other. The other bicubics keep their filter on both axes.
+    let axes = axis_scales(&h);
+    let per_axis = |k: f64, m: Interp| match m {
+        Interp::BicubicAutomatic if k < 1.0 => Resample::BicubicSharper,
+        Interp::BicubicAutomatic if k > 1.0 => Resample::BicubicSmoother,
+        Interp::BicubicAutomatic => Resample::Bicubic,
+        m => reducer(m).unwrap_or(Resample::Bicubic),
+    };
+    let (kx, ky) = axes.unwrap_or((scale, scale));
+    let interp = if interp == Interp::BicubicAutomatic && axes.is_none() { Interp::Bicubic } else { interp };
+    let (method_x, method_y) = (per_axis(kx, interp), per_axis(ky, interp));
     if crop_keys.is_none() && interp == Interp::Bicubic && scale < 0.999 && scale > 0.0 {
         let f = scale.max(1.0 / 64.0);
         // With the document's canvas, or an axis-aligned scale with hard edges (#25183), the
@@ -904,7 +992,36 @@ fn warp(
         src = &reduced;
         h = h.mul(&Homography([1.0 / f, 0.0, 0.0, 0.0, 1.0 / f, 0.0, 0.0, 0.0, 1.0]));
         src_rect = crate::resample::scaled_rect(src_rect, f, f);
+    } else if reducer(interp).is_some() && interp != Interp::Bicubic {
+        // Each shrinking axis is first reduced with its filter, as Image Size reduces it; the
+        // sampling below then reads the reduced image at about 1:1.
+        let (fx, fy) = ((kx < 0.999 && kx > 0.0).then(|| kx.max(1.0 / 64.0)), (ky < 0.999 && ky > 0.0).then(|| ky.max(1.0 / 64.0)));
+        if fx.is_some() || fy.is_some() {
+            let (fx, fy) = (fx.unwrap_or(1.0), fy.unwrap_or(1.0));
+            // A flipped 8-bit reduction has hard edges too, so its colour must reach them (#25183).
+            let resized = |s: &Surface, r: Rect, fx: f64, fy: f64, method: Resample| match canvas.or_else(|| hard_scale_edges.then_some(r)) {
+                Some(c) => crate::resample::resize_surface_in_canvas(s, fx, fy, method, c),
+                None => resize_surface(s, fx, fy, method),
+            };
+            let mut r = src.clone();
+            if fx < 1.0 {
+                r = resized(&r, src_rect, fx, 1.0, method_x);
+            }
+            if fy < 1.0 {
+                r = resized(&r, crate::resample::scaled_rect(src_rect, fx, 1.0), 1.0, fy, method_y);
+            }
+            reduced = r;
+            src = &reduced;
+            h = h.mul(&Homography([1.0 / fx, 0.0, 0.0, 0.0, 1.0 / fy, 0.0, 0.0, 0.0, 1.0]));
+            src_rect = crate::resample::scaled_rect(src_rect, fx, fy);
+        }
     }
+    // An axis reduced above is read at about 1:1 with plain Bicubic, as Bicubic reads its reduced
+    // image; one that grows samples with its filter's own kernel.
+    let (kernel_x, kernel_y) = (
+        if kx < 0.999 { sampling_kernel(Resample::Bicubic) } else { sampling_kernel(method_x) },
+        if ky < 0.999 { sampling_kernel(Resample::Bicubic) } else { sampling_kernel(method_y) },
+    );
     let Some(inv) = h.inverse() else { return Ok(out) };
     // Destination bounds: the warped corners (plus a pixel for filter support).
     let corners = [(src_rect.x0, src_rect.y0), (src_rect.x1, src_rect.y0), (src_rect.x1, src_rect.y1), (src_rect.x0, src_rect.y1)]
@@ -1112,6 +1229,18 @@ fn warp(
                                     for (c, s) in acc.iter_mut().enumerate().take(n) {
                                         *s += clamped(ix + dx, iy + dy, c) * wx * wy;
                                     }
+                                }
+                            }
+                        }
+                    }
+                    Interp::BicubicSmoother | Interp::BicubicSharper | Interp::BicubicAutomatic => {
+                        let (ix, iy) = (u.floor() as i32, v.floor() as i32);
+                        let ((wx, nx), (wy, ny)) = (keys_taps(u - ix as f64, kernel_x), keys_taps(v - iy as f64, kernel_y));
+                        for (j, wyj) in wy.iter().enumerate().take((2 * ny) as usize) {
+                            for (i, wxi) in wx.iter().enumerate().take((2 * nx) as usize) {
+                                let k = wxi * wyj;
+                                for (c, s) in acc.iter_mut().enumerate().take(n) {
+                                    *s += clamped(ix + 1 - nx + i as i32, iy + 1 - ny + j as i32, c) * k;
                                 }
                             }
                         }
