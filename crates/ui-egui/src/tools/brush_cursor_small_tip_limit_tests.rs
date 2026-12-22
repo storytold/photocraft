@@ -1,5 +1,5 @@
 //! #25432: a soft round tip switches between the small-tip crosshair and its ring at the reference application's sizes:
-//! Normal Brush Tip decides by the nominal diameter, Full Size Brush Tip by the drawn ring, both in screen pixels.
+//! Normal Brush Tip decides by the nominal diameter, Full Size Brush Tip by the drawn ring, both in points on screen.
 //! Hard tips at the limit were not measured and keep their ring. Driven through real egui input on the real canvas.
 
 use craft::behavior::{Cursor, PaintedCursor};
