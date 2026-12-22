@@ -688,7 +688,7 @@ pub(super) fn choice_label(v: &str) -> String {
         "windowsInk" => "Windows Ink (default)".into(),
         "winTab" => "WinTab".into(),
         "exr" => "EXR".into(),
-        // Edit Log Items, as the reference application spells it (#25939).
+        // Edit Log Items entry, in title case (#25939).
         "sessionsOnly" => "Sessions Only".into(),
         // Export › Quick Export Format, as the reference application lists them (#13783).
         "png" => "PNG".into(),
