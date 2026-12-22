@@ -20,6 +20,8 @@ const EFFECT_FILTER_TYPE: &str = "Effect filter type";
 /// The effect select beside it, and the active layer's blend-mode select below.
 const EFFECT: &str = "Filter effect";
 const BLEND_MODE: &str = "Blend Mode";
+/// The filter's on/off switch, after the effect select.
+const SWITCH: &str = "Turn layer filtering on or off";
 
 /// The app with one document and the Layers panel's filter row shown.
 fn harness() -> AppHarness {
@@ -68,8 +70,7 @@ fn tab_after_a_keyboard_pick_goes_to_the_effect_dropdown_and_keeps_the_panels() 
 
     tap(&mut h, Key::Tab, Modifiers::NONE);
     assert!(panels_shown(&h), "the panels stay");
-    let focused = focused_dropdowns(&h);
-    assert!(focused.len() == 1 && focused[0] != EFFECT_FILTER_TYPE, "the effect dropdown has the focus, not {focused:?}");
+    assert_eq!(focused_dropdowns(&h), [EFFECT], "the effect dropdown has the focus");
 
     tap(&mut h, Key::Tab, Modifiers::SHIFT);
     assert!(panels_shown(&h), "Shift+Tab keeps the panels too");
@@ -83,11 +84,13 @@ fn tab_after_a_mouse_pick_in_either_filter_dropdown_keeps_the_panels() {
     assert_eq!(h.state().ui.layer_filter.by, FilterBy::Effect, "the mouse picked Effect");
     tap(&mut h, Key::Tab, Modifiers::NONE);
     assert!(panels_shown(&h), "Tab from the type dropdown keeps the panels");
+    assert_eq!(focused_dropdowns(&h), [EFFECT], "Tab goes from the type dropdown to the effect dropdown");
 
     pick_with_the_mouse(&mut h, EFFECT, "Stroke");
     assert_eq!(h.state().ui.layer_filter.effect, EffectKind::Stroke, "the mouse picked Stroke");
     tap(&mut h, Key::Tab, Modifiers::NONE);
     assert!(panels_shown(&h), "Tab from the effect dropdown keeps the panels");
+    assert!(h.get_by_label(SWITCH).is_focused(), "Tab goes from the effect dropdown to the filter's switch");
 }
 
 #[test]
