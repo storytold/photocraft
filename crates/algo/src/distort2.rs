@@ -139,12 +139,31 @@ pub(crate) fn displace_source(surface: &Surface, area: Rect, bounds: Rect, scale
     img
 }
 
+/// Where Displace with Wrap samples for a position `p` on an axis whose frame starts at `start`: a
+/// position between a copy of the last column (row) and the first one after it reads the last
+/// alone, as the reference application does, not a mix of the frame's two edges (#27275).
+fn wrap_seam(p: f32, start: i32, size: u32) -> f32 {
+    // A whole-pixel shift can land a rounding error short of the first column, which it still reads.
+    let i = (p - 0.5 + 1e-3).floor();
+    let size = i64::from(size.max(1));
+    if (i as i64 - i64::from(start)).rem_euclid(size) == size - 1 { i + 0.5 } else { p }
+}
+
 /// Displace: the map's first channel shifts pixels horizontally and its
 /// second (or first, for one-channel maps) vertically; level 128 (half, on a deeper map) = no shift.
 /// The map is stretched over the bounds or tiled from their top-left. `src` is
-/// [`displace_source`]'s: the bounds' undefined areas are already filled in around `out`.
-pub(crate) fn displace(src: &Image, out: Rect, ctx: &Ctx, scale: (f32, f32), stretch: bool, map: Option<&Image>, map_8bit: bool) -> Vec<f32> {
-    let Some(map) = map.filter(|m| !m.rect.is_empty()) else { return src.crop(out) };
+/// [`displace_source`]'s: the bounds' undefined areas are already filled in around `out`. `map`
+/// comes with whether it is an 8-bit one.
+pub(crate) fn displace(
+    src: &Image,
+    out: Rect,
+    ctx: &Ctx,
+    scale: (f32, f32),
+    stretch: bool,
+    undefined: UndefinedAreas,
+    map: Option<(&Image, bool)>,
+) -> Vec<f32> {
+    let Some((map, map_8bit)) = map.filter(|(m, _)| !m.rect.is_empty()) else { return src.crop(out) };
     let b = ctx.bounds;
     let (mw, mh) = (map.rect.width() as f32, map.rect.height() as f32);
     let (bw, bh) = (b.width().max(1) as f32, b.height().max(1) as f32);
@@ -156,7 +175,10 @@ pub(crate) fn displace(src: &Image, out: Rect, ctx: &Ctx, scale: (f32, f32), str
         let (u, v) = if stretch { (lx / bw * mw, ly / bh * mh) } else { (lx.rem_euclid(mw), ly.rem_euclid(mh)) };
         let dx = shift(map_sample(map, u, v, 0), map_8bit) * sx;
         let dy = shift(map_sample(map, u, v, vc), map_8bit) * sy;
-        (x + dx, y + dy)
+        match undefined {
+            UndefinedAreas::Wrap => (wrap_seam(x + dx, b.x0, b.width()), wrap_seam(y + dy, b.y0, b.height())),
+            _ => (x + dx, y + dy),
+        }
     })
 }
 

@@ -1,0 +1,86 @@
+//! #27275: Displace with Wrap reads the last column or row alone where a shifted position falls
+//! between it and the first one, as the reference application does, instead of a mix of both edges.
+
+use std::sync::Arc;
+
+use photocraft_color::{PixelFormat, SampleType};
+
+use super::*;
+
+const AREA: Rect = Rect { x0: 0, y0: 0, x1: 256, y1: 256 };
+
+/// Displace on a picture whose red is x and green is y, with a flat 8-bit map: `level` in the
+/// channel of the axis that moves by `scale` percent, 128 in the other.
+fn displaced(level: f32, scale: f32, vertical: bool, undefined: UndefinedAreas) -> Surface {
+    displaced_by([level / 255.0, 128.0 / 255.0], true, scale, vertical, undefined)
+}
+
+/// The same with a map of any depth: its value (0 to 1) for the axis that moves, then the other's.
+fn displaced_by([level, still]: [f32; 2], map_8bit: bool, scale: f32, vertical: bool, undefined: UndefinedAreas) -> Surface {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+    let ramp: Vec<f32> = (0..256u16).flat_map(|y| (0..256u16).flat_map(move |x| [f32::from(x) / 255.0, f32::from(y) / 255.0, 0.0, 1.0])).collect();
+    s.write_region(AREA, &ramp);
+    let map = if vertical { [still, level, 0.0, 1.0] } else { [level, still, 0.0, 1.0] };
+    let map = Image { rect: Rect::new(0, 0, 8, 8), ch: 4, data: map.repeat(64) };
+    let (horizontal, vertical) = if vertical { (0.0, scale) } else { (scale, 0.0) };
+    let params = FilterParams::Displace { horizontal, vertical, stretch: true, undefined, map: Some(Arc::new(map)), map_8bit };
+    apply(&s, &params, AREA, AREA, None)
+}
+
+/// The column (or row) read at `at` along the axis that moves, on a line the seam doesn't cross.
+fn read(s: &Surface, at: i32, vertical: bool) -> i32 {
+    let p = if vertical { s.pixel(100, at)[1] } else { s.pixel(at, 100)[0] };
+    (p * 255.0).round() as i32
+}
+
+#[test]
+fn a_position_between_the_last_and_the_first_column_reads_the_last() {
+    let s = displaced(0.0, 10.0, false, UndefinedAreas::Wrap);
+    assert_eq!([0, 5, 12, 13].map(|x| read(&s, x, false)), [243, 248, 255, 0]);
+}
+
+#[test]
+fn positions_wrapped_past_the_right_edge_blend_with_their_own_neighbour() {
+    let s = displaced(255.0, 10.0, false, UndefinedAreas::Wrap);
+    assert_eq!([240, 243, 245, 250, 255].map(|x| read(&s, x, false)), [253, 255, 2, 7, 12]);
+}
+
+#[test]
+fn rows_follow_the_same_rule_as_columns() {
+    let up = displaced(0.0, 10.0, true, UndefinedAreas::Wrap);
+    assert_eq!([0, 5, 12, 13].map(|y| read(&up, y, true)), [243, 248, 255, 0]);
+    let down = displaced(255.0, 10.0, true, UndefinedAreas::Wrap);
+    assert_eq!([240, 243, 245, 250, 255].map(|y| read(&down, y, true)), [253, 255, 2, 7, 12]);
+}
+
+/// Level 28 at 30 % moves by 30 px, which comes out a rounding error more: x 30 still reads the
+/// first column, not the last.
+#[test]
+fn a_whole_pixel_shift_onto_the_first_column_reads_the_first() {
+    let s = displaced(28.0, 30.0, false, UndefinedAreas::Wrap);
+    assert_eq!([29, 30, 31].map(|x| read(&s, x, false)), [255, 0, 1]);
+}
+
+/// Half of a 16-bit map is no whole level: 32767 of 65535 shifts by 0.0002 px, 32768 by as much the
+/// other way. Neither may bring the opposite edge into the first or the last column.
+#[test]
+fn a_neutral_16_bit_map_moves_nothing() {
+    for level in [32767.0, 32768.0] {
+        for vertical in [false, true] {
+            let s = displaced_by([level / 65535.0; 2], false, 10.0, vertical, UndefinedAreas::Wrap);
+            assert_eq!([0, 1, 128, 254, 255].map(|at| read(&s, at, vertical)), [0, 1, 128, 254, 255], "{level}, vertical {vertical}");
+        }
+    }
+}
+
+/// Repeat reads the edge column past the edge, and transparency fades over one pixel.
+#[test]
+fn the_other_undefined_areas_keep_their_edges() {
+    let repeat = displaced(0.0, 10.0, false, UndefinedAreas::Repeat);
+    assert_eq!([0, 12, 13, 20].map(|x| read(&repeat, x, false)), [0, 0, 0, 7]);
+    let repeat = displaced(255.0, 10.0, false, UndefinedAreas::Repeat);
+    assert_eq!([240, 243, 250].map(|x| read(&repeat, x, false)), [253, 255, 255]);
+    let transparent = displaced(0.0, 10.0, false, UndefinedAreas::Transparent);
+    let alpha = [11, 12, 13].map(|x| (transparent.pixel(x, 100)[3] * 255.0).round() as i32);
+    assert_eq!(alpha, [0, 51, 255]);
+}
