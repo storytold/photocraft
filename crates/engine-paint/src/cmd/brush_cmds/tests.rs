@@ -1931,6 +1931,18 @@ fn picking_a_preset_whose_tip_file_is_broken_keeps_the_current_brush() {
     let err = t.execute("tools.setBrush", json!({"preset": "Lost"})).unwrap_err().to_string();
     assert!(err.contains(&key), "{err}");
     assert_eq!(*t.tools.brush, before, "a failed pick leaves the brush alone");
+
+    // A tip grid's click names the preset before it sets the brush.
+    let current = t.tools.current_preset.clone();
+    assert!(t.execute("brush.presets.setCurrent", json!({"name": "Lost"})).is_err());
+    assert_eq!(t.tools.current_preset, current, "nor does it become the current preset");
+
+    // The click copies the tip alone, so a texture or dual tip that can't be loaded does not matter.
+    let lib = std::sync::Arc::make_mut(&mut *t.tools.presets);
+    let lost = lib.iter_mut().find(|p| p.name == "Lost").unwrap();
+    lost.brush.dual_brush.tip = std::mem::replace(&mut *lost.brush.tip, TipShape::Round);
+    t.execute("brush.presets.setCurrent", json!({"name": "Lost"})).unwrap();
+    assert_eq!(t.tools.current_preset.as_deref(), Some("Lost"));
 }
 
 #[test]

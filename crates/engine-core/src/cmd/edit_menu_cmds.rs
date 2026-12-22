@@ -12,6 +12,7 @@ use photocraft_color::{BlendMode, PixelFormat};
 use photocraft_doc::vector::Path;
 use photocraft_doc::{Document, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
+use photocraft_paint::BrushPreset;
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -217,6 +218,32 @@ fn surface_of_mut(doc: &mut Document, target: FadeTarget) -> Option<&mut Surface
     }
 }
 
+/// Which preset of the library each brush preset of a file replaces; `None` adds it. Presets may share a name, so each
+/// replaces at most one namesake: first its own copy in the same group, then any other, but a default brush only by
+/// a copy from that brush's group (the default changed in place) or by another default.
+fn replaced_brushes(library: &[BrushPreset], file: &[BrushPreset]) -> Vec<Option<usize>> {
+    let passes: [fn(&BrushPreset, &BrushPreset) -> bool; 3] =
+        [|old, new| old.group == new.group && old.builtin == new.builtin, |old, new| old.group == new.group, |old, new| !old.builtin || new.builtin];
+    let mut taken = vec![false; library.len()];
+    let mut replaces = vec![None; file.len()];
+    // Each name's slots in the library, in order, indexed once: a file of many distinct names
+    // must not rescan the whole library for each (quadratic, on the command thread).
+    let mut by_name: std::collections::HashMap<&str, Vec<usize>> = std::collections::HashMap::new();
+    for (i, old) in library.iter().enumerate() {
+        by_name.entry(old.name.as_str()).or_default().push(i);
+    }
+    for fits in passes {
+        for (new, slot) in file.iter().zip(&mut replaces).filter(|(_, slot)| slot.is_none()) {
+            let free = by_name.get(new.name.as_str()).and_then(|slots| slots.iter().copied().find(|&i| !taken[i] && fits(&library[i], new)));
+            if let Some(i) = free {
+                taken[i] = true;
+                *slot = Some(i);
+            }
+        }
+    }
+    replaces
+}
+
 fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "edit.presets.exportImportPresets";
     let kinds: Vec<String> = p
@@ -292,31 +319,26 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
             // Merge by name through an index built once: a file of many distinct names must not
             // rescan the growing library for each (quadratic, on the command thread).
             if want("brushes") {
-                // The first entry of a name wins, as the scan this replaced found it.
-                // The presets are borrowed mutably (copying a shared list) only when the file has
-                // brushes.
-                if !file.brushes.is_empty() {
-                    let presets = std::sync::Arc::make_mut(&mut *s.tools.presets);
-                    let mut by_name: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-                    for (i, x) in presets.iter().enumerate() {
-                        by_name.entry(x.name.clone()).or_insert(i);
+                let previous_entry = s.tools.remembered_preset_entry();
+                let replaces = replaced_brushes(&s.tools.presets, &file.brushes);
+                for (mut b, replaces) in file.brushes.into_iter().zip(replaces) {
+                    // Nested folders as the commands bound them (a hand-edited file can't build an
+                    // absurd tree).
+                    b.folder.retain(|f| !f.trim().is_empty());
+                    b.folder.truncate(crate::brush_preset_cmds::MAX_FOLDER_DEPTH);
+                    // Borrowed mutably (copying a shared list) only once the file has a brush.
+                    let lib = std::sync::Arc::make_mut(&mut *s.tools.presets);
+                    match replaces.and_then(|i| lib.get_mut(i)) {
+                        Some(x) => *x = b,
+                        None => lib.push(b),
                     }
-                    for mut b in file.brushes {
-                        // Nested folders as the commands bound them (a hand-edited file can't build an
-                        // absurd tree).
-                        b.folder.retain(|f| !f.trim().is_empty());
-                        b.folder.truncate(crate::brush_preset_cmds::MAX_FOLDER_DEPTH);
-                        match by_name.get(&b.name) {
-                            Some(&i) => presets[i] = b,
-                            None => {
-                                by_name.insert(b.name.clone(), presets.len());
-                                presets.push(b);
-                            }
-                        }
-                        nb += 1;
-                    }
+                    nb += 1;
                 }
                 s.brush_presets_changed();
+                // The current preset may be another group's now: save the brush's reference to it again.
+                if s.tools.remembered_preset_entry() != previous_entry {
+                    s.tools.brush_changed();
+                }
             }
             if want("customShapes") {
                 // Shapes may share a name, so each imported shape replaces a same-named shape of the
