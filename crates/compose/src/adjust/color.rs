@@ -48,7 +48,7 @@ pub fn hue_range_tables(ranges: &[HueRange; 6], depth: Option<SampleType>) -> [V
     };
     let amount = |f: f64| if f > 1.0 { 1.0 - 1.0 / f } else { f - 1.0 };
     let at = |k: usize| {
-        let deg = k as f32 * step;
+        let deg = k as f32 / (LUT_SIZE - 1) as f32 * 360.0;
         let covering = || ranges.iter().filter(|r| !r.is_neutral()).map(move |r| (r, weight(r, deg))).filter(|&(_, w)| w > 0.0);
         let (hue, factor_change, lightness) = covering().fold((0.0f32, 0.0f64, 0.0f32), |acc, (r, w)| {
             let added = change(f64::from((r.saturation / 100.0).clamp(-1.0, 1.0)), f64::from(w));
