@@ -74,6 +74,43 @@ pub fn default_space(mode: ColorMode) -> ToneSpace {
     }
 }
 
+/// Turns a Light adjustment for a document of `mode` and `depth` that does not hold Light into the
+/// Brightness/Contrast layer that takes its place there, as the reference application does; the
+/// warning names the settings this drops.
+pub(crate) fn fit_light(adj: &mut Adjustment, mode: ColorMode, depth: photocraft_color::SampleType) -> Option<String> {
+    let Adjustment::Light { exposure, contrast, highlights, shadows, whites, blacks } = *adj else { return None };
+    if Adjustment::holds_light(mode, depth) {
+        return None;
+    }
+    *adj = Adjustment::light_as_brightness_contrast(contrast);
+    let dropped = [exposure, highlights, shadows, whites, blacks].iter().any(|v| *v != 0.0);
+    dropped.then(|| {
+        "Light needs an 8 or 16-bit RGB document: a Brightness/Contrast layer with the contrast was made, without exposure, highlights, shadows, whites and blacks"
+            .into()
+    })
+}
+
+/// [`fit_light`] for every layer of `doc` after its colour mode or bit depth changed.
+pub(crate) fn fit_light_layers(doc: &mut photocraft_doc::Document) {
+    fn walk<'a>(layers: impl IntoIterator<Item = &'a mut photocraft_doc::Layer>, mode: ColorMode, depth: photocraft_color::SampleType) {
+        for l in layers {
+            match &mut l.content {
+                photocraft_doc::LayerContent::Adjustment(adj) => {
+                    fit_light(adj, mode, depth);
+                }
+                photocraft_doc::LayerContent::Group(g) => walk(&mut g.children, mode, depth),
+                _ => {}
+            }
+        }
+    }
+    let (mode, depth) = (doc.mode, doc.depth);
+    if !Adjustment::holds_light(mode, depth)
+        && doc.walk().iter().any(|(_, _, l)| matches!(l.content, photocraft_doc::LayerContent::Adjustment(Adjustment::Light { .. })))
+    {
+        walk(&mut doc.layers, mode, depth);
+    }
+}
+
 /// The neutral adjustment of `kind` (what "Reset to defaults" restores).
 pub fn default_for(kind: &str, mode: ColorMode) -> Result<Adjustment> {
     from_params(kind, &json!({}), None, mode)
@@ -210,6 +247,22 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
             // Use Legacy narrows Brightness to −100..100 and widens Contrast to −100..100.
             let (b_lo, b_hi, c_lo) = if legacy { (-100.0, 100.0, -100.0) } else { (-150.0, 150.0, -50.0) };
             Adjustment::BrightnessContrast { brightness: r.num("brightness", b0, b_lo, b_hi)?, contrast: r.num("contrast", c0, c_lo, 100.0)?, legacy }
+        }
+        "light" => {
+            let [e, c, h, s, w, k] = match base {
+                Some(Adjustment::Light { exposure, contrast, highlights, shadows, whites, blacks }) => {
+                    [*exposure, *contrast, *highlights, *shadows, *whites, *blacks]
+                }
+                _ => [0.0; 6],
+            };
+            Adjustment::Light {
+                exposure: r.num("exposure", e, -5.0, 5.0)?,
+                contrast: r.num("contrast", c, -100.0, 100.0)?.round(),
+                highlights: r.num("highlights", h, -100.0, 100.0)?.round(),
+                shadows: r.num("shadows", s, -100.0, 100.0)?.round(),
+                whites: r.num("whites", w, -100.0, 100.0)?.round(),
+                blacks: r.num("blacks", k, -100.0, 100.0)?.round(),
+            }
         }
         "threshold" => {
             let l0 = match base {
@@ -404,6 +457,9 @@ pub fn to_params(adj: &Adjustment) -> Value {
     match adj {
         Adjustment::Invert | Adjustment::Unsupported { .. } => json!({}),
         Adjustment::BrightnessContrast { brightness, contrast, legacy } => json!({"brightness": brightness, "contrast": contrast, "legacy": legacy}),
+        Adjustment::Light { exposure, contrast, highlights, shadows, whites, blacks } => {
+            json!({"exposure": exposure, "contrast": contrast, "highlights": highlights, "shadows": shadows, "whites": whites, "blacks": blacks})
+        }
         Adjustment::Threshold { level } => json!({"level": (level * 255.0).round()}),
         Adjustment::Posterize { levels } => json!({"levels": levels}),
         Adjustment::Exposure { exposure, offset, gamma } => json!({"exposure": exposure, "offset": offset, "gamma": gamma}),

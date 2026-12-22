@@ -662,8 +662,14 @@ fn layer_damage(a: &Document, b: &Document) -> Option<Rect> {
     if !walk(&a.layers, &b.layers, (&[], &[]), Around { reach: 0, spans_frame: false }, a, b, &mut out) {
         return None;
     }
-    // A Clarity and Dehaze layer shows an edit beneath it up to its reach beyond the edit.
-    let spatial = photocraft_compose::spatial_reach_in(&a.layers).max(photocraft_compose::spatial_reach_in(&b.layers));
+    // A layer that reads other pixels (Clarity and Dehaze, Light) shows an edit beneath it up to its
+    // reach beyond the edit. One whose own mask was painted has the same input as before.
+    let first = a.layers.iter().zip(&b.layers).position(|(x, y)| x != y).unwrap_or(a.layers.len().min(b.layers.len()));
+    let own_edit =
+        |x: &Layer, y: &Layer| x.id == y.id && matches!((&x.content, &y.content), (LayerContent::Adjustment(p), LayerContent::Adjustment(q)) if p == q);
+    let from = first + usize::from(a.layers.get(first).zip(b.layers.get(first)).is_some_and(|(x, y)| own_edit(x, y)));
+    let reach = |d: &Document| photocraft_compose::spatial_reach_in(d.layers.get(from..).unwrap_or_default());
+    let spatial = reach(a).max(reach(b));
     if spatial > 0 && !out.is_empty() {
         out = out.inflate(spatial).intersect(&a.bounds().union(&b.bounds()));
     }

@@ -329,13 +329,13 @@ fn lut_layers<'a>(doc: &'a Document, ids: Option<&[LayerId]>) -> Result<Vec<&'a 
     Ok(layers)
 }
 
-/// Refuses `layers` that hold an adjustment reading other pixels (Clarity and dehaze): a colour
+/// Refuses `layers` that hold an adjustment reading other pixels (Clarity and dehaze, Light): a colour
 /// table maps each colour alone, and the neighbours in the baked lattice are unrelated colours.
 fn refuse_spatial<'a>(layers: impl IntoIterator<Item = &'a Layer>) -> Result<()> {
-    if layers.into_iter().any(|l| photocraft_compose::spatial_reach_in(std::slice::from_ref(l)) > 0) {
+    if let Some(l) = layers.into_iter().find(|l| photocraft_compose::spatial_reach_in(std::slice::from_ref(l)) > 0) {
         return Err(EngineError::BadParams {
             cmd: "file.export.colorLookupTables".into(),
-            msg: "a color lookup table can't hold a Clarity and dehaze layer: hide it and export again".into(),
+            msg: format!("a color lookup table can't hold the layer \"{}\", which reads the pixels around each one: hide it and export again", l.name),
         });
     }
     Ok(())

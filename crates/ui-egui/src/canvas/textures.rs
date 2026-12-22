@@ -131,7 +131,7 @@ pub(crate) fn damage_since(
         } else {
             r.union(&c.relayout)
         };
-        return Some(if r.is_empty() { r } else { r.inflate(stroke_reach(&st.doc)) });
+        return Some(if r.is_empty() { r } else { r.inflate(stroke_reach(&st.doc, st.active_layer)) });
     }
     // `seen` is within the span the document's damage covers.
     let in_span = seen.0 >= damage_from && seen.0 < now.0;
@@ -240,13 +240,18 @@ pub(crate) fn damage_since(
     }
     let l = live_stroke(app, idx).filter(|l| seen.0 == now.0 && l.display_key() == now.1)?;
     let r = l.since(seen.1 ^ display_key)?;
-    Some(if r.is_empty() { r } else { r.inflate(stroke_reach(l.doc())) })
+    let painted = app.session.documents().get(idx).and_then(|st| st.active_layer);
+    Some(if r.is_empty() { r } else { r.inflate(stroke_reach(l.doc(), painted)) })
 }
 
-/// How far beyond a brush stroke's dabs the composite of `doc` can change: the [`effect_reach`],
-/// and what the filter layers read past them.
-fn stroke_reach(doc: &Document) -> i32 {
-    effect_reach(&doc.layers).saturating_add(photocraft_compose::filter_layer::spread(doc))
+/// How far beyond a brush stroke's dabs on layer `painted` the composite of `doc` can change: the
+/// [`effect_reach`] without the spatial adjustment layers the stroke does not pass through (a dab
+/// into a Light layer's mask, or above one, changes nothing it reads), and what the filter layers
+/// read past them.
+pub(super) fn stroke_reach(doc: &Document, painted: Option<photocraft_doc::LayerId>) -> i32 {
+    let spatial =
+        painted.and_then(|id| photocraft_compose::spatial_reach_above(&doc.layers, id)).unwrap_or_else(|| photocraft_compose::spatial_reach_in(&doc.layers));
+    effects_only_reach(&doc.layers).saturating_add(spatial).saturating_add(photocraft_compose::filter_layer::spread(doc))
 }
 
 /// Document `doc`'s canvas caches showed a preview that the edit just committed reproduces

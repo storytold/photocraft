@@ -278,6 +278,18 @@ fn a_visible_clarity_and_dehaze_layer_is_refused() {
     assert!(s.execute("file.export.colorLookupTables", json!({"size": 7})).is_ok(), "hidden");
 }
 
+/// A Light layer's Contrast, Highlights, Shadows and Whites follow the image (#6543); Exposure alone maps each
+/// colour by itself.
+#[test]
+fn a_light_layer_is_refused_unless_it_maps_colours_alone() {
+    let (mut s, _) = session();
+    s.execute("layer.newAdjustmentLayer.light", json!({"shadows": 40})).unwrap();
+    let e = s.execute("file.export.colorLookupTables", json!({"size": 7})).unwrap_err().to_string();
+    assert!(e.contains("Light 1"), "{e}");
+    s.execute("layer.setAdjustment", json!({"shadows": 0, "exposure": 1})).unwrap();
+    s.execute("file.export.colorLookupTables", json!({"size": 7})).unwrap();
+}
+
 /// Grain follows the pixel position, so a table with it would be speckled: both exports leave it out and say so.
 #[test]
 fn a_grain_layer_is_left_out_of_the_table_and_named() {

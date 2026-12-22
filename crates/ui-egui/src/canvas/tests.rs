@@ -1048,6 +1048,27 @@ fn damage_grows_by_every_clarity_layer_past_the_tile_margin_cap() {
     assert!(effect_reach(&layers) >= photocraft_compose::adjust::WHOLE_IMAGE_REACH);
 }
 
+/// A Light layer reads the whole image (#6543): a dab beneath it can change all of the canvas, a dab into its own
+/// mask or on a layer above it only what the dab covers.
+#[test]
+fn a_stroke_reaches_through_the_light_layers_above_it_only() {
+    use photocraft_doc::{Adjustment, ColorMode, Layer, LayerContent, SampleType};
+    let mut doc = Document::new("light", photocraft_geom::Size::new(64, 64), ColorMode::Rgb, SampleType::U8);
+    let light = Adjustment::Light { exposure: 0.0, contrast: 0.0, highlights: 0.0, shadows: 50.0, whites: 0.0, blacks: 0.0 };
+    let (below, above) = (Layer::raster("below", doc.pixel_format()), Layer::raster("above", doc.pixel_format()));
+    let light = Layer::new("Light 1", LayerContent::Adjustment(light));
+    let (below_id, light_id, above_id) = (below.id, light.id, above.id);
+    let group = Layer::group("group", vec![below, light]);
+    let group_id = group.id;
+    doc.layers.extend([group, above]);
+    let reach = |id| super::textures::stroke_reach(&doc, id);
+    let whole = photocraft_compose::adjust::WHOLE_IMAGE_REACH;
+    assert!(reach(Some(below_id)) >= whole && reach(None) >= whole, "beneath the layer, or on an unknown one");
+    for id in [light_id, above_id, group_id] {
+        assert_eq!(reach(Some(id)), 0);
+    }
+}
+
 /// #11351: the canvas redraws a live Brush stroke step by step, each step's dab rect grown by
 /// [`effect_reach`] (`damage_since`). Painted into a feathered layer mask, the dabs blur past their
 /// rects, so the reach must include the feather: without it the canvas showed the stroke clipped to

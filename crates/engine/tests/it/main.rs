@@ -122,6 +122,7 @@ mod layer_range_panel_order;
 mod layer_row_history_names;
 mod layer_set_position;
 mod layers_thumbnail_history_names;
+mod light_layer;
 mod live_dab_matches_replay;
 mod live_gradient_frame_damage;
 mod live_line_transform;

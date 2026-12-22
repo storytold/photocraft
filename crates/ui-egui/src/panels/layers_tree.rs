@@ -1254,11 +1254,15 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
 /// glyph, for the local contrast it adds (#22746).
 pub(super) const CLARITY_DEHAZE_ICON: &str = "contrast";
 
+/// Light's glyph (#6543).
+pub(super) const LIGHT_ICON: &str = "sun";
+
 /// The glyph of the `layer.newAdjustmentLayer.{key}` command in the footer's menu: the panel kind's, or the app's own
 /// for Clarity and Dehaze and Grain; none for a kind the menu leaves out.
 fn adjustment_key_icon(key: &str) -> Option<IconId> {
     match AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key) {
         Some(kind) => Some(kind.icon()),
+        None if key == "light" => Some(IconId::new(LIGHT_ICON)),
         None if key == "clarityDehaze" => Some(IconId::new(CLARITY_DEHAZE_ICON)),
         None if key == "grain" => Some(GRAIN_GLYPH),
         None => None,
@@ -1270,6 +1274,7 @@ fn adjustment_key_icon(key: &str) -> Option<IconId> {
 /// kept as imported.
 fn adjustment_icon(adj: &Adjustment) -> Option<IconId> {
     match adj {
+        Adjustment::Light { .. } => Some(IconId::new(LIGHT_ICON)),
         Adjustment::ClarityDehaze { .. } => Some(IconId::new(CLARITY_DEHAZE_ICON)),
         Adjustment::RawDevelop { .. } => Some(IconId::new("camera")),
         Adjustment::Grain { .. } => Some(GRAIN_GLYPH),
@@ -1297,7 +1302,11 @@ pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
         Adjustment::Threshold { .. } => AdjustmentKind::Threshold,
         Adjustment::GradientMap { .. } => AdjustmentKind::GradientMap,
         Adjustment::SelectiveColor { .. } => AdjustmentKind::SelectiveColor,
-        Adjustment::ClarityDehaze { .. } | Adjustment::Grain { .. } | Adjustment::RawDevelop { .. } | Adjustment::Unsupported { .. } => return None,
+        Adjustment::Light { .. }
+        | Adjustment::ClarityDehaze { .. }
+        | Adjustment::Grain { .. }
+        | Adjustment::RawDevelop { .. }
+        | Adjustment::Unsupported { .. } => return None,
     })
 }
 

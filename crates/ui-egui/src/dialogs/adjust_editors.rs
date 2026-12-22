@@ -173,6 +173,11 @@ pub enum AdjustValue {
         /// The two rows.
         values: Vec<f64>,
     },
+    /// Light (#6543): Exposure, Contrast, Highlights, Shadows, Whites and Blacks ([`values::LIGHT_KEYS`]).
+    Light {
+        /// The six rows.
+        values: Vec<f64>,
+    },
 }
 
 impl Default for AdjustValue {
@@ -369,6 +374,15 @@ fn reset_legacy_toggle(value: BrightnessContrast, previous_legacy: bool, reset: 
 /// Clarity and Dehaze's rows (#22746): Clarity and Dehaze, −100..100, default 0; keys `clarity`, `dehaze`.
 fn clarity_dehaze_fields() -> [AdjustField; 2] {
     [AdjustField::new("clarity", tl!("Clarity").to_string(), -100.0..=100.0, 0.0), AdjustField::new("dehaze", tl!("Dehaze").to_string(), -100.0..=100.0, 0.0)]
+}
+
+/// Light's rows (#6543), all 0 by default: Exposure -5.00..5.00 in hundredths, the others -100..100 in whole numbers.
+fn light_fields() -> [AdjustField; 6] {
+    let labels = [tl!("Exposure"), tl!("Contrast"), tl!("Highlights"), tl!("Shadows"), tl!("Whites"), tl!("Blacks")];
+    std::array::from_fn(|i| {
+        let (range, step) = if i == 0 { (-5.0..=5.0, 0.01) } else { (-100.0..=100.0, 1.0) };
+        AdjustField::new(values::LIGHT_KEYS[i], labels[i].to_string(), range, 0.0).step(step)
+    })
 }
 
 /// Grain uses whole values and locks the Size and Roughness rows while Amount is zero.
@@ -639,6 +653,11 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             let fields = clarity_dehaze_fields();
             let out = AdjustSliders::new(tl!("Clarity and dehaze").to_string(), &fields, Bind::bound(values)).context(context).show(ui);
             lifted(out.events, |values| AdjustValue::ClarityDehaze { values })
+        }
+        ("light", AdjustValue::Light { values }) => {
+            let fields = light_fields();
+            let out = AdjustSliders::new(tl!("Light").to_string(), &fields, Bind::bound(values)).context(context).show(ui);
+            lifted(out.events, |values| AdjustValue::Light { values })
         }
         // A value of another kind than the editor's: nothing to draw.
         _ => AdjustOut::default(),

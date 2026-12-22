@@ -72,9 +72,23 @@ pub(crate) struct Ctx<'a> {
     pub(crate) haze: HazeColours,
 }
 
-/// Haze colours (linear light, per channel) by the id of their Dehaze layer and the pass it was
-/// drawn in ([`HAZE_PASS`]).
-pub(crate) type HazeByLayer = std::collections::HashMap<(photocraft_doc::LayerId, u64), [f32; 3]>;
+/// What a layer that reads the whole image ([`adjust::whole_image`]) needs of it.
+#[derive(Clone)]
+pub(crate) enum Found {
+    /// Dehaze: the haze colour (linear light, per channel).
+    Haze([f32; 3]),
+    /// Light: the image's tones.
+    Light(adjust::light::LightImage),
+}
+
+/// A layer and the pass it was drawn in ([`HAZE_PASS`]).
+type InPass = (photocraft_doc::LayerId, u64);
+
+/// What was found for each Dehaze and Light layer, by its id and the pass it was drawn in.
+pub(crate) type HazeByLayer = std::collections::HashMap<InPass, Found>;
+
+/// The settings of the Light layers resolved for their images, with the settings they are for.
+type LightTones = std::collections::HashMap<InPass, (craft_develop::image_tone::ToneControls, std::sync::Arc<adjust::light::LightTone>)>;
 
 thread_local! {
     /// Which pass over its groups a layer is drawn in: 0, or inside [`isolated_haze_pass`] a
@@ -83,7 +97,7 @@ thread_local! {
 }
 
 /// Runs `f`, which draws `group` isolated after it was already drawn into its backdrop: a Dehaze
-/// layer inside has another input there, so another haze colour.
+/// or Light layer inside has another input there, so another haze colour or tones.
 pub(crate) fn isolated_haze_pass<R>(group: photocraft_doc::LayerId, f: impl FnOnce() -> R) -> R {
     struct Restore(u64);
     impl Drop for Restore {
@@ -101,18 +115,20 @@ pub(crate) fn isolated_haze_pass<R>(group: photocraft_doc::LayerId, f: impl FnOn
 /// (an address would not survive the copies `advanced::effects_source` makes of a group): the
 /// brightest colour of the layer's whole input, which no tile holds. `render::prepare_haze` finds
 /// them before tiles start, by one render of the whole area with `record` set: each Dehaze layer
-/// there sees its whole input and records its colour.
+/// there sees its whole input and records its colour. A Light layer's image is found the same way
+/// (`adjust::light`).
 #[derive(Default)]
 pub(crate) struct HazeColours {
     /// `None` until prepared: a layer then uses the brightest colour of the buffer it is given.
     pub(crate) colours: std::sync::Mutex<Option<HazeByLayer>>,
     pub(crate) record: bool,
+    tones: std::sync::Mutex<LightTones>,
 }
 
 impl HazeColours {
     /// A recorder for the render that finds the colours.
     pub(crate) fn recording() -> Self {
-        Self { colours: std::sync::Mutex::new(Some(Default::default())), record: true }
+        Self { colours: std::sync::Mutex::new(Some(Default::default())), record: true, tones: Default::default() }
     }
 
     pub(crate) fn prepared(&self) -> bool {
@@ -126,16 +142,81 @@ impl HazeColours {
         let key = (id, HAZE_PASS.get());
         // A colour found for the first pass only is still one every tile shares.
         let known = colours.as_ref().and_then(|m| m.get(&key).or_else(|| if self.record { None } else { m.get(&(id, 0)) }));
-        if let Some(c) = known {
+        if let Some(Found::Haze(c)) = known {
             return *c;
         }
         let own = adjust::clarity::haze_of(buf, linear);
         if self.record
             && let Some(m) = colours.as_mut()
         {
-            m.insert(key, own);
+            m.insert(key, Found::Haze(own));
         }
         own
+    }
+
+    /// The image of the Light layer `id` applied to `buf`, found and recorded as [`Self::colour`].
+    fn light_image(&self, id: photocraft_doc::LayerId, buf: &Buffer) -> Option<adjust::light::LightImage> {
+        let key = (id, HAZE_PASS.get());
+        {
+            let colours = self.colours.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(Found::Light(image)) = colours.as_ref().and_then(|m| m.get(&key).or_else(|| if self.record { None } else { m.get(&(id, 0)) })) {
+                return Some(image.clone());
+            }
+            // The render that looked for it never reached the layer: every tile leaves out the
+            // settings that need it, rather than each taking its own tones.
+            if colours.is_some() && !self.record {
+                return None;
+            }
+        }
+        // Measured outside the lock: it uses Rayon, whose threads may be drawing tiles that wait for it.
+        let own = adjust::light::LightImage::new(buf)?;
+        if self.record
+            && let Some(m) = self.colours.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+        {
+            m.insert(key, Found::Light(own.clone()));
+        }
+        Some(own)
+    }
+
+    /// Applies the Light layer `id` with `controls` to `buf`.
+    fn apply_light(&self, id: photocraft_doc::LayerId, controls: &craft_develop::image_tone::ToneControls, buf: &mut Buffer) {
+        if controls.is_identity() {
+            return;
+        }
+        // An image that was not found is the buffer's own, which is no other tile's.
+        let shared = !controls.reads_image() || self.record || self.prepared();
+        let key = (id, HAZE_PASS.get());
+        let resolved = {
+            let tones = self.tones.lock().unwrap_or_else(|e| e.into_inner());
+            tones.get(&key).filter(|(c, _)| shared && c == controls).map(|(_, t)| t.clone())
+        };
+        let tone = match resolved {
+            Some(tone) => tone,
+            None => {
+                let image = if controls.reads_image() { self.light_image(id, buf) } else { None };
+                let tone = std::sync::Arc::new(adjust::light::LightTone::new(controls, image.as_ref()));
+                if shared {
+                    self.tones.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (*controls, tone.clone()));
+                }
+                tone
+            }
+        };
+        tone.apply(buf);
+    }
+
+    /// Hands over what a recording found (or a render before it), and resolves the Light layers of
+    /// `lights` for it, so that no tile has to.
+    pub(crate) fn supply(&self, found: HazeByLayer, lights: &[(photocraft_doc::LayerId, craft_develop::image_tone::ToneControls)]) {
+        let mut tones = LightTones::new();
+        for (key, f) in &found {
+            if let Found::Light(image) = f
+                && let Some((_, controls)) = lights.iter().find(|(id, _)| *id == key.0)
+            {
+                tones.insert(*key, (*controls, std::sync::Arc::new(adjust::light::LightTone::new(controls, Some(image)))));
+            }
+        }
+        *self.tones.lock().unwrap_or_else(|e| e.into_inner()) = tones;
+        *self.colours.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
     }
 }
 
@@ -227,9 +308,13 @@ impl<'a> Ctx<'a> {
     }
 
     /// [`apply_adjustment`](Self::apply_adjustment) of layer `id`'s adjustment: one that reads the
-    /// whole image gets the colour found for that layer.
+    /// whole image gets the colour or tones found for that layer.
     pub(crate) fn apply_layer_adjustment(&self, id: photocraft_doc::LayerId, adj: &photocraft_doc::Adjustment, buf: &mut Buffer) {
-        if adjust::whole_image(adj) {
+        if let Some(controls) = adjust::light::controls(adj)
+            && photocraft_doc::Adjustment::holds_light(self.mode, self.depth)
+        {
+            self.haze.apply_light(id, &controls, buf);
+        } else if matches!(adj, photocraft_doc::Adjustment::ClarityDehaze { .. }) && adjust::whole_image(adj) {
             let haze = self.haze.colour(id, buf, self.transfer.is_linear());
             adjust::clarity::with_haze(haze, || self.apply_adjustment(adj, buf));
         } else {

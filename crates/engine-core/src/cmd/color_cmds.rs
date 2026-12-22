@@ -1430,6 +1430,7 @@ pub fn convert_document_from(doc: &mut Document, untagged: &Profile, dst: &Profi
     // Leaving Indexed / Duotone: the palette and inks no longer apply.
     doc.color_table = None;
     doc.duotone = None;
+    crate::adjust_params::fit_light_layers(doc);
     Ok(())
 }
 

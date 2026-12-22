@@ -311,8 +311,9 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer", "New Fill Layer"], "Solid Color…", None, "layer.newFillLayer.solidColor"),
     (&["Layer", "New Fill Layer"], "Gradient…", None, "layer.newFillLayer.gradient"),
     (&["Layer", "New Fill Layer"], "Pattern…", None, "layer.newFillLayer.pattern"),
-    // The reference application's four groups (#17622). Brightness/Contrast… holds Light…'s place until a
-    // Light kind exists.
+    // The reference application's four groups (#17622). Brightness/Contrast… stays below Light…
+    // until a Light layer can be switched to its older versions (#25577).
+    (&["Layer", "New Adjustment Layer"], "Light…", None, "layer.newAdjustmentLayer.light"),
     (&["Layer", "New Adjustment Layer"], "Brightness/Contrast…", None, "layer.newAdjustmentLayer.brightnessContrast"),
     (&["Layer", "New Adjustment Layer"], "Color and vibrance…", None, "layer.newAdjustmentLayer.vibrance"),
     (&["Layer", "New Adjustment Layer"], "Clarity and dehaze…", None, "layer.newAdjustmentLayer.clarityDehaze"),

@@ -1,7 +1,8 @@
 use super::*;
 
-const KINDS: [&str; 17] = [
+const KINDS: [&str; 18] = [
     "invert",
+    "light",
     "brightnessContrast",
     "threshold",
     "posterize",
@@ -39,6 +40,7 @@ pub(crate) fn sample(kind: &str) -> Value {
         "channelMixer" => json!({"red": [80, 30, -10, 5], "blue": [0, 10, 90, 0]}),
         "gradientMap" => json!({"stops": [[0, "#000000"], [0.5, "#ff0000"], [1, [1, 1, 1]]], "reverse": true, "dither": true}),
         "selectiveColor" => json!({"method": "absolute", "reds": [10, 0, -20, 5]}),
+        "light" => json!({"exposure": 1.25, "contrast": 25, "highlights": -40, "shadows": 60, "whites": 10, "blacks": -10}),
         "clarityDehaze" => json!({"clarity": 35, "dehaze": -20}),
         "grain" => json!({"amount": 60, "size": 10, "roughness": 80}),
         _ => json!({}),
