@@ -1,4 +1,4 @@
-//! #27857: Enter is Fill's OK from every closed control, not only from a text field: Contents, Mode and the check box
+//! #27857: Enter is Fill's OK not only from a text field: the closed Contents, Script and Mode lists and the check box
 //! leave it to the dialog. An open list still takes Enter for its entry, Space still ticks the box, and Enter on Cancel
 //! cancels.
 
@@ -67,6 +67,21 @@ fn enter_on_a_list_or_the_check_box_fills_and_changes_no_option() {
         // A ticked Preserve Transparency would leave the empty layer empty.
         assert_eq!(pixel(&h), [1.0, 0.0, 0.0, 1.0], "{label}: Enter fills with the options as they were");
     }
+}
+
+#[test]
+fn enter_on_the_script_list_goes_on_with_the_chosen_script() {
+    let (mut h, id) = harness();
+    let ctx = h.ctx.clone();
+    for (key, value) in [("contents", json!("pattern")), ("script", json!(true)), ("scriptName", json!("crossWeave"))] {
+        h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, value).unwrap();
+    }
+    h.run_steps(2);
+    tab_to(&mut h, Role::ComboBox, "Script");
+    press(&mut h, Key::Enter);
+    assert!(fields(&h, id).is_none(), "Enter closes Fill");
+    let top = h.state().framework.dialogs.open_dialogs().pop().and_then(|dialog| dialog.key);
+    assert_eq!(top, Some(crate::dialogs::fill_script_ui::key("crossWeave")), "OK opens the dialog of the script as it was chosen");
 }
 
 #[test]
