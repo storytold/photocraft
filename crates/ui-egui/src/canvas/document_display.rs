@@ -946,7 +946,10 @@ fn canvas_controls(
         let pointer = crate::direct_select::edits::PassPointer::of(&frame, &space.view);
         crate::direct_select::edits::apply(app, &shown.output, &shown.refs, app.ui.tool, frame.mods, pointer);
     }
-    crate::type_tool::canvas_controls(app, ui, rect, output);
+    // The active document's own canvas has the editor; its other views show the edit without one, and other documents nothing.
+    if app.session.active_index() == Some(host.idx) {
+        crate::type_tool::canvas_controls(app, ui, rect, output, primary);
+    }
     crate::type_path_placement::show(app, ui, rect);
     // Only the document's own canvas shows and drives the open Free Transform (production's `paint_primary_overlays`):
     // a New Window copy of the document shows no box, and its tool keeps its presses.

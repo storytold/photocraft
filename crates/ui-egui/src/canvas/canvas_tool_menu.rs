@@ -2830,9 +2830,13 @@ pub(crate) fn run(
             app.ui.canvas_tool_menu = None;
         }
     }
-    crate::brush_picker::show_at(ui, app);
-    crate::panels::preset_browser::show_shape_popover(ui, app);
-    crate::gradient_ui::show_picker(ui, app);
+    // The pickers open at a point of the canvas that was clicked, the active document's own one: another window or tile
+    // would show them too, at the same point of its own (#16897).
+    if app.session.active_index().is_some_and(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id() == canvas.response.id) {
+        crate::brush_picker::show_at(ui, app);
+        crate::panels::preset_browser::show_shape_popover(ui, app);
+        crate::gradient_ui::show_picker(ui, app);
+    }
 }
 
 #[cfg(test)]

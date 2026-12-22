@@ -731,8 +731,12 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if !keep_polling(app, ctx) {
         return;
     }
-    // Once per frame: Escape is taken from the frame's input, so a second pass finds none. While the Batch question is
-    // open Escape is its prompt's (it answers Stop), so it is left in the input.
+    escape(app, ctx);
+}
+
+/// Esc in the running window cancels the job in view. Once per frame: Escape is taken from the frame's input, so a second
+/// pass finds none. While the Batch question is open Escape is its prompt's (it answers Stop), so it is left in the input.
+pub(crate) fn escape(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some(job) = job_in_view(app)
         && !craft::ui::runtime::focus::focused_rec(ctx).is_some_and(|r| r.stop.text)
         && !(job.command == "file.automate.batch" && app.session.batch_interrupt_waiting(job.id))

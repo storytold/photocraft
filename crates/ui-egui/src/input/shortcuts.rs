@@ -402,6 +402,30 @@ pub fn handle(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::object_finder::show_all_ends_with_tool(app);
 }
 
+/// Esc closes the Match Font or the Find and Replace window, which stay open beside the document.
+pub(crate) fn palette_escape(app: &mut PhotocraftApp, ctx: &egui::Context) -> bool {
+    crate::dialogs::match_font_ui::escape(app, ctx) || crate::dialogs::find_replace_ui::escape(app, ctx)
+}
+
+/// The app's own keys in a document's OS window, whose input never reaches the main window's passes (#16897): what the
+/// frame does around the main window's UI, around `canvas`, that window's. A window drawn in the main viewport shares
+/// the main window's input, which the frame reads itself.
+pub(crate) fn around_document_window<R>(app: &mut PhotocraftApp, ctx: &egui::Context, canvas: impl FnOnce(&mut PhotocraftApp) -> R) -> R {
+    if ctx.viewport_id() == egui::ViewportId::ROOT || crate::screen_picker::busy(app) {
+        return canvas(app);
+    }
+    if crate::actions::playback::escape(app, ctx) {
+        crate::actions::playback::stop(app);
+    }
+    crate::jobs_ui::escape(app, ctx);
+    super::gradient_enter::handle(app, ctx);
+    let out = canvas(app);
+    if !palette_escape(app, ctx) {
+        escape_keys(app, ctx);
+    }
+    out
+}
+
 /// Esc and the view keys. The UI pass runs it last (`ui_body`), so the canvas's
 /// sessions and tools, the dialogs and every other UI that takes Esc have had it first, and only what they left
 /// reaches the window's intents. The main window takes none while the screen color picker is open, and a foreground

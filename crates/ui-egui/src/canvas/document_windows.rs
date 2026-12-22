@@ -835,7 +835,9 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
             // A second run of the body in one pass continues from the first run's view; the wrap rule
             // compares with the view the window started the pass with, so both runs file the same ask.
-            let (mut after, canvas, sampled) = document_window_canvas(app, ui, host, key, view.clone(), focused);
+            let ctx = ui.ctx().clone();
+            let (mut after, canvas, sampled) =
+                crate::shortcuts::around_document_window(app, &ctx, |app| document_window_canvas(app, ui, host, key, view.clone(), focused));
             sampling_press |= sampled;
             if sampled {
                 sampling_viewport = ui.ctx().viewport_id();
