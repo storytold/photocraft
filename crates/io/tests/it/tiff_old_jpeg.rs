@@ -133,6 +133,14 @@ fn interchange_format() -> Vec<u8> {
 /// The tables in tags 519 to 521, the strips or tiles entropy-coded data only.
 fn tables_in_tags(side: u32, tiled: bool, subsampled: bool, big_endian: bool) -> Vec<u8> {
     let streams = streams(side, tiled, subsampled);
+    let mut f = tag_tables(&streams, subsampled, big_endian);
+    let data: Vec<Vec<u8>> = streams.iter().map(|s| segments(s, 0).1.to_vec()).collect();
+    f.chunks(&data, side, tiled);
+    f.finish()
+}
+
+/// A file with the tables of `streams` in tags 519 to 521.
+fn tag_tables(streams: &[Vec<u8>], subsampled: bool, big_endian: bool) -> File {
     let mut f = File::new(big_endian);
     let sampling = if subsampled { 2 } else { 1 };
     f.set(530, &[sampling, sampling]);
@@ -154,13 +162,45 @@ fn tables_in_tags(side: u32, tiled: bool, subsampled: bool, big_endian: bool) ->
     for (tag, tables) in [(519, q), (520, dc), (521, ac)] {
         f.set(tag, &[tables[0], tables[1], tables[1]]);
     }
-    let data: Vec<Vec<u8>> = streams.iter().map(|s| segments(s, 0).1.to_vec()).collect();
-    f.chunks(&data, side, tiled);
+    f
+}
+
+/// The whole picture as one strip of entropy-coded data with a restart marker after each row of blocks, whose interval
+/// is in tag 515.
+fn restart_intervals_in_a_tag() -> Vec<u8> {
+    let rows = streams(16, false, true);
+    let mut data = segments(&rows[0], 0).1.to_vec();
+    for (i, row) in rows.iter().enumerate().skip(1) {
+        data.extend([0xFF, 0xD0 + (i as u8 - 1) % 8]);
+        data.extend_from_slice(segments(row, 0).1);
+    }
+    let mut f = tag_tables(&rows, true, false);
+    f.set(515, &[W / 16]);
+    f.chunks(&[data], H, false);
+    f.finish()
+}
+
+/// One strip, or one tile larger than the picture, that is a complete stream but lacks its byte count, or whose rows
+/// per strip would cut the picture into more strips.
+fn one_stream(tiled: bool, counted: bool) -> Vec<u8> {
+    let mut f = File::new(false);
+    if tiled {
+        f.chunks(&streams(96, true, true), 96, true);
+    } else {
+        f.chunks(&[jpeg(0, 0, W, H, true)], if counted { 16 } else { H }, false);
+    }
+    if !counted {
+        f.entries.retain(|(tag, _)| !matches!(tag, 279 | 325));
+    }
     f.finish()
 }
 
 fn files() -> Vec<(&'static str, Vec<u8>)> {
     vec![
+        ("one strip without a byte count", one_stream(false, false)),
+        ("one tile without a byte count", one_stream(true, false)),
+        ("one stream with rows for more strips", one_stream(false, true)),
+        ("tables in tags, restart intervals", restart_intervals_in_a_tag()),
         ("strips of complete streams", complete_streams(16, false, false)),
         ("tiles of complete streams, big-endian", complete_streams(32, true, true)),
         ("one stream of the whole image", interchange_format()),
