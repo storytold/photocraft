@@ -342,7 +342,8 @@ fn an_inner_bevel_blends_with_the_band_of_a_multiply_stroke() {
             texture: None,
         })
     };
-    let with = |blend: BlendMode, paint: Color| flatten(&measured(vec![stroke(10.0, StrokePosition::Inside, blend, 1.0, false, FxPaint::Color(paint)), bevel()]));
+    let with =
+        |blend: BlendMode, paint: Color| flatten(&measured(vec![stroke(10.0, StrokePosition::Inside, blend, 1.0, false, FxPaint::Color(paint)), bevel()]));
     let multiply = with(BlendMode::Multiply, Color::rgb(0.0, 0.0, 1.0));
     // Blue multiplied with the grey under the layer.
     let normal = with(BlendMode::Normal, Color::rgb(0.0, 0.0, GREY));
