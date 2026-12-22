@@ -203,7 +203,7 @@ fn boards_only(app: &PhotocraftApp) -> bool {
 
 /// The edges of the user slices and the layer-based slices (#27955) as shown, cut to the canvas, and the canvas edges
 /// (the automatic slices' outer edges) once such a slice exists. The automatic whole-image slice alone does not pull.
-/// `moving` are the layers the drag moves: a slice that follows one of them moves along and does not pull it.
+/// `moving` are the layers the drag moves: a slice that follows one of them moves along, so it does not count at all.
 fn add_slice_targets(targets: &mut SnapTargets, doc: &photocraft_doc::Document, bounds: Rect, moving: &[LayerId]) {
     let mut any = false;
     for slice in &doc.slices.list {
@@ -211,11 +211,11 @@ fn add_slice_targets(targets: &mut SnapTargets, doc: &photocraft_doc::Document, 
         if slice.origin == photocraft_doc::slices::SliceOrigin::Auto || r.is_empty() {
             continue;
         }
-        any = true;
         // A group's slice follows the layers inside the group.
         if slice.layer.is_some_and(|l| crate::move_ui::with_descendants(doc, &[l]).iter().any(|l| moving.contains(l))) {
             continue;
         }
+        any = true;
         for (along, position) in [(Axis::Y, r.x0), (Axis::Y, r.x1), (Axis::X, r.y0), (Axis::X, r.y1)] {
             targets.add(SnapTarget::new(along, position as f64, SnapKind::Guide));
         }

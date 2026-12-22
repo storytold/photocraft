@@ -86,6 +86,10 @@ fn the_dragged_layers_own_slice_does_not_pull_it() {
     let mut app = test_document();
     slice_layer(&mut app, "B");
     assert_eq!(drag_b(&mut app, 4.0), 4);
+    // Nor does it make the canvas edges pull: B's right edge to 996.
+    let mut app = test_document();
+    slice_layer(&mut app, "B");
+    assert_eq!(drag_b(&mut app, 246.0), 246);
     // The slice of a group around B follows B too.
     let mut app = test_document();
     app.run("layer.groupLayers", json!({})).unwrap();
