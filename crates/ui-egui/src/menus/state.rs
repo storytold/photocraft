@@ -241,6 +241,12 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
+    !crate::transform_tool::greys_layer_menu(app, id) && is_enabled_after_transform(app, id)
+}
+
+/// [`is_enabled`] for a control that applies an open transform box before it runs `id` (a double-click on a Layers
+/// panel row, #4821), so the box does not hold it.
+pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool {
     if let Some(on) = leading_rule(app, id) {
         return on;
     }
@@ -716,3 +722,7 @@ fn define_custom_shape_enabled(app: &PhotocraftApp) -> bool {
 #[cfg(test)]
 #[path = "transform_mode_check_tests.rs"]
 mod transform_mode_check_tests;
+
+#[cfg(test)]
+#[path = "layer_menu_transform_greying_tests.rs"]
+mod layer_menu_transform_greying_tests;

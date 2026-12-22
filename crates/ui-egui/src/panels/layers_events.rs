@@ -590,7 +590,8 @@ fn activate(
             if active != Some(id) && !actions.is_empty() {
                 run_actions(app, ctx, std::mem::take(actions));
             }
-            if crate::menus::is_enabled(app, command) {
+            // An open transform box greys the Layer menu, but the double-click applies it first (#4821).
+            if crate::menus::is_enabled_after_transform(app, command) {
                 // Null params: run like the menu item, dialog included.
                 actions.push((command.into(), Value::Null));
             }

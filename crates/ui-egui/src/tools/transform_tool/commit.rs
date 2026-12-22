@@ -737,6 +737,20 @@ const COPY_SVG: &str = photocraft_engine::layer_svg_cmds::ID;
 const SHARE_MENU: &str = "file.export.shareJpg";
 const SHARE: &str = "file.export.share";
 
+/// Why [`greys_layer_menu`] greys a command (English; the status bar shows it translated).
+pub(crate) const COMMIT_FIRST: &str = "Commit or cancel the transform first";
+
+/// Whether an open transform box greys `id`: the whole Layer menu, as in the reference application, because its
+/// commands would act on the layers from before the box (#27896).
+pub(crate) fn greys_layer_menu(app: &PhotocraftApp, id: &str) -> bool {
+    static LAYER_MENU: std::sync::LazyLock<std::collections::HashSet<&str>> = std::sync::LazyLock::new(|| {
+        let rows = crate::menu_catalog::CATALOG.iter().filter(|(path, .., id)| path.first() == Some(&"Layer") && *id != "---").map(|row| row.3);
+        // The Create Clipping Mask row runs Release while its shortcut would release; the catalogue lists only Create.
+        rows.chain(["layer.releaseClippingMask"]).collect()
+    });
+    app.ui.transform.is_some() && LAYER_MENU.contains(id)
+}
+
 /// While transforming, Undo and Redo apply to the box: `Some(enabled)` for those commands (and
 /// Toggle Last State, which would change the document under the box), `None` for the rest.
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
