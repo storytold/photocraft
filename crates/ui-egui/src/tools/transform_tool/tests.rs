@@ -3338,6 +3338,10 @@ fn an_emptied_paragraph_shows_no_transform_controls() {
 }
 
 #[cfg(test)]
+#[path = "warp_arrow_keys_tests.rs"]
+mod warp_arrow_keys_tests;
+
+#[cfg(test)]
 #[path = "warp_type_defaults_tests.rs"]
 mod warp_type_defaults_tests;
 

@@ -98,6 +98,43 @@ pub(crate) fn cylinder_edit(app: &mut PhotocraftApp, events: &EditEvents<Cylinde
     }
 }
 
+/// How far (document units) an arrow key moves the open warp, and how far with Shift: the steps of the grid's picked
+/// point and of Free Transform's box.
+const NUDGE: f64 = 1.0;
+const NUDGE_FAR: f64 = 10.0;
+
+/// The document move of an arrow key whose direction on the canvas is `direction` in document space, at any zoom and
+/// view rotation. `None` when the view gives it no direction.
+pub(crate) fn nudge_step(direction: Vec2, far: bool) -> Option<Vec2> {
+    let length = direction.hypot();
+    (length.is_finite() && length > 0.0).then(|| direction * (if far { NUDGE_FAR } else { NUDGE } / length))
+}
+
+/// Moves the whole open warp by `by` document units: an arrow key with no point of the grid picked (#27831). It is an edit
+/// of the session like a drag, so the preview follows it, Escape drops it and the commit applies it with the rest. A
+/// cylinder stays a cylinder; a preset style has no place of its own beside its box, so it goes on as the Custom warp of
+/// the same shape. Warp Text has only the styles, so there is nothing to move. Nothing moves while the warp is applied.
+pub(crate) fn nudge_warp(app: &mut PhotocraftApp, by: Vec2, now: f64) {
+    if app.transform_preview.as_ref().is_none_or(|pv| pv.committing.is_some()) {
+        return;
+    }
+    let Some(w) = app.ui.transform.as_ref().and_then(|t| t.session.warp()) else { return };
+    if w.on_type {
+        return;
+    }
+    let bounds = w.warp.bounds;
+    let moved = match cylinder_values(&w.warp) {
+        Some(v) => {
+            Warp::cylinder(&CylinderValues { left: v.left + by.x, bottom: v.bottom + by.y, right: v.right + by.x, top: v.top + by.y, ..v }.to_array(), bounds)
+        }
+        None => Some(Warp::custom(w.warp.to_mesh(1, 1).map_points(|p| [p[0] + by.x, p[1] + by.y]), bounds)),
+    };
+    let Some(moved) = moved else { return };
+    app.nudge_bundle.now = now;
+    set_warp(app, moved);
+    app.ctx().request_repaint();
+}
+
 /// Where a preset style's bend handle sits ([`Warp::bend_handle`]) and how far it moves for one unit of Bend there
 /// (from the bends either side), or `None` for a warp that is no preset (#22370).
 pub(crate) fn bend_handle(w: &Warp) -> Option<(Point, Vec2)> {
