@@ -225,24 +225,21 @@ impl PhotocraftApp {
         if id == "layer.duplicate" {
             crate::type_tool::commit_before_reading(self);
         }
+        // The clipboard commands read the document's pixels, and the reference application
+        // greys them while a Free Transform box is open rather than committing the box and
+        // copying (#12876): Cut, Copy and Copy Merged do nothing, the box stays as it was and
+        // the clipboard keeps what it held. Committing first would put the transform in History
+        // for a command the user did not ask to run.
+        if self.ui.transform.is_some() && transform_tool::reads_the_pixels(id) {
+            return Ok(Value::Null);
+        }
         // A new layer while Free Transform is open applies the transform first, as Photoshop does
         // (#5667): History reads the transform (or Place Embedded), then New Layer. Only for a
         // command that can run; a transform refused or still being applied keeps the box open and
         // the command doesn't run.
-        // The clipboard commands join them: they read the document's pixels, and the reference
-        // application transforms the layer as the box is dragged, so the copy it takes is the
-        // transformed one. PhotoCraft applies the transform when the box is committed, so a copy
-        // taken before that held the untransformed layer and the pasted one came out at the old
-        // size.
-        if self.ui.transform.is_some() && (photocraft_engine::PRECHECKED.contains(&id) || transform_tool::reads_the_pixels(id)) {
-            let prechecked = photocraft_engine::PRECHECKED.contains(&id);
-            // Bad params or a command that can't run leave the box as it is. The clipboard
-            // commands aren't prechecked: their precheck isn't complete (whether they have
-            // anything to copy is known only when they run), so their own failure is what the
-            // user sees, as for Layer via Copy and Cut.
-            if prechecked {
-                self.session.precheck(id, &params)?;
-            }
+        if self.ui.transform.is_some() && photocraft_engine::PRECHECKED.contains(&id) {
+            // Bad params or a command that can't run leave the box as it is.
+            self.session.precheck(id, &params)?;
             transform_tool::commit(self);
             if transform_tool::committing(self).is_some() {
                 // A click stays a click: it runs when the commit lands (#9974). Only a click in the

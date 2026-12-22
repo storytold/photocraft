@@ -648,6 +648,9 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         _ if preset_for_command(id).is_some() => Some(t.session.warp().is_none()),
         // Editable type can't be distorted (#2630, as #2701 rules for the menus outside a box).
         "edit.transform.distort" | "edit.transform.perspective" if moves_type(app, t) => Some(false),
+        // The clipboard commands read the document's pixels; the reference application greys
+        // them while a box is open rather than copying the untransformed layer (#12876).
+        "edit.copy" | "edit.cut" | "edit.copyMerged" => Some(false),
         _ => None,
     }
 }
@@ -682,15 +685,11 @@ fn box_command(id: &str) -> bool {
     ) || preset_for_command(id).is_some()
 }
 
-/// The commands that read the document's pixels, so Free Transform applies its box before they
-/// run: the reference application transforms the layer as the box is dragged, so the copy it
-/// takes is the transformed one. PhotoCraft applies the transform when the box is committed, so a
-/// copy taken while the box is open held the untransformed layer, and the pasted one came out at
-/// the old size.
-///
-/// Layer via Copy and Cut read the layer's pixels as well, and are left out of this: they make a
-/// new layer instead of filling the clipboard, so they are a different case, and their precheck
-/// isn't complete either (whether they have anything to copy is known only when they run).
+/// The commands that read the document's pixels and are refused while a box is open: the
+/// reference application greys Cut, Copy and Copy Merged during a Free Transform rather than
+/// copying the untransformed layer, so they do nothing until the box is committed (#12876).
+/// Layer via Copy and Cut are left out: they make a new layer instead of filling the clipboard,
+/// so they are a different case.
 pub fn reads_the_pixels(id: &str) -> bool {
     matches!(id, "edit.copy" | "edit.cut" | "edit.copyMerged")
 }

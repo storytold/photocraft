@@ -246,82 +246,34 @@ fn transform_and_scale(h: &mut Harness<'static, Box<PhotocraftApp>>) {
     h.run_steps(2);
 }
 
-/// Edit › Copy while Free Transform is open takes the layer as the box shows it. The reference
-/// application transforms the layer as the box is dragged, so the copy it takes is the transformed
-/// one. PhotoCraft applies the transform when the box is committed, so a copy taken before that
-/// held the untransformed layer and the pasted one came out at the old size.
+/// The reference application greys Cut, Copy and Copy Merged while a Free Transform box is open,
+/// and the shortcuts do nothing: the box stays as it is, nothing is applied and the clipboard
+/// keeps what it held (#12876). Committing the box to serve the copy would write a History step
+/// the user did not ask for.
 #[test]
-fn a_copy_while_the_box_is_open_takes_the_transformed_pixels() {
-    let mut h = app();
-    transform_and_scale(&mut h);
-    assert_eq!(red_bounds(&h), photocraft_geom::Rect::new(100, 100, 200, 160), "the document still holds the untransformed layer");
-    h.state_mut().run("edit.copy", json!({})).unwrap();
-    let clip = h.state().session.clipboard.as_ref().expect("the clipboard holds the copy");
-    assert_eq!(clip.bounds, photocraft_geom::Rect::new(50, 70, 250, 190), "the copy holds the scaled pixels");
-    assert_eq!(red_bounds(&h), photocraft_geom::Rect::new(50, 70, 250, 190), "and the transform is applied");
-}
-
-/// The pasted copy of a scaled layer keeps the size the box showed.
-#[test]
-fn a_paste_after_a_copy_during_the_box_keeps_the_scaled_size() {
-    let mut h = app();
-    transform_and_scale(&mut h);
-    h.state_mut().run("edit.copy", json!({})).unwrap();
-    h.state_mut().run("edit.paste", json!({})).unwrap();
-    h.run_steps(2);
-    let st = h.state().session.active().unwrap();
-    let pasted = st.doc.layers.last().expect("the pasted layer").surface().expect("its pixels").content_bounds();
-    assert_eq!(pasted, photocraft_geom::Rect::new(50, 70, 250, 190), "the pasted layer keeps the scaled size");
-}
-
-/// The desktop app applies a big transform on a worker thread, so the copy waits for it (the
-/// click is deferred, #9974). The copy still holds the scaled pixels: the transform lands first.
-#[test]
-fn a_copy_during_a_background_commit_still_takes_the_transformed_pixels() {
-    let mut h = app();
-    h.state_mut().background_jobs = true;
-    transform_and_scale(&mut h);
-    h.state_mut().run("edit.copy", json!({})).unwrap();
-    // The copy waits for the commit to land.
-    wait_for_job(&mut h);
-    let clip = h.state().session.clipboard.as_ref().expect("the clipboard holds the copy");
-    assert_eq!(clip.bounds, photocraft_geom::Rect::new(50, 70, 250, 190), "the copy holds the scaled pixels");
-}
-
-/// A deferred clipboard command runs on the layer that is active when it lands. The engine
-/// refuses a layer change while the transform commits (its job conflict), so that is the layer
-/// the command was asked for: a deferred Cut cannot clear another layer.
-#[test]
-fn a_layer_change_is_refused_while_the_transform_commits() {
-    let mut h = app();
-    h.state_mut().background_jobs = true;
-    let red = red_id(&h);
-    h.state_mut().run("layer.new.layer", json!({"name": "Other"})).unwrap();
-    let other = h.state().session.active().unwrap().active_layer.unwrap();
-    h.state_mut().run("layer.select", json!({"layer": red})).unwrap();
-    transform_and_scale(&mut h);
-    h.state_mut().run("edit.cut", json!({})).unwrap();
-    let refused = h.state_mut().run("layer.select", json!({"layer": other.0}));
-    assert!(refused.is_err(), "the layer cannot be changed while the transform commits: {refused:?}");
-    wait_for_job(&mut h);
-    let st = h.state().session.active().unwrap();
-    assert_eq!(st.active_layer, Some(photocraft_doc::LayerId(red)), "the layer the cut was asked for is still active");
-}
-
-/// Run the harness until the background job has landed and its deferred command has run.
-fn wait_for_job(h: &mut Harness<'static, Box<PhotocraftApp>>) {
-    for _ in 0..200 {
-        h.run_steps(1);
-        if h.state().after_transform_commit.is_none() && h.state().session.clipboard.is_some() {
-            return;
-        }
+fn the_clipboard_commands_are_disabled_and_do_nothing_while_the_box_is_open() {
+    for id in ["edit.copy", "edit.cut", "edit.copyMerged"] {
+        let mut h = app();
+        transform_and_scale(&mut h);
+        assert!(!crate::menus::is_enabled(h.state(), id), "{id} is greyed while the box is open");
+        h.state_mut().run(id, json!({})).unwrap();
+        assert!(h.state().session.clipboard.is_none(), "{id} leaves the clipboard as it was");
+        assert_eq!(red_bounds(&h), photocraft_geom::Rect::new(100, 100, 200, 160), "{id} applies nothing");
+        assert!(h.state().ui.transform.is_some(), "{id} leaves the box open");
     }
-    panic!("the background job did not land");
 }
 
-/// The id of the red layer the fixture made.
-fn red_id(h: &Harness<'static, Box<PhotocraftApp>>) -> u64 {
-    h.state().session.active().unwrap().doc.layers.last().unwrap().id.0
+/// Once the box is committed, a copy holds the pixels as the box left them.
+#[test]
+fn a_copy_after_the_commit_holds_the_scaled_pixels() {
+    let mut h = app();
+    transform_and_scale(&mut h);
+    crate::transform_tool::commit(h.state_mut());
+    h.run_steps(2);
+    assert!(h.state().ui.transform.is_none(), "the box is committed");
+    h.state_mut().run("edit.copy", json!({})).unwrap();
+    let clip = h.state().session.clipboard.as_ref().expect("the clipboard holds the copy");
+    assert_eq!(clip.bounds, photocraft_geom::Rect::new(50, 70, 250, 190), "the copy holds the scaled pixels");
 }
 
 /// #9735: a placed image whose box is still open when File › New makes another document stays
