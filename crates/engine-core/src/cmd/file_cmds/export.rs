@@ -335,7 +335,8 @@ fn adds_grain(l: &Layer) -> bool {
     matches!(&l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Grain { amount, .. }) if *amount > 0.0)
 }
 
-/// `doc` with its visible Grain layers hidden, and their names; the document itself when it shows none.
+/// `doc` with the grain of its visible Grain layers turned off, and their names; the document itself when it shows none.
+/// The layers stay visible: hiding one would also drop the layers clipped to it.
 fn without_grain(doc: &Document) -> (std::borrow::Cow<'_, Document>, Vec<String>) {
     fn find(layers: &[Layer], found: &mut Vec<(LayerId, String)>) {
         for l in layers.iter().filter(|l| l.visible) {
@@ -354,8 +355,8 @@ fn without_grain(doc: &Document) -> (std::borrow::Cow<'_, Document>, Vec<String>
     }
     let mut plain = doc.clone();
     for (id, _) in &found {
-        if let Some(l) = plain.layer_mut(*id) {
-            l.visible = false;
+        if let Some(LayerContent::Adjustment(photocraft_doc::Adjustment::Grain { amount, .. })) = plain.layer_mut(*id).map(|l| &mut l.content) {
+            *amount = 0.0;
         }
     }
     (std::borrow::Cow::Owned(plain), found.into_iter().map(|(_, name)| name).collect())
@@ -641,7 +642,8 @@ pub(super) fn color_lookup_tables(s: &mut Session, p: &Value) -> Result<Value> {
     // the selection, and other modes, keep the adjustment-only table.
     let (cube, count, left_out) = if explicit.is_none() && d.doc.mode == ColorMode::Rgb {
         let (plain, left_out) = without_grain(&d.doc);
-        (bake_cube_stack(size as usize, &title, &plain)?, stack_layers(&plain).len(), left_out)
+        let count = stack_layers(&d.doc).into_iter().filter(|l| !adds_grain(l)).count();
+        (bake_cube_stack(size as usize, &title, &plain)?, count, left_out)
     } else {
         let (grain, layers): (Vec<&Layer>, Vec<&Layer>) = lut_layers(&d.doc, explicit.as_deref())?.into_iter().partition(|l| adds_grain(l));
         if layers.is_empty() && explicit.is_some() {

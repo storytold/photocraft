@@ -280,3 +280,22 @@ fn a_grain_layer_is_left_out_of_the_table_and_named() {
     }
     assert!(s.execute("file.export.colorLookupTables", json!({"size": 7, "layers": [grain]})).is_err());
 }
+
+/// An adjustment clipped to a Grain layer stays in the table when the grain is left out.
+#[test]
+fn a_layer_clipped_to_a_grain_layer_stays_in_the_table() {
+    let (mut s, _) = session();
+    let plain = entries(&mut s);
+    s.execute("layer.newAdjustmentLayer.grain", json!({"amount": 80})).unwrap();
+    edit(&mut s, |d| {
+        d.layers.swap(1, 2);
+        d.layers[2].clipped = true;
+        assert!(adds_grain(&d.layers[1]), "the Grain layer is the clipping base");
+    });
+    let r = s.execute("file.export.colorLookupTables", json!({"size": 7})).unwrap();
+    let table = parse(r["cube"].as_str().unwrap());
+    assert_eq!(table.len(), plain.len());
+    assert!(table.iter().zip(&plain).all(|(a, b)| near(*a, *b)), "the clipped Invert is missing or grain reached the table");
+    assert_eq!(r["layerCount"], 1);
+    assert!(r["warnings"][0].as_str().unwrap().contains("Grain 1"), "{}", r["warnings"]);
+}
