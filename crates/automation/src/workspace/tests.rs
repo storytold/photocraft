@@ -1288,6 +1288,8 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ("tool.presets.load", serde_json::json!({"path": "/outside/Tools.pcpresets"})),
         ("tool.presets.save", serde_json::json!({"path": "/outside/Tools.pcpresets"})),
         ("tool.presets.save", serde_json::json!({"path": "/outside/Tools.pcpresets", "listOnly": true})),
+        ("shadowsHighlights.presets.save", serde_json::json!({"path": "/outside/Untitled.SHH"})),
+        ("shadowsHighlights.presets.load", serde_json::json!({"path": "/outside/Untitled.SHH"})),
     ] {
         assert!(authorize_engine_command(id, &params).is_err(), "{id}: {params}");
     }
@@ -1311,6 +1313,9 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ("layer.layerStyle.contours.save", serde_json::json!({"names": ["a"]})),
         ("curves.presets.load", serde_json::json!({"data": "QUJD"})),
         ("curves.presets.save", serde_json::json!({"curves": {"points": [[0, 0], [255, 255]]}})),
+        ("shadowsHighlights.presets.save", serde_json::json!({"shadowAmount": 40})),
+        ("shadowsHighlights.presets.save", serde_json::json!({"path": null, "shadowAmount": 40})),
+        ("shadowsHighlights.presets.load", serde_json::json!({"data": "QUJD"})),
     ] {
         assert!(authorize_engine_command(id, &params).is_ok(), "{id}: {params}");
     }

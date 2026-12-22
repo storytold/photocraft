@@ -803,6 +803,8 @@ channel.load.slot9
 channel.load.slot10
 channel.load.slot11
 image.adjustments.shadowsHighlights
+shadowsHighlights.presets.save
+shadowsHighlights.presets.load
 image.adjustments.replaceColor
 image.adjustments.matchColor
 image.adjustments.hdrToning

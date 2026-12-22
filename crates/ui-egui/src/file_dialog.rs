@@ -538,6 +538,33 @@ impl PhotocraftApp {
         if let Some(dir) = last_used_dir(&self.ui.recent_files) {
             request = request.directory(dir);
         }
+        self.ask_file_limited(request, max, then)
+    }
+
+    /// [`Self::pick_file_bytes_limited`] with the picker's `title` and the filter's name, as
+    /// [`Self::pick_file_bytes_titled`] gives them.
+    pub(crate) fn pick_file_bytes_limited_titled(
+        &mut self,
+        extensions: &[&str],
+        max: u64,
+        title: &str,
+        filter_name: &str,
+        then: impl FnOnce(&mut Self, Result<(String, Vec<u8>), String>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let mut request = open_filters_named(PickRequest::new(PickKind::Open, "file"), extensions, filter_name).title(title);
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.directory(dir);
+        }
+        self.ask_file_limited(request, max, then)
+    }
+
+    /// Asks `request` for one file of at most `max` bytes: see [`Self::pick_file_bytes_limited`].
+    fn ask_file_limited(
+        &mut self,
+        request: PickRequest,
+        max: u64,
+        then: impl FnOnce(&mut Self, Result<(String, Vec<u8>), String>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
         let read = move |picked| -> Result<(String, Vec<u8>), String> {
             let (name, bytes) = match picked {
                 Picked::Paths(paths) => {
