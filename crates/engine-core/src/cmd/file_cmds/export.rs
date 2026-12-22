@@ -329,6 +329,40 @@ fn lut_layers<'a>(doc: &'a Document, ids: Option<&[LayerId]>) -> Result<Vec<&'a 
     Ok(layers)
 }
 
+/// Whether `l` is a Grain layer that adds grain. A lookup table maps colours alone, so noise that follows the pixel
+/// position would only speckle its entries.
+fn adds_grain(l: &Layer) -> bool {
+    matches!(&l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Grain { amount, .. }) if *amount > 0.0)
+}
+
+/// `doc` with the grain of its visible Grain layers turned off, and their names; the document itself when it shows none.
+/// The layers stay visible, in their blend mode: that mode is a colour change a table can hold, and the layers clipped
+/// to a Grain layer are blended with it.
+fn without_grain(doc: &Document) -> (std::borrow::Cow<'_, Document>, Vec<String>) {
+    fn find(layers: &[Layer], found: &mut Vec<(LayerId, String)>) {
+        for l in layers.iter().filter(|l| l.visible) {
+            if adds_grain(l) {
+                found.push((l.id, l.name.clone()));
+            }
+            if let Some(children) = l.children() {
+                find(children, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    find(&doc.layers, &mut found);
+    if found.is_empty() {
+        return (std::borrow::Cow::Borrowed(doc), Vec::new());
+    }
+    let mut plain = doc.clone();
+    for (id, _) in &found {
+        if let Some(LayerContent::Adjustment(photocraft_doc::Adjustment::Grain { amount, .. })) = plain.layer_mut(*id).map(|l| &mut l.content) {
+            *amount = 0.0;
+        }
+    }
+    (std::borrow::Cow::Owned(plain), found.into_iter().map(|(_, name)| name).collect())
+}
+
 /// Bake the chosen adjustment stack against an identity RGB lattice.
 /// Source order always follows the document stack, even if an explicit list is reversed.
 fn bake_cube_layers(size: usize, title: &str, layers: &[&Layer], depth: photocraft_color::SampleType) -> String {
@@ -531,6 +565,8 @@ fn bake_cube_stack(size: usize, title: &str, doc: &Document) -> Result<String> {
 /// an allocation failure included, is returned rather than hidden behind that table.
 pub fn bake_cube(doc: &Document, size: usize, title: &str) -> Result<String> {
     let size = size.clamp(2, craft_cms::lutfile::MAX_SIZE);
+    let (plain, _) = without_grain(doc);
+    let doc = plain.as_ref();
     if doc.mode == ColorMode::Rgb {
         match bake_cube_stack(size, title, doc) {
             Ok(cube) => return Ok(cube),
@@ -605,19 +641,30 @@ pub(super) fn color_lookup_tables(s: &mut Session, p: &Value) -> Result<Value> {
     let title = p.get("title").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| stem(&d.doc.name));
     // The default bakes the whole visible stack of an RGB document (#13742); an explicit list or
     // the selection, and other modes, keep the adjustment-only table.
-    let (cube, count) = if explicit.is_none() && d.doc.mode == ColorMode::Rgb {
-        (bake_cube_stack(size as usize, &title, &d.doc)?, stack_layers(&d.doc).len())
+    let (cube, count, left_out) = if explicit.is_none() && d.doc.mode == ColorMode::Rgb {
+        let (plain, left_out) = without_grain(&d.doc);
+        let count = stack_layers(&d.doc).into_iter().filter(|l| !adds_grain(l)).count();
+        (bake_cube_stack(size as usize, &title, &plain)?, count, left_out)
     } else {
-        let layers = lut_layers(&d.doc, explicit.as_deref())?;
-        (bake_cube_layers(size as usize, &title, &layers, d.doc.depth), layers.len())
+        let (grain, layers): (Vec<&Layer>, Vec<&Layer>) = lut_layers(&d.doc, explicit.as_deref())?.into_iter().partition(|l| adds_grain(l));
+        if layers.is_empty() && explicit.is_some() {
+            return Err(EngineError::BadParams { cmd: CMD.into(), msg: "a lookup table cannot hold grain; select another adjustment layer".into() });
+        }
+        (bake_cube_layers(size as usize, &title, &layers, d.doc.depth), layers.len(), grain.iter().map(|l| l.name.clone()).collect())
     };
-    match p.get("path").and_then(Value::as_str) {
+    let mut result = match p.get("path").and_then(Value::as_str) {
         Some(path) => {
             write_file(path, cube.as_bytes())?;
-            Ok(json!({"path": path, "size": size, "layerCount": count}))
+            json!({"path": path, "size": size, "layerCount": count})
         }
-        None => Ok(json!({"cube": cube, "size": size, "layerCount": count})),
+        None => json!({"cube": cube, "size": size, "layerCount": count}),
+    };
+    if !left_out.is_empty() {
+        let warnings: Vec<String> =
+            left_out.iter().map(|name| format!("layer \"{name}\": a lookup table cannot hold grain, so the grain was left out")).collect();
+        result["warnings"] = json!(warnings);
     }
+    Ok(result)
 }
 
 // ---------- guides ----------
