@@ -75,3 +75,19 @@ fn fit_on_screen_shows_the_move_tools_transform_controls() {
     let mut app = app(true);
     assert!(shows(&fitted(&mut app), &LAYER), "every corner of the controls is on screen");
 }
+
+/// A large layer's warp leaves its box open while it commits in the background, also after a switch to another document.
+#[test]
+fn fit_on_screen_ignores_the_box_of_another_document() {
+    let mut app = app(false);
+    app.run("file.new", json!({"width": 800, "height": 500})).unwrap();
+    app.sync_views();
+    shown(&mut app);
+    let alone = fitted(&mut app);
+    assert!(app.session.set_active(0));
+    invoke(&mut app, "edit.freeTransform");
+    assert!(app.session.set_active(1));
+    let other = fitted(&mut app);
+    assert!(app.ui.transform.is_some(), "the box is still open on its own document");
+    assert_eq!(other.zoom, alone.zoom, "the document without the box is fitted alone");
+}

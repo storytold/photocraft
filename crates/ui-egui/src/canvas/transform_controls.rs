@@ -145,7 +145,10 @@ pub(crate) fn shown_box(app: &mut PhotocraftApp, idx: usize) -> Option<kurbo::Re
     if app.session.active_index() != Some(idx) {
         return None;
     }
+    let active = app.session.active()?.doc.id;
     let quad = match &app.ui.transform {
+        // Another document's box, whose commit still runs, is not shown on this one.
+        Some(_) if crate::transform_tool::transform_document(app).is_some_and(|document| document != active) => return None,
         Some(transform) => transform.session.quad(),
         None => {
             let bounds = frame(app)?;
