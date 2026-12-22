@@ -1144,6 +1144,10 @@ pub(crate) fn row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'sta
     if pen_pending(app) {
         return "Free Transform Points";
     }
+    // #27723: a saved path or shape layer that isn't selected names nothing for the Pen to transform.
+    if menu.tool == Tool::Pen && !menu.has_path && app.session.active().is_some_and(|st| st.doc.work_path.is_none()) {
+        return "Free Transform";
+    }
     let any_path = app.session.active().is_some_and(|st| {
         st.doc.work_path.is_some()
             || !st.doc.paths.is_empty()
@@ -2019,15 +2023,18 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
     let has_path = menu.has_path;
     let pending = pen_pending(app);
     let pending_layer = pending && (app.ui.tool_options.vector_mode == craft::draw::ui::VectorMode::Shape || app.ui.vector_mask_target);
+    // #27723: the Pen's guides and clipping rows don't need the saved path selected. With a Work Path that isn't a
+    // selected saved path they keep their old states.
+    let pen_rows = menu.tool == Tool::Pen && (saved || st.doc.work_path.is_none());
     match command {
         "layer.vectorMask.fromPath" => has_path && can_mask && !pending_layer,
         "path.delete" => has_path && !pending_layer && (pending || menu.path_name.as_deref() != Some("layer") || menu.path_saved),
         "edit.defineCustomShape" | "path.toSelection" | "path.transform" | "paint.symmetryFromPath" => has_path,
         // #13289: Path Selection lists both enabled with or without a targeted path (what they do then was not measured
         // and is unchanged).
-        "view.newGuidesFromShape" => (shape || menu.tool == Tool::PathSelection) && !pending,
+        "view.newGuidesFromShape" => (shape || menu.tool == Tool::PathSelection || pen_rows) && !pending,
         "path.fill" | "path.stroke" => has_path && can_paint && !pending_layer,
-        "path.clippingPath.set" => (saved || menu.tool == Tool::PathSelection) && !pending,
+        "path.clippingPath.set" => (saved || menu.tool == Tool::PathSelection || (pen_rows && !st.doc.paths.is_empty())) && !pending,
         "layer.combineShapes.unite"
         | "layer.combineShapes.subtractFrontShape"
         | "layer.combineShapes.intersectShapeAreas"
@@ -2898,6 +2905,9 @@ mod pen_anchor_row_tests;
 
 #[cfg(test)]
 mod pen_free_transform_label_tests;
+
+#[cfg(test)]
+mod pen_untargeted_path_rows_tests;
 
 #[cfg(test)]
 #[path = "canvas_tool_menu/path_selection_states_tests.rs"]
