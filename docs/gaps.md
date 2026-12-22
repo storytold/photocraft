@@ -515,6 +515,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 | Date | Change | Summary |
 |---|---|---|
 | 2026-12-11 | minor | G10: generic EPS and AI read and serve as smart-object contents, rasterized through the PDF reader (#11631); no estimate changed |
+| 2026-11-09 | minor | G1: baseline JPEGs open a band of rows at a time into the layer, up to 65,535 px a side (was 2^30 px) on 64-bit Linux where free memory is known, refused when memory is short; elsewhere the 2^30 px cap and the byte budget hold; the #12473 map (48,000 × 34,200 px) opens in 3.5 s at a 7.9 GB peak; no estimate changed |
 | 2026-11-08 | minor | G9: Units & Rulers › Column Size takes effect as the Columns width unit of Image Size and Canvas Size (#6214); preferences that do nothing 10 → 8 of 199 |
 | 2026-11-08 | minor | Clarified that all gap estimates retain the historical effort calibration on current main; numerical estimates unchanged |
 | 2026-11-07 | minor | Point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). Regressions cover later input and conversion placement. |

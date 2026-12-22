@@ -100,6 +100,17 @@ mod tests {
         assert!(!ink(12, 9), "the loop is open inside");
     }
 
+    /// `step_icon` builds its ids in match arms, which the literal scan below does not see: one step name per arm.
+    #[test]
+    fn every_history_step_icon_resolves() {
+        register();
+        for step in ["Brush Tool", "Patch Selection", "Opacity Change", "New Layer", "Rectangular Marquee", "Patch Tool", "Paint Bucket Fill", "Open", "Curves"]
+        {
+            let icon = crate::panels::history::step_icon(step);
+            assert!(has_icon(&icon), "{step}: {}", icon.name());
+        }
+    }
+
     fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).expect("source dir reads").flatten() {
             let path = entry.path();

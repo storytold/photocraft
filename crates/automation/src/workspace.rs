@@ -115,13 +115,22 @@ impl AuthorizedWorkspace {
         })
     }
 
-    /// Where the file that a write to `path` replaces or creates is on disk: below the write
-    /// root, as that root was configured at launch. Nothing is read or written; the file need not
-    /// exist yet. `None` without a write root or when `path` is outside it.
+    /// Where a [`Self::write`] of `path` lands on disk, whether or not the file exists yet: below
+    /// the write root as configured at launch while that spelling still names the held directory,
+    /// else below the canonical root the handle was opened from, so a root given through a link
+    /// that was retargeted still names where writes go. A save records this as the document's
+    /// file, since the window's own Save resolves a root-relative request path against the working
+    /// directory (#21863). It grants no access. `None` without a write root or for a path the
+    /// write would refuse.
     pub fn write_location(&self, path: &str) -> Option<PathBuf> {
         let root = self.write.as_ref()?;
         let relative = scoped_path(path, root).ok()??;
-        Some(root.configured_path.join(relative))
+        // The launch spelling reads as configured; a canonical Windows path is verbatim (`\\?\...`).
+        let held = std::fs::canonicalize(&root.configured_path).is_ok_and(|now| now == root.path);
+        let mut location = if held { root.configured_path.clone() } else { root.path.clone() };
+        // One component at a time, so a verbatim root keeps its form.
+        location.extend(relative.components());
+        Some(location)
     }
 
     /// Whether a scoped write would replace the tracked source.
@@ -729,11 +738,18 @@ struct DirHandle {
 impl photocraft_format::ByteSource for DirHandle {
     fn get(&self, path: &str, max: usize) -> photocraft_format::Result<Vec<u8>> {
         let missing = || photocraft_format::FormatError::Corrupt(format!("missing `{path}`"));
+        let not_regular = || photocraft_format::FormatError::Corrupt(format!("`{path}` is not a regular file"));
+        // A FIFO or device would block the open itself (a FIFO until a writer appears, and the
+        // UI thread and control channel with it), so the entry's kind is checked before it is
+        // opened (#25472), as `write_stream` does. Links inside the bundle are followed.
+        if !self.dir.metadata(path).map_err(|_| missing())?.is_file() {
+            return Err(not_regular());
+        }
         let mut file = self.dir.open(path).map_err(|_| missing())?;
         let metadata = file.metadata().map_err(|_| missing())?;
         if !metadata.is_file() {
-            // A FIFO or device would block the open and stream without end.
-            return Err(photocraft_format::FormatError::Corrupt(format!("`{path}` is not a regular file")));
+            // Replaced between the check and the open: still never streamed.
+            return Err(not_regular());
         }
         photocraft_format::read_entry(&mut file, metadata.len(), max, path)
     }
