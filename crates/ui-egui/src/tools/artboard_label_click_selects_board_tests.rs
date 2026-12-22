@@ -82,8 +82,10 @@ impl Rig {
 
 #[test]
 fn a_click_on_the_label_selects_the_board_of_the_selected_layers() {
-    let mut rig = rig();
-    for layers in [vec![rig.a], vec![rig.a, rig.b]] {
+    for both in [false, true] {
+        // A new document each time: a second press right after the first is a double click, which renames the board.
+        let mut rig = rig();
+        let layers = if both { vec![rig.a, rig.b] } else { vec![rig.a] };
         rig.select(&layers);
         let steps = rig.steps();
         rig.press_label(rig.board1, 0.0);
@@ -103,16 +105,20 @@ fn a_click_on_another_boards_label_selects_that_board() {
     assert_eq!(rig.steps(), steps, "no history state");
 }
 
-/// Not measured, so as before: layers selected in different boards stay selected, and a drag of the label moves the
-/// board with the selection kept.
+/// Not measured, so as before.
 #[test]
-fn a_selection_across_boards_and_a_label_drag_keep_the_selection() {
+fn a_click_on_a_label_keeps_a_selection_across_boards() {
     let mut rig = rig();
     rig.select(&[rig.c, rig.a]);
     let across = rig.selected();
     rig.press_label(rig.board1, 0.0);
     assert_eq!(rig.selected(), across);
+}
 
+/// Not measured, so as before: the board moves and the layer in it stays selected.
+#[test]
+fn a_drag_of_the_label_keeps_the_layer_selected() {
+    let mut rig = rig();
     rig.select(&[rig.a]);
     let before = rig.rect(rig.board1);
     rig.press_label(rig.board1, 150.0);
