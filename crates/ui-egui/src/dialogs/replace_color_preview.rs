@@ -189,8 +189,12 @@ pub(crate) fn thumbnail(app: &mut PhotocraftApp, ui: &mut egui::Ui, f: &mut Map<
 
 /// A click on the thumbnail at document point (x, y). The Add / Subtract eyedropper it uses is the
 /// armed one; with none armed a plain click samples, as the canvas does, whatever tool was armed
-/// last.
+/// last. A click with nothing to sample (off the image, or over transparency) changes nothing, the
+/// armed tool included.
 fn click(app: &mut PhotocraftApp, f: &mut Map<String, Value>, x: f64, y: f64, mods: egui::Modifiers) -> bool {
+    if crate::canvas::composite_color(app, x, y).is_none() {
+        return false;
+    }
     if f.get(crate::filter_dialog::COLOR_EYEDROPPER).and_then(Value::as_bool) != Some(true) {
         f.insert("__tool".into(), json!("sample"));
     }

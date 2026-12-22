@@ -112,6 +112,30 @@ fn a_plain_click_samples_when_no_eyedropper_is_armed() {
     assert_eq!(f["points"].as_array().map_or(0, Vec::len), before + 1, "the armed Add to Sample added");
 }
 
+/// A click with nothing to sample, over transparency or off the image, leaves every field as it
+/// was, the last armed eyedropper included, so a later canvas click still adds.
+#[test]
+fn a_click_that_samples_nothing_keeps_the_armed_tool() {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 40, "height": 30, "background": "transparent"})).unwrap();
+    let mut app = PhotocraftApp::new(s, crate::Services::default());
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 20, "height": 30})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    open(&mut app, REPLACE_COLOR).unwrap();
+    let mut f = fields(&app);
+    f.insert(crate::filter_dialog::COLOR_EYEDROPPER.into(), json!(false));
+    f.insert("__tool".into(), json!("add"));
+    let kept = f.clone();
+    for (x, y) in [(30.0, 5.0), (-3.0, 5.0)] {
+        assert!(!click(&mut app, &mut f, x, y, egui::Modifiers::NONE), "({x}, {y})");
+        assert_eq!(f, kept, "({x}, {y})");
+    }
+    // Over the red it samples as before.
+    assert!(click(&mut app, &mut f, 5.0, 5.0, egui::Modifiers::NONE));
+    assert_eq!(f["color"], json!("#ff0000"));
+}
+
 /// The thumbnail's error (Localized Color Clusters before any sample) is cleared by clicking it.
 #[test]
 fn clicking_clears_the_no_sample_error() {
