@@ -91,6 +91,22 @@ fn a_named_layer_still_groups_while_the_background_is_selected() {
 }
 
 #[test]
+fn the_availability_query_with_a_named_layer_agrees_with_the_run() {
+    let (mut s, bg, [red, _]) = session();
+    select(&mut s, &[bg], bg);
+    let named = |id: LayerId| json!({"layer": id.0});
+    assert!(s.is_enabled_with(GROUP_LAYERS, &named(red)), "another layer named while only the Background is selected");
+    assert!(!s.is_enabled_with(GROUP_LAYERS, &named(bg)), "the Background named while it is the only one selected");
+    assert!(s.is_enabled_with(GROUP_LAYERS, &named(LayerId(u64::MAX))) == s.is_enabled(GROUP_LAYERS), "an unknown layer: the plain check");
+    select(&mut s, &[bg, red], red);
+    assert!(s.is_enabled_with(GROUP_LAYERS, &named(bg)), "the Background named while it is selected with another layer");
+    let before = snapshot(&s);
+    assert!(s.execute(GROUP_LAYERS, named(bg)).is_ok());
+    s.undo();
+    assert!(snapshot(&s) == before);
+}
+
+#[test]
 fn group_from_layers_and_new_group_are_as_before_with_the_background_selected() {
     let (mut s, bg, _) = session();
     select(&mut s, &[bg], bg);

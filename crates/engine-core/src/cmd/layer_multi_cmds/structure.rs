@@ -226,6 +226,18 @@ pub(crate) fn can_group_layers(s: &Session) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// [`can_group_layers`] for a call that names the layer `target` (an existing layer of the active document): the
+/// check the command makes with `target` temporarily active, so an availability query with the same params agrees
+/// with the run. The selection is the document's when it holds `target`, else `target` alone.
+pub(crate) fn can_group_named_layer(s: &Session, target: LayerId) -> std::result::Result<(), String> {
+    not_indexed(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if crate::selected_in(&d.doc, Some(target), d.selection()).iter().all(|id| d.doc.is_background(*id)) {
+        return Err("the Background layer can't go into a group".into());
+    }
+    Ok(())
+}
+
 /// Group from Layers is greyed while the Background or an artboard is among the selected layers,
 /// as in the menus (#14709, #18190), and in an Indexed Color document (#20028).
 pub(super) fn can_group_from_layers(s: &Session) -> std::result::Result<(), String> {
