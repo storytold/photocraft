@@ -52,6 +52,17 @@ fn layers_panel_mode_list_shows_one_glyph_per_group() {
     let own = tree.blend_modes(false, BlendMode::Reflect.key());
     let reflect = own.iter().find(|e| e.value() == Some(&BlendMode::Reflect.key().to_string())).expect("the layer's own mode is listed");
     assert!(reflect.icon_spec().is_some(), "the layer's own mode shows a glyph");
+    // It heads a group of its own after Luminosity, so the modes between two separators still share a glyph.
+    for own_mode in [BlendMode::Reflect, BlendMode::Negation] {
+        let groups = glyphs_by_group(&tree.blend_modes(false, own_mode.key()));
+        for group in &groups {
+            let first = group.first().cloned().flatten().expect("every mode of the list shows a glyph");
+            assert!(group.iter().all(|g| g.as_ref() == Some(&first)), "{own_mode:?}: a group shares one glyph: {group:?}");
+        }
+        let [.., component, last] = groups.as_slice() else { panic!("{own_mode:?}: the list keeps its groups") };
+        assert_eq!(last.len(), 1, "{own_mode:?} sits in a group of its own");
+        assert_ne!(component, last, "{own_mode:?} does not share the Component group's glyph");
+    }
 }
 
 #[test]

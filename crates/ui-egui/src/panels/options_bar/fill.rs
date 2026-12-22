@@ -36,10 +36,10 @@ pub(crate) fn mode_entries(tool: Tool, behind_enabled: bool, threshold: bool) ->
             // Screen, Darken, Lighten, a rule, Color, Luminosity. Not the blend-group rules: the
             // reference starts its groups elsewhere in this short list. Replace has no letter: the
             // ⇧⌥ keys and the ⇧+ / ⇧− cycle keep the seven blend modes.
-            let blend = |b: BlendMode| Entry::new(PaintMode::Blend(b), label_of(PaintMode::Blend(b)));
+            let blend = |b: BlendMode| Entry::new(PaintMode::Blend(b), label_of(PaintMode::Blend(b))).icon(crate::panels::blend_glyph(b));
             return vec![
                 blend(BlendMode::Normal),
-                Entry::new(PaintMode::HealingReplace, label_of(PaintMode::HealingReplace)),
+                Entry::new(PaintMode::HealingReplace, label_of(PaintMode::HealingReplace)).icon(crate::panels::blend_glyph(BlendMode::Normal)),
                 Entry::separator(),
                 blend(BlendMode::Multiply),
                 blend(BlendMode::Screen),
