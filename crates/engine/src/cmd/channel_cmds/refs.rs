@@ -298,7 +298,8 @@ pub(super) fn source(s: &Session, p: &Value, cmd: &str, gray: bool) -> Result<Ve
 // Blending (Apply Image / Calculations)
 
 /// Apply Image / Calculations blending: the separable layer modes plus Add and Subtract with
-/// scale and offset.
+/// scale and offset. Calculations also accepts Darker Color and Lighter Color, which it maps to
+/// Normal (see `Blending::parse_calculations`); Apply Image refuses them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Blending {
     Mode(BlendMode),

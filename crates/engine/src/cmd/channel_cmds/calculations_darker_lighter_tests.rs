@@ -96,28 +96,22 @@ fn darker_and_lighter_color_match_normal_with_opacity_and_mask() {
 fn unknown_blending_still_errors_and_apply_image_unchanged() {
     let mut s = setup_reference_doc();
 
-    assert!(run_calc(&mut s, "notABlendMode", None, None).is_err());
+    let unsupported = |cmd: &str, name: &str| EngineError::BadParams { cmd: cmd.into(), msg: format!("unsupported blending `{name}`") };
+
+    assert_eq!(run_calc(&mut s, "notABlendMode", None, None).unwrap_err(), unsupported("image.calculations", "notablendmode"));
 
     // #14478 covers Apply Image separately; Apply Image must keep refusing darkerColor / lighterColor.
     s.execute("layer.select", json!({"layer": {"background": true}})).unwrap();
-    assert!(
-        s.execute(
-            "image.applyImage",
-            json!({
-                "source": {"layer": "merged", "channel": "red"},
-                "blending": "darkerColor"
-            })
-        )
-        .is_err()
-    );
-    assert!(
-        s.execute(
-            "image.applyImage",
-            json!({
-                "source": {"layer": "merged", "channel": "red"},
-                "blending": "lighterColor"
-            })
-        )
-        .is_err()
-    );
+    for (blending, name) in [("darkerColor", "darkercolor"), ("lighterColor", "lightercolor")] {
+        let err = s
+            .execute(
+                "image.applyImage",
+                json!({
+                    "source": {"layer": "merged", "channel": "red"},
+                    "blending": blending
+                }),
+            )
+            .unwrap_err();
+        assert_eq!(err, unsupported("image.applyImage", name));
+    }
 }
