@@ -290,10 +290,13 @@ fn a_live_cmyk_stroke_previews_the_documents_cmyk_profile() {
     assert!(apart > 0.05, "the preview stored the built-in coated inks {coated:?}: the document's profile was not used");
 }
 
+/// One foreground and mode, with the inks in percent stored for each of [`REFERENCE_ROWS`].
+type ModeRow = ([f32; 4], &'static str, [[f32; 4]; 4]);
+
 /// #16876: the inks, in percent, the reference application stores at 8 bits for one click of every
 /// mode on the red, green and pink stripes and block 0, with pure blue and with a dark olive that
 /// carries black ink of its own as the foreground. Its 16-bit inks are within 1 point of these.
-const REFERENCE_MODES: [([f32; 4], &str, [[f32; 4]; 4]); 8] = [
+const REFERENCE_MODES: [ModeRow; 8] = [
     (REFERENCE_FG, "hue", [[89.41, 71.37, 0.0, 0.78], [42.35, 33.73, 0.0, 0.0], [55.69, 44.31, 0.0, 0.0], [88.63, 72.55, 8.24, 4.31]]),
     (REFERENCE_FG, "saturation", [[3.53, 96.86, 93.33, 0.39], [74.12, 0.39, 93.73, 0.0], [0.0, 63.92, 42.35, 0.0], [5.88, 99.22, 90.98, 4.31]]),
     (REFERENCE_FG, "color", [[89.02, 70.98, 0.0, 0.78], [42.35, 33.73, 0.0, 0.0], [55.29, 44.31, 0.0, 0.0], [89.8, 71.76, 0.0, 3.92]]),
