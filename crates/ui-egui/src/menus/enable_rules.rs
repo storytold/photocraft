@@ -421,10 +421,16 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         }
         // One smart object locked in place (Lock position or Lock all, its own or a group's): Free Transform refuses it
         // before a box opens, so the items are greyed rather than opening an alert. Lock image pixels alone keeps them.
+        // On a pixel layer with a selection it is Lock image pixels or Lock all that refuses it (#28136).
         if app.ui.transform.is_none()
             && target == "pixels"
             && active.is_some_and(|layer| {
-                matches!(layer.content, LayerContent::Smart(_)) && photocraft_engine::transform_cmds::locked_for_transform(&st.doc, layer.id)
+                let greys = match layer.content {
+                    LayerContent::Smart(_) => true,
+                    LayerContent::Raster(_) => st.doc.selection.is_some(),
+                    _ => false,
+                };
+                greys && photocraft_engine::transform_cmds::locked_for_transform(&st.doc, layer.id)
             })
         {
             return true;
@@ -806,6 +812,10 @@ mod transform_hidden_layer_enabled_tests;
 #[cfg(test)]
 #[path = "transform_locked_smart_object_enabled_tests.rs"]
 mod transform_locked_smart_object_enabled_tests;
+
+#[cfg(test)]
+#[path = "transform_locked_selection_enabled_tests.rs"]
+mod transform_locked_selection_enabled_tests;
 
 #[cfg(test)]
 #[path = "combine_shapes_enabled_states_tests.rs"]

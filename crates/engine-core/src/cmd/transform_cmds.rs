@@ -465,16 +465,26 @@ fn transform_locks(l: &Layer, group: Locks, background: bool) -> Locks {
     own.union(group)
 }
 
+/// Do `locks` stop a transform or warp of `l`? Lock all always does. A pixel layer that a selection limits
+/// (`selected`) keeps its place and gets its pixels changed, so there Lock image pixels stops it and Lock
+/// position doesn't; everything else moves whole, so Lock position does (#28136, measured). A selection on a
+/// fill or adjustment layer wasn't measured and counts as moving whole.
+pub(crate) fn locks_refuse(locks: Locks, l: &Layer, selected: bool) -> bool {
+    let part = selected && matches!(l.content, LayerContent::Raster(_)) && !moves_whole(l);
+    locks.all || if part { locks.pixels } else { locks.position }
+}
+
 /// Would a transform of the layer `id` be refused because it, a group around it, or (for a group)
-/// a layer inside it is locked in place? The same rule [`transform_layer`] applies at commit, so
-/// Free Transform can refuse before its box opens, as Photoshop does.
+/// a layer inside it is locked ([`locks_refuse`])? The same rule [`transform_layer`] applies at commit,
+/// so Free Transform can refuse before its box opens, as Photoshop does.
 pub fn locked_for_transform(doc: &Document, id: LayerId) -> bool {
     let Some(l) = doc.layer(id) else { return false };
     // An explicit stack rather than recursion: documents can nest deeply.
     let mut stack = vec![(l, group_locks(doc, id), doc.is_background(id))];
     while let Some((l, group, background)) = stack.pop() {
         let locks = transform_locks(l, group, background);
-        if locks.position || locks.all {
+        // What is inside a group moves whole: only the layer itself is limited by the selection.
+        if locks_refuse(locks, l, l.id == id && doc.selection.is_some()) {
             return true;
         }
         if let LayerContent::Group(g) = &l.content {
@@ -807,7 +817,7 @@ fn apply_transform(
 ) -> Result<()> {
     crate::allocation::checkpoint("transforming pixels")?;
     let locks = transform_locks(l, group, false);
-    if locks.position || locks.all {
+    if locks_refuse(locks, l, doc_sel.is_some()) {
         return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
     }
     if h.is_identity() {
@@ -1502,6 +1512,10 @@ mod multi_tests;
 
 #[cfg(test)]
 mod reconciliation_tests;
+
+#[cfg(test)]
+#[path = "transform_cmds/transform_selection_lock_tests.rs"]
+mod transform_selection_lock_tests;
 
 #[cfg(test)]
 #[path = "transform_cmds/transform_interpolation_tests.rs"]

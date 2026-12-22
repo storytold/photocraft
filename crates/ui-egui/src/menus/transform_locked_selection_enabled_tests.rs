@@ -1,0 +1,58 @@
+//! #28136: a selection on a locked pixel layer. Lock image pixels or Lock all greys Free Transform and the
+//! transform items, and invoking Warp opens nothing; Lock position keeps them.
+
+use serde_json::{Value, json};
+
+use crate::{PhotocraftApp, Services};
+
+const IDS: [&str; 5] = ["edit.freeTransform", "edit.transform.warp", "edit.transform.scale", "edit.transform.distort", "edit.transform.flipHorizontal"];
+
+fn app_with(selection: bool, lock: Value) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+    app.sync_views();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 30, "height": 30})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    if !selection {
+        app.run("select.deselect", json!({})).unwrap();
+    }
+    app.run("layer.lockLayers", lock).unwrap();
+    app
+}
+
+fn enabled(app: &PhotocraftApp, id: &str) -> bool {
+    let rows = crate::menus::menu_rows(app);
+    crate::menus::items::row(&rows, id).unwrap_or_else(|| panic!("{id} is in the menu")).enabled
+}
+
+#[test]
+fn a_pixel_lock_with_a_selection_greys_the_transform_items() {
+    for lock in [json!({"pixels": true}), json!({"all": true})] {
+        let mut app = app_with(true, lock.clone());
+        let before = app.session.active().unwrap().doc.clone();
+        for id in IDS {
+            assert!(!enabled(&app, id), "{id} is greyed with {lock}");
+        }
+        let ctx = app.ctx().clone();
+        assert!(crate::menus::invoke(&mut app, &ctx, "edit.transform.warp", json!({})).is_err());
+        assert!(app.ui.transform.is_none(), "no box with {lock}");
+        assert!(app.session.active().unwrap().doc == before);
+    }
+}
+
+#[test]
+fn a_position_lock_with_a_selection_keeps_the_items_enabled() {
+    let app = app_with(true, json!({"position": true}));
+    for id in IDS {
+        assert!(enabled(&app, id), "{id} is enabled");
+    }
+}
+
+#[test]
+fn a_pixel_lock_without_a_selection_keeps_the_items_enabled() {
+    let app = app_with(false, json!({"pixels": true}));
+    for id in IDS {
+        assert!(enabled(&app, id), "{id} stays enabled");
+    }
+}
