@@ -5,7 +5,7 @@ use craft::layers::ui::filter::LayerFilter;
 use craft::layers::ui::thumbs::{LayerThumb, LayerThumbKind};
 use craft::layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerProperties, LayerSelection, LayerTree, SubRowGroup, SubRows};
 use craft::ui::contract::{Entry, PlainData};
-use craft::ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource, thumb_image};
+use craft::ui::primitives::textures::{LoadedPicture, Revision, ThumbRender, ThumbRequest, ThumbSource, thumb_image};
 use photocraft_doc::{Adjustment, Document, Layer, LayerContent, LayerId};
 
 use crate::PhotocraftApp;
@@ -138,6 +138,10 @@ impl LayerTree for CropRows {
     }
 }
 
+/// The store of [`CropThumbs`]' pictures. The rows take the keys of real layers, so in the layers' own store the two
+/// lists would replace each other's pictures each time the panel changes between them.
+pub(crate) const CROP_THUMBS: &str = "photocraft-crop-thumbs";
+
 /// The thumbnails of [`CropRows`]: Crop Preview shows the composite of the visible layers, the Background row a flat
 /// swatch of the current background colour (not the Background's pixels).
 pub(crate) struct CropThumbs<'a> {
@@ -176,15 +180,19 @@ impl ThumbSource<LayerThumb<LayerId>> for CropThumbs<'_> {
         let canvas = self.doc.bounds();
         match key.layer {
             id if id == self.keys[0] => {
-                // The composite at about the thumbnail's size: hidden layers draw nothing in it.
+                // The composite at about the thumbnail's size: hidden layers draw nothing in it. It reads every layer at
+                // full size, so it is a job: made in the pass, it stalled the drag that starts the crop (#5418).
                 let side = request.side.max(1);
                 let k = canvas.width().max(canvas.height()).div_ceil(side).max(1);
                 let (w, h) = (canvas.width().div_ceil(k).max(1), canvas.height().div_ceil(k).max(1));
-                let image = photocraft_compose::render_reduced_rect(self.doc, canvas, w, h).to_rgba8();
-                let width = image.width.max(1);
-                let px = image.pixels.as_chunks::<4>().0;
-                ThumbRender::Ready(thumb_image(craft::behavior::PixelSize::new(width, image.height.max(1)), request.side, |x, y| {
-                    px.get(y as usize * width as usize + x as usize).copied().unwrap_or([0; 4])
+                let (doc, side) = (self.doc.clone(), request.side);
+                ThumbRender::Later(Box::new(move |_| {
+                    let image = photocraft_compose::render_reduced_rect(&doc, canvas, w, h).to_rgba8();
+                    let width = image.width.max(1);
+                    let px = image.pixels.as_chunks::<4>().0;
+                    Ok(LoadedPicture::Image(thumb_image(craft::behavior::PixelSize::new(width, image.height.max(1)), side, |x, y| {
+                        px.get(y as usize * width as usize + x as usize).copied().unwrap_or([0; 4])
+                    })))
                 }))
             }
             id if id == self.keys[1] => {

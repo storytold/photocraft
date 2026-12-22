@@ -364,7 +364,7 @@ fn crop_rows(app: &PhotocraftApp, ui: &mut egui::Ui, st: &craft::ui::contract::T
     // lands on the row now in its place (#21144).
     let keys = rows.keys;
     let tree = Tracked::new(rows);
-    let thumbs = Thumbnails::<LayerThumb<photocraft_doc::LayerId>>::in_context(&ctx, "photocraft-layer-thumbs", ThumbnailOptions::new());
+    let thumbs = Thumbnails::<LayerThumb<photocraft_doc::LayerId>>::in_context(&ctx, crate::layer_row_ui::CROP_THUMBS, ThumbnailOptions::new());
     let source = crate::layer_row_ui::CropThumbs::new(&st.doc, keys, st.revision(), app.session.tools.background);
     let _ = LayersPanel::new(&tree)
         .settings(settings)
