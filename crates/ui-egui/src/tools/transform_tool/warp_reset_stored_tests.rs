@@ -43,6 +43,14 @@ fn bounds(app: &PhotocraftApp) -> Rect {
     st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds()
 }
 
+fn stored(app: &PhotocraftApp) -> Option<Warp> {
+    let st = app.session.active().unwrap();
+    match &st.doc.layer(st.active_layer.unwrap()).unwrap().content {
+        LayerContent::Smart(sm) => sm.warp.clone(),
+        _ => panic!("not a smart object"),
+    }
+}
+
 fn steps(app: &PhotocraftApp) -> Vec<String> {
     app.session.active().unwrap().history.entries()
 }
@@ -72,6 +80,31 @@ fn reset_removes_a_stored_warp() {
 
         app.run("edit.undo", json!({})).unwrap();
         assert_eq!(bounds(&app), shown, "Undo brings the warp back");
+    }
+}
+
+/// The placement stays: a rotated, unevenly scaled or distorted object loses only its warp.
+#[test]
+fn reset_under_a_placement_removes_only_the_warp() {
+    let ctx = egui::Context::default();
+    for placement in [
+        json!({"rotate": 30, "reference": [32, 32]}),
+        json!({"scaleX": 120, "scaleY": 80, "reference": [32, 32]}),
+        json!({"rect": SQUARE, "quad": [[14, 18], [50, 12], [46, 50], [18, 44]]}),
+    ] {
+        let placed = |app: &mut PhotocraftApp| app.run("edit.transform", placement.clone()).unwrap();
+        let mut plain = warped(arc());
+        plain.run("edit.undo", json!({})).unwrap();
+        placed(&mut plain);
+
+        let mut app = warped(arc());
+        placed(&mut app);
+        assert_ne!(bounds(&app), bounds(&plain), "{placement}: the warp shows");
+        begin_warp(&mut app, &ctx).unwrap();
+        reset_warp(&mut app);
+        commit(&mut app);
+        assert!(stored(&app).is_none(), "{placement}: no warp is stored");
+        assert_eq!(bounds(&app), bounds(&plain), "{placement}: where the unwarped object is");
     }
 }
 

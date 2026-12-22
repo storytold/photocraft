@@ -6,7 +6,7 @@ use craft::draw::ui::transform::{TransformEdit, TransformPreset, TransformReques
 use super::begin::{fold_made, moves_group, moving_layers, rect_to_quad_affine, take_back_made};
 use super::preview::Preparation;
 use super::{
-    Arc, DocId, FreeTransform, JobEvent, JobId, JobOutcome, LayerContent, LayerId, MadeLayer, OpenPreview, PhotocraftApp, SessionWarp, Several, json,
+    Arc, DocId, FreeTransform, JobEvent, JobId, JobOutcome, LayerContent, LayerId, MadeLayer, OpenPreview, PhotocraftApp, SessionWarp, Several, Warp, json,
     preset_for_command, swap_mode_texels,
 };
 
@@ -96,7 +96,9 @@ pub fn commit(app: &mut PhotocraftApp) {
     let rect = [result_rect.x0, result_rect.y0, result_rect.x1, result_rect.y1];
     let quad = state.quad.map(|p| [whole_if_noise(p.x), whole_if_noise(p.y)]);
     let interpolation = interpolation.id();
-    let warp = warp.map(|w| w.warp);
+    // A stored warp made flat goes as no warp: its flat grid is upright in the document, which under a rotated placement
+    // is not flat over the source and would be stored as a warp (#27783).
+    let warp = warp.map(|w| if w.replaces_stored && w.warp.is_identity() { Warp::none(w.warp.bounds) } else { w.warp });
     // A smart object's box is over its source: what the commit applies is the change in document
     // space since the box opened, the preview rect's corners through it.
     let (rect, quad) = match (t.placed, map) {
