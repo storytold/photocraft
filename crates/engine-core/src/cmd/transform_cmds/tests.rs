@@ -1403,23 +1403,19 @@ fn an_adjustment_mask_moves_with_the_layers_selected_or_linked_with_it() {
     }
 }
 
-/// A linked vector mask keeps a layer's linked mask from moving by itself, also with a selection.
+/// Measured on the reference application: a selection limits a transform to the targeted mask, also when the
+/// layer has a linked vector mask; without a selection both masks move with the layer.
 #[test]
-fn a_selected_mask_moves_with_its_linked_vector_mask() {
+fn a_selected_mask_moves_without_its_linked_vector_mask() {
     let mut s = masked(&[Rect::new(10, 10, 20, 20)], true);
     s.execute("layer.vectorMask.revealAll", json!({})).unwrap();
-    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 10, "height": 10})).unwrap();
     let alone = |s: &Session| {
         let st = s.active().unwrap();
         lone_target(&st.doc, st.active_layer, &json!({"target": "mask"})).unwrap().is_some()
     };
     assert!(!alone(&s));
-    s.edit("unlink", |doc, active| {
-        doc.layer_mut(active.unwrap()).unwrap().vector_mask.as_mut().unwrap().linked = false;
-        Ok(())
-    })
-    .unwrap();
-    assert!(alone(&s), "an unlinked vector mask leaves the mask on its own");
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 10, "height": 10})).unwrap();
+    assert!(alone(&s));
 }
 
 /// The layer mask and the linked vector mask of an adjustment layer stay in line.
