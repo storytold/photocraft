@@ -587,6 +587,8 @@ impl PhotocraftApp {
             }
             let mut doc = self.session.active().ok_or("no document")?.doc.clone();
             if params.get("layers").and_then(Value::as_bool) == Some(false) {
+                // Before the flatten needs its memory: running out would lose the open document in the browser.
+                ensure_memory_to_save(&doc, &path, &choices.apply(self.save_settings()))?;
                 photocraft_engine::file_cmds::flatten_copy(std::sync::Arc::make_mut(&mut doc)).map_err(|e| e.to_string())?;
             }
             // A step with Alpha Channels off (`file.saveACopy`'s `alphaChannels: false`) leaves the alpha channels
