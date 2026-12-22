@@ -471,12 +471,37 @@ mod tests {
 
     #[test]
     fn trimmed_clone_keeps_fine_boundary_stripes_when_perimeter_exceeds_palette_budget() {
-        // Perimeter is 2 * 88 + 2 * 44 = 264 > PALETTE_SIZE, and odd columns >= 6 carry 0.75 while
-        // every even-indexed boundary slot carries 0.25; a strided sample would miss 0.75 and
-        // misclassify clean 0.75 stripe pixels inside the trimmed margin as damaged.
+        // The boundary is long (2 * 88 + 2 * 44 = 264 pixels) but holds two colours: odd columns >= 6
+        // carry 0.75, the rest 0.25. Clean 0.75 stripe pixels inside the trimmed margin have that colour
+        // on the boundary, so they must not be treated as damaged however long the boundary is.
         let (w, h, ch) = (100, 52, 1);
         let mask: Vec<bool> = (0..w * h).map(|i| (6..94).contains(&(i % w)) && (4..48).contains(&(i / w))).collect();
         let dst: Vec<f32> = (0..w * h).map(|i| if i % w >= 6 && i % w % 2 == 1 { 0.75 } else { 0.25 }).collect();
+        let src: Vec<f32> = (0..w * h).map(|i| if i % w < 9 { 0.0 } else { dst[i] }).collect();
+        let trimmed = seamless_clone_trimmed(w, h, ch, &src, &dst, &mask);
+        let error = (0..w * h).filter(|&i| mask[i]).map(|i| (trimmed[i] - dst[i]).abs()).fold(0.0f32, f32::max);
+        assert!(error < 0.05, "clean 0.75 stripe texture was replaced: max error {error}");
+    }
+
+    #[test]
+    fn trimmed_clone_finds_a_clean_colour_among_many_distinct_boundary_colours() {
+        // The top and side boundary pixels (188 + 2 * 44 = 276) each have a colour of their own, all
+        // within the trim limit of 0.25; the 0.75 of the stripes appears only on the bottom row. The
+        // clean 0.75 stripe pixels in the trimmed margin must still be found on the boundary.
+        let (w, h, ch) = (200, 52, 1);
+        let mask: Vec<bool> = (0..w * h).map(|i| (6..194).contains(&(i % w)) && (4..48).contains(&(i / w))).collect();
+        let stripe = |i: usize| if i % w >= 6 && i % w % 2 == 1 { 0.75 } else { 0.25 };
+        let mut dst: Vec<f32> = (0..w * h).map(stripe).collect();
+        let mut n = 0;
+        for i in (0..w * h).filter(|&i| i / w < 48) {
+            let (x, y) = (i % w, i / w);
+            let on_boundary = (y == 3 && (6..194).contains(&x)) || ((x == 5 || x == 194) && (4..48).contains(&y));
+            if on_boundary {
+                dst[i] = 0.25 + 1e-4 * n as f32;
+                n += 1;
+            }
+        }
+        assert!(n > 256, "{n}");
         let src: Vec<f32> = (0..w * h).map(|i| if i % w < 9 { 0.0 } else { dst[i] }).collect();
         let trimmed = seamless_clone_trimmed(w, h, ch, &src, &dst, &mask);
         let error = (0..w * h).filter(|&i| mask[i]).map(|i| (trimmed[i] - dst[i]).abs()).fold(0.0f32, f32::max);
