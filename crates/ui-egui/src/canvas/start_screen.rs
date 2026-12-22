@@ -32,8 +32,9 @@ pub(super) fn start_screen(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let footer = footer_links();
     let actions = {
         let source = crate::home_recent_ui::source(app, &ctx);
-        StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &recent)
-            .thumbnails(&thumbs, &source)
+        let screen = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &recent);
+        let screen = if show_recent { screen.thumbnails(&thumbs, &source) } else { screen };
+        screen
             .links(&links[..])
             .home_layout(Label::from(crate::native_menu::APP_NAME), &footer[..])
             .max_recent(cap.max(1))
