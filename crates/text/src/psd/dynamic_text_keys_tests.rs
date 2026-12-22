@@ -253,6 +253,19 @@ fn a_line_gap_below_zero_opens_as_zero_and_a_missing_one_as_the_default() {
     assert_eq!(gap(&missing), Some(0.25));
 }
 
+/// A word-spacing edit keeps the line gap below zero that the file stores; a line-spacing edit replaces it.
+#[test]
+fn a_word_spacing_edit_keeps_a_stored_line_gap_below_zero() {
+    let mut layer = open(&tysh_with(&block(-0.25, 1.0)));
+    let mut next = layer.dynamic.expect("opens as Block");
+    next.word_spacing = 1.5;
+    layer.dynamic = Some(next);
+    assert_eq!(summary(&dynamic_items(&save(&layer))), keys_summary(&block(-0.25, 1.5)));
+    next.line_spacing = 0.5;
+    layer.dynamic = Some(next);
+    assert_eq!(summary(&dynamic_items(&save(&layer))), keys_summary(&block(0.5, 1.5)));
+}
+
 #[test]
 fn malformed_keys_open_as_plain_type_and_are_kept() {
     let with = |mut keys: Keys, at: usize, value: D| {

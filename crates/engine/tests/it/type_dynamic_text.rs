@@ -209,6 +209,35 @@ fn block_on_point_text_from_a_file_gets_a_box() {
     assert!(box_size(text(&s))[0] > 0.0);
 }
 
+/// A spacing request that cannot run is refused with the params, before a floating selection could drop for it.
+#[test]
+fn a_bad_spacing_request_is_refused_before_anything_runs() {
+    let mut s = session(true);
+    s.execute("type.dynamicText.block", json!({})).unwrap();
+    for params in [json!({}), json!({"wordSpacing": 301}), json!({"lineSpacing": "wide"})] {
+        assert!(s.precheck("type.dynamicText.set", &params).is_err(), "{params}");
+    }
+    s.precheck("type.dynamicText.set", &json!({"wordSpacing": 100})).unwrap();
+}
+
+/// Giving point text the box its layout needs does not reset the spacing the file stored.
+#[test]
+fn block_on_point_text_keeps_its_spacing() {
+    let mut s = session(false);
+    let id = s.active().unwrap().active_layer.unwrap();
+    let kept = DynamicText { word_spacing: 1.5, line_spacing: 0.5, ..DynamicText::new(DynamicLayout::Block) };
+    s.edit("import", |doc, _| {
+        if let LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content {
+            t.dynamic = Some(kept);
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("type.dynamicText.block", json!({})).unwrap();
+    assert_eq!(text(&s).dynamic, Some(kept));
+    assert!(box_size(text(&s))[0] > 0.0);
+}
+
 /// Arch is drawn as ordinary box type, so its soft wraps become line breaks as they do there.
 #[test]
 fn point_text_keeps_the_shown_lines_of_a_layout_that_is_not_drawn() {

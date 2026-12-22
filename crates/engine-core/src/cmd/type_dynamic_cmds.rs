@@ -120,7 +120,8 @@ fn block(s: &mut Session, p: &Value) -> Result<Value> {
             }
             TextShape::Box { .. } | TextShape::Area { .. } => {}
         }
-        t.dynamic = Some(DynamicText::new(DynamicLayout::Block));
+        // A Block layer a file holds without a box (point text) keeps the spacing it came with.
+        t.dynamic = Some(block_of(t).unwrap_or_else(|| DynamicText::new(DynamicLayout::Block)));
         Ok(state(t))
     })
 }
@@ -146,10 +147,8 @@ fn percent(p: &Value, key: &str, range: [f32; 2]) -> Result<Option<f32>> {
     }
 }
 
-/// Changes the spacing of a Block layer. The lines keep their words and span the box; the box
-/// becomes as tall (vertical type: as wide) as they need, and the result says `boxResized`. Type
-/// in a shape keeps the shape and is fitted into it again.
-fn set(s: &mut Session, p: &Value) -> Result<Value> {
+/// The spacings `type.dynamicText.set` is given (as fractions) and the History label for them.
+fn spacing_params(p: &Value) -> Result<(Option<f32>, Option<f32>, &'static str)> {
     let word = percent(p, "wordSpacing", [DynamicText::WORD_SPACING_MIN, DynamicText::WORD_SPACING_MAX])?;
     let line = percent(p, "lineSpacing", [DynamicText::LINE_SPACING_MIN, DynamicText::LINE_SPACING_MAX])?;
     let label = match (word, line) {
@@ -158,6 +157,19 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         (Some(_), Some(_)) => "Set Dynamic Text Spacing",
         (None, None) => return Err(EngineError::BadParams { cmd: "type.dynamicText.set".into(), msg: "give wordSpacing or lineSpacing".into() }),
     };
+    Ok((word, line, label))
+}
+
+/// The `check_params` hook: a spacing request that cannot run is refused before a floating selection drops.
+pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == "type.dynamicText.set" { spacing_params(p).map(|_| ()) } else { Ok(()) }
+}
+
+/// Changes the spacing of a Block layer. The lines keep their words and span the box; the box
+/// becomes as tall (vertical type: as wide) as they need, and the result says `boxResized`. Type
+/// in a shape keeps the shape and is fitted into it again.
+fn set(s: &mut Session, p: &Value) -> Result<Value> {
+    let (word, line, label) = spacing_params(p)?;
     let t = text_param(s, p)?;
     let Some(now) = block_of(t) else { return Err(EngineError::Other("the type layer is not Dynamic Text in the Block layout".into())) };
     let next = DynamicText { word_spacing: word.unwrap_or(now.word_spacing), line_spacing: line.unwrap_or(now.line_spacing), ..now };

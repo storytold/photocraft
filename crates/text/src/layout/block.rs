@@ -443,7 +443,8 @@ impl Block<'_> {
 
     /// The rows to fill `frame` with: of the breaks for [`WIDTH_STEPS`] line widths, the ones that
     /// make the tallest block the frame holds; when even the widest lines are too tall, those,
-    /// which [`Self::shrink`] then makes smaller. The breaks tried depend on the text alone, so a
+    /// which [`Self::shrink`] then makes smaller. Breaks into more than [`MAX_LINES`] rows are not
+    /// tried, as the text itself may not have more lines. The breaks tried depend on the text alone, so a
     /// box sized to its block gets the same ones again.
     fn choose_rows(&self, frame: Frame) -> Vec<Row> {
         let widest_word = self.segments.iter().flat_map(|s| &s.words).map(|w| w.width).fold(1e-3f32, f32::max);
@@ -461,7 +462,8 @@ impl Block<'_> {
         let mut tried = best.clone();
         for step in 0..WIDTH_STEPS {
             let rows = self.breaks(widest_word * (widest / widest_word).powf(f32::from(step) / f32::from(WIDTH_STEPS)));
-            if rows == tried {
+            // The rows are laid out one by one: breaks that make more than the line limit are not tried.
+            if rows == tried || rows.len() > MAX_LINES {
                 continue;
             }
             let h = height(&rows);

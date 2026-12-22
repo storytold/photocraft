@@ -142,6 +142,15 @@ fn prose_breaks_into_more_lines_in_a_taller_box() {
     assert!(flat < square && square < tall, "{flat} {square} {tall}");
 }
 
+/// The line limit counts the lines the Block layout makes, not only the breaks in the text.
+#[test]
+fn a_narrow_tall_box_makes_no_more_lines_than_the_limit() {
+    let text = "ab ".repeat(3000);
+    let l = TextEngine::new().layout(&block(&text, 40.0, 1.0e6), 72.0);
+    assert!(l.lines.len() <= 1024, "{}", l.lines.len());
+    assert_eq!(l.lines.iter().map(|i| i.range.len()).sum::<usize>(), text.len(), "every word is on a line");
+}
+
 /// A paragraph of more words than a line takes used to leave its last word alone on a line, as
 /// large as the box is wide.
 #[test]
