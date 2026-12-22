@@ -1,0 +1,99 @@
+//! #27341: `filter.pixelate.colorHalftone` called without some of its values takes them from the session's last Color
+//! Halftone run, as the reference application's scripted run does: before any run they are radius 8 and angles 108,
+//! 162, 90 and 45. Another filter in between doesn't change them, a call with all five behaves as before, and the
+//! reply lists the five values used.
+
+use serde_json::{Value, json};
+
+use crate::Session;
+
+const COMMAND: &str = "filter.pixelate.colorHalftone";
+
+/// A 48 x 32 RGB document whose pixel layer has a horizontal grey ramp, so the dots show the radius and angles.
+fn doc() -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 48, "height": 32, "mode": "rgb", "depth": 8})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("Ramp", |doc, active| {
+        let rect = doc.bounds();
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let format = surface.format();
+        let pixels: Vec<f32> = (0..rect.height())
+            .flat_map(|_| (0..rect.width()).map(|x| x as f32 / 47.0))
+            .flat_map(|v| photocraft_raster::from_rgba(&format, [v, v * 0.5, 1.0 - v, 1.0]))
+            .collect();
+        surface.write_region(rect, &pixels);
+        Ok(())
+    })
+    .unwrap();
+    s
+}
+
+/// The values a call used, as its reply lists them.
+fn used(reply: &Value) -> Value {
+    let filter = &reply["filter"];
+    let angles = &filter["angles"];
+    json!([filter["maxRadius"], angles[0], angles[1], angles[2], angles[3]])
+}
+
+/// The active layer's pixels.
+fn pixels(s: &Session) -> Vec<f32> {
+    let st = s.active().unwrap();
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    let surface = layer.surface().unwrap();
+    surface.read_region(st.doc.bounds())
+}
+
+/// `params` run on a fresh [`doc`] after `before`, the reply and the pixels.
+fn after(before: &[Value], params: Value) -> (Value, Vec<f32>) {
+    let mut s = doc();
+    for p in before {
+        s.execute(COMMAND, p.clone()).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+    let reply = s.execute(COMMAND, params).unwrap();
+    (reply, pixels(&s))
+}
+
+#[test]
+fn before_any_run_the_defaults_are_used() {
+    let (reply, _) = after(&[], json!({}));
+    assert_eq!(used(&reply), json!([8.0, 108.0, 162.0, 90.0, 45.0]), "{reply}");
+}
+
+#[test]
+fn an_empty_call_repeats_the_last_radius() {
+    let (reply, empty) = after(&[json!({"maxRadius": 12})], json!({}));
+    assert_eq!(used(&reply)[0], json!(12.0), "{reply}");
+    let (_, given) = after(&[], json!({"maxRadius": 12}));
+    assert_eq!(empty, given, "the same pixels as {{\"maxRadius\": 12}}");
+}
+
+#[test]
+fn a_call_with_only_a_radius_keeps_the_last_angles() {
+    let angles = json!({"maxRadius": 6, "channel1": 10, "channel2": 20, "channel3": 30, "channel4": 40});
+    let (reply, _) = after(&[angles], json!({"maxRadius": 9}));
+    assert_eq!(used(&reply), json!([9.0, 10.0, 20.0, 30.0, 40.0]), "{reply}");
+}
+
+#[test]
+fn the_last_values_carry_over_more_than_one_empty_call() {
+    let (reply, _) = after(&[json!({"maxRadius": 12}), json!({})], json!({}));
+    assert_eq!(used(&reply)[0], json!(12.0), "{reply}");
+}
+
+#[test]
+fn another_filter_in_between_keeps_the_last_values() {
+    let mut s = doc();
+    s.execute(COMMAND, json!({"maxRadius": 12, "channel1": 15})).unwrap();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
+    let reply = s.execute(COMMAND, json!({})).unwrap();
+    assert_eq!(used(&reply), json!([12.0, 15.0, 162.0, 90.0, 45.0]), "{reply}");
+}
+
+#[test]
+fn a_call_with_all_five_values_uses_them() {
+    let all = json!({"maxRadius": 5, "channel1": 1, "channel2": 2, "channel3": 3, "channel4": 4});
+    let (reply, _) = after(&[json!({"maxRadius": 12, "channel1": 50})], all);
+    assert_eq!(used(&reply), json!([5.0, 1.0, 2.0, 3.0, 4.0]), "{reply}");
+}

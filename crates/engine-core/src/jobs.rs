@@ -2058,6 +2058,11 @@ impl Session {
             }
         }
         let mut params = params;
+        // Color Halftone fills the values a call leaves out from its last run, for the run and its journal entry, so
+        // the next call reads them there too (#27341).
+        if id == crate::filters::COLOR_HALFTONE {
+            crate::filters::supply_last_halftone_values(&self.journal, &mut params);
+        }
         if id == "image.adjustments.gradientMap" || id == "layer.newAdjustmentLayer.gradientMap" {
             // Capture once for both execution and its journal entry, including jobs that finish later.
             use crate::adjust_params::{gradient_map_default_source, gradient_map_swatches, supply_gradient_map_source};

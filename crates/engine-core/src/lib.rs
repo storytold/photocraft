@@ -444,4 +444,6 @@ mod menu_sets_tests;
 #[cfg(test)]
 mod black_white_layer_unclamped_weights_tests;
 #[cfg(test)]
+mod color_halftone_last_values_tests;
+#[cfg(test)]
 mod guide_color_at_creation_tests;
