@@ -78,6 +78,9 @@ fn preset(id: &str) -> Option<(&'static str, FilterParams)> {
     })
 }
 
+/// What De-Interlace says on a pixel layer with nothing on it, with or without a selection (#28016).
+pub const FILTER_EMPTY_AREA: &str = "Could not complete the command because the selected area is empty.";
+
 /// Why Lens Blur refuses an alpha channel as its depth on a Smart Object: a smart filter re-renders from its params
 /// alone, without the document's channels, so the depth would be lost (#7400). Applying it and editing a recorded
 /// filter's params both refuse it.
@@ -457,13 +460,22 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     {
         return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
     }
+    let colors = crate::color_channels::target(s, p)?;
+    if id == "filter.video.deInterlace"
+        && colors.is_none()
+        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && s.active()
+            .and_then(|d| d.doc.layer(layer))
+            .is_some_and(|l| matches!(&l.content, LayerContent::Raster(surf) if surf.default_is_clear() && surf.covered_bounds().is_empty()))
+    {
+        return Err(EngineError::Other(FILTER_EMPTY_AREA.into()));
+    }
     let label = preset(id).map_or(fp.label(), |(name, _)| name).to_string();
     let msg = label.clone();
     let mut params = p.clone();
     if let Value::Object(m) = &mut params {
         m.remove("__kind");
     }
-    let colors = crate::color_channels::target(s, p)?;
     let id = id.to_string();
     let p = p.clone();
     let layer_id = layer.0;
