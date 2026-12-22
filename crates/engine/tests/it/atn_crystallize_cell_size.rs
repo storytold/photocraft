@@ -1,4 +1,4 @@
-//! #7669: strict ATN export must not replace a native fractional Crystallize cell size.
+//! #7669: strict ATN export must not change what a Crystallize step plays as.
 use craft_psd::{atn, descriptor::Value as D};
 use photocraft_engine::actions_cmds::ActionsExt;
 use photocraft_engine::actions_cmds::{Action, ActionList, ActionStep, ActionsFile};
@@ -28,43 +28,29 @@ fn pixels(s: &Session) -> Vec<[f32; 4]> {
     photocraft_compose::flatten(&s.active().unwrap().doc).into_px()
 }
 
-/// Fractions remain valid native edits; strict integer ATN conversion must refuse them.
+/// A fraction runs as the nearest whole size (#27718), so a saved step holds that size and plays the same.
 #[test]
-fn fractional_cell_sizes_remain_native_and_are_refused_by_strict_export() {
-    let mut silently_exported = Vec::new();
+fn fractional_cell_sizes_run_and_export_as_the_nearest_whole_size() {
+    // A nonzero seed keeps the cells of every run comparable (#27685).
+    let run = |depth: u32, cell_size: &Value| {
+        let mut s = fixture(depth);
+        s.execute(CRYSTALLIZE, json!({"cellSize": cell_size, "seed": 7})).unwrap();
+        pixels(&s)
+    };
     for depth in [8, 16, 32] {
-        for cell_size in [3.1, 5.4, 5.5, 5.6, 10.25, 299.9] {
-            let params = json!({"cellSize": cell_size});
-            let action = Action::new("Fractional Crystallize", vec![ActionStep::new(CRYSTALLIZE, params.clone())]);
-            let mut direct = fixture(depth);
-            direct.execute(CRYSTALLIZE, params).unwrap();
-            let expected = pixels(&direct);
-            let mut native = fixture(depth);
-            native.actions_mut().list.push(action.clone()).unwrap();
-            native.execute("actions.play", json!({"action": "Fractional Crystallize"})).unwrap();
-            assert_eq!(pixels(&native), expected);
-
-            if cell_size == 5.4 {
-                let mut rounded = fixture(depth);
-                rounded.execute(CRYSTALLIZE, json!({"cellSize": 5})).unwrap();
-                assert_ne!(pixels(&rounded), expected, "fixture must expose 5.4 vs 5: {depth}");
-            }
-            if let Ok((bytes, skipped)) = atn_cmds::export("Crystallize", &[&action], &[], false) {
-                let imported = atn_cmds::import(&bytes).unwrap();
-                assert!(skipped.is_empty() && imported.unsupported.is_empty() && imported.warnings.is_empty());
-                let exported = imported.actions[0].steps[0].params["cellSize"].clone();
-                let mut replay = fixture(depth);
-                replay.actions_mut().list = ActionList::from_file(ActionsFile::new(imported.actions, Vec::new()));
-                replay.execute("actions.play", json!({"action": "Fractional Crystallize"})).unwrap();
-                let changed = pixels(&replay) != expected;
-                if cell_size == 5.4 {
-                    assert!(changed, "baseline must expose the reported pixel loss: {depth}");
-                }
-                silently_exported.push(format!("depth {depth}: {cell_size} -> {exported}, pixels changed: {changed}"));
-            }
+        assert_ne!(run(depth, &json!(5)), run(depth, &json!(6)), "fixture must expose 5 vs 6: {depth}");
+        for (cell_size, written) in [(3.1, 3.0), (5.4, 5.0), (5.5, 6.0), (5.6, 6.0), (10.25, 10.0), (299.9, 300.0), (301.0, 301.0)] {
+            let action = Action::new("Fractional Crystallize", vec![ActionStep::new(CRYSTALLIZE, json!({"cellSize": cell_size}))]);
+            let (bytes, skipped) = atn_cmds::export("Crystallize", &[&action], &[], false).unwrap();
+            let imported = atn_cmds::import(&bytes).unwrap();
+            assert!(skipped.is_empty() && imported.unsupported.is_empty() && imported.warnings.is_empty());
+            let step = &imported.actions[0].steps[0];
+            assert_eq!((step.command.as_str(), step.params["cellSize"].as_f64()), (CRYSTALLIZE, Some(written)), "{cell_size}");
+            let played = run(depth, &step.params["cellSize"]);
+            assert_eq!(played, run(depth, &json!(cell_size)), "depth {depth}: {cell_size}");
+            assert_eq!(played, run(depth, &json!(written.min(300.0))), "depth {depth}: {cell_size} plays within the range");
         }
     }
-    assert!(silently_exported.is_empty(), "strict export silently accepted fractional cell sizes:\n{}", silently_exported.join("\n"));
 }
 
 /// Integer sizes, bounds and omitted defaults retain their binary descriptor and playback.
@@ -104,10 +90,11 @@ fn integer_cell_sizes_and_defaults_preserve_playback() {
 
 /// Skipping is explicit and reports exactly which edits were lost, preserving supported order.
 #[test]
-fn skipping_fractional_cell_sizes_reports_action_and_step() {
+fn skipping_cell_sizes_that_do_not_fit_reports_action_and_step() {
     let action = Action::new(
         "Mixed Crystallize",
-        [5.0, 5.4, 10.0, 10.25].into_iter().map(|cell_size| ActionStep::new(CRYSTALLIZE, json!({"cellSize": cell_size}))).collect(),
+        // Neither size fits the event's 32-bit integer.
+        [5.0, 2_147_483_648.0, 10.0, -2_147_483_649.0].into_iter().map(|cell_size| ActionStep::new(CRYSTALLIZE, json!({"cellSize": cell_size}))).collect(),
     );
     let error = atn_cmds::export("Crystallize", &[&action], &[], false).unwrap_err();
     assert!(error.contains("step 2 of `Mixed Crystallize`"), "{error}");

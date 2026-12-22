@@ -1611,7 +1611,9 @@ fn smart_object_curves_preview_keeps_its_size_on_a_reduced_proxy() {
 fn proxy_previews_never_clamp_pixel_sized_params() {
     let pointillize = |c: f64| preview_factor("filter.pixelate.pointillize", &json!({"cellSize": c}), 4);
     assert_eq!((pointillize(5.0), pointillize(7.0), pointillize(12.0), pointillize(300.0)), (1, 2, 4, 4));
-    assert_eq!(preview_factor("filter.pixelate.crystallize", &json!({"cellSize": 10.0}), 4), 3);
+    // 10 px at k = 3 would be 3.33 proxy px, which the filter rounds to 3 = 9 px cells (#27718).
+    let crystallize = |c: f64| preview_factor("filter.pixelate.crystallize", &json!({"cellSize": c}), 4);
+    assert_eq!((crystallize(10.0), crystallize(40.0), crystallize(7.0)), (2, 4, 1));
     assert_eq!(preview_factor("filter.pixelate.colorHalftone", &json!({"maxRadius": 8.0}), 4), 2);
     assert_eq!(preview_factor("filter.blur.gaussianBlur", &json!({"radius": 8.0}), 4), 4, "unclamped filters keep the proxy");
     // Hostile params never panic and leave the factor alone; a full-size document stays at 1.

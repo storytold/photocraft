@@ -237,10 +237,10 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
         let whole: fn(f64) -> f64 = if params.get("preserve").and_then(Value::as_str) == Some("roundness") { f64::floor } else { f64::round };
         return rounded_radius_factor(r, k, whole);
     }
-    // Mosaic rounds its cells to whole pixels: 10 px cells at k = 4 became 3 proxy px = 12 px.
-    // Divide the cell size evenly instead.
+    // Mosaic and Crystallize (#27718) round their cells to whole pixels: 10 px cells at k = 4 became
+    // 3 proxy px = 12 px. Divide the cell size evenly instead.
     match params.get("cellSize").and_then(Value::as_f64) {
-        Some(v) if command == "filter.pixelate.mosaic" && v.is_finite() && v >= 1.0 => {
+        Some(v) if matches!(command, "filter.pixelate.mosaic" | "filter.pixelate.crystallize") && v.is_finite() && v >= 1.0 => {
             let cell = v.round().min(f64::from(u32::MAX)) as u32;
             (1..=k).rev().find(|d| cell.is_multiple_of(*d)).unwrap_or(1)
         }
