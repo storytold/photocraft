@@ -693,6 +693,253 @@ fn adjustments_on_a_smart_object_record_a_smart_filter() {
     assert_eq!(flatten(&s), original);
 }
 
+/// `setParams` merges, so a key the new params leave out stays; with `replace` the new params
+/// are the filter's complete settings. A Channel Mixer turned off Monochrome keeps its gray row
+/// when merged (still mixing red from it) and is back to the identity mix when replaced.
+#[test]
+fn smart_filter_params_merge_or_replace() {
+    let mut s = smart_session();
+    let original = flatten(&s);
+    s.execute("image.adjustments.channelMixer", json!({"monochrome": true, "gray": [50, 30, 20, 0]})).unwrap();
+    s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"monochrome": false}})).unwrap();
+    assert!(smart_filters_of(&s)[0].params.get("gray").is_some(), "merged: the gray row stays");
+    let merged = flatten(&s);
+    assert!(max_diff(&merged, &original) > 0.05, "and still mixes the red channel");
+    let steps = s.active().unwrap().history.past_len();
+    s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"monochrome": false}, "replace": true})).unwrap();
+    assert_eq!(smart_filters_of(&s)[0].params, json!({"monochrome": false}));
+    assert!(max_diff(&flatten(&s), &original) < 1e-6, "the identity mix");
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "one history step");
+    s.undo();
+    assert!(smart_filters_of(&s)[0].params.get("gray").is_some(), "undo brings the old params back");
+    assert!(max_diff(&flatten(&s), &merged) < 1e-6, "and renders the old result");
+}
+
+/// `replace` takes the filter's complete settings: they must be an object, and must read as this
+/// filter's (a wrong type or out-of-range value is refused, a missing key takes its default); a
+/// refused edit leaves the filter and the history as they were.
+#[test]
+fn smart_filter_replace_validates_the_new_params() {
+    let mut s = smart_session();
+    s.execute("image.adjustments.channelMixer", json!({"monochrome": true, "gray": [50, 30, 20, 0]})).unwrap();
+    let before = smart_filters_of(&s)[0].params.clone();
+    let steps = s.active().unwrap().history.past_len();
+    for bad in [json!(5), json!([1, 2]), json!({"monochrome": "yes"}), json!({"red": "x"})] {
+        let r = s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": bad, "replace": true}));
+        assert!(r.is_err(), "{bad} is refused");
+    }
+    assert_eq!(smart_filters_of(&s)[0].params, before, "a refused edit changes nothing");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "and adds no history step");
+    // Without `replace` a non-object still takes the slot (as before); an empty object takes the defaults.
+    s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {}, "replace": true})).unwrap();
+    assert_eq!(smart_filters_of(&s)[0].params, json!({}));
+}
+
+/// The review on #6187: `replace` holds a non-adjustment filter to the range and type checks of a
+/// fresh run (`params_for` would default a text `radius` and clamp 5000), before anything commits.
+#[test]
+fn smart_filter_replace_refuses_out_of_range_filter_params() {
+    let mut s = smart_session();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 4})).unwrap();
+    let before = smart_filters_of(&s)[0].params.clone();
+    let steps = s.active().unwrap().history.past_len();
+    for bad in [json!({"radius": "large"}), json!({"radius": 5000}), json!({"radius": 0})] {
+        let r = s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": bad, "replace": true}));
+        assert!(r.is_err(), "{bad} is refused");
+    }
+    assert_eq!(smart_filters_of(&s)[0].params, before, "a refused edit changes nothing");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "and adds no history step");
+    s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"radius": 9}, "replace": true})).unwrap();
+    assert_eq!(smart_filters_of(&s)[0].params["radius"], json!(9));
+}
+
+/// The review on #6187: the Color Lookup editor replaces its settings with a named `lut` and an
+/// emptied (or removed) `data` and `fileName`; those read as not given, so the replacement is
+/// valid. A `fileName` that isn't text (the old generated dialog sent `0`) is still refused.
+#[test]
+fn smart_filter_replace_takes_a_color_lookup_without_data() {
+    let mut s = smart_session();
+    s.execute("image.adjustments.colorLookup", json!({"lut": "cool"})).unwrap();
+    let dialog = json!({"lut": "warm", "data": "", "fileName": "", "file": "", "lutFormat": "auto", "dataEncoding": "text", "interpolation": "trilinear", "dither": false});
+    for params in [dialog, json!({"lut": "warm"})] {
+        s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": params.clone(), "replace": true})).unwrap();
+        assert_eq!(smart_filters_of(&s)[0].params["lut"], json!("warm"), "{params}");
+    }
+    for bad in [json!({"lut": "warm", "fileName": 0}), json!({"lut": "nope"})] {
+        let r = s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": bad.clone(), "replace": true}));
+        assert!(r.is_err(), "{bad} is refused");
+    }
+}
+
+/// Non-`adjust_params` adjustment smart filters (`shadowsHighlights`, `replaceColor`, `desaturate`,
+/// `equalize`) must accept valid `replace: true` updates (the UI sends `replace: true` for all
+/// `image.adjustments.*` smart filters) and still refuse invalid or unsupported settings.
+#[test]
+fn smart_filter_replace_validates_non_adjust_params_adjustments() {
+    // Shadows/Highlights
+    {
+        let mut s = smart_session();
+        s.execute("image.adjustments.shadowsHighlights", json!({"shadowAmount": 40})).unwrap();
+        let before = smart_filters_of(&s)[0].params.clone();
+        let steps = s.active().unwrap().history.past_len();
+        for bad in [json!({"shadowAmount": 500}), json!({"shadowAmount": "high"}), json!({"shadowAmuont": 10})] {
+            assert!(s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": bad.clone(), "replace": true})).is_err(), "{bad} is refused");
+        }
+        assert_eq!(smart_filters_of(&s)[0].params, before);
+        assert_eq!(s.active().unwrap().history.past_len(), steps);
+        s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"shadowAmount": 60, "highlightAmount": 15}, "replace": true})).unwrap();
+        assert_eq!(smart_filters_of(&s)[0].params, json!({"shadowAmount": 60, "highlightAmount": 15}));
+        s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {}, "replace": true})).unwrap();
+        assert_eq!(smart_filters_of(&s)[0].params, json!({}));
+    }
+    // Replace Color
+    {
+        let mut s = smart_session();
+        s.execute("image.adjustments.replaceColor", json!({"color": "#cc2222", "fuzziness": 40, "hue": 20})).unwrap();
+        let before = smart_filters_of(&s)[0].params.clone();
+        let steps = s.active().unwrap().history.past_len();
+        for bad in [
+            json!({"color": 123}),
+            json!({"color": "not-a-color"}),
+            json!({"fuzziness": 500}),
+            json!({"localized": true}),
+            json!({"labMinimum": [0, 0, 0]}),
+            json!({"points": [[1, 1], [2, 2]]}),
+            json!({"subtractPoints": [[1, 1]]}),
+        ] {
+            assert!(s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": bad.clone(), "replace": true})).is_err(), "{bad} is refused");
+        }
+        assert_eq!(smart_filters_of(&s)[0].params, before);
+        assert_eq!(s.active().unwrap().history.past_len(), steps);
+        s.execute(
+            "layer.smartFilter.setParams",
+            json!({"index": 0, "params": {"color": "#3366cc", "fuzziness": 60, "hue": -30, "localized": false}, "replace": true}),
+        )
+        .unwrap();
+        assert_eq!(smart_filters_of(&s)[0].params["hue"], json!(-30));
+        s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {}, "replace": true})).unwrap();
+        assert_eq!(smart_filters_of(&s)[0].params, json!({}));
+    }
+    // Equalize and Desaturate
+    {
+        let mut s = smart_session();
+        s.execute("image.adjustments.equalize", json!({})).unwrap();
+        assert!(s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"selectedAreaOnly": "yes"}, "replace": true})).is_err());
+        assert!(s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"unknownKey": 1}, "replace": true})).is_err());
+        s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {}, "replace": true})).unwrap();
+    }
+    {
+        let mut s = smart_session();
+        s.execute("image.adjustments.desaturate", json!({})).unwrap();
+        assert!(s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"unknownKey": 1}, "replace": true})).is_err());
+        s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {}, "replace": true})).unwrap();
+    }
+}
+
+/// Editable smart filters across `shapeBlur`, `lensCorrection`, `displace`, `gallery`, and
+/// `filters_ext` accept valid `replace: true` updates and refuse out-of-range or malformed ones.
+#[test]
+fn smart_filter_replace_validates_shape_blur_lens_displace_gallery_and_ext_filters() {
+    // Shape Blur (built-in shape and portable custom `shapePath`)
+    {
+        let mut s = smart_session();
+        s.execute("filter.blur.shapeBlur", json!({"radius": 8, "shape": "star"})).unwrap();
+        let before = smart_filters_of(&s)[0].params.clone();
+        let steps = s.active().unwrap().history.past_len();
+        for bad in [json!({"radius": 2}), json!({"radius": 5000}), json!({"shape": "bogus"}), json!({"radius": 10, "shapePath": {"subpaths": []}})] {
+            assert!(s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": bad.clone(), "replace": true})).is_err(), "{bad} is refused");
+        }
+        assert_eq!(smart_filters_of(&s)[0].params, before);
+        assert_eq!(s.active().unwrap().history.past_len(), steps);
+        s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"radius": 12, "shape": "heart"}, "replace": true})).unwrap();
+        assert_eq!(smart_filters_of(&s)[0].params, json!({"radius": 12, "shape": "heart"}));
+        let path = json!({"subpaths": [{"closed": true, "knots": [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]}]});
+        s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"radius": 10, "shapePath": path}, "replace": true})).unwrap();
+        assert!(smart_filters_of(&s)[0].params.get("shapePath").is_some());
+    }
+    // Lens Correction
+    {
+        let mut s = smart_session();
+        s.execute("filter.lensCorrection", json!({"distortion": 10})).unwrap();
+        let before = smart_filters_of(&s)[0].params.clone();
+        for bad in [json!({"distortion": 500}), json!({"scale": 10}), json!({"edge": "bogus"})] {
+            assert!(s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": bad.clone(), "replace": true})).is_err(), "{bad} is refused");
+        }
+        assert_eq!(smart_filters_of(&s)[0].params, before);
+        s.execute(
+            "layer.smartFilter.setParams",
+            json!({"index": 0, "params": {"distortion": -15, "edge": "edgeExtension", "profile": "generic", "focalLength": 35}, "replace": true}),
+        )
+        .unwrap();
+        assert_eq!(smart_filters_of(&s)[0].params["distortion"], json!(-15));
+        assert_eq!(smart_filters_of(&s)[0].params["profile"], json!("generic"));
+    }
+    // Displace (regular smart filter; dialog "None" `mapDocument: -1` and empty `mapPath`)
+    {
+        let mut s = smart_session();
+        s.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+        let map_doc = s.documents().len() - 1;
+        assert!(s.set_active(0));
+        s.execute("filter.distort.displace", json!({"horizontal": 10, "vertical": 10, "mapDocument": map_doc})).unwrap();
+        let before = smart_filters_of(&s)[0].params.clone();
+        for bad in [json!({"horizontal": 5000}), json!({"fit": "bogus"}), json!({"undefinedAreas": "bogus"})] {
+            assert!(s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": bad.clone(), "replace": true})).is_err(), "{bad} is refused");
+        }
+        assert_eq!(smart_filters_of(&s)[0].params, before);
+        s.execute(
+            "layer.smartFilter.setParams",
+            json!({"index": 0, "params": {"horizontal": 20, "vertical": -5, "fit": "tile", "undefinedAreas": "wrap", "mapDocument": -1, "mapPath": ""}, "replace": true}),
+        )
+        .unwrap();
+        assert_eq!(smart_filters_of(&s)[0].params["horizontal"], json!(20));
+    }
+    // Filter Gallery (single gallery filter and multi-effect Filter Gallery stack)
+    {
+        let mut s = smart_session();
+        s.execute("filter.gallery.grain", json!({"intensity": 30, "contrast": 40, "grainType": "regular"})).unwrap();
+        assert!(s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"grainType": "bogus"}, "replace": true})).is_err());
+        s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"intensity": 50, "grainType": "soft"}, "replace": true})).unwrap();
+        assert_eq!(smart_filters_of(&s)[0].params["grainType"], json!("soft"));
+    }
+    {
+        let mut s = smart_session();
+        s.execute("filter.filterGallery", json!({"effects": [{"filter": "grain", "params": {"intensity": 20, "grainType": "regular"}}]})).unwrap();
+        assert!(
+            s.execute(
+                "layer.smartFilter.setParams",
+                json!({"index": 0, "params": {"effects": [{"filter": "grain", "params": {"grainType": "bogus"}}]}, "replace": true}),
+            )
+            .is_err()
+        );
+        s.execute(
+            "layer.smartFilter.setParams",
+            json!({"index": 0, "params": {"effects": [{"filter": "grain", "params": {"intensity": 45, "grainType": "clumped"}}]}, "replace": true}),
+        )
+        .unwrap();
+        assert_eq!(smart_filters_of(&s)[0].params["effects"][0]["params"]["grainType"], json!("clumped"));
+    }
+    // `filters_ext`: Blur Gallery (preserves `pinSpace`) and Lens Blur
+    {
+        let mut s = smart_session();
+        s.execute("filter.blurGallery.tiltShift", json!({"blur": 8, "pinSpace": "object"})).unwrap();
+        for bad in [json!({"blur": 5000}), json!({"pinSpace": "bogus"})] {
+            assert!(s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": bad.clone(), "replace": true})).is_err(), "{bad} is refused");
+        }
+        s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"blur": 12}, "replace": true})).unwrap();
+        assert_eq!(smart_filters_of(&s)[0].params["blur"], json!(12));
+        assert_eq!(smart_filters_of(&s)[0].params["pinSpace"], json!("object"));
+    }
+    {
+        let mut s = smart_session();
+        s.execute("filter.blur.lensBlur", json!({"radius": 6})).unwrap();
+        for bad in [json!({"radius": 500}), json!({"depthMap": "channel"})] {
+            assert!(s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": bad.clone(), "replace": true})).is_err(), "{bad} is refused");
+        }
+        s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"radius": 10, "shape": "octagon"}, "replace": true})).unwrap();
+        assert_eq!(smart_filters_of(&s)[0].params["shape"], json!("octagon"));
+    }
+}
+
 /// A selection becomes the smart filter's mask, and the adjustment with its own command
 /// (Shadows/Highlights) records a filter too.
 #[test]
