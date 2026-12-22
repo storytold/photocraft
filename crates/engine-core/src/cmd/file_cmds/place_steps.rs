@@ -337,6 +337,7 @@ impl PlaceSteps {
             bounds,
             smart,
             frame: input.frame.as_ref().map(|(id, _)| *id),
+            artboard: input.artboard,
             deselect: input.on_selection.is_some(),
             origin: match (&input.file, &input.linked) {
                 (PlaceFile::Path(path), None) => Some(absolute_path(path)),

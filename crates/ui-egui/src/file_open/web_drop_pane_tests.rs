@@ -28,7 +28,7 @@ fn harness() -> H {
 fn drop_at(h: &mut H, at: egui::Pos2) -> Vec<bool> {
     let ctx = h.ctx.clone();
     h.state_mut().services.cursor_pos = Some(Box::new(move |_: &egui::Context| Some(at)));
-    h.state_mut().dropped_on_canvas(&ctx, &["photo.png".to_string()])
+    h.state_mut().dropped_on_canvas(&ctx, &["photo.png".to_string()]).0
 }
 
 #[test]
