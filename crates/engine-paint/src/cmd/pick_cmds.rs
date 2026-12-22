@@ -320,7 +320,8 @@ fn probe_large_shape_draws(
     // `shape_may_draw` sees a pattern paint as clear, so a shape painted with one is always probed.
     let patterned = |f: &photocraft_doc::Fill| matches!(f, photocraft_doc::Fill::Pattern { .. });
     // A stroke without width or opacity draws nothing, whatever it is painted with.
-    let with_pattern = part.fill.as_ref().is_some_and(patterned) || part.stroke.as_ref().is_some_and(|s| s.width > 0.0 && s.opacity > 0.0 && patterned(&s.paint));
+    let with_pattern =
+        part.fill.as_ref().is_some_and(patterned) || part.stroke.as_ref().is_some_and(|s| s.width > 0.0 && s.opacity > 0.0 && patterned(&s.paint));
     if !(with_pattern || photocraft_vector::shape_may_draw(part, format.sample)) {
         return false;
     }
