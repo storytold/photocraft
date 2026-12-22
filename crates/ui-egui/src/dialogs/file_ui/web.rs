@@ -8,7 +8,7 @@ use craft::behavior::PixelSize;
 use craft::ui::dialog::{DialogId, DialogResult, StackDialog};
 use craft::ui::patterns::form_dialogs::{
     Animation, ColorTable, ColorTableEdit, Dither, HostedSaveForWeb, Resample, SaveForWebOptions, SaveForWebResult, TableMarks, WantedVariant, WebFormat,
-    WebMetadata, WebPreset, WebSlice, WebSlices, WebVariant,
+    WebMatte, WebMetadata, WebPreset, WebSlice, WebSlices, WebVariant,
 };
 use craft::ui::runtime::env::Label;
 use egui::load::SizedTexture;
@@ -58,6 +58,12 @@ fn by_name<T: Copy>(table: &[(T, &str)], name: &str) -> Option<T> {
 
 fn hex(rgb: [u8; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])
+}
+
+/// A tool colour (0 to 1 per channel) as the 8-bit red, green and blue the Matte list's Foreground Color and
+/// Background Color stand for.
+fn rgb8(color: [f32; 4]) -> [u8; 3] {
+    [color[0], color[1], color[2]].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
 pub(super) fn parse_hex(text: &str) -> Option<[u8; 3]> {
@@ -173,8 +179,17 @@ pub(super) fn options_of(p: &Value) -> SaveForWebOptions {
     o.embed_profile = flag("embedIcc").unwrap_or(o.embed_profile);
     o.convert_srgb = flag("convertToSrgb").unwrap_or(o.convert_srgb);
     o.html = flag("html").unwrap_or(o.html);
-    if let Some(m) = text("matte").and_then(parse_hex) {
+    // The engine's matte is a colour or `none`; the Matte list names white and black (the presets' white) and calls
+    // any other colour Other (#26486).
+    if text("matte") == Some("none") {
+        o.matte_kind = WebMatte::None;
+    } else if let Some(m) = text("matte").and_then(parse_hex) {
         o.matte = m;
+        o.matte_kind = match m {
+            [255, 255, 255] => WebMatte::White,
+            [0, 0, 0] => WebMatte::Black,
+            _ => WebMatte::Other,
+        };
     }
     if let Some(v) = text("metadata").and_then(|n| by_name(&METADATA, n)) {
         o.metadata = v;
@@ -210,7 +225,7 @@ pub(super) fn params_of(o: &SaveForWebOptions, has_slices: bool) -> Value {
         "dither": name_of(&DITHERS, o.dither),
         "ditherAmount": o.dither_amount,
         "transparency": o.transparency,
-        "matte": hex(o.matte),
+        "matte": o.matte_color().map_or_else(|| "none".to_string(), hex),
         "interlaced": o.interlaced,
         "progressive": o.progressive,
         "optimized": o.optimized,
@@ -340,7 +355,8 @@ pub fn open_web(app: &mut PhotocraftApp) -> Option<DialogId> {
         .options(options_of(&seed))
         .presets(presets)
         .slices(slices)
-        .slice_warning(slice_warning(&doc));
+        .slice_warning(slice_warning(&doc))
+        .matte_colors(rgb8(app.session.tools.foreground), rgb8(app.session.tools.background));
     if let Some(t) = doc.timeline.as_ref().filter(|t| t.duration >= 2) {
         dialog = dialog.animation(Animation::new(t.duration as u32, t.fps));
     }
