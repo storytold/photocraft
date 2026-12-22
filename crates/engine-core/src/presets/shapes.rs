@@ -592,6 +592,11 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         // edit would trim it and reach the other group.
         "rename" | "delete" => {
             let exact = p.get("group").and_then(Value::as_str).is_some_and(|g| g != g.trim() && s.presets().shapes.iter().any(|x| x.name == g));
+            // A list of names isn't looked up in the exact group: the presets' edit would trim the group and reach
+            // the other one, so it is refused.
+            if exact && p.get("preset").is_some_and(Value::is_array) {
+                return Err(bad(CMD, "a list of names needs a group without leading or trailing spaces"));
+            }
             // A padded group must have the shape: its error is not swallowed, or the presets' edit would trim the
             // group and change the shape of that name in the other group.
             let found = if exact { locate(s, p, CMD)? } else { locate(s, p, CMD).ok().flatten() };

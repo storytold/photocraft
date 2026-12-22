@@ -345,5 +345,7 @@ fn a_padded_group_without_the_shape_refuses_a_rename_or_delete_by_name() {
     let before = s.presets().shapes.clone();
     assert!(edit(&mut s, json!({"action": "rename", "preset": "X", "group": " Set ", "name": "Z"})).is_err(), "rename is refused");
     assert!(edit(&mut s, json!({"action": "delete", "preset": "X", "group": " Set "})).is_err(), "delete is refused");
+    // A list of names, which `delete` takes, is refused too: it would reach `Set` the same way (#23566 review).
+    assert!(edit(&mut s, json!({"action": "delete", "preset": ["X"], "group": " Set "})).is_err(), "delete of a list is refused");
     assert_eq!(s.presets().shapes, before, "X in \"Set\" is unchanged");
 }
