@@ -1,4 +1,4 @@
-use photocraft_color::SampleType;
+use photocraft_color::{BlendMode, SampleType};
 
 use super::manage::multichannel_document;
 use super::planes::{channel_format, next_alpha_name, plane_surface, read_plane, tone};
@@ -195,10 +195,9 @@ pub(super) fn apply_image(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "image.calculations";
     let blending = Blending::parse(p).map_err(|e| bad(cmd, e))?;
-    // Not offered by Calculations yet (a separate item); Apply Image only.
-    if blending.whole_pixel().is_some() {
-        return Err(bad(cmd, format!("unsupported blending `{}`", p.get("blending").and_then(Value::as_str).unwrap_or_default().to_ascii_lowercase())));
-    }
+    // On Calculations' single channels Darker Color and Lighter Color give the same result as
+    // Normal, as measured (#14513), still weighted by opacity and the mask.
+    let blending = if blending.whole_pixel().is_some() { Blending::Mode(BlendMode::Normal) } else { blending };
     let opacity = p.get("opacity").and_then(Value::as_f64).unwrap_or(100.0).clamp(0.0, 100.0) as f32 / 100.0;
     let s1 = source(s, &source_spec(p, "source1", "source1").unwrap_or_else(|| json!({})), cmd, true)?.remove(0);
     let s2 = source(s, &source_spec(p, "source2", "source2").unwrap_or_else(|| json!({})), cmd, true)?.remove(0);
