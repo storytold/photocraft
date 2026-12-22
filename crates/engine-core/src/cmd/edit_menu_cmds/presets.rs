@@ -549,6 +549,27 @@ fn preset_index(s: &Session, kind: &str, p: &Value) -> Result<usize> {
     names.iter().position(|n| n == name).ok_or_else(|| bad("edit.presets.presetManager", format!("no preset named `{name}`")))
 }
 
+/// The presets a delete takes: `index` or `name` as one value, or as a list of them, each in `kind`'s list. Ascending,
+/// each once.
+fn preset_indices(s: &Session, kind: &str, p: &Value) -> Result<Vec<usize>> {
+    let key = if p.get("index").is_some() { "index" } else { "name" };
+    let Some(list) = p.get(key).and_then(Value::as_array) else { return Ok(vec![preset_index(s, kind, p)?]) };
+    if list.is_empty() {
+        return Err(bad("edit.presets.presetManager", format!("`{key}` lists no preset")));
+    }
+    let mut indices = list
+        .iter()
+        .map(|item| {
+            let mut one = serde_json::Map::new();
+            one.insert(key.to_string(), item.clone());
+            preset_index(s, kind, &Value::Object(one))
+        })
+        .collect::<Result<Vec<usize>>>()?;
+    indices.sort_unstable();
+    indices.dedup();
+    Ok(indices)
+}
+
 pub(super) fn preset_manager(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "edit.presets.presetManager";
     let action = str_or(p, "action", "list");
@@ -564,9 +585,9 @@ pub(super) fn preset_manager(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(Value::Object(out));
     }
     let kind = p.get("kind").and_then(Value::as_str).ok_or_else(|| bad(cmd, "missing `kind`"))?.to_string();
-    let i = preset_index(s, &kind, p)?;
     match action {
         "rename" => {
+            let i = preset_index(s, &kind, p)?;
             let new =
                 p.get("newName").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "missing `newName`"))?.to_string();
             match kind.as_str() {
@@ -577,15 +598,32 @@ pub(super) fn preset_manager(s: &mut Session, p: &Value) -> Result<Value> {
                 _ => s.edit_state.custom_shapes[i].name = new,
             }
         }
-        "delete" => match kind.as_str() {
-            "brushes" => crate::brush_preset_cmds::preserve_selection(s, |s| {
-                std::sync::Arc::make_mut(&mut *s.tools.presets).remove(i);
-                crate::preset_store::forget_deleted_preset(s);
-            }),
-            "patterns" => drop(s.patterns.items.remove(i)),
-            _ => drop(s.edit_state.custom_shapes.remove(i)),
-        },
+        // `index` or `name` may list several presets: one call deletes them all, from the last, so each removal leaves the
+        // indices before it in place (#26026).
+        "delete" => {
+            let indices = preset_indices(s, &kind, p)?;
+            match kind.as_str() {
+                "brushes" => crate::brush_preset_cmds::preserve_selection(s, |s| {
+                    let presets = std::sync::Arc::make_mut(&mut *s.tools.presets);
+                    for &i in indices.iter().rev() {
+                        presets.remove(i);
+                    }
+                    crate::preset_store::forget_deleted_preset(s);
+                }),
+                "patterns" => {
+                    for &i in indices.iter().rev() {
+                        drop(s.patterns.items.remove(i));
+                    }
+                }
+                _ => {
+                    for &i in indices.iter().rev() {
+                        drop(s.edit_state.custom_shapes.remove(i));
+                    }
+                }
+            }
+        }
         "move" => {
+            let i = preset_index(s, &kind, p)?;
             let to = p.get("to").and_then(Value::as_u64).ok_or_else(|| bad(cmd, "missing `to`"))? as usize;
             match kind.as_str() {
                 "brushes" => crate::brush_preset_cmds::preserve_selection(s, |s| crate::move_item(std::sync::Arc::make_mut(&mut *s.tools.presets), i, to)),
