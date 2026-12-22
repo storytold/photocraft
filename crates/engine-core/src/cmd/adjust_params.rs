@@ -96,6 +96,7 @@ pub(super) fn destructive_adjust(s: &mut Session, label: &str, adj: Adjustment, 
     }
     let id = layer_param(s, p)?;
     let preset = s.preview_legacy_contrast_pivot;
+    let ctx = (preset.is_none() && matches!(adj, Adjustment::BrightnessContrast { legacy: true, .. })).then(|| s.inline_edit_ctx());
     s.edit(label, |doc, _| {
         let sel = doc.selection.clone();
         let mode = doc.mode;
@@ -103,9 +104,16 @@ pub(super) fn destructive_adjust(s: &mut Session, label: &str, adj: Adjustment, 
         // Legacy Brightness/Contrast scales contrast about the mean luma of the pixels it
         // changes (#14346). A preview on a downscaled proxy gives the pivot measured on the
         // full-size pixels instead (`legacy_contrast_pivot_at_full_size`).
-        let pivot = match preset {
-            Some(preset) if pixels::pivots_at_mean_luma(surf, &adj, mode) => preset,
-            _ => pixels::legacy_contrast_pivot(surf, &adj, sel.as_ref(), mode),
+        let pivot = if !pixels::pivots_at_mean_luma(surf, &adj, mode) {
+            None
+        } else if let Some(ctx) = ctx {
+            let pivot = pixels::mean_luma_pivot(surf, sel.as_ref(), &|| ctx.cancelled());
+            if ctx.cancelled() {
+                return Err(EngineError::Cancelled);
+            }
+            pivot
+        } else {
+            preset.flatten()
         };
         pixels::adjust_surface_pivoted(surf, &adj, sel.as_ref(), mode, pivot).map_err(EngineError::Other)?;
         Ok(())

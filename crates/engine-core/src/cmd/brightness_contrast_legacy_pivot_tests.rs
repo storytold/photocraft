@@ -235,3 +235,19 @@ fn a_preview_pivot_stands_in_for_the_measurement() {
         assert_eq!(strip_level(&preset, i), strip_level(&plain, i), "strip {i}");
     }
 }
+
+#[test]
+fn cancelled_legacy_measurement_stops_before_applying_the_adjustment() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 768, "height": 32, "background": "white"})).unwrap();
+    let ctx = crate::jobs::JobCtx::new();
+    // Three tiles. Cancel on the second tile check, without timing the Rayon workers.
+    ctx.cancel_at_check(2);
+    s.set_inline_job_ctx(Some(ctx.clone()));
+    let result = s.execute(BC, json!({"legacy": true, "brightness": -40, "contrast": 0}));
+    s.set_inline_job_ctx(None);
+    assert!(matches!(result, Err(crate::EngineError::Cancelled)));
+    assert_eq!(level(&s, 0, 0), [255; 3]);
+    bc(&mut s, -40, 0);
+    assert_eq!(level(&s, 0, 0), [215; 3]);
+}

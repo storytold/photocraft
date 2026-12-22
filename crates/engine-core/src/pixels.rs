@@ -158,6 +158,12 @@ pub fn legacy_contrast_pivot(s: &Surface, adj: &Adjustment, selection: Option<&S
     if !pivots_at_mean_luma(s, adj, mode) {
         return None;
     }
+    mean_luma_pivot(s, selection, &|| false)
+}
+
+/// Call only for eligible surfaces. A cancelled reduction has no pivot, so the caller must
+/// check the sticky cancellation flag before applying the adjustment.
+pub(crate) fn mean_luma_pivot(s: &Surface, selection: Option<&Surface>, cancelled: &(impl Fn() -> bool + Sync)) -> Option<f32> {
     let fmt = s.format();
     use rayon::prelude::*;
     let r = s.content_bounds();
@@ -188,6 +194,9 @@ pub fn legacy_contrast_pivot(s: &Surface, adj: &Adjustment, selection: Option<&S
     let (sum, count) = rects
         .into_par_iter()
         .map(|tr| {
+            if cancelled() {
+                return None;
+            }
             let w = tr.width() as usize;
             let raw = s.read_region(tr);
             let mut coverage = vec![1.0f32; w];
@@ -209,13 +218,7 @@ pub fn legacy_contrast_pivot(s: &Surface, adj: &Adjustment, selection: Option<&S
             photocraft_raster::scratch::give(raw);
             Some((u128::from(sum), u128::from(count)))
         })
-        .reduce(
-            || Some((0u128, 0u128)),
-            |a, b| {
-                let (a, b) = (a?, b?);
-                Some((a.0.checked_add(b.0)?, a.1.checked_add(b.1)?))
-            },
-        )?;
+        .try_reduce(|| (0u128, 0u128), |a, b| Some((a.0.checked_add(b.0)?, a.1.checked_add(b.1)?)))?;
     // The mean in whole levels, a half rounding up: one integer division, no float sum.
     // Checked throughout: an overflow (not reachable by any real image) gives no pivot.
     let d = count.checked_mul(100).filter(|d| *d > 0)?;
