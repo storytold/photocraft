@@ -1040,6 +1040,9 @@ fn shadows_highlights(s: &mut Session, p: &Value) -> Result<Value> {
     rgba_edit(s, "Shadows/Highlights", p, |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))
 }
 
+/// The largest scripted Shadows/Highlights Color either way: the reference application was measured up to ±300.
+const SHADOWS_HIGHLIGHTS_COLOR_LIMIT: f32 = 300.0;
+
 fn shadows_highlights_params(p: &Value) -> ShadowsHighlights {
     let d = ShadowsHighlights::default();
     ShadowsHighlights {
@@ -1049,10 +1052,12 @@ fn shadows_highlights_params(p: &Value) -> ShadowsHighlights {
         highlight_amount: num(p, "highlightAmount", d.highlight_amount).clamp(0.0, 100.0),
         highlight_tone: num(p, "highlightTone", d.highlight_tone).clamp(0.0, 100.0),
         highlight_radius: num(p, "highlightRadius", d.highlight_radius).clamp(0.0, 2500.0),
-        color: num(p, "color", d.color).clamp(-100.0, 100.0),
+        // A scripted Color and clips keep values past the dialog's -100..100 and 0..50, as the reference
+        // application's do (#26563); Color is bounded where the reference was measured, a negative clip acts as 0.
+        color: num(p, "color", d.color).clamp(-SHADOWS_HIGHLIGHTS_COLOR_LIMIT, SHADOWS_HIGHLIGHTS_COLOR_LIMIT),
         midtone: num(p, "midtone", d.midtone).clamp(-100.0, 100.0),
-        black_clip: num(p, "blackClip", d.black_clip).clamp(0.0, 50.0),
-        white_clip: num(p, "whiteClip", d.white_clip).clamp(0.0, 50.0),
+        black_clip: num(p, "blackClip", d.black_clip).clamp(0.0, 100.0),
+        white_clip: num(p, "whiteClip", d.white_clip).clamp(0.0, 100.0),
     }
 }
 
@@ -1530,6 +1535,9 @@ mod selective_color_rounding_tests;
 
 #[cfg(test)]
 mod shadows_highlights_availability_tests;
+
+#[cfg(test)]
+mod shadows_highlights_script_ranges_tests;
 
 #[cfg(test)]
 #[path = "color_lookup_order_tests.rs"]

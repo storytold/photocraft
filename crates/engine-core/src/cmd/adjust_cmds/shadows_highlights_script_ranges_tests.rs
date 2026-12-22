@@ -1,0 +1,175 @@
+//! #26563: a scripted Shadows/Highlights step keeps Color past -100..100 and Black / White Clip past 0..50, as the
+//! reference application does, through the command, a smart filter and a played action step. Midtone stays
+//! clamped to -100..100, and a negative clip still acts as 0.
+
+use serde_json::{Value, json};
+
+use crate::Session;
+
+const SH: &str = "image.adjustments.shadowsHighlights";
+
+/// The colour patch the reference was measured on, (60, 20, 20).
+fn patch(_: i32, _: i32) -> [f32; 4] {
+    [60.0 / 255.0, 20.0 / 255.0, 20.0 / 255.0, 1.0]
+}
+
+/// Eight flat grey stripes, 8 px wide: 0 16 48 80 128 176 224 255.
+fn greys(x: i32, _: i32) -> [f32; 4] {
+    const LEVELS: [f32; 8] = [0.0, 16.0, 48.0, 80.0, 128.0, 176.0, 224.0, 255.0];
+    let v = LEVELS[(x / 8).clamp(0, 7) as usize] / 255.0;
+    [v, v, v, 1.0]
+}
+
+/// The colour patch on the left half, the grey stripes on the right.
+fn mixed(x: i32, y: i32) -> [f32; 4] {
+    if x < 32 { patch(x, y) } else { greys(x - 32, y) }
+}
+
+fn paint(s: &mut Session, f: fn(i32, i32) -> [f32; 4]) {
+    s.edit("setup", |doc, active| {
+        let b = doc.bounds();
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let fmt = surf.format();
+        let mut data = Vec::new();
+        for y in b.y0..b.y1 {
+            for x in b.x0..b.x1 {
+                data.extend(photocraft_raster::from_rgba(&fmt, f(x, y)));
+            }
+        }
+        surf.write_region(b, &data);
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// A 64 x 16 RGB 8-bit document whose Background is painted with `f`.
+fn doc(f: fn(i32, i32) -> [f32; 4]) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 16})).unwrap();
+    paint(&mut s, f);
+    s
+}
+
+/// The same picture on a pixel layer converted to a smart object, over a white Background.
+fn smart_doc(f: fn(i32, i32) -> [f32; 4]) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 16, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    paint(&mut s, f);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s
+}
+
+fn flat(s: &Session) -> Vec<[f32; 4]> {
+    photocraft_compose::flatten(&s.active().unwrap().doc).into_px()
+}
+
+/// The composite after Shadows 100 (unless `extra` sets it) with `extra` on a fresh document painted with `f`.
+fn applied(f: fn(i32, i32) -> [f32; 4], extra: Value) -> Vec<[f32; 4]> {
+    let mut s = doc(f);
+    s.execute(SH, with_shadows(extra)).unwrap();
+    flat(&s)
+}
+
+fn with_shadows(mut extra: Value) -> Value {
+    extra.as_object_mut().unwrap().entry("shadowAmount").or_insert(json!(100));
+    extra
+}
+
+fn max_diff(a: &[[f32; 4]], b: &[[f32; 4]]) -> f32 {
+    a.iter().zip(b).flat_map(|(p, q)| (0..3).map(move |c| (p[c] - q[c]).abs())).fold(0.0, f32::max)
+}
+
+/// Red minus green of the patch's middle pixel: its colour difference.
+fn red_over_green(px: &[[f32; 4]]) -> f32 {
+    let q = px[8 * 64 + 16];
+    q[0] - q[1]
+}
+
+/// The pixels a clip took to black: a red, green and blue at most 3 levels.
+fn blacks(px: &[[f32; 4]]) -> usize {
+    px.iter().filter(|q| q[..3].iter().all(|&c| c <= 3.0 / 255.0)).count()
+}
+
+#[test]
+fn color_past_100_is_used_as_given_and_stays_finite() {
+    let down = red_over_green(&applied(patch, json!({"color": -100})));
+    let far_down = red_over_green(&applied(patch, json!({"color": -300})));
+    assert!(down > 0.0, "Color -100 keeps the patch red: {down}");
+    // The reference turns the hue over at -300 (104/106/106 against -100's 111/103/103).
+    assert!(far_down < down, "Color -300 goes past -100: {far_down} against {down}");
+
+    // At Shadows 100 today's gain already reaches the gamut edge at +100 (#26558 changes that curve), so a lighter
+    // lift shows the gain past 100.
+    let up = red_over_green(&applied(patch, json!({"color": 100, "shadowAmount": 20})));
+    let far_up = red_over_green(&applied(patch, json!({"color": 300, "shadowAmount": 20})));
+    // The reference saturates further at +300 (255/43/43 against +100's 222/55/55).
+    assert!(far_up > up, "Color +300 goes past +100: {far_up} against {up}");
+
+    for color in [-1e9, -1000.0, 1000.0, 1e9] {
+        let px = applied(patch, json!({"color": color}));
+        assert!(px.iter().all(|q| q.iter().all(|c| c.is_finite() && (0.0..=1.0).contains(c))), "Color {color} stays in range");
+    }
+}
+
+#[test]
+fn clips_past_50_clip_more_and_a_negative_clip_acts_as_none() {
+    let at_50 = blacks(&applied(greys, json!({"blackClip": 50})));
+    let at_70 = blacks(&applied(greys, json!({"blackClip": 70})));
+    assert!(at_70 > at_50, "Black clip 70 clips more than 50: {at_70} against {at_50} black pixels");
+
+    let white_50 = applied(greys, json!({"whiteClip": 50}));
+    let white_70 = applied(greys, json!({"whiteClip": 70}));
+    assert!(max_diff(&white_50, &white_70) > 1e-3, "White clip 70 is not held at 50");
+
+    for key in ["blackClip", "whiteClip"] {
+        let negative = applied(greys, json!({key: -3}));
+        let zero = applied(greys, json!({key: 0}));
+        assert!(max_diff(&negative, &zero) < 1e-6, "{key} -3 acts as 0");
+    }
+}
+
+#[test]
+fn midtone_past_100_still_acts_as_100() {
+    let at_100 = applied(mixed, json!({"midtone": 100}));
+    let at_300 = applied(mixed, json!({"midtone": 300}));
+    assert!(max_diff(&at_100, &at_300) < 1e-6, "Midtone 300 gives the Midtone 100 result");
+}
+
+#[test]
+fn a_smart_filter_keeps_the_scripted_values() {
+    let wide = json!({"color": -300, "blackClip": 70});
+    let clamped = json!({"color": -100, "blackClip": 50});
+    let smart = |p: &Value| {
+        let mut s = smart_doc(mixed);
+        s.execute(SH, with_shadows(p.clone())).unwrap();
+        flat(&s)
+    };
+    let destructive = |p: &Value| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 64, "height": 16, "background": "white"})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        paint(&mut s, mixed);
+        s.execute(SH, with_shadows(p.clone())).unwrap();
+        flat(&s)
+    };
+    let filtered = smart(&wide);
+    assert!(max_diff(&filtered, &destructive(&wide)) < 2.0 / 255.0, "the smart filter renders what the command bakes in");
+    assert!(max_diff(&filtered, &smart(&clamped)) > 1e-3, "the smart filter does not clamp Color and Black clip");
+}
+
+#[test]
+fn a_played_action_step_keeps_the_scripted_values() {
+    let wide = with_shadows(json!({"color": -300, "blackClip": 70}));
+    let mut s = doc(mixed);
+    s.execute("actions.record", json!({"name": "Script ranges"})).unwrap();
+    s.execute(SH, wide.clone()).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let direct = flat(&s);
+    s.execute("edit.undo", json!({})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Script ranges"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert!(max_diff(&flat(&s), &direct) < 1e-6, "the played step applies what the command did");
+    let clamped = applied(mixed, json!({"color": -100, "blackClip": 50}));
+    assert!(max_diff(&direct, &clamped) > 1e-3, "and that is not the clamped result");
+}
