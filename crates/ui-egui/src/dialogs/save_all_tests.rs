@@ -447,3 +447,56 @@ fn recording_leaves_out_an_edit_contents_document_saved_into_its_smart_object() 
     let saves = ["file.save", "file.saveAs", "layer.smartObjects.saveContents"];
     assert!(!steps.iter().any(|id| saves.contains(id)), "no save is recorded: {steps:?}");
 }
+
+/// Contents saved as a flat file of their own save into the smart object and then ask for a file
+/// name: the dialog's answer is a second save of the run, and stays out of the recording too.
+#[test]
+fn recording_leaves_out_an_edit_contents_document_saved_into_its_smart_object_and_its_own_file() {
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files.clone(), &[(Some("/pics/parent.psd"), false)], &written);
+    let app = h.state_mut();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let parent = app.session.active_mut().unwrap();
+    parent.saved_revision = parent.revision;
+    app.run("layer.smartObjects.editContents", json!({})).unwrap();
+    app.session.active_mut().unwrap().path = Some("/pics/contents.png".into());
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.sync_views();
+    h.state_mut().run("actions.record", json!({"name": "Saves"})).unwrap();
+    save_all(&mut h);
+    assert!(h.state().file_dialog_open(), "the contents' own file is out of date: a name is asked for");
+    files.answer(Picked::Paths(vec!["/pics/contents.psd".into()]));
+    h.run_steps(6);
+    assert!(h.state().save_all.is_none());
+    assert_eq!(*written.borrow(), ["/pics/contents.psd"], "the answer wrote the contents' file");
+    h.state_mut().run("actions.stop", json!({})).unwrap();
+    let action = h.state().session.actions().list.actions().iter().find(|a| a.name == "Saves").expect("recorded");
+    let steps: Vec<&str> = action.steps.iter().map(|s| s.command.as_str()).collect();
+    let saves = ["file.save", "file.saveAs", "layer.smartObjects.saveContents"];
+    assert!(!steps.iter().any(|id| saves.contains(id)), "no save is recorded: {steps:?}");
+}
+
+/// A cancelled Save dialog after the smart object was updated leaves the contents' file unsaved,
+/// which the report names.
+#[test]
+fn a_cancelled_dialog_after_saving_into_the_smart_object_is_reported() {
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files.clone(), &[(Some("/pics/parent.psd"), false)], &written);
+    let app = h.state_mut();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let parent = app.session.active_mut().unwrap();
+    parent.saved_revision = parent.revision;
+    app.run("layer.smartObjects.editContents", json!({})).unwrap();
+    app.session.active_mut().unwrap().path = Some("/pics/contents.png".into());
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.sync_views();
+    let contents = h.state().session.active().unwrap().doc.name.clone();
+    h.state_mut().services.write_unconfirmed = true;
+    save_all(&mut h);
+    files.answer(Picked::Cancelled);
+    h.run_steps(6);
+    assert!(h.state().save_all.is_none());
+    assert!(h.state().ui.status_error, "{}", h.state().ui.status);
+    let reported = h.state().ui.notices.iter().any(|n| n.tone == Tone::Bad && n.lines.contains(&contents));
+    assert!(reported, "a notice names the unsaved contents: {:?}", h.state().ui.notices);
+}
