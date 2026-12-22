@@ -1077,9 +1077,9 @@ fn polygon_path_menu(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
 /// Does a right-click with shape tool `tool` at document point `doc` open its menu? Only where
 /// measured: in Shape mode over a pixel or shape layer, and for [`shape_menu_in_path_mode`]'s tools
 /// in Path mode over a pixel layer with the Work Path shown. Pixels mode, Path mode elsewhere and
-/// other layer kinds keep opening nothing; so does the Rectangle's right-click on a shape or on a
-/// corner radius widget, which #13341 left unmeasured, and the Ellipse's on a pixel layer with a
-/// path active or being drawn, which #13232 left unmeasured.
+/// other layer kinds keep opening nothing; so does the Rectangle's right-click on a shape where
+/// [`rectangle_keeps_right_click`] says so, and the Ellipse's on a pixel layer with a path active or
+/// being drawn, which #13232 left unmeasured.
 fn shape_menu_measured(app: &PhotocraftApp, tool: Tool, doc: [f64; 2]) -> bool {
     use craft::draw::ui::VectorMode;
     let Some(st) = app.session.active() else { return false };
@@ -1094,18 +1094,49 @@ fn shape_menu_measured(app: &PhotocraftApp, tool: Tool, doc: [f64; 2]) -> bool {
     opens && !(tool == Tool::Rectangle && rectangle_keeps_right_click(app, doc))
 }
 
-/// Is document point `doc` on a shape (as Path Selection picks one) or on a corner radius widget?
-/// The Rectangle's right-click there wasn't measured (#13341), so it opens nothing, as before. The
+/// Does the Rectangle's right-click at document point `doc` open nothing? Off every shape and corner
+/// radius widget it does not. With a rectangle shape layer active, neither does a right-click on one
+/// of its widgets or on another shape (#27746). Inside or on the active rectangle away from its
+/// widgets, and on a shape with any other layer active, weren't measured, so those open nothing. The
 /// widgets sit inside the sharp outline of a selected live shape (`shape_controls::corner_targets`;
-/// a polygon has one widget, so its corners alone give no outline), so a point inside that outline
-/// counts as on a widget.
+/// a polygon has one widget, so its corners alone give no outline).
 fn rectangle_keeps_right_click(app: &PhotocraftApp, doc: [f64; 2]) -> bool {
     if !doc.iter().all(|v| v.is_finite()) {
         return false;
     }
-    let tol = crate::path_components::press_tolerance(app);
-    let on_shape = app.session.active().is_some_and(|st| crate::vector_ui::pick_shape_at(&st.doc, doc, tol).is_some());
-    on_shape || crate::shape_controls::inside_widget_shape(app, doc)
+    let Some(st) = app.session.active() else { return false };
+    let picked = crate::vector_ui::pick_shape_at(&st.doc, doc, crate::path_components::press_tolerance(app));
+    if picked.is_none() && !crate::shape_controls::inside_widget_shape(app, doc) {
+        return false;
+    }
+    let Some(layer) = st.active_layer.and_then(|id| st.doc.layer(id)) else { return true };
+    let LayerContent::Shape(shape) = &layer.content else { return true };
+    let Some(photocraft_doc::vector::LiveShape::Rect { rect: [x, y, w, h], .. }) = shape.live else { return true };
+    if on_corner_widget(app, layer.id, doc) {
+        return false;
+    }
+    let inside = (x.min(x + w)..=x.max(x + w)).contains(&doc[0]) && (y.min(y + h)..=y.max(y + h)).contains(&doc[1]);
+    inside || picked == Some(layer.id)
+}
+
+/// Is document point `doc` on one of the corner radius widgets the rectangle layer `layer` shows? A
+/// widget sits at its arc's centre, at least `CornerWidgets::INSET` screen points inside the corner,
+/// and a corner with a side under 30 screen points shows none. A press within the pointer's reach of
+/// a widget takes it.
+fn on_corner_widget(app: &PhotocraftApp, layer: photocraft_doc::LayerId, doc: [f64; 2]) -> bool {
+    let zoom = f64::from(app.point_zoom().max(0.01));
+    let inset = f64::from(craft::draw::ui::corner::CornerWidgets::INSET) / zoom;
+    let reach = app.tool_reach();
+    let at = craft::behavior::kurbo::Point::new(doc[0], doc[1]);
+    crate::shape_controls::corner_targets(app).iter().filter(|t| t.key == layer.0).flat_map(|t| &t.corners).any(|c| {
+        let (a, b) = (c.prev - c.vertex, c.next - c.vertex);
+        let side = a.hypot().min(b.hypot());
+        if side * zoom < 30.0 {
+            return false;
+        }
+        let centre = c.vertex + (a / a.hypot() + b / b.hypot()) * c.radius.max(inset).min(side / 2.0);
+        centre.distance(at) <= reach
+    })
 }
 
 /// The label a row shows, untranslated. The Pen's transform row names what it acts on, as in
@@ -2950,6 +2981,9 @@ mod object_selection_menu_tests;
 
 #[cfg(test)]
 mod rectangle_menu_tests;
+
+#[cfg(test)]
+mod rectangle_menu_on_shape_tests;
 
 #[cfg(test)]
 mod triangle_menu_tests;
