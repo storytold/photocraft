@@ -48,6 +48,8 @@ pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
 pub(crate) const GLOBAL_LIGHT: &str = "layer.layerStyle.globalLight";
 /// The Radius Round Corners' dialog opens at, in px.
 const ROUND_CORNERS_RADIUS: f64 = 10.0;
+const COLOR_HALFTONE: &str = "filter.pixelate.colorHalftone";
+const COLOR_HALFTONE_CHANNELS: [&str; 4] = ["channel1", "channel2", "channel3", "channel4"];
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
 const CONVERT_DITHER_ENABLED: &str = "__convertDitherEnabled";
 const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
@@ -81,6 +83,18 @@ fn dust_and_scratches_scale(command: &str, p: &mut Param) {
             "threshold" => *scale = SliderScale::Table(DUST_THRESHOLD_TRACK),
             _ => {}
         }
+    }
+}
+
+/// Narrows Color Halftone's four screen-angle rows to -360..=360 degrees in the dialog; the
+/// command keeps -10000..10000 for scripts and recorded actions (#27322).
+fn color_halftone_angle_range(command: &str, p: &mut Param) {
+    if command == COLOR_HALFTONE
+        && COLOR_HALFTONE_CHANNELS.contains(&p.key.as_str())
+        && let ParamKind::Range { min, max, .. } = &mut p.kind
+    {
+        *min = -360.0;
+        *max = 360.0;
     }
 }
 
@@ -597,6 +611,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = range_unit(command, p);
             round_corners_default(command, &mut p);
             dust_and_scratches_scale(command, &mut p);
+            color_halftone_angle_range(command, &mut p);
             if let ParamKind::Choice { options, .. } = &mut p.kind {
                 // The profile menus also list the profiles installed in the system, by description.
                 options.extend(rows::installed_choices(command, &p.key, &installed).into_iter().map(|(path, description)| (path, Label::from(description))));
@@ -1490,6 +1505,16 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
         recorded
     };
     overlay(&params, recorded, &mut opening);
+    if command == COLOR_HALFTONE {
+        // Preserve recorded screen angles that fit the command's wider range when confirming untouched (#27322).
+        for raw in Param::parse_list(spec.params).into_iter().filter(|p| COLOR_HALFTONE_CHANNELS.contains(&p.key.as_str())) {
+            if !opening.contains(&raw.key)
+                && let Some(field) = recorded.get(&raw.key).and_then(|value| field_for(&raw, value))
+            {
+                opening.set(raw.key, field);
+            }
+        }
+    }
     if command == rows::RADIAL_BLUR
         && let Some(center) = radial_center_percent(recorded)
     {
@@ -2726,6 +2751,9 @@ pub struct FilterPreviewKey {
 mod artboard_from_layers_fields_tests;
 #[cfg(test)]
 mod artboard_from_layers_size_range_tests;
+#[cfg(test)]
+#[path = "color_halftone_angle_range_tests.rs"]
+mod color_halftone_angle_range_tests;
 #[cfg(test)]
 #[path = "convert_profile_options_tests.rs"]
 mod convert_profile_options_tests;
