@@ -131,6 +131,18 @@ fn completion_identity_keeps_a_floating_raw_in_its_window() {
     assert_eq!(window.map(|(group, _)| group.id), Some(floated));
 }
 
+/// Another job's event in the same poll can sync the views before the re-develop's completion. With Open Documents as
+/// Tabs off the replacement already floats then, and stays floating.
+#[test]
+fn completion_identity_leaves_the_window_an_earlier_sync_gave_the_replacement() {
+    let (mut app, raw, _) = identity_app();
+    app.session.edit_prefs(|p| p.workspace.open_documents_as_tabs = false);
+    let (params, result, replacement) = completed_redevelop(&mut app, &raw);
+    app.sync_views();
+    finish_redevelop(&mut app, &params, &raw, &result, &Default::default()).unwrap();
+    assert!(crate::view_cmds::document_is_floating(&app, replacement));
+}
+
 #[test]
 fn completion_identity_rejects_a_closed_replacement_without_filtering_the_active_control() {
     let (mut app, raw, control) = identity_app();

@@ -573,6 +573,10 @@ pub(crate) fn sync_documents(app: &mut PhotocraftApp, ids: &[DocId]) {
 /// it, a Camera Raw re-develop): its tabs, its floating windows where they are, and its other views. Call it before
 /// [`sync_documents`] sees `old` gone, which would close its windows and dock `new`.
 pub(crate) fn retarget(app: &mut PhotocraftApp, old: DocId, new: DocId) {
+    // An earlier sync already closed the views of `old`: there are none to hand over, and `new` keeps what it got.
+    if views_of(app, old).is_empty() {
+        return;
+    }
     app.ui.extra_views.retarget(old, new);
     let windows = &mut app.ui.document_windows;
     for group in windows.docked.iter_mut().chain(windows.floating.iter_mut().map(|(group, _)| group)) {
