@@ -281,6 +281,15 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     {
         return true;
     }
+    // The Dodge, Burn, Sponge and Blur tools refuse Indexed Color and Bitmap documents with an alert
+    // (#12686); the cursor says so before the press (#12817), also with Alt held (Dodge and Burn swap,
+    // Blur becomes Sharpen: all refused). The Sharpen and Smudge tools' cursor was not measured.
+    // Any other mode goes on to the rules below.
+    if matches!(tool, Tool::Dodge | Tool::Burn | Tool::Sponge | Tool::Blur)
+        && app.session.active().is_some_and(|state| matches!(state.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap))
+    {
+        return true;
+    }
     if tool == Tool::ArtHistoryBrush {
         return app.session.active().is_some_and(|state| matches!(state.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap));
     }
@@ -515,6 +524,10 @@ mod color_replacement_pixel_lock_cursor_tests;
 #[cfg(test)]
 #[path = "art_history_mode_cursor_tests.rs"]
 mod art_history_mode_cursor_tests;
+
+#[cfg(test)]
+#[path = "toning_mode_cursor_tests.rs"]
+mod toning_mode_cursor_tests;
 
 #[cfg(test)]
 #[path = "background_eraser_target_cursor_tests.rs"]

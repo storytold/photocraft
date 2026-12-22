@@ -568,7 +568,7 @@ pub fn canvas_tool(session: &FreeTransform, snapped: Vec<SnapLine>) -> Transform
 pub fn tool_keys(app: &mut PhotocraftApp, (apply, discard): (bool, bool)) {
     if discard {
         cancel(app);
-    } else if apply {
+    } else if apply && !app.properties_transform_holds_enter {
         commit(app);
     }
 }
