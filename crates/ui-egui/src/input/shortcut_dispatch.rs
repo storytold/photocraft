@@ -1088,7 +1088,8 @@ fn held_by_perspective_crop(app: &PhotocraftApp, f: &Fired) -> bool {
 ///
 /// While Disable Shortcuts for Hidden Toolbar Extras is on, the letter picks only visible tools. As in the reference
 /// application, a plain letter pressed from outside the group does nothing when the group's last-used tool is hidden, and
-/// from a hidden tool of the group the letter returns to the last visible one, Shift+letter to the first (#12594).
+/// from a hidden tool of the group the letter returns to the last visible one. A press that cycles (Shift+letter, or the
+/// plain letter with Use Shift Key for Tool Switch off) goes to the first visible one instead (#12594).
 fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool, at: f64) {
     let mut group: Vec<Tool> = Tool::ALL.iter().copied().filter(|t| crate::tool_shortcuts::letter(app, *t) == Some(letter)).collect();
     let order = crate::panels::toolbar::layout_order(&app.session.prefs().toolbar);

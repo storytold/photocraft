@@ -47,6 +47,18 @@ fn a_letter_whose_last_used_tool_is_hidden_does_nothing() {
     }
 }
 
+/// Without the "…" slot the dialog shows the checkbox held on, so the keys are off whatever is stored.
+#[test]
+fn without_the_extras_slot_hidden_tools_answer_no_key() {
+    let mut h = harness();
+    hide(&mut h, &["Frame"], false);
+    for (more, k) in [(true, Tool::Frame), (false, Tool::Move)] {
+        h.state_mut().run("edit.toolbar", json!({"showMore": more})).unwrap();
+        use_tool(&mut h, Tool::Move);
+        assert_eq!(after(&mut h, Key::K, Modifiers::NONE), k, "extras slot shown: {more}");
+    }
+}
+
 #[test]
 fn shift_letter_cycles_only_the_visible_tools() {
     let mut h = harness();
