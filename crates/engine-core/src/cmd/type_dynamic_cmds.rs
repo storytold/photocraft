@@ -3,18 +3,18 @@
 //! keeps its text and its own type sizes throughout.
 
 use photocraft_doc::text::{DynamicLayout, DynamicText, Orientation, TextShape};
-use photocraft_doc::{LayerContent, TextLayer};
+use photocraft_doc::{LayerContent, LayerId, TextLayer};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, layer_param};
 use crate::type_extra_cmds::{active_text, point_to_box, with_text};
 use crate::{EngineError, Result, Session};
 
-/// The precondition of the Dynamic Text command `id` for a call that names its layer, which is the
-/// active one while it is judged: what else is selected does not matter. `None` for other calls.
+/// The precondition of the Dynamic Text command `id` for a call that names its layer: it is judged on
+/// that layer, whatever is active or selected. `None` for other calls.
 pub(crate) fn enabled_for_layer(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
     p.get("layer").filter(|v| !v.is_null())?;
-    let t = || editable_text(s);
+    let t = || editable_text(s, layer_param(s, p).map_err(|e| e.to_string())?);
     Some(match id {
         "type.dynamicText.block" => t().and_then(has_block_shape),
         "type.dynamicText.off" => t().and_then(is_dynamic_text),
@@ -25,20 +25,20 @@ pub(crate) fn enabled_for_layer(s: &Session, id: &str, p: &Value) -> Option<std:
 
 /// One type layer is selected and it can be edited.
 fn one_text(s: &Session) -> std::result::Result<&TextLayer, String> {
-    let t = editable_text(s)?;
+    active_text(s)?;
     let d = s.active().ok_or("no document open")?;
     let several = d.selected_layers().iter().filter(|id| d.doc.layer(**id).is_some_and(|l| matches!(l.content, LayerContent::Text(_)))).count() > 1;
     if several {
         return Err("select one type layer".into());
     }
-    Ok(t)
+    editable_text(s, d.active_layer.ok_or("no layer is selected")?)
 }
 
-/// The active layer is type and it can be edited.
-fn editable_text(s: &Session) -> std::result::Result<&TextLayer, String> {
-    let t = active_text(s)?;
+/// Layer `id` is type and it can be edited.
+fn editable_text(s: &Session, id: LayerId) -> std::result::Result<&TextLayer, String> {
     let d = s.active().ok_or("no document open")?;
-    if d.active_layer.is_some_and(|id| d.doc.effective_locks(id).all) {
+    let Some(LayerContent::Text(t)) = d.doc.layer(id).map(|l| &l.content) else { return Err("the layer is not a type layer".into()) };
+    if d.doc.effective_locks(id).all {
         return Err("the layer is locked".into());
     }
     Ok(t)

@@ -1,7 +1,7 @@
 //! The Dynamic Text commands: `type.dynamicText.block`, `.off` and `.set`.
 
 use photocraft_doc::text::{DynamicLayout, DynamicText, TextShape};
-use photocraft_doc::{LayerContent, TextLayer};
+use photocraft_doc::{LayerContent, LayerId, TextLayer};
 use serde_json::{Value, json};
 
 use photocraft_engine::Session;
@@ -179,6 +179,10 @@ fn a_named_layer_is_converted_out_of_a_larger_selection() {
         LayerContent::Text(t) => t.dynamic.is_some(),
         _ => false,
     };
+    let asks = |s: &Session, id: LayerId| s.is_enabled_with("type.dynamicText.set", &json!({"layer": id.0}));
+    s.execute("type.dynamicText.block", json!({"layer": second.0})).unwrap();
+    assert_eq!((asks(&s, first), asks(&s, second)), (false, true));
+    s.execute("type.dynamicText.off", json!({"layer": second.0})).unwrap();
     for (command, on) in [("block", true), ("off", false)] {
         s.execute(&format!("type.dynamicText.{command}"), json!({"layer": first.0})).unwrap();
         assert_eq!((kind(&s, first), kind(&s, second)), (on, false));

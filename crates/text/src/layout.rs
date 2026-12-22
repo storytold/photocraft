@@ -163,8 +163,9 @@ pub struct TextLayout {
     pub px_per_pt: f32,
     /// Vertical type: line space is turned 90° clockwise into text space.
     pub vertical: bool,
-    /// Dynamic Text Block: neighbouring lines are drawn at sizes of their own.
-    pub(crate) fitted: bool,
+    /// Dynamic Text Block: what each of [`Self::styles`] was scaled by to fit its line. Empty for
+    /// ordinary type.
+    pub(crate) fitted: Vec<f32>,
 }
 
 impl TextLayout {
@@ -228,7 +229,9 @@ impl TextLayout {
             };
             // A large fitted line reaches into the small one below it: the line whose middle is
             // nearer, for its height, takes a point both cover.
-            let off = |l: &LineInfo| if self.fitted { (y - l.baseline + (l.ascent - l.descent) / 2.0).abs() / (l.ascent + l.descent).max(1e-3) } else { 0.0 };
+            let off = |l: &LineInfo| {
+                if !self.fitted.is_empty() { (y - l.baseline + (l.ascent - l.descent) / 2.0).abs() / (l.ascent + l.descent).max(1e-3) } else { 0.0 }
+            };
             d(a.1).total_cmp(&d(b.1)).then_with(|| off(a.1).total_cmp(&off(b.1)))
         })
     }
@@ -316,19 +319,26 @@ impl TextLayout {
     /// style text typed there takes (of the first character at the start). At the start of a fitted
     /// line that character is drawn at another line's size, so the line's own first one counts.
     pub fn caret_shift(&self, offset: usize) -> f32 {
-        let own_line = self.fitted && self.lines.iter().any(|l| l.range.start == offset);
-        self.run_shift(run_index_at(&self.run_starts, if own_line { offset } else { offset.saturating_sub(1) }))
+        self.run_shift(self.caret_run(offset))
+    }
+
+    /// The run whose size the caret at byte `offset` has.
+    fn caret_run(&self, offset: usize) -> usize {
+        let own_line = !self.fitted.is_empty() && self.lines.iter().any(|l| l.range.start == offset);
+        run_index_at(&self.run_starts, if own_line { offset } else { offset.saturating_sub(1) })
     }
 
     /// Shift of the next typed character when the caret has an explicit shift and optionally a new type size.
     /// Superscript and subscript come from the character the new text inherits from.
     pub fn typing_shift(&self, offset: usize, shift_pt: f32, size_pt: Option<f32>) -> f32 {
         let run = run_index_at(&self.run_starts, offset.saturating_sub(1));
+        // The settings are the layer's; a fitted line draws them at its own scale.
+        let scale = self.fitted.get(self.caret_run(offset)).copied().unwrap_or(1.0);
         let script = self.styles.get(run).map_or(0.0, |st| {
             // Layout styles already have their superscript or subscript size reduction.
-            style::script_shift(st.baseline, size_pt.unwrap_or(st.size_pt / style::SCRIPT_SIZE))
+            style::script_shift(st.baseline, size_pt.map_or(st.size_pt / style::SCRIPT_SIZE, |size| size * scale))
         });
-        let px = (shift_pt + script) * self.px_per_pt;
+        let px = (shift_pt * scale + script) * self.px_per_pt;
         if px.is_finite() { px } else { 0.0 }
     }
 

@@ -295,3 +295,26 @@ fn the_caret_and_clicks_keep_to_the_fitted_line() {
     assert!(y < l.lines[1].baseline + l.lines[1].descent, "the lines overlap: {:?}", l.lines);
     assert!(l.hit_test_line(150.0, y) >= last.range.start);
 }
+
+#[test]
+fn baseline_shift_makes_room_above_the_letters() {
+    let mut t = block("d", 300.0, 900.0);
+    let plain = TextEngine::new().layout(&t, 72.0);
+    t.runs[0].style.baseline_shift_pt = 6.0;
+    let raised = TextEngine::new().layout(&t, 72.0);
+    let lower = raised.lines[0].baseline - plain.lines[0].baseline;
+    assert!((lower - raised.caret_shift(1)).abs() < 0.5 && lower > 6.0, "{lower}");
+    // The next typed letter would be raised as far as this one.
+    assert!((raised.typing_shift(1, 6.0, None) - raised.caret_shift(1)).abs() < 0.01);
+}
+
+/// Latin letters lie on their side in a column, so their height is across it.
+#[test]
+fn vertical_scale_widens_a_column_of_rotated_letters() {
+    let mut t = block("dd dd", 900.0, 300.0);
+    t.orientation = Orientation::Vertical;
+    let width = |t: &TextLayer| TextEngine::new().block_extent(t, t.dynamic.unwrap(), 72.0).unwrap();
+    let plain = width(&t);
+    t.runs[0].style.vertical_scale = 2.0;
+    assert!(width(&t) > 1.5 * plain, "{} {plain}", width(&t));
+}

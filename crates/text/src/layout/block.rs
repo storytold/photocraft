@@ -16,8 +16,8 @@ use skrifa::{FontRef, MetadataProvider};
 
 use super::style::ascender_height;
 use super::{
-    CharStyle, ClusterInfo, FORCED_LINE_BREAK, FontDb, GlyphFace, Layouter, Orientation, ParagraphStyle, Range, TextLayer, TextLayout, TextShape, run_index_at,
-    running_starts, split_paragraphs,
+    CharStyle, ClusterInfo, FORCED_LINE_BREAK, FontDb, GlyphFace, GlyphOrient, Layouter, Orientation, ParagraphStyle, Range, TextLayer, TextLayout, TextShape,
+    run_index_at, running_starts, split_paragraphs,
 };
 
 /// Sizes a line may take (pt), the range of the type size field.
@@ -269,7 +269,7 @@ impl Layouter {
         }
         let extents: Vec<Extent> = rows.iter().zip(&placed).map(|(&r, p)| block.placed_extent(r, p)).collect();
         let (baselines, height) = block.stack(rows, &extents, shrink);
-        let mut out = TextLayout { px_per_pt: block.k, vertical: block.vertical(), fitted: true, ..Default::default() };
+        let mut out = TextLayout { px_per_pt: block.k, vertical: block.vertical(), ..Default::default() };
         for ((&row, p), baseline) in rows.iter().zip(placed).zip(baselines) {
             let (x, width) = block.span(row, frame);
             // A line narrower than its width (the block was shrunk, or it is empty) keeps to the
@@ -282,6 +282,7 @@ impl Layouter {
                 TextAlign::JustifyLeft | TextAlign::JustifyAll if paragraph.rtl => x + free,
                 _ => x,
             };
+            out.fitted.extend(p.layout.styles.iter().map(|_| p.scale));
             append(&mut out, p.layout, block.segments[row.segment].paragraph, block.range(row).start, (x, frame.y + baseline));
         }
         (out, height)
@@ -648,9 +649,13 @@ fn glyph_extents(l: &TextLayout) -> impl Iterator<Item = Extent> {
     l.glyphs.iter().map(move |g| {
         let face = faces.get(g.face as usize).copied().unwrap_or_default();
         let e = Extent { bottom: glyph_bottom(l, g.face, g.id), ..face };
-        // Vertical scale stretches the drawn glyph, not the face; a column's width does not change with it.
+        // Vertical scale stretches the drawn glyph, not the face. An upright glyph in a column stretches along it.
         let stretch = l.styles.get(g.style as usize).map_or(1.0, |s| s.vertical_scale);
-        if l.vertical || !stretch.is_finite() || stretch <= 0.0 { e } else { e.scaled(stretch) }
+        let across = g.orient != GlyphOrient::Upright && stretch.is_finite() && stretch > 0.0;
+        let e = if across { e.scaled(stretch) } else { e };
+        // Baseline shift draws it further up (in a column, further right).
+        let shift = l.run_shift(g.style as usize);
+        Extent { top: (e.top + shift).max(0.0), below: if l.vertical { (e.below - shift).max(0.0) } else { 0.0 }, bottom: (e.bottom - shift).max(0.0), ..e }
     })
 }
 
