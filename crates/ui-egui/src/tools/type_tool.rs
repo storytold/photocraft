@@ -26,7 +26,7 @@ pub(crate) mod insertion_style;
 mod layout;
 pub(crate) mod missing_font_alert;
 mod options_bar;
-pub(crate) use defaults::apply_defaults;
+pub(crate) use defaults::{apply_defaults, remember_opentype_result};
 pub(crate) use options_bar::{new_type_size, remember_size_choice};
 mod panel;
 mod pointer;
@@ -40,10 +40,10 @@ pub(crate) use controls::{canvas_controls, mask_tint_of};
 pub(crate) use craft::text::ui::editor::CharToggle;
 #[cfg(test)]
 use defaults::apply;
+pub(crate) use defaults::{apply_to_target, formatting_params, formatting_targets, target, target_text};
 #[cfg(test)]
 use defaults::{default_style_params, default_styles, shown_scale};
 pub use defaults::{foreground_changed, open_color_picker};
-pub(crate) use defaults::{formatting_params, formatting_targets, target, target_text};
 pub(crate) use editing::commit_before_locking;
 pub(crate) use editing::remember_history_step;
 pub(crate) use editing::special_mode_mask_layer;
@@ -73,6 +73,7 @@ pub(crate) use pointer::{PathClick, PathSource, path_target};
 pub(crate) use pointer::{TypeSnapshot, TypeState, box_shape, create_layer, create_params, drain, tool};
 pub(crate) use spell_underline::{ignore_all, ignored_words, marked_words};
 pub use task_bar::show as show_task_bar;
+pub(crate) use values::box_size_key;
 pub(crate) use values::doc_unit;
 
 pub const PLACEHOLDER: &str = "Lorem Ipsum";
@@ -89,11 +90,6 @@ fn text_layer(doc: &Document, id: LayerId) -> Option<&TextLayer> {
 
 fn byte_of(text: &str, ci: usize) -> usize {
     photocraft_text::byte_index(text, ci)
-}
-
-fn hex(c: [f32; 4]) -> String {
-    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    format!("#{:02x}{:02x}{:02x}", b(c[0]), b(c[1]), b(c[2]))
 }
 
 fn session_key(app: &mut PhotocraftApp) -> String {

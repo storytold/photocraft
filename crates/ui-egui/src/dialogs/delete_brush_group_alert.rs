@@ -12,7 +12,7 @@ struct Pending {
 }
 
 pub(crate) fn ask(app: &mut PhotocraftApp, group: &str, label: &str) {
-    let question = crate::i18n::fmt(tl!("Delete “{group}” and all its brush presets?"), &[("group", label)]);
+    let question = crate::i18n::fmt(tl!("Delete the group “{group}” and its brushes?"), &[("group", label)]);
     let prompt = StandardPrompt::custom(question.clone())
         .title(tl!("Delete Group").to_owned())
         .button(PromptChoice::Proceed, tl!("OK").to_owned())

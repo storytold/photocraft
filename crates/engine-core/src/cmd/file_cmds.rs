@@ -23,6 +23,7 @@ use crate::{EngineError, Result, Session};
 mod batch_run;
 mod export;
 mod info;
+mod info_gps;
 mod open;
 mod open_as_smart_object;
 mod paths;
@@ -50,7 +51,11 @@ use info::file_info;
 pub use info::{CAMERA_FIELDS, camera_data, copyright_marked, file_info_preview, read_file_info, starting_xmp, write_file_info};
 #[cfg(test)]
 use info::{exposure_text, find_element};
-pub use open::{PLACE_EMBEDDED, RAW_LAYOUT_KEYS, open_bytes_as, open_bytes_as_with_options, place_bytes, place_refusal, raw_defaults, raw_layout_param};
+pub use info_gps::{GPS_FIELDS, gps_data};
+pub use open::{
+    PLACE_EMBEDDED, PLACE_IMAGE, PLACE_LINKED, RAW_LAYOUT_KEYS, open_bytes_as, open_bytes_as_with_options, place_bytes, place_label, place_refusal,
+    raw_defaults, raw_layout_param,
+};
 pub(crate) use open::{PlaceInput, apply_place, import, import_with_options, tag_exr_colorspace};
 use open::{approve_memory, close_all, close_others, open_as, place, revert};
 pub(crate) use open::{batch_open_notice, batch_open_params, remember_batch_open};
@@ -60,12 +65,12 @@ use open_as_smart_object::open_as_smart_object;
 pub use paths::destination_identity;
 use paths::is_file;
 pub use paths::join;
-pub(crate) use paths::openable_name;
+pub use paths::openable_name;
 pub use paths::sanitize;
 pub use paths::stem;
 pub use paths::{
     extension, holds, holds_at, is_openable_image, is_template, layered_extension, list_images, losses_at, mockup_export_loses_editability,
-    portable_device_name, same_destination, same_file, saves_in_place, template_name, untitled_name,
+    portable_device_name, same_destination, same_file, same_kept_destination, saves_in_place, template_name, untitled_name,
 };
 pub(crate) use paths::{file_name, forward_slashes, is_windows_device_name, read_file, read_file_limited, write_file};
 pub(crate) use place_steps::PlaceSteps;
@@ -385,7 +390,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "File Info…",
             &["File"],
             Some("Cmd+Alt+Shift+I"),
-            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?,"camera":json? (read-only; ignored on resubmission),"history":str? (read-only; ignored on resubmission)} (read when no editable keys are provided; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only)"##,
+            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?,"camera":json? (read-only; ignored on resubmission),"history":str? (read-only; ignored on resubmission),"gps":json? (read-only; ignored on resubmission)} (read when no editable keys are provided; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only; and "gps":{"position","altitude","imageDirection","destination","bearing","distance","timeStamp","receiverMovement","processingMethod","mapDatum","areaInformation","differentialCorrection","tagVersion"} as display text read from the EXIF GPS directory or the exif:GPS* XMP properties, present keys only)"##,
             has_doc,
             file_info
         ),
@@ -444,7 +449,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Load Files into Stack…",
             &["File", "Scripts"],
             None,
-            r##"{"paths":[str]|folder,"align":bool=false (Auto-Align Layers on them first),"createSmartObject":bool=false} → new document with one layer per file (inside one smart object with createSmartObject)"##,
+            r##"{"paths":[str]|folder,"align":bool=false (Auto-Align Layers on them first),"createSmartObject":bool=false} → new document with one layer per file (inside one smart object with createSmartObject). Photographic metadata comes from the bottom layer's source file"##,
             native,
             load_files_into_stack
         ),
@@ -481,7 +486,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Color Lookup Tables…",
             &["File", "Export"],
             None,
-            r##"{"path":str? (.cube; omit to return the text),"size":7..256=32,"title":str?,"scope":"all|selected"="all","layers":[id,…]?} (needs an RGB, CMYK or Lab document with a Background and an adjustment layer; all: the whole visible stack over the canvas; selected / layer IDs: those adjustment layers alone, in document stacking, masks omitted)"##,
+            r##"{"path":str? (.cube; omit to return the text),"size":7..256=32,"title":str?,"scope":"all|selected"="all","layers":[id,…]?} (needs an RGB, CMYK or Lab document with a Background and an adjustment layer; all: the whole visible stack over the canvas; selected / layer IDs: those adjustment layers alone, in document stacking, masks omitted; Grain layers are left out and named in `warnings`)"##,
             has_doc,
             color_lookup_tables
         ),
@@ -518,6 +523,10 @@ mod new_document_xmp_tests;
 #[cfg(test)]
 #[path = "file_cmds/file_info_history_page_tests.rs"]
 mod file_info_history_page_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/file_info_gps_tests.rs"]
+mod file_info_gps_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/tests.rs"]
@@ -558,6 +567,14 @@ mod layers_to_files_adjustment_tests;
 #[cfg(test)]
 #[path = "file_cmds/place_job_tests.rs"]
 mod place_job_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/place_history_names_tests.rs"]
+mod place_history_names_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/place_linked_history_names_tests.rs"]
+mod place_linked_history_names_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/open_as_smart_object_tests.rs"]

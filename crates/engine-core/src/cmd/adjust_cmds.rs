@@ -56,10 +56,11 @@ fn opt_bool(cmd: &str, p: &Value, key: &str) -> Result<Option<bool>> {
     }
 }
 
-/// A percentage in -100..100 (clamped); anything but a finite number is an error.
+/// A whole percentage in -100..100: clamped, then rounded half away from zero, as the reference
+/// holds only whole numbers (#26549); anything but a finite number is an error.
 fn percent(cmd: &str, key: &str, v: &Value) -> Result<f32> {
     let x = v.as_f64().filter(|x| x.is_finite()).ok_or_else(|| bad(cmd, format!("`{key}` must be a number")))?;
-    Ok((x as f32).clamp(-100.0, 100.0))
+    Ok(x.clamp(-100.0, 100.0).round() as f32)
 }
 
 /// Selective Color from params. Accepts per-range arrays (`"reds":[c,m,y,k]` in percent) and the
@@ -967,7 +968,71 @@ pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_
     Ok(Some(out))
 }
 
+/// Image › Adjustments › Shadows/Highlights's id.
+pub(crate) const SHADOWS_HIGHLIGHTS_ID: &str = "image.adjustments.shadowsHighlights";
+/// The reference application's alert for Shadows/Highlights on a document or target it refuses.
+pub(crate) const SHADOWS_HIGHLIGHTS_UNAVAILABLE: &str = "The command \"Shadows/Highlights\" is not currently available.";
+/// The reference application's alert for Shadows/Highlights on an empty pixel layer.
+pub(crate) const SHADOWS_HIGHLIGHTS_EMPTY: &str = "Could not complete the Shadows/Highlights command because the active layer is empty.";
+
+/// Shadows/Highlights's precondition with no params: the Channels panel's target, as
+/// [`shadows_highlights_enabled_with`] checks it, else [`has_adjustable`].
+pub(crate) fn shadows_highlights_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, SHADOWS_HIGHLIGHTS_ID, Value::Null);
+    shadows_highlights_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Shadows/Highlights's precondition for a call with `p`, its target filled in from the Channels
+/// panel, as the reference application has it (#26564): greyed in 32-bit RGB, Indexed Color and
+/// Multichannel documents, on a hidden pixel layer and with several layers selected; otherwise
+/// [`has_adjustable`]'s (which already refuses type layers, groups and locked pixels). An alpha
+/// channel or Quick Mask target keeps [`has_adjustable`] alone; `None` for a layer mask or a filter
+/// mask, which keep their own checks. A layer inside a hidden group, a hidden smart object, 32-bit
+/// Grayscale, Bitmap and Duotone keep today's behaviour (not measured).
+pub(crate) fn shadows_highlights_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    use photocraft_color::{ColorMode, SampleType};
+    let d = s.active()?;
+    match crate::channel_cmds::target_of(p) {
+        Target::Mask | Target::FilterMask => None,
+        Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
+        Target::Pixels => {
+            let rgb32 = d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::F32;
+            if rgb32 || matches!(d.doc.mode, ColorMode::Indexed | ColorMode::Multichannel) || d.selected_layers().len() > 1 {
+                return Some(Err(SHADOWS_HIGHLIGHTS_UNAVAILABLE.into()));
+            }
+            let layer = crate::commands::layer_param(s, p).ok().and_then(|id| d.doc.layer(id));
+            let hidden = layer.is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_)));
+            Some(if hidden { Err(SHADOWS_HIGHLIGHTS_UNAVAILABLE.into()) } else { has_adjustable(s) })
+        }
+    }
+}
+
+/// Why Shadows/Highlights with `p` (its target filled in) must stop before it edits anything
+/// (#26564): [`shadows_highlights_enabled_with`]'s refusals, or an empty pixel layer. Also run before
+/// a floating selection is dropped (`Session::admit`), so a refusal leaves the float in place.
+pub(crate) fn shadows_highlights_refusal(s: &Session, p: &Value) -> Result<()> {
+    if let Some(Err(why)) = shadows_highlights_enabled_with(s, p) {
+        return Err(EngineError::Disabled(SHADOWS_HIGHLIGHTS_ID.into(), why));
+    }
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        // Without alpha, even a zero-valued tileless default is opaque image content.
+        && surface.format().alpha
+        && !has_visible_pixels(surface, d.doc.bounds())?
+    {
+        return Err(EngineError::Other(SHADOWS_HIGHLIGHTS_EMPTY.into()));
+    }
+    Ok(())
+}
+
 fn shadows_highlights(s: &mut Session, p: &Value) -> Result<Value> {
+    shadows_highlights_refusal(s, p)?;
     if adjust_as_smart_filter(s, "shadowsHighlights", "Shadows/Highlights", p)? {
         return Ok(Value::Null);
     }
@@ -1281,7 +1346,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Shadows/Highlights…",
             ["Image", "Adjustments"],
             r##"{"shadowAmount":0..100=35,"shadowTone":0..100=50,"shadowRadius":0..2500=30,"highlightAmount":0..100=0,"highlightTone":0..100=50,"highlightRadius":0..2500=30,"color":-100..100=20,"midtone":-100..100=0,"blackClip":0..50=0.01,"whiteClip":0..50=0.01}"##,
-            has_adjustable,
+            shadows_highlights_enabled,
             shadows_highlights
         ),
         spec!(
@@ -1459,6 +1524,12 @@ fn black_white_auto(s: &mut Session, p: &Value) -> Result<Value> {
 mod hdr_toning_enabled_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod selective_color_rounding_tests;
+
+#[cfg(test)]
+mod shadows_highlights_availability_tests;
 
 #[cfg(test)]
 #[path = "color_lookup_order_tests.rs"]

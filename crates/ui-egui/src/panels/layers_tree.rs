@@ -37,6 +37,8 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
+const SOLID_COLOR: &str = "layer.newFillLayer.solidColor";
+
 /// The blend mode a panel key names.
 pub(crate) fn blend_of(key: &str) -> Option<BlendMode> {
     photocraft_engine::commands::parse_blend(key)
@@ -102,6 +104,7 @@ struct LayersFacts<'a> {
     mask_target: bool,
     vector_mask_target: bool,
     new_layer_enabled: bool,
+    solid_color_enabled: bool,
     link_enabled: bool,
     #[memo_props(hash = "a plain model id")]
     hovered: Option<LayerId>,
@@ -151,6 +154,7 @@ pub(crate) fn model(
         mask_target: app.ui.mask_target,
         vector_mask_target: app.ui.vector_mask_target,
         new_layer_enabled: app.session.is_enabled("layer.new.layer"),
+        solid_color_enabled: app.session.is_enabled(SOLID_COLOR),
         link_enabled: app.session.is_enabled("layer.linkLayers"),
         hovered: app.canvas_hover_layer,
         working_text: working_text(app),
@@ -218,6 +222,7 @@ pub(crate) struct PhotoLayers {
     /// not measured and keep their fields live.
     mask_shown_alone: bool,
     new_layer_enabled: bool,
+    solid_color_enabled: bool,
     link_enabled: bool,
     hovered: Option<LayerId>,
     /// A Type Mask session's working text, which the panel never lists.
@@ -280,6 +285,7 @@ impl PhotoLayers {
                         && st.doc.layer(v.layer).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)) && l.mask.as_ref().is_some_and(|m| m.enabled))
                 }),
             new_layer_enabled: app.session.is_enabled("layer.new.layer"),
+            solid_color_enabled: app.session.is_enabled(SOLID_COLOR),
             link_enabled: app.session.is_enabled("layer.linkLayers"),
             hovered: app.canvas_hover_layer,
             working_text: working_text(app),
@@ -350,6 +356,20 @@ fn thumb_badge(l: &Layer) -> Option<ThumbBadge> {
         _ if l.video.is_some() => Some(ThumbBadge::Video),
         _ => None,
     }
+}
+
+/// What the Background's lock means, after its "Unlock Background": it keeps the layer in place and opaque, and its
+/// pixels still take paint unless the user also locked them (#6740). In a Multichannel document whose image is only
+/// in the ink channels, the row takes no paint at all (`ink_background_refusal`): the hint sends the user to a channel.
+fn background_lock_hint(locks: &photocraft_doc::Locks, inks_only: bool) -> String {
+    let words = if inks_only {
+        tl!("position and transparency are locked; the image is in the channels, so target a channel to edit it. Unlocking makes it a normal layer.")
+    } else if locks.pixels || locks.all {
+        tl!("position, transparency and pixels are locked. Unlocking makes it a normal layer.")
+    } else {
+        tl!("position and transparency are locked; its pixels can still be painted. Unlocking makes it a normal layer.")
+    };
+    words.to_string()
 }
 
 fn smart_filter_count(doc: &Document, id: &LayerId) -> usize {
@@ -429,6 +449,9 @@ impl LayerTree for PhotoLayers {
         info.inherited_lock = index.parent(*id).is_some_and(|parent| doc.effective_locks(parent).any());
         info.description = info.inherited_lock.then(|| tl!("Locked by group").to_string());
         info.background = doc.is_background(l.id);
+        // The Background's lock is partial and a click on it makes a normal layer: its lock says so, so the icon does
+        // not read as a full lock while the brush still paints (#6740).
+        info.lock_hint = info.background.then(|| background_lock_hint(&l.locks, doc.is_multichannel_inks_only()));
         info.renamable = !info.background;
         info.clipped = l.clipped;
         // A clipping base, an unclipped layer with the layer directly above it clipped, has its name underlined (#20352).
@@ -646,13 +669,15 @@ impl LayerTree for PhotoLayers {
                 // window edits it (#1755).
                 .filter_map(|c| {
                     let key = c.id.strip_prefix(ADJUSTMENT_PREFIX)?;
-                    let kind = AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key)?;
-                    Some(Entry::new(c.id.to_string(), tl!(c.label).trim_end_matches('…').to_string()).icon(IconSpec::svg(kind.icon())))
+                    let icon = if key == "grain" { GRAIN_GLYPH } else { AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key)?.icon() };
+                    Some(Entry::new(c.id.to_string(), tl!(c.label).trim_end_matches('…').to_string()).icon(IconSpec::svg(icon)))
                 })
                 .collect();
-            adjustments.push(Entry::separator());
+            // The rule between the adjustments and the fills is drawn at the theme's non-text contrast minimum, so
+            // the two groups stay apart on the menu surface (#18699).
+            adjustments.push(Entry::emphasized_separator());
             adjustments.extend([
-                Entry::new("layer.newFillLayer.solidColor".to_string(), tl!("Solid Color…").to_string()).icon(IconSpec::svg(IconId::new("circle_filled"))),
+                Entry::new(SOLID_COLOR.to_string(), tl!("Solid Color…").to_string()).icon(IconSpec::svg(IconId::new("circle_filled"))),
                 Entry::new("layer.newFillLayer.gradient".to_string(), tl!("Gradient…").to_string()).icon(IconSpec::svg(IconId::new("gradient"))),
                 Entry::new("layer.newFillLayer.pattern".to_string(), tl!("Pattern…").to_string()).icon(IconSpec::svg(IconId::new("grid"))),
             ]);
@@ -661,6 +686,12 @@ impl LayerTree for PhotoLayers {
             (adjustments, styles)
         });
         footer.adjustment_menu = adjustments;
+        // The language cache is shared across documents. Only disable this document's copy.
+        if !self.solid_color_enabled
+            && let Some(entry) = footer.adjustment_menu.iter_mut().find(|e| e.value().is_some_and(|id| id == SOLID_COLOR))
+        {
+            *entry = entry.clone().enabled(false);
+        }
         // The ten effect entries are check items, ticked when the active layer already has that effect, like the
         // fx-badge menu on the layer's own row.
         let has = |kind: &str| active.is_some_and(|l| l.effects.items.iter().any(|e| photocraft_engine::layer_style::kind_of(e) == kind));
@@ -935,7 +966,7 @@ fn replace_adjustment_row(app: &PhotocraftApp, current: &Adjustment) -> MenuRow<
         if path != ["Layer", "New Adjustment Layer"] {
             return None;
         }
-        // Kinds the menu shows greyed for lack of a command (Clarity and dehaze, Grain) can't be a replacement.
+        // Kinds the menu shows greyed for lack of a command (Clarity and dehaze) can't be a replacement.
         photocraft_engine::commands::find(id)?;
         let kind = id.strip_prefix("layer.newAdjustmentLayer.")?;
         let caption = tl!(label).trim_end_matches('…').to_string();
@@ -1205,6 +1236,8 @@ fn shortcut_row(app: &PhotocraftApp, entry: Entry<String>) -> MenuRow<String> {
     }
 }
 
+const GRAIN_GLYPH: IconId = IconId::new("grip");
+
 /// The direct entries used by the existing row-menu tests that exercise no submenus, with or without a shortcut.
 #[cfg(test)]
 pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> Vec<Entry<String>> {
@@ -1217,16 +1250,17 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
         .collect()
 }
 
-/// The glyph `adj`'s Layers panel row shows: its Adjustments panel kind's, a camera for RAW Develop (#1755), which the
+/// The glyph `adj`'s Layers panel row shows: its Adjustments panel kind's, dots for Grain, a camera for RAW Develop (#1755), which the
 /// Adjustments panel doesn't offer, and none (the generic glyph) for an adjustment kept as imported.
 fn adjustment_icon(adj: &Adjustment) -> Option<IconId> {
     match adj {
         Adjustment::RawDevelop { .. } => Some(IconId::new("camera")),
+        Adjustment::Grain { .. } => Some(GRAIN_GLYPH),
         _ => adjustment_kind(adj).map(AdjustmentKind::icon),
     }
 }
 
-/// The Adjustments panel's kind of `adj`; none for an adjustment kept as imported and for RAW Develop, which the
+/// The Adjustments panel's kind of `adj`; none for an adjustment kept as imported and for Grain and RAW Develop, which the
 /// Adjustments panel doesn't offer.
 pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
     Some(match adj {
@@ -1246,7 +1280,7 @@ pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
         Adjustment::Threshold { .. } => AdjustmentKind::Threshold,
         Adjustment::GradientMap { .. } => AdjustmentKind::GradientMap,
         Adjustment::SelectiveColor { .. } => AdjustmentKind::SelectiveColor,
-        Adjustment::RawDevelop { .. } | Adjustment::Unsupported { .. } => return None,
+        Adjustment::Grain { .. } | Adjustment::RawDevelop { .. } | Adjustment::Unsupported { .. } => return None,
     })
 }
 
