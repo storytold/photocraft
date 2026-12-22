@@ -24,6 +24,8 @@ use crate::commands::CommandSpec;
 use crate::{DocState, EngineError, Result, Session};
 
 #[cfg(test)]
+mod duplicate_active_tests;
+#[cfg(test)]
 #[path = "legacy_channel_modes_tests.rs"]
 mod legacy_channel_modes_tests;
 #[cfg(test)]
