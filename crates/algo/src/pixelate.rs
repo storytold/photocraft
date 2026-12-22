@@ -11,6 +11,8 @@ mod facet;
 mod reference;
 mod screen;
 #[cfg(test)]
+mod crystallize_transparency_tests;
+#[cfg(test)]
 mod tests;
 
 use crate::fxutil::{MAXC, cell_point, luma, native, ncol, rgba, set_rgba, subtractive, via_rgb, xy};
@@ -119,10 +121,12 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
 /// Crystallize: Voronoi cells around jittered points, each filled with the colour at its
 /// point, as Photoshop's are: cells stay solid, so a black-and-white image (a layer mask
 /// being distressed) keeps hard edges and its weight instead of greying where cells straddle
-/// an edge. A cell whose point falls outside the image takes the (premultiplied) average
-/// colour of its pixels.
+/// an edge. A cell whose point falls outside the image, or on a transparent pixel, takes the
+/// alpha-weighted average colour of its visible pixels. Each pixel keeps its own alpha.
 fn crystallize_direct(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u32) -> Vec<f32> {
     let n = src.ch;
+    // Colour channels; the alpha channel (if any) is the pixel's own and is never written.
+    let colour = n.saturating_sub(usize::from(ctx.alpha));
     let cell = cell_size.max(2.0);
     let b = ctx.bounds;
     let origin = (b.x0 as f32, b.y0 as f32);
@@ -183,8 +187,8 @@ fn crystallize_direct(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u
         let (cx, cy) = if win.contains(x, y) { owners[i] } else { owner(x, y) };
         let (sx, sy) = cell_point(cx, cy, cell, seed, origin);
         let (sx, sy) = (sx.floor() as i32, sy.floor() as i32);
-        if src.rect.contains(sx, sy) && b.contains(sx, sy) {
-            for (c, v) in px.iter_mut().enumerate() {
+        if src.rect.contains(sx, sy) && b.contains(sx, sy) && (!ctx.alpha || src.get(sx, sy, n - 1) >= 1.0) {
+            for (c, v) in px.iter_mut().enumerate().take(colour) {
                 *v = src.get(sx, sy, c);
             }
             continue;
@@ -197,10 +201,12 @@ fn crystallize_direct(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u
         if cnt <= 0.0 {
             continue;
         }
+        let mut avg = [0.0f32; MAXC];
         for c in 0..n {
-            px[c] = acc[k + c] / cnt;
+            avg[c] = acc[k + c] / cnt;
         }
-        crate::fxutil::unpremul_px(px, ctx.alpha);
+        crate::fxutil::unpremul_px(&mut avg[..n], ctx.alpha);
+        px[..colour].copy_from_slice(&avg[..colour]);
     }
     res
 }
