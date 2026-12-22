@@ -618,10 +618,13 @@ fn split_warp_inner(w: &Warp, at: Option<[f64; 2]>, how: Split, picked_anchor: O
     };
     let (s, t) = if at.is_some() { (s, t) } else { (mid(&mesh.us, s), mid(&mesh.vs, t)) };
     let ok = match how {
+        // Both lines are asked for: one the mesh refuses (too near the box edge, or at a limit) fails
+        // the split. A line that already lies on an inner line of the mesh counts as made.
         Split::Crosswise => {
+            let (had_u, had_v) = (near_inner_knot(&mesh.us, s), near_inner_knot(&mesh.vs, t));
             let a = mesh.split_u(s);
             let b = mesh.split_v(t);
-            a || b
+            (a || b) && (a || had_u) && (b || had_v)
         }
         // A horizontal split line divides rows; a vertical one divides columns.
         Split::Horizontal => mesh.split_v(t),
@@ -629,6 +632,23 @@ fn split_warp_inner(w: &Warp, at: Option<[f64; 2]>, how: Split, picked_anchor: O
         Split::Remove => remove_split(&mut mesh, s, t, if at.is_none() { picked_anchor } else { None }),
     };
     ok.then(|| Warp::custom(mesh, w.bounds))
+}
+
+/// Whether `v` lies on an inner knot of `k`, as close as `BezierMesh::split_u` and `split_v`
+/// refuse (within 1 % of a patch width of it): a split there adds no line, it exists already.
+fn near_inner_knot(k: &[f64], v: f64) -> bool {
+    let n = match k.len() {
+        0 | 1 => return false,
+        len => len - 1,
+    };
+    let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+    let i = k[1..n].partition_point(|&x| x < v);
+    let w = k[i + 1] - k[i];
+    if w <= 0.0 {
+        return false;
+    }
+    let a = (v - k[i]) / w;
+    (a < 0.01 && i >= 1) || (a > 0.99 && i + 1 < n)
 }
 
 fn remove_split(mesh: &mut BezierMesh, s: f64, t: f64, picked: Option<usize>) -> bool {
@@ -811,7 +831,7 @@ fn grid(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub fn specs() -> Vec<CommandSpec> {
     const P: &str = r##"{"layer":id?,"rect":[x0,y0,x1,y1]? (warp box; default = layer content ∩ selection),"style":"custom|none|arc|arcLower|arcUpper|arch|bulge|shellLower|shellUpper|flag|wave|fish|rise|fisheye|inflate|squeeze|twist|cylinder","bend":%=50,"hDistort":%,"vDistort":%,"vertical":bool,"values":[left,bottom,right,top,topDepth,bottomDepth,wrap]? (cylinder: silhouettes and edges in document px, the ellipses' depths in half-axis units, wrap 0..1; horizontal only),"mesh":{"us":[0,…,1],"vs":[0,…,1],"points":[[x,y]…]} ((3c+1)×(3r+1) control points, row-major, document px; on a smart object `us`/`vs` span the source contents, so points equal to the placement are an identity warp even when it is skewed),"grid":[cols,rows]?,"warp":{full warp object}?,"interpolation":"bicubic|bilinear|nearest","stepName":"Warp|Free Transform"="Warp" (History step name; Free Transform's warp toggle sends "Free Transform"; any other value is refused)} — on a type layer a style (or none) sets its Warp Text and the type stays editable"##;
-    const S: &str = r##"{"warp":{…}? (the warp being edited; returned split),"rect":[x0,y0,x1,y1]?,"style":str?,"mesh":{…}?,"grid":[cols,rows]? (with custom style),"bend":%?,"hDistort":%?,"vDistort":%?,"vertical":bool?,"values":[left,bottom,right,top,topDepth,bottomDepth,wrap]? (cylinder),"at":[x,y]? (document point; default = middle of the patch)} — pass only `at` or no options to edit the active smart object's warp; the other options require `warp`, `style` or `mesh`. A split adds only its own line: a 1×1 custom mesh (the Default grid, whose thirds are only guide lines) and a preset fitted as one patch are cut as they are, so splitWarpCrosswise on an identity custom warp returns a 2×2 mesh; without `at` its knots are at 0, 1/2 and 1, with `at` the new knots are where it points."##;
+    const S: &str = r##"{"warp":{…}? (the warp being edited; returned split),"rect":[x0,y0,x1,y1]?,"style":str?,"mesh":{…}?,"grid":[cols,rows]? (with custom style),"bend":%?,"hDistort":%?,"vDistort":%?,"vertical":bool?,"values":[left,bottom,right,top,topDepth,bottomDepth,wrap]? (cylinder),"at":[x,y]? (document point; default = middle of the patch)} — pass only `at` or no options to edit the active smart object's warp; the other options require `warp`, `style` or `mesh`. A split adds only its own line: a 1×1 custom mesh (the Default grid, whose thirds are only guide lines) and a preset fitted as one patch are cut as they are, so splitWarpCrosswise on an identity custom warp returns a 2×2 mesh; without `at` its knots are at 0, 1/2 and 1, with `at` the new knots are where it points. A crosswise split needs both of its lines: if one is refused (`at` within 1 % of a patch's width or height from the box edge or from an inner line, or the 64-line limit), it fails ("nothing to split or remove there") and changes nothing; a line that already lies on an inner line counts as made."##;
     const G: &str = r##"{"warp":{…}? (the warp being edited; returned with the new mesh),"rect":[x0,y0,x1,y1]?,"size":n|"default"|"3"|"4"|"5" (square patches, 1..=64; 1 and "default" are the single-patch grid),"columns":n?,"rows":n? (Grid › Custom…: columns × rows patches, both together, whole numbers 1..=50, instead of `size`)} — without `warp`/`style`/`mesh`, edits the active smart object's warp. The surface is kept and the new lines are real splits at i/n."##;
     vec![
         CommandSpec {

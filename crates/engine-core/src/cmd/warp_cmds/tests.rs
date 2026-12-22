@@ -414,6 +414,22 @@ fn crosswise_split_of_an_identity_custom_warp_is_two_by_two() {
 }
 
 #[test]
+fn a_crosswise_split_needs_both_of_its_lines() {
+    let w = Warp::custom(BezierMesh::identity([200.0, 150.0, 600.0, 450.0], 1, 1), [200.0, 150.0, 600.0, 450.0]);
+    // The vertical line would lie at s = 0.005, inside the refused 1 % of the box edge.
+    assert!(split_warp(&w, Some([202.0, 300.0]), Split::Crosswise).is_none());
+    assert!(split_warp(&w, Some([400.0, 451.0]), Split::Crosswise).is_none());
+    assert!(split_warp(&w, Some([400.0, 300.0]), Split::Crosswise).is_some());
+    // A crossing on a line the mesh has already makes the other line only.
+    let cut = split_warp(&w, Some([400.0, 300.0]), Split::Crosswise).unwrap();
+    let again = split_warp(&cut, Some([400.0, 200.0]), Split::Crosswise).unwrap();
+    let m = again.mesh.unwrap();
+    assert_eq!((m.us.len(), m.vs.len()), (3, 4));
+    // Both lines already there: nothing to change.
+    assert!(split_warp(&cut, Some([400.0, 300.0]), Split::Crosswise).is_none());
+}
+
+#[test]
 fn split_warp_rejects_a_misspelled_point_before_editing_the_stored_warp() {
     let mut s = session(8);
     s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
