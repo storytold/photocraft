@@ -64,7 +64,9 @@ mod ring_look_tests;
 mod eyedropper_ctrl_sampler_tests;
 
 /// The centre of the Color Sampler tool's icon in its 24-unit icon box. The icon is a crosshair in every icon set,
-/// so the point it samples is its centre, not a pipette's tip (#22807).
+/// so the point it samples is its centre, not a pipette's tip (#22807). The reference application's Shift cursor is
+/// another image, a pipette with a small target, whose hotspot is the pipette's tip at 5,18 of that image. Ours is
+/// different on purpose: each cursor's hotspot is the point its own picture aims with (#14734).
 const SAMPLER_HOTSPOT: [f32; 2] = [12.0, 12.0];
 
 /// The most one grab of the window's frame may hold, for the Eyedropper's samples outside the image area.
@@ -76,19 +78,8 @@ pub(crate) struct EyedropperState {
     /// The running press added (or, with the Eyedropper, deleted) a colour sampler, so its drags
     /// sample nothing.
     sampler_added: bool,
-    /// The colour sampler the running Shift press grabbed or placed; its drags move it (#11748).
-    grabbed: Option<usize>,
-    /// What Escape does to that sampler: a grabbed one goes back where it was, an added one is
-    /// removed (#17994 review).
-    undo: Option<SamplerUndo>,
-    /// Where that Shift press was on screen, until the pointer leaves it: the host's drags at the press point move
-    /// nothing, so a click within reach of a sampler leaves it on its pixel.
-    grab_from: Option<egui::Pos2>,
-    /// The running press is a Ctrl press on a colour sampler, which the Color Sampler tool's pass carries (#11749).
-    carrying: bool,
-    /// Where the carrying press was on screen, until the pointer leaves it: a release with this still set is a click,
-    /// which leaves the sampler where it is, also on a pixel next to it within reach.
-    carry_from: Option<egui::Pos2>,
+    /// The running press on (or placing) a colour sampler, which the Color Sampler tool's pass carries.
+    carry: Option<Carry>,
     /// The sampling ring the held button shows, with the canvas it shows on. The tool is built anew each pass, so
     /// the next pass's tool takes it back and a pass with no pointer input still paints it (#17931).
     ring: Option<(egui::Id, EyedropperRing)>,
@@ -107,35 +98,30 @@ impl EyedropperState {
 
     /// Whether a Shift drag of a colour sampler is running (for the Info panel's hint, #17728).
     pub(crate) fn dragging_sampler(&self) -> bool {
-        self.grabbed.is_some()
+        self.carry.is_some_and(|carry| carry.shift)
     }
 
     /// Whether a Ctrl press is carrying a colour sampler (for the Info panel's hint, #11749).
     pub(crate) fn carrying_sampler(&self) -> bool {
-        self.carrying
+        self.carry.is_some_and(|carry| !carry.shift)
     }
 }
 
-/// How Escape undoes a Shift drag on a colour sampler: `index` is the sampler the press grabbed
-/// (`original` is where it was) or added (`original` is `None`), `at` is where the drag last left
-/// it and `moved` whether it has moved at all. `revision` is the document's revision as the gesture
-/// itself last left it: every sampler command bumps it, so once it differs another command ran
-/// (deleted, added or moved a sampler) and `index` may name another one. Positions alone cannot
-/// tell, as samplers may share a pixel. The drag then lets go and Escape touches nothing.
+/// A press that carries a colour sampler: the document's points change once, at the release, so the gesture is one
+/// history step (#14734).
 #[derive(Debug, Clone, Copy)]
-struct SamplerUndo {
-    index: usize,
-    original: Option<[f64; 2]>,
-    at: [f64; 2],
-    moved: bool,
+struct Carry {
+    /// A Shift press (#11748), which also places a new sampler off the others; else a Ctrl press on one (#11749).
+    shift: bool,
+    /// The press landed on an existing sampler. A click on one leaves it on its pixel.
+    grabbed: bool,
+    /// Where the press was on screen, until the pointer leaves it: a release with this still set is a click.
+    from: Option<egui::Pos2>,
+    /// The last point inside the document, in document units: where a Shift drag that left the document ends.
+    inside: [f64; 2],
+    /// The document's revision at the press. The gesture itself edits nothing before its release, so once it differs
+    /// another command ran and the carried index may name another sampler: the gesture lets go.
     revision: u64,
-}
-
-impl SamplerUndo {
-    /// Whether nothing but this gesture has changed the document since it last did.
-    fn holds(&self, doc: &photocraft_engine::DocState) -> bool {
-        doc.revision == self.revision && self.index < doc.color_samplers.len()
-    }
 }
 
 /// The Eyedropper over PhotoCraft's sampling, options and colours. A pick applies only in the
@@ -251,6 +237,11 @@ impl<'a> PcEyedropper<'a> {
         self.samplers.as_ref()?.hit(cx, pointer.pos)
     }
 
+    /// Whether `pos` is on a colour sampler, within the Color Sampler tool's reach.
+    fn sampler_at(&self, cx: &ToolContext<'_>, pos: egui::Pos2) -> bool {
+        self.samplers.as_ref().is_some_and(|s| s.hit(cx, pos).is_some())
+    }
+
     /// Where a sample at `pointer` off the image reads, for the Eyedropper tool itself without Alt (#11755): inside
     /// the image area the pasteboard's colour (armed here for the sample function), outside it (the scroll bars, the
     /// rulers, another panel) the window as drawn, which the caller samples: returns whether it may. Alt's background
@@ -336,42 +327,87 @@ impl<'a> PcEyedropper<'a> {
         !self.stand_in
     }
 
-    /// The Eyedropper tool's Shift press at the pointer (#11748). Returns the sampler the drag
-    /// that follows moves: the one the press is on, or the one it placed.
-    fn shift_press(&mut self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> Option<usize> {
-        let space = cx.space()?;
-        let p = space.view.to_doc(pointer.pos);
-        let alt = pointer.mods.alt;
-        self.scope.with_app(|app| shift_click(app, p.x, p.y, alt))
+    /// Hands a press to the Color Sampler tool's pass, which carries the sampler it lands on or places one.
+    fn carry_press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>, shift: bool) -> ToolAction {
+        let Some(samplers) = self.samplers.as_mut() else { return ToolAction::Ignored };
+        let hit = samplers.hit(cx, pointer.pos);
+        let action = samplers.press(pointer, cx);
+        // The drags of a press on a sampler sample nothing, also once the carry is dropped.
+        self.state.sampler_added |= action == ToolAction::Claimed;
+        // A press just off the document can grab a sampler at its edge: the last point inside is then the sampler's own.
+        let own = hit.and_then(|index| self.scope.with_app(|app| app.session.active()?.color_samplers.get(index).copied()));
+        let at = own.or_else(|| cx.space().map(|space| space.view.to_doc(pointer.pos)).map(|p| [p.x, p.y]));
+        let revision = self.scope.with_app(|app| app.session.active().map(|d| d.revision));
+        self.state.carry = at.zip(revision).filter(|_| action == ToolAction::Claimed).map(|(at, revision)| Carry {
+            shift,
+            grabbed: hit.is_some(),
+            from: Some(pointer.pos),
+            inside: at,
+            revision,
+        });
+        action
     }
 
-    /// The drag of a Shift press moves the sampler it holds to the pixel under the pointer, as the
-    /// Color Sampler tool's drag does; off the canvas it stays on the last pixel inside.
-    fn move_grabbed(&mut self, index: usize, pointer: &ToolPointer, cx: &ToolContext<'_>) {
-        let Some(space) = cx.space() else { return };
-        let p = space.view.to_doc(pointer.pos);
-        // A command that changed the list since the press leaves `index` naming another sampler (or
-        // none): the gesture lets go instead of dragging that one.
-        let intact = self.state.undo.is_none_or(|undo| self.scope.with_app(|app| app.session.active().is_some_and(|d| undo.holds(d))));
-        if !intact {
-            self.state.grabbed = None;
-            self.state.undo = None;
+    /// Whether no command has edited the document since the press of `carry`.
+    fn carry_holds(&self, carry: Carry) -> bool {
+        self.scope.with_app(|app| app.session.active().is_some_and(|d| d.revision == carry.revision))
+    }
+
+    /// The document point under the pointer, when it is on the active document.
+    fn on_document(&self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> Option<[f64; 2]> {
+        let p = cx.space()?.view.to_doc(pointer.pos);
+        let size = self.scope.with_app(|app| app.session.active().map(|d| d.doc.size))?;
+        let inside = (0.0..f64::from(size.width)).contains(&p.x) && (0.0..f64::from(size.height)).contains(&p.y);
+        inside.then_some([p.x, p.y])
+    }
+
+    /// Moves the carried sampler with the pointer. A Shift drag off the document leaves it on its last pixel inside.
+    fn carry_drag(&mut self, mut carry: Carry, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if !self.carry_holds(carry) {
+            self.drop_carry(CancelReason::Unchanged, cx);
             return;
         }
-        let at = self.scope.with_app(|app| {
-            // Off the canvas the sampler stays on its last pixel. The command would refuse, and the refusal shows as an
-            // error in the status bar for a gesture that is allowed, so it isn't sent.
-            let inside =
-                app.session.active().is_some_and(|d| (0.0..f64::from(d.doc.size.width)).contains(&p.x) && (0.0..f64::from(d.doc.size.height)).contains(&p.y));
-            if inside {
-                let _ = app.run("view.colorSamplers.move", json!({"index": index, "x": p.x, "y": p.y}));
-            }
-            app.session.active().and_then(|d| Some((d.color_samplers.get(index).copied()?, d.revision)))
-        });
-        if let (Some(undo), Some((at, revision))) = (self.state.undo.as_mut(), at) {
-            undo.at = at;
-            undo.moved = true;
-            undo.revision = revision;
+        if carry.from == Some(pointer.pos) {
+            return;
+        }
+        carry.from = None;
+        let inside = self.on_document(pointer, cx);
+        carry.inside = inside.unwrap_or(carry.inside);
+        self.state.carry = Some(carry);
+        if (inside.is_some() || !carry.shift)
+            && let Some(samplers) = self.samplers.as_mut()
+        {
+            samplers.drag(pointer, cx);
+        }
+    }
+
+    /// Places the carried sampler where the button was released: the gesture's one edit.
+    fn carry_release(&mut self, carry: Carry, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        // A click on a sampler moves nothing: the Color Sampler tool's pass would move the point to a pixel next to it.
+        if (carry.grabbed && carry.from.is_some()) || !self.carry_holds(carry) {
+            self.drop_carry(CancelReason::Unchanged, cx);
+            return;
+        }
+        let mut pointer = *pointer;
+        if carry.shift
+            && self.on_document(&pointer, cx).is_none()
+            && let Some(space) = cx.space()
+        {
+            // The middle of the pixel, so the screen round trip cannot land in the one beside it.
+            pointer.pos = space.view.to_screen(craft::behavior::kurbo::Point::new(carry.inside[0].floor() + 0.5, carry.inside[1].floor() + 0.5));
+        }
+        self.state.carry = None;
+        if let Some(samplers) = self.samplers.as_mut() {
+            samplers.release(&pointer, cx);
+        }
+    }
+
+    /// Ends a carry without an edit.
+    fn drop_carry(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        if self.state.carry.take().is_some()
+            && let Some(samplers) = self.samplers.as_mut()
+        {
+            samplers.cancel(reason, cx);
         }
     }
 
@@ -412,41 +448,6 @@ impl<'a> PcEyedropper<'a> {
     }
 }
 
-/// An Eyedropper Shift+click at document point (`x`, `y`) (#11748): adds a colour sampler on the
-/// clicked pixel, as the Color Sampler tool places one, and leaves the foreground alone. With Alt
-/// on an existing sampler it deletes that one instead; without Alt on an existing sampler it grabs
-/// that one, and adds nothing. At the 10-sampler limit the Color Sampler tool's alert opens and
-/// nothing is added; off the canvas nothing happens. Returns the sampler the press grabbed or
-/// placed, which the press's drag moves.
-fn shift_click(app: &mut PhotocraftApp, x: f64, y: f64, alt: bool) -> Option<usize> {
-    if let Some(index) = crate::analysis::sampler_at(app, [x, y]) {
-        if !alt {
-            return Some(index);
-        }
-        if let Err(e) = app.run("view.colorSamplers.delete", json!({"index": index})) {
-            app.ui.status = e;
-            app.ui.status_error = true;
-        }
-        return None;
-    }
-    let (size, count) = app.session.active().map(|d| (d.doc.size, d.color_samplers.len()))?;
-    if !((0.0..f64::from(size.width)).contains(&x) && (0.0..f64::from(size.height)).contains(&y)) {
-        return None;
-    }
-    if count >= photocraft_engine::sampler_cmds::MAX_SAMPLERS {
-        crate::analysis::canvas::open_max_samplers_alert(app);
-        None
-    } else if let Err(e) = app.run("view.colorSamplers.add", json!({"x": x, "y": y})) {
-        app.ui.status = e;
-        app.ui.status_error = true;
-        None
-    } else {
-        // As the Color Sampler tool's click: a new point with no marker or Info row would look like nothing happened.
-        app.ui.analysis.hide_color_samplers = false;
-        Some(count)
-    }
-}
-
 /// Whether a sample at document point `at` outside the image area takes the window's colour (#11755): off the image
 /// only, and not for a pick from a targeted layer mask nor a drag off an inactive document's image (#17719), which
 /// both keep picking nothing, as the sample function does inside the image area.
@@ -475,32 +476,20 @@ fn over_sampler(scope: &ToolScope<'_>, cx: &ToolContext<'_>) -> bool {
 impl CanvasTool for PcEyedropper<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         self.state.sampler_added = false;
-        self.state.grabbed = None;
-        self.state.undo = None;
-        self.state.grab_from = None;
         self.state.ring = None;
         self.state.end_frame();
-        self.state.carrying = false;
-        self.state.carry_from = None;
+        self.state.carry = None;
         // Ctrl on a colour sampler carries it; off one the Move stand-in takes the press (#11749).
         if self.sampler_press(pointer.mods) {
-            let Some(samplers) = self.samplers.as_mut().filter(|s| s.hit(cx, pointer.pos).is_some()) else {
-                return ToolAction::Ignored;
-            };
-            let action = samplers.press(pointer, cx);
-            self.state.carrying = action == ToolAction::Claimed;
-            self.state.carry_from = self.state.carrying.then_some(pointer.pos);
-            return action;
+            return if self.sampler_at(cx, pointer.pos) { self.carry_press(pointer, cx, false) } else { ToolAction::Ignored };
         }
+        // Shift places a colour sampler or grabs the one it is on, and Shift+Alt deletes that one (#11748). Off the
+        // document it does nothing. None of them samples, nor do the drags that follow.
         if self.shift_edits_samplers() && pointer.mods.shift {
-            let before = self.scope.with_app(|app| app.session.active().map(|d| d.color_samplers.clone()).unwrap_or_default());
-            self.state.grabbed = self.shift_press(pointer, cx);
-            self.state.grab_from = self.state.grabbed.map(|_| pointer.pos);
-            self.state.undo = self.state.grabbed.and_then(|index| {
-                let (at, revision) = self.scope.with_app(|app| app.session.active().and_then(|d| Some((d.color_samplers.get(index).copied()?, d.revision))))?;
-                Some(SamplerUndo { index, original: before.get(index).copied(), at, moved: false, revision })
-            });
             self.state.sampler_added = true;
+            if self.sampler_at(cx, pointer.pos) || self.on_document(pointer, cx).is_some() {
+                let _ = self.carry_press(pointer, cx, true);
+            }
             return ToolAction::Claimed;
         }
         if self.shift_adds_samplers() && pointer.mods.shift && self.add_sampler(pointer, cx) {
@@ -515,26 +504,13 @@ impl CanvasTool for PcEyedropper<'_> {
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        if self.state.carrying {
-            if self.state.carry_from != Some(pointer.pos) {
-                self.state.carry_from = None;
-            }
-            if let Some(samplers) = self.samplers.as_mut() {
-                samplers.drag(pointer, cx);
-            }
+        if let Some(carry) = self.state.carry {
+            self.carry_drag(carry, pointer, cx);
             return;
         }
         // The moves of a press that added a sampler sample nothing, Shift held or not; Shift
         // pressed in the middle of a sampling drag keeps the Eyedropper sampling. While Shift+Alt
         // stay held, the painting tools' stand-in samples nothing either.
-        if let Some(index) = self.state.grabbed {
-            if self.state.grab_from == Some(pointer.pos) {
-                return;
-            }
-            self.state.grab_from = None;
-            self.move_grabbed(index, pointer, cx);
-            return;
-        }
         if self.state.sampler_added || (self.shift_adds_samplers() && pointer.mods.shift) {
             return;
         }
@@ -553,29 +529,11 @@ impl CanvasTool for PcEyedropper<'_> {
     /// A release past the edge of the image area scrolls a last step and samples there; off the image outside the
     /// image area the window's colour at the release point wins (#11755).
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        if std::mem::take(&mut self.state.carrying) {
-            // A click moves nothing: the Color Sampler tool's pass would move the point to a pixel next to it.
-            let clicked = self.state.carry_from.take().is_some();
-            if let Some(samplers) = self.samplers.as_mut() {
-                if clicked {
-                    samplers.cancel(CancelReason::Unchanged, cx);
-                } else {
-                    samplers.release(pointer, cx);
-                }
-            }
+        if let Some(carry) = self.state.carry {
+            self.state.sampler_added = false;
+            self.carry_release(carry, pointer, cx);
             return;
         }
-        // A drag that moved the sampler ends on the release pixel, also when the last move and the
-        // release came in one frame (the host calls `drag` once for a gesture that has dragged). A
-        // click that never moved it leaves it where it was.
-        if let (Some(index), Some(undo)) = (self.state.grabbed, self.state.undo)
-            && undo.moved
-        {
-            self.move_grabbed(index, pointer, cx);
-        }
-        self.state.grabbed = None;
-        self.state.undo = None;
-        self.state.grab_from = None;
         if !std::mem::take(&mut self.state.sampler_added) {
             let window = self.arm_pasteboard(pointer, cx);
             self.native.set(None);
@@ -590,31 +548,10 @@ impl CanvasTool for PcEyedropper<'_> {
     }
 
     fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
-        if std::mem::take(&mut self.state.carrying)
-            && let Some(samplers) = self.samplers.as_mut()
-        {
-            samplers.cancel(reason, cx);
-        }
+        // The document keeps its samplers as they were before the press.
+        self.drop_carry(reason, cx);
         self.state.end_frame();
-        self.state.carry_from = None;
         self.state.sampler_added = false;
-        self.state.grabbed = None;
-        // Escape leaves the document as it was before the press; any other cancel (a tool or
-        // document change) leaves the sampler where the drag put it.
-        if let (CancelReason::Escape, Some(undo)) = (reason, self.state.undo) {
-            self.scope.with_app(|app| {
-                let still_there = app.session.active().is_some_and(|d| undo.holds(d) && d.color_samplers[undo.index] == undo.at);
-                if !still_there {
-                    return;
-                }
-                let _ = match undo.original {
-                    Some([x, y]) => app.run("view.colorSamplers.move", json!({"index": undo.index, "x": x, "y": y})),
-                    None => app.run("view.colorSamplers.delete", json!({"index": undo.index})),
-                };
-            });
-        }
-        self.state.undo = None;
-        self.state.grab_from = None;
         self.inner.cancel(reason, cx);
         self.keep_ring();
     }
@@ -626,7 +563,7 @@ impl CanvasTool for PcEyedropper<'_> {
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         // Carrying a colour sampler, or Ctrl over one: the Color Sampler tool's arrow with the target (#11749).
         if let Some(samplers) = &self.samplers
-            && (self.state.carrying || (self.sampler_press(cx.mods) && self.sampler_under(cx).is_some()))
+            && (self.state.carrying_sampler() || (self.sampler_press(cx.mods) && self.sampler_under(cx).is_some()))
         {
             return samplers.cursor(cx);
         }
@@ -635,7 +572,7 @@ impl CanvasTool for PcEyedropper<'_> {
         }
         // With Shift held a click places a colour sampler, so the cursor is the Color Sampler
         // tool's eyedropper with the target (#11748).
-        if self.shift_edits_samplers() && cx.mods.shift && !cx.precise() {
+        if self.shift_edits_samplers() && (cx.mods.shift || self.state.dragging_sampler()) && !cx.precise() {
             return PaintedCursor::tool(IconId::new("sampler"), egui::Vec2::from(SAMPLER_HOTSPOT), None).into();
         }
         // Shift+Alt over a sampler: a click deletes it, so the Color Sampler tool's scissors (#17570).
@@ -657,7 +594,7 @@ impl CanvasTool for PcEyedropper<'_> {
     }
 
     fn autoscrolls(&self) -> bool {
-        !self.state.carrying && self.inner.autoscrolls()
+        !self.state.carrying_sampler() && self.inner.autoscrolls()
     }
 
     /// Each pointer move is a drag call: past the edge of the image area each one scrolls a step (#17713).

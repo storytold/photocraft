@@ -533,6 +533,12 @@ pub struct PhotocraftApp {
     /// session (`adjust_editors`) takes a layer's settings anew after the panel stopped showing it. A pass count would
     /// also move while the panel replays its memoized body, which is still showing it.
     pub(crate) properties_hidden: u64,
+    /// Rect of the Properties › Transform fields while a transform box is open, in the coordinates of the viewport
+    /// that shows them, with that viewport (#18645).
+    pub(crate) properties_transform_rect: Option<(egui::ViewportId, egui::Rect, egui::LayerId)>,
+    /// A Properties › Transform field was clicked while a transform box is open: Enter stays in
+    /// the panel instead of committing the box, while Escape still cancels it (#18645).
+    pub(crate) properties_transform_holds_enter: bool,
     /// The Color Picker dialog asking for a screen sample: the dialog and the field that took it.
     pub(crate) dialog_dropper: Option<(craft::ui::dialog::DialogId, String)>,
     /// The tool that was active before the foreground or background Color Picker's dropper made the Eyedropper the

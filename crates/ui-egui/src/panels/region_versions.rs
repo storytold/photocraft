@@ -34,17 +34,35 @@ struct PanelBody<'a> {
 
 /// Panel `id`'s body, replaying while [`panel`]'s version holds.
 pub(crate) fn show_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
+    // A press in a floating panel's own window is seen in that window's pass only (#18645).
+    super::layer_props_ui::sync_transform_panel_focus(app, ui.ctx());
     let version = panel(app, id);
     let body = PanelBody { id, version, app };
-    let _ = MemoView::new(("photocraft.panel", id), body, |body: &mut PanelBody<'_>, ui: &mut egui::Ui| {
+    let fields = MemoView::new(("photocraft.panel", id), body, |body: &mut PanelBody<'_>, ui: &mut egui::Ui| {
         // The replay audit runs a view that replays to compare the two; that run is the replay, not a run.
         #[cfg(test)]
         if !craft::ui::testing::in_audit_run(ui.ctx()) {
             PANEL_RUNS.with_borrow_mut(|runs| runs.push(body.id.to_owned()));
         }
-        super::panel_docking::body(body.app, ui, body.id)
+        // Properties returns where its Transform fields stand while a transform box is open, which a replay returns
+        // moved with the panel; a rect saved from inside the run would stay where the fields were (#18645).
+        let tracked = body.id == "properties" && real_pass(ui);
+        if tracked {
+            body.app.properties_transform_rect = None;
+        }
+        super::panel_docking::body(body.app, ui, body.id);
+        if tracked { body.app.properties_transform_rect.map(|(_, rect, _)| rect) } else { None }
     })
     .show(ui);
+    if id == "properties" && real_pass(ui) {
+        let (viewport, layer) = (ui.ctx().viewport_id(), ui.layer_id());
+        app.properties_transform_rect = fields.flatten().map(|rect| (viewport, rect, layer));
+    }
+}
+
+/// Whether `ui` is in a pass that shows the panel as it stands, not one that only measures it.
+fn real_pass(ui: &egui::Ui) -> bool {
+    !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx())
 }
 
 #[cfg(test)]
@@ -256,7 +274,9 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 // even if the pointer and document revision have not changed (#25469).
                 app.ui.tool == Tool::Move && app.ui.transform.is_some(),
             );
-            version(app, (pointer, sample, crop, gradient, app.ui.analysis.hide_color_samplers, hints))
+            // A drag that carries a colour sampler moves its row without a document edit.
+            let samplers: Vec<_> = crate::analysis::canvas::live_samplers(app).iter().flatten().map(|v| v.to_bits()).collect();
+            version(app, (pointer, sample, crop, gradient, (app.ui.analysis.hide_color_samplers, samplers), hints))
         }
         "cloneSource" => version(app, app.ui.presets_ui.clone_cursor.map(|(document, at)| (document, at.map(f64::to_bits)))),
         "modifierKeys" => settings(app, app.ui.shell.latched),
@@ -274,14 +294,19 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 app.session.active_job().is_some(),
                 // Its Transform fields only read while a transform box is open (#17887).
                 app.ui.transform.is_some(),
-                // A type layer's changed Free Transform box greys the Transform fields and shows its bounds (#20037).
-                crate::layer_props_ui::changed_type_box_key(app),
+                // The Transform fields show a changed Free Transform box's bounds: a type layer's, greyed (#20037), and
+                // a pixel layer's or smart object's as it is dragged (#17888).
+                crate::layer_props_ui::changed_box_key(app),
                 // The Character size of several type layers follows their changed box (#25390, #26497).
                 crate::type_tool::box_size_key(app),
             ),
         ),
-        // Brush Settings' Transfer section follows the tool, and its Texture section picks from the library's patterns.
-        "brushSettings" => settings(app, (brush(app), app.ui.tool, app.ui.brush_section, super::preset_browser::pattern_picker_key(app))),
+        // Brush Settings' Transfer section follows the tool, its pages the Eraser's Mode, and its Texture section picks
+        // from the library's patterns.
+        "brushSettings" => {
+            let eraser_mode = app.ui.tool_options.eraser_mode.as_str();
+            settings(app, (brush(app), app.ui.tool, eraser_mode, app.ui.brush_section, super::preset_browser::pattern_picker_key(app)))
+        }
         "brushes" => settings(app, (brush(app), crate::paint_mouse::has_brush_picker(app.ui.tool), app.ui.brushes_panel.revision())),
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),
         "character" => version(
@@ -709,6 +734,9 @@ mod tests {
         assert_eq!(moved(&mut app, &|app| app.ui.tool_options.fill_opacity = 50.0), ["optionsBar"], "a tool option a key sets");
         let sample = moved(&mut app, &|app| app.ui.tool_options.eyedropper.size = craft::color_ui::ui::SampleSize::Avg5);
         assert_eq!(sample, ["info", "optionsBar"], "the Sample Size the canvas menu picks");
+        app.ui.tool = Tool::Eraser;
+        let mode = moved(&mut app, &|app| crate::canvas::strokes::set_eraser_mode(app, "block"));
+        assert_eq!(mode, ["brushSettings", "optionsBar"], "the Eraser's Mode, which greys Brush Settings pages");
         app.ui.tool = Tool::Type;
         let edit = |caret| crate::state::TextEdit {
             layer: 1,
