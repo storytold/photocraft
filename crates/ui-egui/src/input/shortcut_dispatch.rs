@@ -486,6 +486,7 @@ pub(crate) fn bridged_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
 pub(crate) fn catalog(mut rows: Vec<CommandDef>, generation: u64) -> Option<AppCatalog> {
     share_tool_keys(&mut rows);
     rows.extend(crate::tool_shortcuts::pick_letter_defs());
+    rows.extend(crate::tool_shortcuts::select_only_defs());
     // `command_rows` gives each id once and every row the app scope, the two things `new` refuses; a refusal leaves the
     // runtime with no app catalog.
     AppCatalog::new(rows, generation).ok()
@@ -523,12 +524,18 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
         }
     }
     // A tool's key is bound on the rail's tool command (`panels::tool_commands`), which answers to the saved
-    // `tools.select.<tool>` id: the saved entry is that command's too. A further letter is bound apart, below, as
-    // the fired command does not say which of the tool's keys was pressed (#21295).
+    // `tools.select.<tool>` id: the saved entry is that command's too. A further letter, and any further key of a
+    // tool whose letter is shared, is bound apart, below, as the fired command does not say which of the tool's keys
+    // was pressed (#21295).
+    let mut own_keys: Vec<(Tool, Vec<String>)> = Vec::new();
     for tool in Tool::ALL {
         let saved = crate::tool_shortcuts::id(tool);
         if let Some(mut keys) = overrides.get(&saved).map(<[String]>::to_vec) {
             keys.retain(|key| !crate::tool_shortcuts::is_further_letter(app, tool, key));
+            let (own, keys): (Vec<String>, Vec<String>) = keys.into_iter().partition(|key| crate::tool_shortcuts::is_own_further_key(app, tool, key));
+            if !own.is_empty() {
+                own_keys.push((tool, own));
+            }
             overrides.insert(saved.as_str(), keys.clone());
             overrides.insert(CommandRef::from(crate::panels::tool_commands::command_of(tool)).key(), keys);
         }
@@ -560,6 +567,10 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
         .filter(|(id, key)| id.starts_with(crate::actions::SHORTCUT_PREFIX) && !key.is_empty())
         .filter_map(|(_, key)| Chord::parse(key).ok())
         .collect();
+    for (tool, mut keys) in own_keys {
+        keys.retain(|key| !held_by_action(&taken, key));
+        overrides.insert(crate::tool_shortcuts::select_only_id(tool), keys);
+    }
     for letter in crate::tool_shortcuts::further_letters(app) {
         let key = letter.to_string();
         if !held_by_action(&taken, &key) {
@@ -952,8 +963,13 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
         // The tool does not change while a menu is open: a letter none of its rows takes (a greyed one) picks no tool
         // behind it (#20022).
         let further_letter = crate::tool_shortcuts::pick_letter(id);
+        let only = crate::tool_shortcuts::select_only(id);
         let tool_key = f.source == FireSource::Key
-            && (crate::tool_shortcuts::tool(id).is_some() || keyed_tool().is_some() || next_in_group_letter(id).is_some() || further_letter.is_some());
+            && (crate::tool_shortcuts::tool(id).is_some()
+                || keyed_tool().is_some()
+                || next_in_group_letter(id).is_some()
+                || further_letter.is_some()
+                || only.is_some());
         if tool_key && f.phase == FirePhase::Press && menu_open(ctx) {
             continue;
         }
@@ -973,6 +989,12 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
                     crate::spring_tools::command_released(app, id, crate::tool_shortcuts::fired_letter(app, tool).unwrap_or(tool.key()), f.time)
                 }
                 FirePhase::Repeat => {}
+            }
+            continue;
+        }
+        if let Some(tool) = only {
+            if f.phase == FirePhase::Press {
+                crate::tool_memory::select(app, tool);
             }
             continue;
         }

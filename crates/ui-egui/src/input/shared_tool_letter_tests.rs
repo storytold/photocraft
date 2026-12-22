@@ -314,6 +314,32 @@ fn a_letter_tools_have_only_as_a_further_key_picks_within_them() {
     }
 }
 
+/// Blur and Sharpen share N, and Blur has F10 for itself: F10 selects Blur, whichever of the two is active or was last,
+/// also where the plain letter cycles (#21295).
+#[test]
+fn a_further_key_that_is_no_letter_selects_just_its_tool() {
+    for shift_switch in [true, false] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("prefs.set", json!({"path": format!("shortcuts.{}", crate::tool_shortcuts::PREVIEW_MODE), "value": ""})).unwrap();
+        assign(&mut app, "N", &[Tool::Blur, Tool::Sharpen]);
+        // An imported shortcut set brings such a key; typed in the dialog, a tool's key must be a letter.
+        let alternates = json!({crate::tool_shortcuts::id(Tool::Blur): ["F10"]});
+        app.run("edit.keyboardShortcuts", json!({"alternates": alternates, "checkMenuKeys": false})).unwrap();
+        app.session.edit_prefs(|prefs| prefs.tools.use_shift_key_for_tool_switch = shift_switch);
+        let mut h = app_harness(app);
+        h.state_mut().ui.tool = Tool::Blur;
+        for _ in 0..2 {
+            tap(&mut h, Key::F10, Modifiers::NONE);
+            assert_eq!(h.state().ui.tool, Tool::Blur);
+        }
+        tap(&mut h, Key::N, if shift_switch { Modifiers::SHIFT } else { Modifiers::NONE });
+        assert_eq!(h.state().ui.tool, Tool::Sharpen);
+        tap(&mut h, Key::V, Modifiers::NONE);
+        tap(&mut h, Key::F10, Modifiers::NONE);
+        assert_eq!(h.state().ui.tool, Tool::Blur);
+    }
+}
+
 /// Q is a further key only of the lassos: a held Q switches for the hold and springs back on release (#21295).
 #[test]
 fn a_held_letter_tools_have_only_as_a_further_key_springs_back() {

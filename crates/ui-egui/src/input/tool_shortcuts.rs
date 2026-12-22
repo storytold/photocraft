@@ -110,6 +110,28 @@ pub(crate) fn pick_letter_defs() -> impl Iterator<Item = CommandDef> {
     })
 }
 
+/// Whether `key` is a further key of `tool` that is no letter, on a tool whose main letter picks within a group. It
+/// selects just `tool`, so it is bound on [`select_only_id`]: the tool's own command stands for the letter.
+pub(crate) fn is_own_further_key(app: &PhotocraftApp, tool: Tool, key: &str) -> bool {
+    single_letter(key).is_none() && fired_letter(app, tool).is_some()
+}
+
+/// The id of the command that selects just `tool`, whatever group its letter has.
+pub(crate) fn select_only_id(tool: Tool) -> String {
+    format!("tools.selectOnly.{}", tool.id())
+}
+
+/// The tool a [`select_only_id`] names.
+pub(crate) fn select_only(id: &str) -> Option<Tool> {
+    Tool::from_id(id.strip_prefix("tools.selectOnly.")?)
+}
+
+/// The runtime's rows of the [`select_only_id`] commands, with no default key. As with [`pick_letter_defs`], the
+/// Keyboard Shortcuts dialog does not list them.
+pub(crate) fn select_only_defs() -> impl Iterator<Item = CommandDef> {
+    Tool::ALL.into_iter().map(|tool| CommandDef::new(CommandRef::new(select_only_id(tool)), tool.label(), Scope::app()))
+}
+
 /// The first tool, in toolbar order, that `letter` picks ([`picks`]): the one its Shift+letter row names.
 pub(crate) fn first_with_letter(app: &PhotocraftApp, letter: char) -> Option<Tool> {
     Tool::ALL.into_iter().filter(|t| picks(app, *t, letter)).min_by_key(|t| crate::panels::toolbar::toolbar_position(*t))
