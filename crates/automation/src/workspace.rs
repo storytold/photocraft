@@ -271,8 +271,9 @@ impl AuthorizedWorkspace {
             {
                 use std::os::fd::AsFd;
                 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-                // A target that cannot be looked up (a link leading outside the root, a link loop)
-                // has no group or permissions to carry over and is replaced as before.
+                // A missing target, or a link that cannot be followed (it leads outside the root, or
+                // loops), has no group or permissions to carry over. Any other lookup failure fails
+                // the write rather than replacing a file without them.
                 // The group before the attributes, as in `meta::copy_metadata`: `chown` drops
                 // `security.capability` on Linux.
                 let mode = match root.dir.metadata(&relative) {
@@ -283,7 +284,8 @@ impl AuthorizedWorkspace {
                         // Group bits are access for the original's group, never for another one.
                         Some(if group_kept { mode } else { mode & !0o070 })
                     }
-                    Err(_) => None,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound || root.dir.symlink_metadata(&relative).is_ok_and(|m| m.file_type().is_symlink()) => None,
+                    Err(e) => return Err(e),
                 };
                 // Best effort, and only when there is a file being replaced: a save still
                 // succeeds for a document whose Finder tag could not come along.
