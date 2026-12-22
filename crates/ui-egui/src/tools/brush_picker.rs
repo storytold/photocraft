@@ -220,8 +220,9 @@ fn compact_input<'a>(tool: Tool, brush: &'a Tracked<BrushSettings>, options: &'a
     let tolerance = match tool {
         Tool::BackgroundEraser => Some(&options.bg_tolerance_control),
         Tool::ColorReplacement => Some(&options.cr_tolerance_control),
-        // The Healing Brush's popup is Quick Selection's: Spacing, Angle, Roundness and "Size:" (#12107).
-        Tool::QuickSelection | Tool::Healing => None,
+        // The Healing Brush's and the Spot Healing Brush's popups are Quick Selection's: Spacing, Angle, Roundness
+        // and "Size:" (#12107, #12580).
+        Tool::QuickSelection | Tool::Healing | Tool::SpotHealing => None,
         _ => return None,
     };
     Some((tool, brush, tolerance))
@@ -382,8 +383,8 @@ fn restore_before_pick(app: &mut PhotocraftApp, ctx: &egui::Context, preset: Opt
 }
 
 /// The picker at the point `app.ui.brush_picker` holds (a right-click on the canvas), while it is open. A tool without
-/// a picker closes it. The Background Eraser, the Color Replacement tool and Quick Selection show the compact form with
-/// their own rows under the head. A memoized view: it runs when the presets, the brush's tip or face, the current
+/// a picker closes it. The Background Eraser, the Color Replacement tool, Quick Selection and the Healing and Spot Healing
+/// Brushes show the compact form with their own rows under the head. A memoized view: it runs when the presets, the brush's tip or face, the current
 /// preset, the picker's state or the compact rows' inputs change, or when input reaches its popover.
 pub(crate) fn show_at(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     let Some(at) = app.ui.brush_picker else { return };
@@ -482,8 +483,8 @@ struct FieldEvent(BrushPresetPickerOutput<BrushKey>, Vec<BrushKey>, Option<Compa
 
 /// The closed picker field of the options bar, which opens the popover. `enabled` is false for the Eraser in Block
 /// mode, which paints with no brush. The Background Eraser's and the Color Replacement tool's fields open the compact
-/// form, the same popup as their canvas right-click (#15857, #11931), and so do Quick Selection's (#12928) and the Healing
-/// Brush's (#12107); the Selection Brush's opens it with Size and Hardness alone (#16848). A memoized view: it runs when the
+/// form, the same popup as their canvas right-click (#15857, #11931), and so do Quick Selection's (#12928), the Healing
+/// Brush's (#12107) and the Spot Healing Brush's (#12580); the Selection Brush's opens it with Size and Hardness alone (#16848). A memoized view: it runs when the
 /// presets, the brush's tip or face, the current preset, the picker's state or the compact rows' inputs change, while its
 /// popover is open, or when input reaches it.
 pub(crate) fn show_field(ui: &mut egui::Ui, app: &mut PhotocraftApp, enabled: bool) {
@@ -747,3 +748,7 @@ mod columns_tests;
 #[cfg(test)]
 #[path = "../brush_picker_resize_tests.rs"]
 mod resize_tests;
+
+#[cfg(test)]
+#[path = "../spot_healing_brush_popup_tests.rs"]
+mod spot_healing_brush_popup_tests;

@@ -49,7 +49,7 @@ const RENDERING_MODE: &str = "performance.renderingMode";
 const USE_GPU: &str = "performance.useGpu";
 const GPU_BACKEND: &str = "performance.gpuBackend";
 const GPU_ADAPTER: &str = "performance.gpuAdapter";
-const SCRATCH_DISKS: &str = "scratchDisks.disks";
+pub(super) const SCRATCH_DISKS: &str = "scratchDisks.disks";
 const APPEARANCE_MODE: &str = "interface.appearanceMode";
 const LIGHT_THEME: &str = "interface.lightTheme";
 const DARK_THEME: &str = "interface.darkTheme";
@@ -1155,7 +1155,8 @@ impl PrefsCustom {
             starred = SuiteView { snapshot: Arc::new(snapshot), ..view.clone() };
             &starred
         };
-        let out = AppearanceGroup::new(view, Bind::bound(&mut edit)).show(ui);
+        // UI Font Size is a Presentation row, as in the reference application, so the group leaves its own out (#26502).
+        let out = AppearanceGroup::new(view, Bind::bound(&mut edit)).text_size(false).show(ui);
         let mut note = (edit.target != Target::AllApps || edit.same_as_all_apps).then_some(AppearanceNote::OwnChoice);
         let change = edit.change;
         if change.mode != shown.mode {
@@ -1180,17 +1181,6 @@ impl PrefsCustom {
             && let Some(size) = change.size
         {
             draft.set(DENSITY, &if size == Size::Comfortable { "comfortable" } else { "compact" });
-        }
-        if change.text_size != shown.text_size
-            && let Some(step) = change.text_size
-        {
-            let name = match step {
-                TextSize::Tiny => "tiny",
-                TextSize::Medium => "medium",
-                TextSize::Large => "large",
-                _ => "small",
-            };
-            draft.set(UI_FONT_SIZE, &name);
         }
         if change.contrast.is_some() || change.motion.is_some() {
             note = Some(AppearanceNote::ContrastMotion);

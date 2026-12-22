@@ -883,9 +883,9 @@ fn gray_values(d: &Document, r: Rect, n: usize, color: &ColorState) -> Result<Ve
 type GrayImage = (Vec<f32>, Option<Vec<Vec<u8>>>);
 
 /// The luminosity of the composite over `r`, and its [`channel_levels`].
-fn gray_image(d: &Document, r: Rect, n: usize, color: &ColorState) -> Result<GrayImage> {
+fn gray_image(d: &Document, r: Rect, n: usize, color: &ColorState, histogram: bool) -> Result<GrayImage> {
     let gray = gray_values(d, r, n, color)?;
-    let levels = if matches!(d.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab) {
+    let levels = if histogram && matches!(d.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab) {
         let buf = photocraft_compose::render(d, r);
         channel_levels(d, r, &buf.px)
     } else {
@@ -970,7 +970,7 @@ fn append_gray(gray: &mut Vec<f32>, pixels: &[f32], stride: usize, transform: &T
     Ok(())
 }
 
-fn selection_rows(d: &Document, color: &ColorState, needs_gray: bool) -> Result<Option<(Feature, Vec<Feature>)>> {
+fn selection_rows(d: &Document, color: &ColorState, needs_gray: bool, histogram: bool) -> Result<Option<(Feature, Vec<Feature>)>> {
     let r = match &d.selection {
         Some(sel) => sel.content_bounds().intersect(&d.bounds()),
         None => d.bounds(),
@@ -991,7 +991,7 @@ fn selection_rows(d: &Document, color: &ColorState, needs_gray: bool) -> Result<
     };
     let (w, h) = (r.width() as usize, r.height() as usize);
     let mask = selection_mask(d, r, n);
-    let (gray, levels) = if needs_gray { gray_image(d, r, n, color)? } else { (Vec::new(), None) };
+    let (gray, levels) = if needs_gray { gray_image(d, r, n, color, histogram)? } else { (Vec::new(), None) };
     let gray = needs_gray.then_some(gray);
     let range = gray_range(d.depth);
     let feats = measure_features_impl(&mask, gray.as_deref(), levels.as_deref(), (w, h), (r.x0, r.y0), d.mode, range);
@@ -1533,7 +1533,8 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
                 .selected
                 .iter()
                 .any(|key| matches!(key.as_str(), "grayMin" | "grayMax" | "grayMean" | "grayMedian" | "integratedDensity" | "histogram"));
-            match selection_rows(&d, s.color(), needs_gray)? {
+            let histogram = s.analysis.data_points.selected.iter().any(|key| key == "histogram");
+            match selection_rows(&d, s.color(), needs_gray, histogram)? {
                 Some((sum, feats)) => {
                     let mut m = base_row(s, &d, source, &label, &now);
                     feature_values(&mut m, &sum, Some(feats.len()), factor);

@@ -20,7 +20,7 @@ use craft::ui::patterns::preferences::{
     Closed, PageInfo, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, SettingsDocument, SettingsDraft,
     StandardPage,
 };
-use craft::ui::runtime::env::{Label, Words, WordsOverride, with_env};
+use craft::ui::runtime::env::{Label, Word, Words, WordsOverride, with_env};
 use craft::ui::runtime::memory::SaveKey;
 use craft::ui::runtime::requests::ColorRequest;
 use photocraft_engine::prefs::{GuidesGridAndSlices, SECTIONS, TransparencyAndGamut};
@@ -165,6 +165,18 @@ impl PrefsDialog {
         }
     }
 
+    /// After a refused write, takes the engine's preferences (revision `rev`) back as the document's saved base and
+    /// keeps the draft, so the rows the engine did not save stay changed: a rebase keeps them as the user's edits, and
+    /// the next Apply or OK writes what they show then, failing again while the refusal holds (#26500).
+    fn keep_unsaved(&mut self, rev: u64, committed: PrefPages) {
+        let Some(doc) = self.doc.as_mut() else { return };
+        let draft = doc.draft().clone();
+        if doc.rebase(committed).is_ok() {
+            *doc.draft_mut() = draft;
+            self.saved_rev = rev;
+        }
+    }
+
     /// Applies the draft as the Apply button does. `Err` when a colour picker the window opened is still open or the
     /// draft doesn't fit the settings; the message also shows in the window's footer.
     fn apply(&mut self) -> Result<(), String> {
@@ -181,18 +193,20 @@ impl PrefsDialog {
     /// follows them; `Err` from the rebase keeps the document as it was) and the labels' language.
     fn feed(&mut self, custom: PrefsCustom, saved: Option<(u64, PrefPages)>, host: &Host) {
         self.custom = custom;
-        let Some(doc) = self.doc.as_mut() else { return };
+        let Some(mut doc) = self.doc.take() else { return };
         if let Some((rev, pages)) = saved {
             let _ = doc.rebase(pages);
             self.saved_rev = rev;
         }
         // The draft's language previews inside the window; the main window keeps the committed one.
-        let wanted = draft_language(doc).map_or_else(|| host.lang(), |code| language_of(host, &code));
+        let wanted = draft_language(&doc).map_or_else(|| host.lang(), |code| language_of(host, &code));
         if wanted != self.labels {
+            doc = doc.pages(preference_pages(wanted));
             doc.relabel(&host.with_lang(wanted));
             self.labels = wanted;
             self.words = Arc::new(Words::from_i18n(Arc::clone(crate::i18n::framework_i18n()), wanted));
         }
+        self.doc = Some(doc);
     }
 }
 
@@ -350,12 +364,12 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
             return;
         }
     };
-    let doc = doc.pages(preference_pages()).rules(rules(app.ctx())).custom_page("cursors");
+    let host = Arc::clone(app.framework.host());
+    let doc = doc.pages(preference_pages(host.lang())).rules(rules(app.ctx())).custom_page("cursors");
     // Agents reach the desktop app only; the web build shows the settings it had before as rows.
     #[cfg(not(target_arch = "wasm32"))]
     let doc = doc.custom_page(super::custom_rows::AGENTS_PAGE);
     let mut doc = doc;
-    let host = Arc::clone(app.framework.host());
     doc.relabel(&host);
     let mut state = PreferencesState::default();
     state.selected = section.to_string();
@@ -377,11 +391,15 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
     app.framework.dialogs.open(dialog);
 }
 
-pub(crate) fn preference_pages() -> Vec<PageInfo> {
+pub(crate) fn preference_pages(lang: craft::i18n::Lang) -> Vec<PageInfo> {
+    let app_lang = crate::i18n::Lang::from_code(crate::i18n::framework_i18n().code(lang)).unwrap_or(crate::i18n::Lang::EN);
     let mut pages: Vec<_> = StandardPage::ALL
         .into_iter()
         .map(|page| match page {
-            StandardPage::Integrations => PageInfo::new("integrations", "AI Integrations"),
+            StandardPage::Integrations => {
+                PageInfo::new("integrations", crate::i18n::tr_id(app_lang, "edit.preferences.integrations", "AI Integrations…").trim_end_matches('…'))
+                    .search_words([Word::plain("AI Integrations")])
+            }
             // Cursors draws its own rows, so Search needs their words to find it by a setting (#19430).
             StandardPage::Cursors => page.info().search_words(super::custom_rows::CURSORS_SEARCH_WORDS.iter().copied()),
             _ => page.info(),
@@ -426,11 +444,21 @@ fn write_edits(app: &mut PhotocraftApp, (values, resets): Edits) -> Result<Value
     Ok(reply)
 }
 
-/// Writes every batch of edits; the reply of the last `prefs.set`. The first refusal stops the rest.
+/// Writes every batch of edits; the reply of the last `prefs.set`. The first refusal stops the rest: the open window
+/// keeps every row the engine did not save as changed, for its next Apply or OK.
 fn write_all(app: &mut PhotocraftApp, batches: Vec<Edits>) -> Result<Value, String> {
     let mut reply = json!({});
     for edits in batches {
-        reply = write_edits(app, edits)?;
+        match write_edits(app, edits) {
+            Ok(written) => reply = written,
+            Err(error) => {
+                let (rev, committed) = (app.session.prefs.rev(), PrefPages::of(app.session.prefs()));
+                if let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>() {
+                    dialog.keep_unsaved(rev, committed);
+                }
+                return Err(error);
+            }
+        }
     }
     Ok(reply)
 }
@@ -500,10 +528,15 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
         ctx.request_repaint();
     }
-    if let Err(error) = write_all(app, batches)
-        && let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>()
-    {
-        dialog.state.error = Some(error);
+    if let Err(error) = write_all(app, batches) {
+        match app.framework.dialogs.get_mut::<PrefsDialog>() {
+            Some(dialog) => dialog.state.error = Some(error),
+            // OK closed the window: nothing was saved, and the status line says why.
+            None => {
+                app.ui.status = crate::i18n::fmt(tl!("Preferences weren't saved: {error}"), &[("error", &error)]);
+                app.ui.status_error = true;
+            }
+        }
     }
 }
 
@@ -529,6 +562,36 @@ pub fn apply_window(app: &mut PhotocraftApp) -> Result<Value, String> {
         dialog.state.error = Some(error.clone());
     }
     result
+}
+
+/// Checks the `values` a control client hands the open window (`ui.dialog.set`) before the draft takes them: the keys
+/// they change from the saved preferences, as Apply would write them, go through a trial `prefs.set` (each value and
+/// the whole batch, with its message, nothing kept), and the last enabled scratch disk stays enabled, as on the page.
+/// `Err` leaves the draft as it was (#26500).
+pub(crate) fn check_values(app: &PhotocraftApp, values: &Value) -> Result<(), String> {
+    let Some(shown) = app.framework.dialogs.get::<PrefsDialog>().and_then(StackDialog::json_fields) else { return Err("Preferences is not open".into()) };
+    let shown = &shown["values"];
+    let saved = serde_json::to_value(PrefPages::of(app.session.prefs())).map_err(|e| e.to_string())?;
+    let mut edits = Vec::new();
+    for (page, keys) in values.as_object().into_iter().flatten() {
+        for (key, value) in keys.as_object().into_iter().flatten() {
+            if saved.get(page).and_then(|keys| keys.get(key)) != Some(value) {
+                edits.push((format!("{page}.{key}"), Some(value.clone())));
+            }
+        }
+    }
+    let (writes, _) = PrefPages::edits_to_values(edits);
+    if let Some(writes) = writes.as_object() {
+        photocraft_engine::prefs::check_values(&app.session, writes)?;
+    }
+    if let Some(disks) = writes.get(super::custom_rows::SCRATCH_DISKS).and_then(Value::as_array) {
+        let enabled = |disks: &[Value]| disks.iter().any(|disk| disk.get("enabled").and_then(Value::as_bool).unwrap_or(false));
+        let before = shown.pointer("/scratchDisks/disks").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        if enabled(before) && !enabled(disks) {
+            return Err(format!("`{}` must keep one disk enabled", super::custom_rows::SCRATCH_DISKS));
+        }
+    }
+    Ok(())
 }
 
 /// Sets a row of the open window's draft as the user editing it would (type and range checks included).
@@ -613,6 +676,8 @@ mod interface_show_menu_colors_tests;
 #[cfg(test)]
 mod language_preview_tests {
     use super::*;
+    use craft::i18n::{Folder, matcher::Matcher};
+    use craft::ui::patterns::preferences::list_pages;
 
     #[test]
     fn changing_language_preserves_the_draft_rebase_and_custom_pages() {
@@ -644,6 +709,9 @@ mod language_preview_tests {
         let menu = crate::i18n::tr_id(lang, "edit.preferences.integrations", "AI Integrations…");
         assert_eq!(crate::i18n::framework_i18n().code(dialog.labels), "zh-hans");
         assert_eq!(pages[1].title, menu.trim_end_matches('…'));
+        assert!(pages[1].keywords.lines().any(|word| word == "AI Integrations"));
+        let matcher = Matcher::new(&Folder::new("zh-hans"), "AI Integrations");
+        assert!(list_pages(&pages, &matcher).iter().any(|entry| pages[entry.index].id == "integrations"));
         assert_eq!(draft_language(doc).as_deref(), Some("zh-hans"));
         assert_eq!(doc.draft().get::<bool>("general.autoShowHomeScreen"), Some(false));
         assert_eq!(doc.draft().get::<bool>("interface.showTooltips"), Some(false));

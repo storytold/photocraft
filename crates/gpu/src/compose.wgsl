@@ -692,7 +692,12 @@ fn exposure_encode(v: f32) -> f32 {
 // Mirrors compose::adjust::levels_float; coefficients are master, R, G, B in LUT row 0.
 fn levels_float(record: i32, v: f32) -> f32 {
     let base = record * 5;
-    let t = (v - lut_at(base)) / max(lut_at(base + 1) - lut_at(base), 0.000001);
+    let range = lut_at(base + 1) - lut_at(base);
+    // An empty or reversed input range is a threshold at the black point (#25750).
+    if (!(range > 0.000001)) {
+        return lut_at(base + 3) + select(0.0, 1.0, v > lut_at(base)) * (lut_at(base + 4) - lut_at(base + 3));
+    }
+    let t = (v - lut_at(base)) / range;
     let mapped = sign(t) * pow(abs(t), 1.0 / lut_at(base + 2));
     return lut_at(base + 3) + mapped * (lut_at(base + 4) - lut_at(base + 3));
 }
@@ -1773,6 +1778,21 @@ fn fs_mblur(in: VOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_mglow(in: VOut) -> @location(0) vec4<f32> {
     let p = local(in.pos);
+    if (op.p1.x > 0.5) {
+        let a = textureLoad(tex_b, p, 0).r;
+        if (a == 0.0) { return mout(0.0); }
+        // Linear contour and 50% Range double the raw falloff.
+        let d = textureLoad(tex_a, p, 0).r + 0.5;
+        var ramp = 1.0;
+        if (d > 0.0) { ramp = clamp(1.0 - d / op.p0.y, 0.0, 1.0); }
+        var uniform_w = 0.0;
+        if (a < 1.0) { uniform_w = partial_alpha_patch(p, a); }
+        if (uniform_w > 0.0) {
+            let plateau = 1.0 - (a + op.p1.y) / op.p0.y;
+            ramp = ramp + uniform_w * (plateau - ramp);
+        }
+        return mout(ramp * a);
+    }
     var d = textureLoad(tex_a, p, 0).r + 0.5;
     if (op.p0.z > 0.0 && d == 0.0) {
         let a = textureLoad(tex_b, p, 0).r;
@@ -1796,6 +1816,31 @@ fn fs_mglow(in: VOut) -> @location(0) vec4<f32> {
     return mout(m);
 }
 
+// How much a translucent pixel follows the uniform-patch value (`effects::translucent_patch`):
+// 1 for a uniform neighbourhood, falling linearly to 0 as the non-zero neighbours' alpha range
+// grows (p1.z = slack, p1.w = limit). Pixels outside the chunk count as transparent; an
+// isolated partial pixel (fewer than four non-zero pixels around it) gets 0.
+fn partial_alpha_patch(p: vec2<i32>, a: f32) -> f32 {
+    var covered = 1.0;
+    var low = a;
+    var high = a;
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let q = p + vec2(dx, dy);
+            if ((dx == 0 && dy == 0) || any(q < vec2(0)) || any(q >= chunk.size)) { continue; }
+            let v = textureLoad(tex_b, q, 0).r;
+            if (v != 0.0) {
+                covered += 1.0;
+                low = min(low, v);
+                high = max(high, v);
+            }
+        }
+    }
+    if (covered < 4.0) { return 0.0; }
+    let variation = (high - low - op.p1.z) / (op.p1.w - op.p1.z);
+    return (1.0 - clamp(variation, 0.0, 1.0)) * (1.0 - smoothstep(0.5, 1.0, a));
+}
+
 // Last step of a coverage map: p0 = (|A - B| (satin), 1 - v (1: before the contour, 2: after it,
 // as a centre-source inner glow), contour (LUT row 0), × shape (`layer_tex`)).
 @fragment
@@ -1805,6 +1850,21 @@ fn fs_mfinish(in: VOut) -> @location(0) vec4<f32> {
     if (op.p0.x > 0.5) { v = abs(v - textureLoad(tex_b, p, 0).r); }
     if (op.p0.y > 0.5 && op.p0.y < 1.5) { v = 1.0 - v; }
     if (op.p0.z > 0.5) { v = lut(0, v); }
+    if (op.p1.x > 0.5) {
+        // Inner Glow: integrate the bilinear contoured falloff over a centred unit pixel.
+        // Each axis contributes [1/8, 3/4, 1/8], before the original shape alpha clips it.
+        var area = 36.0 * v;
+        for (var j = -1; j <= 1; j++) {
+            for (var i = -1; i <= 1; i++) {
+                if (i == 0 && j == 0) { continue; }
+                let q = clamp(p + vec2(i, j), vec2(0), chunk.size - vec2(1));
+                var a = textureLoad(tex_a, q, 0).r;
+                if (op.p0.z > 0.5) { a = lut(0, a); }
+                area += select(1.0, 6.0, i == 0 || j == 0) * a;
+            }
+        }
+        v = area * (1.0 / 64.0);
+    }
     if (op.p0.y > 1.5) { v = 1.0 - v; }
     if (op.p0.w > 0.5) { v = v * textureLoad(layer_tex, p, 0).r; }
     return mout(v);

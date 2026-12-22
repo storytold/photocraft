@@ -22,7 +22,7 @@ mod targets;
 pub(crate) mod thumbs;
 mod view;
 
-pub(crate) use targets::{adjustment_layer_active, mixer_refuses_adjustment_content};
+pub(crate) use targets::{adjustment_layer_active, mixer_refuses_adjustment_content, mixer_refuses_layer};
 pub(crate) use thumbs::{layer_thumb_area, layer_thumb_frame, thumb_aspect_of};
 
 impl PhotocraftApp {
@@ -44,6 +44,9 @@ impl PhotocraftApp {
         // Actions automation wrote keep this gate when the user plays them. Batch and droplets
         // copy steps instead of the action, so they do not keep the gate yet.
         session.automation_gate = session.automation_gate.or(services.automation_authorize);
+        // Package names its folder in the interface language (#13098). `run` replaces this with a
+        // name that keeps the language for a Batch run's worker thread.
+        session.package_folder_name.get_or_insert_with(|| std::sync::Arc::new(crate::dialogs::file_ui::package_folder_name_now));
         // PLAN: dialogs-w59 adds `Services::files` (assumed `Option<Arc<dyn craft::host::Files>>`).
         let framework = framework::Framework::new(services.files.clone());
         let pen_feed = stylus::StylusFeed::of(&ctx);
@@ -172,6 +175,8 @@ impl PhotocraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             input_queued_for: None,
             automation_input: false,
+            automation_dialogs: Vec::new(),
+            automation_pass_dialogs: None,
             programmatic_playback: false,
             control_invoked: false,
             run_depth: 0,
@@ -475,6 +480,9 @@ impl eframe::App for Box<PhotocraftApp> {
 
 #[cfg(test)]
 mod clipboard_tests;
+
+#[cfg(test)]
+mod control_stroke_tests;
 
 #[cfg(test)]
 mod apply_data_set_alert_tests;
