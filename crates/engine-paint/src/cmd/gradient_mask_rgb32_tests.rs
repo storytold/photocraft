@@ -229,16 +229,44 @@ fn inner_stops_hard_steps_and_fades_keep_their_levels() {
 /// change outside the colour stops counts.
 #[test]
 fn a_narrow_opacity_notch_and_a_fade_outside_the_colour_stops_reach_the_mask() {
-    // Between two of the 256 colour samples (85/256 and 86/256), and wide enough for one pixel to hit.
-    let notch = json!([[0, 100], [0.3322, 100], [0.334, 0], [0.3358, 100], [1, 100]]);
+    // Between two of the 96 colour samples (32/96 and 33/96), and wide enough for one pixel to hit.
+    let notch = json!([[0, 100], [0.3372, 100], [0.3392, 0], [0.3412, 100], [1, 100]]);
     for depth in [16, 32] {
         let row = drag(depth, None, json!({"stops": [[0, "#000000"], [1, "#000000"]], "transparency": notch, "method": "linear"}));
-        assert!(row[201] > 0.5, "{depth} bit: the notch at x 301 is painted over: {}", row[201]);
-        assert!(row[190] <= TOL && row[210] <= TOL, "{depth} bit: the notch is wider than its stops");
+        assert!(row[204] > 0.5, "{depth} bit: the notch at x 304 is painted over: {}", row[204]);
+        assert!(row[194] <= TOL && row[214] <= TOL, "{depth} bit: the notch is wider than its stops");
         for method in ["smooth", "linear"] {
             let inset = json!({"stops": [[0.4, "#000000"], [0.6, "#000000"]], "transparency": [[0, 0], [0.4, 100], [0.6, 100], [1, 0]], "method": method});
             let row = drag(depth, None, inset);
             assert!(row[300] <= TOL && row[60] > row[180] && row[540] > row[420] && row[180] > TOL, "{method} {depth} bit: no fade outside the stops");
+        }
+    }
+}
+
+/// A 16-bit mask reads its colour stops through the document's profile, as the 8-bit mask does.
+#[test]
+fn a_wide_gamut_document_keeps_its_own_stop_levels() {
+    let red = |depth: u32, space: &str| {
+        let mut s = crate::session();
+        s.execute("edit.colorSettings", json!({"workingRgb": space})).unwrap();
+        s.execute("file.new", json!({"width": 800, "height": 16, "mode": "rgb", "depth": depth, "background": "transparent"})).unwrap();
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        let p = paint(&mut s, json!({"colors": ["#ff0000", "#ff0000"], "method": "smooth"}));
+        sample_x(&s, &p, 400)
+    };
+    let (deep, eight) = (red(16, "prophoto-compat"), red(8, "prophoto-compat"));
+    assert!((deep - eight).abs() <= 1.0 / 255.0 + TOL, "16 bit {deep}, 8 bit {eight}");
+    assert!((deep - red(16, "srgb")).abs() > 0.01, "the document's profile makes no difference");
+}
+
+/// One step of the Smoothness slider moves no level much.
+#[test]
+fn smoothness_99_stays_close_to_100() {
+    for method in ["smooth", "perceptual", "linear"] {
+        for depth in [16, 32] {
+            let row = |smoothness: u32| drag(depth, None, json!({"colors": ["#000000", "#ffffff"], "method": method, "smoothness": smoothness}));
+            let off = worst(&row(99), &row(100));
+            assert!(off <= 0.005, "{method} {depth} bit: {off} between Smoothness 99 and 100");
         }
     }
 }

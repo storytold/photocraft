@@ -752,8 +752,8 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     // 16- and 32-bit masks of an RGB document bake the method's ramp in luminance (#19361). Other
     // blend modes on a 32-bit mask were not measured and keep their path.
     let deep_mask = match method {
-        Some(m) if smoothness >= 1.0 && (rgb32_mask || rgb16_mask) => {
-            deep_mask_ramp::stops(s, p, m, deep_mask_ramp::Tool { classic: classic_tool, use_transparency }, &stops, [fg, bg])?
+        Some(m) if rgb32_mask || rgb16_mask => {
+            deep_mask_ramp::stops(s, p, m, deep_mask_ramp::Tool { classic: classic_tool, use_transparency, smoothness }, &stops, [fg, bg])?
         }
         _ => None,
     };

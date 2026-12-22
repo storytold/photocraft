@@ -755,15 +755,18 @@ fn deep_mask_smooth_ease(u: f32) -> f32 {
 }
 
 /// Luminance (D50 Y of linear sRGB) of a gradient's colours for a 16- or 32-bit layer mask
-/// (#19361): `stops` are linear sRGB, `method` interpolates them at 100 % Smoothness with halfway
-/// midpoints, and the caller turns Y into a grey level. The colours stay unclipped on the way:
-/// red → white leaves the sRGB gamut and clipping it there moves the level by 0.016.
-pub fn bake_deep_mask_luminance(stops: &[(f32, [f32; 3])], method: Method) -> Vec<(f32, f32)> {
+/// (#19361): `stops` are linear sRGB (outside 0..=1 for a wide-gamut colour), `method` interpolates
+/// them with halfway midpoints, and the caller turns Y into a grey level. `smoothness` (0..=1)
+/// doesn't change Smooth. The colours stay unclipped on the way: red → white leaves the sRGB
+/// gamut and clipping it there moves the level by 0.016.
+pub fn bake_deep_mask_luminance(stops: &[(f32, [f32; 3])], method: Method, smoothness: f32) -> Vec<(f32, f32)> {
     const LUMINANCE: [f32; 3] = [0.2225, 0.7169, 0.0606];
-    /// Samples over the whole gradient, shared out by segment length.
-    const STEPS: f32 = 256.0;
+    /// Samples over the whole gradient, shared out by segment length: as many as [`bake`] takes,
+    /// since every painted pixel searches them.
+    const STEPS: f32 = 96.0;
+    let finite = |v: f32| if v.is_finite() { v.clamp(-4.0, 4.0) } else { 0.0 };
     let luminance = |c: [f32; 3]| (c[0] * LUMINANCE[0] + c[1] * LUMINANCE[1] + c[2] * LUMINANCE[2]).clamp(0.0, 1.0);
-    let mut sorted: Vec<(f32, [f32; 3])> = stops.iter().map(|(t, c)| (unit(*t), c.map(unit))).collect();
+    let mut sorted: Vec<(f32, [f32; 3])> = stops.iter().map(|(t, c)| (unit(*t), c.map(finite))).collect();
     sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
     let oklab = matches!(method, Method::Smooth | Method::Perceptual);
     let points: Vec<(f32, [f32; 3])> = sorted.iter().map(|(t, c)| (*t, if oklab { linear_to_oklab(*c) } else { *c })).collect();
@@ -780,7 +783,7 @@ pub fn bake_deep_mask_luminance(stops: &[(f32, [f32; 3])], method: Method) -> Ve
                 let e = deep_mask_smooth_ease(u);
                 std::array::from_fn(|c| p0[c] + (p1[c] - p0[c]) * e)
             } else {
-                eval(&points, &[], 1.0, t, method)
+                eval(&points, &[], unit(smoothness), t, method)
             };
             out.push((t, luminance(if oklab { oklab_to_linear(p) } else { p })));
         }

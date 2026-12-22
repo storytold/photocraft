@@ -30,6 +30,8 @@ const DOT_GAIN_20_LEVEL: [f32; 41] = [
 pub(super) struct Tool {
     pub classic: bool,
     pub use_transparency: bool,
+    /// 0..=1.
+    pub smoothness: f32,
 }
 
 /// Luminance to mask level.
@@ -102,18 +104,21 @@ pub(super) fn stops(
     let (Some(st), Some(levels)) = (s.active(), Levels::new(s)) else { return Ok(None) };
     let float = st.doc.depth == SampleType::F32;
     let (colours, opacity) = source(s, p, ends)?;
-    let light: Vec<(f32, [f32; 3])> = colours.iter().map(|(t, c)| (*t, stop_light(&levels, [c[0], c[1], c[2]], float, tool.classic))).collect();
-    let mut ramp = bake_deep_mask_luminance(&light, method);
+    let from_document = if float { None } else { document_light(s, &st.doc) };
+    let from_document = from_document.as_deref();
+    let light: Vec<(f32, [f32; 3])> = colours.iter().map(|(t, c)| (*t, stop_light(&levels, [c[0], c[1], c[2]], float, tool.classic, from_document))).collect();
+    let mut ramp = bake_deep_mask_luminance(&light, method, tool.smoothness);
     if ramp.is_empty() {
         return Ok(None);
     }
 
     let translucent = tool.use_transparency && opacity.iter().any(|(_, o)| *o < 1.0);
-    let fade: Option<Vec<(f32, f32)>> = (method == GradientMethod::Smooth && translucent && colours.iter().all(|(_, c)| c[3] >= 1.0)).then(|| {
-        let mids = vec![0.5; opacity.len().saturating_sub(1)];
-        // The 32-bit fade keeps the curve it had.
-        if float { photocraft_io::bake_gradient_smooth_opacity(opacity, &mids) } else { bake_smooth_mask_opacity(opacity, &mids) }
-    });
+    let fade: Option<Vec<(f32, f32)>> = (method == GradientMethod::Smooth && tool.smoothness >= 1.0 && translucent && colours.iter().all(|(_, c)| c[3] >= 1.0))
+        .then(|| {
+            let mids = vec![0.5; opacity.len().saturating_sub(1)];
+            // The 32-bit fade keeps the curve it had.
+            if float { photocraft_io::bake_gradient_smooth_opacity(opacity, &mids) } else { bake_smooth_mask_opacity(opacity, &mids) }
+        });
     let fade: gradients::Stops = match fade {
         Some(fade) => fade.into_iter().map(|(t, o)| (t, [0.0, 0.0, 0.0, o])).collect(),
         None => merged.clone(),
@@ -161,9 +166,17 @@ fn source(s: &Session, p: &Value, ends: [[f32; 4]; 2]) -> Result<(gradients::Sto
     Ok((colours, gradients::transparency_param(p, "paint.gradient")?.unwrap_or_default()))
 }
 
+/// A 16-bit document's RGB numbers as linear sRGB light, through its own profile (as the 8-bit
+/// mask reads them); a wide-gamut colour comes out outside 0..=1.
+fn document_light(s: &Session, doc: &photocraft_doc::Document) -> Option<Arc<craft_cms::Transform>> {
+    use crate::color_cmds::ColorExt;
+    let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+    craft_cms::cached(&s.color().document_profile(doc), &Arc::new(craft_cms::Builtin::LinearSrgb.profile().clone()), opts).ok()
+}
+
 /// A colour stop as linear light. Gradient mode stores a fixed level for a stop (16-bit: its luma,
 /// 32-bit: a colour's HSL lightness), so there the stop is the grey light that gives this level.
-fn stop_light(levels: &Levels, rgb: [f32; 3], float: bool, classic: bool) -> [f32; 3] {
+fn stop_light(levels: &Levels, rgb: [f32; 3], float: bool, classic: bool, from_document: Option<&craft_cms::Transform>) -> [f32; 3] {
     let rgb = rgb.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
     let grey = (rgb[0] - rgb[1]).abs() <= 1e-5 && (rgb[1] - rgb[2]).abs() <= 1e-5;
     match (float, classic) {
@@ -173,7 +186,13 @@ fn stop_light(levels: &Levels, rgb: [f32; 3], float: bool, classic: bool) -> [f3
             let low = rgb[0].min(rgb[1]).min(rgb[2]);
             [levels.luminance((high + low) * 0.5); 3]
         }
-        (false, true) => rgb.map(srgb_to_linear),
+        (false, true) => {
+            let mut out = [0.0f32; 16];
+            match from_document.map(|t| t.eval(&rgb, &mut out)) {
+                Some(Ok(_)) if out[..3].iter().all(|v| v.is_finite()) => [out[0], out[1], out[2]],
+                _ => rgb.map(srgb_to_linear),
+            }
+        }
         (false, false) => [levels.luminance(rgb_to_gray(rgb)); 3],
     }
 }
