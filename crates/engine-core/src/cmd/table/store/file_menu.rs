@@ -43,29 +43,40 @@ pub fn specs() -> Vec<CommandSpec> {
                         Some(Color::rgba(c[0], c[1], c[2], c[3]))
                     }
                 };
-                let mut doc = if p.get("artboard").and_then(Value::as_bool).unwrap_or(false) {
-                    crate::artboard_cmds::new_artboard_document(name, Size::new(w, h), mode, depth, background)
-                } else if let Some(c) = background {
-                    Document::with_background(name, Size::new(w, h), mode, depth, c)
-                } else {
-                    let mut d = Document::new(name, Size::new(w, h), mode, depth);
-                    d.layers.push(Layer::raster("Layer 1", d.pixel_format()));
-                    d
-                };
-                doc.resolution_dpi = res;
-                doc.global_light = crate::prefs::normalize_global_light(s.prefs().global_light);
                 // Photoshop's New Document › Color Profile: tag the document with another profile
                 // than the working space (#321). Checked before the document opens.
-                if let Some(spec) = p.get("profile").and_then(Value::as_str).filter(|spec| !matches!(*spec, "working" | "none")) {
-                    let prof = s.color().resolve(spec, Some(&doc), None)?;
-                    if prof.color_space != crate::color_cmds::mode_space(doc.mode) {
-                        return Err(EngineError::BadParams {
-                            cmd: "file.new".into(),
-                            msg: format!("profile `{}` is {:?}; the document is {:?}", prof.description, prof.color_space, doc.mode),
-                        });
+                let tag = match p.get("profile").and_then(Value::as_str).filter(|spec| !matches!(*spec, "working" | "none")) {
+                    Some(spec) => {
+                        // `document` names the new document's own default, which only needs its mode.
+                        let probe = Document::new("", Size::new(1, 1), mode, depth);
+                        let prof = s.color().resolve(spec, Some(&probe), None)?;
+                        if prof.color_space != crate::color_cmds::mode_space(mode) {
+                            return Err(EngineError::BadParams {
+                                cmd: "file.new".into(),
+                                msg: format!("profile `{}` is {:?}; the document is {:?}", prof.description, prof.color_space, mode),
+                            });
+                        }
+                        Some(prof.to_bytes())
                     }
-                    doc.icc_profile = Some(prof.to_bytes());
-                }
+                    None => None,
+                };
+                // The background colour separates into the inks of the CMYK profile the document
+                // carries, so it reads as the colour asked for (#25721).
+                let cmyk = if mode == ColorMode::Cmyk { photocraft_color::convert::CmykSpace::for_profile(tag.as_ref()) } else { None };
+                let mut doc = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+                    if p.get("artboard").and_then(Value::as_bool).unwrap_or(false) {
+                        crate::artboard_cmds::new_artboard_document(name, Size::new(w, h), mode, depth, background)
+                    } else if let Some(c) = background {
+                        Document::with_background(name, Size::new(w, h), mode, depth, c)
+                    } else {
+                        let mut d = Document::new(name, Size::new(w, h), mode, depth);
+                        d.layers.push(Layer::raster("Layer 1", d.pixel_format()));
+                        d
+                    }
+                });
+                doc.resolution_dpi = res;
+                doc.global_light = crate::prefs::normalize_global_light(s.prefs().global_light);
+                doc.icc_profile = tag;
                 doc.metadata.xmp = Some(crate::file_cmds::starting_xmp(&doc).into());
                 let i = s.add_document(doc, None);
                 // A new document's first History state is "New"; opened files keep "Open" (#14029).
