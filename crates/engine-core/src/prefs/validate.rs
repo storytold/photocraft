@@ -352,6 +352,9 @@ pub fn check_value(path: &str, v: &Value) -> std::result::Result<(), String> {
     if path == "tools.showTransformationValues" && v.is_boolean() {
         return Ok(()); // The on/off of clients written before the corners: on reads as Top Right, off as Never.
     }
+    if path == "performance.cacheTileSize" && v.as_f64().is_some_and(|side| (256.0..=16384.0).contains(&side)) {
+        return Ok(()); // The tile side in pixels that clients wrote before the entries: it selects the nearest entry.
+    }
     if let Some(c) = choices(path) {
         let s = v.as_str().ok_or_else(|| format!("`{path}` must be one of {}", c.join("|")))?;
         // #18995: the page stores a path colour no entry names as `custom`, so prefs.set has to take the value

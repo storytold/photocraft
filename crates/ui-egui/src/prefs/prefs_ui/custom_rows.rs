@@ -247,7 +247,8 @@ fn type_engine_note(ui: &mut egui::Ui) {
 }
 
 /// Performance › Optimize Cache Levels and Tile Size for: (#25958). Each button sets Cache Levels and Cache Tile Size
-/// in the window's draft, so Cancel undoes it, and changes nothing else on the page.
+/// in the window's draft, so Cancel undoes it, and changes nothing else on the page. Both rows change away from the
+/// focus, so the change is announced.
 fn optimize_cache_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let presets = [(tl!("Web / UI Design"), 2_u32, "132K"), (tl!("Default / Photos"), 4, "1028K"), (tl!("Huge Pixel Dimensions"), 6, "1028K")];
     Text::new(tl!("Optimize Cache Levels and Tile Size for:")).show(ui);
@@ -256,6 +257,8 @@ fn optimize_cache_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
             if Button::new(label).show(ui).clicked() {
                 draft.set("performance.cacheLevels", &levels);
                 draft.set("performance.cacheTileSize", &tile);
+                let note = tl!("Cache Levels and Cache Tile Size changed.");
+                craft::ui::runtime::access::announce(ui.ctx(), note, craft::ui::runtime::access::Politeness::Polite);
             }
         }
     });
