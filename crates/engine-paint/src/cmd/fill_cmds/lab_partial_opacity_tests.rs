@@ -87,3 +87,18 @@ fn an_empty_layer_takes_the_source_colour_at_the_opacity() {
     s.execute(CMD, json!({"contents": "foreground", "opacity": 50})).unwrap();
     assert_near(lab(&s, LEFT), [yellow()[0], yellow()[1], yellow()[2], 0.5], "empty");
 }
+
+#[test]
+fn a_transparent_history_source_under_a_kept_alpha_gives_black_as_in_rgb() {
+    for mode in ["lab", "rgb"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 16, "height": 8, "mode": mode, "background": "white"})).unwrap();
+        // The history source is the opening state, which has no such layer: a transparent source.
+        s.execute("layer.new.layer", json!({})).unwrap();
+        s.execute(CMD, json!({"contents": "white"})).unwrap();
+        s.execute(CMD, json!({"contents": "history", "preserveTransparency": true})).unwrap();
+        let st = s.active().unwrap();
+        let px = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(LEFT.0, LEFT.1);
+        assert!(px[..3].iter().all(|v| *v < 0.01) && px[3] > 0.99, "{mode}: {px:?}");
+    }
+}

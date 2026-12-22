@@ -759,9 +759,7 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
                     c[3]
                 };
                 let alpha = if fmt.alpha { px[3] } else { 1.0 };
-                let (weight, out_alpha) = normal_mix(alpha, source_alpha, k, keep_alpha || !fmt.alpha, restore);
-                // A result with no alpha has no colour to mix: the path below clears it.
-                if out_alpha > 0.0 {
+                if let Some((weight, out_alpha)) = normal_mix(alpha, source_alpha, k, keep_alpha || !fmt.alpha, restore) {
                     for (d, s) in px.iter_mut().zip(lab).take(3) {
                         *d = *d * (1.0 - weight) + s * weight;
                     }
@@ -811,18 +809,16 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
 
 /// The source's share of a Normal mix's colour, and the mix's alpha: a source of `source_alpha` at coverage `k` over
 /// a pixel of `alpha`. `keep` leaves the alpha (source atop) and `restore` moves the pixel towards the source,
-/// transparency included ([`lerp`]).
-fn normal_mix(alpha: f32, source_alpha: f32, k: f32, keep: bool, restore: bool) -> (f32, f32) {
+/// transparency included ([`lerp`]). `None` when the mix has no alpha, so no colour either: the caller's RGB path
+/// clears it, also under a kept alpha.
+fn normal_mix(alpha: f32, source_alpha: f32, k: f32, keep: bool, restore: bool) -> Option<(f32, f32)> {
     let painted = source_alpha * k;
     let mixed = if restore { alpha * (1.0 - k) + painted } else { painted + alpha * (1.0 - painted) };
-    let weight = if keep && !restore {
-        painted
-    } else if mixed > 0.0 {
-        painted / mixed
-    } else {
-        0.0
-    };
-    (weight, if keep { alpha } else { mixed })
+    if mixed <= 0.0 {
+        return None;
+    }
+    let weight = if keep && !restore { painted } else { painted / mixed };
+    Some((weight, if keep { alpha } else { mixed }))
 }
 
 /// `v` (0..1) on the 8-bit grid with an exact half rounded down (within float noise: the blend's
