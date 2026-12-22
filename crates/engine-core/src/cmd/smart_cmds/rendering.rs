@@ -685,6 +685,8 @@ fn render_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, name: &str, byt
     h.update(&[u8::from(is_svg)]);
     let profile = if is_svg { crate::color_cmds::document_profile(doc) } else { raster_profile(doc) };
     h.update(&profile.to_bytes());
+    // Grayscale and Duotone documents share the pixel format and the profile, but not Exposure's curve.
+    h.update(&[u8::from(crate::adjust_cmds::tone_profile(doc).is_some())]);
     let placed_key: StageKey = *h.finalize().as_bytes();
     let placed = || -> Result<Stage> {
         if let Some(stage) = stack_cache::get(&placed_key) {

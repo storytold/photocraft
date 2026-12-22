@@ -245,6 +245,29 @@ mod tests {
         }
     }
 
+    /// The rendered stages of a smart object are kept: a Grayscale document's Exposure is not reused once it is Duotone.
+    #[test]
+    fn a_duotone_smart_filter_does_not_reuse_the_grayscale_result() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 3, "height": 1, "mode": "gray", "depth": 8, "background": "white"})).unwrap();
+        s.execute("edit.assignProfile", json!({"profile": "gray-gamma-2.2"})).unwrap();
+        s.edit("Gray", |doc, id| {
+            let surface = doc.layer_mut(id.unwrap()).unwrap().surface_mut().unwrap();
+            surface.write_region(Rect::new(0, 0, 3, 1), &[0.5, 1.0, 0.5, 1.0, 0.5, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        s.execute("image.adjustments.exposure", json!({"exposure": 1.0})).unwrap();
+        let st = s.active().unwrap();
+        let LayerContent::Smart(sm) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("not a Smart Object") };
+        let gray = crate::cmd::smart_cmds::render(&st.doc, sm).unwrap().unwrap();
+        let mut duotone = (*st.doc).clone();
+        duotone.mode = photocraft_color::ColorMode::Duotone;
+        let toned = crate::cmd::smart_cmds::render(&duotone, sm).unwrap().unwrap();
+        assert!(toned.rgba(1, 0)[0] > gray.rgba(1, 0)[0] + 0.03, "{:?} against {:?}", toned.rgba(1, 0), gray.rgba(1, 0));
+    }
+
     #[test]
     fn exposure_keeps_the_existing_curve_on_lab_channels() {
         check_channel_exposure("lab", |tone| tone);
