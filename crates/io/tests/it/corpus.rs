@@ -159,7 +159,7 @@ const PSD_TOOLS: Source = Source {
     label: "psd-tools corpus",
     dir: "psd-tools",
     group_depth: 0,
-    pass_floor: 249,
+    pass_floor: 250,
     roundtrip_floor: 308,
     sample_pass_floor: 18,
     sample_roundtrip_floor: 23,

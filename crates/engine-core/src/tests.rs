@@ -763,7 +763,7 @@ fn command_list_filter_finds_the_marquees_by_keyword() {
     assert!(rect["keywords"].as_str().is_some_and(|k| k.contains("Elliptical Marquee")), "{rect}");
     // Commands without keywords don't get an empty field, and the filter still reads id and label.
     assert!(rows.iter().find(|c| c["id"] == "file.new").unwrap().get("keywords").is_none());
-    assert_eq!(found("gaussian blur"), ["filter.blur.gaussianBlur"]);
+    assert_eq!(found("gaussian blur"), ["filter.blur.gaussianBlur", "layer.newFilterLayer.blur.gaussianBlur"]);
     assert!(found("no command is called this").is_empty());
 }
 

@@ -29,10 +29,10 @@
 
 use crate::color_cmds::ColorExt;
 use std::any::Any;
-use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 
-use photocraft_doc::{DocId, Document, LayerId};
+use photocraft_doc::{ColorMode, DocId, Document, LayerId, SampleType};
 use photocraft_raster::Interrupt;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -92,6 +92,7 @@ pub struct JobId(pub u64);
 #[derive(Clone, Default)]
 pub struct JobCtx {
     shared: Arc<Shared>,
+    fast_filter_preview: bool,
 }
 
 #[derive(Default)]
@@ -105,8 +106,19 @@ struct Shared {
     message: Mutex<String>,
     batch: Mutex<BatchInterrupt>,
     batch_decision: Condvar,
+    /// A desktop started this Batch worker and will answer its Stop For Errors question.
+    batch_questions: AtomicBool,
+    /// A Batch parked on a failed input with Stop For Errors: the failing file and its
+    /// error, read by the desktop to word the Continue/Stop question (#13667).
+    batch_failure: Mutex<Option<(String, String)>>,
     batch_preview: Mutex<Option<BatchPreview>>,
     batch_preview_generation: std::sync::atomic::AtomicU64,
+    /// Tests: [`JobCtx::cancelled`] calls so far, and the call that cancels the job (0: none);
+    /// see [`JobCtx::cancel_at_check`].
+    #[cfg(test)]
+    checks: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    trip_at: std::sync::atomic::AtomicUsize,
     /// The work checks its pixels per item ([`JobCtx::checks_items`]): a failure fails that item, not the job.
     item_checks: std::sync::atomic::AtomicBool,
 }
@@ -121,7 +133,8 @@ pub struct BatchPreview {
 }
 
 /// The desktop Batch Esc handshake. The worker alone enters `Waiting` at a pre-save
-/// checkpoint; only the UI supplies a decision. Programmatic cancellation uses the separate
+/// checkpoint or, for a Stop For Errors failure, at a failed input ([`JobCtx::batch_pause_for_error`]);
+/// only the UI supplies a decision. Programmatic cancellation uses the separate
 /// atomic flag above and wakes a waiting worker without asking a question.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum BatchInterrupt {
@@ -136,6 +149,14 @@ enum BatchInterrupt {
     Closed,
 }
 
+/// The question a parked Batch worker waits on the desktop to answer (#13667): the plain Esc
+/// pause, or a Stop For Errors failure with the failing file and the step's error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BatchQuestion {
+    Esc,
+    Failure { input: String, message: String },
+}
+
 /// Cancelled before it committed.
 const CANCEL_REQUESTED: u8 = 1;
 /// The worker has sent its result; a Batch no longer accepts a cancel.
@@ -145,13 +166,25 @@ const COMMITTED: u8 = 4;
 
 impl std::fmt::Debug for JobCtx {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("JobCtx").field("progress", &self.fraction()).field("cancelled", &self.cancelled()).finish()
+        // The state itself, not `cancelled()`: printing a context is not a cancel check.
+        let cancelled = self.shared.state.load(Ordering::Acquire) & CANCEL_REQUESTED != 0;
+        f.debug_struct("JobCtx").field("progress", &self.fraction()).field("cancelled", &cancelled).finish()
     }
 }
 
 impl JobCtx {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A context for an interactive filter's first frame. It shares cancellation with
+    /// the caller. Normal command jobs and the full preview use the default context.
+    pub fn for_fast_filter_preview(&self) -> Self {
+        Self { shared: self.shared.clone(), fast_filter_preview: true }
+    }
+
+    pub(crate) fn fast_filter_preview(&self) -> bool {
+        self.fast_filter_preview
     }
 
     /// Report progress in `0.0..=1.0` with a short status (empty keeps the previous one).
@@ -176,7 +209,33 @@ impl JobCtx {
 
     /// Has the job been cancelled? Long loops check this and stop early.
     pub fn cancelled(&self) -> bool {
+        #[cfg(test)]
+        self.count_check();
         self.shared.state.load(Ordering::Acquire) & CANCEL_REQUESTED != 0
+    }
+
+    /// Tests: cancel the job at its `n`th cancellation check from now on (counting every
+    /// [`JobCtx::cancelled`] call, from any thread), as a Cancel arriving mid-work would.
+    #[cfg(test)]
+    pub(crate) fn cancel_at_check(&self, n: usize) {
+        let done = self.shared.checks.load(Ordering::SeqCst);
+        self.shared.trip_at.store(done + n.max(1), Ordering::SeqCst);
+    }
+
+    /// Tests: how many times [`JobCtx::cancelled`] has been asked.
+    #[cfg(test)]
+    pub(crate) fn checks(&self) -> usize {
+        self.shared.checks.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    fn count_check(&self) {
+        let n = self.shared.checks.fetch_add(1, Ordering::SeqCst) + 1;
+        let at = self.shared.trip_at.load(Ordering::SeqCst);
+        if at != 0 && n >= at {
+            // As `try_cancel`, without waking a Batch (tests that trip a cancel run no Batch).
+            let _ = self.shared.state.try_update(Ordering::AcqRel, Ordering::Acquire, |state| (state & COMMITTED == 0).then_some(state | CANCEL_REQUESTED));
+        }
     }
 
     /// Ask the job to stop (idempotent). Does nothing once it has [committed](Self::commit).
@@ -268,6 +327,59 @@ impl JobCtx {
     /// Whether an action should stop before its next step because Esc was requested.
     pub fn batch_interrupt_requested(&self) -> bool {
         *self.shared.batch.lock().unwrap_or_else(PoisonError::into_inner) == BatchInterrupt::Requested
+    }
+
+    /// The desktop started this worker and watches its questions; only a Batch worker marked
+    /// this way may pause on a failed input (see [`Self::batch_pause_for_error`], #13667).
+    pub fn enable_batch_questions(&self) {
+        self.shared.batch_questions.store(true, Ordering::Release);
+    }
+
+    /// A Stop For Errors Batch reached an input that failed on its own: park the worker like
+    /// an Esc interruption does and let the desktop answer Continue (go on with the next
+    /// input) or Stop (end with the partial result). The question text — the failing file and
+    /// the error — is readable with [`Self::batch_failure_question`] until the answer lands.
+    /// `None` when no desktop can answer this run (inline, scripted, the web build), so the
+    /// caller keeps its stop-at-first-failure policy; `Some(true)` answered Continue and
+    /// `Some(false)` answered Stop or cancelled the run while it waited.
+    pub fn batch_pause_for_error(&self, input: &str, message: &str) -> Option<bool> {
+        if !self.shared.batch_questions.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut phase = self.shared.batch.lock().unwrap_or_else(PoisonError::into_inner);
+        // Only a worker between inputs can ask; a save past its checkpoint or a parked Esc stands.
+        if *phase != BatchInterrupt::Processing {
+            return None;
+        }
+        *self.shared.batch_failure.lock().unwrap_or_else(PoisonError::into_inner) = Some((input.to_string(), message.to_string()));
+        *phase = BatchInterrupt::Waiting;
+        while *phase == BatchInterrupt::Waiting && !self.cancelled() {
+            phase = self.shared.batch_decision.wait(phase).unwrap_or_else(PoisonError::into_inner);
+        }
+        let continue_next = *phase == BatchInterrupt::Continue && !self.cancelled();
+        *phase = BatchInterrupt::Processing;
+        *self.shared.batch_failure.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        Some(continue_next)
+    }
+
+    /// The Stop For Errors question this parked worker shows, if it is parked on one.
+    pub fn batch_failure_question(&self) -> Option<(String, String)> {
+        self.shared.batch_failure.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// What a parked Batch worker is asking, in one locked look: `None` when the worker is not
+    /// parked, the failing file and its error for a Stop For Errors failure, the plain Esc
+    /// question otherwise. Reading the pause and the payload separately could disagree when a
+    /// `jobs.cancel` wakes the worker in between (#13667).
+    pub fn batch_question(&self) -> Option<BatchQuestion> {
+        let phase = self.shared.batch.lock().unwrap_or_else(PoisonError::into_inner);
+        if *phase != BatchInterrupt::Waiting {
+            return None;
+        }
+        match self.shared.batch_failure.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            Some((input, message)) => Some(BatchQuestion::Failure { input: input.clone(), message: message.clone() }),
+            None => Some(BatchQuestion::Esc),
+        }
     }
 
     /// Move an accepted Esc request to the question at a worker checkpoint.
@@ -381,7 +493,8 @@ pub enum CancelRefused {
     /// and will report its real outcome when it ends.
     Committing,
     /// A Batch already asked to stop, or past its last input: it ends on its own and reports
-    /// the outputs it wrote.
+    /// the outputs it wrote; or, for [`Session::cancel_working_job`], a worker that has already
+    /// produced its result (applied at the next poll).
     Finishing,
 }
 
@@ -633,6 +746,11 @@ pub struct Jobs {
     draining: Vec<Draining>,
     /// The context inline job work runs under (see [`Session::set_inline_job_ctx`]).
     inline: Option<JobCtx>,
+    /// The next spawned Batch worker may pause on a Stop For Errors failure and ask the
+    /// desktop ([`Session::set_batch_failure_questions`], #13667).
+    pub(crate) batch_failure_questions: bool,
+    /// A live-document Batch waits between inputs; it never owns a worker.
+    pub(crate) opened_batch: Option<Box<crate::file_cmds::PausedOpenedBatch>>,
     /// No worker threads: [`StepWork`] jobs are stepped by [`Session::poll_jobs`], everything else
     /// runs inline. On for wasm; see [`Session::set_cooperative_jobs`].
     cooperative: bool,
@@ -655,6 +773,8 @@ impl Default for Jobs {
             #[cfg(not(target_arch = "wasm32"))]
             draining: Vec::new(),
             inline: None,
+            batch_failure_questions: false,
+            opened_batch: None,
             cooperative: cfg!(target_arch = "wasm32"),
             step_budget: STEP_BUDGET,
         }
@@ -783,6 +903,13 @@ pub fn run<T: Send + 'static>(
         return apply(s, t);
     }
     let mut job = new_job(s, label, lock_document, authorization, document.clone(), apply)?;
+    // A desktop that watches its jobs can answer this worker's Stop For Errors question;
+    // an inline or scripted run never parks (#13667). The opt-in belongs to the dispatch
+    // that armed it: the spawn consumes it, so a later [`Session::start`] (a control-channel
+    // wait, a test) never inherits a question channel its caller cannot answer.
+    if std::mem::take(&mut s.jobs.batch_failure_questions) {
+        job.ctx.enable_batch_questions();
+    }
     let (tx, rx) = std::sync::mpsc::channel::<Result<Payload>>();
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -934,6 +1061,7 @@ pub fn edit_job_then<R: Send + 'static>(
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (base, active) = (st.doc.clone(), st.active_layer);
     let label_owned = label.to_string();
+    let (restrict, filter_mask_layer) = (s.color_restrict, s.filter_mask_layer);
     run(
         s,
         label,
@@ -942,10 +1070,11 @@ pub fn edit_job_then<R: Send + 'static>(
             let mut doc = (*base).clone();
             let mut active = active;
             let r = f(&mut doc, &mut active, ctx)?;
+            Session::prepare_edit_document(&base, &mut doc, restrict, filter_mask_layer, ctx)?;
             Ok((doc, active, r))
         },
         move |s, (doc, new_active, r)| {
-            s.edit(&label_owned, move |d, active| {
+            s.edit_after_calibration(&label_owned, move |d, active| {
                 *d = doc;
                 *active = new_active;
                 Ok(())
@@ -1071,6 +1200,10 @@ pub struct PendingPsdPreflight {
     pub hard_limit: u64,
     pub available_ram: Option<u64>,
     pub confirm_damage: bool,
+    /// The file was asked for by File › Open as Smart Object (#12262): approving reruns that
+    /// command's job on the held source, so it still opens as a smart object, not as File › Open's
+    /// document.
+    pub smart_object: bool,
 }
 
 impl Session {
@@ -1085,6 +1218,26 @@ impl Session {
     /// default, a context nothing can cancel.
     pub fn set_inline_job_ctx(&mut self, ctx: Option<JobCtx>) {
         self.jobs.inline = ctx;
+    }
+
+    pub(crate) fn inline_edit_ctx(&self) -> JobCtx {
+        self.jobs.inline.clone().unwrap_or_default()
+    }
+
+    /// Let the next spawned Batch worker pause on a failed input under Stop For Errors and ask
+    /// the desktop Continue or Stop (see [`JobCtx::batch_pause_for_error`], #13667). The desktop
+    /// turns this on for runs the user started, where its frame loop can show the question;
+    /// scripted, control-channel, MCP and inline runs leave it off and keep stopping at the
+    /// first failure.
+    pub fn set_batch_failure_questions(&mut self, on: bool) {
+        self.jobs.batch_failure_questions = on;
+    }
+
+    /// Defer sample conversions for a captured document until the caller drops its token.
+    pub fn hold_profile_conversion(&mut self, document: DocId) -> Arc<()> {
+        let owner = Arc::new(());
+        self.profile_conversion_owner = Some((document, Arc::downgrade(&owner)));
+        owner
     }
 
     /// Run a command, in the background when it supports it (see [`jobs`](crate::jobs)). Errors
@@ -1396,6 +1549,7 @@ impl Session {
                         hard_limit,
                         available_ram,
                         confirm_damage,
+                        smart_object: false,
                     })?;
                     Ok(json!({
                         "pendingPreflight": id,
@@ -1607,6 +1761,18 @@ impl Session {
 
     /// [`Self::cancel_job`], saying why a job was not cancelled.
     pub fn try_cancel_job(&mut self, id: JobId) -> std::result::Result<(), CancelRefused> {
+        self.cancel_job_unless(id, false)
+    }
+
+    /// [`Self::try_cancel_job`], also refusing (`Finishing`) a job whose worker has already
+    /// produced its result but not been polled yet, in the same atomic step as the cancel.
+    /// Cancel-latency benchmarks use it so every sample stops a worker mid-work.
+    pub fn cancel_working_job(&mut self, id: JobId) -> std::result::Result<(), CancelRefused> {
+        self.cancel_job_unless(id, true)
+    }
+
+    /// Cancel job `id`; with `finished`, not once its worker has produced its result.
+    fn cancel_job_unless(&mut self, id: JobId, finished: bool) -> std::result::Result<(), CancelRefused> {
         let Some(i) = self.jobs.running.iter().position(|r| r.id == id) else { return Err(CancelRefused::NotRunning) };
         // Earlier batch outputs are already on disk. Let the worker stop after its current
         // input and return the completed and skipped lists.
@@ -1620,7 +1786,11 @@ impl Session {
         }
         // Past its commit (a save replacing its file) the job runs to the end and reports its
         // real outcome; calling it cancelled would be false.
-        if !self.jobs.running[i].ctx.try_cancel() {
+        let ctx = &self.jobs.running[i].ctx;
+        if finished && !ctx.committed() && !ctx.cancel_if_running() {
+            return Err(CancelRefused::Finishing);
+        }
+        if !ctx.try_cancel() {
             return Err(CancelRefused::Committing);
         }
         let job = self.jobs.running.remove(i);
@@ -1641,6 +1811,14 @@ impl Session {
     /// Whether a Batch worker has acknowledged Esc and is waiting for the desktop decision.
     pub fn batch_interrupt_waiting(&self, id: JobId) -> bool {
         self.jobs.running.iter().find(|job| job.id == id && job.command == "file.automate.batch").is_some_and(|job| job.ctx.batch_waiting_for_decision())
+    }
+
+    /// The question this session's parked Batch waits on: its pause and its payload in one
+    /// locked look, so a `jobs.cancel` waking the worker in between cannot make the desktop
+    /// word the next pass of its dialog from a stale pair of reads (#13667). `None` when no
+    /// such job is parked.
+    pub fn batch_question(&self, id: JobId) -> Option<BatchQuestion> {
+        self.jobs.running.iter().find(|job| job.id == id && job.command == "file.automate.batch").and_then(|job| job.ctx.batch_question())
     }
 
     /// Continue with the next input or stop a Batch paused by the desktop Esc key.
@@ -1763,8 +1941,10 @@ impl Session {
         let live_commit = self.live_commit.take();
         self.sync_scratch_state();
         self.sync_mask_overlays();
-        // A refused Exact conversion must also undo its automatic floating-selection drop.
-        let checkpoint = if id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact") {
+        // A refused Exact conversion or Fill must also undo its automatic floating-selection drop:
+        // their refusals (a palette that doesn't fit, a pattern too large to render, memory) say the
+        // document was not changed.
+        let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact")) || id == "edit.fill" {
             self.active.and_then(|index| {
                 self.docs
                     .get(index)
@@ -1774,12 +1954,32 @@ impl Session {
         } else {
             None
         };
-        let result = self.dispatch_with_commit(id, params, background, live_commit);
+        // Last-resort guard (AGENTS.md, Never crash) around the rest of the dispatch: the checks
+        // before `run` and the bookkeeping after it see the same untrusted params as `run`
+        // (#8604). A panic there leaves no per-command flag set for the next command, and fails
+        // the command like any other error, so the checkpoint above is restored too. It keeps
+        // the process alive, not the session consistent: anything else a panic left half-changed
+        // stays so. It needs an unwinding build; the desktop profiles unwind, the wasm32 web build
+        // aborts.
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.dispatch_with_commit(id, params, background, live_commit))).unwrap_or_else(|_| {
+                self.jobs.spawn = false;
+                self.coalesce_request = None;
+                self.color_restrict = None;
+                self.filter_mask_layer = None;
+                self.live_commit = None;
+                if let Some(job) = self.jobs.pending.take() {
+                    job.ctx.cancel();
+                }
+                Err(EngineError::Other(format!("`{id}` failed with an internal error (logged)")))
+            });
         if result.is_err()
             && let Some((index, state, action_history)) = checkpoint
             && self.docs.get(index).is_some_and(|current| current.doc.id == state.doc.id)
         {
-            self.docs[index] = state;
+            // In place, so the document keeps its identity (`Tracked::source`): a clone would be a new one, and the
+            // UI state keyed by it (Tile Bounds, type sizes, the Type convert label) would be lost.
+            *self.docs[index] = state.into_inner();
             self.action_history = action_history;
         }
         self.sync_mask_overlays();
@@ -1813,6 +2013,34 @@ impl Session {
             return self.dispatch(&other, p, background);
         }
         self.validate_params(id, spec, &params)?;
+        // Refuse conversion before it can drop a floating selection or invalidate Liquify's source.
+        if let Some((document, owner)) = &self.profile_conversion_owner
+            && owner.strong_count() != 0
+            && let Some(active) = self.active().filter(|st| st.doc.id == *document)
+        {
+            let doc = &active.doc;
+            let explicit_profile = params.get("profile").is_some();
+            let converts = match id {
+                "edit.convertToProfile" => true,
+                "color.profileMismatch" => matches!(params.get("action").and_then(Value::as_str), Some("convert" | "convertToWorking")),
+                "image.mode.indexedColor" | "image.mode.multichannel" | "image.mode.bitmap" => (spec.enabled)(self).is_ok(),
+                "image.mode.duotone" => doc.mode == ColorMode::Grayscale,
+                "image.mode.rgb" => doc.mode != ColorMode::Rgb || explicit_profile,
+                "image.mode.grayscale" => doc.mode != ColorMode::Grayscale || explicit_profile,
+                "image.mode.cmyk" => doc.mode != ColorMode::Cmyk || explicit_profile,
+                "image.mode.lab" => doc.mode != ColorMode::Lab || explicit_profile,
+                "image.mode.bits8" => doc.depth != SampleType::U8,
+                "image.mode.bits16" => doc.depth != SampleType::U16,
+                "image.mode.bits32" => doc.depth != SampleType::F32,
+                _ => false,
+            };
+            if converts {
+                return Err(EngineError::Other("Close Liquify before converting this document.".into()));
+            }
+        }
+        if let Some(inks) = crate::channel_cmds::ink_fan_out(self, id, &params) {
+            return self.dispatch_on_each_ink(id, params, &inks);
+        }
         for before in &hooks.before_command {
             if let Some(v) = before(self, id, spec, &params)? {
                 return Ok(Started::Done(v));
@@ -1874,20 +2102,45 @@ impl Session {
         self.coalesce_request = None;
         self.color_restrict = None;
         self.filter_mask_layer = None;
-        #[cfg(any(test, debug_assertions))]
-        {
-            self.hint_before = None;
-        }
+        self.hint_before = None;
         let pending = self.jobs.pending.take();
+        // From here the edit is committed: a panic in the bookkeeping is logged and doesn't turn
+        // the command into an error (#8604). The damage it would have noted falls back to
+        // redrawing the whole document, which still counts as a pixel change.
         if pending.is_none()
             && let Some((doc, revision)) = &before
         {
-            self.note_command_damage(id, doc, *revision);
+            let noted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                #[cfg(test)]
+                panic_at("damage");
+                self.note_command_damage(id, doc, *revision);
+            }))
+            .is_ok();
+            // The document the damage was noted for, which a command can leave inactive.
+            if !noted && let Some(st) = self.docs.iter_mut().find(|st| st.doc.id == doc.id) {
+                st.last_damage = None;
+            }
             self.note_pixel_change(doc.id, *revision);
         }
         if r.is_ok() {
-            for rewrite in &hooks.run_params {
-                rewrite(self, id, &mut params);
+            // The hooks rewrite a copy, kept once all of them have run: one that panics part way
+            // leaves the params as the command ran with, never half rewritten, for the journal.
+            let mut rewritten = params.clone();
+            let rewrote = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                for rewrite in &hooks.run_params {
+                    rewrite(self, id, &mut rewritten);
+                }
+                #[cfg(test)]
+                if PANIC_AFTER_COMMAND.get() == Some("shape path") {
+                    // As a hook would that panics after changing some of the params.
+                    rewritten["half rewritten"] = Value::Bool(true);
+                }
+                #[cfg(test)]
+                panic_at("shape path");
+            }))
+            .is_ok();
+            if rewrote {
+                params = rewritten;
             }
         }
         let out = match (r, pending) {
@@ -1910,21 +2163,28 @@ impl Session {
                 Ok(Started::Job(jid))
             }
             (Ok(v), None) => {
-                if let Some((before, _)) = &before {
-                    self.add_relayout_damage(before);
-                }
-                if let Some((doc_id, layer_id)) = new_fx_target
-                    && let Some(st) = self.active_mut()
-                    && st.doc.id == doc_id
-                    && st.doc.layer(layer_id).is_some_and(|l| !l.effects.items.is_empty())
-                {
-                    if expand_new_fx {
-                        st.fx_collapsed.retain(|id| *id != layer_id);
-                    } else if !st.fx_collapsed.contains(&layer_id) {
-                        st.fx_collapsed.push(layer_id);
+                // The command's edit is committed. A panic in the bookkeeping after it is logged,
+                // but the command still succeeds: reporting it as failed would invite a caller to
+                // apply the edit again (#8604). The journal entry is made even then.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if let Some((before, _)) = &before {
+                        self.add_relayout_damage(before);
                     }
-                }
-                self.after_command(id, params, spec.journal, automation, Some(nested_from), pre_selected.as_deref(), &record_before);
+                    if let Some((doc_id, layer_id)) = new_fx_target
+                        && let Some(st) = self.active_mut()
+                        && st.doc.id == doc_id
+                        && st.doc.layer(layer_id).is_some_and(|l| !l.effects.items.is_empty())
+                    {
+                        if expand_new_fx {
+                            st.fx_collapsed.retain(|id| *id != layer_id);
+                        } else if !st.fx_collapsed.contains(&layer_id) {
+                            st.fx_collapsed.push(layer_id);
+                        }
+                    }
+                }));
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    self.after_command(id, params, spec.journal, automation, Some(nested_from), pre_selected.as_deref(), &record_before)
+                }));
                 Ok(Started::Done(v))
             }
         };
@@ -1939,6 +2199,57 @@ impl Session {
             photocraft_raster::scratch::release();
         }
         out
+    }
+
+    /// Every ink of a Multichannel document is the target (#19850): run `id` on each ink plate in
+    /// turn, as one history step, and give back the last plate's result. A failure on any plate
+    /// leaves the document as it was. Runs inline: a plate's filter or stroke finishes before the
+    /// next starts, so a job-capable command is not started in the background here.
+    fn dispatch_on_each_ink(&mut self, id: &str, params: Value, inks: &[usize]) -> Result<Started> {
+        let index = self.active.ok_or(EngineError::NoDocument)?;
+        let checkpoint = self.docs.get(index).cloned().ok_or(EngineError::NoDocument)?;
+        let action_history = self.action_history.clone();
+        let journal_mark = self.journal.len();
+        // One key for the plates, so their edits share a step; a key the caller gave stays theirs.
+        let key =
+            params.get("coalesce").and_then(Value::as_str).map_or_else(|| format!("inks:{id}:{:?}:{}", checkpoint.doc.id, checkpoint.revision), str::to_string);
+        let mut last = Value::Null;
+        // Each plate is a single-channel target while its command runs, so it isn't fanned out again.
+        if let Some(st) = self.active_mut() {
+            st.channel_view.all_inks = false;
+        }
+        let result = self.run_on_inks(id, &params, inks, &key, &mut last);
+        match result {
+            Ok(()) => {
+                if let Some(st) = self.docs.get_mut(index).filter(|d| d.doc.id == checkpoint.doc.id) {
+                    st.channel_view.all_inks = true;
+                }
+                Ok(Started::Done(last))
+            }
+            Err(e) => {
+                if let Some(slot) = self.docs.get_mut(index).filter(|d| d.doc.id == checkpoint.doc.id) {
+                    // In place: the document keeps its identity (`Tracked::source`), as in `dispatch`'s rollback.
+                    **slot = checkpoint.into_inner();
+                    self.action_history = action_history;
+                }
+                // A plate that was kept before another failed is not a step of the recording.
+                self.journal.truncate(journal_mark);
+                Err(e)
+            }
+        }
+    }
+
+    fn run_on_inks(&mut self, id: &str, params: &Value, inks: &[usize], key: &str, last: &mut Value) -> Result<()> {
+        for &ink in inks {
+            let mut each = if params.is_object() { params.clone() } else { json!({}) };
+            each["target"] = json!({ "channel": ink });
+            each["coalesce"] = json!(key);
+            match self.dispatch(id, each, false)? {
+                Started::Done(v) => *last = v,
+                Started::Job(j) => *last = self.wait_job(j)?,
+            }
+        }
+        Ok(())
     }
 
     /// The one place a command's redraw area spans more than one revision. A command that moved
@@ -2028,40 +2339,57 @@ impl Session {
         pre_selected: Option<&[LayerId]>,
         before: &crate::actions_record::Before,
     ) {
+        // The bookkeeping before the journal entry: a panic in it is logged, and the step is
+        // still journaled so an action recorded from it can replay the committed edit (#8604).
         let hooks = crate::registry::hooks();
-        for after in &hooks.after_command {
-            after(self, id, &params);
-        }
-        // A command that left the document as it was (Content-Aware Fill with the whole canvas
-        // selected, #14253) made no step for Edit › Fade to fade.
-        if !before.kept(self) {
-            for after in &hooks.after_edit {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            panic_at("after_command");
+            for after in &hooks.after_command {
                 after(self, id, &params);
             }
-        }
-        if !journal {
+            // A command that left the document as it was (Content-Aware Fill with the whole canvas
+            // selected, #14253) made no step for Edit › Fade to fade.
+            if !before.kept(self) {
+                for after in &hooks.after_edit {
+                    after(self, id, &params);
+                }
+            }
+        }));
+        if !journal || crate::actions_record::keeps_nothing(id, &params) {
             return;
         }
         if let Some(from) = nested_from.filter(|_| crate::actions_record::replayable(id)) {
             self.journal.truncate(from);
         }
-        let typed = crate::actions_record::typed_layer(self, id, &params);
-        let params = if self.recording.target.is_none() { params } else { hooks.recorded(self, id, params, pre_selected) };
-        let params = crate::actions_record::recorded_params(self, id, params);
-        let params = crate::actions_record::portable(self, id, params, before);
-        // A step a control client runs while the user records keeps automation's gate.
-        for recorded in &hooks.step_recorded {
-            recorded(self, automation, id, &params);
-        }
-        match crate::actions_record::fold_keystroke(self, id, &params, self.typed_layer) {
-            crate::actions_record::Keystroke::Folded => {}
-            crate::actions_record::Keystroke::None => {
-                if !hooks.coalesce_journal.iter().any(|f| f(self, id, &params)) {
-                    self.journal.push((id.to_string(), params));
+        // The edit is committed, so a panic in the journal steps is logged and the step is still
+        // journaled with the params the command ran with, not reported as a failed command (#8604).
+        let ran_with = params.clone();
+        let journaled_from = self.journal.len();
+        let journaled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            panic_at("journal");
+            let typed = crate::actions_record::typed_layer(self, id, &params);
+            let params = if self.recording.target.is_none() { params } else { hooks.recorded(self, id, params, pre_selected) };
+            let params = crate::actions_record::recorded_params(self, id, params);
+            let params = crate::actions_record::portable(self, id, params, before);
+            // A step a control client runs while the user records keeps automation's gate.
+            for recorded in &hooks.step_recorded {
+                recorded(self, automation, id, &params);
+            }
+            match crate::actions_record::fold_keystroke(self, id, &params, self.typed_layer) {
+                crate::actions_record::Keystroke::Folded => {}
+                crate::actions_record::Keystroke::None => {
+                    if !hooks.coalesce_journal.iter().any(|f| f(self, id, &params)) {
+                        self.journal.push((id.to_string(), params));
+                    }
                 }
             }
+            self.typed_layer = typed;
+        }));
+        if journaled.is_err() && self.journal.len() == journaled_from {
+            self.journal.push((id.to_string(), ran_with));
         }
-        self.typed_layer = typed;
     }
 
     /// Apply (or report the failure of) a job whose worker has delivered `r`.
@@ -2179,6 +2507,7 @@ impl Session {
         self.coalesce_request = None;
         self.color_restrict = None;
         self.filter_mask_layer = None;
+        self.hint_before = None;
         // Finish successful command bookkeeping on the document the job edited.
         // Restoring the viewed document first would attribute Fade and slice updates
         // to that document instead, when the user switched tabs mid-job.
@@ -2258,7 +2587,24 @@ pub fn specs() -> Vec<crate::commands::CommandSpec> {
             shortcut: None,
             params: "{}",
             enabled: |_| Ok(()),
-            run: |s, _| Ok(json!({"jobs": s.jobs_with_recent()})),
+            run: |s, _| {
+                let jobs: Vec<_> = s
+                    .jobs_with_recent()
+                    .into_iter()
+                    .map(|job| {
+                        let mut value = json!(job);
+                        if let Some(error) = job.error_kind {
+                            error.insert_automation_fields(&mut value);
+                        } else if job.state == "cancelled" {
+                            value["errorCode"] = json!(crate::error::AutomationErrorCode::Cancelled);
+                        } else if job.state == "failed" {
+                            value["errorCode"] = json!(crate::error::AutomationErrorCode::InternalError);
+                        }
+                        value
+                    })
+                    .collect();
+                Ok(json!({"jobs": jobs}))
+            },
             journal: false,
         },
         CommandSpec {
@@ -2286,6 +2632,21 @@ pub fn specs() -> Vec<crate::commands::CommandSpec> {
             journal: false,
         },
     ]
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the step of the bookkeeping after a committed command to make panic, as a bug there
+    /// would: "damage", "shape path", "after_command" or "journal".
+    pub(crate) static PANIC_AFTER_COMMAND: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// Tests: panic if [`PANIC_AFTER_COMMAND`] names `step`.
+#[cfg(test)]
+fn panic_at(step: &str) {
+    if PANIC_AFTER_COMMAND.get() == Some(step) {
+        panic!("bookkeeping step `{step}` panics");
+    }
 }
 
 #[cfg(test)]

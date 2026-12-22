@@ -7,6 +7,10 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
+/// #19686: the image task bar's Free Transform icon on a path, beside this menu row's label.
+#[path = "task_bar_free_transform_path_target_tests.rs"]
+mod task_bar_free_transform_path_target_tests;
+
 /// The Edit › Free Transform row from `ui.menu.list`: `(label, shortcut)`.
 fn free_transform_row(app: &mut PhotocraftApp) -> (String, Option<String>) {
     let ctx = egui::Context::default();

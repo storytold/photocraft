@@ -275,6 +275,38 @@ fn the_gear_edits_the_pens_path_options() {
     assert_eq!((o.thickness, o.color), (None, None), "the default thickness and colour");
 }
 
+/// The Thickness field of the open Path Options popover, if it is open.
+fn thickness_field(h: &Harness<'static, Box<PhotocraftApp>>) -> Option<egui::Rect> {
+    h.query_all_by_role(egui::accesskit::Role::SpinButton)
+        .find(|node| node.accesskit_node().label().as_deref().is_some_and(|name| name.trim_end_matches(':') == "Thickness"))
+        .map(|node| node.rect())
+}
+
+/// A click on the gear opens Path Options, an edit there lands in the `path_options` the overlay
+/// draws with, and a second click closes it.
+#[test]
+fn clicking_the_gear_opens_path_options_and_its_edits_land() {
+    let mut h = harness();
+    assert!(thickness_field(&h).is_none(), "closed at first");
+    bar_node(&h, GEAR).click();
+    h.run_steps(4);
+    assert!(thickness_field(&h).is_some(), "the gear opens Path Options");
+    h.query_all_by_role(egui::accesskit::Role::SpinButton)
+        .find(|node| node.accesskit_node().label().as_deref().is_some_and(|name| name.trim_end_matches(':') == "Thickness"))
+        .expect("the Thickness field")
+        .click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("3".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+    assert_eq!(h.state().ui.tool_options.path_options.thickness, Some(3.0), "the typed thickness is stored");
+    bar_node(&h, GEAR).click();
+    h.run_steps(4);
+    assert!(thickness_field(&h).is_none(), "a second click closes it");
+}
+
 /// The drag preview shows the shape where the release will put it, on whole pixels.
 #[test]
 fn the_drag_preview_lands_where_the_release_does() {
@@ -406,4 +438,68 @@ fn a_tool_preset_neither_stores_nor_applies_constrain_path_dragging() {
     app.ui.tool_options.path_constrain_dragging = false;
     crate::preset_panels::tool_presets::select(&mut app, "Constrained");
     assert!(!app.ui.tool_options.path_constrain_dragging, "choosing a preset that holds it leaves it off");
+}
+
+/// ⇧ pressed during the drag locks the move to the horizontal axis (#13285): Align Edges then snaps the moving axis
+/// only, and the locked axis keeps its exact offset, so the shape at (10.3, 10.6) moves to (13, 10.6) and not down to
+/// (13, 11). The live outline, the readout and the release agree.
+#[test]
+fn a_shift_locked_move_aligns_only_the_moving_axis() {
+    use craft::ui::runtime::env::{Env, UnitKind};
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.ui.tool = Tool::PathSelection;
+    app.ui.extras.snap = false;
+    let id = shape(&mut app, true);
+    // Select the shape's component first: only a drag that starts on a selected component locks.
+    tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Up { x: 20.0, y: 20.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Move { x: 21.5, y: 20.5, pressure: 1.0 }, Modifiers::NONE);
+    let response = tool_event_response(&mut app, ToolEvent::Move { x: 23.0, y: 21.0, pressure: 1.0 }, Modifiers::SHIFT);
+    let readout = response.readout.expect("the moved shape requests a readout");
+    let units = Env::of_root(app.ctx()).units();
+    let values = readout.rows.iter().map(|(_, value)| value.clone()).collect::<Vec<_>>();
+    assert_eq!(values, [2.7, 0.0].map(|v: f64| units.text(UnitKind::Pixels, v, 1..=1)).to_vec(), "the readout");
+    let doc = app.session.active().unwrap().doc.id;
+    let shown = super::vector_ui::overlay::overlay_paths(&app, doc);
+    let (_, path, _) = shown.iter().find(|(r, ..)| *r == crate::direct_select::PathRef::Layer(id.0)).expect("the shape's outline shows");
+    let anchors = || path.subpaths.iter().flat_map(|s| s.knots.iter()).map(|k| k.anchor);
+    let (x0, y0) = (anchors().map(|p| p.x).fold(f64::MAX, f64::min), anchors().map(|p| p.y).fold(f64::MAX, f64::min));
+    assert!((x0 - 13.0).abs() < 1e-9 && (y0 - 10.6).abs() < 1e-9, "the preview starts at ({x0}, {y0})");
+    tool_event(&mut app, ToolEvent::Up { x: 23.0, y: 21.0 }, Modifiers::SHIFT);
+    let got = bounds(&app, id);
+    assert!((got.0 - 13.0).abs() < 1e-9 && (got.1 - 10.6).abs() < 1e-9, "the release moves it the same: {got:?}");
+}
+
+/// A ⇧ drag along the 45° diagonal moves both axes by the same distance: Align Edges is skipped there, since snapping
+/// each axis on its own would break the line ([3, 3] became [2.7, 3.4]). The shape at (10.3, 10.6) moves to
+/// (13.3, 13.6), and the live outline, the readout and the release agree.
+#[test]
+fn a_shift_locked_diagonal_move_skips_align_edges() {
+    use craft::ui::runtime::env::{Env, UnitKind};
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.ui.tool = Tool::PathSelection;
+    app.ui.extras.snap = false;
+    let id = shape(&mut app, true);
+    // Select the shape's component first: only a drag that starts on a selected component locks.
+    tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Up { x: 20.0, y: 20.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Move { x: 21.5, y: 21.5, pressure: 1.0 }, Modifiers::NONE);
+    let response = tool_event_response(&mut app, ToolEvent::Move { x: 23.0, y: 23.0, pressure: 1.0 }, Modifiers::SHIFT);
+    let readout = response.readout.expect("the moved shape requests a readout");
+    let units = Env::of_root(app.ctx()).units();
+    let values = readout.rows.iter().map(|(_, value)| value.clone()).collect::<Vec<_>>();
+    assert_eq!(values, [3.0, 3.0].map(|v: f64| units.text(UnitKind::Pixels, v, 1..=1)).to_vec(), "the readout");
+    let doc = app.session.active().unwrap().doc.id;
+    let shown = super::vector_ui::overlay::overlay_paths(&app, doc);
+    let (_, path, _) = shown.iter().find(|(r, ..)| *r == crate::direct_select::PathRef::Layer(id.0)).expect("the shape's outline shows");
+    let anchors = || path.subpaths.iter().flat_map(|s| s.knots.iter()).map(|k| k.anchor);
+    let (x0, y0) = (anchors().map(|p| p.x).fold(f64::MAX, f64::min), anchors().map(|p| p.y).fold(f64::MAX, f64::min));
+    assert!((x0 - 13.3).abs() < 1e-9 && (y0 - 13.6).abs() < 1e-9, "the preview starts at ({x0}, {y0})");
+    tool_event(&mut app, ToolEvent::Up { x: 23.0, y: 23.0 }, Modifiers::SHIFT);
+    let got = bounds(&app, id);
+    assert!((got.0 - 13.3).abs() < 1e-9 && (got.1 - 13.6).abs() < 1e-9, "the release moves it the same: {got:?}");
 }

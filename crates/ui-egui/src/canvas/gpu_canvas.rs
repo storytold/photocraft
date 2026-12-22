@@ -96,7 +96,7 @@ const FORMAT_HIGH: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const F16_BUDGET_PX: u64 = 100_000_000;
 const VIEW_UNIFORM_SIZE: u64 = 128;
 const VIEW_FLOATS: usize = 32;
-const TILE_UNIFORM_SIZE: u64 = 32;
+const TILE_UNIFORM_SIZE: u64 = 48;
 
 /// Whether this view can use the GPU canvas. Flip and non-square pixel aspect correction are
 /// still CPU blits (the shader's filtering assumes square pixels); rotation is a shader uniform.
@@ -266,6 +266,7 @@ impl GpuCanvas {
         if self.rs.adapter.get_info().device_type != wgpu::DeviceType::Cpu && std::env::var_os("PHOTOCRAFT_CPU_COMPOSE").is_none() {
             compositor_build::start(
                 &self.rs.device,
+                self.rs.adapter.get_info().backend,
                 photocraft_gpu::Compositor::preferred_acc_format(&self.rs.adapter),
                 ctx,
                 &self.compositor_build,
@@ -1110,6 +1111,8 @@ impl GpuCanvas {
         res.luts.retain(|k, _| live.contains(&k.0));
         res.residency.retain(|d| live.contains(&d));
         res.display_lut_signatures.retain(|k, _| live.contains(&k.0));
+        // The view uniforms of canvases that stopped drawing (a closed view's tab, pane or window).
+        resources::age_views(&mut res.views, |view| &mut view.idle);
     }
 
     pub(crate) fn display_lut_signature(&self, doc: u64, output: u32) -> Option<(u64, u8)> {
@@ -1252,6 +1255,9 @@ mod sharp_gpu_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod zoom_out_gpu_tests;
 
 /// Test-only fault injection: makes the next rectangle upload panic, by default the way wgpu does
 /// when the driver removed the device between two polls (#13529), or with a message of the test's own.
