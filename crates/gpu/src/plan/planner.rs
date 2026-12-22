@@ -73,9 +73,6 @@ struct EffectState<'a> {
     l: Slot,
     clip: Rect,
     sb: Rect,
-    /// The frame a gradient stroke with Align with Layer off spans: the layer's effects frame as
-    /// the CPU lays it out (`photocraft_compose::effects_frame`, the canvas for a reveal-all group).
-    unaligned: Rect,
     /// The Gradient Overlay box (`photocraft_compose::gradient_overlay_frame_in`).
     gb: Rect,
     anchor: (f64, f64),
@@ -1464,7 +1461,6 @@ impl<'a> Planner<'a> {
             l: lay_src,
             clip,
             sb,
-            unaligned: photocraft_compose::effects_frame(layer, canvas),
             gb,
             anchor,
             outline,
@@ -1647,7 +1643,7 @@ impl<'a> Planner<'a> {
                     common.opacity,
                     F_GATE,
                     clip,
-                    photocraft_compose::gradient_overlay_box(gradient, (sb, work.gb)),
+                    photocraft_compose::gradient_overlay_box(gradient, work.gb, self.cx.canvas),
                 );
             }
         }
@@ -1733,10 +1729,10 @@ impl<'a> Planner<'a> {
     }
 
     /// The frame stroke `st` is painted in: an aligned gradient's own extent, an unaligned one's
-    /// effects frame, as the CPU compositor lays them out.
+    /// canvas, as the CPU compositor lays them out.
     fn stroke_frame(&self, work: &EffectState<'a>, st: &photocraft_doc::StrokeFx) -> Rect {
         if matches!(&st.paint, FxPaint::Gradient(g) if !g.align) {
-            return work.unaligned;
+            return self.cx.canvas;
         }
         self.fx.get(work.fx).and_then(|f| photocraft_compose::stroke_frame(self.cx.doc, &f.layer, st)).unwrap_or(work.sb)
     }

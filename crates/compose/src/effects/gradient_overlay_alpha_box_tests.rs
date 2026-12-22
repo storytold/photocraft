@@ -176,20 +176,19 @@ fn unaligned(stops: Vec<(f32, Color)>) -> Effect {
 }
 
 #[test]
-fn an_overlay_not_aligned_with_the_layer_keeps_the_box_of_every_visible_pixel() {
-    // Only Align with Layer on was measured (#14910); Align off keeps the frame it had, which
-    // spans both squares of document 2 whatever their opacity.
+fn an_overlay_not_aligned_with_the_layer_spans_the_canvas() {
+    // Align off lays the gradient out over the 240 px canvas, whatever the layer holds.
     let mut d = doc2(SampleType::U8, 10.0);
     if let Some(l) = d.layers.last_mut() {
         l.effects.items = vec![unaligned(classic_linear())];
     }
-    assert_close("align off", reds(&d, 60, [20, 40, 59]), [0, 26, 50]);
-    // Each overlay picks its own box: an unaligned overlay painted above an aligned one keeps the
-    // wide box, and the aligned one below it still uses the half-opaque box.
+    assert_close("align off", reds(&d, 60, [20, 40, 59]), [21, 43, 63]);
+    // Each overlay picks its own box: an unaligned overlay painted above an aligned one spans
+    // the canvas, and an aligned one on top still uses the half-opaque box.
     if let Some(l) = d.layers.last_mut() {
         l.effects.items = vec![unaligned(classic_linear()), overlay(classic_linear())];
     }
-    assert_close("unaligned on top", reds(&d, 60, [20, 40, 59]), [0, 26, 50]);
+    assert_close("unaligned on top", reds(&d, 60, [20, 40, 59]), [21, 43, 63]);
     if let Some(l) = d.layers.last_mut() {
         l.effects.items = vec![overlay(classic_linear()), unaligned(classic_linear())];
     }
@@ -241,7 +240,7 @@ fn composite_with_effects_lays_the_overlay_out_like_the_document() {
         &content,
         &mut out,
         &maps,
-        Rect::new(20, 40, 220, 80),
+        (Rect::new(20, 40, 220, 80), rect),
         &[],
         crate::adjustment_quantum(SampleType::U8),
         photocraft_color::ColorMode::Rgb,
