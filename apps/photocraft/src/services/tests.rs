@@ -47,14 +47,17 @@ fn a_psd_save_streams_the_exported_bytes_and_keeps_the_old_file_on_error() {
 fn busy_native_clipboard_preserves_copied_shape() {
     for id in ["edit.paste", "edit.pasteSpecial.pasteInPlace"] {
         let mut native = native(None, craft::host::Wake::none(), settings_store());
-        let services =
-            Services { clipboard_set_image: native.clipboard_set_image.take(), clipboard_get_image: native.clipboard_get_image.take(), ..Default::default() };
+        let services = Services {
+            clipboard_set_image: native.clipboard_set_image.take(),
+            clipboard_get_image_with_resolution: native.clipboard_get_image_with_resolution.take(),
+            ..Default::default()
+        };
         let mut app = PhotocraftApp::new(Session::new(), services);
         app.run("file.new", json!({"width": 80, "height": 60})).unwrap();
         app.run("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 20], "fill": "#ff0000"})).unwrap();
         app.run("edit.copy", json!({})).unwrap();
         assert!(app.session.clipboard.as_ref().unwrap().layers.is_some());
-        assert!(app.services.clipboard_get_image.as_mut().unwrap()().unwrap().is_some(), "native export succeeded");
+        assert!(app.services.clipboard_get_image_with_resolution.as_mut().unwrap()().unwrap().is_some(), "native export succeeded");
         app.run("file.new", json!({"width": 80, "height": 60})).unwrap();
 
         // Another thread holds the OS clipboard open beyond arboard's bounded retry window.
@@ -374,6 +377,31 @@ fn red_png(w: u32, h: u32) -> Vec<u8> {
     photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &EncodeOptions::default()).unwrap()
 }
 
+#[test]
+fn tagged_png_paste_preserves_physical_size_and_original_pixels() {
+    assert!(image_from_tagged_png(&red_png(183, 108)).is_none());
+    let mut png = Image::from_u8(183, 108, ChannelLayout::Rgba, [255u8, 0, 0, 255].repeat(183 * 108)).unwrap();
+    png.meta.dpi = Some((300.0, 300.0));
+    let bytes = photocraft_codecs::encode(&png, photocraft_codecs::Format::Png, &EncodeOptions::default()).unwrap();
+    let services = Services { clipboard_get_image_with_resolution: Some(Box::new(move || Ok(image_from_tagged_png(&bytes)))), ..Default::default() };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    let ctx = app.ctx().clone();
+    let check_layer = |app: &PhotocraftApp, size| {
+        let state = app.session.active().unwrap();
+        let layer = state.doc.layer(state.active_layer.unwrap()).unwrap();
+        let bounds = layer.surface().unwrap().content_bounds();
+        assert_eq!((bounds.width(), bounds.height()), size);
+    };
+    for (dpi, size) in [(72, (44, 26)), (150, (92, 54)), (300, (183, 108))] {
+        app.run("file.new", json!({"width": 250, "height": 200, "resolution": dpi})).unwrap();
+        photocraft_ui_egui::menus::invoke(&mut app, &ctx, "edit.paste", json!({})).unwrap();
+        check_layer(&app, size);
+    }
+    app.run("file.newFromClipboard", json!({})).unwrap();
+    check_layer(&app, (183, 108));
+    assert_eq!(app.session.active().unwrap().doc.resolution_dpi, 300.0);
+}
+
 /// A 1×1 uncompressed 32-bit TGA (TGA has no magic number).
 fn tga_1x1() -> Vec<u8> {
     let mut b = vec![0u8, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 32, 8];
@@ -455,7 +483,7 @@ fn an_unreadable_copied_image_is_the_pastes_error() {
     assert!(error.starts_with("Can't read photo.PNG: "), "{error}");
     // The file list is read first, so the error also stops the clipboard image read (Finder
     // puts the file's icon there).
-    let got = clipboard_image(&mut (), |_| Ok(Some(vec![gone.clone()])), |_| Ok(Some((1, 1, vec![0; 4]))), |_| Ok(None));
+    let got = test_clipboard_image(&mut (), |_| Ok(Some(vec![gone.clone()])), |_| Ok(Some((1, 1, vec![0; 4]))), |_| Ok(None));
     assert_eq!(got, Err(error));
 }
 
@@ -578,7 +606,7 @@ const HALF_RED: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" he
 
 /// The clipboard as `clipboard_image` reads it when it holds only `text`.
 fn from_text(text: &str) -> Option<(u32, u32, Vec<u8>)> {
-    clipboard_image(&mut (), |_| Ok(None), |_| Ok(None), |_| Ok(Some(text.to_string()))).expect("no read fails")
+    test_clipboard_image(&mut (), |_| Ok(None), |_| Ok(None), |_| Ok(Some(text.to_string()))).expect("no read fails")
 }
 
 #[test]
@@ -691,15 +719,15 @@ fn copied_files_and_images_come_before_svg_text() {
         *read = true;
         Ok(Some(COPIED_RECTANGLE.to_string()))
     };
-    let got = clipboard_image(&mut text_read, |_| Ok(Some(vec![png.clone()])), |_| Ok(Some(blue.clone())), svg_text);
+    let got = test_clipboard_image(&mut text_read, |_| Ok(Some(vec![png.clone()])), |_| Ok(Some(blue.clone())), svg_text);
     assert_eq!(got.unwrap().map(|(w, h, _)| (w, h)), Some((3, 2)), "the copied file");
-    let got = clipboard_image(&mut text_read, |_| Ok(None), |_| Ok(Some(blue.clone())), svg_text);
+    let got = test_clipboard_image(&mut text_read, |_| Ok(None), |_| Ok(Some(blue.clone())), svg_text);
     assert_eq!(got.unwrap().map(|(w, h, _)| (w, h)), Some((2, 2)), "the image, not the SVG text");
     assert!(!text_read, "the text isn't read while there is a file or an image");
     // A copied file that isn't an image (an .svg) falls through to the image, then the text.
     let svg = dir.join("drawing.svg");
     std::fs::write(&svg, COPIED_RECTANGLE).unwrap();
-    let got = clipboard_image(&mut (), |_| Ok(Some(vec![svg.clone()])), |_| Ok(None), |_| Ok(Some(COPIED_RECTANGLE.to_string())));
+    let got = test_clipboard_image(&mut (), |_| Ok(Some(vec![svg.clone()])), |_| Ok(None), |_| Ok(Some(COPIED_RECTANGLE.to_string())));
     assert_eq!(got.unwrap().map(|(w, h, _)| (w, h)), Some((121, 81)));
 }
 
@@ -715,12 +743,12 @@ fn a_failed_clipboard_read_is_an_error_and_the_text_is_not_read() {
         *read = true;
         Ok(Some(COPIED_RECTANGLE.to_string()))
     };
-    let got = clipboard_image(&mut text_read, |_| busy(), |_| Ok(None), svg_text);
+    let got = test_clipboard_image(&mut text_read, |_| busy(), |_| Ok(None), svg_text);
     assert_eq!(got, Err("the clipboard is busy".to_string()), "the file list's error");
-    let got = clipboard_image(&mut text_read, |_| Ok(None), |_| busy(), svg_text);
+    let got = test_clipboard_image(&mut text_read, |_| Ok(None), |_| busy(), svg_text);
     assert_eq!(got, Err("the clipboard is busy".to_string()), "the image's error");
     assert!(!text_read, "the text isn't read after a failed read");
-    let got = clipboard_image(&mut (), |_| Ok(None), |_| Ok(None), |_| busy());
+    let got = test_clipboard_image(&mut (), |_| Ok(None), |_| Ok(None), |_| busy());
     assert_eq!(got, Err("the clipboard is busy".to_string()), "the text's error");
 }
 
@@ -789,7 +817,8 @@ fn an_xclip_image_is_read_after_the_missing_file_list() {
         *read = true;
         Ok(None)
     };
-    let got = clipboard_image(&mut text_read, |_| clipboard_read::<Vec<PathBuf>>(Err(mismatch())), |_| clipboard_read(Ok::<_, Error>(red.clone())), svg_text);
+    let got =
+        test_clipboard_image(&mut text_read, |_| clipboard_read::<Vec<PathBuf>>(Err(mismatch())), |_| clipboard_read(Ok::<_, Error>(red.clone())), svg_text);
     assert_eq!(got, Ok(Some(red)));
     assert!(!text_read, "the image is pasted without reading the text");
 }
@@ -800,7 +829,8 @@ fn an_xclip_image_is_read_after_the_missing_file_list() {
 fn an_x11_wrong_type_image_read_falls_through_to_svg_text() {
     use arboard::Error;
     let mismatch = || Error::Unknown { description: "incorrect type received from clipboard".to_string() };
-    let got = clipboard_image(&mut (), |_| Ok(None), |_| clipboard_read::<(u32, u32, Vec<u8>)>(Err(mismatch())), |_| Ok(Some(COPIED_RECTANGLE.to_string())));
+    let got =
+        test_clipboard_image(&mut (), |_| Ok(None), |_| clipboard_read::<(u32, u32, Vec<u8>)>(Err(mismatch())), |_| Ok(Some(COPIED_RECTANGLE.to_string())));
     assert_eq!(got.expect("no read fails").map(|(w, h, _)| (w, h)), Some((121, 81)));
 }
 
@@ -811,7 +841,7 @@ fn paste_turns_svg_text_on_the_clipboard_into_a_layer() {
     let text: Rc<RefCell<String>> = Rc::new(RefCell::new(HALF_RED.to_string()));
     let clip = text.clone();
     let services = Services {
-        clipboard_get_image: Some(Box::new(move || clipboard_image(&mut (), |_| Ok(None), |_| Ok(None), |_| Ok(Some(clip.borrow().clone()))))),
+        clipboard_get_image: Some(Box::new(move || test_clipboard_image(&mut (), |_| Ok(None), |_| Ok(None), |_| Ok(Some(clip.borrow().clone()))))),
         ..Default::default()
     };
     let mut app = PhotocraftApp::new(Session::new(), services);
@@ -838,7 +868,7 @@ fn paste_turns_svg_text_on_the_clipboard_into_a_layer() {
 fn pasting_an_unreadable_copied_file_shows_why() {
     let copied = temp("paste-unreadable").join("Imgs").join("cat.png");
     let services = Services {
-        clipboard_get_image: Some(Box::new(move || clipboard_image(&mut (), |_| Ok(Some(vec![copied.clone()])), |_| Ok(None), |_| Ok(None)))),
+        clipboard_get_image: Some(Box::new(move || test_clipboard_image(&mut (), |_| Ok(Some(vec![copied.clone()])), |_| Ok(None), |_| Ok(None)))),
         ..Default::default()
     };
     let mut app = PhotocraftApp::new(Session::new(), services);
@@ -860,7 +890,7 @@ fn a_panicking_clipboard_read_is_reported_not_a_crash() {
     let panics = Rc::new(Cell::new(true));
     let p = panics.clone();
     let get = guarded_clipboard_get(move || if p.get() { panic!("clipboard decoder bug") } else { Ok(Some((2, 2, [0u8, 0, 255, 255].repeat(4)))) });
-    let mut app = PhotocraftApp::new(Session::new(), Services { clipboard_get_image: Some(get), ..Default::default() });
+    let mut app = PhotocraftApp::new(Session::new(), Services { clipboard_get_image: Some(Box::new(get)), ..Default::default() });
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
     let layers = app.session.active().unwrap().doc.layers.len();
 
@@ -1012,4 +1042,13 @@ fn windows_cf_dib_transparency_wins_over_opaque_primary_image() {
     assert_eq!(prefer_image_with_transparency(Err("busy".into()), || None), Err("busy".into()));
     assert_eq!(prefer_image_with_transparency(Err("busy".into()), || Some(clear_red())), Ok(Some(clear_red())));
     assert_eq!(prefer_image_with_transparency(Ok(None), || None), Ok(None));
+}
+
+fn test_clipboard_image<C>(
+    clipboard: &mut C,
+    files: impl FnOnce(&mut C) -> Result<Option<Vec<PathBuf>>, String>,
+    image: impl FnOnce(&mut C) -> Result<Option<(u32, u32, Vec<u8>)>, String>,
+    text: impl FnOnce(&mut C) -> Result<Option<String>, String>,
+) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+    clipboard_image(clipboard, files, image, text, std::convert::identity)
 }

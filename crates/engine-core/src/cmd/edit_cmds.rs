@@ -695,6 +695,37 @@ pub(crate) fn clear_coverage(doc: &mut Document, id: LayerId, area: Rect, sel: O
     Ok(())
 }
 
+/// A tagged system image has a physical size. Keep the original clipboard pixels
+/// for Paste As Pixels and New from Clipboard, and scale only this paste's copy.
+fn resize_external_paste(clip: &mut Clip, document_dpi: f32) -> Result<()> {
+    use photocraft_algo::resample::{Resample, largest_resize_rect, resize_surface_in_canvas};
+
+    let valid_dpi = |dpi: &f32| (1.0..=super::document_preset_cmds::MAX_RESOLUTION as f32).contains(dpi);
+    let Some(source_dpi) = clip.resolution.filter(valid_dpi) else { return Ok(()) };
+    if clip.source.is_some() || clip.bounds.is_empty() || !valid_dpi(&document_dpi) {
+        return Ok(());
+    }
+    let scale = f64::from(document_dpi) / f64::from(source_dpi);
+    let width = (f64::from(clip.bounds.width()) * scale).round().max(1.0);
+    let height = (f64::from(clip.bounds.height()) * scale).round().max(1.0);
+    if width.max(height) > f64::from(super::document_preset_cmds::MAX_DIMENSION) {
+        return Err(EngineError::Other("The clipboard image is too large at the document's resolution".into()));
+    }
+    if (width as u32, height as u32) == (clip.bounds.width(), clip.bounds.height()) {
+        return Ok(());
+    }
+    // The resampler rounds the far edge up. Avoid an extra pixel if the product
+    // rounds just above the integer size.
+    let sx = (width / f64::from(clip.bounds.width())).next_down();
+    let sy = (height / f64::from(clip.bounds.height())).next_down();
+    let filter = Resample::Bicubic;
+    let area = largest_resize_rect(clip.bounds, sx, sy, filter);
+    crate::allocation::check_layer_tiles(area, &clip.surface.format(), "Paste clipboard image at the document resolution")?;
+    clip.surface = resize_surface_in_canvas(&clip.surface, sx, sy, filter, clip.bounds);
+    clip.bounds = Rect::new(0, 0, width as i32, height as i32);
+    Ok(())
+}
+
 /// Paste as a new layer (or into the targeted mask or channel: [`paste_to_target`]). A new raster layer is centred
 /// on the active selection, also when it was copied in this document (#21540). Explicit placement, an artboard
 /// shift and Paste in Place take priority.
@@ -711,7 +742,7 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
         super::vector_clipboard::layer_target(s)?;
     }
     crate::allocation::checkpoint("pasting pixels")?;
-    let clip = s.clipboard.as_ref().cloned().ok_or(EngineError::Other("the clipboard is empty".into()))?;
+    let mut clip = s.clipboard.as_ref().cloned().ok_or(EngineError::Other("the clipboard is empty".into()))?;
     let Some(d) = s.active() else {
         // Retain the existing Paste in Place path. Ordinary Paste requires a document.
         return new_from_clipboard(s);
@@ -729,6 +760,9 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
         && let Some(k) = crate::channel_clip::paste_color_target(s, p)
     {
         return crate::channel_clip::paste(s, p, k, in_place, None, "Paste");
+    }
+    if mode.is_none() {
+        resize_external_paste(&mut clip, d.doc.resolution_dpi)?;
     }
     let canvas = d.doc.bounds();
     let fmt = d.doc.pixel_format();

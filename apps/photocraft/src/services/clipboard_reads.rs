@@ -6,6 +6,7 @@
 //! server that never answers holds the worker, not the window. Built on every platform so it is
 //! tested on every platform.
 
+use photocraft_ui_egui::ClipboardImage;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -33,7 +34,7 @@ pub(super) enum Request {
 /// What a [`Request`] read: `None` when the clipboard holds nothing in that format.
 pub(super) enum Answer {
     Files(Result<Option<Vec<PathBuf>>, String>),
-    Image(Result<Option<(u32, u32, Vec<u8>)>, String>),
+    Image(Result<Option<ClipboardImage>, String>),
     Text(Result<Option<String>, String>),
 }
 
@@ -57,7 +58,7 @@ impl Answer {
         }
     }
 
-    pub(super) fn image(self) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+    pub(super) fn image(self) -> Result<Option<ClipboardImage>, String> {
         match self {
             Self::Image(image) => image,
             _ => Err(MIXED.into()),

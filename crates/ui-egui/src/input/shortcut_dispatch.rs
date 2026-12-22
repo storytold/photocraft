@@ -896,7 +896,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
                 let home_paste = id == "edit.paste"
                     && f.source == FireSource::Key
                     && app.session.active().is_none()
-                    && app.services.clipboard_get_image.is_some()
+                    && app.services.has_clipboard_image_reader()
                     && !app.automation_input
                     && !ctx.data(|d| d.get_temp::<bool>(dry_run_id()).unwrap_or(false))
                     && !text_input_owns_focus(ctx);
