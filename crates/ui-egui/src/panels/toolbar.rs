@@ -626,7 +626,7 @@ fn chip_pair<'a>(app: &PhotocraftApp, active: &'a mut Well) -> SwatchPair<'a> {
 }
 
 /// The foreground and background as the chips draw them. In a Bitmap document each is drawn as
-/// its grey equivalent in the Gray working space (red 255,0,0 as 130,130,130), as in Photoshop;
+/// its grey equivalent in the Gray working space (red 255,0,0 as 129,129,129), as in the reference application;
 /// the stored colours keep their RGB values. Other modes draw the colours as they are (#17605).
 /// In Quick Mask, or with a layer mask or an ordinary alpha channel targeted, every mode draws them in grey (#17490).
 /// With one colour channel of an RGB document targeted they are greys too (#17567).
@@ -662,28 +662,46 @@ pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
 /// `None` when a conversion fails.
 fn channel_grey(session: &photocraft_engine::Session, c: [f32; 4]) -> Option<[f32; 4]> {
     let level = ((0.30 * f64::from(c[0]) + 0.59 * f64::from(c[1]) + 0.11 * f64::from(c[2])) * 255.0).round_ties_even();
-    let gray = session.color().working(ColorMode::Grayscale);
-    let srgb = std::sync::Arc::new(craft::cms::Builtin::Srgb.profile().clone());
-    let opts = craft::cms::TransformOptions { intent: craft::cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
-    let mut out = [0.0f32; 16];
-    craft::cms::cached(&gray, &srgb, opts).ok()?.eval(&[(level / 255.0).clamp(0.0, 1.0) as f32], &mut out).ok()?;
-    let [r, g, b] = [out[0], out[1], out[2]];
-    [r, g, b].iter().all(|v| v.is_finite()).then(|| [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0), c[3]])
+    draw_grey_level(&chip_gray(session), level, c[3])
 }
 
-/// A tool colour (stored as sRGB, whatever the RGB working space) through the Gray working space
-/// and back to the sRGB the chips draw in; `None` when a conversion fails.
+/// A tool colour (stored as sRGB, whatever the RGB working space) as the whole 8-bit level it has in the Gray
+/// working space, drawn in sRGB (red is level 107 and shows 129); `None` when a conversion fails.
 fn grey_equivalent(session: &photocraft_engine::Session, c: [f32; 4]) -> Option<[f32; 4]> {
-    let color = session.color();
-    let gray = color.working(ColorMode::Grayscale);
+    let space = chip_gray(session);
+    let (gray, gamma) = &space;
     let srgb = std::sync::Arc::new(craft::cms::Builtin::Srgb.profile().clone());
     let opts = craft::cms::TransformOptions { intent: craft::cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
     let mut g = [0.0f32; 16];
-    craft::cms::cached(&srgb, &gray, opts).ok()?.eval(&[c[0], c[1], c[2]], &mut g).ok()?;
+    craft::cms::cached(&srgb, gray, opts).ok()?.eval(&[c[0], c[1], c[2]], &mut g).ok()?;
+    let level = f64::from(g[0]).clamp(0.0, 1.0).powf(1.0 / gamma) * 255.0;
+    draw_grey_level(&space, level.round_ties_even(), c[3])
+}
+
+/// The Gray working space the chips convert through: a profile, and the gamma from a level to that profile's value.
+///
+/// The default Dot Gain 20 % is taken by its definition, 50 % ink printing as 70 % (a gamma of `ln 0.3 / ln 0.5`,
+/// about 1.737), over linear light. The built-in profile's fitted 1.732 draws up to 0.3 levels lighter, which rounds
+/// red to 130 where the reference application draws 129 (#18311). The resolved profile decides, not its id, so an
+/// alias and an id that falls back to the default count too.
+fn chip_gray(session: &photocraft_engine::Session) -> (std::sync::Arc<craft::cms::Profile>, f64) {
+    let working = session.color().working(ColorMode::Grayscale);
+    if *working == *craft::cms::Builtin::DotGain20Compat.profile() {
+        (std::sync::Arc::new(craft::cms::builtin::linear_gray().clone()), 0.3f64.ln() / 0.5f64.ln())
+    } else {
+        (working, 1.0)
+    }
+}
+
+/// An 8-bit grey level (0..=255) of the Gray working space (as [`chip_gray`] gives it) in the sRGB the chips draw in.
+fn draw_grey_level((gray, gamma): &(std::sync::Arc<craft::cms::Profile>, f64), level: f64, alpha: f32) -> Option<[f32; 4]> {
+    let value = (level / 255.0).clamp(0.0, 1.0).powf(*gamma) as f32;
+    let srgb = std::sync::Arc::new(craft::cms::Builtin::Srgb.profile().clone());
+    let opts = craft::cms::TransformOptions { intent: craft::cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
     let mut out = [0.0f32; 16];
-    craft::cms::cached(&gray, &srgb, opts).ok()?.eval(&[g[0]], &mut out).ok()?;
-    let [r, gr, b] = [out[0], out[1], out[2]];
-    [r, gr, b].iter().all(|v| v.is_finite()).then(|| [r.clamp(0.0, 1.0), gr.clamp(0.0, 1.0), b.clamp(0.0, 1.0), c[3]])
+    craft::cms::cached(gray, &srgb, opts).ok()?.eval(&[value], &mut out).ok()?;
+    let [r, g, b] = [out[0], out[1], out[2]];
+    [r, g, b].iter().all(|v| v.is_finite()).then(|| [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0), alpha])
 }
 
 /// The colour chips: a click on a chip opens the Color Picker for that colour (Photoshop), except

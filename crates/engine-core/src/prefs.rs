@@ -874,6 +874,11 @@ pub struct FileHandling {
     pub recover_on_launch: bool,
     /// Open a file with no ICC profile as untagged even when its EXIF ColorSpace tag says sRGB.
     pub ignore_exif_profile_tag: bool,
+    /// Open JPEG, PNG (an animated one included) and still WebP images as stored, not turned by their EXIF
+    /// orientation. An animated WebP opened as a document, flat TIFF, JPEG XL, HEIF, AVIF and camera raws are
+    /// still turned upright; a layered TIFF keeps its stored orientation, as it always did. Placed files, smart
+    /// object sources and the files Batch, Photomerge and Merge to HDR Pro load stay upright too.
+    pub ignore_rotation_metadata: bool,
     /// PDF import resolution in DPI; the document keeps it so the page's print size is preserved.
     pub pdf_dpi: f32,
     /// The first PDF page to import (1-based; 0 imports from the first page).
@@ -937,6 +942,7 @@ impl Default for FileHandling {
             autosave_minutes: 10,
             recover_on_launch: true,
             ignore_exif_profile_tag: false,
+            ignore_rotation_metadata: false,
             pdf_dpi: 300.0,
             pdf_first_page: 0,
             pdf_last_page: 0,
@@ -2017,6 +2023,9 @@ pub struct ToolbarCustomization {
     pub show_screen_mode: bool,
     /// Draw the "Add or generate images" button at the bottom of the toolbar's footer (#25470).
     pub show_add_images: bool,
+    /// Disable Shortcuts for Hidden Toolbar Extras (#12594): the tools in Extra Tools answer no key, and Shift+letter
+    /// steps past them. Off by default, so an extra tool keeps its letter.
+    pub disable_hidden_shortcuts: bool,
 }
 
 impl Default for ToolbarCustomization {
@@ -2033,6 +2042,7 @@ impl Default for ToolbarCustomization {
             show_quick_mask: true,
             show_screen_mode: true,
             show_add_images: true,
+            disable_hidden_shortcuts: false,
         }
     }
 }

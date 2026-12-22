@@ -792,6 +792,8 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 dock |= dropped_on_main(ui, id, bar.rect, dock_target);
                 bar_rect = Some(bar.rect);
             }
+            // A press in this window ends a Properties › Transform field's hold on Enter (#18645).
+            crate::panels::layer_props_ui::sync_transform_panel_focus(app, ui.ctx());
             // A window holding more than one document shows a tab row under its title bar (#19797).
             if let Some((tabs, selected)) = &tab_row {
                 let large = crate::prefs_ui::large_tabs(app);
