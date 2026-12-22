@@ -239,12 +239,16 @@ fn a_native_name_is_read_from_every_face_and_both_records() {
     assert_eq!(db.family_by_any_name("Faces Test SemiBold"), None);
 }
 
-/// Greek has two small sigmas for one capital.
+/// Greek has two small sigmas for one capital, and German a capital sharp S beside "SS".
 #[test]
 fn a_native_name_is_found_in_capitals() {
     let mut db = FontDb::new();
     db.register_font_data(localized_font(&INTER_REGULAR, "Greek Test", "Δοκιμος"));
     assert_eq!(db.family_by_any_name("ΔΟΚΙΜΟΣ").as_deref(), Some("Greek Test"));
+    db.register_font_data(localized_font(&INTER_REGULAR, "German Test", "Straße"));
+    for name in ["STRAẞE", "STRASSE", "straße"] {
+        assert_eq!(db.family_by_any_name(name).as_deref(), Some("German Test"), "{name}");
+    }
 }
 
 /// A craft-fonts manifest entry for `bytes`, as `build.rs` writes one per manifest line.
