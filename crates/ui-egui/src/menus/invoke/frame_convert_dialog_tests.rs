@@ -71,6 +71,34 @@ fn text_dialog_uses_the_existing_transform_bounds() {
     assert_eq!(fields(h.state(), id).number("height"), Some(f64::from(bounds.height().max(1))));
 }
 
+/// The defaults are the shape's own size, not the part a linked mask shows (#12724): OK keeps the geometry.
+#[test]
+fn a_masked_shape_opens_with_its_whole_size() {
+    let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 600, "height": 400})).unwrap();
+        app.run("shape.create", json!({"kind": "rect", "rect": [200, 60, 80, 60], "fill": "#e07020"})).unwrap();
+        app.run("layer.layerMask.revealAll", json!({})).unwrap();
+        app.session
+            .edit("mask", |doc, a| {
+                let m = doc.layer_mut(a.unwrap()).unwrap().mask.as_mut().unwrap();
+                m.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 240, 400), &[0.0]);
+                Ok(())
+            })
+            .unwrap();
+        app
+    });
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, COMMAND, json!({})).unwrap();
+    let id = top(h.state());
+    h.run_steps(4);
+    assert_eq!(fields(h.state(), id).number("width"), Some(80.0));
+    assert_eq!(fields(h.state(), id).number("height"), Some(60.0));
+}
+
 #[test]
 fn empty_name_ok_uses_the_layer_name_and_one_undo_step() {
     for text in [false, true] {

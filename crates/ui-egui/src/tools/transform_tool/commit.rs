@@ -323,11 +323,26 @@ pub fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
     finish(app, Some(document), LayerId(t.layer), t.made, landed);
     // Not in another tab, which the click wasn't meant for.
     if let Some((id, params)) = after.filter(|_| landed && app.session.active().is_some_and(|st| st.doc.id == document))
-        && let Err(e) = app.run(&id, params)
+        && let Err(e) = run_after(app, &id, params, LayerId(t.layer))
     {
         // A notice, as the commit's own status replaces the status bar's text next (jobs_ui).
         crate::notices::error(app, e);
     }
+}
+
+/// The click that waited for the commit. Warp's toggle over a masked layer's edited box waits as
+/// the Warp command without parameters ([`super::begin::enter_warp`]): that opens the Warp box,
+/// which the engine command of the same id (it applies a warp) does not. The click was for `layer`,
+/// the applied box's: with another layer picked since, Warp does not open on that one.
+fn run_after(app: &mut PhotocraftApp, id: &str, params: serde_json::Value, layer: LayerId) -> Result<(), String> {
+    if id == super::begin::OPEN_WARP && params.as_object().is_some_and(|p| p.is_empty()) {
+        if app.session.active().and_then(|st| st.active_layer) != Some(layer) {
+            return Err(tl!("Warp was not opened: another layer was selected while the transform was applied.").into());
+        }
+        let ctx = app.ctx().clone();
+        return super::begin::begin_warp(app, &ctx);
+    }
+    app.run(id, params).map(|_| ())
 }
 
 /// A commit the engine refused (a result over the pixel budget, #3773): the box stays open as it

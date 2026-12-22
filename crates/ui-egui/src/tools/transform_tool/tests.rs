@@ -2000,6 +2000,219 @@ fn linked_mask_target_transforms_the_layer() {
     assert_eq!(pixels, photocraft_geom::Rect::new(18, 8, 34, 24), "the whole square moved");
 }
 
+/// Warp moves only what its frame holds, so over a layer its mask partly hides it frames all of
+/// the pixels, not just the shown part the Free Transform box frames (#12724).
+#[test]
+fn warp_over_a_masked_layer_takes_its_hidden_pixels_along() {
+    let mut app = masked_app(true);
+    let ctx = app.ctx().clone();
+    begin_warp(&mut app, &ctx).unwrap();
+    let w = open(&app).session.warp().unwrap().warp.clone();
+    assert_eq!(w.bounds, [8.0, 8.0, 24.0, 24.0], "Edit > Transform > Warp frames the whole square");
+    cancel(&mut app);
+
+    // A box moved 10 px right, then switched into Warp: the hidden half goes along.
+    begin(&mut app, &ctx).unwrap();
+    set_quad(&mut app, [[26.0, 8.0], [34.0, 8.0], [34.0, 24.0], [26.0, 24.0]]);
+    enter_warp(&mut app, &ctx);
+    let w = open(&app).session.warp().expect("Warp mode").warp.clone();
+    assert_eq!(w.bounds, [18.0, 8.0, 34.0, 24.0], "Warp frames the whole moved square");
+    commit(&mut app);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let st = app.session.active().unwrap();
+    let pixels = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
+    assert_eq!(pixels, photocraft_geom::Rect::new(18, 8, 34, 24), "the whole square moved");
+}
+
+/// Widening the box for Warp keeps a reference point that was moved on it: it comes back where it
+/// was put when Warp is left.
+#[test]
+fn warp_over_a_masked_layer_keeps_a_moved_reference_point() {
+    let mut app = masked_app(true);
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    let centre = open(&app).session.pivot();
+    let put = Point::new(centre.x + 3.0, centre.y - 5.0);
+    app.ui.transform.as_mut().unwrap().edit_box(|b| *b = BoxState::new(b.quad, put));
+    assert!(open(&app).untouched(), "a moved reference point changes no pixels");
+    enter_warp(&mut app, &ctx);
+    assert_eq!(session_warp(&app).warp.bounds, [8.0, 8.0, 24.0, 24.0], "Warp frames the whole square");
+    leave_warp(&mut app);
+    assert_eq!(open(&app).session.pivot(), put, "the reference point stays where it was put");
+}
+
+/// A mask switched off while the box is open leaves the box on the part the mask showed. Warp
+/// from that box still frames all of the pixels.
+#[test]
+fn warp_frames_all_pixels_after_the_mask_changed_under_the_open_box() {
+    let mut app = masked_app(true);
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    assert_eq!(open(&app).rect_array(), [16.0, 8.0, 24.0, 24.0], "the box frames what the mask shows");
+    app.session
+        .edit("mask off", |doc, a| {
+            doc.layer_mut(a.unwrap()).unwrap().mask.as_mut().unwrap().enabled = false;
+            Ok(())
+        })
+        .unwrap();
+    enter_warp(&mut app, &ctx);
+    assert_eq!(session_warp(&app).warp.bounds, [8.0, 8.0, 24.0, 24.0], "Warp frames the whole square");
+}
+
+/// The edited box of a masked layer is applied before Warp opens. When that apply runs in the
+/// background, Warp opens once it lands, over all of the moved pixels.
+#[test]
+fn warp_opens_after_a_masked_layers_box_is_applied_in_the_background() {
+    let mut app = masked_app(true);
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    set_quad(&mut app, [[26.0, 8.0], [34.0, 8.0], [34.0, 24.0], [26.0, 24.0]]);
+    app.background_jobs = true;
+    enter_warp(&mut app, &ctx);
+    assert!(committing(&app).is_some(), "the edit is applied in the background");
+    land_jobs(&mut app);
+    let w = open(&app).session.warp().expect("Warp mode once the edit landed").warp.clone();
+    assert_eq!(w.bounds, [18.0, 8.0, 34.0, 24.0], "Warp frames the whole moved square");
+}
+
+/// A shape moves whole whatever is selected, so a selection elsewhere does not keep its Warp on
+/// the part the mask shows.
+#[test]
+fn warp_over_a_masked_shape_frames_all_of_it_with_a_selection() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.sync_views();
+    app.run("shape.create", json!({"kind": "rect", "rect": [8, 8, 16, 16], "fill": "#000000"})).unwrap();
+    app.session.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    app.session
+        .edit("mask", |doc, a| {
+            doc.layer_mut(a.unwrap()).unwrap().mask.as_mut().unwrap().surface.fill_rect(photocraft_geom::Rect::new(0, 0, 16, 64), &[0.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("select.rect", json!({"x": 40, "y": 40, "width": 8, "height": 8})).unwrap();
+    let st = app.session.active().unwrap();
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    let (whole, shown) =
+        (photocraft_engine::transform_cmds::transform_bounds(&st.doc, layer), photocraft_engine::transform_cmds::transform_frame(&st.doc, layer));
+    assert!(shown.x0 > whole.x0, "the mask narrows the box: {shown:?} in {whole:?}");
+    let ctx = app.ctx().clone();
+    begin_warp(&mut app, &ctx).unwrap();
+    let w = open(&app).session.warp().expect("Warp mode").warp.clone();
+    assert_eq!(w.bounds, [whole.x0 as f64, whole.y0 as f64, whole.x1 as f64, whole.y1 as f64], "Warp frames the whole shape");
+}
+
+/// A layer large enough that its box is prepared as a background job, with a mask that hides its
+/// left edge: (app, all of its pixels' bounds).
+fn large_masked_app() -> (Box<PhotocraftApp>, photocraft_geom::Rect) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 4400, "height": 4096, "background": "transparent"})).unwrap();
+    app.sync_views();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint opposite corners", |doc, active| {
+            let pixels = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            for pixel in [photocraft_geom::Rect::new(0, 0, 1, 1), photocraft_geom::Rect::new(4399, 4095, 4400, 4096)] {
+                pixels.fill_rect(pixel, &[1.0, 0.0, 0.0, 1.0]);
+            }
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    app.session
+        .edit("mask", |doc, a| {
+            doc.layer_mut(a.unwrap()).unwrap().mask.as_mut().unwrap().surface.fill_rect(photocraft_geom::Rect::new(0, 0, 16, 4096), &[0.0]);
+            Ok(())
+        })
+        .unwrap();
+    // Egui's font atlas needs a width of at least 1024.
+    let ctx = app.ctx().clone();
+    let mut out = ctx.run_ui(egui::RawInput { max_texture_side: Some(1024), ..Default::default() }, |_| {});
+    out.textures_delta.clear();
+    let st = app.session.active().unwrap();
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    let (whole, shown) =
+        (photocraft_engine::transform_cmds::transform_bounds(&st.doc, layer), photocraft_engine::transform_cmds::transform_frame(&st.doc, layer));
+    assert!(shown.x0 > whole.x0, "the mask narrows the box: {shown:?} in {whole:?}");
+    (app, whole)
+}
+
+/// A large layer's box opens only when its preparing job lands. Warp asked for before that still
+/// opens then, over all of a masked layer's pixels: from the menu, and from the click that waited
+/// for an edited box to be applied.
+#[test]
+fn warp_opens_once_a_large_masked_layers_box_is_prepared() {
+    let (mut app, whole) = large_masked_app();
+    let ctx = app.ctx().clone();
+    app.background_jobs = true;
+    crate::menus::invoke(&mut app, &ctx, "edit.transform.warp", json!({})).unwrap();
+    assert!(app.transform_preparing.is_some(), "the box is prepared in the background");
+    land_jobs(&mut app);
+    let w = open(&app).session.warp().expect("Warp mode once the box is prepared").warp.clone();
+    assert_eq!(w.bounds, [whole.x0 as f64, whole.y0 as f64, whole.x1 as f64, whole.y1 as f64], "Warp frames all of the pixels");
+    cancel(&mut app);
+
+    app.background_jobs = false;
+    begin(&mut app, &ctx).unwrap();
+    move_box(&mut app, 10.0, 0.0);
+    app.background_jobs = true;
+    enter_warp(&mut app, &ctx);
+    assert!(committing(&app).is_some(), "the edit is applied in the background");
+    land_jobs(&mut app);
+    let w = open(&app).session.warp().expect("Warp mode once the edit landed and the new box is prepared").warp.clone();
+    assert!(w.bounds[0] > whole.x0 as f64 && w.bounds[2] - w.bounds[0] == f64::from(whole.width()), "Warp frames all of the moved pixels: {:?}", w.bounds);
+}
+
+/// A script's Warp request cannot wait for an edited box that is still being applied, so it is
+/// answered with an error, not with a success that opened no Warp.
+#[test]
+fn a_scripted_warp_request_fails_while_the_box_is_applied() {
+    let mut app = masked_app(true);
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    set_quad(&mut app, [[26.0, 8.0], [34.0, 8.0], [34.0, 24.0], [26.0, 24.0]]);
+    app.background_jobs = true;
+    app.automation_input = true;
+    let answer = crate::menus::invoke(&mut app, &ctx, "edit.transform.warp", json!({}));
+    assert!(committing(&app).is_some(), "the edit is applied in the background");
+    assert!(answer.is_err(), "no Warp opened and none waits: {answer:?}");
+    land_jobs(&mut app);
+    assert!(app.ui.transform.is_none(), "the applied box ended and no Warp followed");
+}
+
+/// The click that waits for the apply was for the box's layer: with another layer picked before
+/// the apply lands, Warp does not open on that one.
+#[test]
+fn a_waiting_warp_click_does_not_open_on_another_layer() {
+    let mut app = masked_app(true);
+    let masked = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint", |doc, a| {
+            doc.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(40, 40, 56, 56), &[0.0, 0.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    let other = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.select", json!({"layer": masked.0})).unwrap();
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    set_quad(&mut app, [[26.0, 8.0], [34.0, 8.0], [34.0, 24.0], [26.0, 24.0]]);
+    app.background_jobs = true;
+    enter_warp(&mut app, &ctx);
+    assert!(committing(&app).is_some(), "the edit is applied in the background");
+    // The engine gives back a layer picked while a job runs (the commands that pick one wait for
+    // the job; the pen and the place bar set it on the session).
+    app.session.set_active_layer(Some(other));
+    land_jobs(&mut app);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.active_layer, Some(other), "the picked layer stays picked");
+    assert!(app.ui.transform.is_none(), "no box opened on the other layer");
+    let pixels = st.doc.layer(masked).unwrap().surface().unwrap().content_bounds();
+    assert_eq!(pixels, photocraft_geom::Rect::new(18, 8, 34, 24), "the edit was applied to its own layer");
+}
+
 /// ⌘T with Path Selection and a path transforms the path, not the layer's pixels, as one
 /// undoable step; it works on the Background too.
 #[test]
