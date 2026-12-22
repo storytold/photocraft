@@ -16,6 +16,7 @@ use craft::ui::canvas::{
 use craft::ui::canvas_controls::{GuidesOutput, path_runs};
 use craft::ui::contract::{Bind, Props, Show, ShowContainer, grip_band};
 use craft::ui::primitives::Checker;
+use craft::ui::runtime::commands::{CommandChain, take_around};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::overlay::{self, Rank};
@@ -321,6 +322,18 @@ pub(crate) fn view_target(app: &PhotocraftApp, idx: usize, pixels_per_point: f32
 const FIT_MARGIN_BOX_PX: f32 = 18.0;
 const FIT_BOX_OUTSET: f64 = 1.0;
 
+/// Queues the view commands routed to canvas `id` (a shortcut's) after the ones the app asked of `view`, and says whether
+/// there were any. The canvas would run them itself without telling the app first, which has to know of a Fit on Screen
+/// before the pass: what it fits depends on it.
+pub(super) fn queue_routed_commands(ctx: &egui::Context, id: egui::Id, view: &mut View) -> bool {
+    let mut any = false;
+    while let Some((command, _)) = take_around::<ViewCommands>(ctx, id, &CommandChain::default()) {
+        view.request(command);
+        any = true;
+    }
+    any
+}
+
 /// `target` for a pass that runs the Fit on Screen the user asked of `view`: with a transform box on document `idx`, the
 /// fit shows the box along with the document, so handles outside a small canvas come into view. A view the app places
 /// itself (a new document's fit) fits the document alone.
@@ -481,6 +494,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     });
     let snap = super::snap_ui::snap(app, idx);
     let target = view_target(app, idx, ppp, scroll_bar_thickness(app, ui));
+    if !measuring {
+        queue_routed_commands(ctx, id, view);
+    }
     let target = with_transform_box(app, idx, view, ppp, target);
     let state = &app.session.documents()[idx];
     let (fit_doc, active, selected) = (std::sync::Arc::clone(&state.doc), state.active_layer, state.selected_layers.clone());
