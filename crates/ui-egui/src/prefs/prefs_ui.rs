@@ -91,7 +91,7 @@ pub use dialogs::{apply_window, invoke, open_preferences, window_open};
 pub(crate) use dialogs::{check_values, feed, large_tabs, overlay_preview, overlay_preview_key, take as take_window, transparency_grid_preview};
 #[cfg(test)]
 pub(crate) use dialogs::{preference_pages, set_draft};
-pub(crate) use presets::{PRESETS_FAMILY, take as take_presets};
+pub(crate) use presets::{PRESETS_FAMILY, answer as answer_preset_manager, take as take_presets};
 #[cfg(test)]
 pub(crate) use save::SAVE_FAILED_TITLE;
 pub(crate) use save::save_preferences;
