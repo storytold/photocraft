@@ -157,10 +157,10 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
     true
 }
 
-/// Puts up `prompt`. One over several documents shows the document it asks about first; each
-/// later one is shown as it comes up (see [`advance`]).
+/// Puts up `prompt`. A close shows the document it asks about first (over several documents,
+/// each later one is shown as it comes up, see [`advance`]).
 fn ask(app: &mut PhotocraftApp, prompt: Prompt) {
-    if !matches!(reach(&prompt.id), Some(Reach::Target)) {
+    if prompt.id != "file.revert" {
         show_tab(app, prompt.docs.first().copied());
     }
     app.discard = Some(prompt);
@@ -480,7 +480,14 @@ fn apply_to_rest(app: &mut PhotocraftApp, doc: DocId, answer: Answer, from_contr
 fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, answer: Answer, from_control: bool) -> photocraft_engine::Result<()> {
     match answer {
         Answer::Cancel => app.discard = None,
-        Answer::Discard => advance(app, ctx),
+        Answer::Discard => {
+            // `ask` showed the tab being closed: give the previous one back before it closes.
+            let original = app.discard.as_ref().filter(|p| p.id == "file.close").and_then(|p| p.original_active);
+            if app.session.active().is_some_and(|d| d.doc.id == doc) {
+                show_tab(app, original);
+            }
+            advance(app, ctx);
+        }
         Answer::Save => {
             authorize_save(app, from_control)?;
             if save(app, ctx, doc, from_control).map_err(photocraft_engine::EngineError::Other)? {
