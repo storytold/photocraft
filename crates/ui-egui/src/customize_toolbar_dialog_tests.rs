@@ -169,8 +169,11 @@ fn the_dialog_shows_its_lists_and_buttons_and_its_buttons_and_keys_work() {
     for label in ["Customize Toolbar", HELP, "Extra Tools", "Done", "Cancel", "Restore Defaults", "Clear Tools", "Rectangular Marquee"] {
         assert!(h.query_all_by_label_contains(label).next().is_some(), "{label} is shown");
     }
+    // Each list's title is also its List node's label, so the headings are matched by their text node's role (CodeRabbit on #14811).
+    for heading in ["Extra Tools", "Toolbar"] {
+        assert!(h.query_all_by_role_and_label(egui::accesskit::Role::Label, heading).next().is_some(), "the {heading} list heading is shown");
+    }
     // "Customize Toolbar" contains "Toolbar" and the help text contains "Move", so these are matched exactly.
-    assert!(h.query_all_by_label("Toolbar").next().is_some(), "the Toolbar list heading is shown");
     assert!(h.query_all_by_label("Move").next().is_some(), "the Move row is shown");
     h.get_by_label("Clear Tools").click();
     h.run_steps(3);
