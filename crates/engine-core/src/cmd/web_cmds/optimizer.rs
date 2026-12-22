@@ -554,6 +554,94 @@ fn quantize_rows(px: &mut [[f32; 4]], w: usize, pal: &[[u8; 3]], dither: Dither,
     quantize_band(px, w, 0, pal, dither, amount, t)
 }
 
+// ---------- Optimize to File Size ----------
+
+/// The fewest colours an indexed format keeps.
+const MIN_COLORS: usize = 2;
+
+/// What Optimize to File Size found: the settings, the size they encode to and whether that fits the target.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SizeSearch {
+    pub settings: WebSettings,
+    pub bytes: usize,
+    pub achieved: bool,
+}
+
+/// Optimize to File Size from the current settings: the most colours (GIF, PNG-8 without a fixed colour table) or the
+/// highest quality (JPEG, lossy WebP) whose file, as `encode` sizes it, is at most `target` bytes. Settings that
+/// already fit are kept. When even the format's minimum does not fit, the search stops there without an error, as
+/// the reference application does; other formats have nothing to lower and keep their settings. The file shrinks
+/// with fewer colours and a lower quality, so the search bisects between the minimum and the current value.
+pub fn optimize_to_size(st: &WebSettings, target: u64, mut encode: impl FnMut(&WebSettings) -> Result<usize>) -> Result<SizeSearch> {
+    let fits = |bytes: usize| bytes as u64 <= target;
+    let bytes = encode(st)?;
+    let indexed = st.format.indexed() && st.color_table.is_none();
+    let lossy = st.format == WebFormat::Jpeg || (st.format == WebFormat::Webp && !st.lossless);
+    let (min, start) = if indexed {
+        (MIN_COLORS, st.colors.max(MIN_COLORS))
+    } else if lossy {
+        (0, usize::from(st.quality.min(100)))
+    } else {
+        (0, 0)
+    };
+    if fits(bytes) || start <= min {
+        return Ok(SizeSearch { settings: st.clone(), bytes, achieved: fits(bytes) });
+    }
+    let with = |value: usize| {
+        let mut lowered = st.clone();
+        if indexed {
+            lowered.colors = value;
+        } else {
+            lowered.quality = u8::try_from(value).unwrap_or(100);
+        }
+        lowered
+    };
+    // The best fitting value lies in `lo..=hi`.
+    let (mut lo, mut hi) = (min, start - 1);
+    let mut best: Option<(usize, usize)> = None;
+    let mut at_min: Option<usize> = None;
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let size = encode(&with(mid))?;
+        if mid == min {
+            at_min = Some(size);
+        }
+        if fits(size) {
+            best = Some((mid, size));
+            lo = mid + 1;
+        } else if mid == min {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let (value, bytes) = match (best, at_min) {
+        (Some(found), _) => found,
+        (None, Some(size)) => (min, size),
+        (None, None) => (min, encode(&with(min))?),
+    };
+    Ok(SizeSearch { settings: with(value), bytes, achieved: fits(bytes) })
+}
+
+/// [`optimize_to_size`] for `doc` exported with the parameters `p` (the size and settings Save for Web takes; no
+/// path), at most `target` bytes.
+pub fn search_size(doc: &Document, p: &Value, target: u64) -> Result<SizeSearch> {
+    let st = WebSettings::from_params(p, "file.export.saveForWebLegacy")?;
+    let (wdoc, _, _) = web_document(doc, p, &st)?;
+    let buf = photocraft_compose::flatten(&wdoc);
+    let bw = wdoc.size.width as usize;
+    let srgb = (st.embed_icc && wdoc.icc_profile.is_none()).then(|| craft_cms::Builtin::Srgb.profile().to_bytes().to_vec());
+    let icc = wdoc.icc_profile.as_deref().map(|v| v.as_slice()).or(srgb.as_deref());
+    let xmp = web_xmp(doc, st.metadata);
+    let exif = web_exif(doc, st.metadata);
+    let dpi = wdoc.resolution_dpi;
+    optimize_to_size(&st, target, |candidate| optimize(&buf.px, bw, wdoc.bounds(), candidate, icc, exif, xmp.as_deref(), dpi, false).map(|o| o.bytes.len()))
+}
+
 #[cfg(test)]
 #[path = "png_embed_icc_tests.rs"]
 mod png_embed_icc_tests;
+
+#[cfg(test)]
+#[path = "optimize_to_size_tests.rs"]
+mod optimize_to_size_tests;

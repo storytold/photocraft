@@ -1,6 +1,6 @@
 use super::assets::{asset_output_path, asset_path_components};
-use super::optimizer::{optimize, web_document, web_exif, web_warnings, web_xmp};
-use super::settings::{WebFormat, WebSettings, rgb_hex};
+use super::optimizer::{optimize, optimize_to_size, web_document, web_exif, web_warnings, web_xmp};
+use super::settings::{WebFormat, WebSettings, rgb_hex, target_bytes};
 use super::{EngineError, Rect, ResolvedSlice, Result, Session, SliceKind, Value, bad, join, json, other, portable_device_name, slices, stem, write_file};
 
 /// A file-name-safe slice name.
@@ -246,6 +246,11 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     let _authorization = crate::jobs::render_authorization_scope(s.authorize);
     // Settings are checked first, so a refused export leaves a floating selection where it is.
     let st = WebSettings::from_params(p, cmd)?;
+    // Optimize to File Size only estimates: it answers the settings to export with.
+    let target = target_bytes(p, cmd)?;
+    if target.is_some() && ["path", "dir", "folder"].iter().any(|k| p.get(*k).and_then(Value::as_str).is_some_and(|v| !v.is_empty())) {
+        return Err(bad(cmd, "targetK only estimates: export with the settings it returns, without targetK"));
+    }
     // So are the slices: committing a floating move doesn't change them.
     let pick = slice_pick(p, cmd, &s.active().ok_or(EngineError::NoDocument)?.doc)?;
     // So is the HTML table's size, which depends on the slices alone: an oversized one is refused
@@ -317,6 +322,15 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     }
     // Estimate only (the dialog's annotations): the whole image, or each chosen slice.
     if single.is_none() && dir.is_none() && folder.is_none() {
+        if let Some(target) = target {
+            let found = optimize_to_size(&st, target, |candidate| {
+                optimize(&buf.px, bw, wdoc.bounds(), candidate, icc, exif, xmp.as_deref(), dpi, false).map(|o| o.bytes.len())
+            })?;
+            let o = optimize(&buf.px, bw, wdoc.bounds(), &found.settings, icc, exif, xmp.as_deref(), dpi, false)?;
+            return Ok(
+                json!({"format": o.ext, "bytes": o.bytes.len(), "width": o.width, "height": o.height, "colors": o.colors, "colorTable": o.color_table.iter().map(|c| rgb_hex(*c)).collect::<Vec<_>>(), "transparentIndex": o.transparent_index, "warnings": warnings, "settings": found.settings.to_params(), "targetBytes": target, "achieved": found.achieved}),
+            );
+        }
         let o = optimize(&buf.px, bw, wdoc.bounds(), &st, icc, exif, xmp.as_deref(), dpi, false)?;
         return Ok(
             json!({"format": o.ext, "bytes": o.bytes.len(), "width": o.width, "height": o.height, "colors": o.colors, "colorTable": o.color_table.iter().map(|c| rgb_hex(*c)).collect::<Vec<_>>(), "transparentIndex": o.transparent_index, "warnings": warnings}),
