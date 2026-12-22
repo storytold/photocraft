@@ -95,3 +95,16 @@ fn three_layers_still_turn_the_background_into_a_layer() {
     assert!(!doc.is_background(bg));
     assert!(doc.layer(bg).unwrap().mask.is_some());
 }
+
+/// The layer a kept Background hides is no source of tones: its pixels are not shown, so Seamless Tones leaves them be.
+#[test]
+fn a_layer_the_kept_background_hides_keeps_its_pixels() {
+    let (mut s, _bg, right) = left_background_and_right();
+    let read = |s: &Session| {
+        let surf = s.active().unwrap().doc.layer(right).unwrap().surface().unwrap();
+        (160..400).step_by(7).flat_map(|x| (0..300).step_by(11).map(move |y| (x, y))).map(|(x, y)| surf.pixel(x, y)).collect::<Vec<_>>()
+    };
+    let before = read(&s);
+    s.execute("edit.autoBlendLayers", json!({"method": "panorama"})).unwrap();
+    assert_eq!(read(&s), before);
+}
