@@ -156,7 +156,7 @@ pub fn insertion_point(doc: &Document, anchor: Option<LayerId>, layer: &Layer, p
         Place::Below if crate::background_cmds::background_id(doc) != Some(target.id) => (parent.to_vec(), k),
         // An artboard anchor that doesn't take the content (centred off it, or locked): above it,
         // unless another board covers that spot.
-        Place::AutoEditable if parent.is_empty() && target.artboard().is_some() => above_board(doc, k, layer),
+        Place::AutoEditable | Place::OnArtboard if parent.is_empty() && target.artboard().is_some() => above_board(doc, k, layer),
         _ => (parent.to_vec(), k + 1),
     }
 }
