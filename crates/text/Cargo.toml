@@ -27,6 +27,8 @@ photocraft-codecs = { workspace = true }
 flate2 = { workspace = true }
 # Subresource Integrity values for served fonts.
 base64 = "0.23"
+# NFC normalisation for the spell checker (already used by engine-core/ui-egui).
+unicode-normalization = "0.1"
 
 # ICU dictionary data for Japanese word boundaries and complex-script (Thai, Lao, Khmer, Burmese)
 # line breaking. Native only: the CJK dictionary alone is 3.8 MB of wasm, and the web build must
