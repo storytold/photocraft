@@ -1,6 +1,6 @@
 //! Slice tool and Slice Select tool (Crop group, C): the family tool over the framework's `SliceTool`,
 //! the slice overlay, both tools' options bars and the Slice Options and Divide Slice dialogs. Every
-//! change is an engine command (`slice.new`, `slice.set`, `slice.promote`, `slice.divide`,
+//! change is an engine command (`slice.new`, `slice.set`, `slice.copy`, `slice.promote`, `slice.divide`,
 //! `slice.delete`); this module only turns the framework's slice events into them.
 
 use craft::behavior::EditEvent;
@@ -227,6 +227,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: SliceEvent) {
     match event {
         SliceEvent::Draw(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => draw(app, after),
         SliceEvent::Draw(_) => {}
+        SliceEvent::Move { number, event, copy: true, .. } => copy_slice(app, number, event),
         SliceEvent::Move { number, event, .. } | SliceEvent::Resize { number, event, .. } => edit_slice(app, number, event),
         SliceEvent::Select { number, .. } => app.ui.slices.selected = number,
         SliceEvent::Command(command) => run_command(app, command),
@@ -264,12 +265,38 @@ fn edit_slice(app: &mut PhotocraftApp, number: usize, event: EditEvent<DocRect>)
     }
 }
 
+/// One step of an Alt+drag of the slice `number` (#26573): the gesture previews as a move; its end copies the stored
+/// slice that owns the piece to where the piece went, and the slice stays.
+fn copy_slice(app: &mut PhotocraftApp, number: usize, event: EditEvent<DocRect>) {
+    match event {
+        EditEvent::Commit { before, after, .. } | EditEvent::Set { before, after, .. } => {
+            app.ui.slices.preview = None;
+            let Some((id, copy)) = moved_slice(app, number, before.same().copied(), after) else { return };
+            match app.run("slice.copy", json!({"slice": id, "rect": [copy.x0, copy.y0, copy.width(), copy.height()]})) {
+                Ok(v) => app.ui.slices.selected = v.get("number").and_then(Value::as_u64).map(|n| n as usize),
+                Err(e) => report(app, e),
+            }
+        }
+        other => edit_slice(app, number, other),
+    }
+}
+
 /// Moves the stored slice that owns piece `number` by the change from `before` to `after`; a gesture
 /// that moved no edge changes nothing.
 fn commit_slice(app: &mut PhotocraftApp, number: usize, before: Option<DocRect>, after: DocRect) {
-    let Some(doc) = app.session.active().map(|d| d.doc.clone()) else { return };
-    let Some(piece) = slices::resolve(&doc).into_iter().find(|r| r.number == number) else { return };
-    let Some(stored) = piece.id.and_then(|id| doc.slices.get(id)) else { return };
+    let Some((id, moved)) = moved_slice(app, number, before, after) else { return };
+    match app.run("slice.set", json!({"slice": id, "rect": [moved.x0, moved.y0, moved.width(), moved.height()]})) {
+        Ok(_) => app.ui.slices.selected = number_of(app, id),
+        Err(e) => report(app, e),
+    }
+}
+
+/// The stored slice that owns piece `number`, with its rectangle moved edge by edge by the change from `before` to
+/// `after`; `None` when no edge moved.
+fn moved_slice(app: &PhotocraftApp, number: usize, before: Option<DocRect>, after: DocRect) -> Option<(u32, photocraft_geom::Rect)> {
+    let doc = &app.session.active()?.doc;
+    let piece = slices::resolve(doc).into_iter().find(|r| r.number == number)?;
+    let stored = piece.id.and_then(|id| doc.slices.get(id))?;
     let before = before.unwrap_or_else(|| to_doc_rect(piece.rect));
     let delta = |a: f64, b: f64| (a - b).round() as i32;
     let r = stored.rect;
@@ -279,14 +306,7 @@ fn commit_slice(app: &mut PhotocraftApp, number: usize, before: Option<DocRect>,
         r.x1.saturating_add(delta(after.x1, before.x1)),
         r.y1.saturating_add(delta(after.y1, before.y1)),
     );
-    if moved == r {
-        return;
-    }
-    let id = stored.id;
-    match app.run("slice.set", json!({"slice": id, "rect": [moved.x0, moved.y0, moved.width(), moved.height()]})) {
-        Ok(_) => app.ui.slices.selected = number_of(app, id),
-        Err(e) => report(app, e),
-    }
+    (moved != r).then_some((stored.id, moved))
 }
 
 /// The display number of the first piece of stored slice `id`.
@@ -516,6 +536,9 @@ fn take_divide(app: &mut PhotocraftApp) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod move_modifier_tests;
 
 #[cfg(test)]
 #[path = "slice_auto_slice_overlay_tests.rs"]

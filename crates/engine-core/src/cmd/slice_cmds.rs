@@ -1,5 +1,5 @@
 //! Web slices: the Slice tool (`slice.new`, Slices From Guides), the Slice Select tool (`slice.set`
-//! = Slice Options, promote, divide, delete), Layer › New Layer Based Slice, View › Lock Slices and
+//! = Slice Options, copy, promote, divide, delete), Layer › New Layer Based Slice, View › Lock Slices and
 //! View › Clear Slices.
 //!
 //! The document stores user and layer-based slices (`Document::slices`); auto slices are derived
@@ -375,6 +375,28 @@ fn set_slice(s: &mut Session, p: &Value) -> Result<Value> {
     stored_json(&d.doc, id, &slices::resolve(&d.doc)).ok_or_else(|| bad(cmd, "slice vanished"))
 }
 
+/// Alt+drag with Slice Select (#26573): a user slice with the options of the stored slice addressed by `p`, at
+/// `"rect"`, on top of the stacking order, in one "Copy Slice" step. The slice itself stays where it is.
+fn copy_slice(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "slice.copy";
+    let id = stored(s, p, cmd)?;
+    let rect = rect_param(p).ok_or_else(|| bad(cmd, "give \"rect\":[x,y,w,h] (or x, y, width, height)"))?;
+    let canvas = s.active().ok_or(EngineError::NoDocument)?.doc.bounds();
+    if rect.intersect(&canvas).is_empty() {
+        return Err(bad(cmd, "the copy is outside the canvas"));
+    }
+    let copy = s.edit("Copy Slice", |doc, _| {
+        let source = doc.slices.get(id).cloned().ok_or_else(|| bad(cmd, "slice vanished"))?;
+        let copy = doc.slices.next_id().ok_or_else(exhausted_id)?;
+        // A copy of a layer-based slice is a user slice: it follows no layer.
+        doc.slices.list.push(Slice { id: copy, rect, origin: SliceOrigin::User, layer: None, ..source });
+        Ok(copy)
+    })?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let number = slices::resolve(doc).iter().find(|r| r.id == Some(copy)).map(|r| r.number);
+    Ok(json!({"slice": copy, "number": number}))
+}
+
 fn promote(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "slice.promote";
     let t = find(s, p, cmd)?;
@@ -657,6 +679,14 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"slice":id? or "number":n? (positive resolved slice number),"horizontal":n?=1 (slices down, clamped to 1–1000) or "horizontalSize":n? (height in pixels, at least 1),"vertical":n?=1 (slices across, clamped to 1–1000) or "verticalSize":n? (width in pixels, at least 1)} (give a slice ID or number; use either count or size per axis; the last sized part takes the rest; at most 10000 parts) → {slices,count}"##,
             unlocked,
             divide
+        ),
+        spec!(
+            "slice.copy",
+            "Copy Slice",
+            &[],
+            r##"{"slice":id? or "number":n? (positive resolved slice number),"rect":[x,y,w,h] or "x":number,"y":number,"width":number,"height":number} (copies a user or layer-based slice and its options to the rectangle, on top; the slice stays) → {slice, number}"##,
+            has_slices,
+            copy_slice
         ),
         CommandSpec {
             id: "slice.list",
