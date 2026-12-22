@@ -392,7 +392,10 @@ fn render_smart_contents(doc: &Document, name: &str, mut layers: Vec<Layer>) -> 
     let mut has_fx = false;
     let bounds = layers.iter().map(|l| subtree_bounds(l, canvas, &mut has_fx)).fold(canvas, |a, b| a.union(&b));
     let region = bounds.inflate(if has_fx { 256 } else { 0 });
-    crate::allocation::check_dense(region, 16, "converting to a Smart Object")?;
+    // Content past the canvas can be any size; the canvas alone is what the compositor takes anyway.
+    if bounds != canvas {
+        crate::allocation::check_dense(region, 16, "converting to a Smart Object")?;
+    }
     let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
     sub.layers = layers.into();
     sub.mark_from_artboard(doc, ids);

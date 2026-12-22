@@ -422,7 +422,25 @@ pub fn shape_transform_frame(sh: &photocraft_doc::ShapeLayer, doc: &photocraft_d
 
 fn full_shape_frame(sh: &photocraft_doc::ShapeLayer, doc: &photocraft_doc::Document, cached: bool) -> Option<Rect> {
     let (canvas, format) = (doc.bounds(), doc.pixel_format());
-    let shape = crate::shape_paint::compile_shape(doc, sh, photocraft_vector::DEFAULT_TOLERANCE, canvas);
+    // The frame is asked for on every pass of the canvas, and a pattern is converted whole for each: past this size one
+    // is measured as if it were opaque.
+    let large = |fill: &Fill| match fill {
+        Fill::Pattern { name, id, .. } => {
+            photocraft_doc::pattern::find(&doc.patterns, id, name).is_some_and(|p| p.is_paintable() && u64::from(p.width) * u64::from(p.height) > 1 << 18)
+        }
+        _ => false,
+    };
+    let opaque = Fill::Solid(photocraft_color::Color::BLACK);
+    let mut measured = std::borrow::Cow::Borrowed(sh);
+    if sh.fill.as_ref().is_some_and(large) {
+        measured.to_mut().fill = Some(opaque.clone());
+    }
+    if sh.stroke.as_ref().is_some_and(|stroke| large(&stroke.paint))
+        && let Some(stroke) = measured.to_mut().stroke.as_mut()
+    {
+        stroke.paint = opaque;
+    }
+    let shape = crate::shape_paint::compile_shape(doc, &measured, photocraft_vector::DEFAULT_TOLERANCE, canvas);
     let bounds = shape.bounds()?;
     // Preserve exact trimming on the canvas even when an edge strip crosses it.
     // Only the work beyond the document is unbounded by the canvas size.
@@ -556,6 +574,19 @@ pub fn bounded_fill_mask_area(layer: &Layer) -> Option<Rect> {
     (!area.is_empty()).then_some(area)
 }
 
+/// `canvas` grown over the part of the mask's `area` that `rect` reads, not all of it: a path can be far larger than
+/// the canvas while an effect looks only a few pixels past it. The growth is a power of two, so the tiles of one
+/// render share a few masks, plus the feathers' reach, so the values are those of the whole mask.
+pub(crate) fn extended_canvas(layer: &Layer, canvas: Rect, area: Rect, rect: Rect) -> Rect {
+    let gap = |a: i32, b: i32| i64::from(a) - i64::from(b);
+    let past = [gap(canvas.x0, rect.x0), gap(canvas.y0, rect.y0), gap(rect.x1, canvas.x1), gap(rect.y1, canvas.y1)].into_iter().max().unwrap_or(0);
+    let grow = (past.max(256) as u64).next_power_of_two();
+    let sigmas = [layer.vector_mask.as_ref().map_or(0.0, |m| m.feather), layer.mask.as_ref().map_or(0.0, |m| m.feather)];
+    let reach = sigmas.into_iter().map(|feather| photocraft_vector::feather::reach(masks::feather_sigma(feather))).max().unwrap_or(0);
+    let grow = i32::try_from(grow.saturating_add(reach as u64)).unwrap_or(i32::MAX);
+    canvas.union(&area.intersect(&canvas.inflate(grow)))
+}
+
 /// The layer's effective mask over `rect` (row-major), read once per tile: the pixel mask
 /// times the rasterized vector mask.
 pub(crate) fn mask_vals(layer: &Layer, rect: Rect, cx: &Ctx) -> Option<Vec<f32>> {
@@ -567,7 +598,7 @@ pub(crate) fn mask_vals(layer: &Layer, rect: Rect, cx: &Ctx) -> Option<Vec<f32>>
         s.read_region_into(rect, &mut v);
         if !cx.canvas.contains_rect(&rect)
             && let Some(area) = bounded_fill_mask_area(layer).filter(|area| !cx.canvas.contains_rect(area))
-            && let Some(extended) = masks::combined_mask(layer, cx.canvas.union(&area))
+            && let Some(extended) = masks::combined_mask(layer, extended_canvas(layer, cx.canvas, area, rect))
         {
             let mut outside = photocraft_raster::scratch::take_cap(v.len());
             extended.read_region_into(rect, &mut outside);

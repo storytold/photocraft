@@ -239,3 +239,27 @@ fn soft_shape_crossing_the_edge_trims_a_large_empty_margin() {
     document.size = canvas.size();
     assert_eq!(shape_transform_frame(&sh, &document), Rect::new(-10, 1200, 1900, 1400));
 }
+
+/// An effect looks a few pixels past the canvas: a feathered mask far larger than the canvas is built only that far,
+/// with the values the whole mask has.
+#[test]
+fn a_huge_feathered_mask_is_extended_only_where_it_is_read() {
+    let canvas = Rect::new(0, 0, 200, 200);
+    let mut l = Layer::new("Color Fill 1", LayerContent::Fill(Fill::Solid(Color::BLACK)));
+    let mask = |side: f64| Path::new(vec![Subpath::polygon(&[(20.0, 20.0), (side, 20.0), (side, side), (20.0, side)])]);
+    l.vector_mask = Some(VectorMask { feather: 10.0, ..VectorMask::new(mask(900.0)) });
+    let read = canvas.inflate(8);
+    let area = extents::bounded_fill_mask_area(&l).unwrap();
+    let grown = extents::extended_canvas(&l, canvas, area, read);
+    assert!(grown.contains_rect(&read.intersect(&area)) && !grown.contains_rect(&area), "{grown:?} of {area:?}");
+    let values = |over: Rect| {
+        let mut v = vec![0.0; read.size().area() as usize];
+        masks::combined_mask(&l, over).unwrap().read_region_into(read, &mut v);
+        v
+    };
+    assert_eq!(values(grown), values(canvas.union(&area)));
+
+    l.vector_mask = Some(VectorMask { feather: 10.0, ..VectorMask::new(mask(60_000.0)) });
+    let area = extents::bounded_fill_mask_area(&l).unwrap();
+    assert_eq!(extents::extended_canvas(&l, canvas, area, read), grown, "the path's size does not matter");
+}
