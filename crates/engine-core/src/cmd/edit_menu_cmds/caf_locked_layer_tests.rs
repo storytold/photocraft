@@ -80,3 +80,30 @@ fn a_refused_fill_on_a_locked_layer_leaves_a_floating_selection_floating() {
         }
     }
 }
+
+/// The refusal goes by the layer the command names, not the active one: with an unlocked layer's piece
+/// floating, a fill of another, locked layer leaves that piece alone.
+#[test]
+fn a_refused_fill_of_a_named_locked_layer_leaves_the_active_layers_piece_floating() {
+    let mut s = caf_session();
+    s.execute("layer.new.layerFromBackground", json!({})).unwrap();
+    let locked = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.duplicate", json!({})).unwrap();
+    assert_ne!(s.active().unwrap().active_layer, Some(locked), "the copy is the active layer");
+    s.edit("lock", |doc, _| {
+        doc.layer_mut(locked).unwrap().locks.pixels = true;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.float", json!({"dx": 5})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let past = s.active().unwrap().history.past_len();
+    for output in ["current", "new", "duplicate"] {
+        let refusal = s.execute("edit.contentAwareFill", fill(locked, output)).unwrap_err().to_string();
+        assert!(refusal.contains("locked"), "{output}: {refusal}");
+        let st = s.active().unwrap();
+        assert!(st.floating.is_some(), "{output}: the piece dropped");
+        assert!(std::sync::Arc::ptr_eq(&before, &st.doc), "{output}: the document changed");
+        assert_eq!(st.history.past_len(), past, "{output}: a step was recorded");
+    }
+}
