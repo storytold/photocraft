@@ -317,3 +317,56 @@ pub fn preset_settings(name: &str) -> Option<WebSettings> {
         _ => return None,
     })
 }
+
+// ---------- Optimize to File Size and the user's presets ----------
+
+/// Optimize to File Size's target from `targetK` (K of 1024 bytes, 0 or more), in bytes; `None` without it.
+pub fn target_bytes(p: &Value, cmd: &str) -> Result<Option<u64>> {
+    match p.get("targetK") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_f64()
+            .filter(|k| k.is_finite() && *k >= 0.0)
+            .map(|k| Some((k * 1024.0).round() as u64))
+            .ok_or_else(|| bad(cmd, "targetK must be a file size in K, 0 or more")),
+    }
+}
+
+/// The preferences key of the Desired File Size Optimize to File Size last ran with, in bytes.
+pub const OPTIMIZE_SIZE_KEY: &str = "file.export.saveForWebLegacy.optimizeToFileSize";
+
+/// The preferences key of the user's own Save for Web presets: a list of `{"name", "settings"}` (the command's
+/// parameters), in the order they were saved.
+pub const USER_PRESETS_KEY: &str = "file.export.saveForWebLegacy.userPresets";
+
+/// The user's own presets, each name with its settings as command parameters.
+pub fn user_presets(prefs: &crate::prefs::Preferences) -> Vec<(String, Value)> {
+    let Some(list) = prefs.dialogs.get(USER_PRESETS_KEY).and_then(Value::as_array) else { return Vec::new() };
+    list.iter().filter_map(|entry| Some((entry.get("name")?.as_str()?.to_string(), entry.get("settings")?.clone()))).collect()
+}
+
+fn set_user_presets(prefs: &mut crate::prefs::Preferences, list: Vec<(String, Value)>) {
+    let list = list.into_iter().map(|(name, settings)| json!({"name": name, "settings": settings})).collect();
+    prefs.dialogs.insert(USER_PRESETS_KEY.into(), Value::Array(list));
+}
+
+/// Keeps `settings` as the user's preset `name`, replacing one of the same name (in any case).
+pub fn save_user_preset(prefs: &mut crate::prefs::Preferences, name: &str, settings: Value) {
+    let mut list = user_presets(prefs);
+    list.retain(|(kept, _)| !kept.eq_ignore_ascii_case(name));
+    list.push((name.to_string(), settings));
+    set_user_presets(prefs, list);
+}
+
+/// Renames the user's preset `from` to `to`.
+pub fn rename_user_preset(prefs: &mut crate::prefs::Preferences, from: &str, to: &str) {
+    let list = user_presets(prefs).into_iter().map(|(name, settings)| (if name == from { to.to_string() } else { name }, settings)).collect();
+    set_user_presets(prefs, list);
+}
+
+/// Removes the user's preset `name`.
+pub fn delete_user_preset(prefs: &mut crate::prefs::Preferences, name: &str) {
+    let mut list = user_presets(prefs);
+    list.retain(|(kept, _)| kept != name);
+    set_user_presets(prefs, list);
+}
