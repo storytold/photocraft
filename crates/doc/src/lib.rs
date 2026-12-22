@@ -285,11 +285,25 @@ impl LayerMask {
             out.resize(n, 1.0);
             return;
         }
-        self.surface.read_region_into(r, out);
         let ch = self.surface.channels();
         if ch > 1 {
-            let v: Vec<f32> = out.chunks_exact(ch).map(|p| p[0]).collect();
-            *out = v;
+            // Only the first channel is a mask value. Read a band of rows at a time, so the
+            // multichannel samples never exist for the whole region next to the result.
+            const BAND_SAMPLES: usize = 1 << 20;
+            let width = (r.width() as usize).max(1);
+            let rows = (BAND_SAMPLES / (width * ch)).max(1) as i32;
+            out.clear();
+            out.reserve(n);
+            let mut band = Vec::new();
+            let mut y = r.y0;
+            while y < r.y1 {
+                let y1 = y.saturating_add(rows).min(r.y1);
+                self.surface.read_region_into(Rect::new(r.x0, y, r.x1, y1), &mut band);
+                out.extend(band.chunks_exact(ch).map(|p| p[0]));
+                y = y1;
+            }
+        } else {
+            self.surface.read_region_into(r, out);
         }
         if self.density < 1.0 {
             for v in out.iter_mut() {
@@ -1972,5 +1986,31 @@ mod id_tests {
         assert!(super::LayerId::fresh().0 > far);
         super::ensure_ids_above(3); // never moves backwards
         assert!(super::DocId::fresh().0 > far);
+    }
+}
+
+#[cfg(test)]
+mod mask_values_tests {
+    use super::*;
+    use photocraft_color::PixelFormat;
+
+    #[test]
+    fn a_multichannel_mask_reads_its_first_channel_in_bands() {
+        // Wider than one band's rows, so the read crosses several bands.
+        let (w, h) = (700u32, 400u32);
+        let mut surface = Surface::new(PixelFormat::RGBA32F);
+        let r = Rect::from_xywh(0, 0, w, h);
+        let mut data = vec![0.0f32; (w * h * 4) as usize];
+        for (i, p) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            p[0] = (i % 251) as f32 / 255.0;
+            p[1] = 0.9;
+        }
+        surface.write_region(r, &data);
+        let mut mask = LayerMask::reveal_all();
+        mask.surface = surface;
+        let mut out = Vec::new();
+        mask.values_into(r, &mut out);
+        assert_eq!(out.len(), (w * h) as usize);
+        assert!(out.iter().enumerate().all(|(i, v)| (*v - (i % 251) as f32 / 255.0).abs() < 1e-6));
     }
 }

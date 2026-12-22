@@ -18,22 +18,39 @@ pub fn downsample(s: &Surface, k: u32) -> Surface {
     // Surfaces span at most ±2^30 px; larger factors reduce everything to one pixel anyway.
     let k = k.min(1 << 20) as i32;
     let bpp = s.format().bytes_per_pixel();
-    let (x0, x1) = (b.x0.div_euclid(k), b.x1.div_euclid(k) + i32::from(b.x1.rem_euclid(k) != 0));
-    let (y0, y1) = (b.y0.div_euclid(k), b.y1.div_euclid(k) + i32::from(b.y1.rem_euclid(k) != 0));
-    let w = x1.saturating_sub(x0).max(0) as usize;
-    // Rows are read in parallel, a chunk at a time, so the scratch stays small.
-    const CHUNK_ROWS: i32 = 64;
+    let ceil = |v: i32| v.div_euclid(k) + i32::from(v.rem_euclid(k) != 0);
+    // The output pixels the content covers; pixel x samples source x*k.
+    let (x0, x1, y0, y1) = (b.x0.div_euclid(k), ceil(b.x1), b.y0.div_euclid(k), ceil(b.y1));
+    let whole = Rect::new(x0, y0, x1, y1);
+    // Only output tiles that some stored source tile feeds are built: the gap between distant
+    // tiles stays the default pixel (which is what the source holds there) instead of being read
+    // and written as dense rows. Each tile is read a row at a time, so the scratch is one tile.
+    let mut todo = std::collections::BTreeSet::new();
+    for (c, _) in s.tiles() {
+        let r = c.rect();
+        let reach = Rect::new(ceil(r.x0), ceil(r.y0), ceil(r.x1), ceil(r.y1)).intersect(&whole);
+        todo.extend(reach.tiles());
+    }
     let mut chunk = Vec::new();
-    let mut y = y0;
-    while y < y1 {
-        let end = y.saturating_add(CHUNK_ROWS).min(y1);
+    for t in todo {
+        let o = t.rect().intersect(&whole);
+        if o.is_empty() {
+            continue;
+        }
+        let (w, h) = (o.width() as usize, o.height() as usize);
         chunk.clear();
-        chunk.resize(w * (end - y) as usize * bpp, 0u8);
+        chunk.resize(w * h * bpp, 0u8);
+        // A very wide source row (large `k`) is read pixel by pixel instead of whole.
+        let wide = (w as u64) * u64::from(k.unsigned_abs()) > 1 << 16;
         let fill = |(row, oy): (&mut [u8], i32)| {
-            let src = s.to_interleaved(Rect::new(x0.saturating_mul(k), oy.saturating_mul(k), x1.saturating_mul(k), oy.saturating_mul(k).saturating_add(1)));
+            let sy = oy.saturating_mul(k);
+            let src = if wide { Vec::new() } else { s.to_interleaved(Rect::new(o.x0.saturating_mul(k), sy, o.x1.saturating_mul(k), sy.saturating_add(1))) };
             for (i, px) in row.chunks_exact_mut(bpp).enumerate() {
-                // Saturated edges (a surface at the i32 limits) can make `src` shorter than expected.
-                if let Some(from) = (i * k as usize * bpp).checked_add(bpp).and_then(|end| src.get(i * k as usize * bpp..end)) {
+                if wide {
+                    let sx = (o.x0.saturating_add(i as i32)).saturating_mul(k);
+                    px.copy_from_slice(&s.to_interleaved(Rect::new(sx, sy, sx.saturating_add(1), sy.saturating_add(1))));
+                } else if let Some(from) = (i * k as usize * bpp).checked_add(bpp).and_then(|end| src.get(i * k as usize * bpp..end)) {
+                    // Saturated edges (a surface at the i32 limits) can make `src` shorter than expected.
                     px.copy_from_slice(from);
                 }
             }
@@ -42,12 +59,11 @@ pub fn downsample(s: &Surface, k: u32) -> Surface {
         #[cfg(not(target_arch = "wasm32"))]
         {
             use rayon::prelude::*;
-            chunk.par_chunks_mut(rows).zip(y..end).for_each(fill);
+            chunk.par_chunks_mut(rows).zip(o.y0..o.y1).for_each(fill);
         }
         #[cfg(target_arch = "wasm32")]
-        chunk.chunks_mut(rows).zip(y..end).for_each(fill);
-        out.write_interleaved(Rect::new(x0, y, x1, end), &chunk);
-        y = end;
+        chunk.chunks_mut(rows).zip(o.y0..o.y1).for_each(fill);
+        out.write_interleaved(o, &chunk);
     }
     out
 }
@@ -167,6 +183,23 @@ pub fn proxy_faithful(doc: &Document) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn downsampling_distant_tiles_builds_only_their_own_output_tiles() {
+        // The rows between these pixels would be 2^30 wide and 2^29 tall at k = 2.
+        let fmt = photocraft_color::PixelFormat::RGBA8;
+        let mut s = Surface::new(fmt);
+        s.write_pixel(-1_000_000_000, -1_000_000_000, &[1.0, 0.0, 0.0, 1.0]);
+        s.write_pixel(1_000_000_000, 1_000_000_000, &[0.0, 1.0, 0.0, 1.0]);
+        let small = downsample(&s, 2);
+        assert_eq!(small.pixel(-500_000_000, -500_000_000), vec![1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(small.pixel(500_000_000, 500_000_000), vec![0.0, 1.0, 0.0, 1.0]);
+        assert!(small.tile_count() <= 2);
+        // A factor beyond the row-read limit samples pixel by pixel.
+        let huge = downsample(&s, 1 << 20);
+        assert_eq!(huge.pixel(0, 0), s.pixel(0, 0));
+    }
+
     use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
     use photocraft_doc::vector::{Knot, Path, Subpath, VectorMask};
     use photocraft_doc::{Effect, Fill, GradientStyle, LayerMask};

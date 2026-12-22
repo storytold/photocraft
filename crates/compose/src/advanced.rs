@@ -37,6 +37,39 @@ use crate::content::render_content_with;
 use crate::extents::recycle_mask;
 use crate::{Buffer, BufferAlloc, Ctx, effects, mask_vals};
 
+/// Groups whose content is rendered a second time (knockout coverage, the clip of individually
+/// blended clipped layers, the isolated twin of a pass-through clipping base) inside one another.
+/// Each level doubles the work, so past this depth the repeat is skipped and the caller falls
+/// back to the layer's masks (the same fallback as a layer without content), keeping the cost
+/// polynomial in the nesting depth instead of exponential.
+pub(crate) const MAX_REPEAT_GROUP_DEPTH: u32 = 2;
+
+thread_local! {
+    /// Repeated group renderings in progress on this thread.
+    static REPEAT_GROUPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_repeat_depth_for_test(depth: u32) {
+    REPEAT_GROUPS.with(|d| d.set(depth));
+}
+
+/// [`render_content_with`] for a second look at `layer`'s content: `None` for a group nested
+/// deeper than [`MAX_REPEAT_GROUP_DEPTH`] repeated groups, so the caller takes its no-content path.
+pub(crate) fn render_repeat_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx, alloc: &A) -> Result<Option<Buffer>, A::Error> {
+    if !matches!(layer.content, LayerContent::Group(_)) {
+        return render_content_with(layer, rect, cx, alloc);
+    }
+    let depth = REPEAT_GROUPS.with(std::cell::Cell::get);
+    if depth >= MAX_REPEAT_GROUP_DEPTH {
+        return Ok(None);
+    }
+    REPEAT_GROUPS.with(|d| d.set(depth + 1));
+    let out = render_content_with(layer, rect, cx, alloc);
+    REPEAT_GROUPS.with(|d| d.set(depth));
+    out
+}
+
 /// Where a layer stack sits, for knockouts: at the document's top level, and/or inside an
 /// isolated (non-pass-through) group. Photoshop stops a deep knockout at the bottom of the
 /// innermost isolated group around it (psd-tools knockout-deep-nested renders exactly like
@@ -151,7 +184,7 @@ fn knockout_shape_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx, allo
     if !layer.advanced.transparency_shapes {
         return Ok(masks());
     }
-    match render_content_with(layer, rect, cx, alloc)? {
+    match render_repeat_with(layer, rect, cx, alloc)? {
         Some(b) => Ok(b.px.iter().map(|p| p[3]).collect()),
         None => Ok(masks()),
     }
@@ -255,7 +288,7 @@ pub(crate) fn composite_clipped_individually_with<A: BufferAlloc>(
     let floor = if clipped.iter().any(|c| c.visible && c.advanced.knockout == Knockout::Shallow) { Some(alloc.clone(backdrop)?) } else { None };
     crate::composite::composite_layer_with(layer, &[], backdrop, cx, ko, scope, alloc)?;
     let op = layer.opacity.clamp(0.0, 1.0);
-    let clip = match render_content_with(layer, rect, cx, alloc)? {
+    let clip = match render_repeat_with(layer, rect, cx, alloc)? {
         Some(b) => b.px.iter().map(|p| p[3] * op).collect::<Vec<_>>(),
         None => {
             let mv = mask_vals(layer, rect, cx);

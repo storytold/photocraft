@@ -205,10 +205,35 @@ pub fn pixel_feather_reach(layer: &Layer) -> i32 {
 /// `None` when the layer has no enabled vector mask and no feathered pixel mask (use the pixel
 /// mask directly). Values outside the computed area are the surface's default.
 pub fn combined_mask(layer: &Layer, canvas: Rect) -> Option<Surface> {
+    combined_mask_held(layer, canvas, None)
+}
+
+/// Combined masks one render keeps for itself, beyond the global cache's entry and byte limits:
+/// a document with more feathered masks than the cache holds would otherwise evict each mask
+/// before the next output tile asks for it, and rebuild (rasterise and blur) it per tile.
+#[derive(Default)]
+pub(crate) struct HeldMasks(Mutex<(HashMap<u64, Surface>, usize)>);
+
+/// Pixel bytes one render holds in [`HeldMasks`].
+const HELD_MASK_BYTES: usize = 256 << 20;
+
+pub(crate) fn combined_mask_held(layer: &Layer, canvas: Rect, held: Option<&HeldMasks>) -> Option<Surface> {
     if !layer.vector_mask.as_ref().is_some_and(|v| v.enabled) && !has_feather(layer) {
         return None;
     }
-    Some(cached_mask(cache(), key(layer, canvas), || (build_mask(layer, canvas), layer.mask.as_ref().map(|m| m.surface.clone()))))
+    let k = key(layer, canvas);
+    if let Some(s) = held.and_then(|h| h.0.lock().unwrap_or_else(|e| e.into_inner()).0.get(&k).cloned()) {
+        return Some(s);
+    }
+    let surface = cached_mask(cache(), k, || (build_mask(layer, canvas), layer.mask.as_ref().map(|m| m.surface.clone())));
+    if let Some(h) = held {
+        let bytes = surface_bytes(&surface);
+        let mut h = h.0.lock().unwrap_or_else(|e| e.into_inner());
+        if h.1.saturating_add(bytes) <= HELD_MASK_BYTES && h.0.insert(k, surface.clone()).is_none() {
+            h.1 += bytes;
+        }
+    }
+    Some(surface)
 }
 
 /// The dense working set a mask build may allocate: coverage, pixel-mask values and blur scratch,

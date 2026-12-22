@@ -42,11 +42,27 @@ struct PreparedState {
 /// Patterns past the call's budget: converted one at a time under this lock, and shared by the
 /// workers using one at the same moment (a `Weak` per pattern), so the extra copies in memory are
 /// the patterns in use, not one per worker.
-#[derive(Default)]
 struct OverBudget {
     live: Mutex<HashMap<usize, Weak<Tile>>>,
     warned: AtomicBool,
+    /// Bytes of working copies converted for patterns past the budget during this call.
+    converted: std::sync::atomic::AtomicU64,
+    /// Bytes the call may convert this way before it stops converting.
+    cap: u64,
 }
+
+impl Default for OverBudget {
+    fn default() -> Self {
+        Self { live: Mutex::default(), warned: AtomicBool::new(false), converted: std::sync::atomic::AtomicU64::new(0), cap: MAX_OVER_BUDGET_CONVERSION_BYTES }
+    }
+}
+
+/// Bytes of pattern working copies one rendering call converts again and again for patterns past
+/// its budget, before further requests for them paint nothing. Every output tile converts such a
+/// pattern anew, so without a limit the work grows with tiles times pattern size. The limit is
+/// 32 conversions of the largest legal pattern, far past what a document that fits the budget
+/// (or a few patterns over it) needs.
+const MAX_OVER_BUDGET_CONVERSION_BYTES: u64 = 32 * photocraft_doc::pattern::MAX_WORKING_BYTES;
 
 /// Demand-prepared pixels owned by one rendering call, never by the document.
 pub(crate) struct PreparedPatterns<'a> {
@@ -166,6 +182,10 @@ impl<'a> PreparedPatterns<'a> {
                             self.budget >> 20
                         );
                     }
+                }
+                let converted = self.over_budget.converted.fetch_add(bytes.map_or(0, |b| b as u64), Ordering::Relaxed);
+                if converted >= self.over_budget.cap {
+                    return None;
                 }
                 let tile = Tile::new_in(p, self.space).map(Arc::new)?;
                 live.retain(|_, w| w.strong_count() > 0);
@@ -923,6 +943,18 @@ mod tests {
         s.fill_rect(Rect::new(0, 0, 2, 2), &[0.0, 0.0, 1.0, 1.0]);
         s.fill_rect(Rect::new(2, 2, 4, 4), &[0.0, 0.0, 1.0, 1.0]);
         Pattern::new("checker", s, 4, 4)
+    }
+
+    #[test]
+    fn patterns_past_the_budget_stop_converting_after_the_call_cap() {
+        let patterns = [checker()];
+        let one = patterns[0].working_bytes();
+        let mut uncached = PreparedPatterns::new(&patterns, 0);
+        uncached.over_budget.cap = 2 * one;
+        // Each tile that asks converts again (nothing keeps the copy alive between requests).
+        assert!(uncached.get(&patterns[0].id, "").is_some());
+        assert!(uncached.get(&patterns[0].id, "").is_some());
+        assert!(uncached.get(&patterns[0].id, "").is_none(), "the cap bounds repeated conversions");
     }
 
     #[test]

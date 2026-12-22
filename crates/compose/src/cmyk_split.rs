@@ -221,6 +221,14 @@ fn stand_in_effect(e: &mut Effect, planes: Planes) {
     }
 }
 
+/// Bytes the dense CMYK ramp of a gradient fill takes per pixel: five `f32` samples.
+const CMYK_RAMP_BYTES_PER_PIXEL: u64 = 5 * 4;
+
+/// Largest dense CMYK ramp prepared over the whole canvas for a stand-in gradient (about 160 MP).
+/// A larger one is left to the stand-in's own RGB ramp, drawn tile by tile, instead of allocating
+/// it up front whatever region is asked for.
+const MAX_CMYK_RAMP_BYTES: u64 = 3 << 30;
+
 fn stand_in_layer(l: &mut Layer, planes: Planes, depth: SampleType, canvas: Rect) {
     // The compositor never draws a hidden layer (nor what is clipped to it): no stand-in needed.
     if !l.visible {
@@ -245,6 +253,7 @@ fn stand_in_layer(l: &mut Layer, planes: Planes, depth: SampleType, canvas: Rect
                 c.surface = stand_in_surface(&c.surface, planes);
                 stand_in_fill(&mut c.fill, planes, depth);
             } else if matches!(f, Fill::Gradient { .. })
+                && u64::from(reach.width()).saturating_mul(u64::from(reach.height())).saturating_mul(CMYK_RAMP_BYTES_PER_PIXEL) <= MAX_CMYK_RAMP_BYTES
                 && let Some(s) = crate::gradient_fill::render_cmyk_fill(f, reach, frame, depth)
             {
                 // A gradient is the compositor's own CMYK ramp (an RGB ramp of the stand-in
