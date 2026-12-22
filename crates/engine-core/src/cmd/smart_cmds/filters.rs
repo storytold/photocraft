@@ -387,11 +387,17 @@ const TRANSFER: &str = "layer.smartFilter.transfer";
 /// A `layer.smartFilter.transfer` call that passed its checks: the source smart object, the target (`convert`: not a
 /// smart object yet) and the filter named (`index`; none: all of them).
 struct Transfer<'a> {
+    plan: Plan,
+    src: &'a SmartObject,
+}
+
+/// What a checked transfer does, owned so that the edit job can carry it.
+#[derive(Clone, Copy)]
+struct Plan {
     from: LayerId,
     to: LayerId,
     copy: bool,
     convert: bool,
-    src: &'a SmartObject,
     index: Option<usize>,
 }
 
@@ -436,27 +442,81 @@ fn check_transfer<'a>(doc: &'a Document, p: &Value) -> Result<Transfer<'a>> {
         Some(v) => Some(v.as_u64().map(|i| i as usize).filter(|i| *i < n).ok_or_else(|| bad(CMD, format!("`filter` must be 0..{n} (0 = bottom filter)")))?),
     };
     // A mockup filter that takes the target as its base or depth input would read the layer it sits on. A converted
-    // target is retargeted to the new smart object, so it is the same cycle; the command's dependency check finds
-    // the longer ones.
+    // target is retargeted to the new smart object, so it is the same cycle; the longer ones are found by the
+    // dependency check of `place_filters`, which the admit hook runs on the document as shown while a piece floats.
     let moved = index.map_or(src.smart_filters.as_slice(), |i| std::slice::from_ref(&src.smart_filters[i]));
     if moved.iter().any(|f| super::mockup::reads_layer(f, to)) {
         return Err(other(crate::layer_multi_cmds::MOCKUP_CYCLE));
     }
-    Ok(Transfer { from, to, copy, convert, src, index })
+    Ok(Transfer { plan: Plan { from, to, copy, convert, index }, src })
+}
+
+/// The filters a transfer takes from `src` (the one at `index`, else all of them with the filter mask).
+fn moved_filters(src: &SmartObject, index: Option<usize>) -> (Vec<photocraft_doc::SmartFilter>, Option<photocraft_doc::LayerMask>) {
+    match index {
+        Some(i) => (vec![src.smart_filters[i].clone()], None),
+        None => (src.smart_filters.clone(), src.filter_mask.clone()),
+    }
+}
+
+/// The edit of a transfer on `doc`, up to the mockup dependency check: converts the target when it is not a smart
+/// object yet (`active` follows it), adds the filters (and the mask, when the target has none), takes them off the
+/// source unless copied, and refuses a mockup cycle. Returns the smart object that holds the filters.
+fn place_filters(
+    doc: &mut Document,
+    active: &mut Option<LayerId>,
+    t: Plan,
+    mut filters: Vec<photocraft_doc::SmartFilter>,
+    mask: Option<photocraft_doc::LayerMask>,
+) -> Result<LayerId> {
+    let to = if t.convert {
+        let smart = super::placing::convert_layer(doc, t.to)?;
+        if *active == Some(t.to) {
+            *active = Some(smart);
+        }
+        // The conversion retargets the mockup inputs of filters in the document; these were captured
+        // before it, so they follow too (a mockup filter dropped on its own base is then a cycle).
+        super::mockup::retarget_filter_inputs(&mut filters, t.to, smart);
+        smart
+    } else {
+        t.to
+    };
+    let dst = smart_mut(doc, to)?;
+    dst.smart_filters.extend(filters);
+    if dst.filter_mask.is_none() {
+        dst.filter_mask = mask;
+    }
+    if !t.copy {
+        let src = smart_mut(doc, t.from)?;
+        match t.index {
+            Some(i) => {
+                src.smart_filters.remove(i);
+                if src.smart_filters.is_empty() {
+                    src.filter_mask = None;
+                }
+            }
+            None => {
+                src.smart_filters.clear();
+                src.filter_mask = None;
+            }
+        }
+    }
+    crate::layer_multi_cmds::validate_mockup_dependencies(doc, to)?;
+    Ok(to)
 }
 
 /// The transfer's refusals, given before a floating selection drops (`Session::admit`), so a refused drop leaves the
-/// piece floating: no drop, no History step. The empty-layer refusal needs the layer as the drop leaves it: while a
-/// piece floats, the conversion is tried on the document as shown with the piece dropped, so an empty target is
-/// refused too (without a piece, the command's own conversion refuses it and changes nothing).
+/// piece floating: no drop, no History step. The empty-layer and mockup-cycle refusals need the layers as the drop
+/// leaves them: while a piece floats, the edit is tried (up to its re-render) on the document as shown with the piece
+/// dropped, so an empty target and a longer mockup cycle are refused too. Without a piece, the command's own edit
+/// refuses them and changes nothing.
 pub(crate) fn admit_transfer(s: &Session, id: &str, p: &Value) -> Result<()> {
     match s.active() {
         Some(st) if id == TRANSFER => {
             let t = check_transfer(&st.doc, p)?;
-            if t.convert
-                && let Some(mut shown) = crate::float_cmds::displayed(st, (0, 0))
-            {
-                super::placing::convert_layer(&mut shown, t.to)?;
+            if let Some(mut shown) = crate::float_cmds::displayed(st, (0, 0)) {
+                let (filters, mask) = moved_filters(t.src, t.plan.index);
+                place_filters(&mut shown, &mut None, t.plan, filters, mask)?;
             }
             Ok(())
         }
@@ -473,11 +533,9 @@ pub(crate) fn admit_transfer(s: &Session, id: &str, p: &Value) -> Result<()> {
 /// refused, so the variable keeps working.
 pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let Transfer { from, to, copy, convert, src, index } = check_transfer(doc, p)?;
-    let (mut filters, mask) = match index {
-        Some(i) => (vec![src.smart_filters[i].clone()], None),
-        None => (src.smart_filters.clone(), src.filter_mask.clone()),
-    };
+    let Transfer { plan, src } = check_transfer(doc, p)?;
+    let Plan { from, to, copy, index, .. } = plan;
+    let (filters, mask) = moved_filters(src, index);
     let label = match (copy, index.is_some()) {
         (true, true) => "Copy Smart Filter",
         (true, false) => "Copy Smart Filters",
@@ -491,39 +549,7 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
         s,
         label,
         move |doc, active, ctx| {
-            let to = if convert {
-                let smart = super::placing::convert_layer(doc, to)?;
-                if *active == Some(to) {
-                    *active = Some(smart);
-                }
-                // The conversion retargets the mockup inputs of filters in the document; these were captured
-                // before it, so they follow too (a mockup filter dropped on its own base is then a cycle).
-                super::mockup::retarget_filter_inputs(&mut filters, to, smart);
-                smart
-            } else {
-                to
-            };
-            let dst = smart_mut(doc, to)?;
-            dst.smart_filters.extend(filters);
-            if dst.filter_mask.is_none() {
-                dst.filter_mask = mask;
-            }
-            if !copy {
-                let src = smart_mut(doc, from)?;
-                match index {
-                    Some(i) => {
-                        src.smart_filters.remove(i);
-                        if src.smart_filters.is_empty() {
-                            src.filter_mask = None;
-                        }
-                    }
-                    None => {
-                        src.smart_filters.clear();
-                        src.filter_mask = None;
-                    }
-                }
-            }
-            crate::layer_multi_cmds::validate_mockup_dependencies(doc, to)?;
+            let to = place_filters(doc, active, plan, filters, mask)?;
             let changed = if copy { vec![to] } else { vec![from, to] };
             let mockups = crate::layer_multi_cmds::affected_mockups(doc, &changed, false);
             for &id in changed.iter().filter(|id| !mockups.contains(id)).chain(mockups.iter()) {

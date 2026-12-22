@@ -203,6 +203,39 @@ fn a_refused_drop_leaves_a_floating_piece_floating() {
     assert!(crate::float_cmds::floating(s.active().unwrap()).is_none(), "an accepted drop places the piece first");
 }
 
+/// A mockup cycle through two layers is refused before a floating piece drops, as the one through the target alone is:
+/// Smart A's mockup filter reads smart object B, and B's reads the target, so the filter on the target would read itself.
+#[test]
+fn a_longer_mockup_cycle_leaves_a_floating_piece_floating() {
+    let (mut s, a) = filtered_smart();
+    let target = painted_layer(&mut s);
+    let b = new_layer(&mut s, "layer.new.layer", json!({}));
+    paint(&mut s, Rect::new(4, 4, 14, 14), [0.2, 0.7, 0.3, 1.0]);
+    let b = LayerId(s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap()["layer"].as_u64().unwrap_or(b.0));
+    s.edit("setup", |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(a).unwrap().content else { panic!("Smart A is a smart object") };
+        let mut filter = sm.smart_filters[0].clone();
+        filter.params["__mockupSurface"] = json!(true);
+        filter.params["__mockupBaseLayer"] = json!(b.0);
+        sm.smart_filters[0] = filter.clone();
+        filter.params["__mockupBaseLayer"] = json!(target.0);
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(b).unwrap().content else { panic!("B is a smart object") };
+        sm.smart_filters.push(filter);
+        Ok(())
+    })
+    .unwrap();
+    painted_layer(&mut s);
+    s.execute("select.rect", json!({"x": 2, "y": 8, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 3, "dy": 0})).unwrap();
+    let steps_before = steps(&s);
+
+    let err = s.execute("layer.smartFilter.transfer", json!({"from": a.0, "to": target.0, "copy": true})).unwrap_err();
+    assert!(err.to_string().contains("cyclic"), "refused as a cycle: {err}");
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece still floats");
+    assert_eq!(steps(&s), steps_before, "no Move step");
+    assert!(s.active().unwrap().doc.layer(target).is_some_and(|l| !matches!(l.content, LayerContent::Smart(_))), "not converted");
+}
+
 /// Data sets replace the text of a type layer only: a drop that converted a bound one would leave its variable doing
 /// nothing while Apply Data Set reports success. A type layer with another kind of variable still converts.
 #[test]
