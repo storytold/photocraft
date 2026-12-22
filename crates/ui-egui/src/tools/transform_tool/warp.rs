@@ -124,8 +124,12 @@ pub(crate) fn nudge_warp(app: &mut PhotocraftApp, by: Vec2, now: f64) {
     }
     let bounds = w.warp.bounds;
     let moved = match cylinder_values(&w.warp) {
-        Some(v) => {
-            Warp::cylinder(&CylinderValues { left: v.left + by.x, bottom: v.bottom + by.y, right: v.right + by.x, top: v.top + by.y, ..v }.to_array(), bounds)
+        Some(mut v) => {
+            v.left += by.x;
+            v.right += by.x;
+            v.top += by.y;
+            v.bottom += by.y;
+            Warp::cylinder(&v.to_array(), bounds)
         }
         None => Some(Warp::custom(w.warp.to_mesh(1, 1).map_points(|p| [p[0] + by.x, p[1] + by.y]), bounds)),
     };
