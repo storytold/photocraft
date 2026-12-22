@@ -36,6 +36,11 @@ pub fn apply_box(app: &mut PhotocraftApp) {
     commit(app);
 }
 
+/// How far, in pixels, the corners may be off a parallelogram and still count as one for the live shape question.
+/// `edit.transform` keeps a shape live only for an exact one, however large the box: this leaves room for the float
+/// noise of turning a box, and any drag of a corner is far above it.
+const PARALLELOGRAM_NOISE: f64 = 1e-6;
+
 /// The layer and session id of an open box that distorts one live shape layer: its corners are no longer a
 /// parallelogram, which the shape's parameters can't describe. A move, scale, rotation or skew is not that, and Warp,
 /// a box over several layers, a mask, a path and a selection were not measured: they apply as before.
@@ -49,9 +54,9 @@ fn distorted_live_shape(app: &PhotocraftApp) -> Option<(u64, u64)> {
         return None;
     }
     let r = t.session.rect();
-    let quad = t.session.quad().map(|p| [p.x, p.y]);
+    let [a, b, c, d] = t.session.quad().map(|p| p.to_vec2());
     // A frame without an area maps nowhere: the commit refuses it, so there is nothing to ask.
-    let distorts = r.width() > 0.0 && r.height() > 0.0 && rect_to_quad_affine([r.x0, r.y0, r.x1, r.y1], quad).is_none();
+    let distorts = r.width() > 0.0 && r.height() > 0.0 && (a + c - b - d).hypot() > PARALLELOGRAM_NOISE;
     distorts.then_some((t.layer, t.id))
 }
 

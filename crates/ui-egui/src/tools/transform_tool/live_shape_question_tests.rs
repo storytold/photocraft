@@ -163,9 +163,26 @@ fn dont_show_again_is_kept_on_yes_and_shared_with_the_path_tools() {
     assert_eq!(info(&mut h, other)["live"], Value::Null, "and the distort is applied");
 }
 
+/// Half a pixel on a large shape is a distort too: the engine makes it a path, so it asks.
+#[test]
+fn a_small_corner_drag_of_a_large_live_shape_asks() {
+    let (mut h, _, _) = window();
+    let large = h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [20, 20, 900, 700], "fill": "#00ff00"})).unwrap()["layer"].as_u64().unwrap();
+    h.run_steps(2);
+    open(&mut h, "edit.transform.distort");
+    move_corners(&mut h, [[0.0; 2], [0.0; 2], [-0.5, -0.5], [0.0; 2]]);
+    enter(&mut h);
+    assert!(question(h.state()).is_some());
+    click(&mut h, "Yes");
+    assert_eq!(info(&mut h, large)["live"], Value::Null, "what the question warned about");
+}
+
 #[test]
 fn moves_scales_rotations_and_skews_of_a_live_shape_do_not_ask() {
+    let (sin, cos) = 0.5_f64.sin_cos();
+    let turned = [[-100.0, -100.0], [100.0, -100.0], [100.0, 100.0], [-100.0, 100.0]].map(|[x, y]| [x * cos - y * sin - x, x * sin + y * cos - y]);
     let cases = [
+        ("turn", turned),
         ("move", [[30.0, 20.0]; 4]),
         ("scale", [[0.0, 0.0], [50.0, 0.0], [50.0, 70.0], [0.0, 70.0]]),
         // A quarter turn clockwise about the centre: each corner goes to the next one's place.
