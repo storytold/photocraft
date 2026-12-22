@@ -288,7 +288,11 @@ fn move_preset(s: &mut Session, p: &Value) -> Result<Value> {
     lib.insert(pos, pr);
     let (at, occurrence) = (position_in_group(lib, pos), occurrence_of(lib, pos));
     s.brush_presets_changed();
-    Ok(json!({ "name": name, "occurrence": occurrence, "group": target, "folder": target_folder, "index": at }))
+    let mut reply = json!({ "name": name, "group": target, "folder": target_folder, "index": at });
+    if occurrence > 0 {
+        reply["occurrence"] = json!(occurrence);
+    }
+    Ok(reply)
 }
 
 fn group_block(s: &Session, g: &str, cmd: &str) -> Result<()> {
@@ -553,7 +557,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "brush.presets.move",
             "Move Brush",
-            r##"{"name":string,"occurrence":n?=0 (which of the presets named `name`, 0 the first),"group":string?=its group ("" = ungrouped),"folder":[name]? (nested folder names in the group, outermost first; [] = the group itself)=before's folder, else its own if it stays in its group, else [],"before":name? (preset to land before, in that folder, taking precedence over index),"beforeOccurrence":n?=0 (which of the presets named `before`),"index":n? (position in the group)=end of the folder} → {name, occurrence, group, folder, index}"##,
+            r##"{"name":string,"occurrence":n?=0 (which of the presets named `name`, 0 the first),"group":string?=its group ("" = ungrouped),"folder":[name]? (nested folder names in the group, outermost first; [] = the group itself)=before's folder, else its own if it stays in its group, else [],"before":name? (preset to land before, in that folder, taking precedence over index),"beforeOccurrence":n?=0 (which of the presets named `before`),"index":n? (position in the group)=end of the folder} → {name, occurrence? (a later preset of a shared name), group, folder, index}"##,
             |s, p| preserve_selection(s, |s| move_preset(s, p))
         ),
         spec!(

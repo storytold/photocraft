@@ -262,7 +262,14 @@ fn a_tip_the_preset_does_not_store_is_kept() {
 /// Two runs over one tool preset named `name`, which also names a brush preset of its own: three namesakes.
 fn namesakes(name: &str) -> Session {
     let mut s = session();
-    s.execute("brush.presets.save", json!({"name": name, "brush": {"size": 90.0}})).unwrap();
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(photocraft_paint::BrushPreset {
+        name: name.into(),
+        brush: photocraft_paint::BrushSettings { size: 90.0, ..Default::default() },
+        builtin: false,
+        group: String::new(),
+        folder: Vec::new(),
+        captures: Default::default(),
+    });
     s.execute("tool.presets.new", json!({"name": name, "tool": "brush", "options": {"brush": {"size": 12.0}}})).unwrap();
     convert_all(&mut s);
     convert_all(&mut s);
