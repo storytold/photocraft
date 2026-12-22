@@ -19,9 +19,9 @@ use craft::color_ui::ui::{LutChoice, LutPicker, LutPickerOutput};
 use craft::imaging::ui::color_range::{ColorSamples, SampleSign, SampleTool};
 use craft::keymap::Mods;
 use craft::theme::Srgba;
-use craft::ui::buttons::ToggleButton;
+use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::{Checkbox, Swatch};
-use craft::ui::contract::{Bind, Entry, Outcome as _, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, Outcome as _, Props as _, Show as _, ShowContainer as _, clicked};
 use craft::ui::dialog::{DialogId, StackDialog as _};
 use craft::ui::layout_components::Row;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamKind};
@@ -464,19 +464,105 @@ fn color_lookup(app: &PhotocraftApp, params: &mut Vec<Param>) {
 
 // --- Match Color -----------------------------------------------------------------------------------------------
 
-/// Match Color's source document and the source layer of it, from the documents open now. The layer row reads
-/// the document `source` names, so it follows the menu.
+/// The `source` value while the statistics Load Statistics… read are the source.
+pub(crate) const STATISTICS_SOURCE: &str = "file";
+/// The loaded statistics file, as base64: the command's `statisticsData` while `source` is [`STATISTICS_SOURCE`].
+pub(crate) const STATISTICS_DATA: &str = "statisticsData";
+/// Whether the loaded statistics file holds its source's selection statistics, for the Use Selection boxes.
+pub(crate) const STATISTICS_SELECTION: &str = "__statisticsSelection";
+/// The row of the Load Statistics… and Save Statistics… buttons, and the actions they ask the host for.
+const STATISTICS_BUTTONS: &str = "__matchColorStatistics";
+const LOAD_STATISTICS: &str = "matchColor.loadStatistics";
+pub(super) const SAVE_STATISTICS: &str = "matchColor.saveStatistics";
+/// Largest statistics file Load Statistics… reads: the statistics are 54 bytes, the rest a small thumbnail.
+const MAX_STATISTICS_BYTES: u64 = 1 << 20;
+
+/// Match Color's source document and the source layer of it, from the documents open now, and the image statistics
+/// buttons (#25768). The layer row reads the document `source` names, so it follows the menu.
+///
+/// Load Statistics… adds the last Source entry "Statistics File" and selects it; the entry stays while the dialog is
+/// open. With it selected the Layer menu and Save Statistics… are greyed.
 fn match_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
     let documents = app.session.documents();
-    if !params.iter().any(|p| p.key == "source") {
-        let mut options = vec![("-1".to_owned(), Label::from(tl!("None")))];
-        options.extend(documents.iter().enumerate().map(|(i, st)| (i.to_string(), Label::from(st.doc.name.clone()))));
-        params.push(Param::new("source", Label::from(tl!("Source")), ParamKind::choice(options, Some("-1".into()))));
+    let names: Arc<Vec<String>> = Arc::new(documents.iter().map(|st| st.doc.name.clone()).collect());
+    let label = Label::from(tl!("Source"));
+    let name = label.clone();
+    let source = Param::custom("source", label, move |ui, fields, _| {
+        let loaded = fields.text(STATISTICS_DATA).is_some_and(|data| !data.is_empty());
+        let held = fields.text("source").map(str::to_owned).or_else(|| fields.int("source").map(|i| i.to_string()));
+        // Entries are numbered as the documents are; the statistics file takes a number no document can hold.
+        let file_entry = i64::MAX;
+        let shown = match held.as_deref() {
+            Some(STATISTICS_SOURCE) if loaded => file_entry,
+            Some(text) => text.parse::<i64>().ok().filter(|i| *i >= 0).unwrap_or(-1),
+            None => -1,
+        };
+        // The documents open now, as the dialog's refresh lists them: an index it moved after a document closed
+        // is named as the document it holds. The names from the opening serve until the first refresh.
+        let listed: Vec<String> = match fields.get("__docs") {
+            Some(FieldValue::Json(Value::Array(docs))) => docs.iter().map(|name| name.as_str().unwrap_or_default().to_owned()).collect(),
+            _ => names.to_vec(),
+        };
+        let names = &listed;
+        let mut entries = vec![Entry::new(-1i64, Label::from(tl!("None")))];
+        entries.extend(names.iter().zip(0i64..).map(|(document, i)| Entry::new(i, Label::from(document.clone()))));
+        // A source that closed stays named as unavailable, rather than reading as another document or None.
+        if shown != file_entry && usize::try_from(shown).is_ok_and(|i| i >= names.len()) {
+            entries.push(Entry::new(shown, Label::from(tl!("Closed document"))));
+        }
+        if loaded {
+            entries.push(Entry::new(file_entry, Label::from(tl!("Statistics File"))));
+        }
+        let out = Select::new(name.clone(), Bind::given(shown), &entries).show(ui);
+        if let Some(picked) = out.value().copied() {
+            let text = if picked == file_entry { STATISTICS_SOURCE.to_owned() } else { picked.to_string() };
+            set_match_color_source(fields, &text);
+        }
+        out.response().clone()
+    })
+    .opens_with("-1")
+    .companions([STATISTICS_DATA])
+    .on_set(|fields, key, value| {
+        if key == STATISTICS_DATA {
+            // The bytes of a statistics file, as Load Statistics… keeps them; `null` forgets the file.
+            return match value {
+                Value::Null => {
+                    fields.remove(STATISTICS_DATA);
+                    fields.remove(STATISTICS_SELECTION);
+                    if fields.text("source") == Some(STATISTICS_SOURCE) {
+                        set_match_color_source(fields, "-1");
+                    }
+                    Ok(())
+                }
+                Value::String(data) => {
+                    let file = photocraft_engine::adjust_cmds::decode_statistics_data(&data)?;
+                    fields.set(STATISTICS_SELECTION, file.selection.is_some());
+                    fields.set(STATISTICS_DATA, data);
+                    set_match_color_source(fields, STATISTICS_SOURCE);
+                    Ok(())
+                }
+                _ => Err("Statistics data must be base64 text".into()),
+            };
+        }
+        let text = match &value {
+            Value::String(text) => text.clone(),
+            Value::Number(index) => index.to_string(),
+            _ => return Err("Source must be a document index".into()),
+        };
+        let file = text == STATISTICS_SOURCE && fields.text(STATISTICS_DATA).is_some_and(|data| !data.is_empty());
+        if !file && text.parse::<i64>().map_or(true, |index| index < -1) {
+            return Err(format!("`source` can't take {value}"));
+        }
+        set_match_color_source(fields, &text);
+        Ok(())
+    });
+    // The source row keeps its place among the rows.
+    match params.iter().position(|p| p.key == "source") {
+        Some(at) => params[at] = source,
+        None => params.push(source),
     }
-    // A layer belongs to the document that was chosen: another source returns the layer to Merged.
-    if let Some(source) = row(params, "source") {
-        *source = source.clone().resets(["sourceLayer"]);
-    }
+    // The command's own statistics parameters are no rows: the buttons below stand for them.
+    params.retain(|p| !matches!(p.key.as_str(), STATISTICS_DATA | "saveStatistics"));
     for (key, label) in [
         ("useSelectionInSource", tl!("Use Selection in Source to Calculate Colors")),
         ("useSelectionInTarget", tl!("Use Selection in Target to Calculate Adjustment")),
@@ -512,6 +598,105 @@ fn match_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
         })
         .enabled_when_in("source", (0..count).map(|i| i.to_string())),
     );
+    params.push(statistics_buttons());
+}
+
+/// Writes Match Color's `source`. A layer belongs to the source that was chosen: another source returns the layer to
+/// Merged.
+fn set_match_color_source(fields: &mut DialogFields, source: &str) {
+    if fields.text("source") != Some(source) {
+        fields.remove("sourceLayer");
+    }
+    fields.set("source", source);
+}
+
+/// Image Statistics: Load Statistics… and Save Statistics…, as the reference application's group has them. Save is
+/// greyed while the source is a statistics file. The host answers the presses ([`match_color_statistics_action`]).
+fn statistics_buttons() -> Param {
+    Param::custom(STATISTICS_BUTTONS, Label::from(tl!("Image Statistics")), |ui, fields, cx| {
+        let from_file = fields.text("source") == Some(STATISTICS_SOURCE);
+        Row::new()
+            .show(ui, |ui, _| {
+                if clicked(&Button::new(tl!("Load Statistics…")).id_salt("load-statistics").show(ui)) {
+                    cx.request_action(LOAD_STATISTICS);
+                }
+                if clicked(&Button::new(tl!("Save Statistics…")).enabled(!from_file).id_salt("save-statistics").show(ui)) {
+                    cx.request_action(SAVE_STATISTICS);
+                }
+            })
+            .output
+    })
+}
+
+/// Answers the Image Statistics buttons of the Match Color dialog `id`.
+pub(crate) fn match_color_statistics_action(app: &mut PhotocraftApp, _ctx: &egui::Context, id: DialogId, action: &str) {
+    let is_match_color = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some_and(|dialog| dialog.key() == Some(MATCH_COLOR));
+    let done = match action {
+        LOAD_STATISTICS if is_match_color => load_statistics(app, id),
+        SAVE_STATISTICS if is_match_color => save_statistics(app, id),
+        _ => return,
+    };
+    if let Err(error) = done
+        && error != crate::file_dialog::CANCELLED
+    {
+        crate::dialogs::alerts::report_error(app, error);
+    }
+}
+
+/// Load Statistics…: asks for a statistics file, checks it as the command will, keeps its bytes in the dialog and
+/// makes "Statistics File" the source. A file that cannot be used is reported and the dialog stays as it was.
+fn load_statistics(app: &mut PhotocraftApp, id: DialogId) -> Result<Value, String> {
+    let serial = app.framework.dialogs.open_serial(id).ok_or("the Match Color dialog closed")?;
+    app.pick_file_bytes_limited(&["sta"], MAX_STATISTICS_BYTES, move |app, file| {
+        if app.framework.dialogs.open_serial(id) != Some(serial) {
+            return Ok(Value::Null);
+        }
+        let (name, bytes) = file?;
+        take_statistics(app, id, &name, &bytes)
+    })
+}
+
+/// Makes the statistics file `bytes` (named `name`) the source of the Match Color dialog `id`, once it reads as the
+/// command will read it.
+pub(crate) fn take_statistics(app: &mut PhotocraftApp, id: DialogId, name: &str, bytes: &[u8]) -> Result<Value, String> {
+    let shown = crate::file_open::display_name(name);
+    let file = photocraft_engine::adjust_cmds::read_statistics_file(bytes).map_err(|error| format!("{shown}: {error}"))?;
+    let dialog = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id).ok_or("the Match Color dialog closed")?;
+    dialog.set_field(STATISTICS_SELECTION, FieldValue::Bool(file.selection.is_some()));
+    dialog.set_field(STATISTICS_DATA, FieldValue::Text(photocraft_engine::paint::tile::b64_encode(bytes)));
+    dialog.clear_field("sourceLayer");
+    dialog.set_field("source", FieldValue::Text(STATISTICS_SOURCE.to_owned()));
+    app.ui.status_error = false;
+    app.ui.status = crate::i18n::fmt(tl!("Loaded image statistics from {file}"), &[("file", &shown)]);
+    Ok(Value::Null)
+}
+
+/// Save Statistics…: has the command answer with the statistics file of the dialog's source (`saveStatistics`),
+/// then asks where to write and lays the bytes at the chosen path through the app's writer. The statistics are
+/// those of the source at the press: what changes while the file dialog is up does not reach the file, and a source
+/// that cannot be saved is reported before a name is asked for.
+fn save_statistics(app: &mut PhotocraftApp, id: DialogId) -> Result<Value, String> {
+    let serial = app.framework.dialogs.open_serial(id).ok_or("the Match Color dialog closed")?;
+    let bytes = statistics_bytes(app, id)?;
+    app.pick_save("Untitled.STA", move |app, path| {
+        if app.framework.dialogs.open_serial(id) != Some(serial) {
+            return Ok(Value::Null);
+        }
+        let write = app.services.write.as_mut().ok_or("no writer configured")?;
+        write(&path, &bytes)?;
+        app.ui.status_error = false;
+        app.ui.status = crate::i18n::fmt(tl!("Saved image statistics to {file}"), &[("file", &crate::file_open::display_name(&path))]);
+        Ok(json!({ "path": path }))
+    })
+}
+
+/// The statistics file of the source the Match Color dialog `id` holds now, from the command (`saveStatistics`).
+pub(crate) fn statistics_bytes(app: &mut PhotocraftApp, id: DialogId) -> Result<Vec<u8>, String> {
+    let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).ok_or("the Match Color dialog closed")?;
+    let mut params = app.with_mask_target(MATCH_COLOR, super::command_params(MATCH_COLOR, dialog.fields()));
+    params["saveStatistics"] = json!(true);
+    let saved = app.run(MATCH_COLOR, params)?;
+    saved["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode).ok_or_else(|| "the command returned no statistics".into())
 }
 
 fn match_color_selection_checkbox(key: &'static str, label: Label) -> Param {

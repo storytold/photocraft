@@ -1954,8 +1954,12 @@ impl Session {
         self.sync_mask_overlays();
         // A refused Exact conversion or Fill must also undo its automatic floating-selection drop:
         // their refusals (a palette that doesn't fit, a pattern too large to render, memory) say the
-        // document was not changed.
-        let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact")) || id == "edit.fill" {
+        // document was not changed. So must a Match Color whose statistics file went away between the
+        // check before the drop and the match's own read (#25768).
+        let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
+            || id == "edit.fill"
+            || (id == crate::adjust_cmds::MATCH_COLOR_ID && params.get("source").is_some_and(Value::is_string))
+        {
             self.active.and_then(|index| {
                 self.docs
                     .get(index)

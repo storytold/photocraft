@@ -186,6 +186,10 @@ impl Session {
             let d = self.active().ok_or("no document open")?;
             return crate::edit_menu_cmds::current_path(&d.doc, d.active_layer, Some(named)).map(|_| ()).ok_or_else(|| "no such path".to_string());
         }
+        // Match Color's Save Statistics of another document reads only that document (#25768).
+        if spec.id == crate::adjust_cmds::MATCH_COLOR_ID && crate::adjust_cmds::saves_document_statistics(params) {
+            return Ok(());
+        }
         // A recorded invalid comp index succeeds without an edit, even with no comps.
         // Ordinary Apply and references by id/name retain the command's usual precondition.
         if spec.id == "layerComp.apply"

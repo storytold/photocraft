@@ -37,7 +37,7 @@ pub(crate) use color_settings_presets::{
     COMMAND as COLOR_SETTINGS_COMMAND, gamma_alert_id as color_settings_alert_id, reconcile as reconcile_color_settings, row as color_settings_preset_row,
     text_gamma_rows as color_settings_text_gamma_rows,
 };
-pub(crate) use rows::{REPLACE_COLOR, installed_choices as installed_profile_choices, replace_color_sample};
+pub(crate) use rows::{REPLACE_COLOR, installed_choices as installed_profile_choices, match_color_statistics_action, replace_color_sample};
 
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
 const MATCH_COLOR_SELECTIONS: &str = "__matchColorSelections";
@@ -1497,6 +1497,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.insert("flatten".into(), json!(false));
     }
     apply_match_color_selection_params(command, fields, &mut map);
+    apply_match_color_statistics_params(command, &mut map);
     if let Some(spec) = photocraft_engine::commands::find(command) {
         for key in document_keys(spec.params) {
             if let Some(index) = map.get(&key).and_then(Value::as_str).and_then(|text| text.parse::<i64>().ok()) {
@@ -1692,6 +1693,20 @@ pub(super) fn set_match_color_selection_checkbox(fields: &mut DialogFields, key:
     fields.set(format!("__{key}Edited"), true);
 }
 
+/// The command reads loaded statistics (`statisticsData`) instead of `source`: they are sent only while "Statistics
+/// File" is the source, and then in its place.
+fn apply_match_color_statistics_params(command: &str, params: &mut Map<String, Value>) {
+    if command != MATCH_COLOR {
+        return;
+    }
+    if params.get("source").and_then(Value::as_str) == Some(rows::STATISTICS_SOURCE) {
+        params.remove("source");
+        params.remove("sourceLayer");
+    } else {
+        params.remove(rows::STATISTICS_DATA);
+    }
+}
+
 fn apply_match_color_selection_params(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
     if command == MATCH_COLOR && fields.contains(MATCH_COLOR_SELECTIONS) {
         for key in MATCH_COLOR_SELECTION_FLAGS {
@@ -1723,6 +1738,14 @@ pub(super) fn match_color_selection_checkbox(fields: &DialogFields, key: &str) -
         return (true, fields.bool(key).unwrap_or(false));
     };
     let target_selected = fields.bool(MATCH_COLOR_TARGET_SELECTED).unwrap_or(false);
+    // A statistics file stands for its source: the boxes behave as for a document with the selection the file
+    // stores statistics for. The source box picks between the file's two sets, so it needs the second one.
+    if fields.text("source") == Some(rows::STATISTICS_SOURCE) {
+        let source_selected = fields.bool(rows::STATISTICS_SELECTION).unwrap_or(false);
+        let enabled = if key == "useSelectionInSource" { source_selected } else { target_selected };
+        let default_checked = target_selected && source_selected && fields.bool(&format!("__{key}Edited")) != Some(true);
+        return (enabled, enabled && (default_checked || fields.bool(key).unwrap_or(false)));
+    }
     let source = fields.text("source").and_then(|v| v.parse::<usize>().ok()).or_else(|| fields.int("source").and_then(|v| usize::try_from(v).ok()));
     let Some(source_selected) = source.and_then(|index| selections.get(index)).and_then(Value::as_bool) else {
         return (false, target_selected);
@@ -2839,6 +2862,10 @@ mod color_settings_preview_tests;
 #[cfg(test)]
 #[path = "match_color_use_selection_state_tests.rs"]
 mod match_color_use_selection_state_tests;
+
+#[cfg(test)]
+#[path = "match_color_statistics_file_tests.rs"]
+mod match_color_statistics_file_tests;
 
 #[cfg(test)]
 #[test]

@@ -1210,22 +1210,204 @@ fn stats_pixels(doc: &Document, layer: Option<u64>, use_selection: bool) -> Resu
     Ok((px, mask))
 }
 
+pub(crate) const MATCH_COLOR_ID: &str = "image.adjustments.matchColor";
+
+/// Largest image statistics file read: the statistics are 54 bytes, the rest a small thumbnail.
+const MAX_STATISTICS_BYTES: u64 = 1 << 20;
+/// The TIFF Software value of the thumbnail in a statistics file this application wrote.
+const STATISTICS_SOFTWARE: &[u8] = b"PhotoCraft\0";
+
+/// The thumbnail of a statistics file: a little-endian TIFF, 128 x 64, 8-bit RGB, Deflate-compressed, filled with
+/// the mean colour, and marked with [`STATISTICS_SOFTWARE`].
+fn statistics_thumbnail(mean: [f32; 3]) -> Result<Vec<u8>> {
+    use std::io::Write as _;
+    const SIZE: (u16, u16) = (128, 64);
+    let rgb = photocraft_color::convert::lab_to_srgb(mean).map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let mut deflate = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    let io = |e: std::io::Error| EngineError::Other(e.to_string());
+    deflate.write_all(&rgb.repeat(usize::from(SIZE.0) * usize::from(SIZE.1))).map_err(io)?;
+    let strip = deflate.finish().map_err(io)?;
+    let strip_len = u32::try_from(strip.len()).map_err(|e| EngineError::Other(e.to_string()))?;
+    // Header (8 bytes), then the directory of 11 entries (2 + 11 * 12 + 4 bytes), then the values that do not
+    // fit an entry: the three bit depths, the Software text, and the strip.
+    const BITS_AT: u32 = 8 + 2 + 11 * 12 + 4;
+    const SOFTWARE_AT: u32 = BITS_AT + 6;
+    const STRIP_AT: u32 = SOFTWARE_AT + 12;
+    const SHORT: u16 = 3;
+    const LONG: u16 = 4;
+    const ASCII: u16 = 2;
+    let entries: [(u16, u16, u32, u32); 11] = [
+        (256, SHORT, 1, u32::from(SIZE.0)),
+        (257, SHORT, 1, u32::from(SIZE.1)),
+        (258, SHORT, 3, BITS_AT),
+        (259, SHORT, 1, 8),
+        (262, SHORT, 1, 2),
+        (273, LONG, 1, STRIP_AT),
+        (277, SHORT, 1, 3),
+        (278, SHORT, 1, u32::from(SIZE.1)),
+        (279, LONG, 1, strip_len),
+        (284, SHORT, 1, 1),
+        (305, ASCII, STATISTICS_SOFTWARE.len() as u32, SOFTWARE_AT),
+    ];
+    let mut out = Vec::with_capacity(STRIP_AT as usize + strip.len());
+    out.extend_from_slice(b"II");
+    out.extend_from_slice(&42u16.to_le_bytes());
+    out.extend_from_slice(&8u32.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    for (tag, kind, count, value) in entries {
+        out.extend_from_slice(&tag.to_le_bytes());
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    out.extend_from_slice(&0u32.to_le_bytes());
+    for _ in 0..3 {
+        out.extend_from_slice(&8u16.to_le_bytes());
+    }
+    out.extend_from_slice(STATISTICS_SOFTWARE);
+    out.resize(STRIP_AT as usize, 0);
+    out.extend_from_slice(&strip);
+    Ok(out)
+}
+
+/// Whether a statistics file's thumbnail carries [`STATISTICS_SOFTWARE`]: the file was written by this application,
+/// so its 48 statistics bytes mean what [`tone::LabStatsFile`] reads them as.
+fn statistics_are_ours(thumbnail: &[u8]) -> bool {
+    let u16_at = |at: usize| thumbnail.get(at..at.checked_add(2)?).map(|b| usize::from(b[0]) | usize::from(b[1]) << 8);
+    let u32_at = |at: usize| Some(u16_at(at)? | u16_at(at.checked_add(2)?)? << 16);
+    let software = || {
+        if thumbnail.get(..4)? != b"II\x2a\0" {
+            return None;
+        }
+        let directory = u32_at(4)?;
+        let first = directory.checked_add(2)?;
+        (0..u16_at(directory)?).map(|i| first + i * 12).find(|at| u16_at(*at) == Some(305)).and_then(|at| {
+            let start = u32_at(at.checked_add(8)?)?;
+            thumbnail.get(start..start.checked_add(u32_at(at.checked_add(4)?)?)?)
+        })
+    };
+    software() == Some(STATISTICS_SOFTWARE)
+}
+
+/// The statistics file a Match Color call names: `statisticsData` (the file's bytes as base64), else a `source`
+/// that is a path. `None` when the call names neither.
+pub(crate) fn statistics_file(cmd: &str, p: &Value) -> Result<Option<tone::LabStatsFile>> {
+    let bytes = match (p.get("statisticsData"), p.get("source")) {
+        (Some(Value::String(data)), _) => return decode_statistics_data(data).map(Some).map_err(|e| bad(cmd, e)),
+        (Some(data), _) if !data.is_null() => return Err(bad(cmd, "`statisticsData` must be a statistics file's bytes as base64")),
+        (_, Some(Value::String(path))) => {
+            crate::allocation::read_file_within(path, MAX_STATISTICS_BYTES).map_err(|e| bad(cmd, format!("cannot read the statistics file {path}: {e}")))?
+        }
+        _ => return Ok(None),
+    };
+    read_statistics_file(&bytes).map(Some).map_err(|e| bad(cmd, e))
+}
+
+/// The image statistics file in the base64 text `data` (the command's `statisticsData`), or why Match Color cannot
+/// use it. Text longer than the largest statistics file read from a path is refused before it is decoded.
+pub fn decode_statistics_data(data: &str) -> std::result::Result<tone::LabStatsFile, String> {
+    if data.len() as u64 > MAX_STATISTICS_BYTES.div_ceil(3) * 4 {
+        return Err("`statisticsData` is larger than a statistics file can be".into());
+    }
+    let bytes = photocraft_paint::tile::b64_decode(data).ok_or("`statisticsData` is not base64")?;
+    read_statistics_file(&bytes)
+}
+
+/// The image statistics file in `bytes`, or why Match Color cannot use them: for a host that checks a picked file
+/// before it offers it as the source.
+pub fn read_statistics_file(bytes: &[u8]) -> std::result::Result<tone::LabStatsFile, String> {
+    let file = tone::LabStatsFile::from_bytes(bytes).map_err(|e| e.to_string())?;
+    // The layout of files from other applications is not decoded (#25768): reading one as ours would match to
+    // colours it does not describe.
+    if !statistics_are_ours(&file.thumbnail) {
+        return Err("statistics files written by other applications cannot be read yet".into());
+    }
+    Ok(file)
+}
+
+/// The `saveStatistics` of a Match Color call that saves statistics instead of matching.
+fn statistics_destination(p: &Value) -> Option<&Value> {
+    p.get("saveStatistics").filter(|to| !to.is_null() && **to != Value::Bool(false))
+}
+
+/// Whether the Match Color call `p` is a Save Statistics: it reads its source and changes no document, so it drops
+/// no floating selection.
+pub(crate) fn saves_statistics(p: &Value) -> bool {
+    statistics_destination(p).is_some()
+}
+
+/// Whether the Match Color call `p` saves the statistics of another open document (`source` is a document index):
+/// it reads only that document, so the target's active layer need not hold pixels.
+pub(crate) fn saves_document_statistics(p: &Value) -> bool {
+    saves_statistics(p) && p.get("source").and_then(Value::as_i64).is_some_and(|i| i >= 0)
+}
+
+/// Save Statistics: the statistics of the Match Color source `p` names (the target layer when the source is None)
+/// as a statistics file, written to the path `to` or, for `true`, answered as base64 `data`. Changes no pixels.
+///
+/// The active document is read as a match would see it: with a floating selection dropped in place, though the
+/// piece itself stays floating.
+fn save_match_color_statistics(s: &Session, cmd: &str, p: &Value, to: &Value) -> Result<Value> {
+    let path = match to {
+        Value::Bool(true) => None,
+        Value::String(path) if !path.trim().is_empty() => Some(path),
+        _ => return Err(bad(cmd, "`saveStatistics` must be a file path, or true to get the file's bytes")),
+    };
+    // A file named either way is the source already: there is no document to measure.
+    if p.get("statisticsData").is_some_and(|data| !data.is_null()) {
+        return Err(bad(cmd, "the source is a statistics file already"));
+    }
+    let (state, layer) = match p.get("source") {
+        Some(Value::String(_)) => return Err(bad(cmd, "the source is a statistics file already")),
+        Some(source) if source.as_i64().is_some_and(|i| i >= 0) => {
+            let i = source.as_u64().and_then(|i| usize::try_from(i).ok()).unwrap_or(usize::MAX);
+            let state: &crate::DocState = s.documents().get(i).ok_or_else(|| bad(cmd, format!("no document {i}")))?;
+            (state, p.get("sourceLayer").and_then(Value::as_u64))
+        }
+        _ => (s.active().ok_or(EngineError::NoDocument)?, Some(crate::commands::layer_param(s, p)?.0)),
+    };
+    let dropped = if s.active().is_some_and(|active| std::ptr::eq(active, state)) { crate::float_cmds::dropped_document(state)? } else { None };
+    let doc = dropped.as_ref().unwrap_or(&state.doc);
+    // One render serves both sets. A selection that covers no opaque pixel stores no second set, as a source
+    // without a selection does: the whole-layer statistics are still the source's.
+    let (px, mask) = stats_pixels(doc, layer, true)?;
+    let whole = tone::lab_stats(&px, None).ok_or_else(|| bad(cmd, "the source has no opaque pixels"))?;
+    let selection = mask.and_then(|mask| tone::lab_stats(&px, Some(&mask)));
+    let file = tone::LabStatsFile { whole, selection, thumbnail: statistics_thumbnail(whole.mean)? };
+    let bytes = file.to_bytes().ok_or_else(|| bad(cmd, "the statistics thumbnail is too large"))?;
+    match path {
+        Some(path) => {
+            super::file_cmds::write_file(path, &bytes)?;
+            Ok(json!({"path": path, "selection": selection.is_some()}))
+        }
+        None => Ok(json!({"data": photocraft_paint::tile::b64_encode(&bytes), "selection": selection.is_some()})),
+    }
+}
+
 fn match_color(s: &mut Session, p: &Value) -> Result<Value> {
-    const CMD: &str = "image.adjustments.matchColor";
+    const CMD: &str = MATCH_COLOR_ID;
+    if let Some(to) = statistics_destination(p) {
+        return save_match_color_statistics(s, CMD, p, to);
+    }
     let o = MatchColor {
         luminance: num(p, "luminance", 100.0).clamp(1.0, 200.0),
         intensity: num(p, "intensity", 100.0).clamp(1.0, 200.0),
         fade: num(p, "fade", 0.0).clamp(0.0, 100.0),
         neutralize: p.get("neutralize").and_then(Value::as_bool).unwrap_or(false),
     };
-    let source = match p.get("source").and_then(Value::as_i64) {
-        Some(i) if i >= 0 => {
-            let d = s.documents().get(i as usize).ok_or_else(|| bad(CMD, format!("no document {i}")))?;
-            let layer = p.get("sourceLayer").and_then(Value::as_u64);
-            let (px, mask) = stats_pixels(&d.doc, layer, p.get("useSelectionInSource").and_then(Value::as_bool).unwrap_or(false))?;
-            Some(tone::lab_stats(&px, mask.as_deref()).ok_or_else(|| bad(CMD, "the source has no opaque pixels"))?)
-        }
-        _ => None,
+    let use_selection = p.get("useSelectionInSource").and_then(Value::as_bool).unwrap_or(false);
+    // A statistics file stands in for the source document: it is read and checked before anything changes.
+    let source = match statistics_file(CMD, p)? {
+        Some(file) => Some(file.stats(use_selection)),
+        None => match p.get("source").and_then(Value::as_i64) {
+            Some(i) if i >= 0 => {
+                let d = s.documents().get(i as usize).ok_or_else(|| bad(CMD, format!("no document {i}")))?;
+                let layer = p.get("sourceLayer").and_then(Value::as_u64);
+                let (px, mask) = stats_pixels(&d.doc, layer, use_selection)?;
+                Some(tone::lab_stats(&px, mask.as_deref()).ok_or_else(|| bad(CMD, "the source has no opaque pixels"))?)
+            }
+            _ => None,
+        },
     };
     // Source "None" with default options matches the image to its own statistics: a no-op, as in
     // Photoshop (Neutralize / Luminance / Color Intensity still act).
@@ -1361,7 +1543,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.adjustments.matchColor",
             "Match Color…",
             ["Image", "Adjustments"],
-            r##"{"source":doc,"sourceLayer":json,"luminance":1..200=100,"intensity":1..200=100,"fade":0..100=0,"neutralize":bool=false,"useSelectionInSource":bool=false,"useSelectionInTarget":bool=false} (source: document index; sourceLayer: layer id, default the merged image)"##,
+            r##"{"source":doc,"sourceLayer":json,"luminance":1..200=100,"intensity":1..200=100,"fade":0..100=0,"neutralize":bool=false,"useSelectionInSource":bool=false,"useSelectionInTarget":bool=false,"statisticsData":json,"saveStatistics":json} (source: document index, or the path of an image statistics file (.sta) to match to instead of a document; sourceLayer: layer id, default the merged image. statisticsData: a statistics file's bytes as base64, used instead of `source`; a file holds the whole layer's statistics and the source selection's, chosen by useSelectionInSource. saveStatistics: a file path, or true, saves the statistics of the source document (of the target layer when there is none; a statistics file as the source is refused) as a statistics file and changes no pixels → {path | data (base64), selection: bool}; it drops no floating selection, and with true it is no step of an action being recorded. A missing or damaged file is an error. Only statistics files this application wrote can be read.)"##,
             has_pixels,
             match_color
         ),
@@ -1558,3 +1740,7 @@ mod replace_color_localized_no_points_tests;
 #[cfg(test)]
 #[path = "adjust_match_color_hidden_source_tests.rs"]
 mod adjust_match_color_hidden_source_tests;
+
+#[cfg(test)]
+#[path = "adjust_match_color_statistics_file_tests.rs"]
+mod adjust_match_color_statistics_file_tests;
