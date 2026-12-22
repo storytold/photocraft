@@ -109,17 +109,21 @@ fn enter_applies_a_style_picked_with_the_keyboard() {
 #[test]
 fn enter_closes_the_warp_after_a_grid_pick() {
     let mut h = warping();
+    let before = steps(&h);
     pick(&mut h, "Grid", "3 x 3");
     enter_applies(&mut h);
+    assert_eq!(steps(&h), before, "the unchanged mesh closes the session without a step");
 
     // The Custom… row opens a dialog first; its OK gives the keys back as well.
     let mut h = warping();
+    let before = steps(&h);
     pick(&mut h, "Grid", "Custom…");
     let dialog = h.state().framework.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref() == Some(CUSTOM_GRID)).expect("the dialog").id;
     let ctx = h.ctx.clone();
     crate::dialogs::confirm(h.state_mut(), &ctx, dialog).unwrap();
     h.run_steps(6);
     enter_applies(&mut h);
+    assert_eq!(steps(&h), before, "the unchanged mesh closes the session without a step");
 }
 
 #[test]
