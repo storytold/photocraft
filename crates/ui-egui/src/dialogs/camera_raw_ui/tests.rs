@@ -1435,6 +1435,25 @@ fn two_raws_opened_back_to_back_both_finish_their_open() {
     }
 }
 
+/// Invalid input forces a lookup error even on a writable test machine.
+#[test]
+fn done_keeps_edits_when_sidecar_lookup_fails() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("lookup", None);
+    let ctx = app.ctx().clone();
+    let invalid = format!("{raw_path}\0.cr2");
+    assert_ne!(std::fs::symlink_metadata(sidecar_path(&invalid)).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    open_dialog_at(&mut app, &ctx, &dng, &invalid);
+    let docs = app.session.documents().len();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20}}})).unwrap().unwrap();
+    let result = done(&mut app, &ctx);
+    assert!(written.lock().unwrap().is_empty(), "lookup failure must not reach the writer");
+    assert!(result.is_err() && app.ui.status_error, "{result:?}");
+    assert_eq!(app.raw.as_ref().map(|_| shown(&app).contrast), Some(20.0));
+    assert_eq!(app.session.documents().len(), docs);
+    assert_eq!(std::fs::read(raw_path).unwrap(), dng);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A sidecar is read only from a regular file of at most `MAX_XMP_BYTES`: a folder, or a file
 /// one byte larger, is not read (a pipe or device named like one would never end).
 #[test]
@@ -1451,9 +1470,9 @@ fn sidecars_are_read_from_small_regular_files_only() {
     assert_eq!(read_bounded(&s(larger.clone())), None);
     assert_eq!(read_bounded(&s(dir.join("folder.xmp"))), None);
     assert_eq!(read_bounded(&s(dir.join("missing.xmp"))), None);
-    assert_eq!(existing_sidecar_is_ours(&s(dir.join("folder.xmp"))), Some(false), "something is there: never written over");
-    assert_eq!(existing_sidecar_is_ours(&s(larger)), Some(false));
-    assert_eq!(existing_sidecar_is_ours(&s(dir.join("missing.xmp"))), None);
+    assert_eq!(existing_sidecar_is_ours(&s(dir.join("folder.xmp"))).unwrap(), Some(false), "something is there: never written over");
+    assert_eq!(existing_sidecar_is_ours(&s(larger)).unwrap(), Some(false));
+    assert_eq!(existing_sidecar_is_ours(&s(dir.join("missing.xmp"))).unwrap(), None);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
