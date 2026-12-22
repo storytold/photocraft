@@ -57,7 +57,9 @@ fn first_stroke_makes_a_masked_adjustment_layer_in_one_history_state() {
     assert_eq!(order, vec![bg, l.id]);
     // Black outside the dab, white at its centre.
     assert_eq!(mask_at(&s, 10, 10), 0.0);
-    assert_eq!(mask_at(&s, 680, 450), 0.0);
+    // (The soft tip's faint tail reaches ~85 px; the 8-bit dither is salted by the stroke's seed,
+    // so a pixel inside the tail may round to 1 level.)
+    assert_eq!(mask_at(&s, 700, 450), 0.0);
     assert!(mask_at(&s, 600, 450) >= 250.0, "centre {}", mask_at(&s, 600, 450));
     // The mask is the target, white over black.
     assert!(st.channel_view.target == crate::channel_cmds::ChannelTarget::LayerMask);
@@ -131,7 +133,7 @@ fn starting_values_are_read_back_from_the_new_layer() {
         if e.kind != "colorVibrance" {
             assert_eq!(adj.label(), e.label, "{}", e.kind);
         } else {
-            assert_eq!(*adj, Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0 }, "{}", e.kind);
+            assert_eq!(*adj, Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: false }, "{}", e.kind);
         }
     }
 }
@@ -222,10 +224,10 @@ fn subtract_paints_black_and_swaps_the_colours() {
 #[test]
 fn entries_grey_out_per_mode_and_depth() {
     let off = |mode, depth| -> Vec<&str> { ENTRIES.iter().map(|e| e.kind).filter(|k| !enabled_in(k, mode, depth)).collect() };
-    let missing = ["light", "clarityDehaze", "grain"];
+    let missing = ["clarityDehaze", "grain"];
     let with = |more: &[&'static str]| -> Vec<&'static str> { ENTRIES.iter().map(|e| e.kind).filter(|k| missing.contains(k) || more.contains(k)).collect() };
-    assert_eq!(off(ColorMode::Rgb, SampleType::U8), with(&[]));
-    assert_eq!(off(ColorMode::Rgb, SampleType::U16), with(&[]));
+    assert_eq!(off(ColorMode::Rgb, SampleType::U8), with(&["light"]));
+    assert_eq!(off(ColorMode::Rgb, SampleType::U16), with(&["light"]));
     assert_eq!(off(ColorMode::Rgb, SampleType::F32), with(&["colorVibrance", "invert", "posterize", "threshold", "gradientMap"]));
     assert_eq!(
         off(ColorMode::Grayscale, SampleType::U8),

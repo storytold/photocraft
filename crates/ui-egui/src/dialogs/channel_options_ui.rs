@@ -75,11 +75,12 @@ fn open_fields(name: Option<String>, indicates: Option<&str>, color: [f32; 3], p
 /// The open values for `channel` (an alpha/spot channel index, `"quickMask"`, or `"mask"` for
 /// Layer Mask Display Options), or `None` when there's no document or no such channel.
 pub fn fields(app: &PhotocraftApp, channel: &Value) -> Option<DialogFields> {
-    let doc = &app.session.active()?.doc;
+    let st = app.session.active()?;
+    let doc = &st.doc;
     let kind = |i: ColorIndicates| if i == ColorIndicates::SelectedAreas { "selected" } else { "masked" };
     if channel.as_str() == Some("mask") {
-        let o = &app.session.prefs().layer_mask_overlay;
-        return Some(open_fields(None, None, o.rgb(), f64::from((o.alpha() * 100.0).round()), "opacity"));
+        let o = st.mask_overlay;
+        return Some(open_fields(None, None, o.color.to_rgb(), f64::from((o.opacity.clamp(0.0, 1.0) * 100.0).round()), "opacity"));
     }
     let (name, indicates, color, percent) = if channel.as_str() == Some("quickMask") {
         let o = app.session.quick_mask_options;

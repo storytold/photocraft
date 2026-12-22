@@ -8,6 +8,8 @@
 
 use crate::PhotocraftApp;
 use crate::state::Tool;
+use photocraft_doc::{ColorMode, DocId, LayerId, SampleType};
+use photocraft_engine::channel_cmds::ChannelTarget;
 
 pub const MESSAGE: &str = "Could not use the move tool because the layer is locked.";
 /// The alert of a move refused only because a layer linked to the selection is locked (#18139), in our own words.
@@ -17,12 +19,47 @@ pub const GROUP_MESSAGE: &str = "Could not use the move tool because the group c
 /// The alert of an arrow-key nudge refused because the layer is locked (#18130), in our own words.
 pub const NUDGE_MESSAGE: &str = "Could not nudge the layer because it is locked.";
 
+/// The exact single Background a Move drag can offer to convert.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BackgroundTarget {
+    document: DocId,
+    layer: LayerId,
+    revision: u64,
+}
+
+pub(crate) fn background_target(app: &PhotocraftApp) -> Option<BackgroundTarget> {
+    let state = app.session.active()?;
+    let layer = state.active_layer?;
+    let doc = &state.doc;
+    (doc.layers.len() == 1
+        && doc.is_background(layer)
+        && doc.mode == ColorMode::Rgb
+        && matches!(doc.depth, SampleType::U8 | SampleType::F32)
+        && doc.selection.is_none()
+        && doc.quick_mask.is_none()
+        && state.channel_view.target == ChannelTarget::Composite)
+        .then_some(BackgroundTarget { document: doc.id, layer, revision: state.revision })
+}
+
 /// The selected pixels can't float: only a fresh cut can be refused, so a floating piece is never
 /// locked. The selection family's ⌘-drag of pixels asks this.
 pub fn pixels_locked(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     photocraft_engine::float_cmds::floating(st).is_none()
         && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| photocraft_engine::float_cmds::locked_for_float(&st.doc, l))
+}
+
+/// In Indexed Color, Bitmap (#19857) and Multichannel (#25413) documents the Move tool moves the Background, unsnapped,
+/// as the reference application does; RGB, CMYK, Grayscale, Lab and Duotone keep refusing it. The engine's commit
+/// allows the same move.
+pub(crate) fn background_moves_freely(st: &photocraft_engine::DocState, id: LayerId) -> bool {
+    photocraft_engine::layer_multi_cmds::background_moves(st, id)
+}
+
+/// The layer can't move: its own lock or one around it, except a Background that [`background_moves_freely`].
+fn locked_in_place(st: &photocraft_engine::DocState, id: LayerId) -> bool {
+    let locks = photocraft_engine::layer_multi_cmds::move_locks(&st.doc, id);
+    locks.all || locks.position && !background_moves_freely(st, id)
 }
 
 /// The Move tool's drag would cut the selected pixels of a layer whose locks refuse it, Lock image pixels included
@@ -49,10 +86,7 @@ fn layers_locked(app: &PhotocraftApp) -> bool {
 /// A layer the move takes is locked in place itself or through its groups.
 fn targets_locked(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
-    photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers()).iter().any(|id| {
-        let locks = photocraft_engine::layer_multi_cmds::move_locks(&st.doc, *id);
-        locks.position || locks.all
-    })
+    photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers()).iter().any(|id| locked_in_place(st, *id))
 }
 
 /// A group the move takes holds a layer with Lock position or Lock all (#18138). Artboards are not counted. Only the
@@ -70,10 +104,7 @@ fn group_child_locked(app: &PhotocraftApp) -> bool {
 /// locked in place itself, so the alert says [`GROUP_MESSAGE`]. The arrow-key nudge asks this before it moves.
 pub fn refused_for_group_child(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
-    let own_locked = st.selected_layers().iter().any(|id| {
-        let locks = photocraft_engine::layer_multi_cmds::move_locks(&st.doc, *id);
-        locks.position || locks.all
-    });
+    let own_locked = st.selected_layers().iter().any(|id| locked_in_place(st, *id));
     !own_locked && !targets_locked(app) && group_child_locked(app)
 }
 
@@ -83,8 +114,7 @@ pub fn refused_for_group_child(app: &PhotocraftApp) -> bool {
 pub fn nudge_locked(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     let [id] = st.selected_layers() else { return false };
-    let locks = photocraft_engine::layer_multi_cmds::move_locks(&st.doc, *id);
-    st.doc.selection.is_none() && (locks.position || locks.all)
+    st.doc.selection.is_none() && locked_in_place(st, *id)
 }
 
 /// Opens [`NUDGE_MESSAGE`] as an alert; a press while it is open adds no second one (`alerts::show`).
@@ -138,10 +168,7 @@ fn linked_layers_locked(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     let selected = st.selected_layers();
     // Every selected layer counts, also one the move leaves to its selected group.
-    let own_locked = selected.iter().any(|id| {
-        let locks = photocraft_engine::layer_multi_cmds::move_locks(&st.doc, *id);
-        locks.position || locks.all
-    });
+    let own_locked = selected.iter().any(|id| locked_in_place(st, *id));
     let pixels_refused = (st.doc.selection.is_some() && pixels_locked(app)) || pixel_drag_locked(app);
     let targets = photocraft_engine::layer_multi_cmds::move_targets(&st.doc, selected);
     let mut linked = targets.into_iter().filter(|id| !selected.contains(id));
@@ -176,6 +203,9 @@ mod move_lock_test_util;
 mod move_locked_nudge_alert_tests;
 
 #[cfg(test)]
+#[path = "move_background_convert_dialog_tests.rs"]
+mod move_background_convert_dialog_tests;
+#[cfg(test)]
 #[path = "move_lock_linked_text_tests.rs"]
 mod move_lock_linked_text_tests;
 
@@ -186,3 +216,11 @@ mod move_lock_group_child_tests;
 #[cfg(test)]
 #[path = "move_lock_pixels_selection_tests.rs"]
 mod move_lock_pixels_selection_tests;
+
+#[cfg(test)]
+#[path = "move_indexed_background_tests.rs"]
+mod move_indexed_background_tests;
+
+#[cfg(test)]
+#[path = "move_multichannel_background_tests.rs"]
+mod move_multichannel_background_tests;

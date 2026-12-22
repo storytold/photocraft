@@ -1021,6 +1021,57 @@ fn a_surface_bounds_tile_count_is_counted_not_walked() {
 }
 
 #[test]
+fn shifted_from_follows_moves_until_a_write() {
+    // A Move drag shows the layer moved from where the drag started, a new offset every frame
+    // (#22295): each frame names the drag start's pixels and its offset from them, so a cache
+    // built from one frame knows the next holds the same pixels, moved. A scratch read failure
+    // elsewhere in the process during a shift would (rightly) drop the record.
+    let _serial = crate::spill::tests::READ_FAILURES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.fill_rect(Rect::new(10, 20, 300, 140), &[0.2, 0.4, 0.6, 1.0]);
+    let start = s.generation();
+    assert_eq!(s.shifted_from(), (start, 0, 0), "not moved");
+    let a = s.shifted(7, -3, Surface::content_bounds);
+    let b = s.shifted(12, 5, Surface::content_bounds);
+    let (ga, ax, ay) = a.shifted_from();
+    let (gb, bx, by) = b.shifted_from();
+    assert_eq!((ga, gb), (start, start), "both frames come from the drag start");
+    assert_eq!((bx - ax, by - ay), (5, 8), "frame b is frame a moved by the difference");
+    // Moving a moved copy (by whole tiles, too) still names the first pixels.
+    let c = a.shifted(TILE_SIZE, 0, Surface::content_bounds).shifted(-1, 2, |_| Rect::new(-1000, -1000, 1000, 1000));
+    let (gc, cx, cy) = c.shifted_from();
+    assert_eq!(gc, start);
+    assert_eq!(c.read_region(Rect::new(0, 0, 600, 300)), s.read_region(Rect::new(-cx, -cy, 600 - cx, 300 - cy)), "the offset is the move");
+    // A clone holds the same pixels; a write makes them its own.
+    let mut d = b.clone();
+    assert_eq!(d.shifted_from(), b.shifted_from());
+    d.write_pixel(50, 50, &[1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(d.shifted_from(), (d.generation(), 0, 0), "written since the move");
+    assert_ne!(d.shifted_from().0, start);
+    assert_eq!(b.shifted_from().0, start, "the original keeps its record");
+    // `translated` may crop to its `content`: it claims nothing.
+    let cropped = s.translated(3, 3, Rect::new(10, 20, 40, 40));
+    assert_eq!(cropped.shifted_from(), (cropped.generation(), 0, 0));
+}
+
+#[test]
+fn a_shift_that_clips_at_the_coordinate_range_claims_no_move() {
+    // A pixel at the end of the coordinate range moved past it is clipped away; moving the copy
+    // back does not bring it back, so the result is not the original pixels moved.
+    let _serial = crate::spill::tests::READ_FAILURES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.write_pixel(i32::MAX - 1, 0, &[1.0, 0.0, 0.0, 1.0]);
+    let start = s.generation();
+    let out = s.shifted(1, 0, Surface::content_bounds);
+    let back = out.shifted(-1, 0, Surface::content_bounds);
+    assert_ne!(back.shifted_from().0, start, "clipped pixels are not the original moved");
+    assert_eq!(out.shifted_from(), (out.generation(), 0, 0));
+    // In range, the same surface keeps its record.
+    let near = s.shifted(-1, 0, Surface::content_bounds);
+    assert_eq!(near.shifted_from(), (start, -1, 0));
+}
+
+#[test]
 fn translated_stores_no_tiles_of_only_the_default_pixel() {
     let only_default = |t: &Surface| {
         let dp = t.default_pixel();
@@ -1031,9 +1082,9 @@ fn translated_stores_no_tiles_of_only_the_default_pixel() {
     for fmt in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F, PixelFormat::GRAY8] {
         for default in [0.0, 0.25] {
             let mut s = Surface::with_default(fmt, &vec![default; fmt.channels()]);
-            s.fill_rect(Rect::new(0, 0, 300, 300), &vec![1.0; fmt.channels()]);
-            s.fill_rect(Rect::new(2000, 1000, 2300, 1300), &vec![0.5; fmt.channels()]);
-            let all = Rect::new(-600, -600, 3000, 2000);
+            s.fill_rect(Rect::new(0, 0, 200, 200), &vec![1.0; fmt.channels()]);
+            s.fill_rect(Rect::new(600, 300, 800, 500), &vec![0.5; fmt.channels()]);
+            let all = Rect::new(-300, -300, 1050, 750);
             let mut t = s.clone();
             for (dx, dy) in [(100, 56), (-100, -56), (10, 7), (-3, 40), (130, -90), (-137, 43)] {
                 let moved = t.translated(dx, dy, t.content_bounds());
@@ -1546,8 +1597,107 @@ fn generations_follow_mutations_and_remain_shared_by_unmodified_clones() {
     assert_ne!(original.read_region(region), old_copy.read_region(region));
 }
 
+/// A surface of distinct tiles over 3×2 tiles (with one tile shared at two coordinates, as
+/// copy-on-write leaves them) and a non-zero default pixel.
+fn region_convert_source(fmt: PixelFormat) -> Surface {
+    let n = fmt.channels();
+    let default: Vec<f32> = (0..n).map(|k| 0.2 + 0.1 * k as f32).collect();
+    let mut s = Surface::with_default(fmt, &default);
+    let r = Rect::new(0, 0, 3 * TILE_SIZE, 2 * TILE_SIZE - 40);
+    let mut data = Vec::with_capacity(r.width() as usize * r.height() as usize * n);
+    for y in r.y0..r.y1 {
+        for x in r.x0..r.x1 {
+            for k in 0..n {
+                data.push(((x * 7 + y * 13 + k as i32 * 29) % 251) as f32 / 250.0);
+            }
+        }
+    }
+    s.write_region(r, &data);
+    if let Some(t) = s.tile(TileCoord::new(0, 0)).cloned() {
+        s.put_tiles([(TileCoord::new(2, 1), t)]);
+    }
+    s
+}
+
+/// #11594: `convert_region` reads exactly as `convert` inside its rect (bit for bit), for every
+/// depth pair and across colour models, at tile seams, on and past the surface's edge, and for an
+/// empty rect; it converts only the tiles the rect touches; `convert_region_into` extends it.
+#[test]
+fn convert_region_matches_a_full_conversion_inside_the_region() {
+    let models = [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Cmyk, ColorMode::Lab];
+    let ts = TILE_SIZE;
+    let rects = [
+        Rect::new(10, 10, 40, 30),                                     // inside one tile
+        Rect::new(ts - 5, ts - 5, ts + 5, ts + 5),                     // four tiles around a seam
+        Rect::new(-20, -20, 15, 15),                                   // over the top-left edge
+        Rect::new(3 * ts - 10, 2 * ts - 60, 3 * ts + 30, 2 * ts + 30), // past the bottom-right
+        Rect::new(-500, -500, -400, -400),                             // wholly outside
+        Rect::new(2 * ts + 3, ts + 3, 2 * ts + 9, ts + 9),             // the shared tile
+        Rect::EMPTY,
+    ];
+    for from_mode in models {
+        for to_mode in models {
+            for from_s in SampleType::ALL {
+                for to_s in SampleType::ALL {
+                    let from = PixelFormat::new(from_mode, from_s, true);
+                    let to = PixelFormat::new(to_mode, to_s, to_mode != ColorMode::Lab);
+                    let src = region_convert_source(from);
+                    let full = src.convert(to);
+                    for r in rects {
+                        let part = src.convert_region(to, r);
+                        assert_eq!(part.format(), to);
+                        assert!(part.tile_count() as u64 <= r.tile_count(), "{from:?}->{to:?} {r:?}: converted tiles outside the rect");
+                        let (a, b) = (part.read_region(r), full.read_region(r));
+                        let diff = a.iter().zip(&b).position(|(x, y)| x.to_bits() != y.to_bits());
+                        assert!(diff.is_none(), "{from:?}->{to:?} {r:?}: first difference at {diff:?}");
+                        // Outside the rect it reads as the converted default pixel.
+                        assert_eq!(part.default_pixel(), full.default_pixel());
+                    }
+                    // Grown rect by rect, as a live stroke does, it ends up as the full conversion.
+                    let mut grown = src.convert_region(to, rects[0]);
+                    for r in &rects[1..] {
+                        src.convert_region_into(&mut grown, *r);
+                    }
+                    let all = Rect::new(-500, -500, 4 * ts, 3 * ts);
+                    src.convert_region_into(&mut grown, all);
+                    let (a, b) = (grown.read_region(all), full.read_region(all));
+                    assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()), "{from:?}->{to:?}: grown");
+                }
+            }
+        }
+    }
+}
+
+/// A region conversion to the same format shares the source's tiles instead of copying them.
+#[test]
+fn convert_region_to_the_same_format_shares_tiles() {
+    let src = region_convert_source(PixelFormat::RGBA8);
+    let part = src.convert_region(PixelFormat::RGBA8, Rect::new(10, 10, 20, 20));
+    assert_eq!(part.tile_count(), 1);
+    let (a, b) = (part.tile(TileCoord::new(0, 0)).unwrap(), src.tile(TileCoord::new(0, 0)).unwrap());
+    assert!(Arc::ptr_eq(a, b));
+}
+
+/// Extending a region conversion with new tiles gives it a new generation; covering nothing new
+/// keeps the old one.
+#[test]
+fn convert_region_into_advances_the_generation_only_when_it_adds_tiles() {
+    for to in [PixelFormat::RGBA8, PixelFormat::new(ColorMode::Grayscale, SampleType::U16, true)] {
+        let src = region_convert_source(PixelFormat::RGBA8);
+        let mut part = src.convert_region(to, Rect::new(10, 10, 20, 20));
+        let before = part.generation();
+        src.convert_region_into(&mut part, Rect::new(12, 12, 18, 18));
+        assert_eq!(part.generation(), before, "{to:?}: nothing new");
+        src.convert_region_into(&mut part, Rect::new(TILE_SIZE + 1, 1, TILE_SIZE + 5, 5));
+        assert_ne!(part.generation(), before, "{to:?}: new tile");
+    }
+}
+
 #[test]
 fn a_fresh_solid_selection_proof_survives_clone_and_invalidates_on_mutation() {
+    // The proof reads as None while any tile in the process is unreadable, so this must not run
+    // alongside the spill tests that fail a tile on purpose (#24481).
+    let _serial = crate::spill::tests::READ_FAILURES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let r = Rect::new(-8, 3, 300, 280);
     let mut surface = Surface::new(PixelFormat::GRAY8);
     surface.fill_rect(r, &[1.0]);
@@ -1575,4 +1725,77 @@ fn a_solid_selection_proof_is_not_inferred_for_other_surfaces() {
     let mut surface = Surface::new(PixelFormat::GRAY8);
     surface.fill_rect(Rect::EMPTY, &[1.0]);
     assert_eq!(surface.known_solid_selection(), None);
+}
+
+/// `write_regions_par` writes many disjoint regions exactly as `write_region` one after another
+/// would, at every depth: regions sharing a tile, straddling tile edges and on negative
+/// coordinates, onto shared (copy-on-write) and missing tiles. A copy taken before stays as it
+/// was, and a region whose data doesn't fit its rectangle is skipped (#2619).
+#[test]
+fn write_regions_par_matches_sequential_writes() {
+    let rects = [
+        Rect::new(0, 0, 64, 64),
+        Rect::new(64, 0, 128, 64),
+        Rect::new(192, 192, 320, 256),
+        Rect::new(-70, -3, -1, 60),
+        Rect::new(250, 300, 260, 600),
+        Rect::EMPTY,
+    ];
+    for mode in [ColorMode::Grayscale, ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab] {
+        for sample in SampleType::ALL {
+            for alpha in [false, true] {
+                let fmt = PixelFormat::new(mode, sample, alpha);
+                let n = fmt.channels();
+                let mut base = Surface::with_default(fmt, &vec![0.25; n]);
+                base.fill_rect(Rect::new(-10, -10, 300, 300), &vec![0.5; n]);
+                let data: Vec<Vec<f32>> = rects
+                    .iter()
+                    .enumerate()
+                    .map(|(k, r)| (0..r.width() as usize * r.height() as usize * n).map(|i| ((i * 7 + k * 13) % 101) as f32 / 100.0).collect())
+                    .collect();
+                let snapshot = base.clone();
+                let snapshot_bytes = snapshot.to_interleaved(Rect::new(-80, -10, 330, 610));
+                let mut expected = base.clone();
+                for (r, d) in rects.iter().zip(&data) {
+                    if !r.is_empty() {
+                        expected.write_region(*r, d);
+                    }
+                }
+                let mut regions: Vec<(Rect, &[f32])> = rects.iter().zip(&data).map(|(r, d)| (*r, &d[..])).collect();
+                // Too short for its rectangle: left out, not a panic.
+                regions.push((Rect::new(400, 400, 410, 410), &data[0][..3]));
+                let mut actual = base;
+                actual.write_regions_par(&regions);
+                assert_eq!(actual, expected, "{fmt:?}");
+                assert_eq!(snapshot.to_interleaved(Rect::new(-80, -10, 330, 610)), snapshot_bytes, "COW snapshot changed, {fmt:?}");
+                // Again, onto tiles the surface now owns alone.
+                actual.write_regions_par(&regions);
+                assert_eq!(actual, expected, "{fmt:?}");
+            }
+        }
+    }
+}
+
+/// The shared zeros an unreadable tile reads as cover a whole tile in every pixel format, so
+/// reading one never has to allocate.
+#[test]
+fn the_shared_placeholder_covers_a_tile_of_every_format() {
+    let modes = [
+        ColorMode::Bitmap,
+        ColorMode::Grayscale,
+        ColorMode::Indexed,
+        ColorMode::Rgb,
+        ColorMode::Cmyk,
+        ColorMode::Lab,
+        ColorMode::Multichannel,
+        ColorMode::Duotone,
+    ];
+    for mode in modes {
+        for sample in SampleType::ALL {
+            for alpha in [false, true] {
+                let tile_bytes = (TILE_SIZE as usize).pow(2) * PixelFormat { mode, sample, alpha }.bytes_per_pixel();
+                assert!(tile_bytes <= MAX_TILE_BYTES, "{mode:?} {sample:?} alpha {alpha}");
+            }
+        }
+    }
 }

@@ -22,6 +22,7 @@ fn quad_array(q: [Point; 4]) -> [[f64; 2]; 4] {
 /// The camelCase name the record gives a mode.
 fn mode_name(mode: TransformMode) -> &'static str {
     match mode {
+        TransformMode::Scale => "scale",
         TransformMode::Rotate => "rotate",
         TransformMode::Skew => "skew",
         TransformMode::Distort => "distort",
@@ -45,6 +46,9 @@ pub struct SessionWarp {
     /// had on leaving: a smart object's stored warp, edited over its unwarped source (not the render's bounds),
     /// or a warp from a smart object's [`Placed`] box, made in document space.
     pub stored: bool,
+    /// The box the warp was entered from, when it had been changed: Properties keeps showing its bounds in Warp
+    /// mode (#17888), where a [`stored`](Self::stored) warp's session has put its own frame in the box's place.
+    pub entered_from: Option<[Point; 4]>,
 }
 
 impl SessionWarp {
@@ -54,7 +58,7 @@ impl SessionWarp {
         let points = source.points.iter().map(|p| Point::new(p[0], p[1])).collect();
         let bounds = Rect::new(warp.bounds[0], warp.bounds[1], warp.bounds[2], warp.bounds[3]);
         let mesh = WarpMesh::new(source.us, source.vs, points).unwrap_or_else(|| WarpMesh::identity(bounds, 1, 1));
-        Self { warp, mesh, on_type, stored: false }
+        Self { warp, mesh, on_type, stored: false, entered_from: None }
     }
 }
 
@@ -62,6 +66,13 @@ impl SessionWarp {
     /// This warp over its own bounds ([`stored`](Self::stored)).
     pub fn stored(mut self) -> Self {
         self.stored = true;
+        self
+    }
+
+    /// This warp as entered from (or edited since it was entered from) the changed box `quad`
+    /// ([`entered_from`](Self::entered_from)).
+    pub fn entered_from(mut self, quad: Option<[Point; 4]>) -> Self {
+        self.entered_from = quad;
         self
     }
 }
@@ -130,8 +141,13 @@ impl DocMap {
 pub struct FreeTransform {
     /// The box, its mode, the Warp phase and the session's own undo steps.
     pub session: TransformSession<SessionWarp>,
+    /// Clean opening state for the first Warp phase, retained if the user leaves and re-enters.
+    /// Used only by the app's unsaved-change prompt; commit keeps the framework's semantics.
+    pub(crate) warp_opening: Option<WarpOpening>,
     /// The session's id (the canvas key of its preview document derives from it).
     pub id: u64,
+    /// A newly opened layer box can take the keyboard when its primary canvas has registered its stop.
+    pub(crate) canvas_focus_pending: bool,
     /// The active layer.
     pub layer: u64,
     /// Free Transform of several selected layers (#6501): every layer the box moves, in
@@ -163,13 +179,55 @@ pub struct FreeTransform {
     pub free_transform_warp: bool,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct WarpOpening {
+    pub warp: SessionWarp,
+    pub quad: [[f64; 2]; 4],
+    pub rect: [f64; 4],
+    pub interpolation: String,
+}
+
 impl FreeTransform {
+    pub(crate) fn capture_warp_opening(&mut self) {
+        if self.warp_opening.is_some() {
+            return;
+        }
+        let Some(warp) = self.session.warp().cloned() else { return };
+        self.warp_opening =
+            Some(WarpOpening { warp, quad: self.quad_array(), rect: self.rect_array(), interpolation: self.session.interpolation().id().to_owned() });
+    }
+
+    /// Whether the active Warp draft differs from the clean first Warp opening state.
+    pub(crate) fn warp_differs_from_opening(&self) -> bool {
+        let Some(opening) = &self.warp_opening else { return true };
+        self.session.warp().is_none_or(|warp| {
+            warp.warp != opening.warp.warp
+                || warp.mesh != opening.warp.mesh
+                || warp.on_type != opening.warp.on_type
+                || self.session.quad().map(|p| [p.x, p.y]) != opening.quad
+                || {
+                    let r = self.session.rect();
+                    [r.x0, r.y0, r.x1, r.y1] != opening.rect
+                }
+                || self.session.interpolation().id() != opening.interpolation
+        })
+    }
+
     /// The box has not been changed: closing it leaves the document as it was. A placed box starts
     /// away from its frame's corners, on the object, so it is compared with where it opened.
     pub fn untouched(&self) -> bool {
         match (&self.placed, self.session.warp()) {
             (Some(p), None) => self.session.quad() == p.quad,
             _ => self.session.is_untouched(),
+        }
+    }
+
+    /// The corners of a changed box, also through a running drag; in Warp mode those of the box it was entered
+    /// from. `None` while the box is as it opened.
+    pub fn changed_quad(&self) -> Option<[Point; 4]> {
+        match self.session.warp() {
+            Some(warp) => warp.entered_from,
+            None => (!self.untouched()).then(|| self.session.quad()),
         }
     }
 

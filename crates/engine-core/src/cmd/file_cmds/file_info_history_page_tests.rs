@@ -28,13 +28,18 @@ fn file_info_reads_and_preserves_photoshop_history_in_psd_tiff_and_jpeg() {
             let (bytes, _) = encode(&source.active().unwrap().doc, name, None).unwrap();
             let mut session = crate::session();
             open_bytes_as(&mut session, name, &bytes, None, None).unwrap();
-            let info = session.execute("file.fileInfo", json!({})).unwrap();
+            let mut info = session.execute("file.fileInfo", json!({})).unwrap();
             assert_eq!(info["history"], expected, "{name}");
             // The literal tag in the History CDATA must never be mistaken for the actual title.
             assert_eq!(info["title"], "Original", "{name}");
-            let edited = session.execute("file.fileInfo", json!({"title": "Revised"})).unwrap();
+            let camera = info["camera"].clone();
+            info["title"] = json!("Revised");
+            info["history"] = json!("Cannot replace stored history");
+            info["camera"] = json!({"make": "Cannot replace stored camera"});
+            let edited = session.execute("file.fileInfo", info).unwrap();
             assert_eq!(edited["title"], "Revised", "{name}");
             assert_eq!(edited["history"], expected, "{name}");
+            assert_eq!(edited["camera"], camera, "{name}");
             assert!(session.active().unwrap().doc.metadata.xmp.as_deref().unwrap().contains(property), "original property in {name}");
         }
     }

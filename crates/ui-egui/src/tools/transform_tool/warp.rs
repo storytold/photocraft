@@ -1,4 +1,5 @@
 use craft::behavior::EditEvents;
+use craft::behavior::kurbo::{Point, Vec2};
 use craft::draw::ui::transform::TransformEdit;
 use craft::imaging::ui::warp::{CylinderValues, WarpMesh};
 
@@ -43,12 +44,13 @@ impl GridSelection {
 }
 
 /// Gives the session `warp` as its new warp (one `TransformEdit::Warp`), keeping whether it is on
-/// a type layer. The one place the warp glue writes the session's warp.
+/// a type layer and the box it was entered from. The one place the warp glue writes the session's warp.
 pub(super) fn set_warp(app: &mut PhotocraftApp, warp: Warp) {
     let now = app.nudge_bundle.now;
     let on_type = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map_or_else(|| warps_type(app), |w| w.on_type);
     if let Some(t) = app.ui.transform.as_mut() {
-        t.session.apply(TransformEdit::Warp(SessionWarp::new(warp, on_type)), now);
+        let warp = SessionWarp::new(warp, on_type).entered_from(t.changed_quad());
+        t.session.apply(TransformEdit::Warp(warp), now);
         if let Some(pv) = app.transform_preview.as_mut() {
             pv.warp_grid.sync(t.session.warp());
         }
@@ -92,6 +94,28 @@ pub(crate) fn cylinder_edit(app: &mut PhotocraftApp, events: &EditEvents<Cylinde
         let Some(values) = event.landed() else { continue };
         if let Some(warp) = Warp::cylinder(&values.to_array(), b) {
             set_warp(app, warp);
+        }
+    }
+}
+
+/// Where a preset style's bend handle sits ([`Warp::bend_handle`]) and how far it moves for one unit of Bend there
+/// (from the bends either side), or `None` for a warp that is no preset (#22370).
+pub(crate) fn bend_handle(w: &Warp) -> Option<(Point, Vec2)> {
+    let at = |bend: f64| Warp { bend, ..w.clone() }.bend_handle().map(|[x, y]| Point::new(x, y));
+    let here = at(w.bend)?;
+    let (lo, hi) = ((w.bend - 1.0).max(-100.0), (w.bend + 1.0).min(100.0));
+    let per_unit = (at(hi)? - at(lo)?) / (hi - lo);
+    per_unit.is_finite().then_some((here, per_unit))
+}
+
+/// Applies the bend handle's edits of this pass: every bend it reports becomes the preset's Bend, the style and its
+/// other values kept, and a cancelled drag puts back the bend it began with. A pass with no events changes nothing.
+pub(crate) fn bend_edit(app: &mut PhotocraftApp, events: &EditEvents<f64>) {
+    for event in events.iter() {
+        let Some(&bend) = event.landed() else { continue };
+        let Some(w) = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| w.warp.clone()) else { return };
+        if w.style.is_preset() {
+            set_warp(app, Warp { bend, ..w });
         }
     }
 }
@@ -148,4 +172,20 @@ pub fn split(app: &mut PhotocraftApp, id: &str, at: Option<[f64; 2]>) -> Result<
         p["_pickedAnchor"] = json!(picked);
     }
     edit_session_warp(app, id, &p)
+}
+
+/// Whether `warp`, built over the box's frame `rect` and shown through the box at `quad`, is still the flat grid: its
+/// points are those of the flat grid of the same patches over the frame, carried through the box's map.
+pub(super) fn flat_in_box(warp: &Warp, rect: [f64; 4], quad: [[f64; 2]; 4]) -> bool {
+    let Some(h) = photocraft_algo::transform::Homography::rect_to_quad(rect, quad) else { return false };
+    let b = warp.bounds;
+    let mesh = warp.to_mesh(1, 1);
+    let over_rect = |s: f64, t: f64| [rect[0] + s * (rect[2] - rect[0]), rect[1] + t * (rect[3] - rect[1])];
+    let flat = BezierMesh::fit(&over_rect, mesh.us.clone(), mesh.vs.clone());
+    let tol = 1e-6 * ((b[2] - b[0]).abs() + (b[3] - b[1]).abs()).max(1.0);
+    mesh.points.len() == flat.points.len()
+        && mesh.points.iter().zip(&flat.points).all(|(p, q)| {
+            let (x, y) = h.apply(q[0], q[1]);
+            (p[0] - x).abs() <= tol && (p[1] - y).abs() <= tol
+        })
 }

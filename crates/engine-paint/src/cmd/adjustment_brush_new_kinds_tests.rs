@@ -88,7 +88,7 @@ fn a_color_vibrance_stroke_makes_a_new_vibrance_layer_at_plus_100() {
     assert_eq!(l.name, "Color and vibrance 1");
     assert_ne!(l.id, bg);
     let LayerContent::Adjustment(adj) = &l.content else { panic!("an adjustment layer, got {:?}", l.content) };
-    assert_eq!(*adj, Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0 });
+    assert_eq!(*adj, Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: false });
     assert_eq!(adj.label(), "Vibrance");
     // The previously active layer is untouched: the brush did not paint into it.
     let st = s.active().unwrap();
@@ -100,7 +100,10 @@ fn a_color_vibrance_stroke_makes_a_new_vibrance_layer_at_plus_100() {
 /// The same starting values come from `starting_adjustment`, which the layer is built from.
 #[test]
 fn starting_adjustment_of_color_vibrance_is_vibrance_plus_100() {
-    assert_eq!(starting_adjustment("colorVibrance", ColorMode::Rgb).unwrap(), Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0 });
+    assert_eq!(
+        starting_adjustment("colorVibrance", ColorMode::Rgb).unwrap(),
+        Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: false }
+    );
 }
 
 /// Greyed in 32 bit RGB: the dropdown and the command agree, and nothing changes.
@@ -114,7 +117,6 @@ fn color_vibrance_greys_in_32_bit_rgb() {
     let e = s.execute(CMD, dab("colorVibrance")).unwrap_err();
     assert!(e.to_string().contains(GREY_MSG), "{e}");
     assert_eq!((layer_count(&s), past(&s)), (n, p), "a refused stroke changes nothing");
-    // Light, Clarity and grain keep today's behaviour; Levels still works at 32 bit.
     assert!(s.execute(CMD, dab("levels")).is_ok(), "levels still works at 32 bit");
 }
 
@@ -159,10 +161,10 @@ fn color_vibrance_greys_in_lab() {
     assert_eq!((layer_count(&s), past(&s)), (n, p));
 }
 
-/// Done-when 3: the three kinds PhotoCraft does not have yet stay greyed in every mode, and the
+/// Done-when 3: the kinds the brush can't make yet stay greyed in every mode, and the
 /// command still refuses them as "not available yet" - including the modes that grey colorVibrance.
 #[test]
-fn the_three_kinds_that_do_not_exist_stay_greyed_and_refused() {
+fn the_kinds_the_brush_cannot_make_stay_greyed_and_refused() {
     let modes = [
         (ColorMode::Rgb, SampleType::U8),
         (ColorMode::Rgb, SampleType::U16),
@@ -171,13 +173,13 @@ fn the_three_kinds_that_do_not_exist_stay_greyed_and_refused() {
         (ColorMode::Cmyk, SampleType::U8),
         (ColorMode::Lab, SampleType::U8),
     ];
-    for kind in ["light", "clarityDehaze", "grain"] {
+    for kind in ["clarityDehaze", "grain"] {
         for (mode, depth) in modes {
             assert!(!enabled_in(kind, mode, depth), "{kind} greyed in {mode:?} {depth:?}");
         }
     }
-    // Light keeps today's behaviour: greyed everywhere, refused as not available, never as greyed.
-    for kind in ["light", "clarityDehaze", "grain"] {
+    // Refused as not available, never as greyed.
+    for kind in ["clarityDehaze", "grain"] {
         let mut s = doc();
         s.execute("image.mode.bits32", json!({})).unwrap();
         let (n, p) = (layer_count(&s), past(&s));
@@ -205,7 +207,7 @@ fn unmeasured_modes_grey_nothing_extra() {
         assert_eq!(r["created"], json!(true), "{want:?}: the layer is new");
         assert_eq!(layer_count(&s), n + 1, "{want:?}: one more layer");
         let LayerContent::Adjustment(adj) = &active(&s).content else { panic!("{want:?}: an adjustment layer") };
-        assert_eq!(*adj, Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0 }, "{want:?}");
+        assert_eq!(*adj, Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: false }, "{want:?}");
     }
 }
 
@@ -218,7 +220,7 @@ fn offered_kind_falls_back_when_color_vibrance_is_greyed() {
     for (mode, depth) in
         [(ColorMode::Rgb, SampleType::F32), (ColorMode::Grayscale, SampleType::U8), (ColorMode::Cmyk, SampleType::U8), (ColorMode::Lab, SampleType::U8)]
     {
-        assert_eq!(offered_kind("colorVibrance", mode, depth), "levels", "{mode:?} {depth:?}");
+        assert_eq!(offered_kind("colorVibrance", mode, depth), "light", "{mode:?} {depth:?}");
     }
     assert_eq!(entry_of("colorVibrance").map(|e| e.label), Some("Color and vibrance"));
 }
@@ -260,7 +262,11 @@ fn an_active_vibrance_layer_still_gets_a_new_layer_from_the_brush() {
     assert_eq!((layer_count(&s), past(&s)), (n, p + 1), "no new layer, one more state");
     assert_eq!(active(&s).id, id, "the same layer stays active");
     let LayerContent::Adjustment(adj) = &active(&s).content else { panic!("an adjustment layer") };
-    assert_eq!(*adj, Adjustment::Vibrance { vibrance: 20.0, saturation: 0.0 }, "the active layer keeps its own values");
+    assert_eq!(
+        *adj,
+        Adjustment::Vibrance { vibrance: 20.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: false },
+        "the active layer keeps its own values"
+    );
     assert_eq!(mask_at(&s, 600, 450), 0.0, "the dab painted the mask of the ACTIVE layer");
     assert_eq!(mask_at(&s, 900, 450), 255.0, "the rest of the mask stays");
 }
@@ -271,7 +277,7 @@ fn existing_entries_keep_their_starting_values() {
     let Adjustment::Levels { .. } = starting_adjustment("levels", ColorMode::Rgb).unwrap() else { panic!("levels") };
     let Adjustment::Exposure { exposure, offset, gamma } = starting_adjustment("exposure", ColorMode::Rgb).unwrap() else { panic!("exposure") };
     assert_eq!((exposure, offset, gamma), (1.0, 0.0, 1.0));
-    for kind in ["light", "clarityDehaze", "grain"] {
+    for kind in ["clarityDehaze", "grain"] {
         assert!(starting_adjustment(kind, ColorMode::Rgb).is_err(), "{kind} still has no starting values");
     }
 }
