@@ -411,9 +411,10 @@ fn contours(els: &[PathEl]) -> Vec<Vec<Knot>> {
     out
 }
 
-/// The type layer's glyph outlines, then its underlines and strikethroughs, as a document-space path. Within each glyph, contours wound
-/// like its largest contour combine and the others (counters such as the hole in "o") subtract,
-/// which reproduces the nonzero fill under Photoshop's per-subpath path operations.
+/// The type layer's glyph outlines, then its underlines and strikethroughs, as a document-space
+/// path. Within each glyph, contours wound like its largest contour combine and the others (counters
+/// such as the hole in "o") subtract, which reproduces the nonzero fill under per-subpath path
+/// operations.
 pub fn text_path(doc: &Document, t: &TextLayer) -> Path {
     let l = layout(doc, t);
     let warp = photocraft_text::render::layout_deform(&l, t);
