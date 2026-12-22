@@ -188,7 +188,7 @@ pub(crate) fn options(app: &PhotocraftApp, doc: Option<DocId>) -> SnapOptions {
     o
 }
 
-/// Whether the slices' edges are targets: View › Snap To › Slices while View › Show › Slices
+/// Whether the user slices' edges are targets: View › Snap To › Slices while View › Show › Slices
 /// is visible, for a Move-tool drag (#19609). Slices hidden, or another tool, keep today's behaviour.
 fn snaps_to_slices(app: &PhotocraftApp) -> bool {
     app.ui.view.snap_to_of(app.session.active().map(|st| st.doc.id)).slices && app.ui.view.shows(app.active_show().slices) && moves_as_move_tool(app)
@@ -561,9 +561,6 @@ mod snap_centre_line_tests;
 #[path = "snap_equal_spacing_snap_tests.rs"]
 mod snap_equal_spacing_snap_tests;
 #[cfg(test)]
-#[path = "snap_layer_slice_target_tests.rs"]
-mod snap_layer_slice_target_tests;
-#[cfg(test)]
 #[path = "snap_perspective_crop_artboard_tests.rs"]
 mod snap_perspective_crop_artboard_tests;
 #[cfg(test)]
@@ -572,6 +569,9 @@ mod snap_slices_target_tests;
 #[cfg(test)]
 #[path = "snap_start_position_tests.rs"]
 mod snap_start_position_tests;
+#[cfg(test)]
+#[path = "snap_layer_slice_target_tests.rs"]
+mod snap_layer_slice_target_tests;
 #[cfg(test)]
 mod tests;
 
