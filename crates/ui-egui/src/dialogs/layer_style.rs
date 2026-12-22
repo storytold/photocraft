@@ -608,13 +608,10 @@ fn blending_json(b: &Blending, layer: LayerId) -> Value {
 
 // ------------------------------------------------------------------ opening
 
-/// Why [`open`] opened nothing, for a caller that reports it: the live-shape question waits for its
-/// answer (#16902), else there is no active layer.
+/// Why [`open`] opened nothing, for a caller that reports it: a question waits for its answer, the
+/// live-shape one or one a transform box waits for (#16902), else there is no active layer.
 pub(crate) fn refusal(app: &PhotocraftApp) -> String {
-    match super::live_shape_prompt::open_question(app) {
-        Some(_) => tl!("Answer the open question first.").into(),
-        None => "no active layer".into(),
-    }
+    if super::alerts::prompt_open(app) { tl!("Answer the open question first.").into() } else { "no active layer".into() }
 }
 
 /// Opens the Layer Style dialog on the active layer; `select` is a `KINDS` key, `STYLES_PAGE` or

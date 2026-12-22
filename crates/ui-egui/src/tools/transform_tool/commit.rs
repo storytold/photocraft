@@ -23,12 +23,26 @@ fn unwarped_type(app: &PhotocraftApp, layer: u64) -> bool {
     app.session.active().and_then(|st| st.doc.layer(LayerId(layer))).is_some_and(|l| matches!(&l.content, LayerContent::Text(text) if text.warp.is_none()))
 }
 
+/// Whether the open box has to wait for the prompt that is open: Free Transform Points on a layer's path may have
+/// to ask the live-shape question, which can't open over another one (a file just opened may ask its own). Left by
+/// a switch, the box waits for that answer instead of being refused and dropped (#16902).
+fn waits_for_prompt(app: &PhotocraftApp) -> bool {
+    let path = app.ui.transform.as_ref().and_then(|t| t.path.as_ref());
+    path.is_some_and(|p| crate::vector_ui::free_transform_point_anchors(p).is_some() && layer_path_target(p).is_some())
+        && crate::dialogs::alerts::prompt_open(app)
+}
+
 pub fn commit(app: &mut PhotocraftApp) {
     if committing(app).is_some() {
         return;
     }
     let document = app.transform_preview.as_ref().map(|pv| pv.doc.id);
     if document.is_some_and(|id| app.session.active().is_none_or(|st| st.doc.id != id)) {
+        if waits_for_prompt(app) {
+            app.ui.status = tl!("Answer the open question first.").into();
+            app.ui.status_error = true;
+            return;
+        }
         cancel(app);
         return;
     }
@@ -517,11 +531,7 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
         return;
     }
     let Some(st) = app.session.active() else { return cancel(app) };
-    // Free Transform Points on a layer's path may have to ask the live-shape question, which can't open over
-    // another one (a file just opened may ask its own): the box waits for that answer instead of being refused
-    // and dropped (#16902).
-    let asks = t.path.as_ref().is_some_and(|p| crate::vector_ui::free_transform_point_anchors(p).is_some() && layer_path_target(p).is_some());
-    if asks && crate::dialogs::alerts::prompt_open(app) {
+    if waits_for_prompt(app) {
         return;
     }
 

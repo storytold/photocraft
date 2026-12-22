@@ -500,6 +500,9 @@ fn a_box_left_by_a_document_switch_waits_for_another_open_question() {
     let other = alerts::open_prompt(&mut app, craft::ui::dialog::StandardPrompt::custom("Another question?".to_owned())).expect("no question was open");
     crate::transform_tool::end_if_left(&mut app);
     assert!(app.ui.transform.is_some(), "the box waits");
+    assert!(crate::dialogs::layer_style::open(&mut app, None).is_none(), "Layer Style in the other document waits too");
+    assert_eq!(crate::dialogs::layer_style::refusal(&app), "Answer the open question first.");
+    assert!(app.ui.transform.is_some(), "and doesn't drop the box");
     let ctx = app.ctx().clone();
     app.framework.dialogs.cancel_by_id(&ctx, other);
     crate::transform_tool::end_if_left(&mut app);
