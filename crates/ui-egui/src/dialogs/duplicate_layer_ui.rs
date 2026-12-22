@@ -91,16 +91,17 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
         if let Some((copy, plain)) = &names {
             let chosen = fields.text("document").map(str::to_owned);
             let mut shown = shown_for.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut last = proposal.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // A name the user typed is theirs: keep it across destination changes (CodeRabbit on #16090). Seen in every
+            // pass, so a typed name that later reads like the proposal is no untouched one either (#27859).
+            if fields.text("name").is_some_and(|now| !now.is_empty() && now != *last) {
+                last.clear();
+            }
             if let Some(chosen) = chosen.filter(|chosen| *chosen != *shown) {
                 let proposed = if chosen == source.to_string() { copy } else { plain };
-                let mut last = proposal.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                // A name the user typed is theirs: keep it across destination changes (CodeRabbit on #16090).
                 if fields.text("name").is_none_or(|now| now.is_empty() || now == *last) {
                     fields.set("name", FieldValue::Text(proposed.clone()));
                     *last = proposed.clone();
-                } else {
-                    // The typed name replaced the proposal: typing the old proposal's text later is no untouched one.
-                    last.clear();
                 }
                 *shown = chosen;
             }

@@ -193,6 +193,25 @@ fn a_typed_name_that_reads_like_an_earlier_proposal_is_kept() {
     }
 }
 
+/// The same when the name is edited to another one and back to the proposal before any change of destination (#27859).
+#[test]
+fn a_name_edited_back_to_the_proposal_is_kept() {
+    for group in [false, true] {
+        let mut app = app();
+        if group {
+            app.run("layer.new.group", json!({"name": "Folder"})).unwrap();
+        }
+        let dialog = open(&mut app);
+        let opened_with = proposed(&app, dialog);
+        set(&mut app, dialog, "name", json!("Set")).unwrap();
+        crate::dialogs::testing::show(&mut app);
+        set(&mut app, dialog, "name", opened_with.clone()).unwrap();
+        crate::dialogs::testing::show(&mut app);
+        choose(&mut app, dialog, json!("new"));
+        assert_eq!(proposed(&app, dialog), opened_with, "group: {group}");
+    }
+}
+
 /// #27856: a group follows the same rule as a layer: its own name for another document and New, "<name> copy" for the
 /// source again.
 #[test]
