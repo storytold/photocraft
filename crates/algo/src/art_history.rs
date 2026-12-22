@@ -396,6 +396,7 @@ pub fn colour_sigma(size: f32) -> f32 {
 }
 
 /// Distance between the tip dabs along a generated stroke: further apart than a tip's spacing.
+/// It is that of the full tip, at least 1 px; a lighter press scales it with the pressure.
 fn dab_step(size: f32) -> f32 {
     (0.7 * size).max(1.0)
 }
@@ -486,7 +487,10 @@ impl<L: Fn(f32, f32) -> Option<f32>> Tracer<'_, L> {
         // more slowly than the tip.
         let full = stroke_length(self.size, self.style).ok_or(StampError::TooLarge)?;
         let len = full * scale * (1.0 + LENGTH_JITTER * signed01(self.seed, idx, 9));
-        let step = dab_step(tip);
+        // The full tip's distance (with its 1 px floor) scaled by the pressure, like the length:
+        // a floor on the pressed tip's own distance would space a light stroke's dabs further
+        // apart than its tip shrank, and break it up.
+        let step = dab_step(self.size) * scale;
         let first = self.out.dabs.len();
         let mut dir = level_dir(self.light, start[0], start[1], reach).map_or(fallback, |d| orient(d, heading));
         let mut angle = dir[1].atan2(dir[0]);
