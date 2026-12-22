@@ -125,7 +125,7 @@ fn stroke_rows(pressure: f32, style: Style) -> usize {
     let mut rows: Vec<usize> = (0..9u32)
         .map(|seed| {
             let dest = stamped(&tap([EDGE, 280.0], pressure, 21.0, 0.0, style, seed * 7919, SIZE_ONLY), W, H);
-            dest.chunks_exact(W * 3).filter(|row| row.iter().any(|&v| v > 0.0)).count()
+            dest.as_chunks::<{ W * 3 }>().0.iter().filter(|row| row.iter().any(|&v| v > 0.0)).count()
         })
         .collect();
     rows.sort_unstable();
