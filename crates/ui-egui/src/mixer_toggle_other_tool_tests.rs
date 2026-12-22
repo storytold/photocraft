@@ -60,6 +60,9 @@ fn a_key_flips_its_setting_only_while_the_mixer_brush_is_selected() {
         pick(&mut h, tool);
         let selected = brush(&h);
         for (id, _, key) in KEYS {
+            // So the reason read below is this key's, not the one before.
+            h.state_mut().ui.status.clear();
+            h.state_mut().ui.status_error = false;
             tap(&mut h, key);
             assert_eq!(brush(&h), selected, "{id} with {tool:?}: its brush stays");
             assert!(h.state().ui.status_error && h.state().ui.status.contains("Mixer Brush"), "{id} with {tool:?} says why: {}", h.state().ui.status);
