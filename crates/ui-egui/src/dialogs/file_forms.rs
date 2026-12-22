@@ -299,6 +299,18 @@ pub(crate) fn open_script_events(app: &mut PhotocraftApp) -> DialogId {
     open_form(app, SCRIPT_EVENTS, tl!("Script Events Manager"), rows)
 }
 
+/// Script Events Manager's OK (`command`) in the command's own shape (#26761): the Event, Script and Name rows become its
+/// `add` object, as the command documents it, and only with a script; an empty Script only sets Enabled.
+pub(crate) fn nest_script_event(command: &str, map: &mut serde_json::Map<String, Value>) {
+    if command != SCRIPT_EVENTS {
+        return;
+    }
+    let (event, script, name) = (map.remove("event"), map.remove("script"), map.remove("name"));
+    if script.as_ref().and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()) {
+        map.insert("add".into(), json!({"event": event, "script": script, "name": name}));
+    }
+}
+
 /// File › Package on the web build, which has no folder picker (the desktop asks with one, #14074).
 /// Desktop tests open it too, as a form of the same family as Create Droplet's.
 #[cfg(any(target_arch = "wasm32", test))]
