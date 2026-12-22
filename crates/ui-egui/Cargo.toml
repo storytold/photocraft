@@ -85,6 +85,7 @@ core-graphics = "=0.23.2"
 x11rb = { version = "=0.13.2", features = ["randr"] }
 
 [dev-dependencies]
+photocraft-raster = { workspace = true, features = ["testgen"] }
 photocraft-io = { workspace = true, features = ["testgen"] }
 # egui's own default fonts in tests, so contexts made with `Context::default()` (no
 # install_fonts) can lay out text.

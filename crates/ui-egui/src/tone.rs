@@ -1580,17 +1580,22 @@ mod tests {
         let id = s.active().unwrap().active_layer.unwrap();
         let mut app = PhotocraftApp::new(s, crate::Services::default());
         let doc = Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
+        let dir = tempfile::tempdir().unwrap();
+        spill::use_test_volume_space();
+        spill::configure_for_tests(dir.path(), 64 << 20).unwrap();
+        // Tiles spilled during session setup retain their original backing file. Create
+        // both inputs under this test's scratch directory before forcing them to disk.
+        let mut paint = photocraft_raster::Surface::new(photocraft_doc::PixelFormat::RGBA8);
+        paint.fill_rect(Rect::new(0, 0, TILE_SIZE, 64), &[0.0, 0.0, 0.0, 1.0]);
+        *doc.layer_mut(id).unwrap().surface_mut().unwrap() = paint;
         let bg = doc.layers[0].id;
         let mut mask = photocraft_doc::LayerMask::reveal_all();
         mask.surface.fill_rect(Rect::new(0, 0, 32, 64), &[0.0]);
         let background = doc.layer_mut(bg).unwrap();
         *background.surface_mut().unwrap() = photocraft_raster::Surface::with_default(photocraft_doc::PixelFormat::RGBA8, &[1.0; 4]);
         background.mask = Some(mask);
-        let dir = tempfile::tempdir().unwrap();
-        spill::use_test_volume_space();
-        spill::configure_for_tests(dir.path(), 1).unwrap();
-        spill::settle();
-        spill::set_budget(64 << 20);
+        spill::evict_all_for_tests();
+        assert_eq!(spill::stats().resident_bytes, 0);
         spill::scratch_handle_for_tests().unwrap().set_len(0).unwrap();
         // The selection stays resident in the healthy right tile.
         let mut selection = photocraft_raster::Surface::new(photocraft_doc::PixelFormat::GRAY8);
