@@ -776,7 +776,11 @@ impl PhotocraftApp {
         let policy = craft::dialogs::service::ExtensionPolicy {
             lowercase: self.session.prefs().file_handling.lowercase_extension,
             add_suggested: true,
-            picked_type: true,
+            // Windows' `IFileSaveDialog` updates the filename when the type changes and appends
+            // the default extension to bare names itself. Keeping `picked_type` off on Windows
+            // preserves an explicitly typed extension even when the chosen filter differs or
+            // Save Formats omits that extension (#26062).
+            picked_type: !cfg!(windows),
         };
         // PLAN: `Services::file_panels: Option<craft::dialogs::FilePanels>` is dialogs-w59's field.
         let Some(panels) = self.services.file_panels.as_mut() else { return };
@@ -1003,10 +1007,11 @@ fn resolve_save_as_chosen_format(path: &mut String, picked: &Picked, filters: &[
         path.push_str(&primary);
         return None;
     };
-    if filter.extensions.iter().any(|e| typed_ext.eq_ignore_ascii_case(e.trim_start_matches('.'))) {
+    let canonical = filters::save_type(&primary).unwrap_or(primary.as_str());
+    if filter.extensions.iter().any(|e| typed_ext.eq_ignore_ascii_case(e.trim_start_matches('.'))) || filters::save_type(typed_ext) == Some(canonical) {
         return None;
     }
-    Some(primary)
+    Some(canonical.to_owned())
 }
 
 #[cfg(test)]

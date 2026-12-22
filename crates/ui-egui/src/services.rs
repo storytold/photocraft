@@ -168,7 +168,7 @@ pub struct ExportSettings {
     /// Optional path whose extension selects the encoder format when it disagrees with the
     /// destination path passed to [`Services::save_file`] (#26062). `None` encodes by the
     /// destination path's extension.
-    pub format_path: Option<std::path::PathBuf>,
+    pub format_path: Option<String>,
     /// Native save cache owned by the open document; exports without one remain one-shot.
     pub pcraft_cache: Option<photocraft_io::PcraftExportCache>,
     /// Read and embed the files linked smart objects name ([`photocraft_io::ExportOptions::read_linked_files`]).

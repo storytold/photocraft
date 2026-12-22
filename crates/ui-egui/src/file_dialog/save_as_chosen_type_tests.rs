@@ -93,7 +93,7 @@ fn background_save_as_writes_chosen_layered_format_to_mismatched_filename() {
         save_file: Some(Arc::new(move |doc, path, settings, ctl| {
             called.store(true, std::sync::atomic::Ordering::SeqCst);
             let opts = settings.io_options();
-            let encode_path = settings.format_path.as_deref().and_then(|p| p.to_str()).unwrap_or(path);
+            let encode_path = settings.format_path.as_deref().unwrap_or(path);
             let exported = photocraft_io::export(doc, encode_path, &opts).map_err(|e| e.to_string())?;
             ctl.commit()?;
             photocraft_format::atomic_write(Path::new(path), &exported.bytes).map_err(|e| e.to_string())?;
@@ -347,4 +347,128 @@ fn plain_save_with_mismatched_chosen_format_records_file_save_and_replays_on_act
     written.borrow_mut().clear();
     assert!(app.replay_save("file.save", &json!({"format": "png"})).is_err());
     assert!(written.borrow().is_empty());
+}
+
+#[test]
+fn plain_save_with_maximize_compatibility_and_chosen_format_records_file_save_and_exports() {
+    let (mut app, files, _written) = layered_app("/pics/four.png");
+    let ctx = app.ctx().clone();
+
+    app.run("actions.record", json!({"name": "Save PSD Compat"})).unwrap();
+    menus::invoke(&mut app, &ctx, "file.save", json!({"maximizeCompatibility": false})).unwrap();
+    files.answer(Picked::Saved { path: PathBuf::from("/pics/four.png"), file_type: Some(0) }).unwrap();
+    app.poll_file_dialog();
+    app.run("actions.stop", json!({})).unwrap();
+
+    let (cmd, step) = app.session.journal.last().expect("save step recorded").clone();
+    assert_eq!(cmd, "file.save", "maximizeCompatibility must not prevent plain file.save recording");
+    assert_eq!(step.get("format").and_then(|v| v.as_str()), Some("psd"));
+    assert_eq!(step.get("maximizeCompatibility").and_then(|v| v.as_bool()), Some(false));
+
+    let saved = app.run("actions.save", json!({"action": "Save PSD Compat"})).unwrap();
+    assert_eq!(saved["skipped"], json!([]));
+    let loaded = app.run("actions.load", json!({"data": saved["data"], "set": "Reloaded", "replace": true})).unwrap();
+    assert_eq!(loaded["unsupported"], json!([]));
+    let reloaded_idx = loaded["indices"][0].as_u64().expect("reloaded action index");
+
+    let played = app.run("actions.play", json!({"action": reloaded_idx})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+}
+
+#[test]
+fn save_as_keeping_document_stem_with_chosen_format_replays_per_document_stem() {
+    let (mut app, files, written) = layered_app("/pics/one.psd");
+    let ctx = app.ctx().clone();
+
+    app.run("actions.record", json!({"name": "Save PSD Stem"})).unwrap();
+    menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
+    files.answer(Picked::Saved { path: PathBuf::from("/out/one.png"), file_type: Some(0) }).unwrap();
+    app.poll_file_dialog();
+    app.run("actions.stop", json!({})).unwrap();
+
+    let (cmd, step) = app.session.journal.last().expect("saveAs step recorded").clone();
+    assert_eq!(cmd, "file.saveAs");
+    assert_eq!(step.get("folder").and_then(|v| v.as_str()), Some("/out"));
+    assert_eq!(step.get("extension").and_then(|v| v.as_str()), Some("png"));
+    assert_eq!(step.get("format").and_then(|v| v.as_str()), Some("psd"));
+    assert!(step.get("path").is_none(), "keeping the document stem must not hardcode a literal path");
+
+    // Round-trip through ATN and replay on a second layered document: each document supplies its own stem.
+    let saved = app.run("actions.save", json!({"action": "Save PSD Stem"})).unwrap();
+    assert_eq!(saved["skipped"], json!([]));
+    let loaded = app.run("actions.load", json!({"data": saved["data"], "set": "Reloaded", "replace": true})).unwrap();
+    assert_eq!(loaded["unsupported"], json!([]));
+    let reloaded_idx = loaded["indices"][0].as_u64().expect("reloaded action index");
+
+    written.borrow_mut().clear();
+    app.run("file.new", json!({"width": 8, "height": 8, "name": "two.psd"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.session.active_mut().unwrap().path = Some("/pics/two.psd".into());
+    let played = app.run("actions.play", json!({"action": reloaded_idx})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+
+    let writes = written.borrow();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(std::path::Path::new(&writes[0].0), std::path::Path::new("/out/two.png"));
+    assert!(writes[0].1.starts_with(b"8BPS"), "replayed folder-form step writes layered PSD bytes");
+}
+
+#[test]
+fn alias_filter_reordering_uses_canonical_format_and_treats_codec_aliases_as_matching() {
+    let bmp_reordered = vec![craft::host::FileFilter::new("BMP", &["dib", "bmp"])];
+    let mut path = "/pics/four.png".to_string();
+    let picked = Picked::Saved { path: PathBuf::from(&path), file_type: Some(0) };
+    let chosen = super::resolve_save_as_chosen_format(&mut path, &picked, &bmp_reordered);
+    assert_eq!(path, "/pics/four.png");
+    assert_eq!(chosen.as_deref(), Some("bmp"), "reordered .dib filter must report canonical bmp for ATN export");
+
+    let fits = vec![craft::host::FileFilter::new("FITS", &["fits", "fit"])];
+    let mut alias_path = "/pics/sky.fts".to_string();
+    let alias_picked = Picked::Saved { path: PathBuf::from(&alias_path), file_type: Some(0) };
+    let chosen = super::resolve_save_as_chosen_format(&mut alias_path, &alias_picked, &fits);
+    assert_eq!(alias_path, "/pics/sky.fts");
+    assert_eq!(chosen, None, "codec alias .fts matches FITS without a redundant override");
+}
+
+#[test]
+fn lossy_png_save_cannot_clobber_layered_psd_stored_at_png_path() {
+    let (mut app, files, written) = layered_app("/pics/four.png");
+    let ctx = app.ctx().clone();
+
+    menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
+    let request = last_request(&files);
+    let png_idx = filter_index(&request, "png");
+    files.answer(Picked::Saved { path: PathBuf::from("/pics/four.png"), file_type: Some(png_idx) }).unwrap();
+    app.poll_file_dialog();
+
+    assert!(written.borrow().is_empty(), "lossy PNG copy must not clobber layered document at four.png");
+}
+
+#[test]
+fn lossy_options_format_on_own_psd_path_refuses_instead_of_silently_overwriting_as_psd() {
+    let (mut app, files, written) = layered_app("/pics/one.psd");
+    let ctx = app.ctx().clone();
+
+    menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
+    let request = last_request(&files);
+    let jpg_idx = filter_index(&request, "jpg");
+    files.answer(Picked::Saved { path: PathBuf::from("/pics/one.psd"), file_type: Some(jpg_idx) }).unwrap();
+    app.poll_file_dialog();
+
+    assert!(written.borrow().is_empty(), "selecting JPEG onto own one.psd must not silently overwrite one.psd as PSD");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn windows_document_extension_policy_preserves_typed_extension_with_custom_filters_and_mismatched_type() {
+    let policy = craft::dialogs::service::ExtensionPolicy { lowercase: true, add_suggested: true, picked_type: false };
+    let request = craft::host::PickRequest::save("document").file_name("one.psd").suggested_extension("psd").filter("PSD Document", &["psd", "psb"]);
+    // Customized Save Formats omitting PNG: typing four.png with PSD selected must stay four.png.
+    let settled = craft::dialogs::service::FilePanels::settled_save_path(policy, Path::new("/pics/four.png"), &request, Some(0));
+    assert_eq!(settled, PathBuf::from("/pics/four.png"));
+
+    // Typing one.psd with PNG selected must stay one.psd (so PhotoCraft's copy guard sees it).
+    let with_png = request.filter("PNG", &["png"]);
+    let settled = craft::dialogs::service::FilePanels::settled_save_path(policy, Path::new("/pics/one.psd"), &with_png, Some(1));
+    assert_eq!(settled, PathBuf::from("/pics/one.psd"));
 }

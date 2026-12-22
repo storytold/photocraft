@@ -373,10 +373,28 @@ impl PhotocraftApp {
             tiff_options_ui::park(self, path.clone(), copy, "file.saveAs")?;
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
-        let chosen_format = chosen_format.filter(|ext| {
-            let format_path = std::path::Path::new(&path).with_extension(ext).to_string_lossy().into_owned();
-            !self.wants_save_options_prompt(&format_path, choices)
-        });
+        let chosen_format = match chosen_format {
+            Some(ext) => {
+                let format_path = std::path::Path::new(&path).with_extension(ext).to_string_lossy().into_owned();
+                if self.wants_save_options_prompt(&format_path, choices) {
+                    // Never drop a lossy chosen format and silently overwrite the document's own
+                    // editable file in place.
+                    if self.saves_copy(&format_path, None).unwrap_or(false)
+                        && self
+                            .session
+                            .active()
+                            .and_then(|st| st.path.as_deref())
+                            .is_some_and(|source| source == path || photocraft_engine::file_cmds::same_destination(&path, source))
+                    {
+                        return Err(tl!("Save a copy in another format to a different file to preserve the editable original.").to_string());
+                    }
+                    None
+                } else {
+                    Some(ext)
+                }
+            }
+            None => None,
+        };
         let tiff_layers = choices.tiff.and_then(|t| t.layers);
         self.save_as_step_with_format(path, chosen_format, tiff_layers, choices)
     }
@@ -456,7 +474,7 @@ impl PhotocraftApp {
         tiff_layers: Option<bool>,
         choices: FormatChoices,
     ) -> Result<Value, String> {
-        let mut step = if chosen_format.is_some() { serde_json::json!({"path": &path}) } else { self.save_as_record(&path) };
+        let mut step = self.save_as_record(&path);
         let r = self.write_save_with_format(path, chosen_format, tiff_layers, choices)?;
         if let Some(format) = chosen_format {
             step["format"] = format.into();
@@ -559,6 +577,8 @@ impl PhotocraftApp {
                         | "tiffCompression"
                         | "tiffTransparency"
                         | "tiffPyramid"
+                        | "maximizeCompatibility"
+                        | "pdfSpotPlates"
                 )
             })
         {
@@ -746,7 +766,7 @@ impl PhotocraftApp {
         let copy = copy || mockup_export_loses_editability(&state.doc, format_target);
         self.check_mockup_export_as(&state.doc, format_target, &path, false)?;
         if copy
-            && format_path.is_some()
+            && (settings.tiff_layers || !matches!(photocraft_engine::file_cmds::extension(format_target).as_deref(), Some("tif" | "tiff")))
             && let Some(source) = state.path.as_deref()
             && (source == path || photocraft_engine::file_cmds::same_destination(&path, source))
         {
@@ -759,7 +779,7 @@ impl PhotocraftApp {
             && let Some(save) = self.services.save_file.clone()
         {
             let mut job_settings = settings.clone();
-            job_settings.format_path = format_path.map(std::path::PathBuf::from);
+            job_settings.format_path = format_path.map(str::to_owned);
             // `start_save` checks the memory itself: other callers reach it directly.
             return jobs_ui::start_save(self, path, job_settings, copy, save, false);
         }
@@ -768,7 +788,7 @@ impl PhotocraftApp {
             self.session.own_mask_overlay(index);
         }
         let st = self.session.active().ok_or("no document")?;
-        ensure_memory_to_save(&st.doc, format_target, settings)?;
+        ensure_memory_to_save_as(&st.doc, &path, format_target, settings)?;
         let (doc, written, previous) = (st.doc.id, st.revision, st.saved_revision);
         let export = self.services.export.as_ref().ok_or("no exporter configured")?;
         let (bytes, warnings) = export(&st.doc, format_target, settings)?;
@@ -1112,8 +1132,15 @@ fn mockup_export_loses_editability(doc: &photocraft_engine::doc::Document, path:
 /// stays open and unchanged, and the message says how to free memory. `settings` are the ones the
 /// save writes with: a TIFF saved without its layers is charged as the flat file it is (#17243).
 pub(crate) fn ensure_memory_to_save(doc: &photocraft_engine::doc::Document, path: &str, settings: &ExportSettings) -> Result<(), String> {
+    ensure_memory_to_save_as(doc, path, path, settings)
+}
+
+/// [`ensure_memory_to_save`] when the written format (`format_path`) disagrees with the
+/// destination filename (`path`): charges memory for `format_path` while naming `path` in any
+/// refusal message (#26062).
+pub(crate) fn ensure_memory_to_save_as(doc: &photocraft_engine::doc::Document, path: &str, format_path: &str, settings: &ExportSettings) -> Result<(), String> {
     let name = file_open::display_name(path);
-    let need = photocraft_io::estimate_export_bytes_with(doc, path, settings.tiff_layers);
+    let need = photocraft_io::estimate_export_bytes_with(doc, format_path, settings.tiff_layers);
     photocraft_engine::memory_gate::ensure_for_save(&format!("save \u{201c}{name}\u{201d}"), need).map_err(|e| e.to_string())
 }
 

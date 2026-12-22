@@ -4364,12 +4364,34 @@ fn saves_round_trip_through_photoshop_events() {
     assert!(export("Saves", &[&odd], &[], false).is_err());
     let odd_override = Action::new("C", vec![ActionStep::new("file.saveAs", json!({"path": "/out/four.png", "format": "xcf"}))]);
     assert!(export("Saves", &[&odd_override], &[], false).is_err());
-    let odd_folder = Action::new("D", vec![ActionStep::new("file.saveAs", json!({"folder": "/out", "extension": "png", "format": "psd"}))]);
-    assert!(export("Saves", &[&odd_folder], &[], false).is_err());
+    // Folder-form `file.saveAs` with a mismatched writable `format` and path-form `file.saveAs`
+    // with a PhotoCraft-only writable `format` (e.g. `.pcraft`) cannot be expressed in Photoshop's
+    // `save` descriptor, so they export as portable PhotoCraft library events when `skipUnsupported`
+    // is false and skip cleanly when true.
+    let portable_save_as = Action::new(
+        "D",
+        vec![
+            ActionStep::new("file.saveAs", json!({"folder": "/out", "extension": "png", "format": "psd"})),
+            ActionStep::new("file.saveAs", json!({"path": "/out/four.png", "format": "pcraft"})),
+        ],
+    );
+    let (bytes, skipped) = export("Saves", &[&portable_save_as], &[], false).unwrap();
+    assert!(skipped.is_empty());
+    let imp = import(&bytes).unwrap();
+    assert!(imp.unsupported.is_empty());
+    assert_eq!(imp.actions[0].steps, portable_save_as.steps);
+    let (_, skipped) = export("Saves", &[&portable_save_as], &[], true).unwrap();
+    assert_eq!(skipped.len(), 2);
+    assert!(skipped.iter().all(|s| s.id == "file.saveAs"));
 
-    // Plain `file.save` with a writable `format` override has no Photoshop `save` event, so it
-    // exports as a portable PhotoCraft library event and round-trips when `skipUnsupported` is false.
-    let fmt_steps = vec![ActionStep::new("file.save", json!({"format": "psd"})), ActionStep::new("file.save", json!({"format": "pcraft"}))];
+    // Plain `file.save` with a writable `format` override (including `maximizeCompatibility` and
+    // `pdfSpotPlates`) has no Photoshop `save` event, so it exports as a portable PhotoCraft
+    // library event and round-trips when `skipUnsupported` is false.
+    let fmt_steps = vec![
+        ActionStep::new("file.save", json!({"format": "psd", "maximizeCompatibility": true})),
+        ActionStep::new("file.save", json!({"format": "pdf", "pdfSpotPlates": false})),
+        ActionStep::new("file.save", json!({"format": "pcraft"})),
+    ];
     let fmt_action = Action::new("E", fmt_steps.clone());
     let (bytes, skipped) = export("Saves", &[&fmt_action], &[], false).unwrap();
     assert!(skipped.is_empty());
@@ -4378,12 +4400,17 @@ fn saves_round_trip_through_photoshop_events() {
     assert_eq!(imp.actions[0].steps, fmt_steps);
 
     let (_, skipped) = export("Saves", &[&fmt_action], &[], true).unwrap();
-    assert_eq!(skipped.len(), 2);
+    assert_eq!(skipped.len(), 3);
     assert!(skipped.iter().all(|s| s.id == "file.save"));
 
-    // Invalid plain `file.save` format overrides and disallowed keys remain rejected.
-    for bad in [json!({"format": "xcf"}), json!({"format": ""}), json!({"format": "psd", "path": "/out/a.png"})] {
-        let bad_action = Action::new("Bad", vec![ActionStep::new("file.save", bad)]);
+    // Invalid plain `file.save` / folder `file.saveAs` overrides and disallowed keys remain rejected.
+    for (cmd, bad) in [
+        ("file.save", json!({"format": "xcf"})),
+        ("file.save", json!({"format": ""})),
+        ("file.save", json!({"format": "psd", "path": "/out/a.png"})),
+        ("file.saveAs", json!({"folder": "/out", "extension": "png", "format": "xcf"})),
+    ] {
+        let bad_action = Action::new("Bad", vec![ActionStep::new(cmd, bad)]);
         assert!(export("Saves", &[&bad_action], &[], false).is_err());
     }
 }
