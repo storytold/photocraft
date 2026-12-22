@@ -1522,6 +1522,22 @@ mod tests {
         }
     }
 
+    /// Multiplying a whole homography by a number leaves the map as it was, so the placement too:
+    /// the skew small enough to ignore is not judged by the matrix's own size.
+    #[test]
+    fn a_homography_times_a_constant_places_the_same_box() {
+        let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+        let r = Rect::new(0, 0, 40, 40);
+        src.fill_rect(r, &[0.8, 0.6, 0.4, 1.0]);
+        let map = [0.5, 8e-10, 0.3, 0.0, 0.5, 0.3, 0.0, 0.0, 1.0];
+        for times in [1.0, 10.0, -10.0, 0.1] {
+            let h = crate::transform::Homography(map.map(|v| v * times));
+            let placed = crate::transform::warp_surface_in_canvas(&src, r, &h, Interp::Bilinear, r).unwrap();
+            assert_eq!(placed.covered_bounds(), Rect::new(0, 0, 20, 20), "times {times}");
+            assert!(placed.pixel(19, 19)[3] > 0.99, "times {times}: the edge is faded");
+        }
+    }
+
     /// A shrunk opaque source ends on the lines its corners span, turned or in perspective. The
     /// reduction before the warp rounds the source out to whole pixels, and measuring the outline
     /// from there drew a placement up to a pixel past its corners.

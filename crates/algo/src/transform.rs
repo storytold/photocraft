@@ -732,6 +732,8 @@ fn sample_crop_bilinear(plan: CropBilinearPlan, at: &impl Fn(i32, i32, usize) ->
 /// too thin to round to a pixel stays antialiased), not finite or past the `i32` range.
 fn snapped_box(canvas: Rect, h: &Homography) -> Option<Rect> {
     const SNAP: f64 = 1e-6;
+    // The same map at any overall scale of the matrix, so the tolerance is measured against one form.
+    let h = &normalized(h)?;
     let near_zero = |v: f64| v.abs() < 1e-9;
     if !(near_zero(h.0[1]) && near_zero(h.0[3]) && h.0[6] == 0.0 && h.0[7] == 0.0) {
         return None;
