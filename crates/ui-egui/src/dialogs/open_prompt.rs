@@ -452,7 +452,21 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     }
     app.sync_document_snap();
     app.sync_document_show();
-    let Held { mut doc, read_only, damage_pending: _, credentials_pending: _, name, path, warnings, bytes, slot, order, question, policy_applied, smart_object } = held;
+    let Held {
+        mut doc,
+        read_only,
+        damage_pending: _,
+        credentials_pending: _,
+        name,
+        path,
+        warnings,
+        bytes,
+        slot,
+        order,
+        question,
+        policy_applied,
+        smart_object,
+    } = held;
     let index = if question.is_some() || policy_applied {
         if let Some(action) = action
             && let Err(e) = app.session.color().resolve_open(&mut doc, action)

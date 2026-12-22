@@ -135,11 +135,13 @@ pub(super) fn revert(s: &mut Session) -> Result<Value> {
     let bytes = read_file(&path)?;
     let fresh = import_opened(s, &file_name(&path), &bytes)?;
     s.edit("Revert", |doc, active| {
-        let (id, name) = (doc.id, doc.name.clone());
+        let (id, name, credentials) = (doc.id, doc.name.clone(), doc.content_credentials);
         *doc = fresh;
-        // Keep the identity (colour state, views and caches are keyed by it) and the tab name.
+        // Keep the identity (colour state, views and caches are keyed by it), the tab name, and the Content
+        // Credentials the open set or the prompt answered (#16839).
         doc.id = id;
         doc.name = name;
+        doc.content_credentials = credentials;
         *active = doc.top_layer();
         Ok(())
     })?;

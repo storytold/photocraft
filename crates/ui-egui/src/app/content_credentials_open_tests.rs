@@ -466,3 +466,49 @@ fn a_background_open_that_asks_keeps_the_open_tabs_and_the_active_one() {
     assert_eq!(app.session.documents().len(), 3);
     assert!(flags(&app)[2], "the file opens with them on");
 }
+
+/// File › Revert reads the file again but keeps the Content Credentials flag the open set or the prompt answered, so
+/// Revert and Open of the same file end the same way.
+#[test]
+fn revert_keeps_the_content_credentials_the_open_set() {
+    let dir = std::env::temp_dir().join(format!("photocraft-cc-revert-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("with.psd").to_string_lossy().into_owned();
+    let bytes = with_credentials();
+    std::fs::write(&path, &bytes).unwrap();
+    let on = |s: &Session| s.active().unwrap().doc.content_credentials;
+    // Enable for saved documents: the open turns them on, and Revert keeps them on.
+    let mut s = Session::new();
+    s.execute("prefs.set", json!({"values": {"historyLog.contentCredentials.document": "saved"}})).unwrap();
+    photocraft_engine::file_cmds::open_bytes_as(&mut s, &path, &bytes, None, Some(path.clone())).unwrap();
+    assert!(on(&s), "opened on");
+    s.execute("file.revert", json!({})).unwrap();
+    assert!(on(&s), "Revert keeps them on");
+    // None, answered Enable at the prompt: Revert keeps the answer.
+    let mut s = Session::new();
+    photocraft_engine::file_cmds::open_bytes_as(&mut s, &path, &bytes, None, Some(path.clone())).unwrap();
+    assert!(!on(&s), "None opens them off");
+    s.edit("Enable Content Credentials", |doc, _| {
+        doc.content_credentials = true;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("file.revert", json!({})).unwrap();
+    assert!(on(&s), "Revert keeps the prompt's Enable");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `app.open` of a directory `.pcraft` follows the same rule as the other opens, without asking: under None a flag the
+/// file restored on opens off, and under Enable for saved a carrying file opens on.
+#[test]
+fn app_open_of_a_directory_pcraft_follows_the_open_rule() {
+    for (document, restored, expected) in [("none", true, false), ("saved", false, true)] {
+        let mut app = app(document, true);
+        let doc = carrying_document(restored);
+        app.services.automation_open_pcraft = Some(Box::new(move |_path: &str| Ok(Some(("dir.pcraft".to_string(), doc.clone())))));
+        let reply = call(&mut app, "app.open", json!({"path": "dir.pcraft"}));
+        assert!(reply.get("error").is_none(), "{document}: {reply}");
+        assert!(!asking(&app), "{document}: automation never asks");
+        assert_eq!(flags(&app), [expected], "{document}, restored {restored}");
+    }
+}

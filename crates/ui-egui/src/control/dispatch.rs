@@ -1958,7 +1958,9 @@ fn open_pcraft_directory(app: &mut PhotocraftApp, path: &str) -> Option<Reply> {
     }
     let open = app.services.automation_open_pcraft.as_mut()?;
     match open(path) {
-        Ok(Some((name, doc))) => {
+        Ok(Some((name, mut doc))) => {
+            // The open rule of the other paths (#16839); automation never asks, so under None they stay off.
+            let _ = photocraft_engine::file_cmds::content_credentials_on_open(&app.session, &mut doc);
             app.session.add_document(doc, None);
             // Recent files, but no save-back target: the capability writer
             // replaces files, never directories.

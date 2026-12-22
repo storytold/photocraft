@@ -522,8 +522,8 @@ pub struct ExportOptions {
     /// reads it). Off by default.
     pub pcraft_full_composite: bool,
     /// A document save (File › Save, Save As), not an export or Save a Copy: a document with Content Credentials on gets
-    /// [`CONTENT_CREDENTIALS_NOT_ATTACHED`] among the warnings (#16838), or [`CONTENT_CREDENTIALS_NOT_UPDATED`] when a PSD
-    /// or PSB keeps the manifest store the document was opened with (#16839). Off by default, so exports are
+    /// [`CONTENT_CREDENTIALS_NOT_ATTACHED`] among the warnings (#16838), or [`CONTENT_CREDENTIALS_NOT_UPDATED`] when a PSD,
+    /// PSB or layered TIFF keeps the manifest store the document was opened with (#16839). Off by default, so exports are
     /// unchanged.
     pub document_save: bool,
     /// A flat export of a single layer (Layer › Export As and Quick Export as PNG, #14816): keep
@@ -1469,8 +1469,8 @@ fn keeps_content_credentials(doc: &Document, ext: &str, opts: &ExportOptions) ->
 pub const CONTENT_CREDENTIALS_NOT_ATTACHED: &str =
     "Content Credentials could not be attached: PhotoCraft cannot write them yet, so the file was saved without them.";
 
-/// The warning of a PSD or PSB document save whose document has Content Credentials on and still holds the manifest
-/// store it was opened with (#16839): the file keeps that store, which PhotoCraft cannot update yet (#1050).
+/// The warning of a PSD, PSB or layered TIFF document save whose document has Content Credentials on and still holds
+/// the manifest store it was opened with (#16839): the file keeps that store, which PhotoCraft cannot update yet (#1050).
 pub const CONTENT_CREDENTIALS_NOT_UPDATED: &str = "Content Credentials could not be updated: PhotoCraft cannot write them yet, so the file keeps \
 the Content Credentials it was opened with, which don't record the changes made since.";
 
