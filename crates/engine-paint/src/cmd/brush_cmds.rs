@@ -196,6 +196,7 @@ pub fn merge_brush(base: &BrushSettings, patch: &Value, cmd: &str) -> Result<Bru
     if let Some(t) = tip {
         out.tip = t;
     }
+    out.drop_stale_tip_name(touches(&["tip"]) && !touches(&["tipName"]));
     if let Some(t) = dual_tip {
         out.dual_brush.tip = t;
     }
@@ -1665,6 +1666,8 @@ fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
         Some(patch) => merge_brush(&s.tools.brush, patch, cmd)?,
         None => (*s.tools.brush).clone(),
     };
+    // A preset is a brush that `tools.setBrush` will load later: refuse what it would refuse, before anything is stored.
+    validate_brush(&brush, cmd)?;
     // The New Brush Preset dialog's boxes; without them the preset captures what it always did.
     let captures = PresetCaptures { size: flag(p, "captureSize", true), tool_settings: flag(p, "toolSettings", true), color: flag(p, "color", false) };
     if captures.color {
@@ -1694,7 +1697,9 @@ fn presets_delete(s: &mut Session, p: &Value) -> Result<Value> {
 /// Overwrite an existing preset with the current brush (or the current brush plus a `brush`
 /// patch), in place: no new preset, the position, name and group stay. The preset defaults to the
 /// one the current brush was picked from. A built-in that is updated becomes the user's preset
-/// (built-ins regenerate with their factory settings).
+/// (built-ins regenerate with their factory settings). `toolSettings` sets whether picking the
+/// preset brings back its mode, opacity, flow and pressure buttons; without it the preset keeps
+/// its capture, which the result reports (#20093).
 fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "brush.presets.update";
     let explicit_name = p.get("name").filter(|v| !v.is_null()).is_some();
@@ -1705,10 +1710,16 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
         true => name_param(p, cmd)?,
         false => s.tools.current_preset.clone().ok_or_else(|| bad(cmd, "the current brush was not picked from a preset"))?,
     };
+    // Checked before the preset is touched, so a wrong type changes nothing.
+    let tool_settings = match p.get("toolSettings").filter(|v| !v.is_null()) {
+        None => None,
+        Some(v) => Some(v.as_bool().ok_or_else(|| bad(cmd, "`toolSettings` must be true or false"))?),
+    };
     let brush = match p.get("brush").filter(|v| v.is_object()) {
         Some(patch) => merge_brush(&s.tools.brush, patch, cmd)?,
         None => (*s.tools.brush).clone(),
     };
+    validate_brush(&brush, cmd)?;
     let occurrence = if explicit_name { 0 } else { s.tools.current_preset_occurrence };
     let previous_entry = s.tools.remembered_preset_entry();
     let pr = std::sync::Arc::make_mut(&mut *s.tools.presets)
@@ -1718,12 +1729,13 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
         .ok_or_else(|| bad(cmd, format!("no brush preset named `{name}`")))?;
     pr.brush = brush;
     pr.builtin = false;
-    let (name, group) = (pr.name.clone(), pr.group.clone());
+    pr.captures.tool_settings = tool_settings.unwrap_or(pr.captures.tool_settings);
+    let (name, group, tool_settings) = (pr.name.clone(), pr.group.clone(), pr.captures.tool_settings);
     s.brush_presets_changed();
     if s.tools.remembered_preset_entry() != previous_entry {
         s.tools.brush_changed();
     }
-    Ok(json!({ "name": name, "group": group }))
+    Ok(json!({ "name": name, "group": group, "toolSettings": tool_settings }))
 }
 
 /// Mark a preset as the one the current brush was picked from. The tip grids' click copies only
@@ -1898,7 +1910,8 @@ fn define_from_selection_with_renderer_budget(
     render: impl FnOnce(&Document, Rect, &mut dyn FnMut(Buffer) -> BrushBandResult) -> BrushRenderResult,
 ) -> Result<Value> {
     let name = name_param(p, "brush.defineFromSelection")?;
-    let (brush, tw, th) = sample_selection_brush_with_renderer(s, native_gray, preparation_bytes, render)?;
+    let (mut brush, tw, th) = sample_selection_brush_with_renderer(s, native_gray, preparation_bytes, render)?;
+    brush.tip_name = Some(name.clone());
     // Defining a tip adds a preset, even when its name already exists.
     s.tools.pending_preset_entry = None;
     s.tools.current_preset_occurrence = s.tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(&name)).count();
@@ -2311,8 +2324,20 @@ pub fn restored_settings(s: &Session, v: &Value) -> Option<BrushSettings> {
         return None;
     }
     let mut b = merge_brush(&BrushSettings::default(), v, "brush.restore").ok()?;
+    // A size or spacing (main or dual tip) remembered below its range reads back at its minimum; one above it, or not a number, does not read back.
+    if b.size < 1.0 {
+        b.size = 1.0;
+    }
+    if b.spacing < crate::brush_defs::MIN_SPACING {
+        b.spacing = crate::brush_defs::MIN_SPACING;
+    }
+    if b.dual_brush.spacing < crate::brush_defs::MIN_SPACING {
+        b.dual_brush.spacing = crate::brush_defs::MIN_SPACING;
+    }
+    if b.dual_brush.size <= 0.0 {
+        b.dual_brush.size = crate::brush_defs::MIN_BRUSH_SIZE;
+    }
     validate_brush(&b, "brush.restore").ok()?;
-    b.size = b.size.clamp(1.0, photocraft_paint::MAX_BRUSH_SIZE);
     for f in [&mut b.hardness, &mut b.opacity, &mut b.flow, &mut b.smoothing.amount] {
         *f = if f.is_nan() { 1.0 } else { f.clamp(0.0, 1.0) };
     }
@@ -2404,6 +2429,22 @@ pub fn brush_patch(old: &BrushSettings, new: &BrushSettings) -> Value {
     // one-axis delta would also overwrite the other axis through the legacy alias.
     if let Some(pose) = patch.get_mut("pose").and_then(Value::as_object_mut) {
         pose.remove("overrideTilt");
+    }
+    // Replacing the tip without naming `tipName` clears it in `merge_brush`, so keep an
+    // unchanged sampled tip name when switching between two tips that share one.
+    if !skip.0
+        && let Some(obj) = patch.as_object_mut()
+        && !obj.contains_key("tipName")
+        && let Some(name) = &new.tip_name
+    {
+        obj.insert("tipName".into(), json!(name));
+    }
+    // A brush without a tip name has no `tipName` key to diff, so name the clearing of one.
+    if old.tip_name.is_some()
+        && new.tip_name.is_none()
+        && let Some(obj) = patch.as_object_mut()
+    {
+        obj.insert("tipName".into(), Value::Null);
     }
     patch
 }
@@ -2523,7 +2564,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "brush.presets.update",
             "Update Brush Preset",
-            r##"{"name":string?=the preset the current brush was picked from,"brush":{…BrushSettings}?=current brush}"##,
+            r##"{"name":string?=the preset the current brush was picked from,"brush":{…BrushSettings}?=current brush,"toolSettings":bool?=the preset's own (true: picking it restores the mode, opacity, flow and pressure buttons; the result says which applies)}"##,
             always,
             presets_update,
             true
@@ -2545,6 +2586,9 @@ pub fn specs() -> Vec<CommandSpec> {
 
 /// Indexed Color and Bitmap paint with a 50 % opacity threshold: at or above, full paint with a hard
 /// tip (flow and softness ignored); below, nothing. Dissolve keeps scattering by opacity and hardness (#17602).
+/// A plain round tip is aliased, so its disc is as wide as its size wherever it lands, and coverage that pen
+/// pressure lowers is all or nothing too, so no pixel snaps to an in-between table colour (#19259). The other
+/// tips of [`paints_plain_discs`] were not measured and keep their coverage: a faint dab could lose every pixel.
 /// For the targets [`threshold_mode`] names; returns whether the threshold applies.
 fn threshold_indexed_bitmap(brush: &mut BrushSettings) -> bool {
     if brush.mode == photocraft_color::BlendMode::Dissolve || brush.erase {
@@ -2558,7 +2602,25 @@ fn threshold_indexed_bitmap(brush: &mut BrushSettings) -> bool {
         brush.flow = 1.0;
     }
     brush.hardness = 1.0;
+    if paints_plain_discs(brush) {
+        brush.aliased = true;
+        brush.threshold_opacity = true;
+        // The smallest size under pen pressure was measured for the Pencil only.
+        brush.pencil_pressure_floor_disabled = true;
+    }
     true
+}
+
+/// Whether every dab of `brush` is a plain round disc: a computed tip that no setting squashes, with no
+/// Dual Brush, Texture or Wet Edges to thin its coverage. A Minimum Roundness of 100 % holds the Roundness
+/// control and jitter at a full circle.
+fn paints_plain_discs(brush: &BrushSettings) -> bool {
+    use photocraft_paint::brush::Control;
+    let sd = &brush.shape_dynamics;
+    let squashed = sd.enabled
+        && ((sd.roundness.is_active() && sd.roundness.minimum < 1.0) || sd.brush_projection || (sd.size.control == Control::PenTilt && sd.tilt_scale > 0.0));
+    let thinned = brush.dual_brush.enabled || brush.texture.enabled || brush.wet_edges;
+    matches!(&*brush.tip, TipShape::Round) && brush.roundness >= 1.0 && !squashed && !thinned
 }
 
 /// Threshold an RGB brush colour to pure black or pure white for a Bitmap document (#17601):
@@ -2734,6 +2796,10 @@ mod brush_color_channel_tests;
 
 #[cfg(test)]
 mod define_brush_spacing_tests;
+
+#[cfg(test)]
+#[path = "brush_indexed_bitmap_width_tests.rs"]
+mod brush_indexed_bitmap_width_tests;
 
 #[cfg(test)]
 #[path = "../eraser_mask_gray_level_tests.rs"]
@@ -2934,6 +3000,34 @@ mod preset_tool_options_tests {
             (defined.mode, defined.opacity, defined.flow)
         );
         assert!(matches!(&*b.tip, photocraft_paint::TipShape::Sampled(_)), "the defined tip still applies");
+    }
+
+    #[test]
+    fn updating_a_built_in_with_tool_settings_brings_its_opacity_back_on_pick() {
+        let mut s = crate::session();
+        s.execute("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
+        s.execute("tools.setBrush", json!({"opacity": 0.5})).unwrap();
+        let r = s.execute("brush.presets.update", json!({})).unwrap();
+        assert_eq!(r["toolSettings"], false, "without the flag a built-in keeps not capturing tool options, and says so");
+        let r = s.execute("brush.presets.update", json!({"toolSettings": true})).unwrap();
+        assert_eq!(r["toolSettings"], true);
+        s.execute("tools.setBrush", json!({"preset": "Hard Round"})).unwrap();
+        s.execute("tools.setBrush", json!({"opacity": 0.9})).unwrap();
+        s.execute("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
+        assert_eq!(s.tools.brush.opacity, 0.5);
+    }
+
+    #[test]
+    fn update_rejects_a_non_boolean_tool_settings_and_leaves_the_preset_alone() {
+        let mut s = crate::session();
+        s.execute("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
+        let before = s.tools.presets.iter().find(|x| x.name == "Chalk").unwrap().brush.clone();
+        s.execute("tools.setBrush", json!({"opacity": 0.5})).unwrap();
+        let err = s.execute("brush.presets.update", json!({"toolSettings": "false"})).unwrap_err();
+        assert!(matches!(err, crate::EngineError::BadParams { .. }), "{err:?}");
+        let pr = s.tools.presets.iter().find(|x| x.name == "Chalk").unwrap();
+        assert_eq!(pr.brush, before, "a rejected update must not overwrite the preset's brush");
+        assert!(pr.builtin);
     }
 }
 

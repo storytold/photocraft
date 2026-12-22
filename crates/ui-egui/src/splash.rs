@@ -199,7 +199,7 @@ fn paint_backdrop_and_card(painter: &egui::Painter, tokens: &UiTokens, screen_re
     );
 
     let top_bar = Rect::from_min_size(card_rect.min, vec2(card_rect.width(), 2.5));
-    painter.rect_filled(top_bar, CornerRadius { nw: radius_window.nw, ne: radius_window.ne, sw: 0, se: 0 }, rgba_color(tokens.color.accent.solid));
+    painter.rect_filled(top_bar, CornerRadius { nw: radius_window.nw, ne: radius_window.ne, sw: 0, se: 0 }, rgba_color(tokens.color.accent.indicator));
 }
 
 /// Renders the brand mark, app title, version tagline, progress bar, status text, and skip hint.

@@ -1048,11 +1048,16 @@ fn shape_layer_row(command: &str) -> bool {
     )
 }
 
-/// Shape tools whose right-click opens [`SHAPE_MENU`]: the Line (#13249), the Rectangle (#13341),
-/// the Triangle (#13367), the Polygon (#13323) and the Star (#16874). The other shape tools join
-/// here once measured.
+/// Is the active document's active layer a pixel layer?
+fn active_is_pixel_layer(app: &PhotocraftApp) -> bool {
+    app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)))
+}
+
+/// Shape tools whose right-click opens [`SHAPE_MENU`]: the Line (#13249), the Ellipse (#13232),
+/// the Rectangle (#13341), the Triangle (#13367), the Polygon (#13323) and the Star (#16874). The
+/// other shape tools join here once measured.
 pub fn shape_tool_menu(tool: Tool) -> bool {
-    matches!(tool, Tool::Line | Tool::Rectangle | Tool::Triangle | Tool::Polygon | Tool::Star)
+    matches!(tool, Tool::Line | Tool::EllipseShape | Tool::Rectangle | Tool::Triangle | Tool::Polygon | Tool::Star)
 }
 
 /// Shape tools whose menu was measured in Path mode too, over a Work Path with a pixel layer
@@ -1072,14 +1077,16 @@ fn polygon_path_menu(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
 /// measured: in Shape mode over a pixel or shape layer, and for [`shape_menu_in_path_mode`]'s tools
 /// in Path mode over a pixel layer with the Work Path shown. Pixels mode, Path mode elsewhere and
 /// other layer kinds keep opening nothing; so does the Rectangle's right-click on a shape or on a
-/// corner radius widget, which #13341 left unmeasured.
+/// corner radius widget, which #13341 left unmeasured, and the Ellipse's on a pixel layer with a
+/// path active or being drawn, which #13232 left unmeasured.
 fn shape_menu_measured(app: &PhotocraftApp, tool: Tool, doc: [f64; 2]) -> bool {
     use craft::draw::ui::VectorMode;
     let Some(st) = app.session.active() else { return false };
     let Some(layer) = st.active_layer.and_then(|id| st.doc.layer(id)) else { return false };
     let pixel = matches!(layer.content, LayerContent::Raster(_));
+    let ellipse_path = tool == Tool::EllipseShape && (crate::vector_ui::active_path_name(app).is_some() || pen_pending(app));
     let opens = match app.ui.tool_options.shape_mode {
-        VectorMode::Shape => pixel || matches!(layer.content, LayerContent::Shape(_)),
+        VectorMode::Shape => (pixel && !ellipse_path) || matches!(layer.content, LayerContent::Shape(_)),
         VectorMode::Path => shape_menu_in_path_mode(tool) && pixel && crate::vector_ui::active_path_name(app).as_deref() == Some("work"),
         _ => false,
     };
@@ -1088,27 +1095,16 @@ fn shape_menu_measured(app: &PhotocraftApp, tool: Tool, doc: [f64; 2]) -> bool {
 
 /// Is document point `doc` on a shape (as Path Selection picks one) or on a corner radius widget?
 /// The Rectangle's right-click there wasn't measured (#13341), so it opens nothing, as before. The
-/// widgets sit inside the corners of the selected live shapes (`shape_controls::corner_targets`), so
-/// a point inside one of those outlines counts as on a widget.
+/// widgets sit inside the sharp outline of a selected live shape (`shape_controls::corner_targets`;
+/// a polygon has one widget, so its corners alone give no outline), so a point inside that outline
+/// counts as on a widget.
 fn rectangle_keeps_right_click(app: &PhotocraftApp, doc: [f64; 2]) -> bool {
     if !doc.iter().all(|v| v.is_finite()) {
         return false;
     }
     let tol = crate::path_components::press_tolerance(app);
     let on_shape = app.session.active().is_some_and(|st| crate::vector_ui::pick_shape_at(&st.doc, doc, tol).is_some());
-    on_shape || crate::shape_controls::corner_targets(app).iter().any(|t| inside_corners(&t.corners, doc))
-}
-
-/// Is `p` inside the polygon through the corners' vertices (even-odd)?
-fn inside_corners(corners: &[craft::draw::ui::corner::CornerPoint], p: [f64; 2]) -> bool {
-    let mut inside = false;
-    for (i, c) in corners.iter().enumerate() {
-        let (a, b) = (c.vertex, corners[(i + 1) % corners.len()].vertex);
-        if (a.y > p[1]) != (b.y > p[1]) && p[0] < (b.x - a.x) * (p[1] - a.y) / (b.y - a.y) + a.x {
-            inside = !inside;
-        }
-    }
-    inside
+    on_shape || crate::shape_controls::inside_widget_shape(app, doc)
 }
 
 /// The label a row shows, untranslated. The Pen's transform row names what it acts on, as in
@@ -1995,6 +1991,12 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         if command == "view.newGuidesFromShape" {
             return app.session.active().is_some();
         }
+        // Copy Fill and Paste Fill are measured enabled over a pixel layer as well (#13705, #13706),
+        // copied fill or not; Copy Complete Stroke and Paste Complete Stroke grey there. While a Pen
+        // path is being drawn, which wasn't measured, they stay greyed like the other style rows.
+        if matches!(command, "path.style.copyFill" | "path.style.pasteFill") && active_is_pixel_layer(app) {
+            return !pen_pending(app);
+        }
         if shape_layer_row(command) {
             return crate::menus::is_enabled(app, command);
         }
@@ -2065,6 +2067,11 @@ fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: 
                 *isolate = true;
             }
             opened
+        }
+        // A right-click while the picker is open closes it rather than moving it to the new point (#23076).
+        Some(ContextPopup::BrushPicker) if app.ui.brush_picker.is_some() => {
+            crate::brush_picker::close(app);
+            false
         }
         Some(ContextPopup::BrushPicker) => {
             crate::brush_picker::open(app, [at.x, at.y]);
@@ -2400,10 +2407,10 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: b
             let on = !type_checked(app, command);
             // While editing, the selection's characters are styled; over a committed type layer
             // the same run takes the whole layer, which is what formatting_params scopes to with
-            // no selection (#12043).
-            let mut p = crate::type_tool::formatting_params(app).ok_or("No type to format")?;
-            p[if bold { "fauxBold" } else { "fauxItalic" }] = json!(on);
-            app.run("type.setStyle", p)?;
+            // no selection (#12043). Route through `apply_to_target` so the faux toggle is also
+            // kept for new type (#26425), matching the Character panel and menu.
+            let key = if bold { "fauxBold" } else { "fauxItalic" };
+            crate::type_tool::apply_to_target(app, json!({ key: on }))?;
         }
         "edit.paste" if editing => {
             if !crate::type_tool::paste_from_menu(ctx) {
@@ -2530,6 +2537,13 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
         return Ok(());
     }
     if command == "paint.symmetryDisable" {
+        app.run(command, json!({}))?;
+        return Ok(());
+    }
+    // The shape menu's fill rows act on the active layer, not on a path. Over a pixel layer, where
+    // they stay live (#13705), there is no path to name: they run as they are, and the command
+    // reports the layer it can't use, as New Guides From Shape does there.
+    if shape_tool_menu(menu.tool) && matches!(command, "path.style.copyFill" | "path.style.pasteFill") {
         app.run(command, json!({}))?;
         return Ok(());
     }
@@ -2775,9 +2789,8 @@ pub(crate) fn run(
         let doc = view.to_doc(at);
         open_at(app, tool, mods, at, [doc.x, doc.y], None);
     }
-    // A right press that ended a Gradient drag made the gradient instead (#18703).
     let asked = host.context.map(Asked::from).or_else(|| refused_secondary_drag(ui.ctx(), app, canvas, host));
-    if let Some(request) = asked.filter(|_| !app.canvas_tools.gradient.ended_by_right_press()) {
+    if let Some(request) = asked {
         // The modifier that activates a held Zoom is part of the shortcut, so it cannot also
         // turn the Zoom context click into a layer picker. The selected Hand's own ⌘ and ⌥ zoom
         // holds no key: its right-click is routed like any other modified one.
@@ -2944,6 +2957,12 @@ mod wand_menu_tests;
 
 #[cfg(test)]
 mod line_menu_tests;
+
+#[cfg(test)]
+mod ellipse_menu_tests;
+
+#[cfg(test)]
+mod shape_fill_rows_tests;
 
 #[cfg(test)]
 #[path = "star_canvas_menu_tests.rs"]

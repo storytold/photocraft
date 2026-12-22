@@ -40,7 +40,7 @@ pub(crate) struct TipKey {
     sampled: Option<SampledCursorKey>,
 }
 
-/// Only the mixed-parity nominal cursor can change registration; keep its eligibility in the
+/// Only tips with an odd axis can change registration. Keep their eligibility in the
 /// cache without keying every traced outline by size or rebuilding it on pointer moves.
 #[derive(Clone, PartialEq)]
 struct SampledCursorKey {
@@ -53,7 +53,7 @@ struct SampledCursorKey {
 }
 
 impl TipKey {
-    fn of(b: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -> Self {
+    fn of(app: &PhotocraftApp, b: &BrushSettings) -> Self {
         Self {
             tip: (*b.tip).clone(),
             bitmap_loaded: b.tip.is_loaded(),
@@ -63,8 +63,8 @@ impl TipKey {
             flip_x: b.flip_x,
             flip_y: b.flip_y,
             size: if is_plain(b) { b.size } else { 0.0 },
-            sampled: b.tip.bitmap().filter(|t| t.is_valid() && t.width % 2 != t.height % 2).map(|t| SampledCursorKey {
-                format,
+            sampled: photocraft_paint::outline::sampled_cursor_source(b).map(|t| SampledCursorKey {
+                format: paint_format(app),
                 native: b.size.is_finite() && b.size.min(photocraft_paint::brush::MAX_BRUSH_SIZE) >= t.width.max(t.height) as f32,
                 aliased: b.aliased,
                 dual: b.dual_brush.enabled,
@@ -81,12 +81,15 @@ fn is_plain(b: &BrushSettings) -> bool {
 }
 
 /// The size and kind of the aliased cursor tip the `tool` has: the Pencil's, the Eraser's in Pencil mode, and the
-/// Eraser's square Block (`true`), which takes the block size.
-pub(super) fn aliased(app: &PhotocraftApp, tool: Tool) -> Option<(f32, bool)> {
+/// Eraser's square Block (`true`), which takes the block size. With the stylus eraser projecting a painting tool's
+/// tip, the Pencil-mode size is that tip's.
+pub(crate) fn aliased(app: &PhotocraftApp, tool: Tool) -> Option<(f32, bool)> {
     if crate::eraser_ui::block_mode(app, tool) {
         return Some((crate::eraser_ui::block_size(app), true));
     }
-    (tool == Tool::Pencil || crate::eraser_ui::pencil_mode(app, tool)).then_some((app.session.tools.brush.size, false))
+    // A stylus eraser erases at the projected tip's size, so the cell takes it too.
+    let brush = crate::stylus::Stylus::eraser_tip_brush(app).unwrap_or(&app.session.tools.brush);
+    (tool == Tool::Pencil || crate::eraser_ui::pencil_mode(app, tool)).then_some((brush.size, false))
 }
 
 /// Whether Caps Lock swaps the Precise crosshair of `tool` for the Normal Brush Tip ring: not for the aliased tips,
@@ -101,19 +104,17 @@ pub(crate) fn sync_tip(app: &mut PhotocraftApp) {
     if aliased(app, app.ui.tool).is_some() {
         return;
     }
-    let brush = &app.session.tools.brush;
-    let mixed = brush.tip.bitmap().is_some_and(|t| t.width % 2 != t.height % 2);
-    let format = if mixed { paint_format(app) } else { None };
-    let key = TipKey::of(brush, format);
+    let brush = crate::stylus::Stylus::eraser_tip_brush(app).unwrap_or(&app.session.tools.brush);
+    let key = TipKey::of(app, brush);
     let size = f64::from(brush.size);
-    if let Some((held, tip)) = &mut app.brush_tip
-        && *held == key
-    {
-        tip.diameter = size;
-        return;
+    if app.brush_tip.as_ref().is_some_and(|(held, _)| *held == key) {
+        if let Some((_, tip)) = &mut app.brush_tip {
+            tip.diameter = size;
+        }
+    } else {
+        let tip = build(brush, key.sampled.as_ref().and_then(|sampled| sampled.format));
+        app.brush_tip = Some((key, tip));
     }
-    let tip = build(brush, format);
-    app.brush_tip = Some((key, tip));
 }
 
 /// Only regular Brush/Eraser strokes use the format-aware renderer path corrected by #19071.
@@ -156,7 +157,12 @@ fn build(brush: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -
     // under 3 points across shows at its own size inside the framework's small-tip arms (#13602).
     let radius = size / 2.0;
     let hardness = f64::from(brush.hardness).clamp(0.0, 1.0);
-    let normal = radius * (0.68 + 0.30 * hardness);
+    // The 3 px ring stroke made the small-brush fit too tight for big tips, so the Normal ring gets an extra share that
+    // grows with the log of the size: none up to 40 px, all of it at 2000 px (#25362). Only the two ends were checked
+    // against the reference; sizes and hardness values in between follow the interpolation, as #25362 asks (a fit
+    // through both ends).
+    let large = ((size.max(40.0) / 40.0).ln() / 50.0_f64.ln()).clamp(0.0, 1.0);
+    let normal = radius * (0.68 + 0.30 * hardness + large * (0.101 - 0.083 * hardness));
     let full = (radius * (1.0 + 0.5 * (1.0 - hardness))).max(normal);
     BrushTip::new(size, BrushTipOutline::round(normal, full))
 }
@@ -504,3 +510,7 @@ mod no_cursor_while_painting_tests;
 #[cfg(test)]
 #[path = "brush_cursor_soft_size_tests.rs"]
 mod brush_cursor_soft_size_tests;
+
+#[cfg(test)]
+#[path = "brush_cursor_soft_ring_large_tests.rs"]
+mod brush_cursor_soft_ring_large_tests;

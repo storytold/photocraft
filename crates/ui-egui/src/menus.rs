@@ -32,7 +32,7 @@ pub mod workspace_ui;
 pub(crate) use bar::help_entries;
 pub use bar::menu_bar;
 pub use invoke::invoke;
-pub(crate) use invoke::{invoke_typed, invoke_unguarded, panel_alias, paste_clipboard_text_into_type_edit};
+pub(crate) use invoke::{frame_convert_row, invoke_typed, invoke_unguarded, panel_alias, paste_clipboard_text_into_type_edit};
 pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
 pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, show_all_path};
 #[cfg(test)]
@@ -140,7 +140,7 @@ fn is_dialog_step(command: &CommandRef) -> bool {
 
 /// [`command_gate`]'s test for one command, for callers that hold no gate.
 pub(crate) fn allows(app: &PhotocraftApp, command: &CommandRef) -> bool {
-    // A pending crop greys the catalogue rows that have no command yet too (Clarity and dehaze…, Grain…, #17622): the
+    // A pending crop greys the catalogue rows that have no command yet too (Clarity and dehaze…, #17622): the
     // gate passes ids nothing runs, so the crop's rule is asked here (#1918).
     if !is_live(&command.id) && crate::crop_ui::blocks(app, &command.id) && crate::menu_catalog::CATALOG.iter().any(|entry| entry.3 == command.id) {
         return false;
@@ -200,6 +200,9 @@ mod appearance_menu_trials;
 mod open_recent_position_tests;
 
 #[cfg(test)]
+mod open_recent_numbering_tests;
+
+#[cfg(test)]
 mod layer_style_check_marks_tests;
 
 #[cfg(test)]
@@ -240,6 +243,9 @@ mod combine_shapes_menu_entries_tests;
 mod bar_cursor_tests;
 
 #[cfg(test)]
+mod press_drag_release_tests;
+
+#[cfg(test)]
 mod bar_mnemonic_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -277,7 +283,7 @@ mod open_recent_tests {
         *app.ui.recent_files = vec!["/tmp/a.png".into(), "/dir/b.psd".into()];
         let rows = menu_rows(&app);
         let labels: Vec<&str> = rows.iter().filter(|r| r.command.id.starts_with("file.openRecent.")).map(|r| r.label.as_str()).collect();
-        assert_eq!(labels, vec!["a.png", "b.psd"]);
+        assert_eq!(labels, vec!["0 a.png", "1 b.psd"]);
         assert!(rows.iter().any(|r| r.command.id == "file.clearRecent" && r.path == ["File", "Open Recent"]));
 
         let keymap = crate::prefs_ui::shortcuts::draft_keymap(&app);
