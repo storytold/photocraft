@@ -36,7 +36,9 @@ fn near(got: [f32; 3], want: [f32; 3]) {
 
 /// Spacing puts a dab exactly on x 750. The reference leaves it out: over several drags the end
 /// reads 176..182, 169..172, 141..181 there, since its dabs land a fraction of a pixel apart from
-/// run to run. A stroke on to x 790 covers the same pixel with all its dabs.
+/// run to run. A stroke on to x 790 covers the same pixel with all its dabs. The first assertion
+/// is the reference as remeasured for this change (179, 170, 161), not the issue's 182, 172, 141:
+/// that blue is the low end of the 141..181 band the reference spans from run to run.
 #[test]
 fn the_end_of_a_stroke_is_replaced_less_than_its_middle() {
     near(at(&swept(&[50.0, 750.0]), 750), [179.0, 170.0, 161.0]);
