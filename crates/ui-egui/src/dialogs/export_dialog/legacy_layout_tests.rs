@@ -190,6 +190,61 @@ fn image_canvas_and_reset_controls_change_the_real_export_without_editing_the_do
 }
 
 #[test]
+fn a_custom_canvas_follows_the_source_size_it_was_saved_for() {
+    let files = Arc::new(craft::host::ScriptedFiles::answering([
+        craft::host::Picked::Paths(vec!["first.png".into()]),
+        craft::host::Picked::Paths(vec!["second.png".into()]),
+    ]));
+    let (mut h, writes) = harness_with_files(document(), true, false, files);
+    invoke(&mut h, COMMAND);
+    number(&mut h, "Scale", "100");
+    number(&mut h, "Canvas Width", "40");
+    number(&mut h, "Canvas Height", "24");
+    click(&mut h, Role::Button, "Export");
+    h.run_steps(8);
+    {
+        let bytes = writes.borrow();
+        assert_eq!(bytes.len(), 1, "the first export succeeded");
+        assert_eq!(photocraft_codecs::decode(&bytes[0]).unwrap().dimensions(), (40, 24));
+    }
+
+    // Reopening on this source still remembers the intentional independent canvas.
+    invoke(&mut h, COMMAND);
+    assert_eq!(fields(&h)["canvasWidth"], 40);
+    assert_eq!(fields(&h)["canvasHeight"], 24);
+    let id = h.state().export_open.as_ref().unwrap().dialog;
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.cancel_by_id(&ctx, id);
+    h.run_steps(3);
+
+    // A differently sized document must not silently inherit that old canvas crop.
+    h.state_mut().run("file.new", json!({"width": 64, "height": 48, "background": "white", "name": "different-source"})).unwrap();
+    h.run_steps(4);
+    invoke(&mut h, COMMAND);
+    assert_eq!((fields(&h)["canvasWidth"].as_u64(), fields(&h)["canvasHeight"].as_u64()), (Some(64), Some(48)));
+    click(&mut h, Role::Button, "Export");
+    h.run_steps(8);
+    let bytes = writes.borrow();
+    assert_eq!(bytes.len(), 2, "the second export succeeded");
+    assert_eq!(photocraft_codecs::decode(&bytes[1]).unwrap().dimensions(), (64, 48));
+}
+
+#[test]
+fn old_compact_settings_keep_options_but_not_an_unqualified_canvas() {
+    let (mut h, _) = harness(document(), true);
+    let key = SaveKey::new("photocraft.file.export.legacy");
+    let mut options = ExportOptions::default();
+    options.embed_profile = false;
+    options.metadata = ExportMetadata::None;
+    // The old saved shape has all three settings but no source size.
+    let legacy = legacy::Values { options, canvas: Some([40, 24]), smaller_file: true };
+    craft::ui::runtime::memory::set_saved_value(&h.ctx, &key, Some(legacy));
+    invoke(&mut h, COMMAND);
+    assert_eq!(fields(&h)["smallerFile"], true, "other remembered settings survive the migration");
+    assert_eq!((fields(&h)["canvasWidth"].as_u64(), fields(&h)["canvasHeight"].as_u64()), (Some(32), Some(20)));
+}
+
+#[test]
 fn smaller_file_is_effective_png_palette_encoding_with_existing_transparency_behavior() {
     let source = document();
     let before = source.clone();

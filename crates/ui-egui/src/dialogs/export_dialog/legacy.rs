@@ -47,6 +47,15 @@ pub(super) struct Values {
     pub smaller_file: bool,
 }
 
+// Keep the existing saved options shape; only an absolute canvas needs its source dimensions.
+#[derive(Clone, Serialize, Deserialize)]
+struct RememberedValues {
+    #[serde(flatten)]
+    values: Values,
+    #[serde(default)]
+    canvas_source: Option<PixelSize>,
+}
+
 impl Values {
     fn palette_available(&self) -> bool {
         self.options.format == "png" && !self.options.embed_profile && self.options.metadata == ExportMetadata::None
@@ -100,10 +109,12 @@ pub(super) struct HostedLegacyExportAs {
 
 impl HostedLegacyExportAs {
     fn new(ctx: &egui::Context, file_name: String, source: PixelSize, options: ExportOptions, defaults: ExportFormatDefaults) -> Self {
-        let mut values = saved_value::<Option<Values>>(ctx, &SAVED).unwrap_or(Values { options, ..Values::default() });
+        let RememberedValues { mut values, canvas_source } = saved_value::<Option<RememberedValues>>(ctx, &SAVED)
+            .unwrap_or(RememberedValues { values: Values { options, ..Values::default() }, canvas_source: None });
         values.options = values.options.fitted(&dialog_formats(), &RESAMPLE_CHOICES, source);
         values.options.scale_all.clear();
-        if values.canvas.is_some_and(|s| s.into_iter().any(|v| v == 0 || f64::from(v) > MAX_PX)) {
+        // An old crop with no known matching source can silently cut off the new image.
+        if canvas_source != Some(source) || values.canvas.is_some_and(|s| s.into_iter().any(|v| v == 0 || f64::from(v) > MAX_PX)) {
             values.canvas = None;
         }
         Self {
@@ -556,7 +567,7 @@ pub(super) fn drive(app: &mut PhotocraftApp, ctx: &egui::Context, open: &mut Exp
                         let still_open = app.session.documents().iter().any(|state| state.doc.id == doc).then_some(doc);
                         app.remember_picked_export_path(still_open, &answer.path);
                     }
-                    set_saved_value(ctx, &SAVED, Some(answer.values));
+                    set_saved_value(ctx, &SAVED, Some(RememberedValues { values: answer.values, canvas_source: Some(open.source) }));
                 }
                 Err(error) => {
                     app.ui.status = error;
