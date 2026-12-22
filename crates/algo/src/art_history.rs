@@ -365,14 +365,18 @@ pub const MAX_BURST: usize = 150;
 /// A generated stroke's length varies by up to this fraction, click to click.
 const LENGTH_JITTER: f32 = 0.08;
 
+/// Largest tip whose strokes were measured, in pixels.
+const MEASURED_TIP: f32 = 40.0;
+
 /// Path length of a stroke the generator paints with a `size` px tip: the Style's length at
-/// 10 px, growing about as `size^0.75` (doubling the tip makes it less than twice as long). The
-/// painted mark is a tip diameter longer.
+/// 10 px, growing about as `size^0.75` (doubling the tip makes it less than twice as long) up to
+/// [`MEASURED_TIP`] and more slowly, as `size^0.6`, beyond it. The painted mark is a tip diameter
+/// longer.
 pub fn stroke_length(size: f32, style: Style) -> Option<f32> {
     if !size.is_finite() || size <= 0.0 {
         return None;
     }
-    let len = style.stroke_len_10() * (size / 10.0).powf(0.75);
+    let len = style.stroke_len_10() * (size.min(MEASURED_TIP) / 10.0).powf(0.75) * (size / MEASURED_TIP).max(1.0).powf(0.6);
     len.is_finite().then_some(len)
 }
 
