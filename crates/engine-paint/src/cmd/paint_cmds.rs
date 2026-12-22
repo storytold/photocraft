@@ -212,9 +212,17 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
         crate::channel_cmds::target_surface(&mut probe, layer, p)?;
         return Ok(json!({ "filled": false }));
     }
-    // A pattern is rendered over the whole canvas as floats beside the region's buffers.
+    // A pattern is rendered over the whole canvas as floats beside the region's buffers; with All Layers
+    // the search is over, and only its mask is left of its 6 bytes a pixel.
     if let Some(d) = s.active().filter(|_| !all || pattern.is_some()) {
-        crate::selection_cmds::check_region_memory(d.doc.bounds(), if pattern.is_some() { 16 } else { 0 })?;
+        crate::selection_cmds::check_region_memory(
+            d.doc.bounds(),
+            match (pattern.is_some(), all) {
+                (true, true) => 11,
+                (true, false) => 16,
+                (false, _) => 0,
+            },
+        )?;
     }
     let doc_mode = s.active().map(|d| d.doc.mode);
     let filled = photocraft_algo::paint::in_document_mode(doc_mode, || {
