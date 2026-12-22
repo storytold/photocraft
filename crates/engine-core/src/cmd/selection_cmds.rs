@@ -698,7 +698,8 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let label = match op {
         "expand" => "Expand",
         "contract" => "Contract Selection",
-        "border" => "Border Selection",
+        // The reference names the step "Border"; "Border Selection" is the dialog title only (#26943).
+        "border" => "Border",
         "smooth" => "Smooth Selection",
         _ => "Feather Selection",
     };
@@ -1081,3 +1082,6 @@ mod wand_rgb_channel_tests;
 #[cfg(test)]
 #[path = "polygon_lasso_off_canvas_selection_tests.rs"]
 mod polygon_lasso_off_canvas_selection_tests;
+
+#[cfg(test)]
+mod border_history_name_tests;
