@@ -665,11 +665,11 @@ impl LayerTree for PhotoLayers {
             const ADJUSTMENT_PREFIX: &str = "layer.newAdjustmentLayer.";
             let mut adjustments: Vec<Entry<String>> = photocraft_engine::command_specs()
                 .iter()
-                // The Adjustments panel's kinds: a RAW Develop layer is made by command only until the RAW Develop
-                // window edits it (#1755).
+                // The Adjustments panel's kinds, Clarity and Dehaze and Grain: a RAW Develop layer is made by command only
+                // until the RAW Develop window edits it (#1755).
                 .filter_map(|c| {
                     let key = c.id.strip_prefix(ADJUSTMENT_PREFIX)?;
-                    let icon = if key == "grain" { GRAIN_GLYPH } else { AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key)?.icon() };
+                    let icon = adjustment_key_icon(key)?;
                     Some(Entry::new(c.id.to_string(), tl!(c.label).trim_end_matches('…').to_string()).icon(IconSpec::svg(icon)))
                 })
                 .collect();
@@ -966,7 +966,7 @@ fn replace_adjustment_row(app: &PhotocraftApp, current: &Adjustment) -> MenuRow<
         if path != ["Layer", "New Adjustment Layer"] {
             return None;
         }
-        // Kinds the menu shows greyed for lack of a command (Clarity and dehaze) can't be a replacement.
+        // Kinds the menu shows greyed for lack of a command can't be a replacement.
         photocraft_engine::commands::find(id)?;
         let kind = id.strip_prefix("layer.newAdjustmentLayer.")?;
         let caption = tl!(label).trim_end_matches('…').to_string();
@@ -1250,18 +1250,35 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
         .collect()
 }
 
-/// The glyph `adj`'s Layers panel row shows: its Adjustments panel kind's, dots for Grain, a camera for RAW Develop (#1755), which the
-/// Adjustments panel doesn't offer, and none (the generic glyph) for an adjustment kept as imported.
+/// The glyph of Clarity and Dehaze, which the Adjustments panel's kinds don't have yet: the catalog's contrast
+/// glyph, for the local contrast it adds (#22746).
+pub(super) const CLARITY_DEHAZE_ICON: &str = "contrast";
+
+/// The glyph of the `layer.newAdjustmentLayer.{key}` command in the footer's menu: the panel kind's, or the app's own
+/// for Clarity and Dehaze and Grain; none for a kind the menu leaves out.
+fn adjustment_key_icon(key: &str) -> Option<IconId> {
+    match AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key) {
+        Some(kind) => Some(kind.icon()),
+        None if key == "clarityDehaze" => Some(IconId::new(CLARITY_DEHAZE_ICON)),
+        None if key == "grain" => Some(GRAIN_GLYPH),
+        None => None,
+    }
+}
+
+/// The glyph `adj`'s Layers panel row shows: its Adjustments panel kind's, the app's own for Clarity and Dehaze (#22746),
+/// Grain (#1748) and RAW Develop (#1755), which the Adjustments panel doesn't offer, and none (the generic glyph) for an adjustment
+/// kept as imported.
 fn adjustment_icon(adj: &Adjustment) -> Option<IconId> {
     match adj {
+        Adjustment::ClarityDehaze { .. } => Some(IconId::new(CLARITY_DEHAZE_ICON)),
         Adjustment::RawDevelop { .. } => Some(IconId::new("camera")),
         Adjustment::Grain { .. } => Some(GRAIN_GLYPH),
         _ => adjustment_kind(adj).map(AdjustmentKind::icon),
     }
 }
 
-/// The Adjustments panel's kind of `adj`; none for an adjustment kept as imported and for Grain and RAW Develop, which the
-/// Adjustments panel doesn't offer.
+/// The Adjustments panel's kind of `adj`; none for an adjustment kept as imported and for Clarity and Dehaze, Grain and
+/// RAW Develop, which the Adjustments panel doesn't offer.
 pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
     Some(match adj {
         Adjustment::BrightnessContrast { .. } => AdjustmentKind::BrightnessContrast,
@@ -1280,7 +1297,7 @@ pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
         Adjustment::Threshold { .. } => AdjustmentKind::Threshold,
         Adjustment::GradientMap { .. } => AdjustmentKind::GradientMap,
         Adjustment::SelectiveColor { .. } => AdjustmentKind::SelectiveColor,
-        Adjustment::Grain { .. } | Adjustment::RawDevelop { .. } | Adjustment::Unsupported { .. } => return None,
+        Adjustment::ClarityDehaze { .. } | Adjustment::Grain { .. } | Adjustment::RawDevelop { .. } | Adjustment::Unsupported { .. } => return None,
     })
 }
 

@@ -136,6 +136,8 @@ fn commands_with_an_occurrence_act_on_that_duplicate() {
         s.execute("brush.presets.update", json!({"name": "Duplicate", "occurrence": occurrence, "brush": {"spacing": spacing}})).unwrap();
     }
     assert_eq!(made(&s), [0.5, 0.25, 0.75]);
+    assert!(s.execute("brush.presets.update", json!({"occurrence": 0, "brush": {"spacing": 0.9}})).is_err(), "an occurrence of no name");
+    assert_eq!(made(&s), [0.5, 0.25, 0.75], "a refused update changes nothing");
 
     s.execute("tools.lastBrush", json!({})).unwrap();
     let mut stepped = vec![s.tools.brush.spacing];
