@@ -1,5 +1,5 @@
 use super::lower::{
-    Paint, adjustment_on_gpu, adjustment_program, check_gradient_stops, clipped_on_cpu, dividing_shapeless_on_cpu, fill_placement, gradient_rows,
+    Paint, adjustment_on_gpu, adjustment_program_in, check_gradient_stops, clipped_on_cpu, dividing_shapeless_on_cpu, fill_placement, gradient_rows,
     overlay_placement, placement, shapeless_blend, single_content_pass, stroke_widths, style_index,
 };
 use super::types::{Checkpoint, DocCtx, FxLayer, Kernel, MapRef, MaskUse, Pass, Role, SurfaceRef, TexUse, Unsupported};
@@ -1258,7 +1258,7 @@ impl<'a> Planner<'a> {
         }
         let mut p = Pass::new(Kernel::Adjust, 0);
         p.a = Some(src);
-        let (kind, params, lut) = adjustment_program(adj, self.cx.transfer, self.cx.depth, self.cx.mode);
+        let (kind, params, lut) = adjustment_program_in(adj, self.cx.transfer, self.cx.depth, self.cx.mode, self.cx.canvas);
         p.adjust_kind = kind;
         p.params = params;
         p.lut = lut;

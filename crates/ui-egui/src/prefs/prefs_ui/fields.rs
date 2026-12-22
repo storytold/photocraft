@@ -230,6 +230,7 @@ const FILE_HANDLING_KEY_ORDER: &[&str] = &[
     "autosaveMinutes",
     "doNotAppendCopy",
     "ignoreExifProfileTag",
+    "ignoreRotationMetadata",
     "askBeforeSavingLayeredTiff",
     "maximizePsdCompatibility",
     "recentFileCount",
@@ -592,8 +593,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     for path in ["tools.pressureCurve", "scratchDisks.disks", "fileHandling.recentFiles", "type.favoriteFonts"] {
         tweak(&mut rules, path, |r| r.custom());
     }
-    // Transparency & Gamut › Grid Colors (#25986): Custom…, separators and a checker icon per entry.
+    // Transparency & Gamut › Grid Colors and its two swatches follow the effective pair (#25986, #25994).
     tweak(&mut rules, super::custom_rows::GRID_COLORS, |r| r.custom());
+    tweak(&mut rules, super::custom_rows::GRID_CUSTOM_LIGHT, |r| r.custom());
+    tweak(&mut rules, super::custom_rows::GRID_CUSTOM_DARK, |r| r.custom());
     // RAW Defaults › Resolution handles typed commas and range alerts (#18027) and draws its unit
     // selector alongside the number.
     tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
@@ -772,6 +775,7 @@ fn file_handling_page(rules: &mut BTreeMap<String, SettingRule>) {
     row(rules, "autosaveMinutes", &|r| r.label("Recovery Interval").minutes(&craft::platform::autosave::INTERVAL_CHOICES_MINUTES).group(SAVING));
     row(rules, "doNotAppendCopy", &|r| r.group(SAVING));
     row(rules, "ignoreExifProfileTag", &|r| r.label("Ignore EXIF Profile Tag").group(COMPATIBILITY));
+    row(rules, "ignoreRotationMetadata", &|r| r.label("Ignore Rotation Metadata").group(COMPATIBILITY));
     row(rules, "askBeforeSavingLayeredTiff", &|r| r.label("Ask Before Saving Layered TIFF Files").group(COMPATIBILITY));
     row(rules, "maximizePsdCompatibility", &|r| {
         r.label("Maximize PSD and PSB File Compatibility").choices(&[("never", "Never"), ("always", "Always"), ("ask", "Ask")]).group(COMPATIBILITY)
