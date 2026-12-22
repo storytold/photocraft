@@ -110,6 +110,19 @@ pub(super) fn default_style_params(app: &PhotocraftApp, o: &crate::state::ToolOp
     p
 }
 
+/// The style new type in `family` takes when the tool's style is `style`, for a family set without
+/// one: `style` where `family` has a face of that name, else its first face's, as the task bar's family
+/// field picks. Kept, a style the family has no face for would have new type drawn in the nearest face
+/// (slanted or bold with neither chosen) under a Style the Character panel can't name. A family the
+/// catalog doesn't list (not installed, or not scanned yet) keeps `style`: its faces aren't known.
+pub(super) fn style_for_family(family: &str, style: &str) -> String {
+    let faces = photocraft_text::fonts::catalog().styles(family);
+    match faces.first() {
+        Some(first) if !faces.iter().any(|f| f.style == style) => first.style.clone(),
+        _ => style.into(),
+    }
+}
+
 /// The `type.create` keys a new Type Mask takes from the document's active text layer (#12077):
 /// the font, style and size the options bar shows for that layer, so the mask starts in the same
 /// type settings instead of the tool's fresh defaults. Measured is only a click (not a paragraph
@@ -215,6 +228,9 @@ pub(crate) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value)
         match key.as_str() {
             "font" => {
                 if let Some(v) = value.as_str() {
+                    if !props.contains_key("fontStyle") {
+                        o.type_style = style_for_family(v, &o.type_style);
+                    }
                     o.type_font = v.into();
                 }
             }
