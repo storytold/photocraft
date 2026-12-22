@@ -178,9 +178,8 @@ fn reset_takes_the_arrow_moves_back() {
     assert_moved(&h, &mesh, (0.0, 0.0));
 }
 
-/// Warp over type: the arrows move the layer with the commit, in one step, and its Warp Text stays.
-#[test]
-fn a_type_layer_moves_and_keeps_its_warp() {
+/// Warp mode over a type layer with a Warp Text, on the drawn canvas.
+fn type_harness() -> (Harness, photocraft_doc::LayerId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 400, "height": 200})).unwrap();
     app.sync_views();
@@ -192,6 +191,13 @@ fn a_type_layer_moves_and_keeps_its_warp() {
     begin_warp(&mut app, &ctx).unwrap();
     let mut h = harness(app, egui::vec2(1400.0, 900.0));
     h.run_steps(4);
+    (h, id)
+}
+
+/// Warp over type: the arrows move the layer with the commit, in one step, and its Warp Text stays.
+#[test]
+fn a_type_layer_moves_and_keeps_its_warp() {
+    let (mut h, id) = type_harness();
     let text = |app: &PhotocraftApp| match &app.session.active().unwrap().doc.layer(id).unwrap().content {
         LayerContent::Text(t) => t.warp.clone(),
         _ => panic!("still type"),
@@ -205,4 +211,21 @@ fn a_type_layer_moves_and_keeps_its_warp() {
     assert_eq!(layer_bounds(h.state()), bounds.translate(10, 0));
     assert_eq!(steps(h.state())[history.len()..], ["Warp"]);
     assert_eq!(text(h.state()), warp);
+}
+
+/// Type moves by whole pixels: in a view turned by 45 degrees, where an arrow points between them, the layer lands where
+/// the preview showed it.
+#[test]
+fn a_type_layer_lands_where_the_turned_preview_showed_it() {
+    let (mut h, _) = type_harness();
+    h.state_mut().ui.views[0].rotation = 45.0;
+    h.run_steps(3);
+    let (from, bounds) = (warp_mesh(h.state()).points[0], layer_bounds(h.state()));
+    arrows(&mut h, Key::ArrowRight, Modifiers::NONE, 2);
+    let by = warp_mesh(h.state()).points[0] - from;
+    assert!(by.hypot() > 1.0);
+    commit(h.state_mut());
+    let after = layer_bounds(h.state());
+    let landed = (f64::from(after.x0 - bounds.x0), f64::from(after.y0 - bounds.y0));
+    assert!((landed.0 - by.x).abs() < 1e-6 && (landed.1 - by.y).abs() < 1e-6, "shown {by:?}, landed {landed:?}");
 }

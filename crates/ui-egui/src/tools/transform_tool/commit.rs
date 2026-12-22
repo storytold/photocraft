@@ -237,10 +237,11 @@ pub fn commit(app: &mut PhotocraftApp) {
         if t.free_transform_warp && pixels {
             p["stepName"] = json!("Free Transform");
         }
-        match type_moved {
-            Some(by) => warp_and_move_type(app, t.layer, p, by),
-            None => app.run("edit.transform.warp", p),
+        // In the warp's own edit, so one Undo takes both back however full the history is.
+        if let Some(by) = type_moved {
+            p["move"] = json!([by.x.round() as i32, by.y.round() as i32]);
         }
+        app.run("edit.transform.warp", p)
     } else {
         let mut p = json!({"rect": rect, "quad": quad, "interpolation": interpolation});
         if t.layers.is_empty() {
@@ -270,22 +271,6 @@ pub fn commit(app: &mut PhotocraftApp) {
         Ok(_) => finish(app, document, LayerId(t.layer), made, true),
         Err(e) => keep_open(app, t, preview, e),
     }
-}
-
-/// Applies a type layer's Warp Text (`params` of `edit.transform.warp`) and its move by the arrow keys as one "Warp"
-/// step (#27831). Layers move by whole pixels. Neither stays when one of them fails.
-fn warp_and_move_type(app: &mut PhotocraftApp, layer: u64, params: serde_json::Value, by: Vec2) -> Result<serde_json::Value, String> {
-    let steps = |app: &PhotocraftApp| app.session.active().map_or(0, |st| st.history.past_len());
-    let from = steps(app);
-    app.run("edit.transform.warp", params)?;
-    if let Err(e) = app.run("layer.translate", json!({"layer": layer, "dx": by.x.round(), "dy": by.y.round()})) {
-        if steps(app) > from {
-            app.session.rollback();
-        }
-        return Err(e);
-    }
-    crate::move_mods::fold_history(app, from, "Warp");
-    Ok(json!({"layer": layer, "changed": true}))
 }
 
 /// Edit › Transform Points › Rotate or Flip with no box open (#16902): while ⌘T would transform

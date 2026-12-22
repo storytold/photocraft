@@ -126,12 +126,14 @@ pub(crate) fn nudge_step(direction: Vec2, far: bool) -> Option<Vec2> {
 
 /// Moves the whole open warp by `by` document units: an arrow key with no point of the grid picked (#27831). It is an edit
 /// of the session like a drag, so the preview follows it, Escape drops it and the commit applies it with the rest. Every
-/// warp keeps its style, as in the reference application. Nothing moves while the warp is applied.
+/// warp keeps its style, as in the reference application. Nothing moves while the warp is applied. Type layers move by
+/// whole pixels, so over type each step is rounded: the preview shows where the commit puts the layer.
 pub(crate) fn nudge_warp(app: &mut PhotocraftApp, by: Vec2, now: f64) {
     if app.transform_preview.as_ref().is_none_or(|pv| pv.committing.is_some()) {
         return;
     }
-    let Some((warp, moved)) = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| (w.warp.clone(), w.moved)) else { return };
+    let Some((warp, moved, on_type)) = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| (w.warp.clone(), w.moved, w.on_type)) else { return };
+    let by = if on_type { by.round() } else { by };
     app.nudge_bundle.now = now;
     set_warp_moved(app, warp, moved + by);
     app.ctx().request_repaint();
