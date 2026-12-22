@@ -445,3 +445,19 @@ fn an_ev_entry_without_its_ev_reads_as_zero_wherever_it_is_read() {
     assert_eq!(fields.number(EV), Some(0.0));
     assert_eq!(evs_by_position(&fields, 2), Some(vec![2.0, 0.0]), "after the step");
 }
+
+/// A `set` entry with a value of the wrong type is refused and changes nothing; it is not merged as the default.
+#[test]
+fn a_set_entry_of_the_wrong_type_is_refused() {
+    let mut fields = DialogFields::new();
+    fields.set(AT, FieldValue::Int(0));
+    fields.set(SEEN, FieldValue::Json(json!([true, true])));
+    let good = json!([{BY: EV_MODE, EV: 2.0}, Value::Null]);
+    set_image(&mut fields, SET, good.clone()).unwrap();
+    for bad in [json!({BY: EV_MODE, EV: "2"}), json!({BY: "EV", EV: 2.0}), json!({ISO: 100}), json!("1/60"), json!([1])] {
+        let error = set_image(&mut fields, SET, json!([Value::Null, bad])).unwrap_err();
+        assert!(error.contains("set[1]"), "{error}");
+        assert_eq!(json!(json_list(&fields, SET)), good, "the list stays");
+    }
+    assert_eq!(fields.number(EV), Some(2.0));
+}

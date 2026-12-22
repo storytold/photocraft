@@ -283,6 +283,15 @@ fn rows(shown: Arc<Shown>, count: usize) -> Vec<Param> {
     ]
 }
 
+/// Whether `entry` can stand in the `set` list: null (never set), or an object whose values have the types the fields
+/// hold. A value it leaves out is its default; one of another type is refused rather than read as that default.
+fn is_entry(entry: &Value) -> bool {
+    let Some(entry) = entry.as_object() else { return entry.is_null() };
+    entry.get(BY).is_none_or(|by| by == CAMERA || by == EV_MODE)
+        && [TIME, F_STOP, ISO].iter().all(|key| entry.get(*key).is_none_or(Value::is_string))
+        && entry.get(EV).is_none_or(Value::is_number)
+}
+
 /// Automation's write to the image row: an `image` position steps there as **<** / **>** do ([`go`]), and a position
 /// past the images is refused; `seen` and `set` take a list with one entry per image. A `set` list's entry for the
 /// image shown goes into the fields, so OK and the next step keep it rather than the fields' older values. The image
@@ -297,6 +306,13 @@ fn set_image(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), S
     }
     match value {
         Value::Array(list) if list.len() == count => {
+            if key == SET
+                && let Some(i) = list.iter().position(|entry| !is_entry(entry))
+            {
+                return Err(format!(
+                    "{SET}[{i}] must be null or an object with {BY} (\"{CAMERA}\" or \"{EV_MODE}\"), {TIME}, {F_STOP} and {ISO} as strings and {EV} as a number, each optional"
+                ));
+            }
             let shown = (key == SET).then(|| list.get(at(fields)).filter(|v| !v.is_null()).cloned()).flatten();
             fields.set(key, FieldValue::Json(Value::Array(list)));
             if let Some(values) = shown {
