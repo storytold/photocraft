@@ -61,6 +61,9 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     // title is the menu item's name without its ellipsis (#16349).
     let (title, name) = if selected.len() > 1 {
         (tl!("Duplicate Layers"), None)
+    } else if layer.artboard().is_some() {
+        // An artboard is a group too, so it is asked for first.
+        (tl!("Duplicate Artboard"), Some(st.doc.copy_name(&layer.name)))
     } else if layer.is_group() {
         (tl!("Duplicate Group"), Some(st.doc.copy_name(&layer.name)))
     } else {
