@@ -527,6 +527,7 @@ fn a_large_texture_keeps_its_finest_grain() {
     let (width, height) = (3000u32, 2u32);
     let grain = (0..width * height).map(|i| if i % 2 == 0 { 0 } else { 255 }).collect();
     let tile = imported_texture(PsdPattern { width, height, channels: vec![grain], ..grit_pattern() });
+    assert_eq!((tile.width, tile.height), (width, height));
     assert!((1..tile.width).all(|x| (tile.get(x, 0) - tile.get(x - 1, 0)).abs() > 0.9), "the grain is averaged away");
 }
 
