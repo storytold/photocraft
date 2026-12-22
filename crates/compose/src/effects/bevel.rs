@@ -205,8 +205,8 @@ pub(super) fn bevel_maps(shape: &Map, b: &Bevel, light: &GlobalLight, tex: &Text
     let gloss = contour_lut(&b.gloss_contour);
     // An inner bevel lit from the horizon (altitude 0) casts no shadow: a slope facing away from
     // the light stays unshaded instead of dividing by the clamped `sin(altitude)`. Other styles and
-    // altitudes keep the division.
-    let no_shadow = g.paint == BevelPaint::Inner && se <= 1e-3;
+    // altitudes (a file can hold a negative one) keep the division.
+    let no_shadow = g.paint == BevelPaint::Inner && se.abs() <= 1e-3;
     let shade_into = |depth: f32, region_kind: u8| -> (Map, Map) {
         let (mut hi, mut sh) = (Map::new(shape.w, shape.h, 0.0), Map::new(shape.w, shape.h, 0.0));
         // Rows on threads: every pixel reads only `hmap` and `shape`.

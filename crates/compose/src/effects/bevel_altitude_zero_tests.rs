@@ -53,8 +53,11 @@ fn altitude_zero_inner_bevel_does_not_darken_the_far_edge() {
 
 #[test]
 fn nonzero_altitude_still_shades_the_far_edge() {
-    let m = maps(BevelStyle::InnerBevel, 30.0);
-    assert!(m[1].v[29 * N + 20] > 0.5);
+    // A file can hold an altitude below the dialog's range.
+    for altitude in [30.0, -30.0] {
+        let m = maps(BevelStyle::InnerBevel, altitude);
+        assert!(m[1].v[29 * N + 20] > 0.5, "altitude {altitude}");
+    }
 }
 
 #[test]
