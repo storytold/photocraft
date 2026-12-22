@@ -144,14 +144,17 @@ fn whole_plane_bytes(channel: Option<&ChannelData>, plane: u64, assume_stored: b
 /// the decoder copies the band's span out of the source before decoding it. In memory the band is
 /// borrowed. An RLE row's byte count is a `u16` in a PSD and a `u32` in a PSB, so padded rows can
 /// make the span far larger than the decoded band; the channel's own length bounds it. A channel of
-/// an unknown method is read in whole before the decoder refuses it.
-fn band_input_bytes(channel: Option<&ChannelData>, rows: u64, row_bytes: u64, psb: bool, assume_stored: bool) -> u64 {
+/// an unknown method is read in whole before the decoder refuses it. `widened_rows` is the row
+/// count of an RLE channel whose two-byte row counts widen to four on write (a PSD model written as
+/// PSB), which the saved file's channel is longer by; 0 when nothing widens.
+fn band_input_bytes(channel: Option<&ChannelData>, rows: u64, row_bytes: u64, psb: bool, assume_stored: bool, widened_rows: u64) -> u64 {
     let Some(c) = channel else {
         return 0;
     };
     let Some(stored_len) = c.stored.as_ref().map(|s| s.len).or_else(|| assume_stored.then_some(c.data.len() as u64)) else {
         return 0;
     };
+    let stored_len = if c.compression == Some(Compression::Rle) { stored_len.saturating_add(widened_rows.saturating_mul(2)) } else { stored_len };
     match c.compression {
         Some(Compression::Raw) => rows.saturating_mul(row_bytes).min(stored_len),
         Some(Compression::Rle) => rows.saturating_mul(if psb { u64::from(u32::MAX) } else { u64::from(u16::MAX) }).min(stored_len),
@@ -210,7 +213,9 @@ pub fn estimate(file: &PsdFile) -> Result<PsdMemoryEstimate, IoError> {
 
 /// Like [`estimate`], but treats in-memory encoded channels (`stored: None`) as if they were
 /// stored in a source file, matching the preflight estimate that source-based reopening produces
-/// after `file` is written to disk.
+/// after `file` is written to disk, and a PSD model marked `write_as_psb` (promoted past 2 GB) as the
+/// PSB it is written as: its band input is bounded by PSB row counts and its RLE channels carry
+/// the widened count tables.
 pub(crate) fn estimate_reopen(file: &PsdFile) -> Result<PsdMemoryEstimate, IoError> {
     estimate_with_storage(file, true)
 }
@@ -220,7 +225,10 @@ fn estimate_with_storage(file: &PsdFile, assume_stored: bool) -> Result<PsdMemor
     let h = &file.header;
     h.validate()?;
     let sample = u64::from(h.depth.div_ceil(8));
-    let psb = h.version.is_psb();
+    // A reopen reads the file as it is written: a PSD model promoted to PSB reopens as a PSB.
+    let widen = assume_stored && file.write_as_psb && !h.version.is_psb();
+    let psb = h.version.is_psb() || widen;
+    let widened = |rows: usize| if widen { rows as u64 } else { 0 };
     let cc = match h.color_mode {
         // Unknown modes use the RGB fallback, including its alpha channel.
         craft_psd::ColorMode::Unknown(_) => 3,
@@ -247,7 +255,7 @@ fn estimate_with_storage(file: &PsdFile, assume_stored: bool) -> Result<PsdMemor
                 let workspace = ids().try_fold(band.checked_add(scratch).ok_or_else(overflow)?, |sum, id| {
                     let channel = rec.channel(id);
                     sum.checked_add(whole_plane_bytes(channel, plane, assume_stored))
-                        .and_then(|sum| sum.checked_add(band_input_bytes(channel, band_rows, w as u64 * sample, psb, assume_stored)))
+                        .and_then(|sum| sum.checked_add(band_input_bytes(channel, band_rows, w as u64 * sample, psb, assume_stored, widened(hh))))
                         .ok_or_else(overflow)
                 })?;
                 // RLE row indexes live beside decoded planes.
@@ -264,7 +272,7 @@ fn estimate_with_storage(file: &PsdFile, assume_stored: bool) -> Result<PsdMemor
                     let pixels = mul(w as u64, hh as u64)?;
                     let band_rows = (hh as u64).min(TILE_SIZE as u64);
                     let band = mul(mul(w as u64, band_rows)?, sample * 3 + 4)?
-                        .checked_add(band_input_bytes(rec.channel(id), band_rows, w as u64 * sample, psb, assume_stored))
+                        .checked_add(band_input_bytes(rec.channel(id), band_rows, w as u64 * sample, psb, assume_stored, widened(hh)))
                         .ok_or_else(overflow)?;
                     let plane = mul(pixels, sample)?;
                     // A ZIP mask is inflated whole, with the inflate scratch beside it; an RLE one
