@@ -191,12 +191,12 @@ fn a_note_on_a_very_short_wide_page_reads_back_where_it_was_saved() {
     s.write_region(Rect::from_xywh(0, 0, w, h), &px);
     d.layers = vec![Layer::new("Paper", LayerContent::Raster(s))].into();
     d.resolution_dpi = 350.0;
-    d.notes = vec![Note { text: "far right".into(), position: [1000.0, 5.0], popup: [1020.0, 5.0, 1100.0, 9.0], ..Default::default() }];
+    d.notes = vec![Note { text: "far right".into(), position: [1000.0, 2.0], popup: [1020.0, 2.0, 1100.0, 9.0], ..Default::default() }];
     let (notes, page_height) = read_notes(&pdf_of(&d)).unwrap();
     let back_x = notes[0].position[0] * f64::from(h) / page_height;
     let back_y = notes[0].position[1] * f64::from(h) / page_height;
     assert!((back_x - 1000.0).abs() < 1.0, "x comes back as {back_x}, page height {page_height}");
-    assert!((back_y - 5.0).abs() < 1.0, "y comes back as {back_y}, page height {page_height}");
+    assert!((back_y - 2.0).abs() < 1.0, "y comes back as {back_y}, page height {page_height}");
 }
 
 /// CodeRabbit on #14798: an entry of `/Annots` that is not a dictionary (null, a number, a string, or a reference to
