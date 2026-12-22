@@ -815,6 +815,7 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
         curves_current: (kind == "curves").then(|| app.session.presets().curves_preset.clone()).flatten(),
         white_balance: None,
         curve_field_levels: app.session.active().and_then(|st| adjust_editors::curve_field_levels(st.doc.depth)),
+        depth: app.session.active().map_or(photocraft_doc::SampleType::U8, |st| st.doc.depth),
     }
 }
 
@@ -1308,6 +1309,14 @@ fn follow_target(app: &mut PhotocraftApp, id: DialogId) {
     {
         shared.curves_current.clone_from(&app.session.presets().curves_preset);
         shared.curve_field_levels = app.session.active().and_then(|st| adjust_editors::curve_field_levels(st.doc.depth));
+    }
+    // Levels' Auto reads the depth too (#25741): a conversion under the open dialog changes the rule it follows.
+    if open.kind == "levels"
+        && let Some(depth) = app.session.active().map(|st| st.doc.depth)
+        && let Ok(mut shared) = open.setup.lock()
+        && shared.depth != depth
+    {
+        shared.depth = depth;
     }
     if open.unresolved {
         if resolved.is_err() {

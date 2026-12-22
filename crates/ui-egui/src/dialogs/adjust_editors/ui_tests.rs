@@ -24,6 +24,8 @@ mod color_balance_layer_reset_tests;
 mod history_merge_tests;
 #[path = "../../panels/invert_layer_properties_text_tests.rs"]
 mod invert_layer_properties_text_tests;
+#[path = "levels_auto_brightness_contrast_ui_tests.rs"]
+mod levels_auto_brightness_contrast_ui_tests;
 #[path = "levels_auto_history_tests.rs"]
 mod levels_auto_history_tests;
 #[path = "photo_filter_layer_history_merge_tests.rs"]
