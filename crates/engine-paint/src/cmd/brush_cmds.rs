@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 
 pub use crate::brush_defs::{MAX_DEFINED_TIP, MAX_TIP};
 use crate::brush_defs::{sampled_brush, sampled_paint, validate_brush};
-use crate::brush_preset_cmds::{addressed, occurrence_param, preserve_selection};
+use crate::brush_preset_cmds::{addressed, occurrence_of, occurrence_param, preserve_selection};
 use crate::cmd::has_paintable;
 use crate::commands::{CommandSpec, is_mask_target, paint_surface};
 use crate::preset_store::forget_deleted_preset;
@@ -1833,9 +1833,15 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
     if !explicit_name && s.tools.current_preset.is_some() && s.tools.pending_preset_entry.is_some() {
         return Err(bad(cmd, "the selected brush preset has not finished loading"));
     }
-    let name = match explicit_name {
-        true => name_param(p, cmd)?,
-        false => s.tools.current_preset.clone().ok_or_else(|| bad(cmd, "the current brush was not picked from a preset"))?,
+    let (name, occurrence) = match explicit_name {
+        true => {
+            let i = addressed(s, p, "name", "occurrence", cmd)?;
+            (s.tools.presets[i].name.clone(), occurrence_of(&s.tools.presets, i))
+        }
+        false => {
+            let name = s.tools.current_preset.clone().ok_or_else(|| bad(cmd, "the current brush was not picked from a preset"))?;
+            (name, s.tools.current_preset_occurrence)
+        }
     };
     // Checked before the preset is touched, so a wrong type changes nothing.
     let tool_settings = match p.get("toolSettings").filter(|v| !v.is_null()) {
@@ -1847,13 +1853,9 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
         None => (*s.tools.brush).clone(),
     };
     validate_brush(&brush, cmd)?;
-    let occurrence = if explicit_name {
-        occurrence_param(p, "occurrence", cmd)?
-    } else if p.get("occurrence").is_some_and(|v| !v.is_null()) {
+    if !explicit_name && p.get("occurrence").is_some_and(|v| !v.is_null()) {
         return Err(bad(cmd, "`occurrence` needs `name`: without a name the current preset is updated"));
-    } else {
-        s.tools.current_preset_occurrence
-    };
+    }
     let previous_entry = s.tools.remembered_preset_entry();
     let pr = std::sync::Arc::make_mut(&mut *s.tools.presets)
         .iter_mut()
@@ -1876,12 +1878,12 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
 /// brush: the UI names it. Selection is by identity, so look-alike duplicates stay distinct.
 fn presets_set_current(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "brush.presets.setCurrent";
-    let name = name_param(p, cmd)?;
     let i = addressed(s, p, "name", "occurrence", cmd)?;
     // The click's `tools.setBrush` refuses a tip that can't be loaded, so the current preset stays then too. Only the
     // tip counts: the preset's dual tip and texture are not copied.
     let mut tip = BrushSettings { tip: s.tools.presets[i].brush.tip.clone(), ..Default::default() };
     s.load_brush_tips(&mut tip).map_err(|e| bad(cmd, e))?;
+    let name = s.tools.presets[i].name.clone();
     s.tools.current_preset = Some(name.clone());
     s.tools.current_preset_occurrence = occurrence_param(p, "occurrence", cmd)?;
     s.tools.pending_preset_entry = None;
