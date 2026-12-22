@@ -666,6 +666,10 @@ fn remove_split(mesh: &mut BezierMesh, s: f64, t: f64, picked: Option<usize>) ->
             if horizontal && (!vertical || mesh.vs.len() == 3 && is_default_thirds(&mesh.us)) {
                 return mesh.remove_split_v(y / 3);
             }
+            // A crossing names both of its lines, wherever they lie from the grid's centre (#27818).
+            if vertical && horizontal {
+                return mesh.remove_split_u(x / 3) && mesh.remove_split_v(y / 3);
+            }
         }
     }
 
