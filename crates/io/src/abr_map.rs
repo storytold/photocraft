@@ -36,6 +36,10 @@ const REDUCED_PATTERN_EDGE: u32 = 1024;
 /// stores them, and a 1-bit sample takes 16 times as much here. A texture that doesn't fit is
 /// reduced to [`REDUCED_PATTERN_EDGE`], and left out when that doesn't fit either.
 const MAX_TEXTURE_BYTES: usize = 1 << 30;
+/// Why a preset's texture is replaced, for the warning: the file has no readable one, or the
+/// textures before it have used [`MAX_TEXTURE_BYTES`].
+const NOT_EMBEDDED: &str = "is not embedded in the file";
+const NO_ROOM: &str = "does not fit in the 1 GB kept for the textures of one file; import fewer brushes at a time to keep it";
 
 /// The presets read from one file plus everything that could not be mapped.
 #[derive(Clone, Debug, Default)]
@@ -377,8 +381,8 @@ struct Mapper<'a> {
     /// Tips already converted, by sample: presets can name one sample thousands of times, and a
     /// tile clones by sharing its data.
     tips: std::collections::HashMap<*const AbrSample, (photocraft_paint::tile::GrayTile, f32)>,
-    /// Textures already converted, by pattern, for the same reason (`None`: not readable).
-    textures: std::collections::HashMap<*const PsdPattern, Option<GrayTile>>,
+    /// Textures already converted, by pattern, for the same reason; or why there is none.
+    textures: std::collections::HashMap<*const PsdPattern, Result<GrayTile, &'static str>>,
     /// Bytes left of [`MAX_TEXTURE_BYTES`].
     texture_bytes: usize,
 }
@@ -452,12 +456,13 @@ impl Mapper<'_> {
         let name = text(t, "Nm  ").unwrap_or_default();
         let found =
             self.file.patterns.iter().find(|p| !id.is_empty() && p.id == id).or_else(|| self.file.patterns.iter().find(|p| !name.is_empty() && p.name == name));
-        let tile = found.and_then(|p| {
-            let tile = self.textures.entry(std::ptr::from_ref(p)).or_insert_with(|| pattern_tile(p, &mut self.texture_bytes)).clone()?;
-            Some((tile, p.width.max(p.height)))
+        let tile = found.ok_or(NOT_EMBEDDED).and_then(|p| {
+            let read = || pattern_tile(p, &mut self.texture_bytes).unwrap_or(Err(NOT_EMBEDDED));
+            let tile = self.textures.entry(std::ptr::from_ref(p)).or_insert_with(read).clone()?;
+            Ok((tile, p.width.max(p.height)))
         });
         match tile {
-            Some((tile, edge)) => {
+            Ok((tile, edge)) => {
                 let kept = tile.width.max(tile.height);
                 let reduced = edge as f32 / kept as f32;
                 if reduced > 1.0 {
@@ -465,9 +470,9 @@ impl Mapper<'_> {
                 }
                 (Pattern::Tile(tile), reduced)
             }
-            None => {
+            Err(why) => {
                 let label = if name.is_empty() { id } else { name };
-                self.warnings.insert(format!("texture pattern \"{label}\" is not embedded in the file; a procedural paper texture stands in"));
+                self.warnings.insert(format!("texture pattern \"{label}\" {why}; a procedural paper texture stands in"));
                 (Pattern::Procedural { style: PatternStyle::Paper, size: 128, seed: 1 }, 1.0)
             }
         }
@@ -725,8 +730,8 @@ fn box_reduced((w, h): (u32, u32), (nw, nh): (u32, u32), at: impl Fn(usize) -> O
 }
 
 /// A pattern as a grayscale texture tile (luminance over white, so transparent areas are white),
-/// taking its bytes from `left`; `None` when it isn't readable or doesn't fit.
-fn pattern_tile(p: &PsdPattern, left: &mut usize) -> Option<GrayTile> {
+/// taking its bytes from `left`; `None` when it isn't readable, [`NO_ROOM`] when it doesn't fit.
+fn pattern_tile(p: &PsdPattern, left: &mut usize) -> Option<Result<GrayTile, &'static str>> {
     let (w, h) = (p.width, p.height);
     if w == 0 || h == 0 || !matches!(p.depth, 1 | 8 | 16 | 32) {
         return None;
@@ -773,10 +778,11 @@ fn pattern_tile(p: &PsdPattern, left: &mut usize) -> Option<GrayTile> {
         1.0 - a + v * a
     };
     let bytes = |(nw, nh): (u32, u32)| nw as usize * nh as usize * size_of::<u16>();
-    let size = [MAX_PATTERN_EDGE, REDUCED_PATTERN_EDGE].into_iter().map(|max| fitted_size(w, h, max)).find(|&size| bytes(size) <= *left)?;
+    let size = [MAX_PATTERN_EDGE, REDUCED_PATTERN_EDGE].into_iter().map(|max| fitted_size(w, h, max)).find(|&size| bytes(size) <= *left);
+    let Some(size) = size else { return Some(Err(NO_ROOM)) };
     *left -= bytes(size);
     let data = box_reduced((w, h), size, |i| Some(gray(i))).map(|x| (x.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).collect();
-    Some(GrayTile { width: size.0, height: size.1, data })
+    Some(Ok(GrayTile { width: size.0, height: size.1, data }))
 }
 
 #[cfg(test)]
