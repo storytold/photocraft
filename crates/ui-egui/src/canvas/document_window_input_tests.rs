@@ -216,6 +216,31 @@ fn in_each_window(tool: Tool, check: impl Fn(&mut Desktop)) {
     }
 }
 
+/// The other tests run the main window's pass with every step, so they would not notice a command that waits for one.
+#[test]
+fn a_key_down_or_up_in_another_window_asks_for_a_main_window_frame() {
+    let ctx = egui::Context::default();
+    ctx.add_plugin(crate::shortcuts::WakeMainWindow);
+    let pass = |viewport_id: ViewportId, events: Vec<Event>| {
+        let viewports = [ViewportId::ROOT, viewport_id].into_iter().map(|id| (id, egui::ViewportInfo::default())).collect();
+        let mut full = ctx.run_ui(egui::RawInput { viewport_id, viewports, events, ..Default::default() }, |_| {});
+        full.textures_delta.clear();
+    };
+    let window = ViewportId::from_hash_of("window");
+    let asks = |event: Event| {
+        for _ in 0..4 {
+            pass(ViewportId::ROOT, Vec::new());
+        }
+        pass(window, vec![event]);
+        ctx.has_requested_repaint_for(&ViewportId::ROOT)
+    };
+    assert!(!asks(Event::PointerMoved(pos2(5.0, 5.0))), "a pointer move alone does not");
+    for pressed in [true, false] {
+        let key = Event::Key { key: Key::B, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        assert!(asks(key), "pressed: {pressed}");
+    }
+}
+
 #[test]
 fn a_right_click_opens_the_tool_menu_at_the_pointer() {
     for tool in [Tool::Move, Tool::RectMarquee] {

@@ -51,8 +51,9 @@ fn editor_keyboard_key(viewport: egui::ViewportId) -> egui::Id {
     egui::Id::unique(("photocraft.type-editor-keyboard", viewport))
 }
 
-/// Notes whether the type editor had the keyboard in the running window's pass, for [`WindowKeypadEnter`].
-pub(super) fn note_editor_keyboard(ctx: &egui::Context, has: bool) {
+/// Notes whether the type editor has the keyboard in the running window's pass, for [`WindowKeypadEnter`]. A document
+/// window's pass starts with `false` (`shortcuts::around_document_window`), so a window the editor left keeps no record.
+pub(crate) fn note_editor_keyboard(ctx: &egui::Context, has: bool) {
     let key = editor_keyboard_key(ctx.viewport_id());
     ctx.data_mut(|d| d.insert_temp(key, has));
 }

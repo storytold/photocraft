@@ -427,6 +427,7 @@ impl egui::Plugin for WakeMainWindow {
 /// frame does around the main window's UI, around `canvas`, that window's. A window drawn in the main viewport shares
 /// the main window's input, which the frame reads itself.
 pub(crate) fn around_document_window<R>(app: &mut PhotocraftApp, ctx: &egui::Context, canvas: impl FnOnce(&mut PhotocraftApp) -> R) -> R {
+    crate::type_tool::note_editor_keyboard(ctx, false);
     if ctx.viewport_id() == egui::ViewportId::ROOT || crate::screen_picker::busy(app) {
         return canvas(app);
     }

@@ -84,7 +84,6 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
         shown_beside(app, ui, canvas, output);
         return;
     }
-    super::editing::note_editor_keyboard(ui.ctx(), false);
     app.ui.type_box_overflow = false;
     crate::type_transform::cancel_stale(app);
     // A window that lost the focus ends a transform drag whose release it will never see.
