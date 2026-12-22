@@ -27,6 +27,11 @@ fn the_same_event_and_action_is_refused() {
     let add = json!({"add": {"event": "newDocument", "steps": [["image.imageRotation.90cw", {}]], "name": "Rotate"}});
     s.execute(MANAGER, add.clone()).unwrap();
     refused_unchanged(&mut s, add);
+    // The same action written another way, or with a script it runs in place of.
+    for steps in [json!(["image.imageRotation.90cw"]), json!([{"command": "image.imageRotation.90cw"}])] {
+        refused_unchanged(&mut s, json!({"add": {"event": "newDocument", "steps": steps}}));
+        refused_unchanged(&mut s, json!({"add": {"event": "newDocument", "steps": steps, "script": "/a.json"}}));
+    }
 }
 
 #[test]

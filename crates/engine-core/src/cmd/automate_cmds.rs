@@ -242,11 +242,18 @@ fn script_events(s: &mut Session, p: &Value) -> Result<Value> {
         if script.is_none() && steps.is_none() {
             return Err(bad(cmd, "add needs \"script\" (a file) or \"steps\" (an action)"));
         }
-        if let Some(st) = &steps {
-            check_known(&parse_steps(st, cmd)?, cmd)?;
+        let action = steps.as_ref().map(|st| parse_steps(st, cmd)).transpose()?;
+        if let Some(action) = &action {
+            check_known(action, cmd)?;
         }
         // The name is only a label: the same event running the same script or action is the same binding.
-        if ev.bindings.iter().any(|b| b.event == event && b.script == script && b.steps == steps) {
+        // As in `fire_event`, an action runs in place of a script, however its steps are written.
+        let same = |b: &ScriptBinding| match (&action, &b.steps) {
+            (Some(action), Some(st)) => parse_steps(st, cmd).is_ok_and(|other| other == *action),
+            (None, None) => b.script == script,
+            _ => false,
+        };
+        if ev.bindings.iter().any(|b| b.event == event && same(b)) {
             return Err(EngineError::Other("Error: Notifier already installed".into()));
         }
         let name = a
