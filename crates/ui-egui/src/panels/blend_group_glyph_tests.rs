@@ -51,7 +51,8 @@ fn layers_panel_mode_list_shows_one_glyph_per_group() {
     // A Paint.NET mode kept as the layer's own mode gets its group's glyph too.
     let own = tree.blend_modes(false, BlendMode::Reflect.key());
     let reflect = own.iter().find(|e| e.value() == Some(&BlendMode::Reflect.key().to_string())).expect("the layer's own mode is listed");
-    assert!(reflect.icon_spec().is_some(), "the layer's own mode shows a glyph");
+    let lighten = IconSpec::svg(super::BlendGroup::Lighten.icon());
+    assert_eq!(reflect.icon_spec(), Some(&lighten), "Reflect lightens, so the layer's own mode shows the Lighten group's glyph");
     // It heads a group of its own after Luminosity, so the modes between two separators still share a glyph.
     for own_mode in [BlendMode::Reflect, BlendMode::Negation] {
         let groups = glyphs_by_group(&tree.blend_modes(false, own_mode.key()));
@@ -117,10 +118,12 @@ fn fill_mode_list_marks_behind_and_clear_with_the_normal_glyph() {
     let row = crate::dialogs::blend_options::with_painting_modes(row, true);
     let ParamKind::Blend { modes, .. } = &row.kind else { panic!("Fill's Mode row is a blend row") };
     let normal = IconSpec::svg(super::blend_glyph(BlendMode::Normal));
+    for key in [crate::dialogs::blend_options::BEHIND, crate::dialogs::blend_options::CLEAR] {
+        let (entry, _) = modes.iter().find(|(entry, _)| entry.key == key).unwrap_or_else(|| panic!("{key}: the list has no such entry"));
+        let icon = entry.icon.clone().unwrap_or_else(|| panic!("{key}: no glyph"));
+        assert_eq!(IconSpec::svg(icon), normal, "{key} sits in the Normal group");
+    }
     for (entry, _) in modes {
-        let icon = entry.icon.clone().unwrap_or_else(|| panic!("{}: no glyph", entry.key));
-        if [crate::dialogs::blend_options::BEHIND, crate::dialogs::blend_options::CLEAR].contains(&entry.key.as_str()) {
-            assert_eq!(IconSpec::svg(icon), normal, "{} sits in the Normal group", entry.key);
-        }
+        assert!(entry.icon.is_some(), "{}: no glyph", entry.key);
     }
 }
