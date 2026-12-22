@@ -24,7 +24,10 @@ pub(super) fn start_screen(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let thumbs = crate::home_recent_ui::thumbnails(&ctx);
     // The source reads the app, so the page binds copies of the view and the sort and they are written back after.
     let (mut view, mut sort) = (app.ui.chrome.home_recent_view, app.ui.chrome.home_recent_sort);
-    let links = links();
+    let mut links = links().to_vec();
+    if app.ui.image_workspace.switch_visible && !app.workspaces.options_place.floating {
+        links.push(StartLink::command(tl!("Image workspace"), Some(IconId::new("image")), "workspace.image.enter"));
+    }
     let footer = footer_links();
     let actions = {
         let source = crate::home_recent_ui::source(app, &ctx);

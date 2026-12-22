@@ -584,7 +584,21 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
             }
         }
     }
-    legacy_channel_keys(app, rows, &taken, &mut overrides);
+    if app.session.image_workspace_active() {
+        // The document's composite-channel shortcut belongs to 200% in the
+        // isolated editor. Never displace an explicitly assigned chord.
+        let id = "view.twoHundredPercent";
+        if !prefs.shortcuts.contains_key(id) && !held_by_action(&user_chords_except(prefs, id), "Cmd+2") {
+            let mut keys = crate::shortcuts::effective_alternates(app, id);
+            keys.push("Cmd+2".into());
+            overrides.insert(CommandRef::from(ViewCommands::TwoHundredPercent).key(), keys);
+            if !prefs.shortcuts.contains_key("channel.target.composite") {
+                overrides.insert("channel.target.composite", crate::shortcuts::effective_alternates(app, "channel.target.composite"));
+            }
+        }
+    } else {
+        legacy_channel_keys(app, rows, &taken, &mut overrides);
+    }
     overrides
 }
 
@@ -817,6 +831,10 @@ fn label(id: &str) -> String {
 /// document's canvas. The runtime still prefers the actual focused component.
 pub(crate) fn update_view_shortcut_target(app: &PhotocraftApp, ctx: &egui::Context) {
     use crate::canvas::document_display::CanvasHost;
+    if app.session.image_workspace_active() {
+        craft::ui::runtime::commands::note_page_root(ctx, egui::ViewportId::ROOT, crate::image_workspace_ui::command_root(app));
+        return;
+    }
 
     let target = app
         .session

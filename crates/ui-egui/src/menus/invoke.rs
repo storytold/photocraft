@@ -96,6 +96,18 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     {
         authorize(id, &params)?;
     }
+    // Pending frame edits precede pixel history. Neither route may reach the source document.
+    let id = if let Some(command) = crate::image_workspace_ui::history_command(app, id) {
+        if crate::image_workspace_ui::step_frame(app, id) {
+            return Ok(Value::Null);
+        }
+        command
+    } else {
+        id
+    };
+    if let Some(message) = crate::image_workspace_ui::refusal(app, id) {
+        return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: message.into() });
+    }
     // The macOS bar shows a menu whole from Show All Menu Items until another command runs: the app does not see its
     // menus open and close (#14333).
     if app.services.native_menu.is_some() && !id.starts_with(super::SHOW_ALL_ITEM) {
@@ -660,6 +672,9 @@ fn filter_layer_options(app: &mut PhotocraftApp) -> Option<EngineResult<Value>> 
 }
 
 fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> EngineResult<Value> {
+    if let Some(result) = crate::image_workspace_ui::invoke(app, id, &params) {
+        return result.map_err(EngineError::Other);
+    }
     #[cfg(test)]
     DISPATCHED.with(|log| log.borrow_mut().push(id.to_owned()));
     let disabled = |message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message };

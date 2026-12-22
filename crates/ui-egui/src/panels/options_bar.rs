@@ -406,6 +406,7 @@ fn art_history_shown_mode(app: &PhotocraftApp, mode: BlendMode) -> BlendMode {
 struct LeadProps<'a> {
     home_on: bool,
     home_enabled: bool,
+    switch_visible: bool,
     tool: Tool,
     /// The tool picker is greyed while warping, as in the reference.
     warping: bool,
@@ -419,6 +420,7 @@ struct LeadProps<'a> {
 enum LeadEvent {
     /// Home was toggled.
     Home,
+    ImageWorkspace,
     /// A row of the tool icon's menu was picked.
     Reset(Reset),
     /// The tool preset picker reported something.
@@ -435,6 +437,7 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui, repositioning: bool) {
         home_on: on,
         // Escape can reveal an empty workspace even while auto-show remains on.
         home_enabled: documents > 0 || !on,
+        switch_visible: app.ui.image_workspace.switch_visible,
         // While Fill is open the Eyedropper shows as current (`canvas_input::shown_tool`).
         tool: if repositioning { Tool::Move } else { crate::dialogs::canvas_input::shown_tool(app) },
         warping: app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some()),
@@ -446,6 +449,11 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui, repositioning: bool) {
     for event in sent {
         match event {
             LeadEvent::Home => crate::canvas::start_screen::toggle_home(app),
+            LeadEvent::ImageWorkspace => {
+                if let Err(error) = crate::menus::invoke(app, ui.ctx(), "workspace.image.enter", json!({})) {
+                    crate::notices::error(app, error);
+                }
+            }
             LeadEvent::Reset(reset) => {
                 if let Err(e) = crate::menus::invoke(app, ui.ctx(), reset.command(), json!({})) {
                     app.ui.status = e;
@@ -463,6 +471,9 @@ fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
         let home = BarHome::new(tl!("Home").to_owned(), Bind::given(props.home_on)).enabled(props.home_enabled).show(ui);
         if home.events.value().is_some() {
             props.out.send(LeadEvent::Home);
+        }
+        if props.switch_visible && IconButton::new(IconId::new("image")).label(tl!("Image workspace")).tooltip(tl!("Image workspace")).show(ui).clicked() {
+            props.out.send(LeadEvent::ImageWorkspace);
         }
         let tool = BarTool::new(icons::tool_icon(props.tool), tl!(props.tool.label()).to_owned())
             .enabled(!props.warping && !props.repositioning)

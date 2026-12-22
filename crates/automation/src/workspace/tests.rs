@@ -910,6 +910,7 @@ fn filesystem_commands_fail_closed() {
         "file.save",
         "file.saveAs",
         "file.saveACopy",
+        "workspace.image.download",
         "file.export.saveForWebLegacy",
         "pattern.import",
         "layer.smartObjects.exportContents",

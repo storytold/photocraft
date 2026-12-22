@@ -785,7 +785,7 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
             | "file.scripts.deleteAllEmptyLayers"
             | "file.export.exportPreferences"
     );
-    if id.starts_with("file.") && !safe_file_command {
+    if (id.starts_with("file.") && !safe_file_command) || id == "workspace.image.download" {
         return Err(command_error(id));
     }
     // Contents commands re-check the resolved source in the engine before any disk read.

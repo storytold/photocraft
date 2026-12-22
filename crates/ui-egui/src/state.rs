@@ -398,6 +398,8 @@ impl Default for DocumentSnap {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UiState {
+    #[serde(default)]
+    pub image_workspace: crate::image_workspace_ui::State,
     pub tool: Tool,
     /// Lens Correction batch settings from the last successful menu OK, for this session only.
     #[serde(skip)]
@@ -808,6 +810,7 @@ impl Default for UiState {
     /// Creates the default UI state with default tools and empty drag state.
     fn default() -> Self {
         Self {
+            image_workspace: Default::default(),
             tool: Tool::Move,
             lens_batch_kept: Default::default(),
             import_data_set_dialog: Default::default(),
