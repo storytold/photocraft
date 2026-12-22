@@ -189,9 +189,19 @@ pub(crate) fn options(app: &PhotocraftApp, doc: Option<DocId>) -> SnapOptions {
 }
 
 /// Whether the user slices' edges are targets: View › Snap To › Slices while View › Show › Slices
-/// is visible, for a Move-tool drag (#19609). Slices hidden, or another tool, keep today's behaviour.
+/// is visible, for a Move-tool drag (#19609) and the drawing tools of [`draws_to_slices`]. Slices
+/// hidden, or another tool, keep today's behaviour.
 fn snaps_to_slices(app: &PhotocraftApp) -> bool {
-    app.ui.view.snap_to_of(app.session.active().map(|st| st.doc.id)).slices && app.ui.view.shows(app.active_show().slices) && moves_as_move_tool(app)
+    app.ui.view.snap_to_of(app.session.active().map(|st| st.doc.id)).slices
+        && app.ui.view.shows(app.active_show().slices)
+        && (moves_as_move_tool(app) || draws_to_slices(app))
+}
+
+/// Whether the active tool's drags snap to slice edges as measured in the reference application (#27954): the
+/// Rectangular Marquee, the Rectangle and the Crop tool. The other drawing tools are not measured. A guide dragged from
+/// the ruler and an open Free Transform are not the tool's own drag.
+fn draws_to_slices(app: &PhotocraftApp) -> bool {
+    matches!(app.ui.tool, Tool::RectMarquee | Tool::Rectangle | Tool::Crop) && !app.guide_dragging && app.ui.transform.is_none()
 }
 
 /// Whether the artboards' boards are the only layer targets: while the Perspective Crop tool draws (not its Command
@@ -555,6 +565,9 @@ mod snap_equal_spacing_snap_tests;
 #[cfg(test)]
 #[path = "snap_perspective_crop_artboard_tests.rs"]
 mod snap_perspective_crop_artboard_tests;
+#[cfg(test)]
+#[path = "snap_slices_drawing_tests.rs"]
+mod snap_slices_drawing_tests;
 #[cfg(test)]
 #[path = "snap_slices_target_tests.rs"]
 mod snap_slices_target_tests;
