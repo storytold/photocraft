@@ -80,7 +80,7 @@ fn gradient_capture_is_selection_bounded_and_preparation_refusals_do_not_mutate_
 }
 
 #[test]
-fn gradient_preparation_charges_the_aggregate_and_preserves_unsupported_graph_fallbacks() {
+fn gradient_preparation_charges_the_aggregate_and_handles_all_native_source_kinds() {
     let mut s = source("cmyk", 16, None);
     add_gradient(&mut s, true);
     let one = native_gradient_projection::prepare(&s, 8 * 1024 * 1024).unwrap().unwrap().preparation_bytes;
@@ -91,8 +91,12 @@ fn gradient_preparation_charges_the_aggregate_and_preserves_unsupported_graph_fa
         let mut s = source("cmyk", 16, None);
         add_gradient(&mut s, true);
         super::define_brush_native_gray_fallback_tests::add_remaining_source(&mut s, kind);
-        assert!(native_gradient_projection::prepare(&s, 0).unwrap().is_none(), "{kind} selects the legacy route before allocating any gradient buffers");
+        assert!(native_gradient_projection::prepare(&s, 0).is_err(), "{kind} enters native preparation and respects the working budget");
+        assert!(native_gradient_projection::prepare(&s, 8 * 1024 * 1024).unwrap().is_some(), "{kind} prepares natively");
     }
+    let mut rgb = crate::session();
+    rgb.execute("file.new", json!({"width": 8, "height": 8, "mode": "rgb"})).unwrap();
+    assert!(native_gradient_projection::prepare(&rgb, 0).unwrap().is_none(), "non-CMYK/Lab documents keep their own path");
 }
 
 #[test]

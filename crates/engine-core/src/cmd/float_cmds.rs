@@ -348,7 +348,13 @@ pub fn selection_after_drop(st: &DocState) -> Option<std::borrow::Cow<'_, Surfac
 /// progress); `None` when nothing floats.
 pub fn displayed(st: &DocState, extra: (i32, i32)) -> Option<Document> {
     let f = floating(st)?;
-    f.parts.moved(&st.doc, f.offset.0 + extra.0, f.offset.1 + extra.1).ok()
+    let (dx, dy) = (f.offset.0.saturating_add(extra.0), f.offset.1.saturating_add(extra.1));
+    if (dx, dy) == (0, 0) {
+        // A drop at the origin keeps the original pixels. Re-compositing the piece would
+        // change translucent pixels, most visibly when a copy overlaps its source.
+        return Some((*st.doc).clone());
+    }
+    f.parts.moved(&st.doc, dx, dy).ok()
 }
 
 fn int_param(p: &Value, key: &str) -> i32 {
@@ -458,6 +464,9 @@ fn keeps_floating(id: &str) -> bool {
             | "brush.mixer.clean"
             // Hide Symmetry only hides the axis on the canvas (#17380).
             | "paint.symmetryHide"
+            // AI Blend into Scene has no AI service to run it yet: it refuses and changes nothing (#19634).
+            // Drop the piece for it once a service can take the job.
+            | "layer.blendIntoScene"
     ) || ["view.", "window.", "help.", "prefs."].iter().any(|p| id.starts_with(p))
 }
 

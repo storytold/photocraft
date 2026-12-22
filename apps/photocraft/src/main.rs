@@ -122,6 +122,15 @@ fn automation_workspace_for_profile(
 /// The app's name in its default agent folder, `Documents/ArtCraft/Agents/PhotoCraft`.
 const AGENT_APP_NAME: &str = "PhotoCraft";
 
+/// The default agent folder of this launch's profile, as [`automation_workspace`] uses it; `None`
+/// when it can't be had.
+fn agent_default_folder() -> Option<std::path::PathBuf> {
+    match launch_profile::current().root() {
+        Some(root) => profile_root::agent_directory(root).ok(),
+        None => craft::control::agents::default_folder(AGENT_APP_NAME),
+    }
+}
+
 /// [`automation_workspace`] with `default` as the default agent folder (tests use a temporary one).
 fn automation_workspace_in(
     flags: &photocraft_automation::args::AutomationArgs,
@@ -794,7 +803,13 @@ fn main() -> eframe::Result {
             };
             let settings = settings.and_then(|thread| thread.join().ok()).unwrap_or_else(services::settings_store);
             let interface = settings.0.get().prefs.interface.clone();
-            let mut services = services::native(automation, wake, settings);
+            let mut services = services::native(
+                automation,
+                wake,
+                settings,
+                #[cfg(target_os = "linux")]
+                cc.winit_window().cloned(),
+            );
             services.preset_store = presets;
             #[cfg(target_os = "linux")]
             {
@@ -821,7 +836,7 @@ fn main() -> eframe::Result {
             let windows = craft::ui::shell::embed::listed_monitors(cc);
             PhotocraftApp::setup_window_with_preferences(&cc.egui_ctx, Default::default(), decision, services::config_dir().as_deref(), &interface, windows);
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
-            app.open_suite(&cc.egui_ctx);
+            app.open_suite(&cc.egui_ctx, app_dirs::suite_themes_dir(app_dirs::current()).as_deref());
             app.min_frame_ms = uncapped.then_some(1000.0 / 240.0);
             // Only the title bar's free gap drags the window, never the menus (mac_window.rs).
             #[cfg(target_os = "macos")]
@@ -935,6 +950,8 @@ fn main() -> eframe::Result {
                     craft::automation::agents::AgentLink::new(services::config_dir(), photocraft_engine::build_info::long_version())
                 };
                 app.services.agent_link = Some(link);
+                // Window › Agent works through the same link (`photocraft_automation::in_app`).
+                app.services.agent_tools = Some(services::agent_tools());
             }
 
             #[cfg(target_os = "macos")]

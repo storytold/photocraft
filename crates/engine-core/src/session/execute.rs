@@ -111,6 +111,19 @@ impl Session {
         if let Some(why) = hidden_target::refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
         }
+        // An empty Black & White target stays enabled, but must refuse before dispatch drops a
+        // floating selection: dropping it would move the selection and add a History step.
+        // Shadows/Highlights likewise (#26564).
+        if id == crate::adjust_cmds::BLACK_WHITE_ID && crate::float_cmds::drops_for(self, id) {
+            crate::adjust_cmds::black_white_refusal(self, &run_params)?;
+        }
+        if id == crate::adjust_cmds::SHADOWS_HIGHLIGHTS_ID && crate::float_cmds::drops_for(self, id) {
+            crate::adjust_cmds::shadows_highlights_refusal(self, &run_params)?;
+        }
+        // Content-Aware Fill on a locked layer likewise (#23469).
+        if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
+            crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
+        }
         crate::layer_menu_cmds::authorize_stack_mode(self, id, params)?;
         if let Some(why) = crate::vector_cmds::combine_selection_refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
@@ -274,7 +287,12 @@ impl Session {
                 None => Err("no such layer".into()),
             };
         }
-        channel_cmds::mask_target_enabled(self, spec.id, params).unwrap_or_else(|| (spec.enabled)(self))
+        // Convert to Smart Object (or for Smart Filters) naming its layer is judged on that layer, not on the selection
+        // the menu reads (#26177).
+        channel_cmds::mask_target_enabled(self, spec.id, params)
+            .or_else(|| smart_cmds::explicit_convert_enabled(self, spec.id, params))
+            .or_else(|| smart_cmds::explicit_replace_enabled(self, spec.id, params))
+            .unwrap_or_else(|| (spec.enabled)(self))
     }
 
     /// Whether `id` is a layer command whose `"layer"` param names an existing layer, so it needs no
@@ -359,6 +377,32 @@ impl Session {
     /// [`Self::edit`], recording a history state only when `record` is set. An unrecorded change
     /// still marks the document modified and leaves the redo states alone.
     pub(crate) fn edit_with<R>(&mut self, label: &str, record: bool, f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>) -> Result<R> {
+        self.apply_edit(label, record, false, f)
+    }
+
+    pub(crate) fn edit_after_calibration<R>(&mut self, label: &str, f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>) -> Result<R> {
+        self.apply_edit(label, true, true, f)
+    }
+
+    pub(crate) fn prepare_edit_document(
+        before: &Document,
+        doc: &mut Document,
+        restrict: Option<color_channels::Restriction>,
+        filter_mask_layer: Option<LayerId>,
+        ctx: &jobs::JobCtx,
+    ) -> Result<()> {
+        ctx.check()?;
+        if let Some(restrict) = restrict {
+            channel_cmds::restrict_to_color(before, doc, restrict.layer, restrict.colors)?;
+        }
+        if let Some(id) = filter_mask_layer {
+            smart_cmds::refresh_after_filter_mask_edit_in(doc, id, ctx)?;
+        }
+        smart_cmds::mockup::refresh_changed_calibration(before, doc, ctx)?;
+        ctx.check()
+    }
+
+    fn apply_edit<R>(&mut self, label: &str, record: bool, prepared: bool, f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>) -> Result<R> {
         if record {
             crate::actions_cmds::before_action_edit(self);
         }
@@ -369,6 +413,7 @@ impl Session {
         photocraft_compose::discard_unreadable_pixel_caches();
         let scratch_generation = photocraft_raster::spill::read_error_generation();
         let restrict = self.color_restrict;
+        let ctx = self.inline_edit_ctx();
         let filter_mask_layer = self.filter_mask_layer;
         let sampler_map = self.sampler_map.take();
         let symmetry_map = self.symmetry_map.take();
@@ -384,26 +429,25 @@ impl Session {
         let mut doc = (*before).clone();
         let mut active = st.active_layer;
         let r = f(&mut doc, &mut active)?;
-        if let Some(restrict) = restrict {
-            channel_cmds::restrict_to_color(&before, &mut doc, restrict.layer, restrict.colors)?;
-        }
-        if let Some(id) = filter_mask_layer {
-            smart_cmds::refresh_after_filter_mask_edit(&mut doc, id)?;
+        if !prepared {
+            Self::prepare_edit_document(&before, &mut doc, restrict, filter_mask_layer, &ctx)?;
         }
         if let Err(error) = photocraft_raster::spill::check_since(scratch_generation).and_then(|()| before.scratch_health()).and_then(|()| doc.scratch_health())
         {
             st.set_active_layer(previous_active_layer);
             return Err(EngineError::Other(error));
         }
+        ctx.check()?;
         *st.doc_mut() = Arc::new(doc);
         st.set_active_layer(active);
         fix_selection(st);
         channel_cmds::fix_view(st);
         // A canvas-size change (crop, Canvas Size, Image Size, rotation) moves the Color Sampler
-        // points with their pixels and drops the ones that land outside the new canvas. View
-        // state: not a history step. A mapped edit (the four above) gives the exact map; any other
+        // points with their pixels and drops the ones that land outside the new canvas. The step
+        // keeps both lists, for Undo and Redo. A mapped edit (the four above) gives the exact map; any other
         // size change falls back to dropping whatever is now outside.
         let mut samplers_removed = 0;
+        let samplers_before = st.color_samplers.clone();
         // The points sit on pixel centres (#11725), so they follow the geometry map, the one the
         // symmetry gets: `sampler_map` is that map shifted for pixel indices (a flip or rotation).
         if let Some(a) = sampler_map.and(symmetry_map) {
@@ -443,15 +487,16 @@ impl Session {
         let layers = st.layer_target();
         let from = st.history.row_id(st.history.past_len());
         st.edit_from = from;
+        let can_coalesce = st.history.can_undo() || st.history.recorded_before().is_some();
         if record {
-            let coalesced = key.is_some() && st.coalesce == key && st.history.can_undo();
+            let coalesced = key.is_some() && st.coalesce == key && can_coalesce;
             let limit = st.history.max_states;
             st.type_steps.note(key.as_deref(), coalesced, &before, fold, limit);
         }
         if !record {
             // Nothing to coalesce with: the next recorded step starts a state of its own.
             st.coalesce = None;
-        } else if key.is_none() || st.coalesce != key || !st.history.can_undo() {
+        } else if key.is_none() || st.coalesce != key || !can_coalesce {
             st.history.set_current_layers(prior);
             st.history.record(label, before.clone(), layers);
             let changes = visibility_changes(&before, &st.doc);
@@ -464,6 +509,7 @@ impl Session {
             st.history.add_current_visibility(&changes);
             st.coalesce = key;
         }
+        st.note_moved_samplers(&samplers_before);
         // The state the edit made keeps the symmetry in force, so Undo puts back one it moved and
         // Redo moves it again. An unrecorded edit that moved it leaves it on the current state.
         if record || symmetry_before != st.symmetry {

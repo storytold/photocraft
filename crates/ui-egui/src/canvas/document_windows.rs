@@ -242,6 +242,17 @@ fn zoom_key(window: u64) -> egui::Id {
     egui::Id::unique(("floating document zoom", window))
 }
 
+#[cfg(test)]
+fn wrap_decision_key(window: u64) -> egui::Id {
+    egui::Id::unique(("floating document zoom wrap decision", window))
+}
+
+/// Resize Windows to Fit as a floating window applied it to the last zoom that landed, inverted or not.
+#[cfg(test)]
+pub(crate) fn wrap_decision(ctx: &egui::Context, window: u64) -> Option<bool> {
+    ctx.data(|d| d.get_temp::<bool>(wrap_decision_key(window)))
+}
+
 /// The id of the floating window `window`, which its OS window is named after: given, so the window keeps its OS
 /// window whatever its title says and wherever it stands in the list.
 pub(crate) fn window_id(window: u64) -> egui::Id {
@@ -399,6 +410,8 @@ pub(crate) fn invert_resize_for_ctrl_alt_zoom(input: &egui::InputState) -> bool 
 
 /// Closes the floating window `id`: its views return to the docked tabs, each keeping its own view state.
 fn close_window(app: &mut PhotocraftApp, id: u64) {
+    app.canvas_tools.selection.retain_lasso_canvas(|_, window| window != Some(id));
+    app.canvas_tools.outline_fill.retain_canvas(|_, window| window != Some(id));
     app.ui.document_windows.close_window(id);
     let key = egui::Id::unique(("floating document viewport", id));
     app.ctx().data_mut(|d| d.remove_temp::<egui::ViewportId>(key));
@@ -545,6 +558,18 @@ pub(crate) fn sync_documents(app: &mut PhotocraftApp, ids: &[DocId]) {
             app.ui.document_windows.add_document(&ViewKey::first(*id));
         }
     }
+    // Arrange can move a document to another canvas without closing it.
+    let windows = &app.ui.document_windows;
+    let full_screen = full_screen_shows_active(app);
+    let shown = |doc: DocId, window: Option<u64>| {
+        ids.contains(&doc)
+            && match window {
+                Some(id) => windows.floating.iter().any(|(group, _)| group.id == id && group.documents.iter().any(|key| key.doc == doc)),
+                None => full_screen || windows.docked.iter().any(|group| group.documents.iter().any(|key| key.doc == doc)),
+            }
+    };
+    app.canvas_tools.selection.retain_lasso_canvas(shown);
+    app.canvas_tools.outline_fill.retain_canvas(shown);
 }
 
 /// Whether the main window's document area shows the active document in place of the floating windows: in Full
@@ -767,11 +792,16 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 dock |= dropped_on_main(ui, id, bar.rect, dock_target);
                 bar_rect = Some(bar.rect);
             }
+            // A press in this window ends a Properties › Transform field's hold on Enter (#18645).
+            crate::panels::layer_props_ui::sync_transform_panel_focus(app, ui.ctx());
             // A window holding more than one document shows a tab row under its title bar (#19797).
             if let Some((tabs, selected)) = &tab_row {
-                let large = app.session.prefs().workspace.large_tabs;
+                let large = crate::prefs_ui::large_tabs(app);
+                let bar = &Env::of(ui).tokens.size.bar;
+                let height = if large { bar.tab_large } else { bar.tab };
                 let row = egui::Panel::top(egui::IdSalt::new(("floating document tabs", id)))
                     .resizable(false)
+                    .exact_size(height)
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| DocumentTabs::new(tl!("Documents"), tabs).selected(*selected).large(large).tear_off(true).show(ui));
                 row_height = row.response.rect.height();
@@ -807,18 +837,30 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
             // A second run of the body in one pass continues from the first run's view; the wrap rule
             // compares with the view the window started the pass with, so both runs file the same ask.
-            let (mut after, canvas, sampled) = document_window_canvas(app, ui, host, key, view.clone(), focused);
+            let ctx = ui.ctx().clone();
+            let (mut after, canvas, sampled) =
+                crate::shortcuts::around_document_window(app, &ctx, key, |app| document_window_canvas(app, ui, host, key, view.clone(), focused));
             sampling_press |= sampled;
             if sampled {
                 sampling_viewport = ui.ctx().viewport_id();
             }
+            // An idle Esc straightens the rotated view after the canvas drew, in the app's own copy of it: neither
+            // the view the canvas returned nor a fit computed from it may bring the old angle back when it is stored.
+            let straightened = start.rotation != 0.0 && view_of(app, key).is_some_and(|view| view.rotation == 0.0);
             // The view the window's canvas showed this pass, kept by the tool host that ran in it.
+            let drawn = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| {
+                let mut view = space.view;
+                if straightened {
+                    view.rotation = 0.0;
+                }
+                view
+            });
             // Fit Screen and Fill Screen in a floating window size the window to the result, with the preference on
             // or off: Fit Screen to the image fitted to the free area, Fill Screen to the free area (#18195).
             let sized = fit_or_fill.and_then(|command| {
                 let window = FitFillWindow::new(ui.ctx(), fit_fill_area)?;
                 let free = window.free_canvas(canvas);
-                let drawn = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view)?;
+                let drawn = drawn?;
                 let fitted = fit_fill_view(
                     command,
                     &drawn,
@@ -847,10 +889,14 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     d.insert_temp(zoom_key, (key, after.zoom));
                     d.remove::<ViewKey>(refit_key);
                 });
-            } else if let Some(drawn) = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view) {
+            } else if let Some(drawn) = drawn {
                 // An animated zoom draws the eases between the old zoom and the asked one: the window fits the
                 // camera the canvas comes to rest at, not the first eased frame.
                 let settled = settled(drawn.zoom, ui.ctx().pixels_per_point(), after.zoom);
+                #[cfg(test)]
+                if settled && wants_wrap(true, wrap_baseline(seen, refit), &start, &after) {
+                    ui.ctx().data_mut(|d| d.insert_temp(wrap_decision_key(id), preference));
+                }
                 if settled && wants_wrap(preference, wrap_baseline(seen, refit), &start, &after) {
                     DocumentWindow::wrap_in(cx, canvas, wrapped_canvas(&drawn, doc_size, canvas));
                 }
@@ -871,6 +917,9 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 if settled && inverted.is_some_and(|inverted| inverted.ends(frame, after.zoom)) {
                     ui.ctx().data_mut(|d| d.remove::<InvertedZoom>(invert_key));
                 }
+            }
+            if straightened {
+                after.rotation = 0.0;
             }
             view = after;
         });
@@ -1206,19 +1255,48 @@ fn fit_tab_row(app: &mut PhotocraftApp, ctx: &egui::Context, window: u64, row: f
     let key = egui::Id::unique(("floating document tab row", window));
     // A window not yet fitted has no row in its rect: every floating window starts with one document (Float in Window,
     // a tab torn off, Float All, New Window for Document) and gains a tab only through `join_active_window`.
-    let fitted = ctx.data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0);
+    let (fitted, mut owed, left) = ctx.data(|d| d.get_temp::<(f32, f32, f32)>(key)).unwrap_or((0.0, 0.0, 0.0));
+    // A window whose height changed since it was fitted owes nothing; a new width alone keeps what it owes. Checked on
+    // every pass, so a height that changes there and back counts too.
+    let height = app.ui.document_windows.floating.iter().find(|(group, _)| group.id == window).map(|(_, rect)| rect.height());
+    if owed > 0.0 && height.is_some_and(|height| (height - left).abs() >= 0.5) {
+        owed = 0.0;
+        ctx.data_mut(|d| d.insert_temp(key, (fitted, owed, left)));
+    }
     let grow = row - fitted;
     if !grow.is_finite() || grow.abs() < 0.5 {
         return;
     }
     if let Some((_, rect)) = app.ui.document_windows.floating.iter_mut().find(|(group, _)| group.id == window) {
-        // Never below the window's smallest height, which the OS holds it at: a row taken off a window at that height
-        // leaves the window as it is, and the next row is added to the height it really has.
-        rect.max.y = (rect.max.y + grow).max(rect.min.y + MIN_SIZE.y);
-        ctx.data_mut(|d| d.insert_temp(key, row));
+        let (bottom, owed) = fitted_bottom(rect.min.y, rect.max.y, fitted, owed, row);
+        rect.max.y = bottom;
+        let left = rect.height();
+        ctx.data_mut(|d| d.insert_temp(key, (row, owed, left)));
         // The pass that drew the window is over: another places it at its new size without waiting for input.
         ctx.request_repaint();
     }
+}
+
+/// The bottom edge of a window from `top` to `bottom` once its tab row goes from `fitted` to `row`, and the height the
+/// window still owes its row. Never below the window's smallest height, which the OS holds it at: a row taken off a
+/// window at that height leaves the window as it is, and the next row is added to the height it really has. A row that
+/// only changes height (a Large Tabs preview) keeps what the smallest height held back as owed and takes it from its
+/// growth, so the row's way back leaves the window as it was (#26017).
+fn fitted_bottom(top: f32, bottom: f32, fitted: f32, owed: f32, row: f32) -> (f32, f32) {
+    let resized = fitted > 0.0 && row > 0.0;
+    let mut owed = if resized { owed } else { 0.0 };
+    let mut grow = row - fitted;
+    if grow > 0.0 {
+        let repaid = owed.min(grow);
+        owed -= repaid;
+        grow -= repaid;
+    }
+    let wanted = bottom + grow;
+    let placed = wanted.max(top + MIN_SIZE.y);
+    if resized {
+        owed += placed - wanted;
+    }
+    (placed, owed)
 }
 
 /// Keeps the rect the floating window `window` is placed at (`DocumentWindow::first_placed`, the container `container`)
@@ -1463,12 +1541,16 @@ fn deferred_activation_key() -> egui::Id {
     egui::Id::unique("floating document window activation deferred")
 }
 
-fn primary_press_in_canvas(ui: &egui::Ui, rect: Rect) -> bool {
+/// A left or right press in this canvas: the tool's, or the one that opens its menu or picker, which work on the front
+/// view (#16897). A press on the main window's canvas counts either button too.
+fn tool_press_in_canvas(ui: &egui::Ui, rect: Rect) -> bool {
+    use craft::behavior::PointerButton;
     let ctx = ui.ctx();
     let layer = ui.layer_id();
     let rect = ctx.layer_transform_to_global(layer).map_or(rect, |transform| transform * rect);
     craft::ui::runtime::pointer::press_state(ctx).press.is_some_and(|press| {
-        press.button == craft::behavior::PointerButton::Primary && rect.contains(press.origin) && ctx.layer_id_at(press.origin).is_none_or(|top| top == layer)
+        let tool_press = matches!(press.button, PointerButton::Primary | PointerButton::Secondary);
+        tool_press && rect.contains(press.origin) && ctx.layer_id_at(press.origin).is_none_or(|top| top == layer)
     })
 }
 
@@ -1521,7 +1603,7 @@ pub(super) fn document_window_canvas(
             && !app.dialog_open()
             && ((!scoped && !focus_only) || keyed)
             && ui.input(|i| i.viewport().focused) != Some(false)
-            && (deferred.is_some_and(|pending| pending.window == window) || primary_press_in_canvas(ui, rect))
+            && (deferred.is_some_and(|pending| pending.window == window) || tool_press_in_canvas(ui, rect))
         {
             // A focus gain and the first press can arrive in the same pass. The window reports the focus gain
             // after drawing its body, so switch the session here before a tool reads the previous document or view.

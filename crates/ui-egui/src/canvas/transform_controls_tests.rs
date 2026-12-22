@@ -330,7 +330,7 @@ fn move_transform_controls_frame_a_selection_on_the_lone_background() {
 }
 
 /// #2585: Free Transform on a position-locked layer is refused before the box opens, with
-/// Photoshop's alert, from ⌘T and from the Move tool's transform controls alike. It used to
+/// Photoshop's alert from ⌘T, and the Move tool's transform controls show no box on it. It used to
 /// open, preview every drag and fail only at commit.
 #[test]
 fn free_transform_on_a_locked_layer_is_refused_up_front() {
@@ -352,13 +352,12 @@ fn free_transform_on_a_locked_layer_is_refused_up_front() {
     assert!(app.ui.transform.is_none() && app.transform_preview.is_none(), "no box opened");
     assert_eq!(messages(&app), [crate::transform_tool::LOCKED]);
     close_alerts(&mut app, &ctx);
-    // The Move tool's transform controls.
+    // The Move tool's transform controls show no box on it (#25466), so nothing can start there.
     app.ui.tool = Tool::Move;
     app.ui.tool_options.move_show_transform = true;
-    assert!(frame(&app).is_some());
+    assert!(frame(&app).is_none());
     assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Missed);
     assert!(app.ui.transform.is_none());
-    assert_eq!(messages(&app), [crate::transform_tool::LOCKED]);
 }
 
 #[test]
