@@ -178,6 +178,8 @@ fn cancelling_the_open_closes_its_preview() {
     until_previewed(&mut app);
     let job = app.jobs.previews[0].0;
     assert!(cancel(&mut app, job));
+    // The preview stays a tab until the next frame takes the job's end, and still says what it is.
+    assert_eq!(app.session.execute("document.inspect", json!({"document": 1})).unwrap()["preview"], json!(true));
     until_opened(&mut app);
     assert_eq!(app.session.documents().len(), 1);
     assert!(app.jobs.previews.is_empty() && app.session.jobs().is_empty());

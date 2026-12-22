@@ -1920,12 +1920,6 @@ impl Session {
         self.jobs().into_iter().chain(self.jobs.recent.iter().cloned()).collect()
     }
 
-    /// Whether document `doc` is a preview a running job shows while it makes the real document
-    /// ([`Self::set_job_lock`]): not the finished result.
-    pub fn is_preview(&self, doc: DocId) -> bool {
-        self.jobs.running.iter().any(|r| r.locks == Some(doc))
-    }
-
     /// The running job that locks document `doc`, if any.
     pub fn job_on(&self, doc: DocId) -> Option<JobInfo> {
         self.jobs.running.iter().find(|r| r.doc == Some(doc) || r.locks == Some(doc)).map(Running::info)
@@ -1943,10 +1937,14 @@ impl Session {
 
     /// Makes running job `id` lock document `doc` (or none) as if it edited it, without it being
     /// the job's document: edits are refused meanwhile and closing `doc` cancels the job. For a
-    /// preview shown while an open job makes the real document.
+    /// preview shown while an open job makes the real document, which `doc` is marked as
+    /// ([`crate::DocState::preview`]).
     pub fn set_job_lock(&mut self, id: JobId, doc: Option<DocId>) {
         if let Some(job) = self.jobs.running.iter_mut().find(|r| r.id == id) {
             job.locks = doc;
+        }
+        if let Some(state) = self.docs.iter_mut().find(|d| Some(d.doc.id) == doc) {
+            state.preview = true;
         }
     }
 

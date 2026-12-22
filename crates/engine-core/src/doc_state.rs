@@ -35,6 +35,9 @@ pub struct DocState {
     pub source_filename: Option<String>,
     /// An Affinity document (or its preview) must not acquire the native source as its Save path.
     pub source_read_only: bool,
+    /// A stand-in for a document a job is still making ([`crate::Session::set_job_lock`]), not the finished result.
+    /// It stays one until it closes, also after that job was cancelled.
+    pub preview: bool,
     /// Counts the edit steps: save state ([`Self::is_dirty`]) and damage measure from it. Views key on the `Tracked`
     /// revision the session holds the state in, which also moves with view state.
     pub revision: u64,
@@ -260,6 +263,7 @@ impl DocState {
             path,
             source_filename: None,
             source_read_only: false,
+            preview: false,
             revision: 1,
             saved_revision: 1,
             view_revision: 0,

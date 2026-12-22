@@ -10,7 +10,7 @@ use crate::{DocState, Session};
 pub fn session(s: &Session) -> Value {
     json!({
         "active": s.active_index(),
-        "documents": s.documents().iter().enumerate().map(|(i, d)| mark_preview(s, d, json!({
+        "documents": s.documents().iter().enumerate().map(|(i, d)| mark_preview(d, json!({
             "index": i,
             "name": d.doc.name,
             "path": d.path,
@@ -27,17 +27,12 @@ pub fn session(s: &Session) -> Value {
 }
 
 pub fn document(d: &DocState) -> Value {
-    document_with(d, false)
+    mark_preview(d, document_with(d, false))
 }
 
-/// [`document`] as session `s` holds it: a preview standing in for the document a job is still
-/// making ([`Session::is_preview`]) says `"preview": true`.
-pub fn session_document(s: &Session, d: &DocState) -> Value {
-    mark_preview(s, d, document(d))
-}
-
-fn mark_preview(s: &Session, d: &DocState, mut v: Value) -> Value {
-    if s.is_preview(d.doc.id) {
+/// A preview standing in for a document still being made ([`DocState::preview`]) says `"preview": true`.
+fn mark_preview(d: &DocState, mut v: Value) -> Value {
+    if d.preview {
         v["preview"] = json!(true);
     }
     v
