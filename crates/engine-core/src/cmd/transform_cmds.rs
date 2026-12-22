@@ -993,6 +993,19 @@ pub(crate) fn transform_by(doc: &mut Document, id: LayerId, affine: Affine, inte
     transform_by_map(doc, id, &crate::smart_cmds::affine_homography(&affine), Some(affine), interp)
 }
 
+/// Moves layer `id` of the scratch document `doc` as `edit.transform` does with `h` (and `affine` when it is
+/// affine), for a live preview: sampled bilinearly, or by the nearest pixel with `nearest`. Fails as the command does.
+pub fn preview_transform(doc: &mut Document, id: LayerId, h: &Homography, affine: Option<Affine>, nearest: bool) -> Result<()> {
+    transform_by_map(doc, id, h, affine, if nearest { Interp::Nearest } else { Interp::Bilinear })
+}
+
+/// Whether `edit.transform` refuses to move layer `id` by `h` (and `affine` when it is affine) for its size: a
+/// result past the memory budget or the warp's reach. For a live preview made at a reduced size, which would pass.
+pub fn transform_too_large(doc: &Document, id: LayerId, h: &Homography, affine: Option<Affine>) -> bool {
+    let redraw = affine.map(|a| (a, doc.resolution_dpi, doc.pixel_format()));
+    doc.layer(id).is_some_and(|l| check_layer_budget(None, l, h, redraw).is_err())
+}
+
 /// [`transform_by`] with the map already built, and `affine` only when it is affine (Distort and
 /// Perspective results aren't: their smart object keeps the full projective placement).
 pub(crate) fn transform_by_map(doc: &mut Document, id: LayerId, h: &Homography, affine: Option<Affine>, interp: Interp) -> Result<()> {

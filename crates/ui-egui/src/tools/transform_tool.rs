@@ -29,6 +29,7 @@ pub(crate) use begin::video_layer_to_convert;
 pub(crate) use begin::{SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
 mod commit;
 mod draw;
+mod in_place;
 pub(crate) use draw::committed_columns;
 mod options_bar;
 mod preview;
@@ -194,6 +195,8 @@ pub struct OpenPreview {
     resumed: Vec<(Warp, HeldWarp)>,
     /// Editable type set again at the box's scale in the background (#5901, #25135).
     sharpening: Option<sharp_type::Sharpening>,
+    /// The composites of content that has to show in its place in the stack ([`in_place`], #17296).
+    in_place: in_place::InPlace,
 }
 
 /// Whether the open box can draw its moving pixels and the document underneath them.
@@ -243,6 +246,7 @@ impl OpenPreview {
             redo_holds: Vec::new(),
             resumed: Vec::new(),
             sharpening: None,
+            in_place: in_place::InPlace::new(session),
         }
     }
 
