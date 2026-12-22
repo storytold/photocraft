@@ -1599,6 +1599,17 @@ pub fn border(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     morphology::modify(m, w, h, r, morphology::Kind::Border)
 }
 
+/// Select › Modify › Contract: every pixel takes the lowest strength found at `(dx, dy)` from it with
+/// `|dx| <= R`, `|dy| <= R` and `|dx| + |dy| <= R + ⌊R/2⌋`, where `R` is the whole part of `r` (#26969).
+/// Inner corners are cut at 45 degrees and soft edges move in unchanged; strokes use the round [`contract`].
+/// Invalid dimensions or nonfinite/negative radii return an empty buffer.
+pub fn contract_octagon(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
+    if w.checked_mul(h) != Some(m.len()) || !r.is_finite() || r < 0.0 {
+        return Vec::new();
+    }
+    morphology::contract_octagon(m, w, h, r as usize)
+}
+
 /// Smooth: removes specks and rounds corners (box average of radius `round(r)`, edges
 /// replicated, then re-thresholded). Parallel and independent of the radius (#211).
 pub fn smooth(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
@@ -1902,3 +1913,6 @@ mod bucket_alpha_band_tests;
 #[cfg(test)]
 #[path = "paint_bucket_colour_distance_tests.rs"]
 mod paint_bucket_colour_distance_tests;
+
+#[cfg(test)]
+mod contract_shape_tests;
