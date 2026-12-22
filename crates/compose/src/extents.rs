@@ -294,6 +294,12 @@ impl<E: Send> BufferAlloc for FillsEndAt<'_, E> {
     fn fills_end_at(&self) -> Option<Rect> {
         Some(self.canvas)
     }
+    fn reserve_effect_bytes(&self, held: u64, bytes: u64) -> Result<(), Self::Error> {
+        self.alloc.reserve_effect_bytes(held, bytes)
+    }
+    fn release_effect_bytes(&self, bytes: u64) {
+        self.alloc.release_effect_bytes(bytes);
+    }
     fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<super::Buffer, Self::Error> {
         self.alloc.filled(rect, color)
     }
@@ -347,6 +353,12 @@ impl<E: Send> BufferAlloc for ForEffectShape<'_, E> {
     }
     fn fills_end_at(&self) -> Option<Rect> {
         self.alloc.fills_end_at()
+    }
+    fn reserve_effect_bytes(&self, held: u64, bytes: u64) -> Result<(), Self::Error> {
+        self.alloc.reserve_effect_bytes(held, bytes)
+    }
+    fn release_effect_bytes(&self, bytes: u64) {
+        self.alloc.release_effect_bytes(bytes);
     }
     fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<super::Buffer, Self::Error> {
         self.alloc.filled(rect, color)

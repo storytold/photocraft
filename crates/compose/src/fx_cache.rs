@@ -563,36 +563,20 @@ pub(crate) fn fx_region_bytes(layers: &[Layer], canvas: Rect) -> u64 {
     bytes(layers, canvas, 0)
 }
 
-/// Working bytes a projected render of `area` in bands of `rows` needs for its layers' effect
-/// maps: every map it holds at once, and the largest silhouette read while building one. Local
-/// maps are clipped to the band; the others take the layer's whole region, however small the
-/// area is.
-pub(crate) fn projected_fx_bytes(doc: &super::Document, area: Rect, rows: i32) -> u64 {
+/// Reserves what building `layer`'s maps over `region` takes, on top of the maps this render
+/// already holds, and returns it for [`BufferAlloc::release_effect_bytes`]. Counting at the build
+/// covers every region a map is built over, also those a parent's effects ask of its children.
+fn reserve_build<A: BufferAlloc>(layer: &Layer, region: Rect, cx: &Ctx, alloc: &A) -> Result<u64, A::Error> {
+    if alloc.render_mode().is_none() {
+        return Ok(0);
+    }
     // The silhouette's RGBA, the buffer a group composites its children over, and the coverage.
     const SOURCE_BYTES: u64 = 2 * std::mem::size_of::<[f32; 4]>() as u64 + 4;
-    let canvas = doc.bounds();
-    let mut layers = Vec::new();
-    super::ctx::effect_layers(&doc.layers, area, 0, &mut layers);
-    let (mut maps, mut source) = (0u64, 0u64);
-    for layer in &layers {
-        let m = effects::local_margin(layer);
-        let region = local_map_region(layer, canvas, m);
-        let (mut w, mut h) = (u64::from(region.width()), u64::from(region.height()));
-        if effects::maps_are_local(layer) || effects::distant_shadow_in_children(layer) {
-            let halo = 4 * u64::from(m.unsigned_abs());
-            w = w.min(u64::from(area.width()) + halo);
-            h = h.min(u64::from(area.height().min(rows.unsigned_abs())) + halo);
-        }
-        let px = w.saturating_mul(h);
-        let bytes = (effects::map_count(layer) as u64).saturating_mul(px).saturating_mul(4);
-        // Past the cap the effects are left out (`local_effect_maps_with`).
-        if bytes.saturating_add(px.saturating_mul(4)) > MAX_FX_BUILD_BYTES {
-            continue;
-        }
-        maps = maps.saturating_add(bytes);
-        source = source.max(px.saturating_mul(SOURCE_BYTES));
-    }
-    maps.saturating_add(source)
+    let px = u64::from(region.width()).saturating_mul(u64::from(region.height()));
+    let bytes = px.saturating_mul((effects::map_count(layer) as u64).saturating_mul(4).saturating_add(SOURCE_BYTES));
+    let held = cx.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).values().fold(0u64, |sum, (maps, _)| sum.saturating_add(maps.bytes() as u64));
+    alloc.reserve_effect_bytes(held, bytes)?;
+    Ok(bytes)
 }
 
 /// Most bytes one layer's effect maps and source may take to build, whatever the cache budget.
@@ -639,6 +623,7 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
         {
             return Ok(maps.clone());
         }
+        let reserved = reserve_build(layer, region, cx, alloc)?;
         // Do not hold a cache lock while composing children: their maps may also be paged.
         let shape = if region.is_empty() { Vec::new() } else { effect_shape_with(layer, region, cx, alloc)? };
         let mut maps =
@@ -646,6 +631,7 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
         if paged_group && let Some((shape, whole)) = distant_group_stroke_bounds(layer, cx, alloc)? {
             maps.use_stroke_shape_bounds(shape, whole);
         }
+        alloc.release_effect_bytes(reserved);
         let maps = std::sync::Arc::new(maps);
         return Ok(match key {
             Some(key) if cacheable && photocraft_raster::spill::check_since(generation).is_ok() => {
@@ -674,6 +660,7 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
     // Tiles that miss the same key at once each build it and the first insert wins, as in
     // `cached_effect_maps_with`: waiting for another build could deadlock under work stealing.
     if projected {
+        let reserved = reserve_build(layer, region, cx, alloc)?;
         let shape = if region.is_empty() { Vec::new() } else { effect_shape_with(layer, region, cx, alloc)? };
         let maps = std::sync::Arc::new(effects::build_maps_prepared(
             layer,
@@ -684,7 +671,10 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
             cx.patterns,
             group_stroke_canvas(layer, cx),
         ));
-        return Ok(cx.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert((maps, clipped)).0.clone());
+        let maps = cx.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert((maps, clipped)).0.clone();
+        // Counted as held from here on.
+        alloc.release_effect_bytes(reserved);
+        return Ok(maps);
     }
     let maps = cached_effect_maps_with(layer, region, clipped, key, cx, alloc)?;
     Ok(cx.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert((maps, clipped)).0.clone())

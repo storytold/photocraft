@@ -23,6 +23,7 @@ fn native_source_reads_match_mode_surface_conversion_at_every_depth() {
                         selection: None,
                         styles: &styles,
                         pattern_failed: &AtomicBool::new(false),
+                        effect_bytes: AtomicU64::new(0),
                     };
                     let buffer = alloc.surface(&source, rect).unwrap().unwrap();
                     // The same per-pixel transform and source-depth write as Mode > Grayscale.
@@ -60,7 +61,8 @@ fn only_contributing_native_channels_must_be_finite() {
             cmyk: None,
             selection: Some(&selection),
             styles: &styles,
-            pattern_failed: &AtomicBool::new(false)
+            pattern_failed: &AtomicBool::new(false),
+            effect_bytes: AtomicU64::new(0),
         }
         .surface(&source, rect)
         .is_ok()
@@ -73,7 +75,8 @@ fn only_contributing_native_channels_must_be_finite() {
             cmyk: None,
             selection: None,
             styles: &styles,
-            pattern_failed: &AtomicBool::new(false)
+            pattern_failed: &AtomicBool::new(false),
+            effect_bytes: AtomicU64::new(0),
         }
         .surface(&source, rect),
         Err(AllocError::Source(_))
@@ -87,7 +90,8 @@ fn only_contributing_native_channels_must_be_finite() {
             cmyk: None,
             selection: None,
             styles: &styles,
-            pattern_failed: &AtomicBool::new(false)
+            pattern_failed: &AtomicBool::new(false),
+            effect_bytes: AtomicU64::new(0),
         }
         .surface(&source, rect)
         .unwrap()
@@ -110,6 +114,7 @@ fn source_buffer_size_overflow_is_a_fallible_error() {
         selection: None,
         styles: &styles,
         pattern_failed: &AtomicBool::new(false),
+        effect_bytes: AtomicU64::new(0),
     }
     .surface(&source, Rect::new(0, 0, i32::MAX, i32::MAX));
     assert!(matches!(result, Err(AllocError::Allocation(AllocationError::SizeOverflow))));
@@ -131,6 +136,7 @@ fn source_reads_skip_only_exactly_zero_combined_layer_coverage() {
         selection: None,
         styles: &styles,
         pattern_failed: &AtomicBool::new(false),
+        effect_bytes: AtomicU64::new(0),
     };
     let output = alloc.surface_with_coverage(&source, rect, Some(&[0.0, 1.0])).unwrap().unwrap();
     assert_eq!(output.px[0], [0.0; 4]);

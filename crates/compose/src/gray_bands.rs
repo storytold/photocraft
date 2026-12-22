@@ -1,6 +1,6 @@
 //! Fallible, selection-scoped native samples rendered as Mode > Grayscale (#19069).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use craft_cms::Transform;
 use photocraft_color::{ColorMode, PixelFormat, SampleType, read_sample, write_sample};
@@ -84,8 +84,8 @@ pub struct PreparedStyles<'a> {
     pub gradients: &'a [PreparedGradient],
     pub effects: &'a [PreparedEffects],
     pub shapes: &'a [PreparedShape],
-    /// Working bytes the layer effects' maps and silhouettes may take; a render that needs more
-    /// is refused before it allocates any. `None`: no limit.
+    /// Working bytes the layer effects' maps and silhouettes may take together; a build that would
+    /// pass it is refused before it allocates. `None`: no limit.
     pub max_effect_bytes: Option<u64>,
 }
 
@@ -184,12 +184,6 @@ pub fn render_with_styles<E>(
     if !supports_styles(doc, styles) {
         return Err(Error::Source("native Gray projection is missing required prepared style metadata".into()));
     }
-    if let Some(limit) = styles.max_effect_bytes {
-        let bytes = crate::fx_cache::projected_fx_bytes(doc, area, crate::band_rows_for(area.width(), rows));
-        if bytes > limit {
-            return Err(Error::Allocation(AllocationError::NotEnoughMemory { bytes: usize::try_from(bytes).unwrap_or(usize::MAX) }));
-        }
-    }
     let cmyk = crate::cmyk_space(doc);
     let pattern_failed = AtomicBool::new(false);
     let alloc = GrayAlloc {
@@ -200,6 +194,7 @@ pub fn render_with_styles<E>(
         selection: doc.selection.as_ref(),
         styles,
         pattern_failed: &pattern_failed,
+        effect_bytes: AtomicU64::new(0),
     };
     let result = match crate::render::render_bands_with_alloc(doc, area, rows, None, &alloc, &mut sink) {
         Ok(()) => Ok(()),
@@ -228,6 +223,8 @@ struct GrayAlloc<'a> {
     styles: &'a PreparedStyles<'a>,
     /// See [`crate::pattern::NativePatternGray::failed`].
     pattern_failed: &'a AtomicBool,
+    /// Bytes reserved by the effect builds under way.
+    effect_bytes: AtomicU64,
 }
 
 impl GrayAlloc<'_> {
@@ -329,6 +326,18 @@ impl BufferAlloc for GrayAlloc<'_> {
     }
     fn shape(&self, layer: LayerId) -> Option<(Option<&Fill>, Option<&ShapeStroke>)> {
         find_shape(self.styles.shapes, layer).map(|entry| (entry.fill.as_ref(), entry.stroke.as_ref()))
+    }
+    fn reserve_effect_bytes(&self, held: u64, bytes: u64) -> Result<(), Self::Error> {
+        let building = self.effect_bytes.fetch_add(bytes, Ordering::Relaxed);
+        let needed = held.saturating_add(building).saturating_add(bytes);
+        if self.styles.max_effect_bytes.is_some_and(|limit| needed > limit) {
+            self.release_effect_bytes(bytes);
+            return Err(AllocError::Allocation(AllocationError::NotEnoughMemory { bytes: usize::try_from(needed).unwrap_or(usize::MAX) }));
+        }
+        Ok(())
+    }
+    fn release_effect_bytes(&self, bytes: u64) {
+        self.effect_bytes.fetch_sub(bytes, Ordering::Relaxed);
     }
     fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<Buffer, Self::Error> {
         FallibleBufferAlloc.filled(rect, color).map_err(AllocError::Allocation)

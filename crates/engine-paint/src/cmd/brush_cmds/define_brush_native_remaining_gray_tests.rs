@@ -264,13 +264,16 @@ fn stroked_shapes_group_frames_and_custom_artboards_match_mode_grayscale() {
                 for bg in [Color::rgb(1.0, 0.0, 0.0), Color::rgb(0.5, 0.5, 0.5)] {
                     let mut s = source(mode, depth, None);
                     s.edit("Frame group and custom artboard", |doc, active| {
+                        // Mode > Grayscale leaves a frame's stroke colour as it is, whatever its model.
+                        let red = Color::rgb(0.8, 0.2, 0.1);
+                        let frame_color = if bg == Color::rgb(0.5, 0.5, 0.5) { red.in_mode(doc.mode) } else { red };
                         let cache = doc.layer(active.unwrap()).unwrap().surface().unwrap().clone();
                         let mut child = Layer::raster("Child", doc.pixel_format());
                         *child.surface_mut().unwrap() = cache;
                         let frame = Frame {
                             path: Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])]),
                             transform: Affine { m: [6.0, 0.0, 0.0, 6.0, 1.0, 1.0] },
-                            stroke: Some(ShapeStroke { width: 2.0, paint: Fill::Solid(Color::rgb(0.8, 0.2, 0.1)), ..ShapeStroke::default() }),
+                            stroke: Some(ShapeStroke { width: 2.0, paint: Fill::Solid(frame_color), ..ShapeStroke::default() }),
                         };
                         let mut group = Layer::group("Stroked Frame Group", vec![child]);
                         group.vector_mask = Some(VectorMask::new(frame.outline()));

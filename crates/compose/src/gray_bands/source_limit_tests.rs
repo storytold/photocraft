@@ -97,26 +97,71 @@ fn a_non_finite_pattern_colour_is_an_error() {
     }
 }
 
-/// An effect that needs its layer's whole region counts it against the limit however small the
-/// rendered area is; a local effect needs only the area's surroundings.
-#[test]
-fn whole_layer_effects_are_refused_past_the_limit_before_anything_is_allocated() {
-    let stroke = Effect::Stroke(StrokeFx {
+fn gradient_stroke() -> Effect {
+    Effect::Stroke(StrokeFx {
         common: FxCommon::new(BlendMode::Normal, 1.0),
         size: 2.0,
         position: StrokePosition::Inside,
         paint: FxPaint::Gradient(Gradient::default()),
         overprint: false,
         fill: Default::default(),
-    });
+    })
+}
+
+/// A layer with a dab in two opposite corners of `doc`, so its bounds are nearly the canvas.
+fn sparse(doc: &Document, effect: Effect) -> Layer {
+    let mut layer = Layer::raster("sparse", doc.pixel_format());
+    for at in [0, doc.size.width as i32 - 10] {
+        layer.surface_mut().unwrap().fill_rect(Rect::from_xywh(at, at, 4, 4), &OPAQUE);
+    }
+    layer.effects.items = vec![effect];
+    layer
+}
+
+/// Maps a group's effects ask of its children over the whole group count against the limit,
+/// though each child's own effects are local and the rendered area is tiny.
+#[test]
+fn child_maps_built_for_a_groups_effects_count_against_the_limit() {
+    // More than the group and one child take, less than sixteen children's kept maps.
+    let limit = 170 << 20;
+    for (count, fits) in [(1, true), (32, false)] {
+        let mut doc = document(1000);
+        let children: Vec<_> = (0..count).map(|_| sparse(&doc, shadow(2.0))).collect();
+        let mut effects: Vec<_> = children.iter().map(|c| PreparedEffects::new(c.id, c.effects.clone())).collect();
+        let mut group = Layer::group("group", children);
+        group.effects.items = vec![gradient_stroke()];
+        effects.push(PreparedEffects::new(group.id, group.effects.clone()));
+        effects.sort_by_key(PreparedEffects::layer);
+        doc.layers.push(group);
+        let result = pixels(&doc, Rect::new(0, 0, 2, 2), &PreparedStyles { effects: &effects, max_effect_bytes: Some(limit), ..Default::default() });
+        assert_eq!(result.is_ok(), fits, "{count} children");
+        assert!(fits || matches!(result, Err(Error::Allocation(_))));
+    }
+}
+
+/// Only one silhouette is read at a time, so independent layers need room for their maps and one
+/// source, not for a source per core.
+#[test]
+fn whole_layer_effects_are_built_one_at_a_time() {
+    let mut doc = document(1000);
+    let layers: Vec<_> = (0..8).map(|_| sparse(&doc, gradient_stroke())).collect();
+    let mut effects: Vec<_> = layers.iter().map(|l| PreparedEffects::new(l.id, l.effects.clone())).collect();
+    effects.sort_by_key(PreparedEffects::layer);
+    let megapixel = 1_100_000;
+    let maps = layers.iter().map(crate::effects::map_count).sum::<usize>() as u64 * 4 * megapixel;
+    doc.layers.extend(layers);
+    let limit = maps + 2 * 36 * megapixel;
+    pixels(&doc, Rect::new(0, 0, 2, 2), &PreparedStyles { effects: &effects, max_effect_bytes: Some(limit), ..Default::default() }).unwrap();
+}
+
+/// An effect that needs its layer's whole region counts it against the limit however small the
+/// rendered area is; a local effect needs only the area's surroundings.
+#[test]
+fn whole_layer_effects_are_refused_past_the_limit_before_anything_is_allocated() {
     let area = Rect::new(0, 0, 2, 2);
-    for (effect, fits) in [(shadow(2.0), true), (stroke, false)] {
+    for (effect, fits) in [(shadow(2.0), true), (gradient_stroke(), false)] {
         let mut doc = document(12_000);
-        let mut layer = Layer::raster("sparse", doc.pixel_format());
-        for at in [0, 11_990] {
-            layer.surface_mut().unwrap().fill_rect(Rect::from_xywh(at, at, 4, 4), &OPAQUE);
-        }
-        layer.effects.items = vec![effect];
+        let layer = sparse(&doc, effect);
         let effects = [PreparedEffects::new(layer.id, layer.effects.clone())];
         doc.layers.push(layer);
         let result = pixels(&doc, area, &PreparedStyles { effects: &effects, max_effect_bytes: Some(1 << 20), ..Default::default() });

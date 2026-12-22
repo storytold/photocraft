@@ -244,8 +244,10 @@ where
         }
         setting(&mut || local_effect_maps_with(l, rect, cx, alloc).map(|_| ()))
     };
+    // A projected render works within a memory limit: one build at a time, so what it needs does
+    // not depend on the number of cores.
     #[cfg(not(target_arch = "wasm32"))]
-    if todo.len() > 1 {
+    if todo.len() > 1 && alloc.render_mode().is_none() {
         use rayon::prelude::*;
         return todo.par_iter().try_for_each(build);
     }

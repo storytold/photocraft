@@ -248,6 +248,13 @@ pub(crate) trait BufferAlloc {
     fn fills_end_at(&self) -> Option<Rect> {
         None
     }
+    /// Ask for `bytes` to build effect maps while `held` bytes of finished ones are kept. A
+    /// render with a memory limit refuses here, before anything is allocated.
+    fn reserve_effect_bytes(&self, _held: u64, _bytes: u64) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    /// Give back a reservation once its build is finished.
+    fn release_effect_bytes(&self, _bytes: u64) {}
     fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<Buffer, Self::Error>;
     fn clone(&self, buffer: &Buffer) -> Result<Buffer, Self::Error>;
     fn scalar_filled(&self, rect: Rect, value: f32) -> Result<Vec<f32>, Self::Error>;
