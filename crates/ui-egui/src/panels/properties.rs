@@ -256,11 +256,15 @@ fn corners_box(corners: impl IntoIterator<Item = (f64, f64)>) -> Option<[f64; 4]
 }
 
 /// The frames of what a transform of `layer` moves: its own, or those of the layers in a group, whose joined frame may
-/// have corners that hold no layer.
-fn leaf_frames(doc: &photocraft_doc::Document, layer: &Layer, out: &mut Vec<photocraft_geom::Rect>) {
+/// have corners that hold no layer. A pixel selection limits only a layer moved by itself: a group moves whole.
+fn leaf_frames(doc: &photocraft_doc::Document, layer: &Layer, in_group: bool, out: &mut Vec<photocraft_geom::Rect>) {
+    use photocraft_engine::transform_cmds as tc;
     match layer.children().filter(|_| layer.frame.is_none()) {
-        Some(children) => children.iter().for_each(|child| leaf_frames(doc, child, out)),
-        None => out.extend(Some(photocraft_engine::transform_cmds::transform_bounds(doc, layer)).filter(|b| !b.is_empty())),
+        Some(children) => children.iter().for_each(|child| leaf_frames(doc, child, true, out)),
+        None => {
+            let b = if in_group { tc::whole_layer_bounds(doc, layer) } else { tc::transform_bounds(doc, layer) };
+            out.extend((!b.is_empty()).then_some(b));
+        }
     }
 }
 
@@ -284,7 +288,7 @@ fn several_layers_box(app: &mut PhotocraftApp) -> Option<[f64; 4]> {
         let quad = t.quad_array();
         let content = Homography::rect_to_quad(t.rect_array(), quad).and_then(|h| {
             let mut frames = Vec::new();
-            t.layers.iter().filter_map(|&id| st.doc.layer(LayerId(id))).for_each(|l| leaf_frames(&st.doc, l, &mut frames));
+            t.layers.iter().filter_map(|&id| st.doc.layer(LayerId(id))).for_each(|l| leaf_frames(&st.doc, l, false, &mut frames));
             let corners: Vec<_> = frames
                 .iter()
                 .flat_map(|b| {

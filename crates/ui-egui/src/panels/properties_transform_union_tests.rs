@@ -182,13 +182,14 @@ fn a_box_dragged_inside_out_shows_its_own_bounds() {
 }
 
 /// A group selected together with a layer in it moves as one root: the values still follow the drag, and are the bounds
-/// of the layers in the group.
+/// of the layers in the group. A pixel selection does not limit them, as the group moves whole.
 #[test]
 fn a_group_selected_with_its_child_follows_the_box() {
     let mut h = window();
     let child = h.state().session.active().unwrap().active_layer.unwrap().0;
     h.state_mut().run("layer.groupLayers", json!({})).unwrap();
     h.state_mut().run("layer.select", json!({"layer": child, "mode": "add"})).unwrap();
+    h.state_mut().run("select.rect", json!({"x": 100, "y": 100, "width": 200, "height": 200})).unwrap();
     h.run_steps(4);
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "edit.transform.skew", json!({})).unwrap();
