@@ -427,6 +427,8 @@ fn families_names_a_missing_face_by_its_family_or_as_it_is_listed() {
         let out = s.execute("type.resolveMissingFonts", json!({"download": true, "families": [name]})).unwrap();
         assert_eq!(installs(&store)[earlier..], [FAMILY], "{name}: the family is installed once and nothing else is");
         assert_eq!((&out["installed"], &out["ignored"]), (&json!([FAMILY]), &json!([])), "{name}");
+        // The stand-in's files are no fonts, so the faces stay missing, as the reports named them.
+        assert_eq!(out["missing"], missing, "{name}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
