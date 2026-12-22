@@ -416,7 +416,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Style…",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":str="Style","group":name?,"layer":id?,"includeEffects":bool=true,"includeBlending":bool=true,"effects":[[kind, params]]? (explicit list, e.g. the Layer Style dialog's pending state; overrides includeEffects),"blend":str?,"fillOpacity":0..100?,"opacity":0..100? (override the layer's blending options)}"##,
+            params: r##"{"name":str="Style","group":name?,"layer":id?,"includeEffects":bool=true,"includeBlending":bool=true,"effects":[[kind, params, effect?]]? (explicit list, e.g. the Layer Style dialog's pending state; overrides includeEffects; `effect` is a stored effect the params are applied over),"blend":str?,"fillOpacity":0..100?,"opacity":0..100? (override the layer's blending options)}"##,
             enabled: has_layer,
             run: new_preset,
             journal: true,

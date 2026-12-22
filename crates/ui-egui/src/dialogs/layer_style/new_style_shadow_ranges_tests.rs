@@ -52,6 +52,29 @@ fn new_style_keeps_an_untouched_imported_inner_shadow_distance_and_size() {
     assert_eq!(f64::from(sh.size), 300.0, "an untouched Size keeps what the file imported");
 }
 
+/// OK keeps an untouched Drop Shadow's values too (#17445), so New Style does.
+#[test]
+fn new_style_keeps_an_untouched_imported_drop_shadow_distance_and_size() {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.layerStyle.dropShadow", json!({})).unwrap();
+    s.edit("imported out-of-range values", |doc, active| {
+        let Effect::DropShadow(sh) = &mut doc.layer_mut(active.unwrap()).unwrap().effects.items[0] else { panic!("drop shadow") };
+        (sh.distance, sh.size) = (40_000.0, 300.0);
+        Ok(())
+    })
+    .unwrap();
+    let st = s.active().unwrap();
+    let (layer, light) = (st.active_layer.unwrap(), st.doc.global_light.angle);
+    let draft = LayerStyleDraft::new(draft_of(st.doc.layer(layer).unwrap(), light, st.doc.mode));
+    let entries = new_style_entries(&draft.style, light);
+    s.execute("style.presets.new", json!({"layer": layer.0, "effects": entries, "name": "Saved"})).unwrap();
+    let saved = s.presets().styles.iter().flat_map(|g| &g.items).find(|p| p.name == "Saved").expect("saved style");
+    let [Effect::DropShadow(sh)] = &saved.effects[..] else { panic!("one drop shadow") };
+    assert_eq!((f64::from(sh.distance), f64::from(sh.size)), (40_000.0, 300.0));
+}
+
 #[test]
 fn new_style_still_clamps_a_distance_or_size_the_user_typed() {
     let sh = saved_inner_shadow(|d| {

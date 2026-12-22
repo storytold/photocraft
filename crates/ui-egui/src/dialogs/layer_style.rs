@@ -1581,7 +1581,7 @@ fn apply_style_preset(app: &mut PhotocraftApp, dialog: DialogId, name: &str) {
 }
 
 /// The `style.presets.new` effect list for the draft's enabled instances, each with the factory
-/// defaults for what the page leaves unset. An Inner Shadow the layer already had goes with its
+/// defaults for what the page leaves unset. An Inner or Drop Shadow the layer already had goes with its
 /// stored effect, and a Distance or Size the user did not touch is left out, as OK leaves it out:
 /// one a file carries outside the page's ranges is not clamped into the saved style (#21668).
 fn new_style_entries(style: &LayerStyle, light: f32) -> Vec<Value> {
@@ -1592,7 +1592,7 @@ fn new_style_entries(style: &LayerStyle, light: f32) -> Vec<Value> {
         .map(|e| {
             let kind = e.kind.key();
             let mut params = with_defaults(kind, &style_params_json(&e.params));
-            if kind == "innerShadow"
+            if matches!(kind, "innerShadow" | "dropShadow")
                 && let Some(fx) = fx_of(&e.params)
                 && let Ok(original) = serde_json::from_value::<Effect>(fx.clone())
                 && let Some(edits) = params.as_object_mut()
