@@ -37,16 +37,19 @@ pub(crate) fn derive(fields: &mut craft::ui::patterns::form_dialogs::DialogField
     }
 }
 
-/// The Preset row, in place of the spec's plain text: Custom first, then the presets New Artboard lists.
+/// The Preset row, in place of the spec's plain text: Custom first, then the presets New Artboard lists, with a
+/// separator before each group (#25790).
 pub(crate) fn row(label: Label) -> Param {
     let mut options = vec![(String::new(), Label::from(tl!("Custom")))];
-    options.extend(PRESETS.iter().map(|p| (p.0.to_owned(), Label::from(crate::i18n::t(p.0).to_owned()))));
-    Param::new(KEY, label, ParamKind::choice(options, Some(String::new())))
+    options.extend(PRESETS.iter().map(|p| (p.name.to_owned(), Label::from(crate::i18n::t(p.name).to_owned()))));
+    let row = Param::new(KEY, label, ParamKind::choice(options, Some(String::new())));
+    // Option 0 is Custom, so preset `i` is option `i + 1`.
+    PRESETS.iter().enumerate().filter(|(_, p)| p.starts_group).fold(row, |row, (i, _)| row.separated_at(i + 1))
 }
 
 /// The size of the preset named `name`.
 fn size_of(name: &str) -> Option<(i64, i64)> {
-    PRESETS.iter().find(|(n, _, _)| *n == name).map(|(_, w, h)| (i64::from(*w), i64::from(*h)))
+    PRESETS.iter().find(|p| p.name == name).map(|p| (i64::from(p.width), i64::from(p.height)))
 }
 
 /// Keeps Preset and the size fields in step: a newly picked preset fills them, a changed size shows Custom.

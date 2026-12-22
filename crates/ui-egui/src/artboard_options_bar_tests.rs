@@ -261,3 +261,23 @@ fn other_opens_the_color_picker_and_ok_sets_the_option() {
     crate::dialogs::testing::confirm(&mut app, id).unwrap();
     assert_eq!((app.ui.artboard_tool.background.as_str(), app.ui.artboard_tool.background_color.as_str()), ("custom", "#123456"));
 }
+
+/// #25790: a preset picked in the bar's Size for a selected board resizes it from the top left and stores the preset's
+/// name on it, in one step; a size typed afterwards clears the name.
+#[test]
+fn a_preset_picked_for_a_board_stores_its_name() {
+    let mut app = app();
+    drag(&mut app, [100.0, 100.0], [300.0, 300.0]);
+    let id = boards(&app)[0].0;
+    let preset = |app: &PhotocraftApp| app.session.active().unwrap().doc.layer(id).and_then(|l| l.artboard()).map(|a| a.preset.clone());
+    let watch = photocraft_engine::artboard_cmds::PRESETS.iter().position(|p| p.name == "Watch 38 mm").expect("the 38 mm watch is listed");
+    let s0 = steps(&app);
+    assert!(bar::pick_preset(&mut app, id, watch));
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert_eq!(boards(&app)[0].1, Rect::new(100, 100, 372, 440), "the measured 272 x 340 px from the top left");
+    assert_eq!(preset(&app).as_deref(), Some("Watch 38 mm"));
+    assert_eq!(steps(&app), s0 + 1);
+    bar::route(&mut app, Some(id), size_event(300.0, 340.0), None, None);
+    assert_eq!(preset(&app).as_deref(), Some(""), "a typed size is Custom");
+    assert!(!bar::pick_preset(&mut app, id, usize::MAX), "an index the list does not have does nothing");
+}
