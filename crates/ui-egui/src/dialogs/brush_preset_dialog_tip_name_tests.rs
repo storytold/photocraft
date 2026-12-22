@@ -172,3 +172,38 @@ fn a_tip_saved_without_a_name_goes_by_the_preset_it_came_with() {
     open_for(&mut h, Some(&brush(&import)));
     assert_eq!(name_field(&h), "Sampled Brush 32 1", "an import's made-up number is not part of the tip's name");
 }
+
+#[test]
+fn a_stored_tip_that_is_not_loaded_is_told_apart_by_its_content() {
+    use photocraft_paint::{BrushPreset, BrushSettings, GrayTile, TipShape, tile::StoredTile};
+    // Two tips that differ in one faint sample, which their previews lose.
+    let leaf = GrayTile::from_fn(192, 192, |x, _| if x < 96 { 1.0 } else { 0.0 });
+    let mut twin = leaf.clone();
+    let mut samples = twin.data.to_vec();
+    samples[191] = 1;
+    twin.data = samples.into();
+    let stored = |t: &GrayTile| {
+        TipShape::Stored(StoredTile {
+            key: photocraft_engine::preset_store::tip_hash(t),
+            width: t.width,
+            height: t.height,
+            preview: std::sync::Arc::new(t.preview(photocraft_paint::tile::PREVIEW_SIDE)),
+            full: None,
+        })
+    };
+    assert_ne!(leaf, twin);
+    assert_eq!(leaf.preview(photocraft_paint::tile::PREVIEW_SIDE), twin.preview(photocraft_paint::tile::PREVIEW_SIDE), "the previews can't tell them apart");
+    let brush = |tip: TipShape| BrushSettings { tip: tip.into(), size: 192.0, ..Default::default() };
+    let preset = |name: &str, tip: TipShape| BrushPreset {
+        name: name.into(),
+        brush: brush(tip),
+        builtin: false,
+        group: String::new(),
+        folder: Vec::new(),
+        captures: Default::default(),
+    };
+    let library = [preset("Twin", stored(&twin)), preset("Leaf", stored(&leaf))];
+    for tip in [TipShape::Sampled(leaf.clone()), stored(&leaf)] {
+        assert_eq!(brush_preset_dialog::suggested_name(&library, &brush(tip)), "Leaf 192 1");
+    }
+}

@@ -43,10 +43,17 @@ fn tip_name<'a>(presets: &'a [BrushPreset], brush: &'a BrushSettings) -> &'a str
     brush.tip_display_name()
 }
 
-/// Whether two brushes have the same sampled tip. The tool's copy of a stored tip is loaded while the
-/// library's may hold only its preview, so stored tips compare by their key.
+/// Whether two brushes have the same sampled tip. A stored tip may hold only its preview, which other
+/// tips can share, so it compares by its key: the hash of its full bitmap.
 fn same_tip(a: &BrushSettings, b: &BrushSettings) -> bool {
-    a.tip == b.tip || a.tip.bitmap().is_some_and(|bitmap| b.tip.bitmap() == Some(bitmap))
+    match (&*a.tip, &*b.tip) {
+        (TipShape::Stored(a), TipShape::Stored(b)) => a == b,
+        (TipShape::Sampled(a), TipShape::Sampled(b)) => a == b,
+        (TipShape::Sampled(tile), TipShape::Stored(stored)) | (TipShape::Stored(stored), TipShape::Sampled(tile)) => {
+            (tile.width, tile.height) == (stored.width, stored.height) && photocraft_engine::preset_store::tip_hash(tile) == stored.key
+        }
+        _ => false,
+    }
 }
 
 /// The name the dialog suggests, as the reference does (#19843, #20184): the tip's own name, the
