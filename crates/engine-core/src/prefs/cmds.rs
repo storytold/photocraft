@@ -7,6 +7,10 @@ use super::{CommandSpec, EngineError, Map, Result, Session, ToolbarCustomization
 use crate::color_cmds::ColorExt;
 
 pub const RESET_WARNING_DIALOGS: &str = "prefs.resetWarningDialogs";
+pub const RESET_ON_QUIT: &str = "prefs.resetOnQuit";
+/// The [`Preferences::sections`](super::Preferences::sections) key of View › Pixel Aspect Ratio's list: the saved
+/// ratios and the deleted factory ones.
+pub const PIXEL_ASPECT_RATIOS_SECTION: &str = "photocraft.pixel-aspect-ratios";
 /// Preference entries used by the app's "Don't show again" warnings.
 pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "layer.delete.confirmation",
@@ -211,6 +215,50 @@ fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         prefs_get(s, &json!({"path": path.unwrap_or("")}))
     }
+}
+
+fn reset_on_quit(s: &mut Session, p: &Value) -> Result<Value> {
+    if !p.is_null() && !p.as_object().is_some_and(Map::is_empty) {
+        return Err(bad(RESET_ON_QUIT, "no parameters are accepted"));
+    }
+    s.prefs.mark_reset_on_quit();
+    Ok(json!({"scheduled": true}))
+}
+
+/// Apply the session-only mark after the frontend has saved its final tool state. Only the
+/// saved settings change here; applying live preferences would also change open documents.
+pub fn finish_preferences_on_quit(s: &mut Session) -> Result<bool> {
+    if !s.prefs.take_reset_on_quit() {
+        return Ok(false);
+    }
+    s.prefs
+        .edit(|p| {
+            let recent_file_count = p.file_handling.recent_file_count;
+            let recent_files = p.file_handling.recent_files.clone();
+            let recent_opened = p.file_handling.recent_opened.clone();
+            let shortcut_sets = p.shortcut_sets.clone();
+            let menu_sets = p.menu_sets.clone();
+            let workflow_presets = p.raw_defaults.workflow_presets.clone();
+            // The words the user added are their own content, not a setting.
+            let user_dictionary = std::mem::take(&mut p.user_dictionary);
+            let pixel_aspect_ratios = p.sections.remove(PIXEL_ASPECT_RATIOS_SECTION);
+            p.reset(None)?;
+            // The default limit would drop the files past it from the kept list at the next open.
+            if recent_files.len().min(recent_file_count as usize) > p.file_handling.recent_file_count as usize {
+                p.file_handling.recent_file_count = recent_file_count;
+            }
+            p.sections.extend(pixel_aspect_ratios.map(|list| (PIXEL_ASPECT_RATIOS_SECTION.to_owned(), list)));
+            p.file_handling.recent_files = recent_files;
+            p.file_handling.recent_opened = recent_opened;
+            p.shortcut_sets = shortcut_sets;
+            p.menu_sets = menu_sets;
+            p.user_dictionary = user_dictionary;
+            p.raw_defaults.workflow_presets = workflow_presets;
+            Ok::<(), String>(())
+        })
+        .map_err(|e| bad(RESET_ON_QUIT, e))?;
+    s.color_mut().settings = Default::default();
+    Ok(true)
 }
 
 fn reset_warning_dialogs(s: &mut Session, p: &Value) -> Result<Value> {
@@ -439,6 +487,16 @@ pub fn specs() -> Vec<CommandSpec> {
             prefs_reset,
             false
         ),
+        CommandSpec {
+            id: RESET_ON_QUIT,
+            label: "Reset Preferences On Quit",
+            menu: &[],
+            shortcut: None,
+            params: "{} → {scheduled:true} (applied when the desktop app running this session quits)",
+            enabled: always,
+            run: reset_on_quit,
+            journal: false,
+        },
         CommandSpec {
             id: RESET_WARNING_DIALOGS,
             label: "Reset All Warning Dialogs",
