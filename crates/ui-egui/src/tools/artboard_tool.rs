@@ -289,12 +289,10 @@ fn move_label_cursor(app: &PhotocraftApp, ctx: &egui::Context) -> Option<Cursor>
     })
 }
 
-/// [`items`] for the Move tool's label presses: none is selected, so each press reports its board, and a board that is
-/// hidden, locked or one of several selected ones has no name, so no label to press (not measured: the Move tool keeps
-/// those presses).
+/// [`items`] for the Move tool's label presses: a board that is hidden, locked or one of several selected ones has no
+/// name, so no label to press (not measured: the Move tool keeps those presses).
 fn move_label_boards(app: &PhotocraftApp) -> Boards {
     let mut boards = items(app);
-    boards.selected.clear();
     let Some(st) = app.session.active() else { return boards };
     let selected = |id: &LayerId| st.selected_layers().contains(id);
     let several = boards.ids.iter().filter(|id| selected(id)).count() > 1;

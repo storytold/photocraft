@@ -155,7 +155,9 @@ fn unmeasured_label_presses_stay_the_move_tools() {
     kept(&mut doc(), Modifiers::COMMAND, "⌘");
 
     let mut d = doc();
-    d.app.run("layer.lockLayers", json!({"layer": d.two.0, "all": true})).unwrap();
+    d.app.run("layer.select", json!({"layer": d.two.0})).unwrap();
+    d.app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    d.app.run("layer.select", json!({"layer": d.a.0})).unwrap();
     kept(&mut d, Modifiers::NONE, "a locked board");
 
     let mut d = doc();
