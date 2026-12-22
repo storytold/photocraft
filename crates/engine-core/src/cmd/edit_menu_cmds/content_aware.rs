@@ -619,14 +619,49 @@ fn content_aware_fill_as(s: &mut Session, p: &Value, cmd: &'static str, label: &
                     *allowed &= pixel.get(alpha).is_some_and(|a| *a != 0.0);
                 });
             }
-            // Colour adaptation also adjusts alpha. When every usable sample has the same
-            // coverage, copying those samples must retain that coverage (opaque or partial).
-            // Mixed-alpha sources keep the existing synthesis behavior.
+            // Colour adaptation also adjusts alpha. When nearly all the usable samples around the
+            // hole share one coverage, the fill keeps that coverage (opaque or partial), so a soft
+            // or anti-aliased edge does not make the fill see-through (#20157). Only the ring next
+            // to the hole votes: a larger region of another opacity elsewhere in the sampling
+            // window does not decide the hole's coverage. Without such a share the existing
+            // synthesis stays. With no usable sample in the ring, the fill keeps the coverage only
+            // when every usable sample shares it.
             let source_alpha = if deselect && fmt.alpha {
                 let alpha = fmt.mode.color_channels();
-                let mut samples =
-                    source.iter().zip(img.chunks(fmt.channels().max(1))).filter_map(|(allowed, pixel)| allowed.then(|| pixel.get(alpha).copied()).flatten());
-                samples.next().filter(|first| first.is_finite() && samples.all(|sample| sample == *first))
+                let ring = hole_ring(rect.width() as usize, rect.height() as usize, &hole, ALPHA_RING);
+                if source.iter().zip(&ring).any(|(allowed, near)| *allowed && *near) {
+                    let samples = || {
+                        source
+                            .iter()
+                            .zip(&ring)
+                            .zip(img.chunks(fmt.channels().max(1)))
+                            .filter_map(|((allowed, near), pixel)| (*allowed && *near).then(|| pixel.get(alpha).copied()).flatten())
+                    };
+                    // Boyer-Moore majority vote: the only value that can be shared by more than half,
+                    // so the only one that can pass the stricter share below.
+                    let (candidate, _) = samples().fold((None, 0usize), |(candidate, votes), sample| match candidate {
+                        _ if votes == 0 => (Some(sample), 1),
+                        Some(value) if value == sample => (candidate, votes + 1),
+                        _ => (candidate, votes - 1),
+                    });
+                    // The ring must be nearly uniform: more than 7/8 of it shares the value. A
+                    // one-pixel soft fringe along a side of the hole is under 1/9 of the usable
+                    // ring, so it still keeps the coverage. A boundary between two opacities that
+                    // crosses the hole gives the far side at least the ring's 8 px depth, which is
+                    // at least 1/8 of the ring unless the hole is more than about three times as
+                    // long as it is wide across that boundary; such a mixed ring keeps the
+                    // existing synthesis, which copies samples from each side.
+                    candidate.filter(|value| {
+                        let (same, total) = samples().fold((0usize, 0usize), |(same, total), sample| (same + usize::from(sample == *value), total + 1));
+                        value.is_finite() && same * 8 > total * 7
+                    })
+                } else {
+                    let mut samples = source
+                        .iter()
+                        .zip(img.chunks(fmt.channels().max(1)))
+                        .filter_map(|(allowed, pixel)| allowed.then(|| pixel.get(alpha).copied()).flatten());
+                    samples.next().filter(|first| first.is_finite() && samples.all(|sample| sample == *first))
+                }
             } else {
                 None
             };
@@ -705,6 +740,33 @@ fn each_selected(w: usize, (bx0, by0, bx1, by1): (usize, usize, usize, usize), c
             }
         }
     }
+}
+
+/// How far around the hole, in pixels, the samples that decide a Delete and Fill's coverage lie.
+const ALPHA_RING: usize = 8;
+
+/// The pixels within `r` pixels (horizontally and vertically) of a pixel of `m`, a `w` x `h` mask.
+fn hole_ring(w: usize, h: usize, m: &[bool], r: usize) -> Vec<bool> {
+    // Within `r` of any set entry of `line`: a running count of set entries over the window.
+    fn dilate(line: impl Iterator<Item = bool>, n: usize, r: usize) -> Vec<bool> {
+        let set: Vec<bool> = line.collect();
+        let mut prefix = vec![0usize; n + 1];
+        for (i, v) in set.iter().enumerate() {
+            prefix[i + 1] = prefix[i] + usize::from(*v);
+        }
+        (0..n).map(|i| prefix[(i + r + 1).min(n)] > prefix[i.saturating_sub(r)]).collect()
+    }
+    if w == 0 || h == 0 || m.len() < w * h {
+        return vec![false; m.len()];
+    }
+    let rows: Vec<bool> = (0..h).flat_map(|y| dilate(m[y * w..(y + 1) * w].iter().copied(), w, r)).collect();
+    let mut out = vec![false; w * h];
+    for x in 0..w {
+        for (y, near) in dilate((0..h).map(|y| rows[y * w + x]), h, r).into_iter().enumerate() {
+            out[y * w + x] = near;
+        }
+    }
+    out
 }
 
 /// Bounds `(x0, y0, x1, y1)` of the set cells of a `w × h` mask (all zero when there are none).

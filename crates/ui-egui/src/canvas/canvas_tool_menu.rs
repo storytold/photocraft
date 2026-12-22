@@ -1088,27 +1088,16 @@ fn shape_menu_measured(app: &PhotocraftApp, tool: Tool, doc: [f64; 2]) -> bool {
 
 /// Is document point `doc` on a shape (as Path Selection picks one) or on a corner radius widget?
 /// The Rectangle's right-click there wasn't measured (#13341), so it opens nothing, as before. The
-/// widgets sit inside the corners of the selected live shapes (`shape_controls::corner_targets`), so
-/// a point inside one of those outlines counts as on a widget.
+/// widgets sit inside the sharp outline of a selected live shape (`shape_controls::corner_targets`;
+/// a polygon has one widget, so its corners alone give no outline), so a point inside that outline
+/// counts as on a widget.
 fn rectangle_keeps_right_click(app: &PhotocraftApp, doc: [f64; 2]) -> bool {
     if !doc.iter().all(|v| v.is_finite()) {
         return false;
     }
     let tol = crate::path_components::press_tolerance(app);
     let on_shape = app.session.active().is_some_and(|st| crate::vector_ui::pick_shape_at(&st.doc, doc, tol).is_some());
-    on_shape || crate::shape_controls::corner_targets(app).iter().any(|t| inside_corners(&t.corners, doc))
-}
-
-/// Is `p` inside the polygon through the corners' vertices (even-odd)?
-fn inside_corners(corners: &[craft::draw::ui::corner::CornerPoint], p: [f64; 2]) -> bool {
-    let mut inside = false;
-    for (i, c) in corners.iter().enumerate() {
-        let (a, b) = (c.vertex, corners[(i + 1) % corners.len()].vertex);
-        if (a.y > p[1]) != (b.y > p[1]) && p[0] < (b.x - a.x) * (p[1] - a.y) / (b.y - a.y) + a.x {
-            inside = !inside;
-        }
-    }
-    inside
+    on_shape || crate::shape_controls::inside_widget_shape(app, doc)
 }
 
 /// The label a row shows, untranslated. The Pen's transform row names what it acts on, as in

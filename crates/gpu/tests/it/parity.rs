@@ -1027,6 +1027,21 @@ fn adjustment_layers() {
         let lv = Adjustment::Levels { master: lc, per_channel: Default::default(), space: Default::default(), black: LevelsChannel::default() };
         d.layers.push(Layer::new("lv", LayerContent::Adjustment(lv)));
         check(&mut g, &d, &format!("levels {depth:?}"));
+        // A script's threshold (equal input points) and a reversed record (#25750), at the gammas
+        // that took the float kernel's near-zero range to inf: a step on both compositors. Float
+        // only: integer depths read a table, which blends a sample within one entry of a step.
+        if depth == SampleType::F32 {
+            let lc = |b: f32, w: f32, gamma: f32| LevelsChannel { in_black: b, in_white: w, gamma, out_black: 0.05, out_white: 0.95 };
+            let lv = Adjustment::Levels {
+                master: lc(0.437, 0.437, 0.01),
+                per_channel: [lc(0.713, 0.291, 9.99), LevelsChannel::default(), lc(0.613, 0.613, 1.0)],
+                space: Default::default(),
+                black: LevelsChannel::default(),
+            };
+            d.layers.push(Layer::new("threshold", LayerContent::Adjustment(lv)));
+            check(&mut g, &d, &format!("levels threshold {depth:?}"));
+            d.layers.pop();
+        }
         // Photo Filter: SetLum on the encoded values in 16-bit, luminance-normalised in 32-bit.
         let pf = Adjustment::PhotoFilter { color: [0.93, 0.54, 0.0], density: 0.6, preserve_luminosity: true };
         d.layers.push(Layer::new("pf", LayerContent::Adjustment(pf)));
@@ -2159,7 +2174,10 @@ fn effect_cases() -> Vec<(&'static str, Vec<Effect>)> {
     // renderers, not the whole effect rectangle.
     let flat = Contour::Custom { name: "flat".into(), points: vec![Cp { input: 0.0, output: 1.0 }, Cp { input: 1.0, output: 1.0 }], corners: vec![] };
     let og_flat_precise = Glow { contour: flat.clone(), ..glow(FxPaint::Color(Color::rgb(0.2, 0.9, 1.0)), GlowTechnique::Precise, 4.0, 0.0, GlowSource::Edge) };
-    let og_flat_softer = Glow { contour: flat, ..glow(FxPaint::Color(Color::rgb(0.2, 0.9, 1.0)), GlowTechnique::Softer, 10.0, 0.0, GlowSource::Edge) };
+    let og_flat_softer = Glow { contour: flat.clone(), ..glow(FxPaint::Color(Color::rgb(0.2, 0.9, 1.0)), GlowTechnique::Softer, 10.0, 0.0, GlowSource::Edge) };
+    // #15001: above Size 10 a Softer flat glow takes its Size's own knee; both compositors read the
+    // one transfer table.
+    let og_flat_softer_20 = Glow { contour: flat, ..glow(FxPaint::Color(Color::rgb(0.2, 0.9, 1.0)), GlowTechnique::Softer, 20.0, 0.0, GlowSource::Edge) };
     let mut satin_inv = Satin {
         common: FxCommon::new(BlendMode::Multiply, 0.6),
         color: Color::rgb(0.3, 0.0, 0.4),
@@ -2207,6 +2225,7 @@ fn effect_cases() -> Vec<(&'static str, Vec<Effect>)> {
         ("outer glow contour", vec![Effect::OuterGlow(og_contour)]),
         ("outer glow flat contour precise", vec![Effect::OuterGlow(og_flat_precise)]),
         ("outer glow flat contour softer", vec![Effect::OuterGlow(og_flat_softer)]),
+        ("outer glow flat contour softer size 20", vec![Effect::OuterGlow(og_flat_softer_20)]),
         ("outer glow precise gradient", vec![Effect::OuterGlow(glow(FxPaint::Gradient(gradient()), GlowTechnique::Precise, 8.0, 0.25, GlowSource::Edge))]),
         (
             "outer glow softer gradient",
@@ -2830,6 +2849,52 @@ fn layer_effects_move_with_a_layer_overhanging_the_canvas() {
         let s = fx_check(&mut g, &d, &format!("moved by ({dx}, {dy})"));
         assert_eq!(s.fx_programs, 0, "moved by ({dx}, {dy}): {s:?}");
     }
+}
+
+#[test]
+fn layer_effects_follow_a_move_drag_without_reading_the_shape() {
+    // A layer with a layer style and a mask, dragged with the Move tool (#22295): every frame
+    // shows it moved from where the drag started (`Surface::shifted`). The maps move with it without the effect
+    // shape being read again, and the result still matches the CPU. A frame whose pixels changed
+    // too, or whose mask stayed put, is checked and rebuilt.
+    let Some(mut g) = gpu() else { return };
+    let mut d = fx_doc(200, 150, SampleType::U8);
+    let mut l = noise_layer("photo", PixelFormat::RGBA8, Rect::new(30, 20, 150, 110), 3, 0.6);
+    let mut m = LayerMask::reveal_all();
+    m.surface = photocraft_raster::Surface::with_default(PixelFormat::GRAY8, &[1.0]);
+    m.surface.fill_rect(Rect::new(60, 40, 90, 70), &[0.0]);
+    l.mask = Some(m);
+    l.effects.items = vec![
+        Effect::DropShadow(shadow(BlendMode::Multiply, 0.8, 120.0, 6.0, 5.0, 0.0)),
+        Effect::Stroke(stroke(3.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(1.0, 1.0, 1.0)))),
+    ];
+    d.layers.push(l);
+    let first = fx_check(&mut g, &d, "initial");
+    assert!(first.fx_programs > 0 && first.fx_shapes == 1, "{first:?}");
+    let frame = |dx: i32, dy: i32, with_mask: bool| {
+        let mut f = d.clone();
+        let l = &mut f.layers[1];
+        let s = l.surface().unwrap();
+        let moved = s.shifted(dx, dy, photocraft_raster::Surface::content_bounds);
+        *l.surface_mut().unwrap() = moved;
+        if let Some(m) = l.mask.as_mut().filter(|_| with_mask) {
+            m.surface = m.surface.shifted(dx, dy, |_| Rect::new(-100, -100, 300, 250));
+        }
+        f
+    };
+    for (dx, dy) in [(3, 2), (9, -4), (-5, 7), (1, 1)] {
+        let s = fx_check(&mut g, &frame(dx, dy, true), &format!("dragged by ({dx}, {dy})"));
+        assert_eq!((s.fx_checked, s.fx_shapes, s.fx_programs), (0, 0, 0), "dragged by ({dx}, {dy}): {s:?}");
+    }
+    // The layer moved without its mask: its content still comes from the cached pixels, but the
+    // mask did not move with them, so its shape changed.
+    let s = fx_check(&mut g, &frame(6, 2, false), "dragged without the mask");
+    assert!(s.fx_checked > 0 && s.fx_shapes == 1, "{s:?}");
+    // Painted on as well: the shape is read and the maps rebuilt.
+    let mut painted = frame(4, 3, true);
+    painted.layers[1].surface_mut().unwrap().fill_rect(Rect::new(100, 60, 120, 80), &[0.0, 0.0, 0.0, 0.0]);
+    let s = fx_check(&mut g, &painted, "dragged and painted");
+    assert!(s.fx_checked > 0 && s.fx_shapes == 1, "{s:?}");
 }
 
 #[test]
@@ -5281,6 +5346,70 @@ fn anti_aliased_outer_glow_gated_neighbours_match_the_cpu() {
     ] {
         check(&mut g, &outer_glow_doc(size, spread, true), &format!("#14951 outer glow, {what}, Anti-aliased"));
     }
+}
+
+/// A synthetic trapezoid whose effect map exceeds the simulated texture limit. Its
+/// oblique edge crosses the page seam, so both sides depend on the effect-map apron.
+#[test]
+fn inner_glow_pixel_area_matches_the_cpu_with_choke_and_across_pages() {
+    use photocraft_doc::{Contour, Effect, FxCommon, FxPaint, Glow, GlowSource, GlowTechnique};
+    let Some(mut g) = gpu() else { return };
+    let mut d = Document::new("Slanted glow parity", Size::new(320, 20), ColorMode::Rgb, SampleType::U8);
+    let mut layer = Layer::raster("Trapezoid", d.pixel_format());
+    let r = Rect::new(8, 2, 306, 18);
+    let mut rgba = Vec::new();
+    for y in r.y0..r.y1 {
+        for x in r.x0..r.x1 {
+            let n = (0..8)
+                .filter(|j| {
+                    let v = 8 * (y - r.y0) + j;
+                    v >= (x - r.x0) / 8 && v + (x - r.x0) / 16 <= 106
+                })
+                .count();
+            rgba.extend([0.8, 0.4, 0.2, n as f32 / 8.0]);
+        }
+    }
+    layer.surface_mut().unwrap().write_region(r, &rgba);
+    layer.effects.items.push(Effect::InnerGlow(Glow {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        paint: FxPaint::Color(Color::BLACK),
+        technique: GlowTechnique::Softer,
+        spread: 1.0 / 3.0,
+        size: 6.0,
+        contour: Contour::Custom {
+            // Deliberately synthetic contour samples. Only the preset identifier is real.
+            name: "Gaussian".into(),
+            points: vec![CurvePoint { input: 0.0, output: 0.0 }, CurvePoint { input: 0.5, output: 0.25 }, CurvePoint { input: 1.0, output: 1.0 }],
+            corners: vec![false, true, false],
+        },
+        anti_alias: false,
+        range: 0.75,
+        jitter: 0.0,
+        noise: 0.0,
+        source: GlowSource::Edge,
+    }));
+    d.layers.push(layer);
+    let off = check_full(&mut g, &d, "unchecked Gaussian Inner Glow");
+    let Effect::InnerGlow(settings) = &mut d.layers[0].effects.items[0] else { panic!("fixture needs Inner Glow") };
+    settings.anti_alias = true;
+    let on = check_full(&mut g, &d, "checked Gaussian Inner Glow (whole/paged)");
+    for (checked, pass) in [(false, &off), (true, &on)] {
+        // One effect and one program per map: a whole map encodes once, while an effect map
+        // split across the seam encodes separately for each of the two intersecting cells.
+        assert_eq!(pass.whole_stats.fx_programs, 1, "AA {checked}: whole effect map");
+        assert_eq!(pass.paged_stats.fx_programs, 2, "AA {checked}: one effect map on either side of the seam");
+        for y in d.bounds().y0..d.bounds().y1 {
+            for x in d.bounds().x0..d.bounds().x1 {
+                let transparent =
+                    x < r.x0 || x >= r.x1 || y < r.y0 || y >= r.y1 || rgba[((y - r.y0) as usize * r.width() as usize + (x - r.x0) as usize) * 4 + 3] == 0.0;
+                if transparent {
+                    let index = y as usize * d.bounds().width() as usize + x as usize;
+                    assert_eq!(pass.whole[index], [0.0; 4], "AA {checked}: Inner Glow is clipped at ({x},{y})");
+                }
+            }
+        }
+    }
+    assert!(worst_diff(&off.whole, &on.whole).0 > TOL, "checking AA must change the oblique falloff");
 }
 
 #[test]

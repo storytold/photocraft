@@ -166,6 +166,7 @@ fn delete_layer(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(if is_group { "Delete Group" } else { "Delete Layer" }, |doc, active| {
         let neighbours = crate::layer_multi_cmds::deletion_neighbours(doc, id);
         let before = crate::clip_group::Before::read(doc, &[id]);
+        let bound = crate::variables_cmds::bound_layers(doc);
         let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
         let mut removed = doc.remove(id).ok_or(EngineError::NoLayer(id))?;
         let mut top = None;
@@ -190,6 +191,7 @@ fn delete_layer(s: &mut Session, p: &Value) -> Result<Value> {
         if doc.layers.is_empty() {
             return Err(EngineError::Other("a document must keep at least one layer".into()));
         }
+        crate::variables_cmds::drop_unbound(doc, &bound);
         if top.is_some() {
             *active = top;
         } else if active.is_some_and(|current| doc.layer(current).is_none()) {

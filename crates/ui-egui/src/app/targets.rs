@@ -26,7 +26,7 @@ pub(crate) fn mixer_refuses_adjustment_content(st: &photocraft_engine::DocState)
     st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(mixer_refuses_layer)
 }
 
-fn mixer_refuses_layer(l: &photocraft_doc::Layer) -> bool {
+pub(crate) fn mixer_refuses_layer(l: &photocraft_doc::Layer) -> bool {
     l.mask.is_some() && matches!(l.content, photocraft_doc::LayerContent::Adjustment(photocraft_doc::Adjustment::Invert))
 }
 
@@ -285,7 +285,7 @@ impl PhotocraftApp {
                 self.ui.mask_target = false;
             }
             untarget_mask = !self.ui.mask_target && st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::LayerMask;
-            if !self.ui.mask_target || self.ui.properties_layer != st.active_layer.map(|l| l.0) {
+            if !(self.ui.mask_target || self.ui.vector_mask_target) || self.ui.properties_layer != st.active_layer.map(|l| l.0) {
                 self.ui.properties_layer = None;
             }
         }
