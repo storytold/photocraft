@@ -145,6 +145,9 @@ fn context_choose(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Re
     if matches!(menu.kind, MenuKind::BrushMode { .. }) {
         return mode_menu_choose(app, id);
     }
+    if let Some(refusal) = crate::canvas_tool_menu::pending_slice_row(menu, id) {
+        return err(refusal);
+    }
     if !crate::canvas_tool_menu::available(app, menu, id) {
         return err("context action is unavailable");
     }

@@ -1,6 +1,7 @@
-//! Canvas context menus for the selection tools, the Pen, the shape tools, the Zoom and
-//! Hand tools, text being edited with a Type tool, committed type under a Type tool, the pasteboard
-//! (outside the image), a guide, a pending crop, the layer list and the painting tools' mode list.
+//! Canvas context menus for the selection tools, the Pen, the shape tools, the Slice and Slice
+//! Select tools, the Zoom and Hand tools, text being edited with a Type tool, committed type under a
+//! Type tool, the pasteboard (outside the image), a guide, a pending crop, the layer list and the
+//! painting tools' mode list.
 //! The menu is state in `UiState::canvas_tool_menu`; [`run`] shows it on the framework's menu layer
 //! every pass.
 
@@ -27,7 +28,7 @@ use craft::draw::ui::BezierHit;
 pub(crate) mod pen_dialogs;
 
 /// Which menu is open. The kind decides the rows, the checks and what a pick runs; the pen, sampler,
-/// eyedropper, count and Content-Aware Move menus are [`MenuKind::Tool`] and are told apart by the
+/// eyedropper, count, slice and Content-Aware Move menus are [`MenuKind::Tool`] and are told apart by the
 /// menu's `tool`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum MenuKind {
@@ -126,6 +127,15 @@ pub struct CanvasToolMenu {
     /// Selection menu without a selection, #12935).
     #[serde(default)]
     pub pixel_layer: bool,
+    /// The Slice or Slice Select menu's slice: the display number under the pointer when the menu
+    /// opened. `None` for every other menu. A row re-selects this number before it runs.
+    #[serde(default)]
+    pub in_slice: Option<u32>,
+    /// The document id and revision `in_slice` was read from. Display numbers follow position, so
+    /// any edit meanwhile (a control-channel `slice.new`, an Undo) may give the number to another
+    /// slice: the menu then closes and its rows run nothing, as `point` expires.
+    #[serde(default)]
+    pub in_slice_at: Option<(u64, u64)>,
     /// Opened with the Delete Anchor Point or Convert Point tool, or the Pen (#12771, #12744,
     /// #12915), over an anchor or a segment of the targeted path: the engine command that entry
     /// runs and its params. It heads the path menu, above a separator. The third part is the
@@ -928,6 +938,52 @@ pub const EYEDROPPER_MENU: &[Row] = &[
     Some(("Copy Color's Hex Code", EYEDROPPER_COPY_HEX)),
 ];
 
+/// The Slice and Slice Select tools' menu over a user slice, in the measured order (#26582). It
+/// opens only on user slices (auto and layer-based ones were not measured), so Promote is greyed,
+/// as measured on a user slice. Combine Slices and the four stacking rows have no engine command yet (#26579, #26575):
+/// they stay greyed ([`SLICE_PENDING_ROWS`]) instead of showing as working rows.
+pub const SLICE_MENU: &[Row] = &[
+    Some(("Delete Slice", "slice.delete")),
+    Some(("Edit Slice Options…", "slice.set")),
+    None,
+    Some(("Promote to User Slice", "slice.promote")),
+    Some(("Combine Slices", SLICE_COMBINE)),
+    Some(("Divide Slice…", "slice.divide")),
+    None,
+    Some(("Bring to Front", SLICE_BRING_TO_FRONT)),
+    Some(("Bring Forward", SLICE_BRING_FORWARD)),
+    Some(("Send Backward", SLICE_SEND_BACKWARD)),
+    Some(("Send to Back", SLICE_SEND_TO_BACK)),
+];
+
+/// The slice menu's Combine Slices row, greyed until the Combine Slices command exists (#26579).
+pub const SLICE_COMBINE: &str = "canvasMenu.slice.combine";
+/// The slice menu's stacking rows, greyed until the stacking order command exists (#26575).
+pub const SLICE_BRING_TO_FRONT: &str = "canvasMenu.slice.bringToFront";
+pub const SLICE_BRING_FORWARD: &str = "canvasMenu.slice.bringForward";
+pub const SLICE_SEND_BACKWARD: &str = "canvasMenu.slice.sendBackward";
+pub const SLICE_SEND_TO_BACK: &str = "canvasMenu.slice.sendToBack";
+/// The slice menu rows that wait for an engine command: always greyed, and a pick is refused as
+/// not available yet ([`pending_slice_row`]).
+pub const SLICE_PENDING_ROWS: [&str; 5] = [SLICE_COMBINE, SLICE_BRING_TO_FRONT, SLICE_BRING_FORWARD, SLICE_SEND_BACKWARD, SLICE_SEND_TO_BACK];
+
+/// The refusal for a pick of a [`SLICE_PENDING_ROWS`] row on the open slice menu, `None` for any
+/// other row or menu. Checked before availability, so the picker learns why the row does nothing.
+pub(crate) fn pending_slice_row(menu: &CanvasToolMenu, command: &str) -> Option<String> {
+    (slice_tool_menu(menu) && SLICE_PENDING_ROWS.contains(&command)).then(|| tl!("Combining and reordering slices is not available yet").to_string())
+}
+
+/// Is the slice menu's display number still read from the document as it is? `true` for a menu
+/// without a slice, where there is nothing to go stale.
+fn slice_current(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
+    menu.in_slice.is_none() || (menu.in_slice_at.is_some() && app.session.active().map(|st| (st.doc.id.0, st.revision)) == menu.in_slice_at)
+}
+
+/// The Slice or Slice Select tool's own menu (not the pasteboard or layer menu it can also open).
+fn slice_tool_menu(menu: &CanvasToolMenu) -> bool {
+    matches!(menu.tool, Tool::Slice | Tool::SliceSelect) && menu.kind == MenuKind::Tool
+}
+
 /// The Sample Size an Eyedropper menu row sets, in pixels.
 fn eyedropper_size(command: &str) -> Option<u32> {
     command.strip_prefix("canvasMenu.eyedropper.size.")?.parse().ok()
@@ -1329,8 +1385,9 @@ fn red_eye_measured(app: &PhotocraftApp, doc: Option<[f64; 2]>) -> bool {
 /// Tools whose plain canvas right-click opens a menu: the selection tools' actions, the
 /// Content-Aware Move menu, the path menu, the Color Sampler's, the Red Eye tool's, the shape
 /// tools' (in Shape mode only: [`open`] checks it), the Horizontal Type tool's layer or
-/// selection menu away from text (#12042) and the Vertical Type Mask tool's selection or layer
-/// menu while it edits no mask (#12091).
+/// selection menu away from text (#12042), the Vertical Type Mask tool's selection or layer
+/// menu while it edits no mask (#12091), and the Slice and Slice Select tools' menu over a slice
+/// ([`open`] opens it only on one).
 pub fn applies(tool: Tool) -> bool {
     matches!(
         tool,
@@ -1363,6 +1420,10 @@ pub fn applies(tool: Tool) -> bool {
             | Tool::Patch
             // The layer or selection menu, where measured (#12577).
             | Tool::RedEye
+            // Over a slice: the slice menu (#26582). Off every slice [`open`] opens nothing, so
+            // the pasteboard and layer routes stay.
+            | Tool::Slice
+            | Tool::SliceSelect
     ) || path_menu(tool)
         || shape_tool_menu(tool)
 }
@@ -1553,6 +1614,9 @@ pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
                 if menu.has_selection { MEASURED_SELECTION_MENU } else { COUNT_MENU }
             } else if menu.tool == Tool::Eyedropper {
                 EYEDROPPER_MENU
+            } else if matches!(menu.tool, Tool::Slice | Tool::SliceSelect) {
+                // [`open`] stores this menu only over a slice, so the rows are that slice's.
+                SLICE_MENU
             } else if inside_selection(menu) {
                 if menu.tool == Tool::Patch { PATCH_INSIDE_SELECTION_MENU } else { CAM_INSIDE_SELECTION_MENU }
             } else {
@@ -1565,7 +1629,7 @@ pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
 /// Is `command` one of the open menu's rows, and enabled?
 pub fn available(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) -> bool {
     // A row never acts on another document than the menu's (#12359), nor on another target (#13057).
-    if !opened_here(app, menu) || !target_current(app, menu) {
+    if !opened_here(app, menu) || !target_current(app, menu) || !slice_current(app, menu) {
         return false;
     }
     (is_point(menu, command) && point_current(app, menu))
@@ -1753,6 +1817,11 @@ pub fn engine_call(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) ->
     }
     if sampler_menu(menu) {
         return (command.into(), menu.sampler.map_or(json!({}), |i| json!({"index": i})));
+    }
+    // The slice the menu opened on, so the policy sees the same target the row runs.
+    if slice_tool_menu(menu) && matches!(command, "slice.set" | "slice.promote" | "slice.divide" | "slice.delete") {
+        let params = menu.in_slice.map_or(json!({}), |n| crate::slice_ui::menu_params(app, n));
+        return (command.into(), params);
     }
     let typing = matches!(menu.kind, MenuKind::TypeEdit { .. } | MenuKind::TypeLayer { .. });
     match pasteboard_choice(command) {
@@ -1973,6 +2042,12 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
     {
         return false;
     }
+    // The options bar's predicate for the slice the menu opened on, not the engine's (that one stays
+    // live for an auto slice on a document that also has a user slice, and `slice.delete` then errors).
+    // A document edit since the menu opened can renumber slices, so its rows grey like `available`.
+    if slice_tool_menu(menu) {
+        return slice_current(app, menu) && crate::slice_ui::row_enabled(app, menu.in_slice, command);
+    }
     if !(path_menu(menu.tool) || shape_tool_menu(menu.tool)) {
         return crate::menus::is_enabled(app, command);
     }
@@ -2076,7 +2151,8 @@ fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: 
 /// what the rows need: the misspelled word, the type layer, the saved crop presets, the layers
 /// under the point, the sampler, the eyedropper's colour, the point entry. `false` (and nothing
 /// open) when the menu has nothing to show: a non-finite point, a crop that isn't pending, no layers,
-/// a tool without the menu, Content-Aware Move outside RGB, Gray and Lab, or an unmeasured Red Eye.
+/// a tool without the menu, Content-Aware Move outside RGB, Gray and Lab, an unmeasured Red Eye, or a
+/// Slice tool with no slice under the pointer.
 pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: [f64; 2], point: Option<(PathRef, BezierHit)>) -> bool {
     if !at.x.is_finite() || !at.y.is_finite() || !doc.iter().all(|v| v.is_finite()) {
         return false;
@@ -2103,6 +2179,8 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
         color: None,
         inside_selection: false,
         pixel_layer: false,
+        in_slice: None,
+        in_slice_at: None,
         point: None,
         edit_shape: None,
         target: None,
@@ -2193,6 +2271,11 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
             if shape_tool_menu(tool) && !shape_menu_measured(app, tool, doc) {
                 return false;
             }
+            // A right-click on a slice selects it, then lists its actions. Off every slice nothing
+            // opens: the click never creates or moves a slice.
+            if !take_slice(app, &mut menu, tool, doc) {
+                return false;
+            }
             let point = point.or_else(|| freeform_pen_hit(app, tool, at));
             capture(app, &mut menu, doc, point);
             // The Eyedropper reads the colour now, under the right-click: all layers, with the Sample
@@ -2267,6 +2350,11 @@ pub fn choose(app: &mut PhotocraftApp, ctx: &Context, command: &str) {
         _ => {}
     }
     let Some(menu) = app.ui.canvas_tool_menu.take() else { return };
+    if let Some(refusal) = pending_slice_row(&menu, command) {
+        app.ui.status = refusal;
+        app.ui.status_error = true;
+        return;
+    }
     if !available(app, &menu, command) {
         return;
     }
@@ -2308,7 +2396,7 @@ pub fn choose(app: &mut PhotocraftApp, ctx: &Context, command: &str) {
                 pen_dialogs::open(app, command, "");
                 Ok(())
             }
-            MenuKind::Tool => crate::menus::invoke(app, ctx, command, json!({})).map(|_| ()),
+            MenuKind::Tool => choose_tool_command(app, ctx, &menu, command),
         }
     };
     if let Err(e) = result {
@@ -2343,6 +2431,69 @@ fn choose_wand(app: &mut PhotocraftApp, ctx: &Context, command: &str) -> Result<
     };
     app.ui.tool_options.set_selection_mode(Tool::MagicWand, mode);
     Ok(())
+}
+
+/// Selects the user slice under `doc` onto a Slice tool menu. `false` for a slice tool with no
+/// slice there, on an auto or layer-based slice, or with View › Lock Slices on (all not measured:
+/// no menu opens and the selection stays, as before the menu existed), so the caller opens
+/// nothing; `true` for every other tool.
+fn take_slice(app: &mut PhotocraftApp, menu: &mut CanvasToolMenu, tool: Tool, doc: [f64; 2]) -> bool {
+    if !matches!(tool, Tool::Slice | Tool::SliceSelect) {
+        return true;
+    }
+    if app.session.file_menu.slices_locked {
+        return false;
+    }
+    let Some(number) = crate::slice_ui::slice_at(app, doc) else { return false };
+    if !crate::slice_ui::is_user_slice(app, number) || !crate::slice_ui::select_for_menu(app, number) {
+        return false;
+    }
+    menu.in_slice = Some(number);
+    menu.in_slice_at = app.session.active().map(|st| (st.doc.id.0, st.revision));
+    true
+}
+
+/// A tool menu's shared row. Slice Options and Divide Slice ask first. Promote and Delete run on
+/// the slice the menu opened on, not with an empty call (that would miss the slice, or, for
+/// `slice.set`, record a history step with no options).
+fn choose_tool_command(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, command: &str) -> Result<(), String> {
+    if slice_tool_menu(menu) && matches!(command, "slice.set" | "slice.divide") {
+        return choose_slice_dialog(app, menu, command);
+    }
+    let params = slice_command_params(app, menu, command)?;
+    let result = crate::menus::invoke(app, ctx, command, params).map(|_| ());
+    if result.is_ok() && command == "slice.delete" && slice_tool_menu(menu) {
+        app.ui.slices.selected = None;
+        app.canvas_tools.slice.selected(None);
+    }
+    result
+}
+
+/// Opens Slice Options or Divide Slice for the slice the menu opened on. The dialog's OK runs the
+/// engine command; opening it changes nothing.
+fn choose_slice_dialog(app: &mut PhotocraftApp, menu: &CanvasToolMenu, command: &str) -> Result<(), String> {
+    let number = menu.in_slice.ok_or_else(|| "no slice".to_string())?;
+    if !crate::slice_ui::select_for_menu(app, number) {
+        return Err("no such slice".into());
+    }
+    match command {
+        "slice.set" => crate::slice_ui::open_options(app).map(|_| ()),
+        "slice.divide" => crate::slice_ui::open_divide(app).map(|_| ()),
+        _ => Err("not a slice dialog".into()),
+    }
+}
+
+/// Params for a Slice menu command row: the slice the menu opened on, selected again so a later
+/// change of the selection cannot retarget the row. Every other tool menu runs with `{}`.
+fn slice_command_params(app: &mut PhotocraftApp, menu: &CanvasToolMenu, command: &str) -> Result<Value, String> {
+    if !slice_tool_menu(menu) || !matches!(command, "slice.promote" | "slice.delete") {
+        return Ok(json!({}));
+    }
+    let number = menu.in_slice.ok_or_else(|| "no slice".to_string())?;
+    if !crate::slice_ui::select_for_menu(app, number) {
+        return Err("no such slice".into());
+    }
+    Ok(crate::slice_ui::menu_params(app, number))
 }
 
 /// An Eyedropper row (#11747): a size sets the Sample Size (shared with the options bar); a Copy
@@ -2572,7 +2723,8 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
 
 /// Closes the open menu once what it was opened for is gone: the tool changed (`under` while
 /// Space holds the Hand), the text edit it listed ended (or began, for the type layer menu), the
-/// crop is no longer pending, the sampler it names moved, or another document became active (the
+/// crop is no longer pending, the sampler it names moved, the document the slice menu read its
+/// slice from changed, or another document became active (the
 /// menu belongs to the one it was opened on, #12359). A type layer menu follows its layer's
 /// text shape, which a Convert or its Undo changes while the menu is open (#12043 review).
 pub fn close_stale(app: &mut PhotocraftApp) {
@@ -2585,7 +2737,7 @@ pub fn close_stale(app: &mut PhotocraftApp) {
             MenuKind::TypeLayer { .. } => app.ui.text_edit.is_some(),
             MenuKind::Crop { .. } => !crate::crop_ui::pending(app),
             MenuKind::PerspectiveCrop => crate::perspective_crop_ui::quad(app).is_none(),
-            MenuKind::Tool => sampler_menu(menu) && !sampler_current(app, menu),
+            MenuKind::Tool => (sampler_menu(menu) && !sampler_current(app, menu)) || (slice_tool_menu(menu) && !slice_current(app, menu)),
             _ => false,
         };
     let type_layer = matches!(menu.kind, MenuKind::TypeLayer { .. });
@@ -2668,6 +2820,16 @@ pub fn entries(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Vec<Entry<String>>
                 "Rasterize Layers" => tl!("Rasterize Layers"),
                 "Hide Contextual Task Bar" => tl!("Hide Contextual Task Bar"),
                 "Show Contextual Task Bar" => tl!("Show Contextual Task Bar"),
+                // Spelled out so `cargo xtask i18n-coverage` lists the slice menu's labels.
+                "Delete Slice" => tl!("Delete Slice"),
+                "Edit Slice Options…" => tl!("Edit Slice Options…"),
+                "Promote to User Slice" => tl!("Promote to User Slice"),
+                "Combine Slices" => tl!("Combine Slices"),
+                "Divide Slice…" => tl!("Divide Slice…"),
+                "Bring to Front" => tl!("Bring to Front"),
+                "Bring Forward" => tl!("Bring Forward"),
+                "Send Backward" => tl!("Send Backward"),
+                "Send to Back" => tl!("Send to Back"),
                 key => tl!(key),
             }
             .to_string()
