@@ -144,6 +144,16 @@ fn a_sub_pixel_tip_takes_the_registration_of_the_roundness_as_set() {
 }
 
 #[test]
+fn the_ring_of_a_tip_too_small_to_trace_follows_the_size() {
+    let mut app = app(8);
+    for size in [10.0, 50.0, 0.75, 0.5] {
+        *app.session.tools.brush = patch(1, 1, size);
+        sync_tip(&mut app);
+        assert_eq!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, Some(PixelFormat::RGBA8)), "{size}");
+    }
+}
+
+#[test]
 fn actual_target_depth_and_tool_route_isolate_the_cached_alignment() {
     let mut app = app(32);
     *app.session.tools.brush = patch(10, 9, 10.0);

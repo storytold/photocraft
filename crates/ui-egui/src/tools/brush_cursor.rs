@@ -112,7 +112,10 @@ pub(crate) fn sync_tip(app: &mut PhotocraftApp) {
     let brush = crate::stylus::Stylus::eraser_tip_brush(app).unwrap_or(&app.session.tools.brush);
     let key = TipKey::of(app, brush);
     let size = f64::from(brush.size);
-    if app.brush_tip.as_ref().is_some_and(|(held, _)| *held == key) {
+    // The round ring's radii are in pixels, so it is rebuilt with the size, also where it stands in for a bitmap
+    // without a traceable outline (#27511).
+    let fits = |tip: &BrushTip| !matches!(tip.outline, BrushTipOutline::Round { .. }) || tip.diameter == size;
+    if app.brush_tip.as_ref().is_some_and(|(held, tip)| *held == key && fits(tip)) {
         let fractional = key.sampled.as_ref().is_some_and(|sampled| sampled.fractional_size.is_some());
         // A fractional reduced size is in the key, so the held diameter is already its own.
         if let Some((_, tip)) = app.brush_tip.as_mut().filter(|_| !fractional) {
