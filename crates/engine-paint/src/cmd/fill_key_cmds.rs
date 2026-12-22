@@ -89,9 +89,9 @@ fn fill(s: &mut Session, p: &Value, cmd: &str, background: bool, preserve: bool)
     if let Some(inks) = s.tools.picked_role_cmyk(role) {
         q.insert("colorCmyk".into(), json!(inks));
     }
-    // The Quick Mask has no transparency to keep, and `edit.fill` refuses the option there (#17489).
-    let quick_mask = q.get("target").and_then(Value::as_str) == Some("quickMask");
-    q.insert("preserveTransparency".into(), json!(preserve && !quick_mask));
+    // A mask or a channel has no transparency to keep, and `edit.fill` refuses the option there (#17489, #27910).
+    let pixels = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
+    q.insert("preserveTransparency".into(), json!(preserve && pixels));
     let edit_fill = crate::commands::find("edit.fill").ok_or_else(|| EngineError::Other("Fill is unavailable".into()))?;
     (edit_fill.run)(s, &Value::Object(q))
 }
