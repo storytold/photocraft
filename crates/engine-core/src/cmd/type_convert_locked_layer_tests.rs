@@ -70,6 +70,33 @@ fn a_named_layer_is_judged_by_its_own_lock() {
     }
 }
 
+/// Asking whether a command can run on a named layer answers for that layer, whichever one is active and locked.
+#[test]
+fn availability_of_a_named_layer_ignores_the_active_layers_lock() {
+    let (mut s, point) = type_layer();
+    let r = s.execute("type.create", json!({"x": 20, "y": 120, "text": "Box", "size": 24})).unwrap();
+    let paragraph = LayerId(r["layer"].as_u64().unwrap());
+    s.execute("type.convertToParagraphText", json!({})).unwrap();
+    let r = s.execute("type.create", json!({"x": 20, "y": 180, "text": "Other", "size": 24})).unwrap();
+    let other = LayerId(r["layer"].as_u64().unwrap());
+    let targets = [
+        ("type.convertToShape", point),
+        (RASTERIZE, point),
+        ("type.convertToParagraphText", point),
+        ("type.convertToPointText", paragraph),
+        ("type.togglePointParagraph", paragraph),
+    ];
+    for (command, named) in targets {
+        for locked in [named, other] {
+            s.execute("layer.setProps", json!({"layer": locked.0, "locks": {"all": true}})).unwrap();
+            let params = json!({"layer": named.0});
+            assert_eq!(s.is_enabled_with(command, &params), locked == other, "{command}");
+            assert_eq!(s.disabled_reason_with(command, &params).is_some_and(|why| why.contains("is locked")), locked == named, "{command}");
+            s.execute("layer.setProps", json!({"layer": locked.0, "locks": {"all": false}})).unwrap();
+        }
+    }
+}
+
 #[test]
 fn a_position_lock_does_not_stop_converting() {
     for command in CONVERTS.into_iter().chain([RASTERIZE]) {
