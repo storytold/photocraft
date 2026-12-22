@@ -252,7 +252,7 @@ impl Dictionary {
             }
             let word = normalize(word);
             let lower = lower_nfc(&word);
-            let literal = (&*word != &*lower).then(|| Box::from(&*word));
+            let literal = (word != lower).then(|| Box::from(&*word));
             let form = WordForm { literal, rank };
             match by_lower.entry(Arc::from(&*lower)) {
                 Entry::Vacant(entry) => {
@@ -317,7 +317,7 @@ impl Dictionary {
         forms.iter().map(|form| form.spelling(&lower)).any(|f| {
             let f_lower = f.chars().all(|c| !c.is_uppercase());
             // "the" → "The"/"THE"; "Paris" → "PARIS"; "NASA" stays as listed (exact match above).
-            all_caps || (f_lower && first_cap) || (first_cap && capitalize(f) == &*w)
+            all_caps || (f_lower && first_cap) || (first_cap && capitalize(f) == w)
         })
     }
 
