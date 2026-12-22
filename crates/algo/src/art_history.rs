@@ -118,18 +118,19 @@ impl Style {
         }
     }
 
-    /// Path length of a generated stroke at a 10 px tip (#18336): Short : Medium : Long is
-    /// 1 : 2 : 4, Tight and Loose run as long, and Dab is a single dab.
+    /// Path length of a generated stroke at a 10 px tip (#18336), from its first dab's centre to
+    /// its last: Short : Medium : Long is about 1 : 2 : 4, Tight and Loose run as long, and Dab is
+    /// a single dab.
     fn stroke_len_10(self) -> f32 {
         match self {
-            Self::TightShort => 31.0,
-            Self::TightMedium => 61.0,
-            Self::TightLong => 123.0,
-            Self::LooseMedium => 66.0,
-            Self::LooseLong => 136.0,
+            Self::TightShort => 22.0,
+            Self::TightMedium => 47.0,
+            Self::TightLong => 97.0,
+            Self::LooseMedium => 51.0,
+            Self::LooseLong => 108.0,
             Self::Dab => 0.0,
-            Self::TightCurl => 110.0,
-            Self::LooseCurl => 111.0,
+            Self::TightCurl => 87.0,
+            Self::LooseCurl => 87.0,
         }
     }
 
@@ -237,7 +238,8 @@ pub fn place_dabs_with_pressure(points: &[[f32; 3]], size: f32, area: f32, style
 /// What an event's pressure scales in the dabs it emits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PressureFor {
-    /// The dab's diameter: a lighter press paints smaller dabs (#18333).
+    /// The dab's diameter: a lighter press paints smaller dabs (#18333). A generated stroke
+    /// shrinks with it as a whole, its length in proportion to the pressure (#21963).
     pub size: bool,
     /// The dab's opacity (#18334).
     pub opacity: bool,
@@ -364,12 +366,13 @@ pub const MAX_BURST: usize = 150;
 const LENGTH_JITTER: f32 = 0.08;
 
 /// Path length of a stroke the generator paints with a `size` px tip: the Style's length at
-/// 10 px, growing about as `size^0.6` (doubling the tip makes it about 1.5 times as long).
+/// 10 px, growing about as `size^0.75` (doubling the tip makes it less than twice as long). The
+/// painted mark is a tip diameter longer.
 pub fn stroke_length(size: f32, style: Style) -> Option<f32> {
     if !size.is_finite() || size <= 0.0 {
         return None;
     }
-    let len = style.stroke_len_10() * (size / 10.0).powf(0.6);
+    let len = style.stroke_len_10() * (size / 10.0).powf(0.75);
     len.is_finite().then_some(len)
 }
 
@@ -462,17 +465,24 @@ struct Tracer<'a, L: Fn(f32, f32) -> Option<f32>> {
 
 impl<L: Fn(f32, f32) -> Option<f32>> Tracer<'_, L> {
     /// Adds stroke number `idx`, starting at `start`. Its way follows the level lines of the
-    /// source, running with `heading`; on a flat source it takes `fallback`.
+    /// source, running with `heading`; on a flat source it takes `fallback`. With size pressure
+    /// the stroke of a lighter press is the full one scaled down: its dabs, their distance, its
+    /// length and the spread of its colour average.
     fn trace(&mut self, idx: u32, start: [f32; 2], heading: [f32; 2], fallback: [f32; 2], pressure: f32) -> Result<(), StampError> {
         if !(start[0].is_finite() && start[1].is_finite() && pressure.is_finite()) {
             return Err(StampError::Empty);
         }
         let pressure = pressure.clamp(0.0, 1.0);
-        let radius = self.size * 0.5 * if self.scales.size { pressure } else { 1.0 };
+        let scale = if self.scales.size { pressure } else { 1.0 };
+        let tip = self.size * scale;
+        let radius = tip * 0.5;
         let opacity = if self.scales.opacity { pressure } else { 1.0 };
         let reach = (0.5 * self.size).max(4.0);
-        let len = stroke_length(self.size, self.style).ok_or(StampError::TooLarge)? * (1.0 + LENGTH_JITTER * signed01(self.seed, idx, 9));
-        let step = dab_step(self.size);
+        // The full tip's length times the pressure, not the shorter tip's length: that one shrinks
+        // more slowly than the tip.
+        let full = stroke_length(self.size, self.style).ok_or(StampError::TooLarge)?;
+        let len = full * scale * (1.0 + LENGTH_JITTER * signed01(self.seed, idx, 9));
+        let step = dab_step(tip);
         let first = self.out.dabs.len();
         let mut dir = level_dir(self.light, start[0], start[1], reach).map_or(fallback, |d| orient(d, heading));
         let mut angle = dir[1].atan2(dir[0]);
@@ -512,7 +522,7 @@ impl<L: Fn(f32, f32) -> Option<f32>> Tracer<'_, L> {
             push(&mut self.out, x, y, theta)?;
         }
         let len = self.out.dabs.len() - first;
-        self.out.strokes.push(Stroke { start, first, len, sigma: colour_sigma(self.size) });
+        self.out.strokes.push(Stroke { start, first, len, sigma: colour_sigma(tip) });
         Ok(())
     }
 }
