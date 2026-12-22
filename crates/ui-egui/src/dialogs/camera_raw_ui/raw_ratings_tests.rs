@@ -160,3 +160,15 @@ fn open_without_changes_keeps_a_sidecar_saved_before_a_queued_raw_is_shown() {
     assert!(written.lock().unwrap().is_empty(), "nothing changed in this dialog: the newer sidecar is not overwritten");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_new_rating_keeps_a_label_the_dialog_has_no_colour_for() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("open-rate-custom-label", Some(&own_sidecar(10.0, 2, Some("custom"))));
+    let ctx = app.ctx().clone();
+    open_dialog_at(&mut app, &ctx, &dng, &raw_path);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 3}}})).unwrap().unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    let marks = marks_of(&written.lock().unwrap().last().expect("Open writes the new rating").1);
+    assert_eq!((marks.rating, marks.label.as_deref()), (3, Some("custom")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
