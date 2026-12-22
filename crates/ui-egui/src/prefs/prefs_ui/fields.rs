@@ -565,6 +565,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, "type.checkSpellingAsYouType", |r| {
         r.label("Check Spelling as You Type").help("Underlines misspelled words while you edit a type layer, without changing the image").group("Spelling")
     });
+    plugins_page(&mut rules);
     tweak(&mut rules, TYPE_ENGINE_NOTE, |r| r.label("Text Engine").group("Text Engine").custom_rows());
     page_tooltips(&mut rules);
 
@@ -698,6 +699,14 @@ fn general_page(rules: &mut BTreeMap<String, SettingRule>) {
         // them through the stand-in rows.
         tweak(rules, stored, |r| r.hidden().keep_on_reset());
         tweak(rules, shown, |r| r.label(label).group(TOOLS_OPTIONS_GROUP).second_column());
+    }
+}
+
+/// Preferences › Plugins: Enable Generator in its own group, the plug-in folder rows in a group after it (#25976).
+fn plugins_page(rules: &mut BTreeMap<String, SettingRule>) {
+    tweak(rules, "plugIns.generatorEnabled", |r| r.help("Enable Generator Plug-Ins.").group(PLUGINS_GENERATOR_GROUP));
+    for key in ["plugIns.useAdditionalPluginsFolder", "plugIns.additionalPluginsFolder"] {
+        tweak(rules, key, |r| r.group(PLUGINS_FOLDERS_GROUP));
     }
 }
 
@@ -928,6 +937,11 @@ fn interface_group(key: &str) -> &'static str {
     }
 }
 
+/// Preferences › Plugins: the group of Enable Generator.
+const PLUGINS_GENERATOR_GROUP: &str = "Generator";
+/// Preferences › Plugins: the group of the two plug-in folder rows, after the Generator group.
+const PLUGINS_FOLDERS_GROUP: &str = "Additional Plug-ins";
+
 /// Changes the rule of `key`, starting one when it has none.
 fn tweak(rules: &mut BTreeMap<String, SettingRule>, key: &str, change: impl FnOnce(SettingRule) -> SettingRule) {
     let rule = rules.remove(key).unwrap_or_else(|| SettingRule::new(key));
@@ -1098,6 +1112,10 @@ mod file_handling_layout_tests;
 #[cfg(test)]
 #[path = "tools_page_layout_tests.rs"]
 mod tools_page_layout_tests;
+
+#[cfg(test)]
+#[path = "plugins_page_groups_tests.rs"]
+mod plugins_page_groups_tests;
 
 #[cfg(test)]
 #[path = "../raw_workflow_presets_tests.rs"]

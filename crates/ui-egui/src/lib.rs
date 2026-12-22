@@ -928,6 +928,8 @@ mod dodge_airbrush_bar_tests;
 #[cfg(test)]
 mod dodge_bar_angle_pressure_tests;
 #[cfg(test)]
+mod export_data_sets_progress_tests;
+#[cfg(test)]
 mod exposure_refusal_translation_tests;
 #[cfg(test)]
 mod eyedropper_context_menu_tests;
@@ -1693,6 +1695,8 @@ mod screen_mode_tab_reveal_layout_tests;
 
 #[cfg(test)]
 mod file_info_categories_tests;
+#[cfg(test)]
+mod file_info_gps_page_tests;
 
 #[cfg(test)]
 mod file_info_raw_data_tests;

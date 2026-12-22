@@ -1492,12 +1492,13 @@ impl GuidesGridAndSlices {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PlugIns {
+    /// Enable Generator Plug-Ins. First, so the page lists it before the folder rows (the page follows the field order).
+    pub generator_enabled: bool,
     /// Load the WebAssembly plug-ins (`*.wasm`) in `additional_plugins_folder` (native only).
     pub use_additional_plugins_folder: bool,
     pub additional_plugins_folder: String,
     pub show_extension_panels: bool,
     pub allow_scripts_to_connect: bool,
-    pub generator_enabled: bool,
 }
 
 impl Default for PlugIns {
