@@ -43,7 +43,8 @@ fn number(
                 .show(ui, |ui, _| NumberField::new(name.to_owned(), Bind::bound(&mut shown)).keeps_name(true).range(range.clone()).unit_kind(unit).show(ui))
                 .inner?
         }
-        None => NumberField::new(label.to_owned(), Bind::bound(&mut shown)).range(range).unit_kind(unit).show(ui),
+        // The angle, with one decimal (#27603).
+        None => NumberField::new(label.to_owned(), Bind::bound(&mut shown)).range(range).unit_kind(unit).commit_decimals(1).fixed_decimals(1).show(ui),
     };
     let landed = (*out.events.landed()?)?;
     ((landed - value).abs() > 1e-9).then(|| (landed, out.events.last().and_then(EditEvent::id)))
@@ -117,7 +118,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if let Some(&now) = out.link.landed().filter(|&&now| now != slot.linked) {
             set = Some((json!({"linked": now}), None));
         }
-        if let Some((angle, id)) = number(ui, "A", None, slot.rotation, -180.0..=180.0, UnitKind::Degrees) {
+        if let Some((angle, id)) = number(ui, "A", None, slot.rotation, -360.0..=360.0, UnitKind::Degrees) {
             set = Some((json!({"rotation": angle}), id));
         }
         if let Some(now) = toggle(ui, tl!("Flip Horizontal"), slot.flip_h) {
