@@ -161,6 +161,30 @@ fn a_distorted_box_shows_its_bounds_and_warp_mode_keeps_them() {
     assert_eq!(values(&h), bounds, "Warp mode keeps the box's bounds");
 }
 
+/// Skew of a side and Perspective of a corner, each as a drag in the mode its Transform menu entry opens.
+#[test]
+fn skew_and_perspective_show_the_boxs_bounds() {
+    for (id, from, to, bounds) in [
+        ("edit.transform.skew", [200.0, 400.0], [200.0, 440.0], [100.0, 140.0, 100.0, 350.0]),
+        // The bottom left corner mirrors the dragged one.
+        ("edit.transform.perspective", [200.0, 450.0], [230.0, 450.0], [160.0, 100.0, 70.0, 350.0]),
+    ] {
+        let mut h = harness(|app| pixels(app, [100, 350, 100, 100]));
+        invoke(&mut h, id, json!({}));
+        button(&mut h, from, true, Modifiers::NONE);
+        for part in [0.5, 1.0] {
+            let at = [from[0] + (to[0] - from[0]) * part, from[1] + (to[1] - from[1]) * part];
+            let pos = crate::canvas::testing::to_screen(h.state(), at);
+            h.event(Event::PointerMoved(pos));
+            h.run_steps(3);
+        }
+        assert!(h.state().ui.transform.as_ref().unwrap().session.dragging(), "{id}: the button is still down");
+        assert_eq!(values(&h), bounds, "{id}: during the drag");
+        button(&mut h, to, false, Modifiers::NONE);
+        assert_eq!(values(&h), bounds, "{id}: after the release");
+    }
+}
+
 #[test]
 fn a_smart_object_follows_its_box_and_shows_the_result_after_done() {
     let mut h = harness(|app| {
