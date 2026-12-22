@@ -1,6 +1,6 @@
-//! #26558: Color +100 and -100 scale the colour of the corrected regions as much as the reference
-//! application does, without clipping the channels, while Color 0 and +20 keep their results and
-//! grays stay gray.
+//! #26558: Color scales the colour of the corrected regions as much as the reference application
+//! does and never saturates less as it rises, while Color 0 and +20 keep their results and grays
+//! stay gray.
 
 use super::shadows_highlights;
 use crate::tone::ShadowsHighlights;
@@ -40,23 +40,45 @@ fn patches(color: f32) -> [[i32; 3]; 8] {
     })
 }
 
-fn assert_near(color: f32, got: [[i32; 3]; 8], want: [[i32; 3]; 4]) {
+/// `want` holds the reference's levels for the first four patches.
+fn assert_near(color: f32, tolerance: i32, want: [[i32; 3]; 4]) {
+    let got = patches(color);
     for (i, (g, w)) in got.iter().zip(want).enumerate() {
         let off = g.iter().zip(w).map(|(a, b)| (a - b).abs()).max().unwrap_or(0);
-        assert!(off <= 3, "Color {color}, patch {:?}: {g:?} vs the reference's {w:?}", PATCHES[i]);
+        assert!(off <= tolerance, "Color {color}, patch {:?}: {g:?} vs the reference's {w:?}", PATCHES[i]);
     }
 }
 
 #[test]
 fn color_100_and_minus_100_saturate_like_the_reference() {
-    assert_near(100.0, patches(100.0), [[222, 55, 55], [30, 182, 30], [101, 101, 255], [220, 83, 14]]);
-    assert_near(-100.0, patches(-100.0), [[111, 103, 103], [114, 126, 114], [113, 113, 131], [147, 107, 87]]);
+    assert_near(100.0, 3, [[222, 55, 55], [30, 182, 30], [101, 101, 255], [220, 83, 14]]);
+    assert_near(-100.0, 3, [[111, 103, 103], [114, 126, 114], [113, 113, 131], [147, 107, 87]]);
+}
+
+#[test]
+fn color_75_and_minus_75_saturate_like_the_reference() {
+    assert_near(75.0, 4, [[202, 63, 63], [46, 173, 46], [100, 100, 251], [209, 88, 27]]);
+    assert_near(-75.0, 4, [[114, 101, 101], [112, 128, 112], [113, 113, 135], [150, 107, 86]]);
+}
+
+#[test]
+fn a_higher_color_never_saturates_less() {
+    let spreads = |color: f32| patches(color).map(|c| c.iter().max().unwrap_or(&0) - c.iter().min().unwrap_or(&0));
+    let mut before = spreads(-100.0);
+    for color in (-95..=100).step_by(5) {
+        let now = spreads(color as f32);
+        for (i, (b, n)) in before.iter().zip(now).enumerate() {
+            // One level for rounding.
+            assert!(n >= b - 1, "Color {color}, patch {:?}: channel spread {n} after {b} at the step before", PATCHES[i]);
+        }
+        before = now;
+    }
 }
 
 #[test]
 fn color_0_and_20_keep_their_results_and_grays_stay_gray() {
-    assert_near(0.0, patches(0.0), [[133, 93, 93], [97, 137, 97], [110, 110, 160], [162, 102, 72]]);
-    assert_near(20.0, patches(20.0), [[158, 82, 82], [78, 150, 78], [106, 106, 194], [179, 96, 55]]);
+    assert_near(0.0, 3, [[133, 93, 93], [97, 137, 97], [110, 110, 160], [162, 102, 72]]);
+    assert_near(20.0, 3, [[158, 82, 82], [78, 150, 78], [106, 106, 194], [179, 96, 55]]);
     for color in [-100.0, -50.0, 0.0, 20.0, 90.0, 100.0] {
         let [r, g, b] = patches(color)[GRAY];
         assert!(r == g && g == b, "Color {color}: gray patch came out {r}/{g}/{b}");
