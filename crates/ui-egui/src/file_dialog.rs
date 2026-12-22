@@ -16,9 +16,9 @@
 
 use std::path::{Path, PathBuf};
 
+use craft::host::{PickAction, PickKind, PickRequest, Picked};
 #[cfg(not(target_arch = "wasm32"))]
-use craft::host::PickId;
-use craft::host::{PickKind, PickRequest, Picked};
+use craft::host::{PickId, PickedAction};
 use craft::ui::dialog::DialogId;
 #[cfg(not(target_arch = "wasm32"))]
 use craft::ui::dialog::{DialogResult, PromptChoice, StandardPrompt};
@@ -93,6 +93,11 @@ pub type FileDialogFn = Box<dyn FnMut(FileDialogRequest, Option<&eframe::Frame>,
 /// dialog end in `Err` before it.
 type Then = Box<dyn FnOnce(&mut PhotocraftApp, Picked) -> Result<Value, String>>;
 
+/// What to do when one of the request's own buttons ([`PickAction`]) ended the pick, in place of [`Then`]: it gets the
+/// request and the press.
+#[cfg(not(target_arch = "wasm32"))]
+type OnAction = Box<dyn FnOnce(&mut PhotocraftApp, &PickRequest, PickedAction) -> Result<Value, String>>;
+
 /// The file dialog in progress.
 pub(crate) struct Pending {
     /// Only Image Processor Source Folder is retired when its owning form closes.
@@ -104,6 +109,9 @@ pub(crate) struct Pending {
     request: PickRequest,
     #[cfg(not(target_arch = "wasm32"))]
     recovery: Option<DialogId>,
+    /// What a press of one of the request's own buttons does (Save As's Save a Copy…, #26064).
+    #[cfg(not(target_arch = "wasm32"))]
+    on_action: Option<OnAction>,
     /// The web dialog's answer.
     #[cfg(target_arch = "wasm32")]
     answer: std::sync::mpsc::Receiver<Option<FileDialogAnswer>>,
@@ -230,7 +238,7 @@ impl PhotocraftApp {
             request.fallback = true;
         }
         let id = self.framework.files().pick(request.clone());
-        Ok(Pending { image_processor_source_owner: None, id, request, recovery: None, then })
+        Ok(Pending { image_processor_source_owner: None, id, request, recovery: None, on_action: None, then })
     }
 
     /// Shows the web dialog of [`Services::file_dialog`](crate::Services::file_dialog) for
@@ -460,7 +468,18 @@ impl PhotocraftApp {
         if let Some(title) = title {
             request = request.title(title);
         }
-        self.ask_file(request, move |app, picked| {
+        // Save As offers Save a Copy…, which ends it and opens Save a Copy with the name and type typed here, and says
+        // why some file types are not listed (#26064). Only PhotoCraft's own chooser can show them; the web has no
+        // Save As dialog.
+        let hands_off = matches!(kind, SaveKind::SaveAs) && cfg!(not(target_arch = "wasm32"));
+        if hands_off {
+            let copy = crate::shortcuts::tip_label(self, "Save a Copy", "file.saveACopy");
+            let template = "File types that can't keep everything in the document, such as JPEG or PNG, are not listed here. Use {copy} to save in any file type: it writes a separate copy and leaves this document as it is.";
+            request = request
+                .action(PickAction::new(tl!("Save a Copy…")).tooltip(tl!("Close this dialog and save a copy of the document in any file type")))
+                .info(crate::i18n::fmt(tl!(template), &[("copy", &copy)]));
+        }
+        let asked = self.ask_file(request, move |app, picked| {
             let Some(path) = path_strings(&picked).into_iter().next() else { return Err(UNEXPECTED.into()) };
             // Some pickers accept a typed extension outside their filter list.
             if copy.is_some_and(|formats| !formats.allows_path(Path::new(&path))) {
@@ -481,7 +500,15 @@ impl PhotocraftApp {
                 app.remember_export_folder(&path);
             }
             Ok(exported)
-        })
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        if hands_off
+            && asked.is_ok()
+            && let Some(pending) = &mut self.file_dialog
+        {
+            pending.on_action = Some(Box::new(save_a_copy_instead));
+        }
+        asked
     }
 
     /// Remember the folder of an export that succeeded as where the next export dialog starts.
@@ -814,7 +841,17 @@ impl PhotocraftApp {
             self.framework.dialogs.cancel_by_id(&ctx, dialog);
             let _ = self.framework.dialogs.take_by_id::<StandardPrompt>(dialog);
         }
-        let r = (pending.then)(self, picked);
+        // A press of one of the request's own buttons ends the pick as a Cancel; the file service tells which.
+        #[cfg(not(target_arch = "wasm32"))]
+        let pressed = if matches!(picked, Picked::Cancelled) && pending.on_action.is_some() { self.framework.files().take_action(pending.id) } else { None };
+        #[cfg(not(target_arch = "wasm32"))]
+        let handed = pressed.zip(pending.on_action).map(|(action, on_action)| on_action(self, &pending.request, action));
+        #[cfg(target_arch = "wasm32")]
+        let handed: Option<Result<Value, String>> = None;
+        let r = match handed {
+            Some(r) => r,
+            None => (pending.then)(self, picked),
+        };
         // A Save All save the answer just wrote leaves a recording before anything else runs.
         crate::dialogs::save_all::note_current_save(self);
         if let Err(e) = &r
@@ -824,6 +861,30 @@ impl PhotocraftApp {
             self.ui.status_error = true;
         }
         r
+    }
+}
+
+/// Save As's Save a Copy… (#26064): Save As ends without saving and Save a Copy opens on the name and type typed there,
+/// in the folder Save As started in. Its Cancel ends both; the document is left as it was.
+#[cfg(not(target_arch = "wasm32"))]
+fn save_a_copy_instead(app: &mut PhotocraftApp, request: &PickRequest, action: PickedAction) -> Result<Value, String> {
+    crate::menus::view_cmds::dialogs::save_a_copy_as(app, Some(handed_name(request, &action)))
+}
+
+/// The name Save a Copy opens on after Save As's Save a Copy…: the name typed in Save As (or the one it proposed),
+/// with the picked type's extension when the name has none, in the folder Save As started in.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn handed_name(request: &PickRequest, action: &PickedAction) -> String {
+    let typed = action.file_name.trim();
+    let name = if typed.is_empty() { request.file_name.clone().unwrap_or_default() } else { typed.to_string() };
+    let extension = action.file_type.and_then(|at| request.filters.get(at)).and_then(|filter| filter.extensions.first());
+    let name = match extension {
+        Some(extension) if Path::new(&name).extension().is_none() => format!("{name}.{extension}"),
+        _ => name,
+    };
+    match &request.directory {
+        Some(dir) if Path::new(&name).parent().is_none_or(|parent| parent.as_os_str().is_empty()) => path_string(&dir.join(&name)),
+        _ => name,
     }
 }
 
@@ -982,6 +1043,9 @@ impl PhotocraftApp {
 #[path = "file_dialog/save_formats_custom_list_tests.rs"]
 mod save_formats_custom_list_tests;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "file_dialog/save_as_copy_handoff_tests.rs"]
+mod save_as_copy_handoff_tests;
 #[cfg(test)]
 #[path = "file_dialog/save_dialog_title_tests.rs"]
 mod save_dialog_title_tests;
