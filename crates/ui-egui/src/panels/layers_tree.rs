@@ -39,6 +39,25 @@ use crate::PhotocraftApp;
 
 const SOLID_COLOR: &str = "layer.newFillLayer.solidColor";
 
+/// The fill layers the footer's new-adjustment menu lists under its adjustments.
+const FOOTER_FILLS: [&str; 3] = [SOLID_COLOR, "layer.newFillLayer.gradient", "layer.newFillLayer.pattern"];
+
+/// The adjustment layers the footer's new-adjustment menu lists, each as its command id, label and icon: the
+/// Adjustments panel's kinds. A RAW Develop layer is made by command only until the RAW Develop window edits it (#1755).
+fn footer_adjustments() -> impl Iterator<Item = (&'static str, &'static str, IconId)> {
+    const ADJUSTMENT_PREFIX: &str = "layer.newAdjustmentLayer.";
+    photocraft_engine::command_specs().iter().filter_map(|c| {
+        let key = c.id.strip_prefix(ADJUSTMENT_PREFIX)?;
+        let icon = if key == "grain" { GRAIN_GLYPH } else { AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key)?.icon() };
+        Some((c.id, c.label, icon))
+    })
+}
+
+/// The footer's new-adjustment menu commands the active document refuses, which the menu greys.
+fn footer_refused(app: &PhotocraftApp) -> Vec<&'static str> {
+    footer_adjustments().map(|(id, ..)| id).chain(FOOTER_FILLS).filter(|id| !crate::menus::is_enabled(app, id)).collect()
+}
+
 /// The blend mode a panel key names.
 pub(crate) fn blend_of(key: &str) -> Option<BlendMode> {
     photocraft_engine::commands::parse_blend(key)
@@ -104,7 +123,8 @@ struct LayersFacts<'a> {
     mask_target: bool,
     vector_mask_target: bool,
     new_layer_enabled: bool,
-    solid_color_enabled: bool,
+    /// The footer menu's commands the active document refuses ([`footer_refused`]).
+    footer_refused: Vec<&'static str>,
     link_enabled: bool,
     #[memo_props(hash = "a plain model id")]
     hovered: Option<LayerId>,
@@ -154,7 +174,7 @@ pub(crate) fn model(
         mask_target: app.ui.mask_target,
         vector_mask_target: app.ui.vector_mask_target,
         new_layer_enabled: app.session.is_enabled("layer.new.layer"),
-        solid_color_enabled: app.session.is_enabled(SOLID_COLOR),
+        footer_refused: footer_refused(app),
         link_enabled: app.session.is_enabled("layer.linkLayers"),
         hovered: app.canvas_hover_layer,
         working_text: working_text(app),
@@ -222,7 +242,8 @@ pub(crate) struct PhotoLayers {
     /// not measured and keep their fields live.
     mask_shown_alone: bool,
     new_layer_enabled: bool,
-    solid_color_enabled: bool,
+    /// The footer menu's commands the active document refuses ([`footer_refused`]).
+    footer_refused: Vec<&'static str>,
     link_enabled: bool,
     hovered: Option<LayerId>,
     /// A Type Mask session's working text, which the panel never lists.
@@ -285,7 +306,7 @@ impl PhotoLayers {
                         && st.doc.layer(v.layer).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)) && l.mask.as_ref().is_some_and(|m| m.enabled))
                 }),
             new_layer_enabled: app.session.is_enabled("layer.new.layer"),
-            solid_color_enabled: app.session.is_enabled(SOLID_COLOR),
+            footer_refused: footer_refused(app),
             link_enabled: app.session.is_enabled("layer.linkLayers"),
             hovered: app.canvas_hover_layer,
             working_text: working_text(app),
@@ -674,16 +695,8 @@ impl LayerTree for PhotoLayers {
         type FooterMenus = (Vec<Entry<String>>, Vec<Entry<String>>);
         static MENUS: crate::i18n::LangCache<(), FooterMenus> = crate::i18n::LangCache::new();
         let (adjustments, styles) = MENUS.get_or_build((), || {
-            const ADJUSTMENT_PREFIX: &str = "layer.newAdjustmentLayer.";
-            let mut adjustments: Vec<Entry<String>> = photocraft_engine::command_specs()
-                .iter()
-                // The Adjustments panel's kinds: a RAW Develop layer is made by command only until the RAW Develop
-                // window edits it (#1755).
-                .filter_map(|c| {
-                    let key = c.id.strip_prefix(ADJUSTMENT_PREFIX)?;
-                    let icon = if key == "grain" { GRAIN_GLYPH } else { AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key)?.icon() };
-                    Some(Entry::new(c.id.to_string(), tl!(c.label).trim_end_matches('…').to_string()).icon(IconSpec::svg(icon)))
-                })
+            let mut adjustments: Vec<Entry<String>> = footer_adjustments()
+                .map(|(id, label, icon)| Entry::new(id.to_string(), tl!(label).trim_end_matches('…').to_string()).icon(IconSpec::svg(icon)))
                 .collect();
             // The rule between the adjustments and the fills is drawn at the theme's non-text contrast minimum, so
             // the two groups stay apart on the menu surface (#18699).
@@ -697,13 +710,15 @@ impl LayerTree for PhotoLayers {
             styles.extend(crate::layer_style::KINDS.iter().map(|&(kind, label)| Entry::new(kind.to_string(), format!("{}…", tl!(label)))));
             (adjustments, styles)
         });
-        footer.adjustment_menu = adjustments;
-        // The language cache is shared across documents. Only disable this document's copy.
-        if !self.solid_color_enabled
-            && let Some(entry) = footer.adjustment_menu.iter_mut().find(|e| e.value().is_some_and(|id| id == SOLID_COLOR))
-        {
-            *entry = entry.clone().enabled(false);
-        }
+        // The language cache is shared across documents. Only this document's copy greys the entries whose command it
+        // refuses, as the Layer menu does (#26481, #26555, #26584, #26900).
+        footer.adjustment_menu = adjustments
+            .into_iter()
+            .map(|entry| match entry.value() {
+                Some(id) if self.footer_refused.contains(&id.as_str()) => entry.enabled(false),
+                _ => entry,
+            })
+            .collect();
         // The ten effect entries are check items, ticked when the active layer already has that effect, like the
         // fx-badge menu on the layer's own row.
         let has = |kind: &str| active.is_some_and(|l| l.effects.items.iter().any(|e| photocraft_engine::layer_style::kind_of(e) == kind));
