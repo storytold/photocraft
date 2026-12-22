@@ -132,7 +132,8 @@ fn a_change_to_32_bit_merges_the_layer() {
     plain.execute("image.mode.bits32", json!({})).unwrap();
     let mut s = halves("rgb", 8);
     s.execute(CREATE, json!({"shadows": 90})).unwrap();
-    s.execute("image.mode.bits32", json!({})).unwrap();
+    let r = s.execute("image.mode.bits32", json!({})).unwrap();
+    assert!(r["warnings"].to_string().contains("Light 1"), "the layer is lost without a word: {r}");
     let doc = &s.active().unwrap().doc;
     assert!(!doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Adjustment(_))), "no adjustment layer is left");
     assert!(red(&s, DARK) > red(&plain, DARK), "its look is in the pixels");
@@ -170,11 +171,12 @@ fn there_is_no_destructive_command() {
 fn a_conversion_reports_the_settings_it_drops() {
     let gray = |dither: bool| json!({"profile": "dot-gain-20-compat", "dither": dither});
     for (command, params) in [("image.mode.grayscale", json!({})), ("edit.convertToProfile", gray(false)), ("edit.convertToProfile", gray(true))] {
-        for (settings, warns) in [(json!({"exposure": 1, "contrast": 20}), true), (json!({"contrast": 20}), false)] {
+        let cases = [(json!({"exposure": 1, "contrast": 20}), 20.0, true), (json!({"contrast": 20}), 20.0, false), (json!({"contrast": -100}), -50.0, true)];
+        for (settings, contrast, warns) in cases {
             let mut s = halves("rgb", 8);
             s.execute(CREATE, settings.clone()).unwrap();
             let r = s.execute(command, params.clone()).unwrap();
-            assert_eq!(adjustment(&s), &Adjustment::BrightnessContrast { brightness: 0.0, contrast: 20.0, legacy: false }, "{command} {params}");
+            assert_eq!(adjustment(&s), &Adjustment::BrightnessContrast { brightness: 0.0, contrast, legacy: false }, "{command} {params}");
             assert_eq!(r["warnings"].to_string().contains("Light 1"), warns, "{command} {params} {settings}: {r}");
         }
     }

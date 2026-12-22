@@ -78,15 +78,37 @@ pub fn default_space(mode: ColorMode) -> ToneSpace {
 /// Brightness/Contrast layer that takes its place there, as the reference application does; the
 /// warning names the settings this drops.
 pub(crate) fn fit_light(adj: &mut Adjustment, mode: ColorMode, depth: photocraft_color::SampleType) -> Option<String> {
-    let Adjustment::Light { exposure, contrast, highlights, shadows, whites, blacks } = *adj else { return None };
+    let Adjustment::Light { contrast, .. } = *adj else { return None };
     if Adjustment::holds_light(mode, depth) {
         return None;
     }
+    let loss = light_settings_loss(adj);
     *adj = Adjustment::light_as_brightness_contrast(contrast);
-    has_more_than_contrast([exposure, highlights, shadows, whites, blacks]).then(|| {
-        "Light needs an 8 or 16-bit RGB document: a Brightness/Contrast layer with the contrast was made, without exposure, highlights, shadows, whites and blacks"
-            .into()
-    })
+    loss.map(|loss| format!("Light needs an 8 or 16-bit RGB document: a Brightness/Contrast layer with the contrast was made, {loss}"))
+}
+
+/// What the Brightness/Contrast layer that takes the place of the Light layer `adj` leaves out, if anything.
+fn light_settings_loss(adj: &Adjustment) -> Option<&'static str> {
+    let Adjustment::Light { exposure, contrast, highlights, shadows, whites, blacks } = adj else { return None };
+    let others = [exposure, highlights, shadows, whites, blacks].iter().any(|v| **v != 0.0);
+    let clipped = matches!(Adjustment::light_as_brightness_contrast(*contrast), Adjustment::BrightnessContrast { contrast: kept, .. } if kept != *contrast);
+    match (others, clipped) {
+        (true, false) => Some("without exposure, highlights, shadows, whites and blacks"),
+        (true, true) => Some("without exposure, highlights, shadows, whites and blacks, and with the contrast held at -50, its lowest there"),
+        (false, true) => Some("with the contrast held at -50, its lowest there"),
+        (false, false) => None,
+    }
+}
+
+/// The names of the Light layers of `doc` that `test` accepts, quoted, for a warning; `None` without one.
+fn light_layer_names(doc: &photocraft_doc::Document, test: impl Fn(&Adjustment) -> bool) -> Option<String> {
+    let names: Vec<String> = doc
+        .walk()
+        .iter()
+        .filter(|(_, _, l)| matches!(&l.content, photocraft_doc::LayerContent::Adjustment(adj @ Adjustment::Light { .. }) if test(adj)))
+        .map(|(_, _, l)| format!("\"{}\"", l.name))
+        .collect();
+    (!names.is_empty()).then(|| names.join(", "))
 }
 
 /// Whether a visible layer of `layers`, groups included, is a Light layer.
@@ -98,33 +120,34 @@ pub(crate) fn holds_light_layer<'a>(layers: impl IntoIterator<Item = &'a photocr
     })
 }
 
-fn has_more_than_contrast(others: [f32; 5]) -> bool {
-    others.iter().any(|v| *v != 0.0)
+/// What [`fit_light_layers`] will drop once `doc` is in `mode`: a warning for each kind of loss, naming the
+/// Light layers it concerns.
+pub(crate) fn light_loss(doc: &photocraft_doc::Document, mode: ColorMode) -> Vec<String> {
+    if Adjustment::holds_light(mode, doc.depth) {
+        return Vec::new();
+    }
+    let mut kinds: Vec<&'static str> = Vec::new();
+    for (_, _, l) in doc.walk() {
+        if let photocraft_doc::LayerContent::Adjustment(adj) = &l.content
+            && let Some(loss) = light_settings_loss(adj)
+            && !kinds.contains(&loss)
+        {
+            kinds.push(loss);
+        }
+    }
+    kinds
+        .into_iter()
+        .filter_map(|loss| {
+            let names = light_layer_names(doc, |adj| light_settings_loss(adj) == Some(loss))?;
+            Some(format!("Light needs an 8 or 16-bit RGB document: {names} became Brightness/Contrast with the contrast, {loss}"))
+        })
+        .collect()
 }
 
-/// What [`fit_light_layers`] will drop once `doc` is in `mode`: one warning naming the Light layers
-/// that hold more than a contrast.
-pub(crate) fn light_loss(doc: &photocraft_doc::Document, mode: ColorMode) -> Option<String> {
-    if Adjustment::holds_light(mode, doc.depth) {
-        return None;
-    }
-    let names: Vec<String> = doc
-        .walk()
-        .iter()
-        .filter(|(_, _, l)| match &l.content {
-            photocraft_doc::LayerContent::Adjustment(Adjustment::Light { exposure, highlights, shadows, whites, blacks, .. }) => {
-                has_more_than_contrast([*exposure, *highlights, *shadows, *whites, *blacks])
-            }
-            _ => false,
-        })
-        .map(|(_, _, l)| format!("\"{}\"", l.name))
-        .collect();
-    (!names.is_empty()).then(|| {
-        format!(
-            "Light needs an 8 or 16-bit RGB document: {} became Brightness/Contrast with the contrast, without exposure, highlights, shadows, whites and blacks",
-            names.join(", ")
-        )
-    })
+/// What a change of `doc` to 32 bits says about its Light layers, which it merges into the pixels.
+pub(crate) fn light_merged(doc: &photocraft_doc::Document) -> Option<String> {
+    let names = light_layer_names(doc, |_| true)?;
+    Some(format!("a 32-bit document holds no Light layers: {names} can no longer be edited, the look of the visible ones was merged with the layers beneath"))
 }
 
 /// [`fit_light`] for every layer of `doc` after its colour mode or bit depth changed.

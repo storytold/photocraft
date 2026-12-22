@@ -1593,7 +1593,7 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
     // profile, so no working space is read for it.
     let untagged = s.color().document_profile(doc);
     let label = mode_step_label(mode);
-    let mut lost = None;
+    let mut lost = Vec::new();
     if preserve_indexed_rgb {
         s.edit(label, |doc, _| {
             clear_indexed_only_locks(doc, mode);
@@ -1617,7 +1617,7 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
         })?;
     }
     let result = json!({ "profile": dst.description, "intent": intent.id(), "bpc": bpc });
-    Ok(crate::adjust_params::with_warnings(result, lost.into_iter().collect()))
+    Ok(crate::adjust_params::with_warnings(result, lost))
 }
 
 /// History name of a conversion to `mode`: its Image › Mode menu item, as the reference
@@ -1951,7 +1951,7 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     // Other adjustment kinds, source/destination modes and depths retain existing behavior,
     // even with `discard`.
     let discard_measured_adjustments = discard_adjustments && doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 && dst.color_space == ColorSpace::Gray;
-    let mut lost = None;
+    let mut lost = Vec::new();
     s.edit("Convert to Profile", |doc, active| {
         // The destination is never Indexed: a transparent Exact Index layer is freed of its Indexed-only locks.
         clear_indexed_only_locks(doc, ColorMode::Rgb);
@@ -1990,12 +1990,12 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
             doc.icc_profile = Some(dst.to_bytes());
             return Ok(());
         }
-        lost = space_mode(dst.color_space).and_then(|to| crate::adjust_params::light_loss(doc, to));
+        lost = space_mode(dst.color_space).map(|to| crate::adjust_params::light_loss(doc, to)).unwrap_or_default();
         if dither { profile_dither::convert(doc, &untagged, &dst, intent, bpc) } else { convert_document_from(doc, &untagged, &dst, intent, bpc) }
     })?;
     let d = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let result = json!({ "profile": dst.description, "mode": format!("{:?}", d.mode), "intent": intent.id(), "bpc": bpc, "converted": true });
-    Ok(crate::adjust_params::with_warnings(result, lost.into_iter().collect()))
+    Ok(crate::adjust_params::with_warnings(result, lost))
 }
 
 fn profile_info(s: &mut Session, p: &Value) -> Result<Value> {

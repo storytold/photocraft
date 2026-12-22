@@ -573,8 +573,8 @@ fn composite_layer_plain_with<A: BufferAlloc>(
             recycle_mask(mv);
         }
         // A Frame's stroke over the frame's content, at the group's opacity.
-        if let Some(stroke) = shape_split::frame_stroke(layer, cx.canvas, cx.depth) {
-            blend_into(backdrop, &surface_to_buffer_with(&stroke, rect, alloc)?, BlendMode::Normal, opacity);
+        if let Some(stroke) = shape_split::frame_stroke_buffer_with(layer, rect, cx, alloc)? {
+            blend_into(backdrop, &stroke, BlendMode::Normal, opacity);
         }
         // Layers clipped to a pass-through group sit atop the group's
         // isolated rendering; their effect (isolated result with vs. without
@@ -756,6 +756,11 @@ fn split_parts_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx, alloc: 
     let LayerContent::Shape(sh) = &layer.content else { return Ok(None) };
     if sh.stroke.is_none() {
         return Ok(None);
+    }
+    if alloc.render_mode().is_some() {
+        let mask = mask_vals(layer, rect, cx);
+        let (fill, stroke) = cx.projected_shapes.split_with(layer.id, sh, rect, mask.as_deref(), cx, alloc)?;
+        return Ok(Some((fill, stroke, mask)));
     }
     let Some((fs, ss)) = shape_split::split_with_patterns(sh, cx.canvas, cx.depth, cx.patterns.source(), cx.patterns.space()) else { return Ok(None) };
     Ok(Some((surface_to_buffer_with(&fs, rect, alloc)?, surface_to_buffer_with(&ss, rect, alloc)?, mask_vals(layer, rect, cx))))

@@ -1633,6 +1633,7 @@ fn convert_depth(s: &mut Session, depth: SampleType, p: &Value) -> Result<Value>
         // History::record clears redo even when an edit closure leaves the document unchanged.
         return Ok(Value::Null);
     }
+    let mut merged = None;
     // Named after the menu item, e.g. "16 Bits/Channel", as the reference application does.
     s.edit(&format!("{} Bits/Channel", depth.bits()), |doc, active| {
         if depth == SampleType::F32
@@ -1641,6 +1642,7 @@ fn convert_depth(s: &mut Session, depth: SampleType, p: &Value) -> Result<Value>
             if mode_change_flatten(p, "image.mode.bits32")? {
                 crate::color_cmds::flatten_for_conversion(doc, active, "image.mode.bits32")?;
             } else {
+                merged = crate::adjust_params::light_merged(doc);
                 let mut layers = doc.layers.to_vec();
                 merge_for_float(doc, &mut layers, active, test, false)?;
                 doc.layers = layers.into();
@@ -1650,7 +1652,7 @@ fn convert_depth(s: &mut Session, depth: SampleType, p: &Value) -> Result<Value>
         change_depth_with(doc, depth, &working);
         Ok(())
     })?;
-    Ok(Value::Null)
+    Ok(crate::adjust_params::with_warnings(Value::Null, merged.into_iter().collect()))
 }
 
 enum DepthTone {
