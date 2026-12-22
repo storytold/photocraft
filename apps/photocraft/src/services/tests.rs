@@ -651,6 +651,29 @@ fn text_stays_available_while_a_native_svg_read_is_pending() {
     assert_eq!(svg.recv().unwrap().svg(), Ok(None));
 }
 
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+#[test]
+fn an_unanswered_native_svg_read_can_be_replaced() {
+    use std::{sync::mpsc, time::Duration};
+
+    let (finish, pending) = mpsc::channel();
+    let svg_reads = clipboard_reads::Loads::spawn("test-svg", Duration::ZERO, move |_| {
+        pending.recv().unwrap();
+        Answer::Svg(Ok(None))
+    });
+    let mut clipboard = OsClipboard { svg_reads, ..Default::default() };
+    let older = clipboard.svg_reads.as_mut().unwrap().ask(Request::Svg).unwrap();
+    let unanswered = Answer::Svg(Err("the clipboard's owner didn't send its data within 2 s".into()));
+    clipboard.finish_svg_read(&unanswered);
+    let retired = clipboard.svg_reads.is_none() && clipboard.svg_retired.len() == 1;
+    clipboard.svg_reads = clipboard_reads::Loads::spawn("test-new-svg", Duration::ZERO, |_| Answer::Svg(Ok(Some(HALF_RED.as_bytes().to_vec()))));
+    let current = clipboard.read(Request::Svg).svg();
+    finish.send(()).unwrap();
+    assert!(retired);
+    assert_eq!(current.unwrap().as_deref(), Some(HALF_RED.as_bytes()));
+    assert_eq!(older.recv().unwrap().svg(), Ok(None));
+}
+
 #[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn paste_turns_native_svg_on_the_clipboard_into_a_layer() {

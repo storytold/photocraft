@@ -836,12 +836,10 @@ fn clipboard_reader(unopened: Arc<std::sync::atomic::AtomicBool>, finish: clipbo
     }
 }
 
-/// The OS clipboard's arboard handles, opened on first use. On Linux and the BSDs paste reads run
-/// on a worker with a handle of its own ([`clipboard_reads`]): a text, SVG source, or file-list read waits 2 s
-/// at most for the app that copied, a bitmap read 10 s, and while one has no answer later reads
-/// fail at once, until a copy in PhotoCraft replaces the clipboard's contents (with at most
-/// [`clipboard_reads::MAX_RETIRED`] workers left unanswered). Elsewhere reads use
-/// the write handle.
+/// The clipboard handles, opened on first use. Linux and the BSDs read arboard on a worker.
+/// Text and file lists wait at most 2 s, and bitmaps wait at most 10 s.
+/// Windows, Linux, and the BSDs read native SVG on a separate worker with a 2 s deadline.
+/// A native SVG read that times out is retired within the worker limit.
 #[derive(Default)]
 struct OsClipboard {
     /// Dropped before `cb`, and waits for its worker's handle to go, on X11 up to 25 s after an
@@ -849,12 +847,12 @@ struct OsClipboard {
     /// clipboard manager.
     #[cfg(all(unix, not(target_os = "macos")))]
     reads: Option<clipboard_reads::Loads<Request, Answer>>,
-    /// The native SVG reader leaves the text and bitmap worker available during a transfer.
-    #[cfg(all(unix, not(target_os = "macos")))]
+    /// A native SVG transfer leaves the text and bitmap reads available.
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
     svg_reads: Option<clipboard_reads::Loads<Request, Answer>>,
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
     svg_retired: Vec<clipboard_reads::Loads<Request, Answer>>,
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
     forget_svg: bool,
     #[cfg(target_os = "linux")]
     window: Option<Arc<winit::window::Window>>,
@@ -876,7 +874,7 @@ struct OsClipboard {
 
 impl OsClipboard {
     fn read_native_svg(&mut self, request: Request) -> Answer {
-        #[cfg(all(unix, not(target_os = "macos")))]
+        #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
         {
             if self.forget_svg {
                 self.forget_unanswered_svg();
@@ -896,13 +894,22 @@ impl OsClipboard {
             }
             let Some(reader) = self.svg_reads.as_mut() else { return Answer::failed(request, "the clipboard's reader didn't start".into()) };
             let answer = clipboard_reads::read_on(reader, request, clipboard_reads::wait_for(request));
-            if matches!(&answer, Answer::Svg(Err(why)) | Answer::HasSvg(Err(why)) if why == clipboard_reads::GONE) {
-                self.svg_reads = None;
-            }
+            self.finish_svg_read(&answer);
             answer
         }
-        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        #[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
         native_svg_answer(request, SystemClipboard::new)
+    }
+
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    fn finish_svg_read(&mut self, answer: &Answer) {
+        if let Answer::Svg(Err(why)) | Answer::HasSvg(Err(why)) = answer {
+            if why == clipboard_reads::GONE {
+                self.svg_reads = None;
+            } else if clipboard_reads::owner_has_not_answered(why) {
+                self.forget_unanswered_svg();
+            }
+        }
     }
 
     /// The write handle, opened when it isn't yet.
@@ -920,7 +927,7 @@ impl OsClipboard {
         self.forget = !clipboard_reads::forget_unanswered(&mut self.reads, &mut self.retired);
     }
 
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
     fn forget_unanswered_svg(&mut self) {
         self.forget_svg = !clipboard_reads::forget_unanswered(&mut self.svg_reads, &mut self.svg_retired);
     }
@@ -1376,10 +1383,9 @@ pub fn native(
                 cb.set_image(arboard::ImageData { width: w as usize, height: h as usize, bytes: std::borrow::Cow::Borrowed(px) }).map_err(|e| e.to_string())?;
                 // A read of what the clipboard held before has no bearing on this copy.
                 #[cfg(all(unix, not(target_os = "macos")))]
-                {
-                    os.forget_unanswered();
-                    os.forget_unanswered_svg();
-                }
+                os.forget_unanswered();
+                #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+                os.forget_unanswered_svg();
                 Ok(())
             })
         }),
