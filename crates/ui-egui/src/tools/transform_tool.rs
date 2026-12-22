@@ -45,7 +45,7 @@ pub use begin::{
 };
 pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
 use clip::ClipSource;
-pub(crate) use commit::{SAVE_FOR_WEB, TASK_BAR_CLICK, before_save, commit_for_save, committing, unsaved_transform};
+pub(crate) use commit::{SAVE_FOR_WEB, TASK_BAR_CLICK, before_save, commit_for_save, committing, points_preset, unsaved_transform};
 pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
 pub(crate) use draw::styled_composite;
@@ -568,7 +568,7 @@ pub fn canvas_tool(session: &FreeTransform, snapped: Vec<SnapLine>) -> Transform
 pub fn tool_keys(app: &mut PhotocraftApp, (apply, discard): (bool, bool)) {
     if discard {
         cancel(app);
-    } else if apply {
+    } else if apply && !app.properties_transform_holds_enter {
         commit(app);
     }
 }

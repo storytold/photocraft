@@ -132,7 +132,7 @@ impl AbrWriter {
         let mut db = Descriptor::new("dualBrush").with("useDualBrush", Value::Boolean(dual.enabled));
         if dual.enabled {
             let tip = self
-                .tip(&dual.tip)?
+                .tip(&dual.tip, "Sampled Tip")?
                 .with("Dmtr", pixels(dual.size))
                 .with("Hrdn", percent(dual.hardness))
                 .with("Angl", degrees(dual.angle))
@@ -221,7 +221,7 @@ impl AbrWriter {
 
     /// The Brush Tip Shape object of `b`.
     fn main_tip(&mut self, b: &BrushSettings) -> Result<Descriptor, String> {
-        let mut t = self.tip(&b.tip)?.with("Dmtr", pixels(b.size));
+        let mut t = self.tip(&b.tip, b.tip_name.as_deref().unwrap_or_default().trim())?.with("Dmtr", pixels(b.size));
         // A sampled tip has no hardness of its own.
         if *b.tip == TipShape::Round {
             t = t.with("Hrdn", percent(b.hardness));
@@ -234,8 +234,9 @@ impl AbrWriter {
             .with("flipY", Value::Boolean(b.flip_y)))
     }
 
-    /// A `computedBrush`, or a `sampledBrush` naming the embedded bitmap.
-    fn tip(&mut self, tip: &TipShape) -> Result<Descriptor, String> {
+    /// A `computedBrush`, or a `sampledBrush` naming the embedded bitmap; `name` is the sampled tip's own,
+    /// empty for an unnamed one, so an import doesn't take a made-up name for the tip's.
+    fn tip(&mut self, tip: &TipShape, name: &str) -> Result<Descriptor, String> {
         if !tip.is_loaded() {
             return Err("its brush tip isn't loaded".into());
         }
@@ -255,7 +256,7 @@ impl AbrWriter {
             self.sample_ids.insert(id.clone());
             self.samples.push(AbrSample { id: id.clone(), width: tile.width, height: tile.height, depth, data });
         }
-        Ok(Descriptor::new("sampledBrush").with("Nm  ", text("Sampled Tip")).with("sampledData", text(&id)))
+        Ok(Descriptor::new("sampledBrush").with("Nm  ", text(name)).with("sampledData", text(&id)))
     }
 
     /// Counts `bytes` more of decoded bitmaps; a file past the cap would not open again.
