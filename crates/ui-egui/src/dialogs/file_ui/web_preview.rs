@@ -2,6 +2,7 @@
 //! and the indexed encode a palette edit recolours without re-quantizing.
 use std::sync::Arc;
 
+use craft::ui::patterns::form_dialogs::WebPreviewColor;
 use photocraft_engine::web_cmds::{self, Optimized, WebSettings};
 use serde_json::{Value, json};
 
@@ -66,6 +67,20 @@ pub fn prepare_table(app: &PhotocraftApp, p: &mut Value) -> Result<(), String> {
     }
     p["colorTable"] = json!(optimized.color_table.iter().map(|c| web_cmds::rgb_hex(*c)).collect::<Vec<_>>());
     Ok(())
+}
+
+/// What the status line says about the preview colour `color` (#26492): `None` for an entry the panes show as chosen,
+/// else a notice that it is not simulated. The panes draw the encoded colours as sRGB, which is what Monitor Color and
+/// Internet Standard RGB (No Color Management) show on an sRGB display. The transforms of Legacy Macintosh and Use
+/// Document Profile were not measured, so those keep that picture and say so. The written file never depends on it.
+pub fn preview_color_notice(color: WebPreviewColor) -> Option<String> {
+    let entry = match color {
+        WebPreviewColor::MonitorColor | WebPreviewColor::InternetStandardRgb => return None,
+        WebPreviewColor::LegacyMacintosh => tl!("Legacy Macintosh (No Color Management)"),
+        WebPreviewColor::DocumentProfile => tl!("Use Document Profile"),
+        _ => tl!("This preview color"),
+    };
+    Some(crate::i18n::fmt(tl!("Preview Color: {entry} is not simulated; the preview shows Monitor Color"), &[("entry", entry)]))
 }
 
 /// One pane's encode: the recoloured preview pixels (RGBA of the proxy), the file's size, the palette the encode
