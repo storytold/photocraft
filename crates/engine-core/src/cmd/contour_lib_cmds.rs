@@ -55,7 +55,14 @@ fn unique(lib: &[Contour], base: &str) -> String {
     if !taken(base) {
         return base.to_string();
     }
-    (2..).map(|i| format!("{base} {i}")).find(|n| !taken(n)).unwrap_or_else(|| base.to_string())
+    // The base is shortened so that the suffix still fits `MAX_NAME`: a longer name is cut on reload, which would move the
+    // suffix to the other contour.
+    let numbered = |i: usize| {
+        let suffix = format!(" {i}");
+        let head: String = base.chars().take(MAX_NAME.saturating_sub(suffix.chars().count())).collect();
+        format!("{head}{suffix}")
+    };
+    (2..).map(numbered).find(|n| !taken(n)).unwrap_or_else(|| base.to_string())
 }
 
 /// Adds `c` under `name` (made unique); the stored name.
@@ -80,6 +87,50 @@ pub fn from_json(v: &Value) -> Vec<Contour> {
         }
     }
     lib
+}
+
+/// The Preset Manager's Contours list: the standard contours in the pickers' order, then the
+/// user contours.
+pub(crate) fn manager_names(s: &Session) -> Vec<String> {
+    crate::layer_style::CONTOURS.iter().map(|(n, _)| n.to_string()).chain(s.presets().contours.iter().map(|c| name_of(c).to_string())).collect()
+}
+
+/// The user contour at row `row` of [`manager_names`]; the standard contours are not the user's to change.
+fn user_row(s: &Session, row: usize, cmd: &str) -> Result<usize> {
+    let standard = crate::layer_style::CONTOURS.len();
+    if row < standard {
+        return Err(bad(cmd, "the standard contours can't be renamed, deleted or moved"));
+    }
+    let at = row - standard;
+    if at < s.presets().contours.len() { Ok(at) } else { Err(bad(cmd, format!("no preset {row}"))) }
+}
+
+/// Preset Manager: renames the user contour at row `row`; the name is made unique as a new contour's is.
+pub(crate) fn manager_rename(s: &mut Session, row: usize, name: &str, cmd: &str) -> Result<()> {
+    let at = user_row(s, row, cmd)?;
+    let lib = &mut s.presets_mut().contours;
+    let others: Vec<Contour> = lib.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, c)| c.clone()).collect();
+    let name = unique(&others, &clip(name));
+    lib[at] = named(lib[at].clone(), &name);
+    presets_changed(s);
+    Ok(())
+}
+
+/// Preset Manager: deletes the user contour at row `row`.
+pub(crate) fn manager_delete(s: &mut Session, row: usize, cmd: &str) -> Result<()> {
+    let at = user_row(s, row, cmd)?;
+    s.presets_mut().contours.remove(at);
+    presets_changed(s);
+    Ok(())
+}
+
+/// Preset Manager: moves the user contour at row `row` to row `to`, kept after the standard contours.
+pub(crate) fn manager_move(s: &mut Session, row: usize, to: usize, cmd: &str) -> Result<()> {
+    let at = user_row(s, row, cmd)?;
+    let to = to.saturating_sub(crate::layer_style::CONTOURS.len());
+    crate::move_item(&mut s.presets_mut().contours, at, to);
+    presets_changed(s);
+    Ok(())
 }
 
 fn list(s: &mut Session, _: &Value) -> Result<Value> {
@@ -148,13 +199,16 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn save(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.layerStyle.contours.save";
-    let lib: Vec<&Contour> = match p.get("names") {
-        None | Some(Value::Null) => s.presets().contours.iter().collect(),
+    let lib: Vec<Contour> = match p.get("names") {
+        None | Some(Value::Null) => s.presets().contours.clone(),
         Some(Value::Array(a)) => {
             let mut v = Vec::new();
             for n in a {
                 let n = n.as_str().ok_or_else(|| bad(CMD, "`names` must be strings"))?;
-                v.push(s.presets().contours.iter().find(|c| name_of(c) == n).ok_or_else(|| bad(CMD, format!("no user contour \"{n}\"")))?);
+                // A standard contour, which the Preset Manager lists before the user's, is saved as the pickers draw it
+                // (Save Set…, #26030). A user contour never has a standard contour's name.
+                let found = s.presets().contours.iter().find(|c| name_of(c) == n).cloned().or_else(|| builtin_contour(n));
+                v.push(found.ok_or_else(|| bad(CMD, format!("no contour \"{n}\"")))?);
             }
             v
         }
@@ -163,7 +217,7 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     if lib.is_empty() {
         return Err(bad(CMD, "there are no user contours to save"));
     }
-    let bytes = contour_to_shc_all(&lib)?;
+    let bytes = contour_to_shc_all(&lib.iter().collect::<Vec<_>>())?;
     let mut out = json!({"count": lib.len(), "bytes": bytes.len()});
     match str_param(p, "path") {
         Some(path) => {
@@ -223,13 +277,17 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Save Contours…",
             menu: &[],
             shortcut: None,
-            params: r##"{"path":".shc file"?,"names":[str]?=all} → {count, bytes, path | data (base64 when no path)}"##,
+            params: r##"{"path":".shc file"?,"names":[str]?=all user contours (a standard contour's name saves that contour)} → {count, bytes, path | data (base64 when no path)}"##,
             enabled: always,
             run: save,
             journal: false,
         },
     ]
 }
+
+#[cfg(test)]
+#[path = "preset_manager_contour_files_tests.rs"]
+mod preset_manager_contour_files_tests;
 
 #[cfg(test)]
 mod tests {

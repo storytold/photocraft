@@ -1,0 +1,135 @@
+//! #26030: the Preset Manager's Contours › Load… and Save Set…, clicked in the app's dialog host. Load… asks for one
+//! `.shc` file in a picker titled "Load" and appends its contours; Save Set… is greyed until contours are selected,
+//! proposes `Untitled Contours.shc` and writes only the selected contours; a damaged file is an error that changes
+//! nothing. The file dialogs are scripted (`craft::host::ScriptedFiles`), as the other file-dialog tests do.
+
+use std::sync::Arc;
+
+use craft::host::{FileFilter, PickKind, PickRequest, Picked, ScriptedFiles};
+use craft::ui::dialog::DialogId;
+use egui::Vec2;
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use serde_json::json;
+
+use crate::{PhotocraftApp, Services};
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+/// The standard contours the Contours list shows before the user's.
+const STANDARD: usize = 12;
+const LOAD: &str = "Load…";
+const SAVE_SET: &str = "Save Set…";
+
+/// A temp folder one test owns, named after the test and this process.
+fn dir(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("photocraft-contour-set-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).expect("temp folder");
+    d
+}
+
+/// The Preset Manager open on Contours, over three user contours, a scripted file service and a writer that writes.
+fn manager(files: Arc<ScriptedFiles>) -> (H, DialogId) {
+    let services = Services {
+        files: Some(files),
+        write: Some(Box::new(|path: &str, bytes: &[u8]| std::fs::write(path, bytes).map_err(|e| e.to_string()))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    for name in ["Hill", "Valley", "Ridge"] {
+        app.run("layer.layerStyle.contours.new", json!({"contour": "Gaussian", "name": name})).unwrap();
+    }
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(Vec2::new(1200.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    let id = super::open_manager(h.state_mut());
+    h.run_steps(4);
+    (h, id)
+}
+
+fn last_request(files: &ScriptedFiles) -> PickRequest {
+    files.requests().pop().expect("a file dialog was asked")
+}
+
+fn answer(h: &mut H, files: &ScriptedFiles, picked: Picked) {
+    files.answer(picked).expect("a dialog is open");
+    h.state_mut().poll_file_dialog();
+    h.run_steps(3);
+}
+
+fn press(h: &mut H, label: &str) {
+    h.get_by_role_and_label(Role::Button, label).click();
+    h.run_steps(3);
+}
+
+fn save_set_enabled(h: &H) -> bool {
+    !h.get_by_role_and_label(Role::Button, SAVE_SET).accesskit_node().is_disabled()
+}
+
+fn select(h: &mut H, id: DialogId, rows: &[usize]) {
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "selected", json!(rows)).unwrap();
+    h.run_steps(3);
+}
+
+/// The user contours, in order.
+fn user_contours(session: &mut photocraft_engine::Session) -> Vec<String> {
+    let v = session.execute("layer.layerStyle.contours.list", json!({})).unwrap();
+    v["contours"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn save_set_is_greyed_without_a_selection_and_writes_only_the_selected_contours() {
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut h, id) = manager(files.clone());
+    assert!(!save_set_enabled(&h), "Save Set… is greyed with nothing selected");
+    select(&mut h, id, &[STANDARD, STANDARD + 2]);
+    assert!(save_set_enabled(&h), "a selection makes Save Set… live");
+
+    press(&mut h, SAVE_SET);
+    let request = last_request(&files);
+    assert_eq!(request.kind, PickKind::Save);
+    assert!(request.file_name.as_deref().is_some_and(|name| name.ends_with("Untitled Contours.shc")), "{:?}", request.file_name);
+    let path = dir("save-set").join("Mine.shc");
+    answer(&mut h, &files, Picked::Saved { path: path.clone(), file_type: None });
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+
+    let mut fresh = photocraft_engine::Session::new();
+    fresh.execute("layer.layerStyle.contours.load", json!({"path": path.to_string_lossy()})).unwrap();
+    assert_eq!(user_contours(&mut fresh), ["Hill", "Ridge"], "the file holds the two selected contours only");
+}
+
+#[test]
+fn load_asks_for_one_contour_file_and_appends_its_contours() {
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut h, _) = manager(files.clone());
+    let data = h.state_mut().session.execute("layer.layerStyle.contours.save", json!({"names": ["Valley"]})).unwrap()["data"].clone();
+    let bytes = photocraft_engine::paint::tile::b64_decode(data.as_str().unwrap()).unwrap();
+
+    press(&mut h, LOAD);
+    let request = last_request(&files);
+    assert_eq!(request.kind, PickKind::Open);
+    assert_eq!(request.title.as_deref(), Some("Load"));
+    assert_eq!(request.filters, [FileFilter::new("Contours (*.SHC)", &["shc"])], "the one contour file type");
+    answer(&mut h, &files, Picked::Contents(vec![("Valley.shc".to_string(), bytes)]));
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+    let after = user_contours(&mut h.state_mut().session);
+    assert_eq!(after.len(), 4, "appended, the name already taken kept as a copy: {after:?}");
+    assert_eq!(after[..3], ["Hill", "Valley", "Ridge"]);
+}
+
+#[test]
+fn a_damaged_contour_file_is_an_error_and_changes_nothing() {
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut h, _) = manager(files.clone());
+    let before = user_contours(&mut h.state_mut().session);
+    press(&mut h, LOAD);
+    answer(&mut h, &files, Picked::Contents(vec![("Broken.shc".to_string(), b"8BFS\0\x01\0\0\0\x09".to_vec())]));
+    assert!(h.state().ui.status_error, "the error is shown");
+    assert_eq!(user_contours(&mut h.state_mut().session), before);
+}
