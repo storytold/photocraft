@@ -61,8 +61,12 @@ pub(crate) struct Ctx<'a> {
     /// The whole-region effect maps of this render's layers wouldn't fit in the effect cache
     /// together ([`fx_over_budget`]), so local ones are clipped to the render rect (#8330).
     pub(crate) fx_over_budget: bool,
-    /// The document being rendered (deep knockouts reveal its Background); `None` for a lone layer.
+    /// The document context for effects, layer identities and knockout targets, when available.
+    /// The compositing scope decides whether knockouts can reach its Background.
     pub(crate) doc: Option<&'a Document>,
+    /// Raster proxies of plain groups in a temporary transform preview, and their original
+    /// canvas frame in work pixels. The rest of the temporary document keeps its own frames.
+    pub(crate) proxy_group_stroke_frame: Option<(&'a [photocraft_doc::LayerId], Rect)>,
     /// Effect-map identities of this render's document layers (see [`LayerKeys`]).
     pub(crate) layer_keys: LayerKeys,
     /// Whether 8-bit RGB Curves put each channel's output on a whole level
@@ -127,6 +131,7 @@ impl<'a> Ctx<'a> {
     pub(crate) fn for_doc(doc: &'a Document, patterns: &'a pattern::PreparedPatterns<'a>) -> Self {
         Self {
             doc: Some(doc),
+            proxy_group_stroke_frame: None,
             canvas: doc.bounds(),
             transfer: adjust::Transfer::for_document(doc.mode, doc.depth),
             light: doc.global_light,

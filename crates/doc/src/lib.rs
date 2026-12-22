@@ -1202,9 +1202,8 @@ pub struct Document {
     /// How the document's lossy file was encoded (its JPEG quality, WebP lossy or lossless,
     /// PNG stereo pairing), so a save writes it back the same way rather than at fixed defaults.
     pub file_encoding: FileEncoding,
-    /// Top-level layers of a temporary document (Merge Group, export) that were taken out of an
-    /// artboard. The render still lays their effects out as inside one (see
-    /// [`Document::in_artboard`]). Empty in a document being edited.
+    /// Top-level layers taken out of artboards, in temporary documents and native Smart Object
+    /// contents. Their effects retain their artboard frame (see [`Document::in_artboard`]).
     pub from_artboard: Vec<LayerId>,
 }
 

@@ -41,6 +41,15 @@ pub fn render_tiled(doc: &Document, rect: Rect, tile: i32) -> Buffer {
     render_tiled_with(doc, rect, tile, &cx)
 }
 
+/// Render a temporary RGB transform preview containing raster proxies of plain groups. Their
+/// gradient strokes span `canvas`, the original document's canvas in work pixels, while all
+/// other layout and compositing still use `doc`.
+pub fn render_with_proxy_group_strokes(doc: &Document, rect: Rect, groups: &[photocraft_doc::LayerId], canvas: Rect) -> Buffer {
+    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
+    let cx = Ctx { proxy_group_stroke_frame: Some((groups, canvas)), ..Ctx::for_doc(doc, &patterns) };
+    render_tiled_with(doc, rect, RENDER_TILE, &cx)
+}
+
 pub(crate) fn render_tiled_with(doc: &Document, rect: Rect, tile: i32, cx: &Ctx) -> Buffer {
     match render_tiled_with_alloc(doc, rect, tile, cx, None, &InfallibleBufferAlloc) {
         Ok(buffer) => buffer,
@@ -485,6 +494,7 @@ pub fn render_layer(layer: &Layer, rect: Rect) -> Buffer {
             tone_luts: prepare_tones(std::slice::from_ref(layer), 0),
             curve_levels: true,
             doc: None,
+            proxy_group_stroke_frame: None,
             layer_keys: Default::default(),
         },
         advanced::Scope::ROOT,
@@ -505,15 +515,15 @@ pub fn render_layer_in(doc: &Document, layer: &Layer, rect: Rect) -> Buffer {
         return Buffer::transparent(Rect::EMPTY);
     }
     let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
-    // A lone layer: a deep knockout reveals transparency, not the document's Background.
-    let cx = Ctx { doc: None, ..Ctx::for_doc(doc, &patterns) };
+    // Keep artboard ancestry and isolate knockouts from the document's Background.
+    let cx = Ctx::for_doc(doc, &patterns);
     let lab = doc.mode == photocraft_color::ColorMode::Lab;
     let hdr = doc.depth == photocraft_color::SampleType::F32;
     let eight_bit = eight_bit_rgb(doc);
     let cmyk = cmyk_space(doc);
     photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
         let mut buf = Buffer::transparent(rect);
-        in_blend_space(lab, hdr, eight_bit, || composite_stack_at(std::slice::from_ref(layer), &mut buf, &cx, advanced::Scope::ROOT));
+        in_blend_space(lab, hdr, eight_bit, || composite_stack_at(std::slice::from_ref(layer), &mut buf, &cx, advanced::Scope::ISOLATED));
         buf
     })
 }

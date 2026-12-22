@@ -76,6 +76,18 @@ fn shallow_knockout_stops_at_the_bottom_of_an_isolated_group() {
 }
 
 #[test]
+fn isolated_layer_render_stops_deep_knockout_even_in_a_pass_through_group() {
+    let mut d = doc(SampleType::U8, true);
+    let red = solid(&d, "red", full(&d), RED);
+    let mut group = Layer::group("pass through", vec![red, knocker(&d, Knockout::Deep)]);
+    group.blend = BlendMode::PassThrough;
+    d.layers.push(group);
+    let area = Rect::from_xywh(2, 2, 1, 1);
+    assert!(close(render(&d, area).px[0], WHITE));
+    assert!(close(crate::render_layer_in(&d, &d.layers[1], area).px[0], [0.0; 4]));
+}
+
+#[test]
 fn deep_knockout_reaches_the_background_through_groups() {
     for depth in DEPTHS {
         let mut d = doc(depth, true);
