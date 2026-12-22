@@ -68,13 +68,10 @@ fn pick(h: &mut H, list: &str, row: &str) {
     click(h, at);
 }
 
-/// Presses Enter at most twice, as a person who meets a list still open does, until the session ends.
+/// One Enter after a pick with the pointer, whose click closed the list, ends the session.
 fn enter_applies(h: &mut H) {
-    for _ in 0..2 {
-        if is_open(h) {
-            press(h, Key::Enter);
-        }
-    }
+    assert!(is_open(h), "the pick leaves the warp open");
+    press(h, Key::Enter);
     assert!(!is_open(h), "Enter applies the warp; focus: {:?}", h.ctx.memory(|m| m.focused()));
 }
 
