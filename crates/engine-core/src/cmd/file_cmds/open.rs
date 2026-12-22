@@ -538,8 +538,9 @@ pub(crate) struct PlaceInput {
     /// The frame the image goes into: the active layer's, `"frame"` in the params, or none
     /// (`"frame": false`). Its image renders through a smart object.
     pub(super) frame: Option<(LayerId, photocraft_doc::Frame)>,
-    /// The artboard chosen when the place was requested.
-    pub(super) artboard: Option<LayerId>,
+    /// The artboard chosen when the place was requested, and its centre, where the image goes
+    /// unless the params give another.
+    pub(super) artboard: Option<(LayerId, (f64, f64))>,
     /// The PDF page the `page` param picked, once the file is read and known to be a PDF
     /// ([`PlaceInput::apply_page`]).
     pub(super) page: Option<u32>,
@@ -601,8 +602,9 @@ impl PlaceInput {
             .filter(|_| frame.is_none())
             .map(|value| {
                 let id = LayerId(value.as_u64().ok_or_else(|| EngineError::Other("artboard must be an artboard id".into()))?);
-                let available = d.doc.layers.iter().any(|layer| layer.id == id && layer.artboard().is_some());
-                if available { Ok(id) } else { Err(EngineError::Other("the destination artboard is unavailable".into())) }
+                let board = d.doc.layers.iter().find(|layer| layer.id == id).and_then(|layer| layer.artboard());
+                let r = board.ok_or_else(|| EngineError::Other("the destination artboard is unavailable".into()))?.rect;
+                Ok::<_, EngineError>((id, ((f64::from(r.x0) + f64::from(r.x1)) / 2.0, (f64::from(r.y0) + f64::from(r.y1)) / 2.0)))
             })
             .transpose()?;
         let canvas = frame.as_ref().map_or((d.doc.size.width as f64, d.doc.size.height as f64), |(_, f)| {
@@ -773,7 +775,8 @@ pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
             }
         } else {
             let (anchor, slot) = match artboard {
-                Some(board) => (Some(board), crate::layer_place::Place::OnArtboard),
+                // Above the active layer when it is on that board, else on top of the board.
+                Some(board) => (active.filter(|id| doc.artboard_of(*id) == Some(board)).or(Some(board)), crate::layer_place::Place::OnArtboard),
                 None => (*active, place_slot(doc, *active)),
             };
             crate::layer_place::insert_new(doc, anchor, layer, slot);

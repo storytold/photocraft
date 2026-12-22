@@ -76,7 +76,7 @@ pub enum Place {
     /// Never on an artboard its content is centred off, even beside a layer on that board: it goes
     /// above the board, or onto a higher board it is centred on, which would otherwise hide it.
     AutoEditable,
-    /// Like AutoEditable, with the artboard explicitly targeted by a file drop even if
+    /// Like AutoEditable, for a file dropped with this artboard active: it stays there even if
     /// transparent padding puts the visible pixels' centre off the board.
     OnArtboard,
     /// Editable content that must go above the artboard itself, using the same clipping rules as
@@ -139,7 +139,10 @@ pub fn insertion_point(doc: &Document, anchor: Option<LayerId>, layer: &Layer, p
     // ([`Place::AboveNew`]) stays directly above its base, wherever that went: split from it, it
     // would lose its clipping mask.
     let editable_new = matches!(place, Place::AutoEditable | Place::OnArtboard) || (place == Place::AboveNew && !layer.clipped);
-    if editable_new && let Some(board) = off_board(doc, &path, layer) {
+    if editable_new
+        && place != Place::OnArtboard
+        && let Some(board) = off_board(doc, &path, layer)
+    {
         return above_board(doc, board, layer);
     }
     let locks = &target.locks;

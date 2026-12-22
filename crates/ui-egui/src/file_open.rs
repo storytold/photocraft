@@ -29,7 +29,7 @@ pub enum OsEvent {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum DropTo {
     /// The active document's canvas: placed as layers (Place Embedded), each in Free Transform.
-    /// `at` is the document point under the drop, used to target a frame or artboard.
+    /// `at` is the document point under the drop, which picks a frame to fill.
     Canvas {
         /// The document point under the drop.
         at: Option<[f64; 2]>,
@@ -107,8 +107,9 @@ pub enum CanvasDropTarget {
     Canvas,
     /// Fill the frame under the pointer.
     Frame(photocraft_doc::LayerId),
-    /// Place inside this artboard, centred at the document coordinates of the drop.
-    Artboard { id: photocraft_doc::LayerId, at: [f64; 2] },
+    /// Place on this artboard, the active one when the files were dropped, centred on it. As in the
+    /// reference application, the board under the pointer and the drop point don't matter (#22469).
+    Artboard(photocraft_doc::LayerId),
 }
 
 impl CanvasDropTarget {
@@ -116,7 +117,7 @@ impl CanvasDropTarget {
         match self {
             Self::Canvas => serde_json::json!({"frame": false}),
             Self::Frame(id) => serde_json::json!({"frame": id.0}),
-            Self::Artboard { id, at } => serde_json::json!({"frame": false, "artboard": id.0, "center": at}),
+            Self::Artboard(id) => serde_json::json!({"frame": false, "artboard": id.0}),
         }
     }
 }
@@ -684,7 +685,7 @@ impl PhotocraftApp {
             to = self.drop_to(ctx, at);
         }
         let target = self.canvas_drop_target(to);
-        let artboard = matches!(target, CanvasDropTarget::Artboard { .. }).then_some(target);
+        let artboard = matches!(target, CanvasDropTarget::Artboard(_)).then_some(target);
         let canvas = matches!(to, DropTo::Canvas { .. });
         let places: Vec<bool> = names.iter().map(|n| canvas && to.route(n) == DropRoute::Place).collect();
         if places.contains(&true) && self.ui.transform.is_some() && !self.place_refused() {
@@ -694,17 +695,15 @@ impl PhotocraftApp {
     }
 
     fn canvas_drop_target(&self, to: DropTo) -> CanvasDropTarget {
-        let DropTo::Canvas { at: Some([x, y]) } = to else { return CanvasDropTarget::Canvas };
-        if let Some(id) = crate::frame_tool::frame_at(self, [x, y]) {
+        let DropTo::Canvas { at } = to else { return CanvasDropTarget::Canvas };
+        if let Some(id) = at.and_then(|p| crate::frame_tool::frame_at(self, p)) {
             return CanvasDropTarget::Frame(id);
         }
-        let id = self.session.active().and_then(|st| {
-            st.doc.layers.iter().rev().find_map(|layer| {
-                let board = layer.artboard()?;
-                (layer.visible && board.rect.contains(x.floor() as i32, y.floor() as i32)).then_some(layer.id)
-            })
+        let board = self.session.active().and_then(|st| {
+            let id = st.doc.artboard_of(st.active_layer?)?;
+            st.doc.layer(id).filter(|board| board.visible).map(|_| id)
         });
-        id.map_or(CanvasDropTarget::Canvas, |id| CanvasDropTarget::Artboard { id, at: [x, y] })
+        board.map_or(CanvasDropTarget::Canvas, CanvasDropTarget::Artboard)
     }
 
     /// Whether a drop at the pointer ([`cursor_pos`](Self::cursor_pos)) lands on the document tab strip, as of the last
@@ -818,7 +817,7 @@ impl PhotocraftApp {
             // A frame takes a single image. Bytes tagged Canvas came from the Place dialog.
             let canvas_drop = match &next {
                 DropPlace::File(_) => !matches!(target, Some(CanvasDropTarget::Frame(_))),
-                DropPlace::Bytes(..) => matches!(target, None | Some(CanvasDropTarget::Artboard { .. })),
+                DropPlace::Bytes(..) => matches!(target, None | Some(CanvasDropTarget::Artboard(_))),
                 _ => false,
             };
             let next = match canvas_drop.then(|| self.dropped_pdf_pages(&next)).flatten() {
