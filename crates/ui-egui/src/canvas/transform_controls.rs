@@ -331,6 +331,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect,
         return;
     }
     let now = ui.input(|i| i.time);
+    let settings = crate::transform_tool::settings(app);
     if let Some(t) = app.ui.transform.as_mut() {
         // The session's box hides its reference point unless the setting shows it, and a hidden point takes no part
         // of the press: show it, so the session's box carries a drag that began on the centre (#18161).
@@ -340,6 +341,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect,
         for event in out.edit.events.iter().cloned() {
             t.session.apply(TransformEdit::Box(event), now);
         }
+        t.note_press(out.held, craft::ui::runtime::pointer::mods(ui.ctx()), &settings);
     }
 }
 
