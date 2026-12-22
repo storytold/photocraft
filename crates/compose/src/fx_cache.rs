@@ -607,12 +607,44 @@ pub(crate) fn held_bytes(cx: &Ctx) -> u64 {
     prepared.saturating_add(cx.paged_fx.lock().unwrap_or_else(|e| e.into_inner()).live_bytes(&mut seen))
 }
 
+/// Bytes reserved for a build ([`reserve_build`]), given back with [`BufferAlloc::release_effect_bytes`]
+/// when dropped, so a build that fails part-way gives its reservation back too.
+pub(crate) struct Reservation<'a, A: BufferAlloc> {
+    alloc: &'a A,
+    bytes: u64,
+}
+
+impl<'a, A: BufferAlloc> Reservation<'a, A> {
+    /// Nothing reserved yet; [`Reservation::merge`] collects reservations in it.
+    pub(crate) fn empty(alloc: &'a A) -> Self {
+        Self { alloc, bytes: 0 }
+    }
+
+    /// Keep only `bytes` of it (at most what it holds) reserved: the rest is given back.
+    pub(crate) fn shrink_to(&mut self, bytes: u64) {
+        let kept = bytes.min(self.bytes);
+        self.alloc.release_effect_bytes(self.bytes - kept);
+        self.bytes = kept;
+    }
+
+    /// Take over `other`'s bytes, which are then given back with this one.
+    pub(crate) fn merge(&mut self, mut other: Self) {
+        self.bytes = self.bytes.saturating_add(std::mem::take(&mut other.bytes));
+    }
+}
+
+impl<A: BufferAlloc> Drop for Reservation<'_, A> {
+    fn drop(&mut self) {
+        self.alloc.release_effect_bytes(self.bytes);
+    }
+}
+
 /// Reserves what building `maps` maps over `region` takes, on top of the maps this render
-/// already holds, and returns it for [`BufferAlloc::release_effect_bytes`]. Counting at the build
+/// already holds; the reservation is given back when it is dropped. Counting at the build
 /// covers every region a map is built over, also those a parent's effects ask of its children.
-pub(crate) fn reserve_build<A: BufferAlloc>(maps: usize, region: Rect, cx: &Ctx, alloc: &A) -> Result<u64, A::Error> {
+pub(crate) fn reserve_build<'a, A: BufferAlloc>(maps: usize, region: Rect, cx: &Ctx, alloc: &'a A) -> Result<Reservation<'a, A>, A::Error> {
     if alloc.render_mode().is_none() {
-        return Ok(0);
+        return Ok(Reservation::empty(alloc));
     }
     // The silhouette's RGBA, the buffer a group composites its children over, and the coverage.
     const SOURCE_BYTES: u64 = 2 * std::mem::size_of::<[f32; 4]>() as u64 + 4;
@@ -620,7 +652,7 @@ pub(crate) fn reserve_build<A: BufferAlloc>(maps: usize, region: Rect, cx: &Ctx,
     let bytes = px.saturating_mul((maps as u64).saturating_mul(4).saturating_add(SOURCE_BYTES));
     let held = held_bytes(cx);
     alloc.reserve_effect_bytes(held, bytes)?;
-    Ok(bytes)
+    Ok(Reservation { alloc, bytes })
 }
 
 /// Most bytes one layer's effect maps and source may take to build, whatever the cache budget.
@@ -677,7 +709,7 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
         }
         let maps = std::sync::Arc::new(maps);
         track_live(&maps, cx, alloc);
-        alloc.release_effect_bytes(reserved);
+        drop(reserved);
         return Ok(match key {
             Some(key) if cacheable && photocraft_raster::spill::check_since(generation).is_ok() => {
                 cx.paged_fx.lock().unwrap_or_else(|e| e.into_inner()).store(key, maps)
@@ -718,7 +750,7 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
         ));
         let maps = cx.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert((maps, clipped)).0.clone();
         // Counted as held from here on.
-        alloc.release_effect_bytes(reserved);
+        drop(reserved);
         return Ok(maps);
     }
     let maps = cached_effect_maps_with(layer, region, clipped, key, cx, alloc)?;

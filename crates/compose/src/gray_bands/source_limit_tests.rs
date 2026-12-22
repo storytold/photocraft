@@ -339,3 +339,42 @@ fn a_masked_cache_sample_is_skipped_where_the_read_crosses_the_canvas() {
     let styles = PreparedStyles { shapes: &shapes, effects: &effects, ..Default::default() };
     pixels(&doc, doc.bounds(), &styles).unwrap();
 }
+
+/// A build refused part-way, after earlier windows were built and kept, gives every reservation
+/// back, so tiles still running are not refused for bytes nobody holds.
+#[test]
+fn a_refused_build_gives_every_reservation_back() {
+    let mut doc = document(2000);
+    let mut layer = Layer::raster("dab", doc.pixel_format());
+    layer.surface_mut().unwrap().fill_rect(Rect::new(1000, 0, 1400, 400), &OPAQUE);
+    let mut far = shadow(1000.0);
+    if let Effect::DropShadow(shadow) = &mut far {
+        shadow.size = 200.0;
+    }
+    layer.effects.items = vec![far; 32];
+    let effects = [PreparedEffects::new(layer.id, layer.effects.clone())];
+    doc.layers.push(layer);
+    let styles = PreparedStyles { effects: &effects, max_effect_bytes: Some(12 << 20), ..Default::default() };
+    let transform = transform();
+    let pattern_failed = AtomicBool::new(false);
+    let alloc = GrayAlloc {
+        transform: &transform,
+        mode: doc.mode,
+        doc_depth: doc.depth,
+        cmyk: None,
+        selection: None,
+        styles: &styles,
+        pattern_failed: &pattern_failed,
+        effect_bytes: AtomicU64::new(0),
+    };
+    let patterns = crate::pattern::PreparedPatterns::new(&[], crate::pattern::PREPARED_PATTERN_BYTES);
+    let cx = crate::ctx::Ctx::for_doc(&doc, &patterns);
+    let mut refused = 0;
+    for area in [Rect::new(0, 0, 500, 500), Rect::new(1500, 0, 2000, 500)] {
+        if crate::fx_cache::effect_maps_with(&doc.layers[0], area, &cx, &alloc).is_err() {
+            refused += 1;
+        }
+        assert_eq!(alloc.effect_bytes.load(Ordering::Relaxed), 0, "nothing stays reserved");
+    }
+    assert!(refused > 0, "the shadows past the limit are refused");
+}

@@ -546,8 +546,9 @@ impl FxMaps {
         alloc: &A,
     ) -> Result<std::sync::Arc<Self>, A::Error> {
         let mut distant_shadows = Vec::new();
-        // Bytes of the maps in `distant_shadows`, reserved until they are counted as live (below).
-        let mut kept = 0;
+        // Bytes of the maps in `distant_shadows`, reserved until they are counted as live (below),
+        // and given back if a later build fails.
+        let mut kept = crate::fx_cache::Reservation::empty(alloc);
         let mut source_bounds = None;
         for (i, effect) in layer.effects.items.iter().filter(|e| e.enabled()).enumerate() {
             let Effect::DropShadow(shadow) = effect else { continue };
@@ -562,14 +563,13 @@ impl FxMaps {
                 continue;
             }
             let window = visible.inflate(drop_shadow_halo(shadow)).intersect(&whole);
-            let reserved = crate::fx_cache::reserve_build(1, window, cx, alloc)?;
+            let mut reserved = crate::fx_cache::reserve_build(1, window, cx, alloc)?;
             let shape =
                 Map { w: window.width() as usize, h: window.height() as usize, v: crate::extents::effect_shape_with(layer, offset.source(window), cx, alloc)? };
             let map = paint::shadow_map_shifted(&shape, &bounded_distant_shadow(shadow), (0.0, 0.0), false, (window.x0, window.y0));
             // The source is gone, the map stays.
-            let map_bytes = reserved.min(4 * map.v.len() as u64);
-            alloc.release_effect_bytes(reserved - map_bytes);
-            kept += map_bytes;
+            reserved.shrink_to(4 * map.v.len() as u64);
+            kept.merge(reserved);
             distant_shadows.push((i, window, map));
         }
         if distant_shadows.is_empty() {
@@ -579,7 +579,7 @@ impl FxMaps {
         // The tile's compositor holds the maps while it crops and paints them: they stay counted
         // until it drops them, not until the next build starts.
         crate::fx_cache::track_live(&maps, cx, alloc);
-        alloc.release_effect_bytes(kept);
+        drop(kept);
         Ok(maps)
     }
 
