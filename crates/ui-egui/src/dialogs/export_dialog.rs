@@ -779,7 +779,12 @@ fn export_document(doc: &Document, f: &Map<String, Value>, max_side: Option<u32>
     }
     let final_size = canvas.unwrap_or((w, h));
     if s_fmt(f) == "ico" && (final_size.0 > 256.0 || final_size.1 > 256.0) && max_side.is_none() {
-        return Err("ICO export is limited to 256 × 256 pixels; reduce the export scale".into());
+        let message = if canvas.is_some() {
+            tl!("ICO export is limited to 256 × 256 pixels; reduce the canvas size")
+        } else {
+            tl!("ICO export is limited to 256 × 256 pixels; reduce the export scale")
+        };
+        return Err(message.to_string());
     }
     if (w - doc.size.width as f64).abs() >= 1.0 || (h - doc.size.height as f64).abs() >= 1.0 {
         session.execute("image.imageSize", json!({"width": w, "height": h, "resample": resample})).map_err(|e| e.to_string())?;

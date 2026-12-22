@@ -446,7 +446,7 @@ impl PhotocraftApp {
             // Successful opens and saves share the recent list across sessions. An untitled
             // document's export folder is independent of where Save As starts.
             let (remembered, fallback) = match kind {
-                SaveKind::Export => (Some(self.session.prefs().export.last_folder.clone()), document_dir),
+                SaveKind::Export | SaveKind::DeferredLegacyExport => (Some(self.session.prefs().export.last_folder.clone()), document_dir),
                 SaveKind::SaveAs if self.session.active().is_some_and(|d| d.path.is_none()) => (last_used_dir(&self.ui.recent_files), None),
                 _ => (None, document_dir),
             };

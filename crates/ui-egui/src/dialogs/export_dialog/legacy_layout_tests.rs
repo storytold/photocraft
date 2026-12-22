@@ -496,8 +496,45 @@ fn ico_limits_the_final_canvas_and_encodes_a_valid_cropped_icon() {
     assert!(export_document(&source, &fields, None, &profile).is_err());
     fields.remove("canvasWidth");
     fields.remove("canvasHeight");
-    assert!(export_document(&source, &fields, None, &profile).is_err(), "without canvas the image limit remains");
+    let error = export_document(&source, &fields, None, &profile).expect_err("without canvas the image limit remains");
+    assert!(error.contains("export scale"), "{error}");
     assert_eq!(source, before);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn oversized_compact_ico_canvas_points_to_the_oversized_control() {
+    let files = Arc::new(craft::host::ScriptedFiles::held());
+    // Keep the success status free from normal flattening warnings.
+    let mut source = document();
+    source.layers.retain(|layer| layer.name == "Generated blocks");
+    let (mut h, writes) = harness_with_files(source, true, false, files.clone());
+    for (canvas_width, succeeds) in [(300, false), (32, true)] {
+        invoke(&mut h, COMMAND);
+        click(&mut h, Role::ComboBox, "Format");
+        h.get_by_role_and_label(Role::ListBoxOption, "ICO").click();
+        h.run_steps(4);
+        assert_eq!(fields(&h)["format"], "ico");
+        let embed = h.get_by_role_and_label(Role::Dialog, "Export As").get_by_role_and_label(Role::CheckBox, "Embed Color Profile");
+        if embed.accesskit_node().toggled() == Some(Toggled::True) {
+            click(&mut h, Role::CheckBox, "Embed Color Profile");
+        }
+        number(&mut h, "Canvas Width", &canvas_width.to_string());
+        assert_eq!(fields(&h)["canvasWidth"], canvas_width);
+        assert_eq!(fields(&h)["canvasHeight"], 20);
+        click(&mut h, Role::Button, "Export");
+        files.answer(craft::host::Picked::Paths(vec!["compact.ico".into()])).unwrap();
+        h.state_mut().poll_file_dialog();
+        h.run_steps(6);
+        assert_eq!(writes.borrow().len(), usize::from(succeeds));
+        assert_eq!(h.state().ui.status_error, !succeeds, "{}", h.state().ui.status);
+        if !succeeds {
+            assert!(h.state().ui.status.contains("canvas size"), "{}", h.state().ui.status);
+            assert!(!h.state().ui.status.contains("export scale"));
+        } else {
+            assert_eq!(photocraft_codecs::decode(&writes.borrow()[0]).unwrap().dimensions(), (32, 20));
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -663,6 +700,50 @@ fn compact_picker_remembers_folders_only_after_a_successful_write() {
             assert!(h.state().ui.status.contains("fixture writer refused this export"));
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn compact_export_starts_the_next_documents_picker_in_the_last_successful_folder() {
+    let dirs = tempfile::tempdir().unwrap();
+    let exported = dirs.path().join("exported");
+    let document_folder = dirs.path().join("document");
+    std::fs::create_dir(&exported).unwrap();
+    std::fs::create_dir(&document_folder).unwrap();
+
+    let files = Arc::new(craft::host::ScriptedFiles::held());
+    let mut source = document();
+    source.layers.retain(|layer| layer.name == "Generated blocks");
+    let (mut h, writes) = harness_with_files(source, true, false, files.clone());
+    let first = h.state().session.active().unwrap().doc.id;
+    invoke(&mut h, COMMAND);
+    click(&mut h, Role::Button, "Export");
+    files.answer(craft::host::Picked::Paths(vec![exported.join("first.png")])).unwrap();
+    h.state_mut().poll_file_dialog();
+    h.run_steps(6);
+    assert_eq!(writes.borrow().len(), 1);
+    assert_eq!(h.state().session.prefs().export.last_folder, exported.to_string_lossy());
+
+    // A different open document has its own valid folder; that is the fallback, not the
+    // first choice when a previous export actually succeeded somewhere else.
+    h.state_mut().session.add_document(document(), Some(document_folder.join("fixture.pcraft").to_string_lossy().into_owned()));
+    h.run_steps(4);
+    assert_ne!(h.state().session.active().unwrap().doc.id, first);
+    invoke(&mut h, COMMAND);
+    click(&mut h, Role::Button, "Export");
+    assert!(h.state().file_dialog_open());
+    assert_eq!(files.requests().last().unwrap().directory.as_deref(), Some(exported.as_path()));
+    files.answer(craft::host::Picked::Cancelled).unwrap();
+    h.state_mut().poll_file_dialog();
+    h.run_steps(3);
+    assert_eq!(writes.borrow().len(), 1);
+
+    // A vanished remembered test folder falls back to the document's existing directory.
+    std::fs::remove_dir(&exported).unwrap();
+    click(&mut h, Role::Button, "Export");
+    assert_eq!(files.requests().last().unwrap().directory.as_deref(), Some(document_folder.as_path()));
+    files.answer(craft::host::Picked::Cancelled).unwrap();
+    h.state_mut().poll_file_dialog();
 }
 
 #[test]
