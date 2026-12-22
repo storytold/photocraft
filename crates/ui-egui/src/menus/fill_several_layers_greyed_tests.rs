@@ -22,10 +22,10 @@ fn several_selected_layers_grey_fill_and_open_no_dialog() {
     assert!(!fill_in_menu(&app), "two layers");
     let ctx = app.ctx().clone();
     assert!(crate::menus::invoke(&mut app, &ctx, "edit.fill", json!({})).is_err());
-    assert!(app.ui.dialog.is_none(), "no Fill dialog opened");
+    assert!(app.framework.dialogs.stack().top().is_none(), "no Fill dialog opened");
 
     app.run("layer.select", json!({"name": "Paint"})).unwrap();
     assert!(fill_in_menu(&app), "one layer again");
     crate::menus::invoke(&mut app, &ctx, "edit.fill", json!({})).unwrap();
-    assert!(app.ui.dialog.is_some(), "the Fill dialog opens for one layer");
+    assert!(app.framework.dialogs.stack().top().is_some(), "the Fill dialog opens for one layer");
 }
