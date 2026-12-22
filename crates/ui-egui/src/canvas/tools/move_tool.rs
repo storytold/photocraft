@@ -374,6 +374,16 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
         }
         return (ToolAction::Claimed, Some(run));
     }
+    // ⌥ would copy a Multichannel document's empty Background row, not its picture: that drag stays refused.
+    let copies_inks = mods.alt
+        && !crate::move_ui::moves_selected_pixels_with(app, Tool::Move)
+        && app.session.active().is_some_and(|st| {
+            use photocraft_engine::layer_multi_cmds::{move_targets, moves_inks};
+            move_targets(&st.doc, st.selected_layers()).iter().any(|id| moves_inks(&st.doc, *id))
+        });
+    if copies_inks {
+        return (ToolAction::Claimed, Some(Run::plain(Kind::Refused, p)));
+    }
     let gesture = MoveGesture::press(&style, Point::new(p[0], p[1]), mods, Directions::Eight);
     // With a selection: cut the selected pixels (⌥ copies them) and drag them as a floating piece,
     // from anywhere.
@@ -398,9 +408,7 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
     run.type_guides = moving_type_guides(app);
     run.picked = picked;
     run.unsnapped = app.session.active().is_some_and(|st| {
-        photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers())
-            .iter()
-            .any(|id| crate::move_lock::background_moves_freely(&st.doc, *id))
+        photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers()).iter().any(|id| crate::move_lock::background_moves_freely(st, *id))
     });
     (ToolAction::Claimed, Some(run))
 }
