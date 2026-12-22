@@ -144,13 +144,15 @@ pub(crate) fn blend_shortcut(m: BlendMode) -> Option<BlendShortcut> {
 }
 
 /// The entry of blend mode `m` under the app's `key`, for every blend list the framework builds, with the glyph of
-/// its group before the label (#18374).
+/// its group before the label (#18374). A mode without a PSD equivalent is a layer's own extra mode, which every list
+/// puts after Luminosity: it heads a group of its own, so the modes between two separators keep sharing one glyph.
 pub(crate) fn blend_entry<K>(key: K, m: BlendMode) -> BlendKeyEntry<K> {
     let entry = match blend_shortcut(m) {
         Some(s) => BlendKeyEntry::new(key, s),
         None => BlendKeyEntry::unlettered(key),
     };
-    entry.icon(blend_glyph(m))
+    let entry = entry.icon(blend_glyph(m));
+    if m.has_psd_equivalent() { entry } else { entry.heads_group() }
 }
 
 /// The painting modes Behind and Clear, which sit in the Normal group of a tool's or Fill's list: its glyph (#18374).

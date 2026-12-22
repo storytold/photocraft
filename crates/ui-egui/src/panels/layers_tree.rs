@@ -602,15 +602,9 @@ impl LayerTree for PhotoLayers {
         let current = BlendMode::from_key(current).or_else(|| blend_of(current)).unwrap_or(BlendMode::Normal);
         let current = if current.has_psd_equivalent() { BlendMode::Normal } else { current };
         CACHE.get_or_build((group, current), || {
-            // The layer's own extra mode (Reflect, Negation...) follows Luminosity with no letter: it heads a group of
-            // its own, so it does not share the Component glyph's group while showing its own group's glyph.
-            let modes: Vec<BlendKeyEntry<BlendMode>> = super::layers::blend_options(group, current)
-                .into_iter()
-                .map(|(m, _)| {
-                    let entry = super::blend_entry(m, m);
-                    if m.has_psd_equivalent() { entry } else { entry.heads_group() }
-                })
-                .collect();
+            // `blend_entry` makes the layer's own extra mode (Reflect, Negation...) head a group of its own.
+            let modes: Vec<BlendKeyEntry<BlendMode>> =
+                super::layers::blend_options(group, current).into_iter().map(|(m, _)| super::blend_entry(m, m)).collect();
             blend_entries(&modes, |mode| Label::from(tl!(mode.key.label()).to_string()))
                 .into_iter()
                 .map(|entry| match entry.value() {

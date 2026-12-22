@@ -100,6 +100,17 @@ fn blended_layer_row_shows_its_group_glyph_before_the_label() {
 }
 
 #[test]
+fn every_list_sets_a_layers_own_mode_apart_from_the_component_group() {
+    // The parameter dialogs (Smart Filter Blending Options) and Layer Style take the same entries as the Layers panel.
+    let row = crate::dialogs::blend_options::blend_param("blend", "Mode", false, BlendMode::Reflect);
+    let ParamKind::Blend { modes, .. } = &row.kind else { panic!("the Blending row is a blend row") };
+    let own = modes.iter().find(|(entry, _)| entry.key == BlendMode::Reflect.key()).map(|(entry, _)| entry).expect("the layer's own mode is listed");
+    assert!(own.is_group_head(), "Reflect heads a group, so a separator goes above it");
+    let unlettered_heads = modes.iter().filter(|(entry, _)| entry.shortcut.is_none() && entry.is_group_head()).count();
+    assert_eq!(unlettered_heads, 1, "Darker Color, Lighter Color, Subtract and Divide stay inside their groups");
+}
+
+#[test]
 fn fill_mode_list_marks_behind_and_clear_with_the_normal_glyph() {
     let row = crate::dialogs::blend_options::blend_param("mode", "Mode", false, BlendMode::Normal);
     let row = crate::dialogs::blend_options::with_painting_modes(row, true);
