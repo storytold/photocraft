@@ -412,6 +412,10 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     // would release ([`crate::shortcut_dispatch::clip_key_releases`]) it reads Release Clipping
     // Mask and runs it, keeping that shortcut. The engine's own Release item lives in that slot.
     rows.retain(|i| i.command.id != "layer.releaseClippingMask");
+    // Window › Agent only with the suite's AI-MCP flag.
+    if !crate::agent_panel::offered(app) {
+        rows.retain(|i| i.command.id != crate::agent_panel::COMMAND);
+    }
     if crate::shortcut_dispatch::clip_key_releases(app)
         && let Some(item) = find(&mut rows, "layer.createClippingMask")
     {
@@ -655,6 +659,8 @@ pub(crate) fn holdings(app: &PhotocraftApp) -> u64 {
     // Layer › New's Background entry and Layer › Create / Release Clipping Mask.
     app.session.active().is_none_or(|st| st.doc.background().is_some()).hash(&mut hasher);
     crate::shortcut_dispatch::clip_key_releases(app).hash(&mut hasher);
+    // Window › Agent.
+    crate::agent_panel::offered(app).hash(&mut hasher);
     hasher.finish()
 }
 

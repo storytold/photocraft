@@ -131,6 +131,9 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     crate::layer_reveal::file(app, revealed);
     crate::panels::history::file(app, history);
     let r = result?;
+    if id.starts_with("type.openType.") {
+        crate::type_tool::remember_opentype_result(app, &r);
+    }
     // The palette's empty-query list (UI-217-7); opening the palette isn't a command to recall.
     if id != "edit.search" {
         crate::palette::note_recent(app, id);
@@ -627,6 +630,11 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
             app.layers_rename = Some(id);
             Ok(Value::Null)
         })()),
+        // Layer › New Adjustment Layer › <kind>… asks with the New Layer dialog first (#25572); with params it runs as is.
+        // The Layers panel's adjustment button runs the command itself, so it makes the layer at once.
+        adjustment if crate::new_layer_ui::asks_adjustment_first(adjustment, params) => {
+            Some(crate::new_layer_ui::open_adjustment(app, adjustment).map(dialog_reply).map_err(EngineError::Other))
+        }
         "window.newWindowForDocument" => Some((|| {
             let doc = app.session.active_index().ok_or_else(|| no_document("no document"))?;
             let wid = app.ui.alloc_id();
@@ -1343,7 +1351,10 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                 })
             })
         }
-        fl if crate::filter_dialog::has_dialog(fl) && params.as_object().is_none_or(|object| object.is_empty()) => {
+        fl if crate::filter_dialog::has_dialog(fl)
+            && !crate::filter_dialog::menu_runs_at_once(fl)
+            && params.as_object().is_none_or(|object| object.is_empty()) =>
+        {
             Some(crate::filter_dialog::open(app, fl).map(dialog_reply))
         }
         a if crate::adjust_dialog::has_dialog(a) && params.as_object().is_none_or(|object| object.is_empty()) => {

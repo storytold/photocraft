@@ -569,7 +569,7 @@ impl Default for Interface {
             favorite_themes: Vec::new(),
             density: UiDensity::Compact,
             canvas_color: CanvasColor::Default,
-            canvas_custom_color: "#282828".into(),
+            canvas_custom_color: "#6090c0".into(),
             full_screen_with_menus_canvas_color: CanvasColor::Default,
             full_screen_with_menus_canvas_custom_color: "#282828".into(),
             full_screen_canvas_color: CanvasColor::Black,
@@ -813,7 +813,7 @@ pub mod taskspaces;
 mod toolbar_presets;
 mod validate;
 
-pub use cmds::{RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED, specs};
+pub use cmds::{RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED, check_values, specs};
 pub use customize::MENU_COLORS;
 #[cfg(test)]
 pub(crate) use files::write_files_atomically;
@@ -830,12 +830,12 @@ pub use shortcuts::{drop_invalid_tool_keys, tool_binding_allowed, tool_key_store
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
 pub use validate::{
-    HIDDEN_UNTIL_IMPLEMENTED, HOVER_WIDTH_RANGE, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden,
+    HIDDEN_UNTIL_IMPLEMENTED, HOVER_WIDTH_RANGE, LINUX_ONLY, SECTIONS, check_value, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden,
     normalize_global_light, parse_hex, range,
 };
 #[path = "prefs/theme_ids.rs"]
 pub mod theme_ids;
-use validate::{check_value, get_path, keyed, set_path};
+use validate::{get_path, keyed, set_path};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -874,6 +874,11 @@ pub struct FileHandling {
     pub recover_on_launch: bool,
     /// Open a file with no ICC profile as untagged even when its EXIF ColorSpace tag says sRGB.
     pub ignore_exif_profile_tag: bool,
+    /// Open JPEG, PNG (an animated one included) and still WebP images as stored, not turned by their EXIF
+    /// orientation. An animated WebP opened as a document, flat TIFF, JPEG XL, HEIF, AVIF and camera raws are
+    /// still turned upright; a layered TIFF keeps its stored orientation, as it always did. Placed files, smart
+    /// object sources and the files Batch, Photomerge and Merge to HDR Pro load stay upright too.
+    pub ignore_rotation_metadata: bool,
     /// PDF import resolution in DPI; the document keeps it so the page's print size is preserved.
     pub pdf_dpi: f32,
     /// The first PDF page to import (1-based; 0 imports from the first page).
@@ -937,6 +942,7 @@ impl Default for FileHandling {
             autosave_minutes: 10,
             recover_on_launch: true,
             ignore_exif_profile_tag: false,
+            ignore_rotation_metadata: false,
             pdf_dpi: 300.0,
             pdf_first_page: 0,
             pdf_last_page: 0,
@@ -1495,12 +1501,13 @@ impl GuidesGridAndSlices {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PlugIns {
+    /// Enable Generator Plug-Ins. First, so the page lists it before the folder rows (the page follows the field order).
+    pub generator_enabled: bool,
     /// Load the WebAssembly plug-ins (`*.wasm`) in `additional_plugins_folder` (native only).
     pub use_additional_plugins_folder: bool,
     pub additional_plugins_folder: String,
     pub show_extension_panels: bool,
     pub allow_scripts_to_connect: bool,
-    pub generator_enabled: bool,
 }
 
 impl Default for PlugIns {
@@ -2019,6 +2026,9 @@ pub struct ToolbarCustomization {
     pub show_screen_mode: bool,
     /// Draw the "Add or generate images" button at the bottom of the toolbar's footer (#25470).
     pub show_add_images: bool,
+    /// Disable Shortcuts for Hidden Toolbar Extras (#12594): the tools in Extra Tools answer no key, and Shift+letter
+    /// steps past them. Off by default, so an extra tool keeps its letter.
+    pub disable_hidden_shortcuts: bool,
 }
 
 impl Default for ToolbarCustomization {
@@ -2035,6 +2045,7 @@ impl Default for ToolbarCustomization {
             show_quick_mask: true,
             show_screen_mode: true,
             show_add_images: true,
+            disable_hidden_shortcuts: false,
         }
     }
 }

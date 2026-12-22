@@ -212,6 +212,9 @@ pub fn active_layer_of(s: &Session) -> std::result::Result<&photocraft_doc::Laye
     d.active_layer.and_then(|id| d.doc.layer(id)).ok_or_else(|| "no active layer".into())
 }
 
+/// A package folder's name for a document name ([`Session::package_folder_name`]).
+pub type PackageFolderName = std::sync::Arc<dyn Fn(&str) -> String + Send + Sync>;
+
 #[derive(Default)]
 pub struct Session {
     /// The open documents, each in a `Tracked`: views key on its revision, which every write moves.
@@ -334,6 +337,12 @@ pub struct Session {
     /// `None` when there is no automation policy to keep (headless sessions gate everything
     /// with `authorize`).
     pub automation_gate: Option<fn(&str, &serde_json::Value) -> Result<()>>,
+    /// The name File › Package gives the package folder of a document named by its argument: the
+    /// app installs its interface translation of "{name} Folder" (#13098). `None` writes the
+    /// English "<name> Folder", as scripts and the CLI do. It is a closure, not a function, so it
+    /// carries the language it was made for: Batch hands it to its background worker thread, where
+    /// the app's per-thread current language would be English.
+    pub package_folder_name: Option<PackageFolderName>,
     /// Background jobs (see [`jobs`]).
     jobs: jobs::Jobs,
     /// The installed crates' session slots ([`Session::slot_or_default`]).
@@ -432,5 +441,7 @@ pub mod command_hints;
 #[cfg(test)]
 mod menu_sets_tests;
 
+#[cfg(test)]
+mod black_white_layer_unclamped_weights_tests;
 #[cfg(test)]
 mod guide_color_at_creation_tests;

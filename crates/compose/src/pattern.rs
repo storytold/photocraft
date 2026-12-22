@@ -790,9 +790,10 @@ impl Placement {
     /// A Pattern Overlay's placement (#14961). Unlinked and unrotated at 100 % and above, it
     /// rounds the phase half away from zero to a whole pixel, and a
     /// magnified tile is read at each pixel's integer index rather than its centre (texel `i`
-    /// lands on document offset `i × scale`), so every edge inside the tile gets one mixed pixel
-    /// instead of two. At 100 % with a whole-pixel phase this is [`Placement::anchored`].
-    /// Linked, rotated and minified overlays keep that placement and its fractional phase.
+    /// lands on document offset `i × scale`), so at 150 % and 200 % the measured edges get one
+    /// mixed pixel instead of two. At 100 % with a whole-pixel phase this is
+    /// [`Placement::anchored`]. Linked, rotated and minified overlays keep that placement and its
+    /// fractional phase.
     pub fn overlay(anchor: (f64, f64), link: bool, phase: (f32, f32), scale: f32, angle: f32) -> Placement {
         let mut place = Self::anchored(anchor, link, phase, scale, angle);
         if link || angle.rem_euclid(360.0) != 0.0 || place.inv_scale > 1.0 {
@@ -804,6 +805,8 @@ impl Placement {
             // reading index `x` at texel `i` instead moves the origin back by
             // (scale - 1) / 2 document pixels. Only the origin moves, so the GPU mirror reads
             // it through `parts` unchanged.
+            // Bilinear interpolation spans one texel, or `scale` document pixels, so the number
+            // of mixed output pixels depends on the scale and the edge's position on the grid.
             let shift = 0.5 * (1.0 / place.inv_scale - 1.0);
             place.origin = (place.origin.0 - shift, place.origin.1 - shift);
         }
