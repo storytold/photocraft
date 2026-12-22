@@ -61,15 +61,14 @@ fn a_whole_pixel_shift_onto_the_first_column_reads_the_first() {
     assert_eq!([29, 30, 31].map(|x| read(&s, x, false)), [255, 0, 1]);
 }
 
-/// Half of a 16-bit map is no whole level: 32767 of 65535 shifts by 0.0002 px, 32768 by as much the
-/// other way. Neither may bring the opposite edge into the first or the last column.
+/// Half of a 16-bit map is no whole level: 32767 of 65535 shifts by 0.0002 px at 10 % and by 0.02 px at 999 %, 32768 by
+/// as much the other way. Neither may bring the opposite edge into the first or the last column.
 #[test]
 fn a_neutral_16_bit_map_moves_nothing() {
-    for level in [32767.0, 32768.0] {
-        for vertical in [false, true] {
-            let s = displaced_by(SampleType::U8, [level / 65535.0; 2], false, 10.0, vertical, UndefinedAreas::Wrap);
-            assert_eq!([0, 1, 128, 254, 255].map(|at| read(&s, at, vertical)), [0, 1, 128, 254, 255], "{level}, vertical {vertical}");
-        }
+    for (scale, level, vertical) in neutral_cases() {
+        let s = displaced_by(SampleType::U8, [level / 65535.0; 2], false, scale, vertical, UndefinedAreas::Wrap);
+        let columns = [0, 1, 128, 254, 255];
+        assert_eq!(columns.map(|at| read(&s, at, vertical)), columns, "{scale} %, {level}, vertical {vertical}");
     }
 }
 
@@ -77,15 +76,19 @@ fn a_neutral_16_bit_map_moves_nothing() {
 /// of its own neighbour: each reads what Repeat, which has no opposite edge, reads there.
 #[test]
 fn a_neutral_16_bit_map_reads_the_same_as_repeat() {
-    for level in [32767.0, 32768.0] {
-        for vertical in [false, true] {
-            let [wrap, repeat] = [UndefinedAreas::Wrap, UndefinedAreas::Repeat].map(|undefined| {
-                let s = displaced_by(SampleType::F32, [level / 65535.0; 2], false, 10.0, vertical, undefined);
-                (0..256).map(|at| if vertical { s.pixel(100, at) } else { s.pixel(at, 100) }).collect::<Vec<_>>()
-            });
-            assert_eq!(wrap, repeat, "{level}, vertical {vertical}");
-        }
+    for (scale, level, vertical) in neutral_cases() {
+        let [wrap, repeat] = [UndefinedAreas::Wrap, UndefinedAreas::Repeat].map(|undefined| {
+            let s = displaced_by(SampleType::F32, [level / 65535.0; 2], false, scale, vertical, undefined);
+            (0..256).map(|at| if vertical { s.pixel(100, at) } else { s.pixel(at, 100) }).collect::<Vec<_>>()
+        });
+        assert_eq!(wrap, repeat, "{scale} %, {level}, vertical {vertical}");
     }
+}
+
+/// The two 16-bit levels next to half, on both axes, at a small, the full and the largest scale.
+fn neutral_cases() -> Vec<(f32, f32, bool)> {
+    let levels = [(32767.0, false), (32767.0, true), (32768.0, false), (32768.0, true)];
+    [10.0, 100.0, 999.0].into_iter().flat_map(|scale| levels.map(|(level, vertical)| (scale, level, vertical))).collect()
 }
 
 /// Repeat reads the edge column past the edge, and transparency fades over one pixel.

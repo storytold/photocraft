@@ -141,16 +141,22 @@ pub(crate) fn displace_source(surface: &Surface, area: Rect, bounds: Rect, scale
 
 /// Where Displace with Wrap samples for a position `p` on an axis whose frame starts at `start`: a
 /// position between a copy of the last column (row) and the first one after it reads the last
-/// alone, as the reference application does, not a mix of the frame's two edges (#27275).
-fn wrap_seam(p: f32, start: i32, size: u32) -> f32 {
+/// alone, as the reference application does, not a mix of the frame's two edges (#27275). Less than `near` pixels
+/// short of the first one, it reads the first.
+fn wrap_seam(p: f32, start: i32, size: u32, near: f32) -> f32 {
     let i = (p - 0.5).floor();
     let size = i64::from(size.max(1));
     if (i as i64 - i64::from(start)).rem_euclid(size) != size - 1 {
         return p;
     }
-    // A whole-pixel shift can land a rounding error short of the first column, which it still reads, alone too.
     let (last, first) = (i + 0.5, i + 1.5);
-    if first - p < 1e-3 { first } else { last }
+    if first - p < near { first } else { last }
+}
+
+/// The `near` of [`wrap_seam`] for an axis with a full shift of `scale` pixels: a rounding error, and on a deeper map
+/// one 16-bit level as well, because mid-grey there is stored as 32767 or 32768 of 65535 and must move nothing.
+fn seam_near(scale: f32, map_8bit: bool) -> f32 {
+    if map_8bit { 1e-3 } else { 1e-3 + scale.abs() / 65535.0 }
 }
 
 /// Displace: the map's first channel shifts pixels horizontally and its
@@ -174,13 +180,14 @@ pub(crate) fn displace(
     // Colour channels of the map (alpha excluded when present: 2 = gray+alpha, 4 = RGBA…).
     let vc = if map.ch >= 3 { 1 } else { 0 };
     let (sx, sy) = (displace_scale(scale.0) / 100.0 * DISPLACE_PX, displace_scale(scale.1) / 100.0 * DISPLACE_PX);
+    let (near_x, near_y) = (seam_near(sx, map_8bit), seam_near(sy, map_8bit));
     remap(src, out, &Ctx { bounds: src.rect, ..*ctx }, Edge::Repeat, |x, y| {
         let (lx, ly) = (x - b.x0 as f32, y - b.y0 as f32);
         let (u, v) = if stretch { (lx / bw * mw, ly / bh * mh) } else { (lx.rem_euclid(mw), ly.rem_euclid(mh)) };
         let dx = shift(map_sample(map, u, v, 0), map_8bit) * sx;
         let dy = shift(map_sample(map, u, v, vc), map_8bit) * sy;
         match undefined {
-            UndefinedAreas::Wrap => (wrap_seam(x + dx, b.x0, b.width()), wrap_seam(y + dy, b.y0, b.height())),
+            UndefinedAreas::Wrap => (wrap_seam(x + dx, b.x0, b.width(), near_x), wrap_seam(y + dy, b.y0, b.height(), near_y)),
             _ => (x + dx, y + dy),
         }
     })
