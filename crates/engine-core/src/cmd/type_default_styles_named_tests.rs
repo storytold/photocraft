@@ -179,6 +179,50 @@ fn load_does_not_split_a_text_edit_in_progress() {
     assert_eq!(doc(&s).text_styles.character.len(), 1);
 }
 
+/// The load is no step, so Undo, Redo and an undone Clear History take back only their own steps.
+#[test]
+fn no_history_step_takes_the_loaded_styles_back() {
+    let mut s = saved();
+    new_doc(&mut s);
+    let id = add_type(&mut s, json!({"text": "Abc", "x": 50, "y": 100}));
+    for text in ["One", "Two"] {
+        s.execute("type.edit", json!({"layer": id.0, "text": text})).unwrap();
+    }
+    assert!(s.undo(), "a state to redo");
+    assert_eq!(s.execute(LOAD, json!({})).unwrap()["loaded"], true);
+    let loaded = doc(&s).text_styles.clone();
+    let text = |s: &Session| match &doc(s).layer(id).unwrap().content {
+        LayerContent::Text(t) => t.text.clone(),
+        c => panic!("not type: {}", c.kind_name()),
+    };
+    assert!(s.redo());
+    assert_eq!((text(&s).as_str(), &doc(&s).text_styles), ("Two", &loaded));
+    assert!(s.undo() && s.undo());
+    assert_eq!((text(&s).as_str(), &doc(&s).text_styles), ("Abc", &loaded));
+
+    let mut s = saved();
+    new_doc(&mut s);
+    let id = add_type(&mut s, json!({"text": "Abc", "x": 50, "y": 100}));
+    s.execute("type.edit", json!({"layer": id.0, "text": "One"})).unwrap();
+    assert!(s.active_mut().unwrap().history.clear_states());
+    s.execute(LOAD, json!({})).unwrap();
+    assert!(s.undo() && s.undo(), "the cleared list comes back, then its last step is undone");
+    assert_eq!(doc(&s).text_styles, loaded);
+}
+
+/// A state without a free style id refuses the whole load.
+#[test]
+fn a_load_that_cannot_reach_every_state_changes_nothing() {
+    let mut s = saved();
+    new_doc(&mut s);
+    add_type(&mut s, json!({"text": "Abc", "x": 50, "y": 100}));
+    set_styles(&mut s, vec![char_def(u32::MAX, "Last", 12.0)], Vec::new());
+    set_styles(&mut s, Vec::new(), Vec::new());
+    let before = doc(&s).clone();
+    assert!(s.execute(LOAD, json!({})).is_err());
+    assert_eq!(*doc(&s), before);
+}
+
 /// Undo and Redo inside the edit step through the typing and leave the loaded styles in place.
 #[test]
 fn stepping_back_past_the_load_in_a_text_edit_keeps_the_loaded_styles() {

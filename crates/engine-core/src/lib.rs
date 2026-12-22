@@ -259,6 +259,9 @@ pub struct Session {
     /// the tools still edit and show their text on that working layer there, and their commit
     /// decides what it becomes. No command, action, script or automation request sets it.
     pub type_tool_working_layer: bool,
+    /// The hidden layer an open Type Mask of the active document works on, which is no type layer of the document. The
+    /// UI sets it before each command it runs.
+    pub type_mask_layer: Option<LayerId>,
     /// Lazily allocated query-only scope for a live Type Mask's synchronous script reads.
     type_info_context: Option<type_info_context::State>,
     /// The outer action's original document/history states, independent of command transactions.

@@ -252,10 +252,17 @@ fn default_type_styles_leave_an_empty_mask_open() {
         app.run("type.saveDefaultTypeStyles", json!({})).unwrap();
         app.run("file.new", json!({"width": 800, "height": 400})).unwrap();
         app.sync_views();
-        let before = layers(&app);
-        empty_mask(&mut app, paragraph);
         let ctx = app.ctx().clone();
-        let r = crate::menus::invoke(&mut app, &ctx, "type.loadDefaultTypeStyles", json!({})).unwrap();
+        let load = |app: &mut PhotocraftApp| crate::menus::invoke(app, &ctx, "type.loadDefaultTypeStyles", json!({})).unwrap();
+        empty_mask(&mut app, paragraph);
+        let r = load(&mut app);
+        assert_eq!(r["reason"], "noTypeLayer", "{what}: the working layer is not the document's: {r}");
+        super::cancel(&mut app);
+        app.run("type.create", json!({"x": 500, "y": 300, "text": "Own"})).unwrap();
+        let before = layers(&app);
+        app.ui.tool = tool;
+        empty_mask(&mut app, paragraph);
+        let r = load(&mut app);
         assert_eq!(r["loaded"], true, "{what}: {r}");
         app.run("type.saveDefaultTypeStyles", json!({})).unwrap();
         assert!(app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "{what}: the mask stays open");
@@ -264,7 +271,7 @@ fn default_type_styles_leave_an_empty_mask_open() {
             assert_eq!(layers(&app), before, "{what}: cancelling still takes the working layer away");
         } else {
             app.run("layer.new.layer", json!({})).unwrap();
-            assert!(app.ui.text_edit.is_none() && layers(&app).iter().all(|(_, text)| !text), "{what}: the working layer goes");
+            assert!(app.ui.text_edit.is_none() && layers(&app).iter().filter(|(_, text)| *text).count() == 1, "{what}: the working layer goes");
         }
         let styles = &app.session.active().unwrap().doc.text_styles.character;
         assert_eq!(styles.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Big"], "{what}: the loaded style stays");

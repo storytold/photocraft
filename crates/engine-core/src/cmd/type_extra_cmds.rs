@@ -7,6 +7,9 @@
 //! so the PSD `TySh` data (and with it warp, anti-aliasing and the OpenType flags) is regenerated
 //! and the layer saves as editable text.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use photocraft_doc::text::{AntiAlias, FontFeature, Orientation, ParagraphRun, TextAlign, TextShape, TextWarp};
 use photocraft_doc::text_styles::{CharacterStyleDef, ParagraphStyleDef};
 use photocraft_doc::vector::{Knot, Path, PathOp, Subpath};
@@ -1644,8 +1647,9 @@ fn load_defaults(s: &mut Session) -> Result<Value> {
     if saved.character.is_empty() && saved.paragraph.is_empty() {
         return Ok(reply((0, 0), (&[], &[]), Some("noSavedStyles")));
     }
-    // As in the reference application, a document without type takes no styles.
-    if !doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Text(_))) {
+    // As in the reference application, a document without type takes no styles. The hidden layer an open Type Mask
+    // works on is no type layer of the document.
+    if !doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Text(_)) && Some(l.id) != s.type_mask_layer) {
         return Ok(reply((0, 0), (&[], &[]), Some("noTypeLayer")));
     }
     let own = &doc.text_styles;
@@ -1658,23 +1662,28 @@ fn load_defaults(s: &mut Session) -> Result<Value> {
     }
     let saved = saved.clone();
     // An unrecorded edit ends a run of coalesced steps; a text edit in progress goes on as one state.
-    let run = s.active().and_then(|st| st.coalesce.clone());
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let run = st.coalesce.clone();
+    let before = st.doc.clone();
+    // The load has no step of its own, so no step may take it back: every state Undo, Redo and a cancelled text edit
+    // can return to gets the styles too. They are all made before anything changes, so an error leaves no half load.
+    // States that share a document go on sharing it.
+    let mut with_styles: HashMap<*const Document, Arc<Document>> = HashMap::new();
+    for doc in st.history.documents().chain(st.type_steps.documents()) {
+        if !Arc::ptr_eq(doc, &before) && !with_styles.contains_key(&Arc::as_ptr(doc)) {
+            let mut new = Document::clone(doc);
+            add_new_styles(&mut new.text_styles, &saved)?;
+            with_styles.insert(Arc::as_ptr(doc), Arc::new(new));
+        }
+    }
     s.edit_with("Load Default Type Styles", false, |doc, _| add_new_styles(&mut doc.text_styles, &saved))?;
     if let Some(st) = s.active_mut() {
         st.coalesce = run;
-        // Undo inside that edit takes back typing, not the load, which has no step of its own.
-        st.type_steps.amend(|doc| add_new_styles(&mut doc.text_styles, &saved))?;
+        with_styles.insert(Arc::as_ptr(&before), st.doc.clone());
+        st.history.replace_documents(|doc| with_styles.get(&Arc::as_ptr(doc)).cloned());
+        st.type_steps.replace_documents(|doc| with_styles.get(&Arc::as_ptr(doc)).cloned());
     }
     Ok(out)
-}
-
-/// Puts the named styles of `styles` the active document lacks back into its lists, without a history state: Load
-/// records none, so undoing a text edit it ran in would take the loaded styles back too (#27923).
-pub fn keep_type_styles(s: &mut Session, styles: &TextStyles) -> Result<()> {
-    let own = &s.active().ok_or(EngineError::NoDocument)?.doc.text_styles;
-    let lost = styles.character.iter().any(|d| own.character.iter().all(|o| o.name != d.name))
-        || styles.paragraph.iter().any(|d| own.paragraph.iter().all(|o| o.name != d.name));
-    if lost { s.edit_with("Load Default Type Styles", false, |doc, _| add_new_styles(&mut doc.text_styles, styles)) } else { Ok(()) }
 }
 
 /// Adds the styles of `from` whose names `to` lacks, under fresh ids.

@@ -831,9 +831,12 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
 /// Forward, Toggle Last State and the History panel's states), which reach the session's step
 /// themselves, keep it open; ending it first would spend one of their steps. So do the commands
 /// that leave the document alone (queries, the tool colours) and Save and Load Default Type Styles,
-/// which record no step (#27923). A mask with text keeps today's behaviour.
+/// which record no step (#27923). A mask with text keeps today's behaviour. The command also learns
+/// here which layer is the mask's working layer.
 pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) {
-    let Some(ed) = app.ui.text_edit.as_ref().filter(|ed| ed.mask) else { return };
+    let mask = app.ui.text_edit.as_ref().filter(|ed| ed.mask);
+    app.session.type_mask_layer = mask.filter(|ed| edit_home(app, ed).is_some_and(|home| app.session.active_index() == Some(home))).map(|ed| LayerId(ed.layer));
+    let Some(ed) = mask else { return };
     let own = format!("{}-", ed.session);
     let key = params.get("coalesce").and_then(serde_json::Value::as_str);
     if key.is_some_and(|k| k == ed.session || k.starts_with(own.as_str())) || steps_history(id) || leaves_document(id) || DEFAULT_TYPE_STYLES.contains(&id) {
@@ -943,19 +946,6 @@ fn cancel_mask(app: &mut PhotocraftApp, ed: &TextEdit) {
     }
 }
 
-/// Undo the session ([`undo_session_steps`]) and keep the type styles loaded during it, which are no
-/// step of its own (#27923).
-fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
-    let styles = app.session.active().map(|st| st.doc.text_styles.clone());
-    undo_session_steps(app, ed);
-    if let Some(styles) = styles
-        && let Err(e) = photocraft_engine::type_extra_cmds::keep_type_styles(&mut app.session, &styles)
-    {
-        app.ui.status = e.to_string();
-        app.ui.status_error = true;
-    }
-}
-
 /// Undo the session's history step, if it is still the latest. A Type Mask session can own more
 /// than one: its ⇧⌘ character toggles are steps of their own ([`session_step_key`]) after the
 /// "New Type Layer" step that made the working layer (#12089). They go newest first, back to the
@@ -963,7 +953,7 @@ fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
 /// step that left the working layer as it was is another command's (a Properties edit of the layer
 /// that stayed active): the undo stops there, so Cancel keeps that edit, and [`cancel_mask`]
 /// deletes the working layer instead.
-fn undo_session_steps(app: &mut PhotocraftApp, ed: &TextEdit) {
+fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
     if ed.mask {
         if !latest_step_matches(app, &ed.session) {
             return;

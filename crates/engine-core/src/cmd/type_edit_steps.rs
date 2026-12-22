@@ -84,15 +84,17 @@ impl TypeSteps {
     }
 
     /// The documents the steps hold, which count against the history's memory budget.
-    pub(crate) fn documents(&self) -> impl Iterator<Item = &Document> {
-        self.back.iter().map(|(d, _)| &**d).chain(self.forward.iter().map(|u| &*u.doc))
+    pub(crate) fn documents(&self) -> impl Iterator<Item = &Arc<Document>> {
+        self.back.iter().map(|(d, _)| d).chain(self.forward.iter().map(|u| &u.doc))
     }
 
-    /// Makes a change that is no step of the session in every document it can step to, so stepping
-    /// neither takes the change back nor brings it in.
-    pub(crate) fn amend(&mut self, mut f: impl FnMut(&mut Document) -> Result<()>) -> Result<()> {
-        let docs = self.back.iter_mut().map(|(d, _)| d).chain(self.forward.iter_mut().map(|u| &mut u.doc));
-        docs.into_iter().try_for_each(|d| f(Arc::make_mut(d)))
+    /// Swaps each document `replacement` gives another for, as [`photocraft_ops::History::replace_documents`] does.
+    pub(crate) fn replace_documents(&mut self, replacement: impl Fn(&Arc<Document>) -> Option<Arc<Document>>) {
+        for doc in self.back.iter_mut().map(|(d, _)| d).chain(self.forward.iter_mut().map(|u| &mut u.doc)) {
+            if let Some(new) = replacement(doc) {
+                *doc = new;
+            }
+        }
     }
 
     /// Whether no change is kept.
