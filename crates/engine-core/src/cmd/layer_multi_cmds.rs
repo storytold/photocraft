@@ -20,6 +20,7 @@ mod structure;
 
 pub use crate::damage::{SHAPE_BOUNDS_MAX_PX, layer_bounds, same_pixels, selection_only_change, shape_pixel_bounds, shape_pixel_bounds_with, step_damage};
 use align::{align, distribute, position_locked};
+pub(crate) use moves::MOCKUP_CYCLE;
 use moves::link_groups;
 pub use moves::position_locked as locked_for_move;
 pub use moves::shift_surface;
