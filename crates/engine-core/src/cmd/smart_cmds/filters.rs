@@ -84,7 +84,7 @@ pub(crate) fn add_smart_filter_in(
 ) -> Result<()> {
     ctx.check()?;
     let canvas = doc.bounds();
-    let icc = doc.icc_profile.clone();
+    let icc = crate::adjust_cmds::tone_profile(doc).cloned();
     let renderable = source_bytes(&doc.metadata, &smart(doc, id)?.source).is_some();
     let sm = smart_mut(doc, id)?;
     if renderable {

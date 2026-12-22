@@ -66,7 +66,7 @@ pub(super) fn destructive_adjust(s: &mut Session, label: &str, adj: Adjustment, 
         return s.edit(label, |doc, _| {
             let bounds = doc.bounds();
             let selection = doc.selection.clone();
-            let icc = doc.icc_profile.clone();
+            let icc = crate::adjust_cmds::tone_profile(doc).cloned();
             let surf = paint_surface(doc, id, p)?;
             let extent = bounds.union(&surf.content_bounds());
             crate::color_channels::adjust(surf, colors, &adj, selection.as_ref(), extent, icc.as_ref())?;
@@ -212,6 +212,35 @@ mod tests {
                 }
                 assert_eq!(gray_channel, pixels, "{profile} {depth}-bit: targeting the gray component uses the same transfer");
                 assert!((pixels[1][0] * 255.0 - want).abs() < 0.6, "{profile} {depth}-bit: {:?}", pixels[1]);
+            }
+        }
+    }
+
+    /// A Duotone document keeps the grayscale image's profile, but none of its Exposures follow it.
+    #[test]
+    fn duotone_exposure_command_layer_and_smart_filter_match() {
+        let area = Rect::new(0, 0, 3, 1);
+        let exposed = |smart: bool, command: &str| {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 3, "height": 1, "mode": "gray", "depth": 8, "background": "white"})).unwrap();
+            s.execute("edit.assignProfile", json!({"profile": "gray-gamma-2.2"})).unwrap();
+            s.edit("Gray ramp", |doc, id| {
+                let surface = doc.layer_mut(id.unwrap()).unwrap().surface_mut().unwrap();
+                surface.write_region(area, &[2.0 / 255.0, 1.0, 128.0 / 255.0, 1.0, 240.0 / 255.0, 1.0]);
+                Ok(())
+            })
+            .unwrap();
+            s.execute("image.mode.duotone", json!({"type": "monotone"})).unwrap();
+            if smart {
+                s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+            }
+            s.execute(command, json!({"exposure": 1.0})).unwrap();
+            photocraft_compose::render(&s.active().unwrap().doc, area).into_px()
+        };
+        let pixels = exposed(false, "image.adjustments.exposure");
+        for (name, other) in [("layer", exposed(false, "layer.newAdjustmentLayer.exposure")), ("smart filter", exposed(true, "image.adjustments.exposure"))] {
+            for (a, b) in pixels.iter().zip(&other) {
+                assert!((a[0] - b[0]).abs() < 1.5 / 255.0, "command {a:?}, {name} {b:?}");
             }
         }
     }

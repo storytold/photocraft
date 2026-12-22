@@ -389,7 +389,7 @@ pub(crate) fn adjust(
     ) {
         // Colour adjustments such as Channel Mixer read the original other components.
         let before = surface.clone();
-        crate::pixels::adjust_surface(surface, adjustment, selection, surface.format().mode).map_err(EngineError::Other)?;
+        crate::pixels::adjust_surface_with_profile(surface, adjustment, selection, surface.format().mode, icc).map_err(EngineError::Other)?;
         return restrict_surface_in(&before, surface, colors, bounds);
     }
     tone::adjust(surface, colors, adjustment, selection, bounds, icc)

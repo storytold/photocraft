@@ -974,6 +974,12 @@ pub(crate) fn adjust_as_filter(
     Ok(Some(out))
 }
 
+/// The document profile whose tone curve an adjustment on a surface follows, as the compositor takes it: a Duotone
+/// document's surfaces are grayscale ones, but its adjustments keep the default curve.
+pub(crate) fn tone_profile(doc: &Document) -> Option<&std::sync::Arc<Vec<u8>>> {
+    doc.icc_profile.as_ref().filter(|_| doc.mode == photocraft_color::ColorMode::Grayscale)
+}
+
 /// Image › Adjustments › Shadows/Highlights's id.
 pub(crate) const SHADOWS_HIGHLIGHTS_ID: &str = "image.adjustments.shadowsHighlights";
 /// The reference application's alert for Shadows/Highlights on a document or target it refuses.
