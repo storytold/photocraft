@@ -15,8 +15,8 @@ mod color;
 pub mod raw_develop;
 pub mod temperature_tint;
 mod tone;
-pub mod vibrance_modern;
 mod vibrance_bytes;
+pub mod vibrance_modern;
 pub use vibrance_bytes::ByteVibrance;
 
 #[cfg(test)]

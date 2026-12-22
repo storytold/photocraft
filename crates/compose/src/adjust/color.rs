@@ -355,10 +355,12 @@ pub(super) fn skin_gain(v: f32) -> f32 {
 
 // Composited buffers can contain fractional values even in an 8-bit document.
 pub(super) fn decode_byte_srgb(x: f32) -> f32 {
-    static TABLE: std::sync::LazyLock<[(f32, f32); 256]> = std::sync::LazyLock::new(|| std::array::from_fn(|i| {
-        let encoded = i as f32 / 255.0;
-        (encoded, Transfer::Srgb.decode(encoded))
-    }));
+    static TABLE: std::sync::LazyLock<[(f32, f32); 256]> = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|i| {
+            let encoded = i as f32 / 255.0;
+            (encoded, Transfer::Srgb.decode(encoded))
+        })
+    });
     let (encoded, linear) = TABLE[(x * 255.0 + 0.5) as u8 as usize];
     if encoded == x { linear } else { Transfer::Srgb.decode(x) }
 }

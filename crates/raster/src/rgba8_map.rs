@@ -15,10 +15,13 @@ impl Surface {
         let visit = |tile: &mut Arc<Tile>| {
             if let Some(tile) = Arc::get_mut(tile) {
                 let mut bytes = tile.bytes_mut();
+                // Checked under the write guard: a later health check could see the tile recovered.
+                if bytes.0.is_none() {
+                    return Err("a spilled tile could not be read back".to_string());
+                }
                 let pixels = bytes.as_chunks_mut::<4>().0;
                 mapper(pixels)(pixels);
-                drop(bytes);
-                tile.scratch_health()
+                Ok(())
             } else {
                 let src = tile.try_bytes()?;
                 let mut map = mapper(src.as_chunks::<4>().0);
