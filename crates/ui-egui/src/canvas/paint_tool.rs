@@ -16,7 +16,7 @@ use craft::keymap::{Chord, Key, Mods};
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
 
-use super::cursor_policy::{alt_loads_mixer, alt_samples, click_tool_cursor, paint_cursor_blocked, sample_target};
+use super::cursor_policy::{alt_loads_mixer, alt_samples, blocked_paint_cursor, click_tool_cursor, paint_cursor_blocked, sample_target};
 use super::document_display::CanvasHost;
 
 use super::PhotocraftApp;
@@ -793,7 +793,8 @@ impl CanvasTool for PaintTool<'_> {
                 && cx.mods.shift
                 && cx.pointer.as_ref().and_then(|pointer| doc_point(cx, pointer.pos)).is_some_and(|at| bucket_targets_pasteboard(app, at, cx.mods));
             if !sets_pasteboard && paint_cursor_blocked(app) {
-                return Cursor::System(CursorIcon::NotAllowed);
+                let at = cx.pointer.as_ref().and_then(|pointer| doc_point(cx, pointer.pos));
+                return Cursor::System(blocked_paint_cursor(app, at));
             }
             // The Background Eraser can't work in Indexed Color: a no-entry sign, and a press does nothing (#11912).
             if crate::eraser_ui::background_eraser_blocked(app, tool) {
