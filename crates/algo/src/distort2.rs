@@ -139,18 +139,20 @@ pub(crate) fn displace_source(surface: &Surface, area: Rect, bounds: Rect, scale
     img
 }
 
-/// Where Displace with Wrap samples for a position `p` on an axis whose frame starts at `start`: a
+/// Where Displace with Wrap samples for the pixel centre `at` moved by `by` on an axis whose frame starts at `start`: a
 /// position between a copy of the last column (row) and the first one after it reads the last
 /// alone, as the reference application does, not a mix of the frame's two edges (#27275). Less than `near` pixels
-/// short of the first one, it reads the first.
-fn wrap_seam(p: f32, start: i32, size: u32, near: f32) -> f32 {
+/// short of the first one, it reads the first. The side is decided in `f64`: far from the canvas origin the `f32`
+/// position is rounded by more than `near`.
+fn wrap_seam(at: f32, by: f32, start: i32, size: u32, near: f32) -> f32 {
+    let p = f64::from(at) + f64::from(by);
     let i = (p - 0.5).floor();
     let size = i64::from(size.max(1));
     if (i as i64 - i64::from(start)).rem_euclid(size) != size - 1 {
-        return p;
+        return at + by;
     }
     let (last, first) = (i + 0.5, i + 1.5);
-    if first - p < near { first } else { last }
+    (if first - p < f64::from(near) { first } else { last }) as f32
 }
 
 /// The `near` of [`wrap_seam`] for an axis with a full shift of `scale` pixels: a rounding error, and on a deeper map
@@ -187,7 +189,7 @@ pub(crate) fn displace(
         let dx = shift(map_sample(map, u, v, 0), map_8bit) * sx;
         let dy = shift(map_sample(map, u, v, vc), map_8bit) * sy;
         match undefined {
-            UndefinedAreas::Wrap => (wrap_seam(x + dx, b.x0, b.width(), near_x), wrap_seam(y + dy, b.y0, b.height(), near_y)),
+            UndefinedAreas::Wrap => (wrap_seam(x, dx, b.x0, b.width(), near_x), wrap_seam(y, dy, b.y0, b.height(), near_y)),
             _ => (x + dx, y + dy),
         }
     })

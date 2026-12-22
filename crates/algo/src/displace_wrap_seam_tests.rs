@@ -12,19 +12,20 @@ const AREA: Rect = Rect { x0: 0, y0: 0, x1: 256, y1: 256 };
 /// Displace on a picture whose red is x and green is y, with a flat 8-bit map: `level` in the
 /// channel of the axis that moves by `scale` percent, 128 in the other.
 fn displaced(level: f32, scale: f32, vertical: bool, undefined: UndefinedAreas) -> Surface {
-    displaced_by(SampleType::U8, [level / 255.0, 128.0 / 255.0], true, scale, vertical, undefined)
+    displaced_by(AREA, SampleType::U8, [level / 255.0, 128.0 / 255.0], true, scale, vertical, undefined)
 }
 
-/// The same with a picture and a map of any depth: the map's value (0 to 1) for the axis that moves, then the other's.
-fn displaced_by(depth: SampleType, [level, still]: [f32; 2], map_8bit: bool, scale: f32, vertical: bool, undefined: UndefinedAreas) -> Surface {
+/// The same with the picture anywhere on the canvas and of any depth, like the map: the map's value (0 to 1) for the axis
+/// that moves, then the other's.
+fn displaced_by(area: Rect, depth: SampleType, [level, still]: [f32; 2], map_8bit: bool, scale: f32, vertical: bool, undefined: UndefinedAreas) -> Surface {
     let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, depth, true));
     let ramp: Vec<f32> = (0..256u16).flat_map(|y| (0..256u16).flat_map(move |x| [f32::from(x) / 255.0, f32::from(y) / 255.0, 0.0, 1.0])).collect();
-    s.write_region(AREA, &ramp);
+    s.write_region(area, &ramp);
     let map = if vertical { [still, level, 0.0, 1.0] } else { [level, still, 0.0, 1.0] };
     let map = Image { rect: Rect::new(0, 0, 8, 8), ch: 4, data: map.repeat(64) };
     let (horizontal, vertical) = if vertical { (0.0, scale) } else { (scale, 0.0) };
     let params = FilterParams::Displace { horizontal, vertical, stretch: true, undefined, map: Some(Arc::new(map)), map_8bit };
-    apply(&s, &params, AREA, AREA, None)
+    apply(&s, &params, area, area, None)
 }
 
 /// The column (or row) read at `at` along the axis that moves, on a line the seam doesn't cross.
@@ -66,7 +67,7 @@ fn a_whole_pixel_shift_onto_the_first_column_reads_the_first() {
 #[test]
 fn a_neutral_16_bit_map_moves_nothing() {
     for (scale, level, vertical) in neutral_cases() {
-        let s = displaced_by(SampleType::U8, [level / 65535.0; 2], false, scale, vertical, UndefinedAreas::Wrap);
+        let s = displaced_by(AREA, SampleType::U8, [level / 65535.0; 2], false, scale, vertical, UndefinedAreas::Wrap);
         let columns = [0, 1, 128, 254, 255];
         assert_eq!(columns.map(|at| read(&s, at, vertical)), columns, "{scale} %, {level}, vertical {vertical}");
     }
@@ -78,17 +79,30 @@ fn a_neutral_16_bit_map_moves_nothing() {
 fn a_neutral_16_bit_map_reads_the_same_as_repeat() {
     for (scale, level, vertical) in neutral_cases() {
         let [wrap, repeat] = [UndefinedAreas::Wrap, UndefinedAreas::Repeat].map(|undefined| {
-            let s = displaced_by(SampleType::F32, [level / 65535.0; 2], false, scale, vertical, undefined);
+            let s = displaced_by(AREA, SampleType::F32, [level / 65535.0; 2], false, scale, vertical, undefined);
             (0..256).map(|at| if vertical { s.pixel(100, at) } else { s.pixel(at, 100) }).collect::<Vec<_>>()
         });
         assert_eq!(wrap, repeat, "{scale} %, {level}, vertical {vertical}");
     }
 }
 
-/// The two 16-bit levels next to half, on both axes, at a small, the full and the largest scale.
+/// From 32768 px on, a position is rounded to steps of 1/256 px. That may not bring in the opposite edge either.
+#[test]
+fn a_neutral_16_bit_map_moves_nothing_far_from_the_canvas_origin() {
+    const FAR: i32 = 32768;
+    let area = Rect { x0: FAR, y0: FAR, x1: FAR + 256, y1: FAR + 256 };
+    for (scale, level, vertical) in neutral_cases() {
+        let s = displaced_by(area, SampleType::U8, [level / 65535.0; 2], false, scale, vertical, UndefinedAreas::Wrap);
+        let columns = [0, 1, 128, 254, 255];
+        let read = columns.map(|at| if vertical { s.pixel(FAR + 100, FAR + at)[1] } else { s.pixel(FAR + at, FAR + 100)[0] });
+        assert_eq!(read.map(|v| (v * 255.0).round() as i32), columns, "{scale} %, {level}, vertical {vertical}");
+    }
+}
+
+/// The two 16-bit levels next to half, on both axes, at a small, the full, a larger and the largest scale.
 fn neutral_cases() -> Vec<(f32, f32, bool)> {
     let levels = [(32767.0, false), (32767.0, true), (32768.0, false), (32768.0, true)];
-    [10.0, 100.0, 999.0].into_iter().flat_map(|scale| levels.map(|(level, vertical)| (scale, level, vertical))).collect()
+    [10.0, 100.0, 140.0, 999.0].into_iter().flat_map(|scale| levels.map(|(level, vertical)| (scale, level, vertical))).collect()
 }
 
 /// Repeat reads the edge column past the edge, and transparency fades over one pixel.
