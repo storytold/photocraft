@@ -199,7 +199,7 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
             apply_tone(buf, *space, &luts, identity, float_tone_extrapolates(adj, depth, mode));
         }
         Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, .. } => {
-            let table = (!*colorize && ranges.iter().any(|r| !r.is_neutral())).then(|| hue_range_tables(ranges));
+            let table = (!*colorize && ranges.iter().any(|r| !r.is_neutral())).then(|| hue_range_tables(ranges, depth == Some(SampleType::F32)));
             map_rgb(buf, |c| {
                 let (dh, ds, dl) = match &table {
                     Some(t) => {
@@ -212,8 +212,7 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                     None => (0.0, 0.0, 0.0),
                 };
                 let sat = colorize_saturation((*saturation / 100.0).clamp(-1.0, 1.0), *lightness / 100.0, *colorize, depth);
-                let out = hue_saturation_in(c, *hue + dh, sat, ds.clamp(-1.0, 1.0), (*lightness / 100.0).clamp(-1.0, 1.0), *colorize, depth);
-                range_lightness(out, dl)
+                hue_saturation_in(c, *hue + dh, sat, [ds.clamp(-1.0, 1.0), dl], (*lightness / 100.0).clamp(-1.0, 1.0), *colorize, depth)
             })
         }
         Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy }
@@ -358,10 +357,24 @@ pub fn adjust_color(adj: &Adjustment, color: [f32; 4]) -> [f32; 4] {
     buf.px[0]
 }
 
+/// Whether a Color Lookup's 3D LUT changes nothing: it is an RGB table, and the reference application leaves the
+/// pixels of an 8-bit CMYK or Lab document as they are while the layer keeps the LUT (#25617). 16-bit and 32-bit
+/// CMYK and Lab documents are not measured and keep applying it. The GPU plan and the Properties panel read the same
+/// rule.
+pub fn color_lookup_unapplied(adj: &Adjustment, depth: Option<SampleType>, mode: ColorMode) -> bool {
+    matches!(adj, Adjustment::ColorLookup { .. }) && matches!(mode, ColorMode::Cmyk | ColorMode::Lab) && depth == Some(SampleType::U8)
+}
+
 /// Applies an adjustment in a document of colour `mode`: [`apply_depth`], except that in Lab
 /// and CMYK documents the adjustments Photoshop evaluates on the document's own channels do so
-/// (see [`lab_channel_adjustment`] and [`cmyk_channel_adjustment`]).
+/// (see [`lab_channel_adjustment`] and [`cmyk_channel_adjustment`]), and an 8-bit document's Color Lookup 3D LUT
+/// changes nothing there ([`color_lookup_unapplied`]).
 pub fn apply_in(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, depth: Option<SampleType>, mode: ColorMode) {
+    // A Color Lookup layer's 3D LUT is an RGB table: an 8-bit CMYK or Lab document keeps the layer and
+    // its LUT but leaves the pixels as they are, as the reference application does (#25617).
+    if color_lookup_unapplied(adj, depth, mode) {
+        return;
+    }
     if mode == ColorMode::Lab && lab_channel_adjustment(adj) {
         apply_lab(adj, buf, depth);
     } else if mode == ColorMode::Cmyk && cmyk_channel_adjustment(adj) {
@@ -492,6 +505,10 @@ mod lookup_tests {
 mod curves_channel_composite_tests;
 #[cfg(test)]
 mod gradient_map_grayscale_tests;
+#[cfg(test)]
+mod levels_degenerate_input_tests;
+#[cfg(test)]
+mod threshold_luminance_ties_tests;
 #[cfg(test)]
 mod tone_tests;
 

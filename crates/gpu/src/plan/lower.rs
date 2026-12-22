@@ -1,5 +1,5 @@
 use super::types::Unsupported;
-use super::{Adjustment, BlendMode, Fill, Gradient, Layer, LayerContent, Pattern, StrokePosition, ToneSpace, Transfer, adjust, lut3d_len};
+use super::{Adjustment, BlendMode, Fill, Gradient, Layer, LayerContent, Pattern, Rect, StrokePosition, ToneSpace, Transfer, adjust, lut3d_len};
 use photocraft_color::SampleType;
 
 /// Paint source of an effect.
@@ -32,6 +32,12 @@ pub(super) fn placement(anchor: (f64, f64), link: bool, phase: (f32, f32), scale
     let inv_scale = if s.is_finite() && s > 0.0 { 1.0 / s.max(photocraft_compose::pattern::MIN_PLACEMENT_SCALE) } else { 1.0 };
     let a = f64::from(angle).to_radians();
     Placement { origin, cs: (a.cos(), a.sin()), inv_scale }
+}
+
+/// A Pattern Fill uses the CPU placement's origin and axes, including its quarter-turn adjustment.
+pub(super) fn fill_placement(frame: Rect, link: bool, phase: (f32, f32), scale: f32, angle: f32) -> Placement {
+    let (origin, cs, inv_scale) = photocraft_compose::pattern::Placement::fill(frame, link, phase, scale, angle).parts();
+    Placement { origin, cs, inv_scale }
 }
 
 /// `Placement::overlay`: a Pattern Overlay's placement, read from compose so the shader samples
@@ -165,9 +171,9 @@ pub(super) fn row_key(adj: &Adjustment, depth: photocraft_color::SampleType) -> 
                 curve(&mut h, c);
             }
         }
-        // adjust::hue_range_tables reads only the ranges, at any depth.
+        // adjust::hue_range_tables reads the ranges and whether the depth is 32-bit.
         Adjustment::HueSaturation { ranges, .. } => {
-            2u8.hash(&mut h);
+            (2u8, depth == photocraft_color::SampleType::F32).hash(&mut h);
             for HueRange { hue, saturation, lightness, bounds } in ranges {
                 [hue, saturation, lightness].map(|v| v.to_bits()).hash(&mut h);
                 bounds.map(f32::to_bits).hash(&mut h);
@@ -295,7 +301,13 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
             if !*colorize && ranges.iter().any(|r| !r.is_neutral()) {
                 // Range edits: hue-indexed rows (shift, saturation, lightness), as on the CPU.
                 p[1][0] = 1.0;
-                (8, p, Some(cached_rows(adj, depth, || adjust::hue_range_tables(ranges).iter().map(|t| to_row(t)).collect())))
+                (
+                    8,
+                    p,
+                    Some(cached_rows(adj, depth, || {
+                        adjust::hue_range_tables(ranges, depth == photocraft_color::SampleType::F32).iter().map(|t| to_row(t)).collect()
+                    })),
+                )
             } else {
                 (8, p, None)
             }
@@ -383,7 +395,9 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
             }
             (15, p, Some(vec![row]))
         }
-        Adjustment::ColorLookup { lut: Some(table), size, tetrahedral, dither, .. } if lut3d_len(*size).is_some_and(|len| table.len() >= len) => {
+        Adjustment::ColorLookup { lut: Some(table), size, tetrahedral, dither, .. }
+            if lut3d_len(*size).is_some_and(|len| table.len() >= len) && !photocraft_compose::adjust::color_lookup_unapplied(adj, Some(depth), mode) =>
+        {
             // The flattened table (n³ RGB triplets) spans as many 4096-wide rows as it needs.
             let n = *size as usize;
             let rows = lut3d_len(*size)

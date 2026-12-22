@@ -321,3 +321,88 @@ fn parameterised_paste_while_editing_type_is_not_swallowed_by_the_editor() {
     let result = crate::menus::invoke(&mut app, &ctx, "edit.paste", json!({"as": "shape"}));
     assert_ne!(result, Ok(serde_json::Value::Null), "the editor's Paste returns Null without running the command");
 }
+
+/// Another clipboard item has already been pasted. Recopying the original words as plain
+/// text must not resurrect the old formatting (#23679).
+#[test]
+fn plain_paste_does_not_revive_a_previous_styled_copy() {
+    use crate::type_tool::commit_tests::{edit_active, frames};
+
+    let mut app = app();
+    let source = LayerId(app.run("type.create", json!({"text":"Hi","size":36,"underline":true,"x":20,"y":60})).unwrap()["layer"].as_u64().unwrap());
+    begin_edit(&mut app, source);
+    super::remember_selection(&mut app, TextSelection::new(0, 2));
+    app.ui.text_edit = None;
+    let target = LayerId(app.run("type.create", json!({"text":"Base","size":18,"x":20,"y":120})).unwrap()["layer"].as_u64().unwrap());
+    app.sync_views();
+    edit_active(&mut app);
+    let ed = app.ui.text_edit.as_mut().unwrap();
+    (ed.anchor, ed.caret) = (4, 4);
+    let app = frames(app, vec![egui::Event::Paste(" other ".into()), egui::Event::Paste("Hi".into())]);
+    let t = text_of(&app, target);
+    assert_eq!(t.text, "Base other Hi");
+    assert!(t.char_runs().iter().all(|r| !r.style.underline), "the last paste took formatting from an obsolete copy");
+}
+
+/// The host observes a new clipboard item even if its plain text is identical.
+#[test]
+fn only_the_original_clipboard_item_pastes_with_its_runs() {
+    use crate::type_tool::commit_tests::{edit_active, frames};
+    use std::{cell::Cell, rc::Rc};
+
+    struct Clipboard {
+        owned: Rc<Cell<bool>>,
+        writable: bool,
+    }
+    impl crate::TypeClipboard for Clipboard {
+        fn copy(&mut self, text: &str) -> bool {
+            assert_eq!(text, "Hi");
+            self.owned.set(self.writable);
+            self.writable
+        }
+        fn owns_paste(&mut self) -> bool {
+            self.owned.get()
+        }
+    }
+
+    for (event, writable) in [(egui::Event::Copy, true), (egui::Event::Cut, true), (egui::Event::Copy, false)] {
+        let mut app = app();
+        let owned = Rc::new(Cell::new(false));
+        let has_text = owned.clone();
+        app.services.clipboard_has_text = Some(Box::new(move || has_text.get()));
+        app.services.type_clipboard = Some(Box::new(Clipboard { owned: owned.clone(), writable }));
+        app.run("type.create", json!({"text":"Hi!", "underline":true, "x":20, "y":60})).unwrap();
+        app.sync_views();
+        app.ui.tool = crate::state::Tool::Type;
+        edit_active(&mut app);
+        let ed = app.ui.text_edit.as_mut().unwrap();
+        (ed.anchor, ed.caret) = (0, 2);
+        assert!(!super::plain_paste_enabled(&app));
+        let mut app = frames(app, vec![event]);
+        assert_eq!(owned.get(), writable);
+        if writable {
+            assert!(super::plain_paste_enabled(&app), "the Paste menu must see the new text");
+        }
+        crate::type_tool::commit(&mut app);
+        let target = LayerId(app.run("type.create", json!({"text":"Base","underline":false,"x":20,"y":120})).unwrap()["layer"].as_u64().unwrap());
+        app.sync_views();
+        edit_active(&mut app);
+        let ed = app.ui.text_edit.as_mut().unwrap();
+        (ed.anchor, ed.caret) = (4, 4);
+        let paste = egui::Event::Paste("Hi".into());
+        let mut app = frames(app, vec![paste.clone(), paste.clone()]);
+        let result = text_of(&app, target);
+        assert_eq!(result.text, "BaseHiHi");
+        let underlined: usize = result.char_runs().iter().filter(|r| r.style.underline).map(|r| r.len).sum();
+        assert_eq!(underlined, if writable { 4 } else { 0 });
+
+        // A plain copy of the same characters replaces the Type copy. Paste at a plain caret.
+        owned.set(false);
+        let ed = app.ui.text_edit.as_mut().unwrap();
+        (ed.anchor, ed.caret) = (1, 1);
+        let app = frames(app, vec![paste]);
+        let result = text_of(&app, target);
+        assert_eq!(result.text, "BHiaseHiHi");
+        assert!(!result.char_runs()[0].style.underline && result.char_runs()[0].len >= 3);
+    }
+}

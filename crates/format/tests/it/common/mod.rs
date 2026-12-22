@@ -144,6 +144,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
             orientation: text::Orientation::Vertical,
             antialias: text::AntiAlias::Crisp,
             warp: Some(TextWarp { style: "warpArc".into(), value: 25.0, ..Default::default() }),
+            fractional_widths: false,
             dynamic: Some(text::DynamicText { position: text::DynamicPosition::Centered, reverse: true, ..text::DynamicText::new(text::DynamicLayout::Arch) }),
         }),
     );

@@ -1,7 +1,7 @@
 //! The Character panel's own panel menu (☰, #17956), in the reference application's order: Change Text Orientation,
 //! the vertical-type rows, Character Alignment, the OpenType submenu, the character toggles (Faux Bold … Strikethrough),
-//! Fractional Widths, System Layout, No Break, Middle Eastern Features and Reset Character. The dock adds its own
-//! rows (Close, Close Tab Group …) after them.
+//! Fractional Widths, System Layout, No Break, Middle Eastern Features and Reset Character. The dock adds only Close
+//! and Close Tab Group after them (#20414: the registry entry's `closing_rows_only`).
 //!
 //! The toggles and the OpenType rows do what the panel's own buttons do: they set the selected characters while
 //! typing, else every selected type layer, else the next type's style, and show their state as a check mark. Change
@@ -9,8 +9,9 @@
 //! vertical type's roman text runs turned 90° along the column, the standard roman alignment; new vertical text stands
 //! upright, one character per em (#9470), and the row turns it (#16375). It is greyed, with its check, for horizontal
 //! type, as the reference shows it. The rows PhotoCraft has no command for yet are greyed, Fractional Widths with the
-//! check the reference shows for horizontal type. A panel menu submenu can't be greyed (`PanelRow::Submenu` has no
-//! enabled state), so Character Alignment and Middle Eastern Features are greyed rows of their own.
+//! check the reference shows for horizontal type. Character Alignment and Middle Eastern Features are greyed submenu
+//! rows: they show their submenu arrow, as the reference does, and open nothing, as PhotoCraft has no command for
+//! their entries yet.
 
 use craft::text::ui::character::{BaselinePosition, Caps};
 use craft::ui::menu::PanelRow;
@@ -30,8 +31,6 @@ pub(crate) enum CharacterMenuCommand {
     StandardVerticalRomanAlignment,
     #[command(label = "Tate-chu-yoko")]
     TateChuYoko,
-    #[command(label = "Character Alignment")]
-    CharacterAlignment,
     #[command(label = "Standard Ligatures")]
     StandardLigatures,
     #[command(label = "Contextual Alternates")]
@@ -76,8 +75,6 @@ pub(crate) enum CharacterMenuCommand {
     SystemLayout,
     #[command(label = "No Break")]
     NoBreak,
-    #[command(label = "Middle Eastern Features")]
-    MiddleEasternFeatures,
     #[command(label = "Reset Character")]
     ResetCharacter,
 }
@@ -85,6 +82,11 @@ pub(crate) enum CharacterMenuCommand {
 use CharacterMenuCommand as C;
 
 const RESET_CHARACTER: &str = "type.resetCharacter";
+
+/// The ids Edit › Menus has always given the two submenu rows, from when they were command rows (#14447): they carry
+/// them as their key, as they have no command now.
+const CHARACTER_ALIGNMENT: &str = "characterMenu.characterAlignment";
+const MIDDLE_EASTERN_FEATURES: &str = "characterMenu.middleEasternFeatures";
 
 /// The OpenType submenu, in the order of the panel's OpenType buttons ([`OPENTYPE_BUTTONS`]).
 const OPENTYPE: [C; 8] = [
@@ -110,15 +112,8 @@ const JAPANESE: [(C, &str); 3] = [
 /// The character toggles, in menu order.
 const TOGGLES: [C; 8] = [C::FauxBold, C::FauxItalic, C::AllCaps, C::SmallCaps, C::Superscript, C::Subscript, C::Underline, C::Strikethrough];
 
-/// The rows PhotoCraft has no command for yet: greyed, Fractional Widths with its check.
-const GREYED: [(C, bool); 6] = [
-    (C::TateChuYoko, false),
-    (C::CharacterAlignment, false),
-    (C::FractionalWidths, true),
-    (C::SystemLayout, false),
-    (C::NoBreak, false),
-    (C::MiddleEasternFeatures, false),
-];
+/// The command rows PhotoCraft has no command for yet: greyed, Fractional Widths with its check.
+const GREYED: [(C, bool); 4] = [(C::TateChuYoko, false), (C::FractionalWidths, true), (C::SystemLayout, false), (C::NoBreak, false)];
 
 /// The Type › OpenType command the OpenType row `command` mirrors.
 fn opentype_id(command: C) -> Option<&'static str> {
@@ -132,12 +127,16 @@ fn opentype_id(command: C) -> Option<&'static str> {
 /// The rows of the Character panel menu, before the dock's own rows.
 pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
     let command = |c: C| PanelRow::Command(CommandRef::from(c));
+    // A submenu PhotoCraft has no entries for yet: greyed, with its arrow, opening nothing. Its key names it in Edit ›
+    // Menus (`panel_item_id`), as the command row it was before, so a saved hidden setting still applies. A saved colour
+    // is stored but not drawn: the pinned craft-libs gives submenu rows no tint.
+    let greyed_submenu = |key: &str, label: &str| PanelRow::keyed(key.to_string(), PanelRow::SubmenuEnabled(label.to_string().into(), false, Vec::new()));
     let mut rows = vec![
         command(C::ChangeTextOrientation),
         command(C::StandardVerticalRomanAlignment),
         command(C::TateChuYoko),
         PanelRow::Separator,
-        command(C::CharacterAlignment),
+        greyed_submenu(CHARACTER_ALIGNMENT, tl!("Character Alignment")),
         PanelRow::Separator,
         PanelRow::Submenu(tl!("OpenType").to_string().into(), OPENTYPE.into_iter().chain(JAPANESE.map(|(c, _)| c)).map(command).collect()),
     ];
@@ -152,7 +151,7 @@ pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
         PanelRow::Separator,
         command(C::NoBreak),
         PanelRow::Separator,
-        command(C::MiddleEasternFeatures),
+        greyed_submenu(MIDDLE_EASTERN_FEATURES, tl!("Middle Eastern Features")),
         PanelRow::Separator,
         command(C::ResetCharacter),
     ]);
@@ -183,7 +182,7 @@ impl Shown {
         let toggles = [
             v.faux_bold == Some(true),
             v.faux_italic == Some(true),
-            v.caps == Some(Caps::AllCaps),
+            values::layer_caps(app).map_or(v.caps == Some(Caps::AllCaps), |(caps, _)| caps == Caps::AllCaps),
             v.caps == Some(Caps::SmallCaps),
             v.position == Some(BaselinePosition::Superscript),
             v.position == Some(BaselinePosition::Subscript),
@@ -309,12 +308,23 @@ fn run(app: &mut PhotocraftApp, ctx: &egui::Context, command: C) -> Result<(), S
         }
         return Ok(());
     }
-    if let Some(props) = toggle_props(command, shown.checked(command)) {
+    // A mixed layer selection always turns All Caps on, even when its
+    // bottommost layer is already capped. The displayed check is independent.
+    let on = if command == C::AllCaps && values::layer_caps(app).is_some_and(|(_, mixed)| mixed) { false } else { shown.checked(command) };
+    if let Some(props) = toggle_props(command, on) {
         super::defaults::apply(app, props, None);
     }
     // The greyed rows have no command yet.
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "character_mixed_toggles_tests.rs"]
+mod character_mixed_toggles_tests;
+
+#[cfg(test)]
+#[path = "character_bottom_layer_caps_antialias_tests.rs"]
+mod character_bottom_layer_caps_antialias_tests;
 
 /// Runs a fired command of the Character menu; false for another set's command.
 pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {

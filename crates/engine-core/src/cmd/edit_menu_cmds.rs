@@ -49,9 +49,12 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
         return;
     }
     let Some(st) = s.active() else { return };
-    let label = st.history.undo_label().unwrap_or(id).to_string();
+    // With History States = 1 no past row is left (`undo_label` is `None`): the current state's label
+    // names the step, and its own record still holds the document before it.
+    let label = st.history.undo_label().unwrap_or(st.history.current_label()).to_string();
     let before = st.history.past_len().checked_sub(1).and_then(|i| st.history.row_id(i));
-    let prev = st.history.state(st.history.past_len().wrapping_sub(1));
+    let before_doc = if st.history.past_len() == 0 { st.history.recorded_before() } else { None };
+    let prev = before_doc.clone().or_else(|| st.history.state(st.history.past_len().wrapping_sub(1)));
     let prev = prev.as_deref();
     let surf_eq = |a: Option<&Surface>, b: Option<&Surface>| match (a, b) {
         (Some(a), Some(b)) => a.format() == b.format() && a.default_pixel() == b.default_pixel() && crate_fingerprint(a) == crate_fingerprint(b),
@@ -77,7 +80,8 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
     }
     let channel = channel.filter(|target| prev.is_none_or(|prev| !surf_eq(channel_surface(&st.doc, target), channel_surface(prev, target))));
     if let Some(target) = channel {
-        s.edit_state.fade = Some(FadeSource { doc: st.doc.id, revision: st.revision, before, target, label, op_state: current_state(st), faded: None });
+        s.edit_state.fade =
+            Some(FadeSource { doc: st.doc.id, revision: st.revision, before, before_doc, target, label, op_state: current_state(st), faded: None });
         return;
     }
     let Some(layer) = st.active_layer else { return };
@@ -90,7 +94,7 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
                 && !surf_eq(now.and_then(|l| l.mask.as_ref().map(|m| &m.surface)), was.and_then(|l| l.mask.as_ref().map(|m| &m.surface)))
         });
     let target = if mask { FadeTarget::Mask(layer) } else { FadeTarget::Pixels(layer) };
-    s.edit_state.fade = Some(FadeSource { doc: st.doc.id, revision: st.revision, before, target, label, op_state: current_state(st), faded: None });
+    s.edit_state.fade = Some(FadeSource { doc: st.doc.id, revision: st.revision, before, before_doc, target, label, op_state: current_state(st), faded: None });
 }
 
 /// Hiding or showing another layer right after a fadeable step keeps Fade available, as in
@@ -265,7 +269,11 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
             }
             if want("tools") {
                 for mut preset in file.tool_presets {
-                    preset.name = crate::presets::tools::checked_name(&preset.name, cmd)?;
+                    // Exact empty names are valid for tool presets (#19126); keep whitespace-only
+                    // and otherwise malformed imported names on the ordinary validation path.
+                    if !preset.name.is_empty() {
+                        preset.name = crate::presets::tools::checked_name(&preset.name, cmd)?;
+                    }
                     if preset.tool.trim().is_empty() || !preset.options.is_object() {
                         return Err(bad(cmd, "tool presets require a non-empty tool and an options object"));
                     }

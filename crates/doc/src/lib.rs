@@ -20,6 +20,7 @@ pub mod import_conversion;
 pub mod layer_tree;
 pub mod mode;
 pub mod pattern;
+pub mod psd_merged;
 pub mod slices;
 pub mod text;
 pub mod text_styles;
@@ -46,6 +47,7 @@ pub use pattern::Pattern;
 pub use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
 pub use photocraft_geom::{Affine, Rect, Size};
 pub use photocraft_raster::Surface;
+pub use psd_merged::{CompositeState, PsdMergedImage};
 use serde::{Deserialize, Serialize};
 pub use slices::{Slice, SliceKind, SliceOrigin, Slices};
 pub use text_styles::TextStyles;
@@ -522,6 +524,22 @@ pub struct TextLayer {
     pub antialias: text::AntiAlias,
     /// Warp Text settings (applied to the glyph outlines when rendering).
     pub warp: Option<text::TextWarp>,
+    /// Fractional widths: characters advance by their exact widths. Off, each character's
+    /// spacing (advance, tracking and kerning) is a whole number of document pixels along the line
+    /// (text-space pixels divided by the transform's scale in that direction), as the reference
+    /// application lays out a type layer it saved with the setting off. Some spacing stays
+    /// fractional with it off:
+    /// - the word spaces of a justified line, which take back the other characters' rounding and
+    ///   the line's justification slack;
+    /// - the last character of a line or stretch rounded by pen position (a justified line of one
+    ///   word or with narrow word spaces, an unjustified line that rounding would push past its
+    ///   box, text that rounding would push past a tab stop), which takes back its rounding
+    ///   error, and a character before it that would otherwise round past it;
+    /// - the last character of a Justify All paragraph's last line, when the line has no word
+    ///   space, which moves to the exact line end;
+    /// - tabs, which advance to their tab stop, and a line's trailing whitespace, which keeps its
+    ///   exact advance.
+    pub fractional_widths: bool,
     /// Dynamic Text layout read from or written to a PSD. `None` = ordinary type.
     pub dynamic: Option<text::DynamicText>,
 }
@@ -543,6 +561,7 @@ impl Default for TextLayer {
             orientation: text::Orientation::Horizontal,
             antialias: text::AntiAlias::Smooth,
             warp: None,
+            fractional_widths: true,
             dynamic: None,
         }
     }
@@ -724,6 +743,17 @@ pub struct SmartFilter {
     pub visible: bool,
 }
 
+/// A filter layer (#11408): a filter, as a `filter.*` command id and its parameters (data, not
+/// code), applied non-destructively to the composite of everything beneath it in its stack (its
+/// group's layers below it, or the document's), like an adjustment layer. The layer's own
+/// opacity, blend mode and masks mix the result back in; the layers beneath keep their pixels.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub struct FilterLayer {
+    pub command: String,
+    #[plain_data(assume = "JSON value: plain data")]
+    pub params: serde_json::Value,
+}
+
 /// Pixels rendered by another application (Photoshop) for a fill layer.
 ///
 /// Used by the compositor instead of rendering [`Fill`] itself, but only while
@@ -746,6 +776,7 @@ pub enum LayerContent {
     Text(TextLayer),
     Shape(ShapeLayer),
     Smart(SmartObject),
+    Filter(FilterLayer),
 }
 
 impl LayerContent {
@@ -758,6 +789,7 @@ impl LayerContent {
             LayerContent::Text(_) => "Type",
             LayerContent::Shape(_) => "Shape",
             LayerContent::Smart(_) => "Smart Object",
+            LayerContent::Filter(_) => "Filter",
         }
     }
 
@@ -1080,6 +1112,18 @@ pub struct Metadata {
     /// its layers last read it, by stored path. Saved with the document, so a file that changed
     /// while the document was closed makes its layers out of date when it is opened (#18180).
     pub linked_stamps: std::collections::BTreeMap<String, (u64, u128)>,
+    /// The merged image of the layered PSD/PSB the document was opened from, which a PSD save
+    /// writes back while the document is unchanged (#4089). Not kept in `.pcraft`.
+    pub psd_merged: Option<Arc<PsdMergedImage>>,
+}
+
+/// See [`Document::gray_before_linear`].
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
+pub struct GrayBeforeLinear {
+    /// The linear gray tag widening wrote.
+    pub linear: Arc<Vec<u8>>,
+    /// The gray profile the document held before.
+    pub own: Arc<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
@@ -1091,6 +1135,11 @@ pub struct Document {
     pub mode: ColorMode,
     pub depth: SampleType,
     pub icc_profile: Option<Arc<Vec<u8>>>,
+    /// A gray document widened to 32 bits: the linear tag widening wrote and the gray profile the
+    /// document held before, so narrowing can convert the colours the model holds (still in that
+    /// gray's encoding) like the pixels. Used only while `icc_profile` is still that linear tag.
+    /// Not saved: a reopened 32-bit document has no record of it.
+    pub gray_before_linear: Option<GrayBeforeLinear>,
     /// Bottom-to-top.
     pub layers: layer_tree::LayerTree,
     pub channels: Vec<AlphaChannel>,
@@ -1153,6 +1202,10 @@ pub struct Document {
     /// How the document's lossy file was encoded (its JPEG quality, WebP lossy or lossless,
     /// PNG stereo pairing), so a save writes it back the same way rather than at fixed defaults.
     pub file_encoding: FileEncoding,
+    /// Top-level layers of a temporary document (Merge Group, export) that were taken out of an
+    /// artboard. The render still lays their effects out as inside one (see
+    /// [`Document::in_artboard`]). Empty in a document being edited.
+    pub from_artboard: Vec<LayerId>,
 }
 
 /// The encoder settings a document's file was opened or saved with: what File › Save and the
@@ -1203,6 +1256,7 @@ impl Document {
             mode,
             depth,
             icc_profile: None,
+            gray_before_linear: None,
             layers: Default::default(),
             channels: Vec::new(),
             guides: Guides::default(),
@@ -1230,6 +1284,7 @@ impl Document {
             variables: Variables::default(),
             timeline: None,
             file_encoding: FileEncoding::default(),
+            from_artboard: Vec::new(),
         }
     }
 
@@ -1539,6 +1594,24 @@ impl Document {
         true
     }
 
+    /// "`base` N" with N one above the highest number among all layer names in the document
+    /// (groups and their contents included) that are exactly "`base` <number>", or 1 when there
+    /// is none (#25812, #25801). Only plain decimal numbers count: "`base` 05", "`base` +5",
+    /// "`base` 3 copy" and numbers too large for u64 are skipped. If the highest is u64::MAX,
+    /// falls back to [`Self::next_layer_name`] so the name stays unique.
+    pub fn next_numbered_layer_name(&self, base: &str) -> String {
+        let number = |name: &str| {
+            let digits = name.strip_prefix(base)?.strip_prefix(' ')?;
+            let n = digits.parse::<u64>().ok()?;
+            (n.to_string() == digits).then_some(n)
+        };
+        let highest = self.walk().into_iter().filter_map(|(_, _, l)| number(&l.name)).max().unwrap_or(0);
+        match highest.checked_add(1) {
+            Some(n) => format!("{base} {n}"),
+            None => self.next_layer_name(base),
+        }
+    }
+
     /// Next unused "Layer N" name.
     pub fn next_layer_name(&self, base: &str) -> String {
         let names: std::collections::HashSet<&str> = self.walk().into_iter().map(|(_, _, l)| l.name.as_str()).collect();
@@ -1547,22 +1620,25 @@ impl Document {
     }
 
     /// The "Layer N" a new plain layer is suggested: one above the highest parsed number among
-    /// root layer names and direct children of top-level artboards (#17366, #19650), or 1.
-    /// Plain-group contents stay excluded, including groups inside artboards: their numbering
-    /// was not measured. A group node itself still counts at either eligible position.
-    /// Only Layer > New > Layer and its dialog use this; other callers keep
-    /// [`Self::next_layer_name`]. Parsing and saturation retain the top-level rule: names must
-    /// have the exact "Layer " prefix, and a number too large for u64 is not counted.
+    /// the names of every layer and group in the document, at any depth (#17366, #19650,
+    /// #22446), or 1. Only Layer > New > Layer and its dialog use this; other callers keep
+    /// [`Self::next_layer_name`]. Names must have the exact "Layer " prefix, and a number too
+    /// large for u64 is not counted.
     pub fn next_layer_suggestion(&self) -> String {
-        let layers = self.layers.iter().flat_map(|layer| {
-            let children = match &layer.content {
-                LayerContent::Group(group) if group.artboard.is_some() => group.children.as_slice(),
-                _ => &[],
-            };
-            std::iter::once(layer).chain(children)
-        });
-        let highest = layers.filter_map(|layer| layer.name.strip_prefix("Layer ")).filter_map(|digits| digits.parse::<u64>().ok()).max();
-        format!("Layer {}", highest.unwrap_or(0).saturating_add(1))
+        fn highest(layers: &[Layer]) -> Option<u64> {
+            layers
+                .iter()
+                .flat_map(|layer| {
+                    let own = layer.name.strip_prefix("Layer ").and_then(|digits| digits.parse::<u64>().ok());
+                    let inner = match &layer.content {
+                        LayerContent::Group(group) => highest(&group.children),
+                        _ => None,
+                    };
+                    own.into_iter().chain(inner)
+                })
+                .max()
+        }
+        format!("Layer {}", highest(&self.layers).unwrap_or(0).saturating_add(1))
     }
 
     /// Name for a copy of a layer named `name`, unique in the document: "Layer 1 copy", then

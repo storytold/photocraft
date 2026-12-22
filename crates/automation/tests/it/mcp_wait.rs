@@ -105,9 +105,9 @@ impl Wire {
         self.reply(id, None).await["history"].as_array().unwrap().clone()
     }
 
-    /// A document whose blur takes seconds even in an optimized build (about 2s here).
+    /// Enough nonuniform pixels to keep a small-radius, direct-kernel blur busy.
     async fn big_document(&mut self) {
-        self.call(2, "doc_new", json!({"width": 6000, "height": 6000}), None).await;
+        self.call(2, "doc_new", json!({"width": 4096, "height": 4096}), None).await;
         self.reply(2, None).await;
         self.call(3, "command_run", json!({"id": "filter.noise.addNoise", "params": {"amount": 50}}), None).await;
         self.reply(3, None).await;
@@ -126,13 +126,26 @@ impl Wire {
         }
     }
 
+    /// The filter reports 0.1 on entering its tile loop, after memory admission. Wait for a
+    /// completed tile so a cancellation before admission cannot mask an oversized fixture.
+    async fn blur_progress(&mut self, id: u64, token: &str, total: f64) -> f64 {
+        loop {
+            let progress = self.first_progress(id, token, total).await;
+            if progress > f64::from(0.1_f32) {
+                return progress;
+            }
+        }
+    }
+
     async fn finish(self) {
         drop(self.input);
         tokio::time::timeout(Duration::from_secs(10), self.server).await.unwrap().unwrap().unwrap();
     }
 }
 
-const BLUR: fn() -> Value = || json!({"id": "filter.blur.gaussianBlur", "params": {"radius": 1000}});
+// Radius 4 stays on the direct kernel (larger radii use running-sum passes), with narrow
+// worker windows that fit the default memory budget even on many-core machines (#14716).
+const BLUR: fn() -> Value = || json!({"id": "filter.blur.gaussianBlur", "params": {"radius": 4}});
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_waited_command_reports_progress_serves_other_calls_and_cancels_cleanly() {
@@ -141,7 +154,7 @@ async fn a_waited_command_reports_progress_serves_other_calls_and_cancels_cleanl
     let before = wire.history(4).await;
 
     wire.call(5, "command_run", BLUR(), Some("blur")).await;
-    let progress = wire.first_progress(5, "blur", 1.0).await;
+    let progress = wire.blur_progress(5, "blur", 1.0).await;
     assert!((0.0..1.0).contains(&progress), "{progress}");
     // Served while the blur runs: before #8129 both waited for it behind the session lock.
     wire.call(6, "jobs_list", json!({}), None).await;
@@ -176,9 +189,10 @@ async fn cancelling_a_batch_cancels_its_waited_step_and_runs_no_later_step() {
 
     let steps = json!([BLUR(), {"id": "layer.new.layer", "params": {"name": "after"}}]);
     wire.call(5, "command_batch", json!({"steps": steps, "stop_on_error": false}), Some("batch")).await;
-    assert!(wire.first_progress(5, "batch", 2.0).await < 1.0, "still in the first step");
+    assert!(wire.blur_progress(5, "batch", 2.0).await < 1.0, "still in the first step");
     wire.cancel(5).await;
-    wire.settle(6, 5).await;
+    let jobs = wire.settle(6, 5).await;
+    assert!(jobs["jobs"].as_array().unwrap().iter().any(|j| j["state"] == "cancelled" && j["command"] == "filter.blur.gaussianBlur"), "{jobs}");
     // The cancelled batch never answers, so its end is not visible on the wire: wait until it
     // has returned, after which a (wrongly) continuing batch has run its next step.
     let deadline = Instant::now() + Duration::from_secs(30);
