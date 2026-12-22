@@ -328,10 +328,18 @@ fn with_transform_box(app: &mut PhotocraftApp, idx: usize, view: &View, pixels_p
     if !view.pending.contains(&ViewRequest::Command(ViewCommands::FitOnScreen)) {
         return target;
     }
-    match super::transform_controls::shown_box(app, idx) {
-        Some(shown) => target.fit_area(shown.inflate(FIT_BOX_OUTSET, FIT_BOX_OUTSET)).fit_margin(f64::from(FIT_MARGIN_BOX_PX / pixels_per_point)),
-        None => target,
-    }
+    fit_transform_box(app, idx, pixels_per_point, target).unwrap_or(target)
+}
+
+/// `target` with the transform box on document `idx` as what Fit on Screen shows too; `None` without a box.
+pub(super) fn fit_transform_box(app: &mut PhotocraftApp, idx: usize, pixels_per_point: f32, target: ViewTarget) -> Option<ViewTarget> {
+    let shown = super::transform_controls::shown_box(app, idx)?;
+    Some(target.fit_area(shown.inflate(FIT_BOX_OUTSET, FIT_BOX_OUTSET)).fit_margin(fit_box_margin(pixels_per_point)))
+}
+
+/// The room Fit on Screen leaves on each side when it shows a transform box, in points.
+pub(super) fn fit_box_margin(pixels_per_point: f32) -> f64 {
+    f64::from(FIT_MARGIN_BOX_PX / pixels_per_point)
 }
 
 /// The bounds Fit Layers shows in `doc`, whose active layer is `active` and selection `selected`: the selected layers'
