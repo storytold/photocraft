@@ -1517,6 +1517,9 @@ fn boundary_step(app: &mut PhotocraftApp, ctx: &egui::Context, params: &Value, u
 #[path = "select_sky_status_tests.rs"]
 mod select_sky_status_tests;
 #[cfg(test)]
+#[path = "view_extras_off_grid_tests.rs"]
+mod view_extras_off_grid_tests;
+#[cfg(test)]
 #[path = "view_show_grid_extras_off_tests.rs"]
 mod view_show_grid_extras_off_tests;
 

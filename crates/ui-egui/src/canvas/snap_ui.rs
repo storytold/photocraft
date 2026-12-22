@@ -180,7 +180,7 @@ pub(crate) fn options(app: &PhotocraftApp, doc: Option<DocId>) -> SnapOptions {
     let mut o = SnapOptions::default();
     o.on = app.document_snap(doc);
     o.guides = st.guides && show.guides && app.ui.view.shows(show.canvas_guides);
-    o.grid = st.grid && show.grid;
+    o.grid = st.grid && app.grid_visible(doc);
     o.layers = st.layers;
     o.document_bounds = st.document_bounds;
     o.selection = !selection_moves(app, moving_pixels(app).unwrap_or(false)) && !line_marquee(app);
