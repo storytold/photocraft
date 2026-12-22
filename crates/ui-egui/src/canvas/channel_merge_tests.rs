@@ -153,7 +153,7 @@ fn paint_selection_pass(app: &mut PhotocraftApp, ctx: &egui::Context) -> (Rect, 
     frames.frame_without_input(Vec::new(), |ui| {
         let target = super::super::document_display::view_target(app, 0, ui.ctx().pixels_per_point(), 0.0);
         Canvas::new("native ants fixture").view(Bind::given(view)).document(target).show_at(ui, rect, |ui, body| {
-            retraced = super::super::document_display::show_selection(app, ui, body.rect, 0, "native ants").unwrap().retraced;
+            retraced = super::super::document_display::show_selection(app, ui, body.rect, 0, None, "native ants").unwrap().retraced;
         });
     });
     let bounds = selection_segments(app)

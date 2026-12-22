@@ -103,7 +103,7 @@ pub(crate) fn isolated_job(id: &str, p: &Value) -> bool {
 pub(crate) fn command_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
     let vector = crate::channel_cmds::follows_vector_mask_target(id)
         && (p.get("target").and_then(Value::as_str) == Some("vectorMask")
-            || (p.get("target").is_none()
+            || (p.get("target").is_none_or(Value::is_null)
                 && p.get("layer").is_none_or(Value::is_null)
                 && p.get("layers").is_none_or(Value::is_null)
                 && s.active().is_some_and(|st| st.channel_view.target == ChannelTarget::VectorMask)));
@@ -130,6 +130,9 @@ pub fn params(s: &Session, p: &Value) -> Result<Value> {
     }
     if let Some(layer) = crate::commands::explicit_layer(s, p)? {
         map.insert("layer".into(), json!(layer.0));
+    }
+    if map.get("target").is_some_and(Value::is_null) {
+        map.remove("target");
     }
     if let Some(target) = map.get("target") {
         // A Smart Filter mask can be painted and filtered, but geometric edits move its

@@ -1075,21 +1075,49 @@ pub(crate) fn mixer_alt_load_target(app: &PhotocraftApp) -> serde_json::Value {
     app.session.active().map_or_else(|| json!("pixels"), |st| paint_target_for_document_with_mixer_load(app, st, true))
 }
 
+/// `paint_target` once a request sets the Layers panel's mask target to `mask_target`: `ui.set` checks the Gradient
+/// mode it carries against the target the same request leaves (#26504). As `apply_mask_targets` does, that ends a
+/// filter mask's target and view, and a mask target moves off selected colour rows. `layer`: the layer the request
+/// makes active first (a frame selection), else `None` for the active one.
+pub(crate) fn paint_target_with_mask_target(app: &PhotocraftApp, mask_target: bool, layer: Option<photocraft_doc::LayerId>) -> serde_json::Value {
+    app.session.active().map_or_else(|| json!("pixels"), |st| paint_target_of(app, st, false, Some(mask_target), layer.or(st.active_layer)))
+}
+
 fn paint_target_for_document_with_mixer_load(app: &PhotocraftApp, st: &photocraft_engine::DocState, mixer_alt_load: bool) -> serde_json::Value {
+    paint_target_of(app, st, mixer_alt_load, None, st.active_layer)
+}
+
+/// `mask_target`: the Layers panel's mask target a request is about to set, else `None` for the current one. `active`:
+/// the layer that is (or the request makes) active; a layer other than the active one has no mask view.
+fn paint_target_of(
+    app: &PhotocraftApp,
+    st: &photocraft_engine::DocState,
+    mixer_alt_load: bool,
+    mask_target: Option<bool>,
+    active: Option<photocraft_doc::LayerId>,
+) -> serde_json::Value {
     use photocraft_engine::channel_cmds::ChannelTarget;
+    let view = photocraft_engine::mask_view_cmds::current(st).filter(|_| active == st.active_layer);
+    let layer = active.and_then(|id| st.doc.layer(id));
+    // Setting the mask target ends a filter mask's view.
+    let view = view.filter(|v| !(v.filter && mask_target.is_some()));
     // A targeted alpha channel (Channels panel) or Quick Mask mode wins over the layer.
     match st.channel_view.target {
         ChannelTarget::Alpha(i) if i < st.doc.channels.len() => return json!({ "channel": i }),
         ChannelTarget::Composite if st.doc.quick_mask.is_some() => return json!("quickMask"),
         ChannelTarget::LayerMask => return json!("mask"),
         ChannelTarget::Color(_) => {
-            if let Some(view) = photocraft_engine::mask_view_cmds::current(st) {
+            if let Some(view) = view {
                 return json!(if view.filter { "filterMask" } else { "mask" });
             }
             // A colour set edits a raster layer's own pixels. The rows stay selected across layer
             // switches, so an adjustment layer's mask and a layer that needs rasterizing first
             // keep the layer's own target below.
-            let raster = st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_)));
+            let raster = layer.is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_)));
+            // Targeting the mask of a raster layer moves the target off the rows (`target_mask_over_colour_rows`).
+            if raster && mask_target == Some(true) && layer.is_some_and(|l| l.mask.is_some()) {
+                return json!("mask");
+            }
             if raster && let Some(colors) = st.channel_view.color_selection(photocraft_engine::channel_cmds::color_count(&st.doc)) {
                 return colors.params();
             }
@@ -1097,23 +1125,23 @@ fn paint_target_for_document_with_mixer_load(app: &PhotocraftApp, st: &photocraf
         _ => {}
     }
     // A smart object's targeted (or shown) filter mask takes the paint (FILE-215-3).
-    if app.filter_mask_targeted_for_document(st) {
+    if mask_target.is_none() && app.filter_mask_targeted_for_document(st) {
         return json!("filterMask");
     }
-    let has_mask = st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| l.mask.is_some());
+    let has_mask = layer.is_some_and(|l| l.mask.is_some());
     // Viewing the mask (⌥-click its thumbnail, #196) paints the mask.
-    let viewing = photocraft_engine::mask_view_cmds::current(st).is_some_and(|v| !v.filter);
+    let viewing = view.is_some_and(|v| !v.filter);
     // An adjustment layer usually has no pixels, so paint falls back to its mask (#4298). The Mixer
     // Brush with the content targeted does not: it refuses instead of painting the mask (#17750).
-    let adjustment_mask = crate::adjustment_layer_active(st)
+    let adjustment_mask = layer.is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Adjustment(_)))
         && (mixer_alt_load
             || !(app.ui.tool == crate::state::Tool::MixerBrush
-                && crate::app::mixer_refuses_adjustment_content(st)
-                && !app.ui.mask_target
+                && layer.is_some_and(crate::app::mixer_refuses_layer)
+                && !mask_target.unwrap_or(app.ui.mask_target)
                 && !app.vector_mask_targeted()
                 && st.channel_view.target != ChannelTarget::LayerMask
-                && photocraft_engine::mask_view_cmds::current(st).is_none()));
-    let mask = app.ui.mask_target || viewing || adjustment_mask;
+                && view.is_none()));
+    let mask = mask_target.unwrap_or(app.ui.mask_target) || viewing || adjustment_mask;
     json!(if mask && has_mask { "mask" } else { "pixels" })
 }
 
