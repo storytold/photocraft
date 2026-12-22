@@ -5,7 +5,7 @@
 
 use craft::behavior::{IconId, NumberCodec, PaintedCursor};
 use craft::theme::variant::Tone;
-use craft::theme::{ModeChoice, Size, TextSize, ThemeId};
+use craft::theme::{ModeChoice, Rgba, Size, Srgba, TextSize, ThemeId};
 use craft::theme_store::{AppearanceAction, AppearanceDraft, SelectionChange, SuiteView, Target};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
@@ -24,7 +24,7 @@ use craft::ui::runtime::env::{Env, Label, Word};
 use craft::ui::runtime::requests::ColorRequest;
 use craft::ui::sections::{GroupBox, Section};
 use craft::ui::style::TypeRole;
-use craft::ui::text::{NumberField, TextField, TextWords};
+use craft::ui::text::{HexField, NumberField, TextField, TextWords};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
@@ -76,8 +76,10 @@ const HOVER_LINE: &str = "guidesGridAndSlices.hoverLineColor";
 const HOVER_WIDTH: &str = "guidesGridAndSlices.hoverLineWidth";
 const HOVER_PANEL: &str = "guidesGridAndSlices.hoverPanelColor";
 pub(super) const GRID_COLORS: &str = "transparencyAndGamut.gridColors";
-const GRID_CUSTOM_LIGHT: &str = "transparencyAndGamut.customLight";
-const GRID_CUSTOM_DARK: &str = "transparencyAndGamut.customDark";
+pub(super) const GRID_CUSTOM_LIGHT: &str = "transparencyAndGamut.customLight";
+pub(super) const GRID_CUSTOM_DARK: &str = "transparencyAndGamut.customDark";
+/// A picker request for the first color of Custom…, followed by the second on OK.
+pub(super) const GRID_PICK_PAIR: &str = "transparencyAndGamut.pickCustomPair";
 /// Interface › Canvas Color, and the colour its Custom entry applies.
 pub(super) const CANVAS_COLOR: &str = "interface.canvasColor";
 pub(super) const CANVAS_CUSTOM: &str = "interface.canvasCustomColor";
@@ -204,7 +206,8 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             CANVAS_COLOR => canvas_color_row(ui, draft, &self.pending_color),
             HOVER_WIDTH => hover_width_row(ui, draft, self.lang),
             HOVER_PANEL => hover_panel_row(ui, draft),
-            GRID_COLORS => grid_colors_row(ui, draft),
+            GRID_COLORS => grid_colors_row(ui, draft, &self.pending_color),
+            GRID_CUSTOM_LIGHT | GRID_CUSTOM_DARK => grid_swatch_row(ui, draft, key, &self.pending_color),
             path_control_color_rows::PATH_COLOR => path_control_color_rows::path_row(ui, draft, self.path_color),
             path_control_color_rows::CONTROL_COLOR => path_control_color_rows::control_row(ui, draft),
             _ => {}
@@ -899,14 +902,31 @@ fn grid_color_entries() -> Vec<Entry<prefs::CheckerColors>> {
     .collect()
 }
 
+fn grid_settings(draft: &SettingsDraft) -> prefs::TransparencyAndGamut {
+    let defaults = prefs::TransparencyAndGamut::default();
+    prefs::TransparencyAndGamut {
+        grid_colors: draft.get(GRID_COLORS).unwrap_or_default(),
+        custom_light: draft.get(GRID_CUSTOM_LIGHT).unwrap_or(defaults.custom_light),
+        custom_dark: draft.get(GRID_CUSTOM_DARK).unwrap_or(defaults.custom_dark),
+        ..defaults
+    }
+}
+
+fn grid_srgba([r, g, b]: [u8; 3]) -> Srgba {
+    Srgba::from(Rgba::rgb(r, g, b))
+}
+
+fn grid_picker(key: &str, color: [u8; 3]) -> ColorRequest {
+    ColorRequest::new(key, grid_srgba(color)).title(tl!("Transparency Grid Color"))
+}
+
 /// Transparency & Gamut › Grid Colors (#25986): Custom…, a separator, Light / Medium / Dark, a
 /// separator, and the five colour presets, each with a small checker icon in its two colours.
-fn grid_colors_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
-    let current: prefs::CheckerColors = draft.get(GRID_COLORS).unwrap_or_default();
-    let defaults = prefs::TransparencyAndGamut::default();
-    let custom_light: String = draft.get(GRID_CUSTOM_LIGHT).unwrap_or(defaults.custom_light);
-    let custom_dark: String = draft.get(GRID_CUSTOM_DARK).unwrap_or(defaults.custom_dark);
-    let custom = prefs::TransparencyAndGamut { grid_colors: prefs::CheckerColors::Custom, custom_light, custom_dark, ..Default::default() }.colors();
+fn grid_colors_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Option<ColorRequest>>) {
+    let grid = grid_settings(draft);
+    let current = grid.grid_colors;
+    let pair = grid.colors();
+    let custom = prefs::TransparencyAndGamut { grid_colors: prefs::CheckerColors::Custom, ..grid }.colors();
     let entries = grid_color_entries();
     let picked = Select::new(tl!("Grid colors"), Bind::given(current), &entries)
         .id_salt(GRID_COLORS)
@@ -922,11 +942,59 @@ fn grid_colors_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         .events
         .committed()
         .copied();
-    if let Some(picked) = picked
-        && picked != current
-    {
+    if picked == Some(prefs::CheckerColors::Custom) {
+        *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(grid_picker(GRID_PICK_PAIR, pair[0]));
+    } else if let Some(picked) = picked {
         draft.set(GRID_COLORS, &picked);
     }
+}
+
+/// A swatch shows the active preset's color (or the stored custom color), and edits just that color.
+fn grid_swatch_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str, pending: &Mutex<Option<ColorRequest>>) {
+    let grid = grid_settings(draft);
+    let pair = grid.colors();
+    let [light, dark] = pair;
+    let (label, [r, g, b]) = if key == GRID_CUSTOM_LIGHT { (tl!("Custom light"), light) } else { (tl!("Custom dark"), dark) };
+    let color = Rgba::rgb(r, g, b);
+    Row::new().show(ui, |ui, _| {
+        let request = Swatch::new(label, Srgba::from(color)).picker(key).id_salt("choose").show(ui).pick_color;
+        if let Some(request) = request {
+            *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Transparency Grid Color")));
+        }
+        let hex = HexField::hex(label, Bind::given(color)).id_salt("hex").show(ui);
+        // Custom previews a color while it is typed. A preset becomes Custom only on commit, so an abandoned edit keeps
+        // the preset.
+        let next = if grid.grid_colors == prefs::CheckerColors::Custom { hex.events.landed() } else { hex.events.committed() };
+        if let Some(next) = next.filter(|next| **next != color) {
+            let _ = grid_color_picked(ui.ctx(), draft, key, pair, Srgba::from(*next));
+        }
+    });
+}
+
+/// The pair a picker for `key` starts from, when `key` is one of the grid's picker requests.
+pub(super) fn grid_pair_for(draft: &SettingsDraft, key: &str) -> Option<[[u8; 3]; 2]> {
+    matches!(key, GRID_PICK_PAIR | GRID_CUSTOM_LIGHT | GRID_CUSTOM_DARK).then(|| grid_settings(draft).colors())
+}
+
+/// An accepted edit on a preset copies `pair`, the colors shown when the edit began, into Custom and replaces the chosen
+/// color. With Custom active the other color stays as it is now, so a newer change to it is kept.
+/// The second picker, when requested, therefore starts from the other color of that same pair.
+pub(super) fn grid_color_picked(ctx: &egui::Context, draft: &mut SettingsDraft, key: &str, pair: [[u8; 3]; 2], color: Srgba) -> Option<ColorRequest> {
+    let now = grid_settings(draft);
+    let [light, dark] = if now.grid_colors == prefs::CheckerColors::Custom {
+        now.colors()
+    } else {
+        craft::ui::runtime::access::announce(ctx, tl!("Grid colors is now Custom."), craft::ui::runtime::access::Politeness::Polite);
+        pair
+    };
+    let target = if key == GRID_CUSTOM_DARK { GRID_CUSTOM_DARK } else { GRID_CUSTOM_LIGHT };
+    let [r, g, b] = light;
+    draft.set(GRID_CUSTOM_LIGHT, &Rgba::rgb(r, g, b).to_hex());
+    let [r, g, b] = dark;
+    draft.set(GRID_CUSTOM_DARK, &Rgba::rgb(r, g, b).to_hex());
+    draft.set(target, &crate::color_picker_ui::rgb_hex(color));
+    draft.set(GRID_COLORS, &prefs::CheckerColors::Custom);
+    (key == GRID_PICK_PAIR).then(|| grid_picker(GRID_CUSTOM_DARK, dark))
 }
 
 /// Paints a small checkerboard icon in `[light, dark]` inside `rect`, framed with the theme's well.
