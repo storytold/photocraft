@@ -783,9 +783,17 @@ fn adjust(c: vec3<f32>) -> vec3<f32> {
                 if (light > 0.0) { ll = hsl.z + (1.0 - hsl.z) * light; }
                 return hsl_to_rgb(rem_euclid(p0.x, 360.0) / 360.0, min(abs(sat), 1.0), ll);
             }
-            // Lightness first, then hue and saturation of the result.
+            // Lightness first, then the range lightness (compose::adjust::range_lightness: towards
+            // the brightest channel when raised, the darkest when lowered), then hue and saturation
+            // of the result.
             var lc = c * (1.0 + light);
             if (light > 0.0) { lc = c + (1.0 - c) * light; }
+            let rl = clamp(dl, -1.0, 1.0);
+            if (rl > 0.0) {
+                lc = lc + (vec3(max(lc.r, max(lc.g, lc.b))) - lc) * rl;
+            } else if (rl < 0.0) {
+                lc = lc + (vec3(min(lc.r, min(lc.g, lc.b))) - lc) * -rl;
+            }
             let lh = rgb_to_hsl(lc);
             hh = rem_euclid(lh.x + (p0.x + dh) / 360.0, 1.0);
             var rgb: vec3<f32>;
@@ -800,13 +808,6 @@ fn adjust(c: vec3<f32>) -> vec3<f32> {
             } else {
                 ss = clamp(scale_saturation(scale_saturation(lh.y, sat), rs), 0.0, 1.0);
                 rgb = hsl_to_rgb(hh, ss, lh.z);
-            }
-            // compose::adjust::range_lightness: towards the brightest channel when raised, the darkest when lowered.
-            let rl = clamp(dl, -1.0, 1.0);
-            if (rl > 0.0) {
-                rgb = rgb + (vec3(max(rgb.r, max(rgb.g, rgb.b))) - rgb) * rl;
-            } else if (rl < 0.0) {
-                rgb = rgb + (vec3(min(rgb.r, min(rgb.g, rgb.b))) - rgb) * -rl;
             }
             return rgb;
         }
