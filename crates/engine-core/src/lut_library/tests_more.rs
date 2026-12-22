@@ -147,6 +147,7 @@ fn a_zip_installs_like_a_folder_and_hostile_entries_stay_out() {
         ("C:/evil.cube", cube.as_bytes(), false),
         ("__MACOSX/Looks/._Warm.cube", cube.as_bytes(), false),
         ("readme.txt", b"hello", false),
+        ("1/2/3/4/5/6/7/deep.cube", cube.as_bytes(), false),
     ]);
     let base = temp("zip");
     fs::write(base.join("My Pack.zip"), zip).unwrap();
@@ -155,6 +156,54 @@ fn a_zip_installs_like_a_folder_and_hostile_entries_stay_out() {
     assert_eq!(r.pack, "My Pack");
     assert_eq!(r.installed, vec!["Looks/Sub/Cool.cube", "Looks/Warm.cube"]);
     assert!(!base.join("escape.cube").exists() && !lib.root().parent().unwrap().join("escape.cube").exists());
+    // A LUT that is left out is listed; what a folder install passes over (hidden, other files) is not.
+    let mut skipped: Vec<&str> = r.skipped.iter().map(|(file, _)| file.as_str()).collect();
+    skipped.sort_unstable();
+    assert_eq!(skipped, ["../../escape.cube", "/abs/evil.cube", "1/2/3/4/5/6/7/deep.cube", "C:/evil.cube"]);
+}
+
+#[test]
+fn a_zip_entry_that_cannot_be_unpacked_is_listed_with_the_reason() {
+    let cube = |n: usize| write_cube(&LutFile::identity(n).unwrap());
+    let mut zip = make_zip(&[("odd.cube", cube(3).as_bytes(), true), ("ok.cube", cube(4).as_bytes(), true)]);
+    // Another compression method in the first central entry.
+    let at = zip.windows(4).position(|w| w == 0x0201_4b50u32.to_le_bytes()).unwrap();
+    zip[at + 10] = 99;
+    let base = temp("zipskip");
+    fs::write(base.join("Some.zip"), zip).unwrap();
+    let r = go(&LutLibrary::new(base.join("lib")), &base.join("Some.zip"), None).unwrap();
+    assert_eq!(r.installed, ["ok.cube"]);
+    assert_eq!(r.skipped.len(), 1, "{:?}", r.skipped);
+    assert!(r.skipped[0].0 == "odd.cube" && r.skipped[0].1.contains("compression"), "{:?}", r.skipped);
+}
+
+#[test]
+fn a_zip_whose_entries_share_data_or_are_missing_is_refused() {
+    let base = temp("zipshare");
+    let cube = write_cube(&LutFile::identity(9).unwrap());
+    let one = make_zip(&[("a.cube", cube.as_bytes(), true)]);
+    let central = one.windows(4).position(|w| w == 0x0201_4b50u32.to_le_bytes()).unwrap();
+    let end = one.windows(4).position(|w| w == 0x0605_4b50u32.to_le_bytes()).unwrap();
+    // `listed` central entries for the one stored file, in a directory that claims `claimed`.
+    let archive = |listed: usize, claimed: u16| {
+        let mut out = one[..central].to_vec();
+        out.extend(one[central..end].repeat(listed));
+        let mut tail = one[end..].to_vec();
+        tail[8..10].copy_from_slice(&claimed.to_le_bytes());
+        tail[10..12].copy_from_slice(&claimed.to_le_bytes());
+        tail[12..16].copy_from_slice(&(((end - central) * listed) as u32).to_le_bytes());
+        out.extend(tail);
+        out
+    };
+    let lib = LutLibrary::new(base.join("lib"));
+    for (name, zip, ok) in [("Plain", archive(1, 1), true), ("Shared", archive(200, 200), false), ("Short", archive(1, 2), false)] {
+        let path = base.join(format!("{name}.zip"));
+        fs::write(&path, zip).unwrap();
+        match go(&lib, &path, None) {
+            Ok(r) => assert!(ok && r.installed.len() == 1, "{name}"),
+            Err(e) => assert!(!ok && e.contains("damaged zip"), "{name}: {e}"),
+        }
+    }
 }
 
 #[test]
@@ -182,7 +231,7 @@ fn a_zip_larger_than_the_remaining_budget_is_refused_before_it_is_unpacked() {
 
     // Through install: refused with the library untouched and nothing left in the library root.
     let lib = LutLibrary::new(base.join("lib"));
-    let opts = InstallOptions::default();
+    let opts = InstallOptions { replace: true, ..InstallOptions::default() };
     let err = lib.install_capped(&base.join("Big.zip"), &opts, each, &mut |_, _| true).unwrap_err();
     assert!(err.contains("would grow past"), "{err}");
     assert!(lib.list().unwrap().is_empty());

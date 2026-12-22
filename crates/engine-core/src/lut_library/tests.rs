@@ -22,6 +22,12 @@ fn go(lib: &LutLibrary, src: &Path, pack: Option<&str>, replace: bool) -> Result
     lib.install(src, pack, replace, &mut |_, _| true)
 }
 
+/// Staged packs and backups still in the library: what an install must not leave behind.
+pub(super) fn leftovers(lib: &LutLibrary) -> Vec<String> {
+    let names = fs::read_dir(lib.root()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned());
+    names.filter(|n| n.starts_with(".installing-") || n.starts_with(".replaced-")).collect()
+}
+
 #[test]
 fn clean_component_keeps_names_portable() {
     // A reserved name at the length limit stays within it, and cleaning it again changes nothing.
@@ -65,7 +71,7 @@ fn installs_valid_luts_and_reports_the_rest() {
     let path = lib.path_of("My Pack", "Warm 1.cube");
     assert!(craft_cms::lutfile::parse("Warm 1.cube", &fs::read(path).unwrap()).is_ok());
     // No staging directory is left behind.
-    assert!(fs::read_dir(lib.root()).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with('.')));
+    assert_eq!(leftovers(&lib), [""; 0]);
 }
 
 #[test]
@@ -113,7 +119,7 @@ fn reinstalling_replaces_and_a_failed_install_keeps_the_old_pack() {
     let e = go(&lib, &bad, Some("p"), true).unwrap_err();
     assert!(e.contains("none of the 1 files"), "{e}");
     assert_eq!(lib.list().unwrap()[0].luts.len(), 2, "the installed pack survives");
-    assert!(fs::read_dir(lib.root()).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with('.')));
+    assert_eq!(leftovers(&lib), [""; 0]);
 }
 
 #[test]
@@ -122,16 +128,16 @@ fn cancelling_leaves_the_library_untouched() {
     put(&src, "a.cube", &cube(3));
     put(&src, "b.cube", &cube(3));
     let lib = LutLibrary::new(temp("cancel-lib"));
-    let mut calls = 0;
-    let e = lib
-        .install(&src, Some("p"), true, &mut |_, _| {
-            calls += 1;
-            calls < 2
-        })
-        .unwrap_err();
+    // At the second file, so the first one is already staged.
+    let e = lib.install(&src, Some("p"), true, &mut |_, msg| msg != "b.cube").unwrap_err();
     assert_eq!(e, "cancelled");
     assert!(lib.list().unwrap().is_empty());
-    assert!(fs::read_dir(lib.root()).unwrap().flatten().next().is_none(), "staging is cleaned up");
+    assert_eq!(leftovers(&lib), [""; 0], "staging is cleaned up");
+
+    // The search can be cancelled too: it may walk a large folder that holds no LUT at all.
+    let other = temp("cancel-other");
+    put(&other, "notes.txt", "not a LUT");
+    assert_eq!(lib.install(&other, None, false, &mut |_, _| false).unwrap_err(), "cancelled");
 }
 
 #[test]
@@ -209,11 +215,11 @@ fn a_cancel_after_the_last_file_or_at_the_commit_point_publishes_nothing() {
     // The answer to the final progress call counts too.
     let e = lib.install(&src, Some("p"), true, &mut |f, _| f < 1.0).unwrap_err();
     assert_eq!(e, "cancelled");
-    let opts = InstallOptions { pack: Some("p".into()), ..InstallOptions::default() };
+    let opts = InstallOptions { pack: Some("p".into()), replace: true, ..InstallOptions::default() };
     let e = lib.install_committing(&src, &opts, &mut |_, _| true, &mut || false).unwrap_err();
     assert_eq!(e, "cancelled");
     assert_eq!(lib.list().unwrap()[0].luts.len(), 1, "the installed pack is the old one");
-    assert!(fs::read_dir(lib.root()).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with('.')), "nothing is left staged");
+    assert_eq!(leftovers(&lib), [""; 0], "nothing is left staged");
 
     // Once committed, the pack is published.
     let r = lib.install_committing(&src, &opts, &mut |_, _| true, &mut || true).unwrap();

@@ -30,6 +30,9 @@ fn installed_luts_are_listed_and_usable_by_color_lookup() {
     assert_eq!(r["count"], 1);
     assert_eq!(r["skipped"][0]["file"], "Junk.cube");
     assert_eq!(r["replaced"], false);
+    // The same name again is refused unless the caller asks for a replacement.
+    let e = s.execute("lut.installPack", json!({"path": src.to_string_lossy(), "name": "Test Pack"})).unwrap_err().to_string();
+    assert!(e.contains("already installed"), "{e}");
 
     let lib = s.execute("lut.library", json!({})).unwrap();
     assert_eq!(lib["available"], true);

@@ -166,15 +166,33 @@ fn a_hand_added_oversize_file_is_refused() {
 }
 
 #[test]
-fn a_library_lut_that_is_not_utf8_is_refused_rather_than_changed() {
-    let (mut s, base) = fixture("not-utf8");
-    // A valid table with one stray Latin-1 byte in a comment: lossy decoding would accept it.
-    let mut bytes = b"# caf\xe9\n".to_vec();
-    bytes.extend_from_slice(invert_cube().as_bytes());
-    fs::write(base.join("lib").join("Pack").join("Latin1.cube"), bytes).unwrap();
-    for entry in ENTRY_POINTS {
-        let e = run(&mut s, entry, json!({"lut": "Pack/Latin1.cube"})).unwrap_err().to_string();
-        assert!(e.contains("UTF-8"), "{entry}: {e}");
+fn a_library_lut_that_is_not_utf8_applies_exactly_as_its_file_does() {
+    let (_, base) = fixture("not-utf8");
+    // One stray Latin-1 byte in a comment, and the whole file as UTF-16 with a byte order mark.
+    let mut latin1 = b"# caf\xe9\n".to_vec();
+    latin1.extend_from_slice(invert_cube().as_bytes());
+    let utf16: Vec<u8> = format!("\u{feff}{}", invert_cube()).encode_utf16().flat_map(u16::to_le_bytes).collect();
+    for (name, bytes) in [("Latin1.cube", latin1), ("Utf16.cube", utf16)] {
+        let path = base.join("lib").join("Pack").join(name);
+        fs::write(&path, bytes).unwrap();
+        for entry in ENTRY_POINTS {
+            // The adjustment (table, name and embedded file bytes), or the pixels it leaves.
+            let result = |p: Value| {
+                let mut s = crate::session();
+                s.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+                assert!(s.set_lut_library(Some(LutLibrary::new(base.join("lib")))));
+                run(&mut s, entry, p).unwrap_or_else(|e| panic!("{entry} {name}: {e}"));
+                let st = s.active().unwrap();
+                let content = match &st.doc.layer(st.active_layer.unwrap()).unwrap().content {
+                    LayerContent::Adjustment(adj) => Some(adj.clone()),
+                    _ => None,
+                };
+                (content, px(&mut s))
+            };
+            let by_id = result(json!({"lut": format!("Pack/{name}")}));
+            assert!(by_id.1[0] < 0.01, "{entry} {name}: the inverting table turned white to black");
+            assert!(by_id == result(json!({"file": path.to_string_lossy()})), "{entry} {name}: the id and the file give different results");
+        }
     }
 }
 

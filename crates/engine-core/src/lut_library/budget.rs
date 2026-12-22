@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::Path;
 
+use super::replace::is_stage;
 use super::{InstallOptions, LutLibrary, clean_component};
 
 /// The pack name an install will use: the requested one, else `fallback` (the folder or archive
@@ -21,6 +22,11 @@ pub(super) fn grow_error(cap: u64) -> String {
 /// another install just removed) holds nothing; anything else that cannot be read is an error,
 /// because counting it as empty would let the library grow past its limit.
 fn dir_bytes(dir: &Path) -> Result<u64, String> {
+    dir_bytes_without(dir, &|_| false)
+}
+
+/// [`dir_bytes`] leaving out the entries directly in `dir` whose name `skip` picks.
+fn dir_bytes_without(dir: &Path, skip: &dyn Fn(&str) -> bool) -> Result<u64, String> {
     let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     let fail = |e: std::io::Error| format!("cannot measure the LUT library: {}: {e}", dir.display());
     let entries = match fs::read_dir(dir) {
@@ -31,6 +37,9 @@ fn dir_bytes(dir: &Path) -> Result<u64, String> {
     let mut total = 0u64;
     for entry in entries {
         let entry = entry.map_err(fail)?;
+        if skip(&entry.file_name().to_string_lossy()) {
+            continue;
+        }
         let size = match entry.file_type() {
             Ok(kind) if kind.is_dir() => dir_bytes(&entry.path())?,
             Ok(kind) if kind.is_file() => match entry.metadata() {
@@ -48,12 +57,12 @@ fn dir_bytes(dir: &Path) -> Result<u64, String> {
 }
 
 impl LutLibrary {
-    /// Bytes an install into `dest` may still add: `cap` minus the library's current size, with the
-    /// pack at `dest` added back when it exists because installing replaces it. An error when the
+    /// Bytes an install as the pack `pack` may still add: `cap` minus everything published, without
+    /// the pack of that name because installing replaces it. Packs still being staged do not count
+    /// until they are published, which asks this again under the writer lock. An error when the
     /// library cannot be measured.
-    pub(super) fn budget_for(&self, dest: &Path, cap: u64) -> Result<u64, String> {
-        let replaced = dir_bytes(dest)?;
-        Ok(cap.saturating_sub(dir_bytes(&self.root)?.saturating_sub(replaced)))
+    pub(super) fn budget_for(&self, pack: &str, cap: u64) -> Result<u64, String> {
+        Ok(cap.saturating_sub(dir_bytes_without(&self.root, &|name| name == pack || is_stage(name))?))
     }
 }
 

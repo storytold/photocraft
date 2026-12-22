@@ -52,12 +52,16 @@ pub(crate) fn resolve(s: &Session, id: &str, mut p: Value) -> Result<Value> {
         None => None,
     };
     let Some((file_name, bytes)) = found else { return Err(unknown(&lut)) };
-    // Refuse invalid UTF-8 rather than let the parser's lossy conversion silently change the table.
-    let text =
-        String::from_utf8(bytes).map_err(|_| EngineError::BadParams { cmd: "colorLookup".into(), msg: format!("{file_name}: LUT must contain UTF-8 text") })?;
+    // Text in another encoding (UTF-16, a Latin-1 comment) goes on as its bytes, so Color Lookup
+    // decodes and embeds the file exactly as it does one it loads itself.
+    let (data, encoding) = match String::from_utf8(bytes) {
+        Ok(text) => (text, "text"),
+        Err(e) => (photocraft_paint::tile::b64_encode(e.as_bytes()), "base64"),
+    };
     if let Some(obj) = p.as_object_mut() {
         obj.remove("lut");
-        obj.insert("data".into(), Value::String(text));
+        obj.insert("data".into(), Value::String(data));
+        obj.insert("dataEncoding".into(), encoding.into());
         obj.insert("fileName".into(), Value::String(file_name));
     }
     Ok(p)
@@ -79,8 +83,10 @@ pub(crate) fn carry(resolved: Option<&Value>, mut run: Value) -> Value {
     if let (Some(data), Some(obj)) = (resolved.get("data").filter(|_| resolved.get("lut").is_none() && run.get("lut").is_some()), run.as_object_mut()) {
         obj.remove("lut");
         obj.insert("data".into(), data.clone());
-        if let Some(name) = resolved.get("fileName") {
-            obj.insert("fileName".into(), name.clone());
+        for key in ["dataEncoding", "fileName"] {
+            if let Some(value) = resolved.get(key) {
+                obj.insert(key.into(), value.clone());
+            }
         }
     }
     run

@@ -3,6 +3,9 @@
 //! reading and parsing the same file each time. The cache holds the parser's own result and the
 //! file's bytes (Color Lookup embeds them so a PSD save can write the file as loaded), so whatever
 //! the parser learns to report (input domain, size limits) reaches Color Lookup unchanged.
+//!
+//! shortcut: on a file system with coarse times (FAT: 2 s), an edit that keeps the size within the
+//! same tick shows the earlier table until the next edit. Add a content hash to the key if it matters.
 
 use std::sync::{Arc, Mutex, PoisonError};
 

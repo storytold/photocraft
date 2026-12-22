@@ -1,8 +1,9 @@
 //! LUT library commands (Color Lookup › Install Pack…): see [`crate::lut_library`].
 //!
 //! - `lut.installPack` copies the valid LUTs below a folder, or inside a `.zip`, into the library
-//!   as one pack, leaving out LUTs already installed in another pack. It runs as a background job
-//!   when started with [`Session::start`], cancellable between files.
+//!   as one pack, leaving out LUTs already installed in another pack. An installed pack of the same
+//!   name is replaced only with `replace`, and files added to it by hand stay. It runs as a background
+//!   job when started with [`Session::start`], cancellable between files.
 //! - `lut.library` lists the installed packs and LUTs, favourites and recently used (read only;
 //!   a LUT's `id` is what Color Lookup's `lut` param takes, which is how agents apply one; its
 //!   absolute `location` is for trusted callers that use the `file` param).
@@ -60,7 +61,7 @@ fn install_pack(s: &mut Session, p: &Value) -> Result<Value> {
     let root = root_of(s, cmd)?;
     let path = text(p, "path", cmd)?.filter(|v| !v.trim().is_empty()).ok_or_else(|| bad(cmd, "give `path`, the folder or .zip of LUTs to install"))?;
     let opts =
-        InstallOptions { pack: text(p, "name", cmd)?, replace: flag(p, "replace", true, cmd)?, allow_duplicates: flag(p, "allowDuplicates", false, cmd)? };
+        InstallOptions { pack: text(p, "name", cmd)?, replace: flag(p, "replace", false, cmd)?, allow_duplicates: flag(p, "allowDuplicates", false, cmd)? };
     crate::jobs::run(
         s,
         "Install LUT Pack",
@@ -92,6 +93,7 @@ fn install_pack(s: &mut Session, p: &Value) -> Result<Value> {
                 "skipped": report.skipped.iter().map(|(f, why)| json!({"file": f, "reason": why})).collect::<Vec<_>>(),
                 "duplicates": report.duplicates.iter().map(|(f, of)| json!({"file": f, "of": of})).collect::<Vec<_>>(),
                 "replaced": report.replaced,
+                "kept": report.kept,
             }))
         },
     )
@@ -160,7 +162,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Install LUT Pack…",
             menu: &[],
             shortcut: None,
-            params: r##"{"path":folder of .cube / .3dl / .look files (searched to 6 levels deep) or a .zip of them,"name":string?=folder name,"replace":bool=true (replace an installed pack of the same name),"allowDuplicates":bool=false (install LUTs whose content is already in another pack)} → {pack, count, installed, skipped:[{file, reason}], duplicates:[{file, of}], replaced}"##,
+            params: r##"{"path":folder of .cube / .3dl / .look files (searched to 6 levels deep) or a .zip of them,"name":string?=folder name,"replace":bool=false (replace an installed pack of the same name, keeping the files its install did not put there; without it the install is refused),"allowDuplicates":bool=false (install LUTs whose content is already in another pack)} → {pack, count, installed, skipped:[{file, reason}], duplicates:[{file, of}], replaced, kept:[file]}"##,
             enabled: has_library,
             run: install_pack,
             journal: false,

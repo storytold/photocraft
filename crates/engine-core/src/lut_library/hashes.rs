@@ -5,6 +5,9 @@
 //! Each line of the file is `hash, size, modification time, path`. A stored hash is used only
 //! while the file still has that size and time, so a LUT edited in place is hashed again. When
 //! the size or the time cannot be read the hash is not trusted either.
+//!
+//! shortcut: on a file system with coarse times (FAT: 2 s), an edit that keeps the size within the
+//! same tick is missed. Compare contents if that ever matters; only duplicate notes read these.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -14,10 +17,25 @@ use std::time::UNIX_EPOCH;
 
 use super::{LutLibrary, MAX_LUT_BYTES, collect};
 
-const HASH_FILE: &str = ".hashes";
+pub(super) const HASH_FILE: &str = ".hashes";
 
 pub(super) fn hash_bytes(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
+}
+
+/// [`hash_bytes`] of a file of any size, without holding it in memory.
+pub(super) fn hash_file(path: &Path) -> std::io::Result<String> {
+    let (mut file, mut hasher, mut chunk) = (fs::File::open(path)?, blake3::Hasher::new(), vec![0u8; 1 << 16]);
+    loop {
+        match file.read(&mut chunk) {
+            Ok(0) => return Ok(hasher.finalize().to_hex().to_string()),
+            Ok(n) => {
+                hasher.update(chunk.get(..n).unwrap_or_default());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// What tells an edited file from the one that was hashed: `(size, modification time in

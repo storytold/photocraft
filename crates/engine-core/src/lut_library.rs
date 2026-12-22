@@ -10,6 +10,9 @@
 //!   it in as one pack, so a failed or cancelled install leaves the library as it was. Invalid
 //!   files are skipped and reported, never a reason to fail the whole pack.
 //! - [`LutLibrary::list`] walks the library (no parsing) and returns the packs with their LUTs.
+//! - An installed pack of the same name is replaced only when asked, and then keeps the files its
+//!   install did not put there (`carry`). Publishing, removing and recovering packs hold a lock
+//!   shared by every process that uses the library (`lock`).
 //! - [`LutLibrary::remove_pack`] deletes one pack.
 //! - Favourites and recently used LUTs are kept in `.state.json` ([`state`]), file headers can be
 //!   read cheaply ([`meta`]), and parsed tables are cached so
@@ -18,7 +21,8 @@
 //! Names that reach the file system are always rebuilt from a restricted character set
 //! ([`clean_component`]), symbolic links are never followed, and depth, file count, file size and
 //! library size are all bounded, so a hostile folder or archive cannot escape the library or
-//! exhaust the disk. A [`Session`](crate::Session) has no library by default (headless, tests and
+//! exhaust the disk. An archive is unpacked into a new directory in the system's temporary folder,
+//! which is removed again. A [`Session`](crate::Session) has no library by default (headless, tests and
 //! the web build never touch the disk); the desktop app attaches one. Commands: `lut_library_cmds`.
 
 use std::collections::{HashMap, HashSet};
@@ -27,12 +31,16 @@ use std::path::{Path, PathBuf};
 
 mod budget;
 pub mod cache;
+mod carry;
 mod hashes;
+mod lock;
 pub mod meta;
+mod names;
 mod read;
 mod replace;
 mod session;
 pub mod state;
+pub use names::clean_component;
 pub use session::LutLibraryExt;
 mod zip;
 
@@ -77,20 +85,15 @@ impl PackInfo {
 }
 
 /// How an install behaves.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct InstallOptions {
     /// Pack name; default the folder's (or archive's) name.
     pub pack: Option<String>,
-    /// Replace an installed pack of the same name instead of failing.
+    /// Replace an installed pack of the same name instead of failing. Files in it that its install
+    /// did not put there are kept.
     pub replace: bool,
     /// Install LUTs even when their content is already in another pack.
     pub allow_duplicates: bool,
-}
-
-impl Default for InstallOptions {
-    fn default() -> Self {
-        InstallOptions { pack: None, replace: true, allow_duplicates: false }
-    }
 }
 
 /// What an install did.
@@ -105,6 +108,8 @@ pub struct InstallReport {
     pub duplicates: Vec<(String, String)>,
     /// A pack of the same name was replaced.
     pub replaced: bool,
+    /// Paths (inside the pack) of files the replaced pack's install had not put there, kept.
+    pub kept: Vec<String>,
 }
 
 /// A directory of installed LUT packs.
@@ -120,31 +125,6 @@ pub(crate) fn is_lut(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| LUT_EXTS.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
-fn reserved(stem: &str) -> bool {
-    let up = stem.split('.').next().unwrap_or_default().to_ascii_uppercase();
-    matches!(up.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ((up.starts_with("COM") || up.starts_with("LPT")) && up.len() == 4 && up.chars().last().is_some_and(|c| c.is_ascii_digit()))
-}
-
-/// A file or folder name that is safe on Windows, macOS and Linux: letters, digits and
-/// ` _-.()+,'` only, no leading or trailing dot or space, no reserved device name, at most
-/// [`MAX_NAME_CHARS`] characters, never empty.
-pub fn clean_component(name: &str) -> String {
-    let mapped: String =
-        name.chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.' | '(' | ')' | '+' | ',' | '\'') { c } else { '_' }).collect();
-    let mut out: String = mapped.trim_matches([' ', '.']).chars().take(MAX_NAME_CHARS).collect();
-    out = out.trim_end_matches([' ', '.']).to_string();
-    if out.is_empty() {
-        out = "_".into();
-    }
-    if reserved(&out) {
-        // Still within the limit, so cleaning a cleaned name changes nothing.
-        out.insert(0, '_');
-        out = out.chars().take(MAX_NAME_CHARS).collect::<String>().trim_end_matches([' ', '.']).to_string();
-    }
-    out
-}
-
 /// A LUT file found below the folder being installed: its path and its name components.
 pub(crate) struct Found {
     pub path: PathBuf,
@@ -154,11 +134,20 @@ pub(crate) struct Found {
 /// Every LUT file below `src` (depth- and count-bounded, symbolic links and hidden entries
 /// skipped), in a stable order.
 pub(crate) fn collect(src: &Path) -> Result<Vec<Found>, String> {
+    collect_while(src, &mut || true)
+}
+
+/// [`collect`], stopping with `cancelled` once `keep_going` says no (asked for every entry, because
+/// a folder can hold any number of files that are not LUTs).
+fn collect_while(src: &Path, keep_going: &mut dyn FnMut() -> bool) -> Result<Vec<Found>, String> {
     let mut out = Vec::new();
     let mut stack: Vec<(PathBuf, Vec<String>)> = vec![(src.to_path_buf(), Vec::new())];
     while let Some((dir, rel)) = stack.pop() {
         let entries = fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         for entry in entries.flatten() {
+            if !keep_going() {
+                return Err("cancelled".into());
+            }
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with('.') || name == "__MACOSX" {
                 continue;
@@ -183,30 +172,6 @@ pub(crate) fn collect(src: &Path) -> Result<Vec<Found>, String> {
     }
     out.sort_by_key(|f| f.rel.join("/").to_lowercase());
     Ok(out)
-}
-
-/// The cleaned in-pack path for `rel` (`dir/dir/name.ext`), made unique among `taken`.
-fn pack_path(rel: &[String], taken: &mut HashSet<String>) -> String {
-    let (dirs, file) = match rel.split_last() {
-        Some((file, dirs)) => (dirs, file.as_str()),
-        None => (&[][..], "_"),
-    };
-    let ext = Path::new(file).extension().and_then(|e| e.to_str()).unwrap_or("cube").to_ascii_lowercase();
-    let stem = Path::new(file).file_stem().and_then(|s| s.to_str()).unwrap_or("_");
-    let dir_part: Vec<String> = dirs.iter().map(|d| clean_component(d)).collect();
-    let stem = clean_component(stem);
-    let build = |s: &str| {
-        let mut parts = dir_part.clone();
-        parts.push(format!("{s}.{ext}"));
-        parts.join("/")
-    };
-    let mut candidate = build(&stem);
-    let mut n = 2;
-    while !taken.insert(candidate.to_lowercase()) {
-        candidate = build(&format!("{stem} {n}"));
-        n += 1;
-    }
-    candidate
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -239,6 +204,8 @@ struct Staged {
     duplicates: Vec<(String, String)>,
     /// `(content hash, path in the pack)` of every installed file.
     hashes: Vec<(String, String)>,
+    /// Bytes in the installed files.
+    bytes: u64,
 }
 
 impl LutLibrary {
@@ -298,6 +265,10 @@ impl LutLibrary {
         if !meta.is_dir() {
             return Err(format!("no LUT pack named `{name}`"));
         }
+        // Never waited for: this runs on the thread that asked.
+        let Some(_lock) = self.try_lock()? else { return Err("LUTs are being installed right now; try again in a moment".into()) };
+        // A leftover backup of this pack would be put back once the pack is gone.
+        self.recover_locked(None);
         fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         self.state.forget_pack(name);
         self.state.save(&self.root);
@@ -313,8 +284,8 @@ impl LutLibrary {
     }
 
     /// Install LUTs from a folder or a `.zip`. `progress(fraction, message)` is called before each
-    /// file and once more when all are staged, and returns `false` to cancel. The library only
-    /// changes when the whole pack installed.
+    /// file and while the staged pack is made ready, and returns `false` to cancel. The library
+    /// only changes when the whole pack installed.
     pub fn install_with(&self, src: &Path, opts: &InstallOptions, progress: &mut dyn FnMut(f32, &str) -> bool) -> Result<InstallReport, String> {
         self.install_capped(src, opts, MAX_LIBRARY_BYTES, progress)
     }
@@ -362,8 +333,14 @@ impl LutLibrary {
             // refused before it fills the temp directory. LUTs that install_dir later skips as
             // duplicates still count toward this early cap, so it is slightly conservative.
             self.recover();
-            let budget = self.budget_for(&self.root.join(budget::pack_name(&named, stem)), cap)?;
-            let result = zip::extract(src, &unzipped, budget, cap, progress).and_then(|()| self.install_dir(&unzipped, &named, cap, progress, commit));
+            let pack = self.installed_name(&budget::pack_name(&named, stem));
+            self.may_publish(&pack, opts.replace)?;
+            let budget = self.budget_for(&pack, cap)?;
+            let result = zip::extract(src, &unzipped, budget, cap, progress).and_then(|mut skipped| {
+                let mut report = self.install_dir(&unzipped, &named, cap, progress, commit)?;
+                skipped.append(&mut report.skipped);
+                Ok(InstallReport { skipped, ..report })
+            });
             let _ = fs::remove_dir_all(&unzipped);
             return result;
         }
@@ -393,19 +370,16 @@ impl LutLibrary {
         {
             return Err("that folder is already inside the LUT library".into());
         }
-        let found = collect(src)?;
+        let found = collect_while(src, &mut || progress(0.0, &pack))?;
         if found.is_empty() {
             return Err(format!("no .cube, .3dl or .look files found in {}", src.display()));
         }
         // Before looking for the installed pack: an interrupted replace may have to put it back.
         self.recover();
-        let dest = self.root.join(&pack);
-        let replaced = dest.exists();
-        if replaced && !opts.replace {
-            return Err(format!("a LUT pack named `{pack}` is already installed"));
-        }
+        let pack = self.installed_name(&pack);
+        self.may_publish(&pack, opts.replace)?;
         fs::create_dir_all(&self.root).map_err(|e| format!("{}: {e}", self.root.display()))?;
-        let budget = self.budget_for(&dest, cap)?;
+        let budget = self.budget_for(&pack, cap)?;
         let known = if opts.allow_duplicates { HashMap::new() } else { self.known_hashes(Some(&pack)) };
         let stage = self.stage_dir();
         fs::create_dir_all(&stage).map_err(|e| format!("{}: {e}", stage.display()))?;
@@ -433,8 +407,16 @@ impl LutLibrary {
             }
         };
         hashes::write_sidecar(&stage, &staged.hashes);
-        self.publish(&stage, &pack, replaced, commit)?;
-        Ok(InstallReport { pack, installed: staged.installed, skipped: staged.skipped, duplicates: staged.duplicates, replaced })
+        carry::write_manifest(&stage, &staged.hashes);
+        let done = self.publish(&stage, &pack, opts.replace, (staged.bytes, cap), progress, commit)?;
+        Ok(InstallReport {
+            pack: done.pack,
+            installed: staged.installed,
+            skipped: staged.skipped,
+            duplicates: staged.duplicates,
+            replaced: done.replaced,
+            kept: done.kept,
+        })
     }
 
     /// Validate and write the files into `stage`.
@@ -448,8 +430,7 @@ impl LutLibrary {
         progress: &mut dyn FnMut(f32, &str) -> bool,
     ) -> Result<Staged, String> {
         let mut out = Staged::default();
-        let mut taken = HashSet::new();
-        let mut used = 0u64;
+        let mut names = names::Names::default();
         let total = found.len().max(1) as f32;
         for (i, f) in found.iter().enumerate() {
             let shown = f.rel.join("/");
@@ -473,11 +454,11 @@ impl LutLibrary {
                 out.duplicates.push((shown, format!("{pack}/{file}")));
                 continue;
             }
-            used = used.saturating_add(bytes.len() as u64);
-            if used > budget {
+            out.bytes = out.bytes.saturating_add(bytes.len() as u64);
+            if out.bytes > budget {
                 return Err(budget::grow_error(cap));
             }
-            let rel = pack_path(&f.rel, &mut taken);
+            let rel = names.claim(&f.rel);
             let target = rel.split('/').fold(stage.to_path_buf(), |p, part| p.join(part));
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
@@ -498,3 +479,6 @@ mod tests;
 #[cfg(test)]
 #[path = "lut_library/tests_more.rs"]
 mod tests_more;
+#[cfg(test)]
+#[path = "lut_library/tests_replace.rs"]
+mod tests_replace;
