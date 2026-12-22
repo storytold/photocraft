@@ -1,4 +1,4 @@
-use photocraft_doc::GlobalLight;
+use photocraft_doc::{Fill, GlobalLight};
 
 use super::content::{render_content_with, surface_to_buffer_with};
 use super::ctx::Ctx;
