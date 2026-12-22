@@ -46,8 +46,8 @@ impl GridSelection {
 /// Gives the session `warp` as its new warp (one `TransformEdit::Warp`), keeping whether it is on
 /// a type layer, the box it was entered from and how far the arrow keys moved it (`warp` is without that move).
 pub(super) fn set_warp(app: &mut PhotocraftApp, warp: Warp) {
-    let moved = moved(app);
-    set_warp_moved(app, warp, moved);
+    let nudged = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map_or(Vec2::ZERO, |w| w.nudged);
+    set_warp_moved(app, warp, nudged);
 }
 
 /// How far the arrow keys moved the session's warp.
@@ -55,12 +55,12 @@ fn moved(app: &PhotocraftApp) -> Vec2 {
     app.ui.transform.as_ref().and_then(|t| t.session.warp()).map_or(Vec2::ZERO, |w| w.moved)
 }
 
-/// [`set_warp`] with the whole move of the arrow keys. The one place the warp glue writes the session's warp.
-pub(super) fn set_warp_moved(app: &mut PhotocraftApp, warp: Warp, moved: Vec2) {
+/// [`set_warp`] with the whole move of the arrow keys.
+pub(super) fn set_warp_moved(app: &mut PhotocraftApp, warp: Warp, nudged: Vec2) {
     let now = app.nudge_bundle.now;
     let on_type = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map_or_else(|| warps_type(app), |w| w.on_type);
     if let Some(t) = app.ui.transform.as_mut() {
-        let warp = SessionWarp::new(warp, on_type).entered_from(t.changed_quad()).moved_by(moved);
+        let warp = SessionWarp::new(warp, on_type).entered_from(t.changed_quad()).moved_by(nudged);
         t.session.apply(TransformEdit::Warp(warp), now);
         if let Some(pv) = app.transform_preview.as_mut() {
             pv.warp_grid.sync(t.session.warp());
@@ -127,17 +127,17 @@ pub(crate) fn nudge_step(direction: Vec2, far: bool) -> Option<Vec2> {
 /// Moves the whole open warp by `by` document units: an arrow key with no point of the grid picked (#27831). It is an edit
 /// of the session like a drag, so the preview follows it, Escape drops it and the commit applies it with the rest. Every
 /// warp keeps its style, as in the reference application. Nothing moves while the warp is applied. Type layers move by
-/// whole pixels, so over type each step is rounded: the preview shows where the commit puts the layer.
+/// whole pixels, so over type the preview shows the whole move rounded ([`SessionWarp::moved_by`]), where the commit
+/// puts the layer.
 pub(crate) fn nudge_warp(app: &mut PhotocraftApp, by: Vec2, now: f64) {
     if app.transform_preview.as_ref().is_none_or(|pv| pv.committing.is_some()) {
         return;
     }
-    let Some((warp, moved, on_type)) = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| (w.warp.clone(), w.moved, w.on_type)) else { return };
-    let by = if on_type { by.round() } else { by };
     app.nudge_bundle.now = now;
-    // Steps in a turned view are not whole numbers: arrows that cancel out end a rounding error away from no move.
-    let to = moved + by;
-    set_warp_moved(app, warp, if to.hypot() < 1e-9 { Vec2::ZERO } else { to });
+    let Some(t) = app.ui.transform.as_mut() else { return };
+    let Some(warp) = t.session.warp().cloned() else { return };
+    let to = warp.nudged + by;
+    t.session.apply(TransformEdit::Warp(warp.moved_by(to)), now);
     app.ctx().request_repaint();
 }
 

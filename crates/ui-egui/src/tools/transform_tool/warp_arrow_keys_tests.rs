@@ -230,23 +230,28 @@ fn a_type_layer_lands_where_the_turned_preview_showed_it() {
     assert!((landed.0 - by.x).abs() < 1e-6 && (landed.1 - by.y).abs() < 1e-6, "shown {by:?}, landed {landed:?}");
 }
 
-/// Enter in the same pass as an arrow (a fast typist, a slow frame) applies that arrow too.
+/// Enter in the same pass as an arrow (a slow frame) applies that arrow too. With the options bar hidden: shown, its
+/// apply button takes the Enter before the canvas gets a key.
 #[test]
 fn an_arrow_in_the_same_pass_as_enter_counts() {
-    let mut h = warp_harness(Tool::Move, |_| {});
-    let bounds = layer_bounds(h.state());
+    let mut h = warp_harness(Tool::Move, |app| app.ui.panels.options_bar = false);
+    let (bounds, history) = (layer_bounds(h.state()), steps(h.state()));
     let press = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
     h.input_mut().events.extend([press(Key::ArrowRight, true), press(Key::ArrowRight, false), press(Key::Enter, true), press(Key::Enter, false)]);
     h.run_steps(3);
     assert!(h.state().ui.transform.is_none(), "{}", h.state().ui.status);
     assert_eq!(layer_bounds(h.state()), bounds.translate(1, 0));
+    assert_eq!(steps(h.state())[history.len()..], ["Warp"]);
 }
 
 /// Arrows that cancel out leave an untouched warp in a turned view too, where a step is no whole number: Enter adds no step.
+/// Over a smart object, whose warp the engine applies also when it changes nothing.
 #[test]
 fn arrows_that_cancel_out_in_a_turned_view_are_no_edit() {
     for degrees in [20.0, 30.0, 50.0, 70.0] {
-        let mut h = warp_harness(Tool::Move, |_| {});
+        let mut h = warp_harness(Tool::Move, |app| {
+            app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        });
         h.state_mut().ui.views[0].rotation = degrees;
         h.run_steps(3);
         let history = steps(h.state());
@@ -258,4 +263,18 @@ fn arrows_that_cancel_out_in_a_turned_view_are_no_edit() {
         assert!(h.state().ui.transform.is_none(), "{degrees}: {}", h.state().ui.status);
         assert_eq!(steps(h.state()), history, "{degrees}");
     }
+}
+
+/// Over type the whole move is rounded, not each step: in a slightly turned view repeated arrows keep to the arrow's
+/// direction on the screen.
+#[test]
+fn type_keeps_to_the_arrows_direction_in_a_turned_view() {
+    let (mut h, _) = type_harness();
+    h.state_mut().ui.views[0].rotation = 20.0;
+    h.run_steps(3);
+    let screen = |h: &Harness| crate::canvas::document_display::active_view(h.state()).unwrap().to_screen(warp_mesh(h.state()).points[0]);
+    let from = screen(&h);
+    arrows(&mut h, Key::ArrowRight, Modifiers::NONE, 10);
+    let by = screen(&h) - from;
+    assert!(by.x > 1.0 && by.y.abs() < 0.1 * by.x, "{by:?}");
 }

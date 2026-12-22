@@ -50,9 +50,12 @@ pub struct SessionWarp {
     /// The box the warp was entered from, when it had been changed: Properties keeps showing its bounds in Warp
     /// mode (#17888), where a [`stored`](Self::stored) warp's session has put its own frame in the box's place.
     pub entered_from: Option<[Point; 4]>,
-    /// How far the arrow keys moved the whole warp (#27831). Kept beside the warp, since a preset style is defined over
-    /// its box and has no place of its own.
+    /// How far the arrow keys moved the whole warp (#27831), as shown and committed: whole pixels over type. Kept beside
+    /// the warp, since a preset style is defined over its box and has no place of its own.
     pub moved: Vec2,
+    /// The exact sum of the arrow keys' steps, which [`moved`](Self::moved) is made from: over type the sum is rounded,
+    /// not each step, so in a turned view the warp keeps to the arrow's direction.
+    pub nudged: Vec2,
 }
 
 impl SessionWarp {
@@ -62,7 +65,7 @@ impl SessionWarp {
         let points = source.points.iter().map(|p| Point::new(p[0], p[1])).collect();
         let bounds = Rect::new(warp.bounds[0], warp.bounds[1], warp.bounds[2], warp.bounds[3]);
         let mesh = WarpMesh::new(source.us, source.vs, points).unwrap_or_else(|| WarpMesh::identity(bounds, 1, 1));
-        Self { warp, mesh, on_type, stored: false, entered_from: None, moved: Vec2::ZERO }
+        Self { warp, mesh, on_type, stored: false, entered_from: None, moved: Vec2::ZERO, nudged: Vec2::ZERO }
     }
 }
 
@@ -73,11 +76,14 @@ impl SessionWarp {
         self
     }
 
-    /// This warp moved by `by` in all ([`moved`](Self::moved)).
+    /// This warp moved by `by` in all ([`nudged`](Self::nudged)). Steps in a turned view are not whole numbers, so
+    /// arrows that cancel out end a rounding error away from no move: that is no move.
     pub fn moved_by(mut self, by: Vec2) -> Self {
-        let step = by - self.moved;
-        self.mesh.points.iter_mut().for_each(|p| *p += step);
-        self.moved = by;
+        let moved = if self.on_type || by.hypot() < 1e-9 { by.round() } else { by };
+        self.mesh = Self::new(self.warp.clone(), self.on_type).mesh;
+        self.mesh.points.iter_mut().for_each(|p| *p += moved);
+        self.moved = moved;
+        self.nudged = by;
         self
     }
 
