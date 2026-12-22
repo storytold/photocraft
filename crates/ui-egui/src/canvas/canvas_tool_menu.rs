@@ -1862,6 +1862,12 @@ fn choose_pasteboard(app: &mut PhotocraftApp, menu: &CanvasToolMenu, command: &s
     app.run(&command, params).map(|_| ())
 }
 
+/// Whether a type menu's row is live for the type it was opened on. Create Work Path is greyed in the menu bar with
+/// several type layers selected (#27881); here it takes the clicked layer alone, so it is live as Convert to Shape is.
+fn type_row_enabled(app: &PhotocraftApp, command: &str) -> bool {
+    crate::menus::is_enabled(app, if command == "type.createWorkPath" { "type.convertToShape" } else { command })
+}
+
 pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) -> bool {
     // Rows of a menu opened on another document (#12359) or whose target changed (#13057) list
     // greyed until it closes.
@@ -1900,7 +1906,7 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
                 // #19579: live for selected characters within one line; greyed at a caret or over several lines.
                 SHOW_ALTERNATES => listed(menu, SHOW_ALTERNATES) && crate::type_tool::selection_in_one_line(app),
                 c if indexed_antialias_row(app, c) => false,
-                c => listed(menu, c) && crate::menus::is_enabled(app, c),
+                c => listed(menu, c) && type_row_enabled(app, c),
             };
         }
         MenuKind::TypeLayer { .. } => {
@@ -1909,7 +1915,7 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
                 // `type.setStyle` on its type layers, so they are live exactly when that command
                 // takes them.
                 FAUX_BOLD | FAUX_ITALIC => faux_rows_enabled(app),
-                c => type_layer_rows(menu).iter().flatten().any(|(_, id)| *id == c) && crate::menus::is_enabled(app, c),
+                c => type_layer_rows(menu).iter().flatten().any(|(_, id)| *id == c) && type_row_enabled(app, c),
             };
         }
         MenuKind::Layers { .. } | MenuKind::BrushMode { .. } => return true,
@@ -2444,6 +2450,12 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: b
                 // layer first: the command then refuses instead of changing the neighbour.
                 if let Some(edited) = app.ui.text_edit.as_ref().filter(|e| !e.mask).map(|e| e.layer) {
                     params["layer"] = json!(edited);
+                } else if app.ui.text_edit.is_none()
+                    && let Some(clicked) = app.session.active().and_then(|st| st.active_layer)
+                {
+                    // Opening the menu made the clicked type active: its rows change that layer alone, where the menu
+                    // bar's take every selected type layer (#27881).
+                    params["layer"] = json!(clicked.0);
                 }
                 crate::type_tool::commit(app);
             }

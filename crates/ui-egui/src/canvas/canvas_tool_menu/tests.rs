@@ -566,6 +566,12 @@ fn type_layer_menu_in_a_multiselection_acts_on_the_clicked_type() {
     let st = app.session.active().unwrap();
     assert_eq!(st.active_layer.map(|l| l.0), Some(bottom), "the clicked type is the target");
     assert_eq!(st.selected_layers().len(), 2, "the multiselection stays");
+    // The menu bar greys Create Work Path for two type layers; here the clicked one is its source (#27881).
+    assert!(!crate::menus::is_enabled(&app, "type.createWorkPath"));
+    assert!(entry_enabled(&app, app.ui.canvas_tool_menu.as_ref().unwrap(), "type.createWorkPath"));
+    choose(&mut app, &ctx, "type.createWorkPath");
+    assert!(app.session.active().unwrap().doc.work_path.is_some());
+    assert!(open_here(&mut app, Tool::Type, at));
     choose(&mut app, &ctx, "type.rasterizeTypeLayer");
     assert!(text_of(&app, bottom).is_none(), "the clicked type is rasterized");
     assert!(text_of(&app, top).is_some(), "not the other selected type");
