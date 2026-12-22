@@ -70,6 +70,8 @@ pub(crate) struct PaintStroke {
     /// The press came from a pen, by the pointer's own kind: with Windows Ink the tablet feed reads
     /// nothing, so the feed alone does not tell a pen from a mouse.
     pub(crate) pen: bool,
+    /// The button the stroke was pressed with: its release ends the stroke, another button's does not.
+    pub(crate) button: PointerButton,
 }
 
 impl PaintStroke {
@@ -91,6 +93,7 @@ impl PaintStroke {
             background_mouse_line: false,
             pointer_at: None,
             pen: false,
+            button: PointerButton::Primary,
         }
     }
 
@@ -483,6 +486,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     stroke.clear = clear;
     stroke.line = from.is_some();
     stroke.pen = pointer.kind == PointerKind::Pen;
+    stroke.button = button;
     // A stored Clear or Behind that the target refuses paints as Normal (#17552), so it chains
     // its Auto Erase choice like a Normal stroke. Held Clear is explicit erase.
     let refused = |behind| photocraft_engine::brush_cmds::refuses_stroke_mode(&app.session, &json!({"target": paint_target(app)}), behind);
@@ -527,6 +531,18 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     ToolAction::Claimed
 }
 
+/// The window library's name for `button`, if it has one.
+fn egui_button(button: PointerButton) -> Option<egui::PointerButton> {
+    match button {
+        PointerButton::Primary => Some(egui::PointerButton::Primary),
+        PointerButton::Secondary => Some(egui::PointerButton::Secondary),
+        PointerButton::Middle => Some(egui::PointerButton::Middle),
+        PointerButton::Extra1 => Some(egui::PointerButton::Extra1),
+        PointerButton::Extra2 => Some(egui::PointerButton::Extra2),
+        _ => None,
+    }
+}
+
 impl CanvasTool for PaintTool<'_> {
     /// Keeps the brush tip cursor in step with the brush and repeats a held pen's point. A Mixer
     /// stroke whose document or revision moved on is dropped (its uncommitted paint belongs to the
@@ -556,11 +572,13 @@ impl CanvasTool for PaintTool<'_> {
             // A pass that moves the pointer brings the stroke's time itself. Its repeat would come before the moves, at
             // the old place: on a 60 Hz screen a pass comes more than the wait after the last move, so every moving pen
             // would be taken for a held one and its curve broken at each frame (#22398). Only the stroke's own moves
-            // count: a hover after the release in the same pass does not reach it.
+            // count: a hover after its button's release in the same pass does not reach it; a barrel button's click
+            // during the stroke does not end it.
+            let button = egui_button(stroke.button);
             let moves = app.ctx().input(|i| {
                 i.events
                     .iter()
-                    .take_while(|e| !matches!(e, egui::Event::PointerButton { pressed: false, .. }))
+                    .take_while(|e| !matches!(e, egui::Event::PointerButton { pressed: false, button: b, .. } if button.is_none_or(|button| *b == button)))
                     .any(|e| matches!(e, egui::Event::PointerMoved(_)))
             });
             if stroke.tool != Tool::HistoryBrush && !moves {
