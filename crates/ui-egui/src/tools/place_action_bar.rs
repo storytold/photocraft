@@ -21,11 +21,10 @@
 
 use craft::behavior::IconId;
 use craft::behavior::kurbo::Point;
-use craft::keymap::CommandRef;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::canvas_controls::{TaskBar, TaskBarCx};
 use craft::ui::contract::{Bind, Entry, PopupKind, Props as _, Show as _, Trigger};
-use craft::ui::menu::{Menu, PanelRow};
+use craft::ui::menu::Menu;
 use craft::ui::primitives::IconSpec;
 use serde_json::json;
 
@@ -148,11 +147,8 @@ pub fn draw(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
     app.ui.enter_task_bar_context(context);
     let ctx = ui.ctx().clone();
     let mut place = app.ui.panels.task_bar;
-    let shown = TaskBar::new(tl!("Contextual Task Bar"), &corners, Bind::bound(&mut place))
-        // The row opens the panel without toggling it, so its command carries `show`, and a command with params has no
-        // catalogue label of its own: the row names the panel (#23404).
-        .more_rows(vec![PanelRow::Labelled(tl!("Properties").to_string().into(), CommandRef::with_params("window.panel.properties", json!({"show": true})))])
-        .show(ui, area, |ui, cx| {
+    let shown =
+        TaskBar::new(tl!("Contextual Task Bar"), &corners, Bind::bound(&mut place)).leading_more_action(tl!("More Properties")).show(ui, area, |ui, cx| {
             contents(app, ui, cx, &ctx);
         });
     app.ui.panels.task_bar = place;
@@ -163,6 +159,12 @@ pub fn draw(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
     }
     let r = shown.output.rect;
     app.ui.task_bar_shown = Some([r.min.x, r.min.y, r.max.x, r.max.y]);
+    // More Properties brings the panel forward and never toggles it off, so its command carries `show`.
+    if shown.output.leading_action
+        && let Err(e) = crate::menus::invoke(app, &ctx, "window.panel.properties", json!({"show": true}))
+    {
+        crate::notices::error(app, e);
+    }
 }
 
 // ── contents ─────────────────────────────────────────────────────────────────
