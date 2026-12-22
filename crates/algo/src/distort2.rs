@@ -143,10 +143,14 @@ pub(crate) fn displace_source(surface: &Surface, area: Rect, bounds: Rect, scale
 /// position between a copy of the last column (row) and the first one after it reads the last
 /// alone, as the reference application does, not a mix of the frame's two edges (#27275).
 fn wrap_seam(p: f32, start: i32, size: u32) -> f32 {
-    // A whole-pixel shift can land a rounding error short of the first column, which it still reads.
-    let i = (p - 0.5 + 1e-3).floor();
+    let i = (p - 0.5).floor();
     let size = i64::from(size.max(1));
-    if (i as i64 - i64::from(start)).rem_euclid(size) == size - 1 { i + 0.5 } else { p }
+    if (i as i64 - i64::from(start)).rem_euclid(size) != size - 1 {
+        return p;
+    }
+    // A whole-pixel shift can land a rounding error short of the first column, which it still reads, alone too.
+    let (last, first) = (i + 0.5, i + 1.5);
+    if first - p < 1e-3 { first } else { last }
 }
 
 /// Displace: the map's first channel shifts pixels horizontally and its

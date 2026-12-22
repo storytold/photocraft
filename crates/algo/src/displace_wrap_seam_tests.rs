@@ -12,12 +12,12 @@ const AREA: Rect = Rect { x0: 0, y0: 0, x1: 256, y1: 256 };
 /// Displace on a picture whose red is x and green is y, with a flat 8-bit map: `level` in the
 /// channel of the axis that moves by `scale` percent, 128 in the other.
 fn displaced(level: f32, scale: f32, vertical: bool, undefined: UndefinedAreas) -> Surface {
-    displaced_by([level / 255.0, 128.0 / 255.0], true, scale, vertical, undefined)
+    displaced_by(SampleType::U8, [level / 255.0, 128.0 / 255.0], true, scale, vertical, undefined)
 }
 
-/// The same with a map of any depth: its value (0 to 1) for the axis that moves, then the other's.
-fn displaced_by([level, still]: [f32; 2], map_8bit: bool, scale: f32, vertical: bool, undefined: UndefinedAreas) -> Surface {
-    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+/// The same with a picture and a map of any depth: the map's value (0 to 1) for the axis that moves, then the other's.
+fn displaced_by(depth: SampleType, [level, still]: [f32; 2], map_8bit: bool, scale: f32, vertical: bool, undefined: UndefinedAreas) -> Surface {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, depth, true));
     let ramp: Vec<f32> = (0..256u16).flat_map(|y| (0..256u16).flat_map(move |x| [f32::from(x) / 255.0, f32::from(y) / 255.0, 0.0, 1.0])).collect();
     s.write_region(AREA, &ramp);
     let map = if vertical { [still, level, 0.0, 1.0] } else { [level, still, 0.0, 1.0] };
@@ -67,8 +67,23 @@ fn a_whole_pixel_shift_onto_the_first_column_reads_the_first() {
 fn a_neutral_16_bit_map_moves_nothing() {
     for level in [32767.0, 32768.0] {
         for vertical in [false, true] {
-            let s = displaced_by([level / 65535.0; 2], false, 10.0, vertical, UndefinedAreas::Wrap);
+            let s = displaced_by(SampleType::U8, [level / 65535.0; 2], false, 10.0, vertical, UndefinedAreas::Wrap);
             assert_eq!([0, 1, 128, 254, 255].map(|at| read(&s, at, vertical)), [0, 1, 128, 254, 255], "{level}, vertical {vertical}");
+        }
+    }
+}
+
+/// On a 32-bit picture that shift shows. The first column still takes in nothing of the last, and the last keeps the trace
+/// of its own neighbour: each reads what Repeat, which has no opposite edge, reads there.
+#[test]
+fn a_neutral_16_bit_map_reads_the_same_as_repeat() {
+    for level in [32767.0, 32768.0] {
+        for vertical in [false, true] {
+            let [wrap, repeat] = [UndefinedAreas::Wrap, UndefinedAreas::Repeat].map(|undefined| {
+                let s = displaced_by(SampleType::F32, [level / 65535.0; 2], false, 10.0, vertical, undefined);
+                (0..256).map(|at| if vertical { s.pixel(100, at) } else { s.pixel(at, 100) }).collect::<Vec<_>>()
+            });
+            assert_eq!(wrap, repeat, "{level}, vertical {vertical}");
         }
     }
 }
