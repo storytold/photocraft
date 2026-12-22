@@ -438,4 +438,27 @@ mod color_sampler_step_tests {
             assert_eq!(st.doc.file_encoding.source_images, None);
         }
     }
+
+    /// Deleting the current state in non-linear history steps back to the one before it, with the painting symmetry
+    /// that state keeps, as Undo does: for a sampler step (one shared document) and for an edit of the document.
+    #[test]
+    fn deleting_the_current_state_brings_the_symmetry_before_it_back() {
+        for sampler_step in [true, false] {
+            let mut s = session();
+            s.execute("history.options", json!({"allowNonLinearHistory": true})).unwrap();
+            s.execute("paint.setSymmetry", json!({"mode": "vertical"})).unwrap();
+            let vertical = s.active().unwrap().symmetry.clone();
+            if sampler_step {
+                s.edit_color_samplers("New Color Sampler", vec![[3.5, 4.5]]).unwrap();
+            } else {
+                s.execute("layer.new.layer", json!({})).unwrap();
+            }
+            s.execute("paint.setSymmetry", json!({"mode": "horizontal"})).unwrap();
+            assert_ne!(s.active().unwrap().symmetry, vertical);
+            let current = s.active().unwrap().history.past_len();
+            s.execute("history.deleteState", json!({"state": current})).unwrap();
+            assert!(samplers(&s).is_empty());
+            assert_eq!(s.active().unwrap().symmetry, vertical, "sampler step: {sampler_step}");
+        }
+    }
 }

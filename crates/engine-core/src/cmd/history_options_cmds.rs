@@ -170,6 +170,7 @@ pub(crate) fn delete_state(s: &mut Session, i: usize, current: usize) -> Result<
         st.color_samplers = change.before().to_vec();
         if std::sync::Arc::ptr_eq(&d, &st.doc) {
             crate::restore_target(st, layers);
+            crate::symmetry_cmds::restore_state_symmetry(st);
             st.bump_view_revision(!st.is_dirty());
             return Ok(());
         }
@@ -182,6 +183,7 @@ pub(crate) fn delete_state(s: &mut Session, i: usize, current: usize) -> Result<
     let damage = crate::layer_multi_cmds::step_damage(&d, &st.doc);
     *st.doc_mut() = d;
     crate::restore_target(st, layers);
+    crate::symmetry_cmds::restore_state_symmetry(st);
     st.revision += 1;
     st.record_unknown_damage();
     st.last_damage = damage;

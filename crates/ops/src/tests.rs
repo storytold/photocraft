@@ -705,7 +705,9 @@ fn sampler_history_through_pinned_eviction_survives_rollback() {
 fn a_kept_source_state_keeps_its_sampler_list() {
     let doc = Arc::new(base());
     let next = || Arc::new((*doc).clone());
-    let (a, b, c): (&[[f64; 2]], &[[f64; 2]], &[[f64; 2]]) = (&[[1.5, 1.5]], &[[1.5, 1.5], [2.5, 2.5]], &[[4.5, 4.5]]);
+    let a: &[[f64; 2]] = &[[1.5, 1.5]];
+    let b: &[[f64; 2]] = &[[1.5, 1.5], [2.5, 2.5]];
+    let c: &[[f64; 2]] = &[[4.5, 4.5]];
     let mut h = History::new(50);
     h.record_with_color_samplers("Add A", next(), LayerTarget::default(), Some(ColorSamplerChange::new(&[], a)));
     h.record_with_color_samplers("Add B", next(), LayerTarget::default(), Some(ColorSamplerChange::new(a, b)));
