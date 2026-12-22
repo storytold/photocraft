@@ -700,6 +700,14 @@ pub fn render_video_with(
 ) -> Result<Value> {
     let dir = p.get("dir").and_then(Value::as_str).unwrap_or("");
     let format = p.get("format").and_then(Value::as_str).unwrap_or("png");
+    // The format is each file's extension: reduce it to a bare lower-case name (`png`, `.GIF`),
+    // so the filenames handed to `write` are one ordinary component whoever calls this.
+    let format = format.rsplit(['.', '/', '\\']).find(|part| !part.is_empty()).unwrap_or(format);
+    let format = crate::file_cmds::bare_format(format).ok_or_else(|| EngineError::BadParams {
+        cmd: "file.export.renderVideo".into(),
+        msg: format!("`format` is a format name such as `png`, not `{format}`"),
+    })?;
+    let format = format.as_str();
     let alpha = render_alpha(p)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let mut base = (*st.doc).clone();

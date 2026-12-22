@@ -26,7 +26,8 @@ fn session() -> Session {
 fn printed(s: &mut Session, extra: Value) -> (String, [f64; 4]) {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!("photocraft-marks-{}-{n}.pdf", std::process::id()));
+    let private = tempfile::tempdir().unwrap();
+    let path = private.path().join(format!("page{n}.pdf"));
     let mut p = json!({"output": path.to_string_lossy(), "dryRun": true, "paper": "a4"});
     p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
     let result = s.execute("file.print", p).unwrap();

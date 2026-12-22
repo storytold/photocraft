@@ -19,17 +19,15 @@ pub fn filled<T: Clone>(len: usize, value: T, purpose: &str) -> Result<Vec<T>> {
 /// device such as `/dev/zero` never ends) and reading stops one byte past `max`, so neither a
 /// special file nor one that grows after a size check can fill memory.
 pub(crate) fn read_file_within(path: impl AsRef<std::path::Path>, max: u64) -> std::io::Result<Vec<u8>> {
-    use std::io::{Error, ErrorKind, Read};
-    let file = std::fs::File::open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(Error::new(ErrorKind::InvalidInput, "not a regular file"));
-    }
-    let mut out = Vec::new();
-    file.take(max.saturating_add(1)).read_to_end(&mut out)?;
-    if out.len() as u64 > max {
-        return Err(Error::new(ErrorKind::InvalidData, format!("file is larger than {max} bytes")));
-    }
-    Ok(out)
+    // The format crate's reader opens without blocking (a FIFO at the path must not stall the
+    // command), refuses anything but a regular file, and stops at `max` however the file grows.
+    photocraft_format::read_file_limited(path.as_ref(), max).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::FileTooLarge {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, format!("file is larger than {max} bytes"))
+        } else {
+            e
+        }
+    })
 }
 
 /// Reserve a vector for a known number of operation results.

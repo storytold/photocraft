@@ -31,7 +31,8 @@ fn session(saved: bool) -> Session {
 fn printed(s: &mut Session, extra: Value) -> String {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!("photocraft-label-{}-{n}.pdf", std::process::id()));
+    let private = tempfile::tempdir().unwrap();
+    let path = private.path().join(format!("page{n}.pdf"));
     let mut p = json!({"output": path.to_string_lossy(), "dryRun": true, "paper": "a4"});
     p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
     s.execute("file.print", p).unwrap();
@@ -100,7 +101,8 @@ fn a_later_print_of_another_document_does_not_reuse_the_earlier_title() {
     printed(&mut s, json!({"labels": true, "labelText": "first document title"}));
     assert!(last_print(&s).unwrap().get("labelText").is_none(), "the title is not a remembered setting");
     s.execute("file.new", json!({"width": 40, "height": 30, "name": "second", "background": "#ffffff"})).unwrap();
-    let path = std::env::temp_dir().join(format!("photocraft-label-one-copy-{}.pdf", std::process::id()));
+    let private = tempfile::tempdir().unwrap();
+    let path = private.path().join("page0.pdf");
     s.execute("file.printOneCopy", json!({"output": path.to_string_lossy(), "dryRun": true, "paper": "a4"})).unwrap();
     let content = streams(&std::fs::read(&path).unwrap());
     let _ = std::fs::remove_file(path);
