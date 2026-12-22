@@ -76,10 +76,10 @@ pub(crate) fn answer_live_shape(app: &mut PhotocraftApp, session: u64, yes: bool
         cancel(app);
         return false;
     }
-    // Another document became active since the last frame: `commit` would drop the box, `end_if_left` applies it in
-    // its own document.
-    if transform_document(app) != app.active_doc_id().ok() {
-        return false;
+    // Another document became active since the last frame, where `commit` would drop the box.
+    let home = transform_document(app);
+    if home != app.active_doc_id().ok() {
+        return commit_in_home(app, home);
     }
     commit(app);
     app.ui.transform.is_none() || committing(app).is_some()
@@ -639,21 +639,26 @@ fn end_left_box(app: &mut PhotocraftApp) {
 /// Another document became active while the box was open (a tab, File › New or Open, a dropped
 /// file): the box applies in its own document, as switching tools does, so a placed file stays
 /// there (#9735). A refused commit, or a box whose document or layers went away, ends as Esc would.
-/// A commit still running in the background ends the session when it lands (`on_job_event`).
-fn commit_in_home(app: &mut PhotocraftApp, home: Option<DocId>) {
-    let Some(t) = &app.ui.transform else { return };
+/// A commit still running in the background ends the session when it lands (`on_job_event`). `true` when the box was
+/// applied, or is being applied.
+fn commit_in_home(app: &mut PhotocraftApp, home: Option<DocId>) -> bool {
+    let Some(t) = &app.ui.transform else { return false };
     let current = app.session.active_index();
     let index = home.and_then(|id| app.session.documents().iter().position(|st| st.doc.id == id));
     let intact = index
         .and_then(|i| app.session.documents().get(i))
         .is_some_and(|st| st.doc.layer(LayerId(t.layer)).is_some() && moving_layers(t).iter().all(|id| st.doc.layer(*id).is_some()));
-    let Some(index) = index.filter(|_| intact) else { return cancel(app) };
+    let Some(index) = index.filter(|_| intact) else {
+        cancel(app);
+        return false;
+    };
     // The commit's view sync sees the box's document become active again. The user did not switch
     // to it, so what a switch resets (Crop's Fill, #10894) stays as the user's document had it.
     let (fill, viewed) = (app.ui.tool_options.crop.fill, app.path_document.clone());
     app.session.set_active(index);
     commit(app);
-    if app.ui.transform.is_some() && committing(app).is_none() {
+    let applied = app.ui.transform.is_none() || committing(app).is_some();
+    if !applied {
         cancel(app);
     }
     if let Some(current) = current {
@@ -661,6 +666,7 @@ fn commit_in_home(app: &mut PhotocraftApp, home: Option<DocId>) {
         app.ui.tool_options.crop.fill = fill;
         app.path_document = viewed;
     }
+    applied
 }
 
 /// Another tool picked, or (outside Transform Selection) another layer selected or the selected

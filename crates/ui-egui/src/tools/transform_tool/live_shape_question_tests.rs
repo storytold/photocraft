@@ -265,29 +265,37 @@ fn picking_another_tool_applies_the_distort_without_asking() {
     assert_eq!(info(&mut h, shape)["live"], Value::Null);
 }
 
-/// A script can switch documents and answer Yes before the next frame: the box is applied in its own document.
+/// A script can switch documents and answer Yes before the next frame, and switch back: the box is applied in its own
+/// document, and a ticked "Don't show again" is kept.
 #[test]
 fn yes_after_a_document_switch_still_applies_the_box() {
-    let (mut h, shape, _) = window();
-    let n = steps(&h);
-    let activate = |h: &mut H, index: usize| h.state_mut().run("document.activate", json!({"document": index})).unwrap();
-    h.state_mut().run("file.new", json!({"width": 100, "height": 100})).unwrap();
-    activate(&mut h, 0);
-    h.run_steps(4);
-    open(&mut h, "edit.transform.distort");
-    distort(&mut h);
-    enter(&mut h);
-    let id = question(h.state()).expect("the question");
+    for back in [false, true] {
+        let (mut h, shape, _) = window();
+        let n = steps(&h);
+        let activate = |h: &mut H, index: usize| h.state_mut().run("document.activate", json!({"document": index})).unwrap();
+        h.state_mut().run("file.new", json!({"width": 100, "height": 100})).unwrap();
+        activate(&mut h, 0);
+        h.run_steps(4);
+        open(&mut h, "edit.transform.distort");
+        distort(&mut h);
+        enter(&mut h);
+        let id = question(h.state()).expect("the question");
+        let ctx = h.ctx.clone();
+        h.state_mut().framework.dialogs.set_json_field(&ctx, id, "skip", json!(true)).unwrap();
 
-    activate(&mut h, 1);
-    let ctx = h.ctx.clone();
-    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
-    h.run_steps(4);
-    assert!(question(h.state()).is_none() && h.state().ui.transform.is_none());
-    assert_eq!(h.state().session.active_index(), Some(1), "the switch stays");
-    activate(&mut h, 0);
-    assert_eq!(info(&mut h, shape)["live"], Value::Null, "Yes isn't lost");
-    assert_eq!(steps(&h), n + 1);
+        activate(&mut h, 1);
+        crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+        assert_eq!(h.state().session.active_index(), Some(1), "the switch stays");
+        if back {
+            activate(&mut h, 0);
+        }
+        h.run_steps(4);
+        assert!(question(h.state()).is_none() && h.state().ui.transform.is_none(), "switched back {back}");
+        assert!(alerts::dismissed(h.state(), PREF), "switched back {back}");
+        activate(&mut h, 0);
+        assert_eq!(info(&mut h, shape)["live"], Value::Null, "Yes isn't lost, switched back {back}");
+        assert_eq!(steps(&h), n + 1);
+    }
 }
 
 /// A script can end the box while its question is open: the question goes with it.
