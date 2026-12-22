@@ -2,7 +2,7 @@ use photocraft_color::SampleType;
 use photocraft_color::convert::linear_to_srgb;
 use photocraft_doc::Adjustment;
 
-use super::{Transfer, apply, apply_depth, bayer4, gradient, gradient_dither_amp, lut3d_sample};
+use super::{Transfer, apply, apply_depth, bayer4, gradient, gradient_dither_amp, gradient3, lut3d_sample};
 use crate::{Buffer, Rect};
 
 const SMOOTH_EASE: [f32; 17] = [0.0, 0.0438, 0.099, 0.1644, 0.2303, 0.2988, 0.3667, 0.433, 0.4974, 0.5642, 0.6302, 0.6985, 0.7656, 0.8333, 0.8945, 0.9517, 1.0];
@@ -209,6 +209,28 @@ fn color_lookup_dither_keeps_bayer4_behaviour() {
             let got = buf.px[(y * 4 + x) as usize];
             for ch in 0..3 {
                 assert!((got[ch] - (base[ch] + d).clamp(0.0, 1.0)).abs() < 1e-6);
+            }
+        }
+    }
+}
+
+/// The one-scan lookup at three positions answers as three separate lookups do, for sorted and
+/// unsorted stops, repeated positions, and positions outside the stops.
+#[test]
+fn gradient3_matches_three_gradient_lookups() {
+    let sorted = vec![(0.0, [0.0, 0.1, 0.2]), (0.3, [0.9, 0.2, 0.1]), (0.3, [0.5, 0.5, 0.5]), (1.0, [1.0, 1.0, 1.0])];
+    let unsorted = vec![(0.6, [0.2, 0.4, 0.6]), (0.2, [0.9, 0.1, 0.0]), (0.8, [0.0, 1.0, 0.5])];
+    let ts = [-0.1, 0.0, 0.1, 0.3, 0.299, 0.5, 0.79, 1.0, 1.2, f32::NAN];
+    for stops in [Vec::new(), vec![(0.5, [0.3, 0.2, 0.1])], sorted, unsorted] {
+        for a in ts {
+            for b in ts {
+                for c in ts {
+                    let got = gradient3(&stops, [a, b, c]);
+                    for (g, t) in got.iter().zip([a, b, c]) {
+                        let want = gradient(&stops, t);
+                        assert!(g.iter().zip(&want).all(|(x, y)| x.to_bits() == y.to_bits()), "t {t}: {g:?} vs {want:?}");
+                    }
+                }
             }
         }
     }

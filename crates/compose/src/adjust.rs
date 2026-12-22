@@ -26,7 +26,7 @@ pub use color::{
     hue_range_tables, hue_saturation, hue_saturation_in, lut3d_sample, photo_filter_matrix, range_lightness, rgb_to_hsl, selective_color,
     selective_color_weights, vibrance_lin, vibrance_px,
 };
-use color::{gradient, gradient_dither, gradient_dither_amp};
+use color::{gradient, gradient_dither, gradient_dither_amp, gradient3};
 #[cfg(test)]
 use tone::LUT_SIZE;
 pub(crate) use tone::apply_tone;
@@ -259,26 +259,28 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                 if *reverse {
                     t = 1.0 - t;
                 }
-                let mut o = gradient(stops, t);
-                if *dither {
+                let o = if *dither {
                     let (px, py) = (x0 + (i % w) as i32, y0 + (i / w) as i32);
                     // The slope-scaled noise is the 8-bit fix for banding (#14700): 16- and 32-bit
                     // documents keep the ordered dither they had, and so does a buffer of unknown
                     // depth (`None`). The 8-bit Gradient Map command passes `Some(U8)` (engine
                     // `pixels.rs`), so it writes what its adjustment-layer preview shows.
-                    let d = if depth == Some(SampleType::U8) {
+                    let (o, d) = if depth == Some(SampleType::U8) {
                         let (a, _b) = gradient_dither(px, py);
                         let eps = 1.0 / 255.0;
-                        let c_lo = gradient(stops, (t - eps).max(0.0));
-                        let c_hi = gradient(stops, (t + eps).min(1.0));
-                        let span = ((t + eps).min(1.0) - (t - eps).max(0.0)).max(1e-6);
+                        let (t_lo, t_hi) = ((t - eps).max(0.0), (t + eps).min(1.0));
+                        // One walk of the stops gives the colour and both slope samples.
+                        let [c_lo, o, c_hi] = gradient3(stops, [t_lo, t, t_hi]);
+                        let span = (t_hi - t_lo).max(1e-6);
                         let slope = (0..3).fold(0.0f32, |m, ch| m.max((c_hi[ch] - c_lo[ch]).abs() / span));
-                        a * gradient_dither_amp(slope) / 255.0
+                        (o, a * gradient_dither_amp(slope) / 255.0)
                     } else {
-                        bayer4(px, py) / 255.0
+                        (gradient(stops, t), bayer4(px, py) / 255.0)
                     };
-                    o = o.map(|v| (v + d).clamp(0.0, 1.0));
-                }
+                    o.map(|v| (v + d).clamp(0.0, 1.0))
+                } else {
+                    gradient(stops, t)
+                };
                 p[..3].copy_from_slice(&o);
             }
         }

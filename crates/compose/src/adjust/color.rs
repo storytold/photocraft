@@ -463,6 +463,31 @@ pub(super) fn gradient(stops: &[(f32, [f32; 3])], t: f32) -> [f32; 3] {
     }
 }
 
+/// [`gradient`] at three positions in one scan of the stops: each result is exactly what
+/// `gradient(stops, ts[i])` returns, but the stops are walked once, not three times.
+pub(super) fn gradient3(stops: &[(f32, [f32; 3])], ts: [f32; 3]) -> [[f32; 3]; 3] {
+    match stops {
+        [] => ts.map(|t| [t; 3]),
+        [s] => [s.1; 3],
+        _ => {
+            let mut out: [Option<[f32; 3]>; 3] = ts.map(|t| (t <= stops[0].0).then_some(stops[0].1));
+            for w in stops.windows(2) {
+                if out.iter().all(Option::is_some) {
+                    break;
+                }
+                for (o, &t) in out.iter_mut().zip(&ts) {
+                    if o.is_none() && t <= w[1].0 {
+                        let k = if w[1].0 > w[0].0 { (t - w[0].0) / (w[1].0 - w[0].0) } else { 0.0 };
+                        *o = Some(std::array::from_fn(|i| w[0].1[i] + (w[1].1[i] - w[0].1[i]) * k));
+                    }
+                }
+            }
+            let last = stops[stops.len() - 1].1;
+            out.map(|o| o.unwrap_or(last))
+        }
+    }
+}
+
 pub fn rgb_to_hsl(c: [f32; 3]) -> (f32, f32, f32) {
     let max = c[0].max(c[1]).max(c[2]);
     let min = c[0].min(c[1]).min(c[2]);

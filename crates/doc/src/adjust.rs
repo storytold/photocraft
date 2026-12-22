@@ -312,7 +312,8 @@ pub enum Adjustment {
         stops: Vec<(f32, [f32; 3])>,
         reverse: bool,
         /// Dither to hide banding: in 8-bit documents, position-hashed noise that grows with the
-        /// gradient's slope (#14700); at other depths, an ordered dither of ±½ an 8-bit step.
+        /// gradient's slope (#14700); at other depths, and in 8-bit Lab documents (which map by
+        /// lightness), an ordered dither of ±½ an 8-bit step.
         #[serde(default)]
         dither: bool,
         /// The gradient as Photoshop's Gradient Editor holds it, when the map has one (#8351):
