@@ -186,3 +186,45 @@ fn a_data_set_name_with_an_unpaired_surrogate_keeps_the_photoshop_step() {
     let back = saved(&mut s);
     assert_eq!((back[0].event.id(), back[0].descriptor.as_ref()), ("apply".to_string(), Some(&unpaired)));
 }
+
+/// A recorded `Pth ` with an unpaired surrogate decodes to text that saves back different units, so a Package or Import
+/// Notes step carrying one keeps the Photoshop step (CodeRabbit review on steps_file_menu.rs, second review of #12135).
+#[test]
+fn a_path_with_an_unpaired_surrogate_keeps_the_photoshop_step() {
+    let kept = |m: Mapped| matches!(m, Mapped::Unsupported { harmless: false });
+    let path = |units: &[u16]| {
+        let mut b = b"txtu".to_vec();
+        b.extend_from_slice(&((12 + units.len() * 2) as u32).to_le_bytes());
+        b.extend_from_slice(&(units.len() as u32).to_le_bytes());
+        units.iter().for_each(|u| b.extend_from_slice(&u.to_le_bytes()));
+        D::Path(b)
+    };
+    let good: Vec<u16> = "/work/review.psd".encode_utf16().chain(std::iter::once(0)).collect();
+    let mut bad = good.clone();
+    bad.insert(3, 0xD800);
+    assert!(!kept(steps_file_menu::notes_from(&desc("null").with("Usng", path(&good)))), "valid units map");
+    assert!(kept(steps_file_menu::notes_from(&desc("null").with("Usng", path(&bad)))), "Import Notes");
+    assert!(!kept(steps_file_menu::package_from(&desc("null").with("T   ", path(&good)))), "valid units map");
+    assert!(kept(steps_file_menu::package_from(&desc("null").with("T   ", path(&bad)))), "Package");
+}
+
+/// An `apply` name stored with two terminating NULs, or none, saves back with one: it keeps the Photoshop step, while a
+/// name with one terminator, or a NUL inside it, maps (CodeRabbit review on steps_file_menu.rs, second review of #12135).
+#[test]
+fn a_data_set_name_that_does_not_re_encode_to_its_units_keeps_the_photoshop_step() {
+    let kept = |m: Mapped| matches!(m, Mapped::Unsupported { harmless: false });
+    let apply = |units: &[u16]| {
+        let mut reference = name_ref("dataSetClass", "");
+        if let D::Reference(items) = &mut reference
+            && let [ReferenceItem::Name { name, .. }] = items.as_mut_slice()
+        {
+            *name = UnicodeString(units.to_vec());
+        }
+        steps_file_menu::apply_data_set_from(&desc("null").with("null", reference))
+    };
+    let (a, nul) = (u16::from(b'A'), 0);
+    assert!(!kept(apply(&[a, nul])), "one terminator");
+    assert!(!kept(apply(&[a, nul, a, nul])), "a NUL inside the name");
+    assert!(kept(apply(&[a, nul, nul])), "two terminators");
+    assert!(kept(apply(&[a])), "no terminator");
+}

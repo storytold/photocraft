@@ -1,9 +1,9 @@
 //! File › Package (`packageFile`), File › Import › Notes (`importAnnots`) and Image › Apply Data
 //! Set (`apply` of a `dataSetClass` by name), as `docs/atn.md` measures them (#10723).
 
-use super::descriptors::{desc, get_ref, jstr, name_ref, path_text, path_value, trimmed};
+use super::descriptors::{desc, get_ref, jstr, name_ref, path_text_exact, path_value, trimmed};
 use super::fields::{Mapped, step};
-use super::{Descriptor, ReferenceItem, Value, json};
+use super::{Descriptor, ReferenceItem, UnicodeString, Value, json};
 
 /// Whether `p` sets nothing but `allowed` (a `null` counts as unset).
 fn sets_only(p: &Value, allowed: &[&str]) -> bool {
@@ -15,7 +15,7 @@ fn only_path(d: &Descriptor, key: &str) -> Option<String> {
     if d.items.len() != 1 {
         return None;
     }
-    path_text(d.get(key)?)
+    path_text_exact(d.get(key)?)
 }
 
 /// File › Package: `T   ` is the folder the package is written into.
@@ -48,15 +48,17 @@ pub(super) fn notes_to(_: &str, p: &Value) -> Option<Descriptor> {
 }
 
 /// Image › Apply Data Set: the data set is named in `null` (`dataSetClass` by name). Any other
-/// `apply`, and one with an empty name or a name that isn't valid UTF-16 (which
-/// `apply_data_set_to` can't write back), keeps the Photoshop step.
+/// `apply`, and one with an empty name or a name that `apply_data_set_to` can't write back as recorded (it isn't valid
+/// UTF-16, or its units aren't the name and one terminating NUL), keeps the Photoshop step.
 pub(super) fn apply_data_set_from(d: &Descriptor) -> Mapped {
     if d.items.len() != 1 {
         return Mapped::Unsupported { harmless: false };
     }
     match get_ref(d, "null") {
         Some([ReferenceItem::Name { class, name }])
-            if trimmed(&class.class_id) == "dataSetClass" && String::from_utf16(&name.0).is_ok() && !name.to_string_lossy().is_empty() =>
+            if trimmed(&class.class_id) == "dataSetClass"
+                && !name.to_string_lossy().is_empty()
+                && UnicodeString::new_nul(&name.to_string_lossy()).0 == name.0 =>
         {
             step("image.applyDataSet", json!({"name": name.to_string_lossy()}))
         }

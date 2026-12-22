@@ -317,15 +317,26 @@ pub(super) fn color_desc(hex: &str) -> Option<Descriptor> {
 /// A `Pth ` value's text: Photoshop stores `"txtu"`, a little-endian total length, a
 /// little-endian UTF-16 unit count and the units (NUL-terminated).
 pub(super) fn path_text(v: &D) -> Option<String> {
+    let text = String::from_utf16_lossy(&path_units(v)?);
+    let text = text.trim_end_matches('\0');
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+/// [`path_text`] for a path whose units are valid UTF-16: one with an unpaired surrogate has no text that saves back the
+/// same units, so a step carrying it stays a Photoshop step (CodeRabbit review on #12135).
+pub(super) fn path_text_exact(v: &D) -> Option<String> {
+    String::from_utf16(&path_units(v)?).ok()?;
+    path_text(v)
+}
+
+/// The UTF-16 units of a `Pth ` value (`"txtu"`, a total length, a unit count and the units).
+fn path_units(v: &D) -> Option<Vec<u16>> {
     let D::Path(b) = v else { return None };
     if b.get(0..4)? != b"txtu" {
         return None;
     }
     let n = u32::from_le_bytes(b.get(8..12)?.try_into().ok()?) as usize;
-    let units: Vec<u16> = b.get(12..12usize.checked_add(n.checked_mul(2)?)?)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
-    let text = String::from_utf16_lossy(&units);
-    let text = text.trim_end_matches('\0');
-    (!text.is_empty()).then(|| text.to_string())
+    Some(b.get(12..12usize.checked_add(n.checked_mul(2)?)?)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect())
 }
 
 pub(super) fn path_value(text: &str) -> D {
