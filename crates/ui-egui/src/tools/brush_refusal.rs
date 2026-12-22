@@ -5,6 +5,7 @@
 //! Classic gradient has the same three alerts (#12017); the live Gradient keeps today's. The Remove
 //! tool has one alert, without the tool's name: Lock All on a pixel layer (#12552).
 
+use photocraft_engine::presets::PresetsExt;
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -282,8 +283,9 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
     // status bar for a hidden one, `refuse_group`'s alert for a shown one).
     if tool == Tool::Healing && app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(photocraft_doc::Layer::is_group) {
         let options = &app.ui.tool_options;
-        // Pattern mode reads no source, though an earlier Alt-click may have left one set; it was not measured.
-        let from_source = options.healing_source == "sampled" && options.clone_sample == "current" && app.ui.clone_source.is_some();
+        // Pattern mode reads no source, though an earlier Alt-click may have left one set; it was not measured. The
+        // source is the active Clone Source slot's, the one the stroke reads.
+        let from_source = options.healing_source == "sampled" && options.clone_sample == "current" && app.session.presets().clone.active().source.is_some();
         let measured = !hidden && from_source && group_pixels_targeted(app);
         return measured.then(|| crate::i18n::fmt(tl!(CLONE_STAMP_GROUP), &[("tool", name)]));
     }

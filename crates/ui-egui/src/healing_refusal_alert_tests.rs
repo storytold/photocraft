@@ -81,6 +81,16 @@ fn a_group_in_pattern_mode_is_not_named_as_the_source() {
     refused(&mut app, "Could not use the Healing Brush Tool because the target layer is a group.");
 }
 
+/// The stroke reads the active Clone Source slot, so an empty one is no source, whatever another slot holds.
+#[test]
+fn a_group_with_an_empty_clone_source_slot_is_not_named_as_the_source() {
+    let mut app = app(Tool::Healing);
+    set_source(&mut app, 50.0, 32.0);
+    app.run("layer.new.group", json!({})).unwrap();
+    app.run("cloneSource.select", json!({"index": 1})).unwrap();
+    refused(&mut app, "Could not use the Healing Brush Tool because the target layer is a group.");
+}
+
 #[test]
 fn a_hidden_group_keeps_the_status_bar_error() {
     let mut app = app(Tool::Healing);
