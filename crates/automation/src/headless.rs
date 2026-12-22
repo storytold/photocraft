@@ -291,6 +291,36 @@ impl Headless {
         self.saved_source_of(requested).is_some_and(|target| target == source)
     }
 
+    /// `requested` was just written from document `saver`, a copy or not. Any other open document that was that file
+    /// loses its path and reads as unsaved, as in the desktop app, so its next save without a path is refused instead
+    /// of writing over the new file (#27260).
+    fn detach_others_from_file(&mut self, requested: &str, saver: u64) -> Result<(), AutomationError> {
+        let trusted = matches!(self.filesystem, Filesystem::TrustedLocal);
+        let others: Vec<usize> = (0..)
+            .zip(self.session.documents())
+            .filter(|(_, d)| {
+                d.doc.id.0 != saver
+                    && (self.sources.get(&d.doc.id.0).is_some_and(|source| self.replaces_source(requested, source))
+                        // A document `file.open` read has a path but no source.
+                        || (trusted && d.path.as_deref().is_some_and(|path| file_cmds::same_file(path, requested))))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        for index in others {
+            self.on_doc(Some(index), |this| {
+                if let Some(d) = this.session.active_mut() {
+                    this.sources.remove(&d.doc.id.0);
+                    if d.path.take().is_some() {
+                        // No revision ever equals this, so the document reads as unsaved until it is saved again.
+                        d.saved_revision = u64::MAX;
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
     /// The index of the open document read from `source`, if one is open.
     fn open_index_of(&self, source: &Path) -> Option<usize> {
         self.session.documents().iter().position(|d| self.sources.get(&d.doc.id.0).is_some_and(|s| s == source))
@@ -521,6 +551,7 @@ impl Headless {
             }
         };
         warnings.extend(photocraft_engine::type_extra_cmds::missing_font_warnings(&doc));
+        self.detach_others_from_file(target_text, doc.id.0)?;
         // A layered document save (PSD, PSB, OpenRaster or .pcraft) that holds the whole document is a
         // full write, not a flattened copy: record the current revision as saved so the session
         // stops reporting `dirty`, and make the file the document's path. A flat export (PNG,
