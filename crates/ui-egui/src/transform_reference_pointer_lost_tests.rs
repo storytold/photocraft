@@ -79,13 +79,14 @@ fn the_reference_point_pointer_is_black_with_a_light_outline_in_every_theme() {
         let arrow_body = image.rgba.as_chunks::<4>().0[(hot_y + 14) * width + hot_x + 6];
         assert_eq!(arrow_body, [0, 0, 0, 255], "{id:?}: the arrowhead is filled black");
         let (mut arrow_edge, mut target_core, mut target_edge) = (0, 0, 0);
-        for (i, pixel) in image.rgba.as_chunks::<4>().0.iter().enumerate().filter(|(_, pixel)| pixel[3] > 200) {
+        for (i, pixel) in image.rgba.as_chunks::<4>().0.iter().enumerate().filter(|(_, pixel)| pixel[3] > 0) {
             assert!(pixel[0] == pixel[1] && pixel[1] == pixel[2], "{id:?}: a tinted pixel {pixel:?}");
+            let light = pixel[3] > 200 && pixel[0] > 225;
             // The target lies right of the arrow, whose right corner is 12 points from the tip.
             let beside = i % width > hot_x + 24;
-            arrow_edge += usize::from(!beside && pixel[0] > 225);
-            target_core += usize::from(beside && pixel[0] < 60);
-            target_edge += usize::from(beside && pixel[0] > 225);
+            arrow_edge += usize::from(!beside && light);
+            target_core += usize::from(beside && *pixel == [0, 0, 0, 255]);
+            target_edge += usize::from(beside && light);
         }
         assert!(arrow_edge > 0, "{id:?}: the arrow has a light outline");
         // The outline runs along both sides of the target's lines, so it covers more than they do.
