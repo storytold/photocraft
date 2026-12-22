@@ -137,6 +137,8 @@ struct UiRuleFacts<'a> {
     services: (bool, bool, bool),
     /// Paste's rows read what the OS clipboard holds: (text, image beside text), probed on focus gain and own copies.
     clipboard_kinds: (bool, bool),
+    /// Edit › Paste while editing type: on a host without a text probe it also follows what was copied last (#18977).
+    type_edit_paste: bool,
     /// Help's manual update check needs an updater for this launch.
     updates_available: bool,
     /// Window › Agent shows with the suite's AI-MCP flag.
@@ -308,6 +310,7 @@ impl<'a> RuleFacts<'a> {
                 zoom_out_at_minimum: super::state::zoom_out_at_minimum(app),
                 services: (app.services.export.is_some(), app.services.clipboard_get_image.is_some(), app.services.files.is_some()),
                 clipboard_kinds: super::state::clipboard_kinds(app),
+                type_edit_paste: ui.text_edit.is_some() && super::state::type_edit_paste_enabled(app),
                 updates_available: app.updates_rt.available(),
                 agent_offered: crate::agent_panel::offered(app),
                 workspaces_locked: app.workspaces.set.locked,
