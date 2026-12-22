@@ -837,7 +837,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             // compares with the view the window started the pass with, so both runs file the same ask.
             let ctx = ui.ctx().clone();
             let (mut after, canvas, sampled) =
-                crate::shortcuts::around_document_window(app, &ctx, |app| document_window_canvas(app, ui, host, key, view.clone(), focused));
+                crate::shortcuts::around_document_window(app, &ctx, key, |app| document_window_canvas(app, ui, host, key, view.clone(), focused));
             sampling_press |= sampled;
             if sampled {
                 sampling_viewport = ui.ctx().viewport_id();
@@ -1526,18 +1526,15 @@ fn deferred_activation_key() -> egui::Id {
     egui::Id::unique("floating document window activation deferred")
 }
 
-/// A left press, or a right press the paint tool takes (right-click erase, Alt+right resize), in this canvas.
-fn tool_press_in_canvas(app: &PhotocraftApp, ui: &egui::Ui, rect: Rect, mods: craft::keymap::Mods) -> bool {
+/// A left or right press in this canvas: the tool's, or the one that opens its menu or picker, which work on the front
+/// view (#16897). A press on the main window's canvas counts either button too.
+fn tool_press_in_canvas(ui: &egui::Ui, rect: Rect) -> bool {
     use craft::behavior::PointerButton;
     let ctx = ui.ctx();
     let layer = ui.layer_id();
     let rect = ctx.layer_transform_to_global(layer).map_or(rect, |transform| transform * rect);
     craft::ui::runtime::pointer::press_state(ctx).press.is_some_and(|press| {
-        let tool_press = match press.button {
-            PointerButton::Primary => true,
-            PointerButton::Secondary => super::paint_mouse::secondary_takes(app, app.ui.tool, mods) != super::paint_mouse::SecondaryUse::None,
-            _ => false,
-        };
+        let tool_press = matches!(press.button, PointerButton::Primary | PointerButton::Secondary);
         tool_press && rect.contains(press.origin) && ctx.layer_id_at(press.origin).is_none_or(|top| top == layer)
     })
 }
@@ -1591,7 +1588,7 @@ pub(super) fn document_window_canvas(
             && !app.dialog_open()
             && ((!scoped && !focus_only) || keyed)
             && ui.input(|i| i.viewport().focused) != Some(false)
-            && (deferred.is_some_and(|pending| pending.window == window) || tool_press_in_canvas(app, ui, rect, mods))
+            && (deferred.is_some_and(|pending| pending.window == window) || tool_press_in_canvas(ui, rect))
         {
             // A focus gain and the first press can arrive in the same pass. The window reports the focus gain
             // after drawing its body, so switch the session here before a tool reads the previous document or view.

@@ -273,6 +273,49 @@ fn a_right_click_with_the_brush_opens_the_brush_preset_picker() {
     });
 }
 
+/// The window has the keyboard while the main window's view is the front one, as after the app opened the window itself.
+#[test]
+fn a_right_click_in_a_window_that_is_not_the_front_view_opens_the_picker_there() {
+    let mut d = Desktop::new(true, Tool::Brush);
+    let first = views_of(d.app(), d.key.doc)[0];
+    activate_view(d.h.state_mut(), first);
+    d.steps(3);
+    assert_eq!(active_key(d.app()), Some(first), "the main window's view is the front one");
+    let at = d.at(90.0, 70.0);
+    d.send(vec![Event::PointerMoved(at)]);
+    let (main, before) = (d.main_nodes(), d.dump().len());
+    d.click(at, PointerButton::Secondary);
+    assert!(d.app().ui.brush_picker.is_some(), "the picker is open");
+    assert!(d.dump().len() > before + 3, "the clicked window shows it: {:?}", d.dump());
+    assert_eq!(d.main_nodes(), main, "the main window does not");
+}
+
+/// Esc in a window cancels the save of the document it shows, not the save of another one.
+#[test]
+fn esc_cancels_only_the_job_of_the_windows_document() {
+    for own in [true, false] {
+        let mut d = Desktop::new(false, Tool::Move);
+        let app = d.h.state_mut();
+        app.background_jobs = true;
+        app.services.save_file = Some(std::sync::Arc::new(|_, _, _, ctl| {
+            loop {
+                ctl.check()?;
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }));
+        if !own {
+            app.run("file.new", json!({"width": 20, "height": 20, "name": "Other", "background": "white"})).unwrap();
+        }
+        app.save_as(Some("/tmp/photocraft-test/window.psd".into())).unwrap();
+        activate_view(app, d.key);
+        d.steps(3);
+        let job = d.app().session.jobs().first().expect("the save runs").id;
+        d.press(Key::Escape, Modifiers::NONE);
+        assert_eq!(d.app().ui.status.starts_with("Canceled"), own, "own: {own}, {}", d.app().ui.status);
+        crate::jobs_ui::cancel(d.h.state_mut(), job);
+    }
+}
+
 #[test]
 fn a_right_click_on_a_guide_and_on_free_transform_opens_their_menus() {
     in_each_window(Tool::Move, |d| {
@@ -377,9 +420,10 @@ fn enter_opens_the_gradient_picker_in_the_window() {
     in_each_window(Tool::Gradient, |d| {
         let at = d.at(90.0, 70.0);
         d.send(vec![Event::PointerMoved(at)]);
-        let main = d.main_nodes();
+        let (main, before) = (d.main_nodes(), d.dump().len());
         d.press(Key::Enter, Modifiers::NONE);
         assert_eq!(crate::gradient_ui::enter_picker::opened_at(d.app()), Some(at));
+        assert!(d.dump().len() > before + 3, "the window shows it: {:?}", d.dump());
         assert_eq!(d.main_nodes(), main, "the main window does not show it");
     });
 }

@@ -424,18 +424,28 @@ impl egui::Plugin for WakeMainWindow {
 }
 
 /// The app's own keys in a document's OS window, whose input never reaches the main window's passes (#16897): what the
-/// frame does around the main window's UI, around `canvas`, that window's. A window drawn in the main viewport shares
-/// the main window's input, which the frame reads itself.
-pub(crate) fn around_document_window<R>(app: &mut PhotocraftApp, ctx: &egui::Context, canvas: impl FnOnce(&mut PhotocraftApp) -> R) -> R {
+/// frame does around the main window's UI, in its order, around `canvas`, that window's, which shows the view `key`. A
+/// window drawn in the main viewport shares the main window's input, which the frame reads itself.
+pub(crate) fn around_document_window<R>(
+    app: &mut PhotocraftApp,
+    ctx: &egui::Context,
+    key: crate::state::ViewKey,
+    canvas: impl FnOnce(&mut PhotocraftApp) -> R,
+) -> R {
     crate::type_tool::note_editor_keyboard(ctx, false);
     if ctx.viewport_id() == egui::ViewportId::ROOT || crate::screen_picker::busy(app) {
         return canvas(app);
     }
+    // The job of the document in this window, never another document's, which only the main window shows.
+    let job = app.session.job_on(key.doc);
+    crate::jobs_ui::escape(app, ctx, job);
     if crate::actions::playback::escape(app, ctx) {
         crate::actions::playback::stop(app);
     }
-    crate::jobs_ui::escape(app, ctx);
-    super::gradient_enter::handle(app, ctx);
+    // The picker shows on the front view's canvas only.
+    if crate::canvas::document_windows::active_key(app) == Some(key) {
+        super::gradient_enter::handle(app, ctx);
+    }
     let out = canvas(app);
     if !palette_escape(app, ctx) {
         escape_keys(app, ctx);
