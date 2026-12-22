@@ -47,9 +47,9 @@ pub use begin::{
 pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
 use clip::ClipSource;
 pub(crate) use commit::{
-    COMMIT_FIRST, SAVE_FOR_WEB, TASK_BAR_CLICK, before_save, commit_for_save, committing, greys_layer_menu, points_preset, unsaved_transform,
+    COMMIT_FIRST, SAVE_FOR_WEB, TASK_BAR_CLICK, answer_live_shape, before_save, commit_for_save, committing, greys_layer_menu, points_preset, unsaved_transform,
 };
-pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
+pub use commit::{apply_box, apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
 pub(crate) use draw::styled_composite;
 #[cfg(test)]
@@ -575,7 +575,7 @@ pub fn tool_keys(app: &mut PhotocraftApp, (apply, discard): (bool, bool)) {
     if discard {
         cancel(app);
     } else if apply && !app.properties_transform_holds_enter {
-        commit(app);
+        apply_box(app);
     }
 }
 
