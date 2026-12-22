@@ -275,8 +275,12 @@ pub(crate) fn release(app: &mut PhotocraftApp, mut gesture: PhaseDrag, at: [f64;
     drag(app, &mut gesture, at);
 }
 
-/// The host's result of the Pattern Fill dialog: Cancel drops the session, OK commits it.
+/// The host's result of the Pattern Fill dialog: the "Closest value inserted" alert of a Scale or Angle typed past its
+/// range opens over it, once; Cancel drops the session, OK commits it.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+    if let Some(alert) = app.framework.dialogs.get_mut::<PatternFillDialog>().and_then(PatternFillDialog::take_range_alert) {
+        let _ = super::alerts::show(app, alert);
+    }
     let Some(result) = app.framework.dialogs.take::<PatternFillDialog>() else { return };
     let session = app.pattern_fill.session.take();
     if let DialogResult::Ok(options) = result
@@ -345,3 +349,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "pattern_fill_range_alert_tests.rs"]
+mod range_alert_tests;
