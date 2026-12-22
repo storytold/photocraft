@@ -317,6 +317,23 @@ fn esc_cancels_only_the_job_of_the_windows_document() {
 }
 
 #[test]
+fn an_idle_esc_straightens_the_windows_rotated_view_before_it_deselects() {
+    in_each_window(Tool::Move, |d| {
+        d.h.state_mut().run("select.all", json!({})).unwrap();
+        let key = d.key;
+        super::document_windows::view_mut(d.h.state_mut(), key).unwrap().rotation = 0.5;
+        d.steps(2);
+        let rotation = |d: &Desktop| super::document_windows::view_of(d.app(), key).unwrap().rotation;
+        assert_ne!(rotation(d), 0.0, "the window keeps the angle");
+        d.press(Key::Escape, Modifiers::NONE);
+        assert_eq!(rotation(d), 0.0, "Esc straightens the view");
+        assert!(d.app().session.documents()[0].doc.selection.is_some(), "the first Esc leaves the selection");
+        d.press(Key::Escape, Modifiers::NONE);
+        assert!(d.app().session.documents()[0].doc.selection.is_none(), "the next one deselects");
+    });
+}
+
+#[test]
 fn a_right_click_on_a_guide_and_on_free_transform_opens_their_menus() {
     in_each_window(Tool::Move, |d| {
         d.h.state_mut().run("view.newGuide", json!({"orientation": "vertical", "position": 20})).unwrap();
