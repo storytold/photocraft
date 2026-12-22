@@ -9,6 +9,7 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::canvas::testing::to_screen;
 use crate::input::shortcut_dispatch::tests::app_harness;
+use crate::panels::region_versions;
 use crate::state::Tool;
 
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
@@ -109,4 +110,45 @@ fn info_live_gradient_keeps_the_press_color_and_point_until_release() {
     assert_eq!(xy(&readings), ["499", "399"]);
     assert_ne!(readings.color.expect("color at the end point"), press_color);
     assert!(readings.measure.is_none());
+}
+
+#[test]
+fn info_refreshes_when_a_gradient_drag_ends_without_an_edit() {
+    let from = [99.25, 299.25];
+    let to = [499.25, 399.25];
+    for (classic, escape) in [(true, true), (true, false), (false, false)] {
+        let mut h = harness(classic);
+        button(&mut h, from, true, Modifiers::NONE);
+        move_pointer(&mut h, to, Modifiers::NONE);
+        let end = if escape { to } else { from };
+        if !escape {
+            move_pointer(&mut h, from, Modifiers::NONE);
+        }
+        let app = h.state();
+        assert!(app.canvas_tools.gradient.started);
+        let pointer = app.hover_doc;
+        assert!(pointer.is_some());
+        let commands = app.commands_run;
+        let revision = app.session.active().unwrap().revision;
+        let drag_version = region_versions::panel(app, "info");
+        assert_eq!(super::readings(h.state_mut(), &[]).measure.is_some(), classic);
+
+        if escape {
+            h.key_press(egui::Key::Escape);
+        } else {
+            let pos = to_screen(h.state(), end);
+            h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        }
+        h.run_steps(2);
+
+        let app = h.state();
+        assert!(!app.canvas_tools.gradient.started);
+        assert_eq!(app.hover_doc, pointer);
+        assert_eq!(app.commands_run, commands);
+        assert_eq!(app.session.active().unwrap().revision, revision);
+        assert_ne!(region_versions::panel(app, "info"), drag_version, "the memoized Info panel must run again");
+        let readings = super::readings(h.state_mut(), &[]);
+        assert!(readings.measure.is_none());
+        assert!(readings.color.is_some());
+    }
 }

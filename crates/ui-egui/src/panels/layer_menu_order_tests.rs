@@ -1,5 +1,6 @@
-//! The layer row menu groups Merge Layers / Merge Visible / Flatten Image right after the export block,
-//! and Rename Layer… with the link items, as in the editors people already know.
+//! The layer row menu groups Merge Layers / Merge Visible / Flatten Image right after the export block
+//! (#17254); on a single pixel row Lock Layers…, Rename Layer… and Hide Layers follow it as one block, as
+//! in the group menu (#18483).
 
 use craft::layers::ui::panel::MenuTarget;
 use craft::layers::ui::tree::LayerRowKey;
@@ -29,7 +30,7 @@ fn section_with<'a>(sections: &'a [Vec<String>], id: &str) -> &'a [String] {
 }
 
 #[test]
-fn merge_block_follows_export_and_rename_joins_the_link_items() {
+fn merge_block_follows_export_and_the_lock_rename_hide_block_follows_it() {
     let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 32, "height": 24})).unwrap();
     app.run("layer.new.layer", json!({"name": "Top"})).unwrap();
@@ -38,7 +39,12 @@ fn merge_block_follows_export_and_rename_joins_the_link_items() {
     let merge = s.iter().position(|x| x.iter().any(|v| v == "layer.mergeVisible")).unwrap();
     assert_eq!(merge, export + 1, "the merge block is the section below Quick Export: {s:?}");
     assert_eq!(section_with(&s, "layer.mergeVisible"), ["layer.mergeDown", "layer.mergeVisible", "layer.flattenImage"]);
-    assert_eq!(section_with(&s, RENAME), ["layer.linkLayers", "layer.selectLinkedLayers", RENAME]);
-    let last = s.last().unwrap();
-    assert!(last.iter().all(|v| v.starts_with("layer.layerStyle.")), "the style block ends the menu: {last:?}");
+    let rename = s.iter().position(|x| x.iter().any(|v| v == RENAME)).unwrap();
+    assert_eq!(rename, merge + 1, "the Lock/Rename/Hide block is the section below the merge block: {s:?}");
+    assert_eq!(section_with(&s, RENAME), ["layer.lockLayers", RENAME, "layer.hideLayers"]);
+    assert_eq!(s.iter().flatten().filter(|v| *v == RENAME).count(), 1, "Rename Layer… is listed once: {s:?}");
+    // A single row's menu leaves out what cannot run on it (#18482), so the style block of a layer without
+    // effects is gone; the mask and clipping entries still come after both blocks.
+    let clipping = s.iter().position(|x| x.iter().any(|v| v == "layer.createClippingMask")).unwrap();
+    assert!(rename < clipping, "the merge and Lock/Rename/Hide blocks come before the clipping mask entries: {s:?}");
 }

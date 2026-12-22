@@ -41,7 +41,7 @@ fn brush_mode_menu(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Value {
     json!({
         "pos": menu.pos,
         "tool": tool,
-        "mode": current.and_then(m::Item::label),
+        "mode": current.and_then(|item| m::shown_label(app, item)),
         "choices": m::labels(app, tool),
         "items": m::entries(app, tool, plain).iter().map(entry_json).collect::<Vec<_>>(),
     })
@@ -90,10 +90,20 @@ fn notices(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
 /// Snapshot of everything on screen, addressable by id.
 pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     let screen = ctx.content_rect();
+    // Snap To belongs to the active document (#19610): a document activated in this batch reports its own targets
+    // before the next command or frame syncs them.
+    let mut view = app.ui.view.clone();
+    view.snap_to = view.snap_to_of(app.session.active().map(|st| st.doc.id));
     // The framework host's dialogs in their one stack order (top last).
     let mut dialogs = craft::automation::dialogs::inspect(&app.framework.dialogs);
     crate::layer_style::describe_params(app, &mut dialogs);
     crate::discard_ui::describe(app, &mut dialogs);
+    if let (Some(find), Some(dialogs)) = (crate::dialogs::find_replace_ui::inspect(app), dialogs.as_array_mut()) {
+        dialogs.insert(0, find);
+    }
+    if let (Some(match_font), Some(dialogs)) = (crate::dialogs::match_font_ui::inspect(app), dialogs.as_array_mut()) {
+        dialogs.insert(0, match_font);
+    }
     // Keyboard Shortcuts and Menus draws beneath the host's dialogs, outside the host (#15544).
     if let (Some(shortcuts), Some(list)) = (crate::prefs_ui::shortcuts::inspect(app), dialogs.as_array_mut()) {
         list.insert(0, shortcuts);
@@ -108,14 +118,18 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         crate::state::TaskBarContext::Text { .. } => text,
         crate::state::TaskBarContext::Image { .. } => image,
         crate::state::TaskBarContext::AdjustmentBrush { .. } => crate::tools::adjustment_brush::task_bar_eligible(app),
-        _ => crop || text || image,
+        crate::state::TaskBarContext::Mask { .. } => crate::tools::mask_task_bar::eligible(app),
+        crate::state::TaskBarContext::Cutout { .. } => crate::tools::cutout_task_bar::eligible(app),
+        crate::state::TaskBarContext::Selection { .. } => crate::tools::selection_task_bar::eligible(app),
+        _ => crop || text || image || crate::tools::selection_task_bar::eligible(app),
     };
     let task_bar_rect = app
         .ui
         .task_bar_shown
         .filter(|_| still)
         .or_else(|| crate::transform_task_bar::shown_rect(app, app.ctx()))
-        .or_else(|| crate::shape_task_bar::shown_rect(app, app.ctx()));
+        .or_else(|| crate::shape_task_bar::shown_rect(app, app.ctx()))
+        .or_else(|| crate::tools::gradient_task_bar::shown_rect(app, app.ctx()));
     let frame_bar = if task_bar_rect.is_none() { crate::frame_tool::task_bar::shown(app, ctx) } else { None };
     let task_bar_rect = task_bar_rect.or_else(|| frame_bar.as_ref().map(|(rect, _)| [rect.min.x, rect.min.y, rect.max.x, rect.max.y]));
     // The contextual task bar's visibility, screen points, and saved location (#10890).
@@ -141,7 +155,13 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     // Preserve the tool option in the control response after moving its value to Preferences.
     let mut tool_options = (*app.ui.tool_options).clone();
     tool_options.transform.show_reference_point = app.session.prefs().tools.show_reference_point;
-    json!({
+    // Window › Options (#16795): whether the options bar is on; where it sits (docked under the menu bar, or floating
+    // with its top-left corner `at` in the document area) and whether its grip takes a drag.
+    let mut options_bar = crate::workspace_ui::options_place_json(app.workspaces.options_place);
+    options_bar["enabled"] = json!(app.ui.panels.options_bar);
+    options_bar["gripEnabled"] = json!(crate::panels::options_bar::grip_enabled(app));
+    let mut out = json!({
+
         "window": {"width": screen.width(), "height": screen.height(), "pixelsPerPoint": ctx.pixels_per_point()},
         "scratch": photocraft_raster::spill::stats(),
         "memory": photocraft_raster::memory::stats(),
@@ -159,6 +179,8 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         // frame that ended the edit and the one that resets the flag would otherwise report
         // overflow beside `"textEdit": null`.
         "typeBoxOverflow": app.ui.text_edit.is_some() && app.ui.type_box_overflow,
+        // Spell check as you type (#8204): the words of the edited text underlined on the canvas, as character ranges.
+        "misspelledWords": crate::type_tool::marked_words(app),
         "typeTransform": crate::type_transform::inspect(app),
         "camTransform": app.ui.cam_transform,
         "layerMenu": menu.zip(kind).and_then(|(menu, kind)| match kind {
@@ -170,6 +192,8 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         }),
         "layerPicker": app.ui.layer_picker,
         "brushModeMenu": menu.filter(|menu| matches!(menu.kind, MenuKind::BrushMode { .. })).map(|menu| brush_mode_menu(app, menu)),
+        // The gradient preset picker a right-click with the Gradient tool opens (#12013): its screen point, or null.
+        "gradientPicker": app.ui.gradient_picker.map(|pos| json!({"pos": pos})),
         "brushPicker": app.ui.brush_picker.map(|pos| json!({
             "pos": pos,
             "list": {
@@ -183,6 +207,8 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
                 "scale": picker.browser.zoom,
             },
         })),
+        // The options bar's tool preset picker (#16796).
+        "toolPresetPicker": crate::panels::preset_panels::tool_presets::inspect_picker(app),
         "canvasToolMenu": menu.filter(|menu| !matches!(menu.kind, MenuKind::Layers { .. } | MenuKind::BrushMode { .. })).map(|menu| {
             json!({
                 "pos": menu.pos,
@@ -194,14 +220,22 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
             })
         }),
         "panels": legacy.get("panels").cloned().unwrap_or_else(|| json!(app.ui.panels)),
-        // Window › Options (#16795): whether the options bar is on.
-        "optionsBar": json!({"enabled": app.ui.panels.options_bar}),
+        "optionsBar": options_bar,
         "taskBar": task_bar,
         "dockTabs": legacy.get("dockTabs").cloned().unwrap_or(Value::Null),
         "docking": app.ui.docking,
         "statusInfo": app.ui.chrome.status_info,
-        "view": app.ui.view,
+        "view": view,
         "views": app.ui.views,
+        // Read-only transient view state: the document itself and its history are unchanged.
+        "birdsEyeView": app.session.active_index().and_then(|idx| crate::canvas::tools::birds_eye_view(app, idx)).map(|overview| {
+            let original = overview.original();
+            let fitted = overview.fitted();
+            json!({ "active": true, "originalZoom": original.zoom, "fitZoom": fitted.zoom,
+                "rotation": original.rotation,
+                "frame": overview.frame().map(|point| [point.x, point.y]),
+                "center": [overview.center().x, overview.center().y] })
+        }),
         "dialogs": dialogs,
         "rects": rects(app, ctx),
         "windows": app.ui.windows,
@@ -234,7 +268,11 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         "agentLink": agent_link_json(app),
         "histogram": crate::histogram_panel::inspect(app),
         "cameraRaw": crate::camera_raw_ui::describe(app),
-    })
+    });
+    // The active document's Layers panel filter (#10877) and its switch (#18186).
+    out["layerFilter"] = json!(app.ui.layer_filter);
+    out["layerFilter"]["on"] = json!(!app.ui.layer_filter_off);
+    out
 }
 
 /// The Selection Brush's options bar (#16848): the mode it shows, whether Subtract can be chosen (a

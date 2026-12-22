@@ -17,6 +17,8 @@ fn customizations(app: &mut PhotocraftApp) -> [Value; 3] {
     ["toolbar", "shortcuts", "menus"].map(|path| app.run("prefs.get", json!({"path": path})).unwrap())
 }
 
+/// `brush_key` is a letter: a tool's key read back from the settings must be a letter A-Z, anything else goes on load
+/// (#14308), so an F-key override would not survive the restart this test makes.
 fn set_customizations(app: &mut PhotocraftApp, extra_tool: &str, brush_key: &str, fill_color: &str) {
     app.run("edit.toolbar", json!({"reset": true, "extras": [[extra_tool]]})).unwrap();
     app.run("prefs.set", json!({"values": {"shortcuts.tools.select.brush": brush_key, "menus.colors.edit.fill": fill_color}})).unwrap();
@@ -31,11 +33,11 @@ fn reset_restores_and_saves_all_captured_customizations() {
         PhotocraftApp::new(Session::new(), services)
     };
     let mut app = open_app();
-    set_customizations(&mut app, "Frame", "F8", "red");
+    set_customizations(&mut app, "Frame", "N", "red");
     let captured = customizations(&mut app);
     invoke(&mut app, "workspace.new", json!({"name": "Retouch", "toolbar": true, "keyboardShortcuts": true, "menus": true}));
 
-    set_customizations(&mut app, "Crop", "F9", "blue");
+    set_customizations(&mut app, "Crop", "U", "blue");
     let changed = customizations(&mut app);
     for (before, after) in captured.iter().zip(&changed) {
         assert_ne!(before, after);
@@ -53,11 +55,11 @@ fn reset_restores_and_saves_all_captured_customizations() {
 fn reset_applies_each_capture_independently() {
     for toolbar in [true, false] {
         let mut app = PhotocraftApp::new(Session::new(), Services::default());
-        set_customizations(&mut app, "Frame", "F8", "red");
+        set_customizations(&mut app, "Frame", "N", "red");
         let captured = customizations(&mut app);
         invoke(&mut app, "workspace.new", json!({"name": "Retouch", "toolbar": toolbar, "keyboardShortcuts": !toolbar, "menus": !toolbar}));
 
-        set_customizations(&mut app, "Crop", "F9", "blue");
+        set_customizations(&mut app, "Crop", "U", "blue");
         let changed = customizations(&mut app);
         invoke(&mut app, "workspace.reset", json!({}));
         let restored = customizations(&mut app);
@@ -71,13 +73,13 @@ fn reset_applies_each_capture_independently() {
 #[test]
 fn reset_keeps_live_customizations_without_captures() {
     let mut app = PhotocraftApp::new(Session::new(), Services::default());
-    set_customizations(&mut app, "Frame", "F8", "red");
+    set_customizations(&mut app, "Frame", "N", "red");
     let live = customizations(&mut app);
     invoke(&mut app, "workspace.reset", json!({}));
     assert_eq!(customizations(&mut app), live, "built-in workspace");
 
     invoke(&mut app, "workspace.new", json!({"name": "Panels Only"}));
-    set_customizations(&mut app, "Crop", "F9", "blue");
+    set_customizations(&mut app, "Crop", "U", "blue");
     let live = customizations(&mut app);
     invoke(&mut app, "workspace.reset", json!({}));
     assert_eq!(customizations(&mut app), live, "saved workspace without captures");
