@@ -32,7 +32,9 @@ fn the_field_edits_the_erasers_angle_and_the_brush_keeps_its_own() {
     assert_eq!(h.state().session.tools.brush.angle, 25.0, "the field sets the Eraser's tip angle");
     type_angle(&mut h, "400");
     assert_eq!(h.state().session.tools.brush.angle, 180.0, "past the range keeps the closest end");
-    assert_eq!(alerts(&h).len(), 1, "and says so");
+    let shown = alerts(&h);
+    assert_eq!(shown.len(), 1, "and says so once: {shown:?}");
+    assert!(shown[0].starts_with("An integer between"), "with the range alert, not the invalid-entry one: {shown:?}");
 
     h.state_mut().ui.tool = Tool::Brush;
     sync_tool_brush(h.state_mut());
