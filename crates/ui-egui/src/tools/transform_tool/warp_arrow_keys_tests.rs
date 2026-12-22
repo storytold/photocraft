@@ -80,7 +80,7 @@ fn undo_takes_an_arrow_move_back() {
 }
 
 /// Another tool's arrows (a selection tool moves the outline) and the Move tool's chords (Alt copies the layer) stay out
-/// of an open warp too.
+/// of an open warp too. The canvas has the focus, as after a click on it: without it only plain and Shift arrows reach a tool.
 #[test]
 fn no_tool_or_chord_edits_the_document_behind_the_warp() {
     let select = |app: &mut PhotocraftApp| {
@@ -88,10 +88,15 @@ fn no_tool_or_chord_edits_the_document_behind_the_warp() {
     };
     for (tool, mods) in [(Tool::RectMarquee, Modifiers::NONE), (Tool::Move, Modifiers::ALT), (Tool::RectMarquee, Modifiers::COMMAND)] {
         let mut h = warp_harness(tool, select);
-        let (mesh, history) = (warp_mesh(h.state()), steps(h.state()));
+        let canvas = crate::canvas::document_display::CanvasHost::primary(h.state(), 0).canvas_id();
+        h.ctx.memory_mut(|m| m.request_focus(canvas));
+        h.run_steps(2);
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(canvas), "{tool:?} {mods:?}");
+        let (from, history) = (warp_mesh(h.state()).points[0], steps(h.state()));
         arrows(&mut h, Key::ArrowRight, mods, 1);
         assert_eq!(steps(h.state()), history, "{tool:?} {mods:?}");
-        assert_moved(&h, &mesh, (1.0, 0.0));
+        let to = warp_mesh(h.state()).points[0];
+        assert!((to.x - from.x - 1.0).abs() < 1e-6 && (to.y - from.y).abs() < 1e-6, "{tool:?} {mods:?}: {from:?} -> {to:?}");
     }
 }
 
