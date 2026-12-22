@@ -392,7 +392,7 @@ fn default_auto_settings(app: &PhotocraftApp, raw: &RawOpen) -> Option<CameraRaw
 /// Open with raws in the filmstrip: the shown one as the dialog has it, then every other selected
 /// raw with its own settings. `selected` holds the selected filmstrip places and how many tiles the
 /// filmstrip has; a raw queued after the dialog opened has no tile and opens as well. The raws not
-/// selected close, as Cancel closes them, once a raw has opened; when none opens, every raw stays at
+/// selected close, as Cancel closes them, once every selected open is accepted; when none opens, every raw stays at
 /// its place in the filmstrip, so the dialog's tiles still name them. One reply for one raw, `{"opened": [...]}` for several. A
 /// raw leaves the filmstrip once it has opened or its background develop has started: one that
 /// fails stays or comes back there with its settings, so the dialog returns for it (or Cancel still
@@ -447,8 +447,9 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
             return Err(e);
         }
         crate::notices::error(app, e);
+    } else {
+        close_raws(app, &dropped);
     }
-    close_raws(app, &dropped);
     let opened: Vec<Value> = opened.into_iter().map(|tagged| untag_document(app, tagged)).collect();
     Ok(json!({"opened": opened}))
 }

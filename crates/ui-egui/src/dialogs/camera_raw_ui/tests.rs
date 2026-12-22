@@ -1231,6 +1231,43 @@ fn a_rating_only_sidecar_is_left_alone() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A partial Open keeps the raw that failed and the raws not selected, each with its settings,
+/// until a retry opens every selected raw.
+#[test]
+fn a_partial_open_keeps_the_failed_and_unselected_recipes_until_retry() {
+    let (mut app, dng) = raw_app();
+    let ctx = app.ctx().clone();
+    for name in ["one.dng", "two.dng", "three.dng"] {
+        app.open_bytes(name, &dng).unwrap();
+    }
+    let ids: Vec<_> = app.raw_shelf.iter().map(|h| h.raw.document).collect();
+    let unselected = cr!(exposure: 0.5);
+    app.raw_shelf[2].kept = Some((unselected.clone(), CameraRaw::default()));
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    super::sync_tests::ui(&mut app, &ctx, json!({"set": {"exposure": 0.75}})).unwrap();
+    super::sync_tests::ui(&mut app, &ctx, json!({"set": {"select": [1]}})).unwrap();
+    let edited = shown(&app);
+    // The shown raw can no longer be developed; its filmstrip entry keeps the good file for the retry.
+    let shown_raw = app.raw.as_mut().and_then(|s| s.raw_open.as_mut()).expect("a raw is shown");
+    shown_raw.bytes = Some(std::sync::Arc::new(b"not a raw file".to_vec()));
+    shown_raw.decoded = None;
+    let r = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    assert_eq!(r["opened"].as_array().map(Vec::len), Some(1), "two opens: {r}");
+    assert_eq!(app.raw_shelf.iter().map(|h| h.raw.document).collect::<Vec<_>>(), vec![ids[0], ids[2]]);
+    assert_eq!(app.raw_shelf[0].kept.as_ref().map(|(p, _)| p), Some(&edited));
+    assert_eq!(app.raw_shelf[1].kept.as_ref().map(|(p, _)| p), Some(&unselected));
+    assert!(document_index(&app, ids[2]).is_some(), "the unselected raw stays open");
+
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    assert_eq!(shown(&app), edited);
+    let r = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    assert_eq!(r["redeveloped"], json!(true), "the retried exposure is developed: {r}");
+    assert!(app.raw_shelf.is_empty());
+    assert_eq!(app.session.documents().len(), 2);
+    assert!(document_index(&app, ids[1]).is_some(), "the raw opened the first time is not opened again");
+    assert!(document_index(&app, ids[2]).is_none(), "the unselected raw closes once every selected raw opens");
+}
+
 /// #9985: the crop of a Lightroom sidecar crops the opened raw (with the dialog's Open and
 /// without the dialog), and neither its edges nor the raw's file name are named as unsupported.
 /// A straightened crop isn't applied and is named. PhotoCraft's own sidecar keeps the crop.

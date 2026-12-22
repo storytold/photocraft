@@ -75,6 +75,12 @@ fn an_open_where_the_shown_raw_failed_keeps_no_previous_settings() {
     let reply = ui(&mut app, &ctx, json!({"commit": true}));
     assert!(reply.is_ok(), "the other raw opened: {reply:?}");
 
+    // The unselected raw now survives the partial failure. End that
+    // review before asking a fresh workspace about Apply Previous.
+    if app.raw.is_some() {
+        ui(&mut app, &ctx, json!({"cancel": true})).unwrap();
+    }
+    assert!(app.raw.is_none() && app.raw_shelf.is_empty());
     reopen(&mut app, &ctx);
     let reply = ui(&mut app, &ctx, json!({"set": {"select": [1]}})).unwrap();
     assert_eq!(reply["settingsMenu"]["applyPrevious"], json!(false), "a failed shown raw gives Apply Previous nothing");
