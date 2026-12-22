@@ -309,15 +309,23 @@ pub(super) fn optimize_for_output(
             (bytes, None)
         }
         WebFormat::Jpeg => {
-            let mut rgb = Vec::with_capacity(w * h * 3);
+            let mut planes: [Vec<f32>; 3] = std::array::from_fn(|_| Vec::with_capacity(w * h));
             for p in region() {
                 let [r, g, b, _] = over(p);
                 let mut channels = [r, g, b];
                 if matches!(output, WebOutput::QuickExport { linear_jpeg_input: true }) {
                     channels = channels.map(photocraft_color::convert::linear_to_srgb);
                 }
-                rgb.extend_from_slice(&channels.map(to8));
+                for (plane, v) in planes.iter_mut().zip(channels) {
+                    plane.push(v);
+                }
             }
+            // Blur softens the image before it is encoded, its value the Gaussian's sigma in pixels; 0 leaves it as it is.
+            if st.blur > 0.0 {
+                planes = planes.map(|plane| photocraft_algo::matting::gaussian_blur(&plane, w, h, st.blur));
+            }
+            let [r, g, b] = &planes;
+            let rgb: Vec<u8> = r.iter().zip(g).zip(b).flat_map(|((r, g), b)| [to8(*r), to8(*g), to8(*b)]).collect();
             // Save for Web's 0–100 quality → encoder 1–100.
             let q = st.quality.max(1);
             let bytes =
