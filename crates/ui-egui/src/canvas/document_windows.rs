@@ -794,9 +794,12 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
             // A window holding more than one document shows a tab row under its title bar (#19797).
             if let Some((tabs, selected)) = &tab_row {
-                let large = app.session.prefs().workspace.large_tabs;
+                let large = crate::prefs_ui::large_tabs(app);
+                let bar = &Env::of(ui).tokens.size.bar;
+                let height = if large { bar.tab_large } else { bar.tab };
                 let row = egui::Panel::top(egui::IdSalt::new(("floating document tabs", id)))
                     .resizable(false)
+                    .exact_size(height)
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| DocumentTabs::new(tl!("Documents"), tabs).selected(*selected).large(large).tear_off(true).show(ui));
                 row_height = row.response.rect.height();
@@ -1235,19 +1238,48 @@ fn fit_tab_row(app: &mut PhotocraftApp, ctx: &egui::Context, window: u64, row: f
     let key = egui::Id::unique(("floating document tab row", window));
     // A window not yet fitted has no row in its rect: every floating window starts with one document (Float in Window,
     // a tab torn off, Float All, New Window for Document) and gains a tab only through `join_active_window`.
-    let fitted = ctx.data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0);
+    let (fitted, mut owed, left) = ctx.data(|d| d.get_temp::<(f32, f32, f32)>(key)).unwrap_or((0.0, 0.0, 0.0));
+    // A window whose height changed since it was fitted owes nothing; a new width alone keeps what it owes. Checked on
+    // every pass, so a height that changes there and back counts too.
+    let height = app.ui.document_windows.floating.iter().find(|(group, _)| group.id == window).map(|(_, rect)| rect.height());
+    if owed > 0.0 && height.is_some_and(|height| (height - left).abs() >= 0.5) {
+        owed = 0.0;
+        ctx.data_mut(|d| d.insert_temp(key, (fitted, owed, left)));
+    }
     let grow = row - fitted;
     if !grow.is_finite() || grow.abs() < 0.5 {
         return;
     }
     if let Some((_, rect)) = app.ui.document_windows.floating.iter_mut().find(|(group, _)| group.id == window) {
-        // Never below the window's smallest height, which the OS holds it at: a row taken off a window at that height
-        // leaves the window as it is, and the next row is added to the height it really has.
-        rect.max.y = (rect.max.y + grow).max(rect.min.y + MIN_SIZE.y);
-        ctx.data_mut(|d| d.insert_temp(key, row));
+        let (bottom, owed) = fitted_bottom(rect.min.y, rect.max.y, fitted, owed, row);
+        rect.max.y = bottom;
+        let left = rect.height();
+        ctx.data_mut(|d| d.insert_temp(key, (row, owed, left)));
         // The pass that drew the window is over: another places it at its new size without waiting for input.
         ctx.request_repaint();
     }
+}
+
+/// The bottom edge of a window from `top` to `bottom` once its tab row goes from `fitted` to `row`, and the height the
+/// window still owes its row. Never below the window's smallest height, which the OS holds it at: a row taken off a
+/// window at that height leaves the window as it is, and the next row is added to the height it really has. A row that
+/// only changes height (a Large Tabs preview) keeps what the smallest height held back as owed and takes it from its
+/// growth, so the row's way back leaves the window as it was (#26017).
+fn fitted_bottom(top: f32, bottom: f32, fitted: f32, owed: f32, row: f32) -> (f32, f32) {
+    let resized = fitted > 0.0 && row > 0.0;
+    let mut owed = if resized { owed } else { 0.0 };
+    let mut grow = row - fitted;
+    if grow > 0.0 {
+        let repaid = owed.min(grow);
+        owed -= repaid;
+        grow -= repaid;
+    }
+    let wanted = bottom + grow;
+    let placed = wanted.max(top + MIN_SIZE.y);
+    if resized {
+        owed += placed - wanted;
+    }
+    (placed, owed)
 }
 
 /// Keeps the rect the floating window `window` is placed at (`DocumentWindow::first_placed`, the container `container`)

@@ -512,7 +512,7 @@ pub(crate) fn components_transform(app: &mut PhotocraftApp, ui: &mut egui::Ui) -
 /// The box of the path components Path Selection has selected, which the Transform section shows and edits instead of
 /// the layer's (#13296); `None` with none selected, with another tool, or for a live shape's components, which keep
 /// the shape's own Properties.
-fn component_box(app: &PhotocraftApp) -> Option<[f64; 4]> {
+pub(crate) fn component_box(app: &PhotocraftApp) -> Option<[f64; 4]> {
     if app.ui.tool != crate::state::Tool::PathSelection {
         return None;
     }
