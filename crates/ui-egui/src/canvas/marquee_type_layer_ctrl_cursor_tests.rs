@@ -46,7 +46,8 @@ fn ctrl_inside_the_selection_on_a_type_layer_shows_the_move_tool_cursor() {
     let mut h = selected();
     run(&mut h, "type.create", json!({"x": 4, "y": 20, "text": "A", "size": 12}));
     assert_eq!(cursor_inside(&mut h, Modifiers::COMMAND), move_tool_cursor(), "a type layer: the Move tool cursor");
-    assert_eq!(cursor_inside(&mut h, Modifiers::NONE), Some(Cursor::System(CursorIcon::Move)), "no Ctrl: moving the selection");
+    let moving = Some(Cursor::Painted(PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::RectMarquee))));
+    assert_eq!(cursor_inside(&mut h, Modifiers::NONE), moving, "no Ctrl: moving the selection");
 }
 
 #[test]

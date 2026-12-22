@@ -10,7 +10,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use egui::{Pos2, Rect, Vec2, ViewportBuilder, ViewportCommand, ViewportId, ViewportIdMap, ViewportInfo, vec2};
+use egui::{Pos2, Rect, Vec2, ViewportCommand, ViewportId, ViewportIdMap, ViewportInfo, vec2};
 use egui_kittest::Harness;
 use photocraft_doc::DocId;
 use serde_json::json;
@@ -24,11 +24,6 @@ const MAIN: Vec2 = vec2(1000.0, 760.0);
 /// The documents of the measured start state, tabbed in one strip: four sizes of their own, the first of them
 /// active unless the test says otherwise.
 const SIZES: [(u32, u32); 4] = [(400, 300), (300, 400), (250, 250), (500, 200)];
-
-/// The app's own id of a document window, out of the title it opens with (`<name> - window <id>`).
-fn app_window_of(builder: &ViewportBuilder) -> Option<u64> {
-    builder.title.as_deref().and_then(|title| title.rsplit_once("window ")?.1.parse::<u64>().ok())
-}
 
 /// The OS windows the app opened and what the stand-in window system does with them.
 #[derive(Default)]
@@ -81,7 +76,7 @@ impl Host {
             let mut host = host.borrow_mut();
             host.time += 1.0 / 60.0;
             if !host.windows.iter().any(|(seen, _, _)| *seen == id) {
-                let app_window = app_window_of(&viewport.builder).unwrap_or(host.windows.len() as u64);
+                let app_window = crate::canvas::document_windows::window_of_viewport(id).unwrap_or(host.windows.len() as u64);
                 // The system opens the window where the app asked for it.
                 let place = Rect::from_min_size(viewport.builder.position.unwrap_or(Pos2::new(30.0, 120.0)), size);
                 host.windows.push((id, app_window, place));

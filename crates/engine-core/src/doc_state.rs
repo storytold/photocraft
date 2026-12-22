@@ -30,6 +30,9 @@ pub struct DocState {
     /// Anchor of range selection (the last plainly or command-clicked layer).
     pub layer_anchor: Option<LayerId>,
     pub path: Option<String>,
+    /// Original filename supplied when this document was admitted from bytes, when it has no path.
+    /// Transient session metadata, not part of the document or its history.
+    pub source_filename: Option<String>,
     /// An Affinity document (or its preview) must not acquire the native source as its Save path.
     pub source_read_only: bool,
     /// Counts the edit steps: save state ([`Self::is_dirty`]) and damage measure from it. Views key on the `Tracked`
@@ -55,8 +58,8 @@ pub struct DocState {
     /// Channels panel: targeted channel and eye toggles (view state, not history).
     pub channel_view: channel_cmds::ChannelView,
     /// The channel views undo brings back, by the step they belong to: the ids of the history
-    /// states New Channel or Calculations started from and made (#14683), and the view a step left when redo brings it back. View state, not history.
-    pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView, Option<channel_cmds::ChannelView>)>,
+    /// states New Channel or Calculations started from and made (#14683), and the change to the view redo makes again. View state, not history.
+    pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView, Option<channel_cmds::RedoView>)>,
     /// The painting symmetry of the history states a step that changed it started from or made:
     /// Delete Path of the symmetry's source (#17384), New Symmetry Path and Transform Path of the
     /// symmetry (#17381), a canvas or artboard edit that moved it, and an action's single state.
@@ -91,8 +94,8 @@ pub struct DocState {
     /// (view state: the document is unchanged until `select.drop`).
     pub floating: Option<float_cmds::Floating>,
     /// Color Sampler points (`view.colorSamplers.*`, #1046): numbered sample positions in document
-    /// pixel coordinates. Per-document view state: discarded when the document closes, never saved
-    /// to `.pcraft` or PSD, and not a history step.
+    /// pixel coordinates. Per-document view state, discarded when the document closes.
+    /// Sampler commands record changes to this list in History.
     pub color_samplers: Vec<[f64; 2]>,
     /// Layer Mask Display Options (`channel.options {"channel":"mask"}`): this document's rubylith
     /// colour and opacity, for all its layer masks. Not history: undo leaves it.
@@ -255,6 +258,7 @@ impl DocState {
             history,
             layer_anchor: active_layer,
             path,
+            source_filename: None,
             source_read_only: false,
             revision: 1,
             saved_revision: 1,
@@ -467,6 +471,17 @@ impl DocState {
         self.bump_revision(keep_clean);
         self.last_damage = Some(photocraft_geom::Rect::EMPTY);
         self.record_damage();
+    }
+    /// The next revision after a move to another history state. `view_only`: the two states share
+    /// one document (a step that edited only the Color Samplers), so only the view moved.
+    pub(crate) fn finish_history_move(&mut self, view_only: bool, keep_clean: bool, damage: Option<photocraft_geom::Rect>) {
+        if view_only {
+            self.bump_view_revision(!self.is_dirty());
+        } else {
+            self.bump_revision(keep_clean);
+            self.last_damage = damage;
+            self.record_damage();
+        }
     }
     /// The targeted layers, as history stores them with each state.
     pub(crate) fn layer_target(&self) -> LayerTarget {

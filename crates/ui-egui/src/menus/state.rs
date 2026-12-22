@@ -36,10 +36,40 @@ pub(crate) fn forget_clipboard_kinds(ctx: &egui::Context) {
 
 /// [`forget_clipboard_kinds`] when this pass copied text or an image to the OS clipboard (Copy Color's Hex Code, a
 /// copied system report, the runtime's own copies): the kinds probed before no longer describe it (#18253).
-pub(crate) fn forget_clipboard_kinds_after_copy(ctx: &egui::Context) {
-    if ctx.output(|o| o.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(_) | egui::OutputCommand::CopyImage(_)))) {
+pub(crate) fn forget_clipboard_kinds_after_copy(app: &PhotocraftApp) {
+    let ctx = app.ctx();
+    let (text, image) = ctx.output(|o| {
+        let copied = |kind: fn(&egui::OutputCommand) -> bool| o.commands.iter().any(kind);
+        (copied(|c| matches!(c, egui::OutputCommand::CopyText(_))), copied(|c| matches!(c, egui::OutputCommand::CopyImage(_))))
+    });
+    if text {
+        clipboard_text_may_be_newer(app);
+    } else if image {
         forget_clipboard_kinds(ctx);
     }
+}
+
+fn newer_text_id() -> egui::Id {
+    egui::Id::unique("photocraft-clipboard-newer-text")
+}
+
+/// The OS clipboard may hold text newer than the app's own copy: the app copied text, or the window was away and
+/// another application may have. Forgets the probed kinds, and lets type-edit Paste through on a host without a text
+/// probe until the app copies pixels or layers again (#18977).
+pub(crate) fn clipboard_text_may_be_newer(app: &PhotocraftApp) {
+    forget_clipboard_kinds(app.ctx());
+    let revision = app.session.clipboard.revision();
+    app.ctx().data_mut(|d| d.insert_temp(newer_text_id(), revision));
+}
+
+/// Whether type-edit Paste may find text on the OS clipboard. The host's text probe decides; a host without one (the
+/// web build) knows only that a pixel or layer copy nothing has followed is not text (#18977).
+pub(crate) fn type_edit_paste_enabled(app: &PhotocraftApp) -> bool {
+    if app.services.clipboard_has_text.is_some() {
+        return os_clipboard_has_text(app);
+    }
+    let revision = app.session.clipboard.revision();
+    app.session.clipboard.is_none() || app.ctx().data(|d| d.get_temp::<Revision>(newer_text_id())) == Some(revision)
 }
 
 /// Whether the OS clipboard holds (text, content the image getter pastes beside text). The probes read the OS
@@ -105,12 +135,6 @@ pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<&'static str> {
     }
 }
 
-// Remembers whether the Type convert slot last offered "Convert to Paragraph Text" (point →
-// paragraph). Default true when no type layer has been active yet (#18338).
-thread_local! {
-    static TYPE_CONVERT_TO_PARAGRAPH: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
-}
-
 /// The Type menu convert slot's (label, enabled) and the engine command it should run.
 /// A pending Crop greys the slot like the menus it greys, until it is committed or cancelled.
 pub(crate) fn type_convert_slot(app: &PhotocraftApp) -> (String, bool) {
@@ -125,32 +149,49 @@ pub(crate) fn type_convert_command(app: &PhotocraftApp) -> &'static str {
 }
 
 fn type_convert_slot_state(app: &PhotocraftApp) -> (&'static str, bool) {
+    let active = active_type_converts_to_paragraph(app);
+    // No point or paragraph type layer is active: greyed, keeping this document's last label.
+    let to_paragraph = active.or_else(|| last_type_convert(app)).unwrap_or(true);
+    (if to_paragraph { "Convert to Paragraph Text" } else { "Convert to Point Text" }, active.is_some())
+}
+
+/// Whether the active layer is point type (`Some(true)`, it converts to paragraph) or paragraph type
+/// (`Some(false)`). `None` for anything else, path and area type included.
+fn active_type_converts_to_paragraph(app: &PhotocraftApp) -> Option<bool> {
     use photocraft_doc::LayerContent;
     use photocraft_doc::text::TextShape;
-    let Some(st) = app.session.active() else {
-        return ("Convert to Paragraph Text", false);
-    };
-    match st.active_layer.and_then(|id| st.doc.layer(id)).map(|l| &l.content) {
-        Some(LayerContent::Text(t)) => match &t.shape {
-            TextShape::Point => {
-                TYPE_CONVERT_TO_PARAGRAPH.with(|c| c.set(true));
-                ("Convert to Paragraph Text", true)
-            }
-            TextShape::Box { .. } => {
-                TYPE_CONVERT_TO_PARAGRAPH.with(|c| c.set(false));
-                ("Convert to Point Text", true)
-            }
-            // Path / area type: greyed; keep the last label (not measured beyond that).
-            TextShape::Path { .. } | TextShape::Area { .. } => {
-                let to_paragraph = TYPE_CONVERT_TO_PARAGRAPH.with(|c| c.get());
-                (if to_paragraph { "Convert to Paragraph Text" } else { "Convert to Point Text" }, false)
-            }
+    let st = app.session.active()?;
+    match &st.doc.layer(st.active_layer?)?.content {
+        LayerContent::Text(t) => match &t.shape {
+            TextShape::Point => Some(true),
+            TextShape::Box { .. } => Some(false),
+            TextShape::Path { .. } | TextShape::Area { .. } => None,
         },
-        _ => {
-            let to_paragraph = TYPE_CONVERT_TO_PARAGRAPH.with(|c| c.get());
-            (if to_paragraph { "Convert to Paragraph Text" } else { "Convert to Point Text" }, false)
-        }
+        _ => None,
     }
+}
+
+/// The last point or paragraph type layer of each open document, as [`active_type_converts_to_paragraph`] read it.
+type TypeConvertMemory = std::collections::HashMap<(photocraft_doc::DocId, u64), bool>;
+
+fn type_converts_id() -> egui::Id {
+    egui::Id::unique("last-type-convert-layers")
+}
+
+/// Records the active type layer for the Type convert slot's greyed label (#18338), and drops closed or replaced
+/// documents.
+pub(crate) fn remember_type_convert(app: &PhotocraftApp) {
+    let active = transform_document(app).zip(active_type_converts_to_paragraph(app));
+    app.ctx().data_mut(|data| {
+        let memory = data.get_temp_mut_or_default::<TypeConvertMemory>(type_converts_id());
+        memory.retain(|(document, source), _| app.session.tracked(*document).is_some_and(|live| live.source() == *source));
+        memory.extend(active);
+    });
+}
+
+fn last_type_convert(app: &PhotocraftApp) -> Option<bool> {
+    let document = transform_document(app)?;
+    app.ctx().data_mut(|data| data.get_temp_mut_or_default::<TypeConvertMemory>(type_converts_id()).get(&document).copied())
 }
 
 /// The Type rows the text edit decides: Paste without Formatting while editing with text on the clipboard (#18250),
@@ -174,7 +215,9 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(false);
     }
     if id == "type.convertTextShape" {
-        return Some(type_convert_slot(app).1);
+        // The slot runs the engine convert command, so it is as enabled as that one: the crop, enable-rule and
+        // transform checks grey it as they grey the two rows it replaced.
+        return Some(type_convert_slot(app).1 && is_enabled(app, type_convert_command(app)));
     }
     // Shortcut-only: the tool host owns presses during a gesture.
     if id == "layer.selectUnderCursor" {
@@ -289,8 +332,10 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         | "window.panel.iconic" => !app.workspaces.set.locked,
         "file.open" | "file.exit" | "file.clearRecent" | "file.removeRecent" | "help.about" | "help.systemInfo" | "edit.search" => true,
         "help.checkForUpdates" => app.updates_rt.available(),
+        crate::agent_panel::COMMAND => crate::agent_panel::offered(app),
         i if i.starts_with("file.openRecent.") => true,
         i if i.starts_with(DOCUMENT_ITEM) => true,
+        i if i.starts_with(super::SHOW_ALL_ITEM) => true,
         i if crate::links::url_for(i).is_some() => true,
         // Interface brightness works with or without a document, as in Photoshop.
         "view.darkenInterface" | "view.lightenInterface" => true,
@@ -299,6 +344,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         "file.save" | "file.saveAs" | "file.export.exportAs" | "file.export.quickExportAsPng" | "file.export.shareJpg" => {
             app.session.active().is_some() && app.services.export.is_some()
         }
+        crate::dialogs::save_all::COMMAND => crate::dialogs::save_all::enabled(app),
         i if i.starts_with("window.toggle.") => true,
         "window.togglePanels" => true,
         // With one document open the key stays quiet, as in Photoshop, rather than reporting why.
@@ -316,12 +362,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         "select.all" if app.ui.text_edit.is_some() => true,
         // Paste while editing type only when the clipboard holds text, not pixels or layers (#18253). Where the host
         // can probe the OS clipboard, its text decides: text copied after an earlier pixel or layer copy replaced
-        // it, and the session's copy is stale. Hosts that cannot probe text ahead of time (`clipboard_has_text:
-        // None`) go by the session clipboard alone.
-        "edit.paste" if app.ui.text_edit.is_some() => match app.services.clipboard_has_text.as_ref() {
-            Some(_) => os_clipboard_has_text(app),
-            None => app.session.clipboard.is_none(),
-        },
+        // it, and the session's copy is stale.
+        "edit.paste" if app.ui.text_edit.is_some() => type_edit_paste_enabled(app),
         "edit.pasteSpecial.pasteInPlace" | "edit.pasteSpecial.pasteInto" | "edit.pasteSpecial.pasteOutside" if app.ui.text_edit.is_some() => false,
         // Path components selected or copied last (#7321): Copy and Paste act on them.
         "edit.copy" if crate::path_components::copies(app) => true,
@@ -424,9 +466,10 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     }
     // Check items stay check items with no document open (`Some(false)`, not `None`): a native
     // menu can't change an item's kind in place, so a change would rebuild the whole menu.
-    // Isolate Layers is the Layers panel filter's Selected type (#10882): checked while the active document's filter is it.
+    // Isolate Layers is the Layers panel filter's Selected type (#10882): checked while the active document's filter is it
+    // and switched on (#18186).
     if id == "select.isolateLayers" {
-        return Some(app.session.active().is_some() && app.ui.layer_filter.by == craft::layers::ui::filter::FilterBy::Selected);
+        return Some(app.session.active().is_some() && crate::layer_filter_ui::selected::isolating(&app.ui));
     }
     // Select › Edit in Quick Mask Mode carries a check while the active document is in Quick Mask;
     // the mode is the document's, so switching documents switches the mark (#17792).
@@ -552,6 +595,10 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
     }
     if id == "edit.fade" {
         return translated_fade_label(lang, label);
+    }
+    // The command's own translation names Free Transform; Free Transform Points is the label's (#16902).
+    if id == "edit.freeTransform" && label == super::items::FREE_TRANSFORM_POINTS {
+        return crate::i18n::tr(lang, label).to_string();
     }
     if id == "edit.undo"
         && let Some(step) = label.strip_prefix("Undo ").filter(|step| *step == "Master Opacity Change")

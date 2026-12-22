@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use craft::ui::contract::{Bind, BodyCx, PlainData, SizeLimits, Tracked};
 use craft::ui::docking::{
-    DockCommands, DockConfig, DockEvent, DockGrid, DockPanels, DockScene, DockSizes, DockTo, DragUnit, FloatSpace, GroupAt, HidePanels, PanelKey, PanelSpec,
-    PanelSpecs, actions, move_actions, request_actions,
+    ColumnArrow, DockCommands, DockConfig, DockEvent, DockGrid, DockPanels, DockScene, DockSizes, DockTo, DragUnit, FloatSpace, GroupAt, HidePanels, PanelKey,
+    PanelSpec, PanelSpecs, actions, move_actions, request_actions,
 };
 use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::{DockArea, DockAreaOutput};
@@ -154,6 +154,13 @@ fn apply_during(app: &mut PhotocraftApp, mut actions: Vec<Action<String>>, dragg
         actions.push(width);
     }
     let (next, closed) = planned(app, &actions)?;
+    // Window › Agent opens only with the AI-MCP flag, by whichever route would bring it into the layout (its menu
+    // item, `window.toggle.agent`, `window.panel.activate`, `ui.dock`, a group, a move); one already there may still
+    // move or close.
+    let agent = crate::agent_panel::PANEL.to_owned();
+    if next.layout().place(&agent).is_some() && app.ui.docking.layout().place(&agent).is_none() && !crate::agent_panel::offered(app) {
+        return Err(crate::agent_panel::NOT_OFFERED.to_owned());
+    }
     // The dock may still be drawing the previous layout while it collects the open action.
     if let Some(panel) = reveal.filter(|panel| next.layout().opens_in_flyout(panel)) {
         app.ui.flyout = Some(panel);
@@ -249,7 +256,7 @@ fn stop_closed_timeline(app: &mut PhotocraftApp, closed: &[String]) {
 }
 
 /// What of the panels' specs changes while the app runs: the labels, in the interface language, the toolbar's cell
-/// count, and the Layers panel's measured minimum width. The rest of a spec comes from the registry. The dock holds it
+/// count and wrapped grid, and the Layers panel's measured minimum width. The rest of a spec comes from the registry. The dock holds it
 /// in a `Tracked` and reads specs only when its revision moves.
 #[derive(Clone, Debug, Default, PartialEq, PlainData)]
 pub(crate) struct DockSpecs {
@@ -261,6 +268,9 @@ pub(crate) struct DockSpecs {
     documents: String,
     /// The toolbar's cells ([`super::toolbar::cells`]).
     toolbar_cells: usize,
+    /// The toolbar's grid while it is wrapped ([`toolbar_wrapped`]).
+    #[plain_data(assume = "craft-ui grid: plain widths and a count")]
+    toolbar_wrapped: Option<DockGrid>,
     /// A standalone Tool Presets window can be narrower than a docked or shared group.
     tool_presets_floating_alone: bool,
     /// Whether egui's fonts have initialized for text measurement.
@@ -283,6 +293,7 @@ impl DockSpecs {
             labels,
             documents: tl!("Documents").to_string(),
             toolbar_cells: super::toolbar::cells(app),
+            toolbar_wrapped: toolbar_wrapped(app),
             tool_presets_floating_alone: tool_presets_floating_alone(app),
             fonts_ready,
             density,
@@ -302,13 +313,15 @@ impl PanelSpecs<String> for DockSpecs {
     }
 }
 
-/// What the dock keeps of the app's panels: the specs, and the panels that stay while Shift+Tab hides the rest.
+/// What the dock keeps of the app's panels: the specs, the panels that stay while Shift+Tab hides the rest, and the
+/// tool columns the docked toolbar adds to its own while those do not fit the window ([`fit_toolbar`]).
 pub(crate) struct DockModel {
     specs: Arc<Tracked<DockSpecs>>,
     keeps_toolbar: Arc<Tracked<BTreeSet<PanelKey>>>,
     /// A panel command changed the flyout while the dock was drawing. The same press can dismiss the old flyout.
     flyout_requested: bool,
     flyout_focus: Option<(&'static str, DocKey)>,
+    toolbar_extra: u16,
 }
 
 impl Default for DockModel {
@@ -318,7 +331,85 @@ impl Default for DockModel {
             keeps_toolbar: Arc::new(Tracked::new(BTreeSet::from([PanelKey::of(TOOLBAR)]))),
             flyout_requested: false,
             flyout_focus: None,
+            toolbar_extra: 0,
         }
+    }
+}
+
+/// Notes the tool columns the docked toolbar needs in its group, `room` tall, beyond its column's own, as the pass
+/// showed it (#13426): some while one column (or the user's chosen count) does not hold every slot and the footer, so
+/// every tool stays on screen and one click away. A floating toolbar sizes its own window, and a toolbar collapsed to
+/// an icon shows no rail. The next pass shows the column that many wider ([`toolbar_wrapped`]); the workspace keeps the
+/// user's width.
+fn fit_toolbar(app: &mut PhotocraftApp, ui: &egui::Ui, room: f32) {
+    let layout = app.ui.docking.layout();
+    let place = layout.place(&TOOLBAR.to_owned());
+    let docked = place.as_ref().filter(|place| matches!(place, PanelPlace::Dock { .. })).and_then(|place| layout.column(place));
+    let steps = docked.filter(|column| !column.iconic).and_then(|column| column.steps);
+    let extra = steps.and_then(|steps| super::toolbar::fit_steps(app, ui, room, steps).map(|fit| fit.saturating_sub(steps))).unwrap_or(0);
+    if app.dock_model.toolbar_extra != extra {
+        app.dock_model.toolbar_extra = extra;
+        // The pass is shown again with the new width at once, so the toolbar and the document area never show a
+        // frame at the old one.
+        ui.ctx().request_discard("the toolbar's columns changed to fit the window");
+    }
+}
+
+/// The grid of the toolbar's column while [`fit_toolbar`] finds it must be wider than the user's steps: the tool rail's
+/// grid with that many columns added to every width, and that many fewer columns to choose from. It is still a rail
+/// grid, so a drag over the column keeps its name off the icons. The column keeps the user's steps, so its double arrow
+/// names and switches the chosen width while the toolbar is wrapped. An edge drag counts its steps in this grid, so
+/// [`wrapped_edge_steps`] adds the columns back.
+fn toolbar_wrapped(app: &PhotocraftApp) -> Option<DockGrid> {
+    let extra = app.dock_model.toolbar_extra;
+    if extra == 0 {
+        return None;
+    }
+    let mut sizes = DockSizes::of(app.ctx());
+    sizes.rail_first += f32::from(extra) * sizes.rail_step;
+    let mut grid = DockGrid::rail(super::toolbar::cells(app)).resolved(&sizes);
+    grid.most = grid.most.saturating_sub(extra).max(1);
+    Some(grid)
+}
+
+/// Turns the steps an edge drag of the toolbar asks for, counted in its grid `extra` columns wrapped
+/// ([`toolbar_wrapped`]), into the chosen width: wider than shown chooses the width dragged to, which ends the wrap, and
+/// narrower never widens the chosen width. A column's edge reports no gesture, so its steps are told from the double
+/// arrow's by what asked: the arrow asks for its switched steps, on a click or an activation key, and those are
+/// already the chosen width.
+fn wrapped_edge_steps(app: &mut PhotocraftApp, ctx: &egui::Context, extra: u16, actions: &mut Vec<Action<String>>) {
+    let layout = app.ui.docking.layout();
+    let Some(chosen) = layout.place(&TOOLBAR.to_owned()).and_then(|place| layout.column(&place)).and_then(|column| column.steps) else { return };
+    let activated = ctx.input(|input| {
+        // Not `primary_clicked`, which ends after `max_click_duration`: the dock activates the arrow on a release
+        // within the click distance however long the press was. After a release egui checks only that distance.
+        (input.pointer.primary_released() && input.pointer.could_any_button_be_click())
+            || input.key_pressed(egui::Key::Enter)
+            || input.key_pressed(egui::Key::Space)
+            || input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::AccessKitActionRequest(request) if request.action == egui::accesskit::Action::Click))
+    });
+    let switched = ColumnArrow::Steps(chosen).switched_steps();
+    let mut wider = false;
+    actions.retain_mut(|action| {
+        let Action::SetColumnSteps { panel, steps, .. } = action else { return true };
+        if panel.as_str() != TOOLBAR || (activated && Some(*steps) == switched) {
+            return true;
+        }
+        let dragged = steps.saturating_add(extra);
+        if *steps > chosen {
+            *steps = dragged;
+            wider = true;
+            return true;
+        }
+        *steps = dragged.min(chosen);
+        *steps != chosen
+    });
+    if wider {
+        // What fits at the shown width fits wider: the next pass counts the drag from the chosen width itself.
+        app.dock_model.toolbar_extra = 0;
     }
 }
 
@@ -410,10 +501,12 @@ fn layers_min_width(app: &PhotocraftApp, fonts_ready: bool) -> f32 {
 fn dock_specs(app: &mut PhotocraftApp) -> Arc<Tracked<DockSpecs>> {
     let lang = crate::i18n::current().code();
     let toolbar_cells = super::toolbar::cells(app);
+    let toolbar_wrapped = toolbar_wrapped(app);
     let (fonts_ready, density, font_scale_bits) = layers_width_key(app);
     let held = &app.dock_model.specs;
     if held.lang != lang
         || held.toolbar_cells != toolbar_cells
+        || held.toolbar_wrapped != toolbar_wrapped
         || held.tool_presets_floating_alone != tool_presets_floating_alone(app)
         || held.fonts_ready != fonts_ready
         || held.density != density
@@ -451,7 +544,8 @@ fn spec(specs: &DockSpecs, panel: &str) -> PanelSpec {
     if panel == TOOLBAR {
         // The toolbar floats in the main window, as production's: its tooltips and tool flyouts
         // open beside the one-button-wide rail, which its own OS window would clip.
-        spec = spec.grid(DockGrid::rail(specs.toolbar_cells)).allow_native(false).allow_float_resize(false);
+        let grid = specs.toolbar_wrapped.unwrap_or_else(|| DockGrid::rail(specs.toolbar_cells));
+        spec = spec.grid(grid).allow_native(false).allow_float_resize(false);
     }
     spec
 }
@@ -500,6 +594,7 @@ impl DockPanels<String> for Panels<'_> {
                 GroupAt::Show(rect) => {
                     // The rail is a memoized view of the framework: it replays while nothing it reads changed.
                     super::toolbar::toolbar(self.app, ui);
+                    fit_toolbar(self.app, ui, rect.height());
                     rect.height()
                 }
             });
@@ -526,6 +621,13 @@ impl DockPanels<String> for Panels<'_> {
     fn tab_rows(&mut self, _panel: &String) -> Vec<PanelRow> {
         tab_rows(self.app)
     }
+
+    /// A panel whose menu ends with its closing rows (`PanelEntry::closing_rows_only`) keeps only the dock's Close and
+    /// Close Tab Group; every other panel keeps every row the dock shows.
+    fn show_dock_menu_command(&self, panel: &String, command: DockCommands) -> bool {
+        let closing_only = registry::entry(panel).is_some_and(|entry| entry.closing_rows_only);
+        !closing_only || matches!(command, DockCommands::ClosePanel | DockCommands::CloseGroup)
+    }
 }
 
 /// The panel whose flyout keeps every row uncoloured whatever Edit › Menus says, as measured in the reference
@@ -539,6 +641,16 @@ pub(crate) fn panel_row_command(row: &PanelRow) -> Option<&CommandRef> {
         PanelRow::Command(command) | PanelRow::Labelled(_, command) | PanelRow::Alternated(command, _) | PanelRow::Shortcut(command, _) => Some(command),
         PanelRow::Keyed(_, row) | PanelRow::Tinted(_, row) | PanelRow::Hidden(row) => panel_row_command(row),
         _ => None,
+    }
+}
+
+/// What names a panel menu row in Edit › Menus ([`MenuCustomization::panel_item_id`]): its command's key, or, for a
+/// submenu row that has no command, the key it carries; `None` for a separator and a dock row.
+pub(crate) fn panel_row_key(row: &PanelRow) -> Option<String> {
+    match row {
+        PanelRow::Keyed(part, inner) if matches!(**inner, PanelRow::SubmenuEnabled(..)) => Some(part.to_string()),
+        PanelRow::Keyed(_, row) | PanelRow::Tinted(_, row) | PanelRow::Hidden(row) => panel_row_key(row),
+        row => panel_row_command(row).map(CommandRef::key),
     }
 }
 
@@ -562,7 +674,7 @@ fn customize_rows(rows: Vec<PanelRow>, panel: &str, menus: &MenuCustomization, c
                 PanelRow::Submenu(label, rows) => PanelRow::Submenu(label, customize_rows(rows, panel, menus, colors)),
                 row => row,
             };
-            let Some(id) = panel_row_command(&row).map(|command| MenuCustomization::panel_item_id(panel, &command.key())) else { return row };
+            let Some(id) = panel_row_key(&row).map(|key| MenuCustomization::panel_item_id(panel, &key)) else { return row };
             let tint = colors.then(|| menus.colors.get(&id).and_then(|name| crate::menus::menu_tint(name))).flatten();
             let row = match tint {
                 Some(tint) => PanelRow::tinted(tint, row),
@@ -587,6 +699,83 @@ pub(crate) const INTERFACE_OPTIONS: &str = "edit.preferences.interface";
 fn auto_show_toggle(app: &PhotocraftApp) -> CommandRef {
     let on = app.session.prefs().workspace.auto_show_hidden_panels;
     CommandRef::with_params("prefs.set", json!({"path": AUTO_SHOW_HIDDEN_PANELS, "value": !on}))
+}
+
+/// The label of a shortcut is the command's definition, independent of its current selection or state.
+fn shortcut_command_label(app: &PhotocraftApp, command: &CommandRef) -> String {
+    static APP_LABELS: std::sync::LazyLock<std::collections::HashMap<&'static str, &'static str>> = std::sync::LazyLock::new(|| {
+        let mut labels = std::collections::HashMap::new();
+        for (id, label, ..) in photocraft_engine::prefs::bindable_items() {
+            labels.entry(id).or_insert(label);
+        }
+        for &(_, label, _, id) in crate::menu_catalog::CATALOG {
+            if label != "---" {
+                labels.entry(id).or_insert(label.trim_end_matches('…'));
+            }
+        }
+        labels
+    });
+    let language = crate::i18n::current();
+    if let Some(&label) = APP_LABELS.get(command.id.as_str()) {
+        return crate::i18n::tr_id(language, &command.id, label).to_owned();
+    }
+    let resolved = craft::ui::runtime::commands::resolve(app.ctx(), command.clone());
+    let label = resolved.catalog_label.as_deref().unwrap_or(&command.id);
+    crate::i18n::tr_id(language, &command.id, label).to_owned()
+}
+
+/// The shortcut catalog includes commands from every selection state.
+fn shortcut_flyout_commands(app: &PhotocraftApp) -> Vec<(String, String, String, CommandRef)> {
+    fn walk(rows: &[PanelRow], panel: &str, title: &str, prefix: &str, app: &PhotocraftApp, out: &mut Vec<(String, String, String, CommandRef)>) {
+        for row in rows {
+            match row {
+                PanelRow::Submenu(label, children) => walk(children, panel, title, &format!("{prefix}{} \u{203a} ", label.as_str()), app, out),
+                PanelRow::Keyed(_, inner) | PanelRow::Tinted(_, inner) | PanelRow::Hidden(inner) => {
+                    walk(std::slice::from_ref(&**inner), panel, title, prefix, app, out);
+                }
+                _ => {
+                    let Some(command) = panel_row_command(row) else { continue };
+                    let label = match row {
+                        PanelRow::Labelled(label, _) => label.as_str().to_owned(),
+                        _ => shortcut_command_label(app, command),
+                    };
+                    out.push((panel.to_owned(), title.to_owned(), format!("{prefix}{label}"), command.clone()));
+                }
+            }
+        }
+    }
+    let mut rows = Vec::new();
+    for entry in registry::PANELS {
+        let items = match entry.id {
+            "properties" => super::properties::masks_flyout::shortcut_rows(),
+            "layers" => super::layers_panel_ui::shortcut_rows(app),
+            "actions" => super::actions::menu::shortcut_rows(),
+            _ => (entry.rows)(app),
+        };
+        let first = rows.len();
+        walk(&items, entry.id, &(entry.label)(), "", app, &mut rows);
+        if entry.id == super::preset_browser::TOOL_PRESETS.id {
+            // SavedSet is a file-specific UI action that opens a replace prompt,
+            // not an engine command. Keep it in the live flyout and Menus tab.
+            use super::preset_browser::ToolPresetsCommand;
+            use craft::ui::runtime::commands::CommandSet as _;
+            rows.drain(first..)
+                .filter(|(_, _, _, command)| ToolPresetsCommand::from_ref(command) != Some(ToolPresetsCommand::SavedSet))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .for_each(|row| rows.push(row));
+        }
+    }
+    rows
+}
+
+/// Shortcut rows ordered by panel name and command label.
+pub(crate) fn shortcut_panel_rows(app: &PhotocraftApp) -> Vec<(String, String, CommandRef)> {
+    let lang = crate::i18n::Lang::from_pref(&app.session.prefs().interface.language);
+    let mut rows: Vec<_> =
+        crate::i18n::with_language(lang, || shortcut_flyout_commands(app)).into_iter().map(|(_, title, label, command)| (title, label, command)).collect();
+    rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    rows
 }
 
 /// The host's rows of a docked tab's and a docked icon's menu: Auto-Show Hidden Panels, checked from the preference,
@@ -636,6 +825,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     let flyout = app.ui.flyout.clone();
     app.dock_model.flyout_requested = false;
     let specs = dock_specs(app);
+    // The columns the specs add to the toolbar's grid: the pass's fit may change them while it runs.
+    let toolbar_extra = app.dock_model.toolbar_extra;
     let keeps_toolbar = Arc::clone(&app.dock_model.keeps_toolbar);
     let layout = workspace.layout();
     let hide_toolbar = panels_hidden
@@ -683,7 +874,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         probe::record_windows(&ctx, app.ui.docking.layout(), &output.windows);
         probe::record_columns(&ctx, &output.columns);
     }
-    let DockAreaOutput { actions, requested, events, error, edit, window_files, .. } = output;
+    let DockAreaOutput { mut actions, requested, events, error, edit, window_files, .. } = output;
+    if toolbar_extra > 0 {
+        wrapped_edge_steps(app, &ctx, toolbar_extra, &mut actions);
+    }
     if let Some(error) = error {
         app.ui.status = format!("{}: {}", tl!("Invalid panel layout"), error.error);
     }
@@ -736,7 +930,8 @@ pub(crate) fn width_actions(app: &PhotocraftApp, ctx: &egui::Context, total: f32
     if !total.is_finite() || total <= 0.0 {
         return Vec::new();
     }
-    let specs = DockSpecs::of(app);
+    // `dockWidth` is a model width: plan it with the toolbar's own grid, not the wider one a short window shows.
+    let specs = DockSpecs { toolbar_wrapped: None, ..DockSpecs::of(app) };
     DockSizes::of(ctx).resize_side(app.ui.docking.layout(), DockEdge::End, &|panel: &String| spec(&specs, panel), total)
 }
 
@@ -1150,6 +1345,21 @@ fn newer(docking: &Value) -> bool {
 pub(crate) fn load(app: &mut PhotocraftApp, saved: &Value) {
     let workspace = loaded(app, saved);
     Arc::make_mut(&mut app.ui.docking).replace(workspace);
+    close_unoffered_agent(app);
+}
+
+/// Closes the Agent panel, its place kept, while this run does not offer it: a layout saved with the AI-MCP flag on
+/// does not bring it back with the flag off, as no other route opens it then. A workspace switch ([`load`]) checks at
+/// once; a launch checks on the first frame ([`crate::agent_panel::tick`]), once the desktop app has installed the
+/// launcher's switch that [`crate::agent_panel::offered`] reads.
+pub(crate) fn close_unoffered_agent(app: &mut PhotocraftApp) {
+    let agent = crate::agent_panel::PANEL.to_owned();
+    if !app.ui.docking.layout().contains(&agent) || crate::agent_panel::offered(app) {
+        return;
+    }
+    if let Err(error) = Arc::make_mut(&mut app.ui.docking).apply(Action::close(agent), false, |panel: &String| permissions(panel)) {
+        app.ui.status = error.to_string();
+    }
 }
 
 /// [`load`] at launch: Brush Settings is a transient window, so a remembered workspace that holds it loads with it
@@ -1448,7 +1658,7 @@ pub(crate) mod probe {
         ctx.data_mut(|data| data.insert_temp(dock_columns_id(), columns.iter().map(|(_, rect)| *rect).collect::<Vec<_>>()));
     }
 
-    pub(super) fn dock_columns(ctx: &egui::Context) -> Vec<Rect> {
+    pub(crate) fn dock_columns(ctx: &egui::Context) -> Vec<Rect> {
         ctx.data(|data| data.get_temp(dock_columns_id()).unwrap_or_default())
     }
 

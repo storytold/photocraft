@@ -386,18 +386,24 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
                 s.end_find_round();
                 return Ok(json!({"count": 0, "layers": 0, "searchEnded": true}));
             }
+            let follows: Vec<bool> = plan.iter().map(|(id, _)| crate::type_cmds::follows_text(s, *id)).collect();
             s.edit(history, |doc, _| {
                 let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
-                for (id, matches) in &plan {
-                    if let Some(LayerContent::Text(t)) = doc.layer_mut(*id).map(|l| &mut l.content) {
-                        for (a, b) in matches.iter().rev() {
-                            crate::type_cmds::replace_text(t, *a, *b, &replace);
-                        }
-                        crate::type_cmds::refresh_at(dpi, format, t);
+                for ((id, matches), follows) in plan.iter().zip(follows.iter().copied()) {
+                    if let Some(l) = doc.layer_mut(*id) {
+                        crate::type_cmds::edit_text_renaming(l, follows, |t| {
+                            for (a, b) in matches.iter().rev() {
+                                crate::type_cmds::replace_text(t, *a, *b, &replace);
+                            }
+                            crate::type_cmds::refresh_at(dpi, format, t);
+                        });
                     }
                 }
                 Ok(())
             })?;
+            for ((id, _), follows) in plan.iter().zip(follows) {
+                crate::type_cmds::forget_typed_name(s, *id, follows);
+            }
             own_revision(s);
             s.end_find_round();
             Ok(json!({"count": count, "layers": plan.len(), "searchEnded": true}))
@@ -426,14 +432,18 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
                 && text_of(&doc, id).is_some_and(|t| matches(&t).contains(&(a, b)))
             {
                 crate::type_cmds::check_text_unlocked(&doc, id)?;
+                let follows = crate::type_cmds::follows_text(s, id);
                 s.edit(history, |doc, _| {
                     let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
-                    if let Some(LayerContent::Text(t)) = doc.layer_mut(id).map(|l| &mut l.content) {
-                        crate::type_cmds::replace_text(t, a, b, &replace);
-                        crate::type_cmds::refresh_at(dpi, format, t);
+                    if let Some(l) = doc.layer_mut(id) {
+                        crate::type_cmds::edit_text_renaming(l, follows, |t| {
+                            crate::type_cmds::replace_text(t, a, b, &replace);
+                            crate::type_cmds::refresh_at(dpi, format, t);
+                        });
                     }
                     Ok(())
                 })?;
+                crate::type_cmds::forget_typed_name(s, id, follows);
                 own_revision(s);
                 let end = a + replace.len();
                 // Collapse the cursor on the side the search moves away from, so the next search

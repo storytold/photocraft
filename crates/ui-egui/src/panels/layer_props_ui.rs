@@ -9,12 +9,15 @@ use craft::behavior::{ColumnWidth, EditEvent, EditEvents, IconId, Mixed, RulerUn
 use craft::draw::ui::{SizeUnit, TransformFields, TransformGroups, TransformRow};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::canvas::{CanvasRulers, RulerText};
-use craft::ui::contract::{Bind, MemoKey, MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::contract::{Bind, Entry, MemoKey, MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::form::Field;
 use craft::ui::layout_components::{Grid, Row};
+use craft::ui::pickers::Select;
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::sections::Section;
 use photocraft_doc::{Layer, LayerContent, LayerId, LiveShape};
 use photocraft_engine::prefs::Unit;
+use photocraft_geom::Interpolation;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -189,10 +192,16 @@ fn apply_line_transform(app: &mut PhotocraftApp, layer: &Layer, rect: Rect, tol:
             && let Some((length, thickness)) = photocraft_engine::vector_cmds::line_frame_size(&live)
         {
             let (to_length, to_thickness) = (if w_changed { aw } else { length }, if h_changed { ah } else { thickness });
-            if let Some(m) = photocraft_engine::vector_cmds::line_frame_scale(&live, to_length, to_thickness)
-                && m != photocraft_geom::Affine::IDENTITY
-            {
-                run(app, "shape.edit", json!({"layer": layer.id.0, "transform": m.m}));
+            match photocraft_engine::vector_cmds::line_frame_scale(&live, to_length, to_thickness) {
+                Some(m) if m != photocraft_geom::Affine::IDENTITY => run(app, "shape.edit", json!({"layer": layer.id.0, "transform": m.m})),
+                Some(_) => {}
+                // A size under the line's minimum is no edit, and says why.
+                None => {
+                    if let Some(message) = crate::tools::shape_options::line_size_limit(&live, to_length, to_thickness) {
+                        app.ui.status = message;
+                        app.ui.status_error = true;
+                    }
+                }
             }
         }
         apply_move(app, layer, before, after);
@@ -235,6 +244,76 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
     }
 }
 
+/// Keeps track of whether a Properties › Transform field click holds Enter while a transform box
+/// is open (#18645). Clicking inside the section's fields keeps Enter in the panel without putting
+/// a caret in them; clicking anywhere else, moving keyboard focus outside those fields (also to another
+/// window, by a Tab that comes before the Enter in the same batch of events, or by an accessibility click), closing or hiding the panel or ending the transform returns Enter to the transform box.
+///
+/// It runs in the pass of every viewport that can be pressed (the main window, each panel body, each floating
+/// document window): the fields' rect is in the coordinates of the viewport that shows them, so only a press of that
+/// viewport can land in it, and a press of any other viewport ends the hold.
+pub(crate) fn sync_transform_panel_focus(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    // Shift+Tab and Tab hide the panel without a change of the layout.
+    let chrome = craft::ui::shell::chrome_state(ctx, egui::ViewportId::ROOT);
+    if app.home_screen_up() || app.ui.transform.is_none() || !crate::type_font_preview::panel_shown(app, chrome, "properties") {
+        app.properties_transform_rect = None;
+        app.properties_transform_holds_enter = false;
+        return;
+    }
+    let Some((viewport, rect, layer)) = app.properties_transform_rect else {
+        app.properties_transform_holds_enter = false;
+        return;
+    };
+    let here = ctx.viewport_id() == viewport;
+    // On the fields themselves, not on a window or popup drawn over them.
+    let on_fields = |at: egui::Pos2| here && rect.expand(1.0).contains(at) && ctx.layer_id_at(at).is_none_or(|top| top == layer);
+    if !app.dialog_open()
+        && !ctx.any_popup_open()
+        && let Some(press) = craft::ui::runtime::pointer::press_state(ctx).press.filter(|p| p.button == craft::behavior::PointerButton::Primary)
+    {
+        let inside = on_fields(press.origin);
+        app.properties_transform_holds_enter = inside;
+        if inside && let Some(id) = ctx.memory(|m| m.focused()) {
+            ctx.memory_mut(|m| m.surrender_focus(id));
+        }
+        return;
+    }
+    // Another button elsewhere, or another window that takes the keyboard (its canvas has no focused widget to tell by).
+    let (pressed, at, took_keyboard) =
+        ctx.input(|i| (i.pointer.any_pressed(), i.pointer.interact_pos(), i.raw.events.iter().any(|event| matches!(event, egui::Event::WindowFocused(true)))));
+    // An accessibility click (a screen reader on the bar's Commit button) has no press and moves no focus: it is a click
+    // elsewhere, as the fields take none, so it gives Enter back to the box and is not discarded as the held Enter.
+    let activated = ctx.input(|i| {
+        i.raw.events.iter().any(|event| matches!(event, egui::Event::AccessKitActionRequest(request) if request.action == egui::accesskit::Action::Click))
+    });
+    // A Tab moves the focus at the end of its pass, so an Enter that follows it in the same batch of events would still
+    // see the hold: the Tab ends it first.
+    let tabbed_before_enter = ctx.input(|i| {
+        let mut tabbed = false;
+        for event in &i.raw.events {
+            if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
+                match key {
+                    egui::Key::Tab if !modifiers.any() || modifiers.shift_only() => tabbed = true,
+                    egui::Key::Enter if tabbed => return true,
+                    _ => {}
+                }
+            }
+        }
+        false
+    });
+    if (pressed && !at.is_some_and(on_fields)) || (took_keyboard && !here) || tabbed_before_enter || activated {
+        app.properties_transform_holds_enter = false;
+    }
+    // Each viewport remembers its own focused widget: only the one of the window with the keyboard counts.
+    if app.properties_transform_holds_enter
+        && ctx.input(|i| i.focused)
+        && let Some(id) = ctx.memory(|m| m.focused())
+        && !(here && ctx.read_response(id).is_some_and(|r| rect.contains(r.rect.center())))
+    {
+        app.properties_transform_holds_enter = false;
+    }
+}
+
 /// The Transform section: X, Y, W and H with the aspect link, in the Units & Rulers unit. The reference
 /// point is the box's top-left corner, so W and H scale from it and X and Y are its position.
 ///
@@ -250,9 +329,9 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
 /// mode) replays it while the rest of the panel runs. It applies its edits in its run, so a replay applies none.
 ///
 /// While a transform box is open (Free Transform, Edit › Transform, the Move tool's handles) the section only reads:
-/// the fields take no caret and no edit, so Enter and Escape stay the transform's. A live shape's fields are greyed
-/// as well; the others keep their look. The key holds whether a box is open and, while one is, the focused widget, so
-/// a caret that lands in a field runs the section, which lets it go.
+/// the fields take no caret and no edit; a click in them keeps Enter in the panel while Escape stays the transform's
+/// (#17887, #18645). A live shape's fields are greyed as well; the others keep their look. The key holds whether a box
+/// is open and, while one is, the focused widget, so a caret that lands in a field runs the section, which lets it go.
 /// `type_box`: the box is a type layer's changed Free Transform box ([`changed_type_box`]); its fields are greyed too.
 fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, bb: [f64; 4], type_box: bool) {
     let (unit, dpi, ppi) = ruler_unit(app);
@@ -270,7 +349,20 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     // around the line stays the same.
     key.feed_hash(&line_row(layer, [bb[0], bb[1]]).map(|(_, _, live)| format!("{live:?}")));
     let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol, type_box };
-    let _ = MemoView::new(("photocraft.properties.transform", layer.id.0), body, transform_body).show(ui);
+    // The fields' rect is what the view returns: a replay returns it shifted to the section's new place, which a rect
+    // saved from inside the run would not be (#18645). `show_panel` keeps it from the panel's own return, in the same way.
+    // Only the part the scrolled panel shows takes a click; scrolled out of view the section still exists, so it keeps
+    // the hold but no click lands in it.
+    let rect = match MemoView::new(("photocraft.properties.transform", layer.id.0), body, transform_body).show(ui) {
+        Some(body) => body.map(|rect| Some(rect.intersect(ui.clip_rect())).filter(|shown| shown.is_positive()).unwrap_or(egui::Rect::NOTHING)),
+        None => Some(egui::Rect::NOTHING),
+    };
+    if boxed && !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
+        app.properties_transform_rect = rect.map(|rect| (ui.ctx().viewport_id(), rect, ui.layer_id()));
+        if rect.is_none() {
+            app.properties_transform_holds_enter = false;
+        }
+    }
 }
 
 /// The Transform section's props: its key and what it reads, which the key stands for.
@@ -293,8 +385,9 @@ struct TransformBody<'a> {
     type_box: bool,
 }
 
-/// The Transform section's run: the fields, then the edits they report.
-fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
+/// The Transform section's run: the fields, then the edits they report. It returns where the section's body stands
+/// (`None` for a closed section), which a replay returns moved with the section.
+fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egui::Rect> {
     let TransformBody { app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol, type_box, .. } = body;
     let (unit, dpi, ppi, dw, dh, bb) = (*unit, *dpi, *ppi, *dw, *dh, *bb);
     let (x_text, y_text) = (ruler_text(unit, dpi, ppi, dw), ruler_text(unit, dpi, ppi, dh));
@@ -352,10 +445,10 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
         (fields, flip)
     });
     if boxed {
-        // A click puts no caret in the fields, and a caret they held when the box opened goes: with one, Enter and
-        // Escape would be the field's and not the transform's. Only the body's fields: the section's header (its open
-        // and close toggle) keeps the focus a keyboard user gave it. A field's frame may stand half a point past the
-        // body's edge, so its centre decides.
+        // A click puts no caret in the fields, and a caret they held when the box opened goes: with one, Escape would
+        // be the field's and not the transform's (Enter after a click is held by `properties_transform_holds_enter`,
+        // #18645). Only the body's fields: the section's header (its open and close toggle) keeps the focus a keyboard
+        // user gave it. A field's frame may stand half a point past the body's edge, so its centre decides.
         let ctx = ui.ctx();
         if let Some(body) = body
             && let Some(id) = ctx.memory(|m| m.focused())
@@ -363,9 +456,9 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
         {
             ctx.memory_mut(|m| m.surrender_focus(id));
         }
-        return;
+        return body;
     }
-    let Some((out, flip)) = shown.inner else { return };
+    let Some((out, flip)) = shown.inner else { return body };
     match line {
         Some((rect, ..)) => apply_line_transform(app, layer, rect, *tol, &out.events),
         None => {
@@ -374,12 +467,14 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
             apply_transform(app, layer, linked, *tol, &out.events);
         }
     }
-    // The flip commands act on the active layer, which is the layer shown here, and take no
-    // `layer` parameter (their schema is closed: an unknown key is an error). `pixels` keeps a
-    // targeted mask, alpha channel or Quick Mask from taking the flip instead of the line.
+    // The flip acts on the line shown here (#24703): without `layer` it would take every selected
+    // layer and mirror them about their combined box. A named layer takes the layers linked to it
+    // along, about the line's box, as Free Transform does (#11217). `pixels` keeps a targeted mask,
+    // alpha channel or Quick Mask from taking the flip instead of the line.
     if let Some(id) = flip {
-        run(app, id, json!({"target": "pixels"}));
+        run(app, id, json!({"layer": layer.id.0, "target": "pixels"}));
     }
+    body
 }
 
 /// A live line's angle (#13265), shown read-only (#24702): what a typed angle does to a line was not
@@ -483,6 +578,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, com
             crate::vector_ui::shape_properties(app, ui, layer.id);
             crate::mask_props_ui::shape_properties(app, ui, layer);
         }
+        LayerContent::Smart(sm) => smart_object_section(app, ui, layer.id, sm.interpolation),
         _ => {}
     }
     // Re-read: a section above may have changed the layer (e.g. point to paragraph type).
@@ -501,7 +597,7 @@ pub(crate) fn components_transform(app: &mut PhotocraftApp, ui: &mut egui::Ui) -
 /// The box of the path components Path Selection has selected, which the Transform section shows and edits instead of
 /// the layer's (#13296); `None` with none selected, with another tool, or for a live shape's components, which keep
 /// the shape's own Properties.
-fn component_box(app: &PhotocraftApp) -> Option<[f64; 4]> {
+pub(crate) fn component_box(app: &PhotocraftApp) -> Option<[f64; 4]> {
     if app.ui.tool != crate::state::Tool::PathSelection {
         return None;
     }
@@ -581,6 +677,40 @@ fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb: 
     }
 }
 
+/// The command that sets a smart object's interpolation.
+const SMART_INTERPOLATION: &str = "layer.smartObjects.setInterpolation";
+
+/// A smart object's interpolation choices, as (sampler, the name the command takes, label). The Free Transform options
+/// bar lists them the other way round (Bicubic, Bilinear, Nearest Neighbor); this menu goes from the hardest edge to the
+/// smoothest.
+const SMART_INTERPOLATIONS: [(Interpolation, &str, &str); 3] = [
+    (Interpolation::Nearest, "nearest", "Nearest Neighbor"),
+    (Interpolation::Bilinear, "bilinear", "Bilinear"),
+    (Interpolation::Bicubic, "bicubic", "Bicubic"),
+];
+
+/// The Smart Object section: the resampling the placement is rendered with (#12802). The reference application's
+/// Free Transform bar has no Interpolation menu for a smart object, so this is the one place it changes afterwards. A
+/// pick runs `layer.smartObjects.setInterpolation`, which re-renders the object from its source in one undo step;
+/// `current` is the sampler stored on the object. With none stored (a new or imported object) the menu shows Bicubic,
+/// the default, but no entry is picked, so choosing Bicubic is a choice like any other and is stored. The menu is greyed
+/// while Free Transform is open: its Done stores the transform's own sampler on the object, which would undo a pick here.
+fn smart_object_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, current: Option<Interpolation>) {
+    let entries: Vec<Entry<Option<Interpolation>>> = SMART_INTERPOLATIONS.iter().map(|(i, _, label)| Entry::new(Some(*i), tl!(*label).to_string())).collect();
+    let enabled = app.ui.transform.is_none() && app.session.is_enabled(SMART_INTERPOLATION);
+    let mut picked = current;
+    Section::new(tl!("Smart Object")).show(ui, |ui, _| {
+        Field::new(tl!("Interpolation")).enabled(enabled).show(ui, |ui, _| {
+            Select::new(tl!("Interpolation"), Bind::bound(&mut picked), &entries).unlisted_label(tl!("Bicubic")).enabled(enabled).show(ui);
+        });
+    });
+    if picked != current
+        && let Some((_, name, _)) = SMART_INTERPOLATIONS.iter().find(|(i, _, _)| Some(*i) == picked)
+    {
+        run(app, SMART_INTERPOLATION, json!({"layer": id.0, "interpolation": name}));
+    }
+}
+
 /// The Align and Distribute section: the framework's align bar. The align commands are app commands
 /// that `crate::align_bar` states and runs, so the section only shows the bar.
 fn align_and_distribute(app: &PhotocraftApp, ui: &mut egui::Ui) {
@@ -603,6 +733,7 @@ pub(super) fn combine_shapes(app: &PhotocraftApp, ui: &mut egui::Ui) {
             ] {
                 IconButton::command(craft::behavior::IconId::new(icon), CommandRef::new(command))
                     .enabled(crate::menus::is_enabled(app, command))
+                    .label(tl!(label))
                     .tooltip(craft::ui::contract::TooltipSpec::new(tl!(label).to_string()))
                     .show(ui);
             }
@@ -628,7 +759,12 @@ pub fn quick_actions(content: &LayerContent) -> &'static [(&'static str, &'stati
             ("Create Warped Text", "type.warpText"),
             ("Rasterize Type", "type.rasterizeTypeLayer"),
         ],
-        LayerContent::Shape(_) => &[("Rasterize Shape", "layer.rasterize.shape"), ("Convert to Smart Object", "layer.smartObjects.convertToSmartObject")],
+        // Round Corners shows for a shape drawn as a path only: it is unavailable for a live shape (#9820).
+        LayerContent::Shape(_) => &[
+            ("Rasterize Shape", "layer.rasterize.shape"),
+            ("Convert to Smart Object", "layer.smartObjects.convertToSmartObject"),
+            ("Round Corners…", "shape.roundCorners"),
+        ],
         LayerContent::Smart(_) => &[
             ("Edit Contents", "layer.smartObjects.editContents"),
             ("Convert to Layers", "layer.smartObjects.convertToLayers"),
@@ -636,14 +772,20 @@ pub fn quick_actions(content: &LayerContent) -> &'static [(&'static str, &'stati
         ],
         LayerContent::Group(_) => &[("Ungroup Layers", "layer.ungroupLayers"), ("Convert to Smart Object", "layer.smartObjects.convertToSmartObject")],
         LayerContent::Fill(_) => &[("Rasterize Fill Content", "layer.rasterize.fillContent")],
-        LayerContent::Adjustment(_) => &[],
+        LayerContent::Adjustment(_) | LayerContent::Filter(_) => &[],
     }
 }
 
 /// The Quick Actions shown right now: the kind's list, limited to commands that exist and are
 /// enabled (Convert to Paragraph Text only for point type, and vice versa).
 pub fn visible_quick_actions(app: &PhotocraftApp, content: &LayerContent) -> Vec<(&'static str, &'static str)> {
-    quick_actions(content).iter().copied().filter(|(_, id)| crate::menus::is_live(id) && crate::menus::is_enabled(app, id)).collect()
+    // Round Corners is enabled by any selected path shape, but it is offered only for a displayed shape that is a path.
+    let live_shape = matches!(content, LayerContent::Shape(sh) if sh.live.is_some());
+    quick_actions(content)
+        .iter()
+        .copied()
+        .filter(|(_, id)| !(live_shape && *id == "shape.roundCorners") && crate::menus::is_live(id) && crate::menus::is_enabled(app, id))
+        .collect()
 }
 
 /// The Quick Actions section: one command button per shown action, two columns when the panel is
@@ -656,8 +798,8 @@ fn quick_actions_section(app: &PhotocraftApp, ui: &mut egui::Ui, content: &Layer
     Section::new(tl!("Quick Actions")).show(ui, |ui, _| {
         let columns = if ui.available_width() >= TWO_COLUMNS_FROM { TWO_COLUMNS } else { ONE_COLUMN };
         Grid::new(columns).label(tl!("Quick Actions")).sizing(Sizing::FillWidth).show(ui, |ui, _| {
-            for (_, id) in &actions {
-                Button::command(CommandRef::new(*id)).sizing(Sizing::FillWidth).show(ui);
+            for &(label, id) in &actions {
+                Button::command(CommandRef::new(id)).label(tl!(label)).sizing(Sizing::FillWidth).show(ui);
             }
         });
     });
@@ -708,6 +850,22 @@ mod tests {
         app.run("layer.select", json!({"layer": ty})).unwrap();
         let shown: Vec<&str> = visible_quick_actions(&app, &layer_of(&app, ty).content).iter().map(|(l, _)| *l).collect();
         assert_eq!(shown, ["Convert to Shape", "Convert to Paragraph Text", "Create Warped Text", "Rasterize Type"], "point type has no Convert to Point Text");
+    }
+
+    /// Round Corners (#9820) is a Quick Action of a shape layer drawn as a path, and opens its Radius dialog; a live
+    /// shape keeps its own corner radius and does not offer it.
+    #[test]
+    fn round_corners_is_offered_for_path_shapes_only() {
+        let (s, layers) = kinds();
+        let mut app = PhotocraftApp::new(s, crate::Services::default());
+        let shown = |app: &PhotocraftApp, id: u64| visible_quick_actions(app, &layer_of(app, id).content).iter().map(|(_, c)| *c).collect::<Vec<_>>();
+        let live = layers.iter().find(|(k, _)| *k == "shape").unwrap().1;
+        app.run("layer.select", json!({"layer": live})).unwrap();
+        assert!(!shown(&app, live).contains(&"shape.roundCorners"), "a live rectangle keeps its own radius");
+        let path = app.run("shape.create", json!({"kind": "path", "path": {"subpaths": [{"closed": true, "knots": [[10, 10], [90, 10], [50, 80]]}]}})).unwrap();
+        let path = path["layer"].as_u64().unwrap();
+        assert!(shown(&app, path).contains(&"shape.roundCorners"), "a path shape offers Round Corners");
+        assert!(crate::filter_dialog::has_dialog("shape.roundCorners"), "Round Corners opens its Radius dialog");
     }
 
     #[test]

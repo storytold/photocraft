@@ -288,7 +288,9 @@ struct Run {
 /// Shows the bar under the active gradient fill layer's on-canvas control, inside `area` (the canvas body's rect).
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: Rect) -> bool {
     let ctx = ui.ctx().clone();
-    let Some(t) = target(app) else {
+    // Shift+Tab hides the dock in this pass: the stored shell state lags a pass behind (#20092).
+    let hidden = crate::view_cmds::chrome_hiding_in(app, ui);
+    let Some(t) = target(app).filter(|_| !hidden) else {
         ctx.data_mut(|data| data.remove::<ShownRect>(shown_id()));
         return false;
     };
@@ -484,7 +486,8 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, reverse: bool
             // The preset's stops, opacity stops and midpoints; the style, angle, scale and offset stay.
             Change::Preset(name) => {
                 let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
-                let preset = app.session.presets().gradients.iter().flat_map(|group| &group.items).find(|preset| preset.name == name);
+                // A legacy gradient's row key names its subgroup (#23542).
+                let preset = crate::panels::preset_browser::gradient_of_key(&app.session.presets().gradients, &name);
                 let Some(preset) = preset else { continue };
                 stops::fill_params(&stops::of_preset(preset, fg, bg))
             }
