@@ -334,9 +334,15 @@ pub fn floating(st: &DocState) -> Option<&Floating> {
 /// drops it works on: the piece's outline (else the selection) at the piece's offset. Without a
 /// floating piece, the selection as it is.
 pub fn selection_after_drop(st: &DocState) -> Option<std::borrow::Cow<'_, Surface>> {
+    match floating(st) {
+        Some(f) => selection_dropped_at(st, f, f.offset),
+        None => st.doc.selection.as_ref().map(std::borrow::Cow::Borrowed),
+    }
+}
+
+/// The selection `st` has once `f` drops at (`dx`, `dy`) from where it was cut.
+fn selection_dropped_at<'a>(st: &'a DocState, f: &'a Floating, (dx, dy): (i32, i32)) -> Option<std::borrow::Cow<'a, Surface>> {
     use std::borrow::Cow;
-    let Some(f) = floating(st) else { return st.doc.selection.as_ref().map(Cow::Borrowed) };
-    let (dx, dy) = f.offset;
     if (dx, dy) == (0, 0) {
         // Back where it was cut: a piece that moved away and back keeps its outline.
         return f.parts.outline().filter(|_| f.moved).or(st.doc.selection.as_ref()).map(Cow::Borrowed);
@@ -355,6 +361,16 @@ pub fn displayed(st: &DocState, extra: (i32, i32)) -> Option<Document> {
         return Some((*st.doc).clone());
     }
     f.parts.moved(&st.doc, dx, dy).ok()
+}
+
+/// The document [`drop_floating`] leaves when the piece drops `extra` further than its offset: the
+/// layer with the piece in place, and the selection moved with it. `None` when nothing floats.
+pub fn dropped(st: &DocState, extra: (i32, i32)) -> Option<Document> {
+    let f = floating(st)?;
+    let mut doc = displayed(st, extra)?;
+    let offset = (f.offset.0.saturating_add(extra.0), f.offset.1.saturating_add(extra.1));
+    doc.selection = selection_dropped_at(st, f, offset).map(std::borrow::Cow::into_owned);
+    Some(doc)
 }
 
 fn int_param(p: &Value, key: &str) -> i32 {
