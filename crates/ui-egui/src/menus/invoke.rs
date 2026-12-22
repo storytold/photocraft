@@ -746,7 +746,7 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             crate::smart_filter_dialog::open(app, layer, index).map(dialog_reply).map_err(EngineError::Other)
         }
         "layer.layerStyle.blendingOptions" if params.as_object().is_none_or(|o| o.is_empty()) => {
-            crate::layer_style::open(app, Some(crate::layer_style::BLENDING)).map(dialog_reply).ok_or_else(|| disabled("no active layer".into()))
+            crate::layer_style::open(app, Some(crate::layer_style::BLENDING)).map(dialog_reply).ok_or_else(|| disabled(crate::layer_style::refusal(app)))
         }
         // Only interactive creation opens the Color Picker; it creates the layer on OK,
         // so Cancel leaves neither an orphan layer nor an undo/redo history entry. Fill Behind (the cut-out bar's
@@ -930,7 +930,7 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             && ls.strip_prefix("layer.layerStyle.").is_some_and(|k| crate::layer_style::KINDS.iter().any(|(kind, _)| *kind == k)) =>
         {
             let kind = &ls["layer.layerStyle.".len()..];
-            crate::layer_style::open(app, Some(kind)).map(dialog_reply).ok_or_else(|| disabled("no active layer".into()))
+            crate::layer_style::open(app, Some(kind)).map(dialog_reply).ok_or_else(|| disabled(crate::layer_style::refusal(app)))
         }
         "layer.videoLayers.reloadFrame" => {
             let r = app.run_typed(id, params)?;

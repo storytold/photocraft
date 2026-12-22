@@ -456,9 +456,34 @@ fn layer_style_waits_for_the_live_shape_question_of_the_box_commit() {
     select_two_shape_corners(&mut app, layer);
     open_box(&mut app);
     nudge_box(&mut app);
-    assert!(crate::dialogs::layer_style::open(&mut app, None).is_none(), "Layer Style waits");
+    let ctx = app.ctx().clone();
+    let err = crate::menus::invoke(&mut app, &ctx, "layer.layerStyle.dropShadow", json!({})).expect_err("Layer Style waits");
+    assert!(err.contains("Answer the open question first."), "the reply says why: {err}");
     assert!(question(&app).is_some(), "the live-shape question is open");
     assert!(crate::dialogs::layer_style::open(&mut app, None).is_none(), "and waits still, with the box already closed");
+}
+
+/// Another document becomes active with the box open: the question is about the box's own document, and
+/// Yes transforms the anchors there while the new document stays active and unchanged.
+#[test]
+fn yes_after_a_document_switch_transforms_in_the_boxs_document() {
+    let (mut app, layer) = shape_app();
+    select_two_shape_corners(&mut app, layer);
+    let (home, before) = (app.session.active_index().unwrap(), steps(&app));
+    open_box(&mut app);
+    nudge_box(&mut app);
+    app.session.execute("file.new", json!({"width": 100, "height": 100})).unwrap();
+    app.sync_views();
+    let (other, untouched) = (app.session.active_index(), steps(&app));
+    assert_ne!(other, Some(home), "the new document is active");
+    crate::transform_tool::end_if_left(&mut app);
+    let id = question(&app).expect("the live-shape question");
+    answer(&mut app, id, true);
+    assert_eq!((app.session.active_index(), steps(&app)), (other, untouched), "the new document stays active, unchanged");
+    assert!(app.session.set_active(home));
+    app.sync_views();
+    assert_eq!((steps(&app), last_step(&app).as_deref()), (before + 1, Some("Transform Points")), "{}", app.ui.status);
+    assert_eq!(sorted(anchors(&shape(&app, layer).0, 0)), vec![[550.0, 50.0], [570.0, 220.0], [750.0, 200.0], [770.0, 70.0]], "the box's transform");
 }
 
 /// Edit › Menus names the submenu Edit > Transform: hidden or coloured there, it stays so while it

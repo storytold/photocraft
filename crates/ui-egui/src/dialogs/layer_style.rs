@@ -608,8 +608,18 @@ fn blending_json(b: &Blending, layer: LayerId) -> Value {
 
 // ------------------------------------------------------------------ opening
 
+/// Why [`open`] opened nothing, for a caller that reports it: the live-shape question waits for its
+/// answer (#16902), else there is no active layer.
+pub(crate) fn refusal(app: &PhotocraftApp) -> String {
+    match super::live_shape_prompt::open_question(app) {
+        Some(_) => tl!("Answer the open question first.").into(),
+        None => "no active layer".into(),
+    }
+}
+
 /// Opens the Layer Style dialog on the active layer; `select` is a `KINDS` key, `STYLES_PAGE` or
-/// `BLENDING`. `None` when there is no active layer, or when a Free Transform box refuses to apply.
+/// `BLENDING`. `None` when there is no active layer, when a Free Transform box refuses to apply, or
+/// while the live-shape question is open ([`refusal`]).
 pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
     // An open Free Transform box is applied first, as in Photoshop (#4821): the canvas shows the
     // box's preview while it is open, so the dialog's preview would not show until Enter.

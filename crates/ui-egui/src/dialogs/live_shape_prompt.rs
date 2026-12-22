@@ -132,7 +132,27 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     true
 }
 
+/// Free Transform Points' Yes (#16902): the box's transform, one "Transform Points" step, leaving the
+/// anchor selection as the box's own commit does. It runs in the document it was asked for: a box left
+/// by a tab switch asks while the user's new tab is active, which stays active.
+fn transform_points(app: &mut PhotocraftApp, ask: LiveShapeAsk) -> Result<(), String> {
+    let asked = app.session.documents().iter().find(|st| (st.doc.id.0, st.revision) == (ask.document, ask.revision)).map(|st| st.doc.id);
+    let Some(home) = asked else { return Err(tl!("The path changed, so the transform wasn't applied.").into()) };
+    let elsewhere = app.active_doc_id().ok() != Some(home);
+    // As a box applied in the document it was left in: the user didn't switch to that document.
+    let (fill, viewed) = (app.ui.tool_options.crop.fill, app.path_document.clone());
+    let done = app.with_document(home, |app| app.run(ask.command, ask.params));
+    if elsewhere {
+        app.ui.tool_options.crop.fill = fill;
+        app.path_document = viewed;
+    }
+    done.map(|_| ())
+}
+
 fn confirm(app: &mut PhotocraftApp, ask: LiveShapeAsk) -> Result<(), String> {
+    if ask.command == "path.transform" {
+        return transform_points(app, ask);
+    }
     let stale = app.session.active().map(|st| (st.doc.id.0, st.revision)) != Some((ask.document, ask.revision));
     if stale {
         if ask.command == "path.deleteAnchor" {
@@ -144,12 +164,6 @@ fn confirm(app: &mut PhotocraftApp, ask: LiveShapeAsk) -> Result<(), String> {
         return Ok(());
     }
     let r = PathRef::Layer(ask.layer);
-    if ask.command == "path.transform" {
-        // Free Transform Points' Yes (#16902): the box's transform, one "Transform Points" step,
-        // leaving the anchor selection as the box's own commit does.
-        app.run(ask.command, ask.params)?;
-        return Ok(());
-    }
     if ask.command != "path.deleteAnchor" {
         // The edit's Yes runs the gesture's own command as the drag's release would have: one
         // History step, and its anchor selection bound to the revision the answer made.
