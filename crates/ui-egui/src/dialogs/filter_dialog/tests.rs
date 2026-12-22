@@ -880,6 +880,46 @@ fn match_color_source_layer_picker_keeps_references_with_the_source() {
     assert!(field_json(&app, reopened, "sourceLayer").is_null(), "source references are never remembered");
 }
 
+/// #28159: the Source Layer menu lists the layers of the document `source` names now, not of those open at first.
+#[test]
+fn match_color_source_layer_menu_follows_opened_and_closed_documents() {
+    use photocraft_doc::{Color, ColorMode, SampleType, Size};
+
+    let make = |name: &str| {
+        let mut doc = Document::with_background(name, Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+        doc.layers[0].name = format!("{name} layer");
+        doc
+    };
+    let listed = |app: &PhotocraftApp, id| rows::source_layers(&fields_of(app, id)).map(|layers| layers.into_iter().map(|(_, name)| name).collect::<Vec<_>>());
+    let mut session = photocraft_engine::Session::new();
+    for name in ["earlier", "reference", "target"] {
+        session.add_document(make(name), None);
+    }
+    let mut app = PhotocraftApp::new(session, Default::default());
+    let id = open(&mut app, MATCH_COLOR).unwrap();
+    set(&mut app, id, "source", json!("1"));
+    assert!(app.session.close(0).is_some());
+    passes(&mut app, 2);
+    assert_eq!(fields_of(&app, id).text("source"), Some("0"), "the same document at its new index");
+    assert_eq!(listed(&app, id), Some(vec!["reference layer".to_owned()]));
+
+    assert!(app.session.close(0).is_some());
+    passes(&mut app, 2);
+    assert_eq!(listed(&app, id), None, "a closed source lists no layers");
+    assert!(try_set(&mut app, id, "sourceLayer", json!(1)).is_err(), "its menu is disabled");
+
+    for name in ["second", "third", "late"] {
+        app.session.add_document(make(name), None);
+    }
+    passes(&mut app, 2);
+    // Index 3 did not exist when the dialog opened.
+    let layer = app.session.documents()[3].doc.layers[0].id;
+    app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id).unwrap().set_field("source", FieldValue::Text("3".into()));
+    assert_eq!(listed(&app, id), Some(vec!["late layer".to_owned()]));
+    set(&mut app, id, "sourceLayer", json!(layer));
+    assert_eq!(field_json(&app, id, "sourceLayer"), json!(layer));
+}
+
 /// Send an actual control-protocol request and require its synchronous reply.
 fn match_color_control(app: &mut PhotocraftApp, ctx: &egui::Context, method: &str, params: Value) -> Value {
     let (request, _) = crate::control::ControlRequest::new(method, params);
