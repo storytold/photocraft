@@ -262,7 +262,7 @@ mod web_playback_tests {
         take(&mut app, &ctx);
         let first = encoded(&app, 0);
         let shifted = [(first.color_table[0], [255, 255, 0])];
-        app.ui.web_table.apply(id, [(craft::ui::patterns::form_dialogs::ColorTableEdit::Shift(shifted[0].1), vec![shifted[0].0])]);
+        app.ui.web_table.apply(id, [(craft::ui::patterns::form_dialogs::ColorTableEdit::Shift(shifted[0].1), vec![shifted[0].0])], [0, 0, 0]);
         pass(&mut app);
         take(&mut app, &ctx);
         assert!(Arc::ptr_eq(&first, &encoded(&app, 0)), "palette edits reuse the current frame's indices");

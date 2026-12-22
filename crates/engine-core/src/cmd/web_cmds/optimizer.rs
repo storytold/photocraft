@@ -353,6 +353,8 @@ pub(super) fn optimize_for_output(
         }
         WebFormat::Gif | WebFormat::Png8 => {
             let transparent = st.transparency && region().any(|p| p[3] < 0.5);
+            // Entries mapped to transparent need the transparent index even in an opaque image.
+            let keyed = transparent || !st.color_table_transparent.is_empty();
             // Partially transparent edges blend with the matte; with transparency off everything does.
             let mut work: Vec<[f32; 4]> = region()
                 .map(|p| {
@@ -367,7 +369,7 @@ pub(super) fn optimize_for_output(
                 .collect();
             let room = if transparent { st.colors.saturating_sub(1).max(2) } else { st.colors };
             let mut pal = if let Some(table) = &st.color_table {
-                if table.is_empty() || table.len() > if transparent { 255 } else { 256 } {
+                if table.is_empty() || table.len() > if keyed { 255 } else { 256 } {
                     return Err(other("colorTable has too many entries for this image's transparency"));
                 }
                 table.clone()
@@ -390,17 +392,27 @@ pub(super) fn optimize_for_output(
                     }
                 }
             }
-            if transparent {
+            if keyed {
                 pal.truncate(255);
             }
             let first = pal.first().copied().ok_or_else(|| other("empty colour table"))?;
             color_table = pal.clone();
-            let t = transparent.then(|| {
+            let t = keyed.then(|| {
                 pal.push(first);
                 pal.len() - 1
             });
             transparent_index = t;
-            let idx = quantize_rows(&mut work, w, &pal, st.dither, st.dither_amount, t);
+            let mut idx = quantize_rows(&mut work, w, &pal, st.dither, st.dither_amount, t);
+            // The pixels of an entry mapped to transparent take the transparent index; the entry stays in the table.
+            if let Some(t) = t.and_then(|t| u8::try_from(t).ok())
+                && !st.color_table_transparent.is_empty()
+            {
+                for k in &mut idx {
+                    if st.color_table_transparent.contains(&usize::from(*k)) {
+                        *k = t;
+                    }
+                }
+            }
             for (index, color) in &st.color_table_edits {
                 let slot = pal.get_mut(*index).filter(|_| Some(*index) != t).ok_or_else(|| other("colour edit is outside the opaque palette"))?;
                 *slot = *color;
