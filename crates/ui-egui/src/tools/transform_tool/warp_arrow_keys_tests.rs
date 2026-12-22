@@ -280,3 +280,15 @@ fn type_keeps_to_the_arrows_direction_in_a_turned_view() {
     let by = screen(&h) - from;
     assert!(by.x > 1.0 && by.y.abs() < 0.1 * by.x, "{by:?}");
 }
+
+/// Leaving Warp for the box keeps the warp (#27785), and with it the arrows' move.
+#[test]
+fn the_box_keeps_the_arrow_moves_when_warp_is_left() {
+    let mut h = warp_harness(Tool::Move, |_| {});
+    let bounds = layer_bounds(h.state());
+    arrows(&mut h, Key::ArrowRight, Modifiers::SHIFT, 1);
+    assert!(hold_warp(h.state_mut()));
+    commit(h.state_mut());
+    assert!(h.state().ui.transform.is_none(), "{}", h.state().ui.status);
+    assert_eq!(layer_bounds(h.state()), bounds.translate(10, 0));
+}
