@@ -178,6 +178,25 @@ fn apply_adds_an_edit_state_only_for_pending_edits() {
     assert_eq!(history(&h)[steps..], ["Edit Variables", "Apply Data Set", "Apply Data Set"]);
 }
 
+/// The page shows a default for a value the data set lacks; Apply stores that value, so what it applies is what shows.
+#[test]
+fn apply_stores_the_defaults_shown_for_a_sparse_data_set() {
+    let (_dir, mut h, id) = pixel_replacement_harness();
+    cancel(&mut h, &id);
+    let layer = h.state().session.active().unwrap().active_layer.unwrap().0;
+    let params = json!({"defs": [{"name": "show", "layer": layer, "type": "visibility"}], "dataSets": [{"name": "Sparse", "values": []}]});
+    h.state_mut().run("image.variables.define", params).unwrap();
+    open(&mut h, "image.variables.dataSets");
+    let steps = history(&h).len();
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.active().unwrap().doc.variables.data_sets[0].values.len(), 1);
+    assert_eq!(history(&h)[steps..], ["Edit Variables", "Apply Data Set"]);
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    assert_eq!(history(&h)[steps + 2..], ["Apply Data Set"], "the set is complete now");
+}
+
 /// A failed request reports once; correcting it can be applied and kept when Cancel closes.
 #[test]
 fn failed_apply_can_be_corrected_without_retries_or_cancel_rollback() {
