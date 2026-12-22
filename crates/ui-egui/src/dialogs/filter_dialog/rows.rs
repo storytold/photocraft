@@ -554,6 +554,14 @@ fn replace_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
             *p = p.clone().not_remembered();
         }
     }
+    // Fuzziness, Hue, Saturation and Lightness take whole numbers: a typed fraction rounds half up and, like a value
+    // past the range, says so with the integer alert. The three shifts write a positive value with its plus sign (#26055).
+    for key in ["fuzziness", "hue", "saturation", "lightness"] {
+        if let Some(p) = row(params, key) {
+            let whole = p.clone().whole_only();
+            *p = if key == "fuzziness" { whole } else { whole.explicit_plus() };
+        }
+    }
     // Range only applies with Localized Color Clusters on, as in Photoshop.
     if let Some(range) = row(params, "range") {
         *range = range.clone().enabled_when("localized", true);
