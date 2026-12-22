@@ -555,9 +555,11 @@ impl FxMaps {
                 continue;
             }
             let window = visible.inflate(drop_shadow_halo(shadow)).intersect(&whole);
+            let reserved = crate::fx_cache::reserve_build(1, window, cx, alloc)?;
             let shape =
                 Map { w: window.width() as usize, h: window.height() as usize, v: crate::extents::effect_shape_with(layer, offset.source(window), cx, alloc)? };
             let map = paint::shadow_map_shifted(&shape, &bounded_distant_shadow(shadow), (0.0, 0.0), false, (window.x0, window.y0));
+            alloc.release_effect_bytes(reserved);
             distant_shadows.push((i, window, map));
         }
         if distant_shadows.is_empty() {
