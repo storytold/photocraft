@@ -463,6 +463,8 @@ impl PhotocraftApp {
             actions::runner::run_view(self, id, params).map_err(EngineError::Other)
         } else if id == "tool.presets.select" {
             crate::preset_panels::tool_presets::run_selection(self, params)
+        } else if crate::paint_mouse::is_mixer_toggle(id) {
+            crate::paint_mouse::run_mixer_toggle(self, id, params)
         } else {
             self.run_job(target, id, params)
         };
