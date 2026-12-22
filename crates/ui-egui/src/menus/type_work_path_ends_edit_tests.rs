@@ -10,7 +10,7 @@ use crate::direct_select::PathRef;
 use crate::state::Tool;
 
 /// A type layer "Sample" being edited, with "XY" typed into it.
-fn editing() -> (PhotocraftApp, u64) {
+fn editing() -> (Box<PhotocraftApp>, u64) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 320, "height": 120, "background": "white"})).unwrap();
     app.sync_views();
