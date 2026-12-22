@@ -738,7 +738,9 @@ pub trait PresetStoreExt {
     fn sync_preset_store(&mut self);
     /// Load the stored tips of `b` (a preset's settings picked as the tool's brush, or exported) so
     /// it paints with its full bitmaps. Tips already loaded or embedded are left alone. Fails when
-    /// a tip can't be loaded: its file is missing or corrupt, or there is no preset store.
+    /// a tip can't be loaded: its file is missing or corrupt, or there is no preset store. A texture
+    /// remembered by the id of a library pattern (a placeholder pattern with `pattern_id`) gets its
+    /// tile from the library; one the library does not hold yet is left for the next call.
     fn load_brush_tips(&self, b: &mut BrushSettings) -> Result<(), String>;
 }
 
@@ -1820,6 +1822,15 @@ impl PresetStoreExt for Session {
         }
         if let Pattern::Stored(r) = &mut b.texture.pattern {
             load(r)?;
+        }
+        // A texture remembered by the id of its library pattern (see `remembered_settings`) is a placeholder
+        // until the tile is made from the library. A pattern the library lacks (a saved one not loaded yet, or
+        // deleted) or cannot read leaves the placeholder, so the next call tries again.
+        if let (Pattern::Procedural { .. }, Some(id)) = (&b.texture.pattern, &b.texture.pattern_id)
+            && let Some(p) = self.patterns.items.iter().find(|p| p.id == *id)
+            && let Ok(p) = crate::pattern_cmds::full(self, p)
+        {
+            b.texture.pattern = Pattern::Tile(crate::pattern_cmds::brush_tile(&p));
         }
         Ok(())
     }

@@ -54,6 +54,24 @@ pub fn full(s: &Session, p: &Pattern) -> std::result::Result<Pattern, String> {
     Ok(f)
 }
 
+/// The longest side of a brush texture tile made from a library pattern.
+const BRUSH_TILE_SIDE: u32 = 256;
+
+/// A grayscale tile of the library pattern `p` for a brush's texture: luminance, sampled so the longer side is at
+/// most 256 px (a pattern file can declare a padded source of any size).
+pub fn brush_tile(p: &Pattern) -> photocraft_paint::tile::GrayTile {
+    let (w, h) = (p.width.max(1), p.height.max(1));
+    let format = p.surface.format();
+    let step = (w.max(h) as f32 / BRUSH_TILE_SIDE as f32).max(1.0);
+    let (tw, th) = (((w as f32 / step) as u32).max(1), ((h as f32 / step) as u32).max(1));
+    photocraft_paint::tile::GrayTile::from_fn(tw, th, |x, y| {
+        let (sx, sy) = (((x as f32 * step) as u32).min(w - 1), ((y as f32 * step) as u32).min(h - 1));
+        let px = p.surface.read_region(photocraft_geom::Rect::from_xywh(sx as i32, sy as i32, 1, 1));
+        let [r, g, b, _] = photocraft_raster::to_rgba(&format, &px);
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    })
+}
+
 /// The library pattern `key` names (the panel's selection or the first for an empty key).
 fn library_pattern<'a>(s: &'a Session, key: &str) -> Option<&'a Pattern> {
     if key.is_empty() {

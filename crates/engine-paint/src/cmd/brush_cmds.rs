@@ -2320,14 +2320,18 @@ fn remembered_brush(s: &Session) -> Option<Value> {
 
 /// A brush as JSON for the preferences (the last brush, each painting tool's own brush): its
 /// settings with stored tips as references, never their full bitmaps. `None` while a sampled
-/// bitmap too big to embed is in it (only before the preset store externalizes it); the pattern of
-/// a texture that is off is left out instead.
+/// bitmap too big to embed is in it (only before the preset store externalizes it). A texture made
+/// from a library pattern (`pattern_id`) too big to embed is remembered by that id alone: the
+/// tile is made again from the library when the brush is read back ([`restored_settings`]). The
+/// too big pattern of a texture that is off and names no library pattern is left out instead.
 pub fn remembered_settings(b: &BrushSettings) -> Option<Value> {
     let (tip, dual) = (ref_tip(&b.tip)?, ref_tip(&b.dual_brush.tip)?);
     let mut c = b.clone();
     (c.tip, c.dual_brush.tip) = (tip.into(), dual);
     match ref_pattern(&b.texture.pattern) {
         Some(pattern) => c.texture.pattern = pattern,
+        // The library pattern comes back by its id, with the texture on or off (#27447).
+        None if b.texture.pattern_id.is_some() => c.texture.pattern = Pattern::default(),
         // A texture that is off paints nothing, so its pattern does not keep the brush from being remembered (#27447).
         None if !b.texture.enabled => (c.texture.pattern, c.texture.pattern_id) = (Pattern::default(), None),
         None => return None,
@@ -2339,7 +2343,9 @@ pub fn remembered_settings(b: &BrushSettings) -> Option<Value> {
 /// not a brush or fails the checks `tools.setBrush` makes (a size or scatter out of range). The
 /// options-bar values are clamped to the ranges their controls allow (size 1..max px; opacity
 /// 1..100 %; hardness, flow and smoothing 0..100 %), and stored tips load when the store is attached (else
-/// they paint with their previews until `PresetStoreExt::attach_preset_store`).
+/// they paint with their previews until `PresetStoreExt::attach_preset_store`). A texture
+/// remembered by the id of a library pattern gets its tile from the library (a saved pattern's
+/// again when the store is attached).
 pub fn restored_settings(s: &Session, v: &Value) -> Option<BrushSettings> {
     if !v.is_object() {
         return None;

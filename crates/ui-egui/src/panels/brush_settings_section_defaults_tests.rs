@@ -9,6 +9,7 @@ use egui_kittest::{
 use photocraft_engine::BrushSettings;
 use photocraft_engine::brush_cmds::{remembered_settings, restored_settings};
 use photocraft_engine::paint::{Control, MaskMode, Pattern};
+use photocraft_engine::preset_store::PresetStoreExt;
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -164,12 +165,40 @@ fn the_brush_is_remembered_after_a_reset_with_a_large_first_pattern() {
     put_a_large_pattern_first(&mut app);
     let b = reset(&mut app);
     assert!(matches!(&b.texture.pattern, Pattern::Tile(tile) if tile.width == 128), "the reset took the large pattern");
+    for enabled in [false, true] {
+        let mut b = b.clone();
+        b.texture.enabled = enabled;
+        let saved = remembered_settings(&b).unwrap_or_else(|| panic!("a library pattern is remembered by its id (texture on: {enabled})"));
+        assert!(saved.to_string().len() < 20_000, "the large tile is not written into the preferences (texture on: {enabled})");
+        assert_eq!(restored_settings(&app.session, &saved), Some(b), "the whole brush comes back, the tile from the library (texture on: {enabled})");
+    }
+}
+
+#[test]
+fn a_large_tile_that_names_no_library_pattern_is_left_out_only_while_the_texture_is_off() {
+    let mut app = app(Tool::Brush);
+    put_a_large_pattern_first(&mut app);
+    let mut b = reset(&mut app);
+    b.texture.pattern_id = None;
     let saved = remembered_settings(&b).expect("the texture is off, so its pattern is no reason to forget the brush");
     let mut expected = b.clone();
-    (expected.texture.pattern, expected.texture.pattern_id) = (BrushSettings::default().texture.pattern, None);
+    expected.texture.pattern = BrushSettings::default().texture.pattern;
     assert_eq!(restored_settings(&app.session, &saved), Some(expected), "everything but the pattern comes back");
+    b.texture.enabled = true;
+    assert_eq!(remembered_settings(&b), None, "with the texture on the brush saved before stands");
+}
 
-    let mut on = b;
-    on.texture.enabled = true;
-    assert_eq!(remembered_settings(&on), None, "with the texture on nothing changes: the brush saved before stands");
+#[test]
+fn a_remembered_library_pattern_that_is_not_loaded_yet_comes_back_when_it_is() {
+    let mut app = app(Tool::Brush);
+    put_a_large_pattern_first(&mut app);
+    let b = reset(&mut app);
+    let saved = remembered_settings(&b).unwrap();
+    let held = app.session.patterns.items.remove(0);
+    let waiting = restored_settings(&app.session, &saved).unwrap();
+    assert!(matches!(waiting.texture.pattern, Pattern::Procedural { .. }) && waiting.texture.pattern_id.as_deref() == Some(held.id.as_str()));
+    app.session.patterns.items.insert(0, held);
+    let mut loaded = waiting;
+    app.session.load_brush_tips(&mut loaded).unwrap();
+    assert_eq!(loaded, b);
 }

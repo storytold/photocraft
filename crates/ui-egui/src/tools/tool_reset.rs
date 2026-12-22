@@ -129,8 +129,8 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
             && let Some(first) = app.session.patterns.items.first()
         {
             let tile = match photocraft_engine::pattern_cmds::full(&app.session, first) {
-                Ok(pattern) => crate::brush_sections::library_tile(&pattern),
-                Err(_) => crate::brush_sections::library_tile(first),
+                Ok(pattern) => photocraft_engine::pattern_cmds::brush_tile(&pattern),
+                Err(_) => photocraft_engine::pattern_cmds::brush_tile(first),
             };
             let id = first.id.clone();
             let texture = &mut app.session.tools.brush.texture;
