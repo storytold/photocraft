@@ -63,6 +63,8 @@ fn alt_points_to_the_reference_point_without_replacing_scale_handles() {
 #[test]
 fn the_reference_point_pointer_is_black_with_a_light_outline_in_every_theme() {
     const SCALE: f32 = 2.0;
+    const BLACK: [u8; 4] = [0, 0, 0, 255];
+    const WHITE: [u8; 4] = [255; 4];
     let mut h = transforming();
     let mut accents = Vec::new();
     for theme in [AppTheme::pro(), AppTheme::pro_light(), AppTheme::solarized_dark()] {
@@ -74,23 +76,26 @@ fn the_reference_point_pointer_is_black_with_a_light_outline_in_every_theme() {
         let env = Env::of_root(&h.ctx);
         accents.push(env.tokens.color.overlay.line);
         let image = painted_image(&env, &pointer, SCALE).expect("the arrow and its target are one cursor image");
-        let (width, [hot_x, hot_y]) = (usize::from(image.size[0]), image.hotspot.map(usize::from));
-        // Offsets are in points from the arrow's tip.
-        let arrow_body = image.rgba.as_chunks::<4>().0[(hot_y + 14) * width + hot_x + 6];
-        assert_eq!(arrow_body, [0, 0, 0, 255], "{id:?}: the arrowhead is filled black");
-        let (mut arrow_edge, mut target_core, mut target_edge) = (0, 0, 0);
-        for (i, pixel) in image.rgba.as_chunks::<4>().0.iter().enumerate().filter(|(_, pixel)| pixel[3] > 0) {
+        let pixels = image.rgba.as_chunks::<4>().0;
+        for pixel in pixels.iter().filter(|pixel| pixel[3] > 0) {
             assert!(pixel[0] == pixel[1] && pixel[1] == pixel[2], "{id:?}: a tinted pixel {pixel:?}");
-            let light = pixel[3] > 200 && pixel[0] > 225;
-            // The target lies right of the arrow, whose right corner is 12 points from the tip.
-            let beside = i % width > hot_x + 24;
-            arrow_edge += usize::from(!beside && light);
-            target_core += usize::from(beside && *pixel == [0, 0, 0, 255]);
-            target_edge += usize::from(beside && light);
         }
-        assert!(arrow_edge > 0, "{id:?}: the arrow has a light outline");
-        // The outline runs along both sides of the target's lines, so it covers more than they do.
-        assert!(target_core > 0 && target_edge > target_core, "{id:?}: {target_core} black and {target_edge} light pixels in the target");
+        // Offsets are in pixels at SCALE from the arrow's tip.
+        let at = |[x, y]: [i32; 2]| {
+            let [hot_x, hot_y] = image.hotspot.map(i32::from);
+            pixels[((hot_y + y) * i32::from(image.size[0]) + hot_x + x) as usize]
+        };
+        assert_eq!(at([6, 14]), BLACK, "{id:?}: the arrowhead's body");
+        // The middle of each of the arrow's seven sides.
+        for side in [[0, 16], [11, 11], [18, 23], [16, 29], [16, 37], [10, 31], [4, 28]] {
+            assert_eq!(at(side), WHITE, "{id:?}: the arrow's outline at {side:?}");
+        }
+        // The target's ring and the outline round it, between its four ticks.
+        let [x, y] = [30, 33];
+        for [right, down] in [[-1, -1], [1, -1], [1, 1], [-1, 1]] {
+            assert_eq!(at([x + 3 * right, y + 3 * down]), BLACK, "{id:?}: the target's ring toward {right}, {down}");
+            assert_eq!(at([x + 5 * right, y + 4 * down]), WHITE, "{id:?}: the target's outline toward {right}, {down}");
+        }
     }
     assert!(accents.iter().any(|accent| *accent != accents[0]), "the themes differ in their accent: {accents:?}");
 }
