@@ -2520,6 +2520,25 @@ fn precise_outer_glow_matches_the_cpu_on_translucent_interiors_and_edges() {
 }
 
 #[test]
+fn precise_outer_glow_spread_range_ramp_matches_the_cpu_across_pages() {
+    let Some(mut g) = gpu() else { return };
+    for depth in [SampleType::U8, SampleType::U16] {
+        let mut doc = Document::new("precise spread", Size::new(320, 180), ColorMode::Rgb, depth);
+        let mut layer = Layer::raster("Square", doc.pixel_format());
+        // The left edge sits on the simulated 256 px page boundary, so its glow reads the next page.
+        layer.surface_mut().unwrap().fill_rect(Rect::new(256, 40, 290, 140), &[0.0, 0.0, 0.0, 1.0]);
+        doc.layers.push(layer);
+        for range in [0.25, 0.5, 0.75, 1.0] {
+            let mut effect = glow(FxPaint::Color(Color::BLACK), GlowTechnique::Precise, 16.0, 0.4, GlowSource::Edge);
+            effect.common = FxCommon::new(BlendMode::Normal, 1.0);
+            effect.range = range;
+            doc.layers[0].effects.items = vec![Effect::OuterGlow(effect)];
+            fx_check(&mut g, &doc, &format!("#26288 {depth:?}, range {range}"));
+        }
+    }
+}
+
+#[test]
 fn layer_effects_every_kind() {
     let Some(mut g) = gpu() else { return };
     let mut failures = Vec::new();

@@ -93,7 +93,10 @@ impl B {
                     self.stages.push(s);
                     return 1;
                 }
-                self.push(stage(Kernel::MGlow, Some(d), None, [solid, soft, 0.0, 0.0], 0))
+                let mut s = stage(Kernel::MGlow, Some(d), None, [solid, soft, 0.0, 0.0], 0);
+                // 1 is the Inner Glow variant above.
+                s.p1[0] = if fx::precise_outer_glow_spread_ramp(g, inner) { 2.0 } else { 0.0 };
+                self.push(s)
             }
             GlowTechnique::Softer => {
                 // Inner glows spread 1 - alpha.

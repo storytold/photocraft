@@ -1828,12 +1828,14 @@ fn fs_mblur(in: VOut) -> @location(0) vec4<f32> {
 }
 
 // Precise glow from a distance map (`effects::glow_map`): p0 = (solid, soft, alpha distance scale, contour).
-// Coverage is 0.5 at the edge falling to 0 at `size + 1` px centre to centre (the field is
-// 0.5 px short of that), solid within the spread / choke. For #14955, tex_b is the shape alpha.
+// Coverage is 0.5 at the spread edge falling to 0 at `size + 1` px centre to centre (the field
+// is 0.5 px short of that), solid within the spread / choke. For #14955, tex_b is the shape alpha.
+// p1.x selects a variant: 1 the Inner Glow inside translucent shapes (#14928, p1.yzw its
+// parameters), 2 the ramp continued through the spread for a higher-Range linear Outer Glow (#26288).
 @fragment
 fn fs_mglow(in: VOut) -> @location(0) vec4<f32> {
     let p = local(in.pos);
-    if (op.p1.x > 0.5) {
+    if (op.p1.x > 0.5 && op.p1.x < 1.5) {
         let a = textureLoad(tex_b, p, 0).r;
         if (a == 0.0) { return mout(0.0); }
         // Linear contour and 50% Range double the raw falloff.
@@ -1865,8 +1867,11 @@ fn fs_mglow(in: VOut) -> @location(0) vec4<f32> {
             d = (1.0 - a) * op.p0.z * (1.0 - smoothstep(0.0, 0.125, hi - a));
         }
     }
-    var m = 0.5 * clamp(1.0 - (d - op.p0.x) / op.p0.y, 0.0, 1.0);
-    if (d <= op.p0.x) { m = 1.0; }
+    let ramp = 1.0 - (d - op.p0.x) / op.p0.y;
+    var m = 0.5 * clamp(ramp, 0.0, 1.0);
+    if (op.p1.x > 1.5) {
+        m = clamp(0.5 * ramp, 0.0, 1.0);
+    } else if (d <= op.p0.x) { m = 1.0; }
     if (op.p0.w > 0.5) { m = lut(0, m); }
     return mout(m);
 }
