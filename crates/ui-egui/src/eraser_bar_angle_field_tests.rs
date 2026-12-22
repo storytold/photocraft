@@ -9,17 +9,14 @@ use super::brush_angle_field_tests::{alerts, angle_field, bar, local, shown_angl
 use crate::Tool;
 use crate::paint_mouse::sync_tool_brush;
 
-/// The alerts' words around the range, whose degree marks are spaced by the system's region.
-const RANGE_START: &str = "An integer between -180";
-const RANGE_END: &str = "180° is required. Closest value inserted.";
-const INVALID_START: &str = "Invalid numeric entry. An integer between -180";
-const INVALID_END: &str = "180° is required. Restored last valid value.";
+/// The alerts' whole words; the degree marks' spacing is set by the system's region.
+const RANGE_ALERT: &str = "An integer between -180° and 180° is required. Closest value inserted.";
+const INVALID_ALERT: &str = "Invalid numeric entry. An integer between -180° and 180° is required. Restored last valid value.";
 
-/// Asserts `message` is the whole alert: `start`, the range, then `end`.
-fn assert_alert(message: &str, start: &str, end: &str) {
-    let squeezed = message.replace(' ', "");
-    assert!(message.starts_with(start), "{message:?}");
-    assert!(squeezed.ends_with(&end.replace(' ', "")), "{message:?}");
+/// Asserts `message` is the whole `expected` alert, ignoring only the spacing around the degree marks.
+fn assert_alert(message: &str, expected: &str) {
+    let squeeze = |s: &str| s.replace([' ', '\u{a0}', '\u{202f}'], "");
+    assert_eq!(squeeze(message), squeeze(expected), "{message:?}");
 }
 
 #[test]
@@ -47,7 +44,7 @@ fn the_field_edits_the_erasers_angle_and_the_brush_keeps_its_own() {
     assert_eq!(h.state().session.tools.brush.angle, 180.0, "past the range keeps the closest end");
     let shown = alerts(&h);
     assert_eq!(shown.len(), 1, "and says so once: {shown:?}");
-    assert_alert(&shown[0], RANGE_START, RANGE_END);
+    assert_alert(&shown[0], RANGE_ALERT);
 
     h.state_mut().ui.tool = Tool::Brush;
     sync_tool_brush(h.state_mut());
@@ -68,7 +65,7 @@ fn a_fraction_keeps_its_whole_part_with_the_invalid_entry_alert() {
     assert_eq!(h.state().session.tools.brush.angle, 12.0, "the whole part is kept, not rounded");
     let shown = alerts(&h);
     assert_eq!(shown.len(), 1, "one alert: {shown:?}");
-    assert_alert(&shown[0], INVALID_START, INVALID_END);
+    assert_alert(&shown[0], INVALID_ALERT);
 }
 
 #[test]
@@ -81,5 +78,23 @@ fn the_pencil_eraser_keeps_the_field_open_and_the_block_eraser_closes_it() {
         assert_eq!(!angle_field(&h).accesskit_node().is_disabled(), open, "{mode}");
         assert_eq!(shown_angle(&h), open.then_some(60.0), "{mode}");
         assert_eq!(h.state().session.tools.brush.angle, 60.0, "{mode}: the stored angle stays");
+        let text = angle_field(&h).accesskit_node().value();
+        assert_eq!(text.as_deref().is_none_or(str::is_empty), !open, "{mode}: the field is empty only in Block mode: {text:?}");
     }
+}
+
+#[test]
+fn switching_from_block_back_to_pencil_shows_the_kept_angle_again() {
+    let mut h = bar(Tool::Eraser);
+    h.state_mut().run("tools.setBrush", json!({"brush": {"angle": 60.0}})).unwrap();
+    h.state_mut().ui.tool_options.eraser_mode = "block".into();
+    h.run_steps(2);
+    let blocked = angle_field(&h).accesskit_node().value();
+    assert!(blocked.as_deref().is_none_or(str::is_empty), "the Block field is empty: {blocked:?}");
+    assert!(angle_field(&h).accesskit_node().is_disabled(), "and closed");
+    h.state_mut().ui.tool_options.eraser_mode = "pencil".into();
+    h.run_steps(2);
+    assert!(!angle_field(&h).accesskit_node().is_disabled(), "Pencil opens it again");
+    assert_eq!(shown_angle(&h), Some(60.0), "with the retained angle");
+    assert_eq!(h.state().session.tools.brush.angle, 60.0, "which was never changed");
 }
