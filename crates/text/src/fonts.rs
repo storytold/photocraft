@@ -377,10 +377,12 @@ impl FontDb {
         self.refresh_generics();
     }
 
-    /// Registers one installed font file. A collection is admitted as [`sanitize_font_blob`] does
-    /// before fontique's loader sees it: that loader registers the whole collection for every face
-    /// and keeps appending the family records, so a collection repeating one face's offset or
-    /// listing hundreds multiplies the work. A clean file keeps the lazy path load.
+    /// Registers one installed font file. A collection is checked before fontique's loader sees
+    /// it: that loader registers the whole collection for every face and keeps appending the
+    /// family records, so a collection repeating one face's offset or listing hundreds multiplies
+    /// the work. Only the face-count and repeated-offset checks of [`sanitize_font_blob`] apply to
+    /// a file loaded from its path; the variation-axis cap applies only to a collection that
+    /// repeated offsets and so is read whole and sanitized. A clean file keeps the lazy path load.
     #[cfg(not(target_arch = "wasm32"))]
     fn load_font_file(&mut self, path: std::path::PathBuf) {
         match admit_font_file(&path) {
@@ -1077,6 +1079,7 @@ pub(crate) enum FileAdmit {
 }
 
 /// Judges the font file at `path` from its header: only a collection (`ttcf`) is read further.
+/// A file it sends to [`FileAdmit::Path`] is not checked for variation axes.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn admit_font_file(path: &std::path::Path) -> FileAdmit {
     use std::io::Read;
