@@ -1,0 +1,108 @@
+//! #27170: a click on the pasteboard with the Art History Brush adds its History state, except the click that commits a
+//! valid value typed in the options bar, which only commits.
+
+use egui::accesskit::Role;
+use egui::{Key, Modifiers, PointerButton, Pos2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::input::shortcut_dispatch::tests::app_harness;
+use crate::state::Tool;
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+fn harness() -> H {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    app.run("tools.setBrush", json!({"brush": {"size": 8.0, "angle": 0.0}})).unwrap();
+    app.ui.tool = Tool::ArtHistoryBrush;
+    app.ui.tool_options.art_history_area = 0.0;
+    app_harness(app)
+}
+
+fn click(h: &mut H, at: Pos2) {
+    h.hover_at(at);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(4);
+}
+
+fn click_doc(h: &mut H, at: [f64; 2]) {
+    let at = crate::canvas::testing::to_screen(h.state(), at);
+    click(h, at);
+}
+
+const PASTEBOARD: [f64; 2] = [-30.0, 24.0];
+
+/// Types `text` in the options bar's `field`, without committing it.
+fn draft(h: &mut H, field: &str, text: &str) {
+    let named = |label: String| label.trim_end_matches(':') == field;
+    let at = h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().is_some_and(named)).expect(field).rect().center();
+    click(h, at);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(3);
+}
+
+fn steps(h: &H) -> usize {
+    h.state().session.active().unwrap().history.past_len()
+}
+
+fn alerts(h: &H) -> usize {
+    h.state().framework.dialogs.open_dialogs().len()
+}
+
+#[test]
+fn a_click_on_the_pasteboard_adds_a_state() {
+    let mut h = harness();
+    let n = steps(&h);
+    click_doc(&mut h, PASTEBOARD);
+    assert_eq!(steps(&h), n + 1);
+    assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("Art History Brush"));
+}
+
+#[test]
+fn a_pasteboard_click_that_commits_a_valid_value_only_commits() {
+    for field in ["Angle", "Area", "Tolerance"] {
+        let mut h = harness();
+        let n = steps(&h);
+        draft(&mut h, field, "30");
+        click_doc(&mut h, PASTEBOARD);
+        let o = &h.state().ui.tool_options;
+        let value = match field {
+            "Angle" => h.state().session.tools.brush.angle,
+            "Area" => o.art_history_area,
+            _ => o.art_history_tolerance,
+        };
+        assert_eq!((value, steps(&h), alerts(&h)), (30.0, n, 0), "{field}");
+        click_doc(&mut h, PASTEBOARD);
+        assert_eq!(steps(&h), n + 1, "{field}: the next click is a stroke");
+    }
+}
+
+#[test]
+fn an_out_of_range_angle_alerts_and_the_click_still_adds_a_state() {
+    let mut h = harness();
+    let n = steps(&h);
+    draft(&mut h, "Angle", "400");
+    click_doc(&mut h, PASTEBOARD);
+    assert_eq!(alerts(&h), 1);
+    let ok = h.query_all_by_label("OK").next().expect("the alert's OK").rect().center();
+    click(&mut h, ok);
+    assert_eq!((h.state().session.tools.brush.angle, steps(&h), alerts(&h)), (180.0, n + 1, 0));
+}
+
+/// Not measured on the image: the click that commits the value paints there, as before.
+#[test]
+fn a_click_on_the_image_that_commits_a_value_still_paints() {
+    let mut h = harness();
+    let n = steps(&h);
+    draft(&mut h, "Angle", "30");
+    click_doc(&mut h, [32.0, 24.0]);
+    assert_eq!((h.state().session.tools.brush.angle, steps(&h)), (30.0, n + 1));
+}

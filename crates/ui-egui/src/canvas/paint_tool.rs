@@ -564,6 +564,14 @@ impl CanvasTool for PaintTool<'_> {
         scope.with_app(|app| {
             let at = if alt_samples(app.ui.tool, pointer.mods) { doc_point(cx, pointer.pos) } else { brush_doc_point(app, cx, pointer, app.ui.tool, false) };
             let Some(at) = at else { return ToolAction::Ignored };
+            // A press on the pasteboard that ends an edit in the Art History Brush's bar only commits it (#27170).
+            if app.ui.tool == Tool::ArtHistoryBrush
+                && pointer.button == PointerButton::Primary
+                && crate::retouch_ui::bar::history::press_committed(app.ctx())
+                && app.session.active().is_some_and(|st| !st.doc.bounds().contains(at[0].floor() as i32, at[1].floor() as i32))
+            {
+                return ToolAction::Done;
+            }
             begin(app, state, pointer, at, cx)
         })
     }
