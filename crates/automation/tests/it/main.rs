@@ -7,6 +7,7 @@ mod bridge;
 mod bridge_token;
 mod content_credentials_save;
 mod gpu_backend;
+mod ignore_rotation;
 mod inactive_save;
 mod krita;
 mod layered_save_dirty;
