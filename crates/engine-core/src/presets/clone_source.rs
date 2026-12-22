@@ -140,11 +140,11 @@ impl CloneSources {
     pub fn active(&self) -> &CloneSource {
         &self.slots[self.active.min(SLOTS - 1)]
     }
-    /// Document `id` is closing: the slots set in it keep their point, but no longer read it or
-    /// a document opened later with the same ID ([`Session::close`]).
+    /// Document `id` is closing: the slots set in it are new, unused ones again (#27622), so a
+    /// document opened later with the same ID can't be their source either ([`Session::close`]).
     pub fn forget_doc(&mut self, id: DocId) {
         for slot in self.slots.iter_mut().filter(|s| s.document == Some(id)) {
-            slot.document_closed = true;
+            *slot = CloneSource::default();
         }
     }
     pub fn active_mut(&mut self) -> &mut CloneSource {

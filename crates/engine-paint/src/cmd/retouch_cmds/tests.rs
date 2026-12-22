@@ -3464,7 +3464,7 @@ fn clone_source_document_closed_or_invalid_is_an_error() {
     let before = s.active().unwrap().doc.clone();
     for cmd in ["paint.cloneStamp", "paint.healingBrush"] {
         let e = s.execute(cmd, json!({"points": [[20, 20]], "size": 4})).unwrap_err();
-        assert!(e.to_string().contains("closed"), "{cmd}: {e}");
+        assert!(e.to_string().contains("missing `source`"), "{cmd}: {e}");
         assert!(LiveRetouch::begin(&s, cmd, &json!({"points": [[20, 20]], "size": 4})).is_err());
     }
     assert_eq!(s.active().unwrap().doc, before, "nothing painted");
@@ -3485,14 +3485,14 @@ fn a_copy_opened_after_the_clone_source_document_closed_is_not_the_source() {
     let source = s.documents()[0].doc.id;
     let copy = (*s.close(0).unwrap().doc).clone();
     let i = s.add_document(copy, None);
-    assert_ne!(s.documents()[i].doc.id, source, "a picked source reserves its document ID");
+    assert_eq!(s.documents()[i].doc.id, source, "the fixture: the copy has the closed document's ID");
     assert_eq!(s.execute("cloneSource.list", json!({})).unwrap()["sources"][0]["document"], Value::Null);
     // Neither in the other document nor in the copy itself does the stroke read the copy.
     for painted in [0, i] {
         assert!(s.set_active(painted));
         let before = s.active().unwrap().doc.clone();
         let e = s.execute("paint.cloneStamp", json!({"points": [[20, 20]], "size": 4})).unwrap_err();
-        assert!(e.to_string().contains("closed"), "document {painted}: {e}");
+        assert!(e.to_string().contains("missing `source`"), "document {painted}: {e}");
         assert!(LiveRetouch::begin(&s, "paint.cloneStamp", &json!({"points": [[20, 20]], "size": 4})).is_err());
         assert_eq!(s.active().unwrap().doc, before, "document {painted}: nothing painted");
     }
