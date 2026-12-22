@@ -486,7 +486,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Color Lookup Tables…",
             &["File", "Export"],
             None,
-            r##"{"path":str? (.cube; omit to return the text),"size":7..256=32,"title":str?,"scope":"all|selected"="all","layers":[id,…]?} (needs an RGB, CMYK or Lab document with a Background and an adjustment layer; all: the whole visible stack over the canvas; selected / layer IDs: those adjustment layers alone, in document stacking, masks omitted)"##,
+            r##"{"path":str? (.cube; omit to return the text),"size":7..256=32,"title":str?,"scope":"all|selected"="all","layers":[id,…]?} (needs an RGB, CMYK or Lab document with a Background and an adjustment layer; all: the whole visible stack over the canvas; selected / layer IDs: those adjustment layers alone, in document stacking, masks omitted; Grain layers are left out and named in `warnings`)"##,
             has_doc,
             color_lookup_tables
         ),
@@ -530,7 +530,7 @@ mod file_info_gps_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 #[path = "file_cmds/open_as_wrong_format_tests.rs"]
