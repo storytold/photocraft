@@ -150,6 +150,22 @@ fn the_work_path_and_overlapping_paths_are_stored_together_too() {
 }
 
 #[test]
+fn an_untargeted_work_path_does_not_replace_the_active_layer_path() {
+    let mut f = fixture();
+    let paint = f.paint;
+    f.edit(move |doc| {
+        doc.work_path = Some(tri_path());
+        doc.layer_mut(paint).unwrap().vector_mask = Some(VectorMask::new(ell_path()));
+    });
+    f.select(f.rect);
+    let stored = f.define("Shape layer", json!({}));
+    assert!(fills_exactly(&stored, &[rect_path()]), "an untargeted work path must not replace the shape layer");
+    f.select(f.paint);
+    let stored = f.define("Vector mask", json!({}));
+    assert!(holds_exactly(&stored, &[ell_path()]), "an untargeted work path must not replace the vector mask");
+}
+
+#[test]
 fn a_targeted_path_is_stored_together_with_the_active_layers_vector_mask() {
     let mut f = fixture();
     let paint = f.paint;
