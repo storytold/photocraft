@@ -53,13 +53,17 @@ fn footer_menu_keeps_adjustments_and_fills_grouped_with_their_icons() {
         .filter_map(|spec| spec.id.strip_prefix("layer.newAdjustmentLayer."))
         .filter(|key| *key != "rawDevelop")
         .collect();
-    assert_eq!(commands.len(), AdjustmentKind::ALL.len());
+    assert_eq!(commands.len(), AdjustmentKind::ALL.len() + 1, "shared adjustment kinds plus Grain");
     let (adjustments, rest) = footer.adjustment_menu.split_at(commands.len());
     let (separator, fills) = rest.split_first().expect("divider before the fills");
     for (entry, key) in adjustments.iter().zip(commands) {
-        let kind = AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key).expect("catalog kind for each command");
+        let expected_icon = if key == "grain" {
+            IconId::new("grip")
+        } else {
+            AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key).expect("catalog kind for each command").icon()
+        };
         assert_eq!(entry.value().unwrap(), &format!("layer.newAdjustmentLayer.{key}"));
-        assert_eq!(entry.icon_spec(), Some(&IconSpec::svg(kind.icon())));
+        assert_eq!(entry.icon_spec(), Some(&IconSpec::svg(expected_icon)));
     }
     assert!(separator.is_separator());
     // The divider between the two groups must be visible on the menu surface (#18699), not the faint default rule.

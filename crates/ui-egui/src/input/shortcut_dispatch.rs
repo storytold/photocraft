@@ -585,6 +585,11 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
         }
     }
     legacy_channel_keys(app, rows, &taken, &mut overrides);
+    // Disable Shortcuts for Hidden Toolbar Extras: an extra tool has no key, so its flyout row shows none (#12594).
+    for tool in crate::tool_shortcuts::keys_off(app) {
+        overrides.insert(crate::tool_shortcuts::id(tool), Vec::new());
+        overrides.insert(CommandRef::from(crate::panels::tool_commands::command_of(tool)).key(), Vec::new());
+    }
     overrides
 }
 
@@ -941,6 +946,8 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
                         pick_tool(app, letter, step, true, f.time);
                         crate::spring_tools::held_by(app, id, letter);
                     }
+                    // Typed in an options-bar field (`tap_tool_letter`), the key of a hidden tool still gets here.
+                    None if f.source == FireSource::Key && crate::tool_shortcuts::keys_off(app).contains(&tool) => {}
                     None => crate::tool_memory::select(app, tool),
                 },
                 FirePhase::Release => crate::spring_tools::command_released(app, id, crate::tool_shortcuts::letter(app, tool).unwrap_or(tool.key()), f.time),
@@ -1078,18 +1085,32 @@ fn held_by_perspective_crop(app: &PhotocraftApp, f: &Fired) -> bool {
 /// Selects the tool the key `letter` picks. The group is the tools [`crate::tool_shortcuts::letter`] gives that letter, in the
 /// toolbar layout's order across slots (Edit › Toolbar); the rail's last-used memory is `app.ui.group_tools`, with the group's index among the letters as
 /// the slot. `plain` is a letter press with no Shift step: only those spring (#2672). `at` is the press's input time.
+///
+/// While Disable Shortcuts for Hidden Toolbar Extras is on, the letter picks only visible tools. As in the reference
+/// application, a plain letter pressed from outside the group does nothing when the group's last-used tool is hidden, and
+/// from a hidden tool of the group the letter returns to the last visible one. A press that cycles (Shift+letter, or the
+/// plain letter with Use Shift Key for Tool Switch off) goes to the first visible one instead (#12594).
 fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool, at: f64) {
     let mut group: Vec<Tool> = Tool::ALL.iter().copied().filter(|t| crate::tool_shortcuts::letter(app, *t) == Some(letter)).collect();
     let order = crate::panels::toolbar::layout_order(&app.session.prefs().toolbar);
     group.sort_by_key(|t| order.iter().position(|x| x == t).unwrap_or(usize::MAX));
+    let before = app.ui.tool;
+    let hidden = crate::tool_shortcuts::keys_off(app);
+    let from_hidden = group.contains(&before) && hidden.contains(&before);
+    let last_hidden = || app.ui.group_tools.iter().find(|t| group.contains(t)).is_some_and(|t| hidden.contains(t));
+    if plain && !group.contains(&before) && last_hidden() {
+        return;
+    }
+    group.retain(|t| !hidden.contains(t));
     let tools: Vec<RailTool<Tool>> = group.iter().map(|t| RailTool::new(*t, crate::panels::tool_commands::command_of(*t))).collect();
     let refs: Vec<&RailTool<Tool>> = tools.iter().collect();
     let slot = 0;
     let mut last = LastUsed::default();
-    if let Some(remembered) = app.ui.group_tools.iter().copied().find(|t| group.contains(t)) {
+    if from_hidden && step == PickStep::Next {
+        // The step after an extra tool wraps to the first visible one.
+    } else if let Some(remembered) = app.ui.group_tools.iter().copied().find(|t| group.contains(t)) {
         last.set(slot, remembered);
     }
-    let before = app.ui.tool;
     let Some(picked) = tool_pick(&refs, slot, &before, &last, step, |_| true).map(|t| t.id) else { return };
     // A tool switch forgets the Shift-click stroke anchor, as `tool_memory::select` does (#17669).
     if picked != before {
