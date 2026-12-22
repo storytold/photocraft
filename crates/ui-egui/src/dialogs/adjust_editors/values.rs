@@ -72,6 +72,16 @@ impl ValueCx {
         is_gray(self.mode) && self.isolated.is_none() && self.base.as_object().is_some_and(|o| OTHER_MODES.iter().any(|key| o.contains_key(*key)))
     }
 
+    /// Whether a grayscale document's tone params still hold a Red, Green or Blue record other than the neutral one
+    /// `neutral` carries (an RGB document's bent Red curve, kept through Image › Mode › Grayscale). The editor reads and
+    /// writes those records as the neutral ones, so a commit omits them as unchanged, and the engine would keep the
+    /// stored curve and render it under the Gray curve shown (CodeRabbit on #9234).
+    pub(super) fn holds_stale_rgb_records(&self, neutral: &Value) -> bool {
+        is_gray(self.mode)
+            && self.isolated.is_none()
+            && ["red", "green", "blue"].iter().any(|key| self.base.get(*key).is_some_and(|record| !record.is_null() && neutral.get(*key) != Some(record)))
+    }
+
     fn colour_set(&self) -> bool {
         self.isolated.as_ref().is_some_and(|c| c.components.is_some())
     }

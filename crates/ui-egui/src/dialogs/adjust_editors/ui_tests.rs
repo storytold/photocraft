@@ -812,6 +812,46 @@ fn curves_presets_keep_their_names_through_the_engine() {
     }
 }
 
+/// CodeRabbit on #9234: after Darker over a grayscale layer that kept a bent Red curve, the picture is what Darker alone
+/// makes of the same image (sampled where the image is not white, which no curve moves), and the layer's stored Red,
+/// Green and Blue lines are straight again.
+#[test]
+fn a_preset_over_a_grayscale_layer_with_a_red_curve_leaves_the_stored_channels_straight() {
+    let px = |h: &mut Harness<'_, Box<PhotocraftApp>>| h.state_mut().run("document.pixel", json!({"x": 10, "y": 10})).unwrap()[0].as_f64().unwrap();
+    let mut alone = app_harness("curves", "rgb", 8);
+    alone.state_mut().run("image.mode.grayscale", json!({})).unwrap();
+    alone.run_steps(4);
+    pick_preset(&mut alone, "Darker");
+    let expected = px(&mut alone);
+    let mut h = app_harness("curves", "rgb", 8);
+    let id = layer(&h).0;
+    h.state_mut().run("layer.setAdjustment", json!({"layer": id.0, "red": [[0, 0], [64, 230], [255, 255]]})).unwrap();
+    let bent = |h: &Harness<'_, Box<PhotocraftApp>>| match layer(h).1 {
+        Adjustment::Curves { per_channel, .. } => per_channel.iter().any(|c| c.len() > 2 || c.iter().any(|p| (p.input - p.output).abs() > 1e-4)),
+        other => panic!("{other:?}"),
+    };
+    assert!(bent(&h), "the Red curve is bent before the mode change");
+    h.state_mut().run("image.mode.grayscale", json!({})).unwrap();
+    h.run_steps(4);
+    pick_preset(&mut h, "Darker");
+    assert_eq!(preset_shown(&h).as_deref(), Some("Darker"));
+    assert!((px(&mut h) - expected).abs() < 1.0 / 255.0, "Darker alone renders {expected}, got {}", px(&mut h));
+    assert!(!bent(&h), "no bent Red, Green or Blue line is left under the Gray curve: {:?}", layer(&h).1);
+}
+
+/// CodeRabbit on #9234: Properties records a preset pick as a History step of its own, which it
+/// recognises by the preset label: two picks in a row (Darker, then Lighter) are two steps, so
+/// Undo returns to Darker rather than skipping past it.
+#[test]
+fn two_curves_preset_picks_in_a_row_are_two_history_steps() {
+    let mut h = app_harness("curves", "grayscale", 8);
+    let steps = history_len(&h);
+    pick_preset(&mut h, "Darker");
+    pick_preset(&mut h, "Lighter");
+    assert_eq!(preset_shown(&h).as_deref(), Some("Lighter"));
+    assert_eq!(history_len(&h), steps + 2, "each pick is its own step");
+}
+
 /// CodeRabbit on #9234: a Curves layer made in a Lab document keeps its Lab records through
 /// Image › Mode › Grayscale. A preset chosen in its Properties panel turns it into the Gray curve
 /// it shows and the image follows (the engine would read the stale `lightness` record instead).
@@ -835,27 +875,6 @@ fn grayscale_curves_layer_with_lab_records_follows_a_preset() {
     }
     let after = gray(&mut h);
     assert!(after < before - 0.02, "Darker darkened the image: {before} -> {after}");
-}
-
-/// CodeRabbit on #9234: an RGB Curves layer with a bent Red curve, after Image › Mode › Grayscale,
-/// shows its one Gray curve; Darker chosen there renders Darker alone, not over the stale Red curve.
-#[test]
-fn grayscale_curves_layer_with_a_red_curve_renders_a_preset_alone() {
-    let gray = |h: &mut Harness<'_, Box<PhotocraftApp>>| h.state_mut().run("document.pixel", json!({"x": 70, "y": 10})).unwrap()[0].as_f64().unwrap();
-    // Darker's gray on this image, from a grayscale document's own Curves layer.
-    let mut h = app_harness("curves", "grayscale", 8);
-    pick_preset(&mut h, "Darker");
-    let expected = gray(&mut h);
-    let mut h = app_harness("curves", "rgb", 8);
-    let id = layer(&h).0;
-    h.state_mut().run("layer.setAdjustment", json!({"layer": id.0, "red": [[0, 0], [64, 230], [255, 255]]})).unwrap();
-    h.state_mut().run("image.mode.grayscale", json!({})).unwrap();
-    h.run_steps(4);
-    assert_eq!(preset_shown(&h).as_deref(), Some("Default"), "the Gray curve is straight");
-    pick_preset(&mut h, "Darker");
-    assert_eq!(preset_shown(&h).as_deref(), Some("Darker"));
-    let after = gray(&mut h);
-    assert!((after - expected).abs() < 1.0 / 255.0, "Darker alone renders {expected}, got {after}");
 }
 
 /// A Properties commit sends only the keys the user changed (#14444 review): editing the Red curve of a layer

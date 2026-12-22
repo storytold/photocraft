@@ -155,7 +155,8 @@ pub(super) fn commit_params(committed: &AdjustValue, value: &AdjustValue, vcx: &
     }
     // A grayscale layer still holding Lab or CMYK records: the straight red, green and blue are what turn the layer
     // back to the Gray curve, though the reading showed the same lines (so they are not among the changed keys).
-    if curves && vcx.holds_other_mode_records() {
+    // The same for a stored Red, Green or Blue curve under the Gray one: the straight lines replace it.
+    if curves && (vcx.holds_other_mode_records() || vcx.holds_stale_rgb_records(&whole)) {
         for key in ["red", "green", "blue"] {
             if let Some(line) = whole.get(key) {
                 params[key] = line.clone();

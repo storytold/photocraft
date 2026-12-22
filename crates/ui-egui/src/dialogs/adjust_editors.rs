@@ -382,7 +382,9 @@ fn curves_preset_row(ui: &mut Ui, curves: &mut ToneCurves, setup: &EditorSetup, 
     };
     let from = AdjustValue::Curves { curves: curves.clone() };
     *curves = crate::curves_presets::curves(preset, channels);
-    (Some(EditEvent::set(Mixed::Same(from), AdjustValue::Curves { curves: curves.clone() }, Arc::from("Curves Preset"), None)), ask)
+    // Properties files a preset pick as a History step of its own by this label ([`preset_pick_label`]): under any other
+    // one, Darker and then Lighter would merge into one step and Undo would skip Darker.
+    (Some(preset_pick(EditEvent::set(Mixed::Same(from), AdjustValue::Curves { curves: curves.clone() }, Arc::from("Preset"), None))), ask)
 }
 
 /// Shows the editor of `kind` over `value` for one pass.
