@@ -57,7 +57,8 @@ pub const ENTRIES: [Entry; 18] = [
     entry("gradientMap", "Gradient Map", false),
 ];
 
-/// Entries whose adjustment doesn't exist yet: always greyed.
+/// Entries the brush can't paint yet: always greyed. Light and Clarity and dehaze have no adjustment kind; Grain has
+/// one (#1748), but no starting values here.
 const MISSING: [&str; 3] = ["light", "clarityDehaze", "grain"];
 
 /// The adjustment id `adjust_params::from_params` knows for the entry `kind`. The entry ids follow
@@ -156,13 +157,13 @@ fn paint_colors(subtract: bool) -> ([f32; 4], [f32; 4]) {
     if subtract { (black, white) } else { (white, black) }
 }
 
-/// The kind of the active layer when it is an adjustment layer (the dropdown follows it).
+/// The kind of the active layer when it is an adjustment layer the brush can paint (the dropdown follows it).
 pub fn active_kind(s: &Session) -> Option<&'static str> {
     let st = s.active()?;
     let layer = st.doc.layer(st.active_layer?)?;
     match &layer.content {
         // The entry whose params kind is this layer's kind: "vibrance" comes back as "colorVibrance".
-        LayerContent::Adjustment(adj) => ENTRIES.iter().map(|e| e.kind).find(|k| params_kind(k) == adjustment_kind(adj)),
+        LayerContent::Adjustment(adj) => ENTRIES.iter().map(|e| e.kind).find(|k| params_kind(k) == adjustment_kind(adj) && !MISSING.contains(k)),
         _ => None,
     }
 }
