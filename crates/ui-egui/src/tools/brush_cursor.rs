@@ -157,7 +157,12 @@ fn build(brush: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -
     // under 3 points across shows at its own size inside the framework's small-tip arms (#13602).
     let radius = size / 2.0;
     let hardness = f64::from(brush.hardness).clamp(0.0, 1.0);
-    let normal = radius * (0.68 + 0.30 * hardness);
+    // The 3 px ring stroke made the small-brush fit too tight for big tips, so the Normal ring gets an extra share that
+    // grows with the log of the size: none up to 40 px, all of it at 2000 px (#25362). Only the two ends were checked
+    // against the reference; sizes and hardness values in between follow the interpolation, as #25362 asks (a fit
+    // through both ends).
+    let large = ((size.max(40.0) / 40.0).ln() / 50.0_f64.ln()).clamp(0.0, 1.0);
+    let normal = radius * (0.68 + 0.30 * hardness + large * (0.101 - 0.083 * hardness));
     let full = (radius * (1.0 + 0.5 * (1.0 - hardness))).max(normal);
     BrushTip::new(size, BrushTipOutline::round(normal, full))
 }
@@ -505,3 +510,7 @@ mod no_cursor_while_painting_tests;
 #[cfg(test)]
 #[path = "brush_cursor_soft_size_tests.rs"]
 mod brush_cursor_soft_size_tests;
+
+#[cfg(test)]
+#[path = "brush_cursor_soft_ring_large_tests.rs"]
+mod brush_cursor_soft_ring_large_tests;
