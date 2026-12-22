@@ -12,6 +12,8 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
+const REFUSAL: &str = "Select the Mixer Brush to change its settings.";
+
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 const KEYS: [(&str, &str, Key); 3] =
@@ -67,7 +69,7 @@ fn a_key_flips_its_setting_only_while_the_mixer_brush_is_selected() {
             h.state_mut().ui.status_error = false;
             tap(&mut h, key);
             assert_eq!(brush(&h), selected, "{id} with {tool:?}: its brush stays");
-            assert!(h.state().ui.status_error && h.state().ui.status.contains("Mixer Brush"), "{id} with {tool:?} says why: {}", h.state().ui.status);
+            assert!(h.state().ui.status_error && h.state().ui.status.contains(REFUSAL), "{id} with {tool:?} says why: {}", h.state().ui.status);
         }
         pick(&mut h, Tool::MixerBrush);
         assert_eq!(switches(&brush(&h)), switches(&mixer), "the keys pressed with {tool:?} left the Mixer Brush alone");
@@ -106,7 +108,7 @@ fn a_played_action_step_needs_the_mixer_brush_too() {
     for (id, ..) in KEYS {
         h.state_mut().session.actions_mut().list.push(Action::new(id, vec![ActionStep::new(id, json!({}))])).unwrap();
         let played = h.state_mut().run("actions.play", json!({"action": id})).unwrap();
-        assert!(played["failed"].is_object(), "{id} with the Eraser: {played}");
+        assert!(played["failed"]["error"].as_str().is_some_and(|e| e.contains(REFUSAL)), "{id} with the Eraser: {played}");
         assert_eq!(brush(&h), eraser, "{id} leaves the Eraser's brush");
     }
     pick(&mut h, Tool::MixerBrush);
