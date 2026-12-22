@@ -101,6 +101,11 @@ fn painted(h: &H, matches: &dyn Fn(&Shape) -> bool) -> bool {
     h.output().shapes.iter().any(|s| contains(&s.shape, matches))
 }
 
+/// Whether a rectangle filled with `color` is painted inside `area`.
+fn fills_inside(h: &H, area: egui::Rect, color: Color32) -> bool {
+    painted(h, &|shape| matches!(shape, Shape::Rect(r) if r.fill == color && area.contains_rect(r.rect)))
+}
+
 /// Compare the painted sample's texture and repeats with the requested pair and cell size.
 fn check_sample(h: &H, pair: [[u8; 3]; 2], side: Option<f32>) {
     let preview = h.get_by_role_and_label(Role::Image, "Transparency preview").rect();
@@ -111,10 +116,13 @@ fn check_sample(h: &H, pair: [[u8; 3]; 2], side: Option<f32>) {
         assert!(well.rect().right() <= preview.left());
         let node = well.accesskit_node();
         assert_eq!(node.is_disabled(), side.is_none());
+        let color = Color32::from_rgb(r, g, b);
         if side.is_some() {
             assert_eq!(node.value(), Some(format!("#{r:02x}{g:02x}{b:02x}")));
+            assert!(fills_inside(h, well.rect(), color), "{label} paints {color:?}");
         } else {
             assert!(!node.value().is_some_and(|v| v.starts_with('#')));
+            assert!(!fills_inside(h, well.rect(), color), "{label} is blank but paints {color:?}");
         }
     }
     let expected = if let Some(side) = side {
