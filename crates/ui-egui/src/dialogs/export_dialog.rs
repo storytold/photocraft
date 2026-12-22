@@ -146,8 +146,12 @@ fn scaled_fields(f: &Map<String, Value>, factor: f64) -> Map<String, Value> {
 
 /// The settings Export writes with: with exactly one Scale All row, the row's size applied to them
 /// (as `confirm` does); with several rows each file has its own size, so the dialog's own settings
-/// stand for the document.
+/// stand for the document. A Layer Export As (`__layers`) writes with the dialog's own settings whatever its rows
+/// say (`confirm_layers` applies no row), so its preview, estimate and row show those too.
 fn effective_fields(f: &Map<String, Value>) -> Map<String, Value> {
+    if f.contains_key("__layers") {
+        return f.clone();
+    }
     match scale_rows(f).as_slice() {
         [(size, _)] => scaled_fields(f, scale_factor(size)),
         _ => f.clone(),

@@ -136,6 +136,10 @@ fn the_row_shows_the_size_a_single_scale_all_row_writes() {
     let mut two = base.clone();
     two.insert("scaleAll".into(), json!([{"size": "2x", "suffix": ""}, {"size": "0.5x", "suffix": "@0.5x"}]));
     assert_eq!(effective_fields(&two), two, "several rows: the dialog's own settings");
+    // CodeRabbit on #15030: Layer Export As writes unscaled, so its row, preview and estimate stay unscaled too.
+    let mut layers = one.clone();
+    layers.insert("__layers".into(), json!([1, 2]));
+    assert_eq!(effective_fields(&layers), layers, "a layer export: the dialog's own settings");
 
     let mut h = harness();
     open_dialog(&mut h);
