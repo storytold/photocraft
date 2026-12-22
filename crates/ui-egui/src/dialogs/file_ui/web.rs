@@ -7,8 +7,8 @@ use std::sync::Arc;
 use craft::behavior::PixelSize;
 use craft::ui::dialog::{DialogId, DialogResult, StackDialog};
 use craft::ui::patterns::form_dialogs::{
-    Animation, ColorTable, ColorTableEdit, Dither, HostedSaveForWeb, Resample, SaveForWebOptions, SaveForWebResult, TableMarks, WantedVariant, WebFormat,
-    WebMetadata, WebPreset, WebSlice, WebSlices, WebVariant,
+    Animation, ColorTable, ColorTableEdit, Dither, HostedSaveForWeb, OptimizeAnswer, OptimizeRequest, Resample, SaveForWebOptions, SaveForWebResult,
+    TableMarks, WantedVariant, WebFormat, WebMetadata, WebPreset, WebPresetEvent, WebSlice, WebSlices, WebVariant,
 };
 use craft::ui::runtime::env::Label;
 use egui::load::SizedTexture;
@@ -319,10 +319,7 @@ pub fn open_web(app: &mut PhotocraftApp) -> Option<DialogId> {
             m.remove("slices");
         }
     }
-    let presets = web_cmds::PRESETS
-        .iter()
-        .filter_map(|name| web_cmds::preset_settings(name).map(|st| WebPreset::new(name.to_string(), options_of(&st.to_params()))))
-        .collect();
+    let presets = web_presets(app);
     let slices = if doc.slices.is_empty() {
         Vec::new()
     } else {
@@ -339,6 +336,7 @@ pub fn open_web(app: &mut PhotocraftApp) -> Option<DialogId> {
     let mut dialog = HostedSaveForWeb::new(doc.name.clone(), PixelSize::new(doc.size.width, doc.size.height), original_texture(&ctx, &doc))
         .options(options_of(&seed))
         .presets(presets)
+        .optimize()
         .slices(slices)
         .slice_warning(slice_warning(&doc));
     if let Some(t) = doc.timeline.as_ref().filter(|t| t.duration >= 2) {
@@ -347,6 +345,58 @@ pub fn open_web(app: &mut PhotocraftApp) -> Option<DialogId> {
     let id = app.framework.dialogs.open(dialog);
     app.ui.web_table = WebTable { dialog: Some(id), source: Some(doc.id), shifted: Vec::new() };
     Some(id)
+}
+
+/// The Preset list: the built-in presets, then the user's own in the order they were saved.
+fn web_presets(app: &PhotocraftApp) -> Vec<WebPreset> {
+    let built_in = web_cmds::PRESETS.iter().filter_map(|name| {
+        web_cmds::preset_settings(name).map(|st| {
+            let mut preset = WebPreset::new(name.to_string(), options_of(&st.to_params()));
+            preset.built_in = true;
+            preset
+        })
+    });
+    let own = web_cmds::user_presets(app.session.prefs()).into_iter().map(|(name, settings)| WebPreset::new(name, options_of(&settings)));
+    built_in.chain(own).collect()
+}
+
+/// Keeps what the user did to the presets (Save Settings…, a rename, Delete Settings) in the preferences, so the
+/// presets are there the next time the dialog opens, and gives the open dialog the new list.
+fn store_presets(app: &mut PhotocraftApp, id: DialogId, events: Vec<WebPresetEvent>) {
+    if events.is_empty() {
+        return;
+    }
+    app.session.prefs.edit(|prefs| {
+        for event in events {
+            match event {
+                WebPresetEvent::Saved(preset) => web_cmds::save_user_preset(prefs, &preset.name, params_of(&preset.options, false)),
+                WebPresetEvent::Renamed { from, to, .. } => web_cmds::rename_user_preset(prefs, &from, &to),
+                WebPresetEvent::Deleted(name) => web_cmds::delete_user_preset(prefs, &name),
+                _ => {}
+            }
+        }
+    });
+    let presets = web_presets(app);
+    if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id) {
+        dialog.set_presets(presets);
+    }
+}
+
+/// Optimize to File Size: the engine's search from the request's settings on the source document, remembering the
+/// Desired File Size for the next opening. The answer keeps the request's other settings and takes the Colors and
+/// Quality found; a target the format cannot reach ends at its minimum, which is not an error.
+fn optimize_answer(app: &mut PhotocraftApp, source: DocId, request: &OptimizeRequest) -> Result<OptimizeAnswer, Label> {
+    let target = (request.desired_k.max(0.0) * 1024.0).round() as u64;
+    app.session.prefs.edit(|prefs| {
+        prefs.dialogs.insert(web_cmds::OPTIMIZE_SIZE_KEY.into(), json!(target));
+    });
+    let doc = app.session.documents().iter().find(|st| st.doc.id == source).map(|st| st.doc.clone());
+    let doc = doc.ok_or_else(|| Label::from(tl!("The document is no longer open.")))?;
+    let found = web_cmds::search_size(&doc, &params_of(&request.options, false), target).map_err(|e| Label::from(e.to_string()))?;
+    let mut options = request.options.clone();
+    options.colors = u16::try_from(found.settings.colors).unwrap_or(options.colors);
+    options.quality = found.settings.quality;
+    Ok(OptimizeAnswer::new(Some(options), found.bytes as u64, target, found.achieved))
 }
 
 /// The notice under the preview captions when the document has more slices than are resolved (`overflow_warning`):
@@ -436,6 +486,21 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         let marks = app.ui.web_table.marks();
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id) {
             dialog.set_marks(marks);
+        }
+    }
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id) else { return };
+    let (preset_events, optimize_open, optimize_request) = (dialog.take_preset_events(), dialog.take_optimize_open(), dialog.take_optimize_request());
+    store_presets(app, id, preset_events);
+    if optimize_open {
+        let remembered = app.session.prefs().dialogs.get(web_cmds::OPTIMIZE_SIZE_KEY).and_then(Value::as_u64);
+        if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id) {
+            dialog.answer_optimize_start(remembered);
+        }
+    }
+    if let Some(request) = optimize_request {
+        let answer = optimize_answer(app, source, &request);
+        if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id) {
+            dialog.answer_optimize(answer);
         }
     }
     let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id) else { return };
