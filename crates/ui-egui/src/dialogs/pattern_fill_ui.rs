@@ -10,10 +10,13 @@ use std::sync::Arc;
 
 use craft::draw::ui::pattern::{PatternFillDialog, PatternFillOptions, PatternSwatch};
 use craft::ui::dialog::{DialogId, DialogResult};
+use craft::ui::patterns::presets::{PresetFns, PresetSource};
+use craft::ui::runtime::memory::SaveKey;
 use photocraft_doc::{DocId, Document, Fill, LayerContent, LayerId};
 use photocraft_engine::pattern_fill_cmds as cmds;
 use serde_json::{Value, json};
 
+use super::layer_style::{self, pattern_field, pattern_field::PatternGear};
 use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
 
@@ -75,17 +78,23 @@ fn start(app: &mut PhotocraftApp, idx: usize, document: DocId, target: Target, o
     app.pattern_fill.opens += 1;
     let serial = app.pattern_fill.opens;
     let ctx = app.ctx().clone();
-    let swatch_textures: Vec<egui::TextureHandle> =
-        app.session.patterns.items.iter().map(|p| crate::panels::preset_browser::pattern_texture_handle(&ctx, p)).collect();
-    let swatches: Vec<PatternSwatch> = app
-        .session
-        .patterns
-        .items
+    // The patterns the Layer Style dialog's Pattern field offers (the document's, then the library's), so the swatches
+    // and the picker's rows list the same patterns (#25822).
+    let shown = layer_style::picker_patterns(app);
+    let swatch_textures: Vec<egui::TextureHandle> = shown.iter().map(|p| crate::panels::preset_browser::pattern_texture_handle(&ctx, p)).collect();
+    let swatches: Vec<PatternSwatch> = shown
         .iter()
         .zip(&swatch_textures)
         .map(|(p, texture)| PatternSwatch::new(p.id.clone(), crate::pattern_names::pattern_label(p)).with_picture(texture.id()))
         .collect();
-    let dialog = PatternFillDialog::new(options.clone(), swatches).canvas(CanvasHost::primary(app, idx).canvas_id());
+    // The picker shows the library's folders, closed, then the loose patterns, with the gear menu of the Layer Style
+    // dialog's Pattern field and edge grips that resize it.
+    let rows = PresetSource::new(layer_style::pattern_presets(app, &ctx), PresetFns::new(layer_style::pattern_rows));
+    let settings = pattern_field::settings_for(&ctx, gear_pick_id());
+    let dialog = PatternFillDialog::new(options.clone(), swatches)
+        .patterns(rows)
+        .pattern_picker(move |picker| settings(picker).resizable(SaveKey::new("photocraft.patternFill.pickerSize")))
+        .canvas(CanvasHost::primary(app, idx).canvas_id());
     let id = app.framework.dialogs.open(dialog);
     app.pattern_fill.session = Some(Session { serial, document, target, opened: options, preview: None, _swatch_textures: swatch_textures });
     id
@@ -275,8 +284,36 @@ pub(crate) fn release(app: &mut PhotocraftApp, mut gesture: PhaseDrag, at: [f64;
     drag(app, &mut gesture, at);
 }
 
-/// The host's result of the Pattern Fill dialog: Cancel drops the session, OK commits it.
-pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+/// Where the picker's gear leaves its pick for [`take`].
+fn gear_pick_id() -> egui::Id {
+    egui::Id::unique("photocraft.patternFill.patternGear")
+}
+
+/// The gear row picked in the picker, run with the Patterns panel's commands on the dialog's pattern. Deleting a
+/// pattern the document does not hold moves the dialog to the first pattern still in the library, so OK does not
+/// fail on it. A library changed here shows in the picker at the next opening, as the dialog takes its patterns when
+/// it opens.
+fn answer_gear(app: &mut PhotocraftApp, ctx: &egui::Context, picked: PatternGear) {
+    let Some(dialog) = app.framework.dialogs.get::<PatternFillDialog>() else { return };
+    let held = Some(dialog.current().pattern.clone()).filter(|pattern| !pattern.is_empty());
+    let Some(deleted) = pattern_field::answer_field(app, ctx, picked, held) else { return };
+    let in_document = app.session.active().is_some_and(|st| st.doc.patterns.iter().any(|kept| kept.id == deleted));
+    let next = app.session.patterns.items.first().map(|pattern| pattern.id.clone());
+    let id = app.framework.dialogs.open_dialogs().into_iter().find(|open| open.key.as_deref() == Some("patternFill")).map(|open| open.id);
+    if let (false, Some(next), Some(id)) = (in_document, next, id)
+        && let Err(error) = app.framework.dialogs.set_json_field(ctx, id, "pattern", json!(next))
+    {
+        app.ui.status = error;
+        app.ui.status_error = true;
+    }
+}
+
+/// The host's result of the Pattern Fill dialog: Cancel drops the session, OK commits it. While it is open, the
+/// picker's gear row picked in this pass.
+pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    if let Some(picked) = pattern_field::take_pick_from(ctx, gear_pick_id()) {
+        answer_gear(app, ctx, picked);
+    }
     let Some(result) = app.framework.dialogs.take::<PatternFillDialog>() else { return };
     let session = app.pattern_fill.session.take();
     if let DialogResult::Ok(options) = result
@@ -345,3 +382,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "pattern_fill_picker_tree_tests.rs"]
+mod picker_tree_tests;
