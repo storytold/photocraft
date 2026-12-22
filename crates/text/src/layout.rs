@@ -33,6 +33,7 @@ mod navigate;
 mod paragraphs;
 mod shaping;
 mod style;
+mod type_box;
 mod vertical;
 
 #[cfg(test)]
@@ -319,21 +320,22 @@ impl TextLayout {
     /// style text typed there takes (of the first character at the start). At the start of a fitted
     /// line that character is drawn at another line's size, so the line's own first one counts.
     pub fn caret_shift(&self, offset: usize) -> f32 {
-        self.run_shift(self.caret_run(offset))
+        self.run_shift(self.caret_run(offset, false))
     }
 
-    /// The run whose size the caret at byte `offset` has.
-    fn caret_run(&self, offset: usize) -> usize {
-        let own_line = !self.fitted.is_empty() && self.lines.iter().any(|l| l.range.start == offset);
+    /// The run whose size the caret at byte `offset` has: `upstream` of a soft wrap it is at the end of the line above.
+    fn caret_run(&self, offset: usize, upstream: bool) -> usize {
+        let own_line = !upstream && !self.fitted.is_empty() && self.lines.iter().any(|l| l.range.start == offset);
         run_index_at(&self.run_starts, if own_line { offset } else { offset.saturating_sub(1) })
     }
 
     /// Shift of the next typed character when the caret has an explicit shift and optionally a new type size.
-    /// Superscript and subscript come from the character the new text inherits from.
-    pub fn typing_shift(&self, offset: usize, shift_pt: f32, size_pt: Option<f32>) -> f32 {
+    /// Superscript and subscript come from the character the new text inherits from. `upstream` is for a caret shown
+    /// at the end of the line a soft wrap ends.
+    pub fn typing_shift(&self, offset: usize, upstream: bool, shift_pt: f32, size_pt: Option<f32>) -> f32 {
         let run = run_index_at(&self.run_starts, offset.saturating_sub(1));
         // The settings are the layer's; a fitted line draws them at its own scale.
-        let scale = self.fitted.get(self.caret_run(offset)).copied().unwrap_or(1.0);
+        let scale = self.fitted.get(self.caret_run(offset, upstream)).copied().unwrap_or(1.0);
         let script = self.styles.get(run).map_or(0.0, |st| {
             // Layout styles already have their superscript or subscript size reduction.
             style::script_shift(st.baseline, size_pt.map_or(st.size_pt / style::SCRIPT_SIZE, |size| size * scale))

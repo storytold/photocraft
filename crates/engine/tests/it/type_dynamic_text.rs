@@ -221,3 +221,17 @@ fn point_text_keeps_the_shown_lines_of_a_layout_that_is_not_drawn() {
     assert!(shown > 3);
     assert_eq!((lines(text(&s)).len(), text(&s).dynamic), (shown, None));
 }
+
+/// One line has no gap to change, so its box stays as it is.
+#[test]
+fn spacing_says_when_the_box_kept_its_size() {
+    let mut s = session(true);
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.execute("type.edit", json!({"layer": id.0, "text": "A"})).unwrap();
+    s.execute("type.dynamicText.block", json!({})).unwrap();
+    s.execute("type.dynamicText.set", json!({"lineSpacing": 0})).unwrap();
+    let before = box_size(text(&s));
+    let r = s.execute("type.dynamicText.set", json!({"lineSpacing": 100})).unwrap();
+    assert_eq!((&r["boxResized"], &r["lineSpacing"]), (&json!(false), &json!(100.0)));
+    assert_eq!(box_size(text(&s)), before);
+}

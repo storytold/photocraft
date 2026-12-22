@@ -173,8 +173,11 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         let boxed = matches!(t.shape, TextShape::Box { .. });
         let measure = || photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).block_extent(t, next, dpi);
         let extent = boxed.then(measure).flatten().filter(|e| e.is_finite());
+        let mut resized = false;
         if let (Some(extent), TextShape::Box { x, width, height, .. }) = (extent, &mut t.shape) {
             let extent = extent.max(1.0);
+            let size = if t.orientation == Orientation::Vertical { *width } else { *height };
+            resized = (size - extent).abs() > 0.01;
             if t.orientation == Orientation::Vertical {
                 // The first column stays at the box's right edge.
                 *x += *width - extent;
@@ -184,7 +187,7 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         t.dynamic = Some(next);
-        Ok(result(t, extent.is_some()))
+        Ok(result(t, resized))
     })
 }
 

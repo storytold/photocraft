@@ -289,6 +289,12 @@ fn the_caret_and_clicks_keep_to_the_fitted_line() {
     let start = l.lines[1].range.start;
     assert_eq!(l.caret_shift(start), l.caret_shift(start + 1));
     assert!(l.caret_shift(start) > 1.5 * l.caret_shift(start - 2));
+    // At a soft wrap a pending shift has the scale of the line the caret is shown on.
+    let w = TextEngine::new().layout(&block("Dynamic text fits into any box now", 300.0, 400.0), 72.0);
+    let at = w.lines[1].range.start;
+    let one = |offset, upstream| w.typing_shift(offset, upstream, 1.0, None);
+    assert_eq!((one(at, true), one(at, false)), (one(at - 2, false), one(at + 1, false)));
+    assert_ne!(one(at, true), one(at, false));
     // The large line's descent covers the top of the small one below it.
     let last = &l.lines[2];
     let y = last.baseline - last.ascent * 0.7;
@@ -305,7 +311,7 @@ fn baseline_shift_makes_room_above_the_letters() {
     let lower = raised.lines[0].baseline - plain.lines[0].baseline;
     assert!((lower - raised.caret_shift(1)).abs() < 0.5 && lower > 6.0, "{lower}");
     // The next typed letter would be raised as far as this one.
-    assert!((raised.typing_shift(1, 6.0, None) - raised.caret_shift(1)).abs() < 0.01);
+    assert!((raised.typing_shift(1, false, 6.0, None) - raised.caret_shift(1)).abs() < 0.01);
 }
 
 /// Latin letters lie on their side in a column, so their height is across it.

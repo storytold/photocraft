@@ -65,3 +65,13 @@ Check of 2026-12-22 (standards/naming.md rule 4):
 - *Registers:* USPTO, TMview and the WIPO Global Brand Database were not searched directly.
 
 This is a naming record, not a legal determination.
+
+## AI Fill (edit.generativeFill)
+
+Edit › AI Fill… and its row in the selection tools' right-click menus (#17084) use the name the suite's
+names list gives this feature (standards/naming.md). Both are greyed until the command exists (#41).
+
+Check of 2026-12-22 (standards/naming.md rule 4): the names list marks "AI Fill" as US-checked on
+2026-11-16 (the owner's trademark list and a US register search). The WIPO Global Brand Database
+search the list still asks for was not run: its result page could not be read without a browser. This
+is a naming record, not a legal determination.
