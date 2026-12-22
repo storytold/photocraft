@@ -1459,7 +1459,7 @@ fn auto_bw_sample(rgba: &[[f32; 4]]) -> Vec<[f32; 3]> {
 }
 
 /// Hides `id` and everything composited above it. Returns whether `id` is in `layers`.
-fn hide_from(layers: &mut [Layer], id: photocraft_doc::LayerId) -> bool {
+pub(crate) fn hide_from(layers: &mut [Layer], id: photocraft_doc::LayerId) -> bool {
     let mut found = false;
     for l in layers.iter_mut() {
         if found || l.id == id {
