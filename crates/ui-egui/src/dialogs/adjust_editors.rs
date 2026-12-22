@@ -265,6 +265,9 @@ pub struct EditorSetup {
     /// The top of the Curves Input and Output fields' scale when it is not 0..=255 (#4657): 32768 in a 16-bit
     /// document ([`curve_field_levels`]).
     pub curve_field_levels: Option<u32>,
+    /// A grayscale Curves layer still holds a bent Red, Green or Blue curve the editor reads as straight and does not
+    /// show: the Preset menu reads Custom, so picking Default can clear it (CodeRabbit on #9234).
+    pub hidden_curves: bool,
 }
 
 impl Default for EditorSetup {
@@ -281,6 +284,7 @@ impl Default for EditorSetup {
             curves_current: None,
             white_balance: None,
             curve_field_levels: None,
+            hidden_curves: false,
         }
     }
 }
@@ -362,7 +366,7 @@ fn curves_preset_row(ui: &mut Ui, curves: &mut ToneCurves, setup: &EditorSetup, 
     if !crate::curves_presets::offered(channels) {
         return (None, gear.then(|| curves_preset_menu(ui, setup)).flatten());
     }
-    let current = crate::curves_presets::matching(curves, channels).map_or("custom", |p| p.id);
+    let current = if setup.hidden_curves { "custom" } else { crate::curves_presets::matching(curves, channels).map_or("custom", |p| p.id) };
     let mut entries: Vec<Entry<&'static str>> =
         crate::curves_presets::available(channels.is_gray()).map(|p| Entry::new(p.id, tl!(p.label).to_owned())).collect();
     if current == "custom" {

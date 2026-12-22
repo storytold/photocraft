@@ -264,6 +264,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
         white_balance: (kind == "vibrance" && app.session.active().is_some_and(|st| adjust_params::white_balance_applies(&st.doc)))
             .then(|| crate::layer_picker::white_balance_armed(app) == Some(id)),
         curve_field_levels: curve_field_levels(depth),
+        hidden_curves: kind == "curves" && vcx.holds_stale_rgb_records(&values::to_params(&committed, &vcx, true)),
         ..Default::default()
     };
     let armed = crate::layer_picker::armed(app).filter(|(layer, _)| *layer == id).map(|(_, picker)| picker);
@@ -295,7 +296,10 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
                 let auto = matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == "Auto");
                 let separate = (preset && !matches!(kind, "photoFilter" | "blackWhite")) || (auto && !matches!(kind, "levels" | "blackWhite"));
                 let key = (!separate).then(|| layer_key(app, id, kind));
-                commit(app, id, &committed, after, &vcx, key);
+                // A preset pick that leaves the curves as they read still clears the hidden Red, Green and Blue curves a
+                // grayscale layer holds under its Gray curve (Default over such a layer).
+                let normalize = preset && kind == "curves";
+                commit(app, id, &committed, after, &vcx, key, normalize);
             }
             EditEvent::Cancel { .. } => app.live_adjust = None,
             _ => {}
@@ -314,7 +318,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
                             black_white_presets::mark_custom(ui, &auto);
                         }
                         let coalesce = (kind == "blackWhite").then(|| layer_key(app, id, kind));
-                        commit(app, id, &committed, &auto, &vcx, coalesce);
+                        commit(app, id, &committed, &auto, &vcx, coalesce, false);
                     }
                     Err(err) => app.ui.status = err,
                 }
@@ -336,9 +340,10 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
 }
 
 /// Runs one `layer.setAdjustment` for `value` unless it is the layer's committed value, and ends
-/// the preview. `coalesce` joins the edit to the step before it.
-fn commit(app: &mut PhotocraftApp, id: LayerId, committed: &AdjustValue, value: &AdjustValue, vcx: &ValueCx, coalesce: Option<String>) {
-    if value != committed
+/// the preview. `coalesce` joins the edit to the step before it. `normalize` lets a value equal to the committed one
+/// through: [`commit_params`] then sends only what the layer holds out of line with it (and nothing when it holds none).
+fn commit(app: &mut PhotocraftApp, id: LayerId, committed: &AdjustValue, value: &AdjustValue, vcx: &ValueCx, coalesce: Option<String>, normalize: bool) {
+    if (normalize || value != committed)
         && let Some(mut params) = commit_params(committed, value, vcx)
     {
         let rev = app.session.active().map(|s| s.revision);
@@ -377,7 +382,7 @@ fn follow_color_pick(app: &mut PhotocraftApp, ui: &egui::Ui, id: LayerId, kind: 
                     }
                     // Photo Filter colours and Black & White tints join the layer's other edits.
                     let coalesce = matches!(kind, "photoFilter" | "blackWhite").then(|| layer_key(app, id, kind));
-                    commit(app, id, committed, &answered, vcx, coalesce);
+                    commit(app, id, committed, &answered, vcx, coalesce, false);
                 } else {
                     app.live_adjust = None;
                 }

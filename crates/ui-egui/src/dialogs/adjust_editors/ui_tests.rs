@@ -850,6 +850,36 @@ fn two_curves_preset_picks_in_a_row_are_two_history_steps() {
     pick_preset(&mut h, "Lighter");
     assert_eq!(preset_shown(&h).as_deref(), Some("Lighter"));
     assert_eq!(history_len(&h), steps + 2, "each pick is its own step");
+    // Undo takes back the second pick only: Darker is what the layer holds and the menu shows.
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(preset_shown(&h).as_deref(), Some("Darker"), "Undo returns to Darker, not past it");
+    match layer(&h).1 {
+        Adjustment::Curves { master, .. } => assert!((master[1].output * 255.0 - 99.0).abs() < 0.01, "Darker's midpoint: {master:?}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// CodeRabbit's second review on #9234: a grayscale layer that kept a bent Red curve shows the Gray curve alone, so
+/// its Preset menu reads Custom (the layer does render the Red curve) and picking Default clears the hidden curve.
+#[test]
+fn default_over_a_grayscale_layer_with_a_hidden_red_curve_clears_it() {
+    let mut h = app_harness("curves", "rgb", 8);
+    let id = layer(&h).0;
+    h.state_mut().run("layer.setAdjustment", json!({"layer": id.0, "red": [[0, 0], [64, 230], [255, 255]]})).unwrap();
+    h.state_mut().run("image.mode.grayscale", json!({})).unwrap();
+    h.run_steps(4);
+    let bent = |h: &Harness<'_, Box<PhotocraftApp>>| match layer(h).1 {
+        Adjustment::Curves { per_channel, .. } => per_channel.iter().any(|c| c.len() > 2 || c.iter().any(|p| (p.input - p.output).abs() > 1e-4)),
+        other => panic!("{other:?}"),
+    };
+    assert!(bent(&h), "the Red curve survives the mode change");
+    assert_eq!(preset_shown(&h).as_deref(), Some("Custom"), "the layer is not at Default while a Red curve renders");
+    let steps = history_len(&h);
+    pick_preset(&mut h, "Default");
+    assert!(!bent(&h), "Default clears the hidden Red, Green and Blue curves: {:?}", layer(&h).1);
+    assert_eq!(preset_shown(&h).as_deref(), Some("Default"));
+    assert_eq!(history_len(&h), steps + 1, "one history step");
 }
 
 /// CodeRabbit on #9234: a Curves layer made in a Lab document keeps its Lab records through
