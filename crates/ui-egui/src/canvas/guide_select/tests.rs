@@ -291,3 +291,35 @@ fn alt_click_turns_a_guide_at_its_own_number() {
     tool_event(&mut app, ToolEvent::Up { x: 50.0, y: 70.0 }, alt);
     assert_eq!(guides(&app), (vec![50.0], vec![30.0]), "locked guides stay put");
 }
+
+/// Two real clicks on the vertical guide at x = 100 with `modifiers` held.
+fn double_click_guide(h: &mut AppHarness, modifiers: Modifiers) {
+    let p = guide_on_screen(h);
+    h.event(egui::Event::ModifiersChanged(modifiers));
+    h.event(egui::Event::PointerMoved(p));
+    h.run_steps(2);
+    for pressed in [true, false, true, false] {
+        h.event(egui::Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+}
+
+#[test]
+fn shift_alt_double_click_edits_the_guide_without_turning_it() {
+    let mut h = harness(centred_guide_app());
+    double_click_guide(&mut h, Modifiers::SHIFT | Modifiers::ALT);
+    assert_eq!(guides(h.state()), (vec![100.0], vec![]), "the guide is not turned");
+    let open = h.state().framework.dialogs.open_dialogs();
+    assert_eq!(open.len(), 1, "one dialog");
+    let fields = open[0].fields.clone().expect("the guide dialog's fields");
+    assert_eq!(fields["orientation"].as_str(), Some("vertical"), "{fields}");
+    assert!((fields["position"].as_f64().unwrap() - 100.0).abs() < 1e-6, "{fields}");
+}
+
+#[test]
+fn plain_double_click_on_a_guide_opens_the_guide_preferences() {
+    let mut h = harness(centred_guide_app());
+    double_click_guide(&mut h, Modifiers::NONE);
+    assert!(crate::prefs_ui::overlay_preview(h.state()).is_some(), "Preferences is open");
+}
