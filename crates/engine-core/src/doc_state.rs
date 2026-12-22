@@ -483,6 +483,15 @@ fn next_snapshots_generation() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// A brush preset the shell refers to by name and occurrence, kept on that preset while the library is edited.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FollowedPreset {
+    /// The name and occurrence it was noted under.
+    pub noted: (String, usize),
+    /// Its name and occurrence now; `None` once the preset is gone.
+    pub now: Option<(String, usize)>,
+}
+
 /// App-wide tool state that commands read (foreground colour, brush…).
 #[derive(Clone, Debug)]
 pub struct ToolState {
@@ -510,6 +519,9 @@ pub struct ToolState {
     /// ([`Self::rename_preset_refs`], [`Self::forget_missing_presets`]). Each is the tool, the
     /// preset's name and which of the presets of that name it is, as `current_preset_occurrence`.
     pub tool_presets: Vec<(String, String, usize)>,
+    /// The presets of the shell's recently used brushes: library edits keep the ones that share a name on their own
+    /// preset, as `tool_presets`, and the shell takes the result over.
+    pub followed_presets: Vec<FollowedPreset>,
     /// Which case-insensitive name match was picked. Commands given only a name pick the first.
     pub current_preset_occurrence: usize,
     /// The remembered group (None for a factory brush) and occurrence within it,
@@ -757,6 +769,7 @@ impl Default for ToolState {
             brush_gesture: None,
             current_preset: None,
             tool_presets: Vec::new(),
+            followed_presets: Vec::new(),
             current_preset_occurrence: 0,
             pending_preset_entry: None,
             brush_rev: 0,

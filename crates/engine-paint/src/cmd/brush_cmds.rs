@@ -1749,9 +1749,10 @@ fn presets_set_current(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "brush.presets.setCurrent";
     let name = name_param(p, cmd)?;
     let i = addressed(s, p, "name", "occurrence", cmd)?;
-    // A preset whose tip can't be loaded can't be the current brush, so the current preset stays (as `tools.setBrush`).
-    let mut brush = s.tools.presets[i].brush.clone();
-    s.load_brush_tips(&mut brush).map_err(|e| bad(cmd, e))?;
+    // The click's `tools.setBrush` refuses a tip that can't be loaded, so the current preset stays then too. Only the
+    // tip counts: the preset's dual tip and texture are not copied.
+    let mut tip = BrushSettings { tip: s.tools.presets[i].brush.tip.clone(), ..Default::default() };
+    s.load_brush_tips(&mut tip).map_err(|e| bad(cmd, e))?;
     s.tools.current_preset = Some(name.clone());
     s.tools.current_preset_occurrence = occurrence_param(p, "occurrence", cmd)?;
     s.tools.pending_preset_entry = None;

@@ -22,7 +22,7 @@ use craft::ui::runtime::env::Env;
 use craft::ui::text::RangeAlert;
 use craft::ui::value_drag::SliderScale;
 use photocraft_engine::paint::{BrushPreset, MAX_BRUSH_SIZE, TipShape};
-use photocraft_engine::{BrushSettings, RoleModel};
+use photocraft_engine::{BrushSettings, FollowedPreset, RoleModel};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -123,9 +123,32 @@ pub(crate) fn note_recent(app: &mut PhotocraftApp) {
     // Entries are noted under the preset's own spelling, so another spelling at that place is another preset.
     let exists = |key: &BrushKey| key.preset_in(&tools.presets).is_some_and(|p| key.preset_name().is_some_and(|(name, _)| p.name == name));
     let mut state = (*app.ui.brush_picker_state).clone();
-    if state.note_recent(current, exists) {
+    let moved = follow_recent(&mut state.recent, &tools.followed_presets);
+    if state.note_recent(current, exists) || moved {
         *app.ui.brush_picker_state = state;
     }
+    let noted = app.ui.brush_picker_state.recent.iter().filter_map(|entry| entry.key.preset_name());
+    let followed: Vec<_> = noted.map(|(name, nth)| (name.to_owned(), nth)).map(|noted| FollowedPreset { now: Some(noted.clone()), noted }).collect();
+    if app.session.tools.followed_presets != followed {
+        app.session.tools.followed_presets = followed;
+    }
+}
+
+/// Puts each entry on the preset it was noted for, which a library edit may have left at another occurrence of its
+/// name, and drops the entries whose preset is gone. Returns whether an entry changed.
+fn follow_recent(recent: &mut Vec<RecentBrush<BrushKey>>, followed: &[FollowedPreset]) -> bool {
+    let mut changed = false;
+    recent.retain_mut(|entry| {
+        let noted = entry.key.preset_name();
+        let Some(preset) = followed.iter().find(|f| noted == Some((f.noted.0.as_str(), f.noted.1)) && f.now.as_ref() != Some(&f.noted)) else {
+            return true;
+        };
+        changed = true;
+        let Some((name, nth)) = &preset.now else { return false };
+        entry.key = BrushKey::preset(name, *nth);
+        true
+    });
+    changed
 }
 
 /// Runs a pick of the recent row (#25077): switches to the entry's tool through its select command, so the tool's own

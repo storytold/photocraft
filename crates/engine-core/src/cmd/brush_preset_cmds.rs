@@ -114,34 +114,51 @@ pub fn addressed(s: &Session, p: &Value, k: &str, nth_key: &str, cmd: &str) -> R
     })
 }
 
-/// The presets the other tools' brushes were picked from, by tool, for the names several presets share: by tip
-/// source, which stays with a preset while the library is edited.
-fn shared_tool_presets(s: &mut Session) -> Vec<(String, u64)> {
-    let shared: Vec<_> = s.tools.tool_presets.iter().filter(|(_, name, _)| nth_index(&s.tools.presets, name, 1).is_some()).cloned().collect();
-    if shared.is_empty() {
-        return Vec::new();
+/// The tip source of each preset in `refs` (a name and occurrence), which stays with the preset while the library is
+/// edited; `None` for a name only one preset has, which finds it by itself.
+fn shared_sources(s: &mut Session, refs: &[(String, usize)]) -> Vec<Option<u64>> {
+    if !refs.iter().any(|(name, _)| nth_index(&s.tools.presets, name, 1).is_some()) {
+        return vec![None; refs.len()];
     }
     let lib = std::sync::Arc::make_mut(&mut *s.tools.presets);
-    shared.into_iter().filter_map(|(tool, name, nth)| nth_index(lib, &name, nth).and_then(|i| lib.get(i)).map(|p| (tool, p.brush.tip.source()))).collect()
+    refs.iter()
+        .map(|(name, nth)| {
+            nth_index(lib, name, 1)?;
+            lib.get(nth_index(lib, name, *nth)?).map(|p| p.brush.tip.source())
+        })
+        .collect()
+}
+
+/// The name and occurrence of the preset whose tip has `source`.
+fn find_source(presets: &[BrushPreset], source: u64) -> Option<(String, usize)> {
+    let i = presets.iter().position(|p| p.brush.tip.source() == source)?;
+    Some((presets[i].name.clone(), occurrence_of(presets, i)))
 }
 
 /// A library edit can move, rename, or remove one of several equal names. Each tip's
 /// tracked source survives these operations. Capture it after making the library unique
 /// because cloning the library gives the cloned tips fresh sources.
 ///
-/// The presets set aside for the other tools ([`crate::ToolState::tool_presets`]) follow the same way.
+/// The presets set aside for the other tools ([`crate::ToolState::tool_presets`]) and the ones the shell follows
+/// ([`crate::ToolState::followed_presets`]) follow the same way.
 pub fn preserve_selection<T>(s: &mut Session, edit: impl FnOnce(&mut Session) -> T) -> T {
-    let shared = shared_tool_presets(s);
+    let mut refs: Vec<(String, usize)> = s.tools.tool_presets.iter().map(|(_, name, nth)| (name.clone(), *nth)).collect();
+    let tools: Vec<String> = s.tools.tool_presets.iter().map(|(tool, ..)| tool.clone()).collect();
+    refs.extend(s.tools.followed_presets.iter().filter_map(|f| f.now.clone()));
+    let sources = shared_sources(s, &refs);
     let result = preserve_current(s, edit);
-    if !shared.is_empty() {
-        let presets = &s.tools.presets;
-        s.tools.tool_presets.retain_mut(|(tool, name, nth)| {
-            let Some((_, source)) = shared.iter().find(|(t, _)| t == tool) else { return true };
-            let Some(i) = presets.iter().position(|p| p.brush.tip.source() == *source) else { return false };
-            name.clone_from(&presets[i].name);
-            *nth = occurrence_of(presets, i);
-            true
-        });
+    let (tool_sources, followed_sources) = sources.split_at(tools.len());
+    let presets = &s.tools.presets;
+    s.tools.tool_presets.retain_mut(|(tool, name, nth)| {
+        let Some(source) = tools.iter().zip(tool_sources).find(|(t, _)| *t == tool).and_then(|(_, source)| *source) else { return true };
+        let Some(now) = find_source(presets, source) else { return false };
+        (*name, *nth) = now;
+        true
+    });
+    for (followed, source) in s.tools.followed_presets.iter_mut().filter(|f| f.now.is_some()).zip(followed_sources) {
+        if let Some(source) = source {
+            followed.now = find_source(presets, *source);
+        }
     }
     result
 }

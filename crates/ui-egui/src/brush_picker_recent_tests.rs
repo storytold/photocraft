@@ -169,3 +169,33 @@ fn a_deleted_preset_leaves_the_row_while_another_spelling_stays() {
     assert!(names(&app).contains(&shouted), "the other spelling stays in the library");
     assert_eq!(recent(&app), [n[1].clone()], "its entry does not stand for the other spelling");
 }
+
+/// The keys of the row stay on their own presets while namesakes before them go, and leave with them.
+#[test]
+fn an_entry_follows_its_own_namesake() {
+    let mut app = app();
+    let n = names(&app);
+    let lib = std::sync::Arc::make_mut(&mut *app.session.tools.presets);
+    for size in [31.0, 32.0, 33.0] {
+        let mut twin = lib[0].clone();
+        (twin.name, twin.brush.size) = ("Twin".into(), size);
+        lib.push(twin);
+    }
+    app.run("tools.setBrush", json!({"preset": "Twin", "presetOccurrence": 1})).unwrap();
+    note_recent(&mut app);
+    pick(&mut app, &n[1]);
+    let twins = |app: &PhotocraftApp| -> Vec<f32> {
+        let recent = &app.ui.brush_picker_state.recent;
+        recent.iter().filter_map(|e| e.key.preset_in(&app.session.tools.presets)).filter(|p| p.name == "Twin").map(|p| p.brush.size).collect()
+    };
+    assert_eq!(twins(&app), [32.0]);
+
+    app.run("brush.presets.delete", json!({"name": "Twin"})).unwrap();
+    note_recent(&mut app);
+    assert_eq!(twins(&app), [32.0], "the entry stays on its preset, now the first of the name");
+
+    app.run("brush.presets.delete", json!({"name": "Twin"})).unwrap();
+    note_recent(&mut app);
+    assert!(names(&app).contains(&"Twin".to_string()), "a namesake remains");
+    assert_eq!(recent(&app), [n[1].clone()], "the entry goes with its preset");
+}
