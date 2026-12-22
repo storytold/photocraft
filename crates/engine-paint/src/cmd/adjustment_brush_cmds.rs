@@ -57,10 +57,6 @@ pub const ENTRIES: [Entry; 18] = [
     entry("gradientMap", "Gradient Map", false),
 ];
 
-/// Entries the brush can't paint yet: always greyed, because they have no adjustment kind. Light is
-/// missing in part: [`makes_light`].
-const MISSING: [&str; 1] = ["clarityDehaze"];
-
 /// Can the Light entry make its layer in a document of `mode` and `depth`? In Grayscale, CMYK, Lab and 32 bit
 /// RGB that is a classic Brightness/Contrast layer. In 8 and 16 bit RGB it is a Light adjustment layer, which
 /// does not exist yet (#6543). Bitmap, Duotone and Multichannel were not measured and stay greyed.
@@ -68,9 +64,9 @@ fn makes_light(mode: ColorMode, depth: SampleType) -> bool {
     matches!(mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab) || mode == ColorMode::Rgb && depth == SampleType::F32
 }
 
-/// Is `kind` an entry that can't make its layer in this document because PhotoCraft lacks it?
+/// Is `kind` an entry that can't make its layer in this document because PhotoCraft lacks it? Only Light is, in part.
 fn not_available_yet(kind: &str, mode: ColorMode, depth: SampleType) -> bool {
-    MISSING.contains(&kind) || kind == "light" && !makes_light(mode, depth)
+    kind == "light" && !makes_light(mode, depth)
 }
 
 /// The adjustment id `adjust_params::from_params` knows for the entry `kind`. The entry ids follow
@@ -107,8 +103,8 @@ pub fn enabled_in(kind: &str, mode: ColorMode, depth: SampleType) -> bool {
     {
         return false;
     }
-    // Grain is offered in 8 and 16 bit RGB only (#25442).
-    if kind == "grain" && (depth == SampleType::F32 || !matches!(mode, ColorMode::Rgb | ColorMode::Indexed)) {
+    // Clarity and dehaze and Grain are offered in 8 and 16 bit RGB only (#25442).
+    if matches!(kind, "clarityDehaze" | "grain") && (depth == SampleType::F32 || !matches!(mode, ColorMode::Rgb | ColorMode::Indexed)) {
         return false;
     }
     let greyed: &[&str] = match mode {
@@ -150,6 +146,7 @@ pub fn starting_params(kind: &str) -> Option<Value> {
         // Measured Vibrance +100. Saturation, Temperature, Tint and Use Legacy are left out: the
         // Vibrance kind has no temperature, tint or legacy setting yet (#8667).
         "colorVibrance" => json!({"vibrance": 100}),
+        "clarityDehaze" => json!({"clarity": 50, "dehaze": 50}),
         "grain" => json!({"amount": 50, "size": 25, "roughness": 50}),
         "hueSaturation" => json!({"hue": 0, "saturation": 30, "lightness": 0, "colorize": false}),
         "colorBalance" => json!({"shadows": [0, 0, 0], "midtones": [20, -15, 15], "highlights": [0, 0, 0], "preserveLuminosity": true}),
@@ -196,8 +193,8 @@ pub fn active_kind(s: &Session) -> Option<&'static str> {
     let layer = st.doc.layer(st.active_layer?)?;
     match &layer.content {
         // The entry whose params kind is this layer's kind: "vibrance" comes back as "colorVibrance",
-        // "brightnessContrast" as "light".
-        LayerContent::Adjustment(adj) => ENTRIES.iter().map(|e| e.kind).find(|k| params_kind(k) == adjustment_kind(adj) && !MISSING.contains(k)),
+        // "brightnessContrast" as "light". A kind the brush doesn't offer leaves the dropdown on the last pick.
+        LayerContent::Adjustment(adj) => ENTRIES.iter().map(|e| e.kind).find(|k| params_kind(k) == adjustment_kind(adj)),
         _ => None,
     }
 }
@@ -466,7 +463,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Adjustment Brush",
         menu: &[],
         shortcut: None,
-        params: r#"{"kind":"light|levels|colorVibrance|grain|curves|exposure|hueSaturation|colorBalance|blackWhite|photoFilter|channelMixer|colorLookup|selectiveColor|invert|posterize|threshold|gradientMap"="levels","subtract":bool=false (paint black: remove the adjustment),"points":[[x,y,pressure?],…],"point":[x,y] (the object the finder shows here, on the composite, an object inside another as part of it, a textured area as one object, a flat composite as the whole canvas: 255 inside it in the mask, 0 with subtract, hard-edged; no layer is made and only one state is recorded where no object is found),"rect":[x,y,w,h] (the same for the object Object Selection's rectangle search finds inside it; where none is found the result also carries the alert as "message"; "point" or "rect" takes the place of "points"),"size":px=tool size,"hardness":0..1,"opacity":0..1,"flow":0..1,"smoothing":0..1,"seed":u64?,"zoom":number=1} → {"layer"?,"created":bool,"object":bool?,"message"?,"damage"?} (with an adjustment layer of this kind active, the stroke or the object paints its mask; else it makes the layer above the active one, its mask black or the selection, and paints the stroke white; "light" is the Brightness/Contrast layer: made in Grayscale, CMYK, Lab and 32 bit RGB, only painted into in other documents)"#,
+        params: r#"{"kind":"light|levels|colorVibrance|clarityDehaze|grain|curves|exposure|hueSaturation|colorBalance|blackWhite|photoFilter|channelMixer|colorLookup|selectiveColor|invert|posterize|threshold|gradientMap"="levels","subtract":bool=false (paint black: remove the adjustment),"points":[[x,y,pressure?],…],"point":[x,y] (the object the finder shows here, on the composite, an object inside another as part of it, a textured area as one object, a flat composite as the whole canvas: 255 inside it in the mask, 0 with subtract, hard-edged; no layer is made and only one state is recorded where no object is found),"rect":[x,y,w,h] (the same for the object Object Selection's rectangle search finds inside it; where none is found the result also carries the alert as "message"; "point" or "rect" takes the place of "points"),"size":px=tool size,"hardness":0..1,"opacity":0..1,"flow":0..1,"smoothing":0..1,"seed":u64?,"zoom":number=1} → {"layer"?,"created":bool,"object":bool?,"message"?,"damage"?} (with an adjustment layer of this kind active, the stroke or the object paints its mask; else it makes the layer above the active one, its mask black or the selection, and paints the stroke white; "light" is the Brightness/Contrast layer: made in Grayscale, CMYK, Lab and 32 bit RGB, only painted into in other documents)"#,
         enabled,
         run,
         journal: true,

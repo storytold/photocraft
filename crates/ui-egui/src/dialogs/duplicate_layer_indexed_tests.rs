@@ -98,3 +98,24 @@ fn the_source_stays_listed_whatever_its_mode() {
     app.session.set_active(1);
     assert_eq!(keys(&app), ids(&app, &[0, 1, 2]), "duplicating within the source is a plain duplicate");
 }
+
+/// #27888: with an Indexed, Bitmap or Multichannel document active the menu item is greyed, and invoking it anyway
+/// says why instead of opening the dialog.
+#[test]
+fn the_dialog_does_not_open_on_a_document_without_layers() {
+    let mut app = app_with(&[
+        ("Palette", "rgb", &[indexed()]),
+        ("Mono", "grayscale", &[("image.mode.bitmap", json!({"method": "threshold"}))]),
+        ("Plates", "rgb", &[("image.mode.multichannel", json!({}))]),
+    ]);
+    let ctx = app.ctx().clone();
+    for (tab, mode) in [(1, "Indexed Color"), (2, "Bitmap"), (3, "Multichannel")] {
+        app.session.set_active(tab);
+        assert!(!crate::menus::is_enabled(&app, "layer.duplicate"), "{mode}: greyed");
+        let why = crate::menus::invoke(&mut app, &ctx, "layer.duplicate", json!({})).unwrap_err();
+        assert!(why.contains(mode), "{mode}: {why}");
+    }
+    app.session.set_active(0);
+    assert!(crate::menus::is_enabled(&app, "layer.duplicate"));
+    crate::menus::invoke(&mut app, &ctx, "layer.duplicate", json!({})).unwrap();
+}

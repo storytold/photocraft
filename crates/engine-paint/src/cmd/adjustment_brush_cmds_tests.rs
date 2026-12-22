@@ -230,17 +230,30 @@ fn subtract_paints_black_and_swaps_the_colours() {
 #[test]
 fn entries_grey_out_per_mode_and_depth() {
     let off = |mode, depth| -> Vec<&str> { ENTRIES.iter().map(|e| e.kind).filter(|k| !enabled_in(k, mode, depth)).collect() };
-    let missing = ["clarityDehaze"];
-    let with = |more: &[&'static str]| -> Vec<&'static str> { ENTRIES.iter().map(|e| e.kind).filter(|k| missing.contains(k) || more.contains(k)).collect() };
+    let with = |kinds: &[&'static str]| -> Vec<&'static str> { ENTRIES.iter().map(|e| e.kind).filter(|k| kinds.contains(k)).collect() };
     assert_eq!(off(ColorMode::Rgb, SampleType::U8), with(&["light"]));
     assert_eq!(off(ColorMode::Rgb, SampleType::U16), with(&["light"]));
-    assert_eq!(off(ColorMode::Rgb, SampleType::F32), with(&["colorVibrance", "grain", "invert", "posterize", "threshold", "gradientMap"]));
+    assert_eq!(off(ColorMode::Rgb, SampleType::F32), with(&["colorVibrance", "clarityDehaze", "grain", "invert", "posterize", "threshold", "gradientMap"]));
     assert_eq!(
         off(ColorMode::Grayscale, SampleType::U8),
-        with(&["colorVibrance", "grain", "hueSaturation", "colorBalance", "blackWhite", "photoFilter", "channelMixer", "colorLookup", "selectiveColor"])
+        with(&[
+            "colorVibrance",
+            "clarityDehaze",
+            "grain",
+            "hueSaturation",
+            "colorBalance",
+            "blackWhite",
+            "photoFilter",
+            "channelMixer",
+            "colorLookup",
+            "selectiveColor"
+        ])
     );
-    assert_eq!(off(ColorMode::Cmyk, SampleType::U8), with(&["colorVibrance", "grain", "exposure", "blackWhite"]));
-    assert_eq!(off(ColorMode::Lab, SampleType::U8), with(&["colorVibrance", "grain", "exposure", "blackWhite", "channelMixer", "selectiveColor"]));
+    assert_eq!(off(ColorMode::Cmyk, SampleType::U8), with(&["colorVibrance", "clarityDehaze", "grain", "exposure", "blackWhite"]));
+    assert_eq!(
+        off(ColorMode::Lab, SampleType::U8),
+        with(&["colorVibrance", "clarityDehaze", "grain", "exposure", "blackWhite", "channelMixer", "selectiveColor"])
+    );
 }
 
 #[test]
