@@ -246,6 +246,16 @@ fn unsupported_geometric_edits_and_camera_raw_fail_before_modification() {
 }
 
 #[test]
+fn absolute_placement_is_refused_on_several_colour_channels() {
+    let mut s = setup("rgb", 8);
+    subset(&mut s);
+    let before = surface(&s);
+    assert!(!s.is_enabled("layer.setPosition"));
+    assert!(s.execute("layer.setPosition", json!({"x": 2, "y": 3})).is_err());
+    assert_eq!(surface(&s), before);
+}
+
+#[test]
 fn native_float_payloads_survive_unselected_component_restoration() {
     // Exercise the low-level helper directly with raw HDR, signed zero and NaN payloads.
     let fmt = photocraft_color::PixelFormat::RGBA32F;
@@ -1048,8 +1058,9 @@ fn named_layers_resolve_identically_for_painting_and_component_restoration() {
         ("path.fill", json!({"color":"#ffffff"})),
         ("path.stroke", json!({"size":9,"color":"#ffffff"})),
     ] {
-        // A 32-bit document refuses the Background Eraser (#11912): it is checked at 16 bits.
-        let mut s = setup("rgb", if command == "paint.backgroundEraser" { 16 } else { 32 });
+        // A 32-bit document refuses the Background Eraser (#11912) and Shadows/Highlights (#26564):
+        // they are checked at 16 bits.
+        let mut s = setup("rgb", if matches!(command, "paint.backgroundEraser" | "image.adjustments.shadowsHighlights") { 16 } else { 32 });
         let id = s.active().unwrap().active_layer.unwrap();
         let name = s.active().unwrap().doc.layer(id).unwrap().name.clone();
         let before = surface(&s);

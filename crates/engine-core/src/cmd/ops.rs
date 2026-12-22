@@ -87,7 +87,10 @@ fn set_mask_with(s: &mut Session, p: &Value, label: &str, mask: Option<LayerMask
             if mask.is_some() {
                 crate::extra_cmds::background_to_layer_for_mask(doc, *id);
             }
+            // A Pattern Fill's tiles stay where they are when its mask goes or changes (#19912).
+            let anchor = crate::pattern_cmds::fill_anchor(doc, *id);
             doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?.mask = mask.clone();
+            crate::pattern_cmds::keep_tiles_in_place(doc, *id, anchor);
         }
         if deselect {
             doc.selection = None;
@@ -184,6 +187,12 @@ pub(crate) fn translate_layer_wrapped(doc: &Document, l: &mut Layer, dx: i32, dy
     if let Some(v) = l.video.as_mut() {
         for f in v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()) {
             *f = move_px(f, wrap);
+        }
+    }
+    // A generative layer moves whole: every variation, so picking another one shows it here (#17243).
+    if let Some(g) = l.generative.as_mut() {
+        for v in &mut std::sync::Arc::make_mut(g).variations {
+            *v = move_px(v, wrap);
         }
     }
     match &mut l.content {
@@ -325,6 +334,7 @@ fn merged_group(doc: &Document, id: LayerId) -> Result<Layer> {
     solo.clipped = false;
     let mut tmp = doc.clone();
     tmp.layers = vec![solo].into();
+    tmp.mark_from_artboard(doc, [id]);
     let mut merged = Layer::new(group.name.clone(), LayerContent::Raster(pixels::composite_layers_uncropped(&tmp, fmt)?));
     merged.id = group.id;
     merged.opacity = group.opacity;
@@ -343,6 +353,63 @@ mod tests {
     use serde_json::json;
 
     use crate::Session;
+
+    use photocraft_doc::{Artboard, BlendMode, Effect, FxCommon, FxPaint, Gradient, Layer, LayerContent, LayerId, StrokeFx, StrokePosition};
+    use photocraft_geom::Rect;
+
+    /// A 40 × 200 canvas whose artboard holds a group (a gradient stroke) over a white rectangle at
+    /// y 170..190. Returns the session and the group's id.
+    fn session_with_group_in_artboard() -> (Session, LayerId) {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 40, "height": 200})).unwrap();
+        let mut group_id = LayerId(0);
+        s.edit("setup", |doc, _| {
+            let mut rect = Layer::raster("rect", doc.pixel_format());
+            rect.surface_mut().unwrap().fill_rect(Rect::new(5, 170, 35, 190), &[1.0, 1.0, 1.0, 1.0]);
+            let gradient = Gradient {
+                stops: vec![(0.0, photocraft_color::Color::BLACK), (1.0, photocraft_color::Color::rgb(151.0 / 255.0, 36.0 / 255.0, 34.0 / 255.0))],
+                angle: 90.0,
+                align: true,
+                ..Gradient::default()
+            };
+            let mut group = Layer::group("group", vec![rect]);
+            group.effects.items = vec![Effect::Stroke(StrokeFx {
+                common: FxCommon::new(BlendMode::Normal, 1.0),
+                size: 5.0,
+                position: StrokePosition::Inside,
+                paint: FxPaint::Gradient(gradient),
+                overprint: false,
+                fill: Default::default(),
+            })];
+            group_id = group.id;
+            let mut board = Layer::group("board", vec![group]);
+            if let LayerContent::Group(g) = &mut board.content {
+                g.artboard = Some(Artboard::new(Rect::new(0, 0, 40, 200)));
+            }
+            doc.layers.clear();
+            doc.layers.push(board);
+            Ok(())
+        })
+        .unwrap();
+        (s, group_id)
+    }
+
+    fn pixel(s: &Session) -> [f32; 4] {
+        photocraft_compose::render(&s.active().unwrap().doc, Rect::from_xywh(20, 170, 1, 1)).px[0]
+    }
+
+    #[test]
+    fn merging_a_group_in_an_artboard_keeps_the_stroke_colours_the_canvas_shows() {
+        let (mut s, group) = session_with_group_in_artboard();
+        let shown = pixel(&s);
+        // Its own frame, not the canvas: the stroke's top edge is dark only over the canvas.
+        assert!(shown[0] > 0.4, "the artboard keeps the stroke's own frame: {shown:?}");
+        s.execute("layer.mergeGroup", json!({ "layer": group.0 })).unwrap();
+        let merged = pixel(&s);
+        for c in 0..3 {
+            assert!((merged[c] - shown[c]).abs() <= 2.0 / 255.0, "channel {c}: merged {merged:?} vs shown {shown:?}");
+        }
+    }
 
     /// #10485: dragging a layer's mask onto a group moves it there, ⌥ copies it (Photoshop). A
     /// layer that has a mask already keeps it unless asked to replace it; one undo puts it back.
