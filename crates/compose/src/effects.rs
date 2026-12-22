@@ -59,8 +59,10 @@ use distance::{
 use paint::dissolves;
 pub use paint::{
     GradientMapping, aa_shift, anti_aliased_contour, bevel_contour_lut, glow_gradient_gain, glow_lut, glow_paint_lut, gradient_t, gradient_units, hash_noise,
-    measured_glow_jitter, overlay_gradient_t, precise_outer_glow_alpha_distance_scale, ranged_lut, sample_gradient, satin_aa_shift, satin_lut, spread_split,
+    inner_glow_pixel_area, measured_glow_jitter, overlay_gradient_t, precise_outer_glow_alpha_distance_scale, ranged_lut, sample_gradient, satin_aa_shift,
+    satin_lut, spread_split,
 };
+pub use paint::{PRECISE_INNER_GLOW_ALPHA_OFFSET, PRECISE_INNER_GLOW_PATCH_LIMIT, PRECISE_INNER_GLOW_PATCH_SLACK, precise_inner_glow_uses_alpha};
 #[cfg(test)]
 use paint::{glow_map, lut_at, noise, offset, outer_glow_noise, shadow_map};
 
@@ -508,6 +510,11 @@ impl FxMaps {
             + self.gradient_shape.as_ref().map_or(0, |s| s.blocks.len() * std::mem::size_of::<((i32, i32), u64)>())
     }
 
+    /// Bytes of the displaced shadow maps alone.
+    pub(crate) fn displaced_bytes(&self) -> usize {
+        self.distant_shadows.iter().map(|(_, _, m)| m.v.len()).sum::<usize>() * 4
+    }
+
     fn crop_vec(&self, v: &[f32], to: Rect, fill: f32) -> Vec<f32> {
         Self::crop_vec_at(v, self.rect, to, fill)
     }
@@ -539,6 +546,9 @@ impl FxMaps {
         alloc: &A,
     ) -> Result<std::sync::Arc<Self>, A::Error> {
         let mut distant_shadows = Vec::new();
+        // Bytes of the maps in `distant_shadows`, reserved until they are counted as live (below),
+        // and given back if a later build fails.
+        let mut kept = crate::fx_cache::Reservation::empty(alloc);
         let mut source_bounds = None;
         for (i, effect) in layer.effects.items.iter().filter(|e| e.enabled()).enumerate() {
             let Effect::DropShadow(shadow) = effect else { continue };
@@ -553,15 +563,23 @@ impl FxMaps {
                 continue;
             }
             let window = visible.inflate(drop_shadow_halo(shadow)).intersect(&whole);
+            let mut reserved = crate::fx_cache::reserve_build(1, window, cx, alloc)?;
             let shape =
                 Map { w: window.width() as usize, h: window.height() as usize, v: crate::extents::effect_shape_with(layer, offset.source(window), cx, alloc)? };
             let map = paint::shadow_map_shifted(&shape, &bounded_distant_shadow(shadow), (0.0, 0.0), false, (window.x0, window.y0));
+            // The source is gone, the map stays.
+            reserved.shrink_to(4 * map.v.len() as u64);
+            kept.merge(reserved);
             distant_shadows.push((i, window, map));
         }
         if distant_shadows.is_empty() {
             return Ok(maps);
         }
-        Ok(std::sync::Arc::new(Self { rect: maps.rect, arrays: maps.arrays.clone(), distant_shadows }))
+        let maps = std::sync::Arc::new(Self { rect: maps.rect, arrays: maps.arrays.clone(), distant_shadows });
+        // The tile's compositor holds the maps while it crops and paints them: they stay counted
+        // until it drops them, not until the next build starts.
+        kept.hand_over(cx, || crate::fx_cache::track_live(&maps, cx, alloc));
+        Ok(maps)
     }
 
     pub(crate) fn use_stroke_shape_bounds(&mut self, bounds: Rect, whole: Rect) {
@@ -609,6 +627,8 @@ mod outer_glow_precise_edge_tests;
 #[cfg(test)]
 mod outer_glow_softer_edge_tests;
 #[cfg(test)]
+mod outer_glow_softer_flat_edge_tests;
+#[cfg(test)]
 mod stroke_emboss_outside_tests;
 
 #[cfg(test)]
@@ -627,6 +647,8 @@ mod satin_invert_contour_tests;
 #[cfg(test)]
 mod satin_size_one_tests;
 
+#[cfg(test)]
+mod inner_glow_precise_alpha_tests;
 #[cfg(test)]
 mod inner_glow_size_one_tests;
 
@@ -648,6 +670,8 @@ mod stroke_partial_alpha_tests;
 #[cfg(test)]
 mod stroke_shape_burst_tests;
 
+#[cfg(test)]
+mod inner_glow_anti_alias_tests;
 #[cfg(test)]
 mod inner_glow_gradient_render_tests;
 

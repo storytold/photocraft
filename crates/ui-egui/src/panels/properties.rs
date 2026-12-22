@@ -1,9 +1,15 @@
 //! The Properties panel: an `Inspector` over the active layer (or the document), whose body is the
 //! controls of what is targeted: a mask, the document, an adjustment, an artboard, a frame or a layer.
+//! An adjustment with no editable settings can show a brief note while retaining its header and actions.
 
 use craft::behavior::IconId;
+use craft::behavior::{DisplayOrder, ItemSource, SelectionChange};
+use craft::ui::contract::{CollectionEvent, ShowCollection as _};
 use craft::ui::patterns::panels::Inspector;
 use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::env::Label;
+use craft::ui::tabs::{Tab, TabKind, TabStrip};
+use std::borrow::Cow;
 
 use photocraft_doc::{Layer, LayerContent, LayerId};
 #[cfg(test)]
@@ -30,8 +36,55 @@ mod combine_shapes_visibility_tests;
 mod transform_union_tests;
 
 #[cfg(test)]
+#[path = "properties_mixed_selection_page_tests.rs"]
+mod mixed_selection_page_tests;
+
+#[cfg(test)]
 #[path = "properties_type_size_in_box_tests.rs"]
 mod type_size_in_box_tests;
+
+#[cfg(test)]
+#[path = "properties_type_size_typed_box_tests.rs"]
+mod type_size_typed_box_tests;
+
+/// The page a selection of several layers shows (#25385).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MixedPage {
+    /// The active layer's page, as for one layer.
+    Active,
+    /// No Properties.
+    Empty,
+    /// The page of this layer alone, not the active one.
+    Layer(LayerId),
+}
+
+/// The page for `selected`, the pairs the reference application was measured on: two smart objects, a smart object
+/// beside a pixel layer and a type layer beside a pixel layer show none; a live shape beside a pixel layer shows the
+/// shape's own page. Other selections (more layers, a hidden layer, the Background, a group) keep the active layer's page.
+fn mixed_page(doc: &photocraft_doc::Document, selected: &[LayerId]) -> MixedPage {
+    if selected.len() != 2 {
+        return MixedPage::Active;
+    }
+    let (mut raster, mut text, mut smart, mut live) = (0, 0, 0, Vec::new());
+    for id in selected {
+        let Some(l) = doc.layer(*id) else { return MixedPage::Active };
+        if !doc.path_of(*id).is_some_and(|p| doc.shown_at(&p)) || l.frame.is_some() || l.artboard().is_some() || doc.is_background(*id) {
+            return MixedPage::Active;
+        }
+        match &l.content {
+            LayerContent::Raster(_) => raster += 1,
+            LayerContent::Text(_) => text += 1,
+            LayerContent::Smart(_) => smart += 1,
+            LayerContent::Shape(sh) if sh.live.is_some() => live.push(*id),
+            _ => return MixedPage::Active,
+        }
+    }
+    match (raster, text, smart, live.as_slice()) {
+        (0, 0, 2, []) | (1, 0, 1, []) | (1, 1, 0, []) => MixedPage::Empty,
+        (1, 0, 0, [shape]) => MixedPage::Layer(*shape),
+        _ => MixedPage::Active,
+    }
+}
 
 /// What the panel's body shows, from what is targeted.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,6 +98,26 @@ enum Body {
     /// The active layer.
     Layer,
 }
+
+/// The two pages available for an Invert adjustment layer.
+struct InvertPages;
+
+impl DisplayOrder<usize> for InvertPages {
+    fn len(&self) -> usize {
+        2
+    }
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        (*key < 2).then_some(*key)
+    }
+    fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+        Some(Cow::Borrowed(if at == 0 { tl!("Adjustment") } else { tl!("Mask") }))
+    }
+}
+
+impl ItemSource<usize> for InvertPages {}
 
 /// Icon for a layer kind (the same glyphs as the Layers panel's kind filter).
 fn kind_icon(content: &LayerContent) -> IconId {
@@ -99,13 +172,33 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let doc = st.doc.clone();
     let active = st.active_layer;
     let selected = st.selected_layers().len();
+    // The Layers panel's mask targets belong to the active layer: while one of its masks is targeted, the panel shows
+    // that mask as before, not another layer's page (a selection with a mask targeted was not measured).
+    let mask_targeted =
+        active.and_then(|id| doc.layer(id)).is_some_and(|l| crate::mask_props_ui::targeted(app, l) || crate::mask_props_ui::vector_targeted(app, l));
+    let page = if mask_targeted { MixedPage::Active } else { mixed_page(&doc, st.selected_layers()) };
+    if page == MixedPage::Empty {
+        // Path components selected with Path Selection keep their Transform: the paths they belong to do not depend on
+        // the layers (#13296). The inspector draws its body only with a target; without one it says No properties.
+        let inspector = if crate::layer_props_ui::component_box(app).is_some() { inspector.target(doc.id) } else { inspector };
+        inspector.show(ui, |ui, _| {
+            crate::layer_props_ui::components_transform(app, ui);
+        });
+        return false;
+    }
     let combine = selected > 1 && st.selected_layers().iter().any(|id| doc.layer(*id).is_none_or(|l| !is_plain_kind(&l.content)));
-    let target = (doc.id, active, app.ui.mask_target, app.ui.vector_mask_target, app.ui.properties_layer);
-    let layer = active.and_then(|id| doc.layer(id));
+    let layer = match page {
+        MixedPage::Layer(id) => doc.layer(id),
+        _ => active.and_then(|id| doc.layer(id)),
+    };
+    // The shown layer keys the inspector too: it is not the active one on a live shape's page, and a value typed there must not carry over to another shape.
+    let target = (doc.id, active, app.ui.mask_target, app.ui.vector_mask_target, app.ui.properties_layer, layer.map(|l| l.id));
     // Photoshop shows the Document properties when nothing or the Background layer is selected,
     // with Align and Distribute above them when the Background is one of several (#4608).
     let shown = match layer {
         Some(l) if crate::mask_props_ui::targeted(app, l) => Body::Mask,
+        // New Invert layers open on Adjustment even if creation supplied a vector mask.
+        Some(l) if matches!(l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Invert)) && app.ui.properties_layer == Some(l.id.0) => Body::Layer,
         Some(l) if crate::mask_props_ui::vector_targeted(app, l) => Body::VectorMask,
         _ if crate::doc_props_ui::shows_document(&doc, active) => Body::Document,
         _ => Body::Layer,
@@ -114,6 +207,9 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let mut inspector = inspector.target(target);
     // The Document properties are headed by the document, as production's panel is.
     inspector = match layer {
+        Some(l) if shown != Body::Document && matches!(l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Invert)) => {
+            inspector.header(tl!("Invert")).icon(IconSpec::svg(kind_icon(&l.content))).kind(tl!("Adjustment"))
+        }
         Some(l) if shown != Body::Document => inspector.header(l.name.clone()).icon(IconSpec::svg(kind_icon(&l.content))).kind(tl!(&kind_label(l)).to_string()),
         _ => inspector.header(tl!("Document")).icon(IconSpec::svg(IconId::new("file"))),
     };
@@ -136,7 +232,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
             Body::VectorMask => crate::mask_props_ui::vector_properties(app, ui, layer),
             Body::Document => document_body(app, ui, selected),
             Body::Layer => {
-                let several = several_layers_box(app);
+                let several = if page == MixedPage::Active { several_layers_box(app) } else { None };
                 layer_body(app, ui, layer, components, several);
             }
         }
@@ -199,7 +295,11 @@ fn several_layers_box(app: &mut PhotocraftApp) -> Option<[f64; 4]> {
 /// of selected path components is already shown, in place of the layer's. `several`: [`several_layers_box`].
 fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool, several: Option<[f64; 4]>) {
     if let LayerContent::Adjustment(adj) = &layer.content {
-        adjustment_controls(app, ui, layer.id, adj);
+        if matches!(adj, photocraft_doc::Adjustment::Invert) {
+            invert_properties(app, ui, layer, adj);
+        } else {
+            adjustment_controls(app, ui, layer.id, adj);
+        }
     } else if layer.artboard().is_some() {
         crate::artboard_ui::properties(app, ui, layer);
     } else if layer.frame.is_some() {
@@ -208,6 +308,33 @@ fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, compone
         // Transform, Align, the kind's sections and Quick Actions.
         crate::layer_props_ui::properties(app, ui, layer, components, several);
     }
+}
+
+/// Invert's adjustment page has no controls, while its mask page reuses the regular mask editor.
+fn invert_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, adj: &photocraft_doc::Adjustment) {
+    let tab_id = ui.scope_id().with(("invert-properties-tabs", layer.id.0));
+    let mut page = ui.ctx().data(|data| data.get_temp::<usize>(tab_id)).unwrap_or(0).min(1);
+    let strip = TabStrip::new(Label::from(tl!("Invert properties")))
+        .kind(TabKind::Text)
+        .shown(page)
+        .show_items(ui, &InvertPages, &mut |key, _| Tab::new(Label::from(if *key == 0 { tl!("Adjustment") } else { tl!("Mask") })));
+    for event in strip.response.events {
+        if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
+            && let Some(key) = keys.into_iter().last()
+        {
+            page = key.min(1);
+        }
+    }
+    ui.ctx().data_mut(|data| data.insert_temp(tab_id, page));
+    if page == 0 {
+        crate::adjust_editors::layer_editor(app, ui, layer.id, adj);
+    } else if layer.mask.is_none() && layer.vector_mask.is_some() {
+        crate::mask_props_ui::vector_properties(app, ui, layer);
+    } else {
+        crate::mask_props_ui::properties(app, ui, layer);
+    }
+    ui.add_space(6.0);
+    super::adjustment_bottom_row::row(app, ui, layer.id, adj);
 }
 
 /// An adjustment layer's controls: its editor, then the row of icon buttons (clip, view previous state, reset,

@@ -9,12 +9,14 @@
 //! Units: Levels and Curves in 0–255 levels; percentages for the rest (as in Photoshop's dialogs);
 //! colours as `"#rrggbb"` or `[r, g, b]` in 0–1.
 
+use std::{collections::hash_map::RandomState, hash::BuildHasher, sync::OnceLock};
+
 use photocraft_color::ColorMode;
-use photocraft_doc::Adjustment;
 use photocraft_doc::adjust::{
     CURVE_MAP_LEN, CurvePoint, HUE_SATURATION_COLORIZE_DEFAULTS, HUE_SATURATION_MASTER_DEFAULTS, HueRange, LevelsChannel, ToneSpace, curve_map,
     curve_map_outputs,
 };
+use photocraft_doc::{Adjustment, LayerId};
 use photocraft_io::gradient_bake::Method;
 use serde_json::{Map, Value, json};
 
@@ -25,6 +27,10 @@ pub const HUE_RANGES: [&str; 6] = ["reds", "yellows", "greens", "cyans", "blues"
 
 /// Black & White default weights (percent) for [`HUE_RANGES`].
 pub const BW_DEFAULTS: [f32; 6] = [40.0, 60.0, 40.0, 60.0, 20.0, 80.0];
+
+/// Bound on a Black & White layer's weights: far outside the panel's -200..300, only there to keep
+/// a huge number finite.
+const BW_WEIGHT_LIMIT: f32 = 1e6;
 
 /// Photo Filter presets `(id, label, colour)`: common photographic filter colours.
 pub const PHOTO_FILTERS: &[(&str, &str, [u8; 3])] = &[
@@ -91,6 +97,41 @@ pub fn supply_gradient_map_source(params: &mut Value, source: impl FnOnce() -> V
     }
 }
 
+/// The Properties reset keeps a Grain layer's seed, including an explicitly set zero.
+pub(crate) fn defaults_for_layer(kind: &str, base: &Adjustment, mode: ColorMode) -> Result<Adjustment> {
+    let mut defaults = default_for(kind, mode)?;
+    if let (Adjustment::Grain { seed: original, .. }, Adjustment::Grain { seed, .. }) = (base, &mut defaults) {
+        *seed = *original;
+    }
+    Ok(defaults)
+}
+
+pub(crate) fn assign_grain_seed(adjustment: &mut Adjustment, layer: LayerId) {
+    if let Adjustment::Grain { amount, seed, .. } = adjustment
+        && *amount > 0.0
+        && seed.is_none()
+    {
+        // The process-wide layer counter separates newly created layers. A single random offset
+        // varies the pattern across runs while keeping the first preview and its commit in sync.
+        static SEED_OFFSET: OnceLock<u64> = OnceLock::new();
+        let count = i32::MAX as u64;
+        let offset = SEED_OFFSET.get_or_init(|| RandomState::new().hash_one(0u8) % count);
+        let counter = (layer.0.saturating_sub(1) % count + offset) % count;
+        *seed = Some(counter as i32 + 1);
+    }
+}
+
+/// Apply serialized Properties values, preserving imported Curves points in live previews.
+/// Grain also uses this for command edits so the preview and commit share the layer seed.
+pub fn layer_from_params(kind: &str, p: &Value, base: &Adjustment, mode: ColorMode, layer: LayerId) -> Result<Adjustment> {
+    let mut next = from_params(kind, p, Some(base), mode)?;
+    // The first edit that turns the grain on picks the layer's seed.
+    if matches!(base, Adjustment::Grain { amount, .. } if *amount <= 0.0) {
+        assign_grain_seed(&mut next, layer);
+    }
+    Ok(next)
+}
+
 /// Tone params for a gray plane target: drop RGB, CMYK and Lab component records so only the
 /// composite (or `gray` alias) can affect the plane. Hidden colour curves must stay neutral (#5335).
 pub fn gray_tone_params(p: &Value) -> Value {
@@ -137,9 +178,11 @@ pub fn from_command_params(kind: &str, p: &Value, base: Option<&Adjustment>, mod
 }
 
 /// `adj` as Image › Adjustments applies it: its Vibrance has no Use Legacy control and keeps the
-/// older method (#18837), whatever the params say.
+/// older method (#18837), whatever the params say, and its Black & White weights stay in
+/// -200..300 (a layer keeps them as given, #25567).
 pub fn image_adjustment(adj: Adjustment) -> Adjustment {
     match adj {
+        Adjustment::BlackWhite { weights, tint } => Adjustment::BlackWhite { weights: weights.map(|w| w.clamp(-200.0, 300.0)), tint },
         Adjustment::Vibrance { vibrance, saturation, temperature, tint, .. } => {
             Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy: true }
         }
@@ -232,8 +275,10 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
                 Some(Adjustment::BlackWhite { weights, tint }) => (*weights, *tint),
                 _ => (BW_DEFAULTS, None),
             };
+            // A layer keeps weights outside the panel's -200..300 as given (#25567); only
+            // Image > Adjustments holds them to that range ([`image_adjustment`]).
             for (i, key) in HUE_RANGES.iter().enumerate() {
-                weights[i] = r.num(key, weights[i], -200.0, 300.0)?;
+                weights[i] = r.num(key, weights[i], -BW_WEIGHT_LIMIT, BW_WEIGHT_LIMIT)?;
             }
             // Photoshop's default tint colour is a light sepia.
             let color = r.color("tintColor", tint0.unwrap_or([0.882, 0.827, 0.702]))?;
@@ -289,6 +334,24 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
             };
             expand_single_stop(&mut stops);
             Adjustment::GradientMap { stops, reverse: r.boolean("reverse", rev0)?, dither: r.boolean("dither", dither0)?, source }
+        }
+        "grain" => {
+            let (a0, s0, r0) = photocraft_doc::adjust::GRAIN_DEFAULTS;
+            let (a0, s0, r0, seed0) = match base {
+                Some(Adjustment::Grain { amount, size, roughness, seed }) => (*amount, *size, *roughness, *seed),
+                _ => (a0, s0, r0, None),
+            };
+            let seed = r
+                .get("seed")
+                .map(|v| v.as_i64().and_then(|v| i32::try_from(v).ok()).ok_or_else(|| bad(&cmd, "`seed` must be a signed 32-bit integer")))
+                .transpose()?
+                .or(seed0);
+            Adjustment::Grain {
+                amount: r.num("amount", a0, 0.0, 100.0)?,
+                size: r.num("size", s0, 0.0, 100.0)?,
+                roughness: r.num("roughness", r0, 0.0, 100.0)?,
+                seed,
+            }
         }
         "selectiveColor" => crate::adjust_cmds::selective_from_params(p, base.filter(|b| matches!(b, Adjustment::SelectiveColor { .. })))?,
         "colorLookup" => crate::adjust_cmds::lookup_from_params(p, base.filter(|b| matches!(b, Adjustment::ColorLookup { .. })))?,
@@ -429,6 +492,13 @@ pub fn to_params(adj: &Adjustment) -> Value {
         }
         Adjustment::ColorLookup { tetrahedral, dither, .. } => {
             json!({"interpolation": if *tetrahedral { "tetrahedral" } else { "trilinear" }, "dither": dither})
+        }
+        Adjustment::Grain { amount, size, roughness, seed } => {
+            let mut params = json!({"amount": amount, "size": size, "roughness": roughness});
+            if let Some(seed) = seed {
+                params["seed"] = json!(seed);
+            }
+            params
         }
         // The RAW Develop Filter's params, every control by its settings key.
         Adjustment::RawDevelop { settings } => serde_json::to_value(&**settings).unwrap_or_else(|_| json!({})),
@@ -763,6 +833,11 @@ fn space_of(r: &Reader<'_>, base: Option<ToneSpace>, mode: ColorMode) -> ToneSpa
     }
 }
 
+/// How far (in levels) past 0..255 a Levels threshold point is kept: a white point below black
+/// turns every level white (Photoshop: input (300, -20)), and 32-bit samples can lie outside
+/// 0..1, so the point is not pulled onto the range; this only bounds it.
+const LEVELS_THRESHOLD_REACH: f32 = 255.0;
+
 fn levels(r: &Reader<'_>, base: Option<&Adjustment>, mode: ColorMode) -> Result<Adjustment> {
     let (mut master, mut chans, base_space) = match base {
         Some(Adjustment::Levels { master, per_channel, space, black }) => {
@@ -775,8 +850,21 @@ fn levels(r: &Reader<'_>, base: Option<&Adjustment>, mode: ColorMode) -> Result<
         chans = Default::default();
     }
     let read = |o: &Reader<'_>, c: &LevelsChannel| -> Result<LevelsChannel> {
-        let in_black = o.num("inBlack", c.in_black * 255.0, 0.0, 253.0)?;
-        let in_white = o.num("inWhite", c.in_white * 255.0, 2.0, 255.0)?.max(in_black + 2.0);
+        // Input black at or above input white, which only scripts and actions can pass (the
+        // dialog keeps white two levels above black), is Photoshop's threshold at the input white
+        // point (#25750): stored as an equal pair there, which `levels_q` steps at (0 at and below
+        // it, white above), and kept as one by a partial edit that names neither point. A stored
+        // crossing record that is not named keeps the dialog's rule below.
+        let raw_black = o.num("inBlack", c.in_black * 255.0, f32::MIN, f32::MAX)?;
+        let raw_white = o.num("inWhite", c.in_white * 255.0, f32::MIN, f32::MAX)?;
+        let named = o.get("inBlack").is_some() || o.get("inWhite").is_some();
+        let (in_black, in_white) = if raw_black >= raw_white && (named || c.in_black == c.in_white) {
+            let at = raw_white.clamp(-LEVELS_THRESHOLD_REACH, 255.0 + LEVELS_THRESHOLD_REACH);
+            (at, at)
+        } else {
+            let in_black = raw_black.clamp(0.0, 253.0);
+            (in_black, raw_white.clamp(2.0, 255.0).max(in_black + 2.0))
+        };
         Ok(LevelsChannel {
             in_black: in_black / 255.0,
             in_white: in_white / 255.0,
@@ -1773,8 +1861,13 @@ mod brightness_contrast_limits_tests;
 mod gradient_map_default_gradient_tests;
 
 #[cfg(test)]
+mod gradient_map_layer_default_tests;
+
+#[cfg(test)]
 mod hue_saturation_sets_tests;
 
+#[cfg(test)]
+mod levels_degenerate_input_tests;
 #[cfg(test)]
 #[path = "levels_white_eyedropper_gamma_tests.rs"]
 mod levels_white_eyedropper_gamma_tests;

@@ -113,8 +113,16 @@ impl Session {
         }
         // An empty Black & White target stays enabled, but must refuse before dispatch drops a
         // floating selection: dropping it would move the selection and add a History step.
+        // Shadows/Highlights likewise (#26564).
         if id == crate::adjust_cmds::BLACK_WHITE_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::black_white_refusal(self, &run_params)?;
+        }
+        if id == crate::adjust_cmds::SHADOWS_HIGHLIGHTS_ID && crate::float_cmds::drops_for(self, id) {
+            crate::adjust_cmds::shadows_highlights_refusal(self, &run_params)?;
+        }
+        // Content-Aware Fill on a locked layer likewise (#23469).
+        if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
+            crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
         }
         crate::layer_menu_cmds::authorize_stack_mode(self, id, params)?;
         if let Some(why) = crate::vector_cmds::combine_selection_refusal(self, id, params) {
@@ -435,10 +443,11 @@ impl Session {
         fix_selection(st);
         channel_cmds::fix_view(st);
         // A canvas-size change (crop, Canvas Size, Image Size, rotation) moves the Color Sampler
-        // points with their pixels and drops the ones that land outside the new canvas. View
-        // state: not a history step. A mapped edit (the four above) gives the exact map; any other
+        // points with their pixels and drops the ones that land outside the new canvas. The step
+        // keeps both lists, for Undo and Redo. A mapped edit (the four above) gives the exact map; any other
         // size change falls back to dropping whatever is now outside.
         let mut samplers_removed = 0;
+        let samplers_before = st.color_samplers.clone();
         // The points sit on pixel centres (#11725), so they follow the geometry map, the one the
         // symmetry gets: `sampler_map` is that map shifted for pixel indices (a flip or rotation).
         if let Some(a) = sampler_map.and(symmetry_map) {
@@ -500,6 +509,7 @@ impl Session {
             st.history.add_current_visibility(&changes);
             st.coalesce = key;
         }
+        st.note_moved_samplers(&samplers_before);
         // The state the edit made keeps the symmetry in force, so Undo puts back one it moved and
         // Redo moves it again. An unrecorded edit that moved it leaves it on the current state.
         if record || symmetry_before != st.symmetry {
