@@ -163,6 +163,8 @@ fn adjustments() -> Vec<(Adjustment, bool)> {
             | Adjustment::GradientMap { .. }
             | Adjustment::SelectiveColor { .. }
             | Adjustment::Unsupported { .. } => {}
+            // No PSD encoding yet (#1748): `grain_warns_on_psd_save`.
+            Adjustment::Grain { .. } => {}
             // No measured PSD layout yet (#1755): a PSD save warns, see
             // `raw_develop_layers_are_reported_not_written_to_psd`.
             Adjustment::RawDevelop { .. } => {}
@@ -294,6 +296,17 @@ fn color_lookup_tetrahedral_warns_on_psd_save() {
         };
         assert!(!t, "PSD reopens as trilinear");
     }
+}
+
+/// Grain has no PSD encoding yet (#1748): a PSD save says the layer's grain is not written.
+#[test]
+fn grain_warns_on_psd_save() {
+    let mut d = Document::new("grain", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let fmt = d.pixel_format();
+    d.layers.push(raster("Background", fmt, d.bounds(), 1, false));
+    d.layers.push(Layer::new("Grain 1", LayerContent::Adjustment(Adjustment::default_grain())));
+    let (_, warnings, _) = export_import(&d);
+    assert!(warnings.iter().any(|w| w.contains("\"Grain 1\"") && w.contains("Grain") && w.contains("not yet written to PSD")), "{warnings:?}");
 }
 
 /// Pixel inputs shared by the blend-mode sweep. Cloning these layers shares their immutable

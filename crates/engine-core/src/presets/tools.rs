@@ -753,6 +753,7 @@ fn brush_over(base: &photocraft_paint::BrushSettings, patch: &Value) -> std::res
     if let Some(t) = tip {
         out.tip = t;
     }
+    out.drop_stale_tip_name(touches(&["tip"]) && !touches(&["tipName"]));
     if let Some(t) = dual_tip {
         out.dual_brush.tip = t;
     }
