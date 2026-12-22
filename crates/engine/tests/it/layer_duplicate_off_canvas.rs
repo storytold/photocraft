@@ -437,7 +437,6 @@ fn stationary_pixel_mask_only_blocks_centring_when_it_can_clip_the_destination()
 fn masked_invert(s: &mut Session, x: i32, y: i32, w: i32, h: i32) -> LayerId {
     s.execute("select.rect", json!({"x": x, "y": y, "width": w, "height": h})).unwrap();
     let id = s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap()["layer"].as_u64().unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
     LayerId(id)
 }
 
@@ -450,7 +449,8 @@ fn a_masked_adjustment_beside_other_layers_only_follows_them() {
             let (mut s, ids) = docs(&[("Off canvas", 250, 150, 40, 20)]);
             let invert = masked_invert(&mut s, x, y, w, h);
             let layers = if grouped {
-                let r = s.execute("layer.groupLayers", json!({"layers": [ids[0].0, invert.0]})).unwrap();
+                s.execute("layer.select", json!({"layers": [ids[0].0, invert.0]})).unwrap();
+                let r = s.execute("layer.groupLayers", json!({})).unwrap();
                 vec![LayerId(r["layer"].as_u64().unwrap())]
             } else {
                 vec![ids[0], invert]
