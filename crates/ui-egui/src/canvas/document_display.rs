@@ -965,7 +965,8 @@ fn canvas_controls(
     crate::move_box::show(app, ui, rect);
     crate::move_hover::show(app, ui, rect, pointer);
     crate::move_distance::show(app, ui, rect, pointer);
-    crate::artboard_tool::show_overlay(app, ui, rect);
+    let own_canvas = primary && app.session.active_index() == Some(host.idx);
+    crate::artboard_tool::show_overlay(app, ui, rect, own_canvas);
     crate::frame_tool::show(app, ui, rect);
     crate::shape_controls::show(app, ui);
     let live = crate::gradient_ui::live_overlay::show(app, ui, rect, host);

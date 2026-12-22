@@ -345,6 +345,7 @@ pub fn from_params(kind: &str, params: &Value, cx: &ValueCx) -> Result<AdjustVal
             };
             AdjustValue::SelectiveColor { value: SelectiveColor::new(ranges, method) }
         }
+        "clarityDehaze" => AdjustValue::ClarityDehaze { values: vec![number(&v, "clarity", 0.0), number(&v, "dehaze", 0.0)] },
         other => return Err(format!("no editor for adjustment `{other}`")),
     })
 }
@@ -461,6 +462,7 @@ pub(crate) fn kind_name(value: &AdjustValue) -> &'static str {
         AdjustValue::Threshold { .. } => "threshold",
         AdjustValue::GradientMap { .. } => "gradientMap",
         AdjustValue::SelectiveColor { .. } => "selectiveColor",
+        AdjustValue::ClarityDehaze { .. } => "clarityDehaze",
     }
 }
 
@@ -575,6 +577,11 @@ fn write_params(value: &AdjustValue, cx: &ValueCx) -> Value {
             out.insert("method".into(), json!(if value.method == SelectiveMethod::Absolute { "absolute" } else { "relative" }));
             for (key, row) in photocraft_engine::adjust_cmds::RANGES.iter().zip(value.ranges) {
                 out.insert((*key).into(), json!(row));
+            }
+        }
+        AdjustValue::ClarityDehaze { values } => {
+            for (key, x) in ["clarity", "dehaze"].into_iter().zip(values) {
+                out.insert(key.into(), json!(x));
             }
         }
     }

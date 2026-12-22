@@ -337,8 +337,8 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
   its tool flyout (#2324; issue #2301 is still open), and Direct Selection's arrow keys nudge
   the selected anchor points (#4486; a selected segment is not nudged yet). The other transform
   and modifier gaps remain open.
-- **Missing:** Direct Selection arrow nudge of a selected path segment; the full
-  interpolation list; blend mode/opacity edits during a transform (#1384);
+- **Missing:** Direct Selection arrow nudge of a selected path segment;
+  blend mode/opacity edits during a transform (#1384);
   autoscroll at the edge while selecting (#2231);
   wheel and pinch behaviour (#2485, #2463, #1989).
 - **Done since the re-measure (2026-10-10 to 12):** right-click menu during Free Transform
