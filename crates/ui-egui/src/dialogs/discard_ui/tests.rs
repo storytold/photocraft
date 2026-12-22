@@ -356,7 +356,8 @@ fn confirming_revert_reloads_the_tab_the_prompt_was_opened_for() {
 #[test]
 fn a_document_that_comes_back_after_apply_to_all_is_asked_about_again() {
     let mut h = prompt_on(craft::host::target::Os::Windows);
-    let first = doc_id(h.state(), 0);
+    // Close All asks about the active document (tab 1) first.
+    let first = doc_id(h.state(), 1);
     if let Some(p) = h.state_mut().discard.as_mut() {
         (p.auto, p.auto_answered) = (Some(Answer::Save), Some(first));
     }
@@ -432,7 +433,8 @@ fn a_control_answer_clears_a_stale_apply_to_all() {
         make_dirty(&mut app, i);
     }
     let mut h = prompt_for(app, "file.closeAll", craft::host::target::Os::Windows);
-    let (first, last) = (doc_id(h.state(), 0), doc_id(h.state(), 2));
+    // Close All asks about the active document (tab 2) first.
+    let (first, last) = (doc_id(h.state(), 2), doc_id(h.state(), 1));
     if let Some(p) = h.state_mut().discard.as_mut() {
         (p.auto, p.auto_answered) = (Some(Answer::Discard), Some(first));
     }
@@ -469,9 +471,9 @@ fn answering_no_closes_that_document_and_asks_about_the_next() {
         let mut app = app_with_docs(2);
         make_dirty(&mut app, 0);
         make_dirty(&mut app, 1);
-        let second = doc_id(&app, 1);
-        let first = doc_id(&app, 0);
         assert_eq!(app.session.active_index(), Some(1), "the last new document is active");
+        // Quitting asks in tab order; Close All asks about the active document (tab 1) first.
+        let (first, second) = if command == EXIT { (doc_id(&app, 0), doc_id(&app, 1)) } else { (doc_id(&app, 1), doc_id(&app, 0)) };
         let mut h = prompt_for(app, command, craft::host::target::Os::Windows);
         assert!(asks_about(&h, first), "{command}");
         assert_eq!(h.state().session.active().map(|d| d.doc.id), Some(first), "{command}: the first tab asked about is shown");
