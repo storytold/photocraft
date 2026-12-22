@@ -108,6 +108,7 @@ layer.newFilterLayer.other.maximum
 image.adjustments.selectiveColor
 layer.newAdjustmentLayer.colorLookup
 image.adjustments.colorLookup
+layer.newAdjustmentLayer.clarityDehaze
 layer.newAdjustmentLayer.rawDevelop
 layer.layerStyle.dropShadow
 layer.layerStyle.innerShadow

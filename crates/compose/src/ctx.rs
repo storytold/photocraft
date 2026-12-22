@@ -74,6 +74,75 @@ pub(crate) struct Ctx<'a> {
     /// Whether 8-bit RGB Curves put each channel's output on a whole level
     /// ([`adjust::tone_luts_depth_in`]); false for the split route's CMYK stand-ins.
     pub(crate) curve_levels: bool,
+    /// The haze colours of this render's Dehaze layers (see [`HazeColours`]).
+    pub(crate) haze: HazeColours,
+}
+
+/// Haze colours (linear light, per channel) by the id of their Dehaze layer and the pass it was
+/// drawn in ([`HAZE_PASS`]).
+pub(crate) type HazeByLayer = std::collections::HashMap<(photocraft_doc::LayerId, u64), [f32; 3]>;
+
+thread_local! {
+    /// Which pass over its groups a layer is drawn in: 0, or inside [`isolated_haze_pass`] a
+    /// number made of the groups drawn once more.
+    static HAZE_PASS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Runs `f`, which draws `group` isolated after it was already drawn into its backdrop: a Dehaze
+/// layer inside has another input there, so another haze colour.
+pub(crate) fn isolated_haze_pass<R>(group: photocraft_doc::LayerId, f: impl FnOnce() -> R) -> R {
+    struct Restore(u64);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            HAZE_PASS.set(self.0);
+        }
+    }
+    let outer = HAZE_PASS.get();
+    let _restore = Restore(outer);
+    HAZE_PASS.set(outer.wrapping_mul(0x0100_0000_01b3).wrapping_add(group.0).wrapping_add(1));
+    f()
+}
+
+/// The haze colour of each Dehaze layer of a render (`adjust::clarity`), by the layer's id
+/// (an address would not survive the copies `advanced::effects_source` makes of a group): the
+/// brightest colour of the layer's whole input, which no tile holds. `render::prepare_haze` finds
+/// them before tiles start, by one render of the whole area with `record` set: each Dehaze layer
+/// there sees its whole input and records its colour.
+#[derive(Default)]
+pub(crate) struct HazeColours {
+    /// `None` until prepared: a layer then uses the brightest colour of the buffer it is given.
+    pub(crate) colours: std::sync::Mutex<Option<HazeByLayer>>,
+    pub(crate) record: bool,
+}
+
+impl HazeColours {
+    /// A recorder for the render that finds the colours.
+    pub(crate) fn recording() -> Self {
+        Self { colours: std::sync::Mutex::new(Some(Default::default())), record: true }
+    }
+
+    pub(crate) fn prepared(&self) -> bool {
+        self.colours.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    /// The haze colour for layer `id` applied to `buf`: the prepared one, or else `buf`'s own
+    /// (recorded when this is a recorder). `linear`: `buf` holds linear light, not encoded samples.
+    fn colour(&self, id: photocraft_doc::LayerId, buf: &Buffer, linear: bool) -> [f32; 3] {
+        let mut colours = self.colours.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (id, HAZE_PASS.get());
+        // A colour found for the first pass only is still one every tile shares.
+        let known = colours.as_ref().and_then(|m| m.get(&key).or_else(|| if self.record { None } else { m.get(&(id, 0)) }));
+        if let Some(c) = known {
+            return *c;
+        }
+        let own = adjust::clarity::haze_of(buf, linear);
+        if self.record
+            && let Some(m) = colours.as_mut()
+        {
+            m.insert(key, own);
+        }
+        own
+    }
 }
 
 /// Memo of effect-map input identities for this render. A layer and its resolved bevel textures
@@ -151,6 +220,7 @@ impl<'a> Ctx<'a> {
             layer_keys: Default::default(),
             tone_luts: prepare_tones(&doc.layers, 0),
             curve_levels: true,
+            haze: HazeColours::default(),
         }
     }
 
@@ -162,6 +232,17 @@ impl<'a> Ctx<'a> {
             self.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, (_, clipped)| !*clipped);
             *self.paged_fx.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
             self.projected_shapes.release_band();
+        }
+    }
+
+    /// [`apply_adjustment`](Self::apply_adjustment) of layer `id`'s adjustment: one that reads the
+    /// whole image gets the colour found for that layer.
+    pub(crate) fn apply_layer_adjustment(&self, id: photocraft_doc::LayerId, adj: &photocraft_doc::Adjustment, buf: &mut Buffer) {
+        if adjust::whole_image(adj) {
+            let haze = self.haze.colour(id, buf, self.transfer.is_linear());
+            adjust::clarity::with_haze(haze, || self.apply_adjustment(adj, buf));
+        } else {
+            self.apply_adjustment(adj, buf);
         }
     }
 
