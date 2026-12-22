@@ -230,6 +230,7 @@ const FILE_HANDLING_KEY_ORDER: &[&str] = &[
     "autosaveMinutes",
     "doNotAppendCopy",
     "ignoreExifProfileTag",
+    "ignoreRotationMetadata",
     "askBeforeSavingLayeredTiff",
     "maximizePsdCompatibility",
     "recentFileCount",
@@ -772,6 +773,7 @@ fn file_handling_page(rules: &mut BTreeMap<String, SettingRule>) {
     row(rules, "autosaveMinutes", &|r| r.label("Recovery Interval").minutes(&craft::platform::autosave::INTERVAL_CHOICES_MINUTES).group(SAVING));
     row(rules, "doNotAppendCopy", &|r| r.group(SAVING));
     row(rules, "ignoreExifProfileTag", &|r| r.label("Ignore EXIF Profile Tag").group(COMPATIBILITY));
+    row(rules, "ignoreRotationMetadata", &|r| r.label("Ignore Rotation Metadata").group(COMPATIBILITY));
     row(rules, "askBeforeSavingLayeredTiff", &|r| r.label("Ask Before Saving Layered TIFF Files").group(COMPATIBILITY));
     row(rules, "maximizePsdCompatibility", &|r| {
         r.label("Maximize PSD and PSB File Compatibility").choices(&[("never", "Never"), ("always", "Always"), ("ask", "Ask")]).group(COMPATIBILITY)
