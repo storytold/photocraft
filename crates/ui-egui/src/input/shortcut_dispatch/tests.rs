@@ -1446,6 +1446,20 @@ fn legacy_channel_keys_do_not_restore_a_shortcut_the_user_removed() {
     assert_eq!(fired[1], ["channel.target.slot4"], "the other legacy keys still apply");
 }
 
+/// #27554: the default ⌥⌘3…⌥⌘9 keys of the channel load commands give way to a chord the user assigned to another
+/// command (kept as a clash by `removeConflicts: false`, or saved before the defaults existed); the load commands keep
+/// their other digits, and a key the user gave a load command is its own.
+#[test]
+fn the_channel_load_keys_give_way_to_a_chord_the_user_assigned_elsewhere() {
+    let set = json!({"select.all": "Cmd+Alt+3", "channel.load.slot5": "Cmd+Shift+F9"});
+    let fired = legacy_channel_fired(false, "rgb", set, &["Cmd+Alt+3", "Cmd+Alt+4", "Cmd+Shift+F9"]);
+    assert_eq!(fired[0], ["select.all"], "the user's ⌥⌘3 runs alone");
+    assert_eq!(fired[1], ["channel.load.slot4"], "⌥⌘4 is still a load key");
+    assert_eq!(fired[2], ["channel.load.slot5"], "the user's own key for a load command");
+    let fired = legacy_channel_fired(false, "rgb", json!({}), &["Cmd+Alt+3"]);
+    assert_eq!(fired[0], ["channel.load.slot3"], "with nothing assigned the default stays");
+}
+
 /// #23946: on a solo additional alpha channel, both fill keys fill the selection with their
 /// colour's grey (the channel's Rec.601 conversion, as for any colour into a gray surface).
 #[test]

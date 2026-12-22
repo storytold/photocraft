@@ -584,6 +584,7 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
             }
         }
     }
+    load_keys_give_way(app, rows, &mut overrides);
     legacy_channel_keys(app, rows, &taken, &mut overrides);
     // Disable Shortcuts for Hidden Toolbar Extras: an extra tool has no key, so its flyout row shows none (#12594).
     for tool in crate::tool_shortcuts::keys_off(app) {
@@ -591,6 +592,26 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
         overrides.insert(CommandRef::from(crate::panels::tool_commands::command_of(tool)).key(), Vec::new());
     }
     overrides
+}
+
+/// The default ⌥⌘-digit keys of the channel load commands (#27554) give way to a chord the user assigned to another
+/// command, as the generated keys of [`legacy_channel_keys`] and the zoom variants do: without this both commands hold
+/// the chord and the keymap runs the first in catalog order, so the user's own binding would stop firing. A load
+/// command the user gave a main key of its own keeps it, and its further keys stay.
+fn load_keys_give_way(app: &PhotocraftApp, rows: &[CommandDef], overrides: &mut Overrides) {
+    let prefs = app.session.prefs();
+    for row in rows {
+        let id = row.command.id.as_str();
+        if !id.starts_with("channel.load.slot") || prefs.shortcuts.contains_key(id) {
+            continue;
+        }
+        let Some(main) = crate::shortcuts::effective_shortcut(app, id, crate::shortcuts::default_shortcut(id).as_deref()) else { continue };
+        let others = user_chords_except(prefs, id);
+        if !held_by_action(&others, &main) {
+            continue;
+        }
+        overrides.insert(id, prefs.alternates(id, Some(&main)));
+    }
 }
 
 /// The layout Use Legacy Channel Shortcuts gives the active document's channel keys now: `None` while it is off, with
