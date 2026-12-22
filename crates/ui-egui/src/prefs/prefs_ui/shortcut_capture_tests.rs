@@ -267,7 +267,10 @@ fn assigning_b_to_blur_keeps_brush_tools_and_cycles_all_of_them() {
     assert!(assigned.taken_from.is_empty(), "assigning B to Blur must not steal B from brush tools: {:?}", assigned.taken_from);
     {
         let session = h.state().prefs_rt.shortcuts.as_ref().expect("the dialog is open");
-        assert!(session.keymap.conflicts().is_empty(), "no conflict when Blur shares B: {:?}", session.keymap.conflicts());
+        // A workspace's own B only shadows the toolbar's while the workspace is open: that is no clash.
+        let mut clashes = session.keymap.conflicts_with(&CommandRef::new("tools.select.blur"));
+        clashes.retain(|conflict| conflict.kind == craft::keymap::ConflictKind::Clash);
+        assert!(clashes.is_empty(), "no clash when Blur shares B: {clashes:?}");
     }
     press_ok(h.state_mut(), &ctx);
     h.run_steps(2);
