@@ -14,7 +14,7 @@
 //! bound in Preferences (`scriptEvents`) and fired by [`fire_event`]: the engine fires New,
 //! Close, Print and Export itself; the app shell fires Start, Open and Save.
 
-use crate::actions_cmds::{Action, ActionList, ActionStep, ActionsExt, ActionsFile};
+use crate::actions_cmds::{Action, ActionList, ActionStep, ActionsExt, ActionsFile, GateFn};
 use crate::color_cmds::ColorExt;
 use crate::preset_store::PresetStoreExt;
 use photocraft_doc::{Layer, LayerContent};
@@ -97,7 +97,7 @@ pub fn parse_action_automation(v: &Value, cmd: &str) -> Result<bool> {
 /// The gate to install for a droplet or script marked as written by automation: automation's gate
 /// when no caller gate is installed, else `None` (#11578). Refuses marked playback when neither
 /// a caller gate nor an automation policy is available so it never fails open.
-fn kept_droplet_gate(s: &Session, automation: bool, cmd: &str) -> Result<Option<fn(&str, &Value) -> Result<()>>> {
+fn kept_droplet_gate(s: &Session, automation: bool, cmd: &str) -> Result<Option<GateFn>> {
     if !automation || s.authorize.is_some() {
         return Ok(None);
     }
@@ -105,7 +105,7 @@ fn kept_droplet_gate(s: &Session, automation: bool, cmd: &str) -> Result<Option<
 }
 
 /// Run `f` under `kept`, automation's gate for an action automation wrote, removing it again after.
-fn with_kept_gate<T>(s: &mut Session, kept: Option<fn(&str, &Value) -> Result<()>>, f: impl FnOnce(&mut Session) -> T) -> T {
+fn with_kept_gate<T>(s: &mut Session, kept: Option<GateFn>, f: impl FnOnce(&mut Session) -> T) -> T {
     if kept.is_none() {
         return f(s);
     }
@@ -988,7 +988,10 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     // A droplet made from an action automation wrote keeps automation's gate when Batch runs its
     // steps (#11578): pass it as a marked named action in a temporary `called` list so Batch
     // installs `kept_gate` on every scratch session while keeping the droplet's own `calledActions`
-    // as the scratch sessions' playable namespace.
+    // as the scratch sessions' playable namespace. This intentionally also charges the marked
+    // droplet to Batch's named-action playback budget (`MAX_PLAYBACK_STEPS`): an automation-written
+    // action/droplet must stay bounded like any other named action, and only marked droplets take
+    // this path (user-authored droplets keep their explicit-step behavior).
     let kept_action = if automation {
         let parsed_steps = parse_steps(&steps, cmd)?;
         let called_actions = parse_called_actions(v.get("calledActions"), cmd)?;

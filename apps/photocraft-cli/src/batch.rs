@@ -150,6 +150,10 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
                         continue;
                     }
                     if photocraft_engine::actions_cmds::shell_save_command(id) {
+                        // The CLI writes the batch target itself, but a recorded Save is still a
+                        // step of an automation-marked action/droplet: judge it with the kept gate
+                        // as engine Batch and droplets do, so a refused Save command cannot ride
+                        // along by being skipped here.
                         if let Some(gate) = h.session.authorize {
                             gate(id, p).map_err(|source| CliError::Command { id: id.clone(), source: source.into() })?;
                         }

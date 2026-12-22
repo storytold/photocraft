@@ -1035,3 +1035,139 @@ fn marked_droplets_and_scripts_refuse_without_any_automation_policy() {
     let last = bare.file_menu.event_log.last().expect("event log entry");
     assert!(last["error"].as_str().unwrap().contains("no automation policy"), "{last}");
 }
+
+/// An unmarked droplet can hide a marked automation action inside a nested `file.automate.batch`
+/// `calledActions`. With neither a caller gate nor an automation policy, the nested batch and
+/// every deeper nesting must refuse fail-closed instead of running the marked action ungated.
+/// A gated session still runs the marked action under its gate, and unmarked actions keep running.
+#[test]
+fn unmarked_droplets_refuse_nested_marked_actions_without_automation_policy() {
+    use crate::actions_cmds::Action;
+
+    fn deny_invert(id: &str, _: &Value) -> Result<()> {
+        if id == "image.adjustments.invert" { Err(EngineError::Other(format!("automation command `{id}` is disabled"))) } else { Ok(()) }
+    }
+
+    let dir = tmp("nested-marked-no-policy");
+    let inputs = images(&dir, 1, 6, 4);
+    let input = &inputs[0];
+    let planted = json!({"name": "Planted", "steps": [["image.imageRotation.90cw", {}]], "automation": true});
+    let planted_invert = json!({"name": "PlantedInvert", "steps": [["image.adjustments.invert", {}]], "automation": true});
+
+    let write = |name: &str, steps: Value, options: Value| -> String {
+        let path = format!("{dir}/{name}.pcdroplet");
+        let mut droplet = json!({"photocraftDroplet": 1, "name": name, "action": {"name": name, "steps": steps}});
+        if !options.is_null() {
+            droplet["options"] = options;
+        }
+        std::fs::write(&path, droplet.to_string()).unwrap();
+        path
+    };
+
+    // One nested Batch hides a marked action in its calledActions; the outer droplet is unmarked.
+    let nested = write(
+        "Nested",
+        json!([["file.automate.batch", {
+            "input": [input], "output": format!("{dir}/out-nested-inner"), "format": "png",
+            "steps": [["actions.play", {"action": "Planted"}]],
+            "calledActions": [planted]
+        }]]),
+        json!({"output": format!("{dir}/out-nested"), "format": "png"}),
+    );
+    // Batch inside Batch: the innermost calledActions still hides the marked action.
+    let deeper = write(
+        "Deeper",
+        json!([["file.automate.batch", {
+            "input": [input], "output": format!("{dir}/out-deeper-outer"), "format": "png",
+            "steps": [["file.automate.batch", {
+                "input": [input], "output": format!("{dir}/out-deeper-inner"), "format": "png",
+                "steps": [["actions.play", {"action": "Planted"}]],
+                "calledActions": [planted]
+            }]]
+        }]]),
+        Value::Null,
+    );
+    // Destination None keeps the opened document in the app; the same nested refusal applies.
+    let none = write(
+        "None",
+        json!([["file.automate.batch", {
+            "input": [input], "output": format!("{dir}/out-none-inner"), "format": "png",
+            "steps": [["actions.play", {"action": "Planted"}]],
+            "calledActions": [planted]
+        }]]),
+        json!({"destination": "none"}),
+    );
+    // A gated session plays the same nested marked action under its automation policy.
+    let gated = write(
+        "Gated",
+        json!([["file.automate.batch", {
+            "input": [input], "output": format!("{dir}/out-gated-inner"), "format": "png",
+            "steps": [["actions.play", {"action": "PlantedInvert"}]],
+            "calledActions": [planted_invert]
+        }]]),
+        Value::Null,
+    );
+
+    let mut bare = crate::session();
+    bare.attach_preset_store(crate::preset_store::open(Box::new(crate::preset_store::MemBackend::default())));
+    assert!(bare.authorize.is_none() && bare.automation_gate.is_none());
+    for droplet in [&nested, &deeper, &none] {
+        let r = bare.execute("file.automate.runDroplet", json!({"droplet": droplet, "input": [input]})).unwrap();
+        assert_eq!(r["files"], json!([]), "{droplet}: {r}");
+        let error = r["errors"][0]["error"].as_str().unwrap_or("");
+        assert!(error.contains("no automation policy"), "{droplet}: {r}");
+    }
+    assert!(!std::path::Path::new(&format!("{dir}/out-nested/img0.png")).exists());
+    assert!(!std::path::Path::new(&format!("{dir}/out-nested-inner/img0.png")).exists());
+    assert!(!std::path::Path::new(&format!("{dir}/out-deeper-outer/img0.png")).exists());
+    assert!(!std::path::Path::new(&format!("{dir}/out-deeper-inner/img0.png")).exists());
+    assert!(!std::path::Path::new(&format!("{dir}/out-none-inner/img0.png")).exists());
+    for state in bare.documents() {
+        assert_eq!((state.doc.size.width, state.doc.size.height), (6, 4), "refused Destination None ran no marked step");
+    }
+
+    // A session with an automation policy still plays the nested marked action under that gate.
+    let mut runner = crate::session();
+    runner.automation_gate = Some(deny_invert);
+    let r = runner.execute("file.automate.runDroplet", json!({"droplet": gated, "input": [input]})).unwrap();
+    assert_eq!(r["files"], json!([]), "{r}");
+    assert!(r["errors"][0]["error"].as_str().unwrap().contains("disabled"), "{r}");
+    assert!(!std::path::Path::new(&format!("{dir}/out-gated-inner/img0.png")).exists());
+
+    // A direct Batch whose calledActions include a marked action is refused without a policy.
+    let mut batch_droplet = crate::session();
+    batch_droplet.attach_preset_store(crate::preset_store::open(Box::new(crate::preset_store::MemBackend::default())));
+    let err = batch_droplet
+        .execute(
+            "file.automate.batch",
+            json!({
+                "input": [input], "output": format!("{dir}/out-batch"), "format": "png",
+                "steps": [["actions.play", {"action": "Planted"}]], "calledActions": [planted]
+            }),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("no automation policy"), "{err}");
+    assert!(!std::path::Path::new(&format!("{dir}/out-batch/img0.png")).exists());
+
+    // A named Batch of a marked action is refused the same way, while an unmarked action runs.
+    let mut named = crate::session();
+    let mut marked = Action::new("Planted", vec![ActionStep::new("image.imageRotation.90cw", json!({}))]);
+    marked.automation = true;
+    named.actions_mut().list = list_of(vec![marked, Action::new("Mine", vec![ActionStep::new("image.imageRotation.90cw", json!({}))])]);
+    let err = named
+        .execute(
+            "file.automate.batch",
+            json!({"action": "Planted", "input": [input], "output": format!("{dir}/out-named"), "format": "png"}),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("no automation policy"), "{err}");
+    assert!(!std::path::Path::new(&format!("{dir}/out-named/img0.png")).exists());
+    let r = named
+        .execute(
+            "file.automate.batch",
+            json!({"action": "Mine", "input": [input], "output": format!("{dir}/out-mine"), "format": "png"}),
+        )
+        .unwrap();
+    assert_eq!(r["errors"], json!([]), "{r}");
+    assert!(std::path::Path::new(&format!("{dir}/out-mine/img0.png")).exists());
+}
