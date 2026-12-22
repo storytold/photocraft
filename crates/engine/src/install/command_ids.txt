@@ -853,6 +853,7 @@ image.mode.multichannel
 edit.definePattern
 pattern.list
 pattern.rename
+pattern.duplicate
 pattern.delete
 pattern.import
 pattern.export
