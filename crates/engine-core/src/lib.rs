@@ -428,6 +428,8 @@ mod quick_mask_exit_all_white_tests;
 mod quick_mask_history_name_tests;
 
 #[cfg(test)]
+mod raw_develop_list_range_tests;
+#[cfg(test)]
 mod second_keys_zoom_actions_tests;
 #[cfg(test)]
 mod tests;
