@@ -453,6 +453,10 @@ mod channel_mixer_layer_modes_tests;
 mod exposure_layer_mode_refusal_tests;
 
 #[cfg(test)]
+#[path = "../../levels_cmyk_composite_tests.rs"]
+mod levels_cmyk_composite_tests;
+
+#[cfg(test)]
 #[path = "../../levels_layer_bitmap_tests.rs"]
 mod levels_layer_bitmap_tests;
 
