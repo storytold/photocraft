@@ -352,7 +352,7 @@ fn transform_preset(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let explicit = if crate::channel_cmds::is_channel_target(p) { None } else { crate::commands::explicit_layer(s, p)? };
     // A targeted alpha channel, the Quick Mask or an unlinked layer mask turns by itself (#2835).
-    let (b, mut params, centre) = match crate::transform_cmds::lone_target(&d.doc, explicit.or(d.active_layer), p)? {
+    let (b, mut params, centre) = match crate::transform_cmds::selection_lone_target(d, explicit, p)? {
         Some(surf) => {
             let mut params = json!({"target": p.get("target")});
             if let Some(id) = explicit {

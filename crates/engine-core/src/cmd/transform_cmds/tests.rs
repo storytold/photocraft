@@ -1380,6 +1380,29 @@ fn adjustment_layer_linked_mask_is_lone_target() {
     assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(40, 10, 60, 30));
 }
 
+/// An adjustment layer selected or linked with a pixel layer transforms with it: its linked mask is
+/// a target of its own only when the layer is on its own.
+#[test]
+fn an_adjustment_mask_moves_with_the_layers_selected_or_linked_with_it() {
+    for linked in [false, true] {
+        let mut s = session_depth(8);
+        let pixels = s.active().unwrap().active_layer.unwrap();
+        let before = active_bounds(&s);
+        s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+        let adjustment = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.select", json!({"layer": pixels.0})).unwrap();
+        s.execute("layer.select", json!({"layer": adjustment.0, "mode": "add"})).unwrap();
+        if linked {
+            s.execute("layer.linkLayers", json!({})).unwrap();
+            s.execute("layer.select", json!({"layer": adjustment.0})).unwrap();
+        }
+        assert_eq!(s.active().unwrap().active_layer, Some(adjustment));
+        s.execute("edit.transform", json!({"dx": 7, "dy": 0, "target": "mask"})).unwrap();
+        let after = s.active().unwrap().doc.layer(pixels).unwrap().surface().unwrap().content_bounds();
+        assert_eq!(after.x0, before.x0 + 7, "linked {linked}: the pixel layer moves too");
+    }
+}
+
 #[test]
 fn position_lock_refuses_a_lone_linked_mask_but_not_an_unlinked_one() {
     let lock = |s: &mut Session, id: LayerId| {

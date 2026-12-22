@@ -455,7 +455,9 @@ pub fn lone_target<'a>(doc: &'a Document, layer: Option<LayerId>, p: &Value) -> 
             let id = layer.ok_or_else(|| EngineError::Other("no active layer".into()))?;
             let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
             let m = l.mask.as_ref().ok_or_else(|| EngineError::Other("layer has no mask".into()))?;
-            let alone = !m.linked || doc.selection.is_some() || matches!(l.content, LayerContent::Adjustment(_));
+            // An adjustment layer linked to others moves its whole link group, as any linked layer does (#11217).
+            let adjustment = || matches!(l.content, LayerContent::Adjustment(_)) && box_targets(doc, &[id]) == [id];
+            let alone = !m.linked || doc.selection.is_some() || adjustment();
             Ok(alone.then_some(&m.surface))
         }
         // A filter mask is not transformed on its own: the smart object transforms, as in Photoshop.
@@ -467,6 +469,17 @@ pub fn lone_target<'a>(doc: &'a Document, layer: Option<LayerId>, p: &Value) -> 
             .ok_or_else(|| EngineError::Other(format!("no alpha channel {i} (document has {})", doc.channels.len()))),
         Target::QuickMask => doc.quick_mask.as_ref().map(|c| Some(&c.surface)).ok_or_else(|| EngineError::Other("not in Quick Mask mode".into())),
     }
+}
+
+/// [`lone_target`] of a command on `named`, or on the layer selection without one: several selected layers
+/// transform together, so the active layer's *linked* mask is no target of its own then.
+pub(crate) fn selection_lone_target<'a>(st: &'a crate::DocState, named: Option<LayerId>, p: &Value) -> Result<Option<&'a Surface>> {
+    let layer = named.or(st.active_layer);
+    let linked = || layer.and_then(|id| st.doc.layer(id)).and_then(|l| l.mask.as_ref()).is_some_and(|m| m.linked);
+    if named.is_none() && st.selected_layers().len() > 1 && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask && linked() {
+        return Ok(None);
+    }
+    lone_target(&st.doc, layer, p)
 }
 
 /// Is `layer`'s targeted *linked* mask a lone target of Free Transform (see [`lone_target`]) on a layer that is
@@ -1361,8 +1374,8 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let explicit = crate::commands::explicit_layer(s, p)?;
     let id = explicit.or(st.active_layer);
-    let lone = if many.is_some() { None } else { lone_target(&st.doc, id, p)? };
-    if linked_mask_locked(&st.doc, id, p) {
+    let lone = if many.is_some() { None } else { selection_lone_target(st, explicit, p)? };
+    if lone.is_some() && linked_mask_locked(&st.doc, id, p) {
         let name = id.and_then(|id| st.doc.layer(id)).map_or("", |l| l.name.as_str());
         return Err(EngineError::Other(format!("layer \"{name}\" is locked")));
     }

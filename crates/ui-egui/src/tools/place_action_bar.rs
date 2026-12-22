@@ -106,8 +106,10 @@ fn video_transform_held(app: &PhotocraftApp, doc: &photocraft_doc::Document, lay
         return false;
     }
     let target = crate::canvas::paint_target(app);
+    // A linked mask that a selection sets apart is still held with its layer.
+    let linked_mask = target == "mask" && layer.mask.as_ref().is_some_and(|m| m.linked);
     crate::vector_ui::free_transform_path(app).is_none()
-        && matches!(photocraft_engine::transform_cmds::lone_target(doc, Some(layer.id), &json!({ "target": target })), Ok(None))
+        && (linked_mask || matches!(photocraft_engine::transform_cmds::lone_target(doc, Some(layer.id), &json!({ "target": target })), Ok(None)))
 }
 
 // ── anchor ──────────────────────────────────────────────────────────────────
