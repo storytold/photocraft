@@ -312,7 +312,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer", "New Fill Layer"], "Gradient…", None, "layer.newFillLayer.gradient"),
     (&["Layer", "New Fill Layer"], "Pattern…", None, "layer.newFillLayer.pattern"),
     // The reference application's four groups (#17622). Brightness/Contrast… holds Light…'s place until a
-    // Light kind exists; Clarity and dehaze… and Grain… have no command yet and render greyed.
+    // Light kind exists; Clarity and dehaze… has no command yet and renders greyed.
     (&["Layer", "New Adjustment Layer"], "Brightness/Contrast…", None, "layer.newAdjustmentLayer.brightnessContrast"),
     (&["Layer", "New Adjustment Layer"], "Color and vibrance…", None, "layer.newAdjustmentLayer.vibrance"),
     (&["Layer", "New Adjustment Layer"], "Clarity and dehaze…", None, "layer.newAdjustmentLayer.clarityDehaze"),
@@ -835,6 +835,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Window"], "---", None, "---"),
     (&["Window"], "Actions", Some("Alt+F9"), "window.panel.actions"),
     (&["Window"], "Adjustments", None, "window.panel.adjustments"),
+    (&["Window"], "Agent", None, "window.panel.agent"),
     (&["Window"], "Brush Settings", Some("F5"), "window.panel.brushSettings"),
     (&["Window"], "Brushes", None, "window.panel.brushes"),
     (&["Window"], "Channels", None, "window.panel.channels"),

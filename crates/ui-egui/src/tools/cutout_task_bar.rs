@@ -148,7 +148,9 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     if matches!(app.ui.task_bar_track.context, TaskBarContext::Cutout { .. }) && cutout_layer(app).is_none() {
         app.ui.task_bar_track.context = TaskBarContext::None;
     }
-    let Some(t) = target(app) else { return false };
+    // Shift+Tab hides the dock in this pass: the stored shell state lags a pass behind (#20092).
+    let hidden = crate::view_cmds::chrome_hiding_in(app, ui);
+    let Some(t) = target(app).filter(|_| !hidden) else { return false };
     let Some(st) = app.session.active() else { return false };
     let b = st.doc.bounds();
     let (x0, y0, x1, y1) = (f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1));

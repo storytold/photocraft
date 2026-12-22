@@ -121,6 +121,9 @@ flags are present; explicit flags replace it, preserving CLI order. Similarly, o
 write-root flag overrides `PHOTOCRAFT_AUTOMATION_WRITE_ROOT`. These variables do not grant
 headless CLI file access.
 
+In the desktop app, Paste, Paste in Place, and New from Clipboard can read native SVG artwork
+from the system clipboard. `edit.paste` with `as: "path"` or `as: "shape"` can use the same source.
+
 A client has the full rights of the roots it is given: it can read any file below the read
 root, and `doc_save`, `doc_export` and the export tools can create files anywhere below the
 write root. `doc_save` and `doc_export` replace an existing file only when its extension is an
@@ -220,6 +223,10 @@ A filter refuses a shape, type or fill layer ("filters need a pixel layer"). Wit
 the filter, as two history steps (#8490). A filter refused before it starts leaves the layer as
 it was; a filter job cancelled or failing after it started leaves the rasterize step, which
 `edit.undo` takes back.
+
+`file.printOneCopy`, while another print is in the printer driver, may wait for it inside
+the job to list the printers before sending. If that nonempty list omits the remembered
+printer, the job sends to the default printer, or to the printer the call names.
 
 Headless, the session runs the job itself (#8129). In bridge mode (#8130) the app runs it: the
 server starts it with `engine.execute {wait: false}` (sent once, never resent) and polls

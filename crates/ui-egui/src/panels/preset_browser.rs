@@ -262,7 +262,7 @@ pub(crate) fn panel_key(app: &PhotocraftApp, panel: &str) -> u64 {
         "styles" => patterns_stamp(&app.session.patterns).hash(&mut hasher),
         "shapes" => {
             let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
-            let keys = shape_keys(&groups);
+            let keys = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session));
             groups.iter().zip(&keys).flat_map(|(group, keys)| group.items.iter().zip(keys)).for_each(|(shape, key)| shape_key(key, shape).hash(&mut hasher));
         }
         "toolPresets" => app.ui.tool.hash(&mut hasher),
@@ -1082,8 +1082,9 @@ fn unescape_key_part(part: &str) -> String {
 
 /// The panel and picker keys of `groups`' shapes, group by group: a shape's name, or, for a name more than one shape
 /// has (two custom shapes defined with one name, #14291), the name with its group and position, so each row is its own
-/// shape. [`shape_ref`] turns a key back into the params that name the shape.
-pub(crate) fn shape_keys(groups: &[photocraft_engine::presets::Group<ShapePreset>]) -> Vec<Vec<String>> {
+/// shape. [`shape_ref`] turns a key back into the params that name the shape. `has_custom`: `groups` ends with the
+/// defined custom shapes ([`photocraft_engine::presets::shapes::has_custom_shapes`]).
+pub(crate) fn shape_keys(groups: &[photocraft_engine::presets::Group<ShapePreset>], has_custom: bool) -> Vec<Vec<String>> {
     let mut count = std::collections::HashMap::<&str, usize>::new();
     for shape in groups.iter().flat_map(|g| &g.items) {
         *count.entry(shape.name.as_str()).or_default() += 1;
@@ -1099,7 +1100,7 @@ pub(crate) fn shape_keys(groups: &[photocraft_engine::presets::Group<ShapePreset
                     if count.get(shape.name.as_str()).copied().unwrap_or(0) > 1 || shape.name.contains(SHAPE_KEY_SEP) {
                         // The position counts through every group of this name, so a library group named like the
                         // defined custom shapes' group never shares a key with them.
-                        let i = photocraft_engine::presets::shapes::shape_position(groups, gi, i).unwrap_or(i);
+                        let i = photocraft_engine::presets::shapes::shape_position(groups, gi, i, has_custom).unwrap_or(i);
                         format!("{}{SHAPE_KEY_SEP}{}{SHAPE_KEY_SEP}{i}", escape_key_part(&shape.name), escape_key_part(&g.name))
                     } else {
                         shape.name.clone()
@@ -1123,13 +1124,13 @@ pub(crate) fn shape_ref(key: &str, with_position: bool) -> Value {
 
 /// Where the shape of the panel `key` ([`shape_keys`]) is in `groups`: (group index, index in the group). A key with a
 /// group and position is that shape while it still has the key's name, and otherwise (the library changed since) the
-/// first shape of the name, as [`finish_custom_shape`] falls back to.
-pub(crate) fn shape_at(groups: &[photocraft_engine::presets::Group<ShapePreset>], key: &str) -> Option<(usize, usize)> {
+/// first shape of the name, as [`finish_custom_shape`] falls back to. `has_custom` as for [`shape_keys`].
+pub(crate) fn shape_at(groups: &[photocraft_engine::presets::Group<ShapePreset>], has_custom: bool, key: &str) -> Option<(usize, usize)> {
     let r = shape_ref(key, true);
     let name = r["preset"].as_str().unwrap_or(key);
     let exact = || {
         let position = usize::try_from(r["position"].as_u64()?).ok()?;
-        let (gi, ii) = photocraft_engine::presets::shapes::shape_at_position(groups, r["group"].as_str()?, position)?;
+        let (gi, ii) = photocraft_engine::presets::shapes::shape_at_position(groups, r["group"].as_str()?, position, has_custom)?;
         groups.get(gi)?.items.get(ii).filter(|s| s.name == name).map(|_| (gi, ii))
     };
     exact().or_else(|| groups.iter().enumerate().find_map(|(gi, g)| g.items.iter().position(|s| s.name == name).map(|ii| (gi, ii))))
@@ -1138,7 +1139,8 @@ pub(crate) fn shape_at(groups: &[photocraft_engine::presets::Group<ShapePreset>]
 /// The shape the Custom Shape tool draws: the one the Shapes panel or the picker chose last ([`shape_at`]).
 pub(crate) fn chosen_shape(app: &PhotocraftApp) -> Option<ShapePreset> {
     let mut groups = photocraft_engine::presets::shapes::all_groups(&app.session);
-    let (gi, ii) = shape_at(&groups, app.ui.presets_ui.shape())?;
+    let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
+    let (gi, ii) = shape_at(&groups, has_custom, app.ui.presets_ui.shape())?;
     let group = groups.get_mut(gi)?;
     (ii < group.items.len()).then(|| group.items.swap_remove(ii))
 }
@@ -1200,7 +1202,7 @@ pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// [`shape_keys`] key, so two shapes of one name stay apart (#14291).
 fn shapes_panel_data(session: &photocraft_engine::Session) -> (Vec<Folder>, Vec<(String, String)>, Vec<Swatch>) {
     let mut groups = photocraft_engine::presets::shapes::all_groups(session);
-    let mut keys = shape_keys(&groups);
+    let mut keys = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(session));
     // `all_groups` adds the defined shapes as one last group, after the library's.
     let defined = if groups.len() > session.presets().shapes.len() { groups.pop().zip(keys.pop()) } else { None };
     let item = |keys: &[String], group: &photocraft_engine::presets::Group<ShapePreset>| -> Vec<(String, String)> {
@@ -1244,17 +1246,30 @@ fn picker_state(presets: &PresetUi, id: &str) -> PresetState<String> {
         state.view = saved.view;
         state.zoom = saved.zoom;
         state.filter = saved.filter.clone();
+        if id == SHAPE_PICKER {
+            state.toggled = saved
+                .toggled
+                .iter()
+                .filter_map(|key| match key {
+                    PresetKey::Group(name) => Some(format!("{SHAPE_GROUP}{name}")),
+                    PresetKey::Item(_) | PresetKey::GradientFolder(_) => None,
+                })
+                .collect();
+        }
     }
     state
 }
 
 /// Keeps the view state of a picker's popover in `browsers[id]`.
-// PLAN: `browsers` holds `PresetState<PresetKey>`; a picker keys its rows by `String`, so its view, zoom and filter are copied.
+// Other pickers retain their existing view-only policy; Shape folders map their stable prefixed keys explicitly.
 fn keep_picker_state(presets: &mut PresetUi, id: &str, state: PresetState<String>) {
     let saved = presets.browsers.entry(id.to_string()).or_default();
     saved.view = state.view;
     saved.zoom = state.zoom;
     saved.filter = state.filter;
+    if id == SHAPE_PICKER {
+        saved.toggled = state.toggled.into_iter().filter_map(|key| key.strip_prefix(SHAPE_GROUP).map(|name| PresetKey::Group(name.to_owned()))).collect();
+    }
 }
 
 /// Options-bar shape picker for the Custom Shape tool.
@@ -1273,7 +1288,11 @@ fn show_shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: Option<Pos2
     let before = value.clone();
     let mut state = picker_state(&app.ui.presets_ui, SHAPE_PICKER);
     let mut open = true;
-    let picker = PresetPicker::new(tl!("Shape"), Bind::bound(&mut value), &source, Bind::bound(&mut state)).columns(7);
+    let picker = PresetPicker::new(tl!("Shape"), Bind::bound(&mut value), &source, Bind::bound(&mut state))
+        .columns(5)
+        .default_open(DefaultOpen::None)
+        .keep_open()
+        .resizable(craft::ui::runtime::memory::SaveKey::new("photocraft.shapePicker.size"));
     // The picked value comes back through `value`.
     let shown = match at {
         Some(at) => picker.at(at).opened(Bind::bound(&mut open)).show(ui).open,
@@ -1304,8 +1323,13 @@ pub(crate) fn shape_popover_at(app: &PhotocraftApp) -> Option<[f32; 2]> {
     app.ctx().data(|d| d.get_temp(shape_popover_id()))
 }
 
-/// The canvas Shape picker while it is open; it closes on an outside press, Escape, a pick, or another tool.
+/// The canvas Shape picker while it is open; it closes on an outside press, Escape, activation, or another tool.
 pub(crate) fn show_shape_popover(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
+    // The picker is an overlay, not part of the canvas's measured size. Its sizing result is
+    // not a live dismissal and must not clear the anchor before the real pass draws it.
+    if ui.is_sizing_pass() {
+        return;
+    }
     let Some(at) = shape_popover_at(app) else { return };
     let still = app.ui.tool == crate::state::Tool::CustomShape && show_shape_picker(app, ui, Some(pos2(at[0], at[1])));
     if !still {
@@ -1322,7 +1346,7 @@ const SHAPE_GROUP: &str = "group:";
 /// so two shapes of one name stay apart (#14291).
 fn shape_picker_data(session: &photocraft_engine::Session) -> (Vec<(String, Vec<Swatch>)>, Vec<Swatch>) {
     let all = photocraft_engine::presets::shapes::all_groups(session);
-    let keys = shape_keys(&all);
+    let keys = shape_keys(&all, photocraft_engine::presets::shapes::has_custom_shapes(session));
     let library = session.presets().shapes.len();
     let mut groups: Vec<(String, Vec<Swatch>)> = all
         .into_iter()
@@ -2410,9 +2434,13 @@ fn shapes_before_edit(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEve
         }
         PresetEvent::Rename { .. } => Some(ChosenShapes { selected, tool, deleted: None, moved: None, added: None }),
         // A delete clears the selection ([`after`]).
-        PresetEvent::Delete(PresetKey::Item(key)) => {
-            Some(ChosenShapes { selected: None, tool, deleted: shape_at(&groups, key).map(|(gi, ii)| (gi, Some(ii))), moved: None, added: None })
-        }
+        PresetEvent::Delete(PresetKey::Item(key)) => Some(ChosenShapes {
+            selected: None,
+            tool,
+            deleted: shape_at(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session), key).map(|(gi, ii)| (gi, Some(ii))),
+            moved: None,
+            added: None,
+        }),
         PresetEvent::Footer(PresetFooterEvent::Delete) => {
             Some(ChosenShapes { selected: None, tool, deleted: selected.map(|(gi, ii)| (gi, Some(ii))), moved: None, added: None })
         }
@@ -2448,7 +2476,8 @@ type ShapeAt = Option<(usize, usize)>;
 /// Where the Shapes panel's selection and the Custom Shape tool's shape are in `groups` ([`shape_at`]).
 fn chosen_now(app: &PhotocraftApp, groups: &[photocraft_engine::presets::Group<ShapePreset>]) -> (ShapeAt, ShapeAt) {
     let ui = &app.ui.presets_ui;
-    (ui.selected.get(SHAPES.id).and_then(|key| shape_at(groups, key)), shape_at(groups, &ui.custom_shape))
+    let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
+    (ui.selected.get(SHAPES.id).and_then(|key| shape_at(groups, has_custom, key)), shape_at(groups, has_custom, &ui.custom_shape))
 }
 
 /// [`ChosenShapes`] before Edit › Presets › Preset Manager renames a custom shape, or deletes the one at `deleted` (its
@@ -2471,7 +2500,7 @@ pub(crate) fn shapes_before_manager_edit(app: &PhotocraftApp, deleted: Option<us
 /// whose shape (or its group) was deleted goes back to its default shape.
 pub(crate) fn keep_chosen_shapes(app: &mut PhotocraftApp, chosen: ChosenShapes) {
     let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
-    let keys = shape_keys(&groups);
+    let keys = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session));
     // A move takes the shape out of its group (the shapes after it there move up a place) and inserts it at its index
     // of the target group, or at its end (the shapes from that index on move down a place).
     let after_move = |at: (usize, usize)| -> (usize, usize) {
@@ -2693,7 +2722,7 @@ fn new_shape_key(app: &PhotocraftApp, reply: &Value) -> Option<String> {
     let gi = groups.iter().position(|g| g.name == group)?;
     let ii = groups.get(gi)?.items.len().checked_sub(1)?;
     groups.get(gi)?.items.get(ii).filter(|s| s.name == name)?;
-    shape_keys(&groups).get(gi)?.get(ii).cloned()
+    shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session)).get(gi)?.get(ii).cloned()
 }
 
 // ------------------------------------------------------------------ pattern picker
@@ -3112,6 +3141,10 @@ mod gradients_panel_thumbnail_tests;
 #[cfg(test)]
 #[path = "gradients_panel_double_click_tests.rs"]
 mod gradients_panel_double_click_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "preset_browser/custom_shape_picker_tests.rs"]
+mod custom_shape_picker_tests;
 
 #[cfg(test)]
 #[path = "tool_presets_inline_rename_empty_tests.rs"]

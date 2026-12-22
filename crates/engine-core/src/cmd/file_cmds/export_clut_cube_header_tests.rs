@@ -4,8 +4,13 @@ use super::*;
 
 fn session(depth: u32) -> Session {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 8, "height": 8, "depth": depth})).unwrap();
+    // Invert layers are refused in RGB 32-bit, so a 32-bit document gets its Invert by converting an 8-bit one.
+    let initial_depth = if depth == 32 { 8 } else { depth };
+    s.execute("file.new", json!({"width": 8, "height": 8, "depth": initial_depth})).unwrap();
     s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    if depth == 32 {
+        s.execute("image.mode.bits32", json!({})).unwrap();
+    }
     s
 }
 
