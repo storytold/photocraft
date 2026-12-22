@@ -83,7 +83,7 @@ impl Session {
             return false;
         }
         let Some(state) = self.tracked(id) else { return false };
-        if state.path.is_some() || state.doc.name == name {
+        if self.job_locks(id) || state.path.is_some() || state.doc.name == name {
             return false;
         }
         let Some(state) = self.document_mut(id) else { return false };
