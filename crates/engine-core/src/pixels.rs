@@ -109,7 +109,7 @@ fn tile_rects(r: Rect) -> impl Iterator<Item = Rect> {
     rows.flat_map(move |cy| cols.clone().map(move |cx| Rect::new((cx * t) as i32, (cy * t) as i32, ((cx + 1) * t) as i32, ((cy + 1) * t) as i32).intersect(&r)))
 }
 
-const TOO_SPARSE: &str = "the adjustment would have to fill too large an area around the pixels the layer holds";
+pub(crate) const TOO_SPARSE: &str = "the adjustment would have to fill too large an area around the pixels the layer holds";
 
 /// Refuse adjustments that would materialize too much previously unstored pixel data.
 pub(crate) fn check_adjustment_tile_budget(area: Rect, stored: usize, format: &photocraft_color::PixelFormat) -> Result<(), String> {

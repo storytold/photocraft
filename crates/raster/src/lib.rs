@@ -1473,10 +1473,15 @@ impl Surface {
                 *tile = mapped;
                 Ok(())
             } else if let Some(unique) = Arc::get_mut(tile) {
-                for px in unique.bytes_mut().as_chunks_mut::<8>().0 {
+                let mut bytes = unique.bytes_mut();
+                // Checked under the write guard: a later health check could see the tile recovered.
+                if bytes.0.is_none() {
+                    return Err("a spilled tile could not be read back".to_string());
+                }
+                for px in bytes.as_chunks_mut::<8>().0 {
                     *px = map(*px);
                 }
-                unique.scratch_health()
+                Ok(())
             } else {
                 *tile = shared(tile)?;
                 Ok(())
