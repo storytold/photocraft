@@ -627,6 +627,8 @@ pub struct PathWalker {
     /// Hold back a distance step that falls on the last point so far until the path runs past it
     /// (see [`DabGenerator::for_color_replacement`]).
     open_end: bool,
+    /// The step [`PathWalker::open_end`] holds back, with the direction of travel it was due with.
+    held: Option<(StrokePoint, f32)>,
 }
 
 /// How close to the path's end, in pixels, a step counts as on it ([`PathWalker::open_end`]): the
@@ -652,6 +654,7 @@ impl PathWalker {
             end_step_tolerance: None,
             stepped: None,
             open_end: false,
+            held: None,
         }
     }
 
@@ -789,6 +792,14 @@ impl PathWalker {
             }
             self.emit_first(f, out);
         }
+        if let Some((at, dir)) = self.held
+            && (p.x - at.x).hypot(p.y - at.y) > OPEN_END_SLACK
+        {
+            self.held = None;
+            let travel = std::mem::replace(&mut self.dir, dir);
+            self.emit(at, out);
+            self.dir = travel;
+        }
         if len > 1e-9 {
             // Speed spacing needs the segment's duration; without timestamps (a straight ⇧-click
             // line, or input that carries no times) the segment is spaced by distance instead.
@@ -797,16 +808,20 @@ impl PathWalker {
                 None => {
                     if !self.grid.is_some_and(|g| self.grid_steps(&a, &p, g, out)) {
                         let mut emitted = 0usize;
-                        let end = if self.open_end { len - OPEN_END_SLACK } else { len + 1e-9 };
-                        while self.next_at <= end && emitted < MAX_DISTANCE_STEPS_PER_SEGMENT && self.step < MAX_STEPS_PER_STROKE {
-                            let q = lerp_pt(&a, &p, (self.next_at / len).clamp(0.0, 1.0));
+                        while self.next_at <= len + 1e-9 && emitted < MAX_DISTANCE_STEPS_PER_SEGMENT && self.step < MAX_STEPS_PER_STROKE {
+                            let q = lerp_pt(&a, &p, (self.next_at / len).min(1.0));
+                            if self.open_end && self.next_at > len - OPEN_END_SLACK {
+                                self.held = Some((q, self.dir));
+                                self.next_at += step_len(&q, self.step).max(self.min_distance_step);
+                                break;
+                            }
                             self.emit(q, out);
                             self.next_at += step_len(&q, self.step.saturating_sub(1)).max(self.min_distance_step);
                             emitted += 1;
                         }
                         // Cut short: the rest of the segment is skipped, spacing restarts at its end.
                         // Only when the cap held back a step that was still due; a segment that ends right at the cap keeps its carry-over.
-                        let cut_short = emitted == MAX_DISTANCE_STEPS_PER_SEGMENT && self.next_at <= end;
+                        let cut_short = emitted == MAX_DISTANCE_STEPS_PER_SEGMENT && self.next_at <= len + 1e-9;
                         self.next_at = if cut_short { step_len(&p, self.step.saturating_sub(1)).max(self.min_distance_step) } else { self.next_at - len };
                     }
                 }
@@ -1583,10 +1598,12 @@ impl DabGenerator {
 
     /// Color Replacement lays no dab on the stroke's very end: one that spacing puts there waits
     /// until the pointer moves past it, so the end is covered by fewer dabs than the middle, as
-    /// the reference application measures (#12524). A click still lays its one dab.
+    /// the reference application measures (#12524). A click still lays its one dab. A small aliased
+    /// tip, which the tool doesn't offer, still draws its line pixel by pixel to the end.
     #[must_use]
     pub fn for_color_replacement(mut self) -> Self {
         self.walker.open_end = true;
+        self.walker.end_step_tolerance = None;
         self
     }
 

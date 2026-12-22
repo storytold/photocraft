@@ -53,6 +53,23 @@ fn a_pointer_sample_on_a_dab_does_not_lose_it() {
     }
 }
 
+/// The held dab keeps its own place: a sample a hair past it does not pull it onto the next pixel,
+/// where Continuous sampling would read another colour.
+#[test]
+fn a_held_dab_is_laid_where_spacing_put_it() {
+    let brush = BrushSettings { size: 20.0, spacing: 0.5, ..Default::default() };
+    let centres = |xs: &[f64]| {
+        let mut g = crate::dynamics::DabGenerator::new(&brush, 1.0).for_color_replacement();
+        let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+        g.push(&xs.iter().map(|&x| StrokePoint::new(x, 5.0, 1.0)).collect::<Vec<_>>(), &mut dabs, &mut dual);
+        g.finish(&mut dabs, &mut dual);
+        dabs.iter().map(|d| d.center.x).collect::<Vec<_>>()
+    };
+    let (whole, sampled) = (centres(&[20.999, 55.0]), centres(&[20.999, 31.001, 31.002, 55.0]));
+    assert_eq!(whole.len(), sampled.len());
+    assert!(whole.iter().zip(&sampled).all(|(a, b)| (a - b).abs() < 1e-6), "{whole:?} {sampled:?}");
+}
+
 /// Off the centre line of a partly replaced area the dabs show as scallops, as in the reference:
 /// pixels under one more dab are replaced further.
 #[test]
