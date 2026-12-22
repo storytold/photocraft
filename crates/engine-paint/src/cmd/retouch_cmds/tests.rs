@@ -3444,7 +3444,7 @@ fn live_clone_rejects_a_source_document_changed_during_the_stroke() {
 fn clone_preview_reads_another_document() {
     use crate::presets::clone_source::{Mapping, SourceDoc};
     let mut s = two_documents(8, ramp, |_, _| [0.0, 0.0, 1.0, 1.0], [10, 12]);
-    let source = SourceDoc { id: s.documents()[0].doc.id, layer: s.documents()[0].active_layer };
+    let source = SourceDoc { id: s.documents()[0].doc.id, serial: s.document_serial(s.documents()[0].doc.id).unwrap(), layer: s.documents()[0].active_layer };
     let map = Mapping { source: (10.0, 12.0), anchor: (30.0, 30.0), m: [1.0, 0.0, 0.0, 1.0], document: Some(source) };
     // The public preview API's explicit mapping remains independent of the selected slot.
     s.execute("cloneSource.select", json!({"index": 1})).unwrap();
@@ -3454,6 +3454,27 @@ fn clone_preview_reads_another_document() {
     let want = doc_rgba(&s, 0, 10, 12);
     for (a, b) in buf.px[0].iter().zip(want) {
         assert!((a - b).abs() < 0.01, "{:?} vs {want:?}", buf.px[0]);
+    }
+}
+
+#[test]
+fn a_kept_preview_mapping_does_not_read_a_later_document_with_the_closed_sources_id() {
+    use crate::presets::clone_source::{Mapping, SourceDoc};
+    for kind in ["clone", "healing"] {
+        let mut s = two_documents(8, ramp, |_, _| [0.0, 0.0, 1.0, 1.0], [10, 12]);
+        let id = s.documents()[0].doc.id;
+        let source = SourceDoc { id, serial: s.document_serial(id).unwrap(), layer: s.documents()[0].active_layer };
+        let map = Mapping { source: (10.0, 12.0), anchor: (30.0, 30.0), m: [1.0, 0.0, 0.0, 1.0], document: Some(source) };
+        let rect = Rect::new(30, 30, 31, 31);
+        let preview = |s: &Session| if kind == "clone" { clone_preview(s, rect, &map, "current") } else { healing_preview(s, rect, &map, "current") };
+        preview(&s).unwrap();
+        let copy = (*s.close(0).unwrap().doc).clone();
+        assert!(preview(&s).is_err(), "{kind}: the source is closed");
+        let opened = s.add_document(copy, None);
+        assert_eq!(s.documents()[opened].doc.id, id, "the fixture: the copy has the closed document's ID");
+        assert_ne!(s.document_serial(id), Some(source.serial));
+        let e = preview(&s).unwrap_err();
+        assert!(e.to_string().contains("closed"), "{kind}: {e}");
     }
 }
 

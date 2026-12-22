@@ -222,6 +222,11 @@ pub struct Session {
     /// Each open document's native save cache, shared with its save workers; dropped when the document closes.
     pcraft_caches: std::collections::HashMap<photocraft_doc::DocId, photocraft_io::PcraftExportCache>,
     documents_generation: u64,
+    /// Which admission of its ID each open document is: ids are not unique over time (a copy of a
+    /// closed document keeps the ID), so a clone preview mapping that names a document by ID alone
+    /// could read a later holder of it. Never reused; dropped when the document closes.
+    open_serials: std::collections::HashMap<photocraft_doc::DocId, u64>,
+    last_open_serial: u64,
     /// Override Open belongs only to one Batch scratch session, never to caller preferences.
     pub(crate) batch_open: Option<state::BatchOpen>,
     /// Import diagnostics retained by a Batch scratch that suppresses only profile prompts.
