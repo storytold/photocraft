@@ -112,8 +112,8 @@ fn softer_edge_floor(size: f32) -> f32 {
 /// - Precise: a fixed coverage, [`PRECISE_FULL_COVERAGE`]. The falloff is linear in distance, so
 ///   at Spread 0 the band fades over its last `0.24 · (size + 1)` px: about one soft pixel at
 ///   Size 4, two to three at Size 10, as Photoshop's flat-contour band.
-/// - Softer from the Edge with Spread 0 and a contour that paints above 0 at coverage 0 (the
-///   flat one, #15006): a fixed coverage too, [`SOFTER_FULL_COVERAGE`], over the coverage past
+/// - Softer from the Edge with Spread 0 and a flat contour, one that paints the same level above
+///   0 at every coverage (#15006): a coverage set by the Size, [`softer_flat_full_coverage`], over the coverage past
 ///   [`softer_edge_floor`] (the even-width tent's last tap, which paints nothing, as for the
 ///   Linear contour in [`softer_edge_lut`]). The `u` of `max(edge, u)` is taken past the floor as
 ///   well; `contour(u)` is still read at the unshifted coverage. A straight edge then fades over
@@ -175,10 +175,32 @@ const PRECISE_FULL_COVERAGE: f32 = 0.12;
 /// `255 x5, 213, 127, 64, 21`. The tent's coverage past the floor at those pixels over 0.12 gives
 /// each within 1 level (Size 4's 133: `(5/64 − 1/64) / 0.12`). Without the floor the even Sizes
 /// light their last tap (Size 4 about 33 levels at 4 px out) and lift every soft pixel. Larger
-/// Sizes are measured too (#15001) and deviate from this knee: Size 20's soft pixels paint up to
-/// about 15 levels high (239 for 224), Size 30's about 6. Other Ranges and Spreads are unmeasured.
-/// From Size 1 up to 3 the knee and the floor differ ([`softer_flat_knee`]).
+/// Sizes take their own knee ([`softer_flat_full_coverage`]). Other Ranges and Spreads are
+/// unmeasured. From Size 1 up to 3 the knee and the floor differ ([`softer_flat_knee`]).
 const SOFTER_FULL_COVERAGE: f32 = 0.12;
+
+/// The flat-contour Softer knee past the floor for `size` (#15001): [`SOFTER_FULL_COVERAGE`] up to
+/// Size 10, then linear between the knees the reference application's straight-edge rows give at
+/// Sizes 20 and 30, held above 30 (unmeasured there, as between the measured Sizes). Measured with
+/// Range 50 %, Spread 0 and the flat contour, read outwards from the shape: Size 20 from 19 px out
+/// `5, 15, 30, 50, 75, 105, 139, 179, 224, 255` (a knee of 0.128), Size 30 from 29 px out
+/// `2, 7, 14, 23, 34, 48, 64, 83, 103, 126, 152, 179, 209, 241, 255` (0.1234). With the fixed 0.12
+/// Size 20's soft pixels painted up to about 15 levels high (239 for 224) and Size 30's about 6.
+fn softer_flat_full_coverage(size: f32) -> f32 {
+    let [(s0, k0), (s1, k1), (s2, k2)] = SOFTER_KNEES;
+    if size.is_nan() || size <= s0 {
+        SOFTER_FULL_COVERAGE
+    } else if size <= s1 {
+        k0 + (k1 - k0) * (size - s0) / (s1 - s0)
+    } else if size <= s2 {
+        k1 + (k2 - k1) * (size - s1) / (s2 - s1)
+    } else {
+        k2
+    }
+}
+
+/// The (Size, knee) points of [`softer_flat_full_coverage`], largest last.
+const SOFTER_KNEES: [(f32, f32); 3] = [(10.0, SOFTER_FULL_COVERAGE), (20.0, 0.128), (30.0, 0.1234)];
 
 /// [`softer_flat_edge`]'s reach edge: the coverage past the floor at which it paints in full, and
 /// the floor. [`SOFTER_FULL_COVERAGE`] past [`softer_edge_floor`], except from Size 1 up to 3. From
@@ -195,7 +217,7 @@ fn softer_flat_knee(size: f32) -> (f32, f32) {
         return (SOFTER_FULL_COVERAGE.min(softer_full_coverage(size) - floor), floor);
     }
     if !(2.0..3.0).contains(&size) {
-        return (SOFTER_FULL_COVERAGE, floor);
+        return (softer_flat_full_coverage(size), floor);
     }
     let cap = SOFTER_FULL_COVERAGE.min(softer_full_coverage(2.0) - softer_edge_floor(2.0));
     let t = size - 2.0;
@@ -244,11 +266,18 @@ fn glow_edge(g: &Glow, lut: &[f32]) -> (f32, usize) {
 }
 
 /// Whether an outer glow takes the measured Softer flat-contour edge (#15006): Softer from the
-/// Edge with Spread 0, the case [`softer_edge_lut`] covers for the Linear contour, with a contour
-/// that paints above 0 at coverage 0 (`lut`'s first entry), as the measured flat ones do. A
-/// contour that starts at 0 (Gaussian, Cone, a straight line) keeps [`softer_full_coverage`].
+/// Edge with Spread 0, the case [`softer_edge_lut`] covers for the Linear contour, with a flat
+/// contour: one that paints the same level above 0 at every coverage (`lut`'s smallest and largest
+/// entries equal within a small tolerance), whatever the level (100 %, 50 %, 99 %). Every other
+/// contour keeps [`softer_full_coverage`], those that start at 0 (Gaussian, Cone, a straight line)
+/// and those that start high but fall or rise steeply (Cone - Inverted, Rolling Slope -
+/// Descending), whose bright outer band the measured fade would cut.
 fn softer_flat_edge(g: &Glow, lut: &[f32]) -> bool {
-    g.technique == GlowTechnique::Softer && g.source == GlowSource::Edge && g.spread == 0.0 && lut.first().is_some_and(|c| *c > 0.0)
+    if g.technique != GlowTechnique::Softer || g.source != GlowSource::Edge || g.spread != 0.0 {
+        return false;
+    }
+    let (lo, hi) = lut.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), c| (lo.min(*c), hi.max(*c)));
+    lo > 0.0 && hi - lo <= 0.001
 }
 
 /// The coverage the Softer blur of width `bw` (the tent `blur` runs, of radius `R` taps) gives
@@ -829,14 +858,49 @@ fn glow_alpha_weight(shape: &Map, x: usize, y: usize, alpha: f32) -> f32 {
     1.0 - t * t * (3.0 - 2.0 * t)
 }
 
+/// The Soft Inner Glow checkbox filters the Gaussian-contoured falloff. Precise and other
+/// contours keep their existing behavior. Shared with the GPU program; no size/choke gate.
+pub fn inner_glow_pixel_area(g: &Glow) -> bool {
+    g.anti_alias && g.technique == GlowTechnique::Softer && anti_aliased_contour(&g.contour)
+}
+
+/// Integrate the bilinearly reconstructed contour over a unit pixel centred on each sample.
+/// The 1D areas of the three linear basis functions are [1/8, 3/4, 1/8]; their tensor product
+/// scales the centre, cardinal and diagonal taps by 36, 6 and 1 out of 64, respectively.
+/// Like the GPU's finishing pass, replicate at the map boundary.
+fn integrate_glow_pixels(m: &Map) -> Map {
+    let mut out = Map::new(m.w, m.h, 0.0);
+    par_units(
+        out.v.len(),
+        &mut out.v,
+        m.w,
+        &mut [] as &mut [()],
+        0,
+        || (),
+        |_, y, row, _| {
+            let tap = |x: usize, y: usize| m.v[y * m.w + x];
+            let (top, bottom) = (y.saturating_sub(1), (y + 1).min(m.h - 1));
+            for (x, pixel) in row.iter_mut().enumerate() {
+                let (left, right) = (x.saturating_sub(1), (x + 1).min(m.w - 1));
+                let cardinal = tap(x, top) + tap(left, y) + tap(right, y) + tap(x, bottom);
+                let diagonal = tap(left, top) + tap(right, top) + tap(left, bottom) + tap(right, bottom);
+                *pixel = (36.0 * tap(x, y) + 6.0 * cardinal + diagonal) * (1.0 / 64.0);
+            }
+        },
+    );
+    out
+}
+
 pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -> Map {
+    if precise_inner_glow_uses_alpha(g, inner) {
+        return precise_inner_glow_map(shape, g);
+    }
+
     // An inner glow is built from the edge inwards; a centre-source glow is its inverse, taken
     // after the contour and Range (Photoshop 27.11, measured: the centre glow is exactly
     // 1 − the edge glow, for both techniques).
     // #14951: an Anti-aliased Outer Glow builds its map from that shape off-centre (`aa_shift`).
-    // The Precise technique and the Inner Glow (#14927) were not measured and keep today's map, and
-    // so does every Size or Spread `aa_shift` excludes; `aa_shift` is only ever negative, so a map
-    // that keeps `aa` at 0 skips the resample.
+    // Inner Glow AA instead integrates its contoured falloff, without moving its shape.
     let aa = if inner || g.technique == GlowTechnique::Precise { 0.0 } else { aa_shift(g.anti_alias, &g.contour, g.size, g.spread) };
     let soft_source = || {
         let src = if inner { shape.clone().map(|a| 1.0 - a) } else { shape.clone() };
@@ -917,6 +981,9 @@ pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -
         }
     };
     m = apply_lut(m, glow_paint_lut(g, inner));
+    if inner && inner_glow_pixel_area(g) {
+        m = integrate_glow_pixels(&m);
+    }
     if inner && g.source == GlowSource::Center {
         m = m.map(|v| 1.0 - v);
     }
@@ -986,6 +1053,98 @@ fn inner_glow_noise(m: &mut Map, noise: f32, origin: (i32, i32)) {
     scatter(m, a, origin.0, origin.1, |v, n| v * (1.0 + a * (2.0 * n - v)));
 }
 
+/// Whether the Precise Inner Glow settings from #14928 use alpha inside translucent shapes.
+pub fn precise_inner_glow_uses_alpha(g: &Glow, inner: bool) -> bool {
+    inner
+        && g.technique == GlowTechnique::Precise
+        && g.source == GlowSource::Edge
+        && g.size == 5.0
+        && g.spread == 0.0
+        && g.range == 0.5
+        && matches!(g.contour, Contour::Linear)
+        && !g.anti_alias
+        && g.noise == 0.0
+        && matches!(g.paint, FxPaint::Color(_))
+        && g.common.blend == BlendMode::Normal
+        && g.common.opacity == 1.0
+}
+
+/// Calibrates the alpha-based distance to both RGB/8 rows measured in #14928.
+pub const PRECISE_INNER_GLOW_ALPHA_OFFSET: f32 = 1.0 / 32.0;
+
+/// Alpha variation in a 3×3 neighbourhood that still counts as a uniform translucent patch
+/// (quantised alpha repeats in short runs, a level or two apart).
+pub const PRECISE_INNER_GLOW_PATCH_SLACK: f32 = 2.0 / 255.0;
+
+/// Alpha variation from which a neighbourhood is a transition and uses the edge ramp alone.
+pub const PRECISE_INNER_GLOW_PATCH_LIMIT: f32 = 0.25;
+
+/// How much a translucent pixel follows the uniform-patch value rather than the edge ramp:
+/// 1 for a uniform neighbourhood up to half opacity, falling linearly to 0 as the non-zero neighbours'
+/// alpha range grows, so smoothly varying alpha gives a smooth glow.
+/// Transparent neighbours are allowed (including at a hard corner), but an isolated partial
+/// pixel (fewer than four non-zero pixels in its neighbourhood) uses the edge ramp.
+fn translucent_patch(shape: &Map, x: usize, y: usize, alpha: f32) -> f32 {
+    let mut covered = 0;
+    let (mut low, mut high) = (alpha, alpha);
+    for y in y.saturating_sub(1)..(y + 2).min(shape.h) {
+        let row = y * shape.w;
+        let Some(window) = shape.v.get(row + x.saturating_sub(1)..row + (x + 2).min(shape.w)) else { return 0.0 };
+        for &a in window {
+            if a != 0.0 {
+                covered += 1;
+                low = low.min(a);
+                high = high.max(a);
+            }
+        }
+    }
+    if covered < 4 {
+        return 0.0;
+    }
+    let variation = (high - low - PRECISE_INNER_GLOW_PATCH_SLACK) / (PRECISE_INNER_GLOW_PATCH_LIMIT - PRECISE_INNER_GLOW_PATCH_SLACK);
+    // Keep the measured quarter- and half-opacity plateaus. Ease back to the
+    // distance ramp at full opacity so a soft edge joins its core continuously.
+    let t = (2.0 * alpha - 1.0).clamp(0.0, 1.0);
+    (1.0 - variation.clamp(0.0, 1.0)) * (1.0 - t * t * (3.0 - 2.0 * t))
+}
+
+fn precise_inner_glow_map(shape: &Map, g: &Glow) -> Map {
+    let mut distances = dist_inside(shape);
+    let soft = g.size + 1.0;
+    let lut = glow_paint_lut(g, true);
+    // Reuse the distance buffer and apply the contour and layer alpha in the same pass.
+    par_units(
+        distances.len(),
+        &mut distances,
+        shape.w,
+        &mut [] as &mut [()],
+        0,
+        || (),
+        |_, y, row, _| {
+            let start = y * shape.w;
+            for (x, v) in row.iter_mut().enumerate() {
+                let alpha = shape.v.get(start + x).copied().unwrap_or(0.0);
+                if alpha == 0.0 {
+                    *v = 0.0;
+                    continue;
+                }
+                let d = *v + 0.5;
+                let ramp = if d <= 0.0 { 1.0 } else { 0.5 * (1.0 - d / soft).clamp(0.0, 1.0) };
+                let patch = if alpha < 1.0 { translucent_patch(shape, x, y, alpha) } else { 0.0 };
+                let raw = if patch > 0.0 {
+                    // The translucent plateau uses its alpha as a subpixel offset on the ramp.
+                    let plateau = 0.5 * (1.0 - (alpha + PRECISE_INNER_GLOW_ALPHA_OFFSET) / soft);
+                    ramp + patch * (plateau - ramp)
+                } else {
+                    ramp
+                };
+                *v = lut.as_deref().map_or(raw, |lut| lut_at(lut, raw)) * alpha;
+            }
+        },
+    );
+    Map { w: shape.w, h: shape.h, v: distances }
+}
+
 /// Paints a pattern (looked up in `patterns`) through coverage `m`; missing patterns paint nothing.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_pattern(
@@ -1001,16 +1160,18 @@ pub(super) fn paint_pattern(
 ) {
     let Some(tile) = patterns.get(id, name) else { return };
     let w = big.width() as usize;
-    paint(
-        dst,
-        m,
-        |i| {
-            let (x, y) = (f64::from(big.x0 + (i % w) as i32) + 0.5, f64::from(big.y0 + (i / w) as i32) + 0.5);
-            tile.sample_area(&place, x, y)
-        },
-        blend,
-        opacity,
-    );
+    patterns.with_projection_space(|| {
+        paint(
+            dst,
+            m,
+            |i| {
+                let (x, y) = (f64::from(big.x0 + (i % w) as i32) + 0.5, f64::from(big.y0 + (i / w) as i32) + 0.5);
+                patterns.project_pixel(tile.sample_area(&place, x, y))
+            },
+            blend,
+            opacity,
+        );
+    });
 }
 
 #[allow(clippy::too_many_arguments)]

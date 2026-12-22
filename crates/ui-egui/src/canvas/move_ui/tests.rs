@@ -127,7 +127,9 @@ fn dragging_a_masked_adjustment_redraws_the_layers_its_mask_slides_over() {
         app.session.execute("select.rect", json!({"x": 8, "y": 8, "width": 8, "height": 8})).unwrap();
         app.session.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
         app.session.execute("select.rect", json!({"x": 24, "y": 0, "width": 32, "height": 64})).unwrap();
-        app.session.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+        // Invert is refused in RGB 32-bit, so there a Black & White layer (red turns grey) takes its place.
+        let kind = if depth == 32 { "blackWhite" } else { "invert" };
+        app.session.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
         app.ui.tool = Tool::Move;
         app.ui.tool_options.move_auto_select = false;
         app.ui.extras.snap = false;
@@ -206,6 +208,27 @@ fn live(outline: bool) -> bool {
     let shown = super::display_doc(&mut app, 0).is_some();
     assert_eq!(shown, super::showing(&app));
     shown
+}
+
+/// Plates stored as solid ink hold no tiles, but clearing the strip a drag uncovers writes some along its whole length:
+/// on a very tall canvas that is past the limit. Empty plates write nothing (#25413).
+#[test]
+fn clearing_solid_ink_plates_counts_toward_the_limit() {
+    use photocraft_color::{ColorMode, PixelFormat, SampleType};
+    let over = |density: f32| {
+        let mut doc = photocraft_doc::Document::new("inks", photocraft_geom::Size::new(1024, 300_000), ColorMode::Multichannel, SampleType::F32);
+        let mut background = photocraft_doc::Layer::raster("Background", doc.pixel_format());
+        background.locks.transparency = true;
+        background.locks.position = true;
+        let id = background.id;
+        doc.layers = vec![background].into();
+        let plate = photocraft_raster::Surface::with_default(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false), &[density]);
+        let ink = photocraft_doc::AlphaChannel { spot: Some((photocraft_color::Color::BLACK, 0.0)), ..photocraft_doc::AlphaChannel::new("Ink", plate) };
+        doc.channels = vec![ink; 3];
+        super::exceeds(&doc, &[id], super::LIVE_LIMIT, false)
+    };
+    assert!(over(1.0), "solid plates");
+    assert!(!over(0.0), "empty plates");
 }
 
 /// A layer past the pixel-memory limit isn't copied for each frame of a drag (#6114, #6163).
@@ -662,6 +685,26 @@ fn two_boards() -> (Box<PhotocraftApp>, photocraft_doc::LayerId, photocraft_doc:
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
     (app, red, a, b)
+}
+
+#[test]
+fn auto_select_click_between_artboards_clears_the_layer_but_a_drag_still_selects() {
+    let (mut app, red, _, _) = two_boards();
+    let gap = [110.0, 40.0];
+    let steps = app.session.active().unwrap().history.past_len();
+    drag(&mut app, gap, gap, egui::Modifiers::NONE);
+    assert_eq!(app.session.active().unwrap().selected_layers(), vec![red], "Auto-Select off");
+    app.ui.tool_options.move_auto_select = true;
+    drag(&mut app, gap, gap, egui::Modifiers::SHIFT);
+    assert_eq!(app.session.active().unwrap().selected_layers(), vec![red], "Shift keeps the selection");
+    drag(&mut app, gap, gap, egui::Modifiers::NONE);
+    let st = app.session.active().unwrap();
+    assert!(st.selected_layers().is_empty() && st.active_layer.is_none());
+    assert_eq!(app.ui.tool, Tool::Move);
+    assert_eq!(st.history.past_len(), steps);
+
+    drag(&mut app, gap, [15.0, 15.0], egui::Modifiers::NONE);
+    assert_eq!(app.session.active().unwrap().selected_layers(), vec![red], "the marquee picks the square");
 }
 
 /// #10218: a layer dragged with the Move tool from one artboard onto another joins that board

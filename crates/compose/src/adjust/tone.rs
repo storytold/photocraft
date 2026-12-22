@@ -432,9 +432,24 @@ pub fn levels(ch: &LevelsChannel, v: f32) -> f32 {
 /// steps), and an output range narrower than 0..255 maps neighbouring gamma levels to one level
 /// (psd-tools levels_rgb: 43..48 → 58 through a 0.47 channel gamma and the master's 48..255).
 /// In a LUT the result is a staircase that is exact at every level.
+///
+/// An empty or reversed input range (a script's threshold, #25750) is a step at the black point,
+/// placed halfway between the last sample at or below it and the next one (8-bit levels unless
+/// `quantum` names a finer grid): samples up to the point stay black, those above it turn white,
+/// also for a fractional point, and an unquantized table read between its entries (the
+/// destructive command's) gives no sample a fraction of white.
 pub fn levels_q(ch: &LevelsChannel, v: f32, quantum: Option<f32>) -> f32 {
-    let range = (ch.in_white - ch.in_black).max(1e-6);
     let quantum = quantum.filter(|q| q.is_finite() && *q >= 1.0);
+    let range = ch.in_white - ch.in_black;
+    let in_black = if range > 1e-6 {
+        ch.in_black
+    } else {
+        // The small allowance keeps a whole level that f32 stores a hair low (128 / 255 · 255)
+        // on its own sample.
+        let q = quantum.unwrap_or(255.0);
+        ((ch.in_black * q + 1e-3).floor() + 0.5) / q
+    };
+    let range = (ch.in_white - in_black).max(1e-6);
     let whole = |x: f32| match quantum {
         Some(q) => (x * q + 0.5).floor() / q,
         None => x,
@@ -442,9 +457,9 @@ pub fn levels_q(ch: &LevelsChannel, v: f32, quantum: Option<f32>) -> f32 {
     let u = match quantum {
         Some(q) => {
             let v = (v * q).round() / q;
-            (((v - ch.in_black) / range).clamp(0.0, 1.0) * q + 0.5 + 1e-3).floor() / q
+            (((v - in_black) / range).clamp(0.0, 1.0) * q + 0.5 + 1e-3).floor() / q
         }
-        None => ((v - ch.in_black) / range).clamp(0.0, 1.0),
+        None => ((v - in_black) / range).clamp(0.0, 1.0),
     };
     let t = whole(levels_gamma(u, ch.gamma.max(0.01)));
     whole(ch.out_black + t * (ch.out_white - ch.out_black))
@@ -484,8 +499,18 @@ pub fn levels_gamma(u: f32, g: f32) -> f32 {
 /// to the output range there, and the midtone gamma is a plain power curve, mirrored below the
 /// black point (the oracle corpus' rgb32 and gray32 levels.psd: within 0.5/255, 10/255 off with
 /// the clipped curve).
+///
+/// An empty or reversed input range (a script's threshold, #25750) is a step at the black point
+/// (float samples have no whole levels to put it between, as [`levels_q`] does), instead of a
+/// stretch by a near-zero range that the gamma takes past f32 (inf, and NaN where the output
+/// range is empty).
 pub fn levels_float(ch: &LevelsChannel, v: f32) -> f32 {
-    let t = (v - ch.in_black) / (ch.in_white - ch.in_black).max(1e-6);
+    let range = ch.in_white - ch.in_black;
+    if range.is_nan() || range <= 1e-6 {
+        let t = if v > ch.in_black { 1.0 } else { 0.0 };
+        return ch.out_black + t * (ch.out_white - ch.out_black);
+    }
+    let t = (v - ch.in_black) / range;
     let t = if ch.gamma == 1.0 { t } else { t.signum() * t.abs().powf(1.0 / ch.gamma.max(0.01)) };
     ch.out_black + t * (ch.out_white - ch.out_black)
 }

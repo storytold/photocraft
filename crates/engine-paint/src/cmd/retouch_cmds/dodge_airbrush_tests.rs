@@ -6,8 +6,8 @@
 //! per-stroke limit of #12681) are not pinned here: #12681 and the epic's tone-curve items are not
 //! in `main` yet, so the numbers this document would produce are not the reference's. What is
 //! pinned is the order the issue describes - more held time is strictly lighter, the build-up never
-//! lightens past white, and off stays a one-pass stroke - and that the other retouching tools take
-//! none of it.
+//! lightens past white, and off stays a one-pass stroke - and that the other retouching tools,
+//! except Burn (#12665, `burn_airbrush_tests`), take none of it.
 
 use serde_json::{Value, json};
 
@@ -121,7 +121,7 @@ fn a_smoothed_held_stroke_stays_one_pass_with_airbrush_off() {
 }
 
 #[test]
-fn only_dodge_asks_the_canvas_to_repeat_a_held_point() {
+fn only_dodge_and_burn_ask_the_canvas_to_repeat_a_held_point() {
     // `wants_time` is the canvas's whole signal for "keep this stroke's clock running", and the same
     // live-stroke type backs the Color Replacement, Background Eraser and impressionist Pattern
     // Stamp previews, which build their own effect on it. None of them asks, even with Build-up on
@@ -130,7 +130,7 @@ fn only_dodge_asks_the_canvas_to_repeat_a_held_point() {
     airbrush(&mut s, true);
     for cmd in ["paint.dodge", "paint.burn", "paint.sponge", "paint.blur", "paint.sharpen", "paint.smudge"] {
         let live = LiveDab::begin(&s, cmd, &dodge(&held_points(0), 50.0)).unwrap_or_else(|e| panic!("{cmd}: {e}"));
-        assert_eq!(live.wants_time(), cmd == "paint.dodge", "{cmd} with Build-up on");
+        assert_eq!(live.wants_time(), matches!(cmd, "paint.dodge" | "paint.burn"), "{cmd} with Build-up on");
     }
     let id = s.active().unwrap().active_layer.unwrap();
     let stroke = Stroke { brush: (*s.tools.brush).clone(), points: vec![StrokePoint::new(30.0, 20.0, 1.0)] };
@@ -419,12 +419,10 @@ fn a_bad_or_huge_time_element_is_the_default_or_one_bounded_step_and_never_panic
 }
 
 #[test]
-fn burn_sponge_blur_and_sharpen_take_no_time_element() {
+fn sponge_blur_and_sharpen_take_no_time_element() {
     // The other retouching tools keep today's points: a time element changes nothing for them, and
-    // their held build-up (Burn's is #12665) stays inside the stroke's own limit.
-    for (cmd, extra) in
-        [("paint.burn", json!({})), ("paint.sponge", json!({"flow": 50})), ("paint.blur", json!({"strength": 50})), ("paint.sharpen", json!({"strength": 50}))]
-    {
+    // their held build-up stays inside the stroke's own limit. (Burn's Airbrush is #12665.)
+    for (cmd, extra) in [("paint.sponge", json!({"flow": 50})), ("paint.blur", json!({"strength": 50})), ("paint.sharpen", json!({"strength": 50}))] {
         let at = |pts: Vec<Value>| {
             let mut s = grey();
             airbrush(&mut s, true);
