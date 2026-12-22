@@ -341,6 +341,10 @@ pub fn open_web(app: &mut PhotocraftApp) -> Option<DialogId> {
         .presets(presets)
         .slices(slices)
         .slice_warning(slice_warning(&doc));
+    // A CMYK document has no profile the engine writes into a web file, so Embed Color Profile is greyed (#26488).
+    if doc.mode == photocraft_doc::ColorMode::Cmyk {
+        dialog = dialog.profile_unavailable();
+    }
     if let Some(t) = doc.timeline.as_ref().filter(|t| t.duration >= 2) {
         dialog = dialog.animation(Animation::new(t.duration as u32, t.fps));
     }
