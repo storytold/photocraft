@@ -261,7 +261,7 @@ impl PhotocraftApp {
         };
         let sig = clip_signature(w, h, &bytes);
         if self.os_clip_sig == Some(sig)
-            && self.session.clipboard.as_ref().is_some_and(|clip| if self.clip_external { clip.resolution == resolution } else { resolution.is_none() })
+            && self.session.clipboard.as_ref().is_some_and(|clip| !self.clip_external || clip.resolution == resolution)
         {
             return Ok((false, true));
         }

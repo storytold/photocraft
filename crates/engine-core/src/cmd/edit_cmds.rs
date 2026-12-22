@@ -709,7 +709,7 @@ fn resize_external_paste(clip: &mut Clip, document_dpi: f32) -> Result<()> {
     let width = (f64::from(clip.bounds.width()) * scale).round().max(1.0);
     let height = (f64::from(clip.bounds.height()) * scale).round().max(1.0);
     if width.max(height) > f64::from(super::document_preset_cmds::MAX_DIMENSION) {
-        return Err(EngineError::Other("The clipboard image is too large at the document's resolution".into()));
+        return Ok(());
     }
     if (width as u32, height as u32) == (clip.bounds.width(), clip.bounds.height()) {
         return Ok(());
@@ -720,7 +720,9 @@ fn resize_external_paste(clip: &mut Clip, document_dpi: f32) -> Result<()> {
     let sy = (height / f64::from(clip.bounds.height())).next_down();
     let filter = Resample::Bicubic;
     let area = largest_resize_rect(clip.bounds, sx, sy, filter);
-    crate::allocation::check_layer_tiles(area, &clip.surface.format(), "Paste clipboard image at the document resolution")?;
+    if crate::allocation::check_layer_tiles(area, &clip.surface.format(), "Paste clipboard image at the document resolution").is_err() {
+        return Ok(());
+    }
     clip.surface = resize_surface_in_canvas(&clip.surface, sx, sy, filter, clip.bounds);
     clip.bounds = Rect::new(0, 0, width as i32, height as i32);
     Ok(())
