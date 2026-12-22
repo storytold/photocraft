@@ -63,6 +63,160 @@ pub fn render_reduced_damage(doc: &Document, w: u32, h: u32, damage: Rect) -> Bu
     render_reduced_in_bands(doc, doc.bounds(), w, h, Some(damage), 0)
 }
 
+/// The composite of area `rect` reduced by the whole `factor`: output pixel `t` is the premultiplied average of the
+/// area's pixels `[t·factor, (t+1)·factor)` counted from the area's own origin, clipped to the area, so the result is
+/// `rect`'s size divided by `factor`, rounded up. A canvas display reads its texture regions this way; the cells follow
+/// the region, not multiples of `factor` in the document (a detail region need not start on one).
+pub fn render_reduced_by(doc: &Document, rect: Rect, factor: u32) -> Buffer {
+    match render_reduced_cells(doc, rect, Cells::Factor(factor), None, 0, true, &mut ReducedStats::default(), Interrupt::NONE) {
+        Ok(buf) => buf,
+        // Only an interrupt fails a reduction, and this one has none.
+        Err(_) => Buffer::transparent(Rect::EMPTY),
+    }
+}
+
+/// The composite of area `rect` sampled every whole `factor` pixels, on the cells of [`render_reduced_by`]: output pixel
+/// `t` is the area's pixel `t·factor` counted from the area's own origin, unblended, so a picture of only black and
+/// white pixels stays black and white (#9831). The canvas reads its reduced textures this way while View › Pixel Art
+/// Preview is on.
+///
+/// A document whose composite is one colour over some areas (see [`uniform::UniformAreas`]) costs what the averaged
+/// read does: those areas are composited once per colour, and the rest only over the document tiles that hold sampled
+/// pixels. Any other document is composited in bands of whole rows, one band after another with one context, as
+/// [`render_bands`] does: a spatial filter's halo and the layer effects' maps are built once per band (not once per
+/// sampled row), and no two renders share the context's effect clip at the same time. Rows past the last sampled one
+/// are not composited.
+pub fn render_sampled_by(doc: &Document, rect: Rect, factor: u32) -> Buffer {
+    render_sampled_with(doc, rect, factor, true, &mut ReducedStats::default())
+}
+
+/// [`render_sampled_by`]; `uniform` off composites the area in bands without looking for one-colour areas (the
+/// reference in tests).
+pub(crate) fn render_sampled_with(doc: &Document, rect: Rect, factor: u32, uniform: bool, stats: &mut ReducedStats) -> Buffer {
+    let k = factor.max(1);
+    let (w, h) = (rect.width().div_ceil(k), rect.height().div_ceil(k));
+    let out = Rect::from_xywh(0, 0, w, h);
+    if rect.is_empty() {
+        return Buffer::transparent(out);
+    }
+    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
+    let cx = Ctx::for_doc(doc, &patterns);
+    if let Some(areas) = uniform.then(|| uniform::UniformAreas::new(doc)).flatten() {
+        stats.uniform = true;
+        return Buffer { rect: out, px: sampled_tiles(doc, rect, k, &cx, &areas, stats) };
+    }
+    let (step, k64) = (k as usize, i64::from(k));
+    // The last sampled row ends the composited area.
+    let last = i64::from(rect.y0) + i64::from(h - 1) * k64;
+    let bottom = i32::try_from(last + 1).unwrap_or(rect.y1).min(rect.y1);
+    let rows = band_rows_for(rect.width(), 0);
+    let mut px: Vec<[f32; 4]> = Vec::with_capacity(w as usize * h as usize);
+    let mut y = rect.y0;
+    while y < bottom {
+        let y1 = y.saturating_add(rows).min(bottom);
+        let band = render_tiled_with(doc, Rect::new(rect.x0, y, rect.x1, y1), RENDER_TILE, &cx);
+        stats.composited += band.px.len() as u64;
+        let bw = rect.width() as usize;
+        for by in y..y1 {
+            if (i64::from(by) - i64::from(rect.y0)) % k64 != 0 {
+                continue;
+            }
+            let at = (by - y) as usize * bw;
+            match band.px.get(at..at + bw) {
+                Some(line) => px.extend(line.iter().step_by(step).copied()),
+                // A band too large to render comes back empty: its rows stay transparent.
+                None => px.extend(std::iter::repeat_n([0.0; 4], w as usize)),
+            }
+        }
+        y = y1;
+    }
+    px.resize(w as usize * h as usize, [0.0; 4]);
+    Buffer { rect: out, px }
+}
+
+/// A document tile of a sampled read: its part of the area (whose values decide whether it is one colour), the
+/// output columns and rows it holds, and the area it is composited over when it is not one colour (from its first
+/// sampled pixel to its last).
+struct SampledTile {
+    whole: Rect,
+    part: Rect,
+    cols: (usize, usize),
+    rows: (usize, usize),
+}
+
+/// The texels of [`render_sampled_with`] for a document whose composite at each pixel depends only on the surfaces'
+/// values there (`areas`): a one-colour tile is composited once per colour, any other only over its sampled pixels, a
+/// tile holding none is skipped. Tiles lie on the document's tile grid, in bands of tile rows.
+fn sampled_tiles(doc: &Document, rect: Rect, k: u32, cx: &Ctx<'_>, areas: &uniform::UniformAreas<'_>, stats: &mut ReducedStats) -> Vec<[f32; 4]> {
+    let (w, h) = (rect.width().div_ceil(k) as usize, rect.height().div_ceil(k) as usize);
+    let (k, t) = (i64::from(k), i64::from(RENDER_TILE));
+    // The texels sampled from document coordinates [a, b) of an axis whose area starts at `o`.
+    let texels = |a: i64, b: i64, o: i64| {
+        let first = (a - o + k - 1).div_euclid(k);
+        (first as usize, (b - o + k - 1).div_euclid(k).max(first) as usize)
+    };
+    // The tile spans of an axis from `a` to `b`, on the document's tile grid, clipped to it.
+    let spans = |a: i32, b: i32| {
+        let (a, b) = (i64::from(a), i64::from(b));
+        (a.div_euclid(t) * t..b).step_by(t as usize).map(move |g| (g.max(a), (g + t).min(b))).collect::<Vec<_>>()
+    };
+    let columns: Vec<((i64, i64), (usize, usize))> =
+        spans(rect.x0, rect.x1).into_iter().map(|(x0, x1)| ((x0, x1), texels(x0, x1, i64::from(rect.x0)))).filter(|(_, (c0, c1))| c0 < c1).collect();
+    let band_tiles = (band_rows_for(rect.width(), 0) / RENDER_TILE).max(1) as usize;
+    let mut px = vec![[0.0f32; 4]; w * h];
+    for band in spans(rect.y0, rect.y1).chunks(band_tiles) {
+        let tiles: Vec<SampledTile> = band
+            .iter()
+            .map(|&(y0, y1)| ((y0, y1), texels(y0, y1, i64::from(rect.y0))))
+            .filter(|(_, (r0, r1))| r0 < r1)
+            .flat_map(|((y0, y1), rows)| {
+                columns.iter().map(move |&((x0, x1), cols)| {
+                    let at = |v: usize, o: i32| o + (v as i64 * k) as i32;
+                    SampledTile {
+                        whole: Rect::new(x0 as i32, y0 as i32, x1 as i32, y1 as i32),
+                        part: Rect::new(at(cols.0, rect.x0), at(rows.0, rect.y0), at(cols.1 - 1, rect.x0) + 1, at(rows.1 - 1, rect.y0) + 1),
+                        cols,
+                        rows,
+                    }
+                })
+            })
+            .collect();
+        let one = |tile: &SampledTile| -> Part {
+            let render = |r: Rect| render_tiled_with(doc, r, RENDER_TILE, cx);
+            match areas.color(tile.whole, |r| render(r).px.first().copied()) {
+                Some(p) => Part::Solid(p),
+                None => Part::Px(render(tile.part)),
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let parts: Vec<Part> = {
+            use rayon::prelude::*;
+            tiles.par_iter().map(one).collect()
+        };
+        #[cfg(target_arch = "wasm32")]
+        let parts: Vec<Part> = tiles.iter().map(one).collect();
+        for (tile, part) in tiles.iter().zip(&parts) {
+            let (c0, c1) = tile.cols;
+            for ty in tile.rows.0..tile.rows.1 {
+                let row = &mut px[ty * w + c0..ty * w + c1];
+                match part {
+                    Part::Solid(p) => row.fill(*p),
+                    Part::Px(buf) => {
+                        let pw = tile.part.width() as usize;
+                        let at = (ty - tile.rows.0) * k as usize * pw;
+                        // A part too large to render comes back empty: its texels stay transparent.
+                        for (i, texel) in row.iter_mut().enumerate() {
+                            *texel = buf.px.get(at + i * k as usize).copied().unwrap_or([0.0; 4]);
+                        }
+                    }
+                }
+            }
+        }
+        stats.composited += parts.iter().map(|p| if let Part::Px(b) = p { b.px.len() as u64 } else { 0 }).sum::<u64>();
+    }
+    px
+}
+
 /// [`render_reduced_rect`] (or, with `damage`, [`render_reduced_damage`]) of area `b` with an
 /// explicit band height (see [`render_bands`]).
 pub(crate) fn render_reduced_in_bands(doc: &Document, b: Rect, w: u32, h: u32, damage: Option<Rect>, band_rows: i32) -> Buffer {
@@ -78,7 +232,7 @@ pub(crate) struct ReducedStats {
     pub(crate) composited: u64,
 }
 
-/// A tile of a reduced render: one colour (premultiplied), or its composited pixels.
+/// A tile of a reduced render: one colour (premultiplied; straight in a sampled read), or its composited pixels.
 enum Part {
     Solid([f32; 4]),
     Px(Buffer),
@@ -226,7 +380,7 @@ pub(crate) fn render_reduced_cells(
         // composited once per colour and summed per run of source columns, not per pixel
         // (#4017). Tiles lie on the document's tile grid whatever `damage` is, so a damage
         // render sums exactly what the whole reduction does.
-        let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_mode(doc.pixel_format().mode);
+        let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
         let cx = Ctx::for_doc(doc, &patterns);
         let t = RENDER_TILE as usize;
         // The document tile grid (the surfaces' own), in `b`-relative coordinates: the start of

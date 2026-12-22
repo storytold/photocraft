@@ -45,23 +45,112 @@ fn start_idle_release() {
         static STARTED: std::sync::Once = std::sync::Once::new();
         STARTED.call_once(|| {
             let _ = std::thread::Builder::new().name("scratch-idle".into()).spawn(|| {
-                let mut seen = uses();
-                loop {
-                    std::thread::sleep(std::time::Duration::from_secs(IDLE_RELEASE_SECS));
-                    let now = uses();
-                    if now == seen {
-                        // Decided under the lock, so `set_idle_release(false)` can't return
-                        // while a release it should have stopped is about to start.
-                        let old = {
-                            let mut pool = lock();
-                            // A `give` or `take` since `now` was read means the pool is in use.
-                            (uses() == now && retained_bytes() > 0 && IDLE_RELEASE.load(Ordering::Relaxed)).then(|| empty(&mut pool))
-                        };
-                        drop(old);
-                    }
-                    seen = now;
-                }
+                idle_release_worker(
+                    &POOL,
+                    &RETAINED,
+                    &USES,
+                    &IDLE_RELEASE,
+                    || {
+                        std::thread::sleep(std::time::Duration::from_secs(IDLE_RELEASE_SECS));
+                        true
+                    },
+                    |_| {},
+                    |_| {},
+                );
             });
+        });
+    }
+}
+
+/// Run the idle worker over the supplied pool and counters. Production waits for its fixed
+/// interval; tests can provide bounded explicit wakes without changing that cadence.
+#[cfg(not(target_arch = "wasm32"))]
+fn idle_release_worker(
+    pool: &Mutex<Pool>,
+    retained: &AtomicUsize,
+    uses: &AtomicU64,
+    enabled: &AtomicBool,
+    mut wait: impl FnMut() -> bool,
+    started: impl FnOnce(u64),
+    mut observed: impl FnMut(usize),
+) {
+    let mut seen = uses.load(Ordering::Relaxed);
+    started(seen);
+    while wait() {
+        let now = uses.load(Ordering::Relaxed);
+        if now == seen {
+            // Keep the final use check and release under the pool lock, as the production
+            // worker requires to synchronize with set_idle_release and give/take.
+            let old = {
+                let mut pool = pool.lock().unwrap_or_else(PoisonError::into_inner);
+                (uses.load(Ordering::Relaxed) == now && retained.load(Ordering::Relaxed) > 0 && enabled.load(Ordering::Relaxed))
+                    .then(|| empty(&mut pool, retained))
+            };
+            drop(old);
+        }
+        seen = now;
+        observed(retained.load(Ordering::Relaxed));
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod idle_release_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn worker_releases_isolated_real_buffer_only_after_unused_epoch() {
+        const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+        let cap = MIN_POOLED_BYTES;
+        let seq = 1;
+        let pool = Mutex::new(Pool {
+            seq,
+            order: BTreeMap::from([(seq, (Tag::U8, cap))]),
+            u8s: BTreeMap::from([(cap, VecDeque::from([(seq, vec![0u8; cap])]))]),
+            u16s: BTreeMap::new(),
+            f32s: BTreeMap::new(),
+            px4: BTreeMap::new(),
+        });
+        let retained = AtomicUsize::new(cap);
+        let uses = AtomicU64::new(10);
+        let enabled = AtomicBool::new(true);
+        let (wake, ticks) = mpsc::channel();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (seen_tx, seen_rx) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let pool_ref = &pool;
+            let retained_ref = &retained;
+            let uses_ref = &uses;
+            let enabled_ref = &enabled;
+            let worker = scope.spawn(move || {
+                idle_release_worker(
+                    pool_ref,
+                    retained_ref,
+                    uses_ref,
+                    enabled_ref,
+                    || ticks.recv_timeout(WAIT).is_ok(),
+                    |epoch| ready_tx.send(epoch).unwrap(),
+                    |bytes| seen_tx.send(bytes).unwrap(),
+                );
+            });
+            assert_eq!(ready_rx.recv_timeout(WAIT).unwrap(), 10);
+
+            uses.fetch_add(1, Ordering::Relaxed);
+            wake.send(()).unwrap();
+            assert_eq!(seen_rx.recv_timeout(WAIT).unwrap(), cap);
+            let pooled = pool.lock().unwrap();
+            assert_eq!(pooled.order.len(), 1);
+            assert_eq!(pooled.u8s.len(), 1);
+            drop(pooled);
+
+            wake.send(()).unwrap();
+            assert_eq!(seen_rx.recv_timeout(WAIT).unwrap(), 0);
+            let pooled = pool.lock().unwrap();
+            assert!(pooled.order.is_empty());
+            assert!(pooled.u8s.is_empty());
+            drop(pooled);
+            drop(wake);
+            worker.join().unwrap();
         });
     }
 }
@@ -255,11 +344,21 @@ fn take_with<T: Pooled>(len: usize, fill: T, slack: usize) -> Vec<T> {
     }
 }
 
+/// Fallible [`take`]: on a pool miss the heap allocation is `try_reserve_exact`, so `None` means
+/// the allocation failed rather than aborting. The pool lookup keeps `take`'s existing 2x slack.
+pub fn try_take<T: Pooled>(len: usize, fill: T) -> Option<Vec<T>> {
+    try_take_with_slack(len, fill, 2)
+}
+
 /// Fallible [`take_exact`]: on a pool miss the heap allocation is `try_reserve_exact`, so
-/// `None` means the allocation failed rather than aborting.
+/// `None` means the allocation failed rather than aborting. Only exact-capacity buffers are reused.
 pub fn try_take_exact<T: Pooled>(len: usize, fill: T) -> Option<Vec<T>> {
+    try_take_with_slack(len, fill, 1)
+}
+
+fn try_take_with_slack<T: Pooled>(len: usize, fill: T, slack: usize) -> Option<Vec<T>> {
     USES.fetch_add(1, Ordering::Relaxed);
-    let mut v = match pop::<T>(len, 1) {
+    let mut v = match pop::<T>(len, slack) {
         Some(v) => v,
         None => {
             let mut v = Vec::new();
@@ -342,14 +441,14 @@ pub fn uses() -> u64 {
 
 /// Drop every pooled buffer, handing the memory back to the OS.
 pub fn release() {
-    let old = empty(&mut lock());
+    let old = empty(&mut lock(), &RETAINED);
     // Freed outside the lock.
     drop(old);
 }
 
 /// Everything `pool` holds, swapped out of it (to be freed once the lock is dropped).
-fn empty(pool: &mut Pool) -> Pool {
-    RETAINED.store(0, Ordering::Relaxed);
+fn empty(pool: &mut Pool, retained: &AtomicUsize) -> Pool {
+    retained.store(0, Ordering::Relaxed);
     let seq = pool.seq;
     std::mem::replace(pool, Pool { seq, order: BTreeMap::new(), u8s: BTreeMap::new(), u16s: BTreeMap::new(), f32s: BTreeMap::new(), px4: BTreeMap::new() })
 }

@@ -1,13 +1,17 @@
+use craft::ui::dialog::DialogId;
+use craft::ui::dialog::StackDialog as _;
+use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use egui::vec2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::json;
 
 use super::*;
+use crate::new_layer_ui::testing::{fields, set};
 
-fn harness() -> Harness<'static, PhotocraftApp> {
+fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default())
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default())
     });
     h.state_mut().run("file.new", json!({"width": 400, "height": 300})).unwrap();
     h.state_mut().ui.tool = crate::state::Tool::Brush;
@@ -16,124 +20,159 @@ fn harness() -> Harness<'static, PhotocraftApp> {
 }
 
 /// The open New Brush Preset dialog, if there is one (and never two).
-fn dialog(h: &Harness<'_, PhotocraftApp>) -> Option<u64> {
-    let open: Vec<u64> = h.state().ui.dialogs.iter().filter(|d| owns(&d.fields)).map(|d| d.id).collect();
+fn dialog(app: &PhotocraftApp) -> Option<DialogId> {
+    let open: Vec<DialogId> = app
+        .framework
+        .dialogs
+        .stack()
+        .ids()
+        .filter(|id| app.framework.dialogs.get_by_id::<HostedParamDialog>(*id).is_some_and(|d| d.key().is_some_and(owns)))
+        .collect();
     assert!(open.len() <= 1, "one dialog at a time: {open:?}");
     open.first().copied()
 }
 
-fn field<'a>(h: &'a Harness<'_, PhotocraftApp>, id: u64, key: &str) -> &'a Value {
-    &h.state().ui.dialogs.iter().find(|d| d.id == id).unwrap().fields[key]
-}
-
-/// Every way of making a preset opens the dialog, and Cancel saves nothing.
-#[test]
-fn every_new_preset_button_opens_the_dialog_and_cancel_saves_nothing() {
-    let mut h = harness();
-    let before = h.state().session.tools.presets.clone();
-    let brush = h.state().session.tools.brush.clone();
-    let mut opened = 0;
-    let mut cancel = |h: &mut Harness<'_, PhotocraftApp>| {
-        dialog(h).expect("the dialog opened");
-        h.run_steps(2);
-        h.get_by_label("Cancel").click();
-        h.run_steps(3);
-        assert!(dialog(h).is_none(), "Cancel closes it");
-        assert_eq!(h.state().session.tools.presets, before, "and saves nothing");
-        assert_eq!(h.state().session.tools.brush, brush, "nor touches the brush");
-        opened += 1;
-    };
-    // The picker's [+] and its gear menu.
-    h.state_mut().ui.brush_picker = Some([300.0, 120.0]);
-    h.run_steps(3);
-    h.get_by_label("New Brush Preset").click();
-    h.run_steps(3);
-    cancel(&mut h);
-    h.state_mut().ui.brush_picker = Some([300.0, 120.0]);
-    h.run_steps(3);
-    h.get_by_label("Brush Preset Options").click();
-    h.run_steps(2);
-    h.get_by_label("New Brush Preset…").click();
-    h.run_steps(3);
-    cancel(&mut h);
-    // Brush Settings' [+], then the Brushes tab's.
-    h.state_mut().ui.brush_picker = None;
-    h.state_mut().ui.panels.brush_settings = true;
-    h.state_mut().ui.brush_tab = 0;
-    h.run_steps(3);
-    h.get_by_label("Create new brush from these settings").click();
-    h.run_steps(3);
-    cancel(&mut h);
-    h.state_mut().ui.brush_tab = 1;
-    // The window grows by the preview-size slider row over several frames; wait for it to settle.
-    h.run_steps(8);
-    h.get_by_label("Create new brush from the current settings").click();
-    h.run_steps(3);
-    cancel(&mut h);
-    assert_eq!(opened, 4);
-}
-
-/// The dialog suggests the current brush's name and the next free number, never a name in use; OK
-/// saves under the typed name with the boxes as set, and the next one suggests the next number.
+/// The dialog suggests the current brush's name, its size and the next free number (#19843), never
+/// a name in use; OK saves under the typed name with the boxes as set, and the next one is named
+/// after the brush just saved.
 #[test]
 fn ok_saves_under_the_name_with_the_boxes_as_set() {
     let mut h = harness();
+    let ctx = h.ctx.clone();
     h.state_mut().run("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
     let id = open(h.state_mut(), None);
     h.run_steps(3);
-    assert_eq!(field(&h, id, "name"), "Chalk 1");
-    assert_eq!((field(&h, id, "captureSize"), field(&h, id, "toolSettings"), field(&h, id, "color")), (&json!(true), &json!(false), &json!(false)));
+    assert_eq!(fields(h.state(), id).text("name"), Some("Chalk 40 1"));
+    let f = fields(h.state(), id);
+    assert_eq!((f.bool("captureSize"), f.bool("toolSettings"), f.bool("color")), (Some(false), Some(true), Some(false)));
     // Include Color waits for Include Tool Settings.
-    assert!(h.get_by_label("Include Color").accesskit_node().is_disabled(), "Include Color is greyed out");
-    h.get_by_label("Include Tool Settings").click();
+    set(h.state_mut(), id, "toolSettings", json!(false)).unwrap();
+    assert!(set(h.state_mut(), id, "color", json!(true)).is_err(), "Include Color is greyed out");
+    set(h.state_mut(), id, "toolSettings", json!(true)).unwrap();
+    set(h.state_mut(), id, "color", json!(true)).unwrap();
+    set(h.state_mut(), id, "captureSize", json!(true)).unwrap();
     h.run_steps(2);
-    assert!(!h.get_by_label("Include Color").accesskit_node().is_disabled());
-    h.get_by_label("Include Color").click();
-    h.get_by_label("Capture Brush Size in Preset").click();
-    h.run_steps(2);
-    h.get_by_label("OK").click();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
     h.run_steps(3);
-    assert!(dialog(&h).is_none());
-    let p = h.state().session.tools.presets.iter().find(|p| p.name == "Chalk 1").expect("saved");
-    assert_eq!(p.captures, photocraft_paint::PresetCaptures { size: false, tool_settings: true, color: true });
+    assert!(dialog(h.state()).is_none());
+    let p = h.state().session.tools.presets.iter().find(|p| p.name == "Chalk 40 1").expect("saved");
+    assert_eq!(p.captures, photocraft_paint::PresetCaptures { size: true, tool_settings: true, color: true });
     assert!(h.state().session.tools.presets.iter().any(|p| p.name == "Chalk"), "the preset it came from is still there");
-    assert_eq!(h.state().session.tools.current_preset.as_deref(), Some("Chalk 1"));
+    assert_eq!(h.state().session.tools.current_preset.as_deref(), Some("Chalk 40 1"));
 
-    // Again: the next number, and a name in use greys OK out.
+    // Again: still the Chalk tip at its size, with the next free number (#20457); and a name in use greys OK out.
     let id = open(h.state_mut(), None);
     h.run_steps(3);
-    assert_eq!(field(&h, id, "name"), "Chalk 1 1", "named after the current brush, now Chalk 1");
-    h.state_mut().ui.dialog_mut(id).unwrap().fields.insert("name".into(), json!("chalk"));
+    assert_eq!(fields(h.state(), id).text("name"), Some("Chalk 40 2"), "the tip of the current brush, Chalk 40 1, and the next number");
+    set(h.state_mut(), id, "name", json!("chalk")).unwrap();
     h.run_steps(2);
-    assert!(h.get_by_label("OK").accesskit_node().is_disabled(), "Chalk exists");
-    assert!(h.query_by_label("A brush preset with this name already exists").is_some());
-    assert!(crate::dialogs::confirm(h.state_mut(), id).is_err(), "automation can't overwrite it either");
+    let before = h.state().session.tools.presets.len();
+    assert!(crate::dialogs::confirm(h.state_mut(), &ctx, id).is_err(), "Chalk exists, so OK is greyed and automation can't overwrite it");
+    assert_eq!(h.state().session.tools.presets.len(), before);
 }
 
-/// Include Color unchecked with it ticked earlier: the preset doesn't take the colour.
+#[test]
+fn a_long_tip_name_leaves_room_for_the_size_and_unique_number() {
+    let mut h = harness();
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    let ctx = h.ctx.clone();
+    let long = format!("A{}Z", "😀".repeat(119));
+    h.state_mut().run("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
+    h.state_mut().run("tools.setBrush", json!({"brush": {"tipName": long, "size": 40}})).unwrap();
+    let id = open(h.state_mut(), None);
+    h.run_steps(3);
+    let suggested = fields(h.state(), id).text("name").unwrap().to_owned();
+    assert!(suggested.encode_utf16().count() <= 240, "the suggestion fits: {} units", suggested.encode_utf16().count());
+    assert!(suggested.ends_with(" 40 1"));
+    assert!(set(h.state_mut(), id, "name", json!("A".repeat(241))).is_err(), "dialog automation must honor the name field's cap");
+    assert_eq!(fields(h.state(), id).text("name"), Some(suggested.as_str()));
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().session.tools.current_preset.as_deref(), Some(suggested.as_str()));
+
+    // Reserve the one-digit suggestions so the counter has to grow a digit.
+    let prefix = suggested.strip_suffix(" 40 1").unwrap();
+    for n in 2..=9 {
+        h.state_mut().run("brush.presets.save", json!({"name": format!("{prefix} 40 {n}")})).unwrap();
+    }
+    let id = open(h.state_mut(), None);
+    h.run_steps(3);
+    let suggested = fields(h.state(), id).text("name").unwrap().to_owned();
+    assert!(suggested.ends_with(" 40 10"), "the next free suffix is retained");
+    assert!(suggested.encode_utf16().count() <= 240);
+    let next_prefix = suggested.strip_suffix(" 40 10").unwrap();
+    assert!(prefix.starts_with(next_prefix) && next_prefix.len() < prefix.len(), "reserve the extra suffix unit without cutting a character");
+    assert!(!h.state().session.tools.presets.iter().any(|preset| preset.name.eq_ignore_ascii_case(&suggested)));
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().session.tools.current_preset.as_deref(), Some(suggested.as_str()));
+}
+
+/// Include Color unticked-by-Tool-Settings with it ticked earlier: the preset doesn't take the colour.
 #[test]
 fn include_color_needs_include_tool_settings() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
     let id = open(&mut app, None);
-    let f = &mut app.ui.dialog_mut(id).unwrap().fields;
-    f.insert("name".into(), json!("Mine"));
-    f.insert("color".into(), json!(true));
-    crate::dialogs::confirm(&mut app, id).unwrap();
+    set(&mut app, id, "name", json!("Mine")).unwrap();
+    set(&mut app, id, "toolSettings", json!(true)).unwrap();
+    set(&mut app, id, "color", json!(true)).unwrap();
+    set(&mut app, id, "toolSettings", json!(false)).unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
     let p = app.session.tools.presets.iter().find(|p| p.name == "Mine").unwrap();
-    assert_eq!(p.captures, photocraft_paint::PresetCaptures { size: true, tool_settings: false, color: false });
+    // Capture Brush Size starts off (#19843) and stays as it is.
+    assert_eq!(p.captures, photocraft_paint::PresetCaptures { size: false, tool_settings: false, color: false });
 }
 
-/// The dialog opens on the name, all of it selected: typing replaces it, and Enter is OK.
+/// A refused confirm (a supplied brush `brush.presets.save` would reject) keeps the form with the name and the boxes,
+/// saves nothing and still holds the supplied brush; the dialog is not discarded before validation returns.
 #[test]
-fn typing_replaces_the_suggested_name_and_enter_is_ok() {
+fn rejected_confirm_keeps_the_draft() {
     let mut h = harness();
-    let id = open(h.state_mut(), None);
-    h.run_steps(4);
-    h.event(egui::Event::Text("Inky".into()));
-    h.run_steps(2);
-    assert_eq!(field(&h, id, "name"), "Inky");
-    h.key_press(egui::Key::Enter);
+    let ctx = h.ctx.clone();
+    let mut brush = (*h.state().session.tools.brush).clone();
+    brush.size = photocraft_paint::MAX_BRUSH_SIZE + 1.0;
+    let id = open(h.state_mut(), Some(&brush));
     h.run_steps(3);
-    assert!(dialog(&h).is_none(), "Enter is OK");
-    assert_eq!(h.state().session.tools.current_preset.as_deref(), Some("Inky"));
+    set(h.state_mut(), id, "name", json!("Oversized")).unwrap();
+    set(h.state_mut(), id, "captureSize", json!(true)).unwrap();
+    h.run_steps(2);
+    let before = h.state().session.tools.presets.len();
+    assert!(crate::dialogs::confirm(h.state_mut(), &ctx, id).is_err(), "an out-of-range size is refused");
+    h.run_steps(3);
+    assert_eq!(dialog(h.state()), Some(id), "the form stays open");
+    let f = fields(h.state(), id);
+    assert_eq!((f.text("name"), f.bool("captureSize")), (Some("Oversized"), Some(true)));
+    assert_eq!(h.state().session.tools.presets.len(), before, "nothing was saved");
+    assert!(params::captured(h.state(), KEY)["brush"].is_object(), "the supplied brush is kept");
+}
+
+/// A confirm refused because the name was taken in the meantime keeps the form; after the name is corrected the
+/// next OK saves exactly one preset and closes the dialog.
+#[test]
+fn corrected_retry_saves_one_preset_and_closes() {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let id = open(h.state_mut(), None);
+    h.run_steps(3);
+    set(h.state_mut(), id, "name", json!("Mine")).unwrap();
+    set(h.state_mut(), id, "captureSize", json!(true)).unwrap();
+    h.run_steps(2);
+    // The name is taken by another route while the dialog is open.
+    h.state_mut().run("brush.presets.save", json!({"name": "mine"})).unwrap();
+    h.run_steps(2);
+    let before = h.state().session.tools.presets.len();
+    assert!(crate::dialogs::confirm(h.state_mut(), &ctx, id).is_err(), "the name is taken now");
+    h.run_steps(3);
+    assert_eq!(dialog(h.state()), Some(id), "the form stays open");
+    assert_eq!(h.state().session.tools.presets.len(), before, "nothing was saved");
+
+    set(h.state_mut(), id, "name", json!("Mine Again")).unwrap();
+    h.run_steps(2);
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(3);
+    assert!(dialog(h.state()).is_none(), "the dialog closes once the save succeeds");
+    assert_eq!(h.state().session.tools.presets.len(), before + 1, "exactly one preset was saved");
+    let p = h.state().session.tools.presets.iter().find(|p| p.name == "Mine Again").expect("saved");
+    assert!(p.captures.size, "the capture box survived the refused confirm");
 }

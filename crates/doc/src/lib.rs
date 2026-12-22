@@ -15,9 +15,12 @@ pub mod blend_if;
 pub mod comps;
 pub mod effects;
 pub mod frame;
+pub mod generative;
 pub mod import_conversion;
+pub mod layer_tree;
 pub mod mode;
 pub mod pattern;
+pub mod psd_merged;
 pub mod slices;
 pub mod text;
 pub mod text_styles;
@@ -34,23 +37,26 @@ pub use analysis::{CountGroup, Measurement, MeasurementScale, Note, Ruler};
 pub use blend_if::{BlendIf, BlendRange};
 pub use comps::{Artboard, ArtboardBackground, CompAppearance, CompLayerState, LayerComp};
 pub use effects::{
-    Bevel, BevelContour, BevelStyle, BevelTechnique, BevelTexture, Contour, Effect, FxCommon, FxPaint, GlobalLight, Glow, GlowSource, GlowTechnique, Gradient,
-    GradientStyle, Satin, Shadow, StrokeFx, StrokePosition,
+    Bevel, BevelContour, BevelStyle, BevelTechnique, BevelTexture, CANONICAL_KINDS, Contour, Effect, FxCommon, FxPaint, GlobalLight, Glow, GlowSource,
+    GlowTechnique, Gradient, GradientStyle, Satin, Shadow, StrokeFill, StrokeFx, StrokePosition, sort_effects_canonical,
 };
 pub use frame::Frame;
-pub use mode::{ColorTable, Duotone, DuotoneInk, StackMode};
+pub use generative::Generative;
+pub use mode::{ColorIndices, ColorTable, Duotone, DuotoneInk, StackMode};
 pub use pattern::Pattern;
 pub use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
 pub use photocraft_geom::{Affine, Rect, Size};
 pub use photocraft_raster::Surface;
+pub use psd_merged::{CompositeState, PsdMergedImage};
 use serde::{Deserialize, Serialize};
 pub use slices::{Slice, SliceKind, SliceOrigin, Slices};
 pub use text_styles::TextStyles;
 pub use variables::{DataSet, DataValue, PixelAlign, PixelMethod, VarKind, VariableDef, Variables};
 pub use vector::{
-    ClippingPath, FillRule, Knot, LineCap, LineJoin, LiveShape, NamedPath, Path, PathOp, ShapeLayer, ShapeStroke, StrokeAlign, Subpath, VectorMask,
+    ClippingPath, FillRule, Knot, LineCap, LineJoin, LiveShape, NamedPath, Path, PathOp, PathSymmetry, ShapeLayer, ShapeStroke, StrokeAlign, Subpath,
+    VectorMask,
 };
-pub use video::{Timeline, VideoData, VideoSource};
+pub use video::{Timeline, VideoData, VideoSource, VideoTrack, layer_tracks};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -58,7 +64,7 @@ fn next_id() -> u64 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct LayerId(pub u64);
 
 impl LayerId {
@@ -68,7 +74,7 @@ impl LayerId {
 }
 
 /// Identity of the source contents shared by smart-object instances, independent of their bytes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct SmartContentsId(pub u64);
 
 impl SmartContentsId {
@@ -83,7 +89,7 @@ pub fn ensure_ids_above(max: u64) {
     NEXT_ID.fetch_max(max.saturating_add(1), Ordering::Relaxed);
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct DocId(pub u64);
 
 impl DocId {
@@ -92,7 +98,7 @@ impl DocId {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct Locks {
     pub transparency: bool,
     pub pixels: bool,
@@ -140,7 +146,7 @@ impl Locks {
 }
 
 /// Photoshop layer colour labels.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum LabelColor {
     #[default]
     None,
@@ -244,7 +250,7 @@ mod label_color_tests {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct LayerMask {
     /// Grayscale surface; untouched pixels read as `default` (0 = hide, 1 = reveal).
     pub surface: Surface,
@@ -293,8 +299,10 @@ impl LayerMask {
     }
 }
 
-/// Layer styles. Parsed PSD effect data is kept raw until the effects engine lands (M9).
-#[derive(Clone, Debug, Default, PartialEq)]
+/// Layer styles. `items` is kept in Photoshop's canonical kind order ([`crate::CANONICAL_KINDS`])
+/// whatever order the effects were added in; parsed PSD effect data is additionally kept raw
+/// (`psd_raw`) for a byte-identical re-export.
+#[derive(Clone, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
 pub struct Effects {
     pub enabled: bool,
     pub items: Vec<Effect>,
@@ -315,7 +323,18 @@ pub struct Effects {
 /// this up front; `photocraft-format` refuses to save deeper trees.
 pub const MAX_GROUP_DEPTH: usize = 100;
 
-#[derive(Clone, Debug, PartialEq)]
+thread_local! {
+    static WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times [`Document::walk`] ran on this thread. Count trials read it: a frame that
+/// changes nothing walks no document. Per thread, so tests running beside each other don't count
+/// each other's walks.
+pub fn walks() -> u64 {
+    WALKS.with(std::cell::Cell::get)
+}
+
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct Group {
     pub children: Vec<Layer>,
     pub expanded: bool,
@@ -327,7 +346,7 @@ pub struct Group {
     pub frame_stroke: Option<ShapeStroke>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum Fill {
     Solid(Color),
     /// Gradient between stops at `angle` degrees (`style` geometry, optionally reversed), laid
@@ -336,6 +355,9 @@ pub enum Fill {
         stops: Vec<(f32, Color)>,
         angle: f32,
         scale: f32,
+        /// Radius along the gradient divided by the perpendicular radius (Radial/Diamond).
+        #[serde(default = "gradient_aspect_default")]
+        aspect_ratio: f32,
         style: GradientStyle,
         reverse: bool,
         /// Opacity stops `(location, opacity)` (both `0..=1`); empty = each colour stop's alpha.
@@ -355,6 +377,12 @@ pub enum Fill {
         /// "Align with layer": lay out in the layer's frame (its masks' bounds), else the canvas.
         #[serde(default = "effects::yes")]
         align: bool,
+        /// Photoshop's own gradient (stops, midpoints, Smoothness, method) when the fill keeps
+        /// one (#13557): `stops` (and `opacity_stops`) are then it baked into dense linear stops
+        /// for rendering, with no `midpoints`. Editors show and edit these stops and a PSD save
+        /// writes them; `None` = `stops` are the gradient as edited.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interpolation: Option<Box<effects::GradientInterpolation>>,
     },
     /// A pattern from [`Document::patterns`] (looked up by `id`, then `name`).
     Pattern {
@@ -374,11 +402,28 @@ pub enum Fill {
     },
 }
 
+fn gradient_aspect_default() -> f32 {
+    1.0
+}
+
 impl Fill {
     /// A gradient fill with the classic settings: opaque stops at their alpha, 50 % midpoints,
     /// centred, no dither, aligned with the layer.
     pub fn gradient(stops: Vec<(f32, Color)>, angle: f32, scale: f32, style: GradientStyle, reverse: bool) -> Fill {
-        Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops: Vec::new(), midpoints: Vec::new(), offset: (0.0, 0.0), dither: false, align: true }
+        Fill::Gradient {
+            stops,
+            angle,
+            scale,
+            aspect_ratio: 1.0,
+            style,
+            reverse,
+            opacity_stops: Vec::new(),
+            midpoints: Vec::new(),
+            offset: (0.0, 0.0),
+            dither: false,
+            align: true,
+            interpolation: None,
+        }
     }
 
     /// This fill with its colours in `mode`'s model (see [`Color::in_mode`]): a fill layer's
@@ -386,14 +431,74 @@ impl Fill {
     pub fn in_mode(mut self, mode: ColorMode) -> Fill {
         match &mut self {
             Fill::Solid(c) => *c = c.in_mode(mode),
-            Fill::Gradient { stops, .. } => stops.iter_mut().for_each(|(_, c)| *c = c.in_mode(mode)),
+            Fill::Gradient { stops, interpolation, .. } => {
+                stops.iter_mut().for_each(|(_, c)| *c = c.in_mode(mode));
+                if let Some(source) = interpolation {
+                    source.stops.iter_mut().for_each(|(_, c)| *c = c.in_mode(mode));
+                }
+            }
             Fill::Pattern { .. } => {}
         }
         self
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// Hashes every field, consistent with `PartialEq`: an `f32` hashes by its bits, with −0.0 as 0.0 (they compare
+/// equal). A NaN never equals anything, so any hash agrees with `PartialEq`; it hashes by its own bits, so a fill
+/// holding one keeps its hash. The patterns name every field, so a new field fails to compile here until it is hashed.
+impl std::hash::Hash for Fill {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        fn bits(v: f32) -> u32 {
+            if v == 0.0 { 0 } else { v.to_bits() }
+        }
+        fn color<H: std::hash::Hasher>(h: &mut H, c: &Color) {
+            let Color { mode, c, alpha } = c;
+            mode.hash(h);
+            c.map(bits).hash(h);
+            bits(*alpha).hash(h);
+        }
+        std::mem::discriminant(self).hash(h);
+        match self {
+            Fill::Solid(c) => color(h, c),
+            Fill::Gradient { stops, angle, scale, aspect_ratio, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation } => {
+                stops.len().hash(h);
+                for (at, c) in stops {
+                    bits(*at).hash(h);
+                    color(h, c);
+                }
+                [*angle, *scale, *aspect_ratio, offset.0, offset.1].map(bits).hash(h);
+                std::mem::discriminant(style).hash(h);
+                (reverse, dither, align).hash(h);
+                opacity_stops.len().hash(h);
+                opacity_stops.iter().for_each(|(a, b)| [bits(*a), bits(*b)].hash(h));
+                midpoints.len().hash(h);
+                midpoints.iter().for_each(|m| bits(*m).hash(h));
+                interpolation.is_some().hash(h);
+                if let Some(source) = interpolation {
+                    let effects::GradientInterpolation { method, smoothness, stops, midpoints, opacity_stops, opacity_midpoints } = &**source;
+                    (method, bits(*smoothness)).hash(h);
+                    stops.len().hash(h);
+                    for (at, c) in stops {
+                        bits(*at).hash(h);
+                        color(h, c);
+                    }
+                    opacity_stops.len().hash(h);
+                    opacity_stops.iter().for_each(|(a, b)| [bits(*a), bits(*b)].hash(h));
+                    for list in [midpoints, opacity_midpoints] {
+                        list.len().hash(h);
+                        list.iter().for_each(|m| bits(*m).hash(h));
+                    }
+                }
+            }
+            Fill::Pattern { name, scale, id, angle, link, phase } => {
+                (name, id, link).hash(h);
+                [*scale, *angle, phase.0, phase.1].map(bits).hash(h);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct TextLayer {
     pub text: String,
     pub font_family: String,
@@ -402,6 +507,9 @@ pub struct TextLayer {
     pub transform: Affine,
     /// Rasterized appearance (from PSD or our text engine).
     pub cache: Option<Surface>,
+    /// Whether the cached pixels were read from a file. Older native documents have no
+    /// reliable origin for their text pixels and use `None`.
+    pub cache_from_file: Option<bool>,
     /// Data of the PSD `TySh` block. On export it replaces the `TySh` entry in
     /// [`Layer::psd_blocks`] (the text engine updates this field when it edits text).
     pub psd_raw: Option<Arc<Vec<u8>>>,
@@ -416,6 +524,24 @@ pub struct TextLayer {
     pub antialias: text::AntiAlias,
     /// Warp Text settings (applied to the glyph outlines when rendering).
     pub warp: Option<text::TextWarp>,
+    /// Fractional widths: characters advance by their exact widths. Off, each character's
+    /// spacing (advance, tracking and kerning) is a whole number of document pixels along the line
+    /// (text-space pixels divided by the transform's scale in that direction), as the reference
+    /// application lays out a type layer it saved with the setting off. Some spacing stays
+    /// fractional with it off:
+    /// - the word spaces of a justified line, which take back the other characters' rounding and
+    ///   the line's justification slack;
+    /// - the last character of a line or stretch rounded by pen position (a justified line of one
+    ///   word or with narrow word spaces, an unjustified line that rounding would push past its
+    ///   box, text that rounding would push past a tab stop), which takes back its rounding
+    ///   error, and a character before it that would otherwise round past it;
+    /// - the last character of a Justify All paragraph's last line, when the line has no word
+    ///   space, which moves to the exact line end;
+    /// - tabs, which advance to their tab stop, and a line's trailing whitespace, which keeps its
+    ///   exact advance.
+    pub fractional_widths: bool,
+    /// Dynamic Text layout read from or written to a PSD. `None` = ordinary type.
+    pub dynamic: Option<text::DynamicText>,
 }
 
 impl Default for TextLayer {
@@ -427,6 +553,7 @@ impl Default for TextLayer {
             color: Color::BLACK,
             transform: Affine::IDENTITY,
             cache: None,
+            cache_from_file: Some(false),
             psd_raw: None,
             runs: Vec::new(),
             paragraphs: Vec::new(),
@@ -434,6 +561,8 @@ impl Default for TextLayer {
             orientation: text::Orientation::Horizontal,
             antialias: text::AntiAlias::Smooth,
             warp: None,
+            fractional_widths: true,
+            dynamic: None,
         }
     }
 }
@@ -461,6 +590,15 @@ impl TextLayer {
             runs.push((0, last.style.clone()));
         }
         runs.into_iter().map(|(len, style)| text::ParagraphRun { len, style }).collect()
+    }
+    /// The factor between the layer's own points and the size, leading and steps the Type
+    /// controls show: the length of the transform's vertical axis, as the reference application
+    /// reads a layer scaled 100% wide and 65% high at 65% of its size (#5858). Rotation leaves it
+    /// at 1; a degenerate transform reads 1.
+    pub fn shown_scale(&self) -> f32 {
+        let [_, _, c, d, _, _] = self.transform.m;
+        let k = c.hypot(d) as f32;
+        if k.is_finite() && k > 1e-3 { k } else { 1.0 }
     }
     /// Copies the first run's family, size and colour into the summary fields.
     pub fn sync_summary(&mut self) {
@@ -508,20 +646,24 @@ fn normalize_runs<S: Clone>(text: &str, runs: Vec<(usize, S)>, base: S) -> Vec<(
 
 /// A bounded display preview for an embedded native vector, bound to its exact source bytes.
 /// The SVG is display data only; saving the object retains the native source format.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct VectorPreview {
     pub source_hash: [u8; 32],
     pub svg: Arc<Vec<u8>>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct SmartObject {
     /// Ordinary layer duplicates share this identity; independent contents receive a fresh one.
     pub contents_id: SmartContentsId,
     /// Embedded source file bytes (PSD, PNG, …) or linked path.
     pub source: SmartSource,
+    /// Canvas size recorded when a linked source was placed or updated.
+    pub source_size: Option<Size>,
     /// Optional source-pixel display preview for AI/PDF/EPS; ignored after source bytes change.
     pub vector_preview: Option<VectorPreview>,
+    /// Newly placed compressed SVGs re-render as vectors. Legacy objects keep native-size raster placement.
+    pub svgz_as_vector: bool,
     pub transform: Affine,
     pub smart_filters: Vec<SmartFilter>,
     /// Rendered appearance.
@@ -541,6 +683,9 @@ pub struct SmartObject {
     /// Layer › Smart Objects › Stack Mode: when set, the source's top-level layers are combined
     /// per pixel with this statistic instead of composited.
     pub stack_mode: Option<StackMode>,
+    /// Explicit resampling choice for the placement. An imported PSD has no saved sampler,
+    /// so its original filter cache can be reused until a sampler is chosen.
+    pub interpolation: Option<photocraft_geom::Interpolation>,
     /// Distort / Perspective (or an imported placement whose corners aren't a parallelogram): the
     /// full projective map from source pixels to document pixels, row-major 3×3. It overrides
     /// `transform`, which then holds its affine approximation at the source origin.
@@ -553,7 +698,9 @@ impl SmartObject {
         Self {
             contents_id: SmartContentsId::fresh(),
             source,
+            source_size: None,
             vector_preview: None,
+            svgz_as_vector: false,
             transform,
             smart_filters: Vec::new(),
             cache,
@@ -562,8 +709,14 @@ impl SmartObject {
             filter_mask: None,
             warp: None,
             stack_mode: None,
+            interpolation: None,
             perspective: None,
         }
+    }
+
+    /// Resampling used to render the placement, including imported PSDs with no known sampler.
+    pub fn sampling(&self) -> photocraft_geom::Interpolation {
+        self.interpolation.unwrap_or_default()
     }
 
     /// Where the placed source lands (transform, perspective and warp), as JSON: the placement a
@@ -573,20 +726,32 @@ impl SmartObject {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub enum SmartSource {
     Embedded { file_name: String, bytes: Arc<Vec<u8>> },
     Linked { path: String },
 }
 
 /// A filter applied non-destructively: a command id plus its parameters (data, not code).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct SmartFilter {
     pub command: String,
+    #[plain_data(assume = "JSON value: plain data")]
     pub params: serde_json::Value,
     pub blend: BlendMode,
     pub opacity: f32,
     pub visible: bool,
+}
+
+/// A filter layer (#11408): a filter, as a `filter.*` command id and its parameters (data, not
+/// code), applied non-destructively to the composite of everything beneath it in its stack (its
+/// group's layers below it, or the document's), like an adjustment layer. The layer's own
+/// opacity, blend mode and masks mix the result back in; the layers beneath keep their pixels.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub struct FilterLayer {
+    pub command: String,
+    #[plain_data(assume = "JSON value: plain data")]
+    pub params: serde_json::Value,
 }
 
 /// Pixels rendered by another application (Photoshop) for a fill layer.
@@ -594,7 +759,7 @@ pub struct SmartFilter {
 /// Used by the compositor instead of rendering [`Fill`] itself, but only while
 /// `fill` still equals the layer's current fill (editing the fill invalidates
 /// the cache automatically).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct FillCache {
     /// The fill these pixels were rendered for.
     pub fill: Fill,
@@ -602,7 +767,7 @@ pub struct FillCache {
     pub surface: Surface,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub enum LayerContent {
     Raster(Surface),
     Group(Group),
@@ -611,6 +776,7 @@ pub enum LayerContent {
     Text(TextLayer),
     Shape(ShapeLayer),
     Smart(SmartObject),
+    Filter(FilterLayer),
 }
 
 impl LayerContent {
@@ -623,6 +789,7 @@ impl LayerContent {
             LayerContent::Text(_) => "Type",
             LayerContent::Shape(_) => "Shape",
             LayerContent::Smart(_) => "Smart Object",
+            LayerContent::Filter(_) => "Filter",
         }
     }
 
@@ -635,7 +802,7 @@ impl LayerContent {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct Layer {
     pub id: LayerId,
     pub name: String,
@@ -669,6 +836,10 @@ pub struct Layer {
     /// PSD layer id (`lyid`), kept so ids stay stable across round trips.
     /// Cleared by [`Layer::duplicate`].
     pub psd_id: Option<u32>,
+    /// The layer record's rect as read from a PSD. Export writes it again while the pixels
+    /// still fit inside it, so a resave doesn't crop margins the file stored, as Photoshop
+    /// keeps them.
+    pub psd_rect: Option<Rect>,
     /// Photoshop-rendered pixels for fill layers (see [`FillCache`]).
     pub fill_cache: Option<FillCache>,
     /// Layer › Link Layers: layers sharing a link group move together. `None` = not linked.
@@ -690,6 +861,10 @@ pub struct Layer {
     /// embedding apps keep data about the layer under their own namespaces. Copied by
     /// [`Layer::duplicate`], as in Photoshop. PSD `shmd` › `cust` › `layerXMP`.
     pub xmp: Option<Arc<str>>,
+    /// Edit › Generative Fill's generative layer: the prompt and every variation, the pixels
+    /// showing being the selected one's (None for any other layer). Shared, so a document
+    /// snapshot doesn't copy the variations; an edit detaches it (`Arc::make_mut`).
+    pub generative: Option<Arc<Generative>>,
 }
 
 impl Layer {
@@ -718,6 +893,7 @@ impl Layer {
             frame: None,
             psd_blocks: Vec::new(),
             psd_id: None,
+            psd_rect: None,
             fill_cache: None,
             link_group: None,
             excluded_channels: 0,
@@ -725,6 +901,7 @@ impl Layer {
             advanced: AdvancedBlending::default(),
             video: None,
             xmp: None,
+            generative: None,
         }
     }
     pub fn raster(name: impl Into<String>, format: PixelFormat) -> Self {
@@ -785,12 +962,11 @@ impl Layer {
 /// Ruler guides in document pixels. f64 like the rest of the view geometry: a guide placed in
 /// ruler units (1 cm at 300 ppi is 118.110236… px) or read from a PSD's 1/32 px positions keeps
 /// its exact place.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct Guides {
     pub horizontal: Vec<f64>,
     pub vertical: Vec<f64>,
-    /// Guides given their own colour (View › Guides › New Guide… › Color). The rest use
-    /// Preferences › Guides, Grid & Slices › Guide colour.
+    /// Stored guide colours. Older files without a colour entry use the current guide preference.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub colors: Vec<GuideColor>,
 }
@@ -798,7 +974,7 @@ pub struct Guides {
 /// One guide's own colour. It is keyed by orientation and position, not by index, so code that
 /// drops or reorders guide positions (crop, artboards, guide layouts) can never move a colour onto
 /// another guide: a guide whose entry no longer matches simply uses the preference colour.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct GuideColor {
     pub vertical: bool,
     pub position: f64,
@@ -810,6 +986,18 @@ impl Guides {
     /// The guide's own colour, if it has one.
     pub fn color(&self, vertical: bool, position: f64) -> Option<[u8; 3]> {
         self.colors.iter().find(|c| c.vertical == vertical && c.position == position).map(|c| c.rgb)
+    }
+
+    /// Build one lookup for callers enumerating many guides during a canvas pass.
+    pub fn color_lookup(&self) -> impl Fn(bool, f64) -> Option<[u8; 3]> {
+        let key = |vertical, position: f64| (vertical, if position == 0.0 { 0 } else { position.to_bits() });
+        let mut colors = std::collections::HashMap::with_capacity(self.colors.len());
+        for color in &self.colors {
+            if !color.position.is_nan() {
+                colors.entry(key(color.vertical, color.position)).or_insert(color.rgb);
+            }
+        }
+        move |vertical, position| colors.get(&key(vertical, position)).copied()
     }
 
     /// Give the guide at `position` its own colour (`None` returns it to the preference colour).
@@ -828,7 +1016,7 @@ impl Guides {
 }
 
 /// Which areas an alpha channel's overlay colour marks (Channel Options › Color Indicates).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(rename_all = "camelCase")]
 pub enum ColorIndicates {
     /// Colour shows over black (unselected) pixels: Photoshop's default.
@@ -840,8 +1028,10 @@ pub enum ColorIndicates {
 
 /// An extra (alpha or spot) channel, also used for the temporary Quick Mask channel.
 ///
-/// The surface is grayscale at the document depth; white = selected (1.0), black = masked.
-#[derive(Clone, Debug, PartialEq)]
+/// The surface is grayscale at the document depth. A saved alpha channel stores the gray it shows:
+/// white is selected under Masked Areas, black under Selected Areas ([`Self::selection_strength`]).
+/// The Quick Mask always stores selection strength (white = selected).
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct AlphaChannel {
     pub name: String,
     pub surface: Surface,
@@ -862,17 +1052,46 @@ impl AlphaChannel {
         Self { name: name.into(), surface, spot: None, color: Self::DEFAULT_COLOR, opacity: 0.5, indicates: ColorIndicates::MaskedAreas }
     }
 
-    /// Overlay coverage (0..1, before opacity) for channel value `v`: spot channels show ink
-    /// where the channel is white, alpha channels follow [`ColorIndicates`].
+    /// Overlay coverage (0..1, before opacity) of the Quick Mask, which stores selection strength:
+    /// the colour follows [`ColorIndicates`]. Spot channels show ink where the channel is white.
     pub fn overlay_coverage(&self, v: f32) -> f32 {
         if self.spot.is_some() || self.indicates == ColorIndicates::SelectedAreas { v } else { 1.0 - v }
+    }
+
+    /// Overlay coverage (0..1, before opacity) of a saved channel, which stores the gray it shows:
+    /// the colour covers its black, the masked or the selected areas as [`ColorIndicates`] names
+    /// them. Spot channels show ink where the channel is white.
+    pub fn saved_overlay_coverage(&self, v: f32) -> f32 {
+        if self.spot.is_some() { v } else { 1.0 - v }
+    }
+
+    /// Selection strength (1 = selected) of value `v` of a saved alpha channel: black is selected
+    /// under Selected Areas. Its own inverse, so it also turns a strength into the stored gray.
+    pub fn selection_strength(&self, v: f32) -> f32 {
+        if self.spot.is_none() && self.indicates == ColorIndicates::SelectedAreas { 1.0 - v } else { v }
+    }
+}
+
+/// Layer Mask Display Options: the colour and opacity of the layer mask rubylith. One setting per
+/// document, shared by all its layer masks; a PSD keeps it in its global layer mask info.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub struct MaskOverlay {
+    pub color: Color,
+    /// 0..1.
+    pub opacity: f32,
+}
+
+impl Default for MaskOverlay {
+    /// Red at 50 %, as for a new alpha channel.
+    fn default() -> Self {
+        Self { color: AlphaChannel::DEFAULT_COLOR, opacity: 0.5 }
     }
 }
 
 /// A raw PSD global tagged block: (signature, key, data).
 pub type PsdGlobalBlock = ([u8; 4], [u8; 4], Arc<Vec<u8>>);
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
 pub struct Metadata {
     /// Historical conversion information; never consulted by native rendering or editing.
     /// Shared so document/history clones do not duplicate report entries, strings or retained payloads.
@@ -889,9 +1108,25 @@ pub struct Metadata {
     /// Raw PSD global additional-layer-info blocks: (signature, key, data),
     /// e.g. `lnk2` embedded smart-object files, `Patt` patterns, `Txt2`.
     pub psd_global_blocks: Vec<PsdGlobalBlock>,
+    /// Each linked smart object file's size and modification time (nanoseconds since 1970) when
+    /// its layers last read it, by stored path. Saved with the document, so a file that changed
+    /// while the document was closed makes its layers out of date when it is opened (#18180).
+    pub linked_stamps: std::collections::BTreeMap<String, (u64, u128)>,
+    /// The merged image of the layered PSD/PSB the document was opened from, which a PSD save
+    /// writes back while the document is unchanged (#4089). Not kept in `.pcraft`.
+    pub psd_merged: Option<Arc<PsdMergedImage>>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// See [`Document::gray_before_linear`].
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
+pub struct GrayBeforeLinear {
+    /// The linear gray tag widening wrote.
+    pub linear: Arc<Vec<u8>>,
+    /// The gray profile the document held before.
+    pub own: Arc<Vec<u8>>,
+}
+
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct Document {
     pub id: DocId,
     pub name: String,
@@ -900,8 +1135,13 @@ pub struct Document {
     pub mode: ColorMode,
     pub depth: SampleType,
     pub icc_profile: Option<Arc<Vec<u8>>>,
+    /// A gray document widened to 32 bits: the linear tag widening wrote and the gray profile the
+    /// document held before, so narrowing can convert the colours the model holds (still in that
+    /// gray's encoding) like the pixels. Used only while `icc_profile` is still that linear tag.
+    /// Not saved: a reopened 32-bit document has no record of it.
+    pub gray_before_linear: Option<GrayBeforeLinear>,
     /// Bottom-to-top.
-    pub layers: Vec<Layer>,
+    pub layers: layer_tree::LayerTree,
     pub channels: Vec<AlphaChannel>,
     pub guides: Guides,
     /// The rulers' zero point in document pixels (`[x, y]`), dragged from the ruler corner. The
@@ -925,11 +1165,19 @@ pub struct Document {
     /// Quick Mask was entered with no selection, so an untouched white mask (Color Indicates
     /// Masked Areas) leaves no selection rather than Select All.
     pub quick_mask_unselected: bool,
+    /// Layer Mask Display Options as the file had them, or as the session last gave them before a
+    /// save; `None`: a file without them, which opens with the value last confirmed. The session
+    /// keeps the live value outside history (`DocState::mask_overlay`).
+    pub mask_overlay: Option<MaskOverlay>,
     /// Patterns stored with the document (PSD `Patt`/`Pat2`/`Pat3`): those its layers use, plus
     /// any imported with it.
     pub patterns: Vec<Pattern>,
     /// Indexed Color palette (Image › Mode › Color Table). Set while `mode` is Indexed.
     pub color_table: Option<ColorTable>,
+    /// Each pixel's Color Table index where it is known (recorded by opening a palette PNG, the
+    /// Indexed Color conversion and Color Table), so entries of one colour keep their own pixels
+    /// (#14342).
+    pub color_indices: Option<ColorIndices>,
     /// Duotone inks. Set while `mode` is Duotone.
     pub duotone: Option<Duotone>,
     /// Window › Layer Comps, top to bottom as listed in the panel.
@@ -954,12 +1202,16 @@ pub struct Document {
     /// How the document's lossy file was encoded (its JPEG quality, WebP lossy or lossless,
     /// PNG stereo pairing), so a save writes it back the same way rather than at fixed defaults.
     pub file_encoding: FileEncoding,
+    /// Top-level layers of a temporary document (Merge Group, export) that were taken out of an
+    /// artboard. The render still lays their effects out as inside one (see
+    /// [`Document::in_artboard`]). Empty in a document being edited.
+    pub from_artboard: Vec<LayerId>,
 }
 
 /// The encoder settings a document's file was opened or saved with: what File › Save and the
 /// Save As defaults reuse for that format. Empty for a new document or a file without lossy
 /// options. Qualities are on the codecs' 1–100 scale.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default, rename_all = "camelCase")]
 pub struct FileEncoding {
     /// JPEG quality (estimated from the file's quantisation tables on open).
@@ -1004,7 +1256,8 @@ impl Document {
             mode,
             depth,
             icc_profile: None,
-            layers: Vec::new(),
+            gray_before_linear: None,
+            layers: Default::default(),
             channels: Vec::new(),
             guides: Guides::default(),
             ruler_origin: [0.0, 0.0],
@@ -1016,8 +1269,10 @@ impl Document {
             clipping_path: None,
             quick_mask: None,
             quick_mask_unselected: false,
+            mask_overlay: None,
             patterns: Vec::new(),
             color_table: None,
+            color_indices: None,
             duotone: None,
             layer_comps: Vec::new(),
             last_applied_comp: None,
@@ -1029,6 +1284,7 @@ impl Document {
             variables: Variables::default(),
             timeline: None,
             file_encoding: FileEncoding::default(),
+            from_artboard: Vec::new(),
         }
     }
 
@@ -1088,8 +1344,9 @@ impl Document {
     }
 
     /// Every pixel surface the document holds: layer pixels and caches, masks, smart filter
-    /// masks, video frames (including the originals), channels, the quick mask, patterns and
-    /// the selection. History snapshots and saves cover exactly these tiles.
+    /// masks, video frames (including the originals), generative variations, channels, the quick
+    /// mask, the Color Table indices, patterns and the selection. History snapshots and saves
+    /// cover exactly these tiles.
     pub fn for_each_surface(&self, mut visit: impl FnMut(&Surface)) {
         for (_, _, layer) in self.walk() {
             if let Some(surface) = layer.surface() {
@@ -1111,9 +1368,18 @@ impl Document {
                     visit(frame);
                 }
             }
+            if let Some(generative) = &layer.generative {
+                for variation in &generative.variations {
+                    visit(variation);
+                }
+            }
         }
         for channel in self.channels.iter().chain(&self.quick_mask) {
             visit(&channel.surface);
+        }
+        if let Some(c) = &self.color_indices {
+            visit(&c.pixels);
+            visit(&c.indices);
         }
         for pattern in &self.patterns {
             visit(&pattern.surface);
@@ -1139,8 +1405,10 @@ impl Document {
         health
     }
 
-    /// Depth-first walk yielding `(path, depth, layer)` bottom-to-top.
+    /// Depth-first walk yielding `(path, depth, layer)` bottom-to-top. Each call counts in
+    /// [`walks`].
     pub fn walk(&self) -> Vec<(LayerPath, usize, &Layer)> {
+        WALKS.with(|n| n.set(n.get() + 1));
         fn rec<'a>(layers: &'a [Layer], prefix: &mut LayerPath, out: &mut Vec<(LayerPath, usize, &'a Layer)>) {
             for (i, l) in layers.iter().enumerate() {
                 prefix.push(i);
@@ -1156,23 +1424,13 @@ impl Document {
         out
     }
 
+    /// Every layer, nested ones included, counted from the layer index.
     pub fn layer_count(&self) -> usize {
-        self.walk().len()
+        self.layers.index().len()
     }
 
     pub fn path_of(&self, id: LayerId) -> Option<LayerPath> {
-        fn rec(layers: &[Layer], id: LayerId, path: &mut LayerPath) -> bool {
-            for (i, l) in layers.iter().enumerate() {
-                path.push(i);
-                if l.id == id || l.children().is_some_and(|ch| rec(ch, id, path)) {
-                    return true;
-                }
-                path.pop();
-            }
-            false
-        }
-        let mut path = Vec::new();
-        rec(&self.layers, id, &mut path).then_some(path)
+        self.layers.index().path(id).map(<[usize]>::to_vec)
     }
 
     /// The locks in force on the layer at `path`: its own and those of every group around it,
@@ -1210,11 +1468,27 @@ impl Document {
         self.background().is_some_and(|b| b.id == id)
     }
 
-    pub fn layer(&self, id: LayerId) -> Option<&Layer> {
-        fn rec(layers: &[Layer], id: LayerId) -> Option<&Layer> {
-            layers.iter().find_map(|l| if l.id == id { Some(l) } else { l.children().and_then(|ch| rec(ch, id)) })
+    /// Whether Multichannel image pixels live only in the ink channels. Conversion keeps a
+    /// transparent Background row for the Layers panel; older documents and mode-7 PSDs have no row.
+    /// Real layer pixels must retain their ordinary editing and export paths. Tiles that hold only
+    /// transparent pixels (an edit that wrote nothing) still count as empty.
+    pub fn is_multichannel_inks_only(&self) -> bool {
+        if self.mode != ColorMode::Multichannel {
+            return false;
         }
-        rec(&self.layers, id)
+        match self.layers.as_slice() {
+            [] => true,
+            [layer] if self.is_background(layer.id) => layer.surface().is_some_and(|surface| {
+                surface.format() == self.pixel_format()
+                    && surface.default_pixel().iter().all(|&value| value == 0.0)
+                    && (surface.tile_count() == 0 || surface.content_bounds().is_empty())
+            }),
+            _ => false,
+        }
+    }
+
+    pub fn layer(&self, id: LayerId) -> Option<&Layer> {
+        self.layer_at(self.layers.index().path(id)?)
     }
 
     pub fn layer_mut(&mut self, id: LayerId) -> Option<&mut Layer> {
@@ -1320,11 +1594,51 @@ impl Document {
         true
     }
 
+    /// "`base` N" with N one above the highest number among all layer names in the document
+    /// (groups and their contents included) that are exactly "`base` <number>", or 1 when there
+    /// is none (#25812, #25801). Only plain decimal numbers count: "`base` 05", "`base` +5",
+    /// "`base` 3 copy" and numbers too large for u64 are skipped. If the highest is u64::MAX,
+    /// falls back to [`Self::next_layer_name`] so the name stays unique.
+    pub fn next_numbered_layer_name(&self, base: &str) -> String {
+        let number = |name: &str| {
+            let digits = name.strip_prefix(base)?.strip_prefix(' ')?;
+            let n = digits.parse::<u64>().ok()?;
+            (n.to_string() == digits).then_some(n)
+        };
+        let highest = self.walk().into_iter().filter_map(|(_, _, l)| number(&l.name)).max().unwrap_or(0);
+        match highest.checked_add(1) {
+            Some(n) => format!("{base} {n}"),
+            None => self.next_layer_name(base),
+        }
+    }
+
     /// Next unused "Layer N" name.
     pub fn next_layer_name(&self, base: &str) -> String {
         let names: std::collections::HashSet<&str> = self.walk().into_iter().map(|(_, _, l)| l.name.as_str()).collect();
         // At most `names.len() + 1` candidates are needed, so the search always succeeds.
         (1..=names.len() + 1).map(|n| format!("{base} {n}")).find(|n| !names.contains(n.as_str())).unwrap_or_else(|| base.to_string())
+    }
+
+    /// The "Layer N" a new plain layer is suggested: one above the highest parsed number among
+    /// the names of every layer and group in the document, at any depth (#17366, #19650,
+    /// #22446), or 1. Only Layer > New > Layer and its dialog use this; other callers keep
+    /// [`Self::next_layer_name`]. Names must have the exact "Layer " prefix, and a number too
+    /// large for u64 is not counted.
+    pub fn next_layer_suggestion(&self) -> String {
+        fn highest(layers: &[Layer]) -> Option<u64> {
+            layers
+                .iter()
+                .flat_map(|layer| {
+                    let own = layer.name.strip_prefix("Layer ").and_then(|digits| digits.parse::<u64>().ok());
+                    let inner = match &layer.content {
+                        LayerContent::Group(group) => highest(&group.children),
+                        _ => None,
+                    };
+                    own.into_iter().chain(inner)
+                })
+                .max()
+        }
+        format!("Layer {}", highest(&self.layers).unwrap_or(0).saturating_add(1))
     }
 
     /// Name for a copy of a layer named `name`, unique in the document: "Layer 1 copy", then
@@ -1392,6 +1706,32 @@ mod tests {
         assert_eq!(d.unused_link_group(), Some(1));
         with(&mut d, &[0, 1, 2, 4, u64::MAX]);
         assert_eq!(d.unused_link_group(), Some(3));
+    }
+
+    /// Id lookups share one index per document state: 100 lookups on 200 layers build it once,
+    /// an edit builds it once more, and a clone built after the edit has its own.
+    #[test]
+    fn layer_lookups_share_one_index_per_state() {
+        let mut d = doc();
+        for i in 0..199 {
+            d.layers.push(Layer::raster(format!("l{i}"), PixelFormat::RGBA8));
+        }
+        let ids: Vec<LayerId> = d.layers.iter().map(|l| l.id).collect();
+        let first = d.layers.index().serial();
+        for i in 0..100 {
+            let id = ids[i * 2];
+            assert_eq!(d.layer(id).unwrap().id, id);
+            assert_eq!(d.path_of(id), Some(vec![i * 2]));
+        }
+        assert_eq!(d.layers.index().serial(), first);
+        assert!(d.shift(ids[10], 1));
+        assert_eq!(d.path_of(ids[10]), Some(vec![11]));
+        let second = d.layers.index().serial();
+        assert_ne!(second, first);
+        d.layer_mut(ids[3]).unwrap().name = "x".into();
+        let copy = d.clone();
+        assert_ne!(copy.layers.index().serial(), d.layers.index().serial());
+        assert_eq!(copy.layer(ids[3]).unwrap().name, "x");
     }
 
     #[test]
@@ -1616,6 +1956,12 @@ mod tests {
         assert_eq!(LayerContent::Group(Group { children: Vec::new(), expanded: true, artboard: None, frame_stroke: None }).article(), "a");
     }
 }
+
+#[cfg(test)]
+mod multichannel_ink_image_tests;
+
+#[cfg(test)]
+mod next_layer_name_artboard_tests;
 
 #[cfg(test)]
 mod id_tests {
