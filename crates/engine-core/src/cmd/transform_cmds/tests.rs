@@ -1403,6 +1403,28 @@ fn an_adjustment_mask_moves_with_the_layers_selected_or_linked_with_it() {
     }
 }
 
+/// The layer mask and the linked vector mask of an adjustment layer stay in line.
+#[test]
+fn an_adjustment_mask_moves_with_its_linked_vector_mask() {
+    let mut s = session_depth(8);
+    s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    s.execute("layer.vectorMask.revealAll", json!({})).unwrap();
+    let adjustment = |s: &Session| {
+        let st = s.active().unwrap();
+        st.doc.layer(st.active_layer.unwrap()).unwrap().vector_mask.clone().unwrap()
+    };
+    let square = photocraft_doc::vector::Path::new(vec![photocraft_doc::vector::Subpath::polygon(&[(10.0, 10.0), (40.0, 10.0), (40.0, 40.0), (10.0, 40.0)])]);
+    s.edit("path", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().vector_mask.as_mut().unwrap().path = square;
+        Ok(())
+    })
+    .unwrap();
+    assert!(adjustment(&s).linked);
+    let before = adjustment(&s).path.control_bounds().unwrap();
+    s.execute("edit.transform", json!({"dx": 7, "dy": 0, "target": "mask"})).unwrap();
+    assert!((adjustment(&s).path.control_bounds().unwrap().0 - before.0 - 7.0).abs() < 1e-6);
+}
+
 #[test]
 fn position_lock_refuses_a_lone_linked_mask_but_not_an_unlinked_one() {
     let lock = |s: &mut Session, id: LayerId| {

@@ -455,8 +455,10 @@ pub fn lone_target<'a>(doc: &'a Document, layer: Option<LayerId>, p: &Value) -> 
             let id = layer.ok_or_else(|| EngineError::Other("no active layer".into()))?;
             let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
             let m = l.mask.as_ref().ok_or_else(|| EngineError::Other("layer has no mask".into()))?;
-            // An adjustment layer linked to others moves its whole link group, as any linked layer does (#11217).
-            let adjustment = || matches!(l.content, LayerContent::Adjustment(_)) && box_targets(doc, &[id]) == [id];
+            // An adjustment layer linked to others moves its whole link group, as any linked layer does (#11217),
+            // and its mask keeps moving with a linked vector mask.
+            let adjustment =
+                || matches!(l.content, LayerContent::Adjustment(_)) && !l.vector_mask.as_ref().is_some_and(|v| v.linked) && box_targets(doc, &[id]) == [id];
             let alone = !m.linked || doc.selection.is_some() || adjustment();
             Ok(alone.then_some(&m.surface))
         }
