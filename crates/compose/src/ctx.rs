@@ -58,6 +58,10 @@ pub(crate) struct Ctx<'a> {
     /// Bounded group pages shared while rendering the current band, and (in a projected render) the
     /// pages and displaced shadow maps still in use, which count as held.
     pub(crate) paged_fx: std::sync::Mutex<super::fx_cache::PagedFxMaps>,
+    /// Taken by a projected render while it checks a build against its memory limit and while a
+    /// finished build turns from reserved into held, so a check never sees it as neither. Taken
+    /// before `fx_maps` and `paged_fx`, never while something is built.
+    pub(crate) fx_admission: std::sync::Mutex<()>,
     /// Gradient stroke shape/whole-region bounds for groups with displaced child shadows.
     pub(crate) paged_stroke_bounds: std::sync::Mutex<std::collections::HashMap<(u64, u64), (Rect, Rect)>>,
     /// The whole-region effect maps of this render's layers wouldn't fit in the effect cache
@@ -141,6 +145,7 @@ impl<'a> Ctx<'a> {
             fx_maps: Default::default(),
             fx_clip: Default::default(),
             paged_fx: Default::default(),
+            fx_admission: Default::default(),
             paged_stroke_bounds: Default::default(),
             fx_over_budget: fx_over_budget(&doc.layers, doc.bounds()),
             layer_keys: Default::default(),

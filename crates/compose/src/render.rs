@@ -485,6 +485,7 @@ pub fn render_layer(layer: &Layer, rect: Rect) -> Buffer {
             fx_maps: Default::default(),
             fx_clip: Default::default(),
             paged_fx: Default::default(),
+            fx_admission: Default::default(),
             paged_stroke_bounds: Default::default(),
             fx_over_budget: false,
             tone_luts: prepare_tones(std::slice::from_ref(layer), 0),

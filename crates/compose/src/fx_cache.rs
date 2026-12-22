@@ -588,7 +588,7 @@ pub(crate) fn fx_region_bytes(layers: &[Layer], canvas: Rect) -> u64 {
 }
 
 /// Counts `maps`, which a projected render is about to use, as held until it is dropped. Call it
-/// before the build's reservation is given back, so the bytes are never in neither count. Arrays
+/// in [`Reservation::hand_over`], so the bytes are never in neither count. Arrays
 /// that other held maps share are counted once ([`held_bytes`]).
 pub(crate) fn track_live<A: BufferAlloc>(maps: &std::sync::Arc<effects::FxMaps>, cx: &Ctx, alloc: &A) {
     if alloc.render_mode().is_none() {
@@ -631,6 +631,15 @@ impl<'a, A: BufferAlloc> Reservation<'a, A> {
     pub(crate) fn merge(&mut self, mut other: Self) {
         self.bytes = self.bytes.saturating_add(std::mem::take(&mut other.bytes));
     }
+
+    /// Runs `publish`, which counts the finished maps as held, and gives the reservation back, as
+    /// one step for the check in [`reserve_build`].
+    pub(crate) fn hand_over<T>(self, cx: &Ctx, publish: impl FnOnce() -> T) -> T {
+        let _admission = self.alloc.render_mode().is_some().then(|| cx.fx_admission.lock().unwrap_or_else(|e| e.into_inner()));
+        let published = publish();
+        drop(self);
+        published
+    }
 }
 
 impl<A: BufferAlloc> Drop for Reservation<'_, A> {
@@ -650,8 +659,9 @@ pub(crate) fn reserve_build<'a, A: BufferAlloc>(maps: usize, region: Rect, cx: &
     const SOURCE_BYTES: u64 = 2 * std::mem::size_of::<[f32; 4]>() as u64 + 4;
     let px = u64::from(region.width()).saturating_mul(u64::from(region.height()));
     let bytes = px.saturating_mul((maps as u64).saturating_mul(4).saturating_add(SOURCE_BYTES));
-    let held = held_bytes(cx);
-    alloc.reserve_effect_bytes(held, bytes)?;
+    // No build may turn from reserved into held between the two counts.
+    let _admission = cx.fx_admission.lock().unwrap_or_else(|e| e.into_inner());
+    alloc.reserve_effect_bytes(held_bytes(cx), bytes)?;
     Ok(Reservation { alloc, bytes })
 }
 
@@ -708,8 +718,7 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
             maps.use_stroke_shape_bounds(shape, whole);
         }
         let maps = std::sync::Arc::new(maps);
-        track_live(&maps, cx, alloc);
-        drop(reserved);
+        reserved.hand_over(cx, || track_live(&maps, cx, alloc));
         return Ok(match key {
             Some(key) if cacheable && photocraft_raster::spill::check_since(generation).is_ok() => {
                 cx.paged_fx.lock().unwrap_or_else(|e| e.into_inner()).store(key, maps)
@@ -748,10 +757,7 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
             cx.patterns,
             group_stroke_canvas(layer, cx),
         ));
-        let maps = cx.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert((maps, clipped)).0.clone();
-        // Counted as held from here on.
-        drop(reserved);
-        return Ok(maps);
+        return Ok(reserved.hand_over(cx, || cx.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert((maps, clipped)).0.clone()));
     }
     let maps = cached_effect_maps_with(layer, region, clipped, key, cx, alloc)?;
     Ok(cx.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert((maps, clipped)).0.clone())

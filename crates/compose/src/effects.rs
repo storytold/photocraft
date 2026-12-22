@@ -578,8 +578,7 @@ impl FxMaps {
         let maps = std::sync::Arc::new(Self { rect: maps.rect, arrays: maps.arrays.clone(), distant_shadows });
         // The tile's compositor holds the maps while it crops and paints them: they stay counted
         // until it drops them, not until the next build starts.
-        crate::fx_cache::track_live(&maps, cx, alloc);
-        drop(kept);
+        kept.hand_over(cx, || crate::fx_cache::track_live(&maps, cx, alloc));
         Ok(maps)
     }
 

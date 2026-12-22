@@ -378,3 +378,78 @@ fn a_refused_build_gives_every_reservation_back() {
     }
     assert!(refused > 0, "the shadows past the limit are refused");
 }
+
+/// Counts reservations, and runs `during` once between the moment a check has read the held bytes
+/// and the moment it adds its own.
+struct Interrupted<'a> {
+    building: AtomicU64,
+    /// Held and reserved bytes the last check saw.
+    seen: AtomicU64,
+    during: std::sync::Mutex<Option<Box<dyn FnOnce() + Send + 'a>>>,
+}
+
+impl BufferAlloc for Interrupted<'_> {
+    type Error = std::convert::Infallible;
+    fn render_mode(&self) -> Option<ColorMode> {
+        Some(ColorMode::Grayscale)
+    }
+    fn reserve_effect_bytes(&self, held: u64, bytes: u64) -> Result<(), Self::Error> {
+        let during = self.during.lock().unwrap().take();
+        if let Some(during) = during {
+            during();
+        }
+        self.seen.store(held + self.building.fetch_add(bytes, Ordering::SeqCst), Ordering::SeqCst);
+        Ok(())
+    }
+    fn release_effect_bytes(&self, bytes: u64) {
+        self.building.fetch_sub(bytes, Ordering::SeqCst);
+    }
+    fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<Buffer, Self::Error> {
+        crate::InfallibleBufferAlloc.filled(rect, color)
+    }
+    fn clone(&self, buffer: &Buffer) -> Result<Buffer, Self::Error> {
+        crate::InfallibleBufferAlloc.clone(buffer)
+    }
+    fn scalar_filled(&self, rect: Rect, value: f32) -> Result<Vec<f32>, Self::Error> {
+        crate::InfallibleBufferAlloc.scalar_filled(rect, value)
+    }
+}
+
+/// A build another tile finishes while a check runs is still in one of the check's two counts.
+#[test]
+fn a_build_finished_during_a_check_is_still_counted() {
+    let mut doc = document(64);
+    let layer = sparse(&doc, gradient_stroke());
+    doc.layers.push(layer);
+    let patterns = crate::pattern::PreparedPatterns::new(&[], crate::pattern::PREPARED_PATTERN_BYTES);
+    let cx = crate::ctx::Ctx::for_doc(&doc, &patterns);
+    let alloc = Interrupted { building: AtomicU64::new(0), seen: AtomicU64::new(0), during: Default::default() };
+    let area = Rect::new(0, 0, 8, 8);
+    let maps = crate::fx_cache::local_effect_maps_with(&doc.layers[0], area, &cx, &alloc).unwrap();
+    let size = maps.bytes() as u64;
+    // Only the hand-over below makes them count as held again.
+    cx.fx_maps.lock().unwrap().clear();
+    assert_eq!(crate::fx_cache::held_bytes(&cx), 0);
+    let mut finished = crate::fx_cache::reserve_build(1, area.inflate(64), &cx, &alloc).unwrap();
+    finished.shrink_to(size);
+    assert_eq!(alloc.building.load(Ordering::SeqCst), size, "the other tile's build is reserved");
+    std::thread::scope(|scope| {
+        let (cx, alloc, maps) = (&cx, &alloc, &maps);
+        let (start, started) = std::sync::mpsc::channel::<()>();
+        let (done, finished_early) = std::sync::mpsc::channel::<()>();
+        scope.spawn(move || {
+            started.recv().unwrap();
+            finished.hand_over(cx, || crate::fx_cache::track_live(maps, cx, alloc));
+            let _ = done.send(());
+        });
+        // The hand-over gets time to slip in; it must wait for the check instead.
+        let interrupted: Box<dyn FnOnce() + Send> = Box::new(move || {
+            start.send(()).unwrap();
+            let _ = finished_early.recv_timeout(std::time::Duration::from_millis(500));
+        });
+        *alloc.during.lock().unwrap() = Some(interrupted);
+        drop(crate::fx_cache::reserve_build(1, area, cx, alloc).unwrap());
+    });
+    assert!(alloc.seen.load(Ordering::SeqCst) >= size, "the finished build is in neither count");
+    assert_eq!((alloc.building.load(Ordering::SeqCst), crate::fx_cache::held_bytes(&cx)), (0, size));
+}
