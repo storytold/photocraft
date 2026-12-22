@@ -154,7 +154,9 @@ pub fn lab_stats(px: &[[f32; 4]], mask: Option<&[f32]>) -> Option<LabStats> {
 pub struct MatchColor {
     /// 1..=200 (100 = matched luminance).
     pub luminance: f32,
-    /// Color intensity 1..=200 (100 = matched chroma; 1 ≈ gray).
+    /// Color intensity 1..=200 (100 = matched chroma). Below 100 colours move toward a common
+    /// tint (the layer's average with no source, the source's mean a*/b* with one), not to
+    /// gray; above 100 they spread further.
     pub intensity: f32,
     /// 0..=100: blend back toward the original.
     pub fade: f32,
@@ -187,7 +189,9 @@ fn log_cone(c: [f32; 3]) -> [f32; 3] {
 
 /// The colour contrast Color Intensity leaves, given the contrast at Intensity 100 (1 with no
 /// source, source spread / target spread with one). Measured on the reference application
-/// (#25759): the logarithm of Intensity / 100 is added, and the result stops at 0 (all gray).
+/// (#25759): the logarithm of Intensity / 100 is added, and the result stops at 0, where every
+/// colour sits at the common tint (the layer's average with no source, the source's mean with
+/// one) rather than gray.
 fn intensity_gain(at_100: f32, intensity: f32) -> f32 {
     (at_100 + (intensity / 100.0).max(f32::MIN_POSITIVE).ln()).max(0.0)
 }
