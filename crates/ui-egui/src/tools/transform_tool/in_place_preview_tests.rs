@@ -119,6 +119,29 @@ fn blend_if_in_the_group_reads_the_layers_under_it() {
     compare(&mut app, 1.0);
 }
 
+/// A Normal child whose shadow blends in Screen meets the layers under the group through the shadow:
+/// the compositor draws an effect into the backdrop.
+#[test]
+fn an_effect_in_the_group_blends_with_the_layers_under_it() {
+    let mut app = document();
+    let mut g = group(BlendMode::Normal, Vec::new());
+    let child = &mut g.children_mut().unwrap()[0];
+    let mut shadow = photocraft_doc::Effect::default_drop_shadow();
+    if let photocraft_doc::Effect::DropShadow(s) = &mut shadow {
+        // A copy of the square 15 px down and to the right, as solid as the square.
+        s.common = photocraft_doc::effects::FxCommon::new(BlendMode::Screen, 1.0);
+        s.color = photocraft_color::Color::rgb(0.2, 0.2, 0.8);
+        (s.distance, s.spread, s.size, s.angle, s.use_global_light) = (15.0, 1.0, 0.0, -45.0, false);
+    }
+    child.effects.enabled = true;
+    child.effects.items = vec![shadow];
+    add(&mut app, g);
+    open_box(&mut app);
+    move_box(&mut app, 40.0, 40.0);
+    assert!(styled_composite(&app, 1.0).is_some(), "the shadow meets the layers under the group");
+    compare(&mut app, 1.0);
+}
+
 /// A filter layer in the group filters the group at its new size: the blur is as wide as after the
 /// commit, not scaled with the box.
 #[test]

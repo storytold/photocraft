@@ -22,7 +22,7 @@ use craft::imaging::ui::transform_preview::{PreviewTextures, StylePlan, StyledCo
 use egui::ColorImage;
 use photocraft_algo::transform::Homography;
 use photocraft_color::{BlendMode, ColorMode};
-use photocraft_doc::{Document, Layer, LayerContent, LayerId};
+use photocraft_doc::{Document, Effect, Layer, LayerContent, LayerId};
 use photocraft_geom::{Affine, Rect};
 use photocraft_raster::Surface;
 
@@ -293,19 +293,37 @@ fn blends_through(layer: &Layer, mode: ColorMode) -> bool {
 }
 
 /// Whether `layer` or something in it depends on what is under it: a blend mode, an adjustment,
-/// Blend If, or advanced blending (a knockout, restricted channels). A filter layer counts too: it
-/// filters the group's own pixels, by a size in document pixels that doesn't scale with the box.
+/// Blend If, advanced blending (a knockout, restricted channels), or an effect in a mode other
+/// than Normal (a shadow or glow is drawn into what is under the layer). A filter layer counts too:
+/// it filters the group's own pixels, by a size in document pixels that doesn't scale with the box.
 fn meets_layers_below(layer: &Layer, mode: ColorMode) -> bool {
     layer.visible
         && (!plain(layer)
             || layer.excluded_channels != 0
             || !layer.advanced.is_default()
+            || effect_blends(layer)
             || photocraft_compose::blend_if_active(layer, mode)
             || match &layer.content {
                 LayerContent::Filter(_) => true,
                 LayerContent::Group(g) => g.children.iter().any(|c| meets_layers_below(c, mode)),
                 _ => false,
             })
+}
+
+/// Whether an enabled effect of `layer` blends in a mode other than Normal (Bevel & Emboss: its
+/// highlight or its shadow). The compositor draws the effects into the backdrop, which in a Pass
+/// Through group holds the layers under the group.
+fn effect_blends(layer: &Layer) -> bool {
+    let other = |m: BlendMode| m != BlendMode::Normal;
+    layer.effects.enabled
+        && layer.effects.items.iter().filter(|e| e.enabled()).any(|e| match e {
+            Effect::DropShadow(s) | Effect::InnerShadow(s) => other(s.common.blend),
+            Effect::OuterGlow(g) | Effect::InnerGlow(g) => other(g.common.blend),
+            Effect::Stroke(s) => other(s.common.blend),
+            Effect::ColorOverlay { common, .. } | Effect::GradientOverlay { common, .. } | Effect::PatternOverlay { common, .. } => other(common.blend),
+            Effect::Satin(s) => other(s.common.blend),
+            Effect::BevelEmboss(b) => other(b.highlight.blend) || other(b.shadow.blend),
+        })
 }
 
 /// Whether Content-Aware Scale's result drawn over the document without the scaled area, under the
