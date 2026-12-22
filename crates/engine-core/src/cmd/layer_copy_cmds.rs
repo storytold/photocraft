@@ -500,13 +500,16 @@ fn copy_placement(
         LayerContent::Group(g) => {
             let (mut bounds, mut unbounded, mut stationary) = (Rect::EMPTY, false, false);
             for (child, counts) in placed_children(&g.children) {
-                if !(counts && counts_for_placement(child)) {
+                if matches!(child.content, LayerContent::Adjustment(_) | LayerContent::Filter(_)) {
                     *measured = measured.union(&moving_pixels(child, doc, paints));
                     continue;
                 }
+                let counts = counts && counts_for_placement(child);
                 let Some(placement) = copy_placement(child, doc, dest, paints, measured) else { continue };
                 match placement {
+                    // Also in a child that only follows: the copy leaves its fixed mask behind (#27230).
                     CopyPlacement::Stationary => stationary = true,
+                    _ if !counts => {}
                     CopyPlacement::Unbounded(rect) => {
                         unbounded = true;
                         bounds = bounds.union(&rect);
@@ -692,18 +695,35 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         let mut measured = Rect::EMPTY;
         // Unlinked masks stay in document coordinates, even when the board has an offset.
         let target = board.map_or_else(|| ddoc.bounds(), |(_, b)| b);
-        // Adjustment layers copied on their own are placed by their masks.
-        let counted = copies.layers.iter().any(counts_for_placement);
-        let mut each = Vec::new();
+        let (mut each, mut shows) = (Vec::new(), false);
         for l in &copies.layers {
-            if !(if counted { counts_for_placement(l) } else { matches!(l.content, LayerContent::Adjustment(_)) }) {
+            if matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Filter(_)) {
                 measured = measured.union(&moving_pixels(l, &sdoc, &paints));
                 continue;
             }
+            let counts = counts_for_placement(l);
             match copy_placement(l, &sdoc, target, &paints, &mut measured) {
-                Some(CopyPlacement::Stationary) => each.push(sdoc.bounds()),
-                Some(CopyPlacement::Unbounded(bounds) | CopyPlacement::Bounds(bounds)) if !bounds.is_empty() => each.push(bounds),
+                Some(CopyPlacement::Stationary) => {
+                    shows = true;
+                    each.push(sdoc.bounds());
+                }
+                Some(CopyPlacement::Unbounded(bounds) | CopyPlacement::Bounds(bounds)) if counts => {
+                    shows = true;
+                    if !bounds.is_empty() {
+                        each.push(bounds);
+                    }
+                }
                 _ => {}
+            }
+        }
+        // Adjustment layers copied on their own, or beside layers that show nothing, are placed by their masks.
+        if !shows {
+            for l in copies.layers.iter().filter(|l| matches!(l.content, LayerContent::Adjustment(_))) {
+                match copy_placement(l, &sdoc, target, &paints, &mut measured) {
+                    Some(CopyPlacement::Stationary) => each.push(sdoc.bounds()),
+                    Some(CopyPlacement::Unbounded(bounds) | CopyPlacement::Bounds(bounds)) if !bounds.is_empty() => each.push(bounds),
+                    _ => {}
+                }
             }
         }
         let placed = each.iter().fold(Rect::EMPTY, |a, b| a.union(b));

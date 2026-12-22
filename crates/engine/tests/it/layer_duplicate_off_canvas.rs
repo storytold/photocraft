@@ -707,3 +707,39 @@ fn only_what_an_enabled_mask_shows_of_a_layer_is_placed() {
     change(&mut s, ids[0], |l| l.mask = Some(mask_showing(Rect::new(50, 200, 60, 210))));
     assert_eq!(copy(&mut s, &ids, true)["offset"], json!([45, -155]));
 }
+
+/// The mask of a fill that only follows its group (it is hidden, or clipped to a layer below) but is not linked would
+/// stay behind when the copy moves (#27230): the copy keeps its place, as with a fill that counts. The same beside a
+/// hidden group that holds it.
+#[test]
+fn a_fixed_mask_in_a_layer_that_only_follows_keeps_the_copy_in_place() {
+    for (hidden, linked, offset) in [(false, true, [-170, -110]), (false, false, [0, 0]), (true, true, [-170, -110]), (true, false, [0, 0])] {
+        let (mut s, ids) = docs(&[("P", 250, 150, 40, 20)]);
+        let fill = masked_fill(&mut s, 260, 155);
+        change(&mut s, fill, |l| {
+            (l.visible, l.clipped) = (!hidden, !hidden);
+            l.mask.as_mut().unwrap().linked = linked;
+        });
+        s.execute("layer.select", json!({"layers": [ids[0].0, fill.0]})).unwrap();
+        let group = LayerId(s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap());
+        assert_eq!(s.documents()[0].doc.layer(group).unwrap().children().map(|c| c.len()), Some(2));
+        assert_eq!(copy(&mut s, &[group], true)["offset"], json!(offset), "hidden {hidden}, linked {linked}");
+    }
+    for (linked, offset) in [(true, [-170, -110]), (false, [0, 0])] {
+        let (mut s, ids) = docs(&[("P", 250, 150, 40, 20)]);
+        let fill = masked_fill(&mut s, 260, 155);
+        change(&mut s, fill, |l| l.mask.as_mut().unwrap().linked = linked);
+        let group = LayerId(s.execute("layer.groupLayers", json!({"layer": fill.0})).unwrap()["layer"].as_u64().unwrap());
+        change(&mut s, group, |l| l.visible = false);
+        assert_eq!(copy(&mut s, &[ids[0], group], true)["offset"], json!(offset), "a hidden group beside P, linked {linked}");
+    }
+}
+
+/// A layer whose mask hides all of it does not count, so an adjustment layer copied with it is placed as on its own.
+#[test]
+fn a_masked_away_layer_does_not_stop_an_adjustment_from_being_centred() {
+    let (mut s, ids) = docs(&[("P", 20, 20, 40, 20)]);
+    change(&mut s, ids[0], |l| l.mask = Some(photocraft_doc::LayerMask::hide_all()));
+    let invert = masked_invert(&mut s, 250, 150, 40, 20);
+    assert_eq!(copy(&mut s, &[ids[0], invert], true)["offset"], json!([-170, -110]));
+}
