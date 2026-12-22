@@ -595,7 +595,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("layer.smartObjects.relinkToFile", "Relink to File…", SO, r##"{"layer":id?,"path":str}"##, replaceable_smart, |s, p| {
             lock_all(s, &contents::replace_targets(s, p)?)?;
             let path = path_param("layer.smartObjects.relinkToFile", p)?.to_string();
-            set_source(s, p, "Relink to File", false, |_, _| Ok(SmartSource::Linked { path }))
+            set_source(s, p, "Relink to File", false, false, |_, _| Ok(SmartSource::Linked { path }))
         }),
         spec!(
             "layer.smartObjects.updateModifiedContent",
@@ -664,12 +664,12 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.convertToLinked",
             "Convert to Linked…",
             SO,
-            r##"{"layer":id?,"path":str} (writes the contents there; default: the active layer when it is a smart object, else the top-most selected one)"##,
+            r##"{"layer":id?,"path":str} (writes the contents there and links that layer alone: copies that shared its contents stay as they are; default: the active layer when it is a smart object, else the top-most selected one)"##,
             |s| if mixed_selection(s) { Ok(()) } else { has_smart(s) },
             |s, p| {
                 let path = path_param("layer.smartObjects.convertToLinked", p)?.to_string();
                 let p = &selected_target(s, p, is_smart);
-                set_source(s, p, "Convert to Linked", false, |meta, src| {
+                set_source(s, p, "Convert to Linked", false, true, |meta, src| {
                     let (_, bytes) = source_bytes(meta, src).ok_or_else(|| other("the smart object's contents are unavailable"))?;
                     crate::file_cmds::write_file(&path, &bytes)?;
                     Ok(SmartSource::Linked { path })
@@ -773,6 +773,8 @@ mod unpack;
 
 #[cfg(test)]
 mod convert_opacity_tests;
+#[cfg(test)]
+mod convert_to_linked_copies_tests;
 #[cfg(test)]
 mod document_wide_enabled_tests;
 #[cfg(test)]
