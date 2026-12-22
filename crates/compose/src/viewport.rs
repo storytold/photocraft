@@ -8,7 +8,7 @@ use photocraft_raster::{Interrupt, Surface};
 /// The feather radius whose `feather_sigma` is `sigma` (inverting
 /// `sqrt(px^2 + min(px, 1) / 6)`), so a preview can scale the blur itself.
 fn feather_for_sigma(sigma: f32) -> f32 {
-    if !(sigma > 0.0) {
+    if sigma.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         0.0
     } else if sigma * sigma >= 7.0 / 6.0 {
         (sigma * sigma - 1.0 / 6.0).sqrt()
@@ -285,7 +285,12 @@ mod tests {
             let preview = preview_page(&d, d.bounds(), 4, Interrupt::NONE).unwrap();
             let exact = render_page(&d, d.bounds(), 4, Interrupt::NONE).unwrap();
             for cell in [90, 97, 102, 110] {
-                assert!((preview.px[cell][1] - exact.px[cell][1]).abs() < 0.12, "feather {feather} cell {cell}: preview {:?} vs exact {:?}", preview.px[cell], exact.px[cell]);
+                assert!(
+                    (preview.px[cell][1] - exact.px[cell][1]).abs() < 0.12,
+                    "feather {feather} cell {cell}: preview {:?} vs exact {:?}",
+                    preview.px[cell],
+                    exact.px[cell]
+                );
             }
         }
         // Partial page not starting at the origin: cells are globally aligned, and the
