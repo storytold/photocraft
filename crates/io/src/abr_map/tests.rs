@@ -305,6 +305,7 @@ fn v1_v2_brushes_become_presets() {
         assert_eq!((c.brush.size, c.brush.hardness, c.brush.angle, c.brush.roundness, c.brush.spacing), (13.0, 0.5, 20.0, 0.6, 0.25));
         let s = &imp.presets[1];
         assert_eq!(s.name, if version == 2 { "Dune Grass" } else { "Sampled Brush 2" });
+        assert_eq!(s.brush.tip_name.as_deref(), (version == 2).then_some("Dune Grass"), "a made-up preset name is not the tip's name");
         assert_eq!((s.brush.size, s.brush.spacing, s.brush.aliased), (30.0, 0.25, true));
     }
 }

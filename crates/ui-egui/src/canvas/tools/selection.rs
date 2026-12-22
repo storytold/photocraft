@@ -178,6 +178,15 @@ pub(crate) fn drag_delta(phase: SelectPhase) -> Option<(i32, i32)> {
     }
 }
 
+/// The cursor over a selection a press would move: the arrow with a small dashed rectangle (#12572). The framework's
+/// tools ask for the system move cursor there and for nothing else, so that one is replaced; every other cursor stays.
+pub(crate) fn move_selection_cursor(cursor: Cursor) -> Cursor {
+    if cursor == Cursor::System(CursorIcon::Move) {
+        return PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::RectMarquee)).into();
+    }
+    cursor
+}
+
 /// The drag of a press inside the selection for the app's own tools that select (the Magic Wand, and Object Selection
 /// with Object Finder on): a marquee runs it, so one mechanism drags every selection, and its events go through
 /// [`apply`] like the marquee's own. The tool decides which presses it gets.
@@ -243,14 +252,14 @@ impl InsideSelectionDrag {
         }
     }
 
-    /// The marquee's cursor over the selection: the move cursor for the outline, kept while the drag runs. The
-    /// marquees' own plain arrow during the drag (#18122) was measured only for them, so these tools keep the move
-    /// cursor.
+    /// The marquee's cursor over the selection: the move-selection cursor for the outline, kept while the drag runs.
+    /// The marquees' own plain arrow during the drag (#18122) was measured only for them, so these tools keep the
+    /// move-selection cursor.
     pub(crate) fn cursor(&mut self, probe: &dyn SelectionProbe, cx: &ToolContext<'_>) -> Cursor {
         if let SelectPhase::Dragging(SelectionDrag { kind: DragKind::Outline, .. }) = self.phase() {
-            return CursorIcon::Move.into();
+            return move_selection_cursor(CursorIcon::Move.into());
         }
-        self.marquee.pass(probe).cursor(cx)
+        move_selection_cursor(self.marquee.pass(probe).cursor(cx))
     }
 
     /// Runs what the drag reported during the run; `tool` is the tool whose drag it was.
@@ -742,7 +751,7 @@ impl CanvasTool for SelectionPass<'_> {
             let mut guard = self.state.borrow_mut();
             return WandPass { state: &mut guard.wand, probe: &self.probe, bar: self.bar }.wand_cursor(cx);
         }
-        self.with(|t| t.cursor(cx))
+        move_selection_cursor(self.with(|t| t.cursor(cx)))
     }
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
@@ -1120,12 +1129,18 @@ fn apply(app: &mut PhotocraftApp, prompted: &mut bool, tool: Tool, event: Select
     }
 }
 
-/// A Magic Wand click: a New click off the document deselects (Photoshop's "Deselect", #11782), any other samples.
+/// A Magic Wand click: a New click off the document deselects ("Deselect", #11782), any other samples. With nothing
+/// selected that click records its "Deselect" step too (#12572); the Deselect command is unavailable then, so the wand's
+/// own command does it, at a point no document has.
 fn wand_click(app: &mut PhotocraftApp, click: &WandClick) {
     let (x, y) = (click.at.x.floor(), click.at.y.floor());
     let on_canvas = app.session.active().is_some_and(|st| st.doc.bounds().contains(x as i32, y as i32));
     if click.operation == SelectionOperation::New && !on_canvas {
-        deselect(app);
+        if app.session.is_enabled("select.deselect") {
+            deselect(app);
+        } else if app.session.active().is_some() {
+            run(app, "select.magicWand", json!({"x": -1, "y": -1, "mode": "replace"}));
+        }
         return;
     }
     let o = app.ui.tool_options.clone();
@@ -1276,6 +1291,10 @@ mod magic_wand_cursor_tests;
 #[cfg(test)]
 #[path = "lasso_straight_segment_cursor_tests.rs"]
 mod lasso_straight_segment_cursor_tests;
+
+#[cfg(test)]
+#[path = "move_selection_cursor_tests.rs"]
+mod move_selection_cursor_tests;
 
 #[cfg(test)]
 #[path = "selection_ctrl_move_cursor_tests.rs"]

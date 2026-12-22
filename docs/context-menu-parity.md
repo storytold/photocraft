@@ -58,19 +58,19 @@ The reference does not establish Photoshop's behavior for right-clicks on a sing
 
 ## Selection canvas reference (2026-10-08)
 
-Right-click with a Marquee, Lasso, Polygonal Lasso, Magic Wand or Object Selection tool. Rows keep the command id, dialog and enablement of their menu-bar twins (`canvas_tool_menu::SELECTION_MENU`); a greyed row never runs.
+Right-click with a Marquee, Lasso, Object Selection or Quick Selection tool, or with the Patch tool outside its selection. Rows keep the command id, dialog and enablement of their menu-bar twins (`canvas_tool_menu::MEASURED_SELECTION_MENU`); a greyed row never runs.
 
 | Group | Rows with an active selection (Photoshop 2026 order) | PhotoCraft command |
 |---|---|---|
 | Selection | Deselect; Select Inverse; Feather…; Select and Mask… | `select.deselect`, `select.inverse`, `select.modify.feather`, `select.selectAndMask` |
 | Store | Save Selection…; Make Work Path… | `select.saveSelection`; `select.toWorkPath` after a Tolerance dialog |
 | Layer | Layer via Copy; Layer via Cut; New Layer… | `layer.new.layerViaCopy`, `layer.new.layerViaCut`, `layer.new.layer` |
-| Transform | Free Transform; Transform Selection; Distort; Perspective | `edit.freeTransform`, `select.transformSelection`, `edit.transform.distort`, `edit.transform.perspective` |
-| Fill | Fill…; Stroke…; Content-Aware Fill… | `edit.fill`, `edit.stroke`, `edit.contentAwareFill` |
+| Transform | Free Transform; Transform Selection | `edit.freeTransform`, `select.transformSelection` |
+| Fill | Fill…; Stroke…; Content-Aware Fill…; AI Fill… (greyed until its command exists); Delete and Fill Selection | `edit.fill`, `edit.stroke`, `edit.contentAwareFill`, `edit.generativeFill`, `edit.deleteAndFillSelection` |
 | Filter | Last Filter | `filter.lastFilter` |
 | Fade | Fade… | `edit.fade` |
 
-Photoshop's Generative Fill and Delete and Fill Selection rows are left out: PhotoCraft has no such commands. With nothing selected the menu offers Select All, Reselect, Color Range… and Load Selection… (`NO_SELECTION_MENU`). Adobe-adjacent sources document Color Range there; the other rows are **inferred** until a dated capture confirms them.
+The Content-Aware Move tool outside its selection shows `SELECTION_MENU`, which adds Distort and Perspective and lists Delete and Fill Selection before Fill…. The Magic Wand has its own menu (`canvas_tool_menu::WAND_SELECTION_MENU`), without the Transform and Fill groups and New Layer…. With nothing selected the menu offers Select All, Reselect, Color Range… and Load Selection… (`NO_SELECTION_MENU`). Adobe-adjacent sources document Color Range there; the other rows are **inferred** until a dated capture confirms them.
 
 ## Panel and workspace matrix
 

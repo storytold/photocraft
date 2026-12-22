@@ -15,7 +15,7 @@ const INVALID_ALERT: &str = "Invalid numeric entry. An integer between -180° an
 
 /// Asserts `message` is the whole `expected` alert, ignoring only the spacing around the degree marks.
 fn assert_alert(message: &str, expected: &str) {
-    let squeeze = |s: &str| s.replace([' ', '\u{a0}', '\u{202f}'], "");
+    let squeeze = |s: &str| [" °", "\u{a0}°", "\u{202f}°"].iter().fold(s.to_owned(), |s, spaced| s.replace(spaced, "°"));
     assert_eq!(squeeze(message), squeeze(expected), "{message:?}");
 }
 

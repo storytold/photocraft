@@ -103,8 +103,9 @@ use render::in_blend_space;
 use render::render_tiled_with;
 pub(crate) use render::visible_layers;
 pub use render::{
-    BAND_PIXELS, MAX_RENDER_PIXELS, RenderBandsError, band_rows_for, cmyk_space, composite_to_surface, composite_to_surface_with_interrupt, flatten,
-    flatten_to_surface, render, render_bands, render_bands_cached, render_cached, render_layer, render_layer_in, render_tiled, try_render_bands,
+    BAND_PIXELS, MAX_RENDER_PIXELS, MAX_SPATIAL_MARGIN, RenderBandsError, band_rows_for, cmyk_space, composite_to_surface, composite_to_surface_with_interrupt,
+    flatten, flatten_to_surface, forget_haze, render, render_bands, render_bands_cached, render_cached, render_layer, render_layer_in, render_tiled,
+    retain_haze, spatial_margin_in, spatial_reach_in, try_render_bands,
 };
 
 /// Straight-alpha RGBA float buffer covering a rectangle.
@@ -209,6 +210,10 @@ pub(crate) trait BufferAlloc {
     fn render_mode(&self) -> Option<photocraft_color::ColorMode> {
         None
     }
+    /// Native CMYK/Lab → working Gray pattern projection for scoped brush capture (#21405).
+    fn native_pattern_gray(&self) -> Option<pattern::NativePatternGray<'_>> {
+        None
+    }
     /// Override only source surface reads; intermediate compositor buffers retain their values.
     fn surface(&self, _surface: &Surface, _rect: Rect) -> Result<Option<Buffer>, Self::Error> {
         Ok(None)
@@ -218,6 +223,11 @@ pub(crate) trait BufferAlloc {
     fn surface_with_coverage(&self, surface: &Surface, rect: Rect, _coverage: Option<&[f32]>) -> Result<Option<Buffer>, Self::Error> {
         self.surface(surface, rect)
     }
+    /// Source read used when building a layer's effect silhouette: pixels outside the active
+    /// selection can still cast shadows, glows or strokes into the selection.
+    fn surface_for_effect_shape(&self, surface: &Surface, rect: Rect, coverage: Option<&[f32]>) -> Result<Option<Buffer>, Self::Error> {
+        self.surface_with_coverage(surface, rect, coverage)
+    }
     /// Project fill metadata before validating its cached pixels, matching Mode conversion.
     fn fill(&self, _fill: &photocraft_doc::Fill) -> Option<photocraft_doc::Fill> {
         None
@@ -226,11 +236,26 @@ pub(crate) trait BufferAlloc {
     fn gradient(&self, _layer: photocraft_doc::LayerId) -> Option<(&photocraft_doc::Fill, &gradient_fill::Ramp, bool)> {
         None
     }
+    /// Borrow Mode-converted layer effects prepared once for a particular layer.
+    fn effects(&self, _layer: photocraft_doc::LayerId) -> Option<&photocraft_doc::Effects> {
+        None
+    }
+    /// Borrow Mode-converted stroked shape fill and stroke paint prepared once for a particular layer.
+    fn shape(&self, _layer: photocraft_doc::LayerId) -> Option<(Option<&photocraft_doc::Fill>, Option<&photocraft_doc::vector::ShapeStroke>)> {
+        None
+    }
     /// Fill layers' pixels end at this rectangle (the canvas) instead of running on past it: the
     /// shape a group holding fill layers gives its effects (`extents::fill_layer_ends_at_canvas`).
     fn fills_end_at(&self) -> Option<Rect> {
         None
     }
+    /// Ask for `bytes` to build effect maps while `held` bytes of finished ones are kept. A
+    /// render with a memory limit refuses here, before anything is allocated.
+    fn reserve_effect_bytes(&self, _held: u64, _bytes: u64) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    /// Give back a reservation once its build is finished.
+    fn release_effect_bytes(&self, _bytes: u64) {}
     fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<Buffer, Self::Error>;
     fn clone(&self, buffer: &Buffer) -> Result<Buffer, Self::Error>;
     fn scalar_filled(&self, rect: Rect, value: f32) -> Result<Vec<f32>, Self::Error>;

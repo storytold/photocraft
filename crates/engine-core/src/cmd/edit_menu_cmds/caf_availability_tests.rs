@@ -1,6 +1,6 @@
 //! #14251: Edit › Content-Aware Fill is unavailable on a hidden layer and in Indexed Color (a layer
-//! locked on its own is greyed too, #20831). 16-bit, Grayscale and RGB documents keep filling; Delete and Fill Selection
-//! keeps today's rules.
+//! locked on its own keeps it available, #23469). 16-bit, Grayscale and RGB documents keep filling;
+//! Delete and Fill Selection keeps today's rules.
 
 use serde_json::{Value, json};
 
