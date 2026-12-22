@@ -402,6 +402,12 @@ pub fn resize_surface_in_canvas(s: &Surface, sx: f64, sy: f64, filter: Resample,
     resize(s, sx, sy, filter, Some(canvas))
 }
 
+/// [`resize_surface_in_canvas`] (or, with no canvas, [`resize_surface`]) that stops between groups
+/// of bands once `ctl` is cancelled; its result is then not the resized image.
+pub(crate) fn resize_until(s: &Surface, sx: f64, sy: f64, filter: Resample, canvas: Option<Rect>, ctl: &photocraft_raster::Interrupt) -> Surface {
+    resize_controlled(s, (sx, sy), filter, canvas, READ_BUDGET, ctl, false)
+}
+
 /// Image Size and Fit Image's raster-layer resize. In the measured RGBA8 half-size bicubic
 /// case (#13857), use source-edge sample centers at fractional layer bounds while still sampling
 /// the surrounding transparency. Canvas-edge pixels and other filters, scales and depths keep

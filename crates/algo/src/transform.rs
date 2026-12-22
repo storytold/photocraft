@@ -12,7 +12,7 @@ pub use photocraft_geom::Interpolation as Interp;
 use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, Surface};
 
-use crate::resample::{CropKeys, Resample, resize_surface};
+use crate::resample::{CropKeys, Resample};
 
 /// 3×3 projective matrix, row-major: `[x', y', w'] = H · [x, y, 1]`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -146,13 +146,15 @@ fn reducer(interp: Interp) -> Option<Resample> {
     }
 }
 
-/// The scale per axis of an affine `h` that keeps the axes (no rotation or skew, maybe a flip),
-/// or `None` for any other, including one with any projective term.
-fn axis_scales(h: &Homography) -> Option<(f64, f64)> {
+/// The scale per axis of an affine `h` that keeps the axes of `r` (no rotation or skew, maybe a
+/// flip), or `None` for any other, including one with any projective term.
+fn axis_scales(h: &Homography, r: Rect) -> Option<(f64, f64)> {
     let m = &normalized(h)?.0;
-    let tiny = |v: f64| v.abs() < 1e-9;
+    // Rounding leaves a trace of skew in a half turn. It counts by how far it moves the pixels of
+    // `r`, which may lie far from the origin.
+    let still = |v: f64, a: i32, b: i32| v.abs() * f64::from(a).abs().max(f64::from(b).abs()) < 1e-4;
     // No projective term at all: a tiny one dropped here would move pixels far from the origin by many pixels.
-    (tiny(m[1]) && tiny(m[3]) && m[6] == 0.0 && m[7] == 0.0).then(|| (m[0].abs(), m[4].abs()))
+    (still(m[1], r.y0, r.y1) && still(m[3], r.x0, r.x1) && m[6] == 0.0 && m[7] == 0.0).then(|| (m[0].abs(), m[4].abs()))
 }
 
 /// `h` scaled so its last entry is 1 (the same map), or `None` when that entry is zero or not finite.
@@ -903,7 +905,7 @@ fn warp(
         return Ok(out);
     }
     // A plain move has no scale for the variants to filter by: it keeps Bicubic's sampling.
-    let interp = if axis_scales(h) == Some((1.0, 1.0)) { interp.without_variants() } else { interp };
+    let interp = if axis_scales(h, src_rect) == Some((1.0, 1.0)) { interp.without_variants() } else { interp };
     // A transform that keeps the axes (a scale and a move) with Smoother, Sharper or Automatic is
     // drawn as the reference application draws it: Image Size's passes into the snapped box.
     if clip.is_none() && canvas.is_none() && crop_method.is_none() {
@@ -913,7 +915,7 @@ fn warp(
             Interp::BicubicAutomatic => Some(crate::scale_axes::Filter::Automatic),
             _ => None,
         };
-        if let (Some(filter), Some((sx, sy)), Some(n)) = (filter, axis_scales(h), normalized(h))
+        if let (Some(filter), Some((sx, sy)), Some(n)) = (filter, axis_scales(h, src_rect), normalized(h))
             && n.0[0] > 0.0
             && n.0[4] > 0.0
         {
@@ -921,6 +923,10 @@ fn warp(
             let place = [sx, sy, m[0] * f64::from(src_rect.x0) + m[2], m[4] * f64::from(src_rect.y0) + m[5]];
             if let Some(done) = crate::scale_axes::scale(src, src_rect, place, filter, ctl) {
                 return Ok(done);
+            }
+            // It also declines once cancelled: don't start the general path's reductions then.
+            if ctl.cancelled() {
+                return Ok(out);
             }
         }
     }
@@ -970,7 +976,7 @@ fn warp(
     // Perspective Crop's Bilinear reduction is averaged per output pixel below.
     // Bicubic Automatic picks Sharper or Smoother per axis on a transform that keeps the axes,
     // and is Bicubic on any other. The other bicubics keep their filter on both axes.
-    let axes = axis_scales(&h);
+    let axes = axis_scales(&h, src_rect);
     let per_axis = |k: f64, m: Interp| match m {
         Interp::BicubicAutomatic if k < 1.0 => Resample::BicubicSharper,
         Interp::BicubicAutomatic if k > 1.0 => Resample::BicubicSmoother,
@@ -985,10 +991,7 @@ fn warp(
         // With the document's canvas, or an axis-aligned scale with hard edges (#25183), the
         // pre-reduction repeats the edge instead of mixing in the default pixel, so an opaque edge
         // keeps its colour and opacity (#18072); other warps keep transparent outside as before.
-        reduced = match canvas.or_else(|| hard_scale_edges.then_some(src_rect)) {
-            Some(c) => crate::resample::resize_surface_in_canvas(src, f, f, Resample::Bicubic, c),
-            None => resize_surface(src, f, f, Resample::Bicubic),
-        };
+        reduced = crate::resample::resize_until(src, f, f, Resample::Bicubic, canvas.or_else(|| hard_scale_edges.then_some(src_rect)), ctl);
         src = &reduced;
         h = h.mul(&Homography([1.0 / f, 0.0, 0.0, 0.0, 1.0 / f, 0.0, 0.0, 0.0, 1.0]));
         src_rect = crate::resample::scaled_rect(src_rect, f, f);
@@ -999,9 +1002,8 @@ fn warp(
         if fx.is_some() || fy.is_some() {
             let (fx, fy) = (fx.unwrap_or(1.0), fy.unwrap_or(1.0));
             // A flipped 8-bit reduction has hard edges too, so its colour must reach them (#25183).
-            let resized = |s: &Surface, r: Rect, fx: f64, fy: f64, method: Resample| match canvas.or_else(|| hard_scale_edges.then_some(r)) {
-                Some(c) => crate::resample::resize_surface_in_canvas(s, fx, fy, method, c),
-                None => resize_surface(s, fx, fy, method),
+            let resized = |s: &Surface, r: Rect, fx: f64, fy: f64, method: Resample| {
+                crate::resample::resize_until(s, fx, fy, method, canvas.or_else(|| hard_scale_edges.then_some(r)), ctl)
             };
             let mut r = src.clone();
             if fx < 1.0 {
@@ -1015,6 +1017,9 @@ fn warp(
             h = h.mul(&Homography([1.0 / fx, 0.0, 0.0, 0.0, 1.0 / fy, 0.0, 0.0, 0.0, 1.0]));
             src_rect = crate::resample::scaled_rect(src_rect, fx, fy);
         }
+    }
+    if ctl.cancelled() {
+        return Ok(out);
     }
     // An axis reduced above is read at about 1:1 with plain Bicubic, as Bicubic reads its reduced
     // image; one that grows samples with its filter's own kernel.

@@ -473,3 +473,16 @@ fn a_scale_with_any_projective_term_takes_the_general_path() {
     let (auto, bicubic) = (warp_surface(&src, r, &h, Interp::BicubicAutomatic).unwrap(), warp_surface(&src, r, &h, Interp::Bicubic).unwrap());
     assert_eq!(auto.read_region(bicubic.content_bounds()), bicubic.read_region(bicubic.content_bounds()), "Automatic is Bicubic off the fast path");
 }
+
+/// A trace of skew is ignored only where it moves nothing: across a source a billion pixels down
+/// it shifts the left edge from 0 to 0.9, while the trace a half turn leaves near the origin
+/// still counts as a plain flip.
+#[test]
+fn a_tiny_skew_counts_by_how_far_it_moves_the_source() {
+    let h = Homography([1.5, 9e-10, 0.0, 0.0, 1.5, -1_500_000_000.0, 0.0, 0.0, 1.0]);
+    assert_eq!(axis_scales(&h, Rect::new(0, 1_000_000_000, 40, 1_000_000_040)), None);
+    assert_eq!(axis_scales(&h, Rect::new(0, 0, 40, 40)), Some((1.5, 1.5)));
+    let (sin, cos) = std::f64::consts::PI.sin_cos();
+    let turned = Homography([cos, -sin, 0.0, sin, cos, 0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(axis_scales(&turned, Rect::new(0, 0, 8000, 8000)), Some((1.0, 1.0)));
+}
