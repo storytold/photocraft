@@ -33,6 +33,7 @@ const OLD_JPEG_TAGS: std::ops::RangeInclusive<u16> = 512..=521;
 const JPEG_PROC: u16 = 512;
 const INTERCHANGE_FORMAT: u16 = 513;
 const INTERCHANGE_FORMAT_LENGTH: u16 = 514;
+const JPEG_RESTART_INTERVAL: u16 = 515;
 const JPEG_Q_TABLES: u16 = 519;
 const JPEG_DC_TABLES: u16 = 520;
 const JPEG_AC_TABLES: u16 = 521;
@@ -64,7 +65,7 @@ pub(crate) fn modernised(bytes: &[u8]) -> Option<Vec<u8>> {
         let next_link = start + 2 + entries * 12;
         if uint(&tiff, &dir, COMPRESSION) == Some(OLD_JPEG)
             && let Some(page) = Page::read(&tiff, &dir)
-            && let Some(new) = page.rewrite(&mut out)
+            && let Some(new) = page.converted(&mut out)
         {
             let old = bytes.get(start + 2..next_link)?;
             let to = out.directory(old, new, u32::try_from(next).ok()?)?;
@@ -324,6 +325,10 @@ impl<'a> Page<'a> {
         let q = define(JPEG_Q_TABLES, 0xDB, 0)?;
         let dc = define(JPEG_DC_TABLES, 0xC4, 0)?;
         let ac = define(JPEG_AC_TABLES, 0xC4, 1)?;
+        if let Some(interval) = uint(tiff, dir, JPEG_RESTART_INTERVAL).and_then(|n| u16::try_from(n).ok()).filter(|n| *n > 0) {
+            tables.extend_from_slice(&[0xFF, 0xDD, 0, 4]);
+            tables.extend_from_slice(&interval.to_be_bytes());
+        }
         let factor = |v: u64| u8::try_from(v).ok().filter(|v| matches!(v, 1 | 2 | 4));
         let sub = match uints(tiff, dir, YCBCR_SUB_SAMPLING).as_deref() {
             _ if self.photometric != YCBCR => [1, 1],
@@ -348,12 +353,31 @@ impl<'a> Page<'a> {
         h.frame.get(4) == Some(&8) && h.frame.get(Headers::SIZE_AT + 4) == Some(&self.samples)
     }
 
+    /// [`Self::rewrite`], which leaves nothing in `out` when it fails: what is added has a limit, and
+    /// the pages after this one need it.
+    fn converted(&self, out: &mut Out) -> Option<Vec<NewEntry>> {
+        let before = out.data.len();
+        let new = self.rewrite(out);
+        if new.is_none() {
+            out.data.truncate(before);
+        }
+        new
+    }
+
     /// The entries that replace this page's, after its JPEG data was added to `out` where it had
     /// to be put together.
     fn rewrite(&self, out: &mut Out) -> Option<Vec<NewEntry>> {
         let mut new = vec![out.shorts(COMPRESSION, &[NEW_JPEG])?];
         let headers = if let Some((h, _)) = self.chunks.first().and_then(|c| Headers::parse(c)).filter(|(h, _)| self.fits_chunks(h)) {
-            // Complete streams already: the strips or tiles stay where they are.
+            // Complete streams already: the strips or tiles stay where they are. A single one is the
+            // whole image whatever its strip's rows say, and may come without its byte count.
+            if let &[chunk] = &self.chunks[..] {
+                let counts = if self.tiled { TILE_BYTE_COUNTS } else { STRIP_BYTE_COUNTS };
+                new.push(out.longs(counts, &[u32::try_from(chunk.len()).ok()?])?);
+                if !self.tiled {
+                    new.push(out.longs(ROWS_PER_STRIP, &[self.size[1]])?);
+                }
+            }
             h
         } else if let Some((h, _)) = self.stream.and_then(|s| Headers::parse(s).filter(|(h, at)| self.is_whole(h, s, *at))) {
             // One stream of the whole image, whatever the strip tags say.
@@ -412,5 +436,34 @@ impl<'a> Page<'a> {
         let tables = [&[0xFF, 0xD8][..], &h.tables, &[0xFF, 0xD9]].concat();
         let (offsets_tag, lengths_tag) = if self.tiled { (TILE_OFFSETS, TILE_BYTE_COUNTS) } else { (STRIP_OFFSETS, STRIP_BYTE_COUNTS) };
         Some(vec![out.longs(offsets_tag, &offsets)?, out.longs(lengths_tag, &lengths)?, (JPEG_TABLES, UNDEFINED, u32::try_from(tables.len()).ok()?, tables)])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page that can't be converted gives back what it added, so the pages after it have the room.
+    #[test]
+    fn a_page_that_fails_leaves_nothing_behind() {
+        // The headers of a stream with three components, in a page of one sample.
+        let mut stream = vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 17, 8, 0, 8, 0, 8, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0];
+        stream.extend([0xFF, 0xDA, 0, 12, 3, 1, 0, 2, 0, 3, 0, 0, 63, 0, 0x55, 0xFF, 0xD9]);
+        let page = |samples| Page {
+            data: &stream,
+            size: [8, 8],
+            samples,
+            photometric: YCBCR,
+            tiled: false,
+            chunks: Vec::new(),
+            chunk_size: [8, 8],
+            stream: Some(&stream),
+            tables: None,
+        };
+        let mut out = Out { data: Vec::new(), base: 0, limit: 1 << 10, big_endian: false };
+        assert!(page(1).converted(&mut out).is_none());
+        assert!(out.data.is_empty());
+        assert!(page(3).converted(&mut out).is_some());
+        assert_eq!(out.data, stream);
     }
 }
