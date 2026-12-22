@@ -42,6 +42,9 @@ const DESCRIPTION_EDIT_DOC: &str = "descriptionEditDoc";
 /// 1 when an automation client answered Edit Description with OK: the write at Print or Done then goes through the
 /// automation policy for `file.fileInfo`, as that client's own write would, whoever presses Print.
 const DESCRIPTION_PENDING_AUTOMATION: &str = "descriptionPendingAutomation";
+/// 1 in Edit Description's answer when its Description field was set from outside (the control channel, an action step)
+/// rather than typed: a client's edit, whoever then presses OK.
+const DESCRIPTION_SET_BY_CLIENT: &str = "descriptionSetByClient";
 
 /// The widest bleed the Bleed dialog takes, in inches (76.20 mm, measured).
 const MAX_BLEED_INCHES: f64 = 3.0;
@@ -906,7 +909,20 @@ mod print_bleed_button;
 
 /// The Edit Description dialog over the Print dialog: one multi-line Description field holding the document's File
 /// Info description. Its own type, so its answer comes to Print (`take_description`) and not to the command forms' runner.
-struct DescriptionDialog(HostedParamDialog);
+///
+/// A set of the Description field that does not come from typing (the control channel, an action step) is an automation
+/// client's edit: its answer carries [`DESCRIPTION_SET_BY_CLIENT`], and the text keeps that authority whoever presses OK.
+struct DescriptionDialog(HostedParamDialog, bool);
+
+impl DescriptionDialog {
+    /// `result` with the mark of a client's edit when the field was set from outside.
+    fn marked(&self, mut result: ParamResult) -> ParamResult {
+        if self.1 {
+            result.fields.set(DESCRIPTION_SET_BY_CLIENT, FieldValue::Number(1.0));
+        }
+        result
+    }
+}
 
 impl StackDialog for DescriptionDialog {
     type Result = ParamResult;
@@ -916,7 +932,10 @@ impl StackDialog for DescriptionDialog {
     }
 
     fn show(&mut self, ui: &mut egui::Ui, stack: &DialogStack) -> Option<DialogResult<ParamResult>> {
-        StackDialog::show(&mut self.0, ui, stack)
+        match StackDialog::show(&mut self.0, ui, stack) {
+            Some(DialogResult::Ok(result)) => Some(DialogResult::Ok(self.marked(result))),
+            other => other,
+        }
     }
 
     fn key(&self) -> Option<&str> {
@@ -924,7 +943,7 @@ impl StackDialog for DescriptionDialog {
     }
 
     fn confirm(&mut self, ctx: &egui::Context) -> Option<ParamResult> {
-        StackDialog::confirm(&mut self.0, ctx)
+        StackDialog::confirm(&mut self.0, ctx).map(|result| self.marked(result))
     }
 
     fn json_fields(&self) -> Option<Value> {
@@ -932,11 +951,15 @@ impl StackDialog for DescriptionDialog {
     }
 
     fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
-        StackDialog::set_json_field(&mut self.0, ctx, field, value)
+        let set = StackDialog::set_json_field(&mut self.0, ctx, field, value);
+        self.1 |= set.is_ok() && field == "description";
+        set
     }
 
     fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
-        StackDialog::set_json_fields(&mut self.0, ctx, fields)
+        let set = StackDialog::set_json_fields(&mut self.0, ctx, fields);
+        self.1 |= set.is_ok() && fields.iter().any(|(field, _)| field == "description");
+        set
     }
 
     fn cancelled(&mut self, ctx: &egui::Context) {
@@ -968,7 +991,7 @@ fn open_description(app: &mut PhotocraftApp) -> Option<DialogId> {
     let dialog = HostedParamDialog::new(app.ctx(), DESCRIPTION_KEY, DialogFields::from_pairs([("description", description)]), move |fields| {
         ParamDialog::new(DESCRIPTION_KEY, tl!("Edit Description"), rows.clone()).values(Bind::bound(fields))
     });
-    Some(app.framework.dialogs.open(DescriptionDialog(dialog)))
+    Some(app.framework.dialogs.open(DescriptionDialog(dialog, false)))
 }
 
 /// The text typed in Edit Description for the active document and not yet written, while the Print dialog is open.
@@ -989,7 +1012,8 @@ fn take_description(app: &mut PhotocraftApp) {
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
     let Some(doc) = dialog.fields().number(DESCRIPTION_EDIT_DOC).map(|doc| doc as u64) else { return };
     let unchanged = text.trim() == description_of(app, photocraft_doc::DocId(doc));
-    let automated = app.automation_input;
+    // The text is an automation client's when OK came from one, or when the client set the field and a person pressed OK.
+    let automated = app.automation_input || result.fields.number(DESCRIPTION_SET_BY_CLIENT) == Some(1.0);
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
     let fields = dialog.fields_mut();
     // An OK on the staged text as it stands is no new edit: the draft keeps the authority it was confirmed under.
@@ -1054,6 +1078,17 @@ mod print_description_edit;
 fn finish(app: &mut PhotocraftApp, answer: PrintAnswer) {
     let mut fields = answer.fields;
     write_settings(&mut fields, &answer.settings);
+    // A Print an automation client answers is judged as `file.print` before the staged description is written: the
+    // generic precheck of a confirmed dialog covers the command forms, not this one, and a refused print must not leave
+    // a File Info change behind.
+    if answer.finish == PrintFinish::Print
+        && app.automation_input
+        && let Some(authorize) = app.services.automation_command.as_ref()
+        && let Err(error) = authorize(COMMAND, &print_params(&fields))
+    {
+        crate::notices::error(app, error.to_string());
+        return;
+    }
     let written = write_pending_description(app, &fields);
     match answer.finish {
         PrintFinish::Print if !written => {}

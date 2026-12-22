@@ -242,3 +242,48 @@ fn a_local_ok_on_an_unchanged_automation_draft_keeps_the_clients_authority() {
     click(&mut h, "Done");
     assert_eq!(description(&h), "Harbour at dawn", "the local OK on the untouched draft does not launder it");
 }
+
+/// A policy that lets File Info through and refuses `denied`.
+fn deny(h: &mut H, denied: &'static str) {
+    h.state_mut().services.automation_command = Some(Box::new(move |id, _| {
+        if id == denied {
+            Err(photocraft_engine::EngineError::Automation {
+                code: photocraft_engine::error::AutomationErrorCode::PathNotAuthorized,
+                message: "command denied".into(),
+            })
+        } else {
+            Ok(())
+        }
+    }));
+}
+
+/// A client that sets the Description field (no OK of its own) and a person who then presses OK: the text is the
+/// client's, so Done writes it only if the client may edit File Info (CodeRabbit on #26337).
+#[test]
+fn text_a_client_set_in_the_field_keeps_the_clients_authority_when_a_person_presses_ok() {
+    let mut h = print_dialog_describing("Harbour at dawn");
+    deny(&mut h, "file.fileInfo");
+    press_edit(&mut h);
+    let id = h.state().framework.dialogs.get::<super::DescriptionDialog>().map(craft::ui::dialog::StackDialog::id).expect("the dialog");
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "description", json!("Pier at dusk")).expect("the field takes the text");
+    h.run_steps(3);
+    click(&mut h, "OK");
+    click(&mut h, "Done");
+    assert_eq!(description(&h), "Harbour at dawn", "a person's OK does not give the client's text the local user's authority");
+}
+
+/// A Print an automation client answers is judged as `file.print` before the staged description is written: a client
+/// allowed to edit File Info but not to print leaves no File Info change behind (CodeRabbit on #26337).
+#[test]
+fn a_print_the_policy_refuses_leaves_the_description_unwritten() {
+    let mut h = print_dialog_describing("Harbour at dawn");
+    deny(&mut h, "file.print");
+    press_edit(&mut h);
+    type_over(&mut h, "Pier at dusk");
+    click(&mut h, "OK");
+    h.state_mut().automation_input = true;
+    click(&mut h, "Print");
+    h.state_mut().automation_input = false;
+    assert_eq!(description(&h), "Harbour at dawn", "the refused print wrote nothing");
+}
