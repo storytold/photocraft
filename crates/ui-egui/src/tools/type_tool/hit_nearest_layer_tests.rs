@@ -543,7 +543,9 @@ fn with_the_lower_text_open_a_press_on_an_imported_upper_layers_pixels_over_its_
     let upper = text(&mut app, "Imported", 60.0, 120.0);
     let mid_x = ((lx0 + lx1) / 2.0).round() as i32;
     let ink_rect = Rect::new(lx0.floor() as i32, ly0.floor() as i32, mid_x - 8, ly1.ceil() as i32);
-    let far_rect = Rect::new(lx1.ceil() as i32 + 12, ly0.floor() as i32, lx1.ceil() as i32 + 24, ly1.ceil() as i32);
+    // A second visible line, a line's height further down, that reaches past the lower line's end (#25623).
+    let below = ink_rect.y1 + ink_rect.height() as i32;
+    let far_rect = Rect::new(ink_rect.x0, below, lx1.ceil() as i32 + 24, below + ink_rect.height() as i32);
     app.session
         .edit("imported pixels", |doc, _| {
             let LayerContent::Text(t) = &mut doc.layer_mut(upper).unwrap().content else { panic!("text") };
@@ -559,8 +561,8 @@ fn with_the_lower_text_open_a_press_on_an_imported_upper_layers_pixels_over_its_
     let ink_pt = (f64::from(ink_rect.x0 + ink_rect.x1) / 2.0, f64::from(ink_rect.y0 + ink_rect.y1) / 2.0);
     assert_eq!(hit_layer(&mut app, ink_pt.0, ink_pt.1), Some(upper), "no edit open: the imported layer's pixels win");
 
-    // Open the lower layer through the clear gap, then press on the imported layer's ink over its line. No task bar
-    // covers the gap.
+    // Open the lower layer in the clear part of the imported layer's bounds beyond its line's end, then press on the
+    // imported layer's ink over the lower line. No task bar covers the clear part.
     app.ui.panels.context_task_bar = false;
     let gap_pt = (f64::from(mid_x + 4), ink_pt.1);
     click(&mut app, gap_pt.0, gap_pt.1, Modifiers::NONE);

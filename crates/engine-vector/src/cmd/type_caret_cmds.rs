@@ -117,7 +117,11 @@ impl Frame {
     fn on_line(&self, doc: &Document, x: f64, y: f64) -> bool {
         if self.by_pixels {
             let Some(LayerContent::Text(t)) = doc.layer(self.id).map(|l| &l.content) else { return false };
-            return if self.off_layout { photocraft_text::warp::covers_imported_line(t, x, y) } else { photocraft_text::warp::covers(t, x, y) };
+            return if self.off_layout {
+                photocraft_text::warp::covers_imported_line(t, Some(&self.layout), x, y)
+            } else {
+                photocraft_text::warp::covers(t, x, y)
+            };
         }
         let (tx, ty) = to_text(self.transform, x, y);
         photocraft_text::text_point_on_line(&self.layout, tx, ty)

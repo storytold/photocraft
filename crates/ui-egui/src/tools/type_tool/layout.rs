@@ -130,10 +130,11 @@ fn hit_of(
     let mut reached = shown_area.is_some_and(|r| x >= r.x0 - s && x <= r.x1 + s && y >= r.y0 - s && y <= r.y1 + s);
     let layed = lay(app, id);
     let (by_pixels, off_layout, covered) = app.session.active().and_then(|st| text_layer(&st.doc, id)).map_or((false, false, false), |t| {
+        let l = layed.as_ref().map(|(l, _)| &**l);
         let laid = layed.as_ref().map(|(l, aff)| (&**l, aff));
         let off_layout = photocraft_text::warp::shown_off_layout(t, laid);
         let deformed = photocraft_text::warp::deforms(t);
-        let covered = if off_layout { photocraft_text::warp::covers_imported_line(t, x, y) } else { deformed && photocraft_text::warp::covers(t, x, y) };
+        let covered = if off_layout { photocraft_text::warp::covers_imported_line(t, l, x, y) } else { deformed && photocraft_text::warp::covers(t, x, y) };
         (off_layout || deformed, off_layout, covered)
     });
     if covered {
@@ -254,7 +255,7 @@ fn line_quads(app: &mut PhotocraftApp, id: LayerId) -> Vec<[kurbo::Point; 4]> {
         return Vec::new();
     }
     if photocraft_text::warp::shown_off_layout(t, laid.as_ref().map(|(l, aff, _)| (&**l, aff))) {
-        let Some(bands) = photocraft_text::warp::imported_line_bands(t) else { return Vec::new() };
+        let Some(bands) = photocraft_text::warp::imported_line_bands(t, laid.as_ref().map(|(l, ..)| &**l)) else { return Vec::new() };
         return bands
             .iter()
             .map(|r| {
@@ -281,7 +282,7 @@ fn by_glyph_pixels(app: &mut PhotocraftApp, id: LayerId) -> bool {
     app.session.active().and_then(|st| text_layer(&st.doc, id)).is_some_and(|t| {
         photocraft_text::warp::deforms(t)
             || (photocraft_text::warp::shown_off_layout(t, laid.as_ref().map(|(l, aff, _)| (&**l, aff)))
-                && photocraft_text::warp::imported_line_bands(t).is_none())
+                && photocraft_text::warp::imported_line_bands(t, laid.as_ref().map(|(l, ..)| &**l)).is_none())
     })
 }
 
