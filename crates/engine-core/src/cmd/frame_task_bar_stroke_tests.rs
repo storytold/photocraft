@@ -78,6 +78,32 @@ fn a_cancelled_swatch_preview_leaves_the_stroke_and_no_step() {
 }
 
 #[test]
+fn a_cancelled_swatch_preview_at_limit_one_restores_evicted_rows_and_leaves_no_step() {
+    let (mut s, id) = frame();
+    set(&mut s, id, json!({"color": [1.0, 0.0, 0.0, 1.0], "width": 4}), None);
+    s.execute("layer.renameLayer", json!({"layer": id, "name": "Hero Frame"})).unwrap();
+    let stroke = |s: &Session| s.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap().frame.as_ref().unwrap().stroke.clone();
+    let (was, steps) = (stroke(&s), entries(&s));
+    assert!(steps.len() >= 3, "need multiple pre-gesture rows to verify eviction recovery: {steps:?}");
+
+    // Lower History States to 1 right before the gesture: the first preview update evicts the
+    // older rows, the second coalesces into the same gesture, and Escape rolls back to restore
+    // both the original stroke and every evicted history row.
+    s.active_mut().unwrap().history.max_states = 1;
+    set(&mut s, id, json!({"color": [0.0, 0.0, 1.0, 1.0]}), Some("bar:paint:limit1"));
+    assert_eq!(entries(&s), vec![STEP]);
+    assert_eq!(s.active().unwrap().history.past_len(), 0);
+
+    set(&mut s, id, json!({"color": [0.0, 1.0, 0.0, 1.0]}), Some("bar:paint:limit1"));
+    assert_eq!(entries(&s), vec![STEP]);
+    assert_ne!(stroke(&s), was);
+
+    set(&mut s, id, json!({"color": [1.0, 0.0, 0.0, 1.0]}), Some("bar:paint:limit1"));
+    assert_eq!(stroke(&s), was, "original stroke is restored");
+    assert_eq!(entries(&s), steps, "cancelled gesture leaves no step and restores evicted rows");
+}
+
+#[test]
 fn a_cancelled_preview_keeps_a_stroke_wider_than_the_range() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 800, "height": 600})).unwrap();

@@ -147,9 +147,9 @@ fn gradient_map_preset_pick_in_properties_keeps_its_own_history_step() {
     assert_eq!(undo(&mut h), reversed, "one Undo took back only the pick");
 }
 
-/// #20598: a Photo Filter Filter pick is a History step of its own, not merged into the Density edit before it.
+/// #25854: a Photo Filter Filter pick merges into the Density edit before it (the reference app does so).
 #[test]
-fn photo_filter_filter_pick_in_properties_keeps_its_own_history_step() {
+fn photo_filter_filter_pick_in_properties_merges_with_the_density_edit() {
     let mut h = app_harness("photoFilter", "rgb", 8);
     let history = history_len(&h);
     type_value(&mut h, "Density", "60");
@@ -161,6 +161,5 @@ fn photo_filter_filter_pick_in_properties_keeps_its_own_history_step() {
     h.get_by_role_and_label(Role::ListBoxOption, "Cooling Filter (80)").click();
     h.run_steps(4);
     assert_ne!(layer(&h).1, typed, "the pick changed the filter");
-    assert_eq!(history_len(&h), history + 2, "the pick is a History step of its own");
-    assert_eq!(undo(&mut h), typed, "one Undo took back only the pick");
+    assert_eq!(history_len(&h), history + 1, "the pick joins the Density step");
 }

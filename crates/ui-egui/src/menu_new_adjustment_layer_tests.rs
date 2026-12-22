@@ -53,7 +53,7 @@ fn the_submenu_has_the_four_measured_groups_with_the_missing_kinds_greyed() {
     assert!(!rows.iter().any(|(label, ..)| label == "Vibrance…"), "Vibrance… is now Color and vibrance…: {rows:?}");
 
     for (label, id, enabled) in rows.iter().filter(|(label, ..)| label != "---") {
-        let missing = matches!(label.as_str(), "Clarity and dehaze…" | "Grain…");
+        let missing = label == "Clarity and dehaze…";
         assert_eq!(*enabled, !missing, "{label} ({id}) is greyed only while its kind does not exist");
         assert_eq!(photocraft_engine::commands::find(id).is_some(), !missing, "{label} ({id})");
     }
