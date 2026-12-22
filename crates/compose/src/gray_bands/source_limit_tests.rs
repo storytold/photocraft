@@ -142,7 +142,8 @@ fn child_maps_built_for_a_groups_effects_count_against_the_limit() {
 /// A distant shadow's displaced map, wide with blur, counts too: the layer's other maps are tiny.
 #[test]
 fn displaced_shadow_maps_count_against_the_limit() {
-    for (limit, fits) in [(64 << 20, true), (1 << 20, false)] {
+    // One build takes about 6.6 MB, of which its finished map keeps a tenth.
+    for (count, limit, fits) in [(1, 12 << 20, true), (1, 1 << 20, false), (32, 12 << 20, false)] {
         let mut doc = document(2000);
         let mut layer = Layer::raster("dab", doc.pixel_format());
         layer.surface_mut().unwrap().fill_rect(Rect::new(1000, 0, 1400, 400), &OPAQUE);
@@ -150,7 +151,7 @@ fn displaced_shadow_maps_count_against_the_limit() {
         if let Effect::DropShadow(shadow) = &mut far {
             shadow.size = 200.0;
         }
-        layer.effects.items = vec![far];
+        layer.effects.items = vec![far; count];
         let effects = [PreparedEffects::new(layer.id, layer.effects.clone())];
         doc.layers.push(layer);
         // Whichever side the shadow falls on, one of the two areas is in it.
@@ -158,7 +159,7 @@ fn displaced_shadow_maps_count_against_the_limit() {
             .into_iter()
             .map(|area| pixels(&doc, area, &PreparedStyles { effects: &effects, max_effect_bytes: Some(limit), ..Default::default() }).is_ok())
             .collect();
-        assert_eq!(drawn.iter().all(|&ok| ok), fits, "{limit}");
+        assert_eq!(drawn.iter().all(|&ok| ok), fits, "{count} shadows, {limit}");
     }
 }
 

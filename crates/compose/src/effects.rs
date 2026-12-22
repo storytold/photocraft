@@ -541,6 +541,8 @@ impl FxMaps {
         alloc: &A,
     ) -> Result<std::sync::Arc<Self>, A::Error> {
         let mut distant_shadows = Vec::new();
+        // Bytes of the maps in `distant_shadows`, still reserved while the next ones are built.
+        let mut kept = 0;
         let mut source_bounds = None;
         for (i, effect) in layer.effects.items.iter().filter(|e| e.enabled()).enumerate() {
             let Effect::DropShadow(shadow) = effect else { continue };
@@ -559,9 +561,13 @@ impl FxMaps {
             let shape =
                 Map { w: window.width() as usize, h: window.height() as usize, v: crate::extents::effect_shape_with(layer, offset.source(window), cx, alloc)? };
             let map = paint::shadow_map_shifted(&shape, &bounded_distant_shadow(shadow), (0.0, 0.0), false, (window.x0, window.y0));
-            alloc.release_effect_bytes(reserved);
+            // The source is gone, the map stays.
+            let map_bytes = reserved.min(4 * map.v.len() as u64);
+            alloc.release_effect_bytes(reserved - map_bytes);
+            kept += map_bytes;
             distant_shadows.push((i, window, map));
         }
+        alloc.release_effect_bytes(kept);
         if distant_shadows.is_empty() {
             return Ok(maps);
         }
