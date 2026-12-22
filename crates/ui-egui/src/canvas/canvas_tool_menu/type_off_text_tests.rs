@@ -245,6 +245,7 @@ fn with_a_selection_off_text_right_click_opens_the_selection_menu_inside_and_out
                 "edit.fill",
                 "edit.stroke",
                 "edit.contentAwareFill",
+                "edit.generativeFill",
                 "edit.deleteAndFillSelection",
                 "―",
                 "filter.lastFilter",
@@ -253,8 +254,9 @@ fn with_a_selection_off_text_right_click_opens_the_selection_menu_inside_and_out
             ],
             "over the control channel too, {place} the selection"
         );
-        // Measured with the pixel layer active: only the two filter-history rows are greyed.
-        assert_eq!(greyed(&app, &menu), ["Last Filter", "Fade…"], "{place} the selection");
+        // Measured with the pixel layer active: only the two filter-history rows are greyed. AI Fill…
+        // has no command yet.
+        assert_eq!(greyed(&app, &menu), ["AI Fill…", "Last Filter", "Fade…"], "{place} the selection");
         let st = app.session.active().unwrap();
         assert!(app.ui.text_edit.is_none(), "no text edit starts");
         assert_eq!(st.doc, doc, "the layers, the history and the selection stay as they were");
@@ -283,7 +285,7 @@ fn with_a_selection_an_active_text_layer_greys_the_selection_menu_as_measured() 
     assert_eq!(labels(rows(&menu)), labels(MEASURED_SELECTION_MENU), "the same menu as with a pixel layer active");
     assert_eq!(
         greyed(app, &menu),
-        ["Layer Via Cut", "Free Transform", "Fill…", "Stroke…", "Content-Aware Fill…", "Delete and Fill Selection", "Last Filter", "Fade…"],
+        ["Layer Via Cut", "Free Transform", "Fill…", "Stroke…", "Content-Aware Fill…", "AI Fill…", "Delete and Fill Selection", "Last Filter", "Fade…"],
         "measured with a text layer active"
     );
     assert!(h.get_by_label("Free Transform").accesskit_node().is_disabled(), "the menu exposes Free Transform as disabled");
