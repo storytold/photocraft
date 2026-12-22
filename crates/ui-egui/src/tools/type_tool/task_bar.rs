@@ -48,6 +48,14 @@ const MORE_OPTIONS_ICON: &str = "adjustments";
 #[derive(Clone, Copy, Default)]
 struct MoreOptionsOpen(bool);
 
+/// Receives listed and served families. Return face rows keyed by the actual family
+/// name, with a localised label if available. The host can cache the returned rows.
+pub type FontShortcuts = fn(&[String], &[String]) -> std::sync::Arc<Vec<HostFontRow>>;
+
+fn shortcut_family<'a>(rows: &'a [HostFontRow], key: &str) -> Option<&'a str> {
+    rows.iter().find(|row| row.key == key && matches!(row.kind, craft::font_manager::picker::HostFontKind::Face(_))).map(|row| row.key.as_str())
+}
+
 /// The type layer the bar is for: the edited layer while a text edit is live, else the one selected layer when it is
 /// a type layer (see the module docs for the conditions).
 fn target(app: &PhotocraftApp) -> Option<u64> {
@@ -165,14 +173,6 @@ fn type_unit(app: &PhotocraftApp) -> (f32, &'static str) {
         }
         photocraft_engine::prefs::TypeUnit::Millimeters => (25.4 / 72.0, "mm"),
     }
-}
-
-/// Receives listed and served families. Return face rows keyed by the actual family
-/// name, with a localised label if available. The host can cache the returned rows.
-pub type FontShortcuts = fn(&[String], &[String]) -> std::sync::Arc<Vec<HostFontRow>>;
-
-fn shortcut_family<'a>(rows: &'a [HostFontRow], key: &str) -> Option<&'a str> {
-    rows.iter().find(|row| row.key == key && matches!(row.kind, craft::font_manager::picker::HostFontKind::Face(_))).map(|row| row.key.as_str())
 }
 
 /// The bar's contents for type layer `layer`: font family, size, colour, three alignments, More text options, ⋯ menu.
