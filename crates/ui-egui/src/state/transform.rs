@@ -203,7 +203,8 @@ impl FreeTransform {
 
     /// What the Info panel's hint describes (#25382). `None` for what was not measured in the reference application,
     /// which leaves the line to the active tool: Warp, Content-Aware Scale and the other drags (an edge scale, a
-    /// move, the reference point, a corner or edge dragged with Ctrl or Command in Free mode).
+    /// move, the reference point, a corner or edge that Ctrl or Command distorts or skews in Free mode). Where the box
+    /// refuses to distort (editable type) those keys do nothing and the corner drag is a plain scale, so it is named so.
     pub(crate) fn hint_state(&self) -> Option<TransformHint> {
         if self.session.phase() == TransformPhase::Warp || self.content_aware.is_some() {
             return None;
