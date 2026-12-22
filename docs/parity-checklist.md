@@ -45,7 +45,7 @@ Live counts the desktop app's own panels, workspaces, tools and view handlers. H
 
 ### Edit (8)
 
-* Search… (`edit.search`): headless: unknown
+* Search (`edit.search`): headless: unknown
 * AI Fill… (`edit.generativeFill`): headless: no, reach: engine-gap (no AI Fill command yet; the rows are greyed (#41))
 * Free Transform (`edit.freeTransform`): headless: unknown
 * Transform › Scale (`edit.transform.scale`): headless: unknown
