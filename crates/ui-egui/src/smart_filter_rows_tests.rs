@@ -1,6 +1,7 @@
 //! Layers panel Smart Filters rows (#4271) and the Delete key with a filter row selected (#4751).
 //! The click, drop and double-click rows are `panels/layers_events/tests.rs`'s.
 
+use craft::layers::ui::filter::FilterBy;
 use egui::Pos2;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -136,7 +137,7 @@ fn the_delete_key_and_a_selected_filter() {
 /// its smart object (#27796).
 #[test]
 fn delete_removes_a_filter_row_listed_from_a_closed_group() {
-    for filter in [json!({"by": "selected"}), json!({"by": "name", "name": "Smart A"})] {
+    for (filter, by) in [(json!({"by": "selected"}), FilterBy::Selected), (json!({"by": "name", "name": "Smart A"}), FilterBy::Name)] {
         let (mut h, a, _, _) = panel();
         let app = h.state_mut();
         app.run("layer.select", json!({"layer": a})).unwrap();
@@ -155,6 +156,7 @@ fn delete_removes_a_filter_row_listed_from_a_closed_group() {
         let (r, _) = crate::control::ControlRequest::new("ui.set", json!({"layerFilter": filter}));
         crate::control::handle(h.state_mut(), &ctx, &r);
         h.run_steps(4);
+        assert_eq!(h.state().ui.layer_filter.by, by, "{filter}: the filter mode is active");
 
         let p = at(&h, "Gaussian Blur");
         click_at(&mut h, p);
