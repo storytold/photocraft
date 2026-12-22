@@ -45,6 +45,7 @@ const MEMORY_PERCENT: &str = "performance.memoryUsagePercent";
 const MEMORY_MB: &str = "performance.memoryUsageMb";
 pub(super) const HISTORY_STATES: &str = "performance.historyStates";
 pub(super) const CACHE_LEVELS: &str = "performance.cacheLevels";
+const CACHE_TILE_SIZE: &str = "performance.cacheTileSize";
 const RENDERING_MODE: &str = "performance.renderingMode";
 const USE_GPU: &str = "performance.useGpu";
 const GPU_BACKEND: &str = "performance.gpuBackend";
@@ -258,10 +259,10 @@ fn optimize_cache_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     Text::new(tl!("Optimize Cache Levels and Tile Size for:")).show(ui);
     Row::new().show(ui, |ui, _| {
         for (label, levels, tile, tip) in presets {
-            let set = draft.get::<u32>("performance.cacheLevels") == Some(levels) && draft.get::<String>("performance.cacheTileSize").as_deref() == Some(tile);
+            let set = draft.get::<u32>(CACHE_LEVELS) == Some(levels) && draft.get::<String>(CACHE_TILE_SIZE).as_deref() == Some(tile);
             if Button::new(label).tooltip(tip).show(ui).clicked() && !set {
-                draft.set("performance.cacheLevels", &levels);
-                draft.set("performance.cacheTileSize", &tile);
+                draft.set(CACHE_LEVELS, &levels);
+                draft.set(CACHE_TILE_SIZE, &tile);
                 let note = tl!("Cache Levels and Cache Tile Size changed.");
                 craft::ui::runtime::access::announce(ui.ctx(), note, craft::ui::runtime::access::Politeness::Polite);
             }
