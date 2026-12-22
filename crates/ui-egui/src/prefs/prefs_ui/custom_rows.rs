@@ -561,13 +561,21 @@ fn whole_range_alert(ui: &egui::Ui, typed: f64, lo: f64, hi: f64) {
 fn performance_count_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str) {
     let Some((lo, hi)) = prefs::range(key) else { return };
     let defaults = prefs::Performance::default();
-    let (label, fallback) = match key {
-        HISTORY_STATES => (Word::keyed("setting.performance.historyStates", "History states"), defaults.history_states),
-        _ => (Word::keyed("setting.performance.cacheLevels", "Cache levels"), defaults.cache_levels),
+    let (label, fallback, tip) = match key {
+        HISTORY_STATES => (
+            Word::keyed("setting.performance.historyStates", "History states"),
+            defaults.history_states,
+            tl!("How many undo steps each document keeps in the History panel. Applies at once."),
+        ),
+        _ => (
+            Word::keyed("setting.performance.cacheLevels", "Cache levels"),
+            defaults.cache_levels,
+            tl!("How far the Histogram panel may scale a large document down before counting it: higher is faster, lower is more exact. Applies at once."),
+        ),
     };
     let stored: u32 = draft.get(key).unwrap_or(fallback);
     let codec = NumberCodec::new(Env::of(ui).units().reader(None), 0);
-    let shown = NumberField::new(label, Bind::given(Some(f64::from(stored)))).range(lo..=hi).step(1.0).codec(codec).whole_only(true).show(ui);
+    let shown = NumberField::new(label, Bind::given(Some(f64::from(stored)))).range(lo..=hi).step(1.0).codec(codec).whole_only(true).tooltip(tip).show(ui);
     if let Some(next) = shown.edit.events.landed().copied().flatten()
         && next as u32 != stored
     {
@@ -1031,9 +1039,12 @@ fn memory_percent_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let mut on = stored.is_some();
     let mut percent = Some(f64::from(stored.unwrap_or(70)));
     let (was_on, was) = (on, percent);
+    let tip = tl!(
+        "Limits all of PhotoCraft to this share of the computer's memory; the per-document limit above still applies to each document's History. At the default 70% with the default limit, PhotoCraft sizes itself to the memory it finds free. Applies at once."
+    );
     Row::new().show(ui, |ui, _| {
-        Checkbox::new(Bind::bound(&mut on)).label(tl!("Memory Usage Percent")).show(ui);
-        NumberField::new(tl!("Memory Usage Percent"), Bind::bound(&mut percent)).range(1.0..=95.0).unit("%").enabled(on).show(ui);
+        Checkbox::new(Bind::bound(&mut on)).label(tl!("Memory Usage Percent")).tooltip(tip).show(ui);
+        NumberField::new(tl!("Memory Usage Percent"), Bind::bound(&mut percent)).range(1.0..=95.0).unit("%").enabled(on).tooltip(tip).show(ui);
     });
     if (on, percent) == (was_on, was) {
         return;
@@ -1053,7 +1064,11 @@ impl PrefsCustom {
         let mut mb = Some(stored as f64);
         Text::new(tl!("Memory Usage").to_string()).role(TypeRole::BodyStrong).show(ui);
         let (lo, hi) = prefs::range(MEMORY_MB).unwrap_or((256.0, 1_048_576.0));
-        let shown = NumberField::new(tl!("Per-document RAM limit (MB)"), Bind::bound(&mut mb)).range(lo..=hi).unit(" MB").show(ui);
+        let shown = NumberField::new(tl!("Per-document RAM limit (MB)"), Bind::bound(&mut mb))
+            .range(lo..=hi)
+            .unit(" MB")
+            .tooltip(tl!("The most memory each open document may use for its pixels and History, in MB. Applies at once."))
+            .show(ui);
         if let Some(alert) = &shown.out_of_range {
             whole_range_alert(ui, alert.typed, lo, hi);
         }
@@ -1091,7 +1106,8 @@ impl PrefsCustom {
         help(ui, tl!("Applies at next launch."));
         Section::new(tl!("Advanced")).initially_open(false).show(ui, |ui, _| {
             let backend: String = draft.get(GPU_BACKEND).unwrap_or_else(|| "auto".into());
-            if let Some(next) = choose(ui, tl!("GPU Backend"), "graphics-backend", backend.clone(), &backend_choices(&backend)) {
+            let tip = tl!("The graphics interface PhotoCraft draws through; Auto picks one that works here. Applies at next launch.");
+            if let Some(next) = choose_with_tip(ui, tl!("GPU Backend"), "graphics-backend", backend.clone(), &backend_choices(&backend), Some(tip)) {
                 draft.set(GPU_BACKEND, &next);
             }
             if prefs::is_hidden(GPU_ADAPTER) {
@@ -1116,7 +1132,8 @@ impl PrefsCustom {
             let shown = if missing && n == current { format!("⚠ {n}") } else { n.clone() };
             (n, shown)
         }));
-        if let Some(next) = choose(ui, tl!("GPU adapter"), "graphics-adapter", current, &options) {
+        let tip = tl!("Which graphics card draws the window and the canvas on a computer with more than one. Applies at next launch.");
+        if let Some(next) = choose_with_tip(ui, tl!("GPU adapter"), "graphics-adapter", current, &options, Some(tip)) {
             draft.set(GPU_ADAPTER, &next);
         }
         help(ui, tl!("Applies at next launch."));
@@ -1263,7 +1280,10 @@ fn rendering_mode_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         ("cpu".to_string(), tl!("CPU / Compatibility").to_string()),
     ];
     let current = rendering_mode_value(draft);
-    if let Some(next) = choose(ui, tl!("Rendering Mode"), "rendering-mode", current.clone(), &options)
+    let tip = tl!(
+        "Whether the canvas draws on the graphics card or on the processor, or picks for you. Applies at next launch; choosing CPU / Compatibility also moves RAW Develop to the processor at once."
+    );
+    if let Some(next) = choose_with_tip(ui, tl!("Rendering Mode"), "rendering-mode", current.clone(), &options, Some(tip))
         && next != current
     {
         draft.set(USE_GPU, &(next != "cpu"));
