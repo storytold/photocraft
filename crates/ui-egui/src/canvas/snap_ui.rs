@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use craft::behavior::Axis;
-use craft::behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
+use craft::behavior::geometry::{SnapAnchor, SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft::behavior::kurbo::{Point, Rect, Vec2};
 use craft::draw::geometry::shape::BoxPixels;
 use craft::imaging::ui::select::SelectPhase;
@@ -296,18 +296,21 @@ fn build(
         // press stands in, so the drag lines up with and pulls to where it started.
         // Its edges and centres only, as `add_rect` adds them: the drag's own former position is no neighbour for
         // equal spacing (#19831; not measured, so it keeps today's snapping).
+        // The dragged box's bottom does not meet the start's top (#25408); the other edges' pairings are not measured and
+        // keep snapping.
         if let Some([x0, y0, x1, y1]) = start {
             let (edge, center) = (SnapKind::LayerEdge, SnapKind::LayerCenter);
-            for (along, position, kind, span) in [
-                (Axis::Y, x0, edge, (y0, y1)),
-                (Axis::Y, x1, edge, (y0, y1)),
-                (Axis::Y, x0.midpoint(x1), center, (y0, y1)),
-                (Axis::X, y0, edge, (x0, x1)),
-                (Axis::X, y1, edge, (x0, x1)),
-                (Axis::X, y0.midpoint(y1), center, (x0, x1)),
+            for (along, position, kind, span, except) in [
+                (Axis::Y, x0, edge, (y0, y1), None),
+                (Axis::Y, x1, edge, (y0, y1), None),
+                (Axis::Y, x0.midpoint(x1), center, (y0, y1), None),
+                (Axis::X, y0, edge, (x0, x1), Some(SnapAnchor::HighEdge)),
+                (Axis::X, y1, edge, (x0, x1), None),
+                (Axis::X, y0.midpoint(y1), center, (x0, x1), None),
             ] {
                 let mut target = SnapTarget::new(along, position, kind);
                 target.span = Some(span);
+                target.except = except;
                 t.add(target);
             }
         }
@@ -558,6 +561,9 @@ mod snap_perspective_crop_artboard_tests;
 #[cfg(test)]
 #[path = "snap_slices_target_tests.rs"]
 mod snap_slices_target_tests;
+#[cfg(test)]
+#[path = "snap_start_position_opposite_edge_tests.rs"]
+mod snap_start_position_opposite_edge_tests;
 #[cfg(test)]
 #[path = "snap_start_position_tests.rs"]
 mod snap_start_position_tests;
