@@ -31,8 +31,9 @@ use craft::ui::layout_components::Row;
 use craft::ui::menu::Menu;
 use craft::ui::runtime::env::{Env, Label, WheelScope, with_env};
 use craft::ui::runtime::requests::ColorRequest;
+use craft::ui::style::DataChannel;
 use egui::Ui;
-use photocraft_doc::LayerId;
+use photocraft_doc::{LayerId, SampleType};
 use photocraft_engine::adjust_params::HUE_RANGES;
 use photocraft_engine::presets::gradients::StopColor;
 use serde::{Deserialize, Serialize};
@@ -47,7 +48,7 @@ pub mod values;
 #[cfg(test)]
 mod curves_preset_menu_tests;
 
-pub(crate) use session::PropertiesAdjust;
+pub(crate) use session::{PropertiesAdjust, layer_key};
 pub use session::{layer_editor, layer_reset};
 
 /// Kinds edited here (Color Lookup has its own editor in `adjust_ui`; Invert has none).
@@ -259,6 +260,9 @@ pub struct EditorSetup {
     /// The Vibrance Properties' White balance button (#18838): whether its eyedropper is armed; `None` greys the
     /// button (a document where Temperature and Tint do nothing). The Image › Adjustments dialog has no button.
     pub white_balance: Option<bool>,
+    /// The top of the Curves Input and Output fields' scale when it is not 0..=255 (#4657): 32768 in a 16-bit
+    /// document ([`curve_field_levels`]).
+    pub curve_field_levels: Option<u32>,
 }
 
 impl Default for EditorSetup {
@@ -274,6 +278,7 @@ impl Default for EditorSetup {
             reported_clipping: Arc::new(std::sync::Mutex::new(None)),
             curves_current: None,
             white_balance: None,
+            curve_field_levels: None,
         }
     }
 }
@@ -281,6 +286,35 @@ impl Default for EditorSetup {
 /// The edit events of one editor lifted onto the value.
 fn lifted<T>(events: EditEvents<T>, wrap: impl Fn(T) -> AdjustValue) -> AdjustOut {
     AdjustOut { ask: None, edit: events.map(wrap), tone: None }
+}
+
+/// The label of a `Set` that applies one of an editor's named presets: Black & White's Preset, Photo Filter's Filter
+/// and Gradient Map's preset picker. Properties records such a pick as a History step of its own, whatever the kind.
+pub fn preset_pick_label() -> &'static str {
+    tl!("Preset")
+}
+
+/// `event` relabelled as a preset pick ([`preset_pick_label`]); any event but a `Set` is unchanged.
+fn preset_pick(event: EditEvent<AdjustValue>) -> EditEvent<AdjustValue> {
+    match event {
+        EditEvent::Set { before, after, doc_key, .. } => EditEvent::set(before, after, Arc::from(preset_pick_label()), doc_key),
+        other => other,
+    }
+}
+
+/// Whether `after` is what the Gradient Map preset picker makes of `before`: only the stops changed, to one of
+/// `presets`' colour stops at their locations (the picker drops opacity, midpoints and tags, and keeps at most the
+/// first 64). The editor names a pick the same as its stop bar and options, so the value tells them apart.
+fn is_gradient_preset_pick(presets: &[GradientGroup], before: &GradientMap, after: &GradientMap) -> bool {
+    let rgb = |stop: &ColorStop| (stop.location, stop.color.r, stop.color.g, stop.color.b);
+    let picked = &after.stops.color;
+    after.reverse == before.reverse
+        && after.dither == before.dither
+        && *picked != before.stops.color
+        && presets.iter().flat_map(|group| &group.items).any(|item| {
+            let colors = &item.stops.color;
+            colors.len().min(64) == picked.len() && colors.iter().zip(picked).all(|(preset, stop)| rgb(preset) == rgb(stop))
+        })
 }
 
 /// A button or menu label from a translated string.
@@ -307,6 +341,12 @@ fn curves_preset_menu(ui: &mut Ui, setup: &EditorSetup) -> Option<CurvesPresetAs
         picked = Menu::new(name.clone()).opened_by(&button, Trigger::Click).pick(ui, &entries).picked;
     });
     picked
+}
+
+/// The top of the Curves Input and Output fields' scale in a document of `depth` (#4657): a 16-bit document reads its
+/// own 0..=32768 levels; 8-bit and 32-bit documents keep 0..=255.
+pub fn curve_field_levels(depth: SampleType) -> Option<u32> {
+    (depth == SampleType::U16).then_some(32768)
 }
 
 fn reset_legacy_toggle(value: BrightnessContrast, previous_legacy: bool, reset: bool) -> BrightnessContrast {
@@ -375,6 +415,9 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             if setup.pickers_unavailable {
                 panel = panel.pickers_unavailable();
             }
+            if let Some(top) = setup.curve_field_levels {
+                panel = panel.field_levels(top);
+            }
             let out = panel.show(ui);
             let mut edit = out.edit.map(|curves| AdjustValue::Curves { curves });
             // The panel reports the other mode's icon and leaves the conversion to the engine.
@@ -401,7 +444,7 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
                     .unit_kind(craft::ui::runtime::env::UnitKind::Percent),
                 AdjustField::new("tint", words.tint.clone(), -100.0..=100.0, 0.0).unit_kind(craft::ui::runtime::env::UnitKind::Percent),
             ];
-            fields.extend(AdjustField::vibrance(&words));
+            fields.extend(if context.is_dialog() { AdjustField::vibrance(&words) } else { AdjustField::vibrance_properties(&words) });
             let out = AdjustSliders::new("Vibrance", &fields, Bind::bound(values)).context(context).show(ui);
             let legacy = *use_legacy;
             let mut out = lifted(out.events, |values| AdjustValue::Vibrance { values, use_legacy: legacy });
@@ -451,14 +494,26 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
         ("blackWhite", AdjustValue::BlackWhite { value }) => black_white_presets::show(ui, value, context),
         ("photoFilter", AdjustValue::PhotoFilter { value }) => {
             let out = PhotoFilterEditor::new("Photo Filter", Bind::bound(value)).context(context).show(ui);
-            AdjustOut { ask: out.pick_color.map(AdjustAsk::PickColor), edit: out.edit.events.map(|value| AdjustValue::PhotoFilter { value }), tone: None }
+            // The editor names a pick from its Filter select after the select.
+            let filter = Env::of(ui).words::<AdjustWords>().filter.clone();
+            let edit = out
+                .edit
+                .events
+                .into_iter()
+                .map(|event| {
+                    let picked = matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == filter.as_str());
+                    let event = event.map(|value| AdjustValue::PhotoFilter { value });
+                    if picked { preset_pick(event) } else { event }
+                })
+                .collect();
+            AdjustOut { ask: out.pick_color.map(AdjustAsk::PickColor), edit, tone: None }
         }
         ("channelMixer", AdjustValue::ChannelMixer { value }) => {
             let out = ChannelMixerEditor::new("Channel Mixer", Bind::bound(value)).context(context).show(ui);
             lifted(out.events, |value| AdjustValue::ChannelMixer { value })
         }
         ("threshold", AdjustValue::Threshold { level }) => {
-            let data = setup.histograms.first().map(|counts| HistogramData::tone(&counts[..], ChannelColor::Neutral));
+            let data = setup.histograms.first().map(|counts| HistogramData::tone(&counts[..], ChannelColor::Channel(DataChannel::Luma)));
             let mut editor = ThresholdEditor::new("Threshold", Bind::bound(level)).context(context);
             if let Some(data) = &data {
                 editor = editor.histogram(data);
@@ -471,8 +526,10 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             let mut edit = EditEvents::new();
             if let Some(event) = event {
                 // The editor reports the edit; it does not write the value.
+                let picked = matches!(&event, EditEvent::Set { after, .. } if is_gradient_preset_pick(&setup.gradients, value, after));
                 event.apply(value);
-                edit.push(event.map(|value| AdjustValue::GradientMap { value }));
+                let event = event.map(|value| AdjustValue::GradientMap { value });
+                edit.push(if picked { preset_pick(event) } else { event });
             }
             let ask = if import {
                 Some(AdjustAsk::ImportGradients)
@@ -679,7 +736,17 @@ mod tests {
 }
 
 #[cfg(test)]
+#[path = "adjust_vibrance_field_display_tests.rs"]
+mod adjust_vibrance_field_display_tests;
+
+#[cfg(test)]
 mod ui_tests;
 
 #[cfg(test)]
 mod curve_point_keys_tests;
+
+#[cfg(test)]
+mod curve_field_levels_tests;
+
+#[cfg(test)]
+mod hue_saturation_reset_tests;

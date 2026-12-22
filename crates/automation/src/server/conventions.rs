@@ -3,18 +3,29 @@ use std::sync::atomic::Ordering;
 
 use rmcp::RoleServer;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, Implementation, ListResourcesResult, ListToolsResult, PaginatedRequestParams, ReadResourceRequestParams,
-    ReadResourceResponse, ReadResourceResult, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
+    CallToolRequestParams, CallToolResponse, ErrorCode, Implementation, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
+    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
 };
 use rmcp::service::RequestContext;
 
 use super::{
-    Arc, Backend, BatchParams, DocIndex, HEADLESS_FILE_TOOL_ERROR, ListParams, McpError, Parameters, PhotocraftMcp, RunParams, ServerHandler, Value, fail, json,
+    Arc, Backend, BatchParams, DocIndex, HEADLESS_FILE_TOOL_ERROR, ListParams, McpError, Parameters, PhotocraftMcp, RunParams, ServerHandler, Value,
+    disabled_tool, fail, json,
 };
+use crate::AutomationErrorCode;
 
 const DOCUMENT: &str = "photocraft://document";
+const DOCUMENT_INDEX_PREFIX: &str = "photocraft://document/";
+const DOCUMENT_TEMPLATE: &str = "photocraft://document/{index}";
 const COMMANDS: &str = "photocraft://commands";
-const INSTRUCTIONS: &str = "PhotoCraft image editor. Start with doc_new/doc_open. Discover command ids with command_list {\"compact\":true}, then pass the exact id to command_list for parameters and the disabled reason. Edit with command_run or command_batch (one history step per command). Inspect with doc_inspect and render_preview; doc_save writes native .pcraft or exports by extension. File paths are relative to the read/write roots granted at launch; agent_folders tells where they are. ui_* tools and control_call, where listed, need the open app (bridge mode). Read photocraft://document and photocraft://commands for live JSON state.";
+pub const INSTRUCTIONS: &str = "PhotoCraft image editor. Start with doc_new/doc_open. Discover command ids with command_list {\"compact\":true}, then pass the exact id to command_list for parameters and the disabled reason. Edit with command_run or command_batch. \
+    Inspect the actual history with doc_inspect before undoing edits or recovering from a failed batch. Use command_run with edit.undo once per undoable history entry added, not once per command. Undo does not roll back files written to disk. \
+    Inspect with doc_inspect and render_preview; doc_save writes native .pcraft or exports by extension. File paths are relative to the read/write roots granted at launch; agent_folders tells where they are. \
+    ui_* tools and control_call, where listed, need the open app (bridge mode). Read photocraft://document and photocraft://commands for live JSON state.";
+
+fn invalid_tool_parameters(message: impl Into<std::borrow::Cow<'static, str>>) -> McpError {
+    McpError::invalid_params(message, Some(json!({"code": AutomationErrorCode::InvalidParameters})))
+}
 
 fn annotated(mut tool: Tool) -> Tool {
     let words = tool.name.replace('_', " ");
@@ -72,33 +83,51 @@ impl ServerHandler for PhotocraftMcp {
         if request.name == "doc_render_preview" {
             request.name = "render_preview".into();
         }
-        if let Some(tool) = self.tool_router.get(&request.name) {
+        let tool = self.tool_router.get(&request.name);
+        let known_tool = tool.is_some();
+        if let Some(tool) = tool {
             let properties = tool.input_schema.get("properties").and_then(Value::as_object);
             if let Some(args) = &request.arguments
                 && let Some(key) = args.keys().find(|k| properties.is_none_or(|p| !p.contains_key(*k)))
             {
-                return Err(McpError::invalid_params(format!("unknown argument `{key}` for {}", request.name), None));
+                return Err(invalid_tool_parameters(format!("unknown argument `{key}` for {}", request.name)));
             }
         }
         if request.name == "command_batch" {
             let args = Value::Object(request.arguments.clone().unwrap_or_default());
-            let _: BatchParams = serde_json::from_value(args).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            let _: BatchParams = serde_json::from_value(args).map_err(|e| invalid_tool_parameters(e.to_string()))?;
         }
-        if let Err(error) = self.ready_with_catalog(&context).await {
+        if known_tool && let Err(error) = self.ready_with_catalog(&context).await {
             return Ok(fail(error).into());
         }
         if !tool_available(&request.name, self.headless_session().is_some()) {
-            return Ok(fail(HEADLESS_FILE_TOOL_ERROR).into());
+            return Ok(disabled_tool(HEADLESS_FILE_TOOL_ERROR.into()).into());
         }
         if request.name == "command_run" && self.headless_session().is_some() {
             let args = Value::Object(request.arguments.clone().unwrap_or_default());
-            let params: RunParams = serde_json::from_value(args).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            let params: RunParams = serde_json::from_value(args).map_err(|e| invalid_tool_parameters(e.to_string()))?;
             if params.id == "file.export.renderVideo" {
                 return Ok(self.render_video_progress(params.params.unwrap_or_else(|| json!({})), context).await.into());
             }
         }
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        self.tool_router.call(tcc).await
+        self.tool_router.call(tcc).await.map_err(|mut error| {
+            let code = if !known_tool {
+                AutomationErrorCode::UnknownCommand
+            } else if error.code == ErrorCode::INVALID_PARAMS {
+                AutomationErrorCode::InvalidParameters
+            } else {
+                AutomationErrorCode::InternalError
+            };
+            let mut data = match error.data.take() {
+                Some(Value::Object(fields)) => fields,
+                Some(details) => serde_json::Map::from_iter([("details".into(), details)]),
+                None => serde_json::Map::new(),
+            };
+            data.insert("code".into(), json!(code));
+            error.data = Some(Value::Object(data));
+            error
+        })
     }
 
     async fn list_resources(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListResourcesResult, McpError> {
@@ -115,7 +144,14 @@ impl ServerHandler for PhotocraftMcp {
         let result = match request.uri.as_str() {
             DOCUMENT => self.doc_inspect(Parameters(DocIndex::default())).await?,
             COMMANDS => self.command_list(Parameters(ListParams::default())).await?,
-            uri => return Err(McpError::resource_not_found(format!("unknown resource `{uri}`"), None)),
+            uri => {
+                let index = uri
+                    .strip_prefix(DOCUMENT_INDEX_PREFIX)
+                    .filter(|index| !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()))
+                    .and_then(|index| index.parse().ok())
+                    .ok_or_else(|| McpError::resource_not_found(format!("unknown resource `{uri}`"), None))?;
+                self.doc_inspect(Parameters(DocIndex { index: Some(index) })).await?
+            }
         };
         let text = result.content.iter().filter_map(|c| c.as_text()).map(|t| t.text.as_str()).collect::<Vec<_>>().join("\n");
         if result.is_error == Some(true) {
@@ -126,5 +162,15 @@ impl ServerHandler for PhotocraftMcp {
         ]}))
         .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         Ok(result.into())
+    }
+
+    async fn list_resource_templates(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ListResourceTemplatesResult, McpError> {
+        serde_json::from_value(json!({"resultType":"complete", "ttlMs":600000, "cacheScope":"private", "resourceTemplates":[
+            {"uriTemplate":DOCUMENT_TEMPLATE, "name":"document-by-index", "title":"Open document", "mimeType":"application/json", "description":"Live doc_inspect state for a zero-based index from session_list."}
+        ]})).map_err(|e| McpError::internal_error(e.to_string(), None))
     }
 }

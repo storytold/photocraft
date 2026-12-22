@@ -35,6 +35,10 @@ pub(crate) const KINDS: &[(&str, Opener)] = &[
     }),
     ("newSnapshot", |app, _, _| crate::snapshot_dialog::open(app).ok_or_else(|| "no document is open".to_string())),
     ("newBrushPreset", |app, _, _| Ok(crate::brush_preset_dialog::open(app, None))),
+    ("newToolPreset", |app, _, _| {
+        let tool = app.ui.tool;
+        crate::panels::preset_panels::new_tool_preset::open(app, tool)
+    }),
     ("channelOptions", |app, _, p| match p.get("channel") {
         Some(channel) => crate::channel_options_ui::open(app, channel).ok_or_else(|| "no channel to show options for".to_string()),
         None => crate::channel_options_ui::open_new_channel(app),
@@ -217,7 +221,9 @@ fn merge_documents(_: &Value, v: &Value) -> Vec<(String, Value)> {
 
 fn center_with(current: &Value, v: &Value, axis: usize) -> Vec<(String, Value)> {
     let mut center = current.get("center").and_then(|c| serde_json::from_value::<[f64; 2]>(c.clone()).ok()).unwrap_or([50.0, 50.0]);
-    center[axis] = v.as_f64().unwrap_or(center[axis]);
+    if let Some(fraction) = v.as_f64() {
+        center[axis] = fraction * 100.0;
+    }
     vec![pair("center", json!(center))]
 }
 
@@ -250,8 +256,10 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::dialogs::preset_group_prompt::PresetClash, &[("new", "proceed"), ("replace", "alternate"), CANCEL]),
     prompt!(crate::dialogs::live_shape_prompt::LiveShapeAsk, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::assign_profile_layers_alert::AssignProfileAsk, &[("ok", "proceed"), CANCEL]),
+    prompt!(crate::dialogs::convert_layers_filters_prompt::ConvertLayersFilters, &[("yes", "proceed"), ("no", "alternate")]),
     prompt!(crate::dialogs::delete_group_alert::PendingGroupDelete, &[("groupAndContents", "proceed"), ("groupOnly", "alternate"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::PendingDelete, &[("delete", "proceed"), CANCEL]),
+    prompt!(crate::dialogs::convert_layers_prompt::RetainTransforms, &[("yes", "proceed"), ("no", "alternate"), CANCEL]),
     prompt!(crate::dialogs::open_prompt::DamageTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
     prompt!(crate::dialogs::open_prompt::MemoryTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
     prompt!(crate::dialogs::disk_change_prompt::HeldSave, &[CANCEL]),
@@ -340,6 +348,23 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
 /// engine command or a shell one such as `file.save`). Automation is judged for it when the dialog is confirmed.
 pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(String, Value)> {
     let key = key_of(app, id)?;
+    // Merge to HDR Pro's source dialog is no command, but its OK reads the files it lists (#14013): it is judged as
+    // the merge it collects the sources for, with those files as `paths`.
+    if key == crate::dialogs::hdr_sources_dialog::KEY {
+        use crate::dialogs::hdr_sources_dialog as sources;
+        let fields = fields_of(app, id);
+        let paths = fields.get(sources::FILES).cloned().unwrap_or_else(|| json!([]));
+        let align = fields.get(sources::ALIGN).cloned().unwrap_or(Value::Bool(true));
+        return Some((sources::COMMAND.to_owned(), json!({"paths": paths, "useOpenDocuments": false, "align": align})));
+    }
+    // An adjustment layer's New Layer step is judged as the command its OK runs, with the values it gives it.
+    if host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some() && key.starts_with(crate::dialogs::new_layer_ui::STEP_PREFIX) {
+        // The values it runs with: opacity as a fraction, the mode normalized, the name trimmed.
+        let fields = fields_of(app, id);
+        let values = serde_json::from_value::<craft::ui::patterns::form_dialogs::DialogFields>(fields.clone())
+            .map_or(fields, |f| crate::dialogs::new_layer_ui::params(&f));
+        return crate::dialogs::new_layer_ui::step_command(&key, values);
+    }
     (host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some() && crate::menus::is_live(&key)).then(|| {
         let params = crate::dialogs::filter_dialog::with_exr_parts_source(app, &key, fields_of(app, id));
         (key, params)
@@ -352,9 +377,13 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
 pub(crate) fn method(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest) -> Option<Reply> {
     let p = &req.params;
     use crate::dialogs::find_replace_ui as find;
+    use crate::dialogs::match_font_ui as match_font;
     if req.method == "ui.dialog.open" {
         if p.get("kind").and_then(Value::as_str).is_some_and(|kind| kind.eq_ignore_ascii_case(find::CONTROL_ID)) {
             return Some(Reply::from_result(find::open(app)));
+        }
+        if p.get("kind").and_then(Value::as_str).is_some_and(|kind| kind.eq_ignore_ascii_case(match_font::CONTROL_ID)) {
+            return Some(Reply::from_result(match_font::open(app)));
         }
         return Some(open(app, ctx, p));
     }
@@ -367,6 +396,22 @@ pub(crate) fn method(app: &mut PhotocraftApp, ctx: &egui::Context, req: &Control
             "ui.dialog.confirm" => Reply::from_result(find::command(app, p.get("action").and_then(Value::as_str).unwrap_or("done"))),
             "ui.dialog.cancel" => Reply::from_result(find::close(app)),
             _ => err("unknown Find and Replace dialog method"),
+        });
+    }
+    // Match Font draws outside the host: `box`, `script`, `font` (a result) and `favorite` (its star) are set;
+    // confirm `search` runs the search and waits for it, confirm `ok` (the default) is OK.
+    if p.get("dialog").and_then(Value::as_str) == Some(match_font::CONTROL_ID) {
+        return Some(match req.method.as_str() {
+            "ui.dialog.set" => match p.get("field").and_then(Value::as_str) {
+                Some(field) => Reply::from_result(match_font::set_field(app, field, p.get("value").cloned().unwrap_or(Value::Null))),
+                None => err("need `dialog` and `field`"),
+            },
+            "ui.dialog.confirm" => Reply::from_result(match_font::command(app, p.get("action").and_then(Value::as_str).unwrap_or("ok"))),
+            "ui.dialog.cancel" => {
+                match_font::cancel(app);
+                ok(Value::Null)
+            }
+            _ => err("unknown Match Font dialog method"),
         });
     }
     if !matches!(req.method.as_str(), "ui.dialog.set" | "ui.dialog.confirm" | "ui.dialog.cancel" | "ui.dialog.apply") {
@@ -393,6 +438,10 @@ pub(crate) fn method(app: &mut PhotocraftApp, ctx: &egui::Context, req: &Control
             Err(e) => return Some(err(e)),
         }
     };
+    // The history copy picker is chosen and confirmed in the editor; a control client may only close it.
+    if req.method != "ui.dialog.cancel" && key_of(app, id).as_deref().is_some_and(crate::dialogs::history_copy::owns) {
+        return Some(err("Choose and confirm the history copy in the editor; `ui.dialog.cancel` closes it."));
+    }
     Some(match req.method.as_str() {
         "ui.dialog.set" => set(app, ctx, id, p),
         "ui.dialog.confirm" => confirm(app, ctx, id, p),
@@ -440,6 +489,21 @@ fn set(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value) ->
         crate::dialogs::take_results(app, ctx);
         return ok(Value::Null);
     }
+    // Layer Style's `selected`, `p:blendingOptions` and `p:<effect id>` edit its draft beside the framework's fields (#26501).
+    if let Some(result) = crate::layer_style::control_fields::set(app, id, field, &value) {
+        if let Err(e) = result {
+            return err(e);
+        }
+        crate::dialogs::take_results(app, ctx);
+        return ok(Value::Null);
+    }
+    // Preferences takes no value `prefs.set` would refuse: its OK could not save it (#26500).
+    if field == "values"
+        && key_of(app, id).as_deref() == Some("preferences")
+        && let Err(e) = crate::prefs_ui::check_values(app, &value)
+    {
+        return err(e);
+    }
     for (field, value) in map_request(app, id, field, value) {
         if let Err(e) = app.framework.dialogs.set_json_field(ctx, id, &field, value) {
             return err(e);
@@ -464,18 +528,30 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     if is_save_answer(app, id)
         && let Err(error) = crate::discard_ui::authorize_save(app, true)
     {
-        return err(error);
+        return super::control_error(error);
     }
     if let Some((command, params)) = command_of(app, id, judged)
         && let Some(authorize) = app.services.automation_command.as_ref()
         && let Err(error) = authorize(&command, &params)
     {
-        return err(error);
+        return super::control_error(error);
+    }
+    // Preferences writes its changes as Apply does before it closes, so a change the engine refuses is the reply's error
+    // and the window stays open with it, instead of an OK that saved nothing (#26500). A window with a dialog open over
+    // it cannot close, so it writes nothing either.
+    if key_of(app, id).as_deref() == Some("preferences") {
+        if host(app).open_dialogs().iter().any(|d| d.parent == Some(id)) {
+            return err("confirm or cancel the dialog open over Preferences first");
+        }
+        if let Err(e) = crate::prefs_ui::apply_window(app) {
+            return err(e);
+        }
     }
     // The unsaved-changes prompt answers with what is left to answer: whether another prompt or a file dialog is open.
     let unsaved = is_unsaved(app, id);
-    super::run_waiting(app, wait_param(p), |app| {
-        crate::dialogs::confirm(app, ctx, id)?;
+    super::run_waiting_command(app, wait_param(p), |app| {
+        crate::dialogs::confirm(app, ctx, id)
+            .map_err(|message| crate::file_info_ui::take_control_refusal(app, id).unwrap_or(photocraft_engine::EngineError::Other(message)))?;
         Ok(if unsaved { json!({"open": app.discard.is_some(), "fileDialog": app.file_dialog_open()}) } else { Value::Null })
     })
 }
