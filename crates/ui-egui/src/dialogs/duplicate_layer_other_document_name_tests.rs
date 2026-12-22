@@ -173,6 +173,26 @@ fn a_typed_name_survives_a_change_of_destination() {
     assert_eq!(proposed(&app, dialog), json!("Shadow"), "the source again");
 }
 
+/// A name typed after another typed one was kept stays too, also when it reads like the proposal the dialog opened with
+/// (#27859).
+#[test]
+fn a_typed_name_that_reads_like_an_earlier_proposal_is_kept() {
+    for group in [false, true] {
+        let mut app = app();
+        if group {
+            app.run("layer.new.group", json!({"name": "Folder"})).unwrap();
+        }
+        let dialog = open(&mut app);
+        let opened_with = proposed(&app, dialog);
+        set(&mut app, dialog, "name", json!("Set")).unwrap();
+        let target = doc_key(&app, 1);
+        choose(&mut app, dialog, target);
+        set(&mut app, dialog, "name", opened_with.clone()).unwrap();
+        choose(&mut app, dialog, json!("new"));
+        assert_eq!(proposed(&app, dialog), opened_with, "group: {group}");
+    }
+}
+
 /// #27856: a group follows the same rule as a layer: its own name for another document and New, "<name> copy" for the
 /// source again.
 #[test]

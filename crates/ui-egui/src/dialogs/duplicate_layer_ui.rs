@@ -98,6 +98,9 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
                 if fields.text("name").is_none_or(|now| now.is_empty() || now == *last) {
                     fields.set("name", FieldValue::Text(proposed.clone()));
                     *last = proposed.clone();
+                } else {
+                    // The typed name replaced the proposal: typing the old proposal's text later is no untouched one.
+                    last.clear();
                 }
                 *shown = chosen;
             }
