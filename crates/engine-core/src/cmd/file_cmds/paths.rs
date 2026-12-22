@@ -302,6 +302,22 @@ fn identical_resolved_paths_conflict_on_a_case_sensitive_volume() {
     assert!(!resolved_paths_match(path, std::path::Path::new("/future/other.png"), || panic!("unrelated names must not probe the volume")));
 }
 
+/// [`same_destination`] for two paths [`destination_identity`] has already resolved, which are not
+/// resolved again: a destination kept from when a save started stays the file that save writes,
+/// even after a link in its spelling is retargeted. Files not written yet still match by name
+/// under their folder's case rules.
+pub fn same_kept_destination(a: impl AsRef<std::path::Path>, b: impl AsRef<std::path::Path>) -> bool {
+    let (a, b) = (a.as_ref(), b.as_ref());
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        same_file(a, b) || resolved_paths_match(a, b, || case_sensitive_destination(a))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        same_file(a, b)
+    }
+}
+
 /// Whether two paths would name the same destination even before the file exists. This is used
 /// when a batch error log must not be allowed to replace a result that will be written later.
 pub fn same_destination(a: impl AsRef<std::path::Path>, b: impl AsRef<std::path::Path>) -> bool {

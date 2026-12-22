@@ -89,7 +89,7 @@ pub struct Footprint {
     /// `cov` with the tip's own edge forced to full coverage: the dab's non-edge modulation (per-tip
     /// Texture combine × Wet Edges at the dab's depth) times flow/pressure, per pixel (#13160).
     /// `None` when the brush carries neither, and for every footprint not built by a runner that
-    /// asks for the map ([`crate::BrushContext::footprint_with_mods`], [`apply_dab_stroke_with_mods`]):
+    /// asks for the map ([`crate::BrushContext::footprint_with_mods`], [`apply_color_replacement_dab_stroke`]):
     /// the modulation is then 1 and the value is the dab's alpha.
     pub mods: Option<Vec<f32>>,
 }
@@ -473,19 +473,20 @@ pub fn apply_dab_stroke(
     apply_dab_stroke_opts(target, stroke, selection, lock_transparency, halo, DabStrokeMode::Plain, effect)
 }
 
-/// Like [`apply_dab_stroke`], but each [`Footprint`] also carries the dab's modulation map
-/// ([`Footprint::mods`]) — for the one effect that hardens the tip's edge and must keep the rest
-/// of the dab's strength (Color Replacement with Anti-alias off, #13160). It costs a second
-/// rasterising pass per dab, so it is a separate entry point, not the default.
-pub fn apply_dab_stroke_with_mods(
+/// Run Color Replacement dabs, which leave the stroke's very end open
+/// ([`crate::dynamics::DabGenerator::for_color_replacement`], #12524). With `mods`, each
+/// [`Footprint`] also carries the dab's modulation map ([`Footprint::mods`]): with Anti-alias off
+/// the effect hardens the tip's edge and must keep the rest of the dab's strength (#13160). The
+/// map costs a second rasterising pass per dab.
+pub fn apply_color_replacement_dab_stroke(
     target: &mut Surface,
     stroke: &Stroke,
     selection: Option<&Surface>,
     lock_transparency: bool,
-    halo: i32,
+    mods: bool,
     effect: impl FnMut(&mut Region, &Footprint),
 ) -> Result<Rect, StrokeTooLarge> {
-    apply_dab_stroke_opts(target, stroke, selection, lock_transparency, halo, DabStrokeMode::Modulated, effect)
+    apply_dab_stroke_opts(target, stroke, selection, lock_transparency, 0, DabStrokeMode::ColorReplacement { mods }, effect)
 }
 
 /// Run Background Eraser dabs, including for a colour-channel target: on the tool's half-tip
@@ -510,7 +511,10 @@ pub fn background_eraser_half_tip(limits: crate::replace::Limits) -> bool {
 #[derive(PartialEq, Eq)]
 enum DabStrokeMode {
     Plain,
-    Modulated,
+    ColorReplacement {
+        /// Footprints carry their modulation map ([`Footprint::mods`]).
+        mods: bool,
+    },
     BackgroundEraser,
 }
 
@@ -525,7 +529,8 @@ fn apply_dab_stroke_opts(
 ) -> Result<Rect, StrokeTooLarge> {
     let ds = match mode {
         DabStrokeMode::BackgroundEraser => crate::dabs_with(stroke, crate::dynamics::DabGenerator::new(&stroke.brush, 1.0).for_background_eraser()),
-        DabStrokeMode::Plain | DabStrokeMode::Modulated => dabs(stroke),
+        DabStrokeMode::ColorReplacement { .. } => crate::dabs_with(stroke, crate::dynamics::DabGenerator::new(&stroke.brush, 1.0).for_color_replacement()),
+        DabStrokeMode::Plain => dabs(stroke),
     };
     if ds.is_empty() {
         return Ok(Rect::EMPTY);
@@ -544,7 +549,7 @@ fn apply_dab_stroke_opts(
     // dominated a long thin stroke's memory (#11135).
     let mut work = Region::read(target, outer);
     for (i, d) in ds.iter().enumerate() {
-        let fp = if mode == DabStrokeMode::Modulated { ctx.footprint_with_mods(d, i) } else { ctx.footprint(d, i) };
+        let fp = if mode == (DabStrokeMode::ColorReplacement { mods: true }) { ctx.footprint_with_mods(d, i) } else { ctx.footprint(d, i) };
         effect(&mut work, &fp);
     }
     mix_back_banded(target, &work, bounds, stroke.brush.opacity, selection, lock_transparency);
