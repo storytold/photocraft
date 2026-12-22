@@ -3,9 +3,8 @@
   Check MSI icon references without building or installing PhotoCraft.
 
 .DESCRIPTION
-  ICE50 requires advertised shortcut icon identifiers to have the target file's extension.
-  Windows Installer uses those identifiers as cached filenames; extensionless identifiers
-  can display a generic document icon even when the ICO data and application are valid.
+  Shortcuts must be plain (not advertised) and use the target exe's embedded icon, so a copy
+  on the desktop or taskbar survives an update. ARPPRODUCTICON must name an Icon element.
 #>
 param(
   [string] $WxsPath = (Join-Path $PSScriptRoot 'photocraft.wxs')
@@ -19,23 +18,16 @@ foreach ($icon in $Wxs.SelectNodes('//w:Icon', $Ns)) {
   $Icons[$icon.GetAttribute('Id')] = $icon
 }
 
-foreach ($shortcut in $Wxs.SelectNodes('//w:File/w:Shortcut[@Advertise="yes"]', $Ns)) {
+# Shortcuts are plain links to the exe and show its embedded icon. An advertised shortcut, or one
+# with an Icon-table icon, depends on %WINDIR%\Installer\{ProductCode}; every update is a major
+# upgrade with a new ProductCode, so a desktop or taskbar copy of it stops opening after an update.
+foreach ($shortcut in $Wxs.SelectNodes('//w:Shortcut', $Ns)) {
   $id = $shortcut.GetAttribute('Id')
-  $iconId = $shortcut.GetAttribute('Icon')
-  if (-not $Icons.ContainsKey($iconId)) {
-    throw "Advertised shortcut '$id' references missing icon '$iconId'."
+  if ($shortcut.GetAttribute('Advertise') -eq 'yes') {
+    throw "Shortcut '$id' must not be advertised: copies of it stop working after an update."
   }
-  $iconExtension = [IO.Path]::GetExtension($iconId)
-  if ($iconExtension -notin '.exe', '.ico') {
-    throw "Advertised shortcut '$id' icon '$iconId' must have an .exe or .ico extension (ICE50)."
-  }
-  $file = $shortcut.ParentNode
-  $fileName = if ($file.HasAttribute('Name')) { $file.GetAttribute('Name') } else { $file.GetAttribute('Source') }
-  # Source paths use Windows separators even when this check runs on Linux in packaging-lint.
-  $fileName = ($fileName -split '[\\/]')[-1]
-  $targetExtension = [IO.Path]::GetExtension($fileName)
-  if ($iconExtension -ne $targetExtension) {
-    throw "Advertised shortcut '$id' icon '$iconId' must match target '$fileName' extension '$targetExtension' (ICE50)."
+  if ($shortcut.HasAttribute('Icon')) {
+    throw "Shortcut '$id' must use its target's embedded icon, not Icon '$($shortcut.GetAttribute('Icon'))' from the MSI Icon table."
   }
 }
 

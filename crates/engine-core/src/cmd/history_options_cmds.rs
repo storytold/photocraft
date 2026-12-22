@@ -379,4 +379,28 @@ mod tests {
         s.execute("edit.redo", json!({})).unwrap();
         assert!(!visible(&s, id) && (opacity(&s) - 0.5).abs() < 1e-6, "redo hides it again");
     }
+
+    /// With History States = 1, a pinned visible source, and visibility-only history disabled,
+    /// recording a mixed visibility/opacity step followed by a non-visibility edit evicts the
+    /// intermediate state after the pinned source without losing its visibility metadata: Undo to
+    /// the pinned source restores the layer's visibility.
+    #[test]
+    fn limit_one_pinned_source_preserves_mixed_visibility_across_intermediate_eviction() {
+        let (mut s, id) = doc();
+        s.execute(CMD, json!({"makeLayerVisibilityChangesUndoable": false})).unwrap();
+        let st = s.active_mut().unwrap();
+        st.history.max_states = 1;
+        let current_row = st.history.past_len();
+        assert!(st.history.set_brush_source(current_row));
+        assert!(visible(&s, id));
+
+        s.execute("layer.setProps", json!({"layer": id, "visible": false, "opacity": 0.5})).unwrap();
+        assert!(!visible(&s, id));
+        s.execute("layer.renameLayer", json!({"layer": id, "name": "After"})).unwrap();
+        assert_eq!(entries(&s).len(), 2, "pinned source and current state stay");
+        assert!(!visible(&s, id));
+
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(visible(&s, id), "undo to pinned visible source restores layer visibility");
+    }
 }

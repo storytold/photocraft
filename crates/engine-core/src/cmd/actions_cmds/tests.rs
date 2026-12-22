@@ -174,7 +174,6 @@ fn rename_keeps_calls_and_function_key_and_rejects_bad_names() {
     for bad in [
         json!({"action": 0, "name": ""}),
         json!({"action": 0, "name": "  "}),
-        json!({"action": 0, "name": "Caller"}),
         json!({"action": 0, "name": 7}),
         json!({"action": 9, "name": "X"}),
         json!({"action": 0}),
@@ -1109,7 +1108,7 @@ fn actions_automation_wrote_keep_its_gate_when_the_user_plays_them() {
     // A set the user loads is theirs.
     s.execute("actions.load", json!({"data": data, "set": "Loaded by the user"})).unwrap();
     let loaded = s.actions().list.actions().last().unwrap();
-    assert_eq!(loaded.name, "Planted 2", "names are unique across the list, so the second load renames its action");
+    assert_eq!(loaded.name, "Planted", "a load keeps the file's names, also one the list has (#26172)");
     assert!(!loaded.automation);
 }
 
@@ -1391,14 +1390,16 @@ fn move_pending_steps_is_atomic_persists_and_changes_playback_order() {
     assert_eq!(s.active().unwrap().doc.layers.iter().skip(1).map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Three", "Two", "One", "Four"]);
 }
 
+/// A default name skips the names in use; a name given may repeat one, in any set (#26172).
 #[test]
 fn new_names_do_not_collide_with_named_calls() {
     let mut s = crate::session();
     s.actions_mut().list.push(Action { name: "Action 2".into(), steps: vec![], disabled: Default::default(), ..Default::default() }).unwrap();
     assert_eq!(s.execute("actions.record", json!({})).unwrap()["action"], "Action 3");
     s.execute("actions.stop", json!({})).unwrap();
-    assert!(s.execute("actions.record", json!({"name":"Action 2"})).is_err());
-    assert!(s.recording.target.is_none());
+    let r = s.execute("actions.record", json!({"name":"Action 2"})).unwrap();
+    assert_eq!((r["action"].as_str(), r["index"].as_u64()), (Some("Action 2"), Some(2)), "a second Action 2: {r}");
+    assert_eq!(s.recording.target.map(|(_, i)| i), Some(2));
 }
 
 #[test]
@@ -1679,16 +1680,15 @@ fn skipped_steps_count_against_the_script_limit() {
     assert!(s.action_history.is_none(), "a rejected call leaves no history scope open");
 }
 
-/// Action names are unique across the whole list: `push` refuses a second `Retouch` in another
-/// set, and a loaded file that repeats a name gets `Retouch 2`. A droplet capturing both keeps
-/// each call on the action it reached: an index or set-qualified call to the second still
-/// reaches it, a name-only call reaches the first, and a call to a uniquely named action stays a
-/// name.
+/// Two sets each hold a `Retouch` (#26172): `push` takes the second, and a loaded file keeps both
+/// names. A droplet capturing both keeps each call on the action it reached: an index or
+/// set-qualified call to the second still reaches it, a name-only call reaches the first, and a
+/// call to a uniquely named action stays a name.
 #[test]
-fn captured_calls_keep_their_target_among_actions_a_load_renamed() {
+fn captured_calls_keep_their_target_among_actions_of_one_name() {
     let mut loaded = ActionList::new();
     assert!(loaded.push(Action::new("Retouch", Vec::new())).is_ok());
-    assert!(loaded.push(Action { set: Some("B".into()), ..Action::new("Retouch", Vec::new()) }).is_err(), "a second Retouch is refused");
+    assert!(loaded.push(Action { set: Some("B".into()), ..Action::new("Retouch", Vec::new()) }).is_ok(), "a second Retouch is taken");
     let mut file = Vec::new();
     for (set, step) in [("A", "image.adjustments.invert"), ("B", "image.imageRotation.180")] {
         file.push(Action { set: Some(set.into()), ..Action::new("Retouch", vec![ActionStep::new(step, json!({}))]) });
@@ -1696,11 +1696,11 @@ fn captured_calls_keep_their_target_among_actions_a_load_renamed() {
     file.push(Action::new("Other", vec![ActionStep::new("image.imageRotation.90cw", json!({}))]));
     let list = ActionList::from_file(ActionsFile::new(file, Vec::new()));
     let names: Vec<&str> = list.actions().iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(names, ["Retouch", "Retouch 2", "Other"], "a load renames the repeat");
+    assert_eq!(names, ["Retouch", "Retouch", "Other"], "a load keeps the repeat");
     let mut steps = vec![
         pair("actions.play", json!({"action": 1})),
         pair("actions.play", json!({"action": "Retouch"})),
-        pair("file.automate.batch", json!({"action": "Retouch 2", "set": "B", "input": [], "output": "/out"})),
+        pair("file.automate.batch", json!({"action": "Retouch", "set": "B", "input": [], "output": "/out"})),
         pair("actions.play", json!({"action": 2})),
     ];
     let called = crate::actions_cmds::called_actions(list.actions(), &mut steps);
@@ -1712,19 +1712,19 @@ fn captured_calls_keep_their_target_among_actions_a_load_renamed() {
     assert_eq!(steps[3].1["action"], "Other", "a unique name stays a name");
 }
 
-/// Two actions in different sets (a loaded library that repeated a name, so the second is
-/// `Target 2`): renaming the second by index leaves the calls that name the first, and a Batch
-/// with explicit steps, alone; only the Batch that names the second follows. Renaming the first
-/// moves the calls that name it.
+/// Two actions named `Target` in different sets (#26172): renaming the second by index leaves the
+/// calls that reach the first (by name alone, the first of the name), and a Batch with explicit
+/// steps, alone; only the Batch that names the second's set follows. Renaming the first moves the
+/// calls that reach it.
 #[test]
 fn rename_leaves_calls_that_reach_another_sets_action_alone() {
     let calls = || {
         vec![
             ActionStep::new("file.automate.batch", json!({"action": "Target", "input": [], "output": "/out"})),
-            ActionStep::new("file.automate.batch", json!({"action": "Target 2", "set": "B", "input": [], "output": "/out"})),
+            ActionStep::new("file.automate.batch", json!({"action": "Target", "set": "B", "input": [], "output": "/out"})),
             ActionStep::new(
                 "file.automate.batch",
-                json!({"action": "Target 2", "set": "B", "steps": [["image.adjustments.invert", {}]], "input": [], "output": "/out"}),
+                json!({"action": "Target", "set": "B", "steps": [["image.adjustments.invert", {}]], "input": [], "output": "/out"}),
             ),
             ActionStep::new("actions.play", json!({"action": "Target"})),
             ActionStep::new("actions.conditional", json!({"if": "documentIsOpen", "then": "Target", "else": "Target"})),
@@ -1738,7 +1738,7 @@ fn rename_leaves_calls_that_reach_another_sets_action_alone() {
             .chain([Action::new("Caller", calls())])
             .collect();
         s.actions_mut().list = ActionList::from_file(ActionsFile::new(file, Vec::new()));
-        assert_eq!(s.actions().list.actions()[1].name, "Target 2", "the load renamed the repeat");
+        assert_eq!(s.actions().list.actions()[1].name, "Target", "the load keeps the repeat");
         s
     };
     let mut s = session();
@@ -1746,7 +1746,7 @@ fn rename_leaves_calls_that_reach_another_sets_action_alone() {
     let caller = &s.actions().list.actions()[2].steps;
     assert_eq!(caller[0].params["action"], "Target", "a Batch naming set A's action stays");
     assert_eq!(caller[1].params["action"], "Renamed", "the Batch naming set B's action follows");
-    assert_eq!(caller[2].params["action"], "Target 2", "explicit steps are left alone");
+    assert_eq!(caller[2].params["action"], "Target", "explicit steps are left alone");
     assert_eq!(caller[3].params["action"], "Target", "a nested Play reaches set A's action");
     assert_eq!((&caller[4].params["then"], &caller[4].params["else"]), (&json!("Target"), &json!("Target")));
     assert_eq!(crate::file_cmds::batch_action(s.actions().list.actions(), &caller[0].params).unwrap(), 0);
@@ -1756,7 +1756,8 @@ fn rename_leaves_calls_that_reach_another_sets_action_alone() {
     s.execute("actions.rename", json!({"action": 0, "name": "Renamed"})).unwrap();
     let caller = &s.actions().list.actions()[2].steps;
     assert_eq!(caller[0].params["action"], "Renamed");
-    assert_eq!(caller[1].params["action"], "Target 2", "the Batch naming B's action stays");
+    assert_eq!(caller[1].params["action"], "Target", "the Batch naming B's action stays");
+    assert_eq!(crate::file_cmds::batch_action(s.actions().list.actions(), &caller[1].params).unwrap(), 1, "and still reaches it");
     assert_eq!(caller[3].params["action"], "Renamed");
     assert_eq!((&caller[4].params["then"], &caller[4].params["else"]), (&json!("Renamed"), &json!("Renamed")));
 }

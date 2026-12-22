@@ -116,3 +116,120 @@ fn a_layer_without_colour_channels_gives_no_source() {
         assert!(crate::history_source::indexed_with_current_table(&doc, &layer, doc.color_table.as_ref().unwrap(), None).is_none());
     }
 }
+
+/// #22247: a painted pixel keeps the source's index, so a later Color Table shows that entry's
+/// colour even when the index was past the end of the table when it was painted.
+#[test]
+fn painted_pixels_keep_the_source_index_for_a_later_color_table() {
+    let mut s = converted_session(json!({"palette": "exact", "forced": "none"}));
+    click(&mut s, 40).unwrap();
+    click(&mut s, 70).unwrap();
+    let painted = rgb8(&s, 70, 40);
+    let grow = json!({"colors": ["#ff0000", "#00ff00", "#0000ff"]});
+    s.execute("image.mode.colorTable", grow.clone()).unwrap();
+    assert_eq!(rgb8(&s, 70, 40), BLUE, "the source's index 2, not the nearest entry of the black it showed");
+    assert_eq!(rgb8(&s, 40, 40), [0, 255, 0], "index 1");
+    assert_eq!(rgb8(&s, 10, 40), [255, 0, 0], "an unpainted pixel keeps its own index");
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_ne!(rgb8(&s, 70, 40), painted, "the second stroke is undone");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(rgb8(&s, 70, 40), painted);
+    s.execute("image.mode.colorTable", grow).unwrap();
+    assert_eq!(rgb8(&s, 70, 40), BLUE, "redo brings the indices back");
+}
+
+#[test]
+fn offset_selection_records_same_colour_source_index_inside_damage() {
+    let mut pre = source_document(&[GREY, GREY, BLUE]);
+    let layer = pre.layers[0].id;
+    let bounds = pre.bounds();
+    let original = vec![0; (bounds.width() * bounds.height()) as usize];
+    pre.color_indices = ColorIndices::new(layer, pre.layers[0].surface().unwrap(), bounds, &original);
+    let mut selection = photocraft_raster::Surface::new(PixelFormat::GRAY8);
+    let selected = vec![255; 10 * 20];
+    selection.write_interleaved(photocraft_geom::Rect::new(45, 30, 55, 50), &selected);
+    pre.selection = Some(selection);
+
+    let mut after = pre.clone();
+    let source = pre.layers[0].surface().unwrap().clone();
+    let mut source_indices = photocraft_raster::Surface::new(PixelFormat::GRAY8);
+    source_indices.write_interleaved(bounds, &vec![1; (bounds.width() * bounds.height()) as usize]);
+    let coverage = Some((photocraft_geom::Rect::new(40, 25, 60, 55), vec![1.0; 20 * 30], 1.0, f32::MIN_POSITIVE));
+
+    super::record_painted_indices(&pre, &mut after, layer, &source, &source_indices, coverage, photocraft_geom::Rect::new(40, 25, 60, 55));
+
+    let recorded = after.color_indices.as_ref().unwrap().indices.to_interleaved(bounds);
+    assert_eq!(recorded[40 * 80 + 50], 1, "offset selection paints the source's duplicate-colour index");
+    assert_eq!(recorded[40 * 80 + 42], 0, "the same-color pixel outside the offset selection keeps its index");
+}
+
+#[test]
+fn reusable_index_bounds_skip_contained_zero_tiles_and_reject_sparse_outliers() {
+    use photocraft_geom::{Rect, TileCoord};
+
+    let bounds = TileCoord::new(0, 0).rect();
+    let edge = Rect::new(bounds.x1, 0, bounds.x1 + 1, 1);
+    let mut contained = photocraft_raster::Surface::new(PixelFormat::GRAY8);
+    let origin = Rect::new(0, 0, 1, 1);
+    contained.write_interleaved(origin, &[1]);
+    contained.write_interleaved(origin, &[0]);
+    assert_eq!(contained.tile_count(), 1, "the all-zero tile remains allocated");
+    assert!(super::indices_within(&contained, bounds));
+
+    contained.write_interleaved(edge, &[0]);
+    assert!(super::indices_within(&contained, bounds), "allocated default pixels outside the layer are harmless");
+    contained.write_interleaved(edge, &[1]);
+    assert!(!super::indices_within(&contained, bounds), "a non-default index outside the layer invalidates reuse");
+}
+
+#[test]
+fn a_small_stroke_reuses_the_untouched_index_tile() {
+    use photocraft_geom::{Rect, TileCoord};
+    use photocraft_raster::Surface;
+    use std::sync::Arc;
+
+    let far = TileCoord::new(2, 0).rect();
+    let damage = Rect::new(3, 3, 5, 5);
+    let mut pre = Document::with_background("indices", Size::new(far.x1 as u32, 16), ColorMode::Indexed, SampleType::U8, unit(GREY));
+    pre.color_table = Some(ColorTable { colors: vec![GREY, GREY], transparent: None });
+    let id = pre.layers[0].id;
+    let pixels = pre.layers[0].surface().unwrap();
+    let mut prior = Surface::new(PixelFormat::GRAY8);
+    prior.write_interleaved(damage, &[0; 4]);
+    prior.write_interleaved(Rect::new(far.x0, 3, far.x0 + 1, 4), &[1]);
+    pre.color_indices = Some(ColorIndices { layer: id, pixels: pixels.clone(), indices: prior });
+    let source = pre.layers[0].surface().unwrap();
+    let mut source_indices = Surface::new(PixelFormat::GRAY8);
+    source_indices.write_interleaved(damage, &[1; 4]);
+    let mut after = pre.clone();
+    super::record_painted_indices(&pre, &mut after, id, source, &source_indices, Some((damage, vec![1.0; 4], 1.0, 0.5)), damage);
+
+    let before_map = &pre.color_indices.as_ref().unwrap().indices;
+    let after_map = &after.color_indices.as_ref().unwrap().indices;
+    let far_coord = TileCoord::containing(far.x0, 0);
+    let before_far = before_map.tiles().find(|(coord, _)| **coord == far_coord).unwrap().1;
+    let after_far = after_map.tiles().find(|(coord, _)| **coord == far_coord).unwrap().1;
+    assert!(Arc::ptr_eq(before_far, after_far), "a tile outside the stroke retains its indices without allocation or copying");
+    assert_eq!(after_map.to_interleaved(damage), vec![1; 4]);
+}
+
+#[test]
+fn the_first_recording_keeps_nearest_indices_outside_the_stroke() {
+    use photocraft_geom::Rect;
+    use photocraft_raster::Surface;
+
+    let pre = source_document(&[GREY, GREEN, BLUE]);
+    let id = pre.layers[0].id;
+    let source = pre.layers[0].surface().unwrap();
+    let damage = Rect::new(4, 4, 6, 6);
+    let mut source_indices = Surface::new(PixelFormat::GRAY8);
+    source_indices.write_interleaved(damage, &[2; 4]);
+    let mut after = pre.clone();
+    super::record_painted_indices(&pre, &mut after, id, source, &source_indices, Some((damage, vec![1.0; 4], 1.0, 0.5)), damage);
+
+    let map = &after.color_indices.as_ref().unwrap().indices;
+    assert_eq!(map.to_interleaved(damage), vec![2; 4]);
+    assert_eq!(map.to_interleaved(Rect::new(30, 4, 31, 5)), vec![1]);
+    assert_eq!(map.to_interleaved(Rect::new(60, 4, 61, 5)), vec![2]);
+}

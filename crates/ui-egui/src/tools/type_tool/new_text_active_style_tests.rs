@@ -73,7 +73,10 @@ fn type_and_type_mask_inherit_an_active_layers_postscript_only_face() {
         let original = text_layer(&app.session.active().unwrap().doc, active).unwrap().char_runs()[0].style.clone();
         assert!(original.font_style.is_empty(), "the active face has only a PostScript identity");
         assert_eq!(original.postscript_name.as_deref(), Some("Inter-SemiBold"));
-        assert_eq!(crate::type_tool::selected_style(&original), "SemiBold");
+        // Another test on another thread may hold the font engine for a moment; the style shown
+        // doesn't wait for it (`fonts::faces_unless_busy`), so this waits until it is free.
+        let shown = || crate::type_tool::selected_style(&original);
+        assert!(super::super::canvas_tests::font_engine_free_within(|| shown() == "SemiBold"), "{}", shown());
         app.ui.tool = tool;
 
         click(&mut app, 60.0, 320.0, Modifiers::NONE);

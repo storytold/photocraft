@@ -68,6 +68,7 @@ fn the_default_family_face_keeps_its_subfamily_without_a_postscript_name() {
         axes: Vec::new(),
         font_axes: Vec::new(),
         instances: Vec::new(),
+        instance_postscript_names: Vec::new(),
     };
 
     keep_family_face(&mut style, Some(face));
@@ -134,6 +135,22 @@ fn absurd_type_size_and_tracking_are_rejected_as_bad_params() {
         Err(EngineError::BadParams { cmd, .. }) if cmd == "type.setStyle"
     ));
     assert_eq!(text_layer(&s, id).runs, before.runs);
+}
+
+#[test]
+fn set_style_accepts_hundredth_of_a_point_sizes() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"text": "abc", "size": 12})).unwrap()["layer"].as_u64().unwrap();
+    for size in [json!(0.01), json!(0.01_f32)] {
+        s.execute("type.setStyle", json!({"layer": id, "size": size})).unwrap();
+        assert_eq!(text_layer(&s, id).char_runs()[0].style.size_pt, 0.01);
+    }
+    let before = s.active().unwrap().history.entries().len();
+    assert!(matches!(
+        s.execute("type.setStyle", json!({"layer": id, "size": 0.009})),
+        Err(EngineError::BadParams { cmd, .. }) if cmd == "type.setStyle"
+    ));
+    assert_eq!(s.active().unwrap().history.entries().len(), before);
 }
 
 /// A font that arrives after the layer was drawn (served fonts on the web) re-renders it with
@@ -473,6 +490,19 @@ fn size_keys_need_a_type_layer() {
 }
 
 #[test]
+fn a_type_size_down_to_001_pt_is_accepted_and_below_it_refused() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 0, "y": 40, "text": "Tiny", "size": 0.01})).unwrap()["layer"].as_u64().unwrap();
+    assert_eq!(text_layer(&s, id).char_runs()[0].style.size_pt, 0.01, "a new type layer takes the 0.01 pt minimum");
+    s.execute("type.setStyle", json!({"layer": id, "size": 0.05})).unwrap();
+    assert_eq!(text_layer(&s, id).char_runs()[0].style.size_pt, 0.05, "type.setStyle keeps a hundredth of a point");
+    s.execute("type.setStyle", json!({"layer": id, "size": f64::from(0.01f32)})).unwrap();
+    assert_eq!(text_layer(&s, id).char_runs()[0].style.size_pt, 0.01, "a 0.01 that arrives widened from f32 is the minimum, not below it");
+    let e = s.execute("type.setStyle", json!({"layer": id, "size": 0.009})).unwrap_err();
+    assert!(e.to_string().contains("size must be between 0.01 and 1296 pt"), "{e}: just below the minimum stays a parameter error");
+}
+
+#[test]
 fn auto_name_skips_leading_blank_lines() {
     let mut s = session();
     let id = s.execute("type.create", json!({"x": 0, "y": 40, "text": "\n  \nHello\nworld"})).unwrap()["layer"].as_u64().unwrap();
@@ -508,6 +538,10 @@ fn a_name_the_previous_rule_gave_still_follows_the_text() {
     // As a document saved before the rule changed has them.
     s.execute("layer.renameLayer", json!({"layer": multi, "name": "Hello"})).unwrap();
     s.execute("layer.renameLayer", json!({"layer": long, "name": "x".repeat(40)})).unwrap();
+    // A reopened document has no record of typed names: only the names decide.
+    if let Some(d) = s.active_mut() {
+        d.typed_names.clear();
+    }
     for id in [multi, long] {
         let l = s.active().unwrap().doc.layer(LayerId(id)).unwrap();
         assert!(is_auto_named(l, None), "layer {id}: {} was its text's name", l.name);
@@ -577,15 +611,18 @@ fn the_new_auto_names_and_their_copies_are_recognised() {
     assert!(!auto_named(&s, second, Some("My Brand")), "a name the user typed is kept");
     s.execute("type.edit", json!({"layer": second, "text": "Fine"})).unwrap();
     assert_eq!(layer_name_of(&s, second), "My Brand");
-    // The Type tool's flow: "Layer N" while the text is edited, the text's name from the commit.
-    let tool =
-        s.execute("type.create", json!({"x": 0, "y": 80, "text": "Lorem Ipsum", "name": "Layer 3", "coalesce": "k"})).unwrap()["layer"].as_u64().unwrap();
+    // The Type tool's flow (`provisionalName`, pointer.rs): "Layer N" while the text is edited, the
+    // text's name from the commit.
+    let tool = s.execute("type.create", json!({"x": 0, "y": 80, "text": "Lorem Ipsum", "name": "Layer 3", "provisionalName": true, "coalesce": "k"})).unwrap()
+        ["layer"]
+        .as_u64()
+        .unwrap();
     assert!(!auto_named(&s, tool, Some("Layer 3")), "the generic name is not one its text gave it");
     s.execute("type.edit", json!({"layer": tool, "replace": {"start": 0, "end": 11, "text": "Hi\nthere"}, "coalesce": "k"})).unwrap();
     assert_eq!(layer_name_of(&s, tool), "Layer 3", "it keeps \"Layer N\" while the text is edited");
     s.execute("type.edit", json!({"layer": tool, "name": layer_name("Hi\nthere"), "coalesce": "k"})).unwrap();
     assert_eq!(layer_name_of(&s, tool), "Hithere", "the commit names it after all its lines");
-    assert!(auto_named(&s, tool, Some("Hithere")), "and from then on it follows its text");
+    assert!(auto_named(&s, tool, typed_name(&s, LayerId(tool)).as_deref()), "and from then on it follows its text");
     s.execute("type.edit", json!({"layer": tool, "text": "Later", "coalesce": "k"})).unwrap();
     assert_eq!(layer_name_of(&s, tool), "Later");
 }
@@ -1223,4 +1260,48 @@ fn apply_box_clamps_sizes_to_a_finite_minimum_and_maximum() {
     assert_eq!((t.transform.m[4], t.transform.m[5]), (5.0, 6.0));
     apply_box(&mut t, [0.0, 0.0, -20.0, 0.25]);
     assert_eq!(box_size(&t), (1.0, 1.0));
+}
+
+/// #6685: the `digits` key takes the Arabic-script digit styles; the layer text keeps the digits as typed.
+#[test]
+fn digits_take_the_arabic_script_styles_and_keep_the_typed_text() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 5, "y": 50, "text": "Room 42, 7", "size": 30, "digits": "persian"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("type.setStyle", json!({"layer": id, "range": [5, 7], "digits": "arabicIndic"})).unwrap();
+    let t = text_layer(&s, id);
+    assert_eq!(t.text, "Room 42, 7", "the typed digits stay");
+    let mut drawn = Vec::new();
+    let mut at = 0;
+    for r in t.char_runs() {
+        drawn.extend(std::iter::repeat_n(r.style.digits, t.text[at..at + r.len].chars().count()));
+        at += r.len;
+    }
+    let (p, a) = (Digits::Persian, Digits::ArabicIndic);
+    assert_eq!(drawn, [p, p, p, p, p, a, a, p, p, p], "the range takes Arabic-Indic, the rest keeps Persian");
+    for bad in ["arabic", "ArabicIndic", "farsi"] {
+        assert!(s.execute("type.setStyle", json!({"layer": id, "digits": bad})).is_err(), "{bad}");
+    }
+}
+
+/// Decrease at the smallest size and Increase at the largest change nothing, so they add no history step (#26176);
+/// nor do the keys at their own limits (a shown 1 pt, a refused 5 pt step).
+#[test]
+fn size_keys_at_the_limits_add_no_history_step() {
+    let mut s = session();
+    for (size, key) in [
+        (TYPE_SIZE_MIN_PT, "type.decreaseSize"),
+        (TYPE_SIZE_MIN_PT, "type.decreaseSizeMore"),
+        (TYPE_SIZE_MAX_PT, "type.increaseSize"),
+        (TYPE_SIZE_MAX_PT, "type.increaseSizeMore"),
+        // The keys stop at a shown 1 pt, and a 5 pt step that would pass a limit keeps the size.
+        (1.0, "type.decreaseSize"),
+        (3.0, "type.decreaseSizeMore"),
+        (TYPE_SIZE_MAX_PT - 2.0, "type.increaseSizeMore"),
+    ] {
+        let id = s.execute("type.create", json!({"x": 0, "y": 40, "text": "Tiny", "size": size})).unwrap()["layer"].as_u64().unwrap();
+        let before = s.active().unwrap().history.entries().len();
+        s.execute(key, json!({"layer": id})).unwrap();
+        assert_eq!(s.active().unwrap().history.entries().len(), before, "{key} at {size}");
+        assert_eq!(text_layer(&s, id).char_runs()[0].style.size_pt, size as f32);
+    }
 }

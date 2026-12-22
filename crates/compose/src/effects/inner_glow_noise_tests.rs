@@ -110,7 +110,7 @@ fn the_same_noise_renders_identically_twice() {
 }
 
 /// Noise that is not a positive number leaves the glow exactly as Noise 0 does, and the inner
-/// strength does not reach the Outer Glow, whose band was measured on the shared law (#14952).
+/// strength does not reach the Outer Glow, which uses its own bounded additive law (#24914).
 #[test]
 fn odd_noise_values_and_outer_glows_keep_the_shared_law() {
     let plain = map(0.0);
@@ -120,8 +120,8 @@ fn odd_noise_values_and_outer_glows_keep_the_shared_law() {
     let shape = document_shape();
     let outer = glow_map(&shape, &glow(0.0), false, (0, 0));
     let mut by_law = outer.clone();
-    noise(&mut by_law, 0.5, 0, 0);
-    assert_eq!(glow_map(&shape, &glow(0.5), false, (0, 0)).v, by_law.v, "the outer glow left the shared law");
+    outer_glow_noise(&mut by_law, 0.5, (0, 0));
+    assert_eq!(glow_map(&shape, &glow(0.5), false, (0, 0)).v, by_law.v, "the outer glow left its own law");
 }
 
 /// A hash over every coverage value of a map: the map is bit-for-bit unchanged iff this is.
