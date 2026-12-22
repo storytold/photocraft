@@ -1156,6 +1156,15 @@ fn windows_cf_dib_alpha_only_read_skips_payloads_that_cannot_carry_transparency(
     assert_eq!(image_from_cf_dib_if(&v5, true), None);
     v5[52..56].copy_from_slice(&0xff00_0000u32.to_le_bytes());
     assert_eq!(image_from_cf_dib_if(&v5, true), Some((1, 1, vec![255, 0, 0, 128])));
+
+    // So does a V3 header, whose masks need BI_BITFIELDS.
+    let mut v3 = v5[..56].to_vec();
+    v3[0..4].copy_from_slice(&56u32.to_le_bytes());
+    v3[16..20].copy_from_slice(&BI_BITFIELDS.to_le_bytes());
+    v3.extend_from_slice(&[0, 0, 255, 128]);
+    assert_eq!(image_from_cf_dib_if(&v3, true), Some((1, 1, vec![255, 0, 0, 128])));
+    v3[52..56].copy_from_slice(&[0; 4]);
+    assert_eq!(image_from_cf_dib_if(&v3, true), None);
 }
 
 #[test]
