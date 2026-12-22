@@ -24,12 +24,12 @@ const TOOLS: [Tool; 6] = [Tool::Line, Tool::EllipseShape, Tool::Rectangle, Tool:
 /// The menu's Copy and Paste groups.
 const STYLE_ROWS: [&str; 4] = ["Copy Fill", "Copy Complete Stroke", "Paste Fill", "Paste Complete Stroke"];
 
-/// `tool` draws a shape from `from` to `to` (document points) filled with the foreground colour
+/// `tool` draws a shape from `from` to `to` (document points) with the tool's Fill set to
 /// `rgb`, with no stroke; its new shape layer is active. Returns that layer.
 fn draw(app: &mut PhotocraftApp, tool: Tool, rgb: [f32; 3], from: [f64; 2], to: [f64; 2]) -> LayerId {
     app.ui.tool = tool;
     app.ui.tool_options.shape_mode = VectorMode::Shape;
-    app.session.tools.foreground = [rgb[0], rgb[1], rgb[2], 1.0];
+    app.ui.tool_options.shape_fill_color = [rgb[0], rgb[1], rgb[2], 1.0];
     // What the canvas commits on release: the drag's box, or the Line from its press to its release.
     let weight = f64::from(app.ui.tool_options.line_weight);
     let rect = Rect::new(from[0], from[1], to[0], to[1]);
