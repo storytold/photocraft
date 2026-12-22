@@ -3937,6 +3937,10 @@ fn only_the_native_format_holds_a_clarity_and_dehaze_layer() {
     assert!(!holds_at(&smart(&inside), "a.psd"), "in a smart object's smart object");
     s.execute("edit.undo", json!({})).unwrap();
     assert!(holds_at(&smart(&smart(doc(&s))), "a.psd"), "without the layer");
+    // The export writes contents nested past its limit as pixels, whatever they hold.
+    let nested = |levels: usize| (0..levels).fold(doc(&s).clone(), |d, _| smart(&d));
+    assert!(holds_at(&nested(8), "a.psd"), "as deep as the export converts");
+    assert!(!holds_at(&nested(9), "a.psd"), "one deeper");
 }
 
 #[test]

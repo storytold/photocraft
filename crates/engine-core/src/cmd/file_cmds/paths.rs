@@ -183,41 +183,89 @@ fn layered_losses(doc: &photocraft_doc::Document) -> Vec<String> {
     if has_surface_mockups(doc) {
         out.push("editable surface mockups".into());
     }
+    let lost = ContentsScan::default().document(doc, NESTED_CONTENTS);
     // Written without their settings until a file shows the block's layout (#22746).
-    if has_clarity_dehaze(doc, NESTED_CONTENTS) {
+    if lost.clarity_dehaze {
         out.push("Clarity and dehaze adjustment layers".into());
+    }
+    if lost.too_deep {
+        out.push(format!("smart objects nested more than {NESTED_CONTENTS} deep"));
     }
     out
 }
 
-/// How deep smart object contents are searched: as deep as the PSD export converts them.
+/// How deep the PSD export converts native smart object contents; deeper ones become pixels.
 const NESTED_CONTENTS: u32 = 8;
 
-/// Whether `doc` holds a Clarity and dehaze layer, also in the native contents of its smart
-/// objects, which a PSD holds converted. Linked files are left alone: they keep their own.
-fn has_clarity_dehaze(doc: &photocraft_doc::Document, depth: u32) -> bool {
-    use photocraft_doc::{Adjustment, LayerContent, SmartSource};
-    doc.walk().iter().any(|(_, _, l)| match &l.content {
-        LayerContent::Adjustment(a) => matches!(a, Adjustment::ClarityDehaze { .. }),
-        LayerContent::Smart(sm) => {
-            matches!(&sm.source, SmartSource::Embedded { bytes, .. } if depth > 0 && photocraft_format::is_pcraft(bytes) && contents_have_clarity_dehaze(bytes, depth - 1))
-        }
-        _ => false,
-    })
+/// What a PSD can't keep of a document and of the native contents of its smart objects.
+#[derive(Clone, Copy, Default)]
+struct NestedLoss {
+    clarity_dehaze: bool,
+    /// Contents nested past [`NESTED_CONTENTS`], which are written as pixels.
+    too_deep: bool,
 }
 
-/// [`has_clarity_dehaze`] of a native file's bytes: from its manifest, and loaded only when it
-/// holds smart objects of its own.
-fn contents_have_clarity_dehaze(bytes: &[u8], depth: u32) -> bool {
-    use photocraft_format::manifest::{ContentM, LayerM, SmartSourceM};
-    fn any(layers: &[LayerM], test: fn(&ContentM) -> bool) -> bool {
-        layers.iter().any(|l| test(&l.content) || matches!(&l.content, ContentM::Group { children, .. } if any(children, test)))
+/// Looks for [`NestedLoss`]es. A PSD holds native smart object contents converted, so they lose
+/// what the document would. Linked files are left alone: they keep their own.
+#[derive(Default)]
+struct ContentsScan {
+    hasher: std::hash::RandomState,
+    /// Contents already looked at, by hash, length and remaining depth: instances share them.
+    seen: std::collections::HashMap<(u64, usize, u32), NestedLoss>,
+}
+
+impl ContentsScan {
+    fn document(&mut self, doc: &photocraft_doc::Document, depth: u32) -> NestedLoss {
+        use photocraft_doc::{Adjustment, LayerContent, SmartSource};
+        let mut lost = NestedLoss::default();
+        for (_, _, l) in doc.walk() {
+            match &l.content {
+                LayerContent::Adjustment(Adjustment::ClarityDehaze { .. }) => lost.clarity_dehaze = true,
+                LayerContent::Smart(sm) => {
+                    if let SmartSource::Embedded { bytes, .. } = &sm.source
+                        && photocraft_format::is_pcraft(bytes)
+                    {
+                        let inside = self.contents(bytes, depth);
+                        lost.clarity_dehaze |= inside.clarity_dehaze;
+                        lost.too_deep |= inside.too_deep;
+                    }
+                }
+                _ => {}
+            }
+        }
+        lost
     }
-    let Ok(manifest) = photocraft_format::read_manifest(bytes) else { return false };
-    let layers = &manifest.document.layers;
-    any(layers, |c| matches!(c, ContentM::Adjustment { adjustment: photocraft_doc::Adjustment::ClarityDehaze { .. } }))
-        || (any(layers, |c| matches!(c, ContentM::Smart { source: SmartSourceM::Embedded { .. }, .. }))
-            && photocraft_format::load_from_bytes(bytes).is_ok_and(|d| has_clarity_dehaze(&d, depth)))
+
+    fn contents(&mut self, bytes: &[u8], depth: u32) -> NestedLoss {
+        use std::hash::BuildHasher;
+        if depth == 0 {
+            return NestedLoss { too_deep: true, ..Default::default() };
+        }
+        let key = (self.hasher.hash_one(bytes), bytes.len(), depth);
+        if let Some(known) = self.seen.get(&key) {
+            return *known;
+        }
+        let lost = self.read_contents(bytes, depth);
+        self.seen.insert(key, lost);
+        lost
+    }
+
+    /// From the manifest; the file is loaded only when it holds smart objects of its own.
+    fn read_contents(&mut self, bytes: &[u8], depth: u32) -> NestedLoss {
+        use photocraft_format::manifest::{ContentM, LayerM, SmartSourceM};
+        fn any(layers: &[LayerM], test: fn(&ContentM) -> bool) -> bool {
+            layers.iter().any(|l| test(&l.content) || matches!(&l.content, ContentM::Group { children, .. } if any(children, test)))
+        }
+        let Ok(manifest) = photocraft_format::read_manifest(bytes) else { return NestedLoss::default() };
+        let layers = &manifest.document.layers;
+        if any(layers, |c| matches!(c, ContentM::Adjustment { adjustment: photocraft_doc::Adjustment::ClarityDehaze { .. } })) {
+            return NestedLoss { clarity_dehaze: true, ..Default::default() };
+        }
+        if !any(layers, |c| matches!(c, ContentM::Smart { source: SmartSourceM::Embedded { .. }, .. })) {
+            return NestedLoss::default();
+        }
+        photocraft_format::load_from_bytes(bytes).map(|d| self.document(&d, depth - 1)).unwrap_or_default()
+    }
 }
 
 /// A surface mockup remains editable only in the native format.

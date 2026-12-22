@@ -1,7 +1,7 @@
 //! A Clarity and Dehaze layer reads the pixels around each pixel (#22746). Tiles, bands and a
 //! render of part of the canvas must still give exactly what one render of the whole canvas
 //! gives: a tile that only saw its own pixels would show seams along the tile grid.
-use photocraft_color::{ColorMode, SampleType};
+use photocraft_color::{BlendMode, ColorMode, SampleType};
 use photocraft_compose::{Buffer, forget_haze, render, render_bands, render_layer, render_tiled};
 use photocraft_doc::{Adjustment, Document, Effect, Layer, LayerContent, LayerMask};
 use photocraft_geom::{Rect, Size};
@@ -245,4 +245,29 @@ fn a_group_rendered_alone_dehazes_its_encoded_samples_like_the_document() {
     doc.layers.push(Layer::group("group", vec![photo, dehaze_layer()]));
     let alone = render_layer(&doc.layers[0], doc.bounds());
     assert!(max_diff(&alone, &render(&doc, doc.bounds())) < 0.01, "up to the rounding to 8-bit levels");
+}
+
+#[test]
+fn a_nested_group_drawn_twice_finds_a_haze_colour_for_each_input() {
+    // A layer clipped to a pass-through group is applied to the group drawn alone, where the grey
+    // is the brightest colour and stays; over the white below, the same Dehaze layer deepens it.
+    let mut doc = Document::new("nested", Size::new(64, 64), ColorMode::Rgb, SampleType::U8);
+    let filled = |name: &str, v: f32| {
+        let mut l = Layer::raster(name, doc.pixel_format());
+        l.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 32, 64), &[v, v, v, 1.0]);
+        l
+    };
+    let (grey, mut shade) = (filled("grey", 0.5), filled("shade", 0.5));
+    let mut white = filled("white", 1.0);
+    white.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 64, 64), &[1.0; 4]);
+    shade.clipped = true;
+    shade.blend = BlendMode::Multiply;
+    doc.layers.push(white);
+    doc.layers.push(Layer::group("outer", vec![Layer::group("inner", vec![grey, dehaze_layer()])]));
+    let open = render(&doc, doc.bounds()).get(8, 8)[0];
+    assert!(open < 0.4, "deepened against the white: {open}");
+    doc.layers.push(shade);
+    // Multiply takes half of the group drawn alone, 0.5, away.
+    let shaded = render(&doc, doc.bounds()).get(8, 8)[0];
+    assert!((shaded - (open - 0.25)).abs() < 0.01, "{shaded}, from {open}");
 }

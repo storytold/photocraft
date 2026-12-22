@@ -2,7 +2,7 @@ use photocraft_doc::LayerId;
 
 use super::composite::{composite_stack_at, composite_stack_at_with};
 use super::content::RENDER_TILE;
-use super::ctx::{Ctx, RenderVectorMasks, prepare_effects_with, prepare_tones};
+use super::ctx::{Ctx, HazeByLayer, RenderVectorMasks, prepare_effects_with, prepare_tones};
 use super::prefix::Prepared;
 use super::{
     Buffer, BufferAlloc, Document, FallibleBufferAlloc, InfallibleBufferAlloc, Layer, LayerContent, PrefixCache, Rect, Surface, adjust, advanced, cmyk,
@@ -108,9 +108,6 @@ fn margin_area(limit: Rect, t: Rect, margin: i32) -> Rect {
     t.inflate(margin).intersect(&limit)
 }
 
-/// Haze colours (linear light, per channel) by the id of their Dehaze layer.
-type HazeByLayer = std::collections::HashMap<LayerId, [f32; 3]>;
-
 /// The haze colours of the last render that had to find them ([`prepare_haze`]), with what they
 /// were found from. A redraw of another tile of the same document, or after an edit above the
 /// Dehaze layers, reuses them.
@@ -207,15 +204,14 @@ fn found_haze_reduced<A: BufferAlloc>(doc: &Document, k: u32, limit: Rect, wante
     };
     let mut small = super::proxy::proxy_document(doc, k);
     let mut colours = find(&small)?;
-    let missing: Vec<LayerId> = wanted.iter().copied().filter(|id| !colours.contains_key(id)).collect();
+    let missing: Vec<LayerId> = wanted.iter().copied().filter(|id| !colours.contains_key(&(*id, 0))).collect();
     if !missing.is_empty() {
         unmask(&mut small.layers, &missing);
         let more = find(&small)?;
-        for id in missing {
-            // Still not reached (its group's few pixels are gone too, say): white, so that every
-            // tile at least uses the same colour.
-            colours.insert(id, more.get(&id).copied().unwrap_or([1.0; 3]));
-        }
+        // Still not reached (its group's few pixels are gone too, say): white, so that every tile
+        // at least uses the same colour.
+        colours.extend(missing.iter().map(|id| ((*id, 0), [1.0; 3])));
+        colours.extend(more.into_iter().filter(|((id, _), _)| missing.contains(id)));
     }
     Ok(colours)
 }

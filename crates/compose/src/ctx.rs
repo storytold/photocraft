@@ -72,6 +72,31 @@ pub(crate) struct Ctx<'a> {
     pub(crate) haze: HazeColours,
 }
 
+/// Haze colours (linear light, per channel) by the id of their Dehaze layer and the pass it was
+/// drawn in ([`HAZE_PASS`]).
+pub(crate) type HazeByLayer = std::collections::HashMap<(photocraft_doc::LayerId, u64), [f32; 3]>;
+
+thread_local! {
+    /// Which pass over its groups a layer is drawn in: 0, or inside [`isolated_haze_pass`] a
+    /// number made of the groups drawn once more.
+    static HAZE_PASS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Runs `f`, which draws `group` isolated after it was already drawn into its backdrop: a Dehaze
+/// layer inside has another input there, so another haze colour.
+pub(crate) fn isolated_haze_pass<R>(group: photocraft_doc::LayerId, f: impl FnOnce() -> R) -> R {
+    struct Restore(u64);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            HAZE_PASS.set(self.0);
+        }
+    }
+    let outer = HAZE_PASS.get();
+    let _restore = Restore(outer);
+    HAZE_PASS.set(outer.wrapping_mul(0x0100_0000_01b3).wrapping_add(group.0).wrapping_add(1));
+    f()
+}
+
 /// The haze colour of each Dehaze layer of a render (`adjust::clarity`), by the layer's id
 /// (an address would not survive the copies `advanced::effects_source` makes of a group): the
 /// brightest colour of the layer's whole input, which no tile holds. `render::prepare_haze` finds
@@ -80,7 +105,7 @@ pub(crate) struct Ctx<'a> {
 #[derive(Default)]
 pub(crate) struct HazeColours {
     /// `None` until prepared: a layer then uses the brightest colour of the buffer it is given.
-    pub(crate) colours: std::sync::Mutex<Option<std::collections::HashMap<photocraft_doc::LayerId, [f32; 3]>>>,
+    pub(crate) colours: std::sync::Mutex<Option<HazeByLayer>>,
     pub(crate) record: bool,
 }
 
@@ -98,14 +123,17 @@ impl HazeColours {
     /// (recorded when this is a recorder). `linear`: `buf` holds linear light, not encoded samples.
     fn colour(&self, id: photocraft_doc::LayerId, buf: &Buffer, linear: bool) -> [f32; 3] {
         let mut colours = self.colours.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(c) = colours.as_ref().and_then(|m| m.get(&id)) {
+        let key = (id, HAZE_PASS.get());
+        // A colour found for the first pass only is still one every tile shares.
+        let known = colours.as_ref().and_then(|m| m.get(&key).or_else(|| if self.record { None } else { m.get(&(id, 0)) }));
+        if let Some(c) = known {
             return *c;
         }
         let own = adjust::clarity::haze_of(buf, linear);
         if self.record
             && let Some(m) = colours.as_mut()
         {
-            m.insert(id, own);
+            m.insert(key, own);
         }
         own
     }
