@@ -1,35 +1,53 @@
 use super::PhotocraftApp;
+use crate::ClipboardExport;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// `surface`'s pixels in `b` as straight RGBA8 bytes, row by row (read in parallel bands).
 fn rgba8(surface: &photocraft_raster::Surface, b: photocraft_geom::Rect) -> Vec<u8> {
     photocraft_algo::selection::rgba8_image(surface, b).into_flattened()
 }
 
-fn clip_signature(w: u32, h: u32, px: &[u8]) -> u64 {
-    let mut sig = (w as u64) << 32 | h as u64;
-    for b in px.iter().step_by(997) {
-        sig = sig.rotate_left(5) ^ *b as u64;
-    }
-    sig
+/// Keep both the parallel conversion and the full byte scan off the UI thread
+/// when background jobs are enabled. The synchronous fallback uses the same bytes.
+fn prepare_export(surface: &photocraft_raster::Surface, b: photocraft_geom::Rect) -> ClipboardExport {
+    let bytes = rgba8(surface, b);
+    let (width, height) = (b.width(), b.height());
+    let signature = clip_signature(width, height, &bytes);
+    ClipboardExport { width, height, bytes, signature }
 }
 
-/// Match the bitmap signature by sampling the bounded SVG mirror, without another full pixel buffer.
-fn svg_clip_signature(clip: &photocraft_engine::edit_cmds::Clip) -> u64 {
+/// Hash dimensions and the complete RGBA payload for a process-local freshness check.
+/// Sampling can miss changed channels even in a 1×1 image. This finite signature is a
+/// comparison hint, not a persistent identifier or a guarantee against hash collisions.
+fn clip_signature(w: u32, h: u32, px: &[u8]) -> u64 {
+    let mut sig = DefaultHasher::new();
+    w.hash(&mut sig);
+    h.hash(&mut sig);
+    sig.write(px);
+    sig.finish()
+}
+
+/// Hash the SVG raster mirror in row order with the bitmap's signature algorithm.
+/// A fixed scratch buffer avoids duplicating the full image. This must stay consistent
+/// with `clip_signature`, or an unchanged SVG mirror can replace a newer internal copy.
+fn svg_clip_signature(clip: &photocraft_engine::edit_cmds::Clip) -> Result<u64, String> {
     let b = clip.bounds;
     let (w, h) = (b.width(), b.height());
-    let mut sig = (u64::from(w) << 32) | u64::from(h);
-    if w == 0 || h == 0 {
-        return sig;
+    let mut sig = DefaultHasher::new();
+    w.hash(&mut sig);
+    h.hash(&mut sig);
+    let mut pixels = [[0u8; 4]; 256];
+    for y in b.y0..b.y1 {
+        let mut x = b.x0;
+        while x < b.x1 {
+            let count = (i64::from(b.x1) - i64::from(x)).min(256) as usize;
+            let chunk = pixels.get_mut(..count).ok_or("invalid SVG clipboard signature chunk")?;
+            clip.surface.read_rgba8_into(photocraft_geom::Rect::from_xywh(x, y, count as u32, 1), chunk);
+            sig.write(chunk.as_flattened());
+            x = x.saturating_add(count as i32);
+        }
     }
-    for i in (0..b.size().area().saturating_mul(4)).step_by(997) {
-        let x = b.x0.saturating_add((i / 4 % u64::from(w)) as i32);
-        let y = b.y0.saturating_add((i / 4 / u64::from(w)) as i32);
-        let mut pixel = [[0; 4]];
-        clip.surface.read_rgba8_into(photocraft_geom::Rect::from_xywh(x, y, 1, 1), &mut pixel);
-        let value = pixel[0].get((i % 4) as usize).copied().unwrap_or_default();
-        sig = sig.rotate_left(5) ^ u64::from(value);
-    }
-    sig
+    Ok(sig.finish())
 }
 
 impl PhotocraftApp {
@@ -70,7 +88,7 @@ impl PhotocraftApp {
             self.ui.status_error = true;
             error
         })?;
-        self.os_clip_sig = Some(svg_clip_signature(&clip));
+        self.os_clip_sig = Some(svg_clip_signature(&clip)?);
         self.os_clip_svg = clip.svg.clone();
         *self.session.clipboard = Some(clip);
         self.clip_external = true;
@@ -110,7 +128,7 @@ impl PhotocraftApp {
     ///
     /// Converting the clip to RGBA8 reads every pixel: hundreds of megabytes and seconds of work
     /// for a large canvas, which on the UI thread froze the window until the Wayland compositor
-    /// dropped it. With background jobs on (the desktop app) the conversion runs on a worker and
+    /// dropped it. With background jobs on (the desktop app) conversion and hashing run on a worker and
     /// [`Self::poll_os_clipboard_export`] hands the pixels to the OS clipboard when they are ready.
     pub(crate) fn export_os_clipboard(&mut self) {
         self.clip_unmirrored = true;
@@ -134,15 +152,14 @@ impl PhotocraftApp {
             let surface = clip.surface.clone();
             let (tx, rx) = std::sync::mpsc::channel();
             let spawned = std::thread::Builder::new().name("photocraft-clipboard-export".into()).spawn(move || {
-                let _ = tx.send((b.width(), b.height(), rgba8(&surface, b)));
+                let _ = tx.send(prepare_export(&surface, b));
             });
             if spawned.is_ok() {
                 self.os_clip_export = Some(rx);
                 return;
             }
         }
-        let bytes = rgba8(&clip.surface, b);
-        self.set_os_clipboard_image(b.width(), b.height(), &bytes);
+        self.set_os_clipboard_image(prepare_export(&clip.surface, b));
     }
 
     /// Hand a finished background conversion (see [`Self::export_os_clipboard`]) to the OS
@@ -150,12 +167,12 @@ impl PhotocraftApp {
     pub(crate) fn poll_os_clipboard_export(&mut self, ctx: &egui::Context) {
         let Some(rx) = &self.os_clip_export else { return };
         match rx.try_recv() {
-            Ok((w, h, bytes)) => {
+            Ok(image) => {
                 self.os_clip_export = None;
                 if std::mem::take(&mut self.os_clip_export_again) {
                     self.export_os_clipboard();
                 } else {
-                    self.set_os_clipboard_image(w, h, &bytes);
+                    self.set_os_clipboard_image(image);
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
@@ -168,11 +185,12 @@ impl PhotocraftApp {
         }
     }
 
-    fn set_os_clipboard_image(&mut self, w: u32, h: u32, bytes: &[u8]) {
+    /// Record the new signature only after the OS accepts the write.
+    fn set_os_clipboard_image(&mut self, image: ClipboardExport) {
         let Some(set) = self.services.clipboard_set_image.as_mut() else { return };
-        if set(w, h, bytes).is_ok() {
+        if set(image.width, image.height, &image.bytes).is_ok() {
             self.os_clip_svg = None;
-            self.os_clip_sig = Some(clip_signature(w, h, bytes));
+            self.os_clip_sig = Some(image.signature);
             self.clip_unmirrored = false;
             // The kinds the menu probed before no longer describe the OS clipboard (#18253).
             crate::menus::forget_clipboard_kinds(self.ctx());
@@ -221,7 +239,13 @@ impl PhotocraftApp {
                 return Err(error);
             }
         };
-        let image = image.filter(|(w, h, bytes)| *w > 0 && *h > 0 && bytes.len() == *w as usize * *h as usize * 4);
+        let image = image.filter(|&(w, h, ref bytes)| {
+            w > 0
+                && h > 0
+                && w <= i32::MAX as u32
+                && h <= i32::MAX as u32
+                && (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(4)) == Some(bytes.len())
+        });
         let Some((w, h, bytes)) = image else {
             // Our copy is still converting, but the image the OS clipboard held when it started
             // is gone: text or a file was copied since. That is newer, as if our copy had reached
@@ -275,5 +299,33 @@ impl PhotocraftApp {
         self.clip_unmirrored = false;
         self.drop_os_clipboard_export();
         Ok((true, true))
+    }
+}
+
+#[cfg(test)]
+mod signature_tests {
+    use super::*;
+
+    /// The streamed SVG mirror must match the whole bitmap at row and scratch-buffer edges,
+    /// including translated bounds, transparent pixels and an empty mirror.
+    #[test]
+    fn streamed_svg_signature_matches_bitmap() {
+        use photocraft_color::PixelFormat;
+        use photocraft_geom::Rect;
+        use photocraft_raster::Surface;
+        for (width, height) in [(0, 0), (1, 1), (255, 2), (256, 3), (257, 2), (513, 3)] {
+            let bounds = Rect::from_xywh(-3, 5, width, height);
+            let mut surface = Surface::new(PixelFormat::RGBA8);
+            for y in bounds.y0..bounds.y1 {
+                for x in bounds.x0..bounds.x1 {
+                    surface.write_pixel(x, y, &[0.2, 0.4, 0.8, if x % 2 == 0 { 0.5 } else { 1.0 }]);
+                }
+            }
+            let mut pixels = vec![[0; 4]; (width * height) as usize];
+            surface.read_rgba8_into(bounds, &mut pixels);
+            let clip =
+                photocraft_engine::edit_cmds::Clip { surface, bounds, layers: None, resolution: None, source: None, board: None, svg: None, components: None };
+            assert_eq!(svg_clip_signature(&clip).unwrap(), clip_signature(width, height, pixels.as_flattened()));
+        }
     }
 }
