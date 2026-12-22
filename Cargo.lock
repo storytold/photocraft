@@ -1817,6 +1817,7 @@ name = "craft-font-info"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=99bc6fb6c01fe4f9debfa1a005715426dfec0617#99bc6fb6c01fe4f9debfa1a005715426dfec0617"
 dependencies = [
+ "icu_locale_core",
  "skrifa 0.47.0",
 ]
 
@@ -2445,6 +2446,7 @@ dependencies = [
  "craft-host",
  "dirs",
  "log",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "toml",
@@ -2847,6 +2849,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-wlr",
 ]
 
 [[package]]
