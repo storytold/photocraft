@@ -293,24 +293,28 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
             // rescan the growing library for each (quadratic, on the command thread).
             if want("brushes") {
                 // The first entry of a name wins, as the scan this replaced found it.
-                let presets = std::sync::Arc::make_mut(&mut *s.tools.presets);
-                let mut by_name: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-                for (i, x) in presets.iter().enumerate() {
-                    by_name.entry(x.name.clone()).or_insert(i);
-                }
-                for mut b in file.brushes {
-                    // Nested folders as the commands bound them (a hand-edited file can't build an
-                    // absurd tree).
-                    b.folder.retain(|f| !f.trim().is_empty());
-                    b.folder.truncate(crate::brush_preset_cmds::MAX_FOLDER_DEPTH);
-                    match by_name.get(&b.name) {
-                        Some(&i) => presets[i] = b,
-                        None => {
-                            by_name.insert(b.name.clone(), presets.len());
-                            presets.push(b);
-                        }
+                // The presets are borrowed mutably (copying a shared list) only when the file has
+                // brushes.
+                if !file.brushes.is_empty() {
+                    let presets = std::sync::Arc::make_mut(&mut *s.tools.presets);
+                    let mut by_name: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+                    for (i, x) in presets.iter().enumerate() {
+                        by_name.entry(x.name.clone()).or_insert(i);
                     }
-                    nb += 1;
+                    for mut b in file.brushes {
+                        // Nested folders as the commands bound them (a hand-edited file can't build an
+                        // absurd tree).
+                        b.folder.retain(|f| !f.trim().is_empty());
+                        b.folder.truncate(crate::brush_preset_cmds::MAX_FOLDER_DEPTH);
+                        match by_name.get(&b.name) {
+                            Some(&i) => presets[i] = b,
+                            None => {
+                                by_name.insert(b.name.clone(), presets.len());
+                                presets.push(b);
+                            }
+                        }
+                        nb += 1;
+                    }
                 }
                 s.brush_presets_changed();
             }

@@ -212,11 +212,18 @@ impl TextStyles {
     /// hand, and looking each up by id again is a scan of the styles per style).
     pub fn resolve_para_def(&self, para: Option<&ParagraphStyleDef>) -> ParagraphStyle {
         let mut s = apply_or_keep("resolve_para.basic", Some(0), ParagraphStyle::default(), &self.basic.para_attrs);
-        if let Some(def) = para.filter(|d| d.id != 0) {
+        // Basic Paragraph is the definition itself, whatever id a malformed document stored in it.
+        let para = para.filter(|d| !self.is_basic(d));
+        if let Some(def) = para {
             s = apply_or_keep("resolve_para.paragraph", Some(def.id), s, &def.para_attrs);
         }
-        s.style_sheet = para.map(|d| d.id).filter(|id| *id != 0);
+        s.style_sheet = para.map(|d| d.id);
         s
+    }
+
+    /// Whether `def` is Basic Paragraph (the definition this `TextStyles` holds, not just an id).
+    fn is_basic(&self, def: &ParagraphStyleDef) -> bool {
+        std::ptr::eq(def, &self.basic)
     }
 
     /// Character attributes a run gets from its styles alone: defaults (with `default_family`
@@ -230,7 +237,7 @@ impl TextStyles {
     pub fn resolve_char_def(&self, para: Option<&ParagraphStyleDef>, chr: Option<&CharacterStyleDef>, default_family: &str) -> CharStyle {
         let base = CharStyle { font_family: default_family.to_string(), ..Default::default() };
         let mut s = apply_or_keep("resolve_char.basic", Some(0), base, &self.basic.char_attrs);
-        if let Some(def) = para.filter(|d| d.id != 0) {
+        if let Some(def) = para.filter(|d| !self.is_basic(d)) {
             s = apply_or_keep("resolve_char.paragraph", Some(def.id), s, &def.char_attrs);
         }
         if let Some(def) = chr {
@@ -328,6 +335,15 @@ mod tests {
         let p = s.resolve_para(Some(1));
         assert_eq!((p.align, p.style_sheet), (TextAlign::Center, Some(1)));
         assert_eq!(s.resolve_para(None).align, TextAlign::Left);
+    }
+
+    #[test]
+    fn basic_paragraph_resolves_without_a_style_sheet_whatever_its_stored_id() {
+        let mut s = styles();
+        s.basic.id = 7;
+        assert_eq!(s.resolve_para(Some(0)).style_sheet, None);
+        assert_eq!(s.resolve_para_def(Some(&s.basic)).style_sheet, None);
+        assert_eq!(s.resolve_para(Some(1)).style_sheet, Some(1));
     }
 
     #[test]

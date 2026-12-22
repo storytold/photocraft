@@ -806,7 +806,7 @@ macro_rules! style_specs {
                 label: concat!("List ", $noun, " Styles"),
                 menu: &[],
                 shortcut: None,
-                params: concat!("{", target_doc!(), r#"} → {"styles":[{"id","name",attributes,"resolved"}],"current":{"character":id|null (mixed),"characterOverride":bool,"paragraph":id|null,"paragraphOverride":bool}}"#),
+                params: concat!("{", target_doc!(), r#"} → {"styles":[{"id","name",attributes,"resolved"}],"current":{"character":id|null (mixed),"characterOverride":bool,"paragraph":id|null,"paragraphOverride":bool},"warnings":[string] (a style whose id repeats an earlier one is left out and named)}"#),
                 enabled: has_doc,
                 journal: false,
                 run: |s, p| list(s, p, $paragraph),
