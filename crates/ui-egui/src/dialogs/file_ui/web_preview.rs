@@ -79,6 +79,8 @@ pub struct EncodedPreview {
     pub colors: Option<usize>,
     /// The palette the encode chose, as red, green and blue.
     pub palette: Vec<[u8; 3]>,
+    /// The colour table entry of each proxy pixel, row by row, for an indexed format; empty for the others.
+    pub indices: Vec<u8>,
     /// The proxy's width in pixels.
     pub width: u32,
     /// The proxy's height in pixels.
@@ -145,6 +147,7 @@ pub fn optimized(
         bytes: encoded.bytes.len(),
         colors: encoded.colors,
         palette: encoded.color_table.clone(),
+        indices: encoded.indices.clone(),
         width: encoded.width as u32,
         height: encoded.height as u32,
     })
