@@ -630,10 +630,11 @@ impl Ctx<'_> {
             // Kept verbatim for saving, but it renders as nothing: say so rather than open the
             // layer silently without its effect (#1763).
             if matches!(adj, photocraft_doc::Adjustment::Unsupported { .. }) {
-                // Photoshop 2026's Light adjustment shares the Brightness/Contrast key (#6542).
+                // A Light adjustment shares the Brightness/Contrast key (#6542); `adjust_map` reads
+                // the usual form (#6543), so this one is in another brightness mode or lacks a setting.
                 let light = k == b"brit" && adjust_map::is_extended_brit(cged);
                 let why = if light {
-                    " (Light adjustments, with Exposure, Highlights, Shadows, Whites and Blacks, aren't supported yet)".to_string()
+                    " (a setting is missing, or it is in a form PhotoCraft doesn't know)".to_string()
                 } else {
                     adjust_map::unreadable_reason(k, &data).map(|r| format!(" ({r})")).unwrap_or_default()
                 };

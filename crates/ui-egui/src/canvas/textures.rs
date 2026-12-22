@@ -75,8 +75,7 @@ pub(crate) fn canvas_picture(
 ) -> Option<CanvasPicture> {
     let (revision, last_damage, id, committed) = {
         let st = app.session.documents().get(idx)?;
-        let reach = |r: DRect| if r.is_empty() { r } else { r.inflate(effect_reach(&st.doc.layers)) };
-        (st.revision, (st.damage_from(), st.last_damage.map(reach)), st.doc.id, st.doc.bounds())
+        (st.revision, committed_damage(st), st.doc.id, st.doc.bounds())
     };
     let (mut doc, mut preview_key) = display_doc_live(app, idx, live);
     // A filter dialog's live preview: the GPU canvas draws it from its own texture, but the CPU canvas (no usable
@@ -288,6 +287,14 @@ pub(crate) fn effect_reach(layers: &[photocraft_doc::Layer]) -> i32 {
     effects_only_reach(layers).saturating_add(photocraft_compose::spatial_reach_in(layers))
 }
 
+/// Document `st`'s damage span start and its last damage, grown by its layer effects' reach. The
+/// engine's damage already covers what the spatial adjustment layers above the edit carry it: grown
+/// by all of theirs, a dab into a Light layer's mask redrew the whole canvas.
+pub(super) fn committed_damage(st: &photocraft_engine::DocState) -> (u64, Option<DRect>) {
+    let grow = |r: DRect| if r.is_empty() { r } else { r.inflate(effects_only_reach(&st.doc.layers)) };
+    (st.damage_from(), st.last_damage.map(grow))
+}
+
 fn effects_only_reach(layers: &[photocraft_doc::Layer]) -> i32 {
     layers
         .iter()
@@ -312,11 +319,7 @@ fn effects_only_reach(layers: &[photocraft_doc::Layer]) -> i32 {
 /// `scale` is the view's physical pixels per document pixel, for a deferred redraw's first reduced picture.
 pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, visible: DRect, live: LiveProposal<'_>, scale: f32) -> bool {
     let Some(gpu) = app.gpu.clone() else { return false };
-    let Some((revision, last_damage, id)) =
-        app.session.documents().get(idx).map(|st| {
-            (st.revision, (st.damage_from(), st.last_damage.map(|r| if r.is_empty() { r } else { r.inflate(effect_reach(&st.doc.layers)) })), st.doc.id)
-        })
-    else {
+    let Some((revision, last_damage, id)) = app.session.documents().get(idx).map(|st| (st.revision, committed_damage(st), st.doc.id)) else {
         return false;
     };
     let (doc, raw_key) = display_doc_live(app, idx, live);

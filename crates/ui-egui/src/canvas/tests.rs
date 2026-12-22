@@ -1069,6 +1069,29 @@ fn a_stroke_reaches_through_the_light_layers_above_it_only() {
     }
 }
 
+/// What the canvases redraw for a committed dab: into a Light layer's mask, or above the layer, a part of the canvas;
+/// beneath it, all of it.
+#[test]
+fn a_committed_dab_redraws_the_whole_canvas_only_beneath_a_light_layer() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 1024, "height": 768, "background": "white"})).unwrap();
+    let below = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.newAdjustmentLayer.light", json!({"shadows": 60})).unwrap();
+    let light = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let above = app.session.active().unwrap().active_layer.unwrap();
+    for (layer, target, whole) in [(light, "mask", false), (above, "pixels", false), (below, "pixels", true)] {
+        app.run("layer.select", json!({"layer": layer.0})).unwrap();
+        let seen = app.session.active().unwrap().revision;
+        app.run("paint.stroke", json!({"points": [[20, 20, 1.0]], "size": 10, "hardness": 1.0, "color": "#000000", "target": target})).unwrap();
+        let st = app.session.active().unwrap();
+        let (now, bounds) = (st.revision, st.doc.bounds());
+        let redraw = damage_since(&app, 0, (seen, 0), (now, 0), 0, super::textures::committed_damage(st)).unwrap_or(bounds);
+        assert!(!redraw.is_empty());
+        assert_eq!(redraw.contains_rect(&bounds), whole, "{target}: {redraw:?}");
+    }
+}
+
 /// #11351: the canvas redraws a live Brush stroke step by step, each step's dab rect grown by
 /// [`effect_reach`] (`damage_since`). Painted into a feathered layer mask, the dabs blur past their
 /// rects, so the reach must include the feather: without it the canvas showed the stroke clipped to

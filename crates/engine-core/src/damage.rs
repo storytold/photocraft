@@ -741,6 +741,19 @@ pub(crate) fn hint_misses(before: &Document, after: &Document, hint: Rect) -> us
 /// layer over a hidden base, and everything inside a hidden group): a change there shows nowhere,
 /// and growing by a hidden layer's effects widened every dab elsewhere.
 pub(crate) fn grow_hint(doc: &Document, hint: Rect) -> Rect {
+    grow_spatial(doc, grow_by_effects(doc, hint))
+}
+
+/// `damage`, on whichever of `doc`'s layers, grown by what the spatial adjustment layers (Clarity
+/// and Dehaze, Light) can carry it. [`step_damage`] has grown by those the change passes through.
+pub(crate) fn grow_spatial(doc: &Document, damage: Rect) -> Rect {
+    if damage.is_empty() { damage } else { damage.inflate(photocraft_compose::spatial_reach_in(&doc.layers)) }
+}
+
+/// [`grow_hint`] without the spatial adjustment layers, for damage that already covers their reach
+/// ([`crate::DocState::last_damage`]): growing it again redrew the whole canvas for a dab into a
+/// Light layer's mask.
+pub(crate) fn grow_by_effects(doc: &Document, hint: Rect) -> Rect {
     fn walk(layers: &[Layer], reach: i32, hint: Rect, out: &mut Rect) {
         let mut base_visible = true;
         for l in layers {
@@ -764,8 +777,6 @@ pub(crate) fn grow_hint(doc: &Document, hint: Rect) -> Rect {
             return hint.union(&doc.bounds());
         }
         walk(&doc.layers, 0, hint, &mut out);
-        // Spatial adjustment layers (Clarity and Dehaze) show a change beneath them that far out.
-        out = out.inflate(photocraft_compose::spatial_reach_in(&doc.layers));
     }
     out
 }

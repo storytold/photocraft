@@ -162,7 +162,8 @@ const BRIT_CGED_KEYS: [&str; 9] = ["Vrsn", "Brgh", "Cntr", "means", "Lab ", "use
 /// Whether a `brit` layer's `CgEd` descriptor holds settings Brightness/Contrast has no place
 /// for. Photoshop 2026's Light adjustment (Exposure, Contrast, Highlights, Shadows, Whites,
 /// Blacks) is stored under the `brit` key; read as Brightness/Contrast it kept only Contrast and
-/// lost the rest without a word (#6542), so such a layer stays [`Adjustment::Unsupported`].
+/// lost the rest without a word (#6542). [`parse_light`] reads it; what that can't read stays
+/// [`Adjustment::Unsupported`].
 pub fn is_extended_brit(cged: Option<&[u8]>) -> bool {
     cged.and_then(|c| VersionedDescriptor::parse_prefix(c).ok())
         .is_some_and(|(v, _)| v.descriptor.items.iter().any(|(k, _)| !BRIT_CGED_KEYS.iter().any(|n| k.is(n))))

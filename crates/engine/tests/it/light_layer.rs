@@ -112,6 +112,19 @@ fn other_documents_get_a_brightness_contrast_layer() {
     }
 }
 
+/// `layer.replaceAdjustment` with Light makes what New Adjustment Layer makes in the same document.
+#[test]
+fn a_replaced_adjustment_is_light_only_where_the_document_holds_it() {
+    for (mode, depth) in [("rgb", 8), ("rgb", 16), ("grayscale", 8), ("cmyk", 8), ("rgb", 32)] {
+        let mut s = halves(mode, depth);
+        s.execute(CREATE, json!({})).unwrap();
+        let made = adjustment(&s).clone();
+        s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+        s.execute("layer.replaceAdjustment", json!({"layer": active(&s).id.0, "kind": "light"})).unwrap();
+        assert_eq!(adjustment(&s), &made, "{mode} {depth}");
+    }
+}
+
 #[test]
 fn a_mode_change_keeps_or_converts_the_layer() {
     let settings = json!({"exposure": 0.5, "contrast": 40, "highlights": -20, "shadows": 30, "whites": 10, "blacks": -5});
@@ -153,6 +166,9 @@ fn a_mask_stroke_damages_its_tiles_and_an_edit_beneath_the_whole_canvas() {
     s.execute("paint.stroke", dab("mask")).unwrap();
     let mask = damage(&s).expect("a mask stroke has a bounded damage");
     assert!(!mask.is_empty() && mask.width() < bounds.width() && mask.height() < bounds.height(), "{mask:?}");
+    let state = s.active().unwrap();
+    let logged = state.damage_since(state.damage_from()).expect("the log keeps it bounded");
+    assert!(logged.width() < bounds.width() && logged.height() < bounds.height(), "{logged:?}");
     s.execute("layer.select", json!({"layer": pixels.0})).unwrap();
     s.execute("paint.stroke", dab("pixels")).unwrap();
     assert!(damage(&s).is_none_or(|r| r.contains_rect(&bounds)), "{:?}", damage(&s));
