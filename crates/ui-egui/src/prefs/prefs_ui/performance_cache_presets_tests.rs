@@ -136,6 +136,9 @@ fn prefs_set_takes_a_tile_side_in_pixels_as_the_nearest_entry() {
     let mut app = PhotocraftApp::with_context(egui::Context::default(), photocraft_engine::Session::new(), Default::default());
     let mut set = |value: serde_json::Value| {
         let done = app.run("prefs.set", json!({"path": "performance.cacheTileSize", "value": value}));
+        if let Err(why) = &done {
+            assert!(why.contains("132K") && why.contains("pixels"), "the refusal names both forms: {why}");
+        }
         (done.is_ok(), app.session.prefs().performance.cache_tile_size)
     };
     assert_eq!(set(json!(3000)), (true, CacheTileSize::nearest(3000)));
