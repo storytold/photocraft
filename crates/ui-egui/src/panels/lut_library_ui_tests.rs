@@ -4,7 +4,7 @@
 use craft::cms::lutfile::{LutFile, write_cube};
 use egui::vec2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_doc::{Adjustment, LayerContent};
 use photocraft_engine::lut_library::{LutLibrary, LutLibraryExt};
 use serde_json::json;
@@ -288,4 +288,97 @@ fn closing_the_library_or_leaving_the_layer_restores_the_committed_lut() {
     h.run_steps(4);
     assert!(h.state().live_adjust.is_none(), "closing the list ends the preview");
     assert_eq!((lut_size(&h), history_len(&h)), (5, steps), "the committed LUT is back, nothing applied");
+}
+
+fn selected(h: &H, label: &str) -> bool {
+    h.query_all_by_label(label).any(|row| row.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+}
+
+/// FredApps (photocraft#1171): a pick counts as applied only once the layer took it. Color Lookup
+/// refuses a LUT with an input range of its own, which a pack may hold.
+#[test]
+fn a_refused_lut_is_neither_marked_applied_nor_added_to_recent() {
+    let src = pack_source("refused-src");
+    let wide = write_cube(&LutFile::identity(4).unwrap()).replacen("LUT_3D_SIZE 4", "LUT_3D_SIZE 4\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 2 2 2", 1);
+    std::fs::write(src.join("Wide.cube"), wide).unwrap();
+    let library = LutLibrary::new(temp("refused-lib"));
+    library.install(&src, Some("Packs"), false, &mut |_, _| true).unwrap();
+    // Tall enough for every row: only the rows in view are drawn.
+    let mut h = harness_with(library, 900.0, true);
+    h.get_by_label_contains("Packs (4)").click_accesskit();
+    h.run_steps(4);
+    let recent = |h: &H| h.state().session.lut_library().unwrap().recent().to_vec();
+
+    h.get_by_label("Wide").click_accesskit();
+    h.run_steps(4);
+    assert!(h.state().ui.status_error, "the refusal is reported: {}", h.state().ui.status);
+    assert!(recent(&h).is_empty() && !selected(&h, "Wide"));
+
+    // With another LUT applied, that one stays the layer's, the marked and the recent one.
+    h.get_by_label("Small").click_accesskit();
+    h.run_steps(4);
+    assert!(selected(&h, "Small"));
+    let steps = history_len(&h);
+    h.get_by_label("Wide").click_accesskit();
+    h.run_steps(4);
+    assert!(h.state().ui.status_error);
+    assert_eq!((lut_size(&h), history_len(&h)), (3, steps), "the layer is unchanged");
+    assert!(selected(&h, "Small") && !selected(&h, "Wide"));
+    assert_eq!(recent(&h), ["Packs/Small.cube"]);
+}
+
+/// Press and release the primary button at `pos`.
+fn click_at(h: &mut H, pos: egui::Pos2) {
+    h.hover_at(pos);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+}
+
+#[test]
+fn remove_pack_asks_again_after_another_click_or_after_the_list_was_closed() {
+    let library = LutLibrary::new(temp("confirm-lib"));
+    library.install(&pack_source("confirm-src"), Some("Packs"), false, &mut |_, _| true).unwrap();
+    let mut h = harness(library);
+    let on_remove = |h: &H| h.get_by_label("Packs (3)").rect().right_center() - vec2(20.0, 0.0);
+
+    // Asked, then a click elsewhere: the next click on Remove Pack only asks again.
+    let at = on_remove(&h);
+    click_at(&mut h, at);
+    let elsewhere = h.get_by_label("None").rect().center();
+    click_at(&mut h, elsewhere);
+    let at = on_remove(&h);
+    click_at(&mut h, at);
+    assert_eq!(pack_names(&h), ["Packs"]);
+
+    // That question is open now. It ends with the list, however the list was closed.
+    let open = |h: &H, open: bool| h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("lutlib-expanded"), open));
+    open(&h, false);
+    h.run_steps(4);
+    open(&h, true);
+    h.run_steps(4);
+    let at = on_remove(&h);
+    click_at(&mut h, at);
+    assert_eq!(pack_names(&h), ["Packs"]);
+
+    // The second click in a row deletes.
+    let at = on_remove(&h);
+    click_at(&mut h, at);
+    assert!(pack_names(&h).is_empty());
+}
+
+/// An 8-bit CMYK document keeps its pixels whatever 3D LUT a layer holds (#25617), so the library greys
+/// with the 3DLUT File row there, even when it was left open.
+#[test]
+fn the_library_is_greyed_where_a_lut_changes_nothing() {
+    let mut h = harness(LutLibrary::new(temp("cmyk-lib")));
+    assert!(h.query_by_label("Install Pack…").is_some());
+    h.state_mut().run("file.new", json!({"width": 32, "height": 32, "mode": "cmyk"})).unwrap();
+    h.state_mut().run("layer.newAdjustmentLayer.colorLookup", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(h.get_by_label_contains("Browse LUT Library").accesskit_node().is_disabled());
+    assert!(h.query_by_label("Install Pack…").is_none());
 }

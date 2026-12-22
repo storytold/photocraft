@@ -6,9 +6,10 @@ use craft::ui::buttons::ToggleButton;
 use craft::ui::contract::{Bind, Props as _, Show as _, Sizing};
 use egui::{Id, Ui};
 use photocraft_doc::{Adjustment, LayerId};
-use serde_json::{Value, json};
+use photocraft_engine::lut_library::LutLibraryExt;
+use serde_json::json;
 
-use super::{Current, Pick, browser};
+use super::{Current, Pick, browser, id_of, loaded_id};
 use crate::PhotocraftApp;
 
 /// Whether the library list is open, kept in egui memory for the whole app (not per layer), so it
@@ -30,12 +31,13 @@ fn look_of(adj: &Adjustment) -> (String, String) {
     (look.to_string(), name.clone())
 }
 
-/// The toggle and, while it is on, the list. Returns the `layer.setAdjustment` params of a LUT the
-/// user applied (a click or Enter); previews never reach here.
-pub fn section(app: &mut PhotocraftApp, ui: &mut Ui, layer: LayerId, adj: &Adjustment) -> Option<Value> {
+/// The toggle and, while it is on, the list. Returns the LUT the user picked (a click or Enter) for
+/// the caller to apply; previews never reach here. Without `enabled` (a document whose pixels a LUT
+/// does not change) the toggle is greyed and the list stays away.
+pub fn section(app: &mut PhotocraftApp, ui: &mut Ui, layer: LayerId, adj: &Adjustment, enabled: bool) -> Option<Pick> {
     let ctx = ui.ctx().clone();
     let open = is_open(&ctx);
-    let toggle = ToggleButton::new(tl!("Browse LUT Library"), Bind::given(open)).sizing(Sizing::FillWidth).show(ui);
+    let toggle = ui.add_enabled_ui(enabled, |ui| ToggleButton::new(tl!("Browse LUT Library"), Bind::given(open)).sizing(Sizing::FillWidth).show(ui)).inner;
     if let Some(&now) = toggle.events.committed() {
         ctx.data_mut(|d| d.insert_temp(Id::unique(OPEN), now));
         if !now {
@@ -43,14 +45,23 @@ pub fn section(app: &mut PhotocraftApp, ui: &mut Ui, layer: LayerId, adj: &Adjus
         }
         return None;
     }
-    if !open {
+    if !open || !enabled {
         return None;
     }
     let (look, name) = look_of(adj);
     let builtins = photocraft_engine::adjust_cmds::LOOKS;
-    match browser(app, ui, layer, &Current { look: &look, name: &name }, &builtins)? {
-        Pick::Look(look) => Some(json!({"lut": look})),
-        Pick::File(file) => Some(json!({"file": file})),
+    browser(app, ui, layer, &Current { look: &look, name: &name }, &builtins)
+}
+
+/// Record that `pick` is now `layer`'s LUT, so the list marks its row and Recent holds it. Call it only
+/// after the adjustment command took it: Color Lookup refuses some files a pack can hold (an input
+/// range other than 0 to 1), and those must not look applied.
+pub fn applied(app: &mut PhotocraftApp, ctx: &egui::Context, layer: LayerId, pick: &Pick) {
+    let Pick::File(path) = pick else { return };
+    // The list fills in the name the layer gives the table when it is next drawn.
+    ctx.data_mut(|d| d.insert_temp(loaded_id(layer), (path.clone(), String::new())));
+    if let Some(id) = app.session.lut_library().and_then(|lib| id_of(lib, path)) {
+        let _ = app.run("lut.used", json!({"id": id}));
     }
 }
 

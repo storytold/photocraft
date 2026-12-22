@@ -48,7 +48,8 @@ pub(super) fn mark_shown(ctx: &egui::Context) {
 
 /// Whether the LUT browser was drawn in the previous frame or this one. A drop is read at the start
 /// of a frame, before the panel is drawn, so "the previous frame" is the one the user was looking at.
-fn browser_visible(ctx: &egui::Context) -> bool {
+/// Asked before [`mark_shown`], it tells the browser whether it is being opened again.
+pub(super) fn browser_visible(ctx: &egui::Context) -> bool {
     let seen: Option<u64> = ctx.data(|d| d.get_temp(Id::unique(SHOWN)));
     seen.is_some_and(|seen| ctx.cumulative_frame_nr() <= seen.saturating_add(1))
 }

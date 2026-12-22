@@ -30,7 +30,7 @@ mod steps;
 use self::draw::{chevron, star};
 use self::install::install_dialog;
 pub use self::install::{end_stale_preview, install_path, is_pack_drop, report};
-pub use self::section::section;
+pub use self::section::{applied, section};
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -67,7 +67,8 @@ pub enum Pick {
 }
 
 impl Pick {
-    fn params(&self) -> Value {
+    /// The `layer.setAdjustment` params that preview or apply it.
+    pub fn params(&self) -> Value {
         match self {
             Pick::Look(id) => json!({"lut": id}),
             Pick::File(path) => json!({"file": path}),
@@ -119,6 +120,11 @@ fn dup_zone(ctx: &egui::Context, src: &Source, name: &str) -> f32 {
     ctx.fonts_mut(|f| f.layout_job(job)).size().x + 16.0
 }
 
+/// Where the path and name of the library LUT last applied to `layer` are kept ([`applied`]).
+fn loaded_id(layer: LayerId) -> Id {
+    Id::unique(("lutlib-loaded", layer.0))
+}
+
 /// Call after the rest of the Color Lookup editor is drawn: measures how tall everything below the
 /// list is, so the list can use all the room that is left.
 pub fn finish(ui: &Ui, layer: LayerId) {
@@ -129,12 +135,14 @@ pub fn finish(ui: &Ui, layer: LayerId) {
     }
 }
 
-/// The browser. `layer` keys the per-layer state; `builtins` are `(id, label)`.
+/// The browser. `layer` keys the per-layer state; `builtins` are `(id, label)`. It only reports what
+/// was picked: the caller applies it and, when that worked, calls [`applied`].
 pub fn browser(app: &mut PhotocraftApp, ui: &mut Ui, layer: LayerId, cur: &Current, builtins: &[(&str, &str)]) -> Option<Pick> {
     let t = Tokens::get(ui.ctx());
     let ctx = ui.ctx().clone();
     let scans = Scans::get(&ctx);
     let has_library = app.session.lut_library().is_some();
+    let was_shown = install::browser_visible(&ctx);
     install::mark_shown(&ctx);
 
     steps::watch_hand_edits(app, ui, &scans);
@@ -144,8 +152,7 @@ pub fn browser(app: &mut PhotocraftApp, ui: &mut Ui, layer: LayerId, cur: &Curre
     let mut open: HashMap<String, bool> = memory(ui, open_id).unwrap_or_default();
     let filter_id = Id::unique("lutlib-filter");
     let mut filter: String = memory(ui, filter_id).unwrap_or_default();
-    let loaded_id = Id::unique(("lutlib-loaded", layer.0));
-    let (mut loaded, mut loaded_name): (String, String) = memory(ui, loaded_id).unwrap_or_default();
+    let (mut loaded, mut loaded_name): (String, String) = memory(ui, loaded_id(layer)).unwrap_or_default();
     if cur.look != "custom" {
         loaded.clear();
     } else if !loaded.is_empty() && loaded_name.is_empty() {
@@ -154,7 +161,10 @@ pub fn browser(app: &mut PhotocraftApp, ui: &mut Ui, layer: LayerId, cur: &Curre
         loaded.clear();
     }
     let confirm_id = Id::unique("lutlib-confirm");
-    let mut confirm: String = memory(ui, confirm_id).unwrap_or_default();
+    // The pack whose Delete is asked for. The question does not outlive the list: coming back to it
+    // later, one click must not delete a pack.
+    let mut confirm: String = if was_shown { memory(ui, confirm_id).unwrap_or_default() } else { String::new() };
+    let mut asked: Option<String> = None;
     let cursor_id = Id::unique(("lutlib-cursor", layer.0));
     // The keyboard cursor: the LUT's key and the row it is on (a LUT can be listed twice).
     let (key, row): (String, usize) = memory(ui, cursor_id).unwrap_or_default();
@@ -360,7 +370,7 @@ pub fn browser(app: &mut PhotocraftApp, ui: &mut Ui, layer: LayerId, cur: &Curre
                                 if confirm == *name {
                                     remove = Some(name.clone());
                                 } else {
-                                    confirm = name.clone();
+                                    asked = Some(name.clone());
                                 }
                             }
                             Row::Header { key, open, .. } => toggled = Some((key.clone(), !open)),
@@ -400,19 +410,15 @@ pub fn browser(app: &mut PhotocraftApp, ui: &mut Ui, layer: LayerId, cur: &Curre
     if install_clicked {
         install_dialog(app);
     }
+    // Any click but the second one on Delete, and a changed filter, takes the question back.
+    if clicked_row || filter_resp.changed() || ui.input(|i| i.pointer.any_click()) {
+        confirm = asked.unwrap_or_default();
+    }
     if let Some(name) = remove {
-        confirm.clear();
         let _ = app.run("lut.removePack", json!({"name": name}));
     }
     if let Some(id) = starred {
         let _ = app.run("lut.favorite", json!({"id": id}));
-    }
-    if let Some(Pick::File(path)) = &commit {
-        loaded = path.clone();
-        loaded_name.clear();
-        if let Some(id) = app.session.lut_library().and_then(|l| id_of(l, path)) {
-            let _ = app.run("lut.used", json!({"id": id}));
-        }
     }
     if commit.is_some() {
         cursor.key.clear();
@@ -421,7 +427,7 @@ pub fn browser(app: &mut PhotocraftApp, ui: &mut Ui, layer: LayerId, cur: &Curre
     remember(ui, filter_id, filter);
     remember(ui, confirm_id, confirm);
     remember(ui, cursor_id, (cursor.key, cursor.row));
-    remember(ui, loaded_id, (loaded, loaded_name));
+    remember(ui, loaded_id(layer), (loaded, loaded_name));
     commit
 }
 
