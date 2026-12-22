@@ -974,6 +974,125 @@ pub fn decontaminate_surface(src: &Surface, alpha: &Surface, radius: f32, amount
     out
 }
 
+/// Marks every pixel of `area` with the pixel nearest to it that `mask` (GRAY8) fully reveals, in `near` (row-major, one
+/// entry a pixel). False, with `near` unusable, when nothing is fully revealed or nothing partly: a hard edge was not
+/// measured. Two sweeps hand each pixel its neighbours' nearest one (P.-E. Danielsson, "Euclidean Distance Mapping",
+/// 1980), so the cost doesn't grow with the distance.
+fn nearest_revealed(mask: &Surface, area: Rect, near: &mut [[i32; 2]]) -> bool {
+    const NONE: [i32; 2] = [i32::MAX; 2];
+    let (w, h) = (area.width() as usize, area.height() as usize);
+    let mut row = Vec::new();
+    let (mut full, mut partly) = (false, false);
+    for (line, y) in near.chunks_exact_mut(w.max(1)).zip(area.y0..) {
+        mask.read_region_into(Rect::new(area.x0, y, area.x1, y + 1), &mut row);
+        for ((slot, v), x) in line.iter_mut().zip(&row).zip(area.x0..) {
+            *slot = if *v >= 1.0 { [x, y] } else { NONE };
+            full |= *v >= 1.0;
+            partly |= *v > 0.0 && *v < 1.0;
+        }
+    }
+    if !full || !partly {
+        return false;
+    }
+    let distance = |[sx, sy]: [i32; 2], x: i32, y: i32| (i64::from(sx) - i64::from(x)).pow(2) + (i64::from(sy) - i64::from(y)).pow(2);
+    // One row against its neighbour row, then along itself both ways.
+    let sweep = |line: &mut [[i32; 2]], beside: Option<&[[i32; 2]]>, y: i32| {
+        let closer = |slot: &mut [i32; 2], other: [i32; 2], x: i32| {
+            if other != NONE && (*slot == NONE || distance(other, x, y) < distance(*slot, x, y)) {
+                *slot = other;
+            }
+        };
+        if let Some(beside) = beside {
+            for ((i, slot), x) in line.iter_mut().enumerate().zip(area.x0..) {
+                for other in beside.iter().skip(i.saturating_sub(1)).take(if i == 0 { 2 } else { 3 }) {
+                    closer(slot, *other, x);
+                }
+            }
+        }
+        let mut last = NONE;
+        for (slot, x) in line.iter_mut().zip(area.x0..) {
+            closer(slot, last, x);
+            last = *slot;
+        }
+        last = NONE;
+        for (slot, x) in line.iter_mut().zip(area.x0..area.x1).rev() {
+            closer(slot, last, x);
+            last = *slot;
+        }
+    };
+    for y in 0..h {
+        let (above, rest) = near.split_at_mut(y * w);
+        sweep(&mut rest[..w], y.checked_sub(1).map(|k| &above[k * w..]), area.y0 + y as i32);
+    }
+    for y in (0..h).rev() {
+        let (upper, below) = near.split_at_mut((y + 1) * w);
+        sweep(&mut upper[y * w..], below.get(..w), area.y0 + y as i32);
+    }
+    true
+}
+
+/// Color Decontaminate from a layer mask (#27187): every pixel of `area` that `mask` (GRAY8) doesn't fully reveal moves
+/// by `amount`% towards the colour at the fully revealed pixel nearest to it, however far that is: the mean of the
+/// revealed pixels within `max(radius, 3)` of it. Revealed pixels, alpha and everything outside `area` stay, and so does
+/// the whole surface when `mask` reveals nothing fully there or has a hard edge. `near` is working memory, one entry for
+/// every pixel of `area`: the caller allocates it, as only it can refuse; the rest is worked out tile by tile.
+pub fn spread_revealed_colors(src: &Surface, mask: &Surface, area: Rect, near: &mut [[i32; 2]], radius: f32, amount: f32) -> Surface {
+    use photocraft_geom::TileCoord;
+    let mut out = src.clone();
+    let amount = amount.clamp(0.0, 100.0) / 100.0;
+    let w = area.width() as usize;
+    if area.is_empty() || near.len() != w * area.height() as usize || amount <= 0.0 || !nearest_revealed(mask, area, near) {
+        return out;
+    }
+    let nearest = |x: i32, y: i32| near[(y - area.y0) as usize * w + (x - area.x0) as usize];
+    let points = |t: Rect| (t.y0..t.y1).flat_map(move |y| (t.x0..t.x1).map(move |x| (x, y)));
+    // Which tiles take colour from revealed pixels of which tile. A revealed pixel is its own nearest one.
+    let mut takers: std::collections::BTreeMap<TileCoord, Vec<TileCoord>> = Default::default();
+    for tc in area.tiles() {
+        for (x, y) in points(tc.rect().intersect(&area)) {
+            let [sx, sy] = nearest(x, y);
+            if [sx, sy] != [x, y] {
+                let list = takers.entry(TileCoord::containing(sx, sy)).or_default();
+                if list.last() != Some(&tc) {
+                    list.push(tc);
+                }
+            }
+        }
+    }
+    let n = src.format().channels();
+    let nc = n - src.format().alpha as usize;
+    let rad = radius.max(3.0).ceil() as usize;
+    for (source, tiles) in takers {
+        let r = source.rect().inflate(rad as i32).intersect(&area);
+        let (rw, rh) = (r.width() as usize, r.height() as usize);
+        let px = src.read_region(r);
+        let wts: Vec<f32> = mask.read_region(r).iter().map(|v| if *v >= 1.0 { 1.0 } else { 0.0 }).collect();
+        let den = box_mean(&wts, rw, rh, rad);
+        let nums: Vec<Vec<f32>> = (0..nc)
+            .map(|c| {
+                let v: Vec<f32> = wts.iter().zip(px.chunks_exact(n)).map(|(k, p)| k * p[c]).collect();
+                box_mean(&v, rw, rh, rad)
+            })
+            .collect();
+        for tc in tiles {
+            let t = tc.rect().intersect(&area);
+            let mut px = out.read_region(t);
+            for (p, (x, y)) in px.chunks_exact_mut(n).zip(points(t)) {
+                let [sx, sy] = nearest(x, y);
+                if [sx, sy] != [x, y] && TileCoord::containing(sx, sy) == source {
+                    // The source is revealed itself, so its own weight keeps `den` above zero.
+                    let i = (sy - r.y0) as usize * rw + (sx - r.x0) as usize;
+                    for (old, num) in p.iter_mut().zip(&nums) {
+                        *old += (num[i] / den[i] - *old) * amount;
+                    }
+                }
+            }
+            out.write_region(t, &px);
+        }
+    }
+    out
+}
+
 /// The pixels of `src` with their alpha multiplied by `alpha` (zero outside its box); the result
 /// has an alpha channel even if `src` does not.
 #[cfg(test)]

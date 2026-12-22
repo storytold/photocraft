@@ -389,19 +389,46 @@ fn decontamination_alpha(surf: &Surface, r: Rect) -> Surface {
     alpha
 }
 
+/// Whether every pixel of `r` is fully opaque in `alpha` (GRAY8, from [`decontamination_alpha`]).
+fn is_opaque(alpha: &Surface, r: Rect) -> bool {
+    r.tiles().all(|tc| alpha.read_region(tc.rect().intersect(&r)).iter().all(|a| *a >= 1.0))
+}
+
+/// Color Decontaminate on an opaque layer with a layer mask (#27187): the colours the mask fully reveals spread over
+/// the pixels it doesn't, inside the box around its non-zero pixels. `r` is the layer's content.
+fn decontaminate_masked(surf: &Surface, mask: &Surface, r: Rect, radius: f32, amount: f32) -> Result<Surface> {
+    // In 8-bit levels, as the values were measured, so a 16-bit mask takes the same box and revealed pixels.
+    let mask = mask.convert(photocraft_color::PixelFormat::GRAY8);
+    // A mask that reveals what it never touched has no smaller box than the layer.
+    let area = if mask.default_pixel().iter().any(|v| *v > 0.0) { r } else { mask.content_bounds().intersect(&r) };
+    const PURPOSE: &str = "decontaminating a masked layer";
+    crate::allocation::check_dense(area, std::mem::size_of::<[i32; 2]>() as u64, PURPOSE)?;
+    let mut near = crate::allocation::filled(area.width() as usize * area.height() as usize, [0; 2], PURPOSE)?;
+    Ok(photocraft_algo::matting::spread_revealed_colors(surf, &mask, area, &mut near, radius, amount))
+}
+
 /// Layer › Matting › Color Decontaminate: fringe colours move toward nearby opaque colours
-/// (the Select and Mask decontamination, driven by the layer's own alpha).
+/// (the Select and Mask decontamination, driven by the layer's own alpha, or by its layer mask when
+/// the layer is opaque). A masked layer with transparent pixels of its own was not measured and
+/// keeps to its alpha.
 fn color_decontaminate(s: &mut Session, p: &Value) -> Result<Value> {
     let amount = num(p, "amount", 100.0).clamp(0.0, 100.0);
     let radius = num(p, "radius", 4.0).clamp(1.0, 100.0);
     let id = layer_param(s, &Value::Null)?;
     s.edit("Color Decontaminate", |doc, _| {
+        // A mask with a Feather or Density of its own was not measured: it counts as none here.
+        let plain = |m: &&photocraft_doc::LayerMask| m.enabled && m.feather <= 0.0 && m.density >= 1.0;
+        let mask = doc.layer(id).and_then(|l| l.mask.as_ref()).filter(plain).map(|m| m.surface.clone());
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
         let r = surf.content_bounds();
         if r.is_empty() || !surf.format().alpha {
             return Ok(());
         }
         let alpha = decontamination_alpha(surf, r);
+        if let Some(mask) = mask.filter(|_| is_opaque(&alpha, r)) {
+            *surf = decontaminate_masked(surf, &mask, r, radius, amount)?;
+            return Ok(());
+        }
         *surf = photocraft_algo::matting::decontaminate_surface(surf, &alpha, radius, amount);
         Ok(())
     })?;
@@ -1463,6 +1490,9 @@ pub fn specs() -> Vec<CommandSpec> {
 
 pub mod blend_into_scene;
 
+#[cfg(test)]
+#[path = "color_decontaminate_mask_tests.rs"]
+mod color_decontaminate_mask_tests;
 #[cfg(test)]
 #[path = "layer_menu_cmds/export_clipping_tests.rs"]
 mod export_clipping_tests;
