@@ -5,7 +5,7 @@ use craft::behavior::IconId;
 use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-use craft::ui::form::Field;
+use craft::ui::form::{Field, FieldGroup, LabelScheme};
 use craft::ui::sections::Section;
 use craft::ui::text::{NumberField, RangeAlert};
 use photocraft_doc::text::{DynamicLayout, DynamicText};
@@ -71,23 +71,25 @@ pub(super) fn section(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             (tl!("Word spacing"), "wordSpacing", d.word_spacing, DynamicText::WORD_SPACING_MIN, DynamicText::WORD_SPACING_MAX),
             (tl!("Line spacing"), "lineSpacing", d.line_spacing, DynamicText::LINE_SPACING_MIN, DynamicText::LINE_SPACING_MAX),
         ];
-        for (label, key, value, min, max) in rows {
-            let percent = |v: f32| f64::from(v) * 100.0;
-            let field = Field::new(label).show(ui, |ui, _| {
-                NumberField::new(label, Bind::given(Some(percent(value).round())))
-                    .range(percent(min)..=percent(max))
-                    .whole_only(true)
-                    .unit("%")
-                    .commit_typed(true)
-                    .enabled(enabled)
-                    .show(ui)
-            });
-            let Some(out) = field.inner else { continue };
-            if let Some(Some(v)) = out.edit.events.committed() {
-                changes.push(json!({ (key): v }));
+        FieldGroup::new(tl!("Dynamic Text")).labels(LabelScheme::Inspector).show(ui, |ui, _| {
+            for (label, key, value, min, max) in rows {
+                let percent = |v: f32| f64::from(v) * 100.0;
+                let field = Field::new(label).show(ui, |ui, _| {
+                    NumberField::new(label, Bind::given(Some(percent(value).round())))
+                        .range(percent(min)..=percent(max))
+                        .whole_only(true)
+                        .unit("%")
+                        .commit_typed(true)
+                        .enabled(enabled)
+                        .show(ui)
+                });
+                let Some(out) = field.inner else { continue };
+                if let Some(Some(v)) = out.edit.events.committed() {
+                    changes.push(json!({ (key): v }));
+                }
+                alert = out.out_of_range.or(alert.take());
             }
-            alert = out.out_of_range.or(alert.take());
-        }
+        });
     });
     if switched {
         switch(app, now.is_none());
