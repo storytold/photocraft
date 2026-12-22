@@ -676,13 +676,8 @@ impl PhotocraftApp {
         // canvas while the active document floats, the docked document it shows (#24251).
         if matches!(to, DropTo::Canvas { .. })
             && let Some(p) = at
-            && let Some(shown) = match crate::canvas::arranged_cells(self, self.last_canvas_rect) {
-                Some(cells) => cells.into_iter().find(|(_, cell)| cell.contains(p)).map(|(pane, _)| pane),
-                None => crate::canvas::tabs::main_canvas_document(self),
-            }
-            && self.session.active_index() != Some(shown)
+            && crate::canvas::window_drop::activate_shown(self, p)
         {
-            self.session.set_active(shown);
             // A Free Transform open in the document just left is applied there, with a file placed in it; `commit`
             // below would take it for another document's box and cancel it, taking the placed layer back.
             crate::transform_tool::end_if_left(self);

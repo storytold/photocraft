@@ -148,6 +148,14 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     {
         object.remove("target");
     }
+    // A drop on an artboard records the board's id and a point on it: neither means anything in another document, so
+    // the step places as one without a board does.
+    if matches!(id, "file.placeEmbedded" | "file.placeLinked")
+        && let Some(object) = params.as_object_mut()
+        && object.remove("artboard").is_some_and(|board| !board.is_null())
+    {
+        object.remove("center");
+    }
     let Some(doc) = before.doc.as_deref() else { return params };
     if id == crate::perspective_crop_cmds::CMD
         && s.recording.target.is_some()

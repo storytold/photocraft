@@ -45,6 +45,24 @@ fn a_web_drop_on_another_arranged_pane_activates_that_pane_s_document() {
     assert_eq!(h.state().session.active_index(), Some(0), "the drop activates the pane's document, which the shell places in");
 }
 
+/// Two views of one document have their own zoom: the drop is read with the view under the pointer.
+#[test]
+fn a_web_drop_on_another_view_of_the_document_activates_that_view() {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.tile", json!({})).unwrap();
+    h.run_steps(4);
+    let app = h.state();
+    let front = crate::canvas::document_windows::active_key(app).expect("a view is active");
+    let cells = crate::canvas::document_area::arranged_view_cells(app, app.last_canvas_rect).expect("the views are tiled");
+    let (host, _, cell) =
+        cells.into_iter().find(|(host, d, _)| app.session.documents()[*d].doc.id == front.doc && host.view != front.view).expect("the document's other view");
+    assert_eq!(drop_at(&mut h, cell.center()), [true]);
+    let now = crate::canvas::document_windows::active_key(h.state()).unwrap();
+    assert_eq!((now.doc, now.view), (front.doc, host.view), "the view under the pointer is active");
+}
+
 #[test]
 fn a_web_drop_on_the_main_canvas_while_a_floating_document_is_active_activates_the_shown_document() {
     let mut h = harness();

@@ -370,3 +370,15 @@ fn liquify_on_pixels_records_no_target() {
     let other = json!({"target": "pixels"});
     assert_eq!(super::portable(&s, "edit.fill", other.clone(), &before), other, "other commands keep theirs");
 }
+
+/// A drop on an artboard is recorded without the board, which only its own document has (#22469).
+#[test]
+fn a_place_recorded_from_an_artboard_plays_in_another_document() {
+    let s = crate::session();
+    let before = super::Before::capture(&s);
+    let step = super::portable(&s, "file.placeEmbedded", json!({"path": "a.png", "frame": false, "artboard": 7, "center": [900.0, 900.0]}), &before);
+    assert_eq!(step, json!({"path": "a.png", "frame": false}));
+    // A centre given without a board is the caller's own.
+    let centred = json!({"path": "a.png", "center": [9.0, 9.0]});
+    assert_eq!(super::portable(&s, "file.placeEmbedded", centred.clone(), &before), centred);
+}
