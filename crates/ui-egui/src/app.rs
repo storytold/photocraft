@@ -331,6 +331,12 @@ impl eframe::App for PhotocraftApp {
         craft::ui::runtime::windows::finish_placement_writes(&self.ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.close_control();
+        let reset = photocraft_engine::prefs::finish_preferences_on_quit(&mut self.session)
+            .map_err(|error| error.to_string())
+            .and_then(|reset| if reset { crate::prefs_ui::save_preferences(self) } else { Ok(()) });
+        if let Err(error) = reset {
+            log::warn!("Preferences: could not reset on quit: {error}");
+        }
         if let Some(at_exit) = self.services.at_exit.take() {
             at_exit();
         }

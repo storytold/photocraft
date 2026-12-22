@@ -94,6 +94,15 @@ impl PhotocraftApp {
         }
     }
 
+    /// [`Self::layer_frame_bounds`] of a pixel layer where only a shared borrow is at hand: the cached box if
+    /// `surface` hasn't changed since, else a scan (not cached).
+    pub fn known_painted_bounds(&self, layer: &photocraft_doc::Layer, surface: &photocraft_raster::Surface) -> photocraft_geom::Rect {
+        match self.bounds_cache.get(&(layer.id.0 | 1 << 62)) {
+            Some((r, b)) if *r == bounds_revision(surface) => *b,
+            _ => photocraft_compose::bounds::painted_bounds(surface),
+        }
+    }
+
     /// The box Properties › Transform shows for `layer` (X, Y, W, H): its pixels' bounds, but a
     /// soft shape's path and stroke, whose Density and Feather render past them (#5846), as its
     /// transform frame does. A pixel layer uses the bounds of pixels with alpha above 0, so a full

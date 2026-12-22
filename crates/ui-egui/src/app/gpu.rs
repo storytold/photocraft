@@ -8,7 +8,7 @@ impl PhotocraftApp {
         self.move_gpu_preview = None;
         channel_transform_preview::release_gpu(self);
         // Preferences › Performance › cache tile size (PHOTOCRAFT_GPU_TILE still overrides).
-        let tile = self.session.prefs().performance.cache_tile_size;
+        let tile = self.session.prefs().performance.cache_tile_size.tile_side();
         // Escaped driver/setup panics must leave the session and CPU canvas alive.
         self.perf.gpu_info.set_adapter(&rs.adapter.get_info());
         // The browser has no adapter list (egui-wgpu only has it natively).

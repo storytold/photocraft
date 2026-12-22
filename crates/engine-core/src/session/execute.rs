@@ -126,6 +126,10 @@ impl Session {
         if id == crate::adjust_cmds::SHADOWS_HIGHLIGHTS_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::shadows_highlights_refusal(self, &run_params)?;
         }
+        // Content-Aware Fill on a locked layer likewise (#23469).
+        if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
+            crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
+        }
         crate::layer_menu_cmds::authorize_stack_mode(self, id, params)?;
         if let Some(why) = crate::vector_cmds::combine_selection_refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));

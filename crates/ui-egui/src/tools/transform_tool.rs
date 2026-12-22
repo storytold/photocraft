@@ -29,6 +29,7 @@ pub(crate) use begin::{SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVE
 pub(crate) use begin::{resolved_params, video_layer_to_convert};
 mod commit;
 mod draw;
+mod in_place;
 pub(crate) use draw::committed_columns;
 mod options_bar;
 mod preview;
@@ -45,8 +46,8 @@ pub use begin::{
 };
 pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
 use clip::ClipSource;
-pub(crate) use commit::{SAVE_FOR_WEB, TASK_BAR_CLICK, before_save, commit_for_save, committing, points_preset, unsaved_transform};
-pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
+pub(crate) use commit::{SAVE_FOR_WEB, TASK_BAR_CLICK, answer_live_shape, before_save, commit_for_save, committing, points_preset, unsaved_transform};
+pub use commit::{apply_box, apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
 pub(crate) use draw::styled_composite;
 #[cfg(test)]
@@ -196,6 +197,8 @@ pub struct OpenPreview {
     resumed: Vec<(Warp, HeldWarp)>,
     /// Editable type set again at the box's scale in the background (#5901, #25135).
     sharpening: Option<sharp_type::Sharpening>,
+    /// The composites of content that has to show in its place in the stack ([`in_place`], #17296).
+    in_place: in_place::InPlace,
 }
 
 /// Whether the open box can draw its moving pixels and the document underneath them.
@@ -246,6 +249,7 @@ impl OpenPreview {
             redo_holds: Vec::new(),
             resumed: Vec::new(),
             sharpening: None,
+            in_place: in_place::InPlace::new(session),
         }
     }
 
@@ -572,7 +576,7 @@ pub fn tool_keys(app: &mut PhotocraftApp, (apply, discard): (bool, bool)) {
     if discard {
         cancel(app);
     } else if apply && !app.properties_transform_holds_enter {
-        commit(app);
+        apply_box(app);
     }
 }
 
