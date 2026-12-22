@@ -399,12 +399,14 @@ pub(super) fn optimize_for_output(
                 pal.push(first);
                 pal.len() - 1
             });
-            transparent_index = t;
-            let idx = quantize_rows(&mut work, w, &pal, st.dither, st.dither_amount, t);
+            let mut idx = quantize_rows(&mut work, w, &pal, st.dither, st.dither_amount, t);
             for (index, color) in &st.color_table_edits {
                 let slot = pal.get_mut(*index).filter(|_| Some(*index) != t).ok_or_else(|| other("colour edit is outside the opaque palette"))?;
                 *slot = *color;
             }
+            // Restrictive with an automatic count keeps only the web colours the image uses (#26478).
+            let t = if st.auto_colors && st.palette == PaletteKind::Web { keep_used(&mut pal, &mut color_table, &mut idx, t) } else { t };
+            transparent_index = t;
             if preview {
                 look = idx
                     .iter()
@@ -472,6 +474,46 @@ fn hash01(x: usize, y: usize) -> f32 {
     h = h.wrapping_mul(0x5bd1_e995);
     h ^= h >> 15;
     (h & 0xffff) as f32 / 65535.0
+}
+
+/// Keeps only the entries of the palette `pal` that the indexed pixels `idx` use, in palette order,
+/// and renumbers `idx` to match. `table`, the opaque source palette (`pal` before colour edits, without
+/// the transparent entry), keeps the same entries. The transparent entry `t`, which follows the opaque
+/// ones, stays last. With no opaque pixel the first entry stays, which the transparent one copies.
+/// Returns the new transparent index.
+fn keep_used(pal: &mut Vec<[u8; 3]>, table: &mut Vec<[u8; 3]>, idx: &mut [u8], t: Option<usize>) -> Option<usize> {
+    let opaque = table.len();
+    let mut used = [false; 256];
+    for k in idx.iter() {
+        used[usize::from(*k)] = true;
+    }
+    if !used.iter().take(opaque).any(|u| *u) {
+        used[0] = true;
+    }
+    let mut renumber = [0u8; 256];
+    let mut next = 0usize;
+    for (old, slot) in renumber.iter_mut().enumerate().take(opaque) {
+        if used[old] {
+            *slot = u8::try_from(next).unwrap_or(u8::MAX);
+            next += 1;
+        }
+    }
+    let keep = |colors: &[[u8; 3]]| -> Vec<[u8; 3]> { colors.iter().take(opaque).enumerate().filter(|(i, _)| used[*i]).map(|(_, c)| *c).collect() };
+    let mut kept = keep(pal.as_slice());
+    *table = keep(table.as_slice());
+    let t = t.map(|old| {
+        if let Some(slot) = renumber.get_mut(old) {
+            *slot = u8::try_from(next).unwrap_or(u8::MAX);
+        }
+        let colour = pal.get(old).or(kept.first()).copied().unwrap_or_default();
+        kept.push(colour);
+        next
+    });
+    for k in idx.iter_mut() {
+        *k = renumber[usize::from(*k)];
+    }
+    *pal = kept;
+    t
 }
 
 /// Palette mapping with dithering (Floyd–Steinberg diffusion, 8×8 Bayer pattern, noise), like

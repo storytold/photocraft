@@ -59,6 +59,9 @@ pub struct WebSettings {
     pub format: WebFormat,
     pub palette: PaletteKind,
     pub colors: usize,
+    /// With the Restrictive (web) palette, the count is automatic: the palette keeps only the web
+    /// colours the image uses instead of `colors` (#26478). Other palettes ignore it.
+    pub auto_colors: bool,
     /// Fixed opaque source palette in index order.
     pub color_table: Option<Vec<[u8; 3]>>,
     /// Replacements applied after quantization, preserving pixel indices.
@@ -90,6 +93,7 @@ impl Default for WebSettings {
             format: WebFormat::Png24,
             palette: PaletteKind::Selective,
             colors: 256,
+            auto_colors: false,
             color_table: None,
             color_table_edits: Default::default(),
             dither: Dither::Diffusion,
@@ -171,6 +175,7 @@ impl WebSettings {
             None => {}
         }
         for (k, slot) in [
+            ("autoColors", &mut st.auto_colors),
             ("interlaced", &mut st.interlaced),
             ("progressive", &mut st.progressive),
             ("lossless", &mut st.lossless),
@@ -258,7 +263,7 @@ impl WebSettings {
             WebMetadata::All => "all",
         };
         let matte = self.matte.map_or("none".to_string(), |c| format!("#{:02x}{:02x}{:02x}", to8(c[0]), to8(c[1]), to8(c[2])));
-        let mut p = json!({"format": format, "palette": palette, "colors": self.colors, "dither": dither, "ditherAmount": (self.dither_amount * 100.0).round(), "transparency": self.transparency, "matte": matte, "interlaced": self.interlaced, "webSnap": (self.web_snap * 100.0).round(), "quality": self.quality, "lossless": self.lossless, "progressive": self.progressive, "optimized": self.optimized, "embedIcc": self.embed_icc, "metadata": metadata, "convertToSrgb": self.convert_to_srgb});
+        let mut p = json!({"format": format, "palette": palette, "colors": self.colors, "autoColors": self.auto_colors, "dither": dither, "ditherAmount": (self.dither_amount * 100.0).round(), "transparency": self.transparency, "matte": matte, "interlaced": self.interlaced, "webSnap": (self.web_snap * 100.0).round(), "quality": self.quality, "lossless": self.lossless, "progressive": self.progressive, "optimized": self.optimized, "embedIcc": self.embed_icc, "metadata": metadata, "convertToSrgb": self.convert_to_srgb});
         if let Some(table) = &self.color_table {
             p["colorTable"] = json!(table.iter().map(|c| rgb_hex(*c)).collect::<Vec<_>>());
         }
@@ -306,7 +311,7 @@ pub fn preset_settings(name: &str) -> Option<WebSettings> {
         "GIF 32 No Dither" => gif(32, false),
         "GIF 64 Dithered" => gif(64, true),
         "GIF 64 No Dither" => gif(64, false),
-        "GIF Restrictive" => WebSettings { palette: PaletteKind::Web, ..gif(256, true) },
+        "GIF Restrictive" => WebSettings { palette: PaletteKind::Web, auto_colors: true, ..gif(256, false) },
         "JPEG High" => WebSettings { format: WebFormat::Jpeg, quality: 60, ..d },
         "JPEG Low" => WebSettings { format: WebFormat::Jpeg, quality: 10, ..d },
         "JPEG Medium" => WebSettings { format: WebFormat::Jpeg, quality: 30, ..d },

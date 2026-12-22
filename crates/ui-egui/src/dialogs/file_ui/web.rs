@@ -156,6 +156,7 @@ pub(super) fn options_of(p: &Value) -> SaveForWebOptions {
     if let Some(v) = num("colors") {
         o.colors = v.round().clamp(2.0, 256.0) as u16;
     }
+    o.auto_colors = flag("autoColors").unwrap_or(o.auto_colors);
     if let Some(v) = text("dither").and_then(|n| by_name(&DITHERS, n)) {
         o.dither = v;
     }
@@ -207,6 +208,7 @@ pub(super) fn params_of(o: &SaveForWebOptions, has_slices: bool) -> Value {
         "lossless": o.lossless,
         "palette": name_of(&PALETTES, o.color_table),
         "colors": o.colors,
+        "autoColors": o.automatic_colors(),
         "dither": name_of(&DITHERS, o.dither),
         "ditherAmount": o.dither_amount,
         "transparency": o.transparency,
