@@ -1004,9 +1004,9 @@ fn translated_shares_tiles_rebuilt_from_shared_sources() {
     let moved = s.translated(7, 5, s.content_bounds());
     let distinct: std::collections::HashSet<_> = moved.tiles().map(|(_, t)| Arc::as_ptr(t)).collect();
     // The 15 × 15 interior tiles read the same four source tiles at the same offset, so they are
-    // one tile, however many threads build them; only the 64 border tiles (cut by the
-    // content's edge) are built one by one.
-    assert!(moved.tile_count() == 289 && distinct.len() == 64 + 1, "{} tiles, {} distinct", moved.tile_count(), distinct.len());
+    // one tile, however many threads build them; the 64 border tiles (cut by the content's edge)
+    // share by the edge or corner they are clipped at: at most one tile per kind of window.
+    assert!(moved.tile_count() == 289 && distinct.len() <= 9, "{} tiles, {} distinct", moved.tile_count(), distinct.len());
     let all = Rect::new(-50, -50, 16 * TILE_SIZE + 50, 16 * TILE_SIZE + 50);
     assert_eq!(moved.read_region(all), s.read_region(all.translate(-7, -5)));
 }
@@ -1798,4 +1798,24 @@ fn the_shared_placeholder_covers_a_tile_of_every_format() {
             }
         }
     }
+}
+
+#[test]
+fn translated_sparse_windows_share_one_tile() {
+    // The same payload referenced from many isolated coordinates, each with missing neighbours:
+    // a move off the tile grid builds one target tile per distinct window, not one per reference.
+    let mut s = Surface::new(PixelFormat::GRAY8);
+    let mut tile = Surface::new(PixelFormat::GRAY8);
+    tile.fill_rect(Rect::new(0, 0, TILE_SIZE, TILE_SIZE), &[1.0]);
+    let payload = tile.tile(TileCoord::new(0, 0)).cloned().expect("a stored tile");
+    s.put_tiles((0..40).map(|i| (TileCoord::new(i * 7, i * 5), payload.clone())));
+    let t = s.translated(3, 5, s.content_bounds());
+    let mut seen = std::collections::HashSet::new();
+    for (_, tile) in t.tiles() {
+        seen.insert(std::sync::Arc::as_ptr(tile));
+    }
+    assert!(t.tile_count() >= 40);
+    // One buffer per distinct window: the present tile at each of four places, and the windows the
+    // content bounds clip at its ends. Not one per reference (160 tiles).
+    assert!(seen.len() <= 16, "{} distinct buffers for {} tiles", seen.len(), t.tile_count());
 }

@@ -1002,9 +1002,25 @@ pub fn translate_surface(s: &Surface, dx: i32, dy: i32) -> Surface {
 pub fn crop_surface(s: &Surface, keep: Rect) -> Surface {
     let mut out = Surface::with_default(s.format(), &s.default_pixel());
     let r = s.content_bounds().intersect(&keep);
-    if !r.is_empty() {
-        out.write_interleaved(r, &s.to_interleaved(r));
+    if r.is_empty() {
+        return out;
     }
+    // Visit the stored tiles only: a tile inside `keep` is shared, one the boundary cuts is copied
+    // for its kept part, and missing tiles stay missing (they read as the default pixel). Reading
+    // `r` as one buffer would allocate the whole retained rectangle of sparse content.
+    let mut whole = Vec::new();
+    for (tc, tile) in s.tiles() {
+        let part = tc.rect().intersect(&r);
+        if part.is_empty() {
+            continue;
+        }
+        if part == tc.rect() {
+            whole.push((*tc, tile.clone()));
+        } else {
+            out.write_interleaved(part, &s.to_interleaved(part));
+        }
+    }
+    out.put_tiles(whole);
     out
 }
 

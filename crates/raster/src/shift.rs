@@ -82,19 +82,28 @@ impl ShiftBuilder {
         let sr = dr.translate(dx.saturating_neg(), dy.saturating_neg());
         // Every pixel of the target comes from a source tile (none from the default pixel).
         // `sr` must be the exact preimage: an offset of `i32::MIN` saturates its negation.
-        let covered = sr.width() == TILE_SIZE.unsigned_abs()
-            && sr.height() == TILE_SIZE.unsigned_abs()
-            && sr.translate(dx, dy) == dr
-            && content.contains_rect(&sr)
-            && sr.tiles().all(|sc| src.tiles.contains_key(&sc));
+        let exact = sr.width() == TILE_SIZE.unsigned_abs() && sr.height() == TILE_SIZE.unsigned_abs() && sr.translate(dx, dy) == dr;
+        let covered = exact && content.contains_rect(&sr) && sr.tiles().all(|sc| src.tiles.contains_key(&sc));
         if covered && let Some(shared) = uniform.window(src, sr) {
             // A tile of only the default pixel is left out, as `prune` would.
             let keep = shared.bytes().get(..bpp) != Some(&*self.default_pixel);
             return keep.then_some((dc, shared));
         }
-        // The identities of the source tiles under a covered window (the offset is the same
-        // for every target of this call).
-        let memo_key: Option<Vec<usize>> = covered.then(|| sr.tiles().map(|sc| src.tiles.get(&sc).map_or(0, |t| Arc::as_ptr(t) as usize)).collect());
+        // The identities of the source tiles under the window (0 for a missing one) and where the
+        // content clips it: the offset is the same for every target of this call, so equal keys
+        // give equal tiles, however sparse the window (a bundle of isolated tile references to one
+        // payload would otherwise build a separate buffer for each).
+        let memo_key: Option<Vec<usize>> = exact.then(|| {
+            let mut key: Vec<usize> = sr.tiles().map(|sc| src.tiles.get(&sc).map_or(0, |t| Arc::as_ptr(t) as usize)).collect();
+            let clip = content.intersect(&sr);
+            if clip.is_empty() {
+                key.extend([usize::MAX; 4]);
+            } else {
+                let rel = |v: i32, origin: i32| (i64::from(v) - i64::from(origin)) as usize;
+                key.extend([rel(clip.x0, sr.x0), rel(clip.y0, sr.y0), rel(clip.x1, sr.x0), rel(clip.y1, sr.y0)]);
+            }
+            key
+        });
         if let Some(k) = &memo_key
             && let Some(hit) = built.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(k)
         {

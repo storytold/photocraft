@@ -381,6 +381,25 @@ fn translate_and_crop() {
     assert_eq!(c.content_bounds(), Rect::new(0, 0, 10, 10));
 }
 
+/// Two stored tiles far apart: a crop copies the stored tiles, not the rectangle between them
+/// (which at this distance would be hundreds of gigabytes), shares the tile it keeps whole and
+/// cuts the one the boundary crosses.
+#[test]
+fn crop_of_sparse_content_visits_stored_tiles_only() {
+    let mut s = Surface::new(PixelFormat::GRAY8);
+    let far = 300_000;
+    s.fill_rect(Rect::new(0, 0, 256, 256), &[1.0]);
+    s.fill_rect(Rect::new(far, far, far + 256, far + 256), &[0.5]);
+    let whole = s.tiles().next().map(|(c, t)| (*c, std::sync::Arc::as_ptr(t)));
+    let c = crop_surface(&s, Rect::new(-10, -10, far + 100, far + 100));
+    assert!(c.tile_count() <= s.tile_count());
+    assert_eq!(c.pixel(5, 5), s.pixel(5, 5));
+    assert_eq!(c.pixel(far + 50, far + 50), s.pixel(far + 50, far + 50));
+    assert_eq!(c.pixel(far + 200, far + 200), c.default_pixel());
+    let (coord, ptr) = whole.expect("a stored tile");
+    assert!(c.tile(coord).is_some_and(|t| std::sync::Arc::as_ptr(t) == ptr), "a tile inside the crop is shared, not copied");
+}
+
 /// #1114: nearest neighbor reduction must sample single source pixels, never average.
 #[test]
 fn nearest_neighbor_reduction_does_not_average() {
