@@ -49,7 +49,12 @@ fn assert_asset_list(h: &H) {
     let list = h.get_by_role_and_label(Role::List, "Asset Tags");
     let row = h.get_by_role_and_label(Role::ListItem, "—");
     assert!(list.rect().contains_rect(row.rect()));
-    assert!(list.rect().height() > row.rect().height(), "the page retains a list box, not a single text line");
+    // The stock headerless list reserves missing rows at the measured row height and adds
+    // symmetric control padding. Derive the inset from the actual first row and allow a
+    // point of rounding in the reported accessibility rectangles.
+    let inset = row.rect().top() - list.rect().top();
+    let expected = 6.0 * row.rect().height() + 2.0 * inset;
+    assert!((list.rect().height() - expected).abs() <= 1.0, "Asset Tags reserves six rows: list={:?}, row={:?}, expected={expected}", list.rect(), row.rect());
     assert!(h.query_by_role_and_label(Role::TextInput, "Asset Tags").is_none());
 }
 
