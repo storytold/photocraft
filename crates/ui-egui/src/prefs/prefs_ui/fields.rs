@@ -593,16 +593,12 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     for path in ["tools.pressureCurve", "scratchDisks.disks", "fileHandling.recentFiles", "type.favoriteFonts"] {
         tweak(&mut rules, path, |r| r.custom());
     }
-    // Transparency & Gamut › Grid Colors and its two swatches follow the effective pair (#25986, #25994).
-    tweak(&mut rules, super::custom_rows::GRID_COLORS, |r| r.custom());
-    tweak(&mut rules, super::custom_rows::GRID_CUSTOM_LIGHT, |r| r.custom());
-    tweak(&mut rules, super::custom_rows::GRID_CUSTOM_DARK, |r| r.custom());
+    transparency_gamut_page(&mut rules);
     // RAW Defaults › Resolution handles typed commas and range alerts (#18027) and draws its unit
     // selector alongside the number.
     tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
     tweak(&mut rules, "rawDefaults.resolutionUnit", |r| r.hidden());
     tweak(&mut rules, RECENT_FONTS, |r| r.custom());
-    tweak(&mut rules, super::custom_rows::GAMUT_OPACITY, |r| r.custom());
     // History States and Cache Levels alert on a value typed past their range (#25960).
     for path in [super::custom_rows::HISTORY_STATES, super::custom_rows::CACHE_LEVELS] {
         tweak(&mut rules, path, |r| r.custom());
@@ -731,6 +727,19 @@ fn plugins_page(rules: &mut BTreeMap<String, SettingRule>) {
     for key in ["plugIns.useAdditionalPluginsFolder", "plugIns.additionalPluginsFolder"] {
         tweak(rules, key, |r| r.group(PLUGINS_FOLDERS_GROUP));
     }
+}
+
+/// Preferences › Transparency & Gamut (#25985): the grid rows in one group, the gamut warning rows in another. The two
+/// stored custom colours share the Grid Colors row with the live sample.
+fn transparency_gamut_page(rules: &mut BTreeMap<String, SettingRule>) {
+    use super::custom_rows::{GAMUT_COLOR, GAMUT_OPACITY, GRID_COLORS, GRID_CUSTOM_DARK, GRID_CUSTOM_LIGHT};
+    tweak(rules, "transparencyAndGamut.gridSize", |r| r.label("Grid Size:").group("Transparency Settings"));
+    tweak(rules, GRID_COLORS, |r| r.label("Grid Colors:").group("Transparency Settings").custom());
+    for path in [GRID_CUSTOM_LIGHT, GRID_CUSTOM_DARK] {
+        tweak(rules, path, |r| r.hidden());
+    }
+    tweak(rules, GAMUT_COLOR, |r| r.label("Color:").group("Gamut Warning").custom());
+    tweak(rules, GAMUT_OPACITY, |r| r.label("Opacity:").group("Gamut Warning").custom());
 }
 
 fn tools_page(rules: &mut BTreeMap<String, SettingRule>) {
