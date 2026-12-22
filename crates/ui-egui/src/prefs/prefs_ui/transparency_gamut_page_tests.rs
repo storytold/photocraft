@@ -1,7 +1,7 @@
 //! Transparency & Gamut (#25985): the swatches and the page sample follow the unsaved grid.
 use craft::ui::patterns::preferences::PrefValue;
 use craft::ui::primitives::{Checker, CheckerArea};
-use craft::ui::style::{DataColor, StyleCx};
+use craft::ui::style::{DataColor, StyleCx, rgba_color};
 use egui::accesskit::Role;
 use egui::{Color32, CornerRadius, Shape, Vec2};
 use egui_kittest::Harness;
@@ -106,6 +106,38 @@ fn fills_inside(h: &H, area: egui::Rect, color: Color32) -> bool {
     painted(h, &|shape| matches!(shape, Shape::Rect(r) if r.fill == color && area.contains_rect(r.rect)))
 }
 
+/// The theme's blank well in `area`: the sunken fill and the red diagonal, with no other opaque filled rectangle inside it
+/// (the disabled swatch also gets a translucent dimming layer over it).
+fn blank_well_painted(h: &H, area: egui::Rect) -> Result<(), String> {
+    let (sunken, mark) = StyleCx::with_root(&h.ctx, |cx| (rgba_color(cx.tokens.color.surface.sunken), rgba_color(cx.tokens.color.status.bad.solid)));
+    let inside = |rect: &egui::Rect| area.contains_rect(*rect);
+    let other_fill = painted(h, &|shape| matches!(shape, Shape::Rect(r) if inside(&r.rect) && r.fill.a() == 255 && r.fill != sunken));
+    let sunken_fill = painted(h, &|shape| matches!(shape, Shape::Rect(r) if inside(&r.rect) && r.fill == sunken));
+    let diagonal = painted(h, &|shape| match shape {
+        Shape::LineSegment { points: [a, b], stroke } => stroke.color == mark && inside(&egui::Rect::from_two_pos(*a, *b)) && a.x != b.x && a.y != b.y,
+        Shape::Path(path) => {
+            let [a, b] = path.points[..] else { return false };
+            path.stroke.color == egui::epaint::ColorMode::Solid(mark) && inside(&egui::Rect::from_two_pos(a, b)) && a.x != b.x && a.y != b.y
+        }
+        _ => false,
+    });
+    match (other_fill, sunken_fill, diagonal) {
+        (false, true, true) => Ok(()),
+        state => {
+            let rects = std::cell::RefCell::new(vec![]);
+            painted(h, &|shape| {
+                if let Shape::Rect(r) = shape
+                    && inside(&r.rect)
+                {
+                    rects.borrow_mut().push(format!("{:?} {:?}", r.rect, r.fill));
+                }
+                false
+            });
+            Err(format!("{state:?} {:?} sunken {sunken:?}", rects.borrow()))
+        }
+    }
+}
+
 /// Compare the painted sample's texture and repeats with the requested pair and cell size.
 fn check_sample(h: &H, pair: [[u8; 3]; 2], side: Option<f32>) {
     let preview = h.get_by_role_and_label(Role::Image, "Transparency preview").rect();
@@ -123,6 +155,7 @@ fn check_sample(h: &H, pair: [[u8; 3]; 2], side: Option<f32>) {
         } else {
             assert!(!node.value().is_some_and(|v| v.starts_with('#')));
             assert!(!fills_inside(h, well.rect(), color), "{label} is blank but paints {color:?}");
+            assert_eq!(blank_well_painted(h, well.rect()), Ok(()), "{label} is not the blank well");
         }
     }
     let expected = if let Some(side) = side {
