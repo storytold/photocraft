@@ -96,7 +96,7 @@ pub(super) fn list_files(dir: &str, _include_non_images: bool) -> Result<Vec<Str
 
 /// The web has no folder entries to filter: every name passes, as before.
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn openable_name(_path: &str) -> bool {
+pub fn openable_name(_path: &str) -> bool {
     true
 }
 
@@ -104,7 +104,7 @@ pub(crate) fn openable_name(_path: &str) -> bool {
 /// of a format `photocraft-codecs` reads in this build, or GIMP's gzipped `.xcf.gz`, whose last
 /// extension alone says nothing.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn openable_name(path: &str) -> bool {
+pub fn openable_name(path: &str) -> bool {
     let lower = file_name(path).to_ascii_lowercase();
     lower.ends_with(".xcf.gz")
         || lower.rsplit_once('.').is_some_and(|(_, ext)| OPENABLE.contains(&ext) || photocraft_codecs::from_extension(ext).is_some_and(|f| f.caps().read))
@@ -153,7 +153,8 @@ pub fn layered_extension(ext: &str) -> bool {
 /// original is never overwritten with less than it had (#3806).
 pub fn holds(doc: &photocraft_doc::Document, ext: &str) -> bool {
     match ext {
-        "psd" | "psb" | "pcraft" => true,
+        "pcraft" => true,
+        "psd" | "psb" => !has_surface_mockups(doc),
         "ora" => photocraft_io::ora_losses(doc).is_empty(),
         _ => false,
     }
@@ -169,8 +170,20 @@ pub fn holds_at(doc: &photocraft_doc::Document, path: &str) -> bool {
 pub fn losses_at(doc: &photocraft_doc::Document, path: &str) -> Vec<String> {
     match extension(path).as_deref() {
         Some("ora") => photocraft_io::ora_losses(doc),
+        Some("psd" | "psb" | "tif" | "tiff") if has_surface_mockups(doc) => vec!["editable surface mockups".into()],
         _ => Vec::new(),
     }
+}
+
+/// A surface mockup remains editable only in the native format.
+pub fn mockup_export_loses_editability(doc: &photocraft_doc::Document, ext: Option<&str>) -> bool {
+    ext != Some(photocraft_format::EXTENSION) && has_surface_mockups(doc)
+}
+
+fn has_surface_mockups(doc: &photocraft_doc::Document) -> bool {
+    doc.walk().iter().any(|(_, _, layer)| {
+        matches!(&layer.content, photocraft_doc::LayerContent::Smart(sm) if sm.smart_filters.iter().any(|f| f.params["__mockupSurface"] == true))
+    })
 }
 
 /// Whether `path` names a document template (.psdt). A template opens as a new untitled document
@@ -289,11 +302,35 @@ fn identical_resolved_paths_conflict_on_a_case_sensitive_volume() {
     assert!(!resolved_paths_match(path, std::path::Path::new("/future/other.png"), || panic!("unrelated names must not probe the volume")));
 }
 
+/// [`same_destination`] for two paths [`destination_identity`] has already resolved, which are not
+/// resolved again: a destination kept from when a save started stays the file that save writes,
+/// even after a link in its spelling is retargeted. Files not written yet still match by name
+/// under their folder's case rules.
+pub fn same_kept_destination(a: impl AsRef<std::path::Path>, b: impl AsRef<std::path::Path>) -> bool {
+    let (a, b) = (a.as_ref(), b.as_ref());
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        same_file(a, b) || resolved_paths_match(a, b, || case_sensitive_destination(a))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        same_file(a, b)
+    }
+}
+
 /// Whether two paths would name the same destination even before the file exists. This is used
 /// when a batch error log must not be allowed to replace a result that will be written later.
 pub fn same_destination(a: impl AsRef<std::path::Path>, b: impl AsRef<std::path::Path>) -> bool {
     let (a, b) = (a.as_ref(), b.as_ref());
-    if same_file(a, b) {
+    same_file(a, b) || same_resolved_destination(a, b)
+}
+
+/// [`same_destination`] without the file identity: two paths that resolve (symlinks followed) to
+/// one path name the same destination, but a hard link under another name does not, as an atomic
+/// write replaces the name and leaves the other link as it was.
+pub fn same_resolved_destination(a: impl AsRef<std::path::Path>, b: impl AsRef<std::path::Path>) -> bool {
+    let (a, b) = (a.as_ref(), b.as_ref());
+    if a == b {
         return true;
     }
     #[cfg(not(target_arch = "wasm32"))]

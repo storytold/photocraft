@@ -183,7 +183,7 @@ pub fn try_mask_to_surface(m: &[f32], area: Rect) -> Result<Surface, AllocationE
 }
 
 mod combine_mask;
-pub use combine_mask::{combine_band, combine_band_scaled, try_combine_band};
+pub use combine_mask::{combine_band, combine_band_scaled, default_selected, try_combine_band};
 
 /// Combines `new` with `old` by `mode`. Returns `None` when nothing is selected.
 pub fn combine(old: Option<&Surface>, new: &[f32], area: Rect, mode: SelectionMode) -> Option<Surface> {
@@ -1224,8 +1224,15 @@ pub fn combine_region(old: Option<&Surface>, new: Option<&Region>, mode: Selecti
                 return nonempty(o.clone());
             }
             let p = prev_u8(o);
-            let out: Vec<f32> =
-                p.iter().zip(&new.mask).map(|(a, n)| if mode == SelectionMode::Add { *a.max(n) } else { a.saturating_sub(*n) } as f32 / 255.0).collect();
+            // One value per channel of the old selection: one loaded from a `.pcraft` can be any
+            // format (#25501), and each channel takes the combined coverage, as in
+            // `combine_mask::try_band_with`.
+            let ch = o.channels();
+            let out: Vec<f32> = p
+                .iter()
+                .zip(&new.mask)
+                .flat_map(|(a, n)| std::iter::repeat_n(if mode == SelectionMode::Add { *a.max(n) } else { a.saturating_sub(*n) } as f32 / 255.0, ch))
+                .collect();
             let mut s = o.clone();
             s.write_region(b, &out);
             s.prune();
@@ -1566,7 +1573,7 @@ mod wand_antialias_tests;
 pub use distance::edt;
 pub use inverse::inverse_surface;
 pub(crate) use lasso::clip_segment;
-pub use lasso::{MAX_PAINTED_TILES, polygon_edge_tiles, polygon_surface};
+pub use lasso::{MAX_EDGE_SAMPLES, MAX_PAINTED_TILES, polygon_edge_samples, polygon_edge_tiles, polygon_surface};
 pub use marquee::{combine_sparse, combine_surfaces, ellipse_surface};
 
 /// Grows the selection by `r` pixels.

@@ -1,5 +1,6 @@
 use super::customize::{keyboard_shortcuts, menus};
 use super::files::{file_target, writable};
+use super::saved::Candidate;
 use super::toolbar_presets;
 use super::validate::{GRIDLINE_EVERY, SECTIONS, check_gridline_range, get_path, keyed};
 use super::{CommandSpec, EngineError, Map, Result, Session, ToolbarCustomization, Value, json};
@@ -25,6 +26,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "objectSelection.notFound",
     "adjustmentBrush.notFound",
     "layer.layerMask.replace",
+    "view.screenMode.fullScreen.notice",
     "spotHealing.altClick",
     "layer.vectorMask.trash",
     "layer.vectorMask.replace",
@@ -38,6 +40,9 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "image.mode.grayscale.discard",
     "type.convertToPointText.overflow",
     "batch.overrideOpenMessage",
+    "edit.menus.switchSet",
+    "layer.smartObjects.convertToLayers.retainTransforms",
+    "fileHandling.doNotAppendCopy.warning",
 ];
 /// A restored warning starts with its checkbox checked the first time the dialog is shown.
 pub const WARNING_DIALOG_RESTORED: &str = "checkByDefault";
@@ -83,41 +88,12 @@ fn prefs_set(s: &mut Session, p: &Value) -> Result<Value> {
     if changes.is_empty() {
         return Err(bad(cmd, "give `path` and `value`, or `values: {path: value, …}`"));
     }
-    // All or nothing: validate against a scratch copy first.
-    let (saved_prefs, saved_color) = (s.prefs().clone(), s.color().settings.clone());
-    let mut color_changed = false;
-    for (path, v) in &changes {
-        match super::saved::set_pref(s, path, v.clone(), false) {
-            Ok(touched) => color_changed |= touched,
-            Err(e) => {
-                s.prefs.edit(|p| *p = saved_prefs);
-                s.color_mut().settings = saved_color;
-                return Err(bad(cmd, e));
-            }
-        }
+    // All or nothing: the whole batch is staged and checked on a copy before the session keeps it.
+    let (candidate, color_changed) = stage_changes(s, &changes).map_err(|e| bad(cmd, e))?;
+    if color_changed {
+        s.color_mut().settings = candidate.color;
     }
-    // Preserve the historical API: a client setting writeXmpSidecars still means that
-    // adjacent sidecars are used, with `false` meaning read-only. The new ignore choice is
-    // explicit and takes precedence over the legacy key in the same request.
-    let (sets_write, sets_ignore) = changes.iter().fold((false, false), |(write, ignore), (path, value)| {
-        let (sets_write, sets_ignore) = raw_sidecar_keys(path, value);
-        (write || sets_write, ignore || sets_ignore)
-    });
-    if sets_ignore && s.prefs().raw_defaults.ignore_xmp_sidecars {
-        s.prefs.edit(|prefs| prefs.raw_defaults.write_xmp_sidecars = false);
-    } else if !sets_ignore && sets_write {
-        s.prefs.edit(|prefs| prefs.raw_defaults.ignore_xmp_sidecars = false);
-    }
-    if color_changed && let Err(e) = crate::color_cmds::validate_settings(&s.color().settings) {
-        s.prefs.edit(|p| *p = saved_prefs);
-        s.color_mut().settings = saved_color;
-        return Err(bad(cmd, e));
-    }
-    if let Err(e) = validate_grid_edit(&changes, saved_prefs.guides_grid_and_slices.grid_unit, &s.prefs().guides_grid_and_slices) {
-        s.prefs.edit(|p| *p = saved_prefs);
-        s.color_mut().settings = saved_color;
-        return Err(bad(cmd, e));
-    }
+    s.prefs.edit(|p| *p = candidate.prefs);
     // `colorSettings.blendTextGamma` and `spotDotGain` live in the compositor too, as
     // `edit.colorSettings` sets them. Process-wide: only a colour change moves them, so another
     // session's values survive this one's unrelated preferences.
@@ -129,6 +105,40 @@ fn prefs_set(s: &mut Session, p: &Value) -> Result<Value> {
     let view = super::saved::prefs_view(s);
     let out: Map<String, Value> = changes.iter().map(|(k, _)| (k.clone(), get_path(&view, k).cloned().unwrap_or(Value::Null))).collect();
     Ok(Value::Object(out))
+}
+
+/// Whether `prefs.set` would take `values` (dotted paths to values, as its `values`), without changing the session:
+/// `Err` is its refusal's message. A value it holds to a range (hover width) is taken, as `prefs.set` takes it.
+pub fn check_values(s: &Session, values: &Map<String, Value>) -> std::result::Result<(), String> {
+    let changes: Vec<(String, Value)> = values.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    stage_changes(s, &changes).map(|_| ())
+}
+
+/// The preferences and colour settings `changes` would leave, each value and the whole batch checked as `prefs.set`
+/// checks them, and whether the colour settings changed.
+fn stage_changes(s: &Session, changes: &[(String, Value)]) -> std::result::Result<(Candidate, bool), String> {
+    let mut candidate = Candidate::of(s);
+    let mut color_changed = false;
+    for (path, v) in changes {
+        color_changed |= super::saved::stage_pref(s, &mut candidate, path, v.clone(), false)?;
+    }
+    // Preserve the historical API: a client setting writeXmpSidecars still means that
+    // adjacent sidecars are used, with `false` meaning read-only. The new ignore choice is
+    // explicit and takes precedence over the legacy key in the same request.
+    let (sets_write, sets_ignore) = changes.iter().fold((false, false), |(write, ignore), (path, value)| {
+        let (sets_write, sets_ignore) = raw_sidecar_keys(path, value);
+        (write || sets_write, ignore || sets_ignore)
+    });
+    if sets_ignore && candidate.prefs.raw_defaults.ignore_xmp_sidecars {
+        candidate.prefs.raw_defaults.write_xmp_sidecars = false;
+    } else if !sets_ignore && sets_write {
+        candidate.prefs.raw_defaults.ignore_xmp_sidecars = false;
+    }
+    if color_changed {
+        crate::color_cmds::validate_settings(&candidate.color)?;
+    }
+    validate_grid_edit(changes, s.prefs().guides_grid_and_slices.grid_unit, &candidate.prefs.guides_grid_and_slices)?;
+    Ok((candidate, color_changed))
 }
 
 /// Gridline Every can arrive before Grid Unit, so check the final pair. A legacy spacing
@@ -231,7 +241,7 @@ fn preferences_section(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Edit › Toolbar: the toolbar's group layout (`toolbar` slots and `extras`, each a list of tool
-/// groups), the older flat `hidden` list, and the four Show flags. `loadPreset` reads a `.tbr`
+/// groups), the older flat `hidden` list, and the five Show flags. `loadPreset` reads a `.tbr`
 /// toolbar preset into them first (its lists, where `toolbar` / `extras` aren't given too, its Show
 /// flags, where they aren't given too, and its tool letters, taken with no conflict check);
 /// `letters` sets tool letters the same way, after a preset's; `savePreset` writes the result as
@@ -305,14 +315,16 @@ fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
             pr.toolbar.show_colors = preset.show_colors;
             pr.toolbar.show_quick_mask = preset.show_quick_mask;
             pr.toolbar.show_screen_mode = preset.show_screen_mode;
+            pr.toolbar.show_add_images = preset.show_add_images;
         }
-        // The four Show flags (#14622): each one given is stored as given, after `reset` has put
+        // The five Show flags (#14622, #25470): each one given is stored as given, after `reset` has put
         // every one back on.
         for (key, shown) in [
             ("showMore", &mut pr.toolbar.show_more),
             ("showColors", &mut pr.toolbar.show_colors),
             ("showQuickMask", &mut pr.toolbar.show_quick_mask),
             ("showScreenMode", &mut pr.toolbar.show_screen_mode),
+            ("showAddImages", &mut pr.toolbar.show_add_images),
         ] {
             if let Some(on) = p.get(key).and_then(Value::as_bool) {
                 *shown = on;
@@ -347,6 +359,7 @@ fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
         "showColors": custom.show_colors,
         "showQuickMask": custom.show_quick_mask,
         "showScreenMode": custom.show_screen_mode,
+        "showAddImages": custom.show_add_images,
     });
     // Written before the change is kept, so a target that can't be written changes nothing.
     if let Some(target) = save {
@@ -437,6 +450,7 @@ pub fn specs() -> Vec<CommandSpec> {
         section!("edit.preferences.general", "General…", Some("Cmd+K")),
         section!("edit.preferences.interface", "Interface…"),
         section!("edit.preferences.workspace", "Workspace…"),
+        section!("edit.preferences.notifications", "Notifications…"),
         section!("edit.preferences.tools", "Tools…"),
         section!("edit.preferences.historyLog", "History Log…"),
         section!("edit.preferences.fileHandling", "File Handling…"),
@@ -457,7 +471,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Keyboard Shortcuts…",
             ["Edit"],
             Some("Cmd+Alt+Shift+K"),
-            r##"{"set":{"<command id>|tools.temporary.hand|zoomIn|zoomOut":"Cmd+Shift+X"|""(remove)|null(default)}?,"alternates":{"<command id>":["F3",…]|[](none)|null(default)}?,"reset":true|["<id>",…]?,"removeConflicts":bool=true,"allowUnknown":bool=false (bind ids that are not registered commands, such as actions.play:<name>),"checkMenuKeys":bool=true (false skips the rule that a menu command's key in `set`, `alternates` or `sets` holds Ctrl/Cmd or an F-key, and that a tool's key is a letter A-Z; the Keyboard Shortcuts dialog checks each key as it is typed and sends false with its OK, so keys from an imported .kys keep their handling),"filter":str?,"list":bool=false,"importKys":"<.kys XML>"|{"path":".kys"}?,"useSet":"<name>"|""(defaults)?,"saveSet":"<name>"?,"deleteSet":"<name>"?,"sets":{"<name>":{"shortcuts":{…},"alternateShortcuts":{…}}}?,"activeSet":"<name>"|""?,"exportKys":true|{"path":".kys"}?,"summarize":true|{"mac":bool,"path":".html"}?} (with a path the file is written and the reply has kysPath/htmlPath instead of kys/html)"##,
+            r##"{"set":{"<command id>|tools.temporary.hand|zoomIn|zoomOut":"Cmd+Shift+X"|""(remove)|null(default)}?,"alternates":{"<command id>":["F3",…]|[](none)|null(default)}?,"reset":true|["<id>",…]?,"removeConflicts":bool=true,"allowUnknown":bool=false (bind ids that are not registered commands, such as actions.play:<name>),"checkMenuKeys":bool=true (false skips the rule that a menu command's key in `set`, `alternates` or `sets` holds Ctrl/Cmd or an F-key, and that a tool's key is a letter A-Z; the Keyboard Shortcuts dialog checks each key as it is typed and sends false with its OK, so keys from an imported .kys keep their handling),"applyToAll":bool=false (Apply to All Commands: a key a tool gets in `set` also goes to the same tool inside every workspace, Select and Mask and Content-Aware Fill, taken from the workspace's other keys; the reply's changedInUse names those, as "Taskspaces > <workspace> > <command>"),"filter":str?,"list":bool=false,"importKys":"<.kys XML>"|{"path":".kys"}?,"useSet":"<name>"|""(defaults)?,"saveSet":"<name>"?,"deleteSet":"<name>"?,"sets":{"<name>":{"shortcuts":{…},"alternateShortcuts":{…}}}?,"activeSet":"<name>"|""?,"exportKys":true|{"path":".kys"}?,"summarize":true|{"mac":bool,"path":".html"}?} (with a path the file is written and the reply has kysPath/htmlPath instead of kys/html)"##,
             keyboard_shortcuts,
             true
         ),
@@ -466,7 +480,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Menus…",
             ["Edit"],
             Some("Cmd+Alt+Shift+M"),
-            r##"{"hide":["<id>",…]?,"show":["<id>",…]?,"color":{"<id>":"red|orange|yellow|green|blue|violet|gray|none"}?,"reset":bool=false}"##,
+            r##"{"hide":["<id>",…]?,"show":["<id>",…]?,"color":{"<id>":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"}? (a colour other than none only for an id the menus list),"reset":bool=false,"useSet":"<name>"|""(the built-in set)? (loads it before the other changes),"saveSet":"<name>"? (saves the menus as they end up and uses it; New is a saveSet under a fresh name),"deleteSet":"<name>"?,"sets":{"<name>":{"hidden":[…],"colors":{…}}}? (replaces every saved set, as the dialog's OK does),"activeSet":"<name>"|""?} → the menus as they now are, plus sets, activeSet, defaultsName and modified (the menus differ from the set in use: the dialog marks it "(modified)"). <id>: a command id, a submenu id ("Edit > Paste Special") or a panel menu item id ("panel:<panel>/<command key>", "panel:info/info.colorSamplers")"##,
             menus,
             true
         ),
@@ -485,7 +499,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Toolbar…",
             ["Edit"],
             None,
-            r##"{"toolbar":[["<tool>",…],…]?,"extras":[["<tool>",…],…]?,"hidden":["<tool>",…]?,"showMore":bool?,"showColors":bool?,"showQuickMask":bool?,"showScreenMode":bool?,"reset":bool=false,"apply":bool=true,"loadPreset":{"path":".tbr"}|{"data":base64}?,"letters":{"<tool>":"<A-Z>"|""}?,"savePreset":true|{"path":".tbr"}?} (a .tbr toolbar preset: loading takes its lists, Show flags and tool letters, then the other params apply; `letters` sets tool letters as a preset does, with no conflict check; saving writes the result to the path, given back as `presetPath`, or without one returns it as base64 `preset`; with a preset loaded or `letters` given, `letters` gives the letter of each tool they set; a `hidden` list given with lists or a preset moves its tools to Extra Tools after them; `apply: false` keeps no setting, but still writes a `savePreset` path)"##,
+            r##"{"toolbar":[["<tool>",…],…]?,"extras":[["<tool>",…],…]?,"hidden":["<tool>",…]?,"showMore":bool?,"showColors":bool?,"showQuickMask":bool?,"showScreenMode":bool?,"showAddImages":bool?,"reset":bool=false,"apply":bool=true,"loadPreset":{"path":".tbr"}|{"data":base64}?,"letters":{"<tool>":"<A-Z>"|""}?,"savePreset":true|{"path":".tbr"}?} (a .tbr toolbar preset: loading takes its lists, Show flags and tool letters, then the other params apply; `letters` sets tool letters as a preset does, with no conflict check; saving writes the result to the path, given back as `presetPath`, or without one returns it as base64 `preset`; with a preset loaded or `letters` given, `letters` gives the letter of each tool they set; a `hidden` list given with lists or a preset moves its tools to Extra Tools after them; `apply: false` keeps no setting, but still writes a `savePreset` path)"##,
             toolbar,
             true
         ),

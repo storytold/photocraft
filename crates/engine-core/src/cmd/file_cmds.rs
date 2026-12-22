@@ -23,6 +23,7 @@ use crate::{EngineError, Result, Session};
 mod batch_run;
 mod export;
 mod info;
+mod info_gps;
 mod open;
 mod open_as_smart_object;
 mod paths;
@@ -50,7 +51,11 @@ use info::file_info;
 pub use info::{CAMERA_FIELDS, camera_data, copyright_marked, file_info_preview, read_file_info, starting_xmp, write_file_info};
 #[cfg(test)]
 use info::{exposure_text, find_element};
-pub use open::{PLACE_EMBEDDED, RAW_LAYOUT_KEYS, open_bytes_as, open_bytes_as_with_options, place_bytes, place_refusal, raw_defaults, raw_layout_param};
+pub use info_gps::{GPS_FIELDS, gps_data};
+pub use open::{
+    PLACE_EMBEDDED, PLACE_IMAGE, PLACE_LINKED, RAW_LAYOUT_KEYS, open_bytes_as, open_bytes_as_with_options, place_bytes, place_label, place_refusal,
+    raw_defaults, raw_layout_param,
+};
 pub(crate) use open::{PlaceInput, apply_place, import, import_with_options, tag_exr_colorspace};
 use open::{approve_memory, close_all, close_others, open_as, place, revert};
 pub(crate) use open::{batch_open_notice, batch_open_params, remember_batch_open};
@@ -60,12 +65,12 @@ use open_as_smart_object::open_as_smart_object;
 pub use paths::destination_identity;
 use paths::is_file;
 pub use paths::join;
-pub(crate) use paths::openable_name;
+pub use paths::openable_name;
 pub use paths::sanitize;
 pub use paths::stem;
 pub use paths::{
-    extension, holds, holds_at, is_openable_image, is_template, layered_extension, list_images, losses_at, portable_device_name, same_destination, same_file,
-    saves_in_place, template_name, untitled_name,
+    extension, holds, holds_at, is_openable_image, is_template, layered_extension, list_images, losses_at, mockup_export_loses_editability,
+    portable_device_name, same_destination, same_file, same_kept_destination, saves_in_place, template_name, untitled_name,
 };
 pub(crate) use paths::{file_name, forward_slashes, is_windows_device_name, read_file, read_file_limited, write_file};
 pub(crate) use place_steps::PlaceSteps;
@@ -154,6 +159,7 @@ impl crate::DocState {
             Arc::make_mut(self.doc_mut()).file_encoding.source_images = None;
         }
         self.path = Some(path);
+        self.source_filename = None;
         self.saved_revision = self.revision;
         renamed
     }
@@ -226,13 +232,17 @@ fn guides_from_shape(s: &mut Session, p: &Value) -> Result<Value> {
     let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     let LayerContent::Shape(sh) = &l.content else { return Err(EngineError::Other("the layer is not a shape layer".into())) };
     let (x0, y0, x1, y1) = sh.path.control_bounds().ok_or(EngineError::Other("the shape has no path".into()))?;
+    let color = crate::guide_layout::preference_color(s);
     s.edit("New Guides From Shape", |doc, _| {
+        let guides = &mut doc.guides;
+        let (first_horizontal, first_vertical) = (guides.horizontal.len(), guides.vertical.len());
         for x in [x0, (x0 + x1) / 2.0, x1] {
-            push_unique(&mut doc.guides.vertical, x);
+            push_unique(&mut guides.vertical, x);
         }
         for y in [y0, (y0 + y1) / 2.0, y1] {
-            push_unique(&mut doc.guides.horizontal, y);
+            push_unique(&mut guides.horizontal, y);
         }
+        crate::guide_layout::color_new_guides(guides, first_horizontal, first_vertical, color);
         Ok(())
     })?;
     Ok(json!({"bounds": [x0, y0, x1, y1]}))
@@ -339,7 +349,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Open as Smart Object…",
             &["File"],
             None,
-            r##"{"path":str,"confirmDamage":bool=false (a damaged PSD waits for an answer, as File > Open's does)} (opens the file as a new untitled document named "<file name without its last extension>-N" with the file's size, resolution, colour mode, bit depth and profile, holding one embedded smart object layer named after the file) → {document, docId, name, layer, warnings, color, smartObject} (or {held, name, warnings, color, damaged, smartObject} while a prompt waits)"##,
+            r##"{"path":str,"confirmDamage":bool=false (a damaged PSD waits for an answer, and a PSD or layered TIFF over the soft memory limit for file.approveMemory, as File > Open's do)} (opens the file as a new untitled document named "<file name without its last extension>-N" with the file's size, resolution, colour mode, bit depth and profile, holding one embedded smart object layer named after the file) → {document, docId, name, layer, warnings, color, smartObject} (or {held, name, warnings, color, damaged, smartObject} while a prompt waits, or {pendingPreflight, name, estimated, softLimit, hardLimit, availableRam, capacityUnknown, uncertainCapacityWarning, smartObject} while the memory prompt waits)"##,
             native,
             open_as_smart_object
         ),
@@ -362,7 +372,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Embedded…",
             &["File"],
             None,
-            r##"{"path":str,"scale":%? (default: fit when larger than the canvas),"fit":bool? (default: Preferences > General > Resize Image During Place),"smartObject":bool? (default: Preferences > General > Always Create Smart Objects When Placing),"center":[x,y]?,"centerOnSelection":bool=false (as File > Place Embedded: centre on a hard-edged rectangular selection, over center, and remove the selection in the same step),"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame)}"##,
+            r##"{"path":str,"scale":%? (default: fit when larger than the canvas),"fit":bool? (default: Preferences > General > Resize Image During Place),"smartObject":bool? (default: Preferences > General > Always Create Smart Objects When Placing),"center":[x,y]?,"centerOnSelection":bool=false (as File > Place Embedded: centre on a hard-edged rectangular selection, over center, and remove the selection in the same step),"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame),"page":int? (a PDF: place only this page, counted from 1, over Preferences > File Handling's page range; other files ignore it)}"##,
             native_doc,
             |s, p| place(s, p, false)
         ),
@@ -371,7 +381,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Linked…",
             &["File"],
             None,
-            r##"{"path":str,"scale":%?,"fit":bool? (default: Preferences > General > Resize Image During Place),"center":[x,y]?,"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame)}"##,
+            r##"{"path":str,"scale":%?,"fit":bool? (default: Preferences > General > Resize Image During Place),"center":[x,y]?,"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame),"page":int? (refused for a PDF, whose link would show every page again: place one page with file.placeEmbedded; other files ignore it)}"##,
             native_doc,
             |s, p| place(s, p, true)
         ),
@@ -380,7 +390,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "File Info…",
             &["File"],
             Some("Cmd+Alt+Shift+I"),
-            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?,"camera":json? (read-only; ignored on resubmission),"history":str? (read-only; ignored on resubmission)} (read when no editable keys are provided; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only)"##,
+            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?,"camera":json? (read-only; ignored on resubmission),"history":str? (read-only; ignored on resubmission),"gps":json? (read-only; ignored on resubmission)} (read when no editable keys are provided; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only; and "gps":{"position","altitude","imageDirection","destination","bearing","distance","timeStamp","receiverMovement","processingMethod","mapDatum","areaInformation","differentialCorrection","tagVersion"} as display text read from the EXIF GPS directory or the exif:GPS* XMP properties, present keys only)"##,
             has_doc,
             file_info
         ),
@@ -439,7 +449,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Load Files into Stack…",
             &["File", "Scripts"],
             None,
-            r##"{"paths":[str]|folder,"align":bool=false (Auto-Align Layers on them first),"createSmartObject":bool=false} → new document with one layer per file (inside one smart object with createSmartObject)"##,
+            r##"{"paths":[str]|folder,"align":bool=false (Auto-Align Layers on them first),"createSmartObject":bool=false} → new document with one layer per file (inside one smart object with createSmartObject). Photographic metadata comes from the bottom layer's source file"##,
             native,
             load_files_into_stack
         ),
@@ -476,7 +486,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Color Lookup Tables…",
             &["File", "Export"],
             None,
-            r##"{"path":str? (.cube; omit to return the text),"size":7..256=32,"title":str?,"scope":"all|selected"="all","layers":[id,…]?} (needs an RGB, CMYK or Lab document with a Background and an adjustment layer; all: the whole visible stack over the canvas; selected / layer IDs: those adjustment layers alone, in document stacking, masks omitted)"##,
+            r##"{"path":str? (.cube; omit to return the text),"size":7..256=32,"title":str?,"scope":"all|selected"="all","layers":[id,…]?} (needs an RGB, CMYK or Lab document with a Background and an adjustment layer; all: the whole visible stack over the canvas; selected / layer IDs: those adjustment layers alone, in document stacking, masks omitted; Grain layers are left out and named in `warnings`)"##,
             has_doc,
             color_lookup_tables
         ),
@@ -485,7 +495,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "New Guide Layout…",
             &["View"],
             None,
-            r##"{"columns":n=0,"width":len?,"gutter":len=0,"rows":n=0,"height":len?,"rowGutter":len=gutter,"margin":len|[top,left,bottom,right]=0,"centerColumns":bool=false,"clearExisting":bool=false,"target":"document|selectedArtboards"="document"} (len: pixels, or text with px, in, cm, mm, pt, pc or % as typed in Photoshop, e.g. "1 cm"; % is of the target's width for columns, gutters and left/right margins, its height for rows and top/bottom margins)"##,
+            r##"{"columns":n=0,"width":len?,"gutter":len=0,"rows":n=0,"height":len?,"rowGutter":len=gutter,"margin":len|[top,left,bottom,right]=0,"centerColumns":bool=false,"clearExisting":bool=false,"target":"document|selectedArtboards"="document","color":str?} (color: guide name or "#rrggbb"; defaults to the current guide color. len: pixels, or text with px, in, cm, mm, pt, pc or % as typed in Photoshop, e.g. "1 cm"; % is of the target's width for columns, gutters and left/right margins, its height for rows and top/bottom margins)"##,
             has_doc,
             new_guide_layout
         ),
@@ -515,6 +525,10 @@ mod new_document_xmp_tests;
 mod file_info_history_page_tests;
 
 #[cfg(test)]
+#[path = "file_cmds/file_info_gps_tests.rs"]
+mod file_info_gps_tests;
+
+#[cfg(test)]
 #[path = "file_cmds/tests.rs"]
 mod tests;
 
@@ -535,6 +549,10 @@ mod export_clut_cube_header_tests;
 mod place_group_stacking_tests;
 
 #[cfg(test)]
+#[path = "file_cmds/place_covered_artboard_tests.rs"]
+mod place_covered_artboard_tests;
+
+#[cfg(test)]
 #[path = "file_cmds/layers_to_files_single_layer_tests.rs"]
 mod layers_to_files_single_layer_tests;
 
@@ -549,6 +567,14 @@ mod layers_to_files_adjustment_tests;
 #[cfg(test)]
 #[path = "file_cmds/place_job_tests.rs"]
 mod place_job_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/place_history_names_tests.rs"]
+mod place_history_names_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/place_linked_history_names_tests.rs"]
+mod place_linked_history_names_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/open_as_smart_object_tests.rs"]
@@ -573,6 +599,14 @@ mod open_as_raw_options_tests;
 #[cfg(test)]
 #[path = "file_cmds/place_resolution_tests.rs"]
 mod place_resolution_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/raw_defaults_res_unit_tests.rs"]
+mod raw_defaults_res_unit_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/place_pdf_page_tests.rs"]
+mod place_pdf_page_tests;
 
 #[cfg(test)]
 mod aces_exr_tests {

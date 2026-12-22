@@ -11,7 +11,7 @@ use craft::ui::dialog::Alert;
 use craft::ui::display::{Elide, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::primitives::IconSpec;
-use craft::ui::runtime::env::{Env, Label};
+use craft::ui::runtime::env::{Env, Label, UnitKind};
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::text::{NumberField, RangeAlert, TextWords};
 
@@ -33,8 +33,13 @@ pub(crate) struct NumberCell<'a> {
     value: Bind<'a, f32>,
     range: RangeInclusive<f64>,
     unit: Option<Label>,
+    /// What the cell counts, when typed text may carry that unit's spellings ("30°"). A whole cell
+    /// builds its own codec, and the codec's reader is what decides whether a typed unit is read, so
+    /// a cell that wants one read back has to name the kind: `unit` alone only draws the symbol.
+    unit_kind: Option<UnitKind>,
     whole: bool,
     alert_fractions: bool,
+    leading_plus_absolute: bool,
     popup_slider: bool,
     tooltip: Option<Label>,
     enabled: bool,
@@ -50,8 +55,10 @@ pub(crate) fn number<'a>(caption: impl Into<Label>, value: Bind<'a, f32>, range:
         value,
         range,
         unit: None,
+        unit_kind: None,
         whole: false,
         alert_fractions: false,
+        leading_plus_absolute: false,
         popup_slider: false,
         tooltip: None,
         enabled: true,
@@ -61,10 +68,24 @@ pub(crate) fn number<'a>(caption: impl Into<Label>, value: Bind<'a, f32>, range:
 }
 
 impl<'a> NumberCell<'a> {
+    /// Reads a leading plus as an absolute sign for a measured options field.
+    pub(crate) fn leading_plus_absolute(mut self) -> Self {
+        self.leading_plus_absolute = true;
+        self
+    }
+
     /// A unit shown after the number.
     #[must_use]
     pub(crate) fn unit(mut self, unit: impl Into<Label>) -> Self {
         self.unit = Some(unit.into());
+        self
+    }
+
+    /// What the cell counts, so typed text may carry the unit's spellings in the user's language
+    /// ("30°"). Without it a typed unit is not a number and the commit is refused.
+    #[must_use]
+    pub(crate) fn unit_kind(mut self, kind: UnitKind) -> Self {
+        self.unit_kind = Some(kind);
         self
     }
 
@@ -124,7 +145,21 @@ impl<'a> NumberCell<'a> {
     /// Shows the cell. Returns the pass's edit events, which a caller keys its history step by
     /// (`history_keys::coalesce`), and the alert of a typed value that was clamped to the range.
     pub(crate) fn show(self, ui: &mut egui::Ui) -> NumberCellOutput {
-        let Self { caption, mut value, range, unit, whole, alert_fractions, popup_slider, tooltip, enabled, icon, take_focus } = self;
+        let Self {
+            caption,
+            mut value,
+            range,
+            unit,
+            unit_kind,
+            whole,
+            alert_fractions,
+            leading_plus_absolute,
+            popup_slider,
+            tooltip,
+            enabled,
+            icon,
+            take_focus,
+        } = self;
         let mut side = SideLabel::new().scrub(true);
         if let Some(icon) = icon {
             // An inside label draws a glyph and nothing else: `SideLabel::icon` decorates a text
@@ -134,9 +169,15 @@ impl<'a> NumberCell<'a> {
         }
         let mut out = NumberCellOutput { events: EditEvents::default(), out_of_range: None, rounded: false, focused: false };
         Field::new(caption.clone()).enabled(enabled).side(side).sizing(Sizing::Content).show(ui, |ui, _| {
-            let mut field = NumberField::named(caption.clone(), value.reborrowed()).range(range.clone()).scrub_by_label();
+            let mut field = NumberField::named(caption.clone(), value.reborrowed())
+                .range(range.clone())
+                .leading_plus_absolute(leading_plus_absolute)
+                // An options bar's field: only the label or icon scrubs, a drag on the field selects (#16814).
+                .label_scrub_only()
+                // An options bar's arrow keys: a step from the value as it is, Shift ten, no Alt, Ctrl or Page steps (#16807).
+                .bar_steps();
             if whole {
-                let codec = NumberCodec::new(Env::of(ui).units().reader(None), 0);
+                let codec = NumberCodec::new(Env::of(ui).units().reader(unit_kind), 0);
                 field = field.step(1.0).codec(codec);
                 // A cell that alerts on fractions commits the fraction as typed, so it can tell one
                 // was typed; it rounds the value below.
@@ -146,6 +187,9 @@ impl<'a> NumberCell<'a> {
             }
             if let Some(unit) = unit.clone() {
                 field = field.unit(unit);
+            } else if let Some(kind) = unit_kind {
+                // A kind without a drawn symbol shows the kind's own unit, as the Healing Brush's Roundness does.
+                field = field.unit_kind(kind);
             }
             if popup_slider {
                 field = field.popup_slider(range.clone());
@@ -189,6 +233,14 @@ pub(crate) struct NumberCellOutput {
 /// is open per message (the helper's rule).
 pub(crate) fn range_alert(app: &mut PhotocraftApp, ui: &egui::Ui, alert: &RangeAlert) {
     let _ = crate::dialogs::alerts::show(app, Alert::range(tl!("PhotoCraft"), alert, &Env::of(ui)));
+}
+
+/// Opens the invalid-entry alert for `alert` (#19767): a strict field took text with the region's
+/// other decimal mark and kept the number in front of it. "Invalid numeric entry. A number between
+/// {low} and {high} is required. Restored last valid value.", the range worded as [`range_alert`]
+/// words it, in the field's current unit.
+pub(crate) fn invalid_entry_alert(app: &mut PhotocraftApp, ui: &egui::Ui, alert: &RangeAlert) {
+    let _ = crate::dialogs::alerts::show(app, Alert::restored(tl!("PhotoCraft"), alert, &Env::of(ui)));
 }
 
 /// Opens the range alert for a field whose committed text held no number: the reference keeps the

@@ -45,7 +45,8 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<Param> {
     rows.into_iter().map(|row| if row.key == "fontSize" { row.opens_with(FieldValue::Number(size)) } else { row }).collect()
 }
 
-/// The rows over the folder and font `saved` keeps (`Null`: the defaults).
+/// The rows over the folder and font `saved` keeps (`Null`: the defaults). The defaults are the reference ones (#13685):
+/// 8 x 10 in at 300 ppi, shown in cm and pixels/cm, flattened.
 fn build(saved: &Value) -> Vec<Param> {
     let kept = |key: &str, default: &str| saved.get(key).and_then(Value::as_str).unwrap_or(default).to_owned();
     let font = kept("font", photocraft_text::fonts::DEFAULT_FAMILY);
@@ -63,12 +64,12 @@ fn build(saved: &Value) -> Vec<Param> {
             .enabled_when("includeSubfolders", true)
             .tooltip(tl!("Images in subfolders will start on a new Contact Sheet")),
         Param::section(tl!("Document")),
-        Param::new("units", tl!("Units"), ParamKind::choice(opts(&UNITS), Some("inches".into()))),
+        Param::new("units", tl!("Units"), ParamKind::choice(opts(&UNITS), Some("cm".into()))),
         Param::custom(UNITS_SHOWN, Label::Empty, units_row).full_width(),
-        Param::new("width", tl!("Width"), ParamKind::number(Some(0.0), Some(300_000.0), 8.0, 0.5, 2)),
-        Param::new("height", tl!("Height"), ParamKind::number(Some(0.0), Some(300_000.0), 10.0, 0.5, 2)),
-        Param::number_with_units("resolution", tl!("Resolution"), 300.0, 1.0, 2, resolution).bounds(Some(*PPI.start()), Some(*PPI.end())),
-        Param::new("flatten", tl!("Flatten All Layers"), ParamKind::bool(false)),
+        Param::new("width", tl!("Width"), ParamKind::number(Some(0.0), Some(300_000.0), 20.32, 0.5, 2)),
+        Param::new("height", tl!("Height"), ParamKind::number(Some(0.0), Some(300_000.0), 25.4, 0.5, 2)),
+        Param::number_with_units("resolution", tl!("Resolution"), 300.0, 1.0, 2, resolution).bounds(Some(*PPI.start()), Some(*PPI.end())).default_unit("cm"),
+        Param::new("flatten", tl!("Flatten All Layers"), ParamKind::bool(true)),
         Param::new("mode", tl!("Mode"), ParamKind::choice(opts(&MODES), Some("rgb".into()))),
         Param::new("depth", tl!("Bit Depth"), ParamKind::choice(opts(&DEPTHS), Some("8".into()))),
         Param::section(tl!("Thumbnails")),
@@ -473,7 +474,8 @@ pub(crate) fn footer(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId,
     let outcome = match action {
         "load" => {
             let (ctx, asked) = (ctx.clone(), opens(ctx));
-            app.pick_file_bytes_filtered(&["xml"], move |app, name, bytes| {
+            let start = crate::file_dialog::last_used_dir(&app.ui.recent_files);
+            app.pick_file_bytes_titled(&["xml"], start, Some(tl!("Load Contact Sheet Settings")), None, None, move |app, name, bytes| {
                 if opens(&ctx) == asked {
                     load(app, &ctx, id, &name, &bytes);
                 }
@@ -482,7 +484,7 @@ pub(crate) fn footer(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId,
         }
         "save" => {
             let Some(text) = settings_text(app, id) else { return };
-            app.pick_save(settings_file::FILE_NAME, move |app, path| {
+            app.pick_save_titled(settings_file::FILE_NAME, tl!("Save Contact Sheet Settings").to_string(), move |app, path| {
                 let write = app.services.write.as_mut().ok_or("no writer configured")?;
                 write(&path, text.as_bytes())?;
                 Ok(json!({"path": path}))
@@ -591,10 +593,10 @@ pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut 
                 d.set_field(param.key.clone(), value);
             }
             if let Some(unit) = param.unit_key() {
-                d.set_field(unit, FieldValue::Text("in".into()));
+                d.set_field(unit, FieldValue::Text("cm".into()));
             }
         }
-        d.set_field(UNITS_SHOWN, FieldValue::Text("inches".into()));
+        d.set_field(UNITS_SHOWN, FieldValue::Text("cm".into()));
     }
     true
 }
@@ -610,6 +612,10 @@ mod contact_sheet_ok_validation_tests;
 #[cfg(test)]
 #[path = "contact_sheet_sticky_tests.rs"]
 mod contact_sheet_sticky_tests;
+
+#[cfg(test)]
+#[path = "contact_sheet_picker_titles_tests.rs"]
+mod contact_sheet_picker_titles_tests;
 
 #[cfg(test)]
 #[path = "contact_sheet_ranges_tests.rs"]

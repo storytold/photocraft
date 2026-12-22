@@ -40,7 +40,14 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, doc: DocId, path: &str, flat: b
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(held) = answer.take_tag::<HeldSave>() else { return false };
     if answer.choice == PromptChoice::Proceed {
+        let doc = held.doc;
         let result = replace(app, held);
+        // A Save All save held back here reports why it failed, now or in a Save dialog Replace opened.
+        match &result {
+            Err(e) if e != crate::file_dialog::CANCELLED => super::save_all::failed(app, doc, e),
+            Err(_) => {}
+            Ok(_) => super::save_all::follow_dialog(app, doc),
+        }
         alerts::report(app, result);
     }
     true

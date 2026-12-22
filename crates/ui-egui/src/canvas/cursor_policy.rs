@@ -25,7 +25,8 @@ pub(crate) fn pencil_tip_is_round(size: f32) -> bool {
 /// in Photoshop; the Background Eraser and the Color Replacement tool (#11934) always show their
 /// sampling hotspot, and the Remove tool its centre + (#12550).
 pub(crate) fn brush_tip_centre(tool: Tool, option: bool, show_crosshair: bool) -> bool {
-    if matches!(tool, Tool::QuickSelection | Tool::SelectionBrush) {
+    // Selection Brush has its own marks. Keep Quick Selection's centre clear for the Alt subtraction badge.
+    if tool == Tool::SelectionBrush || (tool == Tool::QuickSelection && option) {
         return false;
     }
     if matches!(tool, Tool::CloneStamp | Tool::Healing) {
@@ -141,12 +142,66 @@ pub(crate) fn path_selection_cursor(app: &PhotocraftApp, mods: Mods, at: Option<
     Cursor::Painted(PaintedCursor::arrow(!over))
 }
 
+/// The selected live gradient stop's Alt sampler uses the standard pipette hotspot, with the normal precise override.
+pub(crate) fn gradient_stop_cursor(precise: bool) -> Cursor {
+    if precise {
+        return PaintedCursor::Crosshair.into();
+    }
+    PaintedCursor::tool(craft::behavior::IconId::new("eyedropper"), egui::vec2(2.0, 22.0), None).into()
+}
+
+/// A selected stop's Alt cursor also covers its overlay part, which otherwise wins over the tool cursor.
+/// The caller has positively identified the active document's primary live-gradient canvas.
+pub(crate) fn gradient_stop_hover_cursor(ui: &egui::Ui, bounds: photocraft_geom::Rect) {
+    use craft::behavior::CursorPriority;
+    use craft::ui::canvas::canvas_space;
+    use craft::ui::runtime::{cursor, env::Env, pointer};
+
+    if pointer::mods(ui.ctx()) != Mods::ALT {
+        return;
+    }
+    let env = Env::of(ui);
+    let Some(space) = canvas_space(&env.view()) else { return };
+    // Space keeps the normal momentary Hand/Zoom cursor, even over a stop.
+    if space.space_held() {
+        return;
+    }
+    let Some(at) = ui
+        .input(|input| input.pointer.hover_pos())
+        .filter(|at| space.view.rect.contains(*at) && ui.ctx().layer_id_at(*at).is_none_or(|layer| layer == ui.layer_id()))
+    else {
+        return;
+    };
+    let doc = space.view.to_doc(at);
+    if (f64::from(bounds.x0)..f64::from(bounds.x1)).contains(&doc.x) && (f64::from(bounds.y0)..f64::from(bounds.y1)).contains(&doc.y) {
+        // Same part priority, requested after the overlay: a live drag still has its higher Drag priority.
+        cursor::request_within(
+            ui.ctx(),
+            gradient_stop_cursor(space.precise()),
+            CursorPriority::Part,
+            cursor::CursorRegion::new(ui.layer_id(), space.view.rect),
+        );
+    }
+}
+
+/// Direct Selection's own pointer off the path overlay's parts (#13220): its hollow arrow, Path Selection's solid one
+/// while Ctrl/Cmd is held (the reference draws it over a segment), and the crosshair for Precise Other Cursors (or Caps
+/// Lock, `precise`). Shift and Ctrl+Alt were not measured, so they keep the hollow arrow.
+pub(crate) fn direct_selection_cursor(mods: Mods, precise: bool) -> Cursor {
+    if precise {
+        return Cursor::Painted(PaintedCursor::Crosshair);
+    }
+    Cursor::Painted(PaintedCursor::arrow(!mods.cmd))
+}
+
 /// Tools on which holding ⌥ (Alt) switches to the Eyedropper: a click or drag sets the
 /// foreground colour, as with the Eyedropper itself (#417, the Background Eraser #11906, the Color
-/// Replacement tool #11914).
+/// Replacement tool #11914, the Magic Eraser #11998).
 pub(crate) fn alt_samples(tool: Tool, mods: craft::keymap::Mods) -> bool {
     // Control+Alt is the brush-resize drag (`brush_resize`), not sampling.
-    mods.alt && !mods.ctrl && matches!(tool, Tool::Brush | Tool::Pencil | Tool::Gradient | Tool::PaintBucket | Tool::BackgroundEraser | Tool::ColorReplacement)
+    mods.alt
+        && !mods.ctrl
+        && matches!(tool, Tool::Brush | Tool::Pencil | Tool::Gradient | Tool::PaintBucket | Tool::BackgroundEraser | Tool::ColorReplacement | Tool::MagicEraser)
 }
 
 /// Whether ⌥ is the Adjustment Brush's Eyedropper stand-in: only while its "Choose an object"
@@ -223,6 +278,15 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
         && state.doc.shown_at(path)
         && state.selected_layers().len() == 1
         && super::paint_target(app).as_str() == Some("pixels")
+    {
+        return true;
+    }
+    // The Dodge, Burn, Sponge and Blur tools refuse Indexed Color and Bitmap documents with an alert
+    // (#12686); the cursor says so before the press (#12817), also with Alt held (Dodge and Burn swap,
+    // Blur becomes Sharpen: all refused). The Sharpen and Smudge tools' cursor was not measured.
+    // Any other mode goes on to the rules below.
+    if matches!(tool, Tool::Dodge | Tool::Burn | Tool::Sponge | Tool::Blur)
+        && app.session.active().is_some_and(|state| matches!(state.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap))
     {
         return true;
     }
@@ -398,6 +462,10 @@ mod marquee_outline_drag_cursor_tests;
 mod quick_selection_cursor_tests;
 
 #[cfg(test)]
+#[path = "../quick_selection_show_crosshair_tests.rs"]
+mod quick_selection_show_crosshair_tests;
+
+#[cfg(test)]
 #[path = "object_selection_cursor_tests.rs"]
 mod object_selection_cursor_tests;
 
@@ -458,6 +526,10 @@ mod color_replacement_pixel_lock_cursor_tests;
 mod art_history_mode_cursor_tests;
 
 #[cfg(test)]
+#[path = "toning_mode_cursor_tests.rs"]
+mod toning_mode_cursor_tests;
+
+#[cfg(test)]
 #[path = "background_eraser_target_cursor_tests.rs"]
 mod background_eraser_target_cursor_tests;
 
@@ -488,3 +560,7 @@ mod caps_lock_other_cursors_tests;
 #[cfg(test)]
 #[path = "line_alt_eyedropper_tests.rs"]
 mod line_alt_eyedropper_tests;
+
+#[cfg(test)]
+#[path = "../magic_eraser_alt_eyedropper_tests.rs"]
+mod magic_eraser_alt_eyedropper_tests;

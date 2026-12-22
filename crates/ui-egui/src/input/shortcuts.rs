@@ -385,15 +385,19 @@ pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInpu
 /// screen color picker is open.
 pub fn handle(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let fired = std::mem::take(&mut app.framework.fired);
+    let declined = std::mem::take(&mut app.framework.declined);
     if crate::screen_picker::busy(app) {
         return;
     }
     crate::shortcut_dispatch::run_fired(app, ctx, &fired);
+    crate::shortcut_dispatch::report_declined(app, ctx, &declined);
     // A held tool letter released: a temporary tool gives the previous one back (#2672).
     crate::spring_tools::tick(app, ctx);
     // However the tool was picked (toolbar, flyout, shortcut, automation), its group's key and its
     // toolbar slot bring it back later (#2608). A temporary tool is no choice, so it isn't noted.
     app.ui.remember_group_tool(crate::tool_memory::selected(app));
+    // Gradient tool: bare Enter opens or closes the preset picker at the pointer (#17545).
+    super::gradient_enter::handle(app, ctx);
     // Show all objects belongs to the Object Selection tool: another tool turns it off (#18430).
     crate::object_finder::show_all_ends_with_tool(app);
 }
@@ -469,6 +473,8 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
         && matches!(app.ui.tool, Tool::AddAnchorPoint | Tool::DeleteAnchorPoint | Tool::ConvertPoint)
         && let Some((index, _)) = crate::vector_ui::selected_saved_path_index(app)
     {
+        // A first Esc of another tool does not count: this tool starts at its own first Esc.
+        crate::direct_select::clear_stale_escape(app);
         let ds = &app.ui.direct_selection;
         let on_this_path = ds.target == Some(crate::direct_select::PathRef::Saved(index));
         let selected = on_this_path && (!ds.anchors.is_empty() || ds.segment.is_some());
@@ -480,9 +486,11 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
                     app.ui.direct_selection.segment = None;
                 }
                 app.ui.direct_selection.escape_hidden = Some(index);
+                app.ui.direct_selection.escape_tool = Some(app.ui.tool);
             } else {
                 app.ui.selected_path = None;
                 app.ui.direct_selection.escape_hidden = None;
+                app.ui.direct_selection.escape_tool = None;
             }
             return;
         }
