@@ -5,7 +5,7 @@
 //!   fits a local linear model `α ≈ aᵀI + b` in every window, so the mask takes on the image's
 //!   soft transitions (hair, blur) inside a band of `radius` pixels around the selection edge.
 //!   "Smart radius" adapts the band per pixel to the transition width observed in the image.
-//! * Then, in Photoshop's order: Smooth, Feather (Gaussian, σ = feather / 2), Contrast and
+//! * Then, in Photoshop's order: Smooth, Feather (Gaussian, σ from [`FEATHER_SIGMAS`]), Contrast and
 //!   Shift Edge (grey dilation / erosion).
 //! * **Decontaminate colours** replaces fringe colours by the normalised-convolution average of
 //!   nearby fully selected pixels, blended by `amount` and the fringe's transparency.
@@ -17,9 +17,14 @@ use photocraft_color::PixelFormat;
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde::{Deserialize, Serialize};
+use std::ops::Range;
 
 use crate::segment::{RgbImage, Sampler};
 use crate::selection::{Region, edt};
+
+/// Largest feather (pixels) the refinement honours; larger values would build a Gaussian kernel
+/// thousands of times wider than any image.
+const MAX_FEATHER: f32 = 1000.0;
 
 /// Select and Mask parameters (Photoshop's units).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -52,6 +57,10 @@ impl Default for RefineParams {
 /// Guided-filter regulariser (colour guide, samples in 0–1).
 pub const EPS: f32 = 1e-4;
 const TILE: i32 = 256;
+/// Feather (px) → Gaussian σ (px), fitted so a straight 8-bit edge reproduces the reference
+/// application's coverage at its measured feathers (#16715): the two pixels beside the edge,
+/// and the width of the transition. σ between points is interpolated linearly.
+const FEATHER_SIGMAS: [(f32, f32); 5] = [(0.0, 0.0), (0.5, 0.7), (1.0, 1.07), (2.0, 1.79), (4.0, 4.07)];
 
 impl RefineParams {
     fn gf_radius(&self) -> usize {
@@ -61,7 +70,16 @@ impl RefineParams {
         self.smooth.clamp(0.0, 100.0) / 100.0 * 4.0
     }
     fn feather_sigma(&self) -> f32 {
-        self.feather.max(0.0) / 2.0
+        // The same bound the Select and Mask command applies; `clamp` would pass a NaN through.
+        let f = if self.feather.is_nan() { 0.0 } else { self.feather.clamp(0.0, MAX_FEATHER) };
+        let (last_f, last_sigma) = FEATHER_SIGMAS[FEATHER_SIGMAS.len() - 1];
+        if f >= last_f {
+            // Not measured past the table: keep the previous half-feather growth, continuing from the last point.
+            return last_sigma + (f - last_f) / 2.0;
+        }
+        let i = FEATHER_SIGMAS.partition_point(|&(x, _)| x <= f);
+        let ((f0, s0), (f1, s1)) = (FEATHER_SIGMAS[i - 1], FEATHER_SIGMAS[i]);
+        s0 + (s1 - s0) * (f - f0) / (f1 - f0)
     }
     /// The factor Shift Edge multiplies each pixel's odds by: `49^(shift / 100)`, 1 at 0%.
     fn shift_odds(&self) -> f32 {
@@ -79,14 +97,14 @@ impl RefineParams {
         } else {
             0
         };
-        edge + (3.0 * self.smooth_sigma()).ceil() as i32 + (3.0 * self.feather_sigma()).ceil() as i32 + 2
+        edge.saturating_add((3.0 * self.smooth_sigma()).ceil() as i32).saturating_add((3.0 * self.feather_sigma()).ceil() as i32).saturating_add(2)
     }
     /// How far the refined mask can extend beyond the original.
     pub fn spread(&self) -> i32 {
         (if self.uses_image() { self.radius.ceil() as i32 } else { 0 })
-            + (3.0 * self.smooth_sigma()).ceil() as i32
-            + (3.0 * self.feather_sigma()).ceil() as i32
-            + 1
+            .saturating_add((3.0 * self.smooth_sigma()).ceil() as i32)
+            .saturating_add((3.0 * self.feather_sigma()).ceil() as i32)
+            .saturating_add(1)
     }
 }
 
@@ -193,33 +211,56 @@ pub fn gaussian_blur(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
     if sigma < 0.1 {
         return src.to_vec();
     }
+    gaussian_window(src, w, h, sigma, (0..w, 0..h))
+}
+
+/// Only columns in the output need a horizontal convolution. For the vertical pass those
+/// columns are needed above and below the output too, up to the kernel's radius.
+fn gaussian_window(src: &[f32], w: usize, h: usize, sigma: f32, (cols, rows): (Range<usize>, Range<usize>)) -> Vec<f32> {
+    if cols.is_empty() || rows.is_empty() {
+        return Vec::new();
+    }
+    let width = cols.len();
+    let mut out = Vec::with_capacity(width * rows.len());
+    if sigma < 0.1 {
+        for y in rows {
+            out.extend_from_slice(&src[y * w + cols.start..y * w + cols.end]);
+        }
+        return out;
+    }
     let r = (sigma * 3.0).ceil() as i64;
     let k: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
     let s: f32 = k.iter().sum();
     let k: Vec<f32> = k.iter().map(|v| v / s).collect();
-    let mut tmp = vec![0.0f32; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let mut a = 0.0;
-            for (i, kv) in k.iter().enumerate() {
-                let xx = (x as i64 + i as i64 - r).clamp(0, w as i64 - 1) as usize;
-                a += src[y * w + xx] * kv;
-            }
-            tmp[y * w + x] = a;
+    let radius = k.len() / 2;
+    let first = rows.start.saturating_sub(radius);
+    let last = rows.end.saturating_add(radius).min(h);
+    let mut tmp = vec![0.0; width * (last - first)];
+    let mut padded = vec![0.0; w + 2 * radius];
+    for (src, dst) in src[first * w..last * w].chunks_exact(w).zip(tmp.chunks_exact_mut(width)) {
+        padded[..radius].fill(src[0]);
+        padded[radius..radius + w].copy_from_slice(src);
+        padded[radius + w..].fill(src[w - 1]);
+        for (tap, &weight) in k.iter().enumerate() {
+            add_weighted_row(dst, &padded[tap + cols.start..tap + cols.end], weight);
         }
     }
-    let mut out = vec![0.0f32; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let mut a = 0.0;
-            for (i, kv) in k.iter().enumerate() {
-                let yy = (y as i64 + i as i64 - r).clamp(0, h as i64 - 1) as usize;
-                a += tmp[yy * w + x] * kv;
-            }
-            out[y * w + x] = a;
+    out.resize(width * rows.len(), 0.0);
+    for (y, dst) in rows.zip(out.chunks_exact_mut(width)) {
+        for (tap, &weight) in k.iter().enumerate() {
+            let yy = (y + tap).saturating_sub(radius).min(h - 1) - first;
+            add_weighted_row(dst, &tmp[yy * width..(yy + 1) * width], weight);
         }
     }
     out
+}
+
+/// Adjacent pixels have independent accumulators. Visiting a whole row per tap lets the
+/// compiler vectorize both passes while keeping each pixel's sum in kernel order.
+fn add_weighted_row(dst: &mut [f32], src: &[f32], weight: f32) {
+    for (out, &sample) in dst.iter_mut().zip(src) {
+        *out += sample * weight;
+    }
 }
 
 /// Grey dilation (`grow`) or erosion with the octagonal element of `r` alternating
@@ -301,7 +342,7 @@ pub fn edge_width(img: &RgbImage, r: usize) -> Vec<f32> {
 
 /// Refines a soft mask buffer `m` (`w × h`) with `img` as guide (required when `radius > 0`).
 pub fn refine_buffer(img: Option<&RgbImage>, m: &[f32], w: usize, h: usize, p: &RefineParams) -> Vec<f32> {
-    refine_buffer_with(img, m, w, h, p, None)
+    refine_buffer_with(img, m, w, h, p, None, (0..w, 0..h))
 }
 
 /// The Refine Edge Brush over one buffer: signed coverage (`w × h`, see [`EdgeBrush`]) and the
@@ -312,7 +353,15 @@ struct BrushBuf<'a> {
     window: usize,
 }
 
-fn refine_buffer_with(img: Option<&RgbImage>, m: &[f32], w: usize, h: usize, p: &RefineParams, brush: Option<BrushBuf>) -> Vec<f32> {
+fn refine_buffer_with(
+    img: Option<&RgbImage>,
+    m: &[f32],
+    w: usize,
+    h: usize,
+    p: &RefineParams,
+    brush: Option<BrushBuf>,
+    output: (Range<usize>, Range<usize>),
+) -> Vec<f32> {
     let mut a = m.to_vec();
     if let (true, Some(img)) = (p.uses_image(), img) {
         let bin: Vec<bool> = m.iter().map(|v| *v >= 0.5).collect();
@@ -365,8 +414,20 @@ fn refine_buffer_with(img: Option<&RgbImage>, m: &[f32], w: usize, h: usize, p: 
             *v = ((*v - 0.5) * gain + 0.5).clamp(0.0, 1.0);
         }
     }
-    a = gaussian_blur(&a, w, h, p.feather_sigma());
-    if p.contrast > 0.0 {
+    a = gaussian_window(&a, w, h, p.feather_sigma(), output);
+    let contrast_only = p.radius == 0.0 && !p.smart_radius && p.smooth == 0.0 && p.feather == 0.0 && p.shift_edge == 0.0;
+    if contrast_only && p.contrast > 0.0 && p.contrast < 100.0 {
+        // The measured 50% curve with all other refinements off raises the coverage odds to the fifth power (#16716).
+        // Between the endpoints, increase that power monotonically, with the same peak
+        // slope as the maximum. An overflow in the inverse odds maps to zero coverage.
+        let strength = p.contrast / 100.0;
+        let power = (1.0 + 4.0 * strength / (1.0 - strength)).min(100.0);
+        for v in &mut a {
+            let coverage = v.clamp(0.0, 1.0);
+            *v = if coverage > 0.0 && coverage < 1.0 { 1.0 / (1.0 + ((1.0 - coverage) / coverage).powf(power)) } else { coverage };
+        }
+    } else if p.contrast > 0.0 {
+        // Keep the existing response when combined with other refinements and at the maximum.
         let gain = 1.0 / (1.0 - 0.99 * p.contrast.clamp(0.0, 100.0) / 100.0);
         for v in &mut a {
             *v = ((*v - 0.5) * gain + 0.5).clamp(0.0, 1.0);
@@ -437,7 +498,7 @@ fn refine_mask_with(
     if bbox.is_empty() {
         return None;
     }
-    let halo = p.halo() + brush.map_or(0, |b| i32::try_from(b.window() * 4).unwrap_or(i32::MAX));
+    let halo = p.halo().saturating_add(brush.map_or(0, |b| i32::try_from(b.window() * 4).unwrap_or(i32::MAX)));
     let mut tiles = Vec::new();
     let mut y = bbox.y0;
     while y < bbox.y1 {
@@ -472,7 +533,7 @@ fn refine_mask_with(
             (Some(v), Some(b)) => Some(BrushBuf { v, window: b.window() }),
             _ => None,
         };
-        let out = refine_buffer_with(img.as_ref(), &m, rw, rh, p, bb);
+        let out = refine_buffer_with(img.as_ref(), &m, rw, rh, p, bb, (0..rw, 0..rh));
         (*t, core(&out))
     };
     #[cfg(not(target_arch = "wasm32"))]
@@ -602,15 +663,10 @@ pub fn refine_surface_with_interrupt(
             (Some(v), Some(b)) => Some(BrushBuf { v, window: b.window() }),
             _ => None,
         };
-        let refined = refine_buffer_with(img.as_ref(), &m, rw, rh, p, bb);
-        let mut data = Vec::with_capacity(t.width() as usize * t.height() as usize);
-        for yy in t.y0..t.y1 {
-            let start = (yy - r.y0) as usize * rw + (t.x0 - r.x0) as usize;
-            let end = start + t.width() as usize;
-            if let Some(row) = refined.get(start..end) {
-                data.extend(row.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
-            }
-        }
+        let cols = (t.x0 - r.x0) as usize..(t.x1 - r.x0) as usize;
+        let rows = (t.y0 - r.y0) as usize..(t.y1 - r.y0) as usize;
+        let refined = refine_buffer_with(img.as_ref(), &m, rw, rh, p, bb, (cols, rows));
+        let data = refined.into_iter().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
         (t, data)
     };
     let flush = |pending: &mut Vec<Work>, output: &mut Surface| -> Result<(), photocraft_raster::AllocationError> {
@@ -659,7 +715,7 @@ pub fn refine_surface_with_interrupt(
         let scratch_pixels = (r.width() as usize).checked_mul(r.height() as usize).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
         let scratch_bytes = scratch_pixels.checked_mul(256).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
         let painted = brush
-            .filter(|b| b.tile_coords().any(|tc| !tc.rect().intersect(&r).is_empty()))
+            .filter(|b| b.has_tile_in(r))
             .map(|b| {
                 if scratch_bytes > MAX_SCRATCH_BYTES {
                     return Err(photocraft_raster::AllocationError::NotEnoughMemory { bytes: scratch_bytes });
@@ -953,6 +1009,120 @@ pub fn masked_copy(src: &Surface, alpha: &Region) -> Surface {
     out
 }
 
+/// Failure of the bounded native Remove Black Matte operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Cancelled,
+    Allocation,
+    InvalidGeometry,
+    ChannelMismatch,
+    NonFiniteSample,
+    WorkspaceLimit,
+}
+impl std::fmt::Display for Error {
+    /// Describe checked native matting failures, including geometry, workspace, allocation and cancellation errors.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Cancelled => "native matting cancelled",
+            Self::Allocation => "native matting allocation unavailable",
+            Self::InvalidGeometry => "native matting geometry is invalid",
+            Self::ChannelMismatch => "native matting color channels do not match",
+            Self::NonFiniteSample => "native matting requires finite samples",
+            Self::WorkspaceLimit => "native matting exceeds its working-byte allowance",
+        })
+    }
+}
+impl std::error::Error for Error {}
+
+/// Remove Black/White Matte in floating RGB coordinates without clipping finite HDR values.
+/// Results outside the representable float range saturate; zero/opaque alpha is unchanged.
+/// Conversion to/from document channels belongs to the caller's native pixel format.
+pub fn remove_matte_pixel(q: &mut [f32; 4], white: bool) {
+    if q[3] > 0.0 && q[3] < 1.0 {
+        let a = q[3];
+        for v in &mut q[..3] {
+            let value = if white { (f64::from(*v) - (1.0 - f64::from(a))) / f64::from(a) } else { f64::from(*v) / f64::from(a) };
+            *v = value.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32;
+        }
+    }
+}
+
+/// Existing native Remove Black Matte with fallible COW tiles/rows and cancellation.
+/// It removes the native black point without a lossy RGB pixel round trip, changes only `bounds`,
+/// and is identity on a surface without alpha. No partial result is published on error.
+pub fn remove_black_matte_with(src: &Surface, bounds: Rect, ctl: &photocraft_raster::Interrupt) -> Result<Surface, Error> {
+    ctl.check().map_err(|_| Error::Cancelled)?;
+    let area = src.content_bounds().intersect(&bounds);
+    if !src.format().alpha || area.is_empty() {
+        return Ok(src.clone());
+    }
+    let format = src.format();
+    let channels = format.channels();
+    if channels == 0 || channels > 8 {
+        return Err(Error::ChannelMismatch);
+    }
+    let width = usize::try_from(area.width()).map_err(|_| Error::InvalidGeometry)?;
+    let height = usize::try_from(area.height()).map_err(|_| Error::InvalidGeometry)?;
+    if width.checked_mul(height).is_none_or(|n| n > crate::coverage::MAX_PIXELS) {
+        return Err(Error::WorkspaceLimit);
+    }
+    let tile = i64::from(photocraft_geom::TILE_SIZE);
+    let tiles = |a: i32, b: i32| -> Result<usize, Error> {
+        usize::try_from((i64::from(b) - 1).div_euclid(tile) - i64::from(a).div_euclid(tile) + 1).map_err(|_| Error::InvalidGeometry)
+    };
+    let bytes = tiles(area.x0, area.x1)?
+        .checked_mul(tiles(area.y0, area.y1)?)
+        .and_then(|n| n.checked_mul((tile * tile) as usize * format.bytes_per_pixel() + 128))
+        .and_then(|n| n.checked_add(src.tile_count().checked_mul(128)?))
+        .and_then(|n| n.checked_add(width.checked_mul(channels)?.checked_mul(4)?))
+        .ok_or(Error::WorkspaceLimit)?;
+    if bytes > crate::coverage::MAX_WORKSPACE_BYTES {
+        return Err(Error::WorkspaceLimit);
+    }
+    // Black is not zero in every native encoding. Resolve the working CMYK profile's
+    // black once; Lab stores its neutral chroma at 128/255. Pixel separations stay native.
+    let mut black = [0.; 8];
+    match format.mode {
+        photocraft_color::ColorMode::Cmyk => black[..4].copy_from_slice(&photocraft_color::convert::rgb_to_cmyk([0.; 3])),
+        photocraft_color::ColorMode::Lab => {
+            black[1] = 128. / 255.;
+            black[2] = 128. / 255.;
+        }
+        _ => {}
+    }
+    if black.iter().any(|value| !value.is_finite()) {
+        return Err(Error::NonFiniteSample);
+    }
+    let mut out = src.clone();
+    for y in area.y0..area.y1 {
+        ctl.check().map_err(|_| Error::Cancelled)?;
+        let row_bounds = Rect::new(area.x0, y, area.x1, y + 1);
+        let mut row = src.try_read_region(row_bounds).map_err(|_| Error::Allocation)?;
+        for (index, samples) in row.chunks_exact_mut(channels).enumerate() {
+            if index.is_multiple_of(1024) {
+                ctl.check().map_err(|_| Error::Cancelled)?;
+            }
+            if samples.iter().any(|value| !value.is_finite()) {
+                return Err(Error::NonFiniteSample);
+            }
+            let alpha = *samples.last().ok_or(Error::ChannelMismatch)?;
+            if alpha > 0. && alpha < 1. {
+                for (value, matte) in samples.iter_mut().take(channels - 1).zip(black) {
+                    let unassociated = (f64::from(*value) - f64::from(matte) * (1. - f64::from(alpha))) / f64::from(alpha);
+                    *value = if format.sample == photocraft_color::SampleType::F32 {
+                        unassociated.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32
+                    } else {
+                        unassociated.clamp(0., 1.) as f32
+                    };
+                }
+            }
+        }
+        out.try_write_region(row_bounds, &row).map_err(|_| Error::Allocation)?;
+    }
+    ctl.check().map_err(|_| Error::Cancelled)?;
+    Ok(out)
+}
+
 /// Copies selected pixels without collecting buffers across the alpha bounds.
 /// `alpha` is a zero-default GRAY8 surface, as returned by [`refine_surface`].
 /// Explicit `bounds` preserve source colour under zero alpha inside the finite mask extent.
@@ -1006,6 +1176,35 @@ mod tests {
     use super::*;
     use crate::segment::ImageSampler;
     use photocraft_color::SampleType;
+
+    #[test]
+    fn feather_keeps_the_scalar_kernel_order_and_repeats_edge_pixels() {
+        for (w, h) in [(1, 1), (1, 19), (17, 1), (5, 9), (35, 12)] {
+            let src: Vec<_> = (0..w * h).map(|i| ((i * 17 + i / w * 29) % 67) as f32 / 66.0).collect();
+            for sigma in [0.25, 1.0, 4.5, 50.0, 150.0] {
+                let kernel = crate::blur::gaussian_kernel(sigma);
+                let radius = (kernel.len() / 2) as isize;
+                let pass = |pixels: &[f32], horizontal: bool| -> Vec<f32> {
+                    (0..w * h)
+                        .map(|i| {
+                            let (x, y) = ((i % w) as isize, (i / w) as isize);
+                            kernel.iter().enumerate().fold(0.0, |sum, (tap, weight)| {
+                                let delta = tap as isize - radius;
+                                let (sx, sy) = if horizontal { ((x + delta).clamp(0, w as isize - 1), y) } else { (x, (y + delta).clamp(0, h as isize - 1)) };
+                                sum + pixels[sy as usize * w + sx as usize] * weight
+                            })
+                        })
+                        .collect()
+                };
+                let expected = pass(&pass(&src, true), false);
+                assert_eq!(gaussian_blur(&src, w, h, sigma), expected, "{w}×{h}, sigma {sigma}");
+                let cols = w / 3..w.saturating_sub(w / 4);
+                let rows = h / 3..h.saturating_sub(h / 4);
+                let wanted: Vec<_> = rows.clone().flat_map(|y| expected[y * w + cols.start..y * w + cols.end].iter().copied()).collect();
+                assert_eq!(gaussian_window(&src, w, h, sigma, (cols, rows)), wanted);
+            }
+        }
+    }
 
     #[test]
     fn sparse_refine_matches_dense_at_unaligned_origins() {
@@ -1211,6 +1410,29 @@ mod tests {
     }
 
     #[test]
+    fn contrast_matches_the_measured_soft_edge_at_fifty_percent() {
+        let input: [u8; 12] = [0, 34, 50, 70, 92, 115, 140, 163, 185, 205, 221, 255];
+        let mask = input.map(|v| f32::from(v) / 255.0);
+        let refine = |contrast| refine_buffer(None, &mask, mask.len(), 1, &RefineParams { contrast, ..Default::default() });
+        assert_eq!(refine(0.0), mask);
+
+        let bytes: Vec<u8> = refine(50.0).into_iter().map(|v| (v * 255.0).round() as u8).collect();
+        assert_eq!(bytes, [0, 0, 0, 2, 14, 69, 186, 241, 253, 255, 255, 255]);
+
+        let edge = |contrast| {
+            let refined = refine(contrast);
+            (refined[5], refined[6])
+        };
+        let (mut lower, mut upper) = edge(0.0);
+        for contrast in [25.0, 50.0, 75.0, 99.0, 100.0] {
+            let (low, high) = edge(contrast);
+            assert!(low <= lower && high >= upper, "contrast {contrast}: {low}, {high}");
+            (lower, upper) = (low, high);
+        }
+        assert_eq!((lower, upper), (0.0, 1.0));
+    }
+
+    #[test]
     fn feather_contrast_and_shift() {
         let (w, h) = (60usize, 10usize);
         let m: Vec<f32> = (0..w * h).map(|i| if (i % w) < 30 { 1.0 } else { 0.0 }).collect();
@@ -1244,6 +1466,32 @@ mod tests {
         assert!(half(&pulled) < half(&soft), "−100% did not pull the soft edge in");
         let sm = refine_buffer(None, &m, w, h, &RefineParams { smooth: 50.0, ..Default::default() });
         assert!(sm[5 * w + 10] == 1.0 && sm[5 * w + 50] == 0.0);
+    }
+
+    #[test]
+    fn feather_edge_matches_the_measured_reference_coverage() {
+        // A straight hard edge between x31 (outside) and x32 (inside), 8-bit coverage (#16715).
+        let (w, h) = (96usize, 6usize);
+        let m: Vec<f32> = (0..w * h).map(|i| if (i % w) >= 32 { 1.0 } else { 0.0 }).collect();
+        let at = |feather: f32, x: usize| {
+            let r = refine_buffer(None, &m, w, h, &RefineParams { feather, ..Default::default() });
+            (r[3 * w + x] * 255.0).round()
+        };
+        for (feather, x31, x32) in [(0.5, 55.0, 200.0), (1.0, 80.0, 175.0), (2.0, 99.0, 156.0), (4.0, 115.0, 140.0)] {
+            assert!((at(feather, 31) - x31).abs() <= 3.0, "feather {feather}: x31 = {}", at(feather, 31));
+            assert!((at(feather, 32) - x32).abs() <= 3.0, "feather {feather}: x32 = {}", at(feather, 32));
+        }
+        for (x, expected) in (29..=34).zip([70.0, 92.0, 115.0, 140.0, 163.0, 185.0]) {
+            assert!((at(4.0, x) - expected).abs() <= 3.0, "feather 4, x{x} = {}", at(4.0, x));
+        }
+        assert!((0..w).all(|x| at(0.0, x) == if x >= 32 { 255.0 } else { 0.0 }), "feather 0 changed the hard edge");
+        // The edge only softens further as Feather grows, including past the measured table.
+        let mut last = 0.0;
+        for feather in [0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 4.5, 6.0, 10.0] {
+            let width = RefineParams { feather, ..Default::default() }.feather_sigma();
+            assert!(width > last, "feather {feather}: sigma {width} did not grow past {last}");
+            last = width;
+        }
     }
 
     #[test]
@@ -1316,5 +1564,136 @@ mod tests {
         assert_eq!(c.format(), PixelFormat::GRAYA8);
         assert_eq!(c.pixel(3, 1)[1], 0.0);
         assert!((c.pixel(1, 1)[0] - 0.5).abs() < 0.01 && c.pixel(1, 1)[1] == 1.0);
+    }
+
+    // refine_mask and refine_mask_brushed are test-only, so these live here, not in tests/it.
+    #[test]
+    fn brushed_refine_survives_extreme_params() {
+        let canvas = Rect::new(0, 0, 64, 64);
+        let img = RgbImage::new(64, 64);
+        let sampler = ImageSampler { img: &img, origin: (0, 0) };
+        let stroke = EdgeStroke { points: vec![(32.0, 32.0)], size: 20.0, add: true };
+        let brush = EdgeBrush::new(&[stroke], canvas);
+        let mask = |r: Rect| vec![1.0_f32; r.width() as usize * r.height() as usize];
+        let p = RefineParams { radius: 1e30, feather: f32::MAX, smooth: f32::MAX, ..RefineParams::default() };
+        let _ = refine_mask_brushed(&sampler, &mask, Rect::new(16, 16, 48, 48), canvas, &p, brush.as_ref());
+    }
+
+    #[test]
+    fn feather_nan_leaves_the_mask_unblurred() {
+        // A NaN feather must act as no feather, not turn every refined pixel into NaN (unselected).
+        let canvas = Rect::new(0, 0, 64, 64);
+        let img = RgbImage::new(64, 64);
+        let sampler = ImageSampler { img: &img, origin: (0, 0) };
+        // A selected square on an unselected canvas, so the tiles are mixed and actually refined.
+        let content = Rect::new(16, 16, 48, 48);
+        let mask = |r: Rect| (r.y0..r.y1).flat_map(|y| (r.x0..r.x1).map(move |x| if content.contains(x, y) { 1.0_f32 } else { 0.0 })).collect();
+        let p = RefineParams { radius: 0.0, smooth: 0.0, feather: f32::NAN, ..RefineParams::default() };
+        let out = refine_mask(&sampler, &mask, content, canvas, &p).expect("refined mask");
+        assert!(out.at(32, 32) > 0.99, "centre coverage {}", out.at(32, 32));
+    }
+}
+
+#[cfg(test)]
+mod native_matte_tests {
+    use super::*;
+    use photocraft_color::{ColorMode, SampleType};
+    use photocraft_raster::{Interrupt, from_rgba_into, to_rgba};
+    #[test]
+    /// Compare checked row output to independently evaluated native unpremultiplication across depth/model encodings
+    /// and restricted areas.
+    fn native_black_matte_matches_independent_existing_equation_all_depths_and_models() {
+        for mode in [ColorMode::Rgb, ColorMode::Grayscale] {
+            for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+                let format = PixelFormat::new(mode, depth, true);
+                let rect = Rect::new(-2, 3, 2, 4);
+                let mut source = Surface::new(format);
+                let colors = [[0.1, 0.2, 0.3, 0.5], [0.4, 0.2, 0.1, 0.], [0.2, 0.4, 0.6, 1.], [0.9, 0.2, 0.1, 0.25]];
+                for (index, color) in colors.into_iter().enumerate() {
+                    let mut values = [0.; 8];
+                    let n = from_rgba_into(&format, color, &mut values);
+                    let x = rect.x0 + index as i32;
+                    source.write_region(Rect::new(x, 3, x + 1, 4), &values[..n]);
+                }
+                let before = source.read_region(rect);
+                let result = remove_black_matte_with(&source, rect, &Interrupt::NONE).unwrap();
+                for x in rect.x0..rect.x1 {
+                    let mut expected = to_rgba(&format, &source.pixel(x, 3));
+                    if expected[3] > 0. && expected[3] < 1. {
+                        let alpha = expected[3];
+                        for color in &mut expected[..3] {
+                            *color /= alpha;
+                            if depth != SampleType::F32 {
+                                *color = color.clamp(0., 1.);
+                            }
+                        }
+                    }
+                    let mut values = [0.; 8];
+                    let n = from_rgba_into(&format, expected, &mut values);
+                    let actual = result.pixel(x, 3);
+                    for (a, b) in actual.iter().zip(&values[..n]) {
+                        assert!((a - b).abs() < 0.005, "{mode:?}/{depth:?}/{x}: {actual:?}");
+                    }
+                }
+                assert_eq!(source.read_region(rect), before);
+                let restricted = remove_black_matte_with(&source, Rect::new(-2, 3, -1, 4), &Interrupt::NONE).unwrap();
+                assert_eq!(restricted.pixel(1, 3), source.pixel(1, 3));
+            }
+        }
+    }
+    #[test]
+    /// Pin the established matte equations and preserve zero-coverage or hidden HDR data where the native rule leaves
+    /// it unchanged.
+    fn native_black_and_white_pixel_equations_and_hidden_hdr_are_unchanged() {
+        let mut black = [0.1, 0.2, 0.3, 0.5];
+        remove_matte_pixel(&mut black, false);
+        assert_eq!(black, [0.2, 0.4, 0.6, 0.5]);
+        let mut white = [0.6, 0.7, 0.8, 0.5];
+        remove_matte_pixel(&mut white, true);
+        for (a, b) in white.into_iter().zip([0.2, 0.4, 0.6, 0.5]) {
+            assert!((a - b).abs() < 1e-6);
+        }
+        for alpha in [0., 1.] {
+            for white in [false, true] {
+                let mut p = [-2., 3., 0.4, alpha];
+                let before = p;
+                remove_matte_pixel(&mut p, white);
+                assert_eq!(p, before);
+            }
+        }
+    }
+    #[test]
+    /// Reject a sparsely populated huge extent before dense work, preserving its original tiles and pixels.
+    fn sparse_hostile_geometry_is_rejected_before_dense_row_or_tile_allocation() {
+        let mut source = Surface::new(PixelFormat::RGBA32F);
+        source.fill_rect(Rect::new(0, 0, 1, 1), &[0.1, 0.2, 0.3, 0.5]);
+        source.fill_rect(Rect::new(65535, 65535, 65536, 65536), &[0.1, 0.2, 0.3, 0.5]);
+        let count = source.tile_count();
+        assert!(matches!(remove_black_matte_with(&source, Rect::new(0, 0, 65536, 65536), &Interrupt::NONE), Err(Error::WorkspaceLimit)));
+        assert_eq!(source.tile_count(), count);
+        assert_eq!(source.pixel(0, 0), vec![0.1, 0.2, 0.3, 0.5]);
+    }
+    #[test]
+    /// Keep non-alpha and empty-region inputs unchanged and require cancelled matte work to publish nothing.
+    fn no_alpha_empty_bounds_and_cancel_are_atomic() {
+        for mode in [ColorMode::Rgb, ColorMode::Grayscale] {
+            for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+                let format = PixelFormat::new(mode, depth, false);
+                let mut source = Surface::new(format);
+                let r = Rect::new(0, 0, 2, 2);
+                source.fill_rect(r, &vec![0.25; format.channels()]);
+                assert_eq!(remove_black_matte_with(&source, r, &Interrupt::NONE).unwrap().read_region(r), source.read_region(r));
+            }
+        }
+        let mut source = Surface::new(PixelFormat::RGBA32F);
+        let r = Rect::new(0, 0, 2048, 4);
+        source.fill_rect(r, &[0.1, 0.2, 0.3, 0.5]);
+        assert_eq!(remove_black_matte_with(&source, Rect::EMPTY, &Interrupt::NONE).unwrap().read_region(r), source.read_region(r));
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let checks = AtomicUsize::new(0);
+        let cancel = || checks.fetch_add(1, Ordering::Relaxed) >= 4;
+        let before = source.read_region(r);
+        assert!(matches!(remove_black_matte_with(&source, r, &Interrupt::cancel_only(&cancel)), Err(Error::Cancelled)));
+        assert_eq!(source.read_region(r), before);
     }
 }

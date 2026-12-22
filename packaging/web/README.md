@@ -10,6 +10,8 @@ static site in `photocraft-web-<version>/`:
 | `app/photocraft-web-<hash>.part-aa`, `-ab`, … | The app's WebAssembly, gzipped and cut into parts of at most 20 MiB (see [Sizes](#sizes)) |
 | `app/parts.txt` | The parts, in order |
 | `app/photocraft-web.js` | The app's wasm-bindgen glue (generated, ES module) |
+| `app/snippets/` | JavaScript the app's glue imports (generated, next to it) |
+| `snippets/` | JavaScript the boot module's glue imports (generated) |
 | `_headers`, `.htaccess` | Sample header rules for Netlify/Cloudflare Pages and Apache |
 | `fonts/` (optional) | Fonts loaded on demand, listed in `fonts/manifest.txt` (see [Fonts](#fonts)) |
 
@@ -18,12 +20,15 @@ There is no server-side code. Upload the folder's contents anywhere that serves 
 ## Docker
 
 > The Docker recipe (`Dockerfile`, `.dockerignore`, `packaging/web/nginx.conf`) is
-> **community-maintained**: it is not built in CI or used for releases, so it can lag behind the
-> official web build above. Fixes are welcome.
+> **community-maintained**: it is not used for releases, and CI builds it only when the recipe
+> itself changes (`.github/workflows/docker-web.yml`), so it can lag behind the official web
+> build above. Fixes are welcome.
 
-From the repository root (Docker is the only build prerequisite):
+From the repository root (Docker is the only build prerequisite). The base images are
+[Docker Hardened Images](https://dhi.io/), which need a free Docker Hub account to pull:
 
 ```sh
+docker login dhi.io
 docker build --load -t photocraft-web:local .
 docker run -d --name photocraft-web --restart unless-stopped \
   -p 8080:8080 photocraft-web:local
@@ -31,19 +36,21 @@ docker run -d --name photocraft-web --restart unless-stopped \
 
 Open **http://localhost:8080/**. The multi-stage `Dockerfile` builds the existing Rust/Wasm
 app with Trunk, including HEIF support, then copies only the static site into NGINX. The
-runtime runs as the `nginx` user on port **8080**, with a `/healthz` endpoint and Docker
-health check. It serves precompressed gzip assets, the Wasm MIME type, immutable hashed
+runtime image has no shell or package manager and runs as the unprivileged `nginx` user
+(uid 65532) on port **8080**, with a `/healthz` endpoint and Docker health check. It serves precompressed gzip assets, the Wasm MIME type, immutable hashed
 assets, and an HTML page that revalidates after deployments. No Rust installation, Node.js,
 database, GPU passthrough, or document volume is needed on the host.
 
 The first build downloads Rust dependencies and Trunk's Wasm tools and can take several
 minutes. Subsequent builds reuse Cargo caches. The builder supports Linux amd64 and arm64;
-the default Rust version is the stable release CI used when the `Dockerfile` was last updated
-(CI and releases always use the latest stable), and Trunk is pinned to the release workflow's
-`TRUNK_VERSION`. `RUST_VERSION`, `TRUNK_VERSION`, and `NGINX_VERSION` can be overridden with
-`--build-arg`. To stamp the About dialog with the commit and date instead of "dev build", pass
+the default Rust image is the release in `rust-toolchain.toml` when the `Dockerfile` was last
+updated, and Trunk is pinned to the release workflow's
+`TRUNK_VERSION`. `TRUNK_VERSION` and the base images (`RUST_IMAGE`, `NGINX_IMAGE`, `BUSYBOX_IMAGE`,
+each a full image reference) can be overridden with `--build-arg`. To stamp the About dialog with the commit and date instead of "dev build", pass
 `--build-arg PHOTOCRAFT_BUILD_SHA=$(git rev-parse HEAD) --build-arg PHOTOCRAFT_BUILD_DATE=$(date -u +%F)`.
-The web build does not embed the optional `craft-fonts` checkout.
+It downloads the interface translations from
+[storytold/craft-i18n](https://github.com/storytold/craft-i18n) at the commit in `craft-i18n.rev`,
+as CI and releases do. The web build does not embed the optional `craft-fonts` checkout.
 
 The Docker build uses thin LTO and one Cargo build job to reduce peak memory, while keeping
 the web profile's size optimizations and `wasm-opt -Oz`. Its Wasm size may differ from the
@@ -130,7 +137,7 @@ their names and need revalidation.
   small boot module. You can also precompress and let the server send `Content-Encoding: br`.
 - **Caching:** `Cache-Control: public, max-age=31536000, immutable` on the files whose names
   carry a hash (the parts and `photocraft-web-boot-<hash>.*`), and `no-cache` on `index.html`,
-  `app/photocraft-web.js` and `app/parts.txt`. The sample `_headers` and `.htaccess` do this.
+  `app/photocraft-web.js`, `app/parts.txt` and everything in `app/snippets/` (their directory names hash the crate and version, not the contents). The sample `_headers` and `.htaccess` do this.
 - **HTTPS:** WebGPU (and the clipboard) only work in a secure context, which means `https://`
   or `http://localhost`. Over plain HTTP elsewhere, the app falls back to WebGL2.
 - **No special isolation headers:** PhotoCraft doesn't use `SharedArrayBuffer`, so it doesn't

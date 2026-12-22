@@ -14,9 +14,9 @@
 //! when the smart object does. Anything else (an unknown key, a duplicated or unknown range, a
 //! value Photoshop's dialog can't hold) stays an opaque [`super::UNSUPPORTED_FILTER`].
 
+use craft_psd::descriptor::{Descriptor, UnicodeString, Value};
 use photocraft_doc::SmartFilter;
-use photocraft_doc::adjust::HueRange;
-use photocraft_psd::descriptor::{Descriptor, UnicodeString, Value};
+use photocraft_doc::adjust::{HUE_SATURATION_COLORIZE_DEFAULTS, HueRange};
 use serde_json::{Map, Value as J, json};
 
 use super::{blend_options, enumv, is_meta, rgbc};
@@ -34,6 +34,8 @@ const FLTR_NAME: &str = "Hue/Saturation";
 const RANGES: [&str; 6] = ["reds", "yellows", "greens", "cyans", "blues", "magentas"];
 const BOUNDS: [&str; 4] = ["BgnR", "BgnS", "EndS", "EndR"];
 const SETTINGS: [(&str, &str); 3] = [("H   ", "hue"), ("Strt", "saturation"), ("Lght", "lightness")];
+/// The command's named master and Colorize sets.
+const SETS: [&str; 2] = ["masterValues", "colorizeValues"];
 
 /// A whole, finite number within `lo..=hi`, as JSON.
 fn whole(v: Option<&Value>, lo: f64, hi: f64) -> Option<J> {
@@ -155,7 +157,7 @@ pub(super) fn export_item(f: &SmartFilter) -> Result<Descriptor, String> {
         J::Null => &Map::new(),
         _ => return Err("Hue/Saturation parameters must be an object".into()),
     };
-    let known = |k: &str| ["hue", "saturation", "lightness", "colorize"].contains(&k) || RANGES.contains(&k);
+    let known = |k: &str| ["hue", "saturation", "lightness", "colorize"].contains(&k) || RANGES.contains(&k) || SETS.contains(&k);
     if let Some(k) = obj.keys().find(|k| !is_meta(k) && !known(k)) {
         return Err(format!("Hue/Saturation setting `{k}` has no PSD equivalent"));
     }
@@ -163,14 +165,44 @@ pub(super) fn export_item(f: &SmartFilter) -> Result<Descriptor, String> {
         None => false,
         Some(v) => v.as_bool().ok_or("Hue/Saturation `colorize` must be true or false")?,
     };
+    // The command clamps a Colorize hue to 0..360 (`hue_saturation_bounds`), named or top-level, so
+    // -30 is 0, not 330.
+    let clamped = |k: &str, v: &J| match v.as_f64() {
+        Some(hue) if colorize && k == "hue" && hue.is_finite() => json!(hue.clamp(0.0, 360.0)),
+        _ => v.clone(),
+    };
+    // The active set: its named object (`masterValues` / `colorizeValues`) under the top-level
+    // values, as the command reads it. `HStr` has no observed slot for the hidden set (#14747).
+    let mut active = Map::new();
+    for (key, is_active) in SETS.iter().zip([!colorize, colorize]) {
+        match p.get(*key) {
+            None | Some(J::Null) => {}
+            Some(J::Object(o)) if is_active => {
+                // A named Colorize set starts from its defaults (hue 30), as the command reads it.
+                if colorize {
+                    active.insert("hue".into(), json!(HUE_SATURATION_COLORIZE_DEFAULTS[0]));
+                }
+                // A `null` component is an omitted one, as in the command.
+                active.extend(o.iter().filter(|(k, v)| !v.is_null() && SETTINGS.iter().any(|(_, n)| n == k)).map(|(k, v)| (k.clone(), clamped(k, v))));
+            }
+            Some(J::Object(_)) => {}
+            Some(_) => return Err(format!("Hue/Saturation `{key}` must be an object")),
+        }
+    }
+    for (_, k) in SETTINGS {
+        if let Some(v) = p.get(k).filter(|v| !v.is_null()) {
+            active.insert(k.into(), clamped(k, v));
+        }
+    }
+    let a = &J::Object(active);
     // As the command: Colorize hue is 0..360 and starts at 25 % saturation unless one is given.
     let master = if colorize {
-        (long(number(p, "hue", 0.0)?.rem_euclid(360.0), 0.0, 360.0), setting(p, "saturation", 25.0, 0.0, 100.0)?)
+        (long(number(a, "hue", 0.0)?.rem_euclid(360.0), 0.0, 360.0), setting(a, "saturation", 25.0, 0.0, 100.0)?)
     } else {
-        (setting(p, "hue", 0.0, -180.0, 180.0)?, setting(p, "saturation", 0.0, -100.0, 100.0)?)
+        (setting(a, "hue", 0.0, -180.0, 180.0)?, setting(a, "saturation", 0.0, -100.0, 100.0)?)
     };
     let mut adjs = vec![Value::Descriptor(
-        Descriptor::new("Hst2").with("H   ", master.0).with("Strt", master.1).with("Lght", setting(p, "lightness", 0.0, -100.0, 100.0)?),
+        Descriptor::new("Hst2").with("H   ", master.0).with("Strt", master.1).with("Lght", setting(a, "lightness", 0.0, -100.0, 100.0)?),
     )];
     for (i, key) in RANGES.iter().enumerate() {
         // A `null` range is an untouched one, like a missing key.
@@ -198,8 +230,8 @@ pub(super) fn export_item(f: &SmartFilter) -> Result<Descriptor, String> {
 mod tests {
     use super::*;
     use crate::smart_map::{UNSUPPORTED_FILTER, filter_from_item, item_for_filter};
+    use craft_psd::descriptor::Id;
     use photocraft_color::BlendMode;
-    use photocraft_psd::descriptor::Id;
 
     fn hst2(range: Option<(i32, [i32; 4])>, h: i32, s: i32, l: i32) -> Value {
         let mut d = Descriptor::new("Hst2");
@@ -305,8 +337,9 @@ mod tests {
         assert_eq!(export(json!({"hue": -400, "lightness": 101, "layer": 3})), json!({"colorize": false, "hue": -180, "saturation": 0, "lightness": 100}));
         assert_eq!(export(J::Null), json!({"colorize": false, "hue": 0, "saturation": 0, "lightness": 0}));
         assert_eq!(export(json!({"reds": null})), json!({"colorize": false, "hue": 0, "saturation": 0, "lightness": 0}));
-        // Colorize starts at 25 % saturation and wraps the hue into 0..360.
-        assert_eq!(export(json!({"colorize": true, "hue": -30})), json!({"colorize": true, "hue": 330, "saturation": 25, "lightness": 0}));
+        // Colorize starts at 25 % saturation. Its hue is clamped to 0..360 as the command clamps it (#22001), not
+        // wrapped.
+        assert_eq!(export(json!({"colorize": true, "hue": -30})), json!({"colorize": true, "hue": 0, "saturation": 25, "lightness": 0}));
         // The full set (`to_params`): neutral ranges at their default extent are left out, reds
         // are written within one turn.
         let mut full = json!({"hue": 0, "saturation": 0, "lightness": 0, "colorize": false});
@@ -362,6 +395,44 @@ mod tests {
         assert_eq!(filter_from_item(&bare).command, UNSUPPORTED_FILTER);
     }
 
+    /// The command's named sets (#14747): the active one is written as the master entry (the
+    /// top-level values win over it), the hidden one has no `HStr` slot and is left out.
+    #[test]
+    fn the_active_named_set_is_written() {
+        let export = |p: J| filter_from_item(&item_for_filter(&filter(p)).unwrap()).params;
+        let sets = json!({"masterValues": {"hue": 20, "saturation": 10, "lightness": -5}, "colorizeValues": {"hue": 200, "saturation": 50, "lightness": 0}});
+        let mut off = sets.clone();
+        off["colorize"] = json!(false);
+        assert_eq!(export(off.clone()), json!({"colorize": false, "hue": 20, "saturation": 10, "lightness": -5}));
+        let mut on = sets;
+        on["colorize"] = json!(true);
+        assert_eq!(export(on), json!({"colorize": true, "hue": 200, "saturation": 50, "lightness": 0}));
+        // A partial named set: Colorize starts from hue 30, a `null` component is omitted.
+        assert_eq!(
+            export(json!({"colorize": true, "colorizeValues": {"saturation": 50}})),
+            json!({"colorize": true, "hue": 30, "saturation": 50, "lightness": 0})
+        );
+        assert_eq!(export(json!({"masterValues": {"hue": null, "saturation": 10}})), json!({"colorize": false, "hue": 0, "saturation": 10, "lightness": 0}));
+        off["hue"] = json!(-40);
+        assert_eq!(export(off), json!({"colorize": false, "hue": -40, "saturation": 10, "lightness": -5}));
+        // A named Colorize hue outside 0..360 is clamped as the command clamps it, not wrapped.
+        assert_eq!(
+            export(json!({"colorize": true, "colorizeValues": {"hue": -30, "saturation": 50}})),
+            json!({"colorize": true, "hue": 0, "saturation": 50, "lightness": 0})
+        );
+        assert_eq!(
+            export(json!({"colorize": true, "colorizeValues": {"hue": 390, "saturation": 50}})),
+            json!({"colorize": true, "hue": 0, "saturation": 50, "lightness": 0})
+        );
+        // A top-level Colorize hue wins over the named one and is clamped the same way (CodeRabbit on #22789).
+        let named = json!({"colorize": true, "colorizeValues": {"hue": 200, "saturation": 50}});
+        for (hue, want) in [(-30, 0), (40, 40), (400, 0)] {
+            let mut p = named.clone();
+            p["hue"] = json!(hue);
+            assert_eq!(export(p), json!({"colorize": true, "hue": want, "saturation": 50, "lightness": 0}), "top-level hue {hue}");
+        }
+    }
+
     #[test]
     fn bad_exports_report_errors() {
         for p in [
@@ -374,6 +445,9 @@ mod tests {
             json!({"reds": {"range": [1, 2, 3]}}),
             json!({"reds": {"range": [1, 2, 3, "x"]}}),
             json!({"reds": {"width": 2}}),
+            json!({"masterValues": 4}),
+            json!({"colorizeValues": [1, 2, 3]}),
+            json!({"colorize": true, "colorizeValues": {"hue": "x"}}),
         ] {
             assert!(item_for_filter(&filter(p.clone())).is_err(), "{p}");
         }

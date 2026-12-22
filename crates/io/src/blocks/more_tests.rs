@@ -183,7 +183,7 @@ fn plld_unreadable_warps() {
 /// `SoLd` data with a 50 × 25 source, the quad `trnf` and, when given, a custom warp whose
 /// 16 control points are `pts`.
 fn sold_with_warp(trnf: [f64; 8], pts: Option<&[[f64; 2]]>) -> Vec<u8> {
-    use photocraft_psd::descriptor::ObjectArray;
+    use craft_psd::descriptor::ObjectArray;
     let e = |t: &str, v: &str| Value::Enumerated { type_id: Id::new(t), value: Id::new(v) };
     let mut d = Descriptor::new("null")
         .with("Idnt", Value::Text(UnicodeString::new_nul("uuid-1")))
@@ -214,7 +214,7 @@ fn sold_with_warp(trnf: [f64; 8], pts: Option<&[[f64; 2]]>) -> Vec<u8> {
 /// descriptor with `deformNumCols` × `deformNumRows` control points and the patch boundaries
 /// in `quiltSliceX` / `quiltSliceY`. With `plain_warp`, a `warpNone` `warp` key sits next to it.
 fn sold_with_quilt(trnf: [f64; 8], cols: f64, rows: f64, sx: &[f64], sy: &[f64], pts: &[[f64; 2]], plain_warp: bool) -> Vec<u8> {
-    use photocraft_psd::descriptor::ObjectArray;
+    use craft_psd::descriptor::ObjectArray;
     let e = |t: &str, v: &str| Value::Enumerated { type_id: Id::new(t), value: Id::new(v) };
     let bounds = || {
         Descriptor::new("Rctn")
@@ -344,6 +344,18 @@ fn smart_transform_with_a_degenerate_warp_box_uses_the_source_rect() {
     warp.mesh = Some(photocraft_geom::warp::BezierMesh { us: vec![0.0, 1.0], vs: vec![0.0, 1.0], points: vec![[f64::NAN, 1.0]; 16] });
     assert_eq!(placed_frame(Some(&warp), 50.0, 25.0), [0.0, 0.0, 50.0, 25.0]);
     assert_eq!(placed_frame(None, 50.0, 25.0), [0.0, 0.0, 50.0, 25.0]);
+}
+
+/// An identity custom warp is read back as no warp, so both placements frame the source rect
+/// for it, even when its control box is not the source rect.
+#[test]
+fn an_identity_custom_warp_frames_the_source_rect() {
+    use photocraft_geom::warp::{BezierMesh, Warp, WarpStyle};
+    let mut warp = Warp::preset(WarpStyle::Custom, 0.0, [-10.0, -5.0, 60.0, 30.0]);
+    warp.mesh = Some(BezierMesh::identity([-10.0, -5.0, 60.0, 30.0], 1, 1));
+    assert!(warp.is_identity());
+    assert_eq!(placed_frame(Some(&warp), 50.0, 25.0), [0.0, 0.0, 50.0, 25.0]);
+    assert_eq!(perspective_frame(Some(&warp), 50.0, 25.0), [0.0, 0.0, 50.0, 25.0]);
 }
 
 /// A `SoLd` placed on `quad` (`Trnf` and `nonAffineTransform`) for a 1000 × 1000 source,

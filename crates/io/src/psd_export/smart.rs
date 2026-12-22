@@ -63,11 +63,11 @@ pub(super) struct SmartOut {
     /// Source composites (document pixel format, source space) by uuid; `None` = unreadable.
     pub(super) composites: std::collections::HashMap<String, Option<(std::sync::Arc<Surface>, photocraft_geom::Rect)>>,
     /// Preserved `FEid` items (by placed id).
-    pub(super) old_fx: Vec<photocraft_psd::filter_effects::FilterEffectsItem>,
+    pub(super) old_fx: Vec<craft_psd::filter_effects::FilterEffectsItem>,
     /// Placed ids whose preserved `FEid` item stays.
     pub(super) keep_fx: std::collections::HashSet<String>,
     /// Regenerated `FEid` items.
-    pub(super) new_fx: Vec<photocraft_psd::filter_effects::FilterEffectsItem>,
+    pub(super) new_fx: Vec<craft_psd::filter_effects::FilterEffectsItem>,
     /// The unfiltered pixels of each smart object whose filter mask shows: its layer record holds
     /// the filtered pixels without the mask, as Photoshop's do (`compose::filter_mask`).
     pub(super) unfiltered: std::collections::HashMap<photocraft_doc::LayerId, Surface>,
@@ -82,7 +82,7 @@ pub(super) fn masked(sm: &photocraft_doc::SmartObject) -> bool {
 
 /// `FEid` data padded to 4 bytes inside the block length: Photoshop counts the padding in the
 /// length and can't open a file whose `FEid` is padded outside it.
-fn padded_fx(fx: &photocraft_psd::filter_effects::FilterEffects) -> Vec<u8> {
+fn padded_fx(fx: &craft_psd::filter_effects::FilterEffects) -> Vec<u8> {
     let mut d = fx.to_bytes();
     d.resize(d.len().next_multiple_of(4), 0);
     d
@@ -99,7 +99,7 @@ impl SmartOut {
         let old_fx = globals
             .iter()
             .filter(|(_, k, _)| FX_KEYS.contains(&k))
-            .filter_map(|(_, _, d)| photocraft_psd::filter_effects::FilterEffects::parse(d).ok())
+            .filter_map(|(_, _, d)| craft_psd::filter_effects::FilterEffects::parse(d).ok())
             .flat_map(|fx| fx.items)
             .collect();
         let mut linked_contents = std::collections::HashMap::new();
@@ -158,7 +158,7 @@ impl SmartOut {
                     Some(d) => out.push((sig, key, Arc::new(d))),
                 }
             } else if FX_KEYS.contains(&&key) {
-                let Ok(mut fx) = photocraft_psd::filter_effects::FilterEffects::parse(&data) else {
+                let Ok(mut fx) = craft_psd::filter_effects::FilterEffects::parse(&data) else {
                     out.push((sig, key, data));
                     continue;
                 };
@@ -190,7 +190,7 @@ impl SmartOut {
             }
         }
         if !fx_placed && !self.new_fx.is_empty() {
-            let fx = photocraft_psd::filter_effects::FilterEffects { version: 3, items: self.new_fx.clone() };
+            let fx = craft_psd::filter_effects::FilterEffects { version: 3, items: self.new_fx.clone() };
             out.push((*b"8BIM", *b"FEid", Arc::new(padded_fx(&fx))));
             if !out.iter().any(|(_, k, _)| k == b"FMsk") {
                 // Filter mask overlay: RGB red at 50 %, Photoshop's default.
@@ -234,6 +234,10 @@ pub(super) fn upsert(raw: &mut Vec<([u8; 4], Vec<u8>)>, key: &[u8; 4], data: Vec
 pub(super) fn link_group_resource(layers: &[Layer]) -> Option<Vec<u8>> {
     fn walk(layers: &[Layer], out: &mut Vec<Option<u64>>) {
         for l in layers {
+            // `emit` leaves filter layers out (PSD has none): no record, so no entry.
+            if matches!(l.content, LayerContent::Filter(_)) {
+                continue;
+            }
             if let LayerContent::Group(g) = &l.content {
                 out.push(None);
                 // `emit` writes a frame as its group around a "Frame Image" group (divider,
@@ -289,6 +293,27 @@ pub(super) fn smart_keys(data: Option<&[u8]>) -> &'static [&'static [u8; 4]] {
 
 pub(super) fn effects_unchanged(l: &Layer) -> Option<bool> {
     let src = l.psd_blocks.iter().find(|(k, _)| k == b"lmfx").map(|(_, d)| d.clone()).or_else(|| l.effects.psd_raw.clone())?;
-    let (m, items) = crate::effects_map::parse_lfx2(&src)?;
+    let Some((m, items)) = crate::effects_map::parse_lfx2(&src) else {
+        // An undecodable modern style imports no effects. Present effects were supplied later.
+        return (!l.is_group() && !l.effects.items.is_empty()).then_some(false);
+    };
     Some(m == l.effects.enabled && items == l.effects.items)
+}
+
+/// Whether a preserved legacy `lrFX` may be written back: the layer's effects are still the ones
+/// read with it, judged by the preserved `lmfx`/`lfx2` when there is one, else by the `lrFX` itself.
+/// What the importer never read the effects from stays as it was (CodeRabbit on #23858): the `lrFX`
+/// of a group (its effects are in `lfxs`), one beside an `lmfx`/`lfx2` that can't be decoded (written
+/// back as it was too), and one that can't be decoded itself (it gave the layer no effects).
+pub(super) fn legacy_effects_current(l: &Layer) -> bool {
+    let Some((_, legacy)) = l.psd_blocks.iter().find(|(k, _)| k == b"lrFX") else { return true };
+    if l.is_group() {
+        return true;
+    }
+    let preserved = l.psd_blocks.iter().any(|(k, _)| k == b"lmfx") || l.effects.psd_raw.is_some();
+    match effects_unchanged(l) {
+        Some(same) => same,
+        None if preserved => true,
+        None => crate::effects_map::parse_lrfx(legacy).is_none_or(|(m, items)| m == l.effects.enabled && items == l.effects.items),
+    }
 }
