@@ -672,6 +672,9 @@ mod behind_clear_tests;
 mod partial_opacity_tests;
 
 #[cfg(test)]
+mod special_modes_opacity_tests;
+
+#[cfg(test)]
 mod mode_by_document_tests;
 
 #[cfg(test)]
