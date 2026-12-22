@@ -96,14 +96,20 @@ fn flattened_and_projected_tips_keep_their_shape() {
 
 #[test]
 fn a_varied_tip_uses_one_dab_shape_along_the_whole_stroke() {
-    // A tiny jitter rounds back to the full size for some dabs, and a Fade starts at full roundness.
+    // A tiny jitter rounds back to the full size for some dabs, a Fade starts at full roundness, and
+    // Tilt Scale leaves the tip round while the pen is upright.
     let mut jittered = stroke_at(13.0, 0.2, 100.5);
     jittered.brush.shape_dynamics.enabled = true;
     jittered.brush.shape_dynamics.size.jitter = 0.000_001;
     let mut fading = stroke_at(13.0, 0.2, 100.5);
     fading.brush.shape_dynamics.enabled = true;
     fading.brush.shape_dynamics.roundness = Dynamic { control: Control::Fade, ..Dynamic::default() };
-    for stroke in [jittered, fading] {
+    let mut tilting = stroke_at(13.0, 0.2, 100.5);
+    tilting.brush.shape_dynamics.enabled = true;
+    tilting.brush.shape_dynamics.size = Dynamic { control: Control::PenTilt, ..Dynamic::default() };
+    tilting.brush.shape_dynamics.tilt_scale = 1.0;
+    tilting.points[1].tilt_y = 45.0;
+    for stroke in [jittered, fading, tilting] {
         assert!(dabs(&stroke).iter().all(|dab| dab.fine.is_none()));
     }
 }
