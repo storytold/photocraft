@@ -185,11 +185,11 @@ pub(super) fn bevel_maps(shape: &Map, b: &Bevel, light: &GlobalLight, tex: &Text
     // Region: 0 = inside (× the shape's alpha), 1 = under the layer's edge and outside.
     // A pixel is on the bevel where its height is raised. Emboss styles also shade the last pixel
     // past the blur's reach (a raised 4-neighbour: it still slopes; psd-tools layer_effects'
-    // emboss shadow runs one row past it), outer bevels don't (Photoshop oracle
-    // bevel-outer-smooth).
-    // Outer chisel bevels too: the pixel where their ramp reaches zero still slopes (Photoshop
-    // 27.11 shades it, half strength, at `size + 1½` px out).
-    let reach_past = g.paint == BevelPaint::Both || (g.paint == BevelPaint::Outer && b.technique != BevelTechnique::Smooth);
+    // emboss shadow runs one row past it).
+    // Outer bevels too: the pixel where the ramp or the blur reaches zero still slopes, so an
+    // outer Smooth bevel shades `size` pixels outside the shape, and an outer chisel bevel shades
+    // it at half strength, at `size + 1½` px out (Photoshop 27.11).
+    let reach_past = g.paint != BevelPaint::Inner;
     let on_bevel = |x: i64, y: i64| {
         hmap.get(x, y) > BEVEL_H_EPS || (reach_past && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| hmap.get(x + dx, y + dy) > BEVEL_H_EPS))
     };
@@ -203,6 +203,10 @@ pub(super) fn bevel_maps(shape: &Map, b: &Bevel, light: &GlobalLight, tex: &Text
     // too, as Photoshop does (oracles bevel-inner-gloss-ramp-peak / -double-ring-aa: faces at
     // the full highlight and a 0.69 shadow). The Linear contour changes nothing either way.
     let gloss = contour_lut(&b.gloss_contour);
+    // An inner bevel lit from the horizon (altitude 0) casts no shadow: a slope facing away from
+    // the light stays unshaded instead of dividing by the clamped `sin(altitude)`. Other styles and
+    // altitudes (a file can hold a negative one) keep the division.
+    let no_shadow = g.paint == BevelPaint::Inner && se.abs() <= 1e-3;
     let shade_into = |depth: f32, region_kind: u8| -> (Map, Map) {
         let (mut hi, mut sh) = (Map::new(shape.w, shape.h, 0.0), Map::new(shape.w, shape.h, 0.0));
         // Rows on threads: every pixel reads only `hmap` and `shape`.
@@ -226,7 +230,7 @@ pub(super) fn bevel_maps(shape: &Map, b: &Bevel, light: &GlobalLight, tex: &Text
                     let k = gloss.as_ref().map_or(shade, |l| lut_at(l, shade)) - se;
                     if k > 0.0 {
                         hi_row[x as usize] = (k / (1.0 - se).max(1e-3)).clamp(0.0, 1.0) * region;
-                    } else {
+                    } else if !no_shadow {
                         sh_row[x as usize] = (-k / se.max(1e-3)).clamp(0.0, 1.0) * region;
                     }
                 }
