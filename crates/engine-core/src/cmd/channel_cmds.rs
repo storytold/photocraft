@@ -36,6 +36,9 @@ mod tests;
 #[cfg(test)]
 mod calculations_new_document_tests;
 
+#[cfg(test)]
+mod reorder_history_tests;
+
 // ---------------------------------------------------------------------------------------------
 // Enabled predicates
 
