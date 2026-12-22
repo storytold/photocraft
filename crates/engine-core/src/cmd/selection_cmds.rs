@@ -519,6 +519,16 @@ impl ColorRangeSamples {
         Ok(Self { to_lab, range, grid, fuzziness: fuzz(40.0), localized, plus_at })
     }
 
+    /// One colour with no document at hand: colour and pixels are taken as sRGB. Replace Color's
+    /// smart filter replay matches by it (#26045); Color Range itself always has a document.
+    pub(crate) fn srgb_color(color: [f32; 3], fuzziness: f32, grid: bool) -> Result<Self> {
+        let to_lab = craft_cms::cached(craft_cms::Builtin::Srgb.profile(), craft_cms::Builtin::LabD50.profile(), craft_cms::TransformOptions::default())
+            .map_err(|e| EngineError::Other(format!("colour management: {e}")))?;
+        let lab = colour_to_lab(&to_lab, color);
+        let range = sel::LabRange::point(if grid { sel::quantize_lab8(lab) } else { lab });
+        Ok(Self { to_lab, range, grid, fuzziness: fuzziness.max(0.0), localized: None, plus_at: Vec::new() })
+    }
+
     /// Coverage of a composite rectangle. `scale` is the original document pixels represented
     /// by one input pixel; `origin` is in original document pixels (for a visible canvas crop).
     pub fn coverage(&self, px: &[[f32; 4]], width: usize, scale: f32, origin: [f32; 2]) -> Vec<f32> {

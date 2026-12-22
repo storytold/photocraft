@@ -69,9 +69,9 @@ pub fn replace_color(px: &mut [[f32; 4]], color: [f32; 3], fuzziness: f32, hue: 
 /// the Lab distance from the sample with a smooth falloff, not the RGB difference (#26045). The
 /// reference application's Replace Color weights follow the rule its Select › Color Range uses for
 /// Sampled Colors ([`selection::lab_range_coverage`]), with the sample as a box of size zero.
-/// Pixels and sample are taken as sRGB, for callers with no document profile at hand; `grid8`
-/// (8-bit documents) compares them on the 8-bit Lab grid. Transparent pixels and pixels that are
-/// not finite get 0.
+/// Pixels and sample are taken as sRGB, by formula; `grid8` (8-bit documents) compares them on the
+/// 8-bit Lab grid. A caller that converts through a colour profile instead can land a colour on
+/// the neighbouring grid step. Transparent pixels and pixels that are not finite get 0.
 ///
 /// [`selection::lab_range_coverage`]: crate::selection::lab_range_coverage
 pub fn replace_color_mask(px: &[[f32; 4]], color: [f32; 3], fuzziness: f32, grid8: bool) -> Vec<f32> {
