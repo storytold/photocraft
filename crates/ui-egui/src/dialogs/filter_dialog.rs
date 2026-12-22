@@ -2685,6 +2685,8 @@ mod hdr_toning_methods_tests;
 #[cfg(test)]
 mod hdr_toning_range_tests;
 #[cfg(test)]
+mod replace_color_field_input_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 #[path = "trim_alt_reset_tests.rs"]
