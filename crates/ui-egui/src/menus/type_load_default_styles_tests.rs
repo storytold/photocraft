@@ -32,7 +32,10 @@ fn loading_during_a_text_edit_adds_styles_and_keeps_the_text_and_the_edit() {
     text_document(app);
     let ctx = app.ctx().clone();
     crate::menus::invoke(app, &ctx, "type.editText", json!({})).unwrap();
-    assert!(app.ui.text_edit.is_some());
+    let ed = app.ui.text_edit.as_ref().unwrap();
+    let (layer, key) = (ed.layer, ed.session.clone());
+    let untyped = app.session.active().unwrap().doc.layers.clone();
+    app.run("type.edit", json!({"layer": layer, "text": "Changed", "coalesce": key})).unwrap();
     let before = app.session.active().unwrap().doc.clone();
     let steps = app.session.active().unwrap().history.entries().len();
     assert_eq!(load(app)["loaded"], true);
@@ -44,11 +47,8 @@ fn loading_during_a_text_edit_adds_styles_and_keeps_the_text_and_the_edit() {
     assert_ne!(app.ui.status, nothing);
 
     // Cancelling the edit takes the typing back, not the load.
-    let ed = app.ui.text_edit.as_ref().unwrap();
-    let (layer, key) = (ed.layer, ed.session.clone());
-    app.run("type.edit", json!({"layer": layer, "text": "Changed", "coalesce": key})).unwrap();
     crate::type_tool::cancel(app);
     let doc = &app.session.active().unwrap().doc;
-    assert_eq!(doc.layers, before.layers);
+    assert_eq!(doc.layers, untyped);
     assert_eq!(doc.text_styles.character.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Big"]);
 }
