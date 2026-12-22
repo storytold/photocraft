@@ -133,19 +133,25 @@ pub(crate) struct PagedFxMaps {
     maps: std::collections::HashMap<(u64, Rect, u64), std::sync::Arc<effects::FxMaps>>,
     order: std::collections::VecDeque<(u64, Rect, u64)>,
     bytes: usize,
-    /// Every page and every set of displaced shadow maps handed out in a projected render, with
-    /// whether only the displaced maps count: they stay counted as held until the last user drops
-    /// them, whether or not `maps` still keeps them.
-    live: Vec<(std::sync::Weak<effects::FxMaps>, bool)>,
+    /// Every page and every set of displaced shadow maps handed out in a projected render: they
+    /// stay counted as held until the last user drops them, whether or not `maps` still keeps them.
+    live: Vec<std::sync::Weak<effects::FxMaps>>,
+}
+
+/// Bytes of `maps` not yet in `seen`: its arrays once however many maps share them (a page and the
+/// set that wraps it with displaced shadow maps, or maps rebased), and its displaced maps.
+fn count_held(maps: &effects::FxMaps, seen: &mut std::collections::HashSet<usize>) -> u64 {
+    let arrays = if seen.insert(maps.arrays_id()) { maps.bytes() - maps.displaced_bytes() } else { 0 };
+    (arrays + maps.displaced_bytes()) as u64
 }
 
 impl PagedFxMaps {
-    /// Bytes of the live entries, forgetting those no one holds any more.
-    pub(crate) fn live_bytes(&mut self) -> u64 {
+    /// Bytes of the live entries not in `seen`, forgetting those no one holds any more.
+    fn live_bytes(&mut self, seen: &mut std::collections::HashSet<usize>) -> u64 {
         let mut total = 0u64;
-        self.live.retain(|(weak, displaced)| {
+        self.live.retain(|weak| {
             let Some(maps) = weak.upgrade() else { return false };
-            total = total.saturating_add(if *displaced { maps.displaced_bytes() } else { maps.bytes() } as u64);
+            total = total.saturating_add(count_held(&maps, seen));
             true
         });
         total
@@ -582,15 +588,23 @@ pub(crate) fn fx_region_bytes(layers: &[Layer], canvas: Rect) -> u64 {
 }
 
 /// Counts `maps`, which a projected render is about to use, as held until it is dropped. Call it
-/// before the build's reservation is given back, so the bytes are never in neither count.
-/// `displaced`: only the displaced shadow maps of `maps`, not its arrays, which something else holds.
-pub(crate) fn track_live<A: BufferAlloc>(maps: &std::sync::Arc<effects::FxMaps>, displaced: bool, cx: &Ctx, alloc: &A) {
+/// before the build's reservation is given back, so the bytes are never in neither count. Arrays
+/// that other held maps share are counted once ([`held_bytes`]).
+pub(crate) fn track_live<A: BufferAlloc>(maps: &std::sync::Arc<effects::FxMaps>, cx: &Ctx, alloc: &A) {
     if alloc.render_mode().is_none() {
         return;
     }
     let mut paged = cx.paged_fx.lock().unwrap_or_else(|e| e.into_inner());
-    paged.live_bytes();
-    paged.live.push((std::sync::Arc::downgrade(maps), displaced));
+    paged.live_bytes(&mut Default::default());
+    paged.live.push(std::sync::Arc::downgrade(maps));
+}
+
+/// Bytes of the effect maps this projected render holds: those prepared for it and those still in
+/// use ([`track_live`]), each array counted once.
+pub(crate) fn held_bytes(cx: &Ctx) -> u64 {
+    let mut seen = std::collections::HashSet::new();
+    let prepared = cx.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).values().fold(0u64, |sum, (maps, _)| sum.saturating_add(count_held(maps, &mut seen)));
+    prepared.saturating_add(cx.paged_fx.lock().unwrap_or_else(|e| e.into_inner()).live_bytes(&mut seen))
 }
 
 /// Reserves what building `maps` maps over `region` takes, on top of the maps this render
@@ -604,8 +618,7 @@ pub(crate) fn reserve_build<A: BufferAlloc>(maps: usize, region: Rect, cx: &Ctx,
     const SOURCE_BYTES: u64 = 2 * std::mem::size_of::<[f32; 4]>() as u64 + 4;
     let px = u64::from(region.width()).saturating_mul(u64::from(region.height()));
     let bytes = px.saturating_mul((maps as u64).saturating_mul(4).saturating_add(SOURCE_BYTES));
-    let paged = cx.paged_fx.lock().unwrap_or_else(|e| e.into_inner()).live_bytes();
-    let held = cx.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).values().fold(paged, |sum, (maps, _)| sum.saturating_add(maps.bytes() as u64));
+    let held = held_bytes(cx);
     alloc.reserve_effect_bytes(held, bytes)?;
     Ok(bytes)
 }
@@ -663,7 +676,7 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
             maps.use_stroke_shape_bounds(shape, whole);
         }
         let maps = std::sync::Arc::new(maps);
-        track_live(&maps, false, cx, alloc);
+        track_live(&maps, cx, alloc);
         alloc.release_effect_bytes(reserved);
         return Ok(match key {
             Some(key) if cacheable && photocraft_raster::spill::check_since(generation).is_ok() => {

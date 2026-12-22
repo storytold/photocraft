@@ -192,20 +192,71 @@ fn displaced_shadow_maps_stay_counted_until_their_user_drops_them() {
     };
     let patterns = crate::pattern::PreparedPatterns::new(&[], crate::pattern::PREPARED_PATTERN_BYTES);
     let cx = crate::ctx::Ctx::for_doc(&doc, &patterns);
-    let live = || cx.paged_fx.lock().unwrap().live_bytes();
+    let held = || crate::fx_cache::held_bytes(&cx);
     // Whichever side the shadow falls on, one of the two areas is in it.
     let mut counted = 0;
     for area in [Rect::new(0, 0, 500, 500), Rect::new(1500, 0, 2000, 500)] {
         let maps = crate::fx_cache::effect_maps_with(&doc.layers[0], area, &cx, &alloc).unwrap();
         assert_eq!(alloc.effect_bytes.load(Ordering::Relaxed), 0, "every build reservation is given back");
-        if maps.displaced_bytes() > 0 {
-            assert_eq!(live(), maps.displaced_bytes() as u64);
+        let (with, displaced) = (held(), maps.displaced_bytes() as u64);
+        drop(maps);
+        if displaced > 0 {
+            assert_eq!(with - held(), displaced, "only the displaced maps are given back");
             counted += 1;
         }
-        drop(maps);
-        assert_eq!(live(), 0);
     }
     assert!(counted > 0, "a distant shadow falls in one of the areas");
+}
+
+/// A group page the page cache does not keep, wrapped with the group's own displaced shadow maps,
+/// stays counted with its arrays while the tile holds the wrapper.
+#[test]
+fn a_group_page_wrapped_with_displaced_maps_keeps_its_arrays_counted() {
+    let mut doc = document(2000);
+    let mut dab = Layer::raster("dab", doc.pixel_format());
+    dab.surface_mut().unwrap().fill_rect(Rect::new(1000, 0, 1400, 400), &OPAQUE);
+    let mut far = shadow(1000.0);
+    if let Effect::DropShadow(shadow) = &mut far {
+        shadow.size = 200.0;
+    }
+    dab.effects.items = vec![far.clone()];
+    let mut group = Layer::group("group", vec![dab]);
+    group.effects.items = vec![far];
+    let mut effects: Vec<_> = [&group, &group.children().unwrap()[0]].iter().map(|l| PreparedEffects::new(l.id, l.effects.clone())).collect();
+    effects.sort_by_key(PreparedEffects::layer);
+    doc.layers.push(group);
+    let styles = PreparedStyles { effects: &effects, ..Default::default() };
+    let transform = transform();
+    let pattern_failed = AtomicBool::new(false);
+    let alloc = GrayAlloc {
+        transform: &transform,
+        mode: doc.mode,
+        doc_depth: doc.depth,
+        cmyk: None,
+        selection: None,
+        styles: &styles,
+        pattern_failed: &pattern_failed,
+        effect_bytes: AtomicU64::new(0),
+    };
+    let patterns = crate::pattern::PreparedPatterns::new(&[], crate::pattern::PREPARED_PATTERN_BYTES);
+    let cx = crate::ctx::Ctx::for_doc(&doc, &patterns);
+    let mut wrapped = 0;
+    for area in [Rect::new(0, 0, 500, 500), Rect::new(1500, 0, 2000, 500)] {
+        let maps = crate::fx_cache::effect_maps_with(&doc.layers[0], area, &cx, &alloc).unwrap();
+        // As if the page cache had evicted the page, or never kept it.
+        *cx.paged_fx.lock().unwrap() = Default::default();
+        crate::fx_cache::track_live(&maps, &cx, &alloc);
+        let with = crate::fx_cache::held_bytes(&cx);
+        let size = maps.bytes() as u64;
+        let displaced = maps.displaced_bytes() > 0;
+        drop(maps);
+        // What remains is what the render prepared for the group's children.
+        if displaced {
+            wrapped += 1;
+            assert_eq!(with - crate::fx_cache::held_bytes(&cx), size, "the page's arrays count with the displaced maps");
+        }
+    }
+    assert!(wrapped > 0, "the group's own distant shadow falls in one of the areas");
 }
 
 /// Only one silhouette is read at a time, so independent layers need room for their maps and one
