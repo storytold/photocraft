@@ -81,6 +81,10 @@ fn preset(id: &str) -> Option<(&'static str, FilterParams)> {
 /// Why Lens Blur refuses an alpha channel as its depth on a Smart Object: a smart filter re-renders from its params
 /// alone, without the document's channels, so the depth would be lost (#7400). Applying it and editing a recorded
 /// filter's params both refuse it.
+/// What Box Blur says on a pixel layer with nothing on it, with or without a selection, as the reference application
+/// does (#27243).
+pub const BOX_BLUR_EMPTY: &str = "Could not complete the Box Blur command because the selected area is empty.";
+
 pub(crate) const LENS_BLUR_CHANNEL_ON_SMART: &str = "Lens Blur can't read an alpha channel as depth on a Smart Object: rasterize the layer first";
 
 /// Builds the algorithm parameters for a filter command id from JSON params
@@ -457,13 +461,22 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     {
         return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
     }
+    let colors = crate::color_channels::target(s, p)?;
+    if id == "filter.blur.boxBlur"
+        && colors.is_none()
+        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && s.active()
+            .and_then(|d| d.doc.layer(layer))
+            .is_some_and(|l| matches!(l.content, LayerContent::Raster(_)) && crate::layer_multi_cmds::layer_bounds(l).is_none())
+    {
+        return Err(EngineError::Other(BOX_BLUR_EMPTY.into()));
+    }
     let label = preset(id).map_or(fp.label(), |(name, _)| name).to_string();
     let msg = label.clone();
     let mut params = p.clone();
     if let Value::Object(m) = &mut params {
         m.remove("__kind");
     }
-    let colors = crate::color_channels::target(s, p)?;
     let id = id.to_string();
     let p = p.clone();
     let layer_id = layer.0;
