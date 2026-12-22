@@ -62,9 +62,13 @@ pub(crate) fn tools_for_letter(app: &PhotocraftApp, letter: char) -> Vec<Tool> {
     group
 }
 
-/// The letter that is `tool`'s main key, if it is one.
+/// The letter that is `tool`'s main key, if it is one. For a tool with no main key it is its first further letter, so
+/// that one stays on the tool's own command, whose key the tooltip shows.
 fn main_letter(app: &PhotocraftApp, tool: Tool) -> Option<char> {
-    shortcut(app, tool).as_deref().and_then(single_letter)
+    match shortcut(app, tool) {
+        Some(key) => single_letter(&key),
+        None => held_letters(app, tool).first().copied(),
+    }
 }
 
 /// The letter whose group a press of `tool`'s own command picks from; `None` when its main key is no letter or is
@@ -152,8 +156,8 @@ pub(crate) fn shared_letters(app: &PhotocraftApp) -> Vec<(char, Tool)> {
 
 /// One catalog row per tool: kind `Tool` in the group of its letter, so the tools that share a letter cycle, with the
 /// letter as the default key.
-// The runtime's own definition of each tool (`panels::tool_commands::ToolCommand`) carries the same letter and group, which is what binds the key
-// and shows in tooltips; these rows keep the Keyboard Shortcuts dialog's tool pages.
+// The runtime's own definition of each tool (`panels::tool_commands::ToolCommand`) carries the same letter, which is what binds the key
+// and shows in tooltips; `shortcut_dispatch::share_tool_keys` puts these rows in its one group. They keep the Keyboard Shortcuts dialog's tool pages.
 pub(crate) fn defs(_app: &PhotocraftApp) -> Vec<CommandDef> {
     Tool::ALL
         .into_iter()

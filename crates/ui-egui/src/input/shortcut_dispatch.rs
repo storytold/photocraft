@@ -485,8 +485,9 @@ pub(crate) fn bridged_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
 /// join the rows.
 pub(crate) fn catalog(mut rows: Vec<CommandDef>, generation: u64) -> Option<AppCatalog> {
     share_tool_keys(&mut rows);
-    rows.extend(crate::tool_shortcuts::pick_letter_defs());
-    rows.extend(crate::tool_shortcuts::select_only_defs());
+    // First among the app's rows: a key the user gave a tool wins over another command's default, as the tool's main
+    // key does on the tool's own command.
+    rows.splice(0..0, crate::tool_shortcuts::pick_letter_defs().chain(crate::tool_shortcuts::select_only_defs()));
     // `command_rows` gives each id once and every row the app scope, the two things `new` refuses; a refusal leaves the
     // runtime with no app catalog.
     AppCatalog::new(rows, generation).ok()

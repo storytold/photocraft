@@ -340,6 +340,48 @@ fn a_further_key_that_is_no_letter_selects_just_its_tool() {
     }
 }
 
+/// N as Blur's further key, with Toggle Preview Mode still on its default N: N selects Blur, whether N is Blur's only
+/// key or comes after a main one (#21295).
+#[test]
+fn a_further_letter_wins_over_another_commands_default() {
+    for main in [None, Some("X")] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        if let Some(main) = main {
+            app.run("edit.keyboardShortcuts", json!({"set": {crate::tool_shortcuts::id(Tool::Blur): main}})).unwrap();
+        }
+        assign_further(&mut app, "N", Tool::Blur);
+        let mut h = app_harness(app);
+        h.state_mut().ui.tool = Tool::Move;
+        tap(&mut h, Key::N, Modifiers::NONE);
+        assert_eq!(h.state().ui.tool, Tool::Blur, "main key {main:?}");
+    }
+}
+
+/// K is Frame's own letter and Move's further key: without the Shift preference the plain K steps between them (#21295).
+#[test]
+fn a_further_key_cycles_with_the_one_tool_that_has_it_as_its_main_letter() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    assign_further(&mut app, "K", Tool::Move);
+    app.session.edit_prefs(|prefs| prefs.tools.use_shift_key_for_tool_switch = false);
+    let mut h = app_harness(app);
+    h.state_mut().ui.tool = Tool::Frame;
+    for want in [Tool::Move, Tool::Frame] {
+        tap(&mut h, Key::K, Modifiers::NONE);
+        assert_eq!(h.state().ui.tool, want);
+    }
+}
+
+/// A tool whose only key is a further letter keeps it on its own command, whose key the tool's card shows (#21295).
+#[test]
+fn a_tools_only_letter_stays_on_its_command() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    assign_further(&mut app, "N", Tool::Blur);
+    let rows = crate::shortcut_dispatch::command_rows(&app);
+    let overrides = crate::shortcut_dispatch::overrides(&app, &rows);
+    let command = craft::ui::runtime::commands::CommandRef::from(crate::panels::tool_commands::command_of(Tool::Blur));
+    assert_eq!(overrides.get(&command.key()), Some(&["N".to_owned()][..]));
+}
+
 /// Q is a further key only of the lassos: a held Q switches for the hold and springs back on release (#21295).
 #[test]
 fn a_held_letter_tools_have_only_as_a_further_key_springs_back() {
