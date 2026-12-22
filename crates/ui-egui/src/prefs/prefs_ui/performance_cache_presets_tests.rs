@@ -149,3 +149,15 @@ fn prefs_set_takes_a_tile_side_in_pixels_as_the_nearest_entry() {
         assert_eq!(set(refused.clone()), (false, CacheTileSize::K132), "{refused}");
     }
 }
+
+/// A write of the whole section follows the same rules as a write of the one value.
+#[test]
+fn a_section_write_checks_the_tile_size_too() {
+    let mut saved = prefs::Preferences::default();
+    for refused in [json!(100), json!(1000.5)] {
+        assert!(saved.set("performance", json!({"cacheTileSize": refused})).is_err(), "{refused}");
+    }
+    assert_eq!(saved.performance, prefs::Performance::default(), "a refused write changes nothing");
+    saved.set("performance", json!({"cacheTileSize": 3000})).unwrap();
+    assert_eq!(saved.performance.cache_tile_size, CacheTileSize::nearest(3000));
+}

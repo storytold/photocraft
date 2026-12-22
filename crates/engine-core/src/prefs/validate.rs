@@ -312,6 +312,12 @@ pub fn check_value(path: &str, v: &Value) -> std::result::Result<(), String> {
         // Use the edit rules before deserialization can normalize the timing as saved data.
         check_value("tools.springLoadedTimingMs", timing)?;
     }
+    if path == "performance"
+        && let Some(size) = v.get("cacheTileSize")
+    {
+        // Use the edit rules before deserialization turns any number into the nearest entry.
+        check_value("performance.cacheTileSize", size)?;
+    }
     if path == "unitsAndRulers"
         && let Some(obj) = v.as_object()
     {
