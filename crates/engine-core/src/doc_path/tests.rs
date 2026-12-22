@@ -126,7 +126,7 @@ fn edit_contents_resolves_links_against_the_embedded_file() {
 
     let nested = s.active().unwrap().doc.walk().into_iter().find(|(_, _, l)| matches!(l.content, LayerContent::Smart(_))).map(|(_, _, l)| l.id).unwrap();
     // The file manager is pointed at the same file the link renders.
-    s.active_mut().unwrap().active_layer = Some(nested);
+    s.execute("layer.select", json!({"layer": nested.0})).unwrap();
     let shown = s.execute("layer.smartObjects.revealInFinder", json!({"dryRun": true})).expect("the relative link is shown next to inner.pcraft");
     let (_, args) = crate::layer_menu_cmds::reveal_command(&d.join("red.png").to_string_lossy()).unwrap();
     assert_eq!(shown["args"], json!(args));
