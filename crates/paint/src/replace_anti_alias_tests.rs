@@ -193,9 +193,25 @@ fn anti_alias_off_keeps_wet_edges() {
     assert_eq!(px(&on, 100, 120), blend_at(0.59), "Anti-alias on: the wet edge keeps the centre at 59 %");
     assert_eq!(px(&off, 100, 120), px(&on, 100, 120), "Anti-alias off keeps the wet-edge strength");
     assert_ne!(px(&off, 100, 120), full(), "the centre is not flattened to the dab's strength");
-    // The edge stays hard: rim pixels take the wet rim's own strength, the gentle 73 % of a hard tip, with no
-    // mix of the tip's edge.
-    assert!(px(&off, 58, 120).iter().zip(&blend_at(0.73)).all(|(a, b)| (a - b).abs() <= 3), "the wet rim keeps its full strength: {:?}", px(&off, 58, 120));
+    // The wet edge follows the same coverage curve on the dab's own coverage either way, so the rim pixel takes
+    // the strength it has with Anti-alias on, not a profile of its own radius.
+    assert!(
+        px(&off, 58, 120).iter().zip(&px(&on, 58, 120)).all(|(a, b)| (a - b).abs() <= 3),
+        "the wet rim matches Anti-alias on: {:?} against {:?}",
+        px(&off, 58, 120),
+        px(&on, 58, 120)
+    );
+}
+
+#[test]
+fn anti_alias_off_wet_edges_match_on_across_a_medium_hard_tip() {
+    // Wet Edges follow one coverage curve whichever way Anti-alias sits: along the row through the centre of a
+    // 50 % hard tip (radius 40), inside the tip, on and off give the same strength.
+    let (on, off) = (click_modulated_with(true, true, false, 0.5), click_modulated_with(false, true, false, 0.5));
+    for x in [100, 90, 80, 70, 65] {
+        let (a, b) = (px(&on, x, 120), px(&off, x, 120));
+        assert!(a.iter().zip(&b).all(|(p, q)| (p - q).abs() <= 3), "x {x}: on {a:?}, off {b:?}");
+    }
 }
 
 #[test]

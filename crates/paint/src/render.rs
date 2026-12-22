@@ -213,7 +213,7 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 #[inline]
 fn wet_coverage(coverage: f32, rn: f32, measured: bool) -> f32 {
     if !measured {
-        return wet_depth_gain(coverage, rn, None);
+        return wet_depth_gain(coverage, rn);
     }
     if coverage <= 0.5 {
         return 1.5 * coverage;
@@ -222,16 +222,10 @@ fn wet_coverage(coverage: f32, rn: f32, measured: bool) -> f32 {
     0.75 - 0.16 * t * t
 }
 
-/// The Wet Edges gain at a radius of the dab, for a pixel whose own tip coverage is out of the picture: Color
-/// Replacement with Anti-alias off forces it to full (#13160). `hardness` is the plain round tip's, and `None`
-/// takes the profile of the other tips.
-fn wet_depth_gain(coverage: f32, rn: f32, hardness: Option<f32>) -> f32 {
-    let Some(hardness) = hardness else { return coverage * (0.5 + 0.5 * smoothstep(0.5, 1.0, rn)) };
-    let r = rn.clamp(0.0, 1.0);
-    let hard = 0.59 + 0.14 * smoothstep(0.8, 1.0, r);
-    let r2 = r * r;
-    let soft = (0.59 + 0.3 * r2 + 2.5 * r2 * r2).min(1.5);
-    (coverage * (soft + (hard - soft) * hardness)).min(1.0)
+/// The Wet Edges gain by the radius of the dab, for the brushes whose Wet Edges were not measured (and for Color
+/// Replacement with Anti-alias off on those, whose tip coverage is forced to full, #13160).
+fn wet_depth_gain(coverage: f32, rn: f32) -> f32 {
+    coverage * (0.5 + 0.5 * smoothstep(0.5, 1.0, rn))
 }
 
 /// Combine brush coverage `v` with a mask value `t` (texture/dual tip) at `depth`.
@@ -810,7 +804,9 @@ impl BrushContext {
 
     /// The dab's strength at each pixel it covers once its own tip edge is forced to full coverage
     /// (the `mods` map of [`Footprint`], #13160): the per-tip Texture combine and the Wet Edges
-    /// factor at the dab's depth, times the dab's alpha. `None` when the brush carries neither
+    /// factor at the dab's depth, times the dab's alpha. A brush with measured Wet Edges
+    /// ([`wet_hardness`](Self::wet_hardness)) takes the coverage curve of [`wet_coverage`] on the dab's own
+    /// coverage instead, as with Anti-alias on. `None` when the brush carries neither
     /// modulation — then the value the dab leaves at a fully covered pixel is just its alpha.
     fn dab_modulations(&self, d: &Dab, rect: Rect) -> Option<Vec<f32>> {
         let b = &self.brush;
@@ -828,7 +824,7 @@ impl BrushContext {
         self.rasterize_into(d, false, rect, &mut scratch, Some(&mut depth));
         let w = rect.width() as usize;
         let mut mods = vec![0.0f32; scratch.len()];
-        let hardness = self.wet_hardness();
+        let measured = self.wet_hardness().is_some();
         for (i, (sc, dp)) in scratch.iter().zip(depth.iter()).enumerate() {
             if *sc <= 0.0 {
                 continue;
@@ -840,7 +836,10 @@ impl BrushContext {
                 val = texture_combine(b.texture.mode, 1.0, self.texture_at(rect.x0 + (i % w) as i32, rect.y0 + (i / w) as i32), d.depth);
             }
             if wet {
-                val = wet_depth_gain(val, 1.0 - *dp, hardness);
+                // A measured brush takes the same coverage curve as with Anti-alias on, on the dab's own
+                // unforced coverage (the scratch holds it times the alpha, which `mods` applies below).
+                // The other brushes keep the gain by the radius at full coverage.
+                val = if measured { wet_coverage((*sc / d.alpha).min(1.0), 1.0 - *dp, true) } else { wet_coverage(val, 1.0 - *dp, false) };
             }
             mods[i] = val * d.alpha;
         }
