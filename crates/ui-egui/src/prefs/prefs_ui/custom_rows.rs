@@ -31,7 +31,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 use super::fields::{
-    NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, QUIET_MODE, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, RICH_TOOLTIPS, choice_label,
+    AUTOSAVE, AUTOSAVE_MINUTES, NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, QUIET_MODE, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW,
+    RICH_TOOLTIPS, SAVE_IN_BACKGROUND, choice_label,
 };
 use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, PreferencesWords, SettingsDraft};
@@ -181,6 +182,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             }
             QUIET_MODE => quiet_mode_row(ui, draft),
             RICH_TOOLTIPS => rich_tooltips_row(ui, draft),
+            SAVE_IN_BACKGROUND | AUTOSAVE | AUTOSAVE_MINUTES => recovery_row(ui, key, draft),
             APPEARANCE_MODE => self.appearance_row(ui, draft),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
             SPRING_TIMING => spring_timing_row(ui, draft),
@@ -275,6 +277,40 @@ fn connect_agents_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, status: &cra
         } else if let Some(port) = status.port {
             Text::new(words.listening.fill(&[("port", &port.to_string())])).show(ui);
         }
+    }
+}
+
+fn recovery_row(ui: &mut egui::Ui, key: &str, draft: &mut SettingsDraft) {
+    let background = draft.get(SAVE_IN_BACKGROUND).unwrap_or(true);
+    let autosave = draft.get(AUTOSAVE).unwrap_or(true);
+    if key == AUTOSAVE_MINUTES {
+        let stored = draft.get(AUTOSAVE_MINUTES).unwrap_or_else(|| prefs::FileHandling::default().autosave_minutes);
+        let mut minutes = stored;
+        let options = craft::platform::autosave::INTERVAL_CHOICES_MINUTES.map(|m| Entry::new(m, m.to_string()));
+        Select::new(tl!("Autosave minutes").to_string(), Bind::bound(&mut minutes), &options).enabled(background && autosave).show(ui);
+        if minutes != stored {
+            draft.set(key, &minutes);
+        }
+        return;
+    }
+    let (label, was) = if key == SAVE_IN_BACKGROUND { (tl!("Save in background"), background) } else { (tl!("Autosave"), autosave && background) };
+    let mut on = was;
+    Checkbox::new(Bind::bound(&mut on)).label(label).enabled(key == SAVE_IN_BACKGROUND || background).show(ui);
+    if on != was {
+        draft.set(key, &on);
+        let note = if key == SAVE_IN_BACKGROUND {
+            if on {
+                tl!("Autosave is available.")
+            } else {
+                draft.set(AUTOSAVE, &false);
+                tl!("Autosave is off while background saving is off.")
+            }
+        } else if on {
+            tl!("The autosave interval is available.")
+        } else {
+            tl!("The autosave interval is disabled.")
+        };
+        craft::ui::runtime::access::announce(ui.ctx(), note, craft::ui::runtime::access::Politeness::Polite);
     }
 }
 
