@@ -62,6 +62,7 @@ fn identity_app() -> (Box<PhotocraftApp>, RawOpen, Control) {
         crop: None,
         initial_auto: None,
         marks: Default::default(),
+        read_marks: Default::default(),
         trash: false,
         original_from_sidecar: false,
     };
