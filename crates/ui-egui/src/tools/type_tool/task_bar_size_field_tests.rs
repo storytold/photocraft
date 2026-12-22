@@ -78,25 +78,35 @@ fn drag_size(h: &mut Harness<'static, Box<PhotocraftApp>>, read_size: impl Fn(&H
     assert_eq!(read_size(h), smaller, "release keeps the last preview");
 }
 
+/// The edited text, all selected, with its last three characters at half the size of the first two.
+fn editing_mixed_sizes() -> Harness<'static, Box<PhotocraftApp>> {
+    let mut h = editing();
+    let ed = h.state().ui.text_edit.as_ref().unwrap();
+    let params = json!({"layer": ed.layer, "range": [2, 5], "size": size(&h) / 2.0, "coalesce": ed.session});
+    h.state_mut().run("type.setStyle", params).unwrap();
+    h.run_steps(2);
+    let runs = sizes(&h);
+    assert_ne!(runs[0].1, runs[1].1);
+    h
+}
+
+/// The length and point size of each run of the edited layer.
+fn sizes(h: &Harness<'_, Box<PhotocraftApp>>) -> Vec<(usize, f32)> {
+    let app = h.state();
+    let layer = app.ui.text_edit.as_ref().expect("a text edit is live").layer;
+    let doc = &app.session.active().expect("a document").doc;
+    let text = super::super::text_layer(doc, super::super::LayerId(layer)).expect("a text layer");
+    text.char_runs().into_iter().map(|r| (r.len, r.style.size_pt)).collect()
+}
+
 #[test]
 fn escape_preserves_mixed_sizes_while_typing_and_dragging() {
     for drag in [false, true] {
-        let mut h = editing();
-        let ed = h.state().ui.text_edit.as_ref().unwrap();
-        let layer = ed.layer;
-        let params = json!({"layer": layer, "range": [2, 5], "size": size(&h) / 2.0, "coalesce": ed.session});
-        h.state_mut().run("type.setStyle", params).unwrap();
-        h.run_steps(2);
-        let sizes = |app: &PhotocraftApp| {
-            let doc = &app.session.active().unwrap().doc;
-            let text = super::super::text_layer(doc, super::super::LayerId(layer)).unwrap();
-            text.char_runs().into_iter().map(|r| (r.len, r.style.size_pt)).collect::<Vec<_>>()
-        };
-        let before = sizes(h.state());
-        assert_ne!(before[0].1, before[1].1);
+        let mut h = editing_mixed_sizes();
+        let before = sizes(&h);
         let held = if drag {
             let pos = hold_size_drag(&mut h);
-            assert_ne!(sizes(h.state()), before, "drag previews a new size");
+            assert_ne!(sizes(&h), before, "drag previews a new size");
             Some(pos)
         } else {
             type_size(&mut h, before[0].1 * 2.0);
@@ -108,7 +118,33 @@ fn escape_preserves_mixed_sizes_while_typing_and_dragging() {
         }
         h.run_steps(2);
         assert!(h.state().ui.text_edit.is_some(), "Escape leaves the text edit open");
-        assert_eq!(sizes(h.state()), before, "each run keeps its size (drag = {drag})");
+        assert_eq!(sizes(&h), before, "each run keeps its size (drag = {drag})");
+    }
+}
+
+#[test]
+fn typing_the_shown_size_gives_it_to_every_run_of_mixed_sizes() {
+    for leave in [Key::Enter, Key::Tab] {
+        let mut h = editing_mixed_sizes();
+        let shown = sizes(&h)[0].1;
+        type_size(&mut h, shown);
+        tap(&mut h, leave, Modifiers::NONE);
+        h.run_steps(2);
+        let runs = sizes(&h);
+        assert!(runs.iter().all(|(_, size)| (size - shown).abs() < 0.5), "{leave:?}: every run takes {shown}: {runs:?}");
+    }
+}
+
+#[test]
+fn an_untouched_size_field_leaves_mixed_sizes_alone() {
+    for leave in [Key::Enter, Key::Tab, Key::Escape] {
+        let mut h = editing_mixed_sizes();
+        let before = sizes(&h);
+        h.get_by_role_and_label(Role::SpinButton, "Size").click();
+        h.run_steps(2);
+        tap(&mut h, leave, Modifiers::NONE);
+        h.run_steps(2);
+        assert_eq!(sizes(&h), before, "{leave:?} with nothing typed changes nothing");
     }
 }
 

@@ -33,7 +33,7 @@ use craft::ui::menu::PanelRow;
 use craft::ui::popover::Popover;
 use craft::ui::primitives::MixedMark;
 use craft::ui::runtime::env::{Env, Label};
-use craft::ui::text::{NumberField, RangeAlert};
+use craft::ui::text::{NumberField, NumberValue, RangeAlert};
 use photocraft_engine::type_cmds::{LEADING_MAX_PT, LEADING_MIN_PT, TRACKING_MAX, TRACKING_MIN, TYPE_SIZE_MAX_PT, TYPE_SIZE_MIN_PT};
 use serde_json::json;
 
@@ -166,6 +166,33 @@ fn type_unit(app: &PhotocraftApp) -> (f32, &'static str) {
     }
 }
 
+/// The Size field's value. With several sizes in the target the field shows only the first one, and a number typed
+/// there is a change even when it equals that size: such a value never equals a typed one, so the field reports the
+/// commit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ShownSize {
+    number: f64,
+    first_of_mixed: bool,
+}
+
+impl NumberValue for ShownSize {
+    fn number(&self) -> Option<f64> {
+        Some(self.number)
+    }
+    fn of_number(number: f64) -> Self {
+        Self { number, first_of_mixed: false }
+    }
+    fn blank() -> Option<Self> {
+        None
+    }
+    fn named(&self) -> Option<u32> {
+        None
+    }
+    fn from_name(_: u32) -> Option<Self> {
+        None
+    }
+}
+
 /// The Size field can only give back one value on Escape. Keep the original point sizes of
 /// a mixed selection, in the character offsets used by type.setStyle.
 fn size_spans(app: &PhotocraftApp) -> Vec<([usize; 2], f32)> {
@@ -284,18 +311,15 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
     let document = app.session.active_tracked().map(|st| st.source());
     let session = app.ui.text_edit.as_ref().map(|ed| ed.session.as_str());
     let size_target = egui::Id::unique("photocraft.task-bar.size").with((document, layer, session));
-    let size_field = NumberField::new(label(tl!("Size")), Bind::given(Some(f64::from(size * unit))))
+    let shown_size = ShownSize { number: f64::from(size * unit), first_of_mixed: size_spans(app).len() > 1 };
+    let size_field = NumberField::named(label(tl!("Size")), Bind::given(shown_size))
         .range(TYPE_SIZE_MIN_PT * f64::from(unit)..=TYPE_SIZE_MAX_PT * f64::from(unit))
         .unit(unit_label)
         .edit_target(size_target)
         .commit_typed(true)
         .show(ui);
-    let mut changes: Vec<_> = size_field
-        .edit
-        .events
-        .into_iter()
-        .filter_map(|event| event.filter_map(|value| value.map(|v| CharacterChange::Size((v / f64::from(unit)) as f32))))
-        .collect();
+    let mut changes: Vec<_> =
+        size_field.edit.events.into_iter().map(|event| event.map(|value| CharacterChange::Size((value.number / f64::from(unit)) as f32))).collect();
     for event in &mut changes {
         preserve_mixed_sizes(app, layer, size_target, event);
     }
