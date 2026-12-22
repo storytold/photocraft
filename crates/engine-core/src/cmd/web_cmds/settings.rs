@@ -63,6 +63,8 @@ pub struct WebSettings {
     pub color_table: Option<Vec<[u8; 3]>>,
     /// Replacements applied after quantization, preserving pixel indices.
     pub color_table_edits: std::collections::BTreeMap<usize, [u8; 3]>,
+    /// Entries mapped to transparent after quantization: their pixels become transparent.
+    pub color_table_transparent: std::collections::BTreeSet<usize>,
     pub dither: Dither,
     /// 0..=1.
     pub dither_amount: f32,
@@ -92,6 +94,7 @@ impl Default for WebSettings {
             colors: 256,
             color_table: None,
             color_table_edits: Default::default(),
+            color_table_transparent: Default::default(),
             dither: Dither::Diffusion,
             dither_amount: 0.88,
             transparency: true,
@@ -211,11 +214,20 @@ impl WebSettings {
             let edits = edits
                 .as_object()
                 .filter(|m| m.len() <= 256)
-                .ok_or_else(|| bad(cmd, "colorTableEdits must be an object of palette indices to #rrggbb colours"))?;
+                .ok_or_else(|| bad(cmd, "colorTableEdits must be an object of palette indices to #rrggbb colours or \"transparent\""))?;
             let table = st.color_table.as_ref().ok_or_else(|| bad(cmd, "colorTableEdits requires colorTable"))?;
             for (index, value) in edits {
                 let index = index.parse::<usize>().ok().filter(|i| *i < table.len()).ok_or_else(|| bad(cmd, "colorTableEdits index is outside colorTable"))?;
-                let color = value.as_str().and_then(hex3).map(|c| c.map(to8)).ok_or_else(|| bad(cmd, "colorTableEdits values must be #rrggbb colours"))?;
+                // "transparent" maps the entry to transparent; a colour replaces it.
+                if value.as_str() == Some("transparent") {
+                    st.color_table_transparent.insert(index);
+                    continue;
+                }
+                let color = value
+                    .as_str()
+                    .and_then(hex3)
+                    .map(|c| c.map(to8))
+                    .ok_or_else(|| bad(cmd, "colorTableEdits values must be #rrggbb colours or \"transparent\""))?;
                 st.color_table_edits.insert(index, color);
             }
         }
@@ -262,9 +274,10 @@ impl WebSettings {
         if let Some(table) = &self.color_table {
             p["colorTable"] = json!(table.iter().map(|c| rgb_hex(*c)).collect::<Vec<_>>());
         }
-        if !self.color_table_edits.is_empty() {
-            p["colorTableEdits"] =
-                json!(self.color_table_edits.iter().map(|(i, c)| (i.to_string(), rgb_hex(*c))).collect::<std::collections::BTreeMap<_, _>>());
+        if !self.color_table_edits.is_empty() || !self.color_table_transparent.is_empty() {
+            let mut edits: std::collections::BTreeMap<String, String> = self.color_table_edits.iter().map(|(i, c)| (i.to_string(), rgb_hex(*c))).collect();
+            edits.extend(self.color_table_transparent.iter().map(|i| (i.to_string(), "transparent".to_string())));
+            p["colorTableEdits"] = json!(edits);
         }
         p
     }

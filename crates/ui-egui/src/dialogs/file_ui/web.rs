@@ -7,8 +7,8 @@ use std::sync::Arc;
 use craft::behavior::PixelSize;
 use craft::ui::dialog::{DialogId, DialogResult, StackDialog};
 use craft::ui::patterns::form_dialogs::{
-    Animation, ColorTable, ColorTableEdit, Dither, HostedSaveForWeb, Resample, SaveForWebOptions, SaveForWebResult, TableMarks, WantedVariant, WebFormat,
-    WebMetadata, WebPreset, WebSlice, WebSlices, WebVariant,
+    Animation, ColorTable, ColorTableEdit, Dither, HostedSaveForWeb, Resample, SaveForWebOptions, SaveForWebResult, TableMarks, TableOrder, WantedVariant,
+    WebFormat, WebMetadata, WebPreset, WebSlice, WebSlices, WebVariant,
 };
 use craft::ui::runtime::env::Label;
 use egui::load::SizedTexture;
@@ -70,37 +70,88 @@ pub(super) fn parse_hex(text: &str) -> Option<[u8; 3]> {
 }
 
 /// State of the open Save for Web dialog: its source document and colour-table edits. The dialog names
-/// colours by value; the engine edits palette entries by index, so the shifts become `colorTableEdits` over the palette
-/// each encode indexes with.
+/// colours by value; the engine edits palette entries by index, so the edits become a `colorTable` (without the deleted
+/// colours, with the locked, added or loaded ones, in the chosen order) and `colorTableEdits` (shifted colours replaced,
+/// transparent ones mapped to transparent) over the palette each encode indexes with.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WebTable {
-    /// The dialog the shifts belong to.
+    /// The dialog the edits belong to.
     dialog: Option<DialogId>,
     /// The document the user opened Save for Web for, independent of the focused window.
     source: Option<DocId>,
     /// Each shifted colour and the colour it becomes, in the order they were shifted.
     shifted: Vec<([u8; 3], [u8; 3])>,
+    /// Locked colours: they stay in the table when the generated palette changes or lacks them.
+    locked: Vec<[u8; 3]>,
+    /// Colours mapped to transparent.
+    transparent: Vec<[u8; 3]>,
+    /// Colours deleted from the table: their pixels take the nearest colour left.
+    deleted: Vec<[u8; 3]>,
+    /// Colours New Color added, in the order they were added.
+    added: Vec<[u8; 3]>,
+    /// The colours Load Color Table… made the table, in place of the generated palette.
+    loaded: Option<Vec<[u8; 3]>>,
+    /// The order the table is sorted in.
+    order: TableOrder,
+    /// The panes last asked for, encoded again when the table changes.
+    wanted: Vec<WantedVariant>,
+    /// The table changed outside [`take`] (a loaded file): the panes encode again on the next pass.
+    refresh: bool,
 }
 
 impl WebTable {
     /// Applies the edits of dialog `id`, each with the colours it applies to; a table of another dialog starts empty.
-    /// Returns whether the shifts changed. Lock, Make Transparent, Delete and Sort have no engine counterpart and
-    /// change nothing.
-    pub(super) fn apply(&mut self, id: DialogId, edits: impl IntoIterator<Item = (ColorTableEdit, Vec<[u8; 3]>)>) -> bool {
+    /// New Color adds `new_color`. Returns whether the table changed. Save and Load are the host's file requests and
+    /// change nothing here.
+    pub(super) fn apply(&mut self, id: DialogId, edits: impl IntoIterator<Item = (ColorTableEdit, Vec<[u8; 3]>)>, new_color: [u8; 3]) -> bool {
         if self.dialog != Some(id) {
             *self = WebTable { dialog: Some(id), ..Default::default() };
         }
-        let before = self.shifted.clone();
+        let before = self.clone();
         for (edit, colors) in edits {
+            let without = |list: &mut Vec<[u8; 3]>| list.retain(|color| !colors.contains(color));
             match edit {
                 ColorTableEdit::Shift(to) => colors.iter().for_each(|from| self.shift(*from, to)),
                 ColorTableEdit::WebShift => colors.iter().for_each(|from| self.shift(*from, web_safe(*from))),
                 ColorTableEdit::Unshift => self.shifted.retain(|(from, _)| !colors.contains(from)),
-                ColorTableEdit::UnshiftAll | ColorTableEdit::Restore => self.shifted.clear(),
+                ColorTableEdit::UnshiftAll => self.shifted.clear(),
+                ColorTableEdit::Lock => add_new(&mut self.locked, &colors),
+                ColorTableEdit::Unlock => without(&mut self.locked),
+                ColorTableEdit::UnlockAll => self.locked.clear(),
+                ColorTableEdit::Transparent => add_new(&mut self.transparent, &colors),
+                ColorTableEdit::Unmap => without(&mut self.transparent),
+                ColorTableEdit::UnmapAll => self.transparent.clear(),
+                ColorTableEdit::Delete => {
+                    without(&mut self.added);
+                    without(&mut self.locked);
+                    without(&mut self.transparent);
+                    self.shifted.retain(|(from, _)| !colors.contains(from));
+                    add_new(&mut self.deleted, &colors);
+                }
+                ColorTableEdit::New => {
+                    self.deleted.retain(|color| *color != new_color);
+                    add_new(&mut self.added, &[new_color]);
+                }
+                ColorTableEdit::Sort(order) => self.order = order,
+                // The generated table comes back; locked colours stay, as locking is for.
+                ColorTableEdit::Restore => {
+                    let locked = std::mem::take(&mut self.locked);
+                    let wanted = std::mem::take(&mut self.wanted);
+                    *self = WebTable { dialog: self.dialog, source: self.source, locked, wanted, ..Default::default() };
+                }
                 _ => {}
             }
         }
-        self.shifted != before
+        *self != before
+    }
+
+    /// Makes `colors` the table of dialog `id`, in place of the generated palette, dropping the other edits.
+    pub(super) fn load(&mut self, id: DialogId, colors: Vec<[u8; 3]>) {
+        if self.dialog != Some(id) {
+            return;
+        }
+        let wanted = std::mem::take(&mut self.wanted);
+        *self = WebTable { dialog: self.dialog, source: self.source, loaded: Some(colors), wanted, refresh: true, ..Default::default() };
     }
 
     fn shift(&mut self, from: [u8; 3], to: [u8; 3]) {
@@ -114,6 +165,9 @@ impl WebTable {
     fn marks(&self) -> TableMarks {
         let mut marks = TableMarks::default();
         marks.shifted = self.shifted.clone();
+        marks.locked = self.locked.clone();
+        marks.transparent = self.transparent.clone();
+        marks.order = self.order;
         marks
     }
 
@@ -121,6 +175,94 @@ impl WebTable {
     pub(super) fn of(&self, id: DialogId) -> &[([u8; 3], [u8; 3])] {
         if self.dialog == Some(id) { &self.shifted } else { &[] }
     }
+
+    /// Whether the encode's palette differs from the generated one: colours deleted, added, locked or loaded, or a
+    /// sort order.
+    pub(super) fn reshapes(&self) -> bool {
+        !self.deleted.is_empty() || !self.added.is_empty() || !self.locked.is_empty() || self.loaded.is_some() || self.order != TableOrder::Unsorted
+    }
+
+    /// The table an encode uses for the `generated` palette, whose entries `uses` pixels each: the loaded colours or
+    /// `generated`, without the deleted colours, with the locked and added colours it lacks, in the table's order, at
+    /// most `room` entries.
+    pub(super) fn table(&self, generated: &[[u8; 3]], uses: &[usize], room: usize) -> Vec<[u8; 3]> {
+        let base = self.loaded.as_deref().unwrap_or(generated);
+        let mut table: Vec<[u8; 3]> = Vec::new();
+        for color in base.iter().chain(&self.locked).chain(&self.added) {
+            if !self.deleted.contains(color) && !table.contains(color) {
+                table.push(*color);
+            }
+        }
+        let popularity = |color: &[u8; 3]| -> usize { generated.iter().zip(uses).filter(|(entry, _)| *entry == color).map(|(_, n)| *n).sum() };
+        match self.order {
+            TableOrder::Hue => table.sort_by(|a, b| hue(*a).total_cmp(&hue(*b))),
+            TableOrder::Luminance => table.sort_by(|a, b| luminance(*a).total_cmp(&luminance(*b))),
+            TableOrder::Popularity => table.sort_by_key(|color| std::cmp::Reverse(popularity(color))),
+            _ => {}
+        }
+        table.truncate(room);
+        table
+    }
+
+    /// The engine's `colorTableEdits` over `palette`: the shifted colours' entries replaced, the transparent colours'
+    /// entries mapped to transparent.
+    pub(super) fn edits(&self, palette: &[[u8; 3]]) -> serde_json::Map<String, Value> {
+        let mut edits = shift_edits(palette, &self.shifted);
+        for (at, color) in palette.iter().enumerate() {
+            if self.transparent.contains(color) {
+                edits.insert(at.to_string(), json!("transparent"));
+            }
+        }
+        edits
+    }
+
+    /// The most entries a table of options `transparency` holds: one index is kept for transparency.
+    fn room(&self, transparency: bool) -> usize {
+        if transparency || !self.transparent.is_empty() { 255 } else { 256 }
+    }
+}
+
+/// Appends to `list` the colours of `colors` it does not hold yet.
+fn add_new(list: &mut Vec<[u8; 3]>, colors: &[[u8; 3]]) {
+    for color in colors {
+        if !list.contains(color) {
+            list.push(*color);
+        }
+    }
+}
+
+/// The hue of `rgb` in degrees; a grey sorts before every hue.
+fn hue(rgb: [u8; 3]) -> f32 {
+    let [r, g, b] = rgb.map(f32::from);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let span = max - min;
+    if span == 0.0 {
+        return -1.0;
+    }
+    let sector = if max == r {
+        ((g - b) / span).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / span + 2.0
+    } else {
+        (r - g) / span + 4.0
+    };
+    sector * 60.0
+}
+
+/// The luma of `rgb` (Rec. 601 weights).
+fn luminance(rgb: [u8; 3]) -> f32 {
+    let [r, g, b] = rgb.map(f32::from);
+    0.299 * r + 0.587 * g + 0.114 * b
+}
+
+/// The palette of `p`'s `colorTable`, when it has one.
+fn palette_of(p: &Value) -> Option<Vec<[u8; 3]>> {
+    p.get("colorTable").and_then(Value::as_array).map(|table| table.iter().filter_map(|c| c.as_str().and_then(parse_hex)).collect())
+}
+
+/// `colors` as the engine's `colorTable`.
+fn table_json(colors: &[[u8; 3]]) -> Value {
+    json!(colors.iter().map(|c| hex(*c)).collect::<Vec<_>>())
 }
 
 /// The nearest web-safe colour: each channel on the nearest multiple of 51.
@@ -340,12 +482,13 @@ pub fn open_web(app: &mut PhotocraftApp) -> Option<DialogId> {
         .options(options_of(&seed))
         .presets(presets)
         .slices(slices)
-        .slice_warning(slice_warning(&doc));
+        .slice_warning(slice_warning(&doc))
+        .table_files();
     if let Some(t) = doc.timeline.as_ref().filter(|t| t.duration >= 2) {
         dialog = dialog.animation(Animation::new(t.duration as u32, t.fps));
     }
     let id = app.framework.dialogs.open(dialog);
-    app.ui.web_table = WebTable { dialog: Some(id), source: Some(doc.id), shifted: Vec::new() };
+    app.ui.web_table = WebTable { dialog: Some(id), source: Some(doc.id), ..Default::default() };
     Some(id)
 }
 
@@ -370,8 +513,9 @@ pub(super) fn web_frame_document(doc: &photocraft_doc::Document, frame: Option<u
 }
 
 /// The picture of one wanted pane: the options' encode of the document's `frame`, reduced to a proxy of at most
-/// 2048 px, with the size and palette the dialog shows and the table's `shifted` colours.
-fn encode(ctx: &egui::Context, app: &PhotocraftApp, source: DocId, wanted: &WantedVariant, frame: Option<usize>, shifted: &[([u8; 3], [u8; 3])]) -> WebVariant {
+/// 2048 px, with the size and palette the dialog shows and the edits of `table`. A table that reshapes the palette
+/// encodes twice: once for the generated palette, then with the reshaped one fixed.
+fn encode(ctx: &egui::Context, app: &PhotocraftApp, source: DocId, wanted: &WantedVariant, frame: Option<usize>, table: &WebTable) -> WebVariant {
     let (index, revision) = (wanted.index, wanted.request.revision);
     let fail = |message: String| WebVariant::failed(index, revision, message);
     let Some(st) = app.session.documents().iter().find(|st| st.doc.id == source) else { return fail("no document".into()) };
@@ -383,14 +527,25 @@ fn encode(ctx: &egui::Context, app: &PhotocraftApp, source: DocId, wanted: &Want
     };
     let k = (2048.0 / fw.max(fh)).min(1.0);
     let signature = format!("{}|{rev}|{frame:?}", doc.id.0);
-    let source = |settings: &WebSettings| {
+    let source = |settings: &WebSettings| -> Result<(Vec<[f32; 4]>, u32, u32), String> {
         let doc = web_frame_document(&doc, frame).map_err(|e| e.to_string())?;
         let size = json!({"width": (fw * k).round().max(1.0), "height": (fh * k).round().max(1.0), "resample": web_preview::proxy_resample(&p, k)});
         let (proxy, _, _) = web_cmds::web_document(&doc, &size, settings).map_err(|e| e.to_string())?;
         let (w, h) = (proxy.size.width, proxy.size.height);
         Ok((photocraft_compose::flatten(&proxy).into_px(), w, h))
     };
-    let encoded = match web_preview::optimized(ctx, pane_key(doc.id.0, index), &signature, &p, shifted, source) {
+    let key = pane_key(doc.id.0, index);
+    let options = &wanted.request.options;
+    let encoded = if options.format.indexed() && table.reshapes() {
+        web_preview::optimized(ctx, key, &signature, &p, |_| serde_json::Map::new(), &source).and_then(|generated| {
+            let mut fixed = p.clone();
+            fixed["colorTable"] = table_json(&table.table(&generated.palette, &generated.uses, table.room(options.transparency)));
+            web_preview::optimized(ctx, key.with("table"), &signature, &fixed, |palette| table.edits(palette), &source)
+        })
+    } else {
+        web_preview::optimized(ctx, key, &signature, &p, |palette| table.edits(palette), &source)
+    };
+    let encoded = match encoded {
         Ok(encoded) => encoded,
         Err(message) => return fail(message),
     };
@@ -424,22 +579,31 @@ fn engine_ext(options: &SaveForWebOptions) -> String {
 pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let WebTable { dialog: Some(id), source: Some(source), .. } = app.ui.web_table else { return };
     if let Some(result) = app.framework.dialogs.take_by_id::<HostedSaveForWeb>(id) {
-        let shifted = std::mem::take(&mut app.ui.web_table).shifted;
+        let table = std::mem::take(&mut app.ui.web_table);
         if let DialogResult::Ok(result) = result {
-            finish(app, ctx, source, result, &shifted);
+            finish(app, ctx, source, result, &table);
         }
         return;
     }
     let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id) else { return };
-    let events = dialog.take_table_events();
-    if app.ui.web_table.apply(id, events.into_iter().map(|event| (event.edit, event.colors))) {
+    let (files, edits): (Vec<_>, Vec<_>) =
+        dialog.take_table_events().into_iter().partition(|event| matches!(event.edit, ColorTableEdit::Save | ColorTableEdit::Load));
+    // New Color adds the foreground colour.
+    let new_color = app.session.tools.foreground.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let new_color = [new_color[0], new_color[1], new_color[2]];
+    let edited = app.ui.web_table.apply(id, edits.into_iter().map(|event| (event.edit, event.colors)), new_color);
+    let changed = edited | std::mem::take(&mut app.ui.web_table.refresh);
+    if changed {
         let marks = app.ui.web_table.marks();
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id) {
             dialog.set_marks(marks);
         }
     }
+    for event in files {
+        table_file(app, id, source, &event.edit);
+    }
     let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id) else { return };
-    let wanted = dialog.wanted_variants();
+    let mut wanted = dialog.wanted_variants();
     let (color, path, frame) = (dialog.take_color_request(), dialog.pick_path(), dialog.frame());
     let current = dialog.current().clone();
     if let Some(request) = color {
@@ -453,12 +617,17 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some(request) = path {
         pick_save(app, id, source, request.key, &current);
     }
+    // A changed table encodes the panes last asked for again, at their revision.
+    if wanted.is_empty() && changed {
+        wanted = app.ui.web_table.wanted.clone();
+    }
     if wanted.is_empty() {
         return;
     }
+    app.ui.web_table.wanted = wanted.clone();
     let animated = app.session.documents().iter().find(|st| st.doc.id == source).is_some_and(|st| st.doc.timeline.as_ref().is_some_and(|t| t.duration >= 2));
-    let shifted = app.ui.web_table.of(id);
-    let variants: Vec<WebVariant> = wanted.iter().map(|w| encode(ctx, app, source, w, animated.then_some(frame as usize), shifted)).collect();
+    let table = app.ui.web_table.clone();
+    let variants: Vec<WebVariant> = wanted.iter().map(|w| encode(ctx, app, source, w, animated.then_some(frame as usize), &table)).collect();
     if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id) {
         for variant in variants {
             dialog.set_variant(variant);
@@ -475,12 +644,12 @@ fn pick_save(app: &mut PhotocraftApp, id: DialogId, source: DocId, key: String, 
         }
         report(app, error);
     };
-    let shifted = app.ui.web_table.of(id).to_vec();
+    let table = app.ui.web_table.clone();
     let asked = app.with_document(source, |app| {
         let doc = &app.session.active().ok_or("no document")?.doc;
         let slices = !doc.slices.is_empty();
         let p = web_params(current, slices)?;
-        checked_params(app, &p, &shifted)?;
+        checked_params(app, &p, &table)?;
         let base = photocraft_doc::slices::base_name(doc);
         let suggested = if slices && current.html { format!("{base}.html") } else { format!("{base}.{}", engine_ext(current)) };
         // The picker also derives its initial directory from the active document.
@@ -502,9 +671,52 @@ fn pick_save(app: &mut PhotocraftApp, id: DialogId, source: DocId, key: String, 
     }
 }
 
+/// Save Color Table… or Load Color Table… was chosen in dialog `id`: Save writes the table the current options show as
+/// an `.act` file; Load makes an `.act` file's colours the table.
+fn table_file(app: &mut PhotocraftApp, id: DialogId, source: DocId, edit: &ColorTableEdit) {
+    let Some(current) = app.framework.dialogs.get_by_id::<HostedSaveForWeb>(id).map(|dialog| dialog.current().clone()) else { return };
+    let asked = match edit {
+        ColorTableEdit::Save => {
+            let table = app.ui.web_table.clone();
+            app.with_document(source, |app| {
+                let colors = shown_table(app, &current, &table)?;
+                if colors.is_empty() {
+                    return Err(tl!("The color table is empty: only GIF and PNG-8 have one.").to_string());
+                }
+                let bytes = photocraft_engine::swatch_cmds::act_bytes(&colors, None)?;
+                let doc = &app.session.active().ok_or("no document")?.doc;
+                let suggested = format!("{}.act", photocraft_doc::slices::base_name(doc));
+                app.pick_export(&suggested, move |app, path| {
+                    let write = app.services.write.as_mut().ok_or("no writer configured")?;
+                    write(path.as_str(), bytes.as_slice())?;
+                    Ok(Value::Null)
+                })
+            })
+        }
+        ColorTableEdit::Load => app.pick_file_bytes_filtered(&["act"], move |app, _name, bytes| {
+            let (colors, _) = photocraft_engine::swatch_cmds::act_table(&bytes)?;
+            app.ui.web_table.load(id, colors.iter().map(String::as_str).filter_map(parse_hex).collect());
+            Ok(Value::Null)
+        }),
+        _ => Ok(Value::Null),
+    };
+    if let Err(error) = asked {
+        report(app, error);
+    }
+}
+
+/// The table the options `current` show with the edits of `table`: the generated palette, reshaped. Empty for a
+/// format without a palette.
+fn shown_table(app: &PhotocraftApp, current: &SaveForWebOptions, table: &WebTable) -> Result<Vec<[u8; 3]>, String> {
+    let mut p = params_of(current, false);
+    let uses = web_preview::prepare_table(app, &mut p)?;
+    let generated = palette_of(&p).unwrap_or_default();
+    Ok(if generated.is_empty() || !table.reshapes() { generated } else { table.table(&generated, &uses, table.room(current.transparency)) })
+}
+
 /// OK: the export runs with the confirmed options and the picked path; the settings are remembered once it succeeded.
 /// Done writes nothing and remembers the settings.
-fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, source: DocId, result: SaveForWebResult, shifted: &[([u8; 3], [u8; 3])]) {
+fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, source: DocId, result: SaveForWebResult, table: &WebTable) {
     let Some(picked) = result.path.as_deref() else { return result.remember(ctx) };
     let outcome = app
         .with_document(source, |app| {
@@ -529,7 +741,7 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, source: DocId, result: S
                     None => p["path"] = json!(path),
                 }
             }
-            checked_params(app, &p, shifted)
+            checked_params(app, &p, table)
         })
         .and_then(|p| save_for_web(app, source, p));
     match outcome {
@@ -553,15 +765,21 @@ fn authorize_web(app: &PhotocraftApp, p: &Value) -> Result<(), String> {
 }
 
 /// `p` with its generated palette, after the policy approved both the request and the palette-bearing parameters.
-/// The table's `shifted` colours become `colorTableEdits` over that palette.
-fn checked_params(app: &PhotocraftApp, p: &Value, shifted: &[([u8; 3], [u8; 3])]) -> Result<Value, String> {
+/// The edits of `table` reshape that palette and become `colorTableEdits` over it.
+fn checked_params(app: &PhotocraftApp, p: &Value, table: &WebTable) -> Result<Value, String> {
     authorize_web(app, p)?;
     let mut prepared = p.clone();
-    web_preview::prepare_table(app, &mut prepared)?;
-    let palette: Option<Vec<[u8; 3]>> =
-        prepared.get("colorTable").and_then(Value::as_array).map(|table| table.iter().filter_map(|c| c.as_str().and_then(parse_hex)).collect());
-    if let Some(palette) = palette.filter(|_| prepared.get("colorTableEdits").is_none()) {
-        let edits = shift_edits(&palette, shifted);
+    let uses = web_preview::prepare_table(app, &mut prepared)?;
+    if let Some(palette) = palette_of(&prepared).filter(|_| prepared.get("colorTableEdits").is_none()) {
+        let palette = if table.reshapes() {
+            let transparency = prepared.get("transparency").and_then(Value::as_bool).unwrap_or(true);
+            let reshaped = table.table(&palette, &uses, table.room(transparency));
+            prepared["colorTable"] = table_json(&reshaped);
+            reshaped
+        } else {
+            palette
+        };
+        let edits = table.edits(&palette);
         if !edits.is_empty() {
             prepared["colorTableEdits"] = Value::Object(edits);
         }
@@ -635,17 +853,104 @@ mod table_tests {
         let id = egui::Id::unique("save-for-web");
         let (red, blue, off) = ([255, 0, 0], [0, 0, 255], [10, 100, 160]);
         let mut table = WebTable::default();
-        assert!(table.apply(id, vec![event(ColorTableEdit::Shift([0, 255, 0]), &[red]), event(ColorTableEdit::WebShift, &[off])]));
+        assert!(table.apply(id, vec![event(ColorTableEdit::Shift([0, 255, 0]), &[red]), event(ColorTableEdit::WebShift, &[off])], BLACK));
         assert_eq!(table.of(id), &[(red, [0, 255, 0]), (off, [0, 102, 153])]);
-        assert!(!table.apply(id, vec![event(ColorTableEdit::Lock, &[blue])]), "Lock has no engine counterpart");
+        assert!(table.apply(id, vec![event(ColorTableEdit::Lock, &[blue])], BLACK));
+        assert_eq!(table.of(id), &[(red, [0, 255, 0]), (off, [0, 102, 153])], "Lock leaves the shifts");
         assert!(table.of(egui::Id::unique("another")).is_empty(), "shifts belong to their dialog");
 
         let edits = shift_edits(&[red, blue, red], table.of(id));
         assert_eq!(Value::Object(edits), json!({"0": "#00ff00", "2": "#00ff00"}));
 
-        assert!(table.apply(id, vec![event(ColorTableEdit::Unshift, &[red])]));
+        assert!(table.apply(id, vec![event(ColorTableEdit::Unshift, &[red])], BLACK));
         assert_eq!(table.of(id), &[(off, [0, 102, 153])]);
-        assert!(table.apply(id, vec![event(ColorTableEdit::Restore, &[])]));
+        assert!(table.apply(id, vec![event(ColorTableEdit::Restore, &[])], BLACK));
         assert!(table.of(id).is_empty());
+    }
+
+    const BLACK: [u8; 3] = [0, 0, 0];
+    const RED: [u8; 3] = [255, 0, 0];
+    const GREEN: [u8; 3] = [0, 255, 0];
+    const BLUE: [u8; 3] = [0, 0, 255];
+    const WHITE: [u8; 3] = [255, 255, 255];
+
+    /// Delete takes a colour out of the encode's table, New Color adds the colour it is given, and each order sorts
+    /// the table; Restore gives the generated table back (#26518).
+    #[test]
+    fn delete_new_and_sort_reshape_the_table() {
+        let id = egui::Id::unique("save-for-web");
+        let (generated, uses) = ([RED, GREEN, BLUE], [1, 5, 3]);
+        let mut table = WebTable::default();
+        assert!(!table.reshapes());
+        assert!(table.apply(id, vec![event(ColorTableEdit::Delete, &[GREEN])], WHITE));
+        assert!(!table.table(&generated, &uses, 256).contains(&GREEN), "a deleted colour leaves the table");
+        assert!(table.apply(id, vec![event(ColorTableEdit::New, &[])], WHITE));
+        let added = table.table(&generated, &uses, 256);
+        assert!(added.contains(&WHITE) && added.len() == 3, "New Color adds the colour it is given: {added:?}");
+
+        assert!(table.apply(id, vec![event(ColorTableEdit::Sort(TableOrder::Luminance), &[])], WHITE));
+        let by_luminance = table.table(&generated, &uses, 256);
+        assert!(by_luminance.windows(2).all(|pair| luminance(pair[0]) <= luminance(pair[1])), "{by_luminance:?}");
+        assert_eq!(table.marks().order, TableOrder::Luminance, "the menu checks the current order");
+
+        assert!(table.apply(id, vec![event(ColorTableEdit::Sort(TableOrder::Popularity), &[])], WHITE));
+        let by_use = table.table(&generated, &uses, 256);
+        let at = |color| by_use.iter().position(|c| *c == color).unwrap();
+        assert!(at(BLUE) < at(RED) && at(RED) < at(WHITE), "the most used colour first: {by_use:?}");
+
+        assert!(table.apply(id, vec![event(ColorTableEdit::Sort(TableOrder::Hue), &[])], WHITE));
+        let by_hue = table.table(&generated, &uses, 256);
+        assert!(at_of(&by_hue, WHITE) < at_of(&by_hue, RED) && at_of(&by_hue, RED) < at_of(&by_hue, BLUE), "grey, then by hue: {by_hue:?}");
+
+        assert!(table.apply(id, vec![event(ColorTableEdit::Restore, &[])], WHITE));
+        assert!(!table.reshapes());
+        assert_eq!(table.table(&generated, &uses, 256), generated);
+    }
+
+    fn at_of(table: &[[u8; 3]], color: [u8; 3]) -> usize {
+        table.iter().position(|c| *c == color).unwrap()
+    }
+
+    /// A locked colour stays in the table when the generated palette changes and through Restore; Unlock All frees it.
+    #[test]
+    fn locked_colours_outlast_a_new_palette() {
+        let id = egui::Id::unique("save-for-web");
+        let mut table = WebTable::default();
+        assert!(table.apply(id, vec![event(ColorTableEdit::Lock, &[RED])], BLACK));
+        assert_eq!(table.marks().locked, vec![RED]);
+        table.apply(id, vec![event(ColorTableEdit::Restore, &[])], BLACK);
+        assert!(table.table(&[GREEN, BLUE], &[1, 1], 256).contains(&RED), "a palette without the locked colour gets it back");
+        assert!(table.apply(id, vec![event(ColorTableEdit::Unlock, &[RED])], BLACK));
+        assert!(!table.table(&[GREEN, BLUE], &[1, 1], 256).contains(&RED));
+        assert!(table.apply(id, vec![event(ColorTableEdit::Lock, &[RED, GREEN])], BLACK));
+        assert!(table.apply(id, vec![event(ColorTableEdit::UnlockAll, &[])], BLACK));
+        assert!(table.marks().locked.is_empty());
+    }
+
+    /// Map to Transparent makes every entry of the colour a transparent edit; Unmap and Unmap All take it back.
+    #[test]
+    fn transparent_colours_become_transparent_entries() {
+        let id = egui::Id::unique("save-for-web");
+        let mut table = WebTable::default();
+        assert!(table.apply(id, vec![event(ColorTableEdit::Transparent, &[BLUE])], BLACK));
+        assert_eq!(Value::Object(table.edits(&[RED, BLUE, BLUE])), json!({"1": "transparent", "2": "transparent"}));
+        assert_eq!(table.marks().transparent, vec![BLUE]);
+        assert!(table.apply(id, vec![event(ColorTableEdit::Unmap, &[BLUE])], BLACK));
+        assert!(table.edits(&[RED, BLUE]).is_empty());
+        assert!(table.apply(id, vec![event(ColorTableEdit::Transparent, &[RED, BLUE])], BLACK));
+        assert!(table.apply(id, vec![event(ColorTableEdit::UnmapAll, &[])], BLACK));
+        assert!(table.edits(&[RED, BLUE]).is_empty());
+    }
+
+    /// A loaded table replaces the generated palette of its own dialog only.
+    #[test]
+    fn a_loaded_table_replaces_the_generated_one() {
+        let id = egui::Id::unique("save-for-web");
+        let mut table = WebTable::default();
+        assert!(!table.apply(id, Vec::new(), BLACK));
+        table.load(egui::Id::unique("another"), vec![WHITE]);
+        assert!(!table.reshapes(), "a file for another dialog changes nothing");
+        table.load(id, vec![WHITE, BLACK]);
+        assert_eq!(table.table(&[RED, GREEN], &[1, 1], 256), vec![WHITE, BLACK]);
     }
 }
