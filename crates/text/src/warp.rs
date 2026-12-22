@@ -225,7 +225,7 @@ fn lines_run_down(t: &photocraft_doc::TextLayer) -> Option<bool> {
 /// When two runs of ink one below the other are parts of one line, in document pixels across the line: the clear space
 /// between them is at most `gap`, as between a dot and its stem, and together they are no thicker than `line`, which
 /// two whole lines are however tightly they are set. A run that fits both of its neighbours goes with the one before it.
-/// Where there are fewer bands than `lines`, some lines touch: those thicker than the `thickest` line are taken for
+/// Where there are fewer bands than `lines`, dots standing apart not counted, some lines touch: those thicker than the `thickest` line are taken for
 /// several. The default joins nothing and takes no band for several lines.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct LineJoin {
@@ -320,19 +320,30 @@ fn scan_line_bands(c: &Surface, columns: bool, join: LineJoin) -> Arc<[Rect]> {
     // and where its ends jump by more than that, each as long as its own ink: the space beyond a short line's end stays
     // off it. Not row by row: the canvas grows a claimed area thinner than the pointer.
     let strip = join.gap.max(1);
-    let touching = bands.len() < join.lines;
-    let several = |band: &Rect| touching && extent(band).1.saturating_sub(extent(band).0) > join.thickest;
+    let thickness = |band: &Rect| extent(band).1.saturating_sub(extent(band).0);
+    let touching = bands.iter().filter(|band| thickness(band) > join.gap).count() < join.lines;
+    let several = |band: &Rect| touching && thickness(band) > join.thickest;
     let ends = |r: &Rect| if columns { (r.y0, r.y1) } else { (r.x0, r.x1) };
     let level = |a: i32, b: i32| a.abs_diff(b) <= strip.unsigned_abs();
     let alike = |a: &Rect, b: &Rect| level(ends(a).0, ends(b).0) && level(ends(a).1, ends(b).1);
     let mut parts = parts.into_iter().peekable();
-    let mut out = Vec::new();
+    let mut out = Vec::<Rect>::new();
     for band in bands {
         let (start, end) = extent(&band);
         let own: Vec<Rect> = std::iter::from_fn(|| parts.next_if(|part| extent(part).0 < end)).collect();
         if several(&band) {
             let at = |part: &Rect| extent(part).0.saturating_sub(start) / strip;
-            out.extend(own.chunk_by(|a, b| at(a) == at(b) && alike(a, b)).map(|rows| rows.iter().fold(Rect::EMPTY, |r, row| r.union(row))));
+            // Each row against the first of its strip, so ends that move a little per row do not add up.
+            let mut first = None::<Rect>;
+            for row in own {
+                match out.last_mut() {
+                    Some(last) if first.is_some_and(|f| at(&f) == at(&row) && alike(&f, &row)) => *last = last.union(&row),
+                    _ => {
+                        out.push(row);
+                        first = Some(row);
+                    }
+                }
+            }
         } else {
             out.push(band);
         }
@@ -1248,17 +1259,32 @@ mod tests {
     #[test]
     fn imported_lines_that_touch_keep_their_own_ends() {
         let style = photocraft_doc::text::CharStyle { size_pt: 60.0, ..Default::default() };
-        let (layout, layer, _) = drawn_as_imported("iiii\niiii", style);
+        let (layout, layer, _) = drawn_as_imported("iiii\niiii\niiii", style);
         let thickness = layout.lines[0].ascent + layout.lines[0].descent;
         let at = |f: f32| (f * thickness) as i32;
         let long = [Rect::new(0, 0, 5, at(1.0)), Rect::new(100, 0, 105, at(0.8))];
         let short = [Rect::new(0, at(1.0), 5, at(1.8)), Rect::new(40, at(1.0), 45, at(1.8))];
-        let shown = photocraft_doc::TextLayer { cache: Some(inked(&[long, short].concat())), ..layer };
+        // A third line whose dots stand too far off to join it: no line of their own.
+        let dotted = [Rect::new(0, at(2.5), 5, at(2.58)), Rect::new(0, at(2.85), 5, at(3.5))];
+        let shown = photocraft_doc::TextLayer { cache: Some(inked(&[long, short, dotted].concat())), ..layer };
         let hit = |x: f64, y: i32| covers_imported_line(&shown, Some(&layout), x, f64::from(y));
         assert!(hit(70.0, at(0.4)), "between the long line's glyphs");
         assert!(hit(20.0, at(1.4)), "between the short line's glyphs");
         assert!(!hit(70.0, at(1.4)), "beyond the short line's end");
         assert!(!hit(70.0, at(0.8)), "right under the long line's last glyph");
+    }
+
+    /// Where lines touch, ink that grows a little longer with each row does not lengthen the rows before it.
+    #[test]
+    fn touching_lines_with_sloped_ends_keep_each_rows_length() {
+        let style = photocraft_doc::text::CharStyle { size_pt: 60.0, ..Default::default() };
+        let (layout, layer, _) = drawn_as_imported("iiii\niiii", style);
+        let bottom = ((layout.lines[0].ascent + layout.lines[0].descent) * 1.8) as i32;
+        let mut ink: Vec<Rect> = (0..10).map(|y| Rect::new(0, y, 100 + 5 * y, y + 1)).collect();
+        ink.push(Rect::new(0, 10, 150, bottom));
+        let shown = photocraft_doc::TextLayer { cache: Some(inked(&ink)), ..layer };
+        assert!(covers_imported_line(&shown, Some(&layout), 130.0, 9.0), "on the longer rows");
+        assert!(!covers_imported_line(&shown, Some(&layout), 130.0, 0.0), "beyond the first row's end");
     }
 
     /// A file's font can stand taller than the one laid out for it: a line with a band of its own keeps it whole.
