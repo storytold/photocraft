@@ -507,9 +507,10 @@ pub struct ToolState {
     /// The presets the other tools' brushes were picked from, by tool (the shell's name for it):
     /// a tool switch puts `current_preset` aside here and takes the incoming tool's back (#9014).
     /// Renames and deletes keep them in step with the library like `current_preset`
-    /// ([`Self::rename_preset_refs`], [`Self::forget_missing_presets`]).
-    pub tool_presets: Vec<(String, String)>,
-    /// Which case-insensitive name match was picked. Name-based commands pick the first.
+    /// ([`Self::rename_preset_refs`], [`Self::forget_missing_presets`]). Each is the tool, the
+    /// preset's name and which of the presets of that name it is, as `current_preset_occurrence`.
+    pub tool_presets: Vec<(String, String, usize)>,
+    /// Which case-insensitive name match was picked. Commands given only a name pick the first.
     pub current_preset_occurrence: usize,
     /// The remembered group (None for a factory brush) and occurrence within it,
     /// waiting for the asynchronously loaded library.
@@ -660,7 +661,7 @@ impl ToolState {
     /// Preset `old` is now called `new`: the current brush and the other tools' brushes picked
     /// from it follow the new name.
     pub fn rename_preset_refs(&mut self, old: &str, new: &str) {
-        for (_, name) in self.tool_presets.iter_mut().filter(|(_, n)| n.eq_ignore_ascii_case(old)) {
+        for (_, name, _) in self.tool_presets.iter_mut().filter(|(_, n, _)| n.eq_ignore_ascii_case(old)) {
             *name = new.to_string();
         }
         if self.current_preset.as_ref().is_some_and(|c| c.eq_ignore_ascii_case(old)) {
@@ -674,7 +675,7 @@ impl ToolState {
     pub fn forget_missing_presets(&mut self) {
         let presets = &self.presets;
         let exists = |n: &str| presets.iter().any(|p| p.name.eq_ignore_ascii_case(n));
-        self.tool_presets.retain(|(_, n)| exists(n));
+        self.tool_presets.retain(|(_, n, _)| exists(n));
         if self.current_preset.as_deref().is_some_and(|c| !exists(c)) {
             self.current_preset = None;
             // The remembered brush names the preset it was picked from: the name went away.

@@ -120,7 +120,8 @@ pub(crate) fn note_recent(app: &mut PhotocraftApp) {
     let current = current_key(tools)
         .filter(|_| owns_brush)
         .map(|key| RecentBrush::new(key).size(f64::from(tools.brush.size)).tool(RecentTool::new(tool.id(), tl!(tool.label()), crate::icons::tool_icon(tool))));
-    let exists = |key: &BrushKey| key.preset_name().is_some_and(|(name, nth)| tools.presets.iter().filter(|p| p.name == name).nth(nth).is_some());
+    let exists =
+        |key: &BrushKey| key.preset_name().is_some_and(|(name, nth)| tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(name)).nth(nth).is_some());
     let mut state = (*app.ui.brush_picker_state).clone();
     if state.note_recent(current, exists) {
         *app.ui.brush_picker_state = state;

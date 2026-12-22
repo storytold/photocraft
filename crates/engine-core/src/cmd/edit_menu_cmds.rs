@@ -290,14 +290,20 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
             }
             let (mut nb, mut ns) = (0, 0);
             if want("brushes") {
+                // Brush presets may share a name: replaced one for one, as the shapes below.
+                let mut replaced = vec![false; s.tools.presets.len()];
                 for mut b in file.brushes {
                     // Nested folders as the commands bound them (a hand-edited file can't build an
                     // absurd tree).
                     b.folder.retain(|f| !f.trim().is_empty());
                     b.folder.truncate(crate::brush_preset_cmds::MAX_FOLDER_DEPTH);
-                    match std::sync::Arc::make_mut(&mut *s.tools.presets).iter_mut().find(|x| x.name == b.name) {
-                        Some(x) => *x = b,
-                        None => std::sync::Arc::make_mut(&mut *s.tools.presets).push(b),
+                    let lib = std::sync::Arc::make_mut(&mut *s.tools.presets);
+                    match lib.iter_mut().zip(&mut replaced).find(|(x, done)| x.name == b.name && !**done) {
+                        Some((x, done)) => {
+                            *x = b;
+                            *done = true;
+                        }
+                        None => lib.push(b),
                     }
                     nb += 1;
                 }
