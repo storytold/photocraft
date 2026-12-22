@@ -53,19 +53,32 @@ fn a_pointer_sample_on_a_dab_does_not_lose_it() {
     }
 }
 
+/// Where a tip of `size` at Spacing 50 % lays its dabs along `xs`.
+fn centres(size: f32, xs: &[f64]) -> Vec<f64> {
+    let brush = BrushSettings { size, spacing: 0.5, smoothing: crate::Smoothing { enabled: false, ..Default::default() }, ..Default::default() };
+    let mut g = crate::dynamics::DabGenerator::new(&brush, 1.0).for_color_replacement();
+    let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+    g.push(&xs.iter().map(|&x| StrokePoint::new(x, 5.0, 1.0)).collect::<Vec<_>>(), &mut dabs, &mut dual);
+    g.finish(&mut dabs, &mut dual);
+    dabs.iter().map(|d| d.center.x).collect()
+}
+
+/// A pointer trembling on the held dab can travel a whole spacing without leaving it: the dab due
+/// next does not take the held one's place.
+#[test]
+fn a_trembling_pointer_does_not_lose_the_held_dab() {
+    let mut xs = vec![19.5, 20.0];
+    xs.extend((0..84).map(|i| if i % 2 == 0 { 20.003 } else { 19.997 }));
+    xs.push(21.0);
+    let dabs = centres(1.0, &xs);
+    assert!(dabs.iter().any(|x| (x - 20.0).abs() < 1e-6), "the dab due at 20 is laid: {dabs:?}");
+}
+
 /// The held dab keeps its own place: a sample a hair past it does not pull it onto the next pixel,
 /// where Continuous sampling would read another colour.
 #[test]
 fn a_held_dab_is_laid_where_spacing_put_it() {
-    let brush = BrushSettings { size: 20.0, spacing: 0.5, ..Default::default() };
-    let centres = |xs: &[f64]| {
-        let mut g = crate::dynamics::DabGenerator::new(&brush, 1.0).for_color_replacement();
-        let (mut dabs, mut dual) = (Vec::new(), Vec::new());
-        g.push(&xs.iter().map(|&x| StrokePoint::new(x, 5.0, 1.0)).collect::<Vec<_>>(), &mut dabs, &mut dual);
-        g.finish(&mut dabs, &mut dual);
-        dabs.iter().map(|d| d.center.x).collect::<Vec<_>>()
-    };
-    let (whole, sampled) = (centres(&[20.999, 55.0]), centres(&[20.999, 31.001, 31.002, 55.0]));
+    let (whole, sampled) = (centres(20.0, &[20.999, 55.0]), centres(20.0, &[20.999, 31.001, 31.002, 55.0]));
     assert_eq!(whole.len(), sampled.len());
     assert!(whole.iter().zip(&sampled).all(|(a, b)| (a - b).abs() < 1e-6), "{whole:?} {sampled:?}");
 }

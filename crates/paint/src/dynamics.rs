@@ -792,13 +792,8 @@ impl PathWalker {
             }
             self.emit_first(f, out);
         }
-        if let Some((at, dir)) = self.held
-            && (p.x - at.x).hypot(p.y - at.y) > OPEN_END_SLACK
-        {
-            self.held = None;
-            let travel = std::mem::replace(&mut self.dir, dir);
-            self.emit(at, out);
-            self.dir = travel;
+        if self.held.is_some_and(|(at, _)| (p.x - at.x).hypot(p.y - at.y) > OPEN_END_SLACK) {
+            self.release_held(out);
         }
         if len > 1e-9 {
             // Speed spacing needs the segment's duration; without timestamps (a straight ⇧-click
@@ -810,6 +805,8 @@ impl PathWalker {
                         let mut emitted = 0usize;
                         while self.next_at <= len + 1e-9 && emitted < MAX_DISTANCE_STEPS_PER_SEGMENT && self.step < MAX_STEPS_PER_STROKE {
                             let q = lerp_pt(&a, &p, (self.next_at / len).min(1.0));
+                            // A pointer trembling around the held step can travel a whole spacing.
+                            self.release_held(out);
                             if self.open_end && self.next_at > len - OPEN_END_SLACK {
                                 self.held = Some((q, self.dir));
                                 self.next_at += step_len(&q, self.step).max(self.min_distance_step);
@@ -870,6 +867,15 @@ impl PathWalker {
             }
         }
         self.last = Some(p);
+    }
+
+    /// Lays the step [`PathWalker::open_end`] held back, where and in the direction it was due.
+    fn release_held(&mut self, out: &mut impl FnMut(StepInput)) {
+        if let Some((at, dir)) = self.held.take() {
+            let travel = std::mem::replace(&mut self.dir, dir);
+            self.emit(at, out);
+            self.dir = travel;
+        }
     }
 
     fn note_direction(&mut self, dx: f64, dy: f64) {
