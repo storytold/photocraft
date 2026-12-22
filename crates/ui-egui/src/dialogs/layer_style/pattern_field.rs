@@ -43,7 +43,7 @@ const LARGE: TileZoom = TileZoom::bounded(64.0 / 48.0, 64.0 / 48.0, 0.0, 64.0 / 
 
 /// How the popup shows the patterns: the gear menu's five views, Small Thumbnail first checked as in the reference.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(super) enum PatternLook {
+pub(crate) enum PatternLook {
     TextOnly,
     #[default]
     SmallThumbnail,
@@ -93,7 +93,7 @@ impl PatternLook {
 
 /// A row of the gear menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum PatternGear {
+pub(crate) enum PatternGear {
     New,
     Rename,
     Delete,
@@ -126,6 +126,15 @@ pub(super) fn group_titles() -> HashMap<EffectKind, Label> {
 /// The app's settings for the dialog's Pattern fields: the thumbnail field, every folder closed when the popup opens,
 /// the toolbar with the gear and no search, and the view the gear picks (the one picked last, at first).
 pub(super) fn settings(ctx: &egui::Context) -> impl for<'p> Fn(PresetPicker<'p, String>) -> PresetPicker<'p, String> + Send + Sync + 'static {
+    settings_for(ctx, picked_id())
+}
+
+/// [`settings`] for another dialog's pattern field, whose gear leaves its pick under `picked` for that dialog to take
+/// ([`take_pick_from`]), so the Layer Style pass never takes it.
+pub(crate) fn settings_for(
+    ctx: &egui::Context,
+    picked: egui::Id,
+) -> impl for<'p> Fn(PresetPicker<'p, String>) -> PresetPicker<'p, String> + Send + Sync + 'static {
     let look = Arc::new(AtomicU8::new(remembered_look(ctx).index()));
     move |picker| {
         let shown = PatternLook::at(look.load(Ordering::Relaxed));
@@ -136,13 +145,13 @@ pub(super) fn settings(ctx: &egui::Context) -> impl for<'p> Fn(PresetPicker<'p, 
             .default_open(DefaultOpen::None)
             .toolbar(true)
             .search(false)
-            .tools(move |ui: &mut egui::Ui| gear(ui, &gear_look))
+            .tools(move |ui: &mut egui::Ui| gear(ui, &gear_look, picked))
     }
 }
 
 /// The gear button and its menu, at the end of the popup's toolbar. A view is shown from the next pass on; every
-/// pick is left for [`answer`].
-fn gear(ui: &mut egui::Ui, look: &AtomicU8) {
+/// pick is left under `picked` for [`answer`].
+fn gear(ui: &mut egui::Ui, look: &AtomicU8, picked_at: egui::Id) {
     let label = tl!("Pattern Options").to_string();
     let button = IconButton::new(IconId::new("settings")).label(label.clone()).tooltip(label.clone()).popup(PopupKind::Menu).show(ui);
     let shown = PatternLook::at(look.load(Ordering::Relaxed));
@@ -164,13 +173,46 @@ fn gear(ui: &mut egui::Ui, look: &AtomicU8) {
     if let PatternGear::Look(each) = picked {
         look.store(each.index(), Ordering::Relaxed);
     }
-    ui.ctx().data_mut(|data| data.insert_temp(picked_id(), Some(picked)));
+    ui.ctx().data_mut(|data| data.insert_temp(picked_at, Some(picked)));
 }
 
 /// The gear row picked in this pass, taken out of the egui context. The Layer Style pass takes it first thing, so a
 /// pick left by a dialog that closes in the same pass never reaches a later dialog.
 pub(super) fn take_pick(ctx: &egui::Context) -> Option<PatternGear> {
-    ctx.data_mut(|data| data.remove_temp::<Option<PatternGear>>(picked_id())).flatten()
+    take_pick_from(ctx, picked_id())
+}
+
+/// The gear row picked in this pass under `picked`, taken out of the egui context.
+pub(crate) fn take_pick_from(ctx: &egui::Context, picked: egui::Id) -> Option<PatternGear> {
+    ctx.data_mut(|data| data.remove_temp::<Option<PatternGear>>(picked)).flatten()
+}
+
+/// [`answer`] for a pattern field outside the Layer Style dialog, whose pattern is `held`: the same commands. Returns
+/// the pattern Delete Pattern… removed from the library, so the field can move off it.
+pub(crate) fn answer_field(app: &mut PhotocraftApp, ctx: &egui::Context, picked: PatternGear, held: Option<String>) -> Option<String> {
+    match picked {
+        PatternGear::New => run(app, "pattern.presets.new", json!({})),
+        PatternGear::Delete => match held {
+            Some(pattern) => match app.run("pattern.presets.edit", json!({"action": "delete", "preset": pattern})) {
+                Ok(_) => return Some(pattern),
+                Err(error) => report(app, error),
+            },
+            None => report(app, tl!("Choose a pattern first.").to_string()),
+        },
+        PatternGear::Look(look) => {
+            ctx.data_mut(|data| {
+                data.insert_temp(look_id(), look);
+            });
+        }
+        PatternGear::Import => import(app),
+        PatternGear::Export => match held {
+            Some(pattern) => export(app, pattern),
+            None => report(app, tl!("Choose a pattern first.").to_string()),
+        },
+        // Disabled rows: the app has no command for them yet.
+        PatternGear::Rename | PatternGear::AppendDefaults => {}
+    }
+    None
 }
 
 /// Once per pass, after the Layer Style dialog `dialog` ran: the gear row `picked` in it, run with the Patterns
