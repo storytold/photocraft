@@ -216,6 +216,8 @@ fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>, formats: Option
 /// the picker starts in) with the types of [`save_filters`]. A name with an extension suggests it
 /// for an answer typed without one. A suggested type that `formats` disables becomes PSD; the name
 /// is kept.
+/// The suggested type comes first because the desktop file service starts the dialog on the
+/// first type, so a Save As never starts on the type a cancelled one ended on (#26069).
 pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopyFormats>, formats: Option<&SaveFormats>) -> PickRequest {
     let suggested = netpbm_as_pnm(suggested);
     let mut path = PathBuf::from(suggested);
