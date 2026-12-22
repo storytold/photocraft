@@ -321,7 +321,13 @@ pub fn open_web(app: &mut PhotocraftApp) -> Option<DialogId> {
     }
     let presets = web_cmds::PRESETS
         .iter()
-        .filter_map(|name| web_cmds::preset_settings(name).map(|st| WebPreset::new(name.to_string(), options_of(&st.to_params()))))
+        .filter_map(|name| {
+            web_cmds::preset_settings(name).map(|st| {
+                let preset = WebPreset::new(name.to_string(), options_of(&st.to_params()));
+                // As in the reference application, switching the format from GIF to JPEG lands on JPEG Medium.
+                if *name == "JPEG Medium" { preset.switched_from([WebFormat::Gif]) } else { preset }
+            })
+        })
         .collect();
     let slices = if doc.slices.is_empty() {
         Vec::new()
