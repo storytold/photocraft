@@ -61,3 +61,14 @@ fn a_foreground_picked_as_rgb_is_filled_as_before() {
     let clipped = photocraft_color::convert::srgb_to_lab([201.0 / 255.0, 0.0, 1.0]);
     assert!((px[1] * 255.0 - 128.0 - clipped[1]).abs() < 0.5, "a is the clipped colour's: {px:?}");
 }
+
+/// Dissolve paints whole pixels in the picked colour; at full opacity that is every pixel.
+#[test]
+fn a_dissolve_fill_writes_the_picked_lab() {
+    let colors = json!({"foreground": "#c900ff", "foregroundLab": [50.0, 100.0, -100.0]});
+    let normal = filled(16, colors.clone());
+    let dissolve = filled_by(16, colors, "edit.fill", json!({"contents": "foreground", "mode": "dissolve"}));
+    for c in 0..4 {
+        assert!((dissolve[c] - normal[c]).abs() < 0.001, "channel {c}: {dissolve:?} vs {normal:?}");
+    }
+}

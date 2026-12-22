@@ -712,10 +712,10 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
         _ => None,
     };
     // Normal fills of a CMYK or Lab target blend the values the colour was picked as directly. Converting through the
-    // display RGB would discard them at partial opacity/coverage.
+    // display RGB would discard them at partial opacity/coverage. Dissolve paints whole pixels in them.
     let native: Option<([f32; 4], usize)> = match (source, fmt.mode) {
-        (Source::Cmyk { cmyk, .. }, photocraft_color::ColorMode::Cmyk) if mode == BlendMode::Normal => Some((*cmyk, 4)),
-        (Source::Lab { .. }, photocraft_color::ColorMode::Lab) if mode == BlendMode::Normal => Some(([enc[0], enc[1], enc[2], 0.0], 3)),
+        (Source::Cmyk { cmyk, .. }, photocraft_color::ColorMode::Cmyk) if blend == BlendMode::Normal => Some((*cmyk, 4)),
+        (Source::Lab { .. }, photocraft_color::ColorMode::Lab) if blend == BlendMode::Normal => Some(([enc[0], enc[1], enc[2], 0.0], 3)),
         _ => None,
     };
     for y in tr.y0..tr.y1 {
@@ -742,6 +742,12 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
                 *v = photocraft_color::read_sample(pb, fmt.sample, c);
             }
             if let Some((values, colors)) = &native {
+                if mode == BlendMode::Dissolve {
+                    if !photocraft_color::dissolve_paints(x, y, source.at(x, y)[3] * k) {
+                        continue;
+                    }
+                    k = 1.0;
+                }
                 let alpha = if fmt.alpha { px[*colors] } else { 1.0 };
                 let out_alpha = k + alpha * (1.0 - k);
                 let weight = if keep_alpha || !fmt.alpha {
