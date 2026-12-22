@@ -969,3 +969,39 @@ fn small_feathered_tools_work_on_large_sparse_documents_at_every_depth() {
         assert!(coverage(&s, 3025, 2025) > 0.95);
     }
 }
+
+#[test]
+fn a_wand_click_without_memory_for_its_buffers_is_refused() {
+    let mut s = session();
+    for all in [false, true] {
+        // The first attempt asks for the search's buffers, the second is the composite's 8-bit copy.
+        for skip in 0..=usize::from(all) {
+            crate::allocation::fail_after_for_test(skip);
+            let error = s.execute("select.magicWand", json!({"x": 10, "y": 10, "sampleAllLayers": all})).unwrap_err().to_string();
+            assert!(error.contains("not enough memory for finding the similar colours"), "{error}");
+            assert!(s.active().unwrap().doc.selection.is_none());
+        }
+    }
+}
+
+#[test]
+fn the_composite_sample_is_the_rendered_composite() {
+    let mut s = session();
+    let layer = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    s.edit("paint", |doc, _| {
+        let pixels = doc.layer_mut(photocraft_doc::LayerId(layer)).unwrap().surface_mut().unwrap();
+        pixels.fill_rect(Rect::new(0, 0, 30, 20), &[0.3, 0.5, 0.8, 0.3]);
+        Ok(())
+    })
+    .unwrap();
+    let doc = &s.active().unwrap().doc;
+    let rendered = photocraft_compose::render(doc, doc.bounds());
+    let mut rows = 0;
+    let sampled = composite_rgba8(doc, |band| {
+        rows += band.rect.height();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(rows, 30);
+    assert_eq!(sampled, rendered.px.iter().map(|p| p.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)).collect::<Vec<_>>());
+}
