@@ -290,6 +290,26 @@ fn a_light_layer_is_refused_unless_it_maps_colours_alone() {
     s.execute("file.export.colorLookupTables", json!({"size": 7})).unwrap();
 }
 
+/// The table holds a Light layer's Exposure as the document shows it, in the stack's export and the layer's own.
+#[test]
+fn a_light_layers_exposure_is_in_the_table() {
+    let (mut s, invert) = session();
+    edit(&mut s, |d| {
+        d.remove(invert);
+        let grey = photocraft_raster::from_rgba(&d.layers[0].surface().unwrap().format(), [51.0 / 255.0, 102.0 / 255.0, 153.0 / 255.0, 1.0]);
+        d.layers[0].surface_mut().unwrap().fill_rect(Rect::new(0, 0, 200, 150), &grey);
+    });
+    s.execute("layer.newAdjustmentLayer.light", json!({"exposure": 1})).unwrap();
+    let light = s.active().unwrap().active_layer.unwrap();
+    let shown = photocraft_compose::flatten(&s.active().unwrap().doc).get(50, 50);
+    // With 11 points the colour 0.2, 0.4, 0.6 is an entry.
+    for params in [json!({"size": 11}), json!({"size": 11, "layers": [light.0]})] {
+        let r = s.execute("file.export.colorLookupTables", params.clone()).unwrap();
+        let entry = parse(r["cube"].as_str().unwrap())[6 * 121 + 4 * 11 + 2];
+        assert!(entry.iter().zip(shown).all(|(a, b)| (a - b).abs() < 1.0 / 1024.0), "{params}: {entry:?}, shown {shown:?}");
+    }
+}
+
 /// Grain follows the pixel position, so a table with it would be speckled: both exports leave it out and say so.
 #[test]
 fn a_grain_layer_is_left_out_of_the_table_and_named() {

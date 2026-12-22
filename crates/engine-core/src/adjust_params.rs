@@ -83,10 +83,47 @@ pub(crate) fn fit_light(adj: &mut Adjustment, mode: ColorMode, depth: photocraft
         return None;
     }
     *adj = Adjustment::light_as_brightness_contrast(contrast);
-    let dropped = [exposure, highlights, shadows, whites, blacks].iter().any(|v| *v != 0.0);
-    dropped.then(|| {
+    has_more_than_contrast([exposure, highlights, shadows, whites, blacks]).then(|| {
         "Light needs an 8 or 16-bit RGB document: a Brightness/Contrast layer with the contrast was made, without exposure, highlights, shadows, whites and blacks"
             .into()
+    })
+}
+
+/// Whether a visible layer of `layers`, groups included, is a Light layer.
+pub(crate) fn holds_light_layer<'a>(layers: impl IntoIterator<Item = &'a photocraft_doc::Layer>) -> bool {
+    layers.into_iter().filter(|l| l.visible).any(|l| match &l.content {
+        photocraft_doc::LayerContent::Adjustment(adj) => matches!(adj, Adjustment::Light { .. }),
+        photocraft_doc::LayerContent::Group(g) => holds_light_layer(&g.children),
+        _ => false,
+    })
+}
+
+fn has_more_than_contrast(others: [f32; 5]) -> bool {
+    others.iter().any(|v| *v != 0.0)
+}
+
+/// What [`fit_light_layers`] will drop once `doc` is in `mode`: one warning naming the Light layers
+/// that hold more than a contrast.
+pub(crate) fn light_loss(doc: &photocraft_doc::Document, mode: ColorMode) -> Option<String> {
+    if Adjustment::holds_light(mode, doc.depth) {
+        return None;
+    }
+    let names: Vec<String> = doc
+        .walk()
+        .iter()
+        .filter(|(_, _, l)| match &l.content {
+            photocraft_doc::LayerContent::Adjustment(Adjustment::Light { exposure, highlights, shadows, whites, blacks, .. }) => {
+                has_more_than_contrast([*exposure, *highlights, *shadows, *whites, *blacks])
+            }
+            _ => false,
+        })
+        .map(|(_, _, l)| format!("\"{}\"", l.name))
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "Light needs an 8 or 16-bit RGB document: {} became Brightness/Contrast with the contrast, without exposure, highlights, shadows, whites and blacks",
+            names.join(", ")
+        )
     })
 }
 

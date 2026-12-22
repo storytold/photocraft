@@ -96,17 +96,26 @@ thread_local! {
     static HAZE_PASS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+struct RestorePass(u64);
+
+impl Drop for RestorePass {
+    fn drop(&mut self) {
+        HAZE_PASS.set(self.0);
+    }
+}
+
+/// Runs `f`, which draws a tile from its document's root. A thread waiting for Rayon inside
+/// [`isolated_haze_pass`] can be handed another tile, which is not in that pass.
+pub(crate) fn root_haze_pass<R>(f: impl FnOnce() -> R) -> R {
+    let _restore = RestorePass(HAZE_PASS.replace(0));
+    f()
+}
+
 /// Runs `f`, which draws `group` isolated after it was already drawn into its backdrop: a Dehaze
 /// or Light layer inside has another input there, so another haze colour or tones.
 pub(crate) fn isolated_haze_pass<R>(group: photocraft_doc::LayerId, f: impl FnOnce() -> R) -> R {
-    struct Restore(u64);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            HAZE_PASS.set(self.0);
-        }
-    }
     let outer = HAZE_PASS.get();
-    let _restore = Restore(outer);
+    let _restore = RestorePass(outer);
     HAZE_PASS.set(outer.wrapping_mul(0x0100_0000_01b3).wrapping_add(group.0).wrapping_add(1));
     f()
 }
@@ -435,5 +444,29 @@ pub(crate) fn effect_layers<'l>(layers: &'l [Layer], rect: Rect, depth: u32, out
         {
             effect_layers(&g.children, rect, depth + 1, out);
         }
+    }
+}
+
+#[cfg(test)]
+mod haze_pass_tests {
+    use super::*;
+
+    /// A thread that waits inside an isolated pass can draw a tile of another render: what that render
+    /// finds and keeps must be of its own pass.
+    #[test]
+    fn a_render_inside_an_isolated_pass_is_its_own() {
+        let mut doc = Document::new("light", photocraft_geom::Size::new(200, 100), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+        let mut photo = Layer::raster("photo", doc.pixel_format());
+        let surface = photo.surface_mut().unwrap();
+        surface.fill_rect(Rect::new(0, 0, 100, 100), &[0.2, 0.2, 0.2, 1.0]);
+        surface.fill_rect(Rect::new(100, 0, 200, 100), &[0.8, 0.8, 0.8, 1.0]);
+        let light = photocraft_doc::Adjustment::Light { exposure: 0.0, contrast: 60.0, highlights: 0.0, shadows: 0.0, whites: 0.0, blacks: 0.0 };
+        doc.layers.push(photo);
+        doc.layers.push(Layer::new("Light 1", LayerContent::Adjustment(light)));
+        let whole = super::super::render(&doc, doc.bounds());
+        super::super::forget_haze(doc.id);
+        let inside = isolated_haze_pass(doc.layers[0].id, || super::super::render(&doc, doc.bounds()));
+        assert!(inside.px == whole.px, "drawn inside the pass");
+        assert!(super::super::render(&doc, doc.bounds()).px == whole.px, "drawn after it, with what the first render kept");
     }
 }

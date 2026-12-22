@@ -227,6 +227,18 @@ fn a_maskless_brightness_contrast_layer_sets_light_and_the_stroke_makes_a_layer(
     assert_eq!((layers(&app), active(&app).name.as_str()), (n + 1, "Light 1"), "{}", app.ui.status);
 }
 
+/// Multichannel has no Light entry: there such a layer leaves the chosen adjustment alone.
+#[test]
+fn a_maskless_brightness_contrast_layer_keeps_the_choice_in_multichannel() {
+    let mut app = app();
+    app.run("image.mode.multichannel", json!({})).unwrap();
+    app.ui.tool_options.adjustment_brush_kind = "curves".into();
+    app.run("layer.newAdjustmentLayer.brightnessContrast", json!({"brightness": 20})).unwrap();
+    app.run("layer.layerMask.delete", json!({})).unwrap();
+    crate::adjustment_brush::follow_active_layer(&mut app);
+    assert_eq!(crate::adjustment_brush::kind(&app), "curves");
+}
+
 /// The brush can't paint Grain, so selecting a Grain layer leaves the chosen adjustment alone.
 #[test]
 fn selecting_a_grain_layer_keeps_the_chosen_adjustment() {

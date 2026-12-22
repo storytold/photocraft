@@ -375,12 +375,18 @@ fn without_grain(doc: &Document) -> (std::borrow::Cow<'_, Document>, Vec<String>
     (std::borrow::Cow::Owned(plain), found.into_iter().map(|(_, name)| name).collect())
 }
 
+/// The depth the lattice under `layers` is rendered in: floating point, whatever the document's, except with a Light
+/// layer, which a 32-bit document does not hold. 16 bits place an entry within half of a table's 1/32768 step.
+fn lattice_depth<'a>(layers: impl IntoIterator<Item = &'a Layer>) -> photocraft_color::SampleType {
+    if crate::adjust_params::holds_light_layer(layers) { photocraft_color::SampleType::U16 } else { photocraft_color::SampleType::F32 }
+}
+
 /// Bake the chosen adjustment stack against an identity RGB lattice.
 /// Source order always follows the document stack, even if an explicit list is reversed.
 fn bake_cube_layers(size: usize, title: &str, layers: &[&Layer], depth: photocraft_color::SampleType) -> String {
     let n = size;
     let (w, h) = ((n * n) as u32, n as u32);
-    let mut lattice = Document::new("lut", photocraft_doc::Size::new(w, h), ColorMode::Rgb, photocraft_color::SampleType::F32);
+    let mut lattice = Document::new("lut", photocraft_doc::Size::new(w, h), ColorMode::Rgb, lattice_depth(layers.iter().copied()));
     let fmt = lattice.pixel_format();
     let step = 1.0 / (n - 1) as f32;
     let mut data = Vec::with_capacity((w * h) as usize * fmt.channels());
@@ -530,7 +536,7 @@ fn bake_cube_stack(size: usize, title: &str, doc: &Document) -> Result<String> {
     let colour = |c: usize, g: usize| [(c % n) as f32 * step, g as f32 * step, (c / n) as f32 * step];
     // The lattice and the composite in floating point, whatever the document's depth: the
     // reference's tables of 8-bit documents are exact to their 1/32768 steps (mid grey is 0.5).
-    let depth = photocraft_color::SampleType::F32;
+    let depth = lattice_depth(&doc.layers);
     let fmt = photocraft_color::PixelFormat::new(ColorMode::Rgb, depth, true);
     let mut out = vec![[0.0f32; 3]; cols * n];
     for pass in &passes {

@@ -163,3 +163,41 @@ fn there_is_no_destructive_command() {
     let mut s = halves("rgb", 8);
     assert!(s.execute("image.adjustments.light", json!({"contrast": 50})).is_err());
 }
+
+/// A conversion that turns a Light layer into Brightness/Contrast says which layer lost settings, with and
+/// without dithering, and says nothing when only a contrast was set.
+#[test]
+fn a_conversion_reports_the_settings_it_drops() {
+    let gray = |dither: bool| json!({"profile": "dot-gain-20-compat", "dither": dither});
+    for (command, params) in [("image.mode.grayscale", json!({})), ("edit.convertToProfile", gray(false)), ("edit.convertToProfile", gray(true))] {
+        for (settings, warns) in [(json!({"exposure": 1, "contrast": 20}), true), (json!({"contrast": 20}), false)] {
+            let mut s = halves("rgb", 8);
+            s.execute(CREATE, settings.clone()).unwrap();
+            let r = s.execute(command, params.clone()).unwrap();
+            assert_eq!(adjustment(&s), &Adjustment::BrightnessContrast { brightness: 0.0, contrast: 20.0, legacy: false }, "{command} {params}");
+            assert_eq!(r["warnings"].to_string().contains("Light 1"), warns, "{command} {params} {settings}: {r}");
+        }
+    }
+}
+
+/// Match Color reads a group with a Light layer as the document shows it.
+#[test]
+fn a_group_with_a_light_layer_is_sampled_as_it_looks() {
+    for depth in [8, 16] {
+        let matched = |exposure: f64| {
+            let mut s = halves("rgb", depth);
+            let pixels = s.active().unwrap().active_layer.unwrap();
+            s.execute("layer.duplicate", json!({})).unwrap();
+            s.execute(CREATE, json!({"exposure": exposure})).unwrap();
+            let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
+            let children = doc.layers.split_off(doc.layers.len() - 2);
+            let group = photocraft_doc::Layer::group("lit", children);
+            let id = group.id;
+            doc.layers.push(group);
+            s.execute("layer.select", json!({"layer": pixels.0})).unwrap();
+            s.execute("image.adjustments.matchColor", json!({"source": 0, "sourceLayer": id.0})).unwrap();
+            s.active().unwrap().doc.layer(pixels).unwrap().surface().unwrap().pixel(DARK.0, DARK.1)[0]
+        };
+        assert!(matched(1.0) > matched(0.0) + 0.02, "{depth} bit: the group's Exposure is not in what Match Color read");
+    }
+}

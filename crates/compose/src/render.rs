@@ -132,6 +132,9 @@ struct HazeMemo {
     colours: HazeByLayer,
 }
 static HAZE_MEMO: std::sync::Mutex<Option<HazeMemo>> = std::sync::Mutex::new(None);
+/// How often [`retain_haze`] ran; read and changed under the lock of [`HAZE_MEMO`]. A render that
+/// was finding its colours meanwhile doesn't keep them: its document may be the closed one.
+static HAZE_CLEARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Drops the remembered haze colours (and the document copy that goes with them) when they are
 /// of document `doc`, closed or replaced.
@@ -142,6 +145,7 @@ pub fn forget_haze(doc: photocraft_doc::DocId) {
 /// Drops the remembered haze colours unless they are of a document `keep` accepts (the open ones).
 pub fn retain_haze(keep: impl FnOnce(photocraft_doc::DocId) -> bool) {
     let mut memo = HAZE_MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    HAZE_CLEARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if memo.as_ref().is_some_and(|m| !keep(m.key.id)) {
         *memo = None;
     }
@@ -304,9 +308,11 @@ fn prepare_haze<A: BufferAlloc>(doc: &Document, limit: Rect, cx: &Ctx, alloc: &A
     }
     let (key, topmost) = haze_key(doc);
     let scratch = spill::read_error_generation();
-    let remembered = {
+    let cleared = || HAZE_CLEARED.load(std::sync::atomic::Ordering::Relaxed);
+    let (remembered, cleared_before) = {
         let memo = HAZE_MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        memo.as_ref().filter(|m| m.scratch == scratch && m.limit == limit && m.mode == cx.mode && m.key == key).map(|m| m.colours.clone())
+        let found = memo.as_ref().filter(|m| m.scratch == scratch && m.limit == limit && m.mode == cx.mode && m.key == key).map(|m| m.colours.clone());
+        (found, cleared())
     };
     let colours = match remembered {
         Some(colours) => colours,
@@ -323,7 +329,10 @@ fn prepare_haze<A: BufferAlloc>(doc: &Document, limit: Rect, cx: &Ctx, alloc: &A
             // Not kept when a scratch tile was unreadable: the colours may be of its placeholder.
             if !spill::any_failed() && spill::read_error_generation() == scratch {
                 let memo = HazeMemo { key, limit, mode: cx.mode, scratch, colours: colours.clone() };
-                *HAZE_MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(memo);
+                let mut kept = HAZE_MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if cleared() == cleared_before {
+                    *kept = Some(memo);
+                }
             }
             colours
         }
@@ -359,6 +368,18 @@ fn crop<A: BufferAlloc>(b: &Buffer, t: Rect, alloc: &A) -> Result<Buffer, A::Err
 /// over [`margin_area`] (cut at `limit`) and cut back to `t`; the prefix cache holds tiles without one, so it is
 /// not used then.
 fn render_tile<A: BufferAlloc>(
+    doc: &Document,
+    t: Rect,
+    margin: i32,
+    limit: Rect,
+    cx: &Ctx,
+    prefix: Option<(&PrefixCache, Prepared)>,
+    alloc: &A,
+) -> Result<Buffer, A::Error> {
+    super::ctx::root_haze_pass(|| render_tile_in_pass(doc, t, margin, limit, cx, prefix, alloc))
+}
+
+fn render_tile_in_pass<A: BufferAlloc>(
     doc: &Document,
     t: Rect,
     margin: i32,

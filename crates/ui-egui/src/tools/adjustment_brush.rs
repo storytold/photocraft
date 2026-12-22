@@ -54,7 +54,9 @@ pub fn follow_active_layer(app: &mut PhotocraftApp) {
         return;
     }
     app.ui.tool_options.adjustment_brush_followed = active;
-    if let Some(k) = ab::active_kind(&app.session) {
+    // In a mode without the Light entry (Multichannel) a Brightness/Contrast layer without a mask can't be
+    // painted, so the chosen adjustment stays, as for Grain.
+    if let Some(k) = ab::active_kind(&app.session).filter(|k| *k != "light" || ab::offered_now(&app.session, k)) {
         app.ui.tool_options.adjustment_brush_kind = k.into();
     }
 }

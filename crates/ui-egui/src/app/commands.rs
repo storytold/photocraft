@@ -177,6 +177,8 @@ impl PhotocraftApp {
         match id {
             "image.adjustments.gradientMap" | "layer.newAdjustmentLayer.gradientMap" => Some(tl!("Gradient Map")),
             "layer.newAdjustmentLayer.rawDevelop" => Some(tl!("RAW Develop")),
+            // Made or converted where the document can't hold a Light layer: the settings it lost.
+            "layer.newAdjustmentLayer.light" | "image.mode.grayscale" | "image.mode.cmyk" | "image.mode.lab" | "edit.convertToProfile" => Some(tl!("Light")),
             "layer.setAdjustment" => {
                 let layer = photocraft_engine::commands::layer_param(&self.session, params).ok()?;
                 match &self.session.active()?.doc.layer(layer)?.content {
