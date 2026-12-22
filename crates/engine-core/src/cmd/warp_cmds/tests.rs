@@ -770,6 +770,43 @@ fn warp_keeps_the_placement_of_a_smart_object_under_any_transform() {
     }
 }
 
+/// A `mesh` parameter committed on a rotated smart object keeps the placement as the `warp` form
+/// does (#10325): an identity mesh changes nothing, and a bulge sends each source point to the
+/// source point the document mesh sends its placed position to.
+#[test]
+fn a_mesh_parameter_on_a_rotated_smart_object_keeps_the_placement() {
+    for bulge in [0.0, 8.0] {
+        let mut s = session(8);
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        s.execute("edit.transform", json!({"rotate": 30})).unwrap();
+        let st = s.active().unwrap();
+        let id = st.active_layer.unwrap();
+        let l = st.doc.layer(id).unwrap();
+        let LayerContent::Smart(sm) = &l.content else { panic!("smart") };
+        let (place, bounds) = (crate::smart_cmds::placement(sm), warp_bounds(&st.doc, l));
+        let inv = place.inverse().unwrap();
+        let b = rect_f(bounds);
+        let mesh = BezierMesh::fit(&|u, v| [b[0] + u * (b[2] - b[0]) + bulge * v * (1.0 - v), b[1] + v * (b[3] - b[1])], vec![0.0, 1.0], vec![0.0, 1.0]);
+        let w = Warp::custom(mesh.clone(), b);
+        s.execute("layer.smartObjects.warp", json!({"mesh": mesh, "rect": b})).unwrap();
+        let st = s.active().unwrap();
+        let LayerContent::Smart(csm) = &st.doc.layer(id).unwrap().content else { panic!("smart") };
+        let src = [place0_corner(&inv, b, 0.5, 0.5), place0_corner(&inv, b, 0.4, 0.6), place0_corner(&inv, b, 0.6, 0.35)];
+        for p in src {
+            let q = hom_apply(&place, p);
+            let (wx, wy) = w.map(q[0], q[1]);
+            let want = hom_apply(&inv, [wx, wy]);
+            let got = csm.warp.as_ref().map_or((p[0], p[1]), |sw| sw.map(p[0], p[1]));
+            assert!((got.0 - want[0]).abs() < 1.0 && (got.1 - want[1]).abs() < 1.0, "bulge {bulge}: {got:?} vs {want:?}");
+        }
+    }
+}
+
+/// The source point behind the point at `(u, v)` of the document box `b`.
+fn place0_corner(inv: &Homography, b: [f64; 4], u: f64, v: f64) -> [f64; 2] {
+    hom_apply(inv, [b[0] + u * (b[2] - b[0]), b[1] + v * (b[3] - b[1])])
+}
+
 #[test]
 fn composite_warp_matches_the_existing_composite_and_obeys_cancel() {
     let r = Rect::new(0, 0, 2, 1);

@@ -313,11 +313,17 @@ fn warp_layer_inner(
                 WarpStyle::None => None,
                 WarpStyle::Custom => {
                     let mesh = w.to_mesh(1, 1).map_points(|p| hom_apply(&inv, p));
-                    // A `mesh` parameter's knots span the contents, not the warp box's image (#4113).
-                    match frames.and_then(|f| f.get(&l.id)).and_then(|&c| content_frame_warp(&mesh, c, sb)) {
-                        Some(cw) => Some(cw),
-                        None if !upright => Some(placed_warp(w, &place, &inv, sb).unwrap_or_else(|| Warp::custom(mesh, sb))),
-                        None => Some(Warp::custom(mesh, sb)),
+                    // A rotated, flipped or distorted placement stores the fit of the document warp,
+                    // a `mesh` parameter's too: re-framing its points over the contents would
+                    // stretch them over `sb` and cancel the placement (#10325).
+                    let placed = if upright { None } else { placed_warp(w, &place, &inv, sb) };
+                    match placed {
+                        Some(pw) => Some(pw),
+                        // A `mesh` parameter's knots span the contents, not the warp box's image (#4113).
+                        None => match frames.and_then(|f| f.get(&l.id)).and_then(|&c| content_frame_warp(&mesh, c, sb)) {
+                            Some(cw) => Some(cw),
+                            None => Some(Warp::custom(mesh, sb)),
+                        },
                     }
                 }
                 WarpStyle::Cylinder if !upright => placed_warp(w, &place, &inv, sb).or_else(|| cylinder_in_source(w, &inv, sb)),
