@@ -685,6 +685,10 @@ mod aces_exr_tests {
 mod layers_to_files_icc_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "file_cmds/load_stack_job_tests.rs"]
+mod load_stack_job_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "file_cmds/load_stack_order_tests.rs"]
 mod load_stack_order_tests;
 
