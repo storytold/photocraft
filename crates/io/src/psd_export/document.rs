@@ -30,7 +30,7 @@ fn document_to_psd_with_pattern_limit(doc: &Document, limit: u64) -> Result<PsdF
 /// anything that could not be represented. The merged composite is rendered
 /// with `photocraft_compose::flatten`, unless `keep_opened_merged` is on and the document still
 /// shows what the PSD it was opened from showed: then that file's stored merged image is written
-/// back as it was, whatever `merged_matte` and `merged_compression` say.
+/// back as it was (raw when `uncompressed_channels` is on), whatever `merged_matte` and `merged_compression` say.
 pub fn document_to_psd_with(doc: &Document, opts: &PsdExportOptions) -> Result<(PsdFile, Vec<String>), crate::IoError> {
     document_to_psd_sized(doc, opts, 0, &Interrupt::NONE, PSD_MAX_FILE_SIZE)
 }
@@ -68,9 +68,9 @@ fn document_to_psd_sized_with_patterns(
 ) -> Result<(PsdFile, Vec<String>), crate::IoError> {
     let layerless_limit = opts.size_limit_psb.then_some(size_limit);
     if doc.mode == ColorMode::Multichannel {
-        return crate::multichannel_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns);
+        return crate::multichannel_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns, opts.uncompressed_channels);
     }
-    if let Some(mut file) = crate::palette_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns)? {
+    if let Some(mut file) = crate::palette_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns, opts.uncompressed_channels)? {
         // An Indexed document's RGB profile is written there too; Include ICC Profile off leaves it out.
         if !opts.embed_icc {
             file.0.resources.retain(|r| r.id != ids::ICC_PROFILE);
@@ -114,6 +114,7 @@ fn export_supported_document(
         cc,
         cmyk: fmt.mode == ColorMode::Cmyk,
         version,
+        uncompressed: opts.uncompressed_channels,
         next_id: 0,
         used_ids: Default::default(),
         layer_ids: Default::default(),
@@ -390,7 +391,16 @@ fn prepare_merged_planes<'a>(
     let channels = (cc + usize::from(has_alpha) + extra.len()) as u16;
     let mode = if duotone { PsdMode::Duotone } else { psd_mode(fmt.mode) };
     let header = Header::new(ex.version, doc.size.width, doc.size.height, channels, psd_depth(sample), mode);
-    let compression = if sample == SampleType::F32 { Compression::Raw } else { opts.merged_compression };
+    // With Maximize Compatibility off the merged image is the white placeholder: it keeps today's compression
+    // (not measured with the setting on, #25917), as a full-canvas white plane stores almost nothing as RLE. A block
+    // that also holds real planes (alpha, spot or Quick Mask channels) is written raw.
+    let compression = if sample == SampleType::F32 {
+        Compression::Raw
+    } else if ex.uncompressed && !real_merged && !has_alpha && extra.is_empty() {
+        PsdExportOptions::default().merged_compression
+    } else {
+        opts.merged_compression
+    };
     let image_data = ImageData::encode(compression, &planes, &header).or_else(|_| ImageData::encode(Compression::Raw, &planes, &header)).unwrap_or(ImageData {
         compression: Compression::Raw,
         data: planes,
@@ -427,15 +437,18 @@ fn kept_merged_image<'a>(doc: &'a Document, ex: &mut Ex<'_>, fmt: PixelFormat) -
     let (extra, quick_mask_id) = append_extra_channels(doc, ex, &mut extra_planes, has_alpha, fmt.sample);
     let channels = ex.cc + usize::from(has_alpha) + extra.len();
     let image_data = ImageData::new(Compression::from_u16(kept.compression), kept.data.to_vec());
-    let header = u16::try_from(channels)
-        .ok()
-        .filter(|&n| n == kept.channels)
-        .map(|n| Header::new(ex.version, doc.size.width, doc.size.height, n, depth, mode))
-        .filter(|header| image_data.decode(header).is_ok_and(|planes| planes.ends_with(&extra_planes)));
-    let Some(header) = header else {
+    // Decoded once: the same planes check the kept image and, with the setting on, become the raw one.
+    let decoded = u16::try_from(channels).ok().filter(|&n| n == kept.channels).and_then(|n| {
+        let header = Header::new(ex.version, doc.size.width, doc.size.height, n, depth, mode);
+        let planes = image_data.decode(&header).ok()?;
+        planes.ends_with(&extra_planes).then_some((header, planes))
+    });
+    let Some((header, planes)) = decoded else {
         ex.warnings.truncate(warnings);
         return None;
     };
+    // Disable Compression of PSD and PSB Files (#25917): the stored pixels, written raw.
+    let image_data = if ex.uncompressed && image_data.compression != Compression::Raw { ImageData::new(Compression::Raw, planes) } else { image_data };
     let image_data = match &ex.stage {
         Some(stage) => stage.image(image_data),
         None => image_data,

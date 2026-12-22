@@ -2284,7 +2284,9 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
         }
         gate.is_some_and(|gate| gate(cmd, &req).is_err() || gate("layer.smartObjects.updateModifiedContent", &json!({"path": link})).is_err())
     };
-    let packaged = build_package(doc, document.as_deref(), &name, &ext, &folder, &build, &refused);
+    // A PSD or PSB package follows Preferences › File Handling › Disable Compression of PSD and PSB Files (#25917).
+    let save = crate::file_cmds::SaveOpts { psd_disable_compression: s.prefs().file_handling.disable_psd_compression, ..Default::default() };
+    let packaged = build_package(doc, document.as_deref(), &PackageFile { name: &name, ext: &ext, save }, &folder, &build, &refused);
     let result = packaged.and_then(|r| install_package(&build, &folder, existed).map(|()| r));
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&build);
@@ -2292,9 +2294,24 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     result
 }
 
+/// The packaged document's file: its base name, its format and how it is saved.
+struct PackageFile<'a> {
+    name: &'a str,
+    ext: &'a str,
+    save: crate::file_cmds::SaveOpts,
+}
+
 /// Writes the package of `doc` into `build`, linked to the paths it will have once `build` is
 /// moved to `folder`.
-fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &str, folder: &str, build: &str, refused: &dyn Fn(&str) -> bool) -> Result<Value> {
+fn build_package(
+    mut doc: Document,
+    document: Option<&str>,
+    package_file: &PackageFile,
+    folder: &str,
+    build: &str,
+    refused: &dyn Fn(&str) -> bool,
+) -> Result<Value> {
+    let PackageFile { name, ext, save } = *package_file;
     let links_dir = join(folder, "Links");
     let build_links = join(build, "Links");
     // Copy every linked file once; relink the copy of the document to the copies.
@@ -2400,7 +2417,7 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
     }
     let file = format!("{}.{ext}", crate::file_cmds::sanitize(name));
     let mut warnings = embedded_warnings;
-    warnings.extend(crate::file_cmds::save_doc(&pdoc, &join(build, &file), None)?);
+    warnings.extend(crate::file_cmds::save_doc(&pdoc, &join(build, &file), save)?);
     let out = join(folder, &file);
     Ok(json!({"folder": folder, "document": out, "links": copied.iter().map(|(_, t)| t).collect::<Vec<_>>(), "missing": missing, "warnings": warnings}))
 }

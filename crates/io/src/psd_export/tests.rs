@@ -776,6 +776,7 @@ fn writer(doc: &Document) -> Ex<'static> {
         cc: 3,
         cmyk: false,
         version: Version::Psd,
+        uncompressed: false,
         next_id: 0,
         used_ids: Default::default(),
         layer_ids: Default::default(),
