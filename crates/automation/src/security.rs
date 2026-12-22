@@ -176,6 +176,11 @@ fn replace_token_file_after_remove(path: &Path, after_remove: impl FnOnce(&Path)
 /// A missing token file is created atomically with owner-only permissions; an existing one is
 /// checked for owner-only permissions, read and validated.
 pub fn server_token(supplied: Option<&str>, token_file: Option<&Path>) -> Result<String, AutomationError> {
+    // The framework draws a token before it looks at the file and reports a failed draw as `Io`.
+    // Drawing one here first keeps PhotoCraft's `Other` for an unavailable random source, as before.
+    if supplied.is_none() {
+        generate_token()?;
+    }
     Ok(craft::automation::security::server_token(supplied, token_file)?)
 }
 
