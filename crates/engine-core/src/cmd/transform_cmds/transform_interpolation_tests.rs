@@ -127,3 +127,72 @@ fn a_smart_object_keeps_its_own_method_and_reads_a_variant_as_bicubic() {
     s.execute("edit.transform", json!({"scaleX": 90, "scaleY": 90, "interpolation": "bicubicSharper"})).unwrap();
     assert_eq!(method(&s), Some(Interp::Bicubic));
 }
+
+/// The box commits a move as a rectangle and the quad it goes to, whose scale is a rounding error off 1.
+#[test]
+fn a_move_committed_from_the_box_keeps_its_size_and_bicubics_sampling() {
+    let mut s = lined();
+    s.edit("Narrow", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        *surface = Surface::new(surface.format());
+        (0..49).for_each(|x| surface.fill_rect(Rect::new(100 + x, 75, 101 + x, 124), &[x as f32 / 49.0, 0.5, 0.0, 1.0]));
+        Ok(())
+    })
+    .unwrap();
+    for by in [0.5, 0.3, 7.0] {
+        let (x0, y0, x1, y1) = (100.0 + by, 75.0 + by, 149.0 + by, 124.0 + by);
+        let moved = json!({"rect": [100, 75, 149, 124], "quad": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]});
+        let bicubic = drawn(&mut s, moved.clone(), Some("bicubic"));
+        for method in ["bicubicAutomatic", "bicubicSmoother", "bicubicSharper"] {
+            assert!(drawn(&mut s, moved.clone(), Some(method)) == bicubic, "{method} by {by}");
+        }
+    }
+}
+
+/// Transform Again draws what the transform it repeats would draw, with or without a method named.
+#[test]
+fn transform_again_repeats_the_method_that_ran() {
+    for method in [None, Some("nearest")] {
+        let mut s = lined();
+        let mut params = json!({"rect": [100, 75, 300, 225], "quad": [[27, 20], [373, 20], [373, 280], [27, 280]]});
+        if let Some(name) = method {
+            params["interpolation"] = json!(name);
+        }
+        let once = drawn(&mut s, params, None);
+        s.execute("edit.transform.again", json!({})).unwrap();
+        let st = s.active().unwrap();
+        assert!(*st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap() == once, "{method:?}");
+    }
+}
+
+/// Red beside half-transparent blue, beside nothing: colour counts in full from any pixel that has some, and a fully
+/// transparent one takes none away. Read from the reference application's own renders, row 80 of the 400 × 200 document.
+#[test]
+fn scales_mix_partly_transparent_pixels_as_the_reference_does() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 200})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("Blocks", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let blocks = [
+            (100, 60, 20, 40, [1.0, 1.0, 1.0, 1.0]),
+            (130, 60, 20, 40, [1.0, 1.0, 1.0, 1.0]),
+            (150, 60, 20, 40, [1.0, 0.0, 0.0, 1.0]),
+            (170, 60, 20, 40, [0.0, 0.0, 1.0, 128.0 / 255.0]),
+            (190, 60, 10, 10, [0.0, 1.0, 0.0, 1.0]),
+        ];
+        blocks.iter().for_each(|(x, y, w, h, c)| surface.fill_rect(Rect::new(*x, *y, x + w, y + h), c));
+        Ok(())
+    })
+    .unwrap();
+    let enlarged = [(98, [255, 255, 255, 200]), (99, [255, 255, 255, 55]), (183, [200, 0, 55, 227]), (184, [55, 0, 200, 156])];
+    let reduced = [(132, [255, 255, 255, 16]), (161, [239, 0, 16, 247]), (162, [16, 0, 239, 136])];
+    let far = [(147, [255, 255, 255, 242]), (152, [242, 0, 13, 248]), (153, [13, 0, 242, 135]), (156, [0, 0, 255, 7])];
+    for (sx, sy, method, pixels) in [(170, 170, "bicubicSmoother", &enlarged[..]), (60, 60, "bicubicSharper", &reduced), (15, 60, "bicubicSharper", &far)] {
+        let out = drawn(&mut s, json!({"scaleX": sx, "scaleY": sy}), Some(method));
+        for (x, want) in pixels {
+            let got: Vec<f32> = out.pixel(*x, 80).iter().map(|v| v * 255.0).collect();
+            assert!(got.iter().zip(want).all(|(g, w)| (g - *w as f32).abs() <= 2.0), "{sx} % x {sy} % at {x}: {got:?}, want {want:?}");
+        }
+    }
+}

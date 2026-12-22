@@ -153,8 +153,10 @@ fn axis_scales(h: &Homography, r: Rect) -> Option<(f64, f64)> {
     // Rounding leaves a trace of skew in a half turn. It counts by how far it moves the pixels of
     // `r`, which may lie far from the origin.
     let still = |v: f64, a: i32, b: i32| v.abs() * f64::from(a).abs().max(f64::from(b).abs()) < 1e-4;
+    // A box moved as a rectangle and a quad has a scale a rounding error off 1: it keeps its size.
+    let whole = |k: f64| if (k - 1.0).abs() < 1e-9 { 1.0 } else { k };
     // No projective term at all: a tiny one dropped here would move pixels far from the origin by many pixels.
-    (still(m[1], r.y0, r.y1) && still(m[3], r.x0, r.x1) && m[6] == 0.0 && m[7] == 0.0).then(|| (m[0].abs(), m[4].abs()))
+    (still(m[1], r.y0, r.y1) && still(m[3], r.x0, r.x1) && m[6] == 0.0 && m[7] == 0.0).then(|| (whole(m[0].abs()), whole(m[4].abs())))
 }
 
 /// `h` scaled so its last entry is 1 (the same map), or `None` when that entry is zero or not finite.

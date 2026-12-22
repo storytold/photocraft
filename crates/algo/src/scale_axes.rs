@@ -13,8 +13,9 @@
 //!    The kernel is Image Size's Keys cubic for the filter and scale ([`Filter::kernel`]); its
 //!    weights are 14-bit integers: each normalised weight times 16384, truncated toward zero,
 //!    except the largest, which takes what the others leave of 16384. Colour is filtered straight
-//!    (not premultiplied) with the edge pixels repeated outwards; alpha is filtered on its own,
-//!    reading transparency beyond the edges. Each result is rounded, halves up, and clipped to the
+//!    (a half-transparent pixel counts in full) with the edge pixels repeated outwards, over the
+//!    pixels that are not fully transparent: those have no colour and are left out. Alpha is
+//!    filtered on its own, reading transparency beyond the edges. Each result is rounded, halves up, and clipped to the
 //!    sample range.
 //! 4. **Below ¼ along an axis**, the image is first averaged down to four times the target (each
 //!    sample the plain mean of the samples it covers, rounded), then filtered as at ¼.
@@ -121,6 +122,7 @@ fn scale_in_bands(src: &Surface, bounds: Rect, [sx, sy, x0, y0]: [f64; 4], filte
         Some(Image { w: nx, h: r1 - r0, n, px })
     };
     let mut out = Surface::new(fmt);
+    let progress = |rows: usize| ctl.progress(rows as f32 / ny as f32);
     let band = (band_samples / nx.saturating_mul(n).max(1)).clamp(1, ny);
     if ny == h {
         // Rows copied: each band reads its own rows.
@@ -135,6 +137,7 @@ fn scale_in_bands(src: &Surface, bounds: Rect, [sx, sy, x0, y0]: [f64; 4], filte
                     px.copy_from_slice(line);
                 }
             })?;
+            progress(y1);
         }
         return Some(out);
     }
@@ -181,6 +184,7 @@ fn scale_in_bands(src: &Surface, bounds: Rect, [sx, sy, x0, y0]: [f64; 4], filte
                 blend_rows(&img, t, r0, h, x, depth, px);
             }
         })?;
+        progress(y1);
     }
     Some(out)
 }
@@ -239,12 +243,6 @@ pub(crate) struct Image {
     pub(crate) h: usize,
     pub(crate) n: usize,
     pub(crate) px: Vec<f32>,
-}
-
-impl Image {
-    pub(crate) fn at(&self, x: usize, y: usize, c: usize) -> f32 {
-        self.px.get((y * self.w + x) * self.n + c).copied().unwrap_or(0.0)
-    }
 }
 
 /// How one depth's samples are stored and rounded.
@@ -473,32 +471,56 @@ fn pass(img: &Image, len: usize, a: f64, stretch: f64, depth: Depth, vertical: b
     Some(Image { w: ow, h: oh, n, px })
 }
 
+/// Adds the pixel `p`, `q` times, to `acc`: a pixel's channels, then the weight its colour has so
+/// far. A fully transparent pixel has no colour to give, any other gives it in full. One repeated
+/// from an edge (not `within` the image) adds no alpha.
+#[inline]
+fn add(acc: &mut [f64], p: &[f32], q: f64, within: bool) {
+    let (Some((weight, acc)), Some((a, colour))) = (acc.split_last_mut(), p.split_last()) else { return };
+    let Some((alpha, sums)) = acc.split_last_mut() else { return };
+    if *a > 0.0 {
+        sums.iter_mut().zip(colour).for_each(|(s, v)| *s += f64::from(*v) * q);
+        *weight += q;
+    }
+    if within {
+        *alpha += f64::from(*a) * q;
+    }
+}
+
+/// The channels summed by [`add`] with weights of `unit` in all, the colour brought to that unit.
+/// Exact where no pixel was fully transparent. The colour's weight can be negative (the kernel's
+/// side lobes at a repeated edge); so are its sums then, and their ratio is a colour.
+#[inline]
+fn sums(acc: &mut [f64], unit: f64) -> &[f64] {
+    let Some((weight, channels)) = acc.split_last_mut() else { return &[] };
+    if let Some((_, colour)) = channels.split_last_mut() {
+        let part = *weight / unit;
+        colour.iter_mut().for_each(|s| *s = if part != 0.0 { *s / part } else { 0.0 });
+    }
+    channels
+}
+
 /// One row of a horizontal pass: output pixel `o` of `row` is `taps[o]` over the pixels of `line`
 /// (`n` channels each). Colour repeats the edge outwards; alpha reads transparency there.
 fn blend_line(line: &[f32], n: usize, taps: &[Taps], depth: Depth, row: &mut [f32]) {
     let alpha = n.saturating_sub(1);
     let last = (line.len() / n.max(1)) as i64 - 1;
-    let mut acc = vec![0.0f64; n];
+    let mut acc = vec![0.0f64; n + 1];
     for (out, t) in row.chunks_exact_mut(n).zip(taps) {
         acc.fill(0.0);
         let window = usize::try_from(t.start).ok().filter(|_| t.start + t.q.len() as i64 - 1 <= last).and_then(|s| line.get(s * n..(s + t.q.len()) * n));
         if let Some(window) = window {
             // Every tap inside the line: its pixels lie side by side.
-            for (p, &q) in window.chunks_exact(n).zip(&t.q) {
-                let q = q as f64;
-                acc.iter_mut().zip(p).for_each(|(s, v)| *s += f64::from(*v) * q);
-            }
+            window.chunks_exact(n).zip(&t.q).for_each(|(p, &q)| add(&mut acc, p, q as f64, true));
         } else {
             for (step, &q) in t.q.iter().enumerate() {
                 let i = t.start + step as i64;
                 let at = i.clamp(0, last.max(0)) as usize * n;
                 let Some(p) = line.get(at..at + n) else { continue };
-                let channels = if (0..=last).contains(&i) { n } else { alpha };
-                let q = q as f64;
-                acc.iter_mut().zip(p).take(channels).for_each(|(s, v)| *s += f64::from(*v) * q);
+                add(&mut acc, p, q as f64, (0..=last).contains(&i));
             }
         }
-        for (c, (v, s)) in out.iter_mut().zip(&acc).enumerate() {
+        for (c, (v, s)) in out.iter_mut().zip(sums(&mut acc, ONE as f64)).enumerate() {
             *v = depth.settle(*s, c == alpha);
         }
     }
@@ -511,23 +533,17 @@ fn blend_rows(img: &Image, t: &Taps, first: usize, total: usize, x: usize, depth
     let n = img.n;
     let alpha = n.saturating_sub(1);
     let last = total as i64 - 1;
-    let mut acc = vec![0.0f64; out.len()];
+    let mut acc = vec![0.0f64; out.len() / n.max(1) * (n + 1)];
     for (step, &q) in t.q.iter().enumerate() {
         let i = t.start + step as i64;
         let Some(local) = (i.clamp(0, last.max(0)) as usize).checked_sub(first) else { continue };
         let at = (local * img.w + x) * n;
         let Some(src) = img.px.get(at..).and_then(|s| s.get(..out.len())) else { continue };
-        let q = q as f64;
-        if (0..=last).contains(&i) {
-            acc.iter_mut().zip(src).for_each(|(s, v)| *s += f64::from(*v) * q);
-        } else {
-            for (s, p) in acc.chunks_exact_mut(n).zip(src.chunks_exact(n)) {
-                s.iter_mut().zip(p).take(alpha).for_each(|(s, v)| *s += f64::from(*v) * q);
-            }
-        }
+        let within = (0..=last).contains(&i);
+        acc.chunks_exact_mut(n + 1).zip(src.chunks_exact(n)).for_each(|(s, p)| add(s, p, q as f64, within));
     }
-    for (o, s) in out.chunks_exact_mut(n).zip(acc.chunks_exact(n)) {
-        for (c, (v, s)) in o.iter_mut().zip(s).enumerate() {
+    for (o, s) in out.chunks_exact_mut(n).zip(acc.chunks_exact_mut(n + 1)) {
+        for (c, (v, s)) in o.iter_mut().zip(sums(s, ONE as f64)).enumerate() {
             *v = depth.settle(*s, c == alpha);
         }
     }
@@ -556,13 +572,22 @@ fn average(img: &Image, len: usize, depth: Depth, vertical: bool) -> Option<Imag
         for (x, out) in row.chunks_exact_mut(n).enumerate() {
             let (o, line) = if vertical { (y, x) } else { (x, y) };
             let Some(&(a, b)) = spans.get(o) else { continue };
-            for (c, v) in out.iter_mut().enumerate() {
-                let sum: f64 = (a..b).map(|i| f64::from(if vertical { img.at(line, i, c) } else { img.at(i, line, c) })).sum();
-                *v = depth.mean(sum, b - a);
+            let mut acc = vec![0.0f64; n + 1];
+            for i in a..b {
+                let at = if vertical { i * img.w + line } else { line * img.w + i } * n;
+                if let Some(p) = img.px.get(at..at + n) {
+                    add(&mut acc, p, 1.0, true);
+                }
             }
+            mean_pixel(&mut acc, b - a, depth, out);
         }
     });
     Some(Image { w: ow, h: oh, n, px })
+}
+
+/// The pixel `out` averaged from `count` pixels summed by [`add`].
+fn mean_pixel(acc: &mut [f64], count: usize, depth: Depth, out: &mut [f32]) {
+    out.iter_mut().zip(sums(acc, count.max(1) as f64)).for_each(|(o, s)| *o = depth.mean(*s, count));
 }
 
 /// [`average`] down the rows of an image of `(w, h, n)` that `rows` hands out a range at a time,
@@ -577,6 +602,7 @@ fn average_rows(
     ctl: &Interrupt,
 ) -> Option<Image> {
     let line = w.checked_mul(n)?.max(1);
+    let sum_line = w.checked_mul(n + 1)?.max(1);
     let read = (budget / line).max(1);
     // The averaged rows summed together: as many as one read covers.
     let group = (read / h.div_ceil(len.max(1)).max(1)).clamp(1, len.max(1));
@@ -585,9 +611,10 @@ fn average_rows(
         let first = g * group;
         let count = out.len() / line;
         let (from, to) = (span(first, h, len).0, span(first + count - 1, h, len).1);
-        let mut sums: Vec<f64> = Vec::new();
-        sums.try_reserve_exact(out.len()).ok()?;
-        sums.resize(out.len(), 0.0);
+        let mut acc: Vec<f64> = Vec::new();
+        let cells = sum_line.checked_mul(count)?;
+        acc.try_reserve_exact(cells).ok()?;
+        acc.resize(cells, 0.0);
         let mut r0 = from;
         while r0 < to {
             if ctl.cancelled() {
@@ -595,19 +622,23 @@ fn average_rows(
             }
             let r1 = r0.saturating_add(read).min(to);
             let img = rows(r0, r1)?;
-            crate::par::chunks_mut(&mut sums, line, true, |i, sum| {
+            crate::par::chunks_mut(&mut acc, sum_line, true, |i, sum| {
                 let (a, b) = span(first + i, h, len);
                 for y in a.max(r0)..b.min(r1) {
                     if let Some(row) = img.px.get((y - r0) * line..(y - r0 + 1) * line) {
-                        sum.iter_mut().zip(row).for_each(|(s, v)| *s += f64::from(*v));
+                        sum.chunks_exact_mut(n + 1).zip(row.chunks_exact(n)).for_each(|(s, p)| add(s, p, 1.0, true));
                     }
                 }
             });
             r0 = r1;
+            // Reading the source is nearly all the work of so small a result.
+            ctl.progress(r1 as f32 / h as f32);
         }
-        for (i, (out, sum)) in out.chunks_exact_mut(line).zip(sums.chunks_exact(line)).enumerate() {
+        for (i, (out, sum)) in out.chunks_exact_mut(line).zip(acc.chunks_exact_mut(sum_line)).enumerate() {
             let (a, b) = span(first + i, h, len);
-            out.iter_mut().zip(sum).for_each(|(o, s)| *o = depth.mean(*s, b - a));
+            for (o, s) in out.chunks_exact_mut(n).zip(sum.chunks_exact_mut(n + 1)) {
+                mean_pixel(s, b - a, depth, o);
+            }
         }
     }
     Some(Image { w, h: len, n, px })
@@ -688,6 +719,28 @@ mod tests {
             // Colour is filtered straight: a flat layer keeps its colour to the edge.
             let p = out.pixel(b.x0, mid);
             assert!((p[0] - 0.2).abs() < 0.003 && (p[2] - 0.6).abs() < 0.003, "{k} {filter:?} {p:?}");
+        }
+    }
+
+    /// Transparent pixels inside the layer's box are stored black: they must not darken the colour
+    /// next to them, in either pass or in the averaging of a far reduction.
+    #[test]
+    fn transparency_inside_the_layer_does_not_darken_its_edges() {
+        for fmt in [PixelFormat::RGBA8, PixelFormat::RGBA16] {
+            let mut src = Surface::new(fmt);
+            for (x, y, a) in [(0, 0, 1.0), (25, 0, 0.5), (0, 25, 0.25), (57, 57, 1.0)] {
+                src.fill_rect(Rect::new(x, y, x + 7, y + 7), &[1.0, 1.0, 1.0, a]);
+            }
+            for filter in [Filter::Smoother, Filter::Sharper] {
+                for (kx, ky) in [(1.73, 1.73), (0.57, 0.57), (0.12, 0.15)] {
+                    let out = scale(&src, Rect::new(0, 0, 64, 64), [kx, ky, 0.3, 0.0], filter, &Interrupt::NONE).unwrap();
+                    let b = out.content_bounds();
+                    for (x, y) in (b.y0..b.y1).flat_map(|y| (b.x0..b.x1).map(move |x| (x, y))) {
+                        let p = out.pixel(x, y);
+                        assert!(p[3] == 0.0 || p[..3].iter().all(|v| *v > 0.99), "{fmt:?} {filter:?} {kx} ({x}, {y}): {p:?}");
+                    }
+                }
+            }
         }
     }
 
