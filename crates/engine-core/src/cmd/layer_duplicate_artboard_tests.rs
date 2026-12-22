@@ -99,6 +99,31 @@ fn the_copy_goes_above_the_active_layer_on_the_board_or_on_top_of_the_board() {
     assert_eq!(ab(&s).layer(one).unwrap().children().unwrap().last().map(|l| l.id), Some(on_one));
 }
 
+/// Two artboards "Same", the lower at 0,0 and the upper at 300,100. `artboardId` picks either one; the name alone
+/// means the upper one, also in the step journaled for a pick by id, which holds no id.
+#[test]
+fn an_id_picks_one_of_several_artboards_of_a_name_and_the_name_means_the_topmost() {
+    let (mut s, [top, _, _]) = session();
+    let boards: Vec<(LayerId, Rect)> = ab(&s).artboards().into_iter().map(|(id, _, b)| (id, b.rect)).collect();
+    s.edit("rename", |doc, _| {
+        for (id, _) in &boards {
+            doc.layer_mut(*id).ok_or_else(|| crate::EngineError::Other("no board".into()))?.name = "Same".into();
+        }
+        Ok(())
+    })
+    .unwrap();
+    let [lower, upper] = boards[..] else { panic!("two boards") };
+    let source = super::layer_copy_cmds::shown_bounds(s.documents()[0].doc.layer(top).unwrap()).unwrap();
+    for (params, (id, rect)) in [(json!({"artboardId": lower.0.0}), lower), (json!({"artboardId": upper.0.0}), upper), (json!({"artboard": "Same"}), upper)] {
+        let copy = copy(&mut s, top, params.clone());
+        assert_eq!(ab(&s).artboard_of(copy), Some(id), "{params}");
+        let to = bounds(&s, copy);
+        assert_eq!((to.x0 - source.x0, to.y0 - source.y0), (rect.x0, rect.y0), "{params}: offset by that board's origin");
+        let step = &s.journal.last().unwrap().1;
+        assert_eq!((step.get("artboard"), step.get("artboardId")), (Some(&json!("Same")), None), "{params}");
+    }
+}
+
 #[test]
 fn a_name_that_is_not_an_artboard_of_the_destination_is_an_error() {
     let (mut s, [top, _, _]) = session();
@@ -107,6 +132,11 @@ fn a_name_that_is_not_an_artboard_of_the_destination_is_an_error() {
     for artboard in [json!("Nope"), json!("Top"), json!(3), json!(["AB One"])] {
         let err = s.execute("layer.copyToDocument", json!({"document": 1, "layers": [top.0], "artboard": artboard}));
         assert!(err.is_err(), "{artboard}");
+    }
+    let inside = ab(&s).walk().into_iter().find(|(_, _, l)| l.name == "Inside").map(|(_, _, l)| l.id.0).unwrap();
+    for id in [json!(inside), json!(u64::MAX), json!(-1), json!("AB One")] {
+        let err = s.execute("layer.copyToDocument", json!({"document": 1, "layers": [top.0], "artboardId": id}));
+        assert!(err.is_err(), "{id}");
     }
     assert_eq!(ab(&s).layer_count(), count, "nothing is copied");
 }
