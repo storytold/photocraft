@@ -284,8 +284,10 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     let bw = wdoc.size.width as usize;
     // Copies that retain the working space are tagged above. Keep the default sRGB tag for
     // the remaining untagged web output (#9325).
-    let srgb = (st.embed_icc && wdoc.icc_profile.is_none()).then(|| craft_cms::Builtin::Srgb.profile().to_bytes().to_vec());
-    let icc = wdoc.icc_profile.as_deref().map(|v| v.as_slice()).or(srgb.as_deref());
+    // A CMYK document writes no profile: its Embed Color Profile is greyed in the dialog (#26488).
+    let cmyk = doc.mode == photocraft_doc::ColorMode::Cmyk;
+    let srgb = (st.embed_icc && !cmyk && wdoc.icc_profile.is_none()).then(|| craft_cms::Builtin::Srgb.profile().to_bytes().to_vec());
+    let icc = wdoc.icc_profile.as_deref().map(|v| v.as_slice()).or(srgb.as_deref()).filter(|_| !cmyk);
     let xmp = web_xmp(&doc, st.metadata);
     let exif = web_exif(&doc, st.metadata);
     let dpi = wdoc.resolution_dpi;
