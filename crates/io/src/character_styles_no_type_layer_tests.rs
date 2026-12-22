@@ -71,6 +71,18 @@ fn a_bitmap_psd_and_a_layered_tiff_say_it_too() {
     assert!(is_not_saved(&w, "character styles"), "{w:?}");
 }
 
+/// Bitmap and Multichannel files have no layer section: their type layers are not written.
+#[test]
+fn a_layerless_mode_with_a_type_layer_says_the_styles_are_not_saved() {
+    for mode in [ColorMode::Bitmap, ColorMode::Multichannel] {
+        let mut doc = document(mode);
+        add_character_style(&mut doc);
+        add_type_layer(&mut doc);
+        let w = style_warnings(&doc, "t.psd");
+        assert!(is_not_saved(&w, "character styles"), "{mode:?}: {w:?}");
+    }
+}
+
 #[test]
 fn a_save_after_the_last_type_layer_was_deleted_says_it() {
     let mut doc = document(ColorMode::Rgb);
