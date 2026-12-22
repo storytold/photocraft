@@ -301,8 +301,12 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 crate::type_tool::box_size_key(app),
             ),
         ),
-        // Brush Settings' Transfer section follows the tool, and its Texture section picks from the library's patterns.
-        "brushSettings" => settings(app, (brush(app), app.ui.tool, app.ui.brush_section, super::preset_browser::pattern_picker_key(app))),
+        // Brush Settings' Transfer section follows the tool, its pages the Eraser's Mode, and its Texture section picks
+        // from the library's patterns.
+        "brushSettings" => {
+            let eraser_mode = app.ui.tool_options.eraser_mode.as_str();
+            settings(app, (brush(app), app.ui.tool, eraser_mode, app.ui.brush_section, super::preset_browser::pattern_picker_key(app)))
+        }
         "brushes" => settings(app, (brush(app), crate::paint_mouse::has_brush_picker(app.ui.tool), app.ui.brushes_panel.revision())),
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),
         "character" => version(
@@ -730,6 +734,9 @@ mod tests {
         assert_eq!(moved(&mut app, &|app| app.ui.tool_options.fill_opacity = 50.0), ["optionsBar"], "a tool option a key sets");
         let sample = moved(&mut app, &|app| app.ui.tool_options.eyedropper.size = craft::color_ui::ui::SampleSize::Avg5);
         assert_eq!(sample, ["info", "optionsBar"], "the Sample Size the canvas menu picks");
+        app.ui.tool = Tool::Eraser;
+        let mode = moved(&mut app, &|app| crate::canvas::strokes::set_eraser_mode(app, "block"));
+        assert_eq!(mode, ["brushSettings", "optionsBar"], "the Eraser's Mode, which greys Brush Settings pages");
         app.ui.tool = Tool::Type;
         let edit = |caret| crate::state::TextEdit {
             layer: 1,
