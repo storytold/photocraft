@@ -94,7 +94,8 @@ pub(super) fn default_style_params(app: &PhotocraftApp, o: &crate::state::ToolOp
             p[key] = value.clone();
         }
     }
-    // New text is in the interface language's language unless the tool sets one (#20244). Only new layers and the panels' defaults read this: a layer that sets no language keeps none.
+    // New text is in the interface language's language unless the tool sets one (#20244). Only new layers
+    // and the panels' defaults read this: a layer that sets no language keeps none.
     if p.get("language").is_none()
         && let Some(tag) = super::values::locale_language(crate::i18n::current().code())
     {
