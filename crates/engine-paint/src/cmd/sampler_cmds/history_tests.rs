@@ -44,7 +44,7 @@ fn sampler_commands_record_undoable_history() {
 #[test]
 fn sampler_undo_crosses_a_gap_after_the_pinned_history_source() {
     let mut s = session();
-    s.active_mut().unwrap().history.max_states = 2;
+    s.active_mut().unwrap().history.max_states = 3;
     s.execute("history.setSource", json!({"state": 0})).unwrap();
     s.execute("view.colorSamplers.add", json!({"x": 3, "y": 4})).unwrap();
     s.execute("view.colorSamplers.add", json!({"x": 8, "y": 9})).unwrap();
@@ -153,23 +153,6 @@ fn deleting_a_sampler_history_row_preserves_the_surrounding_states() {
     assert_eq!(samplers(&mut s), first);
     s.execute("edit.redo", json!({})).unwrap();
     assert_eq!(samplers(&mut s), moved);
-}
-
-#[test]
-fn grouped_action_keeps_undo_for_sampler_only_edits() {
-    let mut s = session();
-    s.edit_prefs(|prefs| prefs.actions.create_single_history_state = true);
-    crate::action_history::begin(&mut s, "Pin colors");
-    s.execute("view.colorSamplers.add", json!({"x": 3, "y": 4})).unwrap();
-    s.execute("view.colorSamplers.add", json!({"x": 8, "y": 9})).unwrap();
-    crate::action_history::finish(&mut s);
-
-    assert_eq!(s.active().unwrap().history.undo_label(), Some("Action: Pin colors"));
-    let pinned = samplers(&mut s);
-    s.execute("edit.undo", json!({})).unwrap();
-    assert_eq!(samplers(&mut s), json!([]));
-    s.execute("edit.redo", json!({})).unwrap();
-    assert_eq!(samplers(&mut s), pinned);
 }
 
 #[test]

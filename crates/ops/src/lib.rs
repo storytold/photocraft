@@ -792,7 +792,7 @@ impl History {
     /// them back, and the state legacy ⌘Z took off the list ([`Self::hold_current`]).
     pub fn kept_ids(&self) -> impl Iterator<Item = u64> + '_ {
         let cleared = self.cleared.iter().flat_map(|c| c.undo.iter().chain(c.redo.iter()));
-        let evicted = self.last_record.iter().flat_map(|r| r.evicted.iter().map(|(_, state)| state));
+        let evicted = self.last_record.iter().flat_map(|r| r.evicted.iter().map(|held| &held.state));
         self.row_ids().chain(cleared.chain(evicted).chain(self.held_undone.iter()).map(|state| state.id))
     }
 

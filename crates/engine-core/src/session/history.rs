@@ -384,3 +384,48 @@ mod held_selection_tests {
         assert!(st.selected_layers().is_empty());
     }
 }
+
+#[cfg(test)]
+mod color_sampler_step_tests {
+    use serde_json::json;
+
+    fn session() -> crate::Session {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 40, "height": 30})).unwrap();
+        s
+    }
+
+    fn samplers(s: &crate::Session) -> Vec<[f64; 2]> {
+        s.active().unwrap().color_samplers.clone()
+    }
+
+    #[test]
+    fn a_grouped_action_keeps_undo_for_sampler_only_edits() {
+        let mut s = session();
+        s.edit_prefs(|prefs| prefs.actions.create_single_history_state = true);
+        let pinned = vec![[3.5, 4.5], [8.5, 9.5]];
+        crate::action_history::begin(&mut s, "Pin colors");
+        s.edit_color_samplers("New Color Sampler", pinned[..1].to_vec()).unwrap();
+        s.edit_color_samplers("New Color Sampler", pinned.clone()).unwrap();
+        crate::action_history::finish(&mut s);
+
+        assert_eq!(s.active().unwrap().history.undo_label(), Some("Action: Pin colors"));
+        assert!(s.undo());
+        assert!(samplers(&s).is_empty());
+        assert!(s.redo());
+        assert_eq!(samplers(&s), pinned);
+    }
+
+    /// Use Legacy Undo Shortcuts takes the step off the list and brings it back, with its samplers.
+    #[test]
+    fn the_legacy_toggle_takes_a_sampler_step_back_and_forth() {
+        let mut s = session();
+        s.edit_prefs(|prefs| prefs.legacy_undo_keys = true);
+        s.edit_color_samplers("New Color Sampler", vec![[3.5, 4.5]]).unwrap();
+        assert!(s.legacy_toggle());
+        assert!(samplers(&s).is_empty());
+        assert!(s.legacy_toggle());
+        assert_eq!(samplers(&s), [[3.5, 4.5]]);
+        assert!(!s.active().unwrap().is_dirty(), "no sampler step dirties a clean document");
+    }
+}
