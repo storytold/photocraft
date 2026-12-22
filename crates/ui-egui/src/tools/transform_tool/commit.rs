@@ -36,6 +36,17 @@ pub fn apply_box(app: &mut PhotocraftApp) {
     commit(app);
 }
 
+/// Applies the open warp the options bar was asked to apply in this pass (`warp_apply_waits`). The bar takes Enter before
+/// the canvas reads its keys: applied there, an arrow of the same pass would move the layer after the warp instead of
+/// the warp (#27831). A session that ended meanwhile (Escape) is left alone.
+pub(crate) fn apply_waiting_warp(app: &mut PhotocraftApp) {
+    if let Some(session) = app.warp_apply_waits.take()
+        && app.ui.transform.as_ref().is_some_and(|t| t.id == session)
+    {
+        apply_box(app);
+    }
+}
+
 /// How far, in pixels, the corners may be off a parallelogram and still count as one for the live shape question.
 /// `edit.transform` keeps a shape live only for an exact one, however large the box: this leaves room for the float
 /// noise of turning a box, and any drag of a corner is far above it.

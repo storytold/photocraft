@@ -230,18 +230,20 @@ fn a_type_layer_lands_where_the_turned_preview_showed_it() {
     assert!((landed.0 - by.x).abs() < 1e-6 && (landed.1 - by.y).abs() < 1e-6, "shown {by:?}, landed {landed:?}");
 }
 
-/// Enter in the same pass as an arrow (a slow frame) applies that arrow too. With the options bar hidden: shown, its
-/// apply button takes the Enter before the canvas gets a key.
+/// Enter in the same pass as an arrow (a slow frame) applies that arrow too, in the one step: with the options bar shown,
+/// whose apply button takes the Enter before the canvas gets a key, and with it hidden.
 #[test]
 fn an_arrow_in_the_same_pass_as_enter_counts() {
-    let mut h = warp_harness(Tool::Move, |app| app.ui.panels.options_bar = false);
-    let (bounds, history) = (layer_bounds(h.state()), steps(h.state()));
     let press = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
-    h.input_mut().events.extend([press(Key::ArrowRight, true), press(Key::ArrowRight, false), press(Key::Enter, true), press(Key::Enter, false)]);
-    h.run_steps(3);
-    assert!(h.state().ui.transform.is_none(), "{}", h.state().ui.status);
-    assert_eq!(layer_bounds(h.state()), bounds.translate(1, 0));
-    assert_eq!(steps(h.state())[history.len()..], ["Warp"]);
+    for bar in [true, false] {
+        let mut h = warp_harness(Tool::Move, |app| app.ui.panels.options_bar = bar);
+        let (bounds, history) = (layer_bounds(h.state()), steps(h.state()));
+        h.input_mut().events.extend([press(Key::ArrowRight, true), press(Key::ArrowRight, false), press(Key::Enter, true), press(Key::Enter, false)]);
+        h.run_steps(3);
+        assert!(h.state().ui.transform.is_none(), "bar {bar}: {}", h.state().ui.status);
+        assert_eq!(layer_bounds(h.state()), bounds.translate(1, 0), "bar {bar}");
+        assert_eq!(steps(h.state())[history.len()..], ["Warp"], "bar {bar}");
+    }
 }
 
 /// Arrows that cancel out leave an untouched warp in a turned view too, where a step is no whole number: Enter adds no step.
