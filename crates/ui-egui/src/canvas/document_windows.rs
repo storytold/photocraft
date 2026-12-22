@@ -253,6 +253,25 @@ pub(crate) fn wrap_decision(ctx: &egui::Context, window: u64) -> Option<bool> {
     ctx.data(|d| d.get_temp::<bool>(wrap_decision_key(window)))
 }
 
+/// Marks a floating window whose next zoom keeps its size.
+fn keep_size_key(window: u64) -> egui::Id {
+    egui::Id::unique(("floating document zoom keeps the window", window))
+}
+
+/// A Zoom All Windows click zooms without resizing any floating window, the clicked one included, although Resize
+/// Windows to Fit is on (#27192). Each window forgets it once its zoom has landed; windows a full-screen mode hides
+/// draw no zoom and would keep it for a later one, so they take none.
+pub(super) fn keep_sizes_for_this_zoom(app: &PhotocraftApp) {
+    if full_screen_shows_active(app) {
+        return;
+    }
+    app.ctx().data_mut(|data| {
+        for (window, _) in &app.ui.document_windows.floating {
+            data.insert_temp(keep_size_key(window.id), true);
+        }
+    });
+}
+
 /// The id of the floating window `window`, which its OS window is named after: given, so the window keeps its OS
 /// window whatever its title says and wherever it stands in the list.
 pub(crate) fn window_id(window: u64) -> egui::Id {
@@ -881,6 +900,8 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 // An animated zoom draws the eases between the old zoom and the asked one: the window fits the
                 // camera the canvas comes to rest at, not the first eased frame.
                 let settled = settled(drawn.zoom, ui.ctx().pixels_per_point(), after.zoom);
+                let keeps_size = ui.ctx().data(|d| d.get_temp::<bool>(keep_size_key(id))).unwrap_or(false);
+                let preference = preference && !keeps_size;
                 #[cfg(test)]
                 if settled && wants_wrap(true, wrap_baseline(seen, refit), &start, &after) {
                     ui.ctx().data_mut(|d| d.insert_temp(wrap_decision_key(id), preference));
@@ -900,6 +921,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     ui.ctx().data_mut(|d| {
                         d.insert_temp(zoom_key, (key, after.zoom));
                         d.remove::<ViewKey>(refit_key);
+                        d.remove::<bool>(keep_size_key(id));
                     });
                 }
                 if settled && inverted.is_some_and(|inverted| inverted.ends(frame, after.zoom)) {
@@ -1622,6 +1644,10 @@ pub(super) fn document_window_canvas(
 #[cfg(test)]
 #[path = "../zoom_fit_fill_floating_window_tests.rs"]
 mod zoom_fit_fill_floating_window_tests;
+
+#[cfg(test)]
+#[path = "../zoom_all_windows_no_resize_tests.rs"]
+mod zoom_all_windows_no_resize_tests;
 
 #[cfg(test)]
 #[path = "../screen_mode_return_resize_window_tests.rs"]

@@ -28,6 +28,7 @@ pub fn follow(app: &mut PhotocraftApp, source: Source, step: ViewZoomStep) {
     if !app.ui.tool_options.zoom_all_windows {
         return;
     }
+    super::document_windows::keep_sizes_for_this_zoom(app);
     let dir = if step.out { -1 } else { 1 };
     let animated_zoom = app.session.prefs().general.animated_zoom;
     // A view not drawn yet has no `doc_size`, so the size comes from the document.
