@@ -34,10 +34,57 @@ pub(crate) fn keypad_enter_commits(app: &PhotocraftApp, ctx: &egui::Context, raw
     if !app.canvas_tools.type_tool.editor.is_some_and(|editor| focus::is_focused(ctx, editor)) {
         return;
     }
+    keypad_enter_as_commit(ctx, raw);
+}
+
+/// Gives the keypad Enter presses of `raw` Cmd alone ([`keypad_enter_commits`]).
+fn keypad_enter_as_commit(ctx: &egui::Context, raw: &mut egui::RawInput) {
     let platform = craft::keymap::egui::platform(ctx);
     for event in &mut raw.events {
         if let egui::Event::Key { key: egui::Key::Enter, physical_key: Some(egui::Key::NumpadEnter), modifiers, .. } = event {
             *modifiers = craft::keymap::Mods { cmd: true, ..Default::default() }.to_egui(platform);
+        }
+    }
+}
+
+fn editor_keyboard_key() -> egui::Id {
+    egui::Id::unique("photocraft.type-editor-keyboard")
+}
+
+/// Notes whether the type editor has the keyboard in the running window's pass, for [`WindowKeypadEnter`]. One window
+/// holds the record: the editor moving to another window replaces it, a document window's pass starts with `false`
+/// (`shortcuts::around_document_window`) and the end of the edit clears it ([`clear_editor_keyboard`]), so a window the
+/// editor left keeps none.
+pub(crate) fn note_editor_keyboard(ctx: &egui::Context, has: bool) {
+    let key = editor_keyboard_key();
+    let viewport = ctx.viewport_id();
+    ctx.data_mut(|d| {
+        if has {
+            d.insert_temp(key, viewport);
+        } else if d.get_temp::<egui::ViewportId>(key) == Some(viewport) {
+            d.remove_temp::<egui::ViewportId>(key);
+        }
+    });
+}
+
+/// Drops the record of [`note_editor_keyboard`]: the edit has ended, in whatever window it had the keyboard.
+pub(crate) fn clear_editor_keyboard(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove_temp::<egui::ViewportId>(editor_keyboard_key()));
+}
+
+/// [`keypad_enter_commits`] for the document windows: the app's `raw_input_hook` runs for the main window only (#16897).
+/// It must be added ahead of the runtime's plugin (`app::framework::install`), whose input hook routes the keys.
+pub(crate) struct WindowKeypadEnter;
+
+impl egui::Plugin for WindowKeypadEnter {
+    fn debug_name(&self) -> &'static str {
+        "photocraft.window_keypad_enter"
+    }
+
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        let viewport = input.viewport_id;
+        if viewport != egui::ViewportId::ROOT && ctx.data(|d| d.get_temp::<egui::ViewportId>(editor_keyboard_key())) == Some(viewport) {
+            keypad_enter_as_commit(ctx, input);
         }
     }
 }

@@ -133,9 +133,30 @@ pub(crate) struct PagedFxMaps {
     maps: std::collections::HashMap<(u64, Rect, u64), std::sync::Arc<effects::FxMaps>>,
     order: std::collections::VecDeque<(u64, Rect, u64)>,
     bytes: usize,
+    /// Every page and every set of displaced shadow maps handed out in a projected render: they
+    /// stay counted as held until the last user drops them, whether or not `maps` still keeps them.
+    live: Vec<std::sync::Weak<effects::FxMaps>>,
+}
+
+/// Bytes of `maps` not yet in `seen`: its arrays once however many maps share them (a page and the
+/// set that wraps it with displaced shadow maps, or maps rebased), and its displaced maps.
+fn count_held(maps: &effects::FxMaps, seen: &mut std::collections::HashSet<usize>) -> u64 {
+    let arrays = if seen.insert(maps.arrays_id()) { maps.bytes() - maps.displaced_bytes() } else { 0 };
+    (arrays + maps.displaced_bytes()) as u64
 }
 
 impl PagedFxMaps {
+    /// Bytes of the live entries not in `seen`, forgetting those no one holds any more.
+    fn live_bytes(&mut self, seen: &mut std::collections::HashSet<usize>) -> u64 {
+        let mut total = 0u64;
+        self.live.retain(|weak| {
+            let Some(maps) = weak.upgrade() else { return false };
+            total = total.saturating_add(count_held(&maps, seen));
+            true
+        });
+        total
+    }
+
     fn store(&mut self, key: (u64, Rect, u64), maps: std::sync::Arc<effects::FxMaps>) -> std::sync::Arc<effects::FxMaps> {
         if let Some(finished) = self.maps.get(&key) {
             return finished.clone();
@@ -227,6 +248,12 @@ fn fx_cache() -> &'static std::sync::Mutex<FxCache> {
     })
 }
 
+/// [`effect_region_in`] of an ordinary render.
+#[cfg(test)]
+pub(crate) fn effect_region(layer: &Layer, rect: Rect, cx: &Ctx) -> (Rect, bool) {
+    effect_region_in(layer, rect, cx, false)
+}
+
 /// Where `layer`'s effect maps are built (see [`effect_maps`]) and whether that is clipped to the
 /// rectangle being rendered rather than the whole region.
 ///
@@ -239,7 +266,9 @@ fn fx_cache() -> &'static std::sync::Mutex<FxCache> {
 /// Only when `rect`, what
 /// the caller composites the layer over, lies within the render rectangle: a group's effect shape
 /// (or anything else rendering children over a wider area) gets the whole region.
-pub(crate) fn effect_region(layer: &Layer, rect: Rect, cx: &Ctx) -> (Rect, bool) {
+///
+/// `clip_local` (a projected render) clips every layer's local maps, whatever the cache budget.
+fn effect_region_in(layer: &Layer, rect: Rect, cx: &Ctx, clip_local: bool) -> (Rect, bool) {
     let m = effects::local_margin(layer);
     let region = local_map_region(layer, cx.canvas, m);
     if effects::distant_shadow_in_children(layer) {
@@ -256,7 +285,7 @@ pub(crate) fn effect_region(layer: &Layer, rect: Rect, cx: &Ctx) -> (Rect, bool)
     }
     let clip = *cx.fx_clip.lock().unwrap_or_else(|e| e.into_inner());
     match clip {
-        Some(c) if c.contains_rect(&rect) && (advanced::shapeless(layer) || cx.fx_over_budget) && effects::maps_are_local(layer) => {
+        Some(c) if c.contains_rect(&rect) && (advanced::shapeless(layer) || cx.fx_over_budget || clip_local) && effects::maps_are_local(layer) => {
             let part = region.intersect(&c.inflate(m.saturating_mul(2)));
             (part, part != region)
         }
@@ -558,12 +587,90 @@ pub(crate) fn fx_region_bytes(layers: &[Layer], canvas: Rect) -> u64 {
     bytes(layers, canvas, 0)
 }
 
+/// Counts `maps`, which a projected render is about to use, as held until it is dropped. Call it
+/// in [`Reservation::hand_over`], so the bytes are never in neither count. Arrays
+/// that other held maps share are counted once ([`held_bytes`]).
+pub(crate) fn track_live<A: BufferAlloc>(maps: &std::sync::Arc<effects::FxMaps>, cx: &Ctx, alloc: &A) {
+    if alloc.render_mode().is_none() {
+        return;
+    }
+    let mut paged = cx.paged_fx.lock().unwrap_or_else(|e| e.into_inner());
+    paged.live_bytes(&mut Default::default());
+    paged.live.push(std::sync::Arc::downgrade(maps));
+}
+
+/// Bytes of the effect maps this projected render holds: those prepared for it and those still in
+/// use ([`track_live`]), each array counted once.
+pub(crate) fn held_bytes(cx: &Ctx) -> u64 {
+    let mut seen = std::collections::HashSet::new();
+    let prepared = cx.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).values().fold(0u64, |sum, (maps, _)| sum.saturating_add(count_held(maps, &mut seen)));
+    prepared.saturating_add(cx.paged_fx.lock().unwrap_or_else(|e| e.into_inner()).live_bytes(&mut seen))
+}
+
+/// Bytes reserved for a build ([`reserve_build`]), given back with [`BufferAlloc::release_effect_bytes`]
+/// when dropped, so a build that fails part-way gives its reservation back too.
+pub(crate) struct Reservation<'a, A: BufferAlloc> {
+    alloc: &'a A,
+    bytes: u64,
+}
+
+impl<'a, A: BufferAlloc> Reservation<'a, A> {
+    /// Nothing reserved yet; [`Reservation::merge`] collects reservations in it.
+    pub(crate) fn empty(alloc: &'a A) -> Self {
+        Self { alloc, bytes: 0 }
+    }
+
+    /// Keep only `bytes` of it (at most what it holds) reserved: the rest is given back.
+    pub(crate) fn shrink_to(&mut self, bytes: u64) {
+        let kept = bytes.min(self.bytes);
+        self.alloc.release_effect_bytes(self.bytes - kept);
+        self.bytes = kept;
+    }
+
+    /// Take over `other`'s bytes, which are then given back with this one.
+    pub(crate) fn merge(&mut self, mut other: Self) {
+        self.bytes = self.bytes.saturating_add(std::mem::take(&mut other.bytes));
+    }
+
+    /// Runs `publish`, which counts the finished maps as held, and gives the reservation back, as
+    /// one step for the check in [`reserve_build`].
+    pub(crate) fn hand_over<T>(self, cx: &Ctx, publish: impl FnOnce() -> T) -> T {
+        let _admission = self.alloc.render_mode().is_some().then(|| cx.fx_admission.lock().unwrap_or_else(|e| e.into_inner()));
+        let published = publish();
+        drop(self);
+        published
+    }
+}
+
+impl<A: BufferAlloc> Drop for Reservation<'_, A> {
+    fn drop(&mut self) {
+        self.alloc.release_effect_bytes(self.bytes);
+    }
+}
+
+/// Reserves what building `maps` maps over `region` takes, on top of the maps this render
+/// already holds; the reservation is given back when it is dropped. Counting at the build
+/// covers every region a map is built over, also those a parent's effects ask of its children.
+pub(crate) fn reserve_build<'a, A: BufferAlloc>(maps: usize, region: Rect, cx: &Ctx, alloc: &'a A) -> Result<Reservation<'a, A>, A::Error> {
+    if alloc.render_mode().is_none() {
+        return Ok(Reservation::empty(alloc));
+    }
+    // The silhouette's RGBA, the buffer a group composites its children over, and the coverage.
+    const SOURCE_BYTES: u64 = 2 * std::mem::size_of::<[f32; 4]>() as u64 + 4;
+    let px = u64::from(region.width()).saturating_mul(u64::from(region.height()));
+    let bytes = px.saturating_mul((maps as u64).saturating_mul(4).saturating_add(SOURCE_BYTES));
+    // No build may turn from reserved into held between the two counts.
+    let _admission = cx.fx_admission.lock().unwrap_or_else(|e| e.into_inner());
+    alloc.reserve_effect_bytes(held_bytes(cx), bytes)?;
+    Ok(Reservation { alloc, bytes })
+}
+
 /// Most bytes one layer's effect maps and source may take to build, whatever the cache budget.
 const MAX_FX_BUILD_BYTES: u64 = if cfg!(target_pointer_width = "64") { 4 << 30 } else { 512 << 20 };
 
 /// The layer's effect maps over its region (layer bounds grown by the effect reach, within the
-/// canvas grown likewise; see [`effect_region`]), built once per layer state and shared by every
-/// tile. `rect` is what the caller composites the layer over (see [`effect_region`]).
+/// canvas grown likewise; see [`effect_region_in`]), built once per layer state and shared by every
+/// tile. `rect` is what the caller composites the layer over (see [`effect_region_in`]).
 pub(crate) fn effect_maps(layer: &Layer, rect: Rect, cx: &Ctx) -> std::sync::Arc<effects::FxMaps> {
     match local_effect_maps_with(layer, rect, cx, &InfallibleBufferAlloc) {
         Ok(maps) => maps,
@@ -578,7 +685,8 @@ pub(crate) fn effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &C
 
 pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx, alloc: &A) -> Result<std::sync::Arc<effects::FxMaps>, A::Error> {
     use std::hash::{Hash, Hasher};
-    let (mut region, clipped) = effect_region(layer, rect, cx);
+    let projected = alloc.render_mode().is_some();
+    let (mut region, clipped) = effect_region_in(layer, rect, cx, projected);
     // Non-local effects keep their whole source region, which a few distant pixels stretch over
     // the canvas: past the cap the effects are left out instead of allocating it.
     let region_px = u64::from(region.width()) * u64::from(region.height());
@@ -601,6 +709,7 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
         {
             return Ok(maps.clone());
         }
+        let reserved = reserve_build(effects::map_count(layer), region, cx, alloc)?;
         // Do not hold a cache lock while composing children: their maps may also be paged.
         let shape = if region.is_empty() { Vec::new() } else { effect_shape_with(layer, region, cx, alloc)? };
         let mut maps =
@@ -609,6 +718,7 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
             maps.use_stroke_shape_bounds(shape, whole);
         }
         let maps = std::sync::Arc::new(maps);
+        reserved.hand_over(cx, || track_live(&maps, cx, alloc));
         return Ok(match key {
             Some(key) if cacheable && photocraft_raster::spill::check_since(generation).is_ok() => {
                 cx.paged_fx.lock().unwrap_or_else(|e| e.into_inner()).store(key, maps)
@@ -631,6 +741,23 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
     // Prepared for this render (see `prepare_effects`): no global lookup, no build.
     if let Some((m, _)) = cx.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return Ok(m.clone());
+    }
+    // Projected renders keep their maps in the per-render table only, never in the global cache.
+    // Tiles that miss the same key at once each build it and the first insert wins, as in
+    // `cached_effect_maps_with`: waiting for another build could deadlock under work stealing.
+    if projected {
+        let reserved = reserve_build(effects::map_count(layer), region, cx, alloc)?;
+        let shape = if region.is_empty() { Vec::new() } else { effect_shape_with(layer, region, cx, alloc)? };
+        let maps = std::sync::Arc::new(effects::build_maps_prepared(
+            layer,
+            shape,
+            region,
+            &cx.light,
+            &texture_ctx(layer, region, cx),
+            cx.patterns,
+            group_stroke_canvas(layer, cx),
+        ));
+        return Ok(reserved.hand_over(cx, || cx.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert((maps, clipped)).0.clone()));
     }
     let maps = cached_effect_maps_with(layer, region, clipped, key, cx, alloc)?;
     Ok(cx.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert((maps, clipped)).0.clone())
