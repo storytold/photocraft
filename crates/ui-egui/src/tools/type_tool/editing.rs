@@ -47,15 +47,29 @@ fn keypad_enter_as_commit(ctx: &egui::Context, raw: &mut egui::RawInput) {
     }
 }
 
-fn editor_keyboard_key(viewport: egui::ViewportId) -> egui::Id {
-    egui::Id::unique(("photocraft.type-editor-keyboard", viewport))
+fn editor_keyboard_key() -> egui::Id {
+    egui::Id::unique("photocraft.type-editor-keyboard")
 }
 
-/// Notes whether the type editor has the keyboard in the running window's pass, for [`WindowKeypadEnter`]. A document
-/// window's pass starts with `false` (`shortcuts::around_document_window`), so a window the editor left keeps no record.
+/// Notes whether the type editor has the keyboard in the running window's pass, for [`WindowKeypadEnter`]. One window
+/// holds the record: the editor moving to another window replaces it, a document window's pass starts with `false`
+/// (`shortcuts::around_document_window`) and the end of the edit clears it ([`clear_editor_keyboard`]), so a window the
+/// editor left keeps none.
 pub(crate) fn note_editor_keyboard(ctx: &egui::Context, has: bool) {
-    let key = editor_keyboard_key(ctx.viewport_id());
-    ctx.data_mut(|d| d.insert_temp(key, has));
+    let key = editor_keyboard_key();
+    let viewport = ctx.viewport_id();
+    ctx.data_mut(|d| {
+        if has {
+            d.insert_temp(key, viewport);
+        } else if d.get_temp::<egui::ViewportId>(key) == Some(viewport) {
+            d.remove_temp::<egui::ViewportId>(key);
+        }
+    });
+}
+
+/// Drops the record of [`note_editor_keyboard`]: the edit has ended, in whatever window it had the keyboard.
+pub(crate) fn clear_editor_keyboard(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove_temp::<egui::ViewportId>(editor_keyboard_key()));
 }
 
 /// [`keypad_enter_commits`] for the document windows: the app's `raw_input_hook` runs for the main window only (#16897).
@@ -69,7 +83,7 @@ impl egui::Plugin for WindowKeypadEnter {
 
     fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         let viewport = input.viewport_id;
-        if viewport != egui::ViewportId::ROOT && ctx.data(|d| d.get_temp::<bool>(editor_keyboard_key(viewport))) == Some(true) {
+        if viewport != egui::ViewportId::ROOT && ctx.data(|d| d.get_temp::<egui::ViewportId>(editor_keyboard_key())) == Some(viewport) {
             keypad_enter_as_commit(ctx, input);
         }
     }

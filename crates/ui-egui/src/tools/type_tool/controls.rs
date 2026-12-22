@@ -324,6 +324,10 @@ fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::Ca
         Some(EditorEnd::Cancel) => cancel(app),
         _ => {}
     }
+    // The editor that ended has no keyboard left, though this pass noted it before the end.
+    if out.ended.is_some() {
+        super::editing::clear_editor_keyboard(ui.ctx());
+    }
 }
 
 #[cfg(test)]

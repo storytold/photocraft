@@ -391,6 +391,10 @@ pub fn handle(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     crate::shortcut_dispatch::run_fired(app, ctx, &fired);
     crate::shortcut_dispatch::report_declined(app, ctx, &declined);
+    // An edit that ended by a command (a Commit chord pressed in a document window) leaves no editor with the keyboard.
+    if app.ui.text_edit.is_none() {
+        crate::type_tool::clear_editor_keyboard(ctx);
+    }
     // A held tool letter released: a temporary tool gives the previous one back (#2672).
     crate::spring_tools::tick(app, ctx);
     // However the tool was picked (toolbar, flyout, shortcut, automation), its group's key and its
@@ -442,11 +446,16 @@ pub(crate) fn around_document_window<R>(
     if crate::actions::playback::escape(app, ctx) {
         crate::actions::playback::stop(app);
     }
-    // The picker shows on the front view's canvas only.
-    if crate::canvas::document_windows::active_key(app) == Some(key) {
+    // The picker shows on the front view's canvas only. A window that comes to the front in this pass (its focus gain and
+    // the key arrive together) reads the key once its canvas has made its view the front one.
+    let front = crate::canvas::document_windows::active_key(app) == Some(key);
+    if front {
         super::gradient_enter::handle(app, ctx);
     }
     let out = canvas(app);
+    if !front && crate::canvas::document_windows::active_key(app) == Some(key) {
+        super::gradient_enter::handle(app, ctx);
+    }
     if !palette_escape(app, ctx) {
         escape_keys_on(app, ctx, Some(key));
     }
