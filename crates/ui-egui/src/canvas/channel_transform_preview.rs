@@ -767,6 +767,49 @@ mod tests {
     }
 
     #[test]
+    fn bicubic_variants_preview_and_commit_the_same_isolated_channel_set() {
+        let mut results = Vec::new();
+        for method in ["bicubic", "bicubicSmoother", "bicubicSharper", "bicubicAutomatic"] {
+            let mut session = Session::new();
+            session.add_document(gpu_oracle_document(SampleType::U16, 1), None);
+            let mut a = PhotocraftApp::new(session, crate::Services::default());
+            a.run("channel.target", json!({"colors":[0,1]})).unwrap();
+            let before = a.session.active().unwrap().doc.clone();
+            crate::transform_tool::begin(&mut a, &egui::Context::default()).unwrap();
+            edit(&mut a, |t| {
+                t.interpolation = method.into();
+                t.quad = t.quad.map(|[x, y]| [x * 1.5 + 2.0, y * 0.7 + 1.0]);
+            });
+
+            let t = Geometry::of(a.ui.transform.as_ref().unwrap());
+            assert_eq!(t.interpolation, method);
+            let preview = a.transform_preview.as_mut().unwrap().channel.as_mut().unwrap();
+            preview.update(&t).unwrap();
+            let shown = preview.shown.clone();
+            crate::transform_tool::commit(&mut a);
+            assert!(!a.ui.status_error, "{}", a.ui.status);
+
+            let after = &a.session.active().unwrap().doc;
+            assert_eq!(after.layers, shown.layers, "{method}");
+            assert_eq!(after.selection, shown.selection, "{method}");
+            let source = before.layers[0].surface().unwrap();
+            let output = after.layers[0].surface().unwrap();
+            for y in 0..24 {
+                for x in 0..32 {
+                    for channel in [2, 3] {
+                        assert_eq!(source.sample_channel(x, y, channel), output.sample_channel(x, y, channel), "{method}");
+                    }
+                }
+            }
+            results.push(output.clone());
+        }
+
+        for variant in &results[1..] {
+            assert_ne!(variant, &results[0], "the channel set must use the chosen variant's filter");
+        }
+    }
+
+    #[test]
     fn inline_warp_grid_and_splits_work_for_every_captured_scalar_target() {
         for target in [json!("green"), json!("mask"), json!(0), json!("quickMask")] {
             let mut a = app();
@@ -1711,6 +1754,29 @@ mod tests {
             }
         }
 
+        fn assert_bicubic_variant_gpu_routing(
+            rs: &eframe::egui_wgpu::RenderState,
+            fast: &mut crate::channel_transform_gpu::Preview,
+            initial: &Geometry,
+            view: &photocraft_engine::channel_cmds::ChannelView,
+            encode: bool,
+        ) {
+            for method in ["bicubicSmoother", "bicubicSharper", "bicubicAutomatic"] {
+                let mut t = initial.clone();
+                t.interpolation = method.into();
+                t.quad = initial.quad.map(|[x, y]| [1.5 * x + 2.0, 0.7 * y + 1.0]);
+                assert!(
+                    crate::channel_transform_gpu::test_wait(rs, || fast.texture(&t, view, false, encode, 1)).is_none(),
+                    "{method} scaling needs the native CPU sampler"
+                );
+                t.quad = initial.quad.map(|[x, y]| [x + 3.0, y + 2.0]);
+                assert!(
+                    crate::channel_transform_gpu::test_wait(rs, || fast.texture(&t, view, false, encode, 1)).is_some(),
+                    "{method} translation should keep the GPU preview"
+                );
+            }
+        }
+
         #[test]
         fn gpu_colour_preview_matches_cpu_for_depth_selection_geometry_and_eyes() {
             let _gpu_test = photocraft_testkit::gpu_lock();
@@ -1744,6 +1810,7 @@ mod tests {
                     let mut fast = crate::channel_transform_gpu::test_wait(&rs, || crate::channel_transform_gpu::Preview::new(&gpu, &doc, layer, fill))
                         .expect("GPU colour fast path");
                     let initial = crate::channel_transform_preview::Geometry::of(a.ui.transform.as_ref().unwrap());
+                    assert_bicubic_variant_gpu_routing(&rs, &mut fast, &initial, &st.channel_view, encode);
                     for (geometry, interpolation) in (0..9).flat_map(|g| ["nearest", "bilinear", "bicubic"].map(|i| (g, i))) {
                         for component in 1u32..8 {
                             let mut t = initial.clone();

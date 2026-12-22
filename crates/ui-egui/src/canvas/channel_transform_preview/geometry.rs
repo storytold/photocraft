@@ -46,11 +46,7 @@ pub(crate) fn edit(app: &mut crate::PhotocraftApp, change: impl FnOnce(&mut Geom
         t.session = TransformSession::new(Rect::new(r[0], r[1], r[2], r[3]));
     }
     t.edit_box(|b| *b = BoxState::new(geometry.quad.map(|[x, y]| Point::new(x, y)), b.pivot));
-    let interpolation = match geometry.interpolation.as_str() {
-        "nearest" => Interpolation::NearestNeighbor,
-        "bilinear" => Interpolation::Bilinear,
-        _ => Interpolation::Bicubic,
-    };
+    let interpolation = Interpolation::from_id(&geometry.interpolation).unwrap_or_default();
     t.session.apply(TransformEdit::Interpolation(interpolation), 0.0);
     match &geometry.warp {
         Some(w) => {

@@ -31,7 +31,7 @@ fn name(i: Interpolation) -> &'static str {
     match i {
         Interpolation::Nearest => "nearest",
         Interpolation::Bilinear => "bilinear",
-        Interpolation::Bicubic => "bicubic",
+        Interpolation::Bicubic | Interpolation::BicubicSmoother | Interpolation::BicubicSharper | Interpolation::BicubicAutomatic => "bicubic",
     }
 }
 

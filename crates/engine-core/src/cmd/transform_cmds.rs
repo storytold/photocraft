@@ -872,10 +872,12 @@ impl LayerInterpolation {
         Self { pixels: interp, other: interp, smart_placement: None, canvas: None }
     }
 
-    fn free_transform(doc: &Document, requested: Option<Interp>) -> Self {
-        let other = requested.unwrap_or_default();
+    /// The `requested` method, or `default` when the request names none.
+    fn free_transform(doc: &Document, requested: Option<Interp>, default: Interp) -> Self {
+        let other = requested.unwrap_or(default);
         let pixels = if doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32 && other != Interp::Nearest { Interp::Bilinear } else { other };
-        Self { pixels, other, smart_placement: requested, canvas: None }
+        // A smart object draws every bicubic alike, and keeps its own method when none is named.
+        Self { pixels, other, smart_placement: requested.map(Interp::without_variants), canvas: None }
     }
 }
 
@@ -1462,7 +1464,8 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
     let m = h.0;
     let affine =
         (m[6].abs() < 1e-12 && m[7].abs() < 1e-12).then(|| Affine { m: [m[0] / m[8], m[3] / m[8], m[1] / m[8], m[4] / m[8], m[2] / m[8], m[5] / m[8]] });
-    let interp = p.get("interpolation").and_then(Value::as_str).map(Interp::parse);
+    let interp = p.get("interpolation").and_then(Value::as_str).map(Interp::parse_all);
+    let default = Interp::parse_all(s.prefs().general.image_interpolation.name());
     let params = p.clone();
     let background = s.tools.background;
     let layers: Vec<u64> = ids.iter().map(|id| id.0).collect();
@@ -1478,7 +1481,7 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
                 if let Some(planes) = &planes {
                     validate_planes(doc, planes, &h)?;
                 }
-                transform_doc(doc, id, &ids, planes.as_deref(), &h, affine, interp, ctl)
+                transform_doc(doc, id, &ids, planes.as_deref(), &h, affine, (interp, default), ctl)
             })
         },
         move |()| json!({"rect": rect, "layers": layers}),
@@ -1548,10 +1551,10 @@ fn transform_doc(
     planes: Option<&[crate::channel_transform::Plane]>,
     h: &Homography,
     affine: Option<Affine>,
-    interp: Option<Interp>,
+    (requested, default): (Option<Interp>, Interp),
     ctl: &Interrupt,
 ) -> Result<()> {
-    let sampling = LayerInterpolation::free_transform(doc, interp);
+    let sampling = LayerInterpolation::free_transform(doc, requested, default);
     let sel = doc.selection.as_ref();
     let carries = planes.is_some() || carries_selection(doc, ids);
     // The selection outline moves too: price it before anything is built.
@@ -1634,7 +1637,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Free Transform",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id|name?,"layers":[id,…]? (several whole layers; mutually exclusive with layer or a channel target; default for pixels = selected layers; refused as locked when Background is among several),"rect":[x0,y0,x1,y1]? (source frame; default = raster pixels: layer content intersected with selection; text: its text frame when available; group, shape or smart pixels: whole layer; mask or saved channel: selection bounds if present, otherwise target content; colour: native sample area intersected with selection. Relative reference points use this frame),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"="bicubic" (Photoshop's bicubic variants render as Bicubic),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; default "Free Transform"),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}|{"color":i}|{"colors":[i,…]}=Channels panel target (selected colour components share one geometry and selection outline; a single component, mask including linked masks, alpha/spot channel or Quick Mask transforms alone; a filter mask moves its smart object; an explicit layer without target transforms the layer)}"##,
+        params: r##"{"layer":id|name?,"layers":[id,…]? (several whole layers; mutually exclusive with layer or a channel target; default for pixels = selected layers; refused as locked when Background is among several),"rect":[x0,y0,x1,y1]? (source frame; default = raster pixels: layer content intersected with selection; text: its text frame when available; group, shape or smart pixels: whole layer; mask or saved channel: selection bounds if present, otherwise target content; colour: native sample area intersected with selection. Relative reference points use this frame),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"=Preferences › General › Image Interpolation (Bicubic Automatic out of the box; an axis-aligned resize can use different filters per axis; 32-bit RGB layer pixels, raster masks and saved channels use Bilinear for smooth methods),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; default "Free Transform"),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}|{"color":i}|{"colors":[i,…]}=Channels panel target (selected colour components share one geometry and selection outline; a single component, mask including linked masks, alpha/spot channel or Quick Mask transforms alone; a filter mask moves its smart object; an explicit layer without target transforms the layer)}"##,
         enabled: has_layer,
         journal: true,
         run: transform,
@@ -1651,6 +1654,10 @@ mod multi_tests;
 
 #[cfg(test)]
 mod reconciliation_tests;
+
+#[cfg(test)]
+#[path = "transform_cmds/transform_interpolation_tests.rs"]
+mod transform_interpolation_tests;
 
 #[cfg(test)]
 #[path = "transform_cmds/transform_float_bilinear_tests.rs"]
