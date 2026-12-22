@@ -10,6 +10,9 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::prefs::{CheckerColors, TransparencyAndGamut};
 use serde_json::json;
 
+const FIRST: &str = "First transparency background color";
+const SECOND: &str = "Second transparency background color";
+
 fn prefs_window(choice: &str) -> H {
     let choice = choice.to_owned();
     window(move |app| {
@@ -49,14 +52,6 @@ fn escape(h: &mut H) {
     h.key_press(egui::Key::Escape);
     h.run_steps(4);
     assert!(!color_picker_ui::window_picker_open(h.state(), PickWindow::Preferences));
-}
-
-fn type_light_hex(h: &mut H, digits: &str) {
-    h.get_by_role_and_label(Role::TextInput, "Custom light").click();
-    h.run_steps(2);
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    h.event(egui::Event::Text(digits.to_owned()));
-    h.run_steps(2);
 }
 
 fn shown(h: &H) -> TransparencyAndGamut {
@@ -127,11 +122,10 @@ fn cancel_first_keeps_settings_and_cancel_second_keeps_the_first_color() {
 
 #[test]
 fn each_swatch_shows_the_preset_and_only_its_accepted_edit_changes_the_pair() {
-    for (label, start, expected) in [("Custom light", "#333333", [[0x24, 0x68, 0xac], [0x66; 3]]), ("Custom dark", "#666666", [[0x33; 3], [0x24, 0x68, 0xac]])]
-    {
+    for (label, start, expected) in [(FIRST, "#333333", [[0x24, 0x68, 0xac], [0x66; 3]]), (SECOND, "#666666", [[0x33; 3], [0x24, 0x68, 0xac]])] {
         let mut h = prefs_window("dark");
         let original = saved(&h).clone();
-        for (swatch, hex) in [("Custom light", "#333333"), ("Custom dark", "#666666")] {
+        for (swatch, hex) in [(FIRST, "#333333"), (SECOND, "#666666")] {
             let well = h.get_by_role_and_label(Role::ColorWell, swatch);
             let value = well.accesskit_node().value().unwrap_or_default();
             assert!(value.starts_with(hex), "{swatch} shows {value}");
@@ -156,31 +150,19 @@ fn each_swatch_shows_the_preset_and_only_its_accepted_edit_changes_the_pair() {
 }
 
 #[test]
-fn existing_hex_input_also_edits_the_shown_pair() {
-    let mut h = prefs_window("dark");
-    type_light_hex(&mut h, "2468ac");
-    assert_eq!(shown(&h).grid_colors, CheckerColors::Dark, "a preset stays until the value is committed");
-    assert!(!announces_custom(&mut h));
-    // Only the press: a queued release would run a second frame, and the app drains the first one's announcements.
-    h.event(egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
-    assert!(announces_custom(&mut h), "the dropdown changed away from focus");
-    assert!(!color_picker_ui::window_picker_open(h.state(), PickWindow::Preferences));
-    apply(&mut h);
-    assert_eq!(saved(&h).grid_colors, CheckerColors::Custom);
-    assert_eq!(saved(&h).colors(), [[0x24, 0x68, 0xac], [0x66; 3]]);
-}
-
-#[test]
-fn typed_hex_previews_while_custom_is_active_and_escape_saves_nothing() {
-    let mut h = prefs_window("custom");
-    let original = saved(&h).clone();
-    type_light_hex(&mut h, "2468ac");
-    assert_eq!(shown(&h).colors(), [[0x24, 0x68, 0xac], [0xab, 0xcd, 0xef]], "the canvas follows the typing");
-    assert!(!announces_custom(&mut h), "Custom was already chosen");
-    h.key_press(egui::Key::Escape);
-    h.run_steps(4);
-    assert!(!crate::prefs_ui::window_open(h.state()), "Escape cancels Preferences");
-    assert_eq!(saved(&h), &original);
+fn a_swatch_edit_announces_custom_only_when_it_leaves_a_preset() {
+    for (choice, start, announced) in [("dark", "#333333", true), ("custom", "#123456", false)] {
+        let mut h = prefs_window(choice);
+        h.get_by_role_and_label(Role::ColorWell, FIRST).click();
+        h.run_steps(4);
+        let id = picker(&h, start);
+        color_picker_ui::testing::set_color(h.state_mut(), id, "#2468ac");
+        // Only the press: a queued release would run a second frame, and the app drains the first one's announcements.
+        h.event(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+        assert_eq!(announces_custom(&mut h), announced, "{choice}");
+        assert_eq!(shown(&h).grid_colors, CheckerColors::Custom);
+        assert_eq!(shown(&h).colors()[0], [0x24, 0x68, 0xac]);
+    }
 }
 
 #[test]
@@ -200,7 +182,7 @@ fn a_preset_saved_while_the_first_picker_is_open_does_not_mix_into_the_pair() {
 #[test]
 fn a_custom_color_saved_while_the_other_swatch_is_picked_is_kept() {
     let mut h = prefs_window("custom");
-    h.get_by_role_and_label(Role::ColorWell, "Custom light").click();
+    h.get_by_role_and_label(Role::ColorWell, FIRST).click();
     h.run_steps(4);
     let id = picker(&h, "#123456");
     h.state_mut().run("prefs.set", json!({"values": {"transparencyAndGamut.customDark": "#654321"}})).unwrap();

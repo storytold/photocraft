@@ -32,8 +32,8 @@ fn open_session(app: &PhotocraftApp, rect: [f64; 4], allow: BoxAllow, warp_ok: b
     configured(app, TransformSession::new(frame_of(rect)), allow, warp_ok)
 }
 
-/// The Interpolation entries the active document's depth lists greyed (#17881): Bicubic on a 32-bit RGB document, as
-/// the reference does there. Type, shape and smart object layers, and other colour modes at 32 bit, keep every entry
+/// The Interpolation entries the active document's depth lists greyed (#17881): Bicubic, Smoother and Sharper on a
+/// 32-bit RGB document, as the reference does there. Type, shape and smart object layers, and other colour modes at 32 bit, keep every entry
 /// (not measured).
 pub(crate) fn depth_unavailable_interpolations(app: &PhotocraftApp) -> &'static [Interpolation] {
     let limited = app.session.active().is_some_and(|st| {
@@ -44,7 +44,7 @@ pub(crate) fn depth_unavailable_interpolations(app: &PhotocraftApp) -> &'static 
                 .and_then(|id| st.doc.layer(id))
                 .is_none_or(|l| !matches!(l.content, LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_)))
     });
-    if limited { &[Interpolation::Bicubic] } else { &[] }
+    if limited { &[Interpolation::Bicubic, Interpolation::BicubicSmoother, Interpolation::BicubicSharper] } else { &[] }
 }
 
 /// `session` with what [`open_session`] gives every session. A stored interpolation the document's depth cannot use
@@ -1003,7 +1003,7 @@ pub fn begin_selection(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<
 fn report_warp(app: &mut PhotocraftApp, warp: Warp, on_type: bool, stored: bool) {
     let now = app.nudge_bundle.now;
     if let Some(t) = app.ui.transform.as_mut() {
-        let warp = SessionWarp::new(warp, on_type);
+        let warp = SessionWarp::new(warp, on_type).entered_from(t.changed_quad());
         let capture_opening = t.warp_opening.is_none() && t.untouched() && t.made.is_none() && t.path.is_none() && !t.selection && t.target.is_none();
         t.session.apply(TransformEdit::Warp(if stored { warp.stored() } else { warp }), now);
         if capture_opening {

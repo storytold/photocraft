@@ -163,6 +163,8 @@ fn adjustments() -> Vec<(Adjustment, bool)> {
             | Adjustment::GradientMap { .. }
             | Adjustment::SelectiveColor { .. }
             | Adjustment::Unsupported { .. } => {}
+            // Not written to PSD yet: `clarity_dehaze_export_warns` below.
+            Adjustment::ClarityDehaze { .. } => {}
             // No PSD encoding yet (#1748): `grain_warns_on_psd_save`.
             Adjustment::Grain { .. } => {}
             // No measured PSD layout yet (#1755): a PSD save warns, see
@@ -171,6 +173,16 @@ fn adjustments() -> Vec<(Adjustment, bool)> {
         }
     }
     all
+}
+
+/// Clarity and Dehaze has no known PSD block yet (#22746): the export says that the layer's
+/// settings are not written, rather than losing them without a word.
+#[test]
+fn clarity_dehaze_export_warns() {
+    let mut d = Document::new("clarity", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    d.layers.push(Layer::new("Haze 1", LayerContent::Adjustment(Adjustment::ClarityDehaze { clarity: 30.0, dehaze: 10.0 })));
+    let (_, warnings, _) = export_import(&d);
+    assert!(warnings.iter().any(|w| w.contains("Haze 1") && w.contains("Clarity and dehaze adjustment is not yet written to PSD")), "{warnings:?}");
 }
 
 /// A RAW Develop layer has no PSD encoding yet (#1755): the save says so instead of dropping it silently.

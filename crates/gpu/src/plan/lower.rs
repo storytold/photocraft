@@ -212,7 +212,9 @@ fn to_row(t: &[f32]) -> [f32; 4096] {
 /// Whether the adjustment kernel can evaluate `adj` in a document of colour `mode`: Levels and
 /// Curves on CMYK ink or Lab channels convert through ICC profiles per pixel, and so do the
 /// adjustments a Lab document evaluates on L, a and b (`photocraft_compose::adjust::lab_channel_adjustment`)
-/// and a CMYK document on its inks (`cmyk_channel_adjustment`), which only the CPU does.
+/// and a CMYK document on its inks (`cmyk_channel_adjustment`), which only the CPU does. Neither
+/// can it evaluate a spatial adjustment (Clarity and Dehaze, `photocraft_compose::adjust::spatial_reach`),
+/// whose result at a pixel reads the pixels around it.
 pub fn adjustment_on_gpu(adj: &Adjustment, mode: photocraft_color::ColorMode) -> bool {
     use photocraft_compose::adjust::{cmyk_channel_adjustment, lab_channel_adjustment};
     // A CMYK Channel Mixer mixes inks, in any document.
@@ -224,7 +226,14 @@ pub fn adjustment_on_gpu(adj: &Adjustment, mode: photocraft_color::ColorMode) ->
         photocraft_color::ColorMode::Cmyk => cmyk_channel_adjustment(adj),
         _ => false,
     };
-    !tone_in_space && !own_channels
+    !tone_in_space && !own_channels && !reads_neighbours(adj)
+}
+
+/// Whether `adj` is Clarity and Dehaze with a setting that changes the image: its result reads
+/// the pixels around each pixel (Clarity, positive Dehaze) or lays a veil (negative Dehaze), and
+/// the kernel does neither, so the CPU evaluates it.
+pub(super) fn reads_neighbours(adj: &Adjustment) -> bool {
+    matches!(adj, Adjustment::ClarityDehaze { clarity, dehaze } if *clarity != 0.0 || *dehaze != 0.0) || photocraft_compose::adjust::spatial_reach(adj) > 0
 }
 
 /// A tone transfer as the shader's `t_decode`/`t_encode` exponent (0: the sRGB curve).
@@ -424,6 +433,8 @@ pub(super) fn adjustment_program_in(
             p[0] = [n as f32, if *tetrahedral { 1.0 } else { 0.0 }, if *dither { 1.0 } else { 0.0 }, 0.0];
             (16, p, Some(rows))
         }
+        // Identity when both are 0; every other setting is sent to the CPU by `adjustment_on_gpu`.
+        Adjustment::ClarityDehaze { .. } => (0, p, None),
         Adjustment::Grain { amount, size, roughness, seed, .. } => {
             // Resolve wavelengths from the full canvas once in Rust for both compositors.
             let g = adjust::GrainParams::new(*amount, *size, *roughness, seed.unwrap_or(0) as u32, canvas);
