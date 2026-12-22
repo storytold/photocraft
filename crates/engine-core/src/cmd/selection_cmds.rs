@@ -369,13 +369,18 @@ fn lab_transform(s: &Session) -> Result<std::sync::Arc<craft_cms::Transform>> {
         .map_err(|e| EngineError::Other(format!("colour management: {e}")))
 }
 
-/// A tool colour → CIE Lab D50 (L 0–100, a and b −128–127), converted from Color Settings'
-/// working RGB, where the tool colours live, as Color Range converts its samples. `None` when
-/// colour management can't build the transform.
-pub(crate) fn working_rgb_to_lab(s: &Session, rgb: [f32; 3]) -> Option<[f32; 3]> {
+/// Tool colours → CIE Lab D50 (L 0–100, a and b −128–127), converted from Color Settings'
+/// working RGB, where the tool colours live, as Color Range converts its samples; the working
+/// space is resolved once for all of them. `None` when colour management can't build the
+/// transform, and under an automation gate when the working RGB is a profile file: that path is
+/// outside the caller's directory capabilities, so it is not read (as `indexed_matte_from_working_rgb`).
+pub(crate) fn working_rgb_to_lab<const N: usize>(s: &Session, rgb: [[f32; 3]; N]) -> Option<[[f32; 3]; N]> {
+    if s.authorize.is_some() && s.color().working_reads_file(None, photocraft_doc::ColorMode::Rgb) {
+        return None;
+    }
     let src = s.color().working(photocraft_doc::ColorMode::Rgb);
     let t = craft_cms::cached(&src, craft_cms::Builtin::LabD50.profile(), craft_cms::TransformOptions::default()).ok()?;
-    Some(colour_to_lab(&t, rgb))
+    Some(rgb.map(|c| colour_to_lab(&t, c)))
 }
 
 /// The Lab profile's normalised encoding (ICC v4) → L 0–100, a and b −128–127.

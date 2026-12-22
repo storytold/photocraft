@@ -7,11 +7,12 @@ use serde_json::{Value, json};
 
 use crate::{DocState, Session};
 
-fn tool_colour_lab(s: &Session, [r, g, b, _]: [f32; 4]) -> Option<[f32; 3]> {
-    crate::selection_cmds::working_rgb_to_lab(s, [r, g, b])
-}
-
 pub fn session(s: &Session) -> Value {
+    let rgb = |[r, g, b, _]: [f32; 4]| [r, g, b];
+    let [foreground_lab, background_lab] = match crate::selection_cmds::working_rgb_to_lab(s, [rgb(s.tools.foreground), rgb(s.tools.background)]) {
+        Some([f, b]) => [Some(f), Some(b)],
+        None => [None, None],
+    };
     json!({
         "active": s.active_index(),
         "documents": s.documents().iter().enumerate().map(|(i, d)| json!({
@@ -29,8 +30,8 @@ pub fn session(s: &Session) -> Value {
         // automation reads the engine's conversion instead of doing its own colour math. Not
         // `tools.setColors`' `foregroundLab`, which is the model a colour was picked as.
         "colorsLab": {
-            "foreground": tool_colour_lab(s, s.tools.foreground),
-            "background": tool_colour_lab(s, s.tools.background),
+            "foreground": foreground_lab,
+            "background": background_lab,
         },
         // History panel › History Options… (`history.options`).
         "historyOptions": crate::history_options_cmds::current(s),
@@ -322,6 +323,25 @@ mod tests {
         let green_adobe = lab(&mut s, "foreground");
         // The same RGB triple is a more saturated green in the wider working space.
         assert!(green_adobe[1] < green_srgb[1] - 10.0, "Adobe RGB green {green_adobe:?} is greener than sRGB green {green_srgb:?}");
+    }
+
+    #[test]
+    fn an_automation_gate_gets_no_tool_colours_lab_from_a_profile_file_working_rgb() {
+        use crate::color_cmds::ColorExt;
+        let mut s = crate::session();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("working.icc");
+        std::fs::write(&path, s.color().working(photocraft_doc::ColorMode::Rgb).to_bytes().as_slice()).unwrap();
+        s.execute("edit.colorSettings", json!({"workingRgb": path.to_string_lossy()})).unwrap();
+        // The desktop reads its own Color Settings file.
+        let open = s.execute("session.inspect", json!({})).unwrap();
+        assert!(open["colorsLab"]["foreground"].is_array() && open["colorsLab"]["background"].is_array(), "{open}");
+        // An automation caller's capabilities don't cover that path, so nothing is converted.
+        s.authorize = Some(|_, _| Ok(()));
+        let gated = s.execute("session.inspect", json!({})).unwrap();
+        s.authorize = None;
+        assert!(gated["colorsLab"]["foreground"].is_null() && gated["colorsLab"]["background"].is_null(), "{gated}");
+        assert_eq!(gated["foreground"], open["foreground"], "the RGB tool colours are still reported");
     }
 
     #[test]

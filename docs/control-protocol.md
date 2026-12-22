@@ -307,12 +307,15 @@ set return an unsupported error. See [selected colour editing](multi-channel-edi
 
 ### Tool colours as Lab
 
-`session.inspect` (also `ui.inspect` › `session`) reports the foreground and background colours
-as `foreground` and `background`, RGBA in Color Settings' working RGB (0..1, though a colour
-a tool preset applied can lie outside that range), and as `colorsLab {foreground, background}`:
-the same two converted by colour management to CIE Lab D50, `[l, a, b]` with L 0..100 and a and
-b −128..127 (`null` if the conversion can't be built), so a script can compare colours without
-converting them itself. RGB values are clipped to 0..1 before the conversion, so for a colour
+`session.inspect` (also `ui.inspect` › `session`) reports the foreground and background colours as
+`foreground` and `background`, RGBA in Color Settings' working RGB (0..1, though a colour a tool
+preset applied can lie outside that range), and as `colorsLab {foreground, background}`: the same
+two converted by colour management to CIE Lab D50, `[l, a, b]` with L 0..100 and a and b −128..127,
+so a script can compare colours without converting them itself. Both are `null` if the conversion
+can't be built, and for an automation caller (the control channel, `serve`, MCP) when the working
+RGB in Color Settings is an `.icc` file: that path is outside the caller's automation roots, so it
+is not read. A built-in working RGB always converts, and so does a profile file for trusted callers
+(`photocraft-cli run`). RGB values are clipped to 0..1 before the conversion, so for a colour
 outside that range `colorsLab` describes the clipped colour. These are not `tools.setColors`'
 `foregroundLab` and `backgroundLab`, which record the model a colour was picked as.
 
