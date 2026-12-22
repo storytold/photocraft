@@ -10,13 +10,17 @@ use crate::state::Tool;
 
 #[test]
 fn toning_tools_show_not_allowed_only_in_indexed_and_bitmap() {
-    for (mode, blocked) in [("rgb", false), ("grayscale", false), ("cmyk", false), ("lab", false), ("indexedColor", true), ("bitmap", true)] {
-        let mut h = harness(Tool::Dodge);
-        if mode == "bitmap" {
-            h.state_mut().run("image.mode.grayscale", json!({})).unwrap();
-            h.state_mut().run("image.mode.bitmap", json!({"method": "threshold"})).unwrap();
-        } else if mode != "rgb" {
-            h.state_mut().run(&format!("image.mode.{mode}"), json!({})).unwrap();
+    // One app through every mode: starting it is the slow part.
+    let mut h = harness(Tool::Dodge);
+    for (mode, blocked) in [("rgb", false), ("lab", false), ("cmyk", false), ("indexedColor", true), ("grayscale", false), ("bitmap", true)] {
+        match mode {
+            "rgb" => {}
+            "bitmap" => drop(h.state_mut().run("image.mode.bitmap", json!({"method": "threshold"})).unwrap()),
+            "indexedColor" => {
+                h.state_mut().run("image.mode.rgb", json!({})).unwrap();
+                h.state_mut().run("image.mode.indexedColor", json!({})).unwrap();
+            }
+            _ => drop(h.state_mut().run(&format!("image.mode.{mode}"), json!({})).unwrap()),
         }
         for tool in [Tool::Dodge, Tool::Burn, Tool::Sponge, Tool::Blur] {
             h.state_mut().ui.tool = tool;
