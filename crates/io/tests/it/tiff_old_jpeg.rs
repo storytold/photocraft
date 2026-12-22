@@ -195,8 +195,20 @@ fn one_stream(tiled: bool, counted: bool) -> Vec<u8> {
     f.finish()
 }
 
+/// JPEGInterchangeFormat points at the whole stream, the one strip at a stream of the first rows only.
+fn interchange_format_and_a_partial_strip() -> Vec<u8> {
+    let stream = jpeg(0, 0, W, H, true);
+    let mut f = File::new(false);
+    let at = f.put(&stream);
+    f.set(513, &[at]);
+    f.set(514, &[stream.len() as u32]);
+    f.chunks(&[jpeg(0, 0, W, 16, true)], 16, false);
+    f.finish()
+}
+
 fn files() -> Vec<(&'static str, Vec<u8>)> {
     vec![
+        ("one stream of the whole image beside a partial strip", interchange_format_and_a_partial_strip()),
         ("one strip without a byte count", one_stream(false, false)),
         ("one tile without a byte count", one_stream(true, false)),
         ("one stream with rows for more strips", one_stream(false, true)),
