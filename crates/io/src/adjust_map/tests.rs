@@ -253,6 +253,7 @@ fn roundtrips() {
     rt(Adjustment::ColorBalance { shadows: [0.0; 3], midtones: [100.0, 0.0, 0.0], highlights: [0.0; 3], preserve_luminosity: false });
     rt(Adjustment::BlackWhite { weights: [40.0, 60.0, 40.0, 60.0, 20.0, 80.0], tint: None });
     rt(Adjustment::BlackWhite { weights: [-200.0, 300.0, 0.0, 10.0, 90.0, 30.0], tint: Some([0.9, 0.7, 0.5]) });
+    rt(Adjustment::BlackWhite { weights: [50000.0, -50000.0, 32767.0, -32768.0, 1e6, -1e6], tint: None });
     let q = |v: u16| f32::from(v) / 65535.0;
     rt(Adjustment::PhotoFilter { color: [q(60000), q(30000), q(0)], density: 0.25, preserve_luminosity: true });
     rt(Adjustment::PhotoFilter { color: [q(0), q(40000), q(65535)], density: 1.0, preserve_luminosity: false });
@@ -1070,4 +1071,18 @@ fn hue2_keeps_the_hidden_set() {
     let back = parse(b"hue2", &bytes, None, Channels::Rgb);
     assert_eq!(back, defaults);
     assert_eq!(write(&back)[0].1, bytes);
+}
+
+/// A finite weight too large for `f32` reads as the bound, with its sign, not as a missing field that falls back to the
+/// default weight (CodeRabbit on #26447).
+#[test]
+fn black_white_weights_beyond_f32_read_as_the_bound() {
+    let mut desc = craft_psd::descriptor::Descriptor::new("null");
+    for (i, key) in BW_KEYS.iter().enumerate() {
+        let huge = if i % 2 == 0 { 1e300 } else { -1e300 };
+        desc = desc.with(key, craft_psd::descriptor::Value::Double(huge));
+    }
+    let bytes = craft_psd::descriptor::VersionedDescriptor::new(desc).to_bytes();
+    let Some(Adjustment::BlackWhite { weights, .. }) = parse_black_white(&bytes) else { panic!("a Black & White block") };
+    assert_eq!(weights, [1e6, -1e6, 1e6, -1e6, 1e6, -1e6]);
 }

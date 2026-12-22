@@ -513,6 +513,22 @@ fn preset_rows_nest_presets_in_panel_order() {
     assert_eq!(out.last().map(String::as_str), Some(format!("{}:Deep", max + 1).as_str()));
 }
 
+/// Two presets sharing a name (Define Brush Preset can append one) are two rows with keys of their own: one id for
+/// both rows broke the list (#25070), and a pick of the second selects that one, not the first.
+#[test]
+fn presets_sharing_a_name_have_their_own_rows_and_picks() {
+    let mut app = app();
+    *app.session.tools.presets = std::sync::Arc::new(vec![kit("Dup", "Kit", &[]), kit("Other", "Kit", &[]), kit("dup", "Kit", &[])]);
+    let keys: Vec<BrushKey> = rows_of(app, PresetView::List).into_iter().map(|r| r.key).filter(|k| k.preset_name().is_some()).collect();
+    let unique: std::collections::HashSet<&BrushKey> = keys.iter().collect();
+    assert_eq!(unique.len(), keys.len(), "every row has its own key: {keys:?}");
+    let second = keys.iter().find(|k| k.preset_name() == Some(("dup", 1))).expect("the second of the name is its own row").clone();
+    let mut app = self::app();
+    *app.session.tools.presets = std::sync::Arc::new(vec![kit("Dup", "Kit", &[]), kit("Other", "Kit", &[]), kit("dup", "Kit", &[])]);
+    apply_events(&mut app, vec![PresetEvent::select(second, Mods::default())], &keys);
+    assert_eq!(app.session.tools.current_preset_occurrence, 1, "the pick selects the second Dup");
+}
+
 fn fixture() -> Box<PhotocraftApp> {
     let mut app = app();
     *app.session.tools.presets = std::sync::Arc::new(vec![
@@ -929,6 +945,32 @@ fn brush_settings_hamburger_menu_actions() {
     assert_eq!(scale(&app, crate::state::Tool::Eraser), 1.0, "a tool with Texture off keeps its own");
 }
 
+// #26185: the drawn Brush Settings panel menu enables the rows its states leave enabled, as the Tool Presets one does.
+#[test]
+fn the_drawn_brush_settings_menu_rows_are_live() {
+    use egui::accesskit::Role;
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut app = app();
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    crate::panels::panel_docking::show_panel(&mut app, "brushSettings", Some(true)).unwrap();
+    app.run("window.panel.move", json!({"panel": "brushSettings", "anchor": "layers", "zone": "tab"})).unwrap();
+    app.run("window.panel.activate", json!({"panel": "brushSettings"})).unwrap();
+    let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
+    h.run_steps(4);
+    let at = h.get_by_role_and_label(Role::TabPanel, "Brush Settings").get_by_role_and_label(Role::Button, "Panel Menu").rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(4);
+    for label in ["New Brush Preset…", "Clear Brush Controls"] {
+        assert!(!h.get_by_label(label).accesskit_node().is_disabled(), "{label} is enabled");
+    }
+    assert!(h.get_by_label("Reset All Locked Settings").accesskit_node().is_disabled(), "no section is locked");
+}
+
 /// Each event family of the section list, applied through the panel's own dispatch, runs its command
 /// and edits its state.
 #[test]
@@ -975,6 +1017,40 @@ fn panel_events_map_to_their_commands() {
     assert_eq!((brush.size, brush.locks.texture, brush.smoothing.amount), (BrushSettings::default().size, true, 0.65));
 }
 
+/// A new preset's suggested name never matches an existing preset in another case: saving matches
+/// names case-insensitively, so "Brush 1" next to "brush 1" would replace that preset.
+#[test]
+fn new_preset_name_skips_names_taken_in_another_case() {
+    let presets = [kit("brush 1", "", &[]), kit("BRUSH 2", "", &[]), kit("Brush 4", "", &[])];
+    let name = new_preset_name(&presets);
+    assert_eq!(name, "Brush 3");
+    assert!(paint::presets::find(&presets, &name).is_none());
+}
+
+/// #20690: the row of a later preset of a shared name renames, moves, reorders and deletes that preset, not the first.
+#[test]
+fn a_namesakes_row_acts_on_its_own_preset() {
+    let twins = || {
+        let mut app = app();
+        *app.session.tools.presets =
+            std::sync::Arc::new(vec![kit("Twin", "One", &[]), kit("Twin", "Two", &[]), kit("Other", "Two", &[]), kit("End", "Three", &[])]);
+        app
+    };
+    let keys: Vec<BrushKey> = rows_of(twins(), PresetView::List).into_iter().map(|r| r.key).collect();
+    let second = BrushKey::preset("Twin", 1);
+    assert!(keys.contains(&second), "{keys:?}");
+    let run = |event| {
+        let mut app = twins();
+        apply_events(&mut app, vec![event], &keys);
+        app.session.tools.presets.iter().map(|p| format!("{}/{}", p.group, p.name)).collect::<Vec<_>>()
+    };
+    assert_eq!(run(PresetEvent::rename(second.clone(), "Mine")), ["One/Twin", "Two/Mine", "Two/Other", "Three/End"]);
+    assert_eq!(run(PresetEvent::Delete(second.clone())), ["One/Twin", "Two/Other", "Three/End"]);
+    assert_eq!(run(PresetEvent::move_to(second.clone(), folder("Three", &[]))), ["One/Twin", "Two/Other", "Three/End", "Three/Twin"]);
+    // Dropped below "Other", the last row of its group: the rows left are One, Twin, Two, Other, Three, End.
+    assert_eq!(run(reorder(second, 4, Some(folder("Two", &[])))), ["One/Twin", "Two/Other", "Two/Twin", "Three/End"]);
+}
+
 /// Every built-in preset and group has a translation key, and the rows keep the English name as
 /// their key (what presets are found, stored and exported by), so files stay portable between
 /// languages whatever the label shows (#17446).
@@ -993,7 +1069,7 @@ fn builtin_brush_names_are_translatable_and_rows_keep_the_english_key() {
     let keys: Vec<String> = rows_of(app, PresetView::List)
         .into_iter()
         .filter_map(|r| match r.key {
-            BrushKey::Preset(name) => Some(name),
+            BrushKey::Preset(name) | BrushKey::Duplicate { name, .. } => Some(name),
             BrushKey::Folder { .. } => None,
         })
         .collect();

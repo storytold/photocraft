@@ -25,6 +25,7 @@ pub fn is_live(id: &str) -> bool {
     photocraft_engine::commands::find(id).is_some()
         || UI_IDS.get_or_init(|| UI_COMMANDS.iter().map(|c| c.0).collect()).contains(id)
         || id.starts_with(super::DOCUMENT_ITEM)
+        || id.starts_with(SHOW_ALL_ITEM)
         || id == "view.proofSetup.custom"
         || id == "type.convertTextShape"
         || crate::tool_shortcuts::tool(id).is_some()
@@ -49,6 +50,32 @@ const PLACE_AFTER: &[(&str, &str)] = &[
     ("view.resetView", "view.rotateRight"),
     ("filter.other.colorToAlpha", "filter.other.offset"),
 ];
+
+/// Show All Menu Items (#14333): the row ending a menu that lost items to Edit › Menus. Its id is this prefix and the
+/// menu's path of English titles joined by [`SHOW_ALL_PATH_SEP`] (`menus.showAll:Edit > Transform`).
+pub(crate) const SHOW_ALL_ITEM: &str = "menus.showAll:";
+const SHOW_ALL_PATH_SEP: &str = " > ";
+
+/// The menu path a [`SHOW_ALL_ITEM`] row ends.
+pub(crate) fn show_all_path(id: &str) -> Option<Vec<String>> {
+    let path = id.strip_prefix(SHOW_ALL_ITEM)?;
+    (!path.is_empty()).then(|| path.split(SHOW_ALL_PATH_SEP).map(str::to_owned).collect())
+}
+
+/// The top-level menu shown with every row, the hidden ones too, for one open: Show All Menu Items chosen in it or a
+/// ⌘-click (Ctrl+click) on its title. The in-window bar forgets it once its menus close; the macOS bar, whose opens
+/// the app does not see, once another command runs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ShowAll {
+    /// The menu's English title.
+    pub(crate) full: Option<String>,
+    /// The in-window bar opens that menu again (Show All Menu Items closed it) up to this pass: a few passes, since a
+    /// pass egui discards drops the open; none once the bar shows a menu.
+    pub(crate) reopen: Option<u64>,
+    /// The menu has shown as its own title's menu in this open: the overflow menu opening then takes its place. A menu
+    /// folded into "…" never has, so it stays whole there.
+    pub(crate) shown_as_title: bool,
+}
 
 /// The menu rows of one state of the app, built once and kept until a fact they show changes
 /// ([`MenuFacts`]): building them asks every command whether it can run, which on a document with
@@ -327,7 +354,9 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             .iter()
             .enumerate()
             .map(|(i, p)| {
-                let label = std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
+                let name = std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
+                // Entries are numbered from 0, like the reference application (#25912).
+                let label = format!("{i} {name}");
                 Row::new(&rp, format!("file.openRecent.{i}").as_str(), label).enabled(!perspective_crop)
             })
             .collect();
@@ -383,6 +412,10 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     // would release ([`crate::shortcut_dispatch::clip_key_releases`]) it reads Release Clipping
     // Mask and runs it, keeping that shortcut. The engine's own Release item lives in that slot.
     rows.retain(|i| i.command.id != "layer.releaseClippingMask");
+    // Window › Agent only with the suite's AI-MCP flag.
+    if !crate::agent_panel::offered(app) {
+        rows.retain(|i| i.command.id != crate::agent_panel::COMMAND);
+    }
     if crate::shortcut_dispatch::clip_key_releases(app)
         && let Some(item) = find(&mut rows, "layer.createClippingMask")
     {
@@ -401,6 +434,30 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
         decorate(row);
     }
     rows
+}
+
+/// Edit › Free Transform's label while ⌘T would transform the selected anchors (#16902).
+pub(crate) const FREE_TRANSFORM_POINTS: &str = "Free Transform Points";
+
+/// Edit › Transform's title then.
+pub(crate) const TRANSFORM_POINTS: &str = "Transform Points";
+
+/// Renames Edit › Transform in a menu path to the title it shows while the menu reads Transform Points.
+fn name_transform_points(path: &mut [String]) {
+    if let [top, submenu, ..] = path
+        && top == "Edit"
+        && submenu == "Transform"
+    {
+        *submenu = TRANSFORM_POINTS.into();
+    }
+}
+
+/// `path`, by the catalogue's titles, as [`menu_rows`] names it now (#16902).
+pub(super) fn shown_path(app: &PhotocraftApp, mut path: Vec<String>) -> Vec<String> {
+    if crate::vector_ui::free_transform_points(app) {
+        name_transform_points(&mut path);
+    }
+    path
 }
 
 /// View › Pixel Aspect Ratio lists the user's list: deleted factory entries go and saved ratios follow the rest.
@@ -453,7 +510,23 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
     let background = app.session.active().is_none_or(|st| st.doc.background().is_some());
     let other = if background { "layer.new.backgroundFromLayer" } else { "layer.new.layerFromBackground" };
     rows.retain(|r| r.command.id != other);
-    menu_customization(app).apply(&mut rows);
+    // Each menu that lost an item ends with Show All Menu Items, but the one shown whole (#14333).
+    let show_all = |path: &[String]| {
+        let at: Vec<&str> = path.iter().map(String::as_str).collect();
+        Row::new(&at, format!("{SHOW_ALL_ITEM}{}", path.join(SHOW_ALL_PATH_SEP)).as_str(), "Show All Menu Items")
+    };
+    menu_customization(app).apply_showing(&mut rows, app.menu_show_all.full.as_deref(), show_all);
+    // With Direct Selection's anchors selected, ⌘T transforms only them: Edit › Free Transform reads
+    // Free Transform Points and the Transform submenu Transform Points, as in the reference (#16902).
+    // After Edit › Menus is applied, which names the submenu by its catalogue title.
+    if crate::vector_ui::free_transform_points(app) {
+        for row in &mut rows {
+            if row.command.id == "edit.freeTransform" {
+                row.label = FREE_TRANSFORM_POINTS.into();
+            }
+            name_transform_points(&mut row.path);
+        }
+    }
     rows
 }
 
@@ -621,6 +694,8 @@ pub(crate) fn holdings(app: &PhotocraftApp) -> u64 {
     // Layer › New's Background entry and Layer › Create / Release Clipping Mask.
     app.session.active().is_none_or(|st| st.doc.background().is_some()).hash(&mut hasher);
     crate::shortcut_dispatch::clip_key_releases(app).hash(&mut hasher);
+    // Window › Agent.
+    crate::agent_panel::offered(app).hash(&mut hasher);
     hasher.finish()
 }
 
@@ -646,7 +721,14 @@ fn build(app: &PhotocraftApp) -> Built {
     }
     let mut bar = from_items(&TOP_MENUS, &rows);
     // A coloured submenu's own row, while the titles are still the English ones its id names.
-    menu_customization(app).tint_submenus(&mut bar);
+    let mut customization = menu_customization(app);
+    // The Transform submenu's colour goes with it while it reads Transform Points (#16902).
+    if crate::vector_ui::free_transform_points(app)
+        && let Some(color) = customization.submenu_colors.remove(&["Edit", "Transform"].map(String::from)[..])
+    {
+        customization.submenu_colors.insert(["Edit", TRANSFORM_POINTS].map(String::from).to_vec(), color);
+    }
+    customization.tint_submenus(&mut bar);
     set_scale_submenu_availability(&mut bar);
     opentype_submenu_availability(&mut bar);
     // The native menu needs the submenu itself disabled, even when every child is disabled.
@@ -658,6 +740,10 @@ fn build(app: &PhotocraftApp) -> Built {
         })
     {
         *enabled = false;
+    }
+    // Show All Menu Items stays last when the layout ends a menu with Preferences, Exit or About (#14333).
+    for row in rows.iter().filter(|row| row.command.id.starts_with(SHOW_ALL_ITEM)) {
+        bar.tag_item(&row.command, ItemRole::ShowAllMenuItems);
     }
     bar.tag_item(&CommandRef::new("help.about"), ItemRole::About);
     bar.tag_item(&CommandRef::new("file.exit"), ItemRole::Quit);
@@ -680,8 +766,8 @@ fn build(app: &PhotocraftApp) -> Built {
     // The labels of the two menus come from the language the rest of the model uses.
     let i18n = crate::i18n::framework_i18n();
     let words = Words::from_i18n(i18n.clone(), i18n.from_code(lang.code()).unwrap_or_else(|| i18n.system_lang()));
-    let themes = crate::prefs_ui::theme_menu(app);
-    put_in_window(&mut bar, with_english(themes.submenu(&words.set::<ThemeLabels>()), &themes.submenu(&Words::english().set::<ThemeLabels>())));
+    let themes = |labels: &ThemeLabels| crate::prefs_ui::theme_submenu(app, labels);
+    put_in_window(&mut bar, with_english(themes(&words.set::<ThemeLabels>()), &themes(&Words::english().set::<ThemeLabels>())));
     // Production shows Language only in the macOS app menu.
     let pref = &app.session.prefs().interface.language;
     let choice = if pref == "auto" { LanguageChoice::Automatic } else { LanguageChoice::Code(pref.clone()) };
@@ -711,6 +797,10 @@ mod layer_align_selection_label_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "quick_mask_shortcut_text_tests.rs"]
 mod quick_mask_shortcut_text_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "show_all_menu_items_tests.rs"]
+mod show_all_menu_items_tests;
 
 /// The format Quick Export's menu item names. The web downloads a PNG whatever the format preference is
 /// and, through the Export As path it takes, never a palette PNG, so its label is always PNG; desktop

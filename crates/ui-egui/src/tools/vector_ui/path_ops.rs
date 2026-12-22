@@ -23,6 +23,15 @@ pub fn active_path_name(app: &PhotocraftApp) -> Option<String> {
     selected.or(work).or_else(|| rows.iter().find(|r| r.kind == PathRow::Layer).map(key))
 }
 
+/// Is the active path a saved path called "layer", not the active layer's own path (#23869)? The selection is a
+/// bare name, so the Paths panel records which of the two it picked; every other way to select "layer" clears that.
+pub fn active_path_is_saved(app: &PhotocraftApp) -> bool {
+    app.ui.selected_path_saved
+        && app.ui.selected_path.as_deref() == Some("layer")
+        && active_path_name(app).as_deref() == Some("layer")
+        && app.session.active().is_some_and(|st| st.doc.paths.iter().any(|p| p.name == "layer"))
+}
+
 /// The commands that create a fill or adjustment layer and take a `"path"` as its vector mask.
 pub fn takes_path_mask(id: &str) -> bool {
     id.starts_with("layer.newFillLayer.") || id.starts_with("layer.newAdjustmentLayer.")
@@ -72,6 +81,9 @@ pub fn path_to_selection(app: &mut PhotocraftApp, params: Value) -> Result<Value
         .ok_or_else(|| tl!("No path to make a selection from: draw one with the Pen tool or select one in the Paths panel.").to_string())?;
     let mut p = params.as_object().cloned().unwrap_or_default();
     p.insert("name".into(), json!(name));
+    if active_path_is_saved(app) {
+        p.insert("saved".into(), json!(true));
+    }
     let r = app.run("path.toSelection", Value::Object(p))?;
     deselect_loaded_path(app, &name);
     Ok(r)
@@ -139,10 +151,11 @@ pub fn shape_source_path(app: &PhotocraftApp) -> Option<String> {
 /// path is the target path afterwards. A shape layer's path or vector mask (`"layer"`) stays the active
 /// path, so layer targeting is unchanged.
 pub(crate) fn deselect_loaded_path(app: &mut PhotocraftApp, name: &str) {
-    if name == "layer" {
+    if name == "layer" && !active_path_is_saved(app) {
         return;
     }
     app.ui.selected_path = None;
+    app.ui.selected_path_saved = false;
     // Whichever path was loaded, nothing is the target path afterwards: a shown Work Path would
     // otherwise become the active path (a second ⌘↩ or the canvas menu's Delete Path acting on it).
     app.ui.hidden_work_path = app.session.active().and_then(|st| st.doc.work_path.clone().map(|p| (st.doc.id.0, p)));
@@ -183,6 +196,7 @@ pub(super) fn selected_document_geometry(app: &PhotocraftApp) -> Option<(String,
     let st = app.session.active()?;
     match app.ui.selected_path.as_deref()? {
         "work" => st.doc.work_path.as_ref().map(|p| ("work".into(), p)),
+        "layer" if active_path_is_saved(app) => st.doc.paths.iter().find(|p| p.name == "layer").map(|p| ("layer".into(), &p.path)),
         "layer" => None,
         name => st.doc.paths.iter().find(|p| p.name == name).map(|p| (p.name.clone(), &p.path)),
     }
@@ -315,7 +329,7 @@ fn target_path_ref(app: &PhotocraftApp) -> Option<(PathRef, &Path)> {
                 return Some((PathRef::Work, path));
             }
         }
-        Some(name) if name != "layer" => {
+        Some(name) if name != "layer" || active_path_is_saved(app) => {
             if let Some((index, saved)) = st.doc.paths.iter().enumerate().find(|(_, saved)| saved.name == name) {
                 return Some((PathRef::Saved(index), &saved.path));
             }
@@ -371,11 +385,11 @@ pub(crate) fn edit_path(path: &Path, key: u64) -> EditPath {
 ///
 /// Free Transform Points (#13209): when Direct Selection has anchors selected on that same path, the
 /// params name those anchors as well, so the box transforms only them, and
-/// [`free_transform_point_bounds`] is the frame they span. The reference application was measured on
-/// a work or saved path with every selected anchor in one subpath and no segment selected; a
-/// selection spanning no area (one straight anchor, anchors on one line) frames its whole component
-/// and moves only those anchors (#19684). A shape layer's path, a vector mask, anchors across
-/// subpaths, a segment on its own and no selection keep today's whole-path transform.
+/// [`free_transform_point_bounds`] is the frame they span. The reference application applies it to
+/// anchors of a work or saved path, of a shape layer's path or of a vector mask, in one subpath or
+/// across several (#16902). A selection spanning no area (one straight anchor, anchors on one line)
+/// frames its whole component and moves only those anchors (#19684). A segment on its own and no
+/// selection keep today's whole-path transform.
 pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
     if !matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) {
         return None;
@@ -387,6 +401,19 @@ pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> 
         params.as_object_mut()?.insert("anchors".into(), json!(anchors));
     }
     Some((params, path))
+}
+
+/// Whether ⌘T would open Free Transform Points (#16902): Direct Selection has anchors selected that
+/// the box would transform on their own. The Edit menu then reads Free Transform Points and Transform
+/// Points. Asked by the menu facts every frame, so it returns before looking at a path when no
+/// anchor is selected, and makes the same checks as [`free_transform_path`] without building its
+/// params.
+pub(crate) fn free_transform_points(app: &PhotocraftApp) -> bool {
+    if app.ui.tool != Tool::DirectSelection || app.ui.direct_selection.anchors.is_empty() {
+        return false;
+    }
+    let Some((target, path)) = target_path_ref(app) else { return false };
+    path.control_bounds().is_some() && selected_points_span(app, target, path)
 }
 
 /// The path the image task bar's Free Transform icon transforms instead of the layer, whatever the
@@ -418,33 +445,27 @@ pub(crate) fn task_bar_free_transform_path(app: &PhotocraftApp) -> Option<(Value
 }
 
 /// The anchors Free Transform Points acts on: the tool's own anchor selection of the path the box
-/// transforms, in the configuration the reference application was measured in. `None` keeps the
-/// whole-path transform. Every index addresses a knot of `path` and the selection is still the one
-/// this document and revision made, so a selection left over from elsewhere cannot name a point that
-/// is not there.
+/// transforms (a work or saved path, a shape layer's path or a vector mask), in one subpath or
+/// several (#16902). `None` keeps the whole-path transform. Every index addresses a knot of `path`
+/// and the selection is still the one this document and revision made, so a selection left over from
+/// elsewhere cannot name a point that is not there.
 fn free_transform_anchor_selection(app: &PhotocraftApp, target: PathRef, path: &Path) -> Option<Vec<[usize; 2]>> {
-    if app.ui.tool != Tool::DirectSelection || !matches!(target, PathRef::Work | PathRef::Saved(_)) {
-        return None;
+    selected_points_span(app, target, path).then(|| app.ui.direct_selection.anchors.clone())
+}
+
+/// Whether the tool's anchor selection is one [`free_transform_anchor_selection`] hands the box:
+/// every index addresses a knot of `path` ([`point_frame`] checks each).
+fn selected_points_span(app: &PhotocraftApp, target: PathRef, path: &Path) -> bool {
+    if app.ui.tool != Tool::DirectSelection || !matches!(target, PathRef::Work | PathRef::Saved(_) | PathRef::Layer(_)) {
+        return false;
     }
     let ds = &app.ui.direct_selection;
-    if ds.editing.is_some() || ds.segment.is_some() || ds.target != Some(target) || !crate::direct_select::still_valid(app, ds) {
-        return None;
-    }
-    let anchors = &ds.anchors;
-    let [sub, _] = *anchors.first()?;
-    let mut out = Vec::with_capacity(anchors.len());
-    for a in anchors {
-        let [s, k] = *a;
-        // Anchors on several subpaths were not measured: that selection keeps the whole path.
-        if s != sub {
-            return None;
-        }
-        path.subpaths.get(s)?.knots.get(k)?;
-        out.push([s, k]);
+    if ds.anchors.is_empty() || ds.editing.is_some() || ds.segment.is_some() || ds.target != Some(target) || !crate::direct_select::still_valid(app, ds) {
+        return false;
     }
     // One straight anchor, or anchors on one line, span no area: the box then frames their whole
     // component and still moves only them (#19684), see [`free_transform_point_bounds`].
-    Some(out)
+    point_frame(path, &ds.anchors).is_some()
 }
 
 /// The anchors Free Transform Points params name (`[subpath, knot]`, as `path.moveAnchors` names
@@ -806,6 +827,13 @@ pub(crate) fn path_selection_moving_layer(app: &PhotocraftApp) -> Option<photocr
     }
 }
 
+/// Whether a Path Selection drag runs: it leaves the layers locked with Lock All (their own or a group's)
+/// out of its snap targets (`snap_ui::build`), since #19817 keeps today's unsnapped move for locked
+/// targets (#20769). The Move tool and the other drags still snap to them.
+pub(crate) fn path_selection_skips_locked(app: &PhotocraftApp) -> bool {
+    app.canvas_tools.vector.path_selection.drag().is_some_and(|d| d.owner.as_ref().is_some_and(|owner| owner.valid(app)))
+}
+
 pub(super) fn path_selection_readout(units: &Units, [dx, dy]: [f64; 2]) -> Vec<(Label, String)> {
     let x_arrow = if dx < 0.0 { "←" } else { "→" };
     let y_arrow = if dy < 0.0 { "↑" } else { "↓" };
@@ -977,7 +1005,9 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
             d.shift = pointer.mods.shift;
         }
         if let Some(d) = &self.tool.drag {
-            let snap = self.snap_at(d, d.last, cx);
+            // The snap follows where the drag ends, as the live outline and the release do (a ⇧ press on a selected
+            // component ends where it started, so nothing pulls).
+            let snap = self.snap_at(d, path_selection_end(d, d.last), cx);
             if let Some(d) = &mut self.tool.drag {
                 d.snap = snap;
             }
@@ -1048,10 +1078,14 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
 /// keeps the longer leg, and the 45° point, which keeps the shorter one: the reference application
 /// moves (+60,+25) by (60,0) and (+60,+50) by (50,50) (#13285). Where it switches between them is
 /// not measured, nor is ⇧ let go again (the drag then moves freely, as before). ⇧ held at the
-/// press keeps adding or removing components (`path_components::press`) and its drag moves freely
-/// as before, although the reference application moves nothing then. A drag that did not start on
-/// a component selected before the press is not measured either and moves freely, as before.
+/// press on a component selected before it still adds or removes components
+/// (`path_components::press`), but its drag moves nothing, as in the reference application (#13707):
+/// the drag ends where it started, so the release is a click and adds no History step. A drag that
+/// did not start on a component selected before the press is not measured and moves freely, as before.
 pub(crate) fn path_selection_end(d: &PathSelectionDrag, end: [f64; 2]) -> [f64; 2] {
+    if d.mods.shift && d.on_selected {
+        return d.start;
+    }
     if !d.locked() {
         return end;
     }
@@ -1230,7 +1264,7 @@ pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64
 /// The path Path Selection edits ([`target_path`]) and the command that moves all of it by `d`; a
 /// `drag` (not an arrow-key nudge) records the reference's "Drag Paths" step where it names one.
 /// `None` without such a path, and for a Type Path.
-fn whole_path_move(app: &PhotocraftApp, [dx, dy]: [f64; 2], drag: bool) -> Option<(PathRef, &'static str, Value)> {
+pub(super) fn whole_path_move(app: &PhotocraftApp, [dx, dy]: [f64; 2], drag: bool) -> Option<(PathRef, &'static str, Value)> {
     let (target, path) = target_path(app)?;
     let moved_json = || photocraft_engine::vector_cmds::path_json(&path.transform(&Affine::translate(dx, dy)));
     let drag_name = drag && crate::path_components::drags_as_paths(app, target);

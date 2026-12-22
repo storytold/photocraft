@@ -63,8 +63,12 @@ struct Frame {
     transform: Affine,
     /// Rendered ink in document pixels (empty text has none).
     ink: Option<Rect>,
-    /// Set on a path or warped: the glyphs are drawn off the laid-out lines.
-    deformed: bool,
+    /// Set by [`hit_frame`] on a path or warped, or imported with its file's pixels off the layout (#24476): the glyphs
+    /// are drawn off the laid-out lines, so the visible raster determines its hit.
+    by_pixels: bool,
+    /// Set by [`hit_frame`] on imported type whose file's pixels sit off the layout: the layout is drawn nowhere, so
+    /// its box is no hit (`photocraft_text::warp::shown_off_layout`).
+    off_layout: bool,
     layout: TextLayout,
 }
 
@@ -76,13 +80,24 @@ fn frame(doc: &Document, id: LayerId, cmd: &str) -> Result<Frame> {
     let text = t.text.clone();
     let transform = t.transform;
     let ink = t.cache.as_ref().map(|c| c.content_bounds()).filter(|r| !r.is_empty());
-    let deformed = photocraft_text::warp::deforms(t);
     let dpi = doc.resolution_dpi;
     let layout = {
         let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
         eng.layout(t, dpi)
     };
-    Ok(Frame { id, text, transform, ink, deformed, layout })
+    Ok(Frame { id, text, transform, ink, by_pixels: false, off_layout: false, layout })
+}
+
+/// [`frame`] with how the layer is hit (`by_pixels`, `off_layout`), for `type.hitTest`. Only a hit needs it, and it
+/// measures the layer's pixels and outlines, so the caret and navigation queries take a plain [`frame`].
+fn hit_frame(doc: &Document, id: LayerId, cmd: &str) -> Result<Frame> {
+    let mut f = frame(doc, id, cmd)?;
+    if let Some(LayerContent::Text(t)) = doc.layer(id).map(|l| &l.content) {
+        let laid = Some((&f.layout, &f.transform));
+        f.off_layout = photocraft_text::warp::shown_off_layout(t, laid);
+        f.by_pixels = f.off_layout || photocraft_text::warp::deforms(t);
+    }
+    Ok(f)
 }
 
 fn to_text(aff: Affine, x: f64, y: f64) -> (f32, f32) {
@@ -96,12 +111,17 @@ fn doc_point(aff: Affine, x: f32, y: f32, cmd: &str) -> Result<[f64; 2]> {
 }
 
 impl Frame {
-    /// On one of the laid-out lines, the Type tool's first choice among overlapping layers. Text on a path or warped
-    /// is drawn off those lines, so there the pixels its glyphs cover stand for them; the empty rest of its ink's
-    /// bounds is only a bounds hit (`contains`).
+    /// On one of the laid-out lines, the Type tool's first choice among overlapping layers. Text drawn off those lines
+    /// uses its visible line bands for imported type or glyph pixels for deformed type. The rest of its ink's bounds
+    /// is only a bounds hit (`contains`).
     fn on_line(&self, doc: &Document, x: f64, y: f64) -> bool {
-        if self.deformed {
-            return doc.layer(self.id).is_some_and(|l| matches!(&l.content, LayerContent::Text(t) if photocraft_text::warp::covers(t, x, y)));
+        if self.by_pixels {
+            let Some(LayerContent::Text(t)) = doc.layer(self.id).map(|l| &l.content) else { return false };
+            return if self.off_layout {
+                photocraft_text::warp::covers_imported_line(t, Some(&self.layout), x, y)
+            } else {
+                photocraft_text::warp::covers(t, x, y)
+            };
         }
         let (tx, ty) = to_text(self.transform, x, y);
         photocraft_text::text_point_on_line(&self.layout, tx, ty)
@@ -111,10 +131,10 @@ impl Frame {
         self.ink.is_some_and(|r| x >= f64::from(r.x0) && x <= f64::from(r.x1) && y >= f64::from(r.y0) && y <= f64::from(r.y1))
     }
 
-    /// Same hit as the Type tool, without its zoom slop: the laid-out line boxes or the rendered ink.
+    /// Same hit as the Type tool, without its zoom slop: the laid-out text box (unless drawn off it) or the rendered ink.
     fn contains(&self, x: f64, y: f64) -> bool {
         let (tx, ty) = to_text(self.transform, x, y);
-        photocraft_text::text_point_inside(&self.layout, tx, ty, 0.0) || self.in_ink(x, y)
+        (!self.off_layout && photocraft_text::text_point_inside(&self.layout, tx, ty, 0.0)) || self.in_ink(x, y)
     }
 }
 
@@ -130,7 +150,7 @@ fn topmost(doc: &Document, x: f64, y: f64) -> Option<Frame> {
     ids.reverse();
     let mut bounds = None;
     for id in ids {
-        let Ok(f) = frame(doc, id, "type.hitTest") else { continue };
+        let Ok(f) = hit_frame(doc, id, "type.hitTest") else { continue };
         if f.on_line(doc, x, y) {
             return Some(f);
         }
@@ -166,7 +186,7 @@ fn hit_test(s: &Session, p: &Value) -> Result<Value> {
     let frame = match p.get("layer") {
         Some(v) if !v.is_null() => {
             let id = v.as_u64().ok_or_else(|| bad(CMD, "`layer` must be a layer id"))?;
-            frame(&doc, LayerId(id), CMD)?
+            hit_frame(&doc, LayerId(id), CMD)?
         }
         _ => topmost(&doc, x, y).ok_or_else(|| bad(CMD, "no type layer under the point"))?,
     };

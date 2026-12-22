@@ -21,11 +21,10 @@
 
 use craft::behavior::IconId;
 use craft::behavior::kurbo::Point;
-use craft::keymap::CommandRef;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::canvas_controls::{TaskBar, TaskBarCx};
 use craft::ui::contract::{Bind, Entry, PopupKind, Props as _, Show as _, Trigger};
-use craft::ui::menu::{Menu, PanelRow};
+use craft::ui::menu::Menu;
 use craft::ui::primitives::IconSpec;
 use serde_json::json;
 
@@ -46,11 +45,15 @@ pub fn is_image_layer(st: &photocraft_engine::DocState, layer_id: photocraft_doc
 /// All conditions for the bar to show: the toggle is on, no dialog, no transform box open,
 /// no modal tool (Crop or Type) task bar active, exactly one active image layer is selected,
 /// and it is not a group.
-fn wanted(app: &PhotocraftApp) -> bool {
+fn wanted(app: &PhotocraftApp, chrome_hiding: bool) -> bool {
     if !app.ui.panels.context_task_bar {
         return false;
     }
     if app.dialog_open() {
+        return false;
+    }
+    // Tab and Shift+Tab take the image bar down with the chrome and the dock, as the other task bars.
+    if chrome_hiding {
         return false;
     }
     if app.ui.transform.is_some() {
@@ -81,7 +84,7 @@ fn wanted(app: &PhotocraftApp) -> bool {
 /// Whether the bar can show now — called from `ui.inspect` so a bar hidden by `ui.set` before
 /// the next draw no longer reports last frame's rect.
 pub fn eligible(app: &PhotocraftApp) -> bool {
-    wanted(app)
+    wanted(app, crate::view_cmds::chrome_hiding(app))
 }
 
 /// Whether Remove background can run: not in Indexed Color, nor on a layer the command refuses (such as
@@ -124,7 +127,7 @@ fn bounds(doc: &photocraft_doc::Document, l: &photocraft_doc::Layer) -> photocra
 /// Draws the image Quick Actions contextual task bar below the canvas bottom edge.
 /// Called from the active-document canvas overlay (`canvas::document_display`).
 pub fn draw(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
-    if !wanted(app) {
+    if !wanted(app, crate::view_cmds::chrome_hiding_in(app, ui)) {
         return;
     }
     let Some(st) = app.session.active() else { return };
@@ -144,11 +147,8 @@ pub fn draw(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
     app.ui.enter_task_bar_context(context);
     let ctx = ui.ctx().clone();
     let mut place = app.ui.panels.task_bar;
-    let shown = TaskBar::new(tl!("Contextual Task Bar"), &corners, Bind::bound(&mut place))
-        // The row opens the panel without toggling it, so its command carries `show`, and a command with params has no
-        // catalogue label of its own: the row names the panel (#23404).
-        .more_rows(vec![PanelRow::Labelled(tl!("Properties").to_string().into(), CommandRef::with_params("window.panel.properties", json!({"show": true})))])
-        .show(ui, area, |ui, cx| {
+    let shown =
+        TaskBar::new(tl!("Contextual Task Bar"), &corners, Bind::bound(&mut place)).leading_more_action(tl!("More Properties")).show(ui, area, |ui, cx| {
             contents(app, ui, cx, &ctx);
         });
     app.ui.panels.task_bar = place;
@@ -159,6 +159,12 @@ pub fn draw(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
     }
     let r = shown.output.rect;
     app.ui.task_bar_shown = Some([r.min.x, r.min.y, r.max.x, r.max.y]);
+    // More Properties brings the panel forward and never toggles it off, so its command carries `show`.
+    if shown.output.leading_action
+        && let Err(e) = crate::menus::invoke(app, &ctx, "window.panel.properties", json!({"show": true}))
+    {
+        crate::notices::error(app, e);
+    }
 }
 
 // ── contents ─────────────────────────────────────────────────────────────────

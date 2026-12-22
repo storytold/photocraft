@@ -108,7 +108,7 @@ pub fn pressed(app: &mut PhotocraftApp, letter: char, before: Tool, plain: bool,
     // H also records a hold when Hand is selected: the canvas needs its press order for Bird's Eye View.
     let tool = app.ui.tool;
     let hand_overview = tool == Tool::Hand && letter == 'H';
-    app.ui.spring = (crate::tool_shortcuts::letter(app, before) != Some(letter) || hand_overview).then(|| Spring {
+    app.ui.spring = (!crate::tool_shortcuts::picks(app, before, letter) || hand_overview).then(|| Spring {
         previous: before,
         tool,
         keys: vec![letter],
@@ -168,6 +168,8 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
         return;
     }
     crate::panels::options_bar::fill::commit_bucket_mode(app);
+    // Springing back is a tool switch: the held tool's stroke end is not the restored tool's Shift-click anchor (#17669).
+    app.last_stroke_end = None;
     app.ui.tool = s.previous;
 }
 

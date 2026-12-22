@@ -84,6 +84,7 @@ impl Prepared {
         preview.above = self.above;
         preview.several = self.several;
         preview.styled = self.styled.then(|| StyledPreview::new(format!("transform-{session}-styled")));
+        preview.navigator_styled = Default::default();
         preview.bare = self.bare;
         preview.clip = self.clip;
         preview.texture_rect = self.texture_rect;
@@ -92,7 +93,7 @@ impl Prepared {
     }
 }
 
-type PreviewResult = Result<Prepared, String>;
+type PreviewResult<T = Prepared> = Result<T, String>;
 
 pub(super) enum Preparation {
     Pending(PendingPreview),
@@ -102,16 +103,22 @@ pub(super) enum Preparation {
 
 /// The session owns both its cancellation flag and its result. A result from a closed
 /// box therefore cannot be installed in the next one, even on the same document and layer.
-pub(super) struct PendingPreview {
-    result: std::sync::mpsc::Receiver<PreviewResult>,
+/// Also the sharpened type texels' job (sharp_type.rs), which builds a `T` other than [`Prepared`].
+pub(super) struct PendingPreview<T = Prepared> {
+    result: std::sync::mpsc::Receiver<PreviewResult<T>>,
     inline: Option<Box<dyn FnOnce() + Send>>,
     cancel: craft::host::queue::Cancel,
     frame: u64,
-    revision: u64,
+    pub(super) revision: u64,
 }
 
-impl PendingPreview {
-    fn new(app: &PhotocraftApp, ctx: &egui::Context, revision: u64, prepare: impl FnOnce(&dyn Fn() -> bool) -> PreviewResult + Send + 'static) -> Self {
+impl<T: Send + 'static> PendingPreview<T> {
+    pub(super) fn new(
+        app: &PhotocraftApp,
+        ctx: &egui::Context,
+        revision: u64,
+        prepare: impl FnOnce(&dyn Fn() -> bool) -> PreviewResult<T> + Send + 'static,
+    ) -> Self {
         let (tx, result) = std::sync::mpsc::sync_channel(1);
         let cancel = craft::host::queue::Cancel::new();
         let token = cancel.clone();
@@ -134,7 +141,7 @@ impl PendingPreview {
         Self { result, inline, cancel, revision, frame: ctx.cumulative_frame_nr() }
     }
 
-    fn take(&mut self, ctx: &egui::Context, wait: bool) -> Option<PreviewResult> {
+    pub(super) fn take(&mut self, ctx: &egui::Context, wait: bool) -> Option<PreviewResult<T>> {
         let frame = ctx.cumulative_frame_nr();
         if !wait && self.frame == frame {
             return None;
@@ -154,7 +161,7 @@ impl PendingPreview {
     }
 }
 
-impl Drop for PendingPreview {
+impl<T> Drop for PendingPreview<T> {
     fn drop(&mut self) {
         self.cancel.cancel();
     }
@@ -210,6 +217,7 @@ pub(super) fn open_pending_preview(
 
 pub(crate) fn poll_preview(app: &mut PhotocraftApp, ctx: &egui::Context) {
     finish_preview(app, ctx, false);
+    super::sharp_type::poll(app, ctx);
 }
 
 /// Publish the prepared snapshot and its moving pixels together. An explicit switch to Warp
@@ -472,7 +480,7 @@ impl Reduction {
 }
 
 /// `out` in rows of `len` texels, each with its row index, in parallel on native targets.
-fn par_rows<T: Send>(out: &mut [T], len: usize, row: impl Fn(usize, &mut [T]) + Sync) {
+pub(super) fn par_rows<T: Send>(out: &mut [T], len: usize, row: impl Fn(usize, &mut [T]) + Sync) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         use rayon::prelude::*;
@@ -1117,14 +1125,14 @@ fn in_place(l: &mut photocraft_doc::Layer, pixels: photocraft_raster::Surface) {
 }
 
 /// `doc` over `r` (document pixels) as `size` work texels: at full size, or reduced to them.
-fn composite_at(doc: &Document, r: photocraft_geom::Rect, size: [u32; 2], scale: f64) -> Option<photocraft_compose::Buffer> {
+pub(super) fn composite_at(doc: &Document, r: photocraft_geom::Rect, size: [u32; 2], scale: f64) -> Option<photocraft_compose::Buffer> {
     let buf = if scale >= 1.0 { photocraft_compose::render(doc, r) } else { photocraft_compose::render_reduced_rect(doc, r, size[0], size[1]) };
     (buf.px.len() == size[0] as usize * size[1] as usize).then_some(buf)
 }
 
 /// What, drawn over `under` with Normal blending, gives `full` (straight alpha, pixel by pixel):
 /// nothing where `full` adds nothing, `full` itself where `under` is opaque.
-fn over_under(mut full: photocraft_compose::Buffer, under: &photocraft_compose::Buffer) -> photocraft_compose::Buffer {
+pub(super) fn over_under(mut full: photocraft_compose::Buffer, under: &photocraft_compose::Buffer) -> photocraft_compose::Buffer {
     for (f, u) in full.px.iter_mut().zip(&under.px) {
         let (af, au) = (f[3], u[3]);
         if au >= 1.0 {
@@ -1206,7 +1214,7 @@ impl AbovePlan {
     }
 }
 
-fn hide_ids(ids: &[LayerId], layers: &mut [photocraft_doc::Layer]) {
+pub(super) fn hide_ids(ids: &[LayerId], layers: &mut [photocraft_doc::Layer]) {
     for l in layers.iter_mut() {
         if ids.contains(&l.id) {
             l.visible = false;
@@ -1242,6 +1250,11 @@ impl Above {
     /// Leave the covering layers out of `layers` (the document under the box).
     pub(super) fn hide_in(&self, layers: &mut [photocraft_doc::Layer]) {
         hide_ids(&self.ids, layers);
+    }
+
+    /// How many composites were made, which changes whenever the texels do.
+    pub(super) fn composites(&self) -> u64 {
+        self.revision
     }
 
     /// The map that places the composite's unit square on the canvas area it covers; `None` when
@@ -1318,7 +1331,7 @@ pub(super) fn composite_image(doc: &Document, rect: photocraft_geom::Rect, max_s
 /// the moving pixels on its own: a Normal layer that isn't an adjustment, or a Normal or Pass
 /// Through group of such layers (hidden layers count, they draw nothing). Adjustment layers and
 /// the other blend modes depend on what is under them.
-fn plain(l: &photocraft_doc::Layer) -> bool {
+pub(super) fn plain(l: &photocraft_doc::Layer) -> bool {
     use photocraft_color::BlendMode;
     !l.visible
         || match &l.content {
@@ -1471,6 +1484,10 @@ pub(crate) fn solo_layer(layers: &mut [photocraft_doc::Layer], id: LayerId) {
 pub(super) fn contains(l: &photocraft_doc::Layer, id: LayerId) -> bool {
     l.id == id || matches!(&l.content, LayerContent::Group(g) if g.children.iter().any(|c| contains(c, id)))
 }
+
+#[cfg(test)]
+#[path = "in_place_preview_tests.rs"]
+mod in_place_preview_tests;
 
 #[cfg(test)]
 #[path = "several_preview_stack_order_tests.rs"]

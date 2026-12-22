@@ -11,7 +11,7 @@ use serde_json::json;
 use crate::layers_panel_nodes::{H, click, harness};
 
 const HEADER: &[(Role, &str)] = &[
-    (Role::ComboBox, "Filter type"),
+    (Role::ComboBox, "Kind filter type"),
     (Role::Button, "Filter for pixel layers"),
     (Role::Button, "Filter for adjustment layers"),
     (Role::Button, "Filter for type layers"),
