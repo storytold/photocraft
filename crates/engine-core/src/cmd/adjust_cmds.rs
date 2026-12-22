@@ -922,7 +922,13 @@ pub(crate) fn hdr_toning_mode_refusal(mode: photocraft_color::ColorMode) -> Opti
 
 /// Image › Adjustments run as a smart filter (`image.adjustments.<kind>` recorded on a smart
 /// object): the adjustment applied to a copy of `surf`. `None` for kinds or params it can't run.
-pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_mask: Option<&photocraft_doc::LayerMask>) -> Result<Option<Surface>> {
+pub(crate) fn adjust_as_filter(
+    kind: &str,
+    p: &Value,
+    surf: &Surface,
+    histogram_mask: Option<&photocraft_doc::LayerMask>,
+    icc: Option<&std::sync::Arc<Vec<u8>>>,
+) -> Result<Option<Surface>> {
     // A Color Lookup filter re-reads its LUT `file`, a path stored in the document: followed only
     // as `doc_path` allows, else the filter can't run (like a missing file).
     let resolved;
@@ -960,7 +966,7 @@ pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_
     } else {
         let mode = surf.format().mode;
         let Ok(adj) = crate::adjust_params::from_params(kind, p, None, mode).map(crate::adjust_params::image_adjustment) else { return Ok(None) };
-        if crate::pixels::adjust_surface(&mut out, &adj, None, mode).is_err() {
+        if crate::pixels::adjust_surface_with_profile(&mut out, &adj, None, mode, icc).is_err() {
             return Ok(None);
         }
     }

@@ -281,7 +281,9 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
     }
     let rendered = if f.command == "image.adjustments.equalize" {
         ctx.check()?;
-        crate::adjust_cmds::adjust_as_filter("equalize", &params, cur, sm.filter_mask.as_ref())?
+        crate::adjust_cmds::adjust_as_filter("equalize", &params, cur, sm.filter_mask.as_ref(), None)?
+    } else if let Some(out) = adjusted(f, &params, cur, doc.and_then(|d| d.icc_profile.as_ref())) {
+        out?
     } else {
         crate::filters::apply_filter_to_surface_in(&f.command, &params, cur, canvas, None, extent, ctx)?
     };
@@ -294,6 +296,13 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
         super::mockup::shade(doc, &mut out, &f.params, ctx)?;
     }
     if f.blend == BlendMode::Normal && f.opacity >= 1.0 { Ok(out) } else { Ok(blend_surfaces(cur, &out, f.blend, f.opacity.clamp(0.0, 1.0))) }
+}
+
+/// An Image › Adjustments command recorded as a smart filter, run on `cur` with the document's profile `icc`, whose tone
+/// curve Exposure follows as the command does on a layer (#14633). `None` for any other filter.
+pub(super) fn adjusted(f: &SmartFilter, params: &Value, cur: &Surface, icc: Option<&Arc<Vec<u8>>>) -> Option<Result<Option<Surface>>> {
+    let kind = f.command.strip_prefix("image.adjustments.")?;
+    Some(crate::jobs::authorize_render_command(&f.command, params).and_then(|()| crate::adjust_cmds::adjust_as_filter(kind, params, cur, None, icc)))
 }
 
 fn is_vector_svg(sm: &SmartObject, name: &str, bytes: &[u8]) -> bool {

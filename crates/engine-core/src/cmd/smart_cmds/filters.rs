@@ -84,6 +84,7 @@ pub(crate) fn add_smart_filter_in(
 ) -> Result<()> {
     ctx.check()?;
     let canvas = doc.bounds();
+    let icc = doc.icc_profile.clone();
     let renderable = source_bytes(&doc.metadata, &smart(doc, id)?.source).is_some();
     let sm = smart_mut(doc, id)?;
     if renderable {
@@ -108,7 +109,8 @@ pub(crate) fn add_smart_filter_in(
     let blur_gallery = super::is_blur_gallery(&sf.command);
     let bounds = selection.map(Surface::content_bounds).filter(|b| !b.is_empty() && !blur_gallery).unwrap_or(canvas);
     let cache = sm.cache.as_ref().ok_or_else(|| other("smart object has no pixels"))?;
-    let out = crate::filters::apply_filter_to_surface_in(&sf.command, &sf.params, cache, bounds, selection, canvas, ctx)?
+    let out = super::rendering::adjusted(&sf, &sf.params, cache, icc.as_ref())
+        .unwrap_or_else(|| crate::filters::apply_filter_to_surface_in(&sf.command, &sf.params, cache, bounds, selection, canvas, ctx))?
         .ok_or_else(|| other(format!("unknown filter {}", sf.command)))?;
     sm.cache = Some(out);
     sm.smart_filters.push(sf);
