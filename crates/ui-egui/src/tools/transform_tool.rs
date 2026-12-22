@@ -165,7 +165,7 @@ pub struct OpenPreview {
     follow: Option<Follow>,
     /// The commit running as a background job (#1015): the moving pixels stay on screen, without
     /// the box, until it lands; Esc cancels it. The session ends with the job.
-    committing: Option<JobId>,
+    pub(crate) committing: Option<JobId>,
     /// Content-Aware Scale's live preview (cas_transform.rs).
     pub(crate) content_aware: Option<crate::cas_transform::Live>,
     /// While a smart object's stored warp is edited (begin.rs `preview_without_smart_warp`):

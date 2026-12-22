@@ -5,6 +5,7 @@ use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use photocraft_engine::jobs::JobId;
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -198,4 +199,21 @@ fn cases_that_were_not_measured_keep_the_tools_hint() {
     drag(&mut h, RIGHT_EDGE);
     assert_hint(&h, None, "edge scale");
     assert!(shows(&h, tool), "edge scale");
+}
+
+/// A large layer's transform commits in a background job, which keeps the session until it ends.
+#[test]
+fn an_applied_box_that_still_commits_shows_the_tools_hint() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = harness();
+    crate::tool_memory::select(h.state_mut(), Tool::SelectionBrush);
+    let tool = "Click and drag to mark an area with the Selection Brush.";
+    open(&mut h, "edit.freeTransform");
+    for (job, hint) in [(None, Some(TransformHint::Idle)), (Some(JobId(u64::MAX)), None), (None, Some(TransformHint::Idle))] {
+        h.state_mut().transform_preview.as_mut().unwrap().committing = job;
+        h.run_steps(4);
+        assert!(h.state().ui.transform.is_some(), "the session stays");
+        assert_hint(&h, hint, &format!("job {job:?}"));
+        assert_eq!(shows(&h, tool), hint.is_none(), "job {job:?}: the tool's hint");
+    }
 }

@@ -745,6 +745,13 @@ fn transform_hint(state: crate::state::TransformHint) -> [Option<&'static str>; 
     [Some(line), spacebar]
 }
 
+/// The hint of an open transform box: `None` without a box, `Some(None)` while the active tool's hint stands in. While
+/// an applied transform still commits in the background the box is off the canvas and Enter does nothing.
+pub(crate) fn open_transform_hint(app: &PhotocraftApp) -> Option<Option<crate::state::TransformHint>> {
+    let transform = app.ui.transform.as_ref()?;
+    Some(if crate::transform_tool::committing(app).is_some() { None } else { transform.hint_state() })
+}
+
 fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
     use craft::ui::contract::{Politeness, Show as _, announce};
     use craft::ui::display::{Divider, Text};
@@ -752,7 +759,7 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
 
     let zoom_hint_key = ui.scope_id().with("info-zoom-hint");
     let mods = pointer::mods(ui.ctx());
-    let transform = app.ui.transform.as_ref().and_then(crate::state::FreeTransform::hint_state);
+    let transform = open_transform_hint(app).flatten();
     let [first, second] = match app.ui.tool {
         _ if !has_document => [None, None],
         _ if let Some(state) = transform => transform_hint(state),

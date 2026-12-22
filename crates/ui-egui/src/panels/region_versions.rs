@@ -272,7 +272,7 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 super::info::rotate_view_hint_blocked_by_canvas_tool(app),
                 // An open transform box has its own hint, which follows its drag (#25382), and the tool's hint returns
                 // on cancel, even if the pointer and document revision have not changed (#25469).
-                app.ui.transform.as_ref().map(crate::state::FreeTransform::hint_state),
+                super::info::open_transform_hint(app),
             );
             // A drag that carries a colour sampler moves its row without a document edit.
             let samplers: Vec<_> = crate::analysis::canvas::live_samplers(app).iter().flatten().map(|v| v.to_bits()).collect();
