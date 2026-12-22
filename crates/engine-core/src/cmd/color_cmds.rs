@@ -1043,7 +1043,16 @@ pub fn profile_from_bytes(bytes: &Arc<Vec<u8>>) -> std::result::Result<Arc<Profi
             return Ok(p.clone());
         }
     }
-    let p = Arc::new(Profile::parse(bytes)?);
+    let mut parsed = Profile::parse(bytes)?;
+    // Encoding a built-in rounds its curves and matrix to ICC precision. Keep the
+    // original transform for an exact copy, including after a save and reopen.
+    // A description only identifies a candidate. Custom profiles may share it.
+    if let Some(builtin) = Builtin::ALL.into_iter().find(|b| b.description() == parsed.description)
+        && parsed.same_bytes(builtin.profile())
+    {
+        parsed = builtin.profile().clone();
+    }
+    let p = Arc::new(parsed);
     cache.lock().unwrap_or_else(|e| e.into_inner()).push((Arc::downgrade(bytes), p.clone()));
     Ok(p)
 }
@@ -2353,6 +2362,28 @@ pub fn specs() -> Vec<CommandSpec> {
 mod tests {
     use super::*;
     use photocraft_geom::Rect;
+
+    #[test]
+    fn embedded_builtin_preserves_precision_only_for_identical_bytes() {
+        let srgb = Builtin::Srgb.profile();
+        // A reloaded ICC has a new allocation, but must still convert like the original.
+        let reloaded = Arc::new(srgb.to_bytes().as_ref().clone());
+        let output = Builtin::LinearSrgb.profile();
+        let convert = |profile: &Profile| {
+            let transform = Transform::new(profile, output, Intent::RelativeColorimetric, true).unwrap();
+            let mut pixel = [0.0; 3];
+            transform.eval(&[128.0 / 255.0, 72.0 / 255.0, 184.0 / 255.0], &mut pixel).unwrap();
+            pixel
+        };
+        assert_eq!(convert(&profile_from_bytes(&reloaded).unwrap()), convert(srgb));
+
+        let mut custom = output.clone();
+        custom.description.clone_from(&srgb.description);
+        let different = custom.with_encoded_bytes().to_bytes();
+        let parsed = profile_from_bytes(&different).unwrap();
+        assert_eq!(parsed.to_bytes(), different, "a matching name alone must not replace an embedded profile");
+        assert!(!parsed.same_colors(srgb));
+    }
 
     /// Image › Mode to CMYK keeps a filled background's shared tile shared (#4531): one
     /// converted tile for the whole grid, the same colour everywhere.
