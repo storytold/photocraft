@@ -238,7 +238,9 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// [`quick_export`] of a document with artboards: one file per board, every board built before
-/// the first file is written.
+/// the first file is written. An earlier export's files of the same names are replaced without
+/// asking, as measured (export-preferences-dialog.md 4.2, layer-export-as-dialog.md 4.1); only the
+/// document's own file is refused.
 fn quick_export_artboards(s: &mut Session, path: Option<String>, dir: Option<String>, fmt: String) -> Result<Value> {
     let cmd = "file.export.quickExport";
     let (dir, fmt) = match (dir, path) {

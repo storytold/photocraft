@@ -296,3 +296,19 @@ fn a_failed_board_reports_the_files_already_written() {
     assert!(e.contains("already written") && e.contains("/Blue Board.png"), "{e}");
     assert!(tmp.path().join("Blue Board.png").is_file());
 }
+
+/// A second export into the same folder replaces the first one's files, with no numbered copies
+/// beside them, and leaves other files alone.
+#[test]
+fn a_second_export_replaces_the_first_ones_files() {
+    let mut s = two_boards();
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("Red Board.png"), b"earlier export").unwrap();
+    std::fs::write(tmp.path().join("notes.txt"), b"keep").unwrap();
+    for _ in 0..2 {
+        s.execute("file.export.quickExport", json!({"dir": tmp.path().to_str().unwrap()})).unwrap();
+    }
+    assert_eq!(names(tmp.path()), ["Blue Board.png", "Red Board.png", "notes.txt"]);
+    assert_eq!(image(tmp.path().join("Red Board.png").to_str().unwrap()).0, 40);
+    assert_eq!(std::fs::read(tmp.path().join("notes.txt")).unwrap(), b"keep");
+}
