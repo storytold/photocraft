@@ -367,3 +367,57 @@ fn map_and_download_are_not_combined() {
     assert!(store.calls().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// #26999: a missing face is reported by family and face, and the store lists it by its family.
+#[test]
+fn a_missing_face_of_an_installed_family_is_installed_with_its_family() {
+    const FAMILY: &str = "Store Gap Probe";
+    let face = |source: &[u8], ps: &str| super::tests::renamed_face(source, FAMILY, ps);
+    let dir = std::env::temp_dir().join(format!("photocraft-26999-{}-face", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let files: HashMap<String, Vec<u8>> = [(file_path(FAMILY), face(&photocraft_text::fonts::JETBRAINS_MONO_REGULAR, "StoreGapProbe-Black"))].into();
+    let fake = FakeStore::new(&dir, files).with_index(index_of(&[FAMILY]));
+    fake.allow_downloads(true).expect("the stand-in takes the setting");
+    let store = Arc::new(CatalogStore { inner: Arc::new(fake), dir: dir.clone() });
+    {
+        let mut engine = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        engine.fonts.load_system_fonts();
+        engine.register_font_data(face(&photocraft_text::fonts::INTER_REGULAR, "StoreGapProbe-Regular"));
+    }
+    let mut s = crate::session();
+    s.font_store = Some(Arc::clone(&store) as Arc<dyn Installer>);
+    s.execute("file.new", json!({"width": 300, "height": 200})).unwrap();
+    let black = json!({"x": 20, "y": 40, "text": "Ab", "size": 24, "font": FAMILY, "weight": 900, "postscriptName": "StoreGapProbe-Black"});
+    s.execute("type.create", black).unwrap();
+    assert_eq!(s.execute("type.resolveMissingFonts", json!({})).unwrap()["missing"], json!(["Store Gap Probe Black"]));
+    let before = layer_bounds(&s);
+
+    let out = s.execute("type.resolveMissingFonts", json!({"download": true})).unwrap();
+
+    assert_eq!(installs(&store.inner), [FAMILY]);
+    assert_eq!((&out["installed"], &out["unavailable"]), (&json!([FAMILY]), &json!([])));
+    assert_eq!(out["missing"], json!([]), "the face is no longer missing");
+    assert_ne!(layer_bounds(&s), before, "the layer is drawn in the installed face");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn families_names_a_missing_face_by_its_family_or_as_it_is_listed() {
+    const BLACK: &str = "JetBrains Mono Black";
+    let (store, dir) = store("face-families", true);
+    let mut s = session_with(&[LISTED], &store);
+    for (y, ps, italic) in [(100, "JetBrainsMono-Black", false), (150, "JetBrainsMono-BlackItalic", true)] {
+        let face = json!({"x": 20, "y": y, "text": "Ab", "size": 24, "font": INSTALLED, "weight": 900, "italic": italic, "postscriptName": ps});
+        s.execute("type.create", face).unwrap();
+    }
+    let missing = s.execute("type.resolveMissingFonts", json!({})).unwrap()["missing"].clone();
+    assert!(missing.as_array().unwrap().len() == 3 && missing.as_array().unwrap().contains(&json!(BLACK)), "{missing}");
+
+    for name in [INSTALLED, BLACK] {
+        let earlier = installs(&store).len();
+        let out = s.execute("type.resolveMissingFonts", json!({"download": true, "families": [name]})).unwrap();
+        assert_eq!(installs(&store)[earlier..], [INSTALLED], "{name}: the family is installed once and nothing else is");
+        assert_eq!((&out["installed"], &out["ignored"]), (&json!([INSTALLED]), &json!([])), "{name}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

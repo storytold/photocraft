@@ -9,12 +9,13 @@
 //! downloads on; with them off it says so and changes nothing. Families the index doesn't list,
 //! and families the document doesn't miss, are never downloaded.
 
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use craft_font_manager::store::{Installer, Progress};
+use photocraft_doc::{Document, TextLayer};
 use serde_json::{Value, json};
 
-use super::missing_fonts;
+use super::{missing_font_name, missing_fonts, type_layers};
 use crate::{EngineError, Result, Session};
 
 /// Why nothing was downloaded while the user has font downloads off.
@@ -23,21 +24,30 @@ const DOWNLOADS_OFF: &str = "downloading fonts is turned off; the user turns it 
 /// Why there is nothing to install into (the web build, a machine with no per-user folder).
 const NO_STORE: &str = "this build has no font store to install fonts into";
 
-/// `type.resolveMissingFonts` with `"download": true`. The reply has the missing families after the
-/// installs (`missing`), the ones installed (`installed`), the ones the store's index doesn't list
-/// (`unavailable`), the ones whose install failed with why (`failed`), the names asked for in
-/// `families` that the document doesn't miss (`ignored`), the index sources that couldn't be
-/// loaded (`sourceProblems`, which is why a family may be `unavailable`) and `replaced: 0`. Fails,
-/// changing nothing, when downloads are off (with a family to install or not), or when every
-/// install failed.
+/// `type.resolveMissingFonts` with `"download": true`. A missing face of an installed family is
+/// fetched with its family, which is what the store lists (#26999). The reply has the missing fonts
+/// after the installs (`missing`, as the reports name them), the families installed (`installed`),
+/// the ones the store's index doesn't list (`unavailable`), the ones whose install failed with why
+/// (`failed`), the names asked for in `families` that the document doesn't miss (`ignored`), the
+/// index sources that couldn't be loaded (`sourceProblems`, which is why a family may be
+/// `unavailable`) and `replaced: 0`. Fails, changing nothing, when downloads are off (with a family
+/// to install or not), or when every install failed.
 pub(super) fn download_missing(s: &mut Session, p: &Value) -> Result<Value> {
-    let missing = missing_fonts(&s.active().ok_or(EngineError::NoDocument)?.doc);
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let (missing, fonts) = (missing_fonts(doc), missing_with_families(doc));
     let wanted = requested_families(p)?;
     // Names are matched as the store's index and the engine match them: ignoring case.
     let lower = |f: &str| f.to_lowercase();
     let wanted_lower: Option<Vec<String>> = wanted.as_ref().map(|w| w.iter().map(|f| lower(f)).collect());
-    let targets: Vec<String> = missing.iter().filter(|f| wanted_lower.as_ref().is_none_or(|w| w.contains(&lower(f)))).cloned().collect();
-    let ignored: Vec<String> = wanted.iter().flatten().filter(|name| !missing.iter().any(|f| lower(f) == lower(name))).cloned().collect();
+    // `families` names a missing font by its family or as the reports name it.
+    let is_named = |(name, family): &(String, String), asked: &str| lower(name) == asked || lower(family) == asked;
+    let mut targets: Vec<String> = Vec::new();
+    for font in &fonts {
+        if wanted_lower.as_ref().is_none_or(|w| w.iter().any(|asked| is_named(font, asked))) && !targets.contains(&font.1) {
+            targets.push(font.1.clone());
+        }
+    }
+    let ignored: Vec<String> = wanted.iter().flatten().filter(|name| !fonts.iter().any(|font| is_named(font, &lower(name)))).cloned().collect();
     let mut notes = Notes { ignored, problems: Vec::new() };
     if targets.is_empty() {
         return Ok(reply(missing, &[], &[], Vec::new(), &notes));
@@ -69,6 +79,27 @@ pub(super) fn download_missing(s: &mut Session, p: &Value) -> Result<Value> {
     new_fonts::register(s);
     let still = missing_fonts(&s.active().ok_or(EngineError::NoDocument)?.doc);
     Ok(reply(still, &installed, &unavailable, failed, &notes))
+}
+
+/// The document's missing fonts as the reports name them ([`missing_font_name`]), each with its
+/// family, without repeats. The two differ for a missing face of an installed family.
+fn missing_with_families(doc: &Document) -> Vec<(String, String)> {
+    let layers = type_layers(doc);
+    // As in `missing_fonts`: without type, the shared engine's first use is not waited for (#7332).
+    if layers.is_empty() {
+        return Vec::new();
+    }
+    let mut engine = photocraft_text::shared().lock().unwrap_or_else(PoisonError::into_inner);
+    let mut out: Vec<(String, String)> = Vec::new();
+    for run in layers.into_iter().flat_map(TextLayer::char_runs) {
+        if let Some(name) = missing_font_name(&mut engine.fonts, &run.style) {
+            let font = (name, run.style.font_family);
+            if !out.contains(&font) {
+                out.push(font);
+            }
+        }
+    }
+    out
 }
 
 /// What the reply says besides the installs.
