@@ -328,6 +328,10 @@ fn run_command(app: &mut PhotocraftApp, command: SliceCommand) {
         SliceCommand::Divide => open_divide(app).map(|_| ()),
         SliceCommand::Options => open_options(app).map(|_| ()),
         SliceCommand::FromGuides => app.run("slice.fromGuides", json!({})).map(|_| ()),
+        SliceCommand::BringToFront => arrange(app, "front"),
+        SliceCommand::BringForward => arrange(app, "forward"),
+        SliceCommand::SendBackward => arrange(app, "backward"),
+        SliceCommand::SendToBack => arrange(app, "back"),
         _ => Ok(()),
     };
     if let Err(e) = result {
@@ -335,14 +339,35 @@ fn run_command(app: &mut PhotocraftApp, command: SliceCommand) {
     }
 }
 
-/// The state of each slice command: gated by the selected slice's origin, the lock and the document.
+/// Moves the selected stored slice in the stacking order (`slice.arrange`, #26575); nothing for an auto slice.
+fn arrange(app: &mut PhotocraftApp, direction: &str) -> Result<(), String> {
+    match selected_target(app) {
+        Some(SliceTarget::Stored(id)) => app.run("slice.arrange", json!({"slice": id, "direction": direction})).map(|_| ()),
+        _ => Ok(()),
+    }
+}
+
+/// The state of each slice command: gated by the selected slice's origin, the lock and the document, and the
+/// stacking commands by where the selected slice sits among the user slices.
 pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
-    let origin = app.ui.slices.selected.and_then(|n| resolved(app, n)).map(|r| origin_of(r.origin));
+    let selected = app.ui.slices.selected.and_then(|n| resolved(app, n));
+    let origin = selected.as_ref().map(|r| origin_of(r.origin));
     let locked = app.session.file_menu.slices_locked;
     let has_doc = app.session.active().is_some();
-    [SliceCommand::Delete, SliceCommand::Options, SliceCommand::Promote, SliceCommand::Divide, SliceCommand::FromGuides]
+    // The user slices from the bottom of the stacking order up, each `true` when it is the selected one.
+    let stack: Vec<bool> = app.session.active().map_or_else(Vec::new, |st| {
+        st.doc.slices.list.iter().filter(|sl| sl.origin == SliceOrigin::User).map(|sl| selected.as_ref().is_some_and(|r| r.id == Some(sl.id))).collect()
+    });
+    let commands = [SliceCommand::Delete, SliceCommand::Options, SliceCommand::Promote, SliceCommand::Divide, SliceCommand::FromGuides];
+    let stacking = [SliceCommand::BringToFront, SliceCommand::BringForward, SliceCommand::SendBackward, SliceCommand::SendToBack];
+    commands
         .into_iter()
         .map(|c| (CommandRef::from(c), CommandState::new().enabled(c.enabled(origin, locked, has_doc))))
+        .chain(
+            stacking
+                .into_iter()
+                .map(|c| (CommandRef::from(c), CommandState::new().enabled(c.enabled(origin, locked, has_doc) && c.enabled_in_stack(&stack, locked)))),
+        )
         .collect()
 }
 

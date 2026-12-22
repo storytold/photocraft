@@ -1,5 +1,5 @@
 //! Web slices: the Slice tool (`slice.new`, Slices From Guides), the Slice Select tool (`slice.set`
-//! = Slice Options, promote, divide, delete), Layer › New Layer Based Slice, View › Lock Slices and
+//! = Slice Options, promote, divide, delete, arrange), Layer › New Layer Based Slice, View › Lock Slices and
 //! View › Clear Slices.
 //!
 //! The document stores user and layer-based slices (`Document::slices`); auto slices are derived
@@ -375,6 +375,44 @@ fn set_slice(s: &mut Session, p: &Value) -> Result<Value> {
     stored_json(&d.doc, id, &slices::resolve(&d.doc)).ok_or_else(|| bad(cmd, "slice vanished"))
 }
 
+/// Bring to Front, Bring Forward, Send Backward and Send to Back with Slice Select (#26575): moves the user slice
+/// addressed by `p` in the stacking order of the user slices (the later slice wins where slices overlap), by
+/// `"direction"`. Slice numbers follow the canvas, so they stay. A slice already at that end changes nothing.
+fn arrange(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "slice.arrange";
+    let direction = p.get("direction").and_then(Value::as_str).ok_or_else(|| bad(cmd, "give \"direction\": front|forward|backward|back"))?;
+    let label = match direction {
+        "front" => "Bring Slice to Front",
+        "forward" => "Bring Slice Forward",
+        "backward" => "Send Slice Backward",
+        "back" => "Send Slice to Back",
+        other => return Err(bad(cmd, format!("unknown direction `{other}` (front|forward|backward|back)"))),
+    };
+    let id = stored(s, p, cmd)?;
+    let list = &s.active().ok_or(EngineError::NoDocument)?.doc.slices.list;
+    // The list positions of the user slices, bottom of the stacking order first.
+    let users: Vec<usize> = list.iter().enumerate().filter(|(_, sl)| sl.origin == SliceOrigin::User).map(|(i, _)| i).collect();
+    let at = users.iter().position(|&i| list[i].id == id).ok_or_else(|| bad(cmd, "only a user slice changes its stacking order"))?;
+    let top = users.len() - 1;
+    let to = match direction {
+        "front" => top,
+        "forward" => (at + 1).min(top),
+        "backward" => at.saturating_sub(1),
+        _ => 0,
+    };
+    if to == at {
+        return Ok(json!({"slice": id, "moved": false}));
+    }
+    let (from, into) = (users[at], users[to]);
+    s.edit(label, |doc, _| {
+        // Taken out and put back at the other slice's place: above it going up, below it going down.
+        let slice = doc.slices.list.remove(from);
+        doc.slices.list.insert(into, slice);
+        Ok(())
+    })?;
+    Ok(json!({"slice": id, "moved": true}))
+}
+
 fn promote(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "slice.promote";
     let t = find(s, p, cmd)?;
@@ -658,6 +696,14 @@ pub fn specs() -> Vec<CommandSpec> {
             unlocked,
             divide
         ),
+        spec!(
+            "slice.arrange",
+            "Arrange Slice",
+            &[],
+            r##"{"slice":id? or "number":n? (positive resolved slice number),"direction":"front|forward|backward|back"} (moves a user slice in the stacking order of the user slices; the slice on top wins where slices overlap; numbers stay) → {slice, moved}"##,
+            has_slices,
+            arrange
+        ),
         CommandSpec {
             id: "slice.list",
             label: "List Slices",
@@ -692,3 +738,7 @@ mod history_name_tests;
 #[cfg(test)]
 #[path = "slice_cmds/select_history_names_tests.rs"]
 mod select_history_names_tests;
+
+#[cfg(test)]
+#[path = "slice_cmds/arrange_tests.rs"]
+mod arrange_tests;
