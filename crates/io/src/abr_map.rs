@@ -364,6 +364,13 @@ struct Mapper<'a> {
     tips: std::collections::HashMap<*const AbrSample, (photocraft_paint::tile::GrayTile, f32)>,
 }
 
+/// The name the file gives the sampled `tip` of the tip object `t`, not the preset's (#20184): `None`
+/// for a computed or an unnamed tip.
+fn sampled_tip_name(t: &Descriptor, tip: &TipShape) -> Option<String> {
+    let name = text(t, "Nm  ").filter(|_| !matches!(tip, TipShape::Round))?;
+    Some(name.trim().to_string()).filter(|n| !n.is_empty())
+}
+
 impl Mapper<'_> {
     /// A sampled tip (downsampled to [`MAX_TIP_EDGE`]) and its size (larger side).
     fn tip(&mut self, s: &AbrSample) -> (TipShape, f32) {
@@ -471,10 +478,7 @@ impl Mapper<'_> {
         let mut b = BrushSettings { pressure_size: false, spacing: 0.25, ..Default::default() };
         if let Some(t) = obj(d, "Brsh") {
             let (tip, sampled_size) = self.tip_shape(t)?;
-            if !matches!(tip, TipShape::Round) {
-                // The tip's own name, not the preset's (#20184); unnamed tips stay `None`.
-                b.tip_name = text(t, "Nm  ").map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
-            }
+            b.tip_name = sampled_tip_name(t, &tip);
             b.tip = tip.into();
             b.size = num(t, "Dmtr").map(|v| v as f32).or(sampled_size).unwrap_or(b.size).clamp(0.5, 5000.0);
             if let Some(v) = pct(t, "Hrdn") {

@@ -749,6 +749,14 @@ impl BrushSettings {
         }
     }
 
+    /// Forget the tip's name once a patch gave the brush another tip without one (`replaced`). A
+    /// computed tip never keeps a name: it goes by its settings.
+    pub fn drop_stale_tip_name(&mut self, replaced: bool) {
+        if replaced || matches!(*self.tip, TipShape::Round) {
+            self.tip_name = None;
+        }
+    }
+
     /// Resize the primary tip and keep an enabled Dual Brush tip at the same relative size.
     /// An explicit Dual Brush size edit should bypass this and retain the requested diameter.
     ///

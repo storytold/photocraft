@@ -753,10 +753,7 @@ fn brush_over(base: &photocraft_paint::BrushSettings, patch: &Value) -> std::res
     if let Some(t) = tip {
         out.tip = t;
     }
-    // The name belongs to the tip: another tip without a name of its own has none.
-    if matches!(*out.tip, photocraft_paint::TipShape::Round) || (touches(&["tip"]) && !touches(&["tipName"])) {
-        out.tip_name = None;
-    }
+    out.drop_stale_tip_name(touches(&["tip"]) && !touches(&["tipName"]));
     if let Some(t) = dual_tip {
         out.dual_brush.tip = t;
     }
