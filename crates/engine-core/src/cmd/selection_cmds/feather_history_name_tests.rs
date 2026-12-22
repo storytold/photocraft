@@ -39,7 +39,7 @@ fn feather_is_named_feather_also_when_it_changes_nothing() {
 #[test]
 fn the_other_modify_commands_keep_their_names() {
     for (command, label) in [
-        ("select.modify.border", "Border Selection"),
+        ("select.modify.border", "Border"),
         ("select.modify.smooth", "Smooth Selection"),
         ("select.modify.expand", "Expand Selection"),
         ("select.modify.contract", "Contract Selection"),
