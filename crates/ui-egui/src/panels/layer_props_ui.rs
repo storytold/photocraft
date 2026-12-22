@@ -6,7 +6,7 @@
 use craft::behavior::geometry::quad::BoxState;
 use craft::behavior::kurbo::{Point, Rect, Size};
 use craft::behavior::{ColumnWidth, EditEvent, EditEvents, IconId, Mixed, RulerUnits, Ticks};
-use craft::draw::ui::{SizeUnit, TransformFields, TransformGroups, TransformRow};
+use craft::draw::ui::{SizeUnit, TransformField, TransformFields, TransformGroups, TransformRow};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::canvas::{CanvasRulers, RulerText};
 use craft::ui::contract::{Bind, Entry, MemoKey, MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, Sizing};
@@ -14,6 +14,7 @@ use craft::ui::form::Field;
 use craft::ui::layout_components::{Grid, Row};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::commands::CommandRef;
+use craft::ui::runtime::env::UnitKind;
 use craft::ui::sections::Section;
 use photocraft_algo::transform::Homography;
 use photocraft_doc::{Layer, LayerContent, LayerId, LiveShape};
@@ -115,6 +116,53 @@ pub(crate) fn line_row(layer: &Layer, corner: [f64; 2]) -> Option<(Rect, Transfo
     Some((rect, TransformRow::new(BoxState::new(quad, Point::new(corner[0], corner[1])), 0.0), live.clone()))
 }
 
+/// The units menu of the Transform fields, in the reference application's order.
+const FIELD_UNITS: [Unit; 6] = [Unit::Pixels, Unit::Inches, Unit::Centimeters, Unit::Millimeters, Unit::Points, Unit::Picas];
+
+/// The units picked from the Transform fields' own menus (#25388): each changes how its one field shows, in every layer
+/// and document. They stand over the Units & Rulers unit they were picked under; once that changes, all fields follow
+/// it again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct FieldUnits {
+    /// The Units & Rulers unit the picks were made under.
+    under: Unit,
+    /// The unit picked for W, H, X and Y.
+    picked: [Option<Unit>; 4],
+}
+
+impl FieldUnits {
+    /// The units W, H, X and Y show in while the Units & Rulers unit is `rulers`.
+    fn shown(self, rulers: Unit) -> [Unit; 4] {
+        if self.under == rulers { self.picked.map(|unit| unit.unwrap_or(rulers)) } else { [rulers; 4] }
+    }
+
+    /// Takes the pick a field's menu reported.
+    fn pick(&mut self, rulers: Unit, (field, kind): (TransformField, UnitKind)) {
+        let at = match field {
+            TransformField::W => 0,
+            TransformField::H => 1,
+            TransformField::X => 2,
+            TransformField::Y => 3,
+            _ => return,
+        };
+        let Some(unit) = FIELD_UNITS.into_iter().find(|&unit| unit_kind(unit) == kind) else { return };
+        if self.under != rulers {
+            *self = Self { under: rulers, picked: [None; 4] };
+        }
+        self.picked[at] = Some(unit);
+    }
+}
+
+/// The rows of the Transform fields' units menu. None while a transform box is `boxed`: a right-click then opens no menu,
+/// not the text one either.
+fn field_unit_entries(boxed: bool) -> Vec<Entry<UnitKind>> {
+    if boxed {
+        return Vec::new();
+    }
+    let names = [tl!("Pixels"), tl!("Inches"), tl!("Centimeters"), tl!("Millimeters"), tl!("Points"), tl!("Picas")];
+    FIELD_UNITS.into_iter().zip(names).map(|(unit, name)| Entry::new(unit_kind(unit), name)).collect()
+}
+
 /// The Units & Rulers unit, the document's resolution and the points per inch: what a length shown in
 /// the rulers' unit needs.
 fn ruler_unit(app: &PhotocraftApp) -> (Unit, f64, f64) {
@@ -126,6 +174,11 @@ fn ruler_unit(app: &PhotocraftApp) -> (Unit, f64, f64) {
 /// The framework's text for lengths in `unit` along an axis `extent` px long (the 100% of percent).
 fn ruler_text(unit: Unit, dpi: f64, ppi: f64, extent: f64) -> RulerText {
     RulerText::new(RulerUnits::new(unit.from_px(1.0, dpi, extent, ppi), Ticks::decimal(unit == Unit::Pixels)), unit_kind(unit))
+}
+
+/// The texts of W, H, X and Y, each in its own unit, in a document of `dw` x `dh` px.
+fn field_texts([w, h, x, y]: [Unit; 4], dpi: f64, ppi: f64, dw: f64, dh: f64) -> [RulerText; 4] {
+    [ruler_text(w, dpi, ppi, dw), ruler_text(h, dpi, ppi, dh), ruler_text(x, dpi, ppi, dw), ruler_text(y, dpi, ppi, dh)]
 }
 
 /// The width and height of a row's box.
@@ -315,7 +368,8 @@ pub(crate) fn sync_transform_panel_focus(app: &mut PhotocraftApp, ctx: &egui::Co
     }
 }
 
-/// The Transform section: X, Y, W and H with the aspect link, in the Units & Rulers unit. The reference
+/// The Transform section: X, Y, W and H with the aspect link, in the Units & Rulers unit or the one picked from the
+/// field's right-click menu ([`FieldUnits`]). The reference
 /// point is the box's top-left corner, so W and H scale from it and X and Y are its position.
 ///
 /// A live line (#13265) shows its own rotated box instead ([`line_row`]): W its length, H its
@@ -339,17 +393,18 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     let (dw, dh) = app.session.active().map_or((1.0, 1.0), |s| (f64::from(s.doc.size.width), f64::from(s.doc.size.height)));
     // Half the last decimal the fields show: a live line shows two (#13265), so a hundredth of a pixel is an edit.
     let half = if line_row(layer, [bb[0], bb[1]]).is_some() { 0.005 } else { 0.05 };
-    let step = |extent: f64| (unit.to_px(half, dpi, extent, ppi) - unit.to_px(0.0, dpi, extent, ppi)).abs();
-    let tol = (edit_tolerance(layer, step(dw)), edit_tolerance(layer, step(dh)));
+    let units = app.ui.properties_field_units.shown(unit);
+    let step = |unit: Unit, extent: f64| (unit.to_px(half, dpi, extent, ppi) - unit.to_px(0.0, dpi, extent, ppi)).abs();
+    let tol = (edit_tolerance(layer, step(units[0], dw)), edit_tolerance(layer, step(units[1], dh)));
     let mut key = MemoKey::new();
-    key.feed_hash(&(layer.id, bb.map(f64::to_bits), format!("{unit:?}"), [dpi, ppi, dw, dh].map(f64::to_bits), tol.0.to_bits(), tol.1.to_bits()));
+    key.feed_hash(&(layer.id, bb.map(f64::to_bits), (unit, units), [dpi, ppi, dw, dh].map(f64::to_bits), tol.0.to_bits(), tol.1.to_bits()));
     key.feed_hash(&(app.ui.properties_linked, app.session.prefs.settings_rev(), crate::i18n::current().code()));
     let boxed = app.ui.transform.is_some();
     key.feed_hash(&(boxed, type_box, boxed.then(|| ui.ctx().memory(|m| m.focused()))));
     // A live line shows its own rotated box (#13265): its ends and thickness, which a flip changes while the box
     // around the line stays the same.
     key.feed_hash(&line_row(layer, [bb[0], bb[1]]).map(|(_, _, live)| format!("{live:?}")));
-    let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol, type_box };
+    let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box };
     // The fields' rect is what the view returns: a replay returns it shifted to the section's new place, which a rect
     // saved from inside the run would not be (#18645). `show_panel` keeps it from the panel's own return, in the same way.
     // Only the part the scrolled panel shows takes a click; scrolled out of view the section still exists, so it keeps
@@ -378,6 +433,8 @@ struct TransformBody<'a> {
     bb: [f64; 4],
     #[memo_props(covered_by = "key", reason = "the key holds the unit, the resolution and the points per inch")]
     unit: (Unit, f64, f64),
+    #[memo_props(covered_by = "key", reason = "the key holds each field's unit")]
+    units: [Unit; 4],
     #[memo_props(covered_by = "key", reason = "the key holds the document's size")]
     doc: (f64, f64),
     #[memo_props(covered_by = "key", reason = "the key holds the tolerances")]
@@ -389,9 +446,9 @@ struct TransformBody<'a> {
 /// The Transform section's run: the fields, then the edits they report. It returns where the section's body stands
 /// (`None` for a closed section), which a replay returns moved with the section.
 fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egui::Rect> {
-    let TransformBody { app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol, type_box, .. } = body;
+    let TransformBody { app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box, .. } = body;
     let (unit, dpi, ppi, dw, dh, bb) = (*unit, *dpi, *ppi, *dw, *dh, *bb);
-    let (x_text, y_text) = (ruler_text(unit, dpi, ppi, dw), ruler_text(unit, dpi, ppi, dh));
+    let [w_text, h_text, x_text, y_text] = field_texts(*units, dpi, ppi, dw, dh);
     let line = line_row(layer, [bb[0], bb[1]]);
     // `TransformGroups` is non-exhaustive: start from none and switch the shown groups on.
     let mut groups = TransformGroups::NONE;
@@ -407,6 +464,7 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
     let is_line = line.is_some();
     let mut unlinked = false;
     let boxed = app.ui.transform.is_some();
+    let entries = field_unit_entries(boxed);
     let greyed = boxed && (*type_box || matches!(layer.content, LayerContent::Shape(_)));
     // Only the fields go greyed or read-only: the section's header (its open and close toggle) stays usable while a
     // box is open. One nesting with or without a box, so the fields keep their ids when a box opens or closes.
@@ -427,7 +485,9 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
                     .groups(groups)
                     .document(Size::new(dw, dh))
                     .rulers(CanvasRulers::new(x_text, y_text, Point::ZERO))
-                    .size_unit(SizeUnit::length(x_text, y_text));
+                    .size_unit(SizeUnit::length(w_text, h_text))
+                    .length_units(&entries)
+                    .pixels_per_inch(dpi);
                 if is_line {
                     // A line's W, X and Y are rarely whole pixels: show two decimals, as the reference does
                     // (W 223.61, X 399.78, Y 299.56), and keep a unit's own when it has more.
@@ -460,6 +520,9 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
         return body;
     }
     let Some((out, flip)) = shown.inner else { return body };
+    if let Some(picked) = out.length_unit_picked {
+        app.ui.properties_field_units.pick(unit, picked);
+    }
     match line {
         Some((rect, ..)) => apply_line_transform(app, layer, rect, *tol, &out.events),
         None => {
@@ -665,7 +728,8 @@ pub(crate) fn component_box(app: &PhotocraftApp) -> Option<[f64; 4]> {
 fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb: [f64; 4]) {
     let (unit, dpi, ppi) = ruler_unit(app);
     let (dw, dh) = app.session.active().map_or((1.0, 1.0), |s| (f64::from(s.doc.size.width), f64::from(s.doc.size.height)));
-    let (x_text, y_text) = (ruler_text(unit, dpi, ppi, dw), ruler_text(unit, dpi, ppi, dh));
+    let [w_text, h_text, x_text, y_text] = field_texts(app.ui.properties_field_units.shown(unit), dpi, ppi, dw, dh);
+    let entries = field_unit_entries(app.ui.transform.is_some());
     let mut groups = TransformGroups::NONE;
     groups.position = true;
     groups.size = true;
@@ -680,11 +744,16 @@ fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb: 
             .groups(groups)
             .document(Size::new(dw, dh))
             .rulers(CanvasRulers::new(x_text, y_text, Point::ZERO))
-            .size_unit(SizeUnit::length(x_text, y_text))
+            .size_unit(SizeUnit::length(w_text, h_text))
+            .length_units(&entries)
+            .pixels_per_inch(dpi)
             .edit_target(target.clone())
             .show(ui)
     });
     let Some(out) = shown.inner else { return };
+    if let Some(picked) = out.length_unit_picked {
+        app.ui.properties_field_units.pick(unit, picked);
+    }
     let linked = app.ui.properties_linked;
     for event in out.events.iter() {
         let (EditEvent::Commit { before: Mixed::Same(before), after, .. } | EditEvent::Set { before: Mixed::Same(before), after, .. }) = event else {
@@ -1108,6 +1177,10 @@ mod path_components_properties_tests;
 #[cfg(test)]
 #[path = "properties_transform_live_tests.rs"]
 mod properties_transform_live_tests;
+
+#[cfg(test)]
+#[path = "properties_transform_units_menu_tests.rs"]
+mod properties_transform_units_menu_tests;
 
 #[cfg(test)]
 #[path = "properties_type_transform_greyed_tests.rs"]
