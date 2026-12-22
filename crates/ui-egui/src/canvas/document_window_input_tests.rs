@@ -333,6 +333,23 @@ fn an_idle_esc_straightens_the_windows_rotated_view_before_it_deselects() {
     });
 }
 
+/// A window can hold the keyboard while another view is the front one, as when a command opened it.
+#[test]
+fn an_idle_esc_straightens_the_view_its_window_shows_not_the_front_view() {
+    let mut d = Desktop::new(true, Tool::Move);
+    let (first, second) = (views_of(d.app(), d.key.doc)[0], d.key);
+    activate_view(d.h.state_mut(), first);
+    for key in [first, second] {
+        super::document_windows::view_mut(d.h.state_mut(), key).unwrap().rotation = 0.5;
+    }
+    d.steps(3);
+    assert_eq!(active_key(d.app()), Some(first), "the main window's view is the front one");
+    d.press(Key::Escape, Modifiers::NONE);
+    let rotation = |key| super::document_windows::view_of(d.app(), key).unwrap().rotation;
+    assert_eq!(rotation(second), 0.0, "the window with the keyboard is straight");
+    assert_ne!(rotation(first), 0.0, "the front view keeps its angle");
+}
+
 #[test]
 fn a_right_click_on_a_guide_and_on_free_transform_opens_their_menus() {
     in_each_window(Tool::Move, |d| {

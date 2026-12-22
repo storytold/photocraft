@@ -448,7 +448,7 @@ pub(crate) fn around_document_window<R>(
     }
     let out = canvas(app);
     if !palette_escape(app, ctx) {
-        escape_keys(app, ctx);
+        escape_keys_on(app, ctx, Some(key));
     }
     out
 }
@@ -459,16 +459,22 @@ pub(crate) fn around_document_window<R>(
 /// save (Save in Background off, #6207) blocks the app until the file is written: only Esc reaches it, to cancel
 /// while it still encodes (see `jobs_ui::tick`).
 pub fn escape_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let view = crate::canvas::document_windows::active_key(app);
+    escape_keys_on(app, ctx, view);
+}
+
+/// [`escape_keys`] of a window that shows the view `view`, the one an idle Esc straightens.
+fn escape_keys_on(app: &mut PhotocraftApp, ctx: &egui::Context, view: Option<crate::state::ViewKey>) {
     if crate::screen_picker::busy(app) || crate::jobs_ui::foreground_save(app).is_some() {
         return;
     }
-    handle_escape_and_view_keys(app, ctx);
+    handle_escape_and_view_keys(app, ctx, view);
 }
 
 /// Esc (reset a rotated view, else leave full screen, else deselect), the Add and Delete Anchor Point and Path
 /// Selection Esc stages, and the `+` / `−` path operations.
 /// Runs last, so every state that owns Esc has already had its chance.
-fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
+fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, view: Option<crate::state::ViewKey>) {
     // A Properties Levels/Curves eyedropper: Esc disarms it.
     if !app.dialog_open() && crate::layer_picker::armed(app).is_some() && crate::window_keys::take_escape(ctx) {
         crate::layer_picker::cancel(app);
@@ -491,7 +497,7 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // A rotated view takes the first idle Esc (#13607), before leaving full screen or deselecting.
     // Rotate View handles its own Escape (its canvas tool), where it also ends a rotation drag.
     if !esc_taken
-        && let Some(view) = app.session.active_index().and_then(|i| app.ui.views.get_mut(i))
+        && let Some(view) = view.and_then(|key| crate::canvas::document_windows::view_mut(app, key))
         && view.rotation != 0.0
         && crate::window_keys::take_escape(ctx)
     {

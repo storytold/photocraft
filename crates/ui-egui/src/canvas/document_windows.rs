@@ -842,13 +842,23 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             if sampled {
                 sampling_viewport = ui.ctx().viewport_id();
             }
+            // An idle Esc straightens the rotated view after the canvas drew, in the app's own copy of it: neither
+            // the view the canvas returned nor a fit computed from it may bring the old angle back when it is stored.
+            let straightened = start.rotation != 0.0 && view_of(app, key).is_some_and(|view| view.rotation == 0.0);
             // The view the window's canvas showed this pass, kept by the tool host that ran in it.
+            let drawn = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| {
+                let mut view = space.view;
+                if straightened {
+                    view.rotation = 0.0;
+                }
+                view
+            });
             // Fit Screen and Fill Screen in a floating window size the window to the result, with the preference on
             // or off: Fit Screen to the image fitted to the free area, Fill Screen to the free area (#18195).
             let sized = fit_or_fill.and_then(|command| {
                 let window = FitFillWindow::new(ui.ctx(), fit_fill_area)?;
                 let free = window.free_canvas(canvas);
-                let drawn = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view)?;
+                let drawn = drawn?;
                 let fitted = fit_fill_view(
                     command,
                     &drawn,
@@ -877,7 +887,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     d.insert_temp(zoom_key, (key, after.zoom));
                     d.remove::<ViewKey>(refit_key);
                 });
-            } else if let Some(drawn) = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view) {
+            } else if let Some(drawn) = drawn {
                 // An animated zoom draws the eases between the old zoom and the asked one: the window fits the
                 // camera the canvas comes to rest at, not the first eased frame.
                 let settled = settled(drawn.zoom, ui.ctx().pixels_per_point(), after.zoom);
@@ -906,9 +916,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     ui.ctx().data_mut(|d| d.remove::<InvertedZoom>(invert_key));
                 }
             }
-            // An idle Esc straightens the rotated view after the canvas drew, in the app's own copy of it: neither
-            // the view the canvas returned nor a fit computed from it may bring the old angle back when it is stored.
-            if start.rotation != 0.0 && view_of(app, key).is_some_and(|view| view.rotation == 0.0) {
+            if straightened {
                 after.rotation = 0.0;
             }
             view = after;
