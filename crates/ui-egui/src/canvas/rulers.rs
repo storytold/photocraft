@@ -499,7 +499,10 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
     }
     // A double-click opens the guide preferences; with ⇧⌥ it edits the double-clicked guide instead.
     if let Some(guide) = output.double_clicked.and_then(passed) {
-        let edit = ctx.input(|i| i.modifiers.shift && i.modifiers.alt);
+        // Held or latched in Window › Modifier Keys. The framework gives each press a pass of its own, so these are
+        // the keys of the second press even if one is let go right after it.
+        let mods = craft::ui::runtime::pointer::mods(ctx);
+        let edit = mods.shift && mods.alt;
         let opened = if edit {
             select_position(app, is_vertical(guide.along), guide.position);
             crate::new_guide_ui::open_edit(app).map(drop)

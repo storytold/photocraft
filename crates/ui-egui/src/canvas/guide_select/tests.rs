@@ -323,3 +323,27 @@ fn plain_double_click_on_a_guide_opens_the_guide_preferences() {
     double_click_guide(&mut h, Modifiers::NONE);
     assert!(crate::prefs_ui::overlay_preview(h.state()).is_some(), "Preferences is open");
 }
+
+/// ⇧ and ⌥ latched in Window › Modifier Keys count as held ones do.
+#[test]
+fn latched_shift_alt_double_click_edits_the_guide() {
+    // The whole app: only its frame hook hands latched keys to the framework. Frames at 60 Hz, so two presses
+    // are close enough to be a double-click.
+    let app = centred_guide_app();
+    let ctx = app.ctx().clone();
+    let mut h = Harness::builder().with_context(ctx).with_size(vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(move |_cc| app);
+    h.run_steps(4);
+    h.state_mut().ui.shell.latched = craft::keymap::Mods { shift: true, alt: true, ..craft::keymap::Mods::NONE };
+    h.run_steps(1);
+    let p = guide_on_screen(&h);
+    h.event(egui::Event::PointerMoved(p));
+    h.run_steps(2);
+    for pressed in [true, false, true, false] {
+        h.event(egui::Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+    assert_eq!(guides(h.state()), (vec![100.0], vec![]), "the guide is not turned");
+    assert_eq!(h.state().framework.dialogs.open_dialogs().len(), 1, "one dialog");
+    assert!(crate::prefs_ui::overlay_preview(h.state()).is_none(), "not Preferences");
+}
