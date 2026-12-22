@@ -1,4 +1,4 @@
-//! #19087: mixed-parity cursor registration follows the supported painted hotspot.
+//! #19087, #19337: cursor registration follows the painted hotspot on each axis.
 
 use craft::behavior::{Cursor, PaintedCursor};
 use craft::ui::canvas_controls::brush::{BrushTipOutline, TipRings};
@@ -44,7 +44,7 @@ fn center(rings: &[Vec<egui::Pos2>]) -> [f32; 2] {
 }
 
 #[test]
-fn real_cursor_and_native_stroke_share_both_axes_for_mixed_and_all_even_tips() {
+fn real_cursor_and_native_stroke_share_both_axes_for_odd_even_and_mixed_tips() {
     for depth in [8, 16] {
         let mut app = app(depth);
         app.ui.extras.rulers = false;
@@ -54,8 +54,8 @@ fn real_cursor_and_native_stroke_share_both_axes_for_mixed_and_all_even_tips() {
         h.state_mut().ui.views[0].zoom = 4.0;
         h.state_mut().ui.views[0].center = [32.0, 32.0];
         h.state_mut().ui.views[0].clear_pending();
-        for (w, height) in [(10, 9), (9, 10), (10, 10)] {
-            *h.state_mut().session.tools.brush = patch(w, height, 10.0);
+        for (w, height) in [(10, 9), (9, 10), (10, 10), (9, 9), (9, 11)] {
+            *h.state_mut().session.tools.brush = patch(w, height, w.max(height) as f32);
             h.state_mut().session.tools.brush_changed();
             for painting in [PaintingCursor::NormalTip, PaintingCursor::FullSizeTip] {
                 h.state_mut().session.prefs.edit(|prefs| prefs.cursors.painting = painting);
@@ -81,8 +81,15 @@ fn real_cursor_and_native_stroke_share_both_axes_for_mixed_and_all_even_tips() {
 
 #[test]
 fn cache_reuses_enlarged_rings_but_invalidates_at_the_native_size_boundary() {
+    for (w, h) in [(10, 9), (9, 9)] {
+        check_size_boundary(w, h);
+    }
+}
+
+fn check_size_boundary(w: u32, h: u32) {
     let mut app = app(8);
-    *app.session.tools.brush = patch(10, 9, 10.0);
+    let size = w.max(h) as f32;
+    *app.session.tools.brush = patch(w, h, size);
     sync_tip(&mut app);
     let native = normal(&app);
     app.session.tools.brush.size = 15.0;
@@ -97,7 +104,7 @@ fn cache_reuses_enlarged_rings_but_invalidates_at_the_native_size_boundary() {
     app.session.tools.brush.size = 6.0;
     sync_tip(&mut app);
     assert!(reduced.same(&normal(&app)));
-    app.session.tools.brush.size = 10.0;
+    app.session.tools.brush.size = size;
     sync_tip(&mut app);
     assert_eq!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, Some(PixelFormat::RGBA8)));
 }

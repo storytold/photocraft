@@ -134,7 +134,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if out.reset_warp {
         reset_warp(app);
     }
-    if out.apply {
+    if out.apply && !app.properties_transform_holds_enter {
         commit(app);
     } else if out.discard {
         cancel(app);
