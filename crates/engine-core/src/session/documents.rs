@@ -87,8 +87,16 @@ impl Session {
             return false;
         }
         let Some(state) = self.document_mut(id) else { return false };
+        let previous = state.revision;
         std::sync::Arc::make_mut(state.doc_mut()).name = name;
         state.bump_revision(false);
+        let revision = state.revision;
+        if let Some(saved) = &mut self.edit_state.find_selection
+            && saved.doc == id
+            && saved.revision == previous
+        {
+            saved.revision = revision;
+        }
         self.documents_generation = self.documents_generation.wrapping_add(1);
         true
     }
