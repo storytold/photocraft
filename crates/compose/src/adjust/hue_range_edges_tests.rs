@@ -88,6 +88,26 @@ fn a_steep_fade_is_not_taken_for_a_hard_edge() {
     assert!(at > -0.5, "{at}");
 }
 
+/// A hard-edged range can be narrower than a step of the tables and lie between two samples (a
+/// dragged handle makes one). The hues it takes in full are still changed in full.
+#[test]
+fn a_hard_range_between_two_table_samples_still_works() {
+    for start in [0.08f32, 100.03, 359.5] {
+        // From widths the measured edges leave a sliver of, to ones that hold several samples.
+        for width in [0.05f32, 0.78, 0.8, 0.85, 0.9, 1.0] {
+            let mut ranges = HueRange::defaults();
+            ranges[0] = HueRange { hue: 0.0, saturation: -100.0, lightness: 0.0, bounds: [start, start, start + width, start + width] };
+            let table = hue_range_tables(&ranges, Some(SampleType::U8));
+            let taken: Vec<f32> = (0..2000).map(|i| start + i as f32 * 0.001).filter(|&h| ranges[0].weight_8bit(h) == 1.0).collect();
+            assert!(!taken.is_empty(), "{start} + {width}");
+            for h in taken {
+                let at = lut(&table[1], h.rem_euclid(360.0) / 360.0);
+                assert!(at < -0.999, "{start} + {width}: hue {h} is in the range but changes by {at}");
+            }
+        }
+    }
+}
+
 #[test]
 fn overlapping_ranges_still_add() {
     let mut ranges = HueRange::defaults();

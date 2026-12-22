@@ -230,6 +230,20 @@ impl HueRange {
         };
         rise.min(fall)
     }
+
+    /// The middle, in degrees, of the hues a range with two hard edges takes in an 8-bit document
+    /// ([`Self::weight_8bit`]); `None` when an edge fades or the range is a single hue. The tables
+    /// sample hues in steps, and such a range can be narrower than one.
+    pub fn hard_middle_8bit(&self) -> Option<f32> {
+        let [a, b, c, d] = self.bounds;
+        let width = (d - a).rem_euclid(360.0);
+        if a != b || c != d || width == 0.0 {
+            return None;
+        }
+        // Narrow ranges keep the sliders' own edges, as in `weight_8bit`.
+        let lag = if width < FADE_IN_LAG - FADE_OUT_LAG { 0.0 } else { (FADE_IN_LAG + FADE_OUT_LAG) / 2.0 };
+        Some(a + width / 2.0 + lag)
+    }
 }
 
 /// Degrees the reference application's range fade-in and fade-out sit past the sliders.

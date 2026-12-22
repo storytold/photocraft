@@ -24,7 +24,9 @@ pub fn hue_range_tables(ranges: &[HueRange; 6], depth: Option<SampleType>) -> [V
         }
         let [a, b, c, d] = r.bounds;
         let hard_edge = (a == b && r.weight_8bit(deg + step) == 1.0) || (c == d && r.weight_8bit(deg - step) == 1.0);
-        if hard_edge { 1.0 } else { r.weight_8bit(deg) }
+        // A range narrower than a step can lie between two samples: both take it, or it does nothing.
+        let around = |middle: f32| (middle - deg + 180.0).rem_euclid(360.0) - 180.0;
+        if hard_edge || r.hard_middle_8bit().is_some_and(|m| around(m).abs() < step) { 1.0 } else { r.weight_8bit(deg) }
     };
     // What a range adds to the saturation's factor where it covers a hue by `w`, and the factor's
     // inverse, which the compositor reads back. It depends only on the range's own setting and
