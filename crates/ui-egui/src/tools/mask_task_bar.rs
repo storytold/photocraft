@@ -9,7 +9,7 @@
 //! 4. Disable mask / Enable mask through `layer.layerMask.enabled`;
 //! 5. Mask view: a menu of On Layers, Black and White and Overlay through `view.layerMask`, no history step;
 //! 6. the ••• menu: Reset layer mask, Invert Mask, Load as selection and More Properties, after the bar's own Hide,
-//!    Pin and Reset rows.
+//!    Reset and Pin rows.
 //!
 //! Shown while Window › Contextual Task Bar is ticked, exactly one pixel or adjustment layer is selected and the
 //! Layers panel targets its pixel mask (not a vector or filter mask, an alpha channel or Quick Mask), nothing is
