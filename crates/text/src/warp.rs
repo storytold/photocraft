@@ -224,11 +224,14 @@ fn lines_run_down(t: &photocraft_doc::TextLayer) -> Option<bool> {
 
 /// When two runs of ink one below the other are parts of one line, in document pixels across the line: the clear space
 /// between them is at most `gap`, as between a dot and its stem, and together they are no thicker than `line`, which
-/// two whole lines are however tightly they are set. The default joins nothing.
+/// two whole lines are however tightly they are set. A run that fits both of its neighbours goes with the one before it.
+/// Ink without a clear row in it but thicker than `thickest` is several lines that touch. The default joins nothing and
+/// takes no ink for several lines.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct LineJoin {
     gap: i32,
     line: i32,
+    thickest: i32,
 }
 
 impl LineJoin {
@@ -240,6 +243,7 @@ impl LineJoin {
         let across = if columns { x.abs() } else { y.abs() };
         let visible: Vec<&LineInfo> = l.lines.iter().filter(|ln| is_visible(ln, &t.text)).collect();
         let thickness = visible.iter().map(|ln| ln.ascent + ln.descent);
+        let thickest = f64::from(thickness.clone().fold(0.0, f32::max)) * across;
         let apart = visible.windows(2).map(|w| (w[1].baseline - w[0].baseline).abs());
         let line = thickness.chain(apart).filter(|v| *v > 0.0).fold(f32::INFINITY, f32::min);
         let line = f64::from(line) * across;
@@ -248,7 +252,7 @@ impl LineJoin {
         }
         // A sixth of a line is wider than the space under a dot or an accent, and narrower than the one between lines at
         // ordinary leading.
-        Self { gap: (line / 6.0) as i32, line: line as i32 }
+        Self { gap: (line / 6.0) as i32, line: line as i32, thickest: thickest.ceil() as i32 }
     }
 }
 
@@ -307,8 +311,27 @@ fn scan_line_bands(c: &Surface, columns: bool, join: LineJoin) -> Arc<[Rect]> {
             bands
         })
     };
-    let runs = merge(spans.into_iter().map(|(across, span)| rect(across, span)).collect(), &|gap, _| gap <= 0);
-    merge(runs, &|gap, thickness| gap <= join.gap && thickness <= join.line).into()
+    let parts: Vec<Rect> = spans.into_iter().map(|(across, span)| rect(across, span)).collect();
+    let runs = merge(parts.clone(), &|gap, _| gap <= 0);
+    let bands = merge(runs, &|gap, thickness| gap <= join.gap && thickness <= join.line);
+    // Lines that touch, as a descender and an ascender under it, would make one band as long as the longest of them.
+    // Where one ends and the next begins is not known, so such ink is cut in strips no thicker than the gap that joins,
+    // each as long as its own ink: the space beyond a short line's end stays off it.
+    let strip = join.gap.max(1);
+    let several = |band: &Rect| join.thickest > 0 && extent(band).1.saturating_sub(extent(band).0) > join.thickest;
+    let mut parts = parts.into_iter().peekable();
+    let mut out = Vec::new();
+    for band in bands {
+        let (start, end) = extent(&band);
+        let own: Vec<Rect> = std::iter::from_fn(|| parts.next_if(|part| extent(part).0 < end)).collect();
+        if several(&band) {
+            let at = |part: &Rect| extent(part).0.saturating_sub(start) / strip;
+            out.extend(own.chunk_by(|a, b| at(a) == at(b)).map(|rows| rows.iter().fold(Rect::EMPTY, |r, row| r.union(row))));
+        } else {
+            out.push(band);
+        }
+    }
+    out.into()
 }
 
 /// Whether a layout's ink in the document and the bounds of the pixels shown for it (`ink`, x0, y0, x1, y1) agree to
@@ -1212,6 +1235,23 @@ mod tests {
         let tight = [part(0, at(0.9)), part(at(1.0), at(1.9))].concat();
         let tight = photocraft_doc::TextLayer { cache: Some(inked(&tight)), ..layer };
         assert!(!hit(&tight, at(0.95)), "a gap as small as a dot's between two whole lines");
+    }
+
+    /// A long line whose descender touches the short line under it: each keeps the gaps between its own glyphs, and the
+    /// space beyond the short line's end is on neither.
+    #[test]
+    fn imported_lines_that_touch_keep_their_own_ends() {
+        let style = photocraft_doc::text::CharStyle { size_pt: 60.0, ..Default::default() };
+        let (layout, layer, _) = drawn_as_imported("iiii\niiii", style);
+        let thickness = layout.lines[0].ascent + layout.lines[0].descent;
+        let at = |f: f32| (f * thickness) as i32;
+        let long = [Rect::new(0, 0, 5, at(1.0)), Rect::new(100, 0, 105, at(0.8))];
+        let short = [Rect::new(0, at(1.0), 5, at(1.8)), Rect::new(40, at(1.0), 45, at(1.8))];
+        let shown = photocraft_doc::TextLayer { cache: Some(inked(&[long, short].concat())), ..layer };
+        let hit = |x: f64, y: i32| covers_imported_line(&shown, Some(&layout), x, f64::from(y));
+        assert!(hit(70.0, at(0.4)), "between the long line's glyphs");
+        assert!(hit(20.0, at(1.4)), "between the short line's glyphs");
+        assert!(!hit(70.0, at(1.4)), "beyond the short line's end");
     }
 
     /// Verifies sampling and perpendicular projection along linear and flipped path geometries, rejecting non-finite coordinates.
