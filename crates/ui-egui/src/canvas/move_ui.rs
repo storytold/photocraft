@@ -106,6 +106,18 @@ fn shift_bytes(s: &photocraft_raster::Surface) -> u64 {
     written.min(reach).saturating_mul(t * t).saturating_mul(s.format().bytes_per_pixel() as u64)
 }
 
+/// The most pixel memory clearing the canvas an ink plate's move uncovers can write (`shift_inks`): none for a plate that
+/// is empty where it stores no tile. One stored as solid ink gets a horizontal and a vertical strip, whose fully covered
+/// tiles share one, so only the tiles along each strip's two long edges are written.
+fn cleared_bytes(ink: &photocraft_raster::Surface, canvas: Rect) -> u64 {
+    if ink.default_pixel().iter().all(|v| *v == 0.0) {
+        return 0;
+    }
+    let t = photocraft_geom::TILE_SIZE as u64;
+    let along = u64::from(canvas.width()).div_ceil(t) + u64::from(canvas.height()).div_ceil(t);
+    (along * 2).saturating_mul(t * t).saturating_mul(ink.format().bytes_per_pixel() as u64)
+}
+
 /// The pixel memory a live drag frame writes for the move targets `ids` of `doc`, counting what
 /// `moved_target` shifts: a target whose unlinked mask is dragged alone (`aim`) copies that mask
 /// only (a vector mask is a path, no pixels) and its descendants stay put; any other target shifts
@@ -117,7 +129,7 @@ fn live_bytes(doc: &Document, ids: &[LayerId], aim: MoveAim) -> u64 {
         let Some(root) = doc.layer(*id) else { continue };
         if photocraft_engine::layer_multi_cmds::moves_inks(doc, *id) {
             let inks = doc.channels.iter().filter(|c| c.spot.is_some());
-            total = inks.fold(total, |sum, c| sum.saturating_add(shift_bytes(&c.surface)));
+            total = inks.fold(total, |sum, c| sum.saturating_add(shift_bytes(&c.surface)).saturating_add(cleared_bytes(&c.surface, doc.bounds())));
         }
         let moving = if photocraft_engine::layer_multi_cmds::moves_mask_alone(root, aim) {
             let mask = root.mask.as_ref().filter(|_| aim == MoveAim::Mask);
