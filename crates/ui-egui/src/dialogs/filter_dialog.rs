@@ -2826,6 +2826,10 @@ mod define_custom_shape_thumbnail_tests;
 mod define_custom_shape_dialog_tests;
 
 #[cfg(test)]
+#[path = "../define_custom_shape_path_tests.rs"]
+mod define_custom_shape_path_tests;
+
+#[cfg(test)]
 #[path = "../define_brush_empty_area_before_name_tests.rs"]
 mod define_brush_empty_area_before_name_tests;
 #[cfg(test)]
