@@ -1561,6 +1561,8 @@ mod distance;
 #[cfg(test)]
 mod ellipse_aa_edge_tests;
 #[cfg(test)]
+mod expand_octagon_tests;
+#[cfg(test)]
 mod feather_subpixel_radius_tests;
 
 mod inverse;
@@ -1580,6 +1582,17 @@ pub use marquee::{combine_sparse, combine_surfaces, ellipse_surface};
 /// Invalid dimensions or nonfinite/negative radii return an empty buffer.
 pub fn expand(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     morphology::modify(m, w, h, r, morphology::Kind::Expand)
+}
+
+/// Select › Modify › Expand: every pixel takes the highest strength found at `(dx, dy)` from it with
+/// `|dx| <= R`, `|dy| <= R` and `|dx| + |dy| <= R + ⌈R/2⌉`, where `R` is the whole part of `r` (#26982).
+/// Corners are cut at 45 degrees and soft edges move out unchanged; strokes use the round [`expand`].
+/// Invalid dimensions or nonfinite/negative radii return an empty buffer.
+pub fn expand_octagon(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
+    if w.checked_mul(h) != Some(m.len()) || !r.is_finite() || r < 0.0 {
+        return Vec::new();
+    }
+    crate::matting::morph(m, w, h, r as usize, true)
 }
 
 /// Shrinks the selection by `r` pixels.

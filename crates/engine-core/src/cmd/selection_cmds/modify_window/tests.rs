@@ -21,7 +21,7 @@ fn full_canvas_reference(doc: &Document, op: &str, radius: f32, at_bounds: bool)
     let (pw, ph) = (w + 2 * pad, h + 2 * pad);
     let padded = if pad == 0 { m } else { pad_mask(&m, w, h, pad, op == "border" || at_bounds) };
     let out = match op {
-        "expand" => sel::expand(&padded, pw, ph, radius),
+        "expand" => sel::expand_octagon(&padded, pw, ph, radius),
         "contract" => sel::contract(&padded, pw, ph, radius),
         "border" => sel::border(&padded, pw, ph, radius),
         "smooth" => sel::smooth(&padded, pw, ph, radius),
