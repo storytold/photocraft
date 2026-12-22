@@ -195,7 +195,10 @@ fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
         crate::channel_cmds::fix_view(st);
     }
     // The eyes, target and `all_inks` above are set after the edit, so redo needs them kept too.
-    crate::channel_cmds::keep_view_for_undo_and_redo(s, view_before);
+    let after = s.active().map(|st| Box::new(st.channel_view.clone()));
+    if let Some(after) = after {
+        crate::channel_cmds::keep_view_for_undo_and_redo(s, view_before, crate::channel_cmds::RedoView::Whole(after));
+    }
     Ok(json!({ "mode": "multichannel", "channels": names }))
 }
 

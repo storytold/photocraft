@@ -399,10 +399,11 @@ fn form(kind: Kind, fields: &mut DialogFields, scale_canvas: Option<egui::Id>) -
                 Param::new(
                     "textPosition",
                     tl!("Text Position:"),
-                    ParamKind::choice(options(&[("bottom", tl!("Bottom")), ("top", tl!("Top"))]), Some("bottom".into())),
+                    ParamKind::radio(options(&[("bottom", tl!("Bottom")), ("top", tl!("Top"))]), Some("bottom".into())),
                 )
+                .enabled_when("displayText", true)
                 .not_remembered(),
-                Param::new("color", tl!("Color:"), ParamKind::choice(options(&[("black", tl!("Black")), ("white", tl!("White"))]), Some("black".into())))
+                Param::new("color", tl!("Color:"), ParamKind::radio(options(&[("black", tl!("Black")), ("white", tl!("White"))]), Some("black".into())))
                     .not_remembered(),
             ];
             ParamDialog::command(key, tl!("Measurement Scale Marker"), rows)
@@ -434,3 +435,7 @@ mod scale_dialog_open_tests;
 #[cfg(test)]
 #[path = "scale_empty_units_tests.rs"]
 mod scale_empty_units_tests;
+
+#[cfg(test)]
+#[path = "scale_marker_dialog_keys_tests.rs"]
+mod scale_marker_dialog_keys_tests;

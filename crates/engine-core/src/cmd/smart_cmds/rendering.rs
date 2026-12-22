@@ -772,11 +772,15 @@ pub(super) fn unapplied_filter_warning(name: &str) -> String {
 }
 
 pub(super) fn unapplied_filters(sm: &SmartObject) -> Vec<String> {
-    sm.smart_filters
+    unapplied_filter_names(&sm.smart_filters, sm.filters_enabled).map(str::to_string).collect()
+}
+
+/// The visible kept filters that a render of an enabled stack would skip.
+pub(super) fn unapplied_filter_names(filters: &[SmartFilter], enabled: bool) -> impl Iterator<Item = &str> {
+    filters
         .iter()
-        .filter(|f| sm.filters_enabled && f.visible && crate::commands::find(&f.command).is_none())
-        .map(|f| f.params.get("name").and_then(Value::as_str).unwrap_or(&f.command).to_string())
-        .collect()
+        .filter(move |f| enabled && f.visible && crate::commands::find(&f.command).is_none())
+        .map(|f| f.params.get("name").and_then(Value::as_str).unwrap_or(&f.command))
 }
 
 fn refresh_layer_in(doc: &Document, l: &mut Layer, ctx: &JobCtx) -> Result<bool> {

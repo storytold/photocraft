@@ -1,6 +1,6 @@
 //! The Tool Presets panel's New button (#17816): a name dialog instead of an immediate preset.
 //!
-//! The dialog has a Name field, filled with `<tool name> <n>` (`<tool name> <brush tip> <size> <n>` for the brush tools; `n` is
+//! The dialog has a Name field, filled with `<tool name> <n>` (`<tool name> <brush tip> <size> <n>` for the brush tools, no size for a sampled tip; `n` is
 //! the first free number), and, for the tools that stroke with a brush, Include Color, initially ticked. The Brush
 //! dialog remembers the last successfully saved choice for this app session. OK runs `tool.presets.new` with the
 //! chosen name; Cancel adds nothing. The Brush tool first asks whether to make a brush preset instead: Yes opens the
@@ -75,26 +75,40 @@ fn keeps_brush(tool: Tool) -> bool {
     brush_tool(tool) && !matches!(tool, Tool::PatternStamp | Tool::Remove | Tool::AdjustmentBrush)
 }
 
-/// Use the selected preset's name, or describe the current tip when there is no named preset.
-fn tip_name(app: &PhotocraftApp) -> &str {
+/// From this hardness on, a computed round tip is named Hard; below it, Soft. The reference names 80 % Hard and 0 % Soft
+/// and was not measured between them (#25427).
+const HARD_FROM: f32 = 0.5;
+
+/// The current tip's name and whether the size follows it: a computed tip is named from its settings (Hard or Soft
+/// from the hardness, Elliptical below full roundness, else Round) and takes the size; a sampled tip goes by the
+/// selected brush preset's name and takes no size.
+fn tip_name(app: &PhotocraftApp) -> (&str, bool) {
     let tools = &app.session.tools;
-    if let Some(preset) = tools.current_preset.as_deref().and_then(|name| tools.presets.iter().find(|p| p.name.eq_ignore_ascii_case(name))) {
-        return &preset.name;
-    }
     let brush = &tools.brush;
-    match &*brush.tip {
-        TipShape::Round if brush.hardness <= 0.0 => tl!("Soft Round"),
-        TipShape::Round if brush.hardness >= 1.0 => tl!("Hard Round"),
-        TipShape::Round => tl!("Round"),
-        TipShape::Sampled(_) | TipShape::Stored(_) => tl!("Sampled Brush"),
+    if !matches!(&*brush.tip, TipShape::Round) {
+        let preset = tools.current_preset.as_deref().and_then(|name| tools.presets.iter().find(|p| p.name.eq_ignore_ascii_case(name)));
+        return (preset.map_or(tl!("Sampled Brush"), |p| p.name.as_str()), false);
     }
+    let name = match (brush.hardness >= HARD_FROM, brush.roundness < 1.0) {
+        (true, false) => tl!("Hard Round"),
+        (true, true) => tl!("Hard Elliptical"),
+        (false, false) => tl!("Soft Round"),
+        (false, true) => tl!("Soft Elliptical"),
+    };
+    (name, true)
 }
 
 /// The name the dialog suggests for a new preset of `tool` now.
 pub(crate) fn default_name(app: &PhotocraftApp, tool: Tool) -> String {
     let taken: Vec<String> = app.session.presets().tool_presets.iter().map(|p| p.name.clone()).collect();
-    let tip = keeps_brush(tool).then(|| (tip_name(app), app.session.tools.brush.size));
-    suggested_name(&taken, tool.label(), tip)
+    if !keeps_brush(tool) {
+        return suggested_name(&taken, tool.label(), None);
+    }
+    match tip_name(app) {
+        (tip, true) => suggested_name(&taken, tool.label(), Some((tip, app.session.tools.brush.size))),
+        // A sampled tip's name stands without the size.
+        (tip, false) => suggested_name(&taken, &format!("{} {tip}", tool.label()), None),
+    }
 }
 
 /// The New button: the Brush tool is asked about a brush preset first (unless that was dismissed), every tool then gets
@@ -229,3 +243,7 @@ pub(crate) fn run_ok(app: &mut PhotocraftApp, _ctx: &egui::Context, result: Para
 #[cfg(test)]
 #[path = "new_tool_preset_include_color_tests.rs"]
 mod include_color_tests;
+
+#[cfg(test)]
+#[path = "new_tool_preset_default_name_tests.rs"]
+mod default_name_tests;

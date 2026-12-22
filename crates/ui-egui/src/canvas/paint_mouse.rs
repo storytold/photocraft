@@ -135,6 +135,8 @@ pub(crate) fn brush_for_tool(app: &PhotocraftApp, tool: Tool) -> Option<(BrushSe
                 // Behind is a Mode too: a Behind Brush doesn't make the first History Brush or
                 // Pattern Stamp paint behind (CodeRabbit on #22020).
                 behind: false,
+                // Build-up starts off per tool, even when the tip comes from an airbrush.
+                build_up: fresh.build_up,
                 opacity,
                 flow,
                 size,
@@ -149,6 +151,10 @@ pub(crate) fn brush_for_tool(app: &PhotocraftApp, tool: Tool) -> Option<(BrushSe
             }
             // Color Replacement's size follows pen pressure from first use (#17785).
             if tool == Tool::ColorReplacement {
+                // Enabling pressure must not wake dynamics that the outgoing tool had turned off.
+                if !b.shape_dynamics.enabled {
+                    b.shape_dynamics = Default::default();
+                }
                 crate::bg_eraser_popup::set_size_control(&mut b, crate::bg_eraser_popup::PEN_PRESSURE);
             }
             // The Spot Healing Brush starts with the measured tip (#12560); the rest of its brush
@@ -274,6 +280,22 @@ pub(crate) fn select_defined_brush(app: &mut PhotocraftApp, previous: (BrushSett
     app.session.tools.current_preset = preset;
     app.session.tools.current_preset_occurrence = occurrence;
     app.session.tools.brush_changed();
+}
+
+/// The commands that flip a Mixer Brush switch (#11959).
+pub(crate) fn is_mixer_toggle(id: &str) -> bool {
+    matches!(id, "brush.mixer.autoLoad" | "brush.mixer.autoClean" | "brush.mixer.sampleAllLayers")
+}
+
+/// Run a Mixer Brush switch command: only while the Mixer Brush is selected, as the reference application does.
+/// With another tool its key changes neither tool's settings there (#13056); here the refusal says why.
+pub(crate) fn run_mixer_toggle(app: &mut PhotocraftApp, id: &str, params: serde_json::Value) -> photocraft_engine::Result<serde_json::Value> {
+    if app.ui.tool != Tool::MixerBrush {
+        return Err(photocraft_engine::EngineError::Other(tl!("Select the Mixer Brush to change its settings.").into()));
+    }
+    // An action or automation can pick the tool and run the switch before the next frame loads the tool's brush.
+    sync_tool_brush(app);
+    crate::jobs_ui::run_typed(app, id, params)
 }
 
 /// The brush `tool` had when it was last active.
@@ -725,3 +747,11 @@ mod eraser_default_pressure_size_tests;
 #[cfg(test)]
 #[path = "history_brush_default_pressure_size_tests.rs"]
 mod history_brush_default_pressure_size_tests;
+
+#[cfg(test)]
+#[path = "../mixer_toggle_other_tool_tests.rs"]
+mod mixer_toggle_other_tool_tests;
+
+#[cfg(test)]
+#[path = "build_up_first_use_tests.rs"]
+mod build_up_first_use_tests;
