@@ -161,3 +161,42 @@ fn the_info_flyout_hides_and_restores_the_readout_and_canvas_marker_without_hist
     assert!(!shows_marker(&h));
     assert_eq!(sampler_rows(h.state_mut()).len(), 1, "View > Extras only hides the canvas marker");
 }
+
+#[test]
+fn a_color_sampler_click_while_hidden_shows_the_samplers_again() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut app = app();
+    add_document(&mut app);
+    panel_docking::show_panel(&mut app, "info", Some(true)).unwrap();
+    app.ui.analysis.hide_color_samplers = true;
+    app.ui.tool = crate::state::Tool::ColorSampler;
+    let mut h = app_harness(app);
+
+    let at = to_screen(h.state(), POINT);
+    click(&mut h, at);
+
+    assert_eq!(h.state().session.active().unwrap().color_samplers, vec![POINT]);
+    assert!(!h.state().ui.analysis.hide_color_samplers, "a successful add shows Color Samplers again");
+    assert!(shows_marker(&h));
+    assert_eq!(sampler_rows(h.state_mut()).len(), 1);
+}
+
+#[test]
+fn a_color_sampler_click_that_adds_nothing_keeps_the_samplers_hidden() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut app = app();
+    add_document(&mut app);
+    for _ in 0..photocraft_engine::sampler_cmds::MAX_SAMPLERS {
+        add_sampler(&mut app);
+    }
+    app.ui.analysis.hide_color_samplers = true;
+    app.ui.tool = crate::state::Tool::ColorSampler;
+    let mut h = app_harness(app);
+
+    // Away from the stored points, so the press adds rather than drags.
+    let at = to_screen(h.state(), [50.5, 40.5]);
+    click(&mut h, at);
+
+    assert_eq!(h.state().session.active().unwrap().color_samplers.len(), photocraft_engine::sampler_cmds::MAX_SAMPLERS);
+    assert!(h.state().ui.analysis.hide_color_samplers, "the max-samplers refusal is not a successful add");
+}

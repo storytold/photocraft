@@ -7,12 +7,13 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::canvas::testing::{double_click, frame, press, release};
+use crate::gradient_ui::testing::above;
 use crate::state::Tool;
 use photocraft_doc::LayerId;
 use photocraft_engine::gradient_fill_cmds as cmds;
 
-/// A 200×120 document with a Gradient Fill layer drawn from (20, 60) to (180, 60) and a third stop added on the
-/// line a third of the way along; returns the app and that stop's point.
+/// A 200×120 document with a Gradient Fill layer drawn from (20, 60) to (180, 60) and a third stop added a third of
+/// the way along; returns the app and that stop's point.
 fn app_with_three_stops() -> (Box<PhotocraftApp>, [f64; 2]) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 120})).unwrap();
@@ -20,10 +21,11 @@ fn app_with_three_stops() -> (Box<PhotocraftApp>, [f64; 2]) {
     let m = Modifiers::NONE;
     press(&mut app, [20.0, 60.0], m);
     release(&mut app, [180.0, 60.0], m);
-    // A click a third of the way along adds a stop (half-way is the midpoint diamond's).
+    // A click beside the line a third of the way along adds a stop there (#17497).
     let on_line = [20.0 + 160.0 / 3.0, 60.0];
-    press(&mut app, on_line, m);
-    release(&mut app, on_line, m);
+    let beside = above(&mut app, on_line, 15.0);
+    press(&mut app, beside, m);
+    release(&mut app, beside, m);
     assert_eq!(get(&mut app)["stops"].as_array().unwrap().len(), 3, "the click added a stop");
     // Past the double-click time, so the next press is a fresh click.
     for _ in 0..60 {
@@ -68,4 +70,31 @@ fn the_properties_panel_stop_picker_keeps_its_title() {
     assert!(crate::color_picker_ui::top(&app).is_some(), "the Properties panel's stop opens the Color Picker");
     let texts = painted(&mut app);
     assert!(texts.iter().any(|t| t == "Color Picker (Stop Color)"), "the Properties panel's picker keeps its title: {texts:?}");
+}
+
+#[test]
+fn gradient_stop_picker_titles_are_translated_in_french() {
+    use crate::i18n::{fixture_lang, with_language};
+
+    const CATALOG: &str = "\tColor Picker\tSélecteur de couleurs\n\
+                           \tColor Picker ({name})\tSélecteur de couleurs ({name})\n\
+                           \tStop Color\tCouleur du point\n";
+    type OpenStop = fn(&mut PhotocraftApp, LayerId, usize);
+    let fr = fixture_lang("fr", CATALOG);
+    let cases: [(OpenStop, &str); 2] =
+        [(super::edit_canvas_stop_color, "Sélecteur de couleurs"), (super::edit_stop_color, "Sélecteur de couleurs (Couleur du point)")];
+    for (open, title) in cases {
+        let (mut app, _) = app_with_three_stops();
+        app.ctx().enable_accesskit();
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        with_language(fr, || open(&mut app, layer, 0));
+        assert!(crate::color_picker_ui::top(&app).is_some(), "the stop opens the picker");
+        let texts = painted(&mut app);
+        assert!(texts.iter().any(|t| t == title), "expected the translated title {title:?}: {texts:?}");
+        let tree = app.canvas_tools.frames.as_mut().expect("the frames ran").tree();
+        assert!(
+            tree.update().nodes.iter().any(|(_, node)| node.role() == egui::accesskit::Role::Dialog && node.label() == Some(title)),
+            "expected the translated accessible dialog name {title:?}"
+        );
+    }
 }

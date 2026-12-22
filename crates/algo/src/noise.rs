@@ -231,14 +231,18 @@ fn median_direct(src: &Image, out: Rect, r: i32, t: Option<f32>) -> Vec<f32> {
                 let (_, m, _) = vals.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
                 let m = *m;
                 let o = src.get(x, y, c);
-                res.push(match t {
-                    Some(t) if (o - m).abs() <= t => o,
-                    _ => m,
-                });
+                res.push(median_or_original(o, m, t));
             }
         }
     }
     res
+}
+
+fn median_or_original(original: f32, median: f32, threshold: Option<f32>) -> f32 {
+    match threshold {
+        Some(t) if (original - median).abs() <= t => original,
+        _ => median,
+    }
 }
 
 #[cfg(test)]
@@ -275,11 +279,15 @@ mod tests {
         let out = Rect::new(-14, -3, 30, 34);
         for kind in 0..3 {
             let img = noisy(src_rect, kind);
+            let original = img.crop(out);
             for r in [2, 3, 7, 16] {
+                // Thresholding changes which sample is returned, never the median selected.
+                let selected = median_direct(&img, out, r, None);
+                assert_eq!(original.len(), selected.len());
                 for t in [None, Some(0.0), Some(10.0 / 255.0), Some(1.0)] {
-                    let bits = |v: Vec<f32>| v.into_iter().map(f32::to_bits).collect::<Vec<_>>();
-                    let fast = bits(median_ranked(&img, out, r, t));
-                    assert_eq!(fast, bits(median_direct(&img, out, r, t)), "kind {kind} r {r} threshold {t:?}");
+                    let expected: Vec<_> = original.iter().zip(&selected).map(|(&o, &m)| median_or_original(o, m, t).to_bits()).collect();
+                    let fast: Vec<_> = median_ranked(&img, out, r, t).into_iter().map(f32::to_bits).collect();
+                    assert_eq!(fast, expected, "kind {kind} r {r} threshold {t:?}");
                 }
             }
         }

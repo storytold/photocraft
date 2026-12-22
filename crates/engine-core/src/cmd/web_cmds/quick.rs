@@ -1,6 +1,6 @@
-use super::optimizer::{optimize, web_document, web_exif, web_warnings, web_xmp};
+use super::optimizer::{WebOutput, optimize_for_output, quick_export_xmp, web_document, web_exif, web_warnings};
 use super::settings::WebSettings;
-use super::{EngineError, Result, Session, Value, bad, join, json, other, stem, write_file};
+use super::{EngineError, Result, Session, Value, bad, json, other, write_file};
 
 // ---------- Export Preferences / Quick Export ----------
 
@@ -11,15 +11,19 @@ pub(super) fn export_preferences(s: &mut Session, p: &Value) -> Result<Value> {
     let mut values = serde_json::Map::new();
     for (k, key) in [
         ("quickExportFormat", "export.quickExportFormat"),
+        ("pngTransparency", "export.pngTransparency"),
         ("quickExportLocation", "export.quickExportLocation"),
         ("jpegQuality", "export.jpegQuality"),
         ("webpLossless", "export.webpLossless"),
         ("webpQuality", "export.webpQuality"),
         ("metadata", "export.metadata"),
         ("convertToSrgb", "export.convertToSrgb"),
+        ("pngSmallerFile", "export.pngSmallerFile"),
     ] {
         if let Some(v) = p.get(k) {
-            values.insert(key.into(), v.clone());
+            // Scripts written for the earlier Metadata › All get Copyright and Contact Info (#13788).
+            let v = if k == "metadata" && v == "all" { json!("copyright") } else { v.clone() };
+            values.insert(key.into(), v);
         }
     }
     if !values.is_empty() {
@@ -33,20 +37,92 @@ fn quick_export_ext(s: &Session) -> String {
     serde_json::to_value(s.prefs().export.quick_export_format).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "png".into())
 }
 
-/// Where Quick Export writes the active document with no `path` given: `<name>.<format>` beside
-/// its file, when Export Preferences › Location is Same Folder and the document has a file.
+/// Where Quick Export writes the active document with no `path` given, when Export Preferences ›
+/// Location is "Export files to an assets folder next to the current document" (stored as
+/// `sameFolder`): see [`assets_target`]. `None` with "Ask where to export each time".
 pub fn quick_export_target(s: &Session) -> Option<String> {
-    let same = s.prefs().export.quick_export_location == crate::prefs::ExportLocation::SameFolder;
-    let dp = s.active()?.path.as_deref().filter(|_| same)?;
-    let dir = std::path::Path::new(dp).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-    Some(join(&dir, &format!("{}.{}", stem(dp), quick_export_ext(s))))
+    quick_export_target_with(s, || {
+        // The engine's own tests never write into the real home folder.
+        #[cfg(test)]
+        {
+            Some(std::env::temp_dir().join(format!("pc-quick-home-{}", std::process::id())).join("Documents"))
+        }
+        #[cfg(not(test))]
+        documents_dir()
+    })
 }
+
+/// [`quick_export_target`] with the Documents folder lookup supplied, for an unsaved document. The tests
+/// pass their own, a redirected location included, through the same code the platform lookup feeds.
+fn quick_export_target_with(s: &Session, documents: impl FnOnce() -> Option<std::path::PathBuf>) -> Option<String> {
+    let assets = s.prefs().export.quick_export_location == crate::prefs::ExportLocation::SameFolder;
+    let d = s.active().filter(|_| assets)?;
+    let documents = if d.path.is_none() { documents() } else { None };
+    assets_target(d.path.as_deref(), &d.doc.name, &quick_export_ext(s), documents.as_deref())
+}
+
+/// The user's Documents folder as the platform names it: a Windows known folder that was moved off the
+/// profile, the XDG documents directory, `~/Documents` on macOS. Nothing on the web.
+#[cfg(not(test))]
+fn documents_dir() -> Option<std::path::PathBuf> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let platform = dirs::document_dir();
+    #[cfg(target_arch = "wasm32")]
+    let platform = None;
+    documents_from(platform, std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(std::path::PathBuf::from))
+}
+
+/// `platform`'s Documents folder, else `<home>/Documents` when only a home folder is known.
+fn documents_from(platform: Option<std::path::PathBuf>, home: Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
+    platform.or_else(|| home.map(|h| h.join("Documents")))
+}
+
+/// A path's file name without its last extension, by the host's own path rules: on Unix only `/`
+/// separates components and a backslash is part of a name.
+fn host_stem(path: &str) -> String {
+    std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// The assets-folder target, as measured in the reference application (#13794): a saved
+/// `dir/photo.psd` writes `dir/photo-assets/photo.<ext>`; an unsaved document writes into an
+/// `-assets` folder named after the user's Documents folder, beside it
+/// (`~/Documents-assets/<name>.<ext>`). `None` for an unsaved document without a home folder.
+pub fn assets_target(doc_path: Option<&str>, doc_name: &str, ext: &str, documents: Option<&std::path::Path>) -> Option<String> {
+    let (folder, name) = match doc_path {
+        Some(dp) => {
+            let dir = std::path::Path::new(dp).parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+            (dir.join(format!("{}-assets", host_stem(dp))), host_stem(dp))
+        }
+        None => {
+            let documents = documents?;
+            let folder = documents.with_file_name(format!("{}-assets", documents.file_name()?.to_string_lossy()));
+            // The whole name, cleaned for a file: an unsaved document has no extension to cut, so a dot in "Poster v1.5"
+            // must not turn it into "Poster v1" and make "Poster v1.6" replace its export.
+            (folder, crate::file_cmds::sanitize(doc_name))
+        }
+    };
+    Some(folder.join(format!("{name}.{ext}")).to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+#[path = "quick_assets_folder_tests.rs"]
+mod quick_assets_folder_tests;
 
 /// Whether [`quick_export_target`] is the active document's own file (a document opened from
 /// `photo.png` and exported as PNG), which Quick Export must not replace without asking (#6599).
 pub fn quick_export_target_is_own_file(s: &Session) -> bool {
     let own = s.active().and_then(|d| d.path.as_deref());
     quick_export_target(s).zip(own).is_some_and(|(target, own)| crate::file_cmds::same_file(&target, own))
+}
+
+/// Why a Quick Export with no `path` has no target (CodeRabbit on #15082): "ask" always needs one, but with the
+/// assets-folder location an unsaved document may have no Documents or home folder to name the folder after.
+fn no_target_reason(s: &Session) -> &'static str {
+    if s.prefs().export.quick_export_location == crate::prefs::ExportLocation::SameFolder {
+        "missing `path` (Export Preferences › Location is \"sameFolder\", but no assets folder can be named for this document)"
+    } else {
+        "missing `path` (Export Preferences › Location is \"ask\")"
+    }
 }
 
 /// File › Export › Quick Export as <format>: the format, quality, metadata, colour space and
@@ -59,11 +135,16 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => v.to_string(),
         None => {
             let Some(target) = quick_export_target(s) else {
-                return Err(bad(cmd, "missing `path` (Export Preferences › Location is \"ask\", or the document was never saved)"));
+                return Err(bad(cmd, no_target_reason(s)));
             };
             // The document's own file is never replaced by an export the user didn't name (#6599).
             if quick_export_target_is_own_file(s) {
                 return Err(bad(cmd, format!("the export would replace the document's own file {target}; give a `path`")));
+            }
+            // The assets folder is made on demand; one that can't be is an error, not a crash.
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(folder) = std::path::Path::new(&target).parent() {
+                std::fs::create_dir_all(folder).map_err(|e| other(format!("cannot create the assets folder {}: {e}", folder.display())))?;
             }
             target
         }
@@ -87,20 +168,14 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
         crate::automate_cmds::fire_event(s, "export");
         return Ok(json!({"path": path, "format": fmt, "bytes": out.bytes.len(), "warnings": out.warnings}));
     }
-    let metadata = serde_json::to_value(prefs.metadata).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+    // None writes no XMP and no EXIF; Copyright and Contact Info writes its own packet (#13788)
+    // and, as Copyright did, no EXIF.
+    let contact = prefs.metadata == crate::prefs::ExportMetadata::Copyright;
     let mut o = serde_json::Map::new();
-    o.insert(
-        "metadata".into(),
-        json!(if metadata == "all" {
-            "all"
-        } else if metadata == "none" {
-            "none"
-        } else {
-            "copyright"
-        }),
-    );
+    o.insert("metadata".into(), json!(if contact { "copyright" } else { "none" }));
     o.insert("convertToSrgb".into(), json!(prefs.convert_to_srgb));
-    o.insert("transparency".into(), json!(true));
+    // PNG › Transparency off writes an opaque PNG over the white matte; JPG and GIF keep theirs.
+    o.insert("transparency".into(), json!(fmt != "png" || prefs.png_transparency));
     o.insert("matte".into(), json!("#ffffff"));
     match fmt.as_str() {
         "jpg" => {
@@ -125,12 +200,19 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
             }
             // The regular exporter embeds the document's XMP and EXIF as they are: give it only
             // what the metadata choice keeps, as the Save for Web formats get.
-            wdoc.metadata.xmp = web_xmp(&doc, st.metadata).map(std::sync::Arc::from);
+            wdoc.metadata.xmp = quick_export_xmp(&doc, contact).map(std::sync::Arc::from);
             wdoc.metadata.exif = web_exif(&doc, st.metadata).map(|e| std::sync::Arc::new(e.to_vec()));
             let quality = if prefs.webp_lossless { None } else { Some((f64::from(prefs.webp_quality.clamp(1, 100)) - 1.0) * 12.0 / 99.0) };
             let warnings = crate::file_cmds::save_doc(&wdoc, &path, quality)?;
             crate::automate_cmds::fire_event(s, "export");
             return Ok(json!({"path": path, "format": fmt, "warnings": warnings}));
+        }
+        // Smaller File (8-bit): a palette PNG with binary transparency: clear stays clear and a
+        // partly transparent pixel is opaque in its own colour, no matte (#13785). The palette,
+        // its size and the dither keep the web exporter's PNG-8 defaults.
+        _ if prefs.png_smaller_file => {
+            o.insert("format".into(), json!("png8"));
+            o.insert("matte".into(), json!("none"));
         }
         _ => {
             o.insert("format".into(), json!("png24"));
@@ -140,23 +222,30 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
     let st = WebSettings::from_params(&q, cmd)?;
     let (wdoc, _, _) = web_document(&doc, &json!({}), &st)?;
     let mut buf = photocraft_compose::flatten(&wdoc);
-    // A new 32-bit RGB document can be untagged. Encode its linear composite
-    // when exporting sRGB PNG. Tagged documents use web_document's ICC conversion.
-    if fmt == "png"
-        && st.convert_to_srgb
-        && doc.mode == photocraft_color::ColorMode::Rgb
-        && doc.depth == photocraft_color::SampleType::F32
-        && doc.icc_profile.is_none()
-    {
-        for [r, g, b, _] in &mut buf.px {
+    // Tagged documents use web_document's ICC conversion. For untagged linear RGB,
+    // PNG encodes straight channels and JPEG applies its matte before encoding.
+    let encode_linear_rgb =
+        st.convert_to_srgb && doc.mode == photocraft_color::ColorMode::Rgb && doc.depth == photocraft_color::SampleType::F32 && doc.icc_profile.is_none();
+    if fmt == "png" && encode_linear_rgb {
+        // An opaque PNG blends over the matte in linear light, then takes the sRGB transfer, as the
+        // JPG branch does; blending after the transfer would darken translucent pixels.
+        let matte = (!st.transparency).then(|| st.matte.unwrap_or([1.0, 1.0, 1.0]));
+        for [r, g, b, a] in &mut buf.px {
+            if let Some(m) = matte {
+                let a0 = *a;
+                *r = *r * a0 + m[0] * (1.0 - a0);
+                *g = *g * a0 + m[1] * (1.0 - a0);
+                *b = *b * a0 + m[2] * (1.0 - a0);
+                *a = 1.0;
+            }
             *r = photocraft_color::convert::linear_to_srgb(*r);
             *g = photocraft_color::convert::linear_to_srgb(*g);
             *b = photocraft_color::convert::linear_to_srgb(*b);
         }
     }
-    let xmp = web_xmp(&doc, st.metadata);
+    let xmp = quick_export_xmp(&doc, contact);
     let exif = web_exif(&doc, st.metadata);
-    let opt = optimize(
+    let opt = optimize_for_output(
         &buf.px,
         wdoc.size.width as usize,
         wdoc.bounds(),
@@ -166,12 +255,73 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
         xmp.as_deref(),
         wdoc.resolution_dpi,
         false,
+        WebOutput::QuickExport { linear_jpeg_input: encode_linear_rgb },
     )?;
-    write_file(&path, &opt.bytes)?;
+    // The web exporter's PNG-8 carries no XMP (Save for Web keeps that), so Quick Export adds its packet
+    // to the palette PNG itself, as an `iTXt` chunk like the PNG-24 one.
+    let bytes = match (st.format, xmp.as_deref()) {
+        (crate::web_cmds::WebFormat::Png8, Some(packet)) => png_with_xmp(opt.bytes, packet),
+        _ => opt.bytes,
+    };
+    write_file(&path, &bytes)?;
     crate::automate_cmds::fire_event(s, "export");
-    Ok(json!({"path": path, "format": fmt, "bytes": opt.bytes.len(), "warnings": web_warnings(&st, exif, wdoc.resolution_dpi)}))
+    Ok(json!({"path": path, "format": fmt, "bytes": bytes.len(), "warnings": web_warnings(&st, exif, wdoc.resolution_dpi)}))
+}
+
+/// `png` with an `iTXt` chunk `XML:com.adobe.xmp` holding `packet`, placed before the first `IDAT`.
+/// A PNG that does not parse is returned as it was.
+pub(super) fn png_with_xmp(png: Vec<u8>, packet: &str) -> Vec<u8> {
+    const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+    let chunk = |kind: &[u8; 4], data: &[u8]| -> Vec<u8> {
+        let mut crc = flate2::Crc::new();
+        crc.update(kind);
+        crc.update(data);
+        let mut c = Vec::with_capacity(data.len() + 12);
+        c.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        c.extend_from_slice(kind);
+        c.extend_from_slice(data);
+        c.extend_from_slice(&crc.sum().to_be_bytes());
+        c
+    };
+    if !png.starts_with(SIGNATURE) {
+        return png;
+    }
+    let mut at = SIGNATURE.len();
+    while at + 8 <= png.len() {
+        let len = u32::from_be_bytes([png[at], png[at + 1], png[at + 2], png[at + 3]]) as usize;
+        if &png[at + 4..at + 8] == b"IDAT" {
+            // keyword, NUL, not compressed, method 0, no language tag, no translated keyword, the text.
+            let mut data = b"XML:com.adobe.xmp\0\0\0\0\0".to_vec();
+            data.extend_from_slice(packet.as_bytes());
+            let mut out = png[..at].to_vec();
+            out.extend(chunk(b"iTXt", &data));
+            out.extend_from_slice(&png[at..]);
+            return out;
+        }
+        at = match at.checked_add(len).and_then(|v| v.checked_add(12)) {
+            Some(next) => next,
+            None => break,
+        };
+    }
+    png
 }
 
 #[cfg(test)]
 #[path = "quick_export_32bit_tests.rs"]
 mod quick_export_32bit_tests;
+
+#[cfg(test)]
+#[path = "quick_png_phys_tests.rs"]
+mod quick_png_phys_tests;
+
+#[cfg(test)]
+#[path = "quick_png_transparency_tests.rs"]
+mod quick_png_transparency_tests;
+
+#[cfg(test)]
+#[path = "quick_png8_tests.rs"]
+mod quick_png8_tests;
+
+#[cfg(test)]
+#[path = "quick_metadata_choice_tests.rs"]
+mod quick_metadata_choice_tests;

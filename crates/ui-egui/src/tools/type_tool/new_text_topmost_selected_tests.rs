@@ -60,6 +60,24 @@ fn shift_click_places_text_above_the_topmost_layer_in_either_selection_order() {
 }
 
 #[test]
+fn shift_click_placement_with_lock_all_in_the_selection() {
+    for lock_topmost in [false, true] {
+        let (mut app, [alpha, bravo, charlie]) = document();
+        app.run("layer.new.layer", json!({"name": "Top"})).unwrap();
+        let locked = if lock_topmost { charlie } else { alpha };
+        select(&mut app, locked, "replace");
+        app.run("layer.lockLayers", json!({"all": true})).unwrap();
+        select(&mut app, charlie, "replace");
+        select(&mut app, alpha, "add");
+        assert_eq!(app.session.active().unwrap().active_layer, Some(alpha));
+        assert_eq!(hit_layer(&mut app, 410.0, 112.0), Some(bravo));
+
+        click(&mut app, 410.0, 112.0, Modifiers::SHIFT);
+        assert_above(&app, charlie, inserted_text(&app));
+    }
+}
+
+#[test]
 fn one_selected_layer_and_plain_click_keep_the_active_layer_anchor() {
     for shift in [false, true] {
         let (mut app, [alpha, _, charlie]) = document();

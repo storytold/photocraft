@@ -1,24 +1,46 @@
+//! #19259: in Indexed and Bitmap documents a Brush dab is a hard, aliased disc as wide as its tip,
+//! wherever it lands, with no in-between colours.
+
 use super::*;
+use photocraft_doc::ColorTable;
 use serde_json::json;
 
+const WHITE: [f32; 4] = [1.0; 4];
+const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+/// A white 100 × 80 document. The Indexed one's table has grays between black and white, which a
+/// partly covered pixel would snap to.
 fn session(mode: &str) -> Session {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 100, "height": 80, "background": "white"})).unwrap();
-    if mode == "indexed" {
-        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 10, "antiAlias": false})).unwrap();
-        s.execute("edit.fill", json!({"color": "#000000"})).unwrap();
-        s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "transparency": false})).unwrap();
-        s.execute("select.deselect", json!({})).unwrap();
-    } else {
-        s.execute("image.mode.grayscale", json!({})).unwrap();
-        s.execute("image.mode.bitmap", json!({"method": "threshold"})).unwrap();
+    if mode == "bitmap" {
+        s.execute("file.new", json!({"width": 100, "height": 80, "mode": "bitmap", "depth": 1, "background": "white"})).unwrap();
+        return s;
     }
+    s.execute("file.new", json!({"width": 100, "height": 80, "background": "white"})).unwrap();
+    s.edit("test gray table", |doc, _| {
+        doc.mode = photocraft_color::ColorMode::Indexed;
+        doc.color_table = Some(ColorTable { colors: vec![[255; 3], [192; 3], [128; 3], [64; 3], [0; 3]], transparent: None });
+        Ok(())
+    })
+    .unwrap();
     s
 }
 
-fn painted_width(s: &Session, y: i32) -> usize {
-    let surface = s.active().unwrap().doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap();
-    (0..100).filter(|&x| surface.rgba(x, y)[0] < 0.5).count()
+fn surface(s: &Session) -> Surface {
+    let st = s.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().clone()
+}
+
+/// The painted pixels of row `y`, after checking that the whole canvas is only white and black.
+fn painted_width(s: &Session, y: i32, case: &str) -> usize {
+    let surf = surface(s);
+    for y in 0..80 {
+        for x in 0..100 {
+            let c = surf.rgba(x, y);
+            assert!(c == WHITE || c == BLACK, "{case}: pixel ({x}, {y}) is in between: {c:?}");
+        }
+    }
+    (0..100).filter(|&x| surf.rgba(x, y) == BLACK).count()
 }
 
 #[test]
@@ -26,13 +48,39 @@ fn indexed_and_bitmap_brush_dabs_match_the_requested_diameter() {
     for mode in ["indexed", "bitmap"] {
         for size in [21, 61] {
             for hardness in [0.0, 1.0] {
-                let mut s = session(mode);
-                s.execute(
-                    "paint.stroke",
-                    json!({"points": [[50, 40]], "size": size, "color": "#000000", "opacity": 1.0, "brush": {"hardness": hardness}, "seed": 19259}),
-                )
-                .unwrap();
-                assert_eq!(painted_width(&s, 40), size as usize, "{mode}, size {size}, hardness {hardness}");
+                for at in [[50.0, 40.0], [50.5, 40.5], [50.3, 40.2]] {
+                    let mut s = session(mode);
+                    s.execute(
+                        "paint.stroke",
+                        json!({"points": [at], "size": size, "color": "#000000", "opacity": 1.0, "brush": {"hardness": hardness}, "seed": 19259}),
+                    )
+                    .unwrap();
+                    let case = format!("{mode}, size {size}, hardness {hardness}, at {at:?}");
+                    assert_eq!(painted_width(&s, 40, &case), size as usize, "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// Pen Pressure for Opacity is part of the 50 % switch: a light dab paints nothing and a firm one
+/// paints fully, never a blend, and the live stroke shows the same.
+#[test]
+fn pen_pressure_opacity_paints_fully_or_not_at_all() {
+    for mode in ["indexed", "bitmap"] {
+        for (pressure, paints) in [(0.25, false), (0.75, true)] {
+            let mut s = session(mode);
+            let params = json!({"points": [[50, 40, pressure]], "size": 21, "color": "#000000", "opacity": 1.0,
+                "brush": {"hardness": 1.0, "pressureOpacity": true, "pressureSize": false}, "smoothing": 0, "seed": 19259});
+            let live = LiveStroke::begin(&s, &params).unwrap();
+            let id = s.active().unwrap().active_layer.unwrap();
+            let shown = live.doc.layer(id).unwrap().surface().unwrap().clone();
+            s.execute("paint.stroke", params).unwrap();
+            let case = format!("{mode}, pressure {pressure}");
+            assert_eq!(painted_width(&s, 40, &case) > 0, paints, "{case}");
+            let done = surface(&s);
+            for x in 0..100 {
+                assert_eq!(shown.rgba(x, 40), done.rgba(x, 40), "{case}: the live stroke agrees at {x}");
             }
         }
     }
