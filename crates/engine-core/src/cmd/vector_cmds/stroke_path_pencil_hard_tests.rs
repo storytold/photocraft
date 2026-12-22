@@ -12,9 +12,14 @@ const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 /// white with `params`; `brush` first edits the session's brush. Returns the pixels that are no longer white, with their
 /// colours.
 fn stroke(params: Value, brush: impl FnOnce(&mut BrushSettings)) -> Vec<(i32, i32, [f32; 4])> {
+    stroke_subpaths(json!([{"closed": false, "knots": [[10.5, 10.5], [70.5, 43.5]]}]), params, brush)
+}
+
+/// [`stroke`] for a work path of `subpaths`.
+fn stroke_subpaths(subpaths: Value, params: Value, brush: impl FnOnce(&mut BrushSettings)) -> Vec<(i32, i32, [f32; 4])> {
     let mut s: Session = crate::session();
     s.execute("file.new", json!({"width": 90, "height": 60})).unwrap();
-    s.execute("path.set", json!({"path": {"subpaths": [{"closed": false, "knots": [[10.5, 10.5], [70.5, 43.5]]}]}})).unwrap();
+    s.execute("path.set", json!({"path": {"subpaths": subpaths}})).unwrap();
     s.execute("tools.setColors", json!({"foreground": "#000000", "background": "#000000"})).unwrap();
     brush(&mut s.tools.brush);
     s.execute("path.stroke", params).unwrap();
@@ -70,6 +75,19 @@ fn the_brush_and_the_eraser_keep_their_soft_edge() {
     assert!(grey(&brush) > 0, "the Brush's line has partly covered pixels");
     let eraser = stroke(json!({"tool": "eraser", "size": 4}), |_| ());
     assert!(eraser == brush, "the Eraser erases with the same tip");
+}
+
+/// Not measured, so as before: curved and closed paths still stroke like a hard Brush, partly covered pixels included.
+#[test]
+fn curved_and_closed_paths_keep_the_pencils_earlier_edge() {
+    let curved = json!([{"closed": false, "knots": [[10.5, 10.5], {"anchor": [70.5, 43.5], "in": [40.5, 10.5]}]}]);
+    let closed = json!([{"closed": true, "knots": [[10.5, 10.5], [70.5, 20.5], [30.5, 50.5]]}]);
+    for (what, subpaths) in [("curved", curved), ("closed", closed)] {
+        let pencil = stroke_subpaths(subpaths.clone(), json!({"tool": "pencil", "size": 4}), |_| ());
+        let hard_brush = stroke_subpaths(subpaths, json!({"tool": "brush", "size": 4, "hardness": 1.0}), |_| ());
+        assert!(grey(&pencil) > 0, "{what}: the earlier edge has partly covered pixels");
+        assert!(pencil == hard_brush, "{what}: {} pixels; hard Brush {}", pencil.len(), hard_brush.len());
+    }
 }
 
 /// Not measured, so as before: with simulated pressure the Pencil still strokes like a hard Brush.
