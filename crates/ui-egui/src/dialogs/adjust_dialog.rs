@@ -1118,8 +1118,8 @@ fn answer_asks(app: &mut PhotocraftApp, id: DialogId) {
             AdjustAsk::PickColor(request) => {
                 crate::color_picker_ui::open_for_request(app, id, request);
             }
-            // The dialog shows no White balance button.
-            AdjustAsk::WhiteBalance(_) => {}
+            // The dialog shows no White balance button, and its fields report no range alert.
+            AdjustAsk::WhiteBalance(_) | AdjustAsk::OutOfRange(_) => {}
         }
     }
     while let Some((key, color)) = crate::color_picker_ui::answer_for(app, id) {
