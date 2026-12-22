@@ -279,8 +279,9 @@ fn build(
         t = t.pull_to_equal_gaps();
     }
     if options.layers {
-        // The Background's edges are the canvas edges, which pull only with Snap To › Document Bounds (#27922). With
-        // Snap off nothing pulls and `with_document` adds no canvas lines, so there it still marks the coincidences.
+        // The Background's lines are the canvas edges and centre, which pull only with Snap To › Document Bounds
+        // (#27922). With Snap off nothing pulls and `with_document` adds no canvas lines, so there it still marks the
+        // coincidences.
         let background = doc.background().filter(|_| options.on).map(|l| l.id);
         for (path, _, l) in doc.walk() {
             if !l.visible || background == Some(l.id) || exclude.contains(&l.id) || (skip_locked && doc.locks_at(&path).all) {

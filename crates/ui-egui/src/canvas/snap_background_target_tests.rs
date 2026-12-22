@@ -70,6 +70,21 @@ fn document_bounds_only_still_pulls_to_the_canvas_edges() {
     }
 }
 
+/// The canvas centre goes with Document Bounds too, as measured: Layers alone neither pulls to it nor draws its line.
+#[test]
+fn the_canvas_centre_pulls_only_with_document_bounds() {
+    for (layers, document_bounds, top) in [(true, false, 344), (false, true, 340)] {
+        let mut app = test_document(layers, document_bounds);
+        // Away from y=400 first, or the top of B's own start position would be a target there.
+        assert_eq!(drag_b(&mut app, [0.0, 37.0]).1, [600, 437]);
+        // B's centre from y=497 to 404, 4 px off the canvas centre.
+        let (lines, at) = drag_b(&mut app, [0.0, -93.0]);
+        assert_eq!(at, [600, top], "layers {layers}, document bounds {document_bounds}");
+        let drawn = lines.iter().any(|l| l.along == Axis::X && l.position == 400.0);
+        assert_eq!(drawn, document_bounds, "the line at y=400: {lines:?}");
+    }
+}
+
 /// With Snap off nothing pulls and a line only marks an exact coincidence; the canvas centre keeps its line.
 #[test]
 fn snap_off_still_marks_the_canvas_centre() {
