@@ -736,7 +736,7 @@ fn exposure(v: f32, p: vec4<f32>) -> f32 {
     return clamp(t_encode(lin, p.w), 0.0, 1.0);
 }
 
-// compose::adjust::exposure_encode: an RGB document's 2.2 power with a linear toe near black.
+// compose::adjust::exposure_encode: the 2.2 power with a linear toe near black.
 fn exposure_encode(v: f32) -> f32 {
     if (v < 2.44e-4) { return max(v, 0.0) * 93.4; }
     return pow(v, 1.0 / 2.2);
