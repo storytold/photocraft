@@ -43,7 +43,7 @@ fn edge(app: &PhotocraftApp) -> [f32; 4] {
 
 fn foreground(app: &PhotocraftApp) -> String {
     let [r, g, b, _] = app.session.tools.foreground;
-    hex([r, g, b])
+    color_picker_ui::hex([r, g, b])
 }
 
 #[test]
