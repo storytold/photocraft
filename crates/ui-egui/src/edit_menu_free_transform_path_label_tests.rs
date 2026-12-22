@@ -49,7 +49,7 @@ fn a_selected_work_path_names_the_row_free_transform_path() {
 /// straight anchor whose frame has no area, so the row reads Free Transform Points (#16902), not Free Transform Path.
 /// One context throughout: the cached menu model follows the targeted path and the anchors selected on it.
 #[test]
-fn a_selected_anchor_keeps_the_plain_label() {
+fn a_selected_anchor_names_the_row_free_transform_points() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.session.execute("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
     app.sync_views();
