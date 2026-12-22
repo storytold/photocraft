@@ -165,3 +165,15 @@ fn a_key_the_user_removed_or_replaced_stays_that_way() {
     assert_eq!(bound(&s, "Cmd+Alt+F9"), ["channel.load.slot4"]);
     assert_eq!(bound(&s, "Cmd+Alt+5"), ["channel.load.slot5"], "the others keep their default");
 }
+
+/// The key pressed is then not the default one, so the refusal names none.
+#[test]
+fn a_command_whose_keys_the_user_changed_is_refused_without_a_key_name() {
+    let mut s = session();
+    let keys = json!({"set": {"channel.load.slot7": "Cmd+Alt+F9"}, "alternates": {"channel.target.slot8": ["Cmd+Alt+F10"]}});
+    s.execute("edit.keyboardShortcuts", keys).unwrap();
+    for (key, changed) in [("Cmd+Alt+F9", true), ("Cmd+Alt+F10", true), ("Cmd+Alt+8", false), ("Cmd+7", false)] {
+        let err = press(&mut s, key).unwrap_err();
+        assert_eq!(err.contains("no channel for that key"), changed, "{key}: {err}");
+    }
+}

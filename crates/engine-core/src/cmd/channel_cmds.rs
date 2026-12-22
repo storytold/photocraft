@@ -337,25 +337,31 @@ fn has_layer_mask(s: &Session) -> std::result::Result<(), String> {
 }
 
 fn slot_ok<const N: usize>(s: &Session) -> std::result::Result<(), String> {
-    slot_reached(s, N, SLOT_KEY)
+    slot_reached(s, "channel.target.slot", N, SLOT_KEY)
 }
 
 /// [`slot_ok`] for the load commands, whose keys have ⌥ as well (#27554).
 fn load_ok<const N: usize>(s: &Session) -> std::result::Result<(), String> {
-    slot_reached(s, N, if cfg!(target_os = "macos") { "⌥⌘" } else { "Ctrl+Alt+" })
+    slot_reached(s, "channel.load.slot", N, if cfg!(target_os = "macos") { "⌥⌘" } else { "Ctrl+Alt+" })
 }
 
-/// Whether `slot` is a channel of the active document; the refusal names the key with the modifiers `keys`.
-fn slot_reached(s: &Session, slot: usize, keys: &str) -> std::result::Result<(), String> {
+/// Whether `slot` is a channel of the active document; the refusal names the key of `command` for it, with the modifiers
+/// `keys`.
+fn slot_reached(s: &Session, command: &str, slot: usize, keys: &str) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     if targeting::slot_target(&d.doc, slot).is_some() {
         return Ok(());
     }
     // Name the key that reached the slot: the default key, or with Use Legacy Channel Shortcuts on in RGB the legacy key
     // (#14325). In an 8-bit CMYK, Lab or Grayscale document with the box on, the shell gives the slot its legacy key or,
-    // with a layer mask selected, the default one (#18436); the engine can't tell which, so it names none there.
-    let legacy = s.prefs().use_legacy_channel_shortcuts;
+    // with a layer mask selected, the default one (#18436); the engine can't tell which, so it names none there. Nor for a
+    // command whose keys the user changed.
+    let prefs = s.prefs();
+    let id = format!("{command}{slot}");
+    let changed = prefs.shortcuts.contains_key(&id) || prefs.alternate_shortcuts.contains_key(&id);
+    let legacy = prefs.use_legacy_channel_shortcuts;
     let key = match crate::prefs::legacy_channel_layout(d.doc.mode) {
+        _ if changed => None,
         Some(layout) if legacy && d.doc.mode == ColorMode::Rgb => crate::prefs::legacy_channel_key(layout, slot),
         Some(_) if legacy && d.doc.depth == photocraft_color::SampleType::U8 => None,
         _ => (slot <= 9).then(|| slot.to_string()),
