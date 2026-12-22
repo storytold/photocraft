@@ -1012,6 +1012,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE, exposure_mode_refusal_parts};
     use photocraft_engine::commands::GROUP_LOCKED;
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
+    use photocraft_engine::filters::SELECTED_AREA_EMPTY;
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
     use photocraft_engine::smart_cmds::SMART_CONTENTS_OPEN;
     if let Some((before, mode)) = exposure_mode_refusal_parts(error) {
@@ -1035,6 +1036,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         GROUP_LOCKED,
         SMART_CONTENTS_OPEN,
         COLOR_BALANCE_BITMAP_ALERT,
+        SELECTED_AREA_EMPTY,
     ]
     .into_iter()
     .find_map(|reason| {
