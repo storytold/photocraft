@@ -5,9 +5,9 @@
 
 use craft::behavior::{IconId, NumberCodec, PaintedCursor};
 use craft::theme::variant::Tone;
-use craft::theme::{ModeChoice, Size, TextSize, ThemeId};
+use craft::theme::{ModeChoice, Rgba, Size, Srgba, TextSize, ThemeId};
 use craft::theme_store::{AppearanceAction, AppearanceDraft, SelectionChange, SuiteView, Target};
-use craft::ui::buttons::Button;
+use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Icon, Picture, PictureSize, Shade, Text};
@@ -24,7 +24,7 @@ use craft::ui::runtime::env::{Env, Label, Word};
 use craft::ui::runtime::requests::ColorRequest;
 use craft::ui::sections::{GroupBox, Section};
 use craft::ui::style::TypeRole;
-use craft::ui::text::{NumberField, TextField, TextWords};
+use craft::ui::text::{HexField, NumberField, TextField, TextWords};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
@@ -76,8 +76,10 @@ const HOVER_LINE: &str = "guidesGridAndSlices.hoverLineColor";
 const HOVER_WIDTH: &str = "guidesGridAndSlices.hoverLineWidth";
 const HOVER_PANEL: &str = "guidesGridAndSlices.hoverPanelColor";
 pub(super) const GRID_COLORS: &str = "transparencyAndGamut.gridColors";
-const GRID_CUSTOM_LIGHT: &str = "transparencyAndGamut.customLight";
-const GRID_CUSTOM_DARK: &str = "transparencyAndGamut.customDark";
+pub(super) const GRID_CUSTOM_LIGHT: &str = "transparencyAndGamut.customLight";
+pub(super) const GRID_CUSTOM_DARK: &str = "transparencyAndGamut.customDark";
+/// A picker request for the first color of Custom…, followed by the second on OK.
+pub(super) const GRID_PICK_PAIR: &str = "transparencyAndGamut.pickCustomPair";
 /// Interface › Canvas Color, and the colour its Custom entry applies.
 pub(super) const CANVAS_COLOR: &str = "interface.canvasColor";
 pub(super) const CANVAS_CUSTOM: &str = "interface.canvasCustomColor";
@@ -204,7 +206,8 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             CANVAS_COLOR => canvas_color_row(ui, draft, &self.pending_color),
             HOVER_WIDTH => hover_width_row(ui, draft, self.lang),
             HOVER_PANEL => hover_panel_row(ui, draft),
-            GRID_COLORS => grid_colors_row(ui, draft),
+            GRID_COLORS => grid_colors_row(ui, draft, &self.pending_color),
+            GRID_CUSTOM_LIGHT | GRID_CUSTOM_DARK => grid_swatch_row(ui, draft, key, &self.pending_color),
             path_control_color_rows::PATH_COLOR => path_control_color_rows::path_row(ui, draft, self.path_color),
             path_control_color_rows::CONTROL_COLOR => path_control_color_rows::control_row(ui, draft),
             _ => {}
@@ -542,13 +545,21 @@ fn whole_range_alert(ui: &egui::Ui, typed: f64, lo: f64, hi: f64) {
 fn performance_count_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str) {
     let Some((lo, hi)) = prefs::range(key) else { return };
     let defaults = prefs::Performance::default();
-    let (label, fallback) = match key {
-        HISTORY_STATES => (Word::keyed("setting.performance.historyStates", "History states"), defaults.history_states),
-        _ => (Word::keyed("setting.performance.cacheLevels", "Cache levels"), defaults.cache_levels),
+    let (label, fallback, tip) = match key {
+        HISTORY_STATES => (
+            Word::keyed("setting.performance.historyStates", "History states"),
+            defaults.history_states,
+            tl!("How many undo steps each document keeps in the History panel. Applies at once."),
+        ),
+        _ => (
+            Word::keyed("setting.performance.cacheLevels", "Cache levels"),
+            defaults.cache_levels,
+            tl!("How far the Histogram panel may scale a large document down before counting it: higher is faster, lower is more exact. Applies at once."),
+        ),
     };
     let stored: u32 = draft.get(key).unwrap_or(fallback);
     let codec = NumberCodec::new(Env::of(ui).units().reader(None), 0);
-    let shown = NumberField::new(label, Bind::given(Some(f64::from(stored)))).range(lo..=hi).step(1.0).codec(codec).whole_only(true).show(ui);
+    let shown = NumberField::new(label, Bind::given(Some(f64::from(stored)))).range(lo..=hi).step(1.0).codec(codec).whole_only(true).tooltip(tip).show(ui);
     if let Some(next) = shown.edit.events.landed().copied().flatten()
         && next as u32 != stored
     {
@@ -891,14 +902,31 @@ fn grid_color_entries() -> Vec<Entry<prefs::CheckerColors>> {
     .collect()
 }
 
+fn grid_settings(draft: &SettingsDraft) -> prefs::TransparencyAndGamut {
+    let defaults = prefs::TransparencyAndGamut::default();
+    prefs::TransparencyAndGamut {
+        grid_colors: draft.get(GRID_COLORS).unwrap_or_default(),
+        custom_light: draft.get(GRID_CUSTOM_LIGHT).unwrap_or(defaults.custom_light),
+        custom_dark: draft.get(GRID_CUSTOM_DARK).unwrap_or(defaults.custom_dark),
+        ..defaults
+    }
+}
+
+fn grid_srgba([r, g, b]: [u8; 3]) -> Srgba {
+    Srgba::from(Rgba::rgb(r, g, b))
+}
+
+fn grid_picker(key: &str, color: [u8; 3]) -> ColorRequest {
+    ColorRequest::new(key, grid_srgba(color)).title(tl!("Transparency Grid Color"))
+}
+
 /// Transparency & Gamut › Grid Colors (#25986): Custom…, a separator, Light / Medium / Dark, a
 /// separator, and the five colour presets, each with a small checker icon in its two colours.
-fn grid_colors_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
-    let current: prefs::CheckerColors = draft.get(GRID_COLORS).unwrap_or_default();
-    let defaults = prefs::TransparencyAndGamut::default();
-    let custom_light: String = draft.get(GRID_CUSTOM_LIGHT).unwrap_or(defaults.custom_light);
-    let custom_dark: String = draft.get(GRID_CUSTOM_DARK).unwrap_or(defaults.custom_dark);
-    let custom = prefs::TransparencyAndGamut { grid_colors: prefs::CheckerColors::Custom, custom_light, custom_dark, ..Default::default() }.colors();
+fn grid_colors_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Option<ColorRequest>>) {
+    let grid = grid_settings(draft);
+    let current = grid.grid_colors;
+    let pair = grid.colors();
+    let custom = prefs::TransparencyAndGamut { grid_colors: prefs::CheckerColors::Custom, ..grid }.colors();
     let entries = grid_color_entries();
     let picked = Select::new(tl!("Grid colors"), Bind::given(current), &entries)
         .id_salt(GRID_COLORS)
@@ -914,11 +942,59 @@ fn grid_colors_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         .events
         .committed()
         .copied();
-    if let Some(picked) = picked
-        && picked != current
-    {
+    if picked == Some(prefs::CheckerColors::Custom) {
+        *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(grid_picker(GRID_PICK_PAIR, pair[0]));
+    } else if let Some(picked) = picked {
         draft.set(GRID_COLORS, &picked);
     }
+}
+
+/// A swatch shows the active preset's color (or the stored custom color), and edits just that color.
+fn grid_swatch_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str, pending: &Mutex<Option<ColorRequest>>) {
+    let grid = grid_settings(draft);
+    let pair = grid.colors();
+    let [light, dark] = pair;
+    let (label, [r, g, b]) = if key == GRID_CUSTOM_LIGHT { (tl!("Custom light"), light) } else { (tl!("Custom dark"), dark) };
+    let color = Rgba::rgb(r, g, b);
+    Row::new().show(ui, |ui, _| {
+        let request = Swatch::new(label, Srgba::from(color)).picker(key).id_salt("choose").show(ui).pick_color;
+        if let Some(request) = request {
+            *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Transparency Grid Color")));
+        }
+        let hex = HexField::hex(label, Bind::given(color)).id_salt("hex").show(ui);
+        // Custom previews a color while it is typed. A preset becomes Custom only on commit, so an abandoned edit keeps
+        // the preset.
+        let next = if grid.grid_colors == prefs::CheckerColors::Custom { hex.events.landed() } else { hex.events.committed() };
+        if let Some(next) = next.filter(|next| **next != color) {
+            let _ = grid_color_picked(ui.ctx(), draft, key, pair, Srgba::from(*next));
+        }
+    });
+}
+
+/// The pair a picker for `key` starts from, when `key` is one of the grid's picker requests.
+pub(super) fn grid_pair_for(draft: &SettingsDraft, key: &str) -> Option<[[u8; 3]; 2]> {
+    matches!(key, GRID_PICK_PAIR | GRID_CUSTOM_LIGHT | GRID_CUSTOM_DARK).then(|| grid_settings(draft).colors())
+}
+
+/// An accepted edit on a preset copies `pair`, the colors shown when the edit began, into Custom and replaces the chosen
+/// color. With Custom active the other color stays as it is now, so a newer change to it is kept.
+/// The second picker, when requested, therefore starts from the other color of that same pair.
+pub(super) fn grid_color_picked(ctx: &egui::Context, draft: &mut SettingsDraft, key: &str, pair: [[u8; 3]; 2], color: Srgba) -> Option<ColorRequest> {
+    let now = grid_settings(draft);
+    let [light, dark] = if now.grid_colors == prefs::CheckerColors::Custom {
+        now.colors()
+    } else {
+        craft::ui::runtime::access::announce(ctx, tl!("Grid colors is now Custom."), craft::ui::runtime::access::Politeness::Polite);
+        pair
+    };
+    let target = if key == GRID_CUSTOM_DARK { GRID_CUSTOM_DARK } else { GRID_CUSTOM_LIGHT };
+    let [r, g, b] = light;
+    draft.set(GRID_CUSTOM_LIGHT, &Rgba::rgb(r, g, b).to_hex());
+    let [r, g, b] = dark;
+    draft.set(GRID_CUSTOM_DARK, &Rgba::rgb(r, g, b).to_hex());
+    draft.set(target, &crate::color_picker_ui::rgb_hex(color));
+    draft.set(GRID_COLORS, &prefs::CheckerColors::Custom);
+    (key == GRID_PICK_PAIR).then(|| grid_picker(GRID_CUSTOM_DARK, dark))
 }
 
 /// Paints a small checkerboard icon in `[light, dark]` inside `rect`, framed with the theme's well.
@@ -1012,9 +1088,12 @@ fn memory_percent_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let mut on = stored.is_some();
     let mut percent = Some(f64::from(stored.unwrap_or(70)));
     let (was_on, was) = (on, percent);
+    let tip = tl!(
+        "Limits all of PhotoCraft to this share of the computer's memory; the per-document limit above still applies to each document's History. At the default 70% with the default limit, PhotoCraft sizes itself to the memory it finds free. Applies at once."
+    );
     Row::new().show(ui, |ui, _| {
-        Checkbox::new(Bind::bound(&mut on)).label(tl!("Memory Usage Percent")).show(ui);
-        NumberField::new(tl!("Memory Usage Percent"), Bind::bound(&mut percent)).range(1.0..=95.0).unit("%").enabled(on).show(ui);
+        Checkbox::new(Bind::bound(&mut on)).label(tl!("Memory Usage Percent")).tooltip(tip).show(ui);
+        NumberField::new(tl!("Memory Usage Percent"), Bind::bound(&mut percent)).range(1.0..=95.0).unit("%").enabled(on).tooltip(tip).show(ui);
     });
     if (on, percent) == (was_on, was) {
         return;
@@ -1034,7 +1113,11 @@ impl PrefsCustom {
         let mut mb = Some(stored as f64);
         Text::new(tl!("Memory Usage").to_string()).role(TypeRole::BodyStrong).show(ui);
         let (lo, hi) = prefs::range(MEMORY_MB).unwrap_or((256.0, 1_048_576.0));
-        let shown = NumberField::new(tl!("Per-document RAM limit (MB)"), Bind::bound(&mut mb)).range(lo..=hi).unit(" MB").show(ui);
+        let shown = NumberField::new(tl!("Per-document RAM limit (MB)"), Bind::bound(&mut mb))
+            .range(lo..=hi)
+            .unit(" MB")
+            .tooltip(tl!("The most memory each open document may use for its pixels and History, in MB. Applies at once."))
+            .show(ui);
         if let Some(alert) = &shown.out_of_range {
             whole_range_alert(ui, alert.typed, lo, hi);
         }
@@ -1072,7 +1155,8 @@ impl PrefsCustom {
         help(ui, tl!("Applies at next launch."));
         Section::new(tl!("Advanced")).initially_open(false).show(ui, |ui, _| {
             let backend: String = draft.get(GPU_BACKEND).unwrap_or_else(|| "auto".into());
-            if let Some(next) = choose(ui, tl!("GPU Backend"), "graphics-backend", backend.clone(), &backend_choices(&backend)) {
+            let tip = tl!("The graphics interface PhotoCraft draws through; Auto picks one that works here. Applies at next launch.");
+            if let Some(next) = choose_with_tip(ui, tl!("GPU Backend"), "graphics-backend", backend.clone(), &backend_choices(&backend), Some(tip)) {
                 draft.set(GPU_BACKEND, &next);
             }
             if prefs::is_hidden(GPU_ADAPTER) {
@@ -1097,7 +1181,8 @@ impl PrefsCustom {
             let shown = if missing && n == current { format!("⚠ {n}") } else { n.clone() };
             (n, shown)
         }));
-        if let Some(next) = choose(ui, tl!("GPU adapter"), "graphics-adapter", current, &options) {
+        let tip = tl!("Which graphics card draws the window and the canvas on a computer with more than one. Applies at next launch.");
+        if let Some(next) = choose_with_tip(ui, tl!("GPU adapter"), "graphics-adapter", current, &options, Some(tip)) {
             draft.set(GPU_ADAPTER, &next);
         }
         help(ui, tl!("Applies at next launch."));
@@ -1244,7 +1329,10 @@ fn rendering_mode_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         ("cpu".to_string(), tl!("CPU / Compatibility").to_string()),
     ];
     let current = rendering_mode_value(draft);
-    if let Some(next) = choose(ui, tl!("Rendering Mode"), "rendering-mode", current.clone(), &options)
+    let tip = tl!(
+        "Whether the canvas draws on the graphics card or on the processor, or picks for you. Applies at next launch; choosing CPU / Compatibility also moves RAW Develop to the processor at once."
+    );
+    if let Some(next) = choose_with_tip(ui, tl!("Rendering Mode"), "rendering-mode", current.clone(), &options, Some(tip))
         && next != current
     {
         draft.set(USE_GPU, &(next != "cpu"));
@@ -1259,42 +1347,108 @@ fn scratch_disk_may_untick(disks: &[Value]) -> bool {
     disks.iter().filter(|d| d.get("enabled").and_then(Value::as_bool).unwrap_or(false)).count() > 1
 }
 
-/// Per disk a checkbox and a path, an Add disk button, and the warning when the scratch directory reports no free space.
+/// The scratch disk row picked for the move arrows (#25983), kept with the pass that last drew the page, so the page
+/// opens with no row picked.
+fn scratch_disk_selection(ui: &egui::Ui) -> Option<usize> {
+    let pass = ui.ctx().cumulative_pass_nr();
+    let (picked, drawn) = ui.data(|data| data.get_temp::<(Option<usize>, u64)>(scratch_disk_selection_id())).unwrap_or((None, 0));
+    if drawn + 1 < pass { None } else { picked }
+}
+
+fn scratch_disk_selection_id() -> egui::Id {
+    egui::Id::unique("photocraft.prefs.scratch_disk_selection")
+}
+
+/// Forgets the pick when Preferences opens, so a window opened again before the page is drawn starts with no row picked.
+pub(super) fn forget_scratch_disk_selection(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove_temp::<(Option<usize>, u64)>(scratch_disk_selection_id()));
+}
+
+fn set_scratch_disk_selection(ui: &egui::Ui, picked: Option<usize>) {
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.data_mut(|data| data.insert_temp(scratch_disk_selection_id(), (picked, pass)));
+}
+
+/// Moves the scratch disk at `from` one place up (`step` -1) or down (1) and returns where it went; past either end
+/// it changes nothing.
+fn move_scratch_disk(disks: &mut [Value], from: usize, step: isize) -> Option<usize> {
+    let to = from.checked_add_signed(step).filter(|to| *to < disks.len() && from < disks.len())?;
+    disks.swap(from, to);
+    Some(to)
+}
+
+/// Per disk a numbered pick, a checkbox and a path, two arrows right of the list that move the picked disk, an Add disk
+/// button, and the warning when the scratch directory reports no free space.
 fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let disks: Vec<Value> = draft.get(SCRATCH_DISKS).unwrap_or_default();
-    for (i, disk) in disks.iter().enumerate() {
-        let on = disk.get("enabled").and_then(Value::as_bool).unwrap_or(false);
-        let path = disk.get("path").and_then(Value::as_str).unwrap_or("").to_string();
-        let path_key = format!("{SCRATCH_DISKS}[{i}].path");
-        Row::new().show(ui, |ui, _| {
-            let mut next = on;
-            Checkbox::new(Bind::bound(&mut next)).label(tl!("Enabled")).id_salt(("disk-enabled", i)).show(ui);
-            if next != on && (next || scratch_disk_may_untick(&disks)) {
-                draft.set(&format!("{SCRATCH_DISKS}[{i}].enabled"), &next);
-            }
-            // The system's temporary folder is named, not browsed for.
-            if path.trim() == SYSTEM_TEMP {
-                let mut typed = path.clone();
-                TextField::new(tl!("Path"), Bind::bound(&mut typed)).id_salt(("disk-path", i)).show(ui);
-                if typed != path {
-                    draft.set(&path_key, &typed);
+    let picked = scratch_disk_selection(ui).filter(|i| *i < disks.len());
+    let mut clicked = None;
+    let mut moved = None;
+    Row::new().show(ui, |ui, _| {
+        Stack::new().show(ui, |ui, _| {
+            for (i, disk) in disks.iter().enumerate() {
+                let on = disk.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+                let path = disk.get("path").and_then(Value::as_str).unwrap_or("").to_string();
+                let path_key = format!("{SCRATCH_DISKS}[{i}].path");
+                Row::new().show(ui, |ui, _| {
+                    // The row's place in the list, which is its priority; picking it is what the arrows move. Each pick is
+                    // a group of its own around the radio alone: a group that held the whole row would take the Browse
+                    // button into its arrow-key group and out of the Tab order.
+                    let mut choice = if picked == Some(i) { i.to_string() } else { String::new() };
+                    RadioGroup::new(tl!("Scratch disk order"), Bind::bound(&mut choice)).show(ui, |ui, _| {
+                        Radio::new(i.to_string()).label((i + 1).to_string()).show(ui);
+                    });
+                    if choice == i.to_string() && picked != Some(i) {
+                        clicked = Some(i);
+                    }
+                    let mut next = on;
+                    Checkbox::new(Bind::bound(&mut next)).label(tl!("Enabled")).id_salt(("disk-enabled", i)).show(ui);
+                    if next != on && (next || scratch_disk_may_untick(&disks)) {
+                        draft.set(&format!("{SCRATCH_DISKS}[{i}].enabled"), &next);
+                    }
+                    // The system's temporary folder is named, not browsed for.
+                    if path.trim() == SYSTEM_TEMP {
+                        let mut typed = path.clone();
+                        TextField::new(tl!("Path"), Bind::bound(&mut typed)).id_salt(("disk-path", i)).show(ui);
+                        if typed != path {
+                            draft.set(&path_key, &typed);
+                        }
+                    } else {
+                        PathSetting::new(tl!("Path"), &path_key, draft, craft::host::PickRequest::folder("scratch")).show(ui);
+                    }
+                });
+                // Which folder that names: on Linux a /tmp kept in memory gives way to one on disk. One line, cut in the
+                // middle with the whole path in its tooltip: wrapped, a long path grew past the Disks field and put Add disk
+                // out of reach.
+                #[cfg(not(target_arch = "wasm32"))]
+                if path.trim() == SYSTEM_TEMP {
+                    let dir = photocraft_engine::system_temp_dir().display().to_string();
+                    Text::new(crate::i18n::fmt(tl!("System temp folder: {path}"), &[("path", &dir)]))
+                        .role(TypeRole::Caption)
+                        .elide(craft::ui::display::Elide::Middle)
+                        .show(ui);
                 }
-            } else {
-                PathSetting::new(tl!("Path"), &path_key, draft, craft::host::PickRequest::folder("scratch")).show(ui);
             }
         });
-        // Which folder that names: on Linux a /tmp kept in memory gives way to one on disk. One line, cut in the
-        // middle with the whole path in its tooltip: wrapped, a long path grew past the Disks field and put Add disk
-        // out of reach.
-        #[cfg(not(target_arch = "wasm32"))]
-        if path.trim() == SYSTEM_TEMP {
-            let dir = photocraft_engine::system_temp_dir().display().to_string();
-            Text::new(crate::i18n::fmt(tl!("System temp folder: {path}"), &[("path", &dir)]))
-                .role(TypeRole::Caption)
-                .elide(craft::ui::display::Elide::Middle)
-                .show(ui);
+        // Right of the list: move the picked disk. Both stay greyed until a row is picked.
+        Stack::new().show(ui, |ui, _| {
+            for (icon, tip, step) in [("chevron_up", tl!("Move selected Scratch Disk up"), -1), ("chevron_down", tl!("Move selected Scratch Disk down"), 1)] {
+                if IconButton::new(IconId::new(icon)).label(tip).tooltip(tip).enabled(picked.is_some()).show(ui).clicked() {
+                    moved = picked.map(|from| (from, step));
+                }
+            }
+        });
+    });
+    let mut picked = clicked.or(picked);
+    if let Some((from, step)) = moved {
+        // The list as the draft holds it now: a path or an Enabled tick written earlier in this pass stays.
+        let mut reordered: Vec<Value> = draft.get(SCRATCH_DISKS).unwrap_or_default();
+        if let Some(to) = move_scratch_disk(&mut reordered, from, step) {
+            draft.set(SCRATCH_DISKS, &reordered);
+            picked = Some(to);
         }
     }
+    set_scratch_disk_selection(ui, picked);
     if Button::new(tl!("Add disk")).show(ui).clicked() {
         let mut disks: Vec<Value> = draft.get(SCRATCH_DISKS).unwrap_or_default();
         disks.push(json!({"enabled": true, "path": ""}));
@@ -1605,6 +1759,9 @@ fn cursor_preview_image(bitmap: Option<&CursorBitmap>, scale: f32, painting: boo
 #[cfg(test)]
 #[path = "../scratch_disks_last_active_tests.rs"]
 mod scratch_disks_last_active_tests;
+#[cfg(test)]
+#[path = "../scratch_disks_reorder_tests.rs"]
+mod scratch_disks_reorder_tests;
 
 #[cfg(test)]
 #[path = "cursors_preview_tests.rs"]

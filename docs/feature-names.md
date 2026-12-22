@@ -49,3 +49,9 @@ was run for this single common word. This is a naming record, not a legal determ
 Layer › New Adjustment Layer › Clarity and dehaze… (#3470, #22746) and its Properties rows (Clarity, Dehaze) use plain descriptive words for local contrast and for removing haze. RAW Develop's Effects already names the same two controls so.
 
 No trademark list or register was searched for these words. This is a naming record, not a legal determination.
+
+## Grain (layer.newAdjustmentLayer.grain)
+
+Layer › New Adjustment Layer › Grain… (#1748) and its Properties rows (Amount, Size, Roughness) use plain descriptive words for the film grain the layer adds.
+
+Check of 2026-12-02 (standards/naming.md rule 4): no mark named or containing "Grain" on the reference application owner's published trademark list. Several unrelated photo editors use the word for the same effect, and PhotoCraft already uses it for a Filter Gallery filter. The USPTO, EUIPO/TMview and WIPO registers were not searched. This is a naming record, not a legal determination.

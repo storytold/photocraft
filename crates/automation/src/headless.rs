@@ -200,7 +200,12 @@ impl Headless {
 
     /// Open a file with optional high-memory approval and make it the active document.
     pub fn open_with_approval(&mut self, path: &Path, approve_high_memory: bool) -> Result<Value, AutomationError> {
-        let opts = photocraft_io::ImportOptions { psd_high_memory_approved: approve_high_memory, ..Default::default() };
+        let opts = photocraft_io::ImportOptions {
+            psd_high_memory_approved: approve_high_memory,
+            // As File › Open and Revert read it, so a Revert keeps the shape the file opened in (#25913).
+            ignore_rotation: self.session.prefs().file_handling.ignore_rotation_metadata,
+            ..Default::default()
+        };
         self.open_with_options(path, &opts)
     }
 

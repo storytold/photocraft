@@ -193,6 +193,8 @@ pub fn register(install: &mut Install) {
         if let Some(id) = s.docs.get(index).map(|d| d.doc.id) {
             s.slot_or_default_mut::<SubjectCache>().forget_doc(id);
             s.object_finder_mut().forget_doc(id);
+            // The CPU compositor keeps a copy of the last Dehaze document it drew (#22746).
+            photocraft_compose::forget_haze(id);
         }
     });
     // Select Subject's and Object Finder's results are keyed by pixels: free them early.

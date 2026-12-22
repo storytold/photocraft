@@ -47,9 +47,8 @@ fn none_is_a_catalog_row_seen_by_parity() {
         assert_eq!((got.1, got.2, got.3), (*label, None, *id));
     }
     let report = crate::menus::parity::compute();
-    // The only row without a command is the adjustment kind #17622 (measured, later) lists greyed until it
-    // exists; docs/parity-checklist.md shows it under Not yet implemented.
+    // The last greyed rows, the two adjustment kinds of #17622, have their commands now.
     let missing: Vec<&str> = report.menus.iter().flat_map(|m| m.missing.iter().map(String::as_str)).collect();
-    assert_eq!(missing, ["New Adjustment Layer › Grain… (`layer.newAdjustmentLayer.grain`)"], "no other missing catalog rows: {:?}", report.menus);
+    assert!(missing.is_empty(), "no missing catalog rows: {:?}", report.menus);
     assert!(crate::menus::is_live("layer.smartObjects.stackMode.none"));
 }
