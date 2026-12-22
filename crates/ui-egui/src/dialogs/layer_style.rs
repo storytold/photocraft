@@ -608,8 +608,21 @@ fn blending_json(b: &Blending, layer: LayerId) -> Value {
 
 // ------------------------------------------------------------------ opening
 
+/// Explain why [`open`] refused: an isolated channel transform, an unanswered
+/// question (#16902), or a missing active layer.
+pub(crate) fn refusal(app: &PhotocraftApp) -> String {
+    if photocraft_engine::channel_transform::locked(&app.session) {
+        photocraft_engine::channel_transform::LOCKED.into()
+    } else if super::alerts::prompt_open(app) {
+        tl!("Answer the open question first.").into()
+    } else {
+        "no active layer".into()
+    }
+}
+
 /// Opens the Layer Style dialog on the active layer; `select` is a `KINDS` key, `STYLES_PAGE` or
-/// `BLENDING`. `None` when there is no active layer, or when a Free Transform box refuses to apply.
+/// `BLENDING`. `None` when there is no active layer, when a Free Transform box refuses to apply, or
+/// while the live-shape question is open ([`refusal`]).
 pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
     if photocraft_engine::channel_transform::locked(&app.session) {
         app.ui.status = photocraft_engine::channel_transform::LOCKED.into();
@@ -623,6 +636,9 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
         if app.ui.transform.is_some() && crate::transform_tool::committing(app).is_none() {
             return None; // refused: the box stays open, with the reason in the status bar
         }
+    }
+    if super::live_shape_prompt::open_question(app).is_some() {
+        return None; // the live-shape question, which that commit may have asked, is answered first (#16902)
     }
     let idx = app.session.active_index()?;
     let st = app.session.active()?;

@@ -244,6 +244,8 @@ pub(crate) fn navigation(app: &PhotocraftApp) -> NavigationOptions {
     options.trackpad_rotate = p.enhanced_controls.rotate_view_with_trackpad;
     options.touch_gestures = p.enhanced_controls.touch_gestures;
     options.rotate_all_windows = app.ui.tool_options.rotate_all_windows;
+    // H and a press below the fit zoom show the fit zoom until the release, as above it (#18847).
+    options.birds_eye_below_fit = true;
     options
 }
 

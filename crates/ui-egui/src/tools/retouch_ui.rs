@@ -165,6 +165,7 @@ fn history_brush_params_with(app: &PhotocraftApp, erase_to_history: bool) -> Val
         if crate::eraser_ui::block_mode(app, Tool::Eraser) {
             p["block"] = json!(true);
             p["zoom"] = json!(app.point_zoom());
+            p["displayScale"] = json!(app.canvas_ppp());
         }
     }
     p

@@ -105,6 +105,8 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
         warp::bend_edit(app, events);
     }
     match apply {
+        // Enter after a click in the Properties › Transform fields stays in the panel (#18645).
+        Some(ApplyBy::Key) if app.properties_transform_holds_enter => {}
         // The placement menu's Place (#16732) applies as Enter does.
         Some(ApplyBy::Key | ApplyBy::DoubleClick | ApplyBy::Menu | ApplyBy::SecondaryClickOutside { .. }) => commit(app),
         // A far press applies by its own rule, also when its click ends in the same pass (#25012).

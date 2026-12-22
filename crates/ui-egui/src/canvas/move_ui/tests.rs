@@ -127,8 +127,8 @@ fn dragging_a_masked_adjustment_redraws_the_layers_its_mask_slides_over() {
         app.session.execute("select.rect", json!({"x": 8, "y": 8, "width": 8, "height": 8})).unwrap();
         app.session.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
         app.session.execute("select.rect", json!({"x": 24, "y": 0, "width": 32, "height": 64})).unwrap();
-        // Invert is refused in RGB 32-bit, so there a Threshold (red turns black) takes its place.
-        let kind = if depth == 32 { "threshold" } else { "invert" };
+        // Invert is refused in RGB 32-bit, so there a Black & White layer (red turns grey) takes its place.
+        let kind = if depth == 32 { "blackWhite" } else { "invert" };
         app.session.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
         app.ui.tool = Tool::Move;
         app.ui.tool_options.move_auto_select = false;

@@ -52,7 +52,13 @@ pub(crate) fn import_with_options(name: &str, bytes: &[u8], opts: &photocraft_io
 /// Batch's scratch sessions use [`import_at_raw_ppi`]): a developed raw gets Preferences › Raw
 /// Defaults › Resolution, as it does through File › Open.
 pub(crate) fn import_opened(s: &Session, name: &str, bytes: &[u8]) -> Result<Document> {
-    import_at_raw_ppi(raw_open_resolution(s), name, bytes)
+    // Only the orientation setting is carried over (#25913): File › Open reads it, so a Revert or a stack
+    // opens the file as the first open did. The other import settings keep today's defaults here.
+    let opts = photocraft_io::ImportOptions { ignore_rotation: s.prefs().file_handling.ignore_rotation_metadata, ..Default::default() };
+    let r = import_result_with(name, bytes, &opts)?;
+    let mut doc = r.document;
+    raw_resolution(raw_open_resolution(s), &r.warnings, &mut doc);
+    Ok(doc)
 }
 
 pub(super) fn import_at_raw_ppi(raw_ppi: f64, name: &str, bytes: &[u8]) -> Result<Document> {
@@ -605,6 +611,9 @@ impl PlaceInput {
         let mut opts = crate::jobs::import_options(prefs);
         opts.psd_high_memory_approved = approve;
         opts.psd_approved_estimate = None;
+        // A placed file stays upright with Ignore Rotation Metadata on (#25913): its smart object re-decodes the
+        // embedded or linked source upright, so placing it as stored would fit upright pixels into the stored shape.
+        opts.ignore_rotation = false;
         Ok(Self {
             name: name.to_string(),
             canvas,
