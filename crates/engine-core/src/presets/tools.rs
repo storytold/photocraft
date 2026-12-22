@@ -257,6 +257,26 @@ pub fn type_set() -> Vec<ToolPreset> {
         .collect()
 }
 
+/// The tool presets as they were when last loaded or saved (#26029), in a session slot. `None`: not loaded or saved in
+/// this session, so the list a session starts with, the default presets, is what a change is measured against.
+#[derive(Default)]
+struct LoadedToolPresets(Option<Vec<ToolPreset>>);
+
+/// Notes the tool presets as they are now as loaded or saved: [`tool_presets_changed`] is false until the next change.
+pub(crate) fn mark_tool_presets_loaded(s: &mut Session) {
+    let now = s.presets().tool_presets.clone();
+    s.slot_or_default_mut::<LoadedToolPresets>().0 = Some(now);
+}
+
+/// Whether the tool presets differ from what they were when last loaded (the preferences, a reset, a set or a file) or
+/// saved: only then does replacing them ask to save them first.
+pub fn tool_presets_changed(s: &Session) -> bool {
+    match &s.slot_or_default::<LoadedToolPresets>().0 {
+        Some(loaded) => *loaded != s.presets().tool_presets,
+        None => s.presets().tool_presets != builtin(),
+    }
+}
+
 /// How a set comes into the list: in place of it, or after it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -304,6 +324,7 @@ fn take_in(s: &mut Session, set: Vec<ToolPreset>, mode: Mode, cmd: &str) -> Resu
         }
     };
     s.presets_mut().tool_presets = presets;
+    mark_tool_presets_loaded(s);
     presets_changed(s);
     Ok(added)
 }
@@ -398,6 +419,7 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     if list_only {
         let path = path.ok_or_else(|| bad(CMD, "`listOnly` needs the `path` of the written file"))?;
         remember_set(s, &path);
+        mark_tool_presets_loaded(s);
         return Ok(json!({"count": count, "path": path, "name": saved_set_name(&path)}));
     }
     let file = crate::edit_menu_cmds::PresetFile {
@@ -411,6 +433,7 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
         Some(path) => {
             crate::file_cmds::write_file(&path, &bytes)?;
             remember_set(s, &path);
+            mark_tool_presets_loaded(s);
             Ok(json!({"count": count, "path": path, "name": saved_set_name(&path)}))
         }
         None => Ok(json!({"count": count, "data": photocraft_paint::tile::b64_encode(&bytes)})),
@@ -454,7 +477,7 @@ fn list(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|t| json!({"name": t.name, "tool": t.tool}))
         .collect();
     let sets: Vec<Value> = saved_sets(s).into_iter().map(|(name, path)| json!({"name": name, "path": path})).collect();
-    Ok(json!({"presets": items, "sortByTool": s.presets().tool_presets_sorted, "sets": sets}))
+    Ok(json!({"presets": items, "sortByTool": s.presets().tool_presets_sorted, "sets": sets, "changed": tool_presets_changed(s)}))
 }
 
 fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
@@ -675,6 +698,29 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     }
     presets_changed(s);
     Ok(r)
+}
+
+/// Preset Manager: renames the tool preset at `at` as the Tool Presets panel does (`tool.presets.edit`).
+pub(crate) fn manager_rename(s: &mut Session, at: usize, name: &str, cmd: &str) -> Result<()> {
+    let from = s.presets().tool_presets.get(at).map(|t| t.name.clone()).ok_or_else(|| bad(cmd, format!("no preset {at}")))?;
+    edit(s, &json!({"action": "rename", "preset": from, "name": name})).map(drop)
+}
+
+/// Preset Manager: deletes the tool preset at `at` as the Tool Presets panel does (`tool.presets.edit`).
+pub(crate) fn manager_delete(s: &mut Session, at: usize, cmd: &str) -> Result<()> {
+    let name = s.presets().tool_presets.get(at).map(|t| t.name.clone()).ok_or_else(|| bad(cmd, format!("no preset {at}")))?;
+    edit(s, &json!({"action": "delete", "preset": [name]})).map(drop)
+}
+
+/// Preset Manager: moves the tool preset at `at` to `to`.
+pub(crate) fn manager_move(s: &mut Session, at: usize, to: usize, cmd: &str) -> Result<()> {
+    // With Sort by Tool on the list is kept in tool order: a move would be undone by the next rename, delete or load.
+    if s.presets().tool_presets_sorted {
+        return Err(bad(cmd, "turn off Sort by Tool before moving a tool preset"));
+    }
+    crate::move_item(&mut s.presets_mut().tool_presets, at, to).ok_or_else(|| bad(cmd, format!("no preset {at}")))?;
+    presets_changed(s);
+    Ok(())
 }
 
 /// The tools whose presets Convert All turns into brush presets: the ones measured in the
@@ -932,7 +978,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Tool Presets",
             menu: &[],
             shortcut: None,
-            params: r##"{"tool":name? (Current Tool Only)} → {presets:[{name,tool}],sortByTool,sets:[{name,path}] (the sets tool.presets.save wrote, by name)}"##,
+            params: r##"{"tool":name? (Current Tool Only)} → {presets:[{name,tool}],sortByTool,sets:[{name,path}] (the sets tool.presets.save wrote, by name),changed (the list differs from when it was last loaded or saved)}"##,
             enabled: always,
             run: list,
             journal: false,

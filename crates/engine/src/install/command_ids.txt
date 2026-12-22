@@ -128,6 +128,8 @@ layer.layerStyle.contours.new
 layer.layerStyle.contours.delete
 layer.layerStyle.contours.load
 layer.layerStyle.contours.save
+layer.layerStyle.contours.reset
+layer.layerStyle.contours.loadSet
 layer.list
 filter.blur.gaussianBlur
 filter.blur.average

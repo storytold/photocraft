@@ -55,7 +55,14 @@ fn unique(lib: &[Contour], base: &str) -> String {
     if !taken(base) {
         return base.to_string();
     }
-    (2..).map(|i| format!("{base} {i}")).find(|n| !taken(n)).unwrap_or_else(|| base.to_string())
+    // The base is shortened so that the suffix still fits `MAX_NAME`: a longer name is cut on reload, which would move the
+    // suffix to the other contour.
+    let numbered = |i: usize| {
+        let suffix = format!(" {i}");
+        let head: String = base.chars().take(MAX_NAME.saturating_sub(suffix.chars().count())).collect();
+        format!("{head}{suffix}")
+    };
+    (2..).map(numbered).find(|n| !taken(n)).unwrap_or_else(|| base.to_string())
 }
 
 /// Adds `c` under `name` (made unique); the stored name.
@@ -82,9 +89,146 @@ pub fn from_json(v: &Value) -> Vec<Contour> {
     lib
 }
 
+/// The Preset Manager's Contours list: the standard contours in the pickers' order, then the
+/// user contours.
+pub(crate) fn manager_names(s: &Session) -> Vec<String> {
+    crate::layer_style::CONTOURS.iter().map(|(n, _)| n.to_string()).chain(s.presets().contours.iter().map(|c| name_of(c).to_string())).collect()
+}
+
+/// The user contour at row `row` of [`manager_names`]; the standard contours are not the user's to change.
+fn user_row(s: &Session, row: usize, cmd: &str) -> Result<usize> {
+    let standard = crate::layer_style::CONTOURS.len();
+    if row < standard {
+        return Err(bad(cmd, "the standard contours can't be renamed, deleted or moved"));
+    }
+    let at = row - standard;
+    if at < s.presets().contours.len() { Ok(at) } else { Err(bad(cmd, format!("no preset {row}"))) }
+}
+
+/// Preset Manager: renames the user contour at row `row`; the name is made unique as a new contour's is.
+pub(crate) fn manager_rename(s: &mut Session, row: usize, name: &str, cmd: &str) -> Result<()> {
+    let at = user_row(s, row, cmd)?;
+    let lib = &mut s.presets_mut().contours;
+    let others: Vec<Contour> = lib.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, c)| c.clone()).collect();
+    let name = unique(&others, &clip(name));
+    lib[at] = named(lib[at].clone(), &name);
+    presets_changed(s);
+    Ok(())
+}
+
+/// Preset Manager: deletes the user contour at row `row`.
+pub(crate) fn manager_delete(s: &mut Session, row: usize, cmd: &str) -> Result<()> {
+    let at = user_row(s, row, cmd)?;
+    s.presets_mut().contours.remove(at);
+    presets_changed(s);
+    Ok(())
+}
+
+/// Preset Manager: moves the user contour at row `row` to row `to`, kept after the standard contours.
+pub(crate) fn manager_move(s: &mut Session, row: usize, to: usize, cmd: &str) -> Result<()> {
+    let at = user_row(s, row, cmd)?;
+    let to = to.saturating_sub(crate::layer_style::CONTOURS.len());
+    crate::move_item(&mut s.presets_mut().contours, at, to);
+    presets_changed(s);
+    Ok(())
+}
+
+/// The user contours as they were when last loaded or saved (#26029), in a session slot. `None`: not loaded or saved
+/// in this session, so the library a session starts with, empty, is what a change is measured against.
+#[derive(Default)]
+struct LoadedContours(Option<Vec<Contour>>);
+
+/// Notes the user contours as they are now as loaded or saved: [`contours_changed`] is false until the next change.
+pub(crate) fn mark_contours_loaded(s: &mut Session) {
+    let now = s.presets().contours.clone();
+    s.slot_or_default_mut::<LoadedContours>().0 = Some(now);
+}
+
+/// Whether the user contours differ from what they were when last loaded (the preferences, a reset, a set or a file)
+/// or saved: only then does replacing them ask to save them first.
+pub fn contours_changed(s: &Session) -> bool {
+    match &s.slot_or_default::<LoadedContours>().0 {
+        Some(loaded) => *loaded != s.presets().contours,
+        None => !s.presets().contours.is_empty(),
+    }
+}
+
+/// The id `layer.layerStyle.contours.loadSet` takes for [`contour_set`].
+pub const CONTOUR_SET: &str = "contours";
+
+/// The named contour set the Preset Manager offers (#26029): curves of our own design and names, none of them a
+/// standard contour's.
+pub fn contour_set() -> Vec<Contour> {
+    const SET: [(&str, &[[f64; 2]]); 6] = [
+        ("Soft Shoulder", &[[0.0, 0.0], [0.5, 0.85], [1.0, 1.0]]),
+        ("Late Rise", &[[0.0, 0.0], [0.6, 0.1], [1.0, 1.0]]),
+        ("Plateau", &[[0.0, 0.0], [0.3, 1.0], [0.7, 1.0], [1.0, 0.0]]),
+        ("Twin Peaks", &[[0.0, 0.0], [0.25, 1.0], [0.5, 0.2], [0.75, 1.0], [1.0, 0.0]]),
+        ("Notch", &[[0.0, 1.0], [0.45, 1.0], [0.5, 0.0], [0.55, 1.0], [1.0, 1.0]]),
+        ("Ripple", &[[0.0, 0.0], [0.2, 0.8], [0.4, 0.3], [0.6, 0.8], [0.8, 0.3], [1.0, 1.0]]),
+    ];
+    SET.iter().filter_map(|(name, points)| contour_from_param(&json!({"name": name, "points": points}))).collect()
+}
+
+/// The `mode` param of a reset or a set: `"replace"` or `"append"`, else `default` when it is left out (`None`: it is
+/// required). `true` for replace.
+fn replace_mode(p: &Value, cmd: &str, default: Option<bool>) -> Result<bool> {
+    match p.get("mode") {
+        None | Some(Value::Null) => default.ok_or_else(|| bad(cmd, "missing `mode` (\"append\" or \"replace\")")),
+        Some(Value::String(m)) if m == "replace" => Ok(true),
+        Some(Value::String(m)) if m == "append" => Ok(false),
+        Some(other) => Err(bad(cmd, format!("`mode` is \"append\" or \"replace\", not {other}"))),
+    }
+}
+
+/// Puts `set` into the library: in place of the user contours, or after them; each name is made unique as a new
+/// contour's is, and the library stops at [`MAX_USER_CONTOURS`]. The stored names.
+fn take_in(s: &mut Session, set: Vec<Contour>, replace: bool) -> Vec<String> {
+    let mut lib = if replace { Vec::new() } else { s.presets().contours.clone() };
+    let mut names = Vec::new();
+    for c in set {
+        if lib.len() >= MAX_USER_CONTOURS {
+            break;
+        }
+        let n = name_of(&c).to_string();
+        names.push(add(&mut lib, c, &n));
+    }
+    s.presets_mut().contours = lib;
+    mark_contours_loaded(s);
+    presets_changed(s);
+    names
+}
+
+/// `layer.layerStyle.contours.reset`: the default contours. Replace leaves only the standard contours (they are always
+/// listed); append adds copies of the standard contours after the user contours.
+fn reset(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "layer.layerStyle.contours.reset";
+    let replace = replace_mode(p, CMD, Some(true))?;
+    let set = if replace { Vec::new() } else { crate::layer_style::CONTOURS.iter().filter_map(|(name, _)| builtin_contour(name)).collect() };
+    let added = take_in(s, set, replace);
+    Ok(json!({"added": added, "count": s.presets().contours.len()}))
+}
+
+/// `layer.layerStyle.contours.loadSet`: the named set ([`contour_set`]) in place of the user contours, or after them.
+fn load_set(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "layer.layerStyle.contours.loadSet";
+    match str_param(p, "set") {
+        Some(CONTOUR_SET) => {}
+        Some(other) => return Err(bad(CMD, format!("no contour set \"{other}\" (sets: \"{CONTOUR_SET}\")"))),
+        None => return Err(bad(CMD, "missing `set`")),
+    }
+    let replace = replace_mode(p, CMD, None)?;
+    let added = take_in(s, contour_set(), replace);
+    Ok(json!({"added": added, "count": s.presets().contours.len()}))
+}
+
 fn list(s: &mut Session, _: &Value) -> Result<Value> {
     let lib = &s.presets().contours;
-    Ok(json!({"count": lib.len(), "contours": lib.iter().map(|c| json!({"name": name_of(c), "contour": contour_param(c)})).collect::<Vec<_>>()}))
+    Ok(json!({
+        "count": lib.len(),
+        "contours": lib.iter().map(|c| json!({"name": name_of(c), "contour": contour_param(c)})).collect::<Vec<_>>(),
+        "changed": contours_changed(s),
+    }))
 }
 
 fn new(s: &mut Session, p: &Value) -> Result<Value> {
@@ -142,12 +286,14 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
         names.push(add(&mut lib, c, &n));
     }
     s.presets_mut().contours = lib;
+    mark_contours_loaded(s);
     presets_changed(s);
     Ok(json!({"loaded": names, "count": s.presets().contours.len(), "skipped": found.len() - names.len()}))
 }
 
 fn save(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.layerStyle.contours.save";
+    let whole = matches!(p.get("names"), None | Some(Value::Null));
     let lib: Vec<&Contour> = match p.get("names") {
         None | Some(Value::Null) => s.presets().contours.iter().collect(),
         Some(Value::Array(a)) => {
@@ -172,6 +318,10 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => out["data"] = json!(photocraft_paint::tile::b64_encode(&bytes)),
     }
+    // The whole library saved, to a path or as the bytes the shell writes, is the saved state (#26029).
+    if whole {
+        mark_contours_loaded(s);
+    }
     Ok(out)
 }
 
@@ -183,7 +333,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "List User Contours",
             menu: &[],
             shortcut: None,
-            params: "{} → {count, contours:[{name, contour: curve object usable as any `contour` param}]}",
+            params: "{} → {count, contours:[{name, contour: curve object usable as any `contour` param}], changed (the user contours differ from when they were last loaded or saved)}",
             enabled: always,
             run: list,
             journal: false,
@@ -227,6 +377,26 @@ pub fn specs() -> Vec<CommandSpec> {
             enabled: always,
             run: save,
             journal: false,
+        },
+        CommandSpec {
+            id: "layer.layerStyle.contours.reset",
+            label: "Reset Contours",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"mode":"replace|append"="replace"} → {added, count} (replace leaves only the standard contours; append adds copies of the standard contours after the user contours, a taken name gets " 2", " 3"…)"##,
+            enabled: always,
+            run: reset,
+            journal: true,
+        },
+        CommandSpec {
+            id: "layer.layerStyle.contours.loadSet",
+            label: "Load Contour Set",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"set":"contours","mode":"replace|append"} → {added, count} (the named contour set in place of the user contours, or after them; a taken name gets " 2", " 3"…)"##,
+            enabled: always,
+            run: load_set,
+            journal: true,
         },
     ]
 }

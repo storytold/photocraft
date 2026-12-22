@@ -2,9 +2,10 @@
 //! and the sets saved through Save Tool Presets…, listed by name.
 //!
 //! Reset, a bundled set and a saved set first ask whether to replace the list (OK), leave it (Cancel) or add the set
-//! after it (Append). OK then asks whether to save the current presets first (Yes, No, Cancel), also when nothing
-//! changed; Yes opens the save dialog and goes on once the file is written. Replace Tool Presets… asks the save question
-//! first and then opens the Load dialog, whose file takes the list's place; Load Tool Presets… appends with no question.
+//! after it (Append). OK then asks whether to save the current presets first (Yes, No, Cancel), only when the list
+//! changed since it was last loaded or saved (#26029); Yes opens the save dialog and goes on once the file is written.
+//! Replace Tool Presets… asks the save question first and then opens the Load dialog, whose file takes the list's place;
+//! Load Tool Presets… appends with no question.
 //! A file that is not a tool preset file is refused in an alert and changes nothing.
 //!
 //! Every change runs an engine command (`tool.presets.reset`, `tool.presets.loadSet`, `tool.presets.load`,
@@ -75,8 +76,13 @@ pub(crate) fn ask_replace(app: &mut PhotocraftApp, source: Source) {
     ask(app, prompt);
 }
 
-/// Asks whether to save the current tool presets before `then` replaces them.
+/// Asks whether to save the current tool presets before `then` replaces them, when they changed since they were last
+/// loaded or saved; otherwise `then` goes on at once.
 pub(crate) fn ask_save(app: &mut PhotocraftApp, then: Then) {
+    if !photocraft_engine::presets::tools::tool_presets_changed(&app.session) {
+        go_on(app, then);
+        return;
+    }
     let prompt = StandardPrompt::custom(tl!("Save the current tool presets before they are replaced?").to_owned())
         .title(tl!("Tool Presets").to_owned())
         .button(PromptChoice::Proceed, tl!("Yes").to_owned())
