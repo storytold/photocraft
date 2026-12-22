@@ -118,8 +118,8 @@ fn adjustment_editor_reopens_stored_parameters_and_updates_instead_of_appending(
 }
 
 /// Records `command` on a Smart Object in a `mode` document, opens the filter's editor, lets it
-/// draw and confirms with no edit. The filter's stored params afterwards.
-fn stored_after_confirming_unedited(mode: &str, command: &str, recorded: &serde_json::Value) -> serde_json::Value {
+/// draw and confirms with no edit. The filter's stored params before and after.
+fn stored_after_confirming_unedited(mode: &str, command: &str, recorded: &serde_json::Value) -> (serde_json::Value, serde_json::Value) {
     let (mut app, layer) = app(8, mode);
     app.run(command, recorded.clone()).unwrap();
     let sm = smart(&app, layer).clone();
@@ -137,12 +137,13 @@ fn stored_after_confirming_unedited(mode: &str, command: &str, recorded: &serde_
     confirm(h.state_mut());
     let after = smart(h.state(), layer);
     assert_eq!(after.smart_filters.len(), sm.smart_filters.len(), "{command}: no filter was stacked");
-    after.smart_filters[index].params.clone()
+    (sm.smart_filters[index].params.clone(), after.smart_filters[index].params.clone())
 }
 
 /// Opening an adjustment smart filter and pressing OK changes nothing it renders, whichever of a
 /// setting's equivalent keys it was recorded with: the keys the dialog starts with must not be
-/// read over the recorded ones.
+/// read over the recorded ones. The baseline is the filter as the command stored it, since Levels
+/// and Curves store what the command applied (whole levels, at most 16 points), not the raw params.
 #[test]
 fn confirming_an_unedited_adjustment_smart_filter_keeps_what_it_renders() {
     use photocraft_doc::ColorMode::{Cmyk, Lab, Rgb};
@@ -179,9 +180,9 @@ fn confirming_an_unedited_adjustment_smart_filter_keeps_what_it_renders() {
     for (mode, color_mode, kind, recorded) in cases {
         let read = |params: &serde_json::Value| from_params(kind, params, None, color_mode).unwrap();
         assert_ne!(read(&recorded), default_for(kind, color_mode).unwrap(), "{mode} {kind} {recorded}: the case must record something");
-        let stored = stored_after_confirming_unedited(mode, &format!("image.adjustments.{kind}"), &recorded);
-        if read(&stored) != read(&recorded) {
-            changed.push(format!("{mode} {kind} {recorded} became {stored}"));
+        let (before, stored) = stored_after_confirming_unedited(mode, &format!("image.adjustments.{kind}"), &recorded);
+        if read(&stored) != read(&before) {
+            changed.push(format!("{mode} {kind} {recorded} stored as {before} became {stored}"));
         }
     }
     assert!(changed.is_empty(), "{}", changed.join("\n"));
@@ -440,7 +441,7 @@ fn rabbit_whole_image_curves_alias_survives_reopening() {
     }
 }
 
-/// A document switch through the control channel leaves the modal open but hides stale controls.
+/// Switching the active session document directly leaves the modal open but hides stale controls.
 #[test]
 fn rabbit_stale_tone_filter_dialog_hides_controls_until_the_original_document_returns() {
     for kind in ["levels", "curves"] {
@@ -459,21 +460,18 @@ fn rabbit_stale_tone_filter_dialog_hides_controls_until_the_original_document_re
         h.run_steps(2);
         h.run_steps(3);
         assert!(h.query_all_by_role(egui::accesskit::Role::ComboBox).any(|n| n.value().as_deref() == Some("RGB")));
-        let (req, _rx) = crate::control::ControlRequest::new("ui.window.open", json!({"document":1}));
-        crate::control::handle(h.state_mut(), &ctx, &req);
+        assert!(h.state_mut().session.set_active(1));
         h.run_steps(3);
         assert_eq!(h.state().framework.dialogs.open_dialogs().len(), 1);
         assert!(h.query_all_by_role(egui::accesskit::Role::ComboBox).next().is_none(), "stale targets cannot expose the other document's editor");
         assert!(h.query_by_label("The adjustment target is missing or unavailable.").is_some());
         assert!(!picker_armed(h.state()));
         assert!(std::sync::Arc::ptr_eq(&other, &h.state().session.active().unwrap().doc));
-        let (req, _rx) = crate::control::ControlRequest::new("ui.window.open", json!({"document":0}));
-        crate::control::handle(h.state_mut(), &ctx, &req);
+        assert!(h.state_mut().session.set_active(0));
         h.run_steps(3);
         assert!(std::sync::Arc::ptr_eq(&original, &h.state().session.active().unwrap().doc));
         assert!(h.query_all_by_role(egui::accesskit::Role::ComboBox).any(|n| n.value().as_deref() == Some("RGB")));
-        let (req, _rx) = crate::control::ControlRequest::new("ui.window.open", json!({"document":1}));
-        crate::control::handle(h.state_mut(), &ctx, &req);
+        assert!(h.state_mut().session.set_active(1));
         confirm_refused(h.state_mut());
         assert!(std::sync::Arc::ptr_eq(&other, &h.state().session.active().unwrap().doc), "OK on a stale dialog changes nothing");
     }
