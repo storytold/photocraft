@@ -91,11 +91,45 @@ fn resizing_reuses_the_registered_rings_at_every_size() {
             app.session.tools.brush.size = size;
             sync_tip(&mut app);
             assert!(native.same(&normal(&app)), "{w}x{h}@{size}: resizing updates the diameter without retracing the bitmap");
-            assert_eq!(app.brush_tip.as_ref().unwrap().1.diameter, size);
+            assert_eq!(app.brush_tip.as_ref().unwrap().1.diameter, f64::from(size));
             assert_eq!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, Some(PixelFormat::RGBA8)));
             assert_ne!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, None), "{w}x{h}@{size}: registered on the hotspot");
         }
     }
+}
+
+#[test]
+fn a_fractional_reduced_size_shows_the_whole_pixel_diameter_the_dab_paints() {
+    for (w, h) in [(10, 10), (9, 9)] {
+        let mut app = app(8);
+        *app.session.tools.brush = patch(w, h, 7.0);
+        let mut diameter = |size: f32| {
+            app.session.tools.brush.size = size;
+            // The second pass takes the cached tip.
+            sync_tip(&mut app);
+            sync_tip(&mut app);
+            app.brush_tip.as_ref().unwrap().1.diameter
+        };
+        assert_eq!(diameter(7.5), diameter(8.0), "{w}x{h}");
+        assert_eq!(diameter(7.4), diameter(7.0), "{w}x{h}");
+        assert!(diameter(15.5) > diameter(15.0), "{w}x{h}: enlarged tips are painted at their fractional size");
+        // The unmeasured 32-bit path paints the fractional size.
+        assert_eq!(build(&patch(w, h, 7.5), Some(PixelFormat::RGBA32F)).diameter, 7.5);
+    }
+}
+
+#[test]
+fn a_thin_tip_rebuilds_its_outline_when_shrinking_makes_it_rounder() {
+    let mut app = app(8);
+    *app.session.tools.brush = BrushSettings { roundness: 0.1, ..patch(10, 9, 15.0) };
+    sync_tip(&mut app);
+    let wide = normal(&app);
+    app.session.tools.brush.size = 12.0;
+    sync_tip(&mut app);
+    assert!(wide.same(&normal(&app)), "the drawn roundness is the same, so the rings are reused");
+    app.session.tools.brush.size = 5.0;
+    sync_tip(&mut app);
+    assert_eq!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, Some(PixelFormat::RGBA8)));
 }
 
 #[test]

@@ -51,6 +51,12 @@ pub(crate) fn levels(full: &Level) -> Vec<Level> {
     }
 }
 
+/// The size a reduced tip is painted at. The reference paints whole-pixel sizes: 4.3 like 4, 7.5
+/// like 8. The cursor ring takes the same size.
+pub(crate) fn whole_size(size: f32) -> f32 {
+    (size + 0.5).floor().max(1.0)
+}
+
 /// How one dab samples the pyramid. The dab is axis-aligned, unflipped and at full roundness.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ReducedTip {
@@ -75,8 +81,7 @@ impl ReducedTip {
         if m.reduced.is_empty() || !size.is_finite() || size <= 0.0 || size >= side {
             return None;
         }
-        // The reference paints whole-pixel sizes: 4.3 like 4, 7.5 like 8.
-        let step = side / (size + 0.5).floor().max(1.0);
+        let step = side / whole_size(size);
         let level = (step.log2().floor() as usize).min(m.reduced.len());
         // Linear in the brush size between the two levels' own sizes.
         let blend = if level < m.reduced.len() { (2.0 - 2.0 * (1u64 << level.min(40)) as f32 / step).clamp(0.0, 1.0) } else { 0.0 };

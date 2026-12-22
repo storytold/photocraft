@@ -31,6 +31,7 @@ pub(crate) struct TipKey {
     // and sampled registration even when its content key, dimensions and eligibility fields stay the same.
     bitmap_loaded: bool,
     angle: f32,
+    /// As drawn: a thin tip gets rounder as the brush shrinks.
     roundness: f32,
     hardness: f32,
     flip_x: bool,
@@ -40,11 +41,13 @@ pub(crate) struct TipKey {
     sampled: Option<SampledCursorKey>,
 }
 
-/// Only tips with an odd axis can change registration. Keep their eligibility in the
+/// Only tips with an odd axis can change registration, and only fractional reduced sizes the diameter. Keep their eligibility in the
 /// cache without keying every traced outline by size or rebuilding it on pointer moves.
 #[derive(Clone, PartialEq)]
 struct SampledCursorKey {
     format: Option<photocraft_color::PixelFormat>,
+    /// A size the renderer may round to whole pixels, so the diameter is rebuilt with it.
+    fractional_size: Option<f32>,
     aliased: bool,
     dual: bool,
     active_shape_dynamics: bool,
@@ -57,13 +60,14 @@ impl TipKey {
             tip: (*b.tip).clone(),
             bitmap_loaded: b.tip.is_loaded(),
             angle: b.angle,
-            roundness: b.roundness,
+            roundness: photocraft_paint::outline::effective_roundness(b),
             hardness: b.hardness,
             flip_x: b.flip_x,
             flip_y: b.flip_y,
             size: if is_plain(b) { b.size } else { 0.0 },
             sampled: photocraft_paint::outline::sampled_cursor_source(b).map(|_| SampledCursorKey {
                 format: paint_format(app),
+                fractional_size: photocraft_paint::outline::fractional_reduced_size(b),
                 aliased: b.aliased,
                 dual: b.dual_brush.enabled,
                 active_shape_dynamics: b.shape_dynamics.is_active(),
@@ -106,7 +110,9 @@ pub(crate) fn sync_tip(app: &mut PhotocraftApp) {
     let key = TipKey::of(app, brush);
     let size = f64::from(brush.size);
     if app.brush_tip.as_ref().is_some_and(|(held, _)| *held == key) {
-        if let Some((_, tip)) = &mut app.brush_tip {
+        let fractional = key.sampled.as_ref().is_some_and(|sampled| sampled.fractional_size.is_some());
+        // A fractional reduced size is in the key, so the held diameter is already its own.
+        if let Some((_, tip)) = app.brush_tip.as_mut().filter(|_| !fractional) {
             tip.diameter = size;
         }
     } else {
@@ -147,6 +153,7 @@ fn build(brush: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -
                 }
             }
         }
+        let size = f64::from(photocraft_paint::outline::sampled_cursor_size(brush, format));
         return BrushTip::new(size, BrushTipOutline::traced(TipRings::new(normal), TipRings::new(full)));
     }
     // The reference application's rings for a round tip of radius r and hardness h, fitted to its measured widths
