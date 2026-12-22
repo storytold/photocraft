@@ -126,7 +126,8 @@ fn a_step_after_a_document_switch_follows_the_new_documents_filter() {
     assert_eq!(selected(&h), EVERY, "the first document has no filter");
 }
 
-/// What a frame holds has no row in the panel, so the filter doesn't list it, whatever kind it is.
+/// What a frame holds has no row in the panel, so the Smart Object filter doesn't list the smart object a
+/// frame makes of it.
 #[test]
 fn a_frames_content_is_not_listed() {
     let mut h = fixture();
@@ -134,9 +135,8 @@ fn a_frames_content_is_not_listed() {
     let frame = h.state_mut().run("layer.new.frame", json!({"x": 4, "y": 4, "width": 16, "height": 16, "layer": top.0})).unwrap();
     let doc = &h.state().session.active().unwrap().doc;
     let held = doc.layer(photocraft_doc::LayerId(frame["layer"].as_u64().unwrap())).unwrap().children().unwrap_or_default();
-    assert!(held.iter().any(|l| l.name == "Top"), "the frame holds the pixel layer: {frame}");
-    filter(&mut h, json!({"by": "kind", "kinds": ["pixel"]}));
+    assert!(held.iter().any(|l| l.name == "Top"), "the frame holds the layer: {frame}");
+    filter(&mut h, json!({"by": "smartObject", "smart": ["embedded"]}));
     h.state_mut().run("select.allLayers", json!({})).unwrap();
-    assert!(!selected(&h).contains(&"Top".to_string()), "{:?}", selected(&h));
-    assert!(selected(&h).contains(&"Bottom".to_string()));
+    assert_eq!(selected(&h), ["SO"], "the smart object with a row, not the frame's");
 }
