@@ -670,6 +670,9 @@ pub(crate) fn exposure_dialog_rows(ui: &mut Ui, value: &mut AdjustValue) -> bool
 #[cfg(test)]
 mod exposure_layout_tests;
 
+#[cfg(test)]
+mod photo_filter_layout_tests;
+
 /// Writes the colour a picker answered for the request `key` into `value`; `false` when no field of this value has
 /// that key. The key table lives here, beside the editors that issue the requests.
 pub fn answer_color(value: &mut AdjustValue, key: &str, color: Srgba) -> bool {

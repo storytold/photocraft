@@ -15,7 +15,9 @@
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex};
 
-use craft::imaging::ui::adjust::{AdjustDialogCx, ColorBalanceTone, CurvesPanel, HostedAdjustDialog as FrameworkDialog, ToneChannels, TonePicker};
+use craft::imaging::ui::adjust::{
+    AdjustContext, AdjustDialogCx, ColorBalanceTone, CurvesPanel, HostedAdjustDialog as FrameworkDialog, LevelsClip, ToneChannels, TonePicker,
+};
 use craft::theme::Srgba;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Sampler as _, Show as _, pressed};
@@ -39,22 +41,42 @@ use crate::tone::{self, HistSource};
 
 const PREFIX: &str = "image.adjustments.";
 
-/// The shared adjustment host, with a side-button form for Exposure.
+/// The shared adjustment host, with a side-button form for Exposure and Photo Filter.
 pub(crate) struct HostedAdjustDialog {
     inner: FrameworkDialog<DialogValue, AdjustAsk>,
-    exposure: Option<ExposureForm>,
+    side: Option<SideForm>,
     /// Session memory for an ordinary Selective Color opening.
     preview_key: Option<egui::Id>,
     /// Alt+P toggles the shared form's Preview, announced as Exposure's (#25745): Levels.
     alt_p_preview: bool,
 }
 
-struct ExposureForm {
+/// The side-button form: OK, Cancel and "Preview (Alt+P)" in a column right of the controls, Alt+P toggling Preview.
+struct SideForm {
+    /// The adjustment kind, for Reset.
+    kind: String,
+    title: String,
     open: bool,
     held: HeldAnswer<DialogValue>,
     comparing: bool,
     canvas: Option<egui::Id>,
     setup: Arc<Mutex<EditorSetup>>,
+    /// The kind's shared editor (Photo Filter, #25855); `None` draws Exposure's rows.
+    editor: Option<SideEditor>,
+}
+
+/// Shows the kind's editor over the dialog's value for one pass, returning what it asks of the app.
+type SideShow = dyn for<'b> Fn(&mut egui::Ui, &mut DialogValue, &mut AdjustDialogCx<'b>) -> Option<AdjustAsk> + Send;
+
+/// A shared editor in the side-button form, with the dialog state the framework host would keep for it.
+struct SideEditor {
+    show: Box<SideShow>,
+    context: AdjustContext,
+    picker: Option<TonePicker>,
+    channel: usize,
+    clipping: Option<LevelsClip>,
+    /// What the editor asked since the last [`HostedAdjustDialog::take_asks`].
+    asks: Vec<AdjustAsk>,
 }
 
 impl Deref for HostedAdjustDialog {
@@ -82,18 +104,27 @@ impl HostedAdjustDialog {
     }
 
     pub(crate) fn is_comparing(&self) -> bool {
-        self.exposure.as_ref().map_or_else(|| self.inner.is_comparing(), |form| form.comparing)
+        self.side.as_ref().map_or_else(|| self.inner.is_comparing(), |form| form.comparing)
+    }
+
+    /// What the editor asked of the app since the last call, in order: the framework host's or the side form's.
+    pub(crate) fn take_asks(&mut self) -> Vec<AdjustAsk> {
+        let mut asks = self.inner.take_asks();
+        if let Some(editor) = self.side.as_mut().and_then(|form| form.editor.as_mut()) {
+            asks.append(&mut editor.asks);
+        }
+        asks
     }
 
     fn take_ok(&mut self) -> Option<DialogValue> {
-        match &mut self.exposure {
+        match &mut self.side {
             Some(form) => form.held.take(),
             None => self.inner.take_ok(),
         }
     }
 
     fn answer_ok(&mut self, answer: Result<(), Label>) {
-        match &mut self.exposure {
+        match &mut self.side {
             Some(form) => {
                 form.held.answer(answer);
             }
@@ -114,7 +145,7 @@ impl StackDialog for HostedAdjustDialog {
     }
 
     fn confirm(&mut self, ctx: &egui::Context) -> Option<Self::Result> {
-        let Some(form) = &mut self.exposure else { return self.inner.confirm(ctx) };
+        let Some(form) = &mut self.side else { return self.inner.confirm(ctx) };
         if form.held.is_accepted() {
             return form.held.finish();
         }
@@ -125,7 +156,7 @@ impl StackDialog for HostedAdjustDialog {
     }
 
     fn held_state(&self) -> Option<HeldOk> {
-        match &self.exposure {
+        match &self.side {
             Some(form) => form.held.state(),
             None => self.inner.held_state(),
         }
@@ -153,7 +184,7 @@ impl StackDialog for HostedAdjustDialog {
             let announcement = if preview { tl!("Preview on").to_string() } else { tl!("Preview off").to_string() };
             announce(ui.ctx(), announcement, Politeness::Polite);
         }
-        let Some(form) = &mut self.exposure else {
+        let Some(form) = &mut self.side else {
             let before = self.inner.is_previewing();
             let result = self.inner.show(ui, stack);
             self.remember_preview(ui.ctx(), before);
@@ -169,30 +200,45 @@ impl StackDialog for HostedAdjustDialog {
         let before = self.inner.value();
         let mut value = before.clone();
         let mut comparing = false;
-        let reset = reset_target("exposure".into(), None);
+        let reset = reset_target(form.kind.clone(), None);
         let stale = form.setup.lock().map_or(true, |setup| setup.stale);
-        let shown = FormDialog::new(tl!("Exposure").to_string(), Bind::bound(&mut value))
-            .opened(Bind::bound(&mut form.open))
+        let SideForm { title, open, held, comparing: form_comparing, canvas, editor, .. } = form;
+        // Exposure opens with its field focused; Photo Filter leaves the focus where the shared host does, so Enter is OK.
+        let (canvas, first_field) = (*canvas, editor.is_none());
+        let shown = FormDialog::new(title.clone(), Bind::bound(&mut value))
+            .opened(Bind::bound(open))
             .button_place(ButtonPlace::Side)
-            .shaped(|dialog| dialog.initial_focus(Initial::FirstField))
-            .reset_with(|current, opening, _| reset(opening, current))
-            .held(&mut form.held)
+            .shaped(move |dialog| if first_field { dialog.initial_focus(Initial::FirstField) } else { dialog })
+            // The live value is the one Reset keeps Photo Filter's Preserve Luminosity from (#25857).
+            .reset_with(|current, _, _| reset(current, current))
+            .held(held)
             .footer_extra(|ui| {
                 let shown = Checkbox::new(Bind::bound(&mut preview)).label(tl!("Preview (Alt+P)").to_string()).show(ui);
                 comparing = preview && pressed(&shown.response);
             })
             .show(ui, |ui, cx, value| {
-                if let Some(canvas) = form.canvas {
+                if let Some(canvas) = canvas {
                     cx.keep_view_open(canvas);
                 }
-                if stale {
-                    ui.label(tl!("The adjustment target is missing or unavailable.").to_string());
-                } else if adjust_editors::exposure_dialog_rows(ui, &mut value.value) {
-                    cx.accept();
+                match editor.as_mut() {
+                    // The shared editor shows a stale target itself.
+                    Some(side) => {
+                        let mut editor_cx = AdjustDialogCx::new(side.context, &mut side.picker, &mut side.channel, &mut side.clipping);
+                        editor_cx.canvas = canvas;
+                        side.asks.extend((side.show)(ui, value, &mut editor_cx));
+                    }
+                    None if stale => {
+                        ui.label(tl!("The adjustment target is missing or unavailable.").to_string());
+                    }
+                    None => {
+                        if adjust_editors::exposure_dialog_rows(ui, &mut value.value) {
+                            cx.accept();
+                        }
+                    }
                 }
                 true
             });
-        form.comparing = comparing;
+        *form_comparing = comparing;
         if &value != before {
             *self.inner.value_mut() = value;
         }
@@ -951,8 +997,31 @@ fn open_hosted(
     if kind == "curves" {
         dialog = dialog.resizable(true).remember(SaveKey::new("photocraft.adjust.curves"));
     }
-    let exposure = (kind == "exposure").then(|| ExposureForm { open: true, held: HeldAnswer::new(), comparing: false, canvas, setup: setup.clone() });
-    let id = app.framework.dialogs.open(HostedAdjustDialog { inner: dialog, exposure, preview_key, alt_p_preview: kind == "levels" });
+    // Exposure and Photo Filter (#25855) put OK, Cancel and Preview (Alt+P) in a column right of their controls.
+    let side_editor = || SideEditor {
+        show: Box::new(shared_editor(kind.clone(), setup.clone(), None)),
+        context: AdjustContext::dialog(dynamic).gray(gray),
+        picker: None,
+        channel: 0,
+        clipping: None,
+        asks: Vec::new(),
+    };
+    let side = match kind.as_str() {
+        "exposure" => Some((tl!("Exposure").to_string(), None)),
+        "photoFilter" => Some((tl!("Photo Filter").to_string(), Some(side_editor()))),
+        _ => None,
+    }
+    .map(|(title, editor)| SideForm {
+        kind: kind.clone(),
+        title,
+        open: true,
+        held: HeldAnswer::new(),
+        comparing: false,
+        canvas,
+        setup: setup.clone(),
+        editor,
+    });
+    let id = app.framework.dialogs.open(HostedAdjustDialog { inner: dialog, side, preview_key, alt_p_preview: kind == "levels" });
     app.adjust_open = Some(OpenAdjust {
         id,
         kind,
