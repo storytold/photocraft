@@ -536,6 +536,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         // The Guides, Grid & Slices colour rows draw themselves, so the window's own colour rule does not cover them: the
         // answer goes to the draft as the row's `#rrggbb`, as the window writes its colour rows.
         let [r, g, b, _] = Rgba::from(color).0;
+        // A pick in a grid swatch turns the preset it shows into Custom (#25985).
+        if [super::custom_rows::GRID_CUSTOM_LIGHT, super::custom_rows::GRID_CUSTOM_DARK].contains(&key.as_str()) {
+            super::custom_rows::choose_custom_grid(doc.draft_mut());
+        }
         doc.draft_mut().set(&key, &Rgba::rgb(r, g, b).to_hex());
         // Select Custom Color… (#25946): the picked colour is the one Custom applies, and Custom is chosen.
         if key == super::custom_rows::CANVAS_CUSTOM {

@@ -951,6 +951,19 @@ fn grid_colors_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex
     grid_samples(ui, &grid, pending);
 }
 
+/// Makes the pair a preset shows the custom pair and chooses Custom, before a colour picked in one of the grid swatches
+/// goes to its custom key: the pick shows at once and the other colour stays the one shown.
+pub(super) fn choose_custom_grid(draft: &mut SettingsDraft) {
+    let grid = draft.get::<prefs::TransparencyAndGamut>("transparencyAndGamut").unwrap_or_default();
+    if grid.grid_colors == prefs::CheckerColors::Custom {
+        return;
+    }
+    for (key, [r, g, b]) in [GRID_CUSTOM_LIGHT, GRID_CUSTOM_DARK].into_iter().zip(grid.colors()) {
+        draft.set(key, &craft::theme::Rgba::rgb(r, g, b).to_hex());
+    }
+    draft.set(GRID_COLORS, &prefs::CheckerColors::Custom);
+}
+
 /// Show the selected pair, keeping the two picker requests on the original custom colour keys.
 fn grid_samples(ui: &mut egui::Ui, grid: &prefs::TransparencyAndGamut, pending: &Mutex<Option<ColorRequest>>) {
     use craft::ui::list::ThumbAspect;

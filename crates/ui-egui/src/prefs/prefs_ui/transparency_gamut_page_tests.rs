@@ -35,7 +35,7 @@ fn page() -> H {
 
 #[test]
 fn groups_expose_the_controls_and_their_hover_descriptions() {
-    let h = page();
+    let mut h = page();
     let grid = h.get_by_role_and_label(Role::Group, "Transparency Settings");
     let gamut = h.get_by_role_and_label(Role::Group, "Gamut Warning");
     assert!(grid.rect().bottom() <= gamut.rect().top());
@@ -50,9 +50,44 @@ fn groups_expose_the_controls_and_their_hover_descriptions() {
         (&gamut, Role::ColorWell, "Color", "Color to use for out of gamut image areas"),
         (&gamut, Role::SpinButton, "Gamut warning opacity", "Opacity for the out of gamut colored areas"),
     ] {
-        let node = group.get_by_role_and_label(role, label);
-        assert_eq!(node.accesskit_node().description().as_deref(), Some(tip), "{label}");
+        // A tip that only repeats the control's name is not read out a second time as its description.
+        if tip != label {
+            let node = group.get_by_role_and_label(role, label);
+            assert_eq!(node.accesskit_node().description().as_deref(), Some(tip), "{label}");
+        }
     }
+    for (role, label, tip) in [
+        (Role::ComboBox, "Grid Colors", "Colors to use for the transparency background"),
+        (Role::ColorWell, FIRST, FIRST),
+        (Role::ColorWell, SECOND, SECOND),
+        (Role::ColorWell, "Color", "Color to use for out of gamut image areas"),
+        (Role::SpinButton, "Gamut warning opacity", "Opacity for the out of gamut colored areas"),
+    ] {
+        assert_eq!(hover_tips(&mut h, role, label), [tip], "{label}");
+    }
+}
+
+/// The tooltips shown once the pointer has rested on the control past the tooltip delay.
+fn hover_tips(h: &mut H, role: Role, label: &str) -> Vec<String> {
+    fn tips(h: &H) -> Vec<String> {
+        h.query_all_by_role(Role::Tooltip).filter_map(|node| node.accesskit_node().label()).filter(|tip| !tip.is_empty()).collect()
+    }
+    fn wait(h: &mut H, seconds: f64) {
+        let now = h.ctx.input(|input| input.time);
+        h.input_mut().time = Some(now + seconds);
+        h.step();
+        h.input_mut().time = None;
+    }
+    let center = h.get_by_role_and_label(role, label).rect().center();
+    h.hover_at(egui::pos2(5.0, 995.0));
+    h.step();
+    wait(h, 0.25);
+    assert!(tips(h).is_empty(), "{label}: no tooltip away from the controls");
+    h.hover_at(center);
+    h.step();
+    wait(h, 0.75);
+    h.step();
+    tips(h)
 }
 
 fn painted(h: &H, matches: &dyn Fn(&Shape) -> bool) -> bool {
@@ -119,5 +154,40 @@ fn none_blanks_and_disables_the_pair_then_the_selected_colors_return() {
         h.run_steps(3);
         assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Grid Colors").accesskit_node().is_disabled(), side.is_none());
         check_sample(&h, pair, side);
+    }
+}
+
+/// Opens the Color Picker from the grid swatch `label` and sets `hex` in it.
+fn pick(h: &mut H, label: &str, hex: &str) -> craft::ui::dialog::DialogId {
+    h.get_by_role_and_label(Role::ColorWell, label).click();
+    h.run_steps(4);
+    let picker = h.state().framework.dialogs.open_dialogs().last().unwrap().id;
+    crate::color_picker_ui::testing::set_color(h.state_mut(), picker, hex);
+    picker
+}
+
+#[test]
+fn a_colour_picked_over_a_preset_chooses_custom_and_keeps_the_other_shown_colour() {
+    let red = TransparencyAndGamut { grid_colors: CheckerColors::Red, ..Default::default() }.colors();
+    let picked = [0x2a, 0x5d, 0x3c];
+    for (label, expected) in [(FIRST, [picked, red[1]]), (SECOND, [red[0], picked])] {
+        let mut h = page();
+        assert!(set_draft(h.state_mut(), super::GRID_COLORS, PrefValue::Text(CheckerColors::Red.name().into())));
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+
+        let picker = pick(&mut h, label, "#2a5d3c");
+        crate::dialogs::cancel(h.state_mut(), &ctx, picker).unwrap();
+        h.run_steps(4);
+        check_sample(&h, red, Some(8.0));
+
+        let picker = pick(&mut h, label, "#2a5d3c");
+        crate::dialogs::confirm(h.state_mut(), &ctx, picker).unwrap();
+        h.run_steps(4);
+        check_sample(&h, expected, Some(8.0));
+        apply_window(h.state_mut()).unwrap();
+        let applied = &h.state().session.prefs().transparency_and_gamut;
+        assert_eq!(applied.grid_colors, CheckerColors::Custom);
+        assert_eq!(applied.colors(), expected);
     }
 }
