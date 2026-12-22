@@ -597,7 +597,8 @@ pub struct BrushSettings {
     /// Shortcut for Shape Dynamics › Size › Pen Pressure (the options-bar button).
     #[serde(alias = "pressure_size")]
     pub pressure_size: bool,
-    /// Transient Background Eraser preparation: retain its pre-Pencil-floor dab sizes.
+    /// Transient preparation of the Background Eraser, and of the Brush in Indexed Color and Bitmap
+    /// documents: retain the pre-Pencil-floor dab sizes.
     /// Never persisted in a brush preset or exposed as a user setting.
     #[doc(hidden)]
     #[serde(skip)]
@@ -645,8 +646,8 @@ pub struct BrushSettings {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub square: bool,
     /// Opacity works as a 50 % switch: a pixel whose coverage × opacity × selection is below
-    /// 0.5 is left alone, from 0.5 up it takes the whole brush colour. Set for the Pencil in
-    /// Indexed Color and Bitmap documents (#17557).
+    /// 0.5 is left alone, from 0.5 up it takes the whole brush colour. Set for the Pencil and
+    /// the Brush in Indexed Color and Bitmap documents (#17557, #19259).
     #[serde(skip)]
     pub threshold_opacity: bool,
     // --- dynamics sections ---
