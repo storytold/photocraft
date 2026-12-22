@@ -200,3 +200,32 @@ fn effect_dialogs_preview_at_full_resolution() {
         }
     }
 }
+
+/// With no document open, Global Light sets the light for new documents: that form of the dialog has no Preview box,
+/// as there is no canvas to preview on (#14674 review).
+#[test]
+fn with_no_document_the_dialog_has_no_preview_box() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    assert!(app.session.active().is_none());
+    let id = open(&mut app, GLOBAL_LIGHT).unwrap();
+    passes(&mut app, 2);
+    assert!(!dialog(&app, id).is_previewing(), "no Preview box without a document");
+}
+
+/// OK in the no-document dialog, which has no Preview box, neither reads nor writes the saved Preview choice: the next
+/// opening with a document still starts with Preview on (#14674 review).
+#[test]
+fn the_no_document_dialog_leaves_the_saved_preview_choice_alone() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    let ctx = app.ctx().clone();
+    let id = open(&mut app, GLOBAL_LIGHT).unwrap();
+    set(&mut app, id, "angle", json!(60.0));
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    passes(&mut app, 3);
+    assert_eq!(app.session.prefs().global_light.angle, 60.0, "OK set the light for new documents");
+
+    app.run("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
+    let id = open(&mut app, GLOBAL_LIGHT).unwrap();
+    passes(&mut app, 2);
+    assert!(dialog(&app, id).is_previewing(), "the dialog with a document still starts with Preview on");
+}

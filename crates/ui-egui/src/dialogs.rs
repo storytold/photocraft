@@ -321,8 +321,8 @@ pub(crate) mod params {
         // Color Settings remembers its Preview box across opens (#14230).
         let dialog = if key == "edit.colorSettings" { filter_dialog::color_settings_host(app, dialog) } else { dialog };
         // Keep Scale Effects' and Global Light's Preview within this app run, including when the dialog is cancelled
-        // (#14994, #14674).
-        let dialog = if let Some(preview) = sticky_preview(key) {
+        // (#14994, #14674). Global Light with no document has no Preview box, so it neither reads nor writes the choice.
+        let dialog = if let Some(preview) = sticky_preview(key).filter(|_| !filter_dialog::global_light_without_document(app, key)) {
             let ctx = app.ctx();
             let dialog = if ctx.data(|data| data.get_temp(preview)).unwrap_or(true) { dialog } else { dialog.preview_off() };
             dialog.on_close_values(move |ctx, _, on| {

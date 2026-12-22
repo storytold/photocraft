@@ -1032,6 +1032,7 @@ fn builder(
     smart_edit: bool,
 ) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     let key = command.to_owned();
+    let preview = preview && !global_light_without_document(app, command);
     let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     // The rows with the installed profiles listed at open, and the Profiles folder change they list. This runs every
     // frame, so the folder is scanned again only after Load… (or another import) changed it.
@@ -1892,15 +1893,19 @@ fn warp_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
     fields.insert("orientation".into(), json!(if w.horizontal { "horizontal" } else { "vertical" }));
 }
 
+/// Whether `command` is Global Light with no document open: that form sets the light for new documents and has no
+/// Preview box, as there is no canvas to preview on (#14674).
+pub(crate) fn global_light_without_document(app: &PhotocraftApp, command: &str) -> bool {
+    command == GLOBAL_LIGHT && app.session.active().is_none()
+}
+
 /// Global Light reflects the active document's current shared lighting, or the new-document default when none is open.
 fn global_light_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
     let light = match app.session.active() {
         Some(st) => st.doc.global_light,
-        None => {
-            // Without an open document, Photoshop shows the smaller default-setting variant without Preview.
-            fields.remove("__preview");
-            app.session.prefs().global_light
-        }
+        // Without an open document, Photoshop shows the smaller default-setting variant without Preview
+        // (`global_light_without_document`).
+        None => app.session.prefs().global_light,
     };
     fields.insert("angle".into(), json!(light.angle));
     fields.insert("altitude".into(), json!(light.altitude));
