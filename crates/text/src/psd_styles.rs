@@ -9,9 +9,11 @@
 //! How Photoshop links a run to a named sheet isn't in Adobe's published PSD spec. We read both
 //! a `Parent` index and a `Name` on the run's sheet, and write `Parent` (plus the run's fully
 //! resolved attributes, so the text looks the same whatever a reader makes of the reference).
-//! Named sheets are written with fully resolved attributes too. Unverified against Photoshop.
+//! Named paragraph sheets are written with fully resolved attributes too; named character sheets
+//! hold only what the style sets. How the reference application writes them was not measured.
 
 use photocraft_doc::text::{CharStyle, ParagraphStyle};
+use photocraft_doc::text_styles::{StyleAttrs, char_attrs};
 use photocraft_doc::{TextLayer, TextStyles};
 
 use crate::engine_data::Value as E;
@@ -25,6 +27,9 @@ pub struct PsdStyleSheets {
     pub normal_para: ParagraphStyle,
     /// Named character sheets other than the normal one: (set index, name, resolved style).
     pub char_sheets: Vec<(usize, String, CharStyle)>,
+    /// Per entry of `char_sheets`: the attributes the style sets, when the sheet says so (see
+    /// [`set_attrs`]).
+    pub char_attrs: Vec<Option<StyleAttrs>>,
     /// Named paragraph sheets: (set index, name, paragraph style, character style of its
     /// `DefaultStyleSheet` when that isn't the normal sheet).
     pub para_sheets: Vec<(usize, String, ParagraphStyle, Option<CharStyle>)>,
@@ -74,6 +79,82 @@ fn fill_missing(sheet: &mut E, key: &str, resolved: E) {
     }
 }
 
+/// The attributes of a character style that the `StyleSheetData` entry `key` holds.
+fn attrs_of(key: &str) -> &'static [&'static str] {
+    match key {
+        "Font" => &["font_family", "font_style", "postscript_name", "weight", "italic"],
+        "FontSize" => &["size_pt"],
+        "FauxBold" => &["faux_bold"],
+        "FauxItalic" => &["faux_italic"],
+        "AutoLeading" | "Leading" => &["leading_pt"],
+        "HorizontalScale" => &["horizontal_scale"],
+        "VerticalScale" => &["vertical_scale"],
+        "Tracking" => &["tracking"],
+        "AutoKerning" => &["kerning"],
+        "Kerning" => &["kern"],
+        "BaselineShift" => &["baseline_shift_pt"],
+        "FontCaps" => &["caps"],
+        "FontBaseline" => &["baseline"],
+        "BaselineDirection" => &["rotate_roman"],
+        "Underline" => &["underline"],
+        "Strikethrough" => &["strikethrough"],
+        "Ligatures" => &["ligatures"],
+        "DLigatures" => &["discretionary_ligatures"],
+        "FillColor" => &["color"],
+        k if crate::psd::OPENTYPE_KEYS.iter().any(|(key, _)| *key == k) => &["features"],
+        _ => &[],
+    }
+}
+
+/// The entries every version before #27571 wrote for a character style, whatever the style set.
+const COMPLETE_SHEET: [&str; 16] = [
+    "Font",
+    "FontSize",
+    "FauxBold",
+    "FauxItalic",
+    "AutoLeading",
+    "Leading",
+    "HorizontalScale",
+    "VerticalScale",
+    "Tracking",
+    "AutoKerning",
+    "Kerning",
+    "BaselineShift",
+    "FontCaps",
+    "Underline",
+    "Strikethrough",
+    "FillColor",
+];
+
+/// The attributes the character style of the named `sheet` sets: those its data holds. `None` for
+/// a sheet that does not say: a complete one of an earlier version, and one without the `Parent`
+/// PhotoCraft writes (what a foreign sheet means by an entry equal to the normal sheet's isn't known).
+fn set_attrs(sheet: &E, fonts: &[String], k: f32) -> Option<StyleAttrs> {
+    let data = sheet.get("StyleSheetData").filter(|_| sheet.get("Parent").is_some())?;
+    let E::Dict(entries) = data else { return None };
+    if COMPLETE_SHEET.iter().all(|key| data.get(key).is_some()) {
+        return None;
+    }
+    let read = char_attrs(&char_style(&[], data, fonts, k));
+    let defaults = char_attrs(&CharStyle { font_family: crate::fonts::DEFAULT_FAMILY.into(), ..Default::default() });
+    let mut set = StyleAttrs::new();
+    let mut take = |attr: &str| {
+        if let Some(v) = read.get(attr) {
+            set.insert(attr.to_string(), v.clone());
+        }
+    };
+    for (key, _) in entries {
+        if key == "Font" {
+            // One font name holds family, weight and slant, the unset ones at their defaults.
+            let changed: Vec<&str> = ["font_family", "weight", "italic"].into_iter().filter(|a| read.get(*a) != defaults.get(*a)).collect();
+            if changed.is_empty() { take("font_family") } else { changed.into_iter().for_each(&mut take) }
+        } else {
+            attrs_of(key).iter().for_each(|a| take(a));
+        }
+    }
+    Some(set)
+}
+
 /// Reads the style sheets of a `TySh` block. None when it has no engine data.
 pub fn read_style_sheets(tysh: &[u8], dpi: f32) -> Option<PsdStyleSheets> {
     let t = parse_tysh(tysh)?;
@@ -98,6 +179,7 @@ pub fn read_style_sheets(tysh: &[u8], dpi: f32) -> Option<PsdStyleSheets> {
         let name = s.get("Name").and_then(E::as_str).unwrap_or("").to_string();
         let data = s.get("StyleSheetData").unwrap_or(&empty);
         out.char_sheets.push((i, name, char_style(&[base_data], data, &fonts, k)));
+        out.char_attrs.push(set_attrs(s, &fonts, k));
     }
     for (i, s) in pset.iter().enumerate() {
         if i == normal_p {
@@ -166,12 +248,14 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
         let mut sset: Vec<E> = keep_c.into_iter().collect();
         for d in &styles.character {
             let st = styles.resolve_char(None, Some(d.id), crate::fonts::DEFAULT_FAMILY);
-            let fi = font_index(&st);
-            sset.push(E::Dict(vec![
-                ("Name".into(), E::String(d.name.clone())),
-                ("Parent".into(), E::Int(0)),
-                ("StyleSheetData".into(), style_sheet_data(&st, fi, k)),
-            ]));
+            // Only what the style sets: a filled-in default would read as set by it (#27571).
+            let sets = |key: &str| attrs_of(key).iter().any(|a| d.attrs.contains_key(*a));
+            let fi = if sets("Font") { font_index(&st) } else { 0 };
+            let mut data = style_sheet_data(&st, fi, k);
+            if let E::Dict(entries) = &mut data {
+                entries.retain(|(key, _)| sets(key));
+            }
+            sset.push(E::Dict(vec![("Name".into(), E::String(d.name.clone())), ("Parent".into(), E::Int(0)), ("StyleSheetData".into(), data)]));
         }
         let mut pset: Vec<E> = keep_p.into_iter().collect();
         for d in &styles.paragraph {

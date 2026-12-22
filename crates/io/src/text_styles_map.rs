@@ -25,7 +25,7 @@ pub fn import(doc: &mut Document) -> Vec<String> {
         }
         let Some(sh) = photocraft_text::psd_styles::read_style_sheets(&raw, dpi) else { continue };
         let mut cmap: HashMap<usize, u32> = HashMap::new();
-        for (ix, name, st) in &sh.char_sheets {
+        for ((ix, name, st), set) in sh.char_sheets.iter().zip(&sh.char_attrs) {
             let id = if let Some(id) = char_ids.get(name).copied() {
                 id
             } else {
@@ -33,7 +33,7 @@ pub fn import(doc: &mut Document) -> Vec<String> {
                     warnings.push(format!("character style {:?} was not imported: style id space exhausted", name));
                     continue;
                 };
-                let mut attrs = diff_attrs(st, &sh.normal_char);
+                let mut attrs = set.clone().unwrap_or_else(|| diff_attrs(st, &sh.normal_char));
                 attrs.remove("postscript_name");
                 styles.character.push(CharacterStyleDef { id, name: name.clone(), attrs });
                 char_ids.insert(name.clone(), id);
