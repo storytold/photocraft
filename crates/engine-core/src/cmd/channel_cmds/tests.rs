@@ -2,13 +2,16 @@ use super::*;
 use crate::color_cmds::ColorExt;
 use photocraft_color::SampleType;
 
+#[path = "calculations_new_channel_view_tests.rs"]
+mod calculations_new_channel_view_tests;
+
 fn session_depth(depth: u32) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 40, "height": 20, "depth": depth})).unwrap();
     s
 }
 
-fn session() -> Session {
+pub(super) fn session() -> Session {
     session_depth(8)
 }
 
@@ -358,6 +361,29 @@ fn layer_mask_display_options() {
 }
 
 #[test]
+fn quick_mask_switch_to_selected_areas_colors_and_selects_whole_canvas() {
+    let overlay = |s: &Session| {
+        let d = doc(s);
+        let mask = d.quick_mask.as_ref().unwrap();
+        mask.surface.read_region(d.bounds()).into_iter().map(|value| mask.overlay_coverage(value)).collect::<Vec<_>>()
+    };
+
+    for depth in [8, 16, 32] {
+        let mut s = session_depth(depth);
+        s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+        assert!(overlay(&s).into_iter().all(|coverage| coverage == 0.0), "depth {depth}: untouched Masked Areas has no overlay");
+        s.execute("channel.options", json!({"channel": "quickMask", "indicates": "selected"})).unwrap();
+        assert!(overlay(&s).into_iter().all(|coverage| coverage == 1.0), "depth {depth}: switching colors the whole canvas");
+
+        s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+        let d = doc(&s);
+        let selection = d.selection.as_ref().expect("the whole canvas should be selected");
+        assert_eq!(selection.content_bounds(), d.bounds(), "depth {depth}");
+        assert!(selection.read_region(d.bounds()).into_iter().all(|coverage| coverage == 1.0), "depth {depth}: full selection coverage");
+    }
+}
+
+#[test]
 fn quick_mask_round_trip_keeps_select_all() {
     // #2743 case 2: a full selection comes back full, in either mode.
     for depth in [8, 16] {
@@ -400,6 +426,68 @@ fn quick_mask_odd_states_dont_panic() {
     s.undo();
     s.undo();
     s.execute("select.editInQuickMaskMode", json!({})).unwrap();
+}
+
+#[test]
+fn channels_from_selections_preserve_soft_edges_and_clip_to_the_canvas() {
+    for depth in [8, 16, 32] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 769, "height": 281, "depth": depth})).unwrap();
+        let area = doc(&s).bounds();
+        for default in [0.0, 0.25] {
+            let mut selection = Surface::with_default(PixelFormat::GRAY8, &[default]);
+            selection.fill_rect(Rect::new(498, 251, 521, 288), &[0.6]);
+            selection.fill_rect(Rect::new(743, 112, 782, 142), &[1.0]);
+            selection.fill_rect(Rect::new(1290, -300, 1300, -285), &[0.8]);
+            let expected = planes::plane_surface(&sel::mask_from_surface(Some(&selection), area), area, channel_format(doc(&s)));
+            s.edit("Selection", |doc, _| {
+                doc.selection = Some(selection);
+                Ok(())
+            })
+            .unwrap();
+            for (command, params) in [("channel.newSpot", json!({})), ("channel.new", json!({"fill":"selection"}))] {
+                s.execute(command, params).unwrap();
+                let channel = &doc(&s).channels.last().unwrap().surface;
+                assert!(channel == &expected, "all stored samples, depth {depth}, default {default}, {command}");
+                if depth == 8 && default == 0.0 {
+                    // Mutating the new channel must not change the selection it was made from.
+                    let patch = Rect::new(500, 252, 501, 253);
+                    s.edit("Edit channel", |doc, _| {
+                        doc.channels[0].surface.fill_rect(patch, &[0.0]);
+                        Ok(())
+                    })
+                    .unwrap();
+                    assert!(doc(&s).selection.as_ref().unwrap().pixel(500, 252)[0] > 0.0);
+                    assert_eq!(doc(&s).channels[0].surface.pixel(500, 252), [0.0]);
+                    assert!(s.undo());
+                }
+                assert!(s.undo());
+                assert!(doc(&s).channels.is_empty());
+            }
+            s.execute("channel.newSpot", json!({"fromSelection": false})).unwrap();
+            assert_eq!(doc(&s).channels[0].surface.tile_count(), 0);
+            assert!(s.undo());
+        }
+    }
+}
+
+#[test]
+fn switching_a_channel_to_spot_color_keeps_the_gray_it_shows() {
+    let mut s = session();
+    rect(&mut s, 0, 0, 10, 10, "replace");
+    s.execute("channel.new", json!({"fill": "selection"})).unwrap();
+    let (white, black) = (chan(&s, 0, 5, 5), chan(&s, 0, 20, 15));
+    assert!(white > black, "the selected part shows white");
+    // The ink prints where the stored density is high, which is where the channel shows black.
+    s.execute("channel.options", json!({"channel": 0, "indicates": "spot"})).unwrap();
+    assert!(chan(&s, 0, 20, 15) > chan(&s, 0, 5, 5), "the ink is on the black pixels");
+    s.execute("channel.options", json!({"channel": 0, "indicates": "masked"})).unwrap();
+    assert_eq!((chan(&s, 0, 5, 5), chan(&s, 0, 20, 15)), (white, black), "back to a plain channel shows the same gray");
+    // Changing the ink of a channel that already is spot leaves the plane alone.
+    s.execute("channel.options", json!({"channel": 0, "indicates": "spot"})).unwrap();
+    let plane = (chan(&s, 0, 5, 5), chan(&s, 0, 20, 15));
+    s.execute("channel.options", json!({"channel": 0, "indicates": "spot", "solidity": 30})).unwrap();
+    assert_eq!(plane, (chan(&s, 0, 5, 5), chan(&s, 0, 20, 15)));
 }
 
 #[test]
@@ -513,8 +601,9 @@ fn calculations_results() {
         .unwrap();
     assert_eq!(r["document"], 1);
     let d = doc(&s);
-    assert_eq!(d.mode, ColorMode::Grayscale);
-    let v = d.layers[0].surface().unwrap().pixel(5, 5)[0];
+    // A Multichannel document whose one channel stores the result as ink (#14515).
+    assert_eq!(d.mode, ColorMode::Multichannel);
+    let v = 1.0 - d.channels[0].surface.pixel(5, 5)[0];
     assert!((v - 0.5).abs() < 0.01, "{v}");
     s.set_active(0);
     assert!(s.execute("image.calculations", json!({"source1": {"channel": 0}, "source2": {"channel": 1}, "result": "x"})).is_err());
@@ -547,6 +636,47 @@ fn image_size_and_rotate_carry_channels_and_quick_mask() {
     let d = doc(&s);
     assert_eq!(d.channels[0].surface.format().sample, SampleType::U16);
     assert_eq!(d.quick_mask.as_ref().unwrap().surface.format().sample, SampleType::U16);
+}
+
+#[test]
+fn apply_image_rejects_an_unknown_key_and_preserves_both_source_forms() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 20, "background": "white"})).unwrap();
+    s.edit("Paint source", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let red = photocraft_raster::from_rgba(&surface.format(), [1.0, 0.0, 0.0, 1.0]);
+        surface.fill_rect(photocraft_geom::Rect::new(0, 0, 20, 20), &red);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("file.new", json!({"width": 40, "height": 20, "background": "black"})).unwrap();
+
+    let cmd = "image.applyImage";
+    let before = s.active().unwrap().doc.clone();
+    let history = s.active().unwrap().history.past_len();
+    let err = s.execute(cmd, json!({"sourceDocument": 0, "blending": "normal", "opactiy": 0})).unwrap_err();
+    assert!(err.to_string().contains("unknown parameter `opactiy`"));
+    assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc));
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+
+    let nested = json!({
+        "source": {"document": 0, "layer": "merged", "channel": "composite", "invert": false},
+        "mask": {"document": 0, "layer": "merged", "channel": "green", "invert": false},
+        "blending": "normal"
+    });
+    let flat = json!({
+        "sourceDocument": 0, "sourceLayer": "merged", "sourceChannel": "composite", "sourceInvert": false,
+        "maskDocument": 0, "maskLayer": "merged", "maskChannel": "green", "maskInvert": false,
+        "blending": "normal"
+    });
+    s.execute(cmd, nested).unwrap();
+    let masked = px(&s, 10, 10);
+    let revealed = px(&s, 30, 10);
+    assert_eq!(&masked[..3], &[0.0, 0.0, 0.0]);
+    assert_eq!(&revealed[..3], &[1.0, 1.0, 1.0]);
+    s.undo();
+    s.execute(cmd, flat).unwrap();
+    assert_eq!((px(&s, 10, 10), px(&s, 30, 10)), (masked, revealed));
 }
 
 #[test]
@@ -634,6 +764,50 @@ fn clear_with_an_alpha_channel_or_quick_mask_targeted_fills_it_not_the_layer() {
     let q = doc(&s).quick_mask.as_ref().unwrap().surface.sample_channel(5, 5, 0);
     assert_eq!(q, 0.0);
     assert_eq!(px(&s, 5, 5), layer, "the layer is untouched in Quick Mask mode");
+}
+
+#[test]
+fn multichannel_composite_does_not_turn_clear_or_transform_into_first_ink_edits() {
+    let mut s = session();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    let view = &s.active().unwrap().channel_view;
+    assert!(view.all_inks, "the composite selects all Multichannel inks");
+    assert_eq!(targeted_channel(&s), None, "ordinary Clear keeps composite/layer semantics");
+
+    s.execute("channel.target", json!({"channel": "Magenta"})).unwrap();
+    assert!(!s.active().unwrap().channel_view.all_inks, "selecting one ink exits composite targeting");
+    assert_eq!(targeted_channel(&s), Some(json!({"target": {"channel": 1}})));
+}
+
+#[test]
+fn clear_on_the_multichannel_composite_does_not_clear_the_first_ink_channel() {
+    let mut s = session();
+    s.execute("layer.new.layer", json!({"name": "Pixels"})).unwrap();
+    s.edit("seed layer", |doc, active| {
+        let bounds = doc.bounds();
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let color = photocraft_raster::from_rgba(&surface.format(), [0.8, 0.3, 0.6, 1.0]);
+        surface.fill_rect(bounds, &color);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    let before_inks: Vec<_> = (0..doc(&s).channels.len()).map(|i| chan(&s, i, 2, 2)).collect();
+    let replacement = if before_inks[0] < 0.5 { 1.0 } else { 0.0 };
+    s.tools.background = [replacement, replacement, replacement, 1.0];
+
+    assert!(!s.is_enabled("edit.clear"), "the composite keeps the empty Background's Clear refusal");
+    let error = s.execute("edit.clear", json!({})).unwrap_err().to_string();
+    assert!(error.contains("channel"), "the refusal explains the Multichannel layer restriction: {error}");
+
+    let after_inks: Vec<_> = (0..doc(&s).channels.len()).map(|i| chan(&s, i, 2, 2)).collect();
+    assert_eq!(after_inks, before_inks, "Clear retains every ink plane");
+
+    s.execute("channel.target", json!({"channel": "Cyan"})).unwrap();
+    s.execute("edit.clear", json!({})).unwrap();
+    assert_eq!(chan(&s, 0, 2, 2), replacement, "Clear still changes an individually targeted ink");
 }
 
 #[test]
@@ -758,4 +932,80 @@ fn merge_channels_waits_for_three_grayscale_documents() {
     assert!(s.is_enabled("channel.merge"));
     s.execute("channel.merge", json!({"mode": "lab"})).unwrap();
     assert_eq!(s.documents().len(), 2, "the three of one size merged; the other is left");
+}
+
+#[test]
+fn loading_a_layers_transparency_reads_only_its_tiles_with_the_same_result() {
+    // A layer's own transparency is read from its tiles alone (`transparency_band`); the
+    // selection must match the full-canvas path (`planes` + `combine_scaled`) for the same source.
+    let cmd = "select.loadSelection";
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 600, "height": 300, "background": "transparent"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("paint", |doc, _| {
+        let surf = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+        surf.fill_rect(photocraft_geom::Rect::new(10, 10, 50, 30), &[1.0, 0.0, 0.0, 0.5]);
+        surf.fill_rect(photocraft_geom::Rect::new(300, 100, 420, 250), &[0.0, 1.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let modes = [("new", SelectionMode::Replace), ("add", SelectionMode::Add), ("subtract", SelectionMode::Subtract), ("intersect", SelectionMode::Intersect)];
+    for (op, mode) in modes {
+        if op != "new" {
+            rect(&mut s, 20, 15, 400, 200, "new");
+        }
+        let p = json!({"channel": "transparency", "layer": id.0, "operation": op});
+        let (old, area) = (doc(&s).selection.clone(), doc(&s).bounds());
+        let src = super::refs::resolve_source(&s, &p, cmd, true).unwrap();
+        assert!(src.transparency_band(&|| false).is_some(), "{op}: a layer's own transparency takes the band path");
+        let plane = src.planes(cmd).unwrap().into_iter().next().unwrap();
+        let expected = sel::combine_scaled(old.as_ref(), &plane, area, mode);
+        s.execute(cmd, p).unwrap();
+        for y in (0..300).step_by(7) {
+            for x in (0..600).step_by(7) {
+                let want = expected.as_ref().map_or(0.0, |m| m.sample_channel(x, y, 0));
+                let got = sel_at(&s, x, y);
+                assert!((want - got).abs() < 1e-4, "{op}: ({x}, {y}): {got} vs {want}");
+            }
+        }
+    }
+}
+
+#[test]
+fn adding_to_a_selection_past_the_canvas_edge_matches_the_full_canvas_path() {
+    // The band path keeps the old selection outside the band; the full-canvas path keeps only
+    // the canvas. A selection a transform moved past the edge must come out the same either way.
+    let cmd = "select.loadSelection";
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 600, "height": 300, "background": "transparent"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("paint", |doc, _| {
+        doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(300, 100, 420, 250), &[0.0, 1.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    for (op, mode) in [("add", SelectionMode::Add), ("subtract", SelectionMode::Subtract)] {
+        s.edit("off-canvas selection", |doc, _| {
+            let mut m = Surface::new(PixelFormat::GRAY8);
+            m.fill_rect(Rect::new(-700, -400, 350, 150), &[1.0]);
+            doc.selection = Some(m);
+            Ok(())
+        })
+        .unwrap();
+        let p = json!({"channel": "transparency", "layer": id.0, "operation": op});
+        let (old, area) = (doc(&s).selection.clone(), doc(&s).bounds());
+        let src = super::refs::resolve_source(&s, &p, cmd, true).unwrap();
+        let plane = src.planes(cmd).unwrap().into_iter().next().unwrap();
+        let expected = sel::combine_scaled(old.as_ref(), &plane, area, mode);
+        s.execute(cmd, p).unwrap();
+        let got = doc(&s).selection.clone();
+        let bounds = |m: &Option<Surface>| m.as_ref().map_or(Rect::EMPTY, Surface::content_bounds);
+        assert_eq!(bounds(&got), bounds(&expected), "{op}: the same extent as the full-canvas path");
+        for (x, y) in [(10, 10), (340, 140), (360, 120), (400, 200)] {
+            let at = |m: &Option<Surface>| m.as_ref().map_or(0.0, |m| m.sample_channel(x, y, 0));
+            assert!((at(&got) - at(&expected)).abs() < 1e-4, "{op}: ({x}, {y})");
+        }
+    }
 }

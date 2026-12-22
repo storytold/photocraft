@@ -18,7 +18,8 @@ const BLOCKED: Option<Cursor> = Some(Cursor::System(CursorIcon::NotAllowed));
 fn pixel_layer() -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = harness(Tool::Brush);
     h.state_mut().run("layer.new.layer", json!({})).unwrap();
-    h.state_mut().run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    // Light like the white background, so hiding the layer leaves the brush ring's black-or-white look (#19613) as it was.
+    h.state_mut().run("edit.fill", json!({"color": "#ffff00"})).unwrap();
     h
 }
 
@@ -102,7 +103,7 @@ fn locked_pixel_clicks_keep_their_refusal_and_history() {
 }
 
 #[test]
-fn hidden_layers_partial_locks_and_groups_keep_each_tools_normal_cursor() {
+fn hidden_layers_and_partial_locks_keep_each_tools_normal_cursor_and_a_locked_group_blocks() {
     let mut h = pixel_layer();
     let normal = TOOLS.map(|tool| image_cursor(&mut h, tool));
     for lock in ["pixels", "transparency", "position"] {
@@ -117,7 +118,7 @@ fn hidden_layers_partial_locks_and_groups_keep_each_tools_normal_cursor() {
 
     h.state_mut().run("layer.new.group", json!({})).unwrap();
     h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
-    assert_eq!(TOOLS.map(|tool| image_cursor(&mut h, tool)), normal, "locked group itself");
+    assert_eq!(TOOLS.map(|tool| image_cursor(&mut h, tool)), [BLOCKED; 3], "locked group itself");
 }
 
 #[test]

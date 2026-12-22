@@ -62,14 +62,11 @@ fn three_groups_have_ordered_radios_title_case_labels_and_only_implemented_contr
     assert_eq!(check(&h, ONLY), (true, false));
     assert!(preview.query_all_by_label("Brush Preview Color").next().is_some());
     for (label, expected) in [
-        (CROSSHAIR, "Always show crosshair in center of brush cursor"),
-        (ONLY, "Switch to only a crosshair while painting to improve performance with large brushes"),
-        ("Brush Preview Color", "Color to use for brush editing preview"),
+        (CROSSHAIR, "Draws a crosshair at the center of the brush outline."),
+        (ONLY, "Shows just a crosshair during a stroke, which keeps large brushes responsive."),
+        ("Brush Preview Color", "The color of the preview shown while you edit a brush."),
     ] {
         assert_eq!(h.get_by_label(label).accesskit_node().description().as_deref(), Some(expected));
-    }
-    for missing in ["Brush Tip Outline", "No Cursor While Painting", "Show Brush Leash While Smoothing", "Brush Leash Color"] {
-        assert!(h.query_all_by_label(missing).next().is_none(), "{missing}");
     }
 }
 
@@ -115,7 +112,8 @@ fn existing_keys_are_edited_by_radios_and_checks_and_cancel_discards_the_draft()
     let saved = &h.state().session.prefs().cursors;
     assert_eq!(
         serde_json::to_value(saved).unwrap(),
-        json!({"painting":"normalTip", "other":"standard", "showCrosshairInBrushTip":false, "showOnlyCrosshairWhilePainting":false, "brushPreviewColor":"#ff0000"})
+        json!({"painting":"normalTip", "brushTipOutline":"bold", "other":"standard", "showCrosshairInBrushTip":false, "showOnlyCrosshairWhilePainting":false, "noCursorWhilePainting":false, "brushPreviewColor":"#ff0000",
+               "showBrushLeashWhileSmoothing":false, "brushLeashColor":"#ff4aff"})
     );
 }
 

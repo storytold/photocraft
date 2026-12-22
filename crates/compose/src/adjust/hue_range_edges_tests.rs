@@ -7,7 +7,7 @@ use photocraft_geom::Rect;
 fn reds(bounds: [f32; 4], hue: f32, saturation: f32, lightness: f32) -> Adjustment {
     let mut ranges = HueRange::defaults();
     ranges[0] = HueRange { hue, saturation, lightness, bounds };
-    Adjustment::HueSaturation { hue: 0.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges }
+    Adjustment::HueSaturation { hue: 0.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges, inactive: None }
 }
 
 fn run(adj: &Adjustment, rgb: [u8; 3]) -> [u8; 3] {
@@ -76,12 +76,24 @@ fn hard_edge_stays_sharp_through_the_hue_tables() {
     assert_eq!(run(&hard, [255, 85, 0]), [255, 85, 0]);
 }
 
+/// A fade steeper than one step of the tables is still a fade: only sliders set to the same hue
+/// make a hard edge, so a hue the range hasn't reached yet isn't taken in full.
+#[test]
+fn a_steep_fade_is_not_taken_for_a_hard_edge() {
+    let mut ranges = HueRange::defaults();
+    ranges[0] = HueRange { hue: 0.0, saturation: -100.0, lightness: 0.0, bounds: [0.0, 0.01, 30.0, 40.0] };
+    assert_eq!(ranges[0].weight_8bit(0.8), 0.0);
+    let table = hue_range_tables(&ranges, Some(SampleType::U8));
+    let at = lut(&table[1], 0.8 / 360.0);
+    assert!(at > -0.5, "{at}");
+}
+
 #[test]
 fn overlapping_ranges_still_add() {
     let mut ranges = HueRange::defaults();
     ranges[0].saturation = -100.0;
     ranges[1].saturation = -100.0;
-    let both = hue_range_tables(&ranges, true);
+    let both = hue_range_tables(&ranges, Some(SampleType::U8));
     let k = (LUT_SIZE - 1) / 12; // about hue 30°, between reds and yellows
     let one = |i: usize| ranges[i].weight_8bit(k as f32 * 360.0 / (LUT_SIZE - 1) as f32);
     assert!((both[1][k] + one(0) + one(1)).abs() < 1e-5, "{}", both[1][k]);
