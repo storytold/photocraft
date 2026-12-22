@@ -203,6 +203,8 @@ mod attribute_tests;
 #[cfg(test)]
 mod dropdown_focus_colour_tests;
 #[cfg(test)]
+mod empty_type_tests;
+#[cfg(test)]
 mod find_tests;
 #[cfg(test)]
 mod hidden_target_row_edit_tests;
