@@ -206,14 +206,22 @@ fn cases_that_were_not_measured_keep_the_tools_hint() {
 fn an_applied_box_that_still_commits_shows_the_tools_hint() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = harness();
-    crate::tool_memory::select(h.state_mut(), Tool::SelectionBrush);
-    let tool = "Click and drag to mark an area with the Selection Brush.";
-    open(&mut h, "edit.freeTransform");
-    for (job, hint) in [(None, Some(TransformHint::Idle)), (Some(JobId(u64::MAX)), None), (None, Some(TransformHint::Idle))] {
-        h.state_mut().transform_preview.as_mut().unwrap().committing = job;
-        h.run_steps(4);
-        assert!(h.state().ui.transform.is_some(), "the session stays");
-        assert_hint(&h, hint, &format!("job {job:?}"));
-        assert_eq!(shows(&h, tool), hint.is_none(), "job {job:?}: the tool's hint");
+    for (tool, line) in [(Tool::SelectionBrush, "Click and drag to mark an area with the Selection Brush."), (Tool::Move, MOVE)] {
+        crate::tool_memory::select(h.state_mut(), tool);
+        for (command, open_hint) in [("edit.freeTransform", Some(TransformHint::Idle)), ("edit.transform.warp", None)] {
+            open(&mut h, command);
+            for (job, hint) in [(None, open_hint), (Some(JobId(u64::MAX)), None), (None, open_hint)] {
+                let case = format!("{tool:?}, {command}, job {job:?}");
+                h.state_mut().transform_preview.as_mut().unwrap().committing = job;
+                h.run_steps(4);
+                assert!(h.state().ui.transform.is_some(), "{case}: the session stays");
+                assert_hint(&h, hint, &case);
+                // Over an open Warp only the Move tool gives up its line.
+                let tools_line = job.is_some() || (hint.is_none() && tool != Tool::Move);
+                assert_eq!(shows(&h, line), tools_line, "{case}: the tool's hint");
+            }
+            crate::transform_tool::cancel(h.state_mut());
+            h.run_steps(4);
+        }
     }
 }
