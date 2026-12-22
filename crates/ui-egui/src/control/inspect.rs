@@ -270,6 +270,8 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         "cameraRaw": crate::camera_raw_ui::describe(app),
     });
     // The active document's Layers panel filter (#10877) and its switch (#18186).
+    // Slice Select's selection (#26571): the selected slices' display numbers, the first picked first.
+    out["slices"] = crate::slice_ui::inspect(app);
     out["layerFilter"] = json!(app.ui.layer_filter);
     out["layerFilter"]["on"] = json!(!app.ui.layer_filter_off);
     out
