@@ -73,9 +73,9 @@ pub(crate) fn choices() -> Vec<((Option<BlendMode>, bool), &'static str)> {
     choices
 }
 
-/// The Pattern Stamp's Mode list in the options bar's order: [`choices`] without Clear, which the
-/// reference application's list doesn't have (#12879).
-pub(crate) fn pattern_stamp_choices() -> Vec<((Option<BlendMode>, bool), &'static str)> {
+/// The Pattern and Clone Stamps' Mode list in the options bar's order: [`choices`] without Clear,
+/// which the reference application's list doesn't have (#12879, #12602).
+pub(crate) fn stamp_choices() -> Vec<((Option<BlendMode>, bool), &'static str)> {
     choices().into_iter().filter(|c| c.0 != (None, false)).collect()
 }
 
@@ -102,15 +102,15 @@ fn blend_items(behind: bool, clear: bool) -> Vec<Item> {
 
 /// `tool`'s menu, top to bottom. Empty for a tool without one (its Shift+right-click keeps its
 /// other route). Only what the tool's options bar offers is listed: the reference application's
-/// Behind for the Clone Stamp, Gradient and Paint Bucket, the Blur, Sharpen and
-/// Smudge modes, the Spot Healing modes and the Healing Brush's source have no setting here.
+/// Behind for the Paint Bucket, the Blur, Sharpen and Smudge modes, the Spot Healing modes and
+/// the Healing Brush's source have no setting here. The Gradient's list has no Behind either;
+/// `context_items` adds it on ordinary RGB 8-bit layers.
 pub(crate) fn items(tool: Tool) -> Vec<Item> {
     let with_brush = |rest: Vec<Item>| std::iter::once(Item::EditBrush).chain(std::iter::once(Item::Separator)).chain(rest).collect::<Vec<_>>();
     match tool {
         Tool::Brush | Tool::Pencil => with_brush(blend_items(true, true)),
         // The History Brush's measured list has Behind after Dissolve and no Clear (#12849).
-        Tool::PatternStamp | Tool::HistoryBrush => with_brush(blend_items(true, false)),
-        Tool::CloneStamp => with_brush(blend_items(false, false)),
+        Tool::PatternStamp | Tool::CloneStamp | Tool::HistoryBrush => with_brush(blend_items(true, false)),
         Tool::MixerBrush | Tool::ColorReplacement | Tool::BackgroundEraser | Tool::Blur | Tool::Sharpen | Tool::Smudge => vec![Item::EditBrush],
         Tool::Eraser => ["brush", "pencil", "block"].into_iter().map(Item::Eraser).collect(),
         Tool::Dodge | Tool::Burn => with_brush(["shadows", "midtones", "highlights"].into_iter().map(Item::Range).collect()),
@@ -144,7 +144,7 @@ fn context_items(tool: Tool, gradient_pixels: bool) -> Vec<Item> {
 
 /// The rows' labels for the active target, separators left out (what `ui.inspect` reports as `choices`).
 pub(crate) fn labels(app: &PhotocraftApp, tool: Tool) -> Vec<&'static str> {
-    context_items(tool, gradient_context_layer(app, tool).is_some()).into_iter().filter_map(Item::label).collect()
+    context_items(tool, gradient_context_layer(app, tool).is_some()).into_iter().filter_map(|i| shown_label(app, i)).collect()
 }
 
 /// Whether this Brush target uses the single-channel layer-mask mode list.
@@ -164,7 +164,8 @@ pub(crate) fn allowed_on_layer_mask(item: Item) -> bool {
 
 /// Is a row available? A Brush on a layer mask loses the modes that need colour or transparency. Behind and Clear
 /// need transparency: greyed on the Background layer. The Brush's and Pencil's modes also follow the document
-/// ([`painting_enabled`]).
+/// ([`painting_enabled`]). The Classic gradient also greys Behind on Lock All, locked transparent/image pixels, and a
+/// solid colour fill (#18633).
 pub(crate) fn enabled(app: &PhotocraftApp, item: Item) -> bool {
     if app.ui.tool == Tool::HistoryBrush
         && let Some(st) = app.session.active()
@@ -178,9 +179,20 @@ pub(crate) fn enabled(app: &PhotocraftApp, item: Item) -> bool {
     if !allowed_on_layer_mask(item) && limits_layer_mask_modes(app, app.ui.tool) {
         return false;
     }
+    // The Classic gradient's Indexed Color list keeps only Threshold (Normal) and Dissolve (#17537): the blend keys skip the rest.
+    // Gradient mode keeps its keys.
+    if app.ui.tool == Tool::Gradient
+        && app.ui.tool_options.gradient_classic
+        && let Item::Blend(mode) = item
+        && !matches!(mode, BlendMode::Normal | BlendMode::Dissolve)
+        && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed)
+    {
+        return false;
+    }
     let painting = matches!(app.ui.tool, Tool::Brush | Tool::Pencil);
     match item {
         Item::Separator => false,
+        Item::Behind if app.ui.tool == Tool::Gradient => gradient_behind_enabled(app),
         Item::Behind | Item::Clear | Item::Blend(_) if painting => painting_enabled(app, item),
         Item::Behind | Item::Clear => !on_background(app),
         _ => true,
@@ -207,13 +219,35 @@ fn gradient_context_layer(app: &PhotocraftApp, tool: Tool) -> Option<(&Document,
     Some((doc, doc.layer(st.active_layer?)?))
 }
 
+/// Whether the Classic gradient's Behind mode can paint into the active layer's transparent areas.
+pub(crate) fn gradient_behind_enabled(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else {
+        return true;
+    };
+    let Some(id) = st.active_layer else {
+        return true;
+    };
+    let Some(l) = st.doc.layer(id) else {
+        return true;
+    };
+    if crate::doc_props_ui::is_background(&st.doc, l) {
+        return false;
+    }
+    // A lock on an enclosing group counts too, as in the canvas menu's rule (`context_enabled`).
+    let locks = st.doc.effective_locks(id);
+    if locks.all || locks.transparency || locks.pixels {
+        return false;
+    }
+    !matches!(l.content, photocraft_doc::LayerContent::Fill(photocraft_doc::Fill::Solid(_)))
+}
+
 fn context_enabled(app: &PhotocraftApp, item: Item) -> bool {
     if app.ui.tool != Tool::Gradient || item != Item::Behind {
         return enabled(app, item);
     }
     let Some((doc, layer)) = gradient_context_layer(app, app.ui.tool) else { return false };
     let locks = doc.effective_locks(layer.id);
-    !locks.all && !locks.transparency && !doc.is_background(layer.id) && !matches!(layer.content, LayerContent::Fill(Fill::Solid(_)))
+    !locks.all && !locks.transparency && !locks.pixels && !doc.is_background(layer.id) && !matches!(layer.content, LayerContent::Fill(Fill::Solid(_)))
 }
 
 fn on_background(app: &PhotocraftApp) -> bool {
@@ -249,6 +283,12 @@ pub(crate) fn painting_enabled(app: &PhotocraftApp, item: Item) -> bool {
         Item::Behind | Item::Clear => None,
         _ => return true,
     };
+    if blend.is_none()
+        && app.ui.tool == Tool::Pencil
+        && (app.layer_mask_targeted() || st.active_layer.is_some_and(|id| st.doc.effective_locks(id).transparency))
+    {
+        return false;
+    }
     match (mode, blend) {
         (ColorMode::Indexed, b) => matches!(b, Some(BlendMode::Normal | BlendMode::Dissolve)),
         (ColorMode::Bitmap, b) => matches!(b, Some(BlendMode::Normal | BlendMode::Dissolve | BlendMode::Darken | BlendMode::Lighten)),
@@ -257,6 +297,12 @@ pub(crate) fn painting_enabled(app: &PhotocraftApp, item: Item) -> bool {
         (_, None) => !on_background(app),
         _ => true,
     }
+}
+
+/// Whether a selected Pencil Behind or Clear mode reads Normal on this target.
+/// Quick Mask and alpha channels change the displayed value without changing their existing menu entries.
+pub(crate) fn pencil_shows_normal(app: &PhotocraftApp) -> bool {
+    !painting_enabled(app, Item::Behind) || app.session.active().is_some_and(|st| st.doc.quick_mask.is_some()) || crate::panels::color::alpha_target(app)
 }
 
 /// [`painting_enabled`] for an options-bar Mode choice: `(mode, behind)`, `(None, false)` Clear.
@@ -292,7 +338,7 @@ pub(crate) fn threshold_label(app: &PhotocraftApp) -> bool {
 
 /// A row's label as the menu shows it: Normal reads Threshold for the Brush and Pencil in an
 /// Indexed or Bitmap document.
-fn shown_label(app: &PhotocraftApp, item: Item) -> Option<&'static str> {
+pub(crate) fn shown_label(app: &PhotocraftApp, item: Item) -> Option<&'static str> {
     if item == Item::Blend(BlendMode::Normal) && matches!(app.ui.tool, Tool::Brush | Tool::Pencil) && threshold_label(app) {
         return Some("Threshold");
     }
@@ -301,6 +347,16 @@ fn shown_label(app: &PhotocraftApp, item: Item) -> Option<&'static str> {
 
 /// The checked row: `tool`'s current mode, as its options bar shows it.
 pub(crate) fn current(app: &PhotocraftApp, tool: Tool) -> Option<Item> {
+    let item = stored(app, tool)?;
+    if tool == Tool::Pencil && matches!(item, Item::Behind | Item::Clear) && pencil_shows_normal(app) {
+        Some(Item::Blend(BlendMode::Normal))
+    } else {
+        Some(item)
+    }
+}
+
+/// The chosen mode even if this target displays a different value.
+pub(crate) fn stored(app: &PhotocraftApp, tool: Tool) -> Option<Item> {
     let o = &app.ui.tool_options;
     let brush = &app.session.tools.brush;
     let painting = |clear: bool| {
@@ -315,8 +371,7 @@ pub(crate) fn current(app: &PhotocraftApp, tool: Tool) -> Option<Item> {
     let item = match tool {
         Tool::Brush => painting(o.brush_clear),
         Tool::Pencil => painting(o.pencil_clear),
-        Tool::PatternStamp | Tool::HistoryBrush => painting(false),
-        Tool::CloneStamp => Item::Blend(crate::blend_keys::brush_tool_mode(tool, brush.mode)),
+        Tool::PatternStamp | Tool::CloneStamp | Tool::HistoryBrush => painting(false),
         // Replace wins over the brush's blend mode: it is the row the tool option selects (#12101).
         Tool::Healing => {
             if o.healing_replace {
@@ -325,7 +380,9 @@ pub(crate) fn current(app: &PhotocraftApp, tool: Tool) -> Option<Item> {
                 Item::Blend(crate::blend_keys::brush_tool_mode(tool, brush.mode))
             }
         }
-        // This menu has no Behind row for the Gradient, so no row is checked rather than Normal (#12011).
+        // Outside ordinary RGB 8-bit layers the menu has no Behind row for the Gradient, so no row
+        // is checked rather than Normal (#12011). On those layers `context_items` adds Behind and
+        // `checked` leaves every row unchecked.
         Tool::Gradient if o.gradient_behind => Item::Behind,
         Tool::Gradient => Item::Blend(o.gradient_blend_mode),
         Tool::PaintBucket if crate::panels::options_bar::fill::bucket_background_normal(app) => Item::Blend(BlendMode::Normal),
@@ -371,20 +428,24 @@ pub(crate) fn opens_on(app: &PhotocraftApp, tool: Tool, mods: Mods, doc: Option<
 }
 
 /// The engine command a row runs, if any: a brush-based tool's mode goes through
-/// `tools.setBrush`, as its options-bar dropdown does. The Brush, Pencil and Pattern Stamp also
-/// set or clear Behind (Clear keeps the underlying mode, as the options bar does).
+/// `tools.setBrush`, as its options-bar dropdown does. The Brush, Pencil and both stamps also set
+/// or clear Behind (Clear keeps the underlying mode, as the options bar does).
 pub(crate) fn engine_call(app: &PhotocraftApp, tool: Tool, item: Item) -> Option<(&'static str, Value)> {
     let brush = match (tool, item) {
-        (Tool::Brush | Tool::Pencil | Tool::PatternStamp | Tool::HistoryBrush, Item::Blend(m)) => json!({"mode": m, "behind": false}),
-        (Tool::Brush | Tool::Pencil | Tool::PatternStamp | Tool::HistoryBrush, Item::Behind) => json!({"mode": BlendMode::Normal, "behind": true}),
+        (Tool::Brush | Tool::Pencil | Tool::PatternStamp | Tool::CloneStamp | Tool::HistoryBrush, Item::Blend(m)) => json!({"mode": m, "behind": false}),
+        (Tool::Brush | Tool::Pencil | Tool::PatternStamp | Tool::CloneStamp | Tool::HistoryBrush, Item::Behind) => {
+            json!({"mode": BlendMode::Normal, "behind": true})
+        }
         (Tool::Brush | Tool::Pencil, Item::Clear) => json!({"mode": app.session.tools.brush.mode, "behind": false}),
-        (Tool::CloneStamp | Tool::Healing, Item::Blend(m)) => json!({"mode": m}),
+        (Tool::Healing, Item::Blend(m)) => json!({"mode": m}),
         _ => return None,
     };
     Some(("tools.setBrush", json!({ "brush": brush })))
 }
 
-/// The row of the open menu whose English label is `label`, if it can be chosen now.
+/// The row of the open menu whose English label is `label`, if it can be chosen now. The label is the one the
+/// menu shows, so Threshold names the Normal row of the Brush and Pencil in an Indexed or Bitmap document (#13167);
+/// Normal still picks it.
 pub(crate) fn find(app: &PhotocraftApp, label: &str) -> Result<Item, String> {
     if !app.ui.canvas_tool_menu.as_ref().is_some_and(|m| matches!(m.kind, MenuKind::BrushMode { .. }) && m.tool == app.ui.tool) {
         return Err("no Shift+right-click menu is open".into());
@@ -392,7 +453,7 @@ pub(crate) fn find(app: &PhotocraftApp, label: &str) -> Result<Item, String> {
     let tool = app.ui.tool;
     let item = context_items(tool, gradient_context_layer(app, tool).is_some())
         .into_iter()
-        .find(|i| i.label() == Some(label))
+        .find(|i| shown_label(app, *i) == Some(label) || i.label() == Some(label))
         .ok_or_else(|| format!("the menu has no row `{label}`"))?;
     if !context_enabled(app, item) {
         return Err(format!("`{label}` is unavailable"));
@@ -469,10 +530,10 @@ pub(crate) fn entries(app: &PhotocraftApp, tool: Tool, plain: bool) -> Vec<Entry
         .into_iter()
         .map(|item| match item.label() {
             Some(label) => {
-                // The id stays the English label; the Brush and Pencil show Normal as Threshold in
-                // an Indexed or Bitmap document (#11815).
+                // The id is the English label as shown, so `ui.context.choose` takes what the menu reads: the
+                // Brush and Pencil show Normal as Threshold in an Indexed or Bitmap document (#11815, #13167).
                 let shown = shown_label(app, item).unwrap_or(label);
-                Entry::new(label.to_string(), tl!(shown).to_string()).enabled(context_enabled(app, item)).checked(Some(item) == current)
+                Entry::new(shown.to_string(), tl!(shown).to_string()).enabled(context_enabled(app, item)).checked(Some(item) == current)
             }
             None => Entry::separator(),
         })
@@ -490,6 +551,10 @@ mod gradient_shift_mode_list_tests;
 #[cfg(test)]
 #[path = "pattern_stamp_behind_tests.rs"]
 mod pattern_stamp_behind_tests;
+
+#[cfg(test)]
+#[path = "clone_stamp_behind_tests.rs"]
+mod clone_stamp_behind_tests;
 
 #[cfg(test)]
 #[path = "paint_bucket_right_click_menu_tests.rs"]

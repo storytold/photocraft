@@ -97,6 +97,9 @@ fn object<T: Serialize>(s: &T) -> StyleAttrs {
     }
 }
 
+/// Start of the `apply_attrs` error for an attribute the style does not have.
+const UNKNOWN_ATTR: &str = "unknown style attribute";
+
 /// `base` with `attrs` applied. Fails if an attribute has the wrong type.
 pub fn apply_attrs<T: Serialize + serde::de::DeserializeOwned>(base: &T, attrs: &StyleAttrs) -> Result<T, String> {
     if attrs.is_empty() {
@@ -109,11 +112,29 @@ pub fn apply_attrs<T: Serialize + serde::de::DeserializeOwned>(base: &T, attrs: 
             continue;
         }
         if !m.contains_key(k) {
-            return Err(format!("unknown style attribute {k:?}"));
+            return Err(format!("{UNKNOWN_ATTR} {k:?}"));
         }
         m.insert(k.clone(), x.clone());
     }
     serde_json::from_value(v).map_err(|e| e.to_string())
+}
+
+/// Log line for a failed `apply_attrs`: operation, style id and a category, never the error text.
+fn failure_message(op: &str, id: Option<u32>, err: &str) -> String {
+    let category = if err.starts_with(UNKNOWN_ATTR) { "unknown_attribute" } else { "invalid_value" };
+    format!("style attributes not applied: op={op} style_id={id:?} error={category}")
+}
+
+/// `base` with `attrs` applied, or `base` unchanged if they do not apply. The log names only the
+/// operation, the style id and an error category: the error text can repeat document values.
+fn apply_or_keep<T: Serialize + serde::de::DeserializeOwned>(op: &str, id: Option<u32>, base: T, attrs: &StyleAttrs) -> T {
+    match apply_attrs(&base, attrs) {
+        Ok(v) => v,
+        Err(e) => {
+            log::debug!("{}", failure_message(op, id, &e));
+            base
+        }
+    }
 }
 
 /// Attributes of `style` that differ from `base` (the style reference is ignored).
@@ -190,9 +211,9 @@ impl TextStyles {
     /// [`resolve_para`](Self::resolve_para) given the definition itself (a listing has it in
     /// hand, and looking each up by id again is a scan of the styles per style).
     pub fn resolve_para_def(&self, para: Option<&ParagraphStyleDef>) -> ParagraphStyle {
-        let mut s = apply_attrs(&ParagraphStyle::default(), &self.basic.para_attrs).unwrap_or_default();
-        if let Some(def) = para {
-            s = apply_attrs(&s, &def.para_attrs).unwrap_or(s);
+        let mut s = apply_or_keep("resolve_para.basic", Some(0), ParagraphStyle::default(), &self.basic.para_attrs);
+        if let Some(def) = para.filter(|d| d.id != 0) {
+            s = apply_or_keep("resolve_para.paragraph", Some(def.id), s, &def.para_attrs);
         }
         s.style_sheet = para.map(|d| d.id).filter(|id| *id != 0);
         s
@@ -208,12 +229,12 @@ impl TextStyles {
     /// [`resolve_char`](Self::resolve_char) given the definitions themselves.
     pub fn resolve_char_def(&self, para: Option<&ParagraphStyleDef>, chr: Option<&CharacterStyleDef>, default_family: &str) -> CharStyle {
         let base = CharStyle { font_family: default_family.to_string(), ..Default::default() };
-        let mut s = apply_attrs(&base, &self.basic.char_attrs).unwrap_or(base);
+        let mut s = apply_or_keep("resolve_char.basic", Some(0), base, &self.basic.char_attrs);
         if let Some(def) = para.filter(|d| d.id != 0) {
-            s = apply_attrs(&s, &def.char_attrs).unwrap_or(s);
+            s = apply_or_keep("resolve_char.paragraph", Some(def.id), s, &def.char_attrs);
         }
         if let Some(def) = chr {
-            s = apply_attrs(&s, &def.attrs).unwrap_or(s);
+            s = apply_or_keep("resolve_char.character", Some(def.id), s, &def.attrs);
         }
         s.style_sheet = chr.map(|d| d.id);
         s
@@ -243,14 +264,14 @@ impl TextStyles {
     ) -> CharStyle {
         let overrides = old.char_overrides(run, old_para, family);
         let base = self.resolve_char(new_para, new_chr, family);
-        apply_attrs(&base, &overrides).unwrap_or(base)
+        apply_or_keep("restyle_char.overrides", new_chr, base, &overrides)
     }
 
     /// Re-resolves a paragraph against (possibly changed) styles, keeping its overrides.
     pub fn restyle_para(&self, old: &TextStyles, p: &ParagraphStyle, new_para: Option<u32>) -> ParagraphStyle {
         let overrides = old.para_overrides(p);
         let base = self.resolve_para(new_para);
-        let mut s = apply_attrs(&base, &overrides).unwrap_or(base);
+        let mut s = apply_or_keep("restyle_para.overrides", new_para, base, &overrides);
         s.style_sheet = new_para.filter(|id| *id != 0 && self.para_style(*id).is_some());
         s
     }
@@ -264,6 +285,21 @@ mod tests {
 
     fn attrs(v: Value) -> StyleAttrs {
         v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn failure_message_omits_rejected_values() {
+        let bad_value = attrs(json!({"size_pt": "SECRET-VALUE"}));
+        let err = apply_attrs(&CharStyle::default(), &bad_value).unwrap_err();
+        let msg = failure_message("resolve_char", Some(7), &err);
+        assert!(!msg.contains("SECRET-VALUE"), "{msg}");
+        assert!(msg.contains("resolve_char") && msg.contains("Some(7)") && msg.contains("invalid_value"), "{msg}");
+
+        let bad_key = attrs(json!({"SECRET-KEY": 1}));
+        let err = apply_attrs(&CharStyle::default(), &bad_key).unwrap_err();
+        let msg = failure_message("restyle_para", None, &err);
+        assert!(!msg.contains("SECRET-KEY"), "{msg}");
+        assert!(msg.contains("restyle_para") && msg.contains("None") && msg.contains("unknown_attribute"), "{msg}");
     }
 
     fn styles() -> TextStyles {

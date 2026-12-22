@@ -150,8 +150,25 @@ fn gray_kind_fixture(kind: &str, depth: u32) -> (Session, LayerId) {
     let mut s = crate::session();
     s.execute("file.new", json!({"width":8,"height":8,"depth":depth})).unwrap();
     s.execute("edit.assignProfile", json!({"profile":"srgb"})).unwrap();
-    s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
-    let id = s.active().unwrap().active_layer.unwrap();
+    // The command makes no Vibrance layer in 32-bit (#26728): such a document holds one from a file, so it is made in
+    // an 8-bit one and moved in.
+    let made_elsewhere = (kind == "vibrance" && depth == 32).then(|| {
+        let (source, id) = gray_kind_fixture(kind, 8);
+        source.active().unwrap().doc.layer(id).unwrap().clone()
+    });
+    let id = match made_elsewhere {
+        Some(layer) => s
+            .edit("older file", |doc, active| {
+                *active = Some(layer.id);
+                doc.layers.push(layer);
+                Ok(active.unwrap())
+            })
+            .unwrap(),
+        None => {
+            s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
+            s.active().unwrap().active_layer.unwrap()
+        }
+    };
     s.edit("nest fixture", |doc, _| {
         let layer = doc.remove(id).unwrap();
         doc.layers.push(Layer::group("Outer", vec![Layer::group("Inner", vec![layer])]));

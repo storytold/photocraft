@@ -4,7 +4,7 @@ use crate::state::Tool;
 use craft::behavior::EditEvent;
 use craft::behavior::geometry::quad::{BoxPart, BoxRules, BoxState, TransformMode};
 use craft::behavior::kurbo::{self, BezPath};
-use craft::draw::ui::transform::{RotateZone, TransformBox, TransformEdit};
+use craft::draw::ui::transform::{RotateZone, TransformBox, TransformEdit, TransformReach};
 use craft::ui::contract::{Bind, Props as _, Show as _};
 
 // The hit-zone tests (`transform_hit_zone_tests.rs`, tools-w31) read `super::*`.
@@ -15,10 +15,10 @@ use super::{Color32, LayerContent, Pos2, Rect, Stroke, Vec2, vec2};
 /// View › Show › Layer Edges: a closed subpath for each targeted layer's content bounds.
 /// During a Move drag the outline follows the offset of the displayed pixels (#2413).
 pub(crate) fn layer_edges(app: &PhotocraftApp, idx: usize) -> Option<BezPath> {
-    if !app.ui.view.shows(app.ui.view.show.layer_edges) {
+    let st = app.session.documents().get(idx)?;
+    if !app.ui.view.shows(app.document_show(Some(st.doc.id)).layer_edges) {
         return None;
     }
-    let st = app.session.documents().get(idx)?;
     let mut path = BezPath::new();
     for &id in st.selected_layers() {
         if st.doc.is_background(id) {
@@ -59,13 +59,7 @@ pub(crate) fn frame_layers(app: &PhotocraftApp) -> Vec<&photocraft_doc::Layer> {
 /// [`frame_layers`], with `pressed` keeping the frame while a canvas control holds a press: the
 /// press that began on the controls' own box is one, and [`begin_controls`] still frames its layers.
 fn framed_layers(app: &PhotocraftApp, pressed: bool) -> Vec<&photocraft_doc::Layer> {
-    if app.ui.tool != Tool::Move
-        || !app.ui.tool_options.move_show_transform
-        || !app.ui.view.extras
-        || app.ui.transform.is_some()
-        || app.canvas_tools.mover.dragging()
-        || (!pressed && crate::shape_controls::editing(app))
-    {
+    if !controls_visible(app, pressed) {
         return Vec::new();
     }
     let Some(st) = app.session.active() else { return Vec::new() };
@@ -77,7 +71,34 @@ fn framed_layers(app: &PhotocraftApp, pressed: bool) -> Vec<&photocraft_doc::Lay
     if framed_pixels && !several && selected.iter().filter_map(|&id| st.doc.layer(id)).any(photocraft_engine::transform_cmds::moves_whole) {
         return Vec::new();
     }
+    // A lone layer that is hidden, or locked in position (Lock Position, Lock All), shows no box, as
+    // measured in the reference application (#25466). Several layers and a selection keep their frame.
+    if !several && !framed_pixels && selected.iter().filter_map(|&id| st.doc.layer(id)).any(|l| !l.visible || l.locks.position || l.locks.all) {
+        return Vec::new();
+    }
     selected.iter().filter_map(|&id| st.doc.layer(id)).filter(|l| several || framed_pixels || !crate::doc_props_ui::is_background(&st.doc, l)).collect()
+}
+
+fn controls_visible(app: &PhotocraftApp, pressed: bool) -> bool {
+    app.ui.tool == Tool::Move
+        && app.ui.tool_options.move_show_transform
+        && app.ui.view.extras
+        && app.ui.transform.is_none()
+        && !app.canvas_tools.mover.dragging()
+        && (pressed || !crate::shape_controls::editing(app))
+        // A Blur Gallery dialog's canvas presses are its pins': the box would sit above them and transform the layer.
+        && !crate::blur_pins::gallery_open(app)
+}
+
+fn quick_mask_frame(app: &PhotocraftApp, idx: usize, layer: Option<&BoxState>) -> Option<kurbo::Rect> {
+    if app.session.active_index() != Some(idx) || !controls_visible(app, false) {
+        return None;
+    }
+    let b = app.quick_mask_transform_bounds()?;
+    let frame = kurbo::Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1));
+    // The placed object's rendered quad can differ from its axis-aligned content bounds.
+    let coincident = layer.is_some_and(|layer| BoxState::from_rect(frame).quad.iter().all(|corner| layer.quad.contains(corner)));
+    (!coincident).then_some(frame)
 }
 
 /// Move tool › Show Transform Controls: the boxes Free Transform would open on the selected
@@ -89,7 +110,23 @@ pub(crate) fn frame(app: &PhotocraftApp) -> Option<kurbo::Rect> {
 fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
     let st = app.session.active()?;
     let layers = framed_layers(app, pressed);
-    let b = layers.iter().map(|l| photocraft_engine::transform_cmds::transform_frame(&st.doc, l)).filter(|b| !b.is_empty()).reduce(|a, b| a.union(&b))?;
+    // The frame the session opens on (`transform_tool::begin`), so a paragraph's controls start on its text box.
+    // A lone layer with nothing to move (an emptied paragraph keeps its text box) shows none: `begin` refuses it.
+    if let [l] = layers.as_slice()
+        && photocraft_engine::transform_cmds::transform_frame(&st.doc, l).is_empty()
+        // An overset paragraph has no pixels but its box moves, unless it is one of a link group `begin` frames whole.
+        && !(crate::type_transform::paragraph_frame_without_ink(l).is_some()
+            && (l.link_group.is_none() || photocraft_engine::transform_cmds::box_targets(&st.doc, &[l.id]) == [l.id]))
+    {
+        return None;
+    }
+    // The box Free Transform opens on them: a lone point type layer's text box, else the
+    // content's frames joined (#20036).
+    let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
+    let b = photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids);
+    if b.is_empty() {
+        return None;
+    }
     // Floating selected pixels are framed by their outline, as their ants are (#7538), not by the
     // selection they were cut with; a frame round other selected layers too keeps them all.
     let alone = matches!(layers.as_slice(), [l] if photocraft_engine::float_cmds::floating(st).is_some_and(|f| f.layer == l.id));
@@ -112,11 +149,11 @@ pub(crate) struct PlacedBoxMemo {
 /// The box over the single framed smart object: its source rect and where its placement puts it
 /// (`smart_cmds::placed_box`), as Free Transform opens it. `None` for several layers, floating pixels
 /// and any other layer. Reading the source's bounds can decode it (an SVG every time), so the answer is
-/// kept for the document revision and layer it was read at.
-fn placed_controls(app: &mut PhotocraftApp) -> Option<([f64; 4], [[f64; 2]; 4])> {
+/// kept for the document revision and layer it was read at. `pressed` as for [`framed_layers`].
+fn placed_controls(app: &mut PhotocraftApp, pressed: bool) -> Option<([f64; 4], [[f64; 2]; 4])> {
     let (key, shown) = {
         let st = app.session.active()?;
-        let layers = framed_layers(app, false);
+        let layers = framed_layers(app, pressed);
         let [layer] = layers.as_slice() else { return None };
         if photocraft_engine::float_cmds::floating(st).is_some() {
             return None;
@@ -136,10 +173,16 @@ fn placed_controls(app: &mut PhotocraftApp) -> Option<([f64; 4], [[f64; 2]; 4])>
     shown
 }
 
+#[cfg(test)]
 /// The frame and starting box of the Move tool's controls: a smart object's own bounds and its
 /// placement ([`placed_controls`]), else `bounds` (what [`frame`] returned) as an upright box.
 pub(crate) fn box_start(app: &mut PhotocraftApp, bounds: kurbo::Rect) -> (kurbo::Rect, BoxState) {
-    match placed_controls(app) {
+    pressed_box_start(app, bounds, false)
+}
+
+/// [`box_start`], with `pressed` keeping the frame while the controls' own box holds a press.
+fn pressed_box_start(app: &mut PhotocraftApp, bounds: kurbo::Rect, pressed: bool) -> (kurbo::Rect, BoxState) {
+    match placed_controls(app, pressed) {
         Some((source, quad)) => (kurbo::Rect::new(source[0], source[1], source[2], source[3]), crate::state::placed_state(quad)),
         None => (bounds, BoxState::from_rect(bounds)),
     }
@@ -160,7 +203,7 @@ pub(crate) enum ControlsPress {
     Refused,
 }
 
-/// Enter the existing Free Transform session on the first `Begin` of the controls' box: on every
+/// Enter Free Transform on a still corner click or the first `Begin` of the controls' box: on every
 /// selected layer, as the frame shows them (#6501). With the Background among them it shows the
 /// locked-layer alert and changes nothing (#11101).
 pub(crate) fn begin_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> ControlsPress {
@@ -185,19 +228,18 @@ pub(crate) fn begin_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> Co
 /// The Move tool's transform box in the accessibility tree.
 const CONTROLS_LABEL: &str = "Transform controls";
 
+/// The view the controls were measured in: 100% zoom in screen pixels, upright, with square pixels.
+fn measured_view(view: &craft::behavior::CanvasView, pixels_per_point: f32) -> bool {
+    (view.zoom * f64::from(pixels_per_point) - 1.0).abs() < 1e-6 && view.rotation == 0.0 && view.aspect == 1.0
+}
+
 /// The measured 100%-zoom zones, in screen points. Smaller boxes keep their original zones:
 /// opposing 23.5-pixel outer reaches must fit without overlapping. Other zooms and rotated views
 /// were not measured. Pixel distances divide by the display scale, not the document zoom.
 /// Half-pixel boundaries treat opposite sides symmetrically: integer offsets 0..=7 belong to
 /// the corner, 8..=10 to the edge, 11..=23 to rotation, and 24 and beyond to Move.
 fn measured_bands(view: &craft::behavior::CanvasView, start: kurbo::Rect, pixels_per_point: f32) -> Option<[f32; 4]> {
-    ((view.zoom * f64::from(pixels_per_point) - 1.0).abs() < 1e-6
-        && view.rotation == 0.0
-        && view.aspect == 1.0
-        && start.width() > 47.0
-        && start.height() > 47.0
-        && pixels_per_point.is_finite()
-        && pixels_per_point > 0.0)
+    (measured_view(view, pixels_per_point) && start.width() > 47.0 && start.height() > 47.0 && pixels_per_point.is_finite() && pixels_per_point > 0.0)
         .then(|| [10.5, 10.5, 7.5, 23.5].map(|pixels| pixels / pixels_per_point))
 }
 
@@ -230,20 +272,59 @@ fn controls_box(
 
 /// Move › Show Transform Controls over the canvas body `rect`: a `TransformBox` on [`frame`] whose inside and outside
 /// (past the corner rotate bands) and arrow keys stay the Move tool's. Its centre is the reference point: a drag there
-/// moves the point in a Free Transform session, not the layer (measured, #18161). Its first `Begin` runs [`begin_controls`]; once
+/// moves the point in a Free Transform session, not the layer (measured, #18161). Its first `Begin`, or a still click on a
+/// corner in the [`measured_view`], runs [`begin_controls`]; once
 /// a session starts, this pass's box events go to the session, and from the next pass the session's
 /// `TransformOverlay`, given the same [`box_id`](crate::transform_tool::box_id), carries the drag on.
-pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect, session_box_shown: bool) {
+pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect, idx: usize, session_box_shown: bool) {
+    let ignore_press = app.transform_controls_ignore_press;
+    if !ui.input(|i| i.pointer.any_down()) {
+        app.transform_controls_ignore_press = false;
+    }
     if session_box_shown {
         return;
     }
-    let Some(bounds) = frame(app) else { return };
-    let (start, state) = box_start(app, bounds);
+    let id = crate::transform_tool::box_id(ui);
+    // `shape_controls::editing` reads a press any canvas control holds, this box's own too: the press that began on
+    // the box keeps it framed until its first `Begin` hands the drag to the Free Transform session.
+    let pressed = craft::ui::runtime::pointer::held_press_in(ui.ctx(), id).is_some();
+    let layer = framed(app, pressed).map(|bounds| {
+        let (start, state) = pressed_box_start(app, bounds, pressed);
+        (bounds, start, state)
+    });
+    // Only the existing layer frame participates in Move tool input and Free Transform handoff.
+    if let Some(start) = quick_mask_frame(app, idx, layer.as_ref().map(|(_, _, state)| state)) {
+        let settings = crate::transform_tool::settings(app);
+        let rules = BoxRules::in_mode(TransformMode::Free).with_scale(settings.scale_rule()).with_aspect_linked(settings.aspect_linked);
+        TransformBox::new(CONTROLS_LABEL, Bind::given(BoxState::from_rect(start)), start, 0.0)
+            .rules(rules)
+            .rotate_zone(RotateZone::Band)
+            .reference_point(false)
+            .inside_moves(false)
+            .session_arrows(false)
+            .reach(TransformReach::Shown)
+            .id_salt("quick-mask-transform-controls")
+            .show_at(ui, rect);
+    }
+    let Some((bounds, start, state)) = layer else { return };
     let Some(space) = craft::ui::canvas::canvas_space(&craft::ui::runtime::env::Env::of(ui).view()) else { return };
     // The rules a new session starts with (`TransformSession::box_rules` in Free mode), so the drag reads the same
     // before and after the hand-off.
-    let out = controls_box(app, start, state, bounds, &space.view, ui.ctx().pixels_per_point(), crate::transform_tool::box_id(ui)).show_at(ui, rect);
+    let out = controls_box(app, start, state, bounds, &space.view, ui.ctx().pixels_per_point(), id).show_at(ui, rect);
+    if ignore_press {
+        return;
+    }
     if !out.edit.events.iter().any(|event| matches!(event, EditEvent::Begin { .. })) {
+        // A still corner click opens the unchanged box on release (#25468). Use the grip the box hit, even on small
+        // frames. Other grips and views were not measured and stay drag-only, and so do floating pixels: a session
+        // drops them into the layer first, a history step Escape would leave behind.
+        // Any movement begins an edit, and its release then carries the edit's end: only a pass without edit events is a
+        // still click.
+        let still = out.edit.events.is_empty() && matches!(out.clicked, Some((BoxPart::Corner(_), _)));
+        let floating = app.session.active().is_some_and(|st| photocraft_engine::float_cmds::floating(st).is_some());
+        if still && !floating && measured_view(&space.view, ui.ctx().pixels_per_point()) {
+            begin_controls(app, ui.ctx());
+        }
         return;
     }
     if begin_controls(app, ui.ctx()) != ControlsPress::Started {
@@ -269,3 +350,15 @@ mod hit_zone_tests;
 #[cfg(test)]
 #[path = "transform_controls_zone_tests.rs"]
 mod transform_controls_zone_tests;
+
+#[cfg(test)]
+#[path = "transform_controls_click_tests.rs"]
+mod transform_controls_click_tests;
+
+#[cfg(test)]
+#[path = "../state/quick_mask_transform_controls_tests.rs"]
+mod quick_mask_transform_controls_tests;
+
+#[cfg(test)]
+#[path = "transform_controls_locked_hidden_tests.rs"]
+mod transform_controls_locked_hidden_tests;

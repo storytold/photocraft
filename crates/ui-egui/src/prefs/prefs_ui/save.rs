@@ -5,11 +5,11 @@ use web_time::Instant;
 use craft::platform::autosave::{AutosaveDoc, interval_for_minutes};
 
 use super::appearance::{canvas_style, sync_appearance, sync_display_scale, sync_tooltips};
-use super::startup::{load, presets_store, recovery, sync_rulers};
+use super::startup::{load, presets_store, recovery, sync_action_sets, sync_rulers};
 use super::{PhotocraftApp, prefs};
 
 /// The notice a failed preferences write posts; a later successful write removes it.
-const SAVE_FAILED_TITLE: &str = "Preferences can't be saved";
+pub(crate) const SAVE_FAILED_TITLE: &str = "Preferences can't be saved";
 
 /// Per-frame upkeep: theme sync, persistence, autosave and the history log. `now` is the
 /// caller's monotonic clock (logic also runs on hidden ticks, where egui's input time is that of
@@ -24,6 +24,7 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context, now: Instant) {
     }
     recovery(app);
     sync_rulers(app);
+    sync_action_sets(app);
     sync_display_scale(app, ctx);
     sync_appearance(app, ctx);
     crate::theme::set_ui_font_size(ctx, app.session.prefs().interface.ui_font_size);
@@ -34,11 +35,12 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context, now: Instant) {
     super::agents::sync_agent_link(app, ctx);
     let save_at = store_preferences(app, now);
     let style = canvas_style(app);
-    if let Some(gpu) = app.gpu.as_ref()
-        && app.prefs_rt.gpu_style != Some(style)
-    {
-        gpu.set_style(style);
-        app.prefs_rt.gpu_style = Some(style);
+    if let Some(gpu) = app.gpu.as_ref() {
+        if app.prefs_rt.gpu_style != Some(style) {
+            gpu.set_style(style);
+            app.prefs_rt.gpu_style = Some(style);
+        }
+        gpu.set_foreground_composite_caching(app.session.prefs().performance.foreground_composite_caching);
     }
     autosave(app, now);
     if let Some(at) = [save_at, app.autosave.deadline()].into_iter().flatten().min() {
@@ -82,8 +84,9 @@ fn store_preferences(app: &mut PhotocraftApp, now: Instant) -> Option<Instant> {
         craft::settings::SaveStatus::Idle | craft::settings::SaveStatus::Pending => {}
     }
     if let Some(merged) = merged {
+        let previous_tool_colors = app.session.prefs().tool_colors.0.clone();
         app.session.set_saved_prefs(merged);
-        crate::tool_memory::restore_colors(app);
+        crate::tool_memory::restore_colors_after_merge(app, &previous_tool_colors);
         app.prefs_rt.saved_rev = app.session.prefs.rev();
     }
     result.next_deadline
@@ -140,8 +143,9 @@ pub(crate) fn save_preferences(app: &mut PhotocraftApp) -> Result<(), String> {
     store.flush().map_err(|e| e.to_string())?;
     let merged = store.take_merged_change().then(|| store.get().clone());
     if let Some(merged) = merged {
+        let previous_tool_colors = app.session.prefs().tool_colors.0.clone();
         app.session.set_saved_prefs(merged);
-        crate::tool_memory::restore_colors(app);
+        crate::tool_memory::restore_colors_after_merge(app, &previous_tool_colors);
         app.prefs_rt.saved_rev = app.session.prefs.rev();
     }
     saved(app);
@@ -188,6 +192,7 @@ fn link_updates(app: &mut PhotocraftApp, ctx: &egui::Context) {
                     "Updated {n} linked smart objects changed on disk",
                 );
             }
+            crate::notices::io_result_warnings(app, &r, tl!("Updated linked smart objects changed on disk"));
         }
         Some(Err(e)) => app.ui.status = e.to_string(),
         None => {}
@@ -276,7 +281,10 @@ pub fn autosave_now(app: &mut PhotocraftApp) {
     app.autosave.autosave_now();
 }
 
-/// History Log preference: append executed commands to a text file.
+/// Consume each new journal batch once and append the configured text representation.
+/// Disabled, filtered and failed batches stay consumed: a failed append may have written
+/// a prefix already. Report its path and I/O error without rolling back successful edits;
+/// successful or skipped writes leave unrelated status messages untouched.
 fn history_log(app: &mut PhotocraftApp) {
     let n = app.session.journal.len();
     if n <= app.prefs_rt.log_len {
@@ -303,7 +311,18 @@ fn history_log(app: &mut PhotocraftApp) {
             prefs::LogDetail::Detailed => text.push_str(&format!("{label}  {id} {params}\n")),
         }
     }
-    if !text.is_empty() {
-        let _ = append(&hl.file_path, &text);
+    if !text.is_empty()
+        && let Err(e) = append(&hl.file_path, &text)
+    {
+        // Keep the batch consumed: the append may already have written part of it.
+        // Even in an LTR interface, adjacent RTL directory names can swap across a separator.
+        let direction =
+            hl.file_path.split(['/', '\\']).filter_map(craft_i18n::base_direction).find(|d| d.is_rtl()).unwrap_or_else(|| crate::i18n::current().dir());
+        let path = craft_i18n::path(&hl.file_path, direction);
+        app.ui.status = craft_i18n::fmt(tl!("{log} ({path}): {error}"), &[("log", tl!("History Log")), ("path", &path), ("error", &e)]);
+        app.ui.status_error = true;
     }
 }
+
+#[cfg(test)]
+mod history_log_tests;

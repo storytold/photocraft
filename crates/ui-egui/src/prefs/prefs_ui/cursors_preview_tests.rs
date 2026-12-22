@@ -1,5 +1,5 @@
 //! #16825: draft-only cursor previews reuse the application's shared PaintedCursor artwork.
-use craft::behavior::{IconId, PaintedCursor};
+use craft::behavior::{IconId, OutlineWeight, PaintedCursor};
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::preferences::SettingsDraft;
 use craft::ui::primitives::painted_image;
@@ -74,10 +74,10 @@ fn painting_choices_and_both_marked_tip_sizes_reuse_the_canvas_cursor_shapes() {
     for (choice, mark, expected) in [
         ("standard", false, PaintedCursor::tool(crate::icons::tool_icon(crate::state::Tool::Brush), vec2(12.0, 12.0), None)),
         ("precise", false, PaintedCursor::PreciseCrosshair),
-        ("normalTip", false, PaintedCursor::circle(5.0)),
-        ("fullSizeTip", false, PaintedCursor::circle(10.0)),
-        ("normalTip", true, PaintedCursor::circle(5.0).marked(true, None)),
-        ("fullSizeTip", true, PaintedCursor::circle(10.0).marked(true, None)),
+        ("normalTip", false, PaintedCursor::circle(5.0).weighted(OutlineWeight::Bold)),
+        ("fullSizeTip", false, PaintedCursor::circle(10.0).weighted(OutlineWeight::Bold)),
+        ("normalTip", true, PaintedCursor::circle(5.0).marked(true, None).weighted(OutlineWeight::Bold)),
+        ("fullSizeTip", true, PaintedCursor::circle(10.0).marked(true, None).weighted(OutlineWeight::Bold)),
     ] {
         let actual = painting_preview(&draft(choice, mark, "standard"));
         assert_eq!(actual, expected);
@@ -147,6 +147,51 @@ fn the_real_page_updates_its_pictures_before_ok_and_cancel_keeps_saved_preferenc
     crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
     h.run_steps(3);
     assert_eq!(h.state().session.prefs().cursors, saved);
+}
+
+#[test]
+fn both_brush_tip_previews_follow_the_draft_outline_weight_before_apply() {
+    let mut h = harness();
+    let saved = h.state().session.prefs().cursors.clone();
+    for radio in ["Normal Brush Tip", "Full Size Brush Tip"] {
+        h.get_by_role_and_label(Role::Group, PAINTING).get_by_role_and_label(Role::RadioButton, radio).click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::ComboBox, "Brush Tip Outline").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::ListBoxOption, "Thin").click();
+        h.run_steps(3);
+        let thin = textures(&h, PAINTING);
+        h.get_by_role_and_label(Role::ComboBox, "Brush Tip Outline").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::ListBoxOption, "Extra Bold").click();
+        h.run_steps(3);
+        assert_ne!(textures(&h, PAINTING), thin, "{radio}: changing the draft weight changes its actual picture");
+        assert_eq!(h.state().session.prefs().cursors, saved, "previewing must not save the draft");
+    }
+}
+
+#[test]
+fn every_draft_outline_weight_reaches_both_brush_tip_previews_only() {
+    use photocraft_engine::prefs::BrushTipOutlineWeight;
+
+    for (setting, weight) in [
+        (BrushTipOutlineWeight::Thin, OutlineWeight::Thin),
+        (BrushTipOutlineWeight::Normal, OutlineWeight::Normal),
+        (BrushTipOutlineWeight::Bold, OutlineWeight::Bold),
+        (BrushTipOutlineWeight::ExtraBold, OutlineWeight::ExtraBold),
+    ] {
+        for (choice, radius) in [("normalTip", 5.0), ("fullSizeTip", 10.0)] {
+            let mut settings = draft(choice, true, "standard");
+            settings.set(super::CURSOR_OUTLINE, &setting);
+            assert_eq!(painting_preview(&settings), PaintedCursor::circle(radius).marked(true, None).weighted(weight));
+        }
+        for choice in ["standard", "precise"] {
+            let mut settings = draft(choice, false, "standard");
+            let unchanged = painting_preview(&settings);
+            settings.set(super::CURSOR_OUTLINE, &setting);
+            assert_eq!(painting_preview(&settings), unchanged, "{choice} has no brush outline");
+        }
+    }
 }
 
 #[test]

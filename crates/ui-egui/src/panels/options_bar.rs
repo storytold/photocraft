@@ -1,11 +1,13 @@
-//! The options bar: the framework's `Bar` with the Home button, the active tool's icon and the members of the active
-//! tool. The tools' own members live with their tools; this file orders them and hosts the bar's commit and cancel
-//! buttons.
+//! The options bar: the framework's `Bar` with its grip, the Home button, the active tool's icon and the members of the
+//! active tool. The tools' own members live with their tools; this file orders them and hosts the bar's commit and
+//! cancel buttons. Where the bar sits (docked under the menu bar or floating) is the workspace's
+//! ([`set_options_place`](crate::workspace_ui::set_options_place)).
 
 use std::ops::RangeInclusive;
 
+use craft::behavior::overlay::Align;
 use craft::behavior::{EditEvents, IconId, NumberCodec};
-use craft::ui::bars::{Bar, BarHome, BarKind, BarOutput, BarTool};
+use craft::ui::bars::{Bar, BarCommands, BarHome, BarKind, BarOutput, BarTool};
 use craft::ui::buttons::{IconButton, PopupMark, ToggleButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, Outbox, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
@@ -13,9 +15,13 @@ use craft::ui::display::Divider;
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
 use craft::ui::menu::Menu;
+use craft::ui::runtime::commands::{CommandState, Commands as _};
 use craft::ui::runtime::env::{Env, Label, UnitKind, WheelScope, with_env};
-use craft::ui::text::{NumberField, RangeAlert};
+use craft::ui::shell::BarGrip;
+use craft::ui::text::{NumberField, NumberKeys, RangeAlert};
 use photocraft_paint::BrushSettings;
+
+use photocraft_doc::BlendMode;
 
 use super::{PhotocraftApp, Tool, Value, icons, json};
 use crate::retouch_ui::bar::history::{BrushToggle, brush_angle, brush_toggle};
@@ -26,6 +32,7 @@ mod navigate;
 mod paint;
 pub(crate) mod selection;
 mod tool_preset_picker;
+pub(crate) use tool_preset_picker::raw_keys as tool_preset_picker_keys;
 
 /// The right-click menu of the tool icon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -66,6 +73,8 @@ struct Ending {
     end: End,
     commit: Label,
     cancel: Label,
+    /// Whether the two cells answer; `false` draws them greyed (#12545).
+    enabled: bool,
 }
 
 /// Whether `tool` is one of the four type tools.
@@ -78,7 +87,7 @@ fn ending(app: &PhotocraftApp, tool: Tool) -> Option<Ending> {
     if app.ui.transform.is_some() {
         return None;
     }
-    let pair = |end, commit: &str, cancel: &str| Some(Ending { end, commit: commit.to_owned().into(), cancel: cancel.to_owned().into() });
+    let pair = |end, commit: &str, cancel: &str| Some(Ending { end, commit: commit.to_owned().into(), cancel: cancel.to_owned().into(), enabled: true });
     if crate::symmetry_ui::is_open(app) {
         return pair(End::Symmetry, tl!("Commit"), tl!("Cancel"));
     }
@@ -86,28 +95,43 @@ fn ending(app: &PhotocraftApp, tool: Tool) -> Option<Ending> {
         Tool::Crop if crate::crop_ui::bar::commits_shown(app) => pair(End::Crop, tl!("Commit current crop operation"), tl!("Cancel current crop operation")),
         Tool::PerspectiveCrop if crate::perspective_crop_ui::commit_shown(app) => pair(End::PerspectiveCrop, tl!("Commit"), tl!("Cancel")),
         tool if is_type_tool(tool) && app.ui.text_edit.is_some() => pair(End::Type, tl!("Commit any current edits"), tl!("Cancel any current edits")),
-        tool => crate::retouch_ui::bar::pending(app, tool).map(|p| Ending { end: End::Retouch, commit: p.commit, cancel: p.cancel }),
+        // Remove keeps its pair on the bar, greyed while nothing waits (#12545).
+        tool => crate::retouch_ui::bar::cells(app, tool).map(|p| Ending { end: End::Retouch, commit: p.commit, cancel: p.cancel, enabled: p.enabled }),
     }
 }
 
 /// A key of the bar's commit and cancel cells and of the open outline its hints follow: the canvas opens and ends these
 /// edits (a type session, a crop frame, a removal stroke, a lasso outline) without a command, so the options bar's
-/// content version holds this key.
-pub(crate) fn edit_key(app: &PhotocraftApp) -> (Option<End>, bool) {
-    (ending(app, app.ui.tool).map(|ending| ending.end), app.canvas_tools.selection.outline_open())
+/// content version holds this key. It holds which edit the cells end and whether they answer: Remove keeps its pair on
+/// the bar, greyed while nothing waits, so the enabled state is what moves (#12545).
+pub(crate) fn edit_key(app: &PhotocraftApp) -> (Option<(End, bool)>, bool) {
+    (ending(app, app.ui.tool).map(|ending| (ending.end, ending.enabled)), app.canvas_tools.selection.outline_open())
+}
+
+/// Whether the bar's grip takes a drag: Lock Workspace keeps a docked bar docked, but a floating bar still moves and
+/// docks under the lock.
+pub(crate) fn grip_enabled(app: &PhotocraftApp) -> bool {
+    !app.workspaces.set.locked || app.workspaces.options_place.floating
 }
 
 /// The options bar of the active tool. It is the same arrangement in every theme.
 ///
 /// Each pass applies the commit or cancel its own bar took; a second pass of a frame applies none of the first pass's.
 pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let tool = app.ui.tool;
+    // While Fill is open the bar is the Eyedropper's (`canvas_input::shown_tool`); the selected tool stays.
+    let tool = crate::dialogs::canvas_input::shown_tool(app);
+    let hint = crate::layer_style::canvas_drag_hint(app);
     let ending = ending(app, tool);
     // The bar's right end stays for every tool. It reads only copies of the app's state: the body holds the app.
     let searching = app.ui.palette.open;
     let workspaces = crate::workspace_ui::switcher_entries(&app.workspaces.set);
     let mut ends = Vec::new();
-    let mut bar = Bar::new(tl!("Options").to_owned(), BarKind::Options);
+    let grip = grip_enabled(app);
+    // The grip at the bar's left end, before Home: a drag on it floats the bar, moves a floating bar, and docks it in
+    // the band under the menu bar.
+    let mut bar = Bar::new(tl!("Options").to_owned(), BarKind::Options).leading(move |ui, _| {
+        BarGrip::new().enabled(grip).show(ui);
+    });
     if let Some(ending) = &ending {
         bar = bar.commit_cancel(ending.commit.clone(), ending.cancel.clone());
     }
@@ -124,8 +148,22 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     });
     // The bar's dropdowns take the wheel without a click; its number fields only once clicked into, and then over the
     // bar's body (not its leading or trailing group, which lie outside the scope's area) but not over the canvas
-    // (#19747).
-    let shown = bar.show(ui, |ui, _| with_env(ui, |set| set.wheel = Some(WheelScope::Bar), |ui| body(app, ui)));
+    // (#19747). Its number fields take the bar's keys (#16808): Escape puts back the value the field had when it took
+    // the focus and leaves the field, and Enter commits and leaves it.
+    let answers = ending.as_ref().is_some_and(|ending| ending.enabled);
+    let shown = bar.show(ui, |ui, cx| {
+        if ending.is_some() {
+            // The bar owns its commit and cancel cells, so its body says whether they answer: greyed
+            // when they stand there with nothing to answer (#12545).
+            cx.publish(BarCommands::Commit, CommandState::new().enabled(answers));
+            cx.publish(BarCommands::Cancel, CommandState::new().enabled(answers));
+        }
+        let env = |set: &mut craft::ui::runtime::env::Overrides| {
+            set.wheel = Some(WheelScope::Bar);
+            set.values.set(NumberKeys::Bar);
+        };
+        with_env(ui, env, |ui| body(app, ui, hint))
+    });
     if share_clicked && let Err(e) = crate::menus::invoke(app, ui.ctx(), "file.export.shareJpg", json!({})) {
         app.ui.status = e;
     }
@@ -166,7 +204,7 @@ fn right_end(ui: &mut egui::Ui, searching: bool, workspaces: &[Entry<crate::work
     // One button with its arrow: a press on either opens the menu.
     let tip = tl!("Choose a Workspace");
     let switcher = IconButton::new(IconId::new("app_window")).label(tip.to_owned()).tooltip(tip).popup(PopupKind::Menu).popup_mark(PopupMark::Menu).show(ui);
-    if let Some(pick) = Menu::new(tip.to_owned()).opened_by(&switcher.response, Trigger::Press).pick(ui, workspaces).picked {
+    if let Some(pick) = Menu::new(tip.to_owned()).opened_by(&switcher.response, Trigger::Press).align(Align::End).pick(ui, workspaces).picked {
         send(RightEnd::Workspace(pick));
     }
 }
@@ -218,11 +256,12 @@ fn answer(app: &mut PhotocraftApp, ui: &egui::Ui, tool: Tool, end: End, out: &Ba
     }
 }
 
-/// The bar's members in order: Home, the tool icon, then the active tool's options.
-fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    lead(app, ui);
-    // A Layer Style page a drag on the image edits says so (#14985).
-    if let Some(h) = crate::dialogs::canvas_input::drag_hint(app) {
+/// The bar's members in order, after the grip the bar leads with: Home, the tool icon, then the active tool's options.
+fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, hint: Option<&'static str>) {
+    lead(app, ui, hint.is_some());
+    // A Layer Style page a drag on the image edits says so (#14985). Gradient Overlay's and Drop Shadow's hint
+    // (`hint`) comes with the Move tool's lead; Satin's keeps the bar's own.
+    if let Some(h) = hint.or_else(|| crate::dialogs::canvas_input::drag_hint(app)) {
         crate::option_cells::hint(ui, h);
         return;
     }
@@ -237,7 +276,8 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if crate::distort_ui::options_bar(app, ui) {
         return;
     }
-    let tool = app.ui.tool;
+    // While Fill is open the bar is the Eyedropper's (`canvas_input::shown_tool`); the selected tool stays.
+    let tool = crate::dialogs::canvas_input::shown_tool(app);
     // The Edit Toolbar pseudo-tool has no options: its icon in the lead, then a note saying so (#17833).
     if tool == Tool::EditToolbar {
         crate::option_cells::hint(ui, tl!("This tool has no options."));
@@ -246,7 +286,8 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // The bar shows the active tool's brush: switch it in before drawing, so a tool change swaps the brush with it
     // (Photoshop keeps one per tool).
     crate::paint_mouse::sync_tool_brush(app);
-    if (tool.is_brushlike() && !matches!(tool, Tool::Brush | Tool::Pencil | Tool::MixerBrush | Tool::Eraser | Tool::AdjustmentBrush))
+    // The Remove tool has its own plain Size field instead (#12547).
+    if (tool.is_brushlike() && !matches!(tool, Tool::Brush | Tool::Pencil | Tool::MixerBrush | Tool::Eraser | Tool::AdjustmentBrush | Tool::Remove))
         || tool == Tool::QuickSelection
     {
         crate::brush_picker::show_field(ui, app, true);
@@ -254,6 +295,9 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             crate::brush_picker::clone_source_toggle(ui, app);
         } else {
             crate::brush_picker::settings_toggle(ui, app);
+            if tool == Tool::CloneStamp {
+                crate::brush_picker::clone_source_toggle(ui, app);
+            }
         }
         Divider::vertical().show(ui);
     }
@@ -280,8 +324,81 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         _ => {}
     }
     let _ = paint::members(app, ui, tool) || selection::members(app, ui, tool);
-    fill::members(app, ui);
-    navigate::members(app, ui);
+    fill::members(app, ui, tool);
+    fill::outline_fill_members(app, ui, tool);
+    navigate::members(app, ui, tool);
+}
+
+/// The modes the Art History Brush's Mode list greys in an 8-bit Grayscale document, where a stroke
+/// stored with one of them paints exactly like Normal (#18329, measured).
+const ART_HISTORY_GRAYSCALE_AS_NORMAL: [BlendMode; 4] = [BlendMode::Hue, BlendMode::Saturation, BlendMode::Color, BlendMode::Luminosity];
+
+/// The modes the Art History Brush's Mode list greys in a Lab document (#18329, measured).
+const ART_HISTORY_LAB_GREYED: [BlendMode; 2] = [BlendMode::Darken, BlendMode::Lighten];
+
+/// The modes the Art History Brush's Mode list keeps enabled in a Bitmap document (#18509, measured).
+const ART_HISTORY_BITMAP_ENABLED: [BlendMode; 3] = [BlendMode::Normal, BlendMode::Darken, BlendMode::Lighten];
+
+/// How the Art History Brush's Mode list looks for one colour mode.
+#[derive(Clone, Copy)]
+enum ArtHistoryList {
+    /// "Normal" first; these rows greyed.
+    Greys(&'static [BlendMode]),
+    /// "Threshold" in Normal's place; only these rows enabled (Indexed Color and Bitmap, #18509).
+    ThresholdKeeps(&'static [BlendMode]),
+}
+
+impl ArtHistoryList {
+    fn greys(self, mode: BlendMode) -> bool {
+        match self {
+            Self::Greys(greyed) => greyed.contains(&mode),
+            Self::ThresholdKeeps(enabled) => !enabled.contains(&mode),
+        }
+    }
+}
+
+/// The Art History Brush's Mode list for the active document, or `None` when the bar has no Mode
+/// list at all. Only the measured documents have one: RGB, Grayscale, CMYK and Lab at 8 bits
+/// (#18329), Indexed Color and Bitmap (#18509, both 8-bit here). The other depths keep today's bar,
+/// which has no Mode list.
+fn art_history_list(app: &PhotocraftApp) -> Option<ArtHistoryList> {
+    use photocraft_doc::{ColorMode, SampleType};
+    let st = app.session.active()?;
+    if st.doc.depth != SampleType::U8 {
+        return None;
+    }
+    match st.doc.mode {
+        ColorMode::Rgb | ColorMode::Cmyk => Some(ArtHistoryList::Greys(&[])),
+        ColorMode::Grayscale => Some(ArtHistoryList::Greys(&ART_HISTORY_GRAYSCALE_AS_NORMAL)),
+        ColorMode::Lab => Some(ArtHistoryList::Greys(&ART_HISTORY_LAB_GREYED)),
+        ColorMode::Indexed => Some(ArtHistoryList::ThresholdKeeps(&[BlendMode::Normal])),
+        ColorMode::Bitmap => Some(ArtHistoryList::ThresholdKeeps(&ART_HISTORY_BITMAP_ENABLED)),
+        _ => None,
+    }
+}
+
+/// The Art History Brush's Mode list: the rows the other retouch tools list, with the measured
+/// colour-mode rule applied here, at this tool's own caller, so no other tool's list changes.
+fn art_history_entries(app: &PhotocraftApp) -> Vec<Entry<PaintMode>> {
+    let Some(list) = art_history_list(app) else { return Vec::new() };
+    let threshold = matches!(list, ArtHistoryList::ThresholdKeeps(_));
+    fill::mode_entries(Tool::ArtHistoryBrush, false, threshold)
+        .into_iter()
+        .map(|entry| match entry.value() {
+            Some(PaintMode::Blend(blend)) if list.greys(*blend) => entry.enabled(false),
+            _ => entry,
+        })
+        .collect()
+}
+
+/// The mode the Art History Brush's Mode list shows: while a row the list greys is stored, the bar
+/// reads Normal (Threshold in Indexed Color and Bitmap), the mode the stroke actually paints with
+/// (#18329, measured). The stored mode stays as it is.
+fn art_history_shown_mode(app: &PhotocraftApp, mode: BlendMode) -> BlendMode {
+    match art_history_list(app) {
+        Some(list) if list.greys(mode) => BlendMode::Normal,
+        _ => mode,
+    }
 }
 
 /// Every input of the bar's lead: the Home button's state and the active tool.
@@ -292,6 +409,7 @@ struct LeadProps<'a> {
     tool: Tool,
     /// The tool picker is greyed while warping, as in the reference.
     warping: bool,
+    repositioning: bool,
     /// The tool preset picker the tool icon opens.
     picker: tool_preset_picker::PickerProps,
     out: Outbox<'a, LeadEvent>,
@@ -308,17 +426,19 @@ enum LeadEvent {
 }
 
 /// The Home button and the tool's icon with its Reset Tool and Reset All Tools menu and its tool preset picker.
-fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui, repositioning: bool) {
     let documents = app.session.documents().len();
     let auto = app.session.prefs().general.auto_show_home_screen;
-    let on = app.ui.chrome.shows_home(documents, auto);
+    let on = app.ui.chrome.shows_home(documents, app.session.documents_generation(), auto);
     let mut sent = Vec::new();
     let props = LeadProps {
         home_on: on,
         // Escape can reveal an empty workspace even while auto-show remains on.
         home_enabled: documents > 0 || !on,
-        tool: app.ui.tool,
+        // While Fill is open the Eyedropper shows as current (`canvas_input::shown_tool`).
+        tool: if repositioning { Tool::Move } else { crate::dialogs::canvas_input::shown_tool(app) },
         warping: app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some()),
+        repositioning,
         picker: tool_preset_picker::PickerProps::of(app),
         out: Outbox::new(&mut sent),
     };
@@ -331,7 +451,7 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     app.ui.status = e;
                 }
             }
-            LeadEvent::Picker(event) => tool_preset_picker::apply(app, event),
+            LeadEvent::Picker(event) => tool_preset_picker::apply(app, ui.ctx(), event),
         }
     }
 }
@@ -344,7 +464,13 @@ fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
         if home.events.value().is_some() {
             props.out.send(LeadEvent::Home);
         }
-        let tool = BarTool::new(icons::tool_icon(props.tool), tl!(props.tool.label()).to_owned()).enabled(!props.warping).show(ui);
+        let tool = BarTool::new(icons::tool_icon(props.tool), tl!(props.tool.label()).to_owned())
+            .enabled(!props.warping && !props.repositioning)
+            .preset_picker(props.picker.open())
+            .show(ui);
+        if props.repositioning {
+            return;
+        }
         // Photoshop: right-click the tool icon for Reset Tool / Reset All Tools.
         let rows = [Entry::new(Reset::Tool, tl!("Reset Tool").to_owned()), Entry::new(Reset::All, tl!("Reset All Tools").to_owned())];
         if let Some(reset) = Menu::context(tl!("Tool").to_owned(), &tool.response).pick(ui, &rows).picked {
@@ -357,7 +483,7 @@ fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
 }
 
 /// The Mode, Opacity and Flow of the stamp tools, Healing and Art History: the tool's own brush's, kept per tool like its
-/// size. Art History has no Mode (the engine paints Normal) and no Flow.
+/// size. Art History has no Flow; its Mode list greys rows by the document's colour mode ([`art_history_entries`], #18329).
 fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     let brush = (*app.session.tools.brush).clone();
     let doc_mode = app.session.active().map(|st| st.doc.mode);
@@ -365,6 +491,8 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
         // Behind is greyed on the Background (#12849).
         let behind = crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind);
         fill::history_brush_mode_entries(doc_mode).into_iter().map(|e| if e.value() == Some(&PaintMode::Behind) { e.enabled(behind) } else { e }).collect()
+    } else if tool == Tool::ArtHistoryBrush {
+        art_history_entries(app)
     } else {
         let threshold = doc_mode == Some(photocraft_doc::ColorMode::Indexed) && matches!(tool, Tool::CloneStamp | Tool::PatternStamp);
         fill::mode_entries(tool, crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), threshold)
@@ -372,8 +500,10 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     if !entries.is_empty() {
         let current = if tool == Tool::Healing && app.ui.tool_options.healing_replace {
             PaintMode::HealingReplace
-        } else if matches!(tool, Tool::PatternStamp | Tool::HistoryBrush) && brush.behind {
+        } else if matches!(tool, Tool::PatternStamp | Tool::CloneStamp | Tool::HistoryBrush) && brush.behind {
             PaintMode::Behind
+        } else if tool == Tool::ArtHistoryBrush {
+            PaintMode::Blend(art_history_shown_mode(app, brush.mode))
         } else {
             PaintMode::Blend(crate::blend_keys::brush_tool_mode(tool, brush.mode))
         };
@@ -397,7 +527,7 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
                 match mode {
                     PaintMode::Blend(blend) => {
                         after.mode = blend;
-                        if matches!(tool, Tool::PatternStamp | Tool::HistoryBrush) {
+                        if matches!(tool, Tool::PatternStamp | Tool::CloneStamp | Tool::HistoryBrush) {
                             after.behind = false;
                         }
                     }
@@ -434,6 +564,8 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     if tool == Tool::HistoryBrush {
         let opacity = percent_field(ui, tl!("Opacity"), brush.opacity, 1.0..=100.0);
         edit_brush(app, &opacity, |b, v| b.opacity = v);
+        // Pressure for Opacity follows Opacity (#12848).
+        brush_toggle(ui, app, BrushToggle::PressureOpacity);
     }
     // The Art History Brush's Opacity carries the reference's tooltip (#12630), and its Pressure
     // for Opacity follows right after it, as measured (#12629).
@@ -457,6 +589,10 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     if tool == Tool::HistoryBrush {
         let flow = percent_field(ui, tl!("Flow"), brush.flow, 1.0..=100.0);
         edit_brush(app, &flow, |b, v| b.flow = v);
+        // Airbrush follows Flow, the brush Angle follows Airbrush, and Pressure for Size closes the bar (#12848).
+        brush_toggle(ui, app, BrushToggle::Airbrush);
+        brush_angle(ui, app);
+        brush_toggle(ui, app, BrushToggle::PressureSize);
     }
 }
 
@@ -492,7 +628,7 @@ pub(super) fn number_field(ui: &mut egui::Ui, label: &str, value: f32, range: Ra
 /// [`number_field`] with `tip` as the field's tooltip when there is one.
 fn number_field_with_tip(ui: &mut egui::Ui, label: &str, value: f32, range: RangeInclusive<f64>, unit: &'static str, tip: Option<&str>) -> EditEvents<f32> {
     let events = labelled(ui, label, |ui| {
-        let field = NumberField::new(label.to_owned(), Bind::given(Some(f64::from(value)))).range(range.clone()).scrub_by_label();
+        let field = NumberField::new(label.to_owned(), Bind::given(Some(f64::from(value)))).range(range.clone()).label_scrub_only().bar_steps();
         let field = if unit.is_empty() { field } else { field.unit(unit) };
         let field = match tip {
             Some(tip) => field.tooltip(tip.to_owned()),
@@ -516,7 +652,8 @@ fn whole_percent_field(ui: &mut egui::Ui, label: &str, fraction: f32, tip: &str,
         let codec = NumberCodec::new(Env::of(ui).units().reader(None), 0);
         let field = NumberField::new(label.to_owned(), Bind::given(Some(percent)))
             .range(1.0..=100.0)
-            .scrub_by_label()
+            .label_scrub_only()
+            .bar_steps()
             .step(1.0)
             .commit_decimals(0)
             .codec(codec)
@@ -549,12 +686,24 @@ mod pattern_stamp_opacity_flow_tests;
 mod clone_stamp_fields_tests;
 
 #[cfg(test)]
+#[path = "../clone_stamp_bar_controls_tests.rs"]
+mod clone_stamp_bar_controls_tests;
+
+#[cfg(test)]
 #[path = "art_history_bar_controls_tests.rs"]
 mod art_history_bar_controls_tests;
 
 #[cfg(test)]
+#[path = "art_history_mode_threshold_tests.rs"]
+mod art_history_mode_threshold_tests;
+
+#[cfg(test)]
 #[path = "../healing_mode_menu_tests.rs"]
 mod healing_mode_menu_tests;
+
+#[cfg(test)]
+#[path = "../healing_source_bar_tests.rs"]
+mod healing_source_bar_tests;
 
 #[cfg(test)]
 #[path = "../options_bar_search_button_tests.rs"]
@@ -565,5 +714,21 @@ mod options_bar_search_button_tests;
 mod options_bar_workspace_switcher_tests;
 
 #[cfg(test)]
+#[path = "../options_bar_field_escape_tests.rs"]
+mod options_bar_field_escape_tests;
+
+#[cfg(test)]
 #[path = "options_bar/history_brush_indexed_mode_menu_tests.rs"]
 mod history_brush_indexed_mode_menu_tests;
+
+#[cfg(test)]
+#[path = "../history_brush_bar_controls_tests.rs"]
+mod history_brush_bar_controls_tests;
+
+#[cfg(test)]
+#[path = "../tools/gradient_method_dropdown_tests.rs"]
+mod gradient_method_dropdown_tests;
+
+#[cfg(test)]
+#[path = "../tools/gradient_transparency_ui_tests.rs"]
+mod gradient_transparency_ui_tests;

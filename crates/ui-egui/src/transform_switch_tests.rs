@@ -136,10 +136,11 @@ fn new_layer_applies_the_transform_first() {
         assert_eq!(st.doc.layers.len(), 3, "placed {placed}");
         let red = st.doc.layers[1].surface().unwrap().content_bounds();
         assert_eq!(red, photocraft_geom::Rect::new(150, 140, 250, 200), "placed {placed}: the moved image, not the original");
-        // History: the transform (folded into Place Embedded for a placed layer), then New Layer.
+        // History: the transform (folded into the place for a placed layer: Place Image, as the placed
+        // layer is a pixel layer), then New Layer.
         let after = history(&h);
         let added: Vec<&str> = after.iter().skip(before.len().saturating_sub(usize::from(placed))).map(String::as_str).collect();
-        let first = if placed { photocraft_engine::file_cmds::PLACE_EMBEDDED } else { "Free Transform" };
+        let first = if placed { photocraft_engine::file_cmds::PLACE_IMAGE } else { "Free Transform" };
         assert_eq!(added, [first, "New Layer"], "placed {placed}: {after:?}");
     }
 }
@@ -175,14 +176,15 @@ fn cancelling_the_placed_fixture_removes_its_layer() {
     assert_eq!(h.state().session.active().unwrap().doc.layers.len(), 1);
 }
 
-/// A new-layer command that can't run (Artboard from Group with a pixel layer active) leaves the box and the
-/// placed layer as they were.
+/// A new-layer command that can't run (Artboard from Group with a pixel layer active, asked without params as the
+/// greyed menu entry is; a script's `{}` is a silent no-op since #14560) leaves the box and the placed layer as they
+/// were.
 #[test]
 fn a_new_layer_command_that_cant_run_leaves_the_box_open() {
     let mut h = placed_app();
     placed_and_moved(&mut h);
     let before = history(&h);
-    assert!(h.state_mut().run("layer.new.artboardFromGroup", json!({})).is_err());
+    assert!(h.state_mut().run("layer.new.artboardFromGroup", serde_json::Value::Null).is_err());
     h.run_steps(2);
     assert!(h.state().ui.transform.is_some(), "the box stays open");
     assert_eq!(h.state().session.active().unwrap().doc.layers.len(), 2, "the placed layer stays");

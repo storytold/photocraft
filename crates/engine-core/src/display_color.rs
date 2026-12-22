@@ -13,7 +13,15 @@
 //!   platform's main display profile when the app supplied one, else sRGB), a built-in id or
 //!   an `.icc` path.
 //! * When the source and the monitor match (sRGB documents on an sRGB display, the common
-//!   case) the transform is the identity and nothing is applied on either path.
+//!   case) the transform is the identity and no colour transform is applied on either path,
+//!   unless Desaturate Monitor Colors By is on (next item), which then still runs on both.
+//!
+//! * Edit › Color Settings › Desaturate Monitor Colors By (#14244) desaturates the monitor values
+//!   by its percent ([`CanvasDisplay::desaturate`]): each colour moves that share of the way to the
+//!   gray of its Rec. 709 luma (0.2126 R + 0.7152 G + 0.0722 B of the monitor-encoded values). The
+//!   reference application's own on-screen numbers are not measured, so this is kept simple. The
+//!   CPU canvas applies it after the monitor transform, the GPU canvas bakes it into the display
+//!   LUT; document pixels and exports never see it.
 //!
 //! Results are cached per (document profile, mode, monitor profile) — plus the working space while
 //! the document is untagged, so a Color Settings change re-keys it (#14224); the rendering intent
@@ -49,6 +57,9 @@ pub struct CanvasDisplay {
     pub monitor: Arc<Profile>,
     /// Texture values → monitor; `None` when that is the identity (within half an 8-bit step).
     pub transform: Option<Arc<Transform>>,
+    /// Color Settings › Desaturate Monitor Colors By, 0 (off) to 1, applied to the monitor values
+    /// after `transform` (see the module docs).
+    pub desaturate: f32,
     /// Changes whenever any of the above changes (for UI caches).
     pub key: u64,
     /// Changes whenever what the GPU canvas texture stores changes (`source`, `encode_srgb`),
@@ -60,7 +71,7 @@ pub struct CanvasDisplay {
 impl CanvasDisplay {
     /// Nothing to do: values go to the screen unchanged.
     pub fn is_identity(&self) -> bool {
-        !self.encode_srgb && self.transform.is_none()
+        !self.encode_srgb && self.transform.is_none() && self.desaturate <= 0.0
     }
 
     /// CPU canvas: a straight-alpha composite → RGBA8 monitor values.
@@ -69,7 +80,57 @@ impl CanvasDisplay {
         if let Some(t) = &self.transform {
             apply_u8(t, &mut img.pixels);
         }
+        desaturate_rgba8(&mut img.pixels, self.desaturate);
         img
+    }
+
+    /// Final display encoding: premultiplied working-space floats → premultiplied RGBA8 monitor
+    /// values in the matching `out` slice. Working samples stay float until this texture boundary.
+    /// Unpremultiply before the same straight-alpha encoding and transform as [`Self::to_rgba8`];
+    /// quantising a translucent working sample first would lose colour precision. CMS dispatch is
+    /// batched with fixed stack scratch, independent of the preview or dirty rectangle size.
+    pub fn premultiplied_rgba8(&self, rgba: &[[f32; 4]], out: &mut [[u8; 4]]) {
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        let identity = self.is_identity();
+        let table = self.encode_srgb.then(encode_table);
+        let code = |v| table.map_or_else(|| q(v), |t| linear_code(t, v));
+        const BATCH: usize = 256;
+        let mut source = [[0u8; 4]; BATCH];
+        for (samples, dest) in rgba.chunks(BATCH).zip(out.chunks_mut(BATCH)) {
+            let count = samples.len().min(dest.len());
+            let dest = &mut dest[..count];
+            let mut visible = false;
+            for (rgba, pixel) in samples.iter().zip(dest.iter_mut()) {
+                let alpha = q(rgba[3]);
+                visible |= alpha != 0;
+                *pixel = if alpha == 0 {
+                    [0; 4]
+                } else if identity && rgba[3] <= 1.0 && rgba[..3].iter().all(|v| *v >= 0.0 && *v <= rgba[3]) {
+                    // Keep the original identity rounding for valid premultiplied samples.
+                    rgba.map(q)
+                } else {
+                    [code(rgba[0] / rgba[3]), code(rgba[1] / rgba[3]), code(rgba[2] / rgba[3]), alpha]
+                };
+            }
+            // Match the scalar transparent fast path, including alpha that rounds to zero.
+            if !visible {
+                continue;
+            }
+            if let Some(transform) = &self.transform {
+                source[..count].copy_from_slice(dest);
+                let _ = transform.convert_u8(source[..count].as_flattened(), 4, dest.as_flattened_mut(), 4, true);
+            }
+            desaturate_rgba8(dest.as_flattened_mut(), self.desaturate);
+            for (rgba, pixel) in samples.iter().zip(dest.iter_mut()) {
+                if identity && rgba[3] <= 1.0 && rgba[..3].iter().all(|v| *v >= 0.0 && *v <= rgba[3]) {
+                    continue;
+                }
+                let alpha = u16::from(pixel[3]);
+                for channel in &mut pixel[..3] {
+                    *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+                }
+            }
+        }
     }
 
     /// GPU canvas: a CPU composite as the texture stores it (sRGB-encoded for linear
@@ -97,16 +158,43 @@ fn encode_table() -> &'static [u8] {
     T.get_or_init(|| (0..=65535u32).map(|i| (photocraft_color::convert::linear_to_srgb(i as f32 / 65535.0) * 255.0 + 0.5) as u8).collect())
 }
 
+fn linear_code(t: &[u8], v: f32) -> u8 {
+    t.get((v.clamp(0.0, 1.0) * 65535.0 + 0.5) as usize).copied().unwrap_or(255)
+}
+
+/// Encode straight linear-light RGB through the shared lookup table, keeping alpha linear.
 fn encode_rgba8(buf: &Buffer) -> Rgba8Image {
     let t = encode_table();
     let mut img = Rgba8Image::new(buf.rect.width(), buf.rect.height());
-    let code = |v: f32| t.get((v.clamp(0.0, 1.0) * 65535.0 + 0.5) as usize).copied().unwrap_or(255);
     par_pixels(img.pixels.as_chunks_mut::<4>().0, &buf.px, |out, src| {
         for (o, p) in out.iter_mut().zip(src) {
-            *o = [code(p[0]), code(p[1]), code(p[2]), (p[3].clamp(0.0, 1.0) * 255.0 + 0.5) as u8];
+            *o = [linear_code(t, p[0]), linear_code(t, p[1]), linear_code(t, p[2]), (p[3].clamp(0.0, 1.0) * 255.0 + 0.5) as u8];
         }
     });
     img
+}
+
+/// Moves each RGBA8 pixel's colour `amount` (0..=1) of the way to the gray of its Rec. 709 luma,
+/// alpha kept: Desaturate Monitor Colors By on monitor values (see the module docs). Nothing to do
+/// at 0. Also used on the GPU canvas's RGBA8 display LUT, whose texels are monitor values too.
+pub(crate) fn desaturate_rgba8(px: &mut [u8], amount: f32) {
+    if amount.is_nan() || amount <= 0.0 {
+        return;
+    }
+    let k = amount.min(1.0);
+    let f = |out: &mut [[u8; 4]], _: &[()]| {
+        for p in out {
+            let [r, g, b] = [p[0], p[1], p[2]].map(f32::from);
+            let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            for c in &mut p[..3] {
+                let v = f32::from(*c);
+                *c = (v + (y - v) * k).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    };
+    let pixels = px.as_chunks_mut::<4>().0;
+    let units = vec![(); pixels.len()];
+    par_pixels(pixels, &units, f);
 }
 
 /// Pixels per piece [`par_pixels`] hands to one thread.
@@ -266,7 +354,7 @@ struct MonitorEntry {
 
 /// The canvas display cache key: colour space, document profile, monitor profile, and while the
 /// document is untagged the Color Settings working space it is shown in (#14224).
-type CanvasKey = (ColorSpace, u64, u64, Option<u64>);
+type CanvasKey = (ColorSpace, u64, u64, Option<u64>, u32);
 
 /// Caches of [`ColorState`] for the display (monitor profiles per display, per-document displays).
 #[derive(Default)]
@@ -433,7 +521,8 @@ impl ColorState {
         };
         let doc_hash = embedded.map_or(0, |p| p.content_hash());
         let monitor = self.monitor_for(display);
-        let key: CanvasKey = (space, doc_hash, monitor.content_hash(), working);
+        let desaturate = self.settings.monitor_desaturation();
+        let key: CanvasKey = (space, doc_hash, monitor.content_hash(), working, desaturate.to_bits());
         if let Some(d) = self.display.canvas.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             return Ok(d.clone());
         }
@@ -448,11 +537,12 @@ impl ColorState {
         };
         let d = Arc::new(CanvasDisplay {
             encode_srgb,
-            key: hash_of((source.content_hash(), monitor.content_hash(), encode_srgb, transform.is_some())),
+            key: hash_of((source.content_hash(), monitor.content_hash(), encode_srgb, transform.is_some(), desaturate.to_bits())),
             texture_key: hash_of((source.content_hash(), encode_srgb)),
             source,
             monitor,
             transform,
+            desaturate,
         });
         let mut c = self.display.canvas.lock().unwrap_or_else(|e| e.into_inner());
         if c.len() > 32 {

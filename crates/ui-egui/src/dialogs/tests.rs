@@ -31,7 +31,8 @@ fn filter_dialog_with_preview(background: bool) -> (Box<PhotocraftApp>, DialogId
         tool_colors: (app.session.tools.foreground, app.session.tools.background),
         scratch: crate::scratch_reads::generation(),
     };
-    app.filter_preview = Some(crate::filter_dialog::FilterPreview { key, result: result.map(std::sync::Arc::new), committing: false });
+    app.filter_preview =
+        Some(crate::filter_dialog::FilterPreview { key, result: result.map(std::sync::Arc::new), pane_composite: None, fast: false, committing: false });
     (app, id)
 }
 
@@ -144,9 +145,12 @@ fn the_one_time_move_stores_owned_dialog_values_once_and_leaves_engine_read_keys
     dialogs.insert("ui.layersPanelOptions".into(), json!({"useDefaultMasksOnFillLayers": true}));
     dialogs.insert("file.export.saveForWebLegacy".into(), json!({"format": "jpeg"}));
     dialogs.insert(live_shape_prompt::PREF.into(), json!({"skip": true}));
+    dialogs.insert("layer.layerMask.doubleClick".into(), json!({"skip": true}));
 
     move_memories(&mut prefs, &host);
 
+    assert!(prefs.tools.layer_mask_double_click_answered, "a remembered layer mask answer moves to Tools");
+    assert!(Remembered::<toml::Table>::new("photocraft.layer.layerMask.doubleClick").recall(&host).is_none());
     let table = |scope: &str| Remembered::<toml::Table>::new(scope).recall(&host);
     assert_eq!(table("photocraft.filter.gaussianBlur").expect("moved").get("radius"), Some(&toml::Value::Float(4.0)));
     assert!(!table("photocraft.filter.gaussianBlur").unwrap().contains_key("preview"), "a null drops");
