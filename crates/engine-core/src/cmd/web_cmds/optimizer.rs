@@ -3,6 +3,13 @@ use super::{Dither, Document, EngineError, Forced, PaletteKind, Rect, Result, Se
 
 // ---------- the image ----------
 
+/// The greatest side Save for Web writes when a size is requested, in pixels, as in the reference application.
+const MAX_WEB_SIDE: f64 = 8192.0;
+/// The least percent Save for Web takes: a side is at least 1 pixel anyway.
+const LEAST_WEB_PERCENT: f64 = 0.01;
+/// The greatest percent Save for Web takes, as in the reference application.
+const MAX_WEB_PERCENT: f64 = 4096.0;
+
 /// The document as Save for Web sees it: RGB, converted to sRGB unless told otherwise and resized
 /// by the requested dimensions. At the original size, the measured wide-gamut case composites
 /// before conversion. Resized exports keep converting the layers before resampling (#13796).
@@ -15,14 +22,22 @@ pub fn web_document(doc: &Document, p: &Value, st: &WebSettings) -> Result<(Docu
         tmp.execute("image.mode.rgb", json!({}))?;
     }
     let (w0, h0) = (f64::from(doc.size.width), f64::from(doc.size.height));
-    let pct = p.get("percent").and_then(Value::as_f64).filter(|v| *v > 0.0);
-    let w = p.get("width").and_then(Value::as_f64).filter(|v| *v > 0.0);
-    let h = p.get("height").and_then(Value::as_f64).filter(|v| *v > 0.0);
+    // A requested size stays within Save for Web's limits, as in the reference application (#26477): Percent 0.01 to
+    // 4096, each side 1 to 8192 pixels; a percent or a single side is made smaller, proportions kept, until both
+    // sides fit. Without a requested size the document keeps its own size (Quick Export and the other callers).
+    let given = |key: &str| p.get(key).and_then(Value::as_f64).filter(|v| v.is_finite() && *v >= 0.0);
+    let pct = given("percent").map(|v| v.clamp(LEAST_WEB_PERCENT, MAX_WEB_PERCENT));
+    let w = given("width").map(|v| v.clamp(1.0, MAX_WEB_SIDE));
+    let h = given("height").map(|v| v.clamp(1.0, MAX_WEB_SIDE));
+    let fit = |w: f64, h: f64| {
+        let k = (MAX_WEB_SIDE / w.max(h)).min(1.0);
+        (w * k, h * k)
+    };
     let (nw, nh) = match (pct, w, h) {
-        (Some(pc), _, _) => (w0 * pc / 100.0, h0 * pc / 100.0),
+        (Some(pc), _, _) => fit(w0 * pc / 100.0, h0 * pc / 100.0),
         (_, Some(w), Some(h)) => (w, h),
-        (_, Some(w), None) => (w, h0 * w / w0),
-        (_, None, Some(h)) => (w0 * h / h0, h),
+        (_, Some(w), None) => fit(w, h0 * w / w0),
+        (_, None, Some(h)) => fit(w0 * h / h0, h),
         _ => (w0, h0),
     };
     let (nw, nh) = (nw.round().max(1.0), nh.round().max(1.0));
@@ -557,3 +572,7 @@ fn quantize_rows(px: &mut [[f32; 4]], w: usize, pal: &[[u8; 3]], dither: Dither,
 #[cfg(test)]
 #[path = "png_embed_icc_tests.rs"]
 mod png_embed_icc_tests;
+
+#[cfg(test)]
+#[path = "save_web_size_limit_tests.rs"]
+mod save_web_size_limit_tests;
