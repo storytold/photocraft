@@ -84,7 +84,7 @@ fn only_documents_that_would_be_discarded_are_asked_about() {
     make_dirty(&mut app, 2);
     let ids = [doc_id(&app, 0), doc_id(&app, 2)];
     assert_eq!(discarded(&app, "file.closeOthers", &json!({"document": 0})), (Some(ids[0]), vec![ids[1]]));
-    assert_eq!(discarded(&app, "file.closeAll", &json!({})).1, ids);
+    assert_eq!(discarded(&app, "file.closeAll", &json!({})).1, [ids[1], ids[0]], "the active document is asked about first");
     assert_eq!(discarded(&app, EXIT, &json!({})).1, ids);
     assert!(discarded(&app, "view.zoomIn", &json!({})).1.is_empty());
 }
@@ -141,10 +141,10 @@ fn close_others_closes_each_answered_document_and_keeps_its_target() {
     (0..3).for_each(|i| make_dirty(&mut app, i));
     let kept = doc_id(&app, 1);
     crate::menus::invoke(&mut app, &ctx, "file.closeOthers", json!({"document": 1})).unwrap();
-    assert_eq!(app.session.active_index(), Some(0), "the first one asked about is shown");
+    assert_eq!(app.session.active_index(), Some(2), "the active document is asked about first");
     advance(&mut app, &ctx);
     assert_eq!(app.session.documents().len(), 2);
-    assert_eq!(app.session.active().map(|d| d.doc.id), Some(doc_id(&app, 1)), "the next one asked about is shown");
+    assert_eq!(app.session.active().map(|d| d.doc.id), Some(doc_id(&app, 0)), "the next one asked about is shown");
     advance(&mut app, &ctx);
     assert!(app.discard.is_none());
     assert_eq!(app.session.documents().iter().map(|d| d.doc.id).collect::<Vec<_>>(), [kept]);
