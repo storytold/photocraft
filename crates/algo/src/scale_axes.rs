@@ -579,15 +579,20 @@ fn average(img: &Image, len: usize, depth: Depth, vertical: bool) -> Option<Imag
                     add(&mut acc, p, 1.0, true);
                 }
             }
-            mean_pixel(&mut acc, b - a, depth, out);
+            mean_pixel(&acc, b - a, depth, out);
         }
     });
     Some(Image { w: ow, h: oh, n, px })
 }
 
-/// The pixel `out` averaged from `count` pixels summed by [`add`].
-fn mean_pixel(acc: &mut [f64], count: usize, depth: Depth, out: &mut [f32]) {
-    out.iter_mut().zip(sums(acc, count.max(1) as f64)).for_each(|(o, s)| *o = depth.mean(*s, count));
+/// The pixel `out` averaged from `count` pixels summed by [`add`]: alpha over them all, colour over
+/// those that have one (each weighs 1), in one division so an exact half still rounds up.
+fn mean_pixel(acc: &[f64], count: usize, depth: Depth, out: &mut [f32]) {
+    let Some((weight, sums)) = acc.split_last() else { return };
+    let alpha = out.len().saturating_sub(1);
+    for (c, (o, s)) in out.iter_mut().zip(sums).enumerate() {
+        *o = depth.mean(*s, if c == alpha { count } else { *weight as usize });
+    }
 }
 
 /// [`average`] down the rows of an image of `(w, h, n)` that `rows` hands out a range at a time,
@@ -640,9 +645,9 @@ fn average_rows(
             // Reading the source is nearly all the work of so small a result.
             ctl.progress(r1 as f32 / h as f32);
         }
-        for (i, (out, sum)) in out.chunks_exact_mut(line).zip(acc.chunks_exact_mut(sum_line)).enumerate() {
+        for (i, (out, sum)) in out.chunks_exact_mut(line).zip(acc.chunks_exact(sum_line)).enumerate() {
             let (a, b) = span(first + i, h, len);
-            for (o, s) in out.chunks_exact_mut(n).zip(sum.chunks_exact_mut(n + 1)) {
+            for (o, s) in out.chunks_exact_mut(n).zip(sum.chunks_exact(n + 1)) {
                 mean_pixel(s, b - a, depth, o);
             }
         }
@@ -830,6 +835,15 @@ mod tests {
             scale_in_bands(&src, Rect::new(0, 0, 400, 400), [kx, ky, 0.0, 0.0], Filter::Automatic, whole / 16, &Interrupt::NONE).unwrap();
             assert!(LARGEST.get() < whole / 4, "{kx} x {ky}: {} of {whole} samples", LARGEST.get());
         }
+    }
+
+    /// Seven pixels at level 127, seven at 128 and eleven transparent ones: the colour is 127.5, rounded up.
+    #[test]
+    fn an_average_beside_transparency_rounds_an_exact_half_up() {
+        let px = [(127.0, 255.0, 7), (128.0, 255.0, 7), (0.0, 0.0, 11)].iter().flat_map(|&(v, a, n)| [v, v, v, a].repeat(n)).collect();
+        let img = Image { w: 25, h: 1, n: 4, px };
+        let out = average(&img, 1, Depth::of(SampleType::U8), false).unwrap();
+        assert_eq!(out.px, [128.0, 128.0, 128.0, 143.0]);
     }
 
     #[test]
