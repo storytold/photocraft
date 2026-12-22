@@ -124,7 +124,8 @@ impl<'a> InPlaceSource<'a> {
             return None;
         }
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (st.revision, pv.session).hash(&mut hasher);
+        // The budget (Memory Usage) decides what the commit refuses, and can change while the box is open.
+        (st.revision, pv.session, photocraft_engine::transform_cmds::budget()).hash(&mut hasher);
         let (change, everywhere) = if let Some(live) = &pv.content_aware {
             if scaled_pixels_draw_alone(&st.doc, id) {
                 return None;
