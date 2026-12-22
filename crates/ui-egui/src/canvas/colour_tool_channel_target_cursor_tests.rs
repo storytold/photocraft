@@ -149,8 +149,12 @@ fn the_other_painting_tools_keep_their_cursor() {
         Tool::SpotHealing,
         Tool::MixerBrush,
     ];
-    for tool in tools {
-        for (what, mut h) in targets(tool) {
+    // Hovering leaves each target in place, so every tool can use the same canvas.
+    for (what, mut h) in targets(Tool::Brush) {
+        for tool in tools {
+            let app = h.state_mut();
+            app.ui.tool = tool;
+            app.canvas_tools.last_response = None;
             let got = cursor(&mut h);
             assert!(got.is_some() && got != BLOCKED, "{tool:?} on {what}: {got:?}");
         }
@@ -167,13 +171,41 @@ fn outside_rgb_the_new_targets_keep_their_old_cursor() {
         for (what, mut h) in targets_in(Tool::MagicEraser, Some(mode)) {
             let got = cursor(&mut h);
             assert!(matches!(got, Some(Cursor::Painted(PaintedCursor::Tool { .. }))), "{mode}, Magic Eraser on {what}: the icon, got {got:?}");
-        }
-        for (what, mut h) in targets_in(Tool::BackgroundEraser, Some(mode)) {
+
+            // Hover does not edit the canvas. Clear its response so the next tool must produce its own cursor.
+            let target = crate::canvas::paint_target(h.state());
+            let app = h.state_mut();
+            app.ui.tool = Tool::BackgroundEraser;
+            app.canvas_tools.last_response = None;
             if matches!(what, "a pixel layer's mask" | "a fill layer's mask") {
                 assert_blocked(&mut h, &format!("{mode}, Background Eraser on {what}"));
             } else {
                 let got = cursor(&mut h);
                 assert!(matches!(got, Some(Cursor::Painted(_))) && got != BLOCKED, "{mode}, Background Eraser on {what}: the tip, got {got:?}");
+            }
+            assert_eq!(crate::canvas::paint_target(h.state()), target, "{mode}, {what}: the target stays selected");
+        }
+    }
+}
+
+/// #20162: the #19627 targets were measured in 8-bit RGB only. In 16- and 32-bit RGB documents the
+/// Magic Eraser keeps its icon on all of them, the Background Eraser keeps the tip on the targets
+/// it did not block before (an adjustment layer's mask, an alpha channel alone, Quick Mask), and
+/// Color Replacement keeps the tip on a fill layer's mask.
+#[test]
+fn the_new_targets_keep_todays_cursor_in_16_and_32_bit_documents() {
+    for depth in ["bits16", "bits32"] {
+        for (what, mut h) in targets_in(Tool::MagicEraser, Some(depth)) {
+            assert_ne!(cursor(&mut h), BLOCKED, "{depth} Magic Eraser: {what}");
+        }
+        for (what, mut h) in targets_in(Tool::BackgroundEraser, Some(depth)) {
+            if matches!(what, "an adjustment layer's mask" | "an alpha channel alone" | "Quick Mask") {
+                assert_ne!(cursor(&mut h), BLOCKED, "{depth} Background Eraser: {what}");
+            }
+        }
+        for (what, mut h) in targets_in(Tool::ColorReplacement, Some(depth)) {
+            if what == "a fill layer's mask" {
+                assert_ne!(cursor(&mut h), BLOCKED, "{depth} Color Replacement: {what}");
             }
         }
     }

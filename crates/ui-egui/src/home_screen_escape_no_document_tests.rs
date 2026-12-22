@@ -12,11 +12,14 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 fn app(auto: Option<bool>) -> H {
     let mut session = photocraft_engine::Session::new();
+    // No update check: a release found on the network opens a prompt, and its dialog takes the Escape these tests send.
+    session.edit_prefs(|prefs| prefs.general.automatically_check_updates = false);
     if let Some(auto) = auto {
         session.edit_prefs(|prefs| prefs.general.auto_show_home_screen = auto);
     }
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, AppTheme::pro());
+        crate::canvas::testing::not_a_mac(&cc.egui_ctx);
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, Default::default());
         app.background_jobs = false;
         app

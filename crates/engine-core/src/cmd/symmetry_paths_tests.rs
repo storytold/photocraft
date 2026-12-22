@@ -260,6 +260,41 @@ fn transform_symmetry_moves_only_the_path_of_the_symmetry_in_force() {
     let before = axes(&s, "Dual Axis Symmetry 1");
     s.execute("paint.transformSymmetry", json!({"matrix": [1, 0, 0, 1, 50, 0]})).unwrap();
     assert_ne!(axes(&s, "Dual Axis Symmetry 1"), before, "Transform Symmetry still moves the path");
+
+    // A stretched Radial path keeps its first spoke and its count but not its even spacing: it is
+    // drawn anew, so its spokes stay evenly spaced as the symmetry's are.
+    let mut s = session();
+    s.execute("paint.setSymmetry", json!({"mode": "radial", "axes": 6, "history": true})).unwrap();
+    s.execute("paint.transformSymmetry", json!({"matrix": [2, 0, 0, 1, 0, 0]})).unwrap();
+    let st = s.active().unwrap();
+    let path = &st.doc.paths.iter().find(|p| p.name == "Radial Symmetry 1").unwrap().path;
+    let spokes: Vec<f64> = path
+        .subpaths
+        .iter()
+        .map(|sub| {
+            let (a, b) = (sub.knots.first().unwrap().anchor, sub.knots.last().unwrap().anchor);
+            (b.y - a.y).atan2(b.x - a.x).to_degrees()
+        })
+        .collect();
+    assert_eq!(spokes.len(), 6);
+    for pair in spokes.windows(2) {
+        let step = (pair[1] - pair[0]).rem_euclid(360.0);
+        assert!((step - 60.0).abs() < 1e-6, "the spokes stay 60 degrees apart: {spokes:?}");
+    }
+
+    // A smaller Radial path mirrored left to right keeps its spokes, in the reverse order: it is
+    // kept as it was, not drawn anew at the default size.
+    let mut s = session();
+    s.execute("paint.setSymmetry", json!({"mode": "radial", "axes": 6, "history": true})).unwrap();
+    s.execute("paint.transformSymmetry", json!({"matrix": [0.5, 0, 0, 0.5, 200, 150]})).unwrap();
+    let small = axes(&s, "Radial Symmetry 1");
+    s.execute("paint.transformSymmetry", json!({"matrix": [-1, 0, 0, 1, 800, 0]})).unwrap();
+    let mut mirrored: Vec<Line> = small.iter().map(|ends| ends.map(|[x, y]| [800.0 - x, y])).collect();
+    for ends in &mut mirrored {
+        ends.sort_by(|p, q| p.partial_cmp(q).unwrap());
+    }
+    let after = axes(&s, "Radial Symmetry 1");
+    assert!(mirrored.iter().all(|m| after.iter().any(|a| near(*a, *m))), "the mirrored path keeps its size: {after:?} {mirrored:?}");
 }
 
 #[test]
@@ -321,4 +356,31 @@ fn a_path_edited_into_no_axis_is_no_longer_active_even_under_a_tool_setting() {
     assert_eq!(in_force(&s).as_deref(), Some("horizontal"), "the tool setting stays");
     assert!(s.undo());
     assert_eq!(symmetry_paths(&s), [("Vertical Symmetry 1".to_owned(), true)]);
+}
+
+#[test]
+fn a_radial_or_mandala_path_gives_back_its_centre_turn_and_segment_count() {
+    for (mode, axes, name) in [("radial", 7, "Radial Symmetry 1"), ("mandala", 5, "Mandala Symmetry 1")] {
+        let mut s = session();
+        s.execute("paint.setSymmetry", json!({"mode": mode, "center": [300, 250], "rotation": 20, "axes": axes, "history": true})).unwrap();
+        assert_eq!(symmetry_paths(&s), [(name.to_owned(), true)]);
+        let chosen = s.active().unwrap().symmetry.as_ref().and_then(PaintingSymmetry::preset).unwrap();
+        let same = |p: photocraft_paint::symmetry::PresetSymmetry| {
+            let turn = (p.rotation - chosen.rotation).rem_euclid(360.0);
+            p.mode == chosen.mode
+                && p.axes == chosen.axes
+                && (p.center[0] - chosen.center[0]).abs() < 1e-6
+                && (p.center[1] - chosen.center[1]).abs() < 1e-6
+                && (turn < 1e-6 || 360.0 - turn < 1e-6)
+        };
+        choose(&mut s, "vertical");
+        s.execute("paint.symmetryFromPath", json!({"name": name})).unwrap();
+        let again = s.active().unwrap().symmetry.as_ref().and_then(PaintingSymmetry::preset).unwrap();
+        assert!(same(again), "{mode}: made active again {again:?}, chosen {chosen:?}");
+        let doc = (*s.active().unwrap().doc).clone();
+        let reopened =
+            crate::DocState::new(photocraft_format::load_from_bytes(&photocraft_format::save_to_bytes(&doc, &Default::default()).unwrap()).unwrap(), None);
+        let opened = reopened.symmetry.as_ref().and_then(PaintingSymmetry::preset).unwrap();
+        assert!(same(opened), "{mode}: reopened {opened:?}, chosen {chosen:?}");
+    }
 }

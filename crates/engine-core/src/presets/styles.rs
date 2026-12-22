@@ -178,8 +178,14 @@ fn resolve_style_effects(s: &Session, fx_list: &[Effect]) -> Result<(Vec<Effect>
     let mut pats = Vec::new();
     for fx in fx_list {
         let (fx, pat) = crate::pattern_cmds::resolve_effect(s, fx.clone())?;
+        // A pattern stroke saved with no pattern yet (a stroke just switched to Pattern) takes the Patterns panel's
+        // selected pattern, else the first library pattern, as `layer.layerStyle.stroke` does (#16766); one that names
+        // its pattern stays as it is. Without a usable pattern the preset still applies, with a stroke that paints
+        // nothing.
+        let (fx, stroke_pat) = crate::pattern_cmds::resolve_stroke_pattern(s, fx.clone(), &Value::Null).unwrap_or((fx, None));
         effects.push(fx);
         pats.extend(pat);
+        pats.extend(stroke_pat);
     }
     // Pattern strokes and bevel textures name their pattern too: copy it when the library has it.
     for (name, id) in photocraft_io::asl_map::referenced_patterns(&effects) {
@@ -198,6 +204,9 @@ fn apply_to_layer(l: &mut Layer, style: &StylePreset, effects: &[Effect], add: b
         l.effects.items = effects.to_vec();
         l.effects.psd_raw = None;
     }
+    // A preset's effects sit in Photoshop's canonical kind order on the layer, whatever order the
+    // preset stored them in (drop shadow last); same-kind instances keep their relative order.
+    photocraft_doc::sort_effects_canonical(&mut l.effects.items);
     l.effects.psd_raw = None;
     l.effects.enabled = true;
     // Adding keeps the layer's blending unless the preset carries some: a blend mode, or
@@ -266,6 +275,9 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
                 .map(|e| {
                     let kind = e.get(0).and_then(Value::as_str).ok_or_else(|| bad(CMD, "each effect is [kind, params] or [kind, params, snapshot]"))?;
                     let params = e.get(1).unwrap_or(&Value::Null);
+                    // Malformed gradient stops are refused here as the style commands refuse them, not built as a default.
+                    crate::layer_style::check_gradient_params(params, CMD)?;
+                    crate::layer_style::check_glow_opacity_stops(kind, params, false, CMD)?;
                     match e.get(2) {
                         // The effect as the layer stores it, with the params present laid over it: a
                         // value the dialog left out keeps what the layer has, outside the page's
@@ -394,7 +406,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Apply Style",
             menu: &[],
             shortcut: None,
-            params: r##"{"preset":name,"group":name?,"layers":[ids]?|"layer":id? (default: the selected layers),"add":bool=false (⇧-click: add to the existing effects)} → {layers,style}"##,
+            params: r##"{"preset":name,"group":name?,"layers":[ids]? (takes precedence over layer),"layer":id? (default: the selected layers),"add":bool=false (⇧-click: add to the existing effects)} → {layers,style}"##,
             enabled: has_layer,
             run: apply,
             journal: true,
