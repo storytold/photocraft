@@ -158,7 +158,7 @@ type Build = fn(&Value) -> FilterParams;
 const PARAMS: &[(&str, Build)] = &[
     // Pixelate
     ("filter.pixelate.colorHalftone", |p| FilterParams::ColorHalftone {
-        max_radius: f(p, "maxRadius", 8.0).clamp(4.0, 127.0),
+        max_radius: f(p, "maxRadius", 8.0).round().clamp(4.0, 127.0),
         angles: [f(p, "channel1", 108.0), f(p, "channel2", 162.0), f(p, "channel3", 90.0), f(p, "channel4", 45.0)],
     }),
     ("filter.pixelate.crystallize", |p| FilterParams::Crystallize { cell_size: f(p, "cellSize", 10.0).clamp(3.0, 300.0), seed: seed(p) }),
