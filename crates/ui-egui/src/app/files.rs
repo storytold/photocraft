@@ -577,7 +577,11 @@ impl PhotocraftApp {
             {
                 return Err("Save a Copy: the path is the document's own file, so the copy would replace it; choose another folder, or set `overwrite`".into());
             }
-            let doc = st.doc.clone();
+            // The copy keeps the Layer Mask Display Options the document shows, also inherited ones, as the command's does.
+            if let Some(index) = self.session.active_index() {
+                self.session.own_mask_overlay(index);
+            }
+            let doc = self.session.active().ok_or("no document")?.doc.clone();
             // A step with Alpha Channels off (`file.saveACopy`'s `alphaChannels: false`) leaves the alpha channels
             // and the Quick Mask out of the copy, as the command does (#19865).
             if params.get("alphaChannels").and_then(Value::as_bool) == Some(false) {
@@ -852,9 +856,8 @@ impl PhotocraftApp {
             if hooks {
                 self.push_recent(path);
             }
-        } else if self.disk_stamps.get(&doc).is_some_and(|(own, _)| own == path) {
-            // A copy written over the document's own file is this app's change too.
-            self.remember_stamp(doc, path);
+        } else {
+            self.restamp_own_file(doc, path);
         }
         self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).invalidate(path);
         self.ui.status_error = false;
@@ -876,6 +879,14 @@ impl PhotocraftApp {
             notices::post(self, title, asset_errors, craft::theme::variant::Tone::Bad, None);
         }
         self.sync_views();
+    }
+
+    /// A copy of `doc` was written to `path`: when that is the document's own file, the change on disk is this app's too.
+    pub(crate) fn restamp_own_file(&mut self, doc: photocraft_doc::DocId, path: &str) {
+        let own = self.disk_stamps.get(&doc).map(|(own, _)| own.clone()).filter(|own| photocraft_engine::file_cmds::same_file(own, path));
+        if let Some(own) = own {
+            self.remember_stamp(doc, &own);
+        }
     }
 
     /// Note how `doc`'s own file at `path` looks now that the document read or wrote it.
