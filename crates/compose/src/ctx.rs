@@ -55,7 +55,8 @@ pub(crate) struct Ctx<'a> {
     pub(crate) fx_maps: std::sync::Mutex<std::collections::HashMap<u64, (std::sync::Arc<effects::FxMaps>, bool)>>,
     /// The rectangle being rendered (a band of [`render_bands`]); see `fx_cache::effect_region_in`.
     pub(crate) fx_clip: std::sync::Mutex<Option<Rect>>,
-    /// Bounded group pages shared while rendering the current band.
+    /// Bounded group pages shared while rendering the current band, and (in a projected render) the
+    /// pages and displaced shadow maps still in use, which count as held.
     pub(crate) paged_fx: std::sync::Mutex<super::fx_cache::PagedFxMaps>,
     /// Gradient stroke shape/whole-region bounds for groups with displaced child shadows.
     pub(crate) paged_stroke_bounds: std::sync::Mutex<std::collections::HashMap<(u64, u64), (Rect, Rect)>>,

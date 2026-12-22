@@ -510,6 +510,11 @@ impl FxMaps {
             + self.gradient_shape.as_ref().map_or(0, |s| s.blocks.len() * std::mem::size_of::<((i32, i32), u64)>())
     }
 
+    /// Bytes of the displaced shadow maps alone.
+    pub(crate) fn displaced_bytes(&self) -> usize {
+        self.distant_shadows.iter().map(|(_, _, m)| m.v.len()).sum::<usize>() * 4
+    }
+
     fn crop_vec(&self, v: &[f32], to: Rect, fill: f32) -> Vec<f32> {
         Self::crop_vec_at(v, self.rect, to, fill)
     }
@@ -541,7 +546,7 @@ impl FxMaps {
         alloc: &A,
     ) -> Result<std::sync::Arc<Self>, A::Error> {
         let mut distant_shadows = Vec::new();
-        // Bytes of the maps in `distant_shadows`, still reserved while the next ones are built.
+        // Bytes of the maps in `distant_shadows`, reserved until they are counted as live (below).
         let mut kept = 0;
         let mut source_bounds = None;
         for (i, effect) in layer.effects.items.iter().filter(|e| e.enabled()).enumerate() {
@@ -567,11 +572,15 @@ impl FxMaps {
             kept += map_bytes;
             distant_shadows.push((i, window, map));
         }
-        alloc.release_effect_bytes(kept);
         if distant_shadows.is_empty() {
             return Ok(maps);
         }
-        Ok(std::sync::Arc::new(Self { rect: maps.rect, arrays: maps.arrays.clone(), distant_shadows }))
+        let maps = std::sync::Arc::new(Self { rect: maps.rect, arrays: maps.arrays.clone(), distant_shadows });
+        // The tile's compositor holds the maps while it crops and paints them: they stay counted
+        // until it drops them, not until the next build starts.
+        crate::fx_cache::track_live(&maps, true, cx, alloc);
+        alloc.release_effect_bytes(kept);
+        Ok(maps)
     }
 
     pub(crate) fn use_stroke_shape_bounds(&mut self, bounds: Rect, whole: Rect) {

@@ -163,6 +163,51 @@ fn displaced_shadow_maps_count_against_the_limit() {
     }
 }
 
+/// The displaced maps of a tile stay counted while its compositor holds them, not only while the
+/// next map is built, and are given back when it drops them.
+#[test]
+fn displaced_shadow_maps_stay_counted_until_their_user_drops_them() {
+    let mut doc = document(2000);
+    let mut layer = Layer::raster("dab", doc.pixel_format());
+    layer.surface_mut().unwrap().fill_rect(Rect::new(1000, 0, 1400, 400), &OPAQUE);
+    let mut far = shadow(1000.0);
+    if let Effect::DropShadow(shadow) = &mut far {
+        shadow.size = 200.0;
+    }
+    layer.effects.items = vec![far];
+    let effects = [PreparedEffects::new(layer.id, layer.effects.clone())];
+    doc.layers.push(layer);
+    let styles = PreparedStyles { effects: &effects, ..Default::default() };
+    let transform = transform();
+    let pattern_failed = AtomicBool::new(false);
+    let alloc = GrayAlloc {
+        transform: &transform,
+        mode: doc.mode,
+        doc_depth: doc.depth,
+        cmyk: None,
+        selection: None,
+        styles: &styles,
+        pattern_failed: &pattern_failed,
+        effect_bytes: AtomicU64::new(0),
+    };
+    let patterns = crate::pattern::PreparedPatterns::new(&[], crate::pattern::PREPARED_PATTERN_BYTES);
+    let cx = crate::ctx::Ctx::for_doc(&doc, &patterns);
+    let live = || cx.paged_fx.lock().unwrap().live_bytes();
+    // Whichever side the shadow falls on, one of the two areas is in it.
+    let mut counted = 0;
+    for area in [Rect::new(0, 0, 500, 500), Rect::new(1500, 0, 2000, 500)] {
+        let maps = crate::fx_cache::effect_maps_with(&doc.layers[0], area, &cx, &alloc).unwrap();
+        assert_eq!(alloc.effect_bytes.load(Ordering::Relaxed), 0, "every build reservation is given back");
+        if maps.displaced_bytes() > 0 {
+            assert_eq!(live(), maps.displaced_bytes() as u64);
+            counted += 1;
+        }
+        drop(maps);
+        assert_eq!(live(), 0);
+    }
+    assert!(counted > 0, "a distant shadow falls in one of the areas");
+}
+
 /// Only one silhouette is read at a time, so independent layers need room for their maps and one
 /// source, not for a source per core.
 #[test]
