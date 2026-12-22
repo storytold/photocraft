@@ -336,7 +336,8 @@ fn adds_grain(l: &Layer) -> bool {
 }
 
 /// `doc` with the grain of its visible Grain layers turned off, and their names; the document itself when it shows none.
-/// The layers stay visible: hiding one would also drop the layers clipped to it.
+/// The layers stay visible, in their blend mode: that mode is a colour change a table can hold, and the layers clipped
+/// to a Grain layer are blended with it.
 fn without_grain(doc: &Document) -> (std::borrow::Cow<'_, Document>, Vec<String>) {
     fn find(layers: &[Layer], found: &mut Vec<(LayerId, String)>) {
         for l in layers.iter().filter(|l| l.visible) {
@@ -659,7 +660,8 @@ pub(super) fn color_lookup_tables(s: &mut Session, p: &Value) -> Result<Value> {
         None => json!({"cube": cube, "size": size, "layerCount": count}),
     };
     if !left_out.is_empty() {
-        let warnings: Vec<String> = left_out.iter().map(|name| format!("layer \"{name}\": a lookup table cannot hold grain, so it was left out")).collect();
+        let warnings: Vec<String> =
+            left_out.iter().map(|name| format!("layer \"{name}\": a lookup table cannot hold grain, so the grain was left out")).collect();
         result["warnings"] = json!(warnings);
     }
     Ok(result)

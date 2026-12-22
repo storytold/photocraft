@@ -299,3 +299,15 @@ fn a_layer_clipped_to_a_grain_layer_stays_in_the_table() {
     assert_eq!(r["layerCount"], 1);
     assert!(r["warnings"][0].as_str().unwrap().contains("Grain 1"), "{}", r["warnings"]);
 }
+
+/// Only the noise is left out: a Grain layer's blend mode changes colours evenly, so the table keeps it.
+#[test]
+fn a_grain_layers_blend_mode_stays_in_the_table() {
+    let (mut s, _) = session();
+    s.execute("layer.newAdjustmentLayer.grain", json!({"amount": 80})).unwrap();
+    edit(&mut s, |d| d.layers[2].blend = photocraft_color::BlendMode::Multiply);
+    let e = entries(&mut s);
+    for (r, g, b) in [(0, 0, 0), (3, 3, 3), (1, 4, 6)] {
+        assert!(near(at(&e, r, g, b), input(r, g, b).map(|v| (1.0 - v) * (1.0 - v))), "({r},{g},{b}): {:?}", at(&e, r, g, b));
+    }
+}
