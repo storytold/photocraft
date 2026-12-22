@@ -58,15 +58,27 @@ pub fn ask_edit(app: &mut PhotocraftApp, r: PathRef, command: &'static str, para
     open(app, r, "Direct Selection", command, params)
 }
 
-/// Ask before the Free Transform box of `session` turns the live shape `layer` into a path. True when the question is
-/// open, so the box waits for the answer; false when it is applied now: the layer is not a live shape or "Don't show
-/// again" was ticked.
+/// Ask before the Free Transform box of `session` turns the live shape `layer` into a path. True when the box
+/// stays open: for the answer, or, with another question already open, to be applied again after that one. False when it
+/// is applied now: the layer is not a live shape or "Don't show again" was ticked.
 pub(crate) fn ask_transform(app: &mut PhotocraftApp, layer: u64, session: u64) -> bool {
     if !is_live(app, PathRef::Layer(layer)) || alerts::dismissed(app, PREF) {
         return false;
     }
     show(app, "Free Transform", LiveShapeAsk::Transform(session));
     true
+}
+
+/// Closes the question about a Free Transform box that ended another way (a script picked a tool): there is nothing
+/// left to answer.
+pub(crate) fn close_if_box_ended(app: &mut PhotocraftApp) {
+    let Some(&LiveShapeAsk::Transform(session)) = alerts::prompt_tag::<LiveShapeAsk>(app) else { return };
+    if app.ui.transform.as_ref().is_none_or(|t| t.id != session)
+        && let Some(id) = alerts::prompt_tagged::<LiveShapeAsk>(app)
+    {
+        let ctx = app.ctx().clone();
+        app.framework.dialogs.cancel_by_id(&ctx, id);
+    }
 }
 
 /// The question before a path edit. `params` are what `app.run` gets when Yes answers: for a

@@ -237,16 +237,18 @@ fn picking_another_tool_applies_the_distort_without_asking() {
     assert_eq!(info(&mut h, shape)["live"], Value::Null);
 }
 
-/// The box ended while its question was open (a script switched the tool): the answer finds nothing to apply or cancel.
+/// A script can end the box while its question is open: the question goes with it.
 #[test]
-fn an_answer_after_the_box_ended_changes_nothing() {
+fn the_question_closes_when_its_box_ends_another_way() {
     let (mut h, shape, _) = window();
+    let n = steps(&h);
     open(&mut h, "edit.transform.distort");
     distort(&mut h);
     enter(&mut h);
-    crate::transform_tool::cancel(h.state_mut());
-    let (before, n) = (info(&mut h, shape), steps(&h));
-    click(&mut h, "Yes");
-    assert!(question(h.state()).is_none());
-    assert_eq!((info(&mut h, shape), steps(&h)), (before, n));
+    assert!(question(h.state()).is_some());
+    h.state_mut().ui.tool = crate::state::Tool::Brush;
+    h.run_steps(4);
+    assert!(question(h.state()).is_none(), "nothing is left to answer");
+    assert_eq!(info(&mut h, shape)["live"], Value::Null, "the tool switch applied the box");
+    assert_eq!(steps(&h), n + 1);
 }
