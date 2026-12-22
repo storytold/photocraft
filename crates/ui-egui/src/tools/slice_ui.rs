@@ -8,7 +8,7 @@ use craft::behavior::geometry::Constraint;
 use craft::behavior::kurbo::Rect as DocRect;
 use craft::draw::ui::slice::{
     DivideBy, DivideSlices, DivideSlicesDialog, SliceBackground, SliceBar, SliceCommand, SliceEvent, SliceItem, SliceKind, SliceMode, SliceOptions,
-    SliceOptionsDialog, SliceOrigin as ItemOrigin, SliceOverlay, SliceRules, SliceTool, SliceToolSettings,
+    SliceOptionsDialog, SliceOrigin as ItemOrigin, SliceOverlay, SliceRefusal, SliceRules, SliceTool, SliceToolSettings,
 };
 use craft::theme::Srgba;
 use craft::ui::canvas::ToolHostResponse;
@@ -170,11 +170,31 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SliceTool, _host
     Box::new(state)
 }
 
-/// Takes the events the tool reported in the pass.
+/// Takes the events the tool reported in the pass. A Slice Select press while View › Lock Slices is on (a click, or the
+/// start of a drag: the shared tool refuses at the press, before a drag can be told from a click) reports
+/// `Select { number: None }` then `Refused(Locked)`: as in the reference, it opens the locked alert and keeps the
+/// selection (#26589). Only that pair is skipped; the Delete key's refusal and the Slice tool's locked press keep the
+/// status message.
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SliceTool, _response: &ToolHostResponse) {
-    for event in state.take_events() {
+    let events = state.take_events();
+    let locked_press = (app.ui.tool == Tool::SliceSelect)
+        .then(|| events.windows(2).position(|pair| matches!(pair, [SliceEvent::Select { number: None, .. }, SliceEvent::Refused(SliceRefusal::Locked)])))
+        .flatten();
+    for (i, event) in events.into_iter().enumerate() {
+        if locked_press.is_some_and(|at| i == at || i == at + 1) {
+            continue;
+        }
         apply(app, event);
     }
+    if locked_press.is_some() {
+        locked_alert(app);
+    }
+}
+
+/// The alert a press on the slices opens while View › Lock Slices is on: OK only, and nothing changes (#26589). One
+/// alert is open at a time, so each press after OK opens it again.
+pub(crate) fn locked_alert(app: &mut PhotocraftApp) {
+    let _ = crate::dialogs::alerts::alert(app, tl!("Slices are locked. To unlock them, turn off View › Lock Slices."));
 }
 
 // ---------- the overlay ----------
@@ -520,3 +540,7 @@ mod tests;
 #[cfg(test)]
 #[path = "slice_auto_slice_overlay_tests.rs"]
 mod slice_auto_slice_overlay_tests;
+
+#[cfg(test)]
+#[path = "slice_ui/select_locked_alert_tests.rs"]
+mod select_locked_alert_tests;
