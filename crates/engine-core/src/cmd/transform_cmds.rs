@@ -475,7 +475,7 @@ pub fn lone_target<'a>(doc: &'a Document, layer: Option<LayerId>, p: &Value) -> 
 
 /// [`lone_target`] of a command on `named`, or on the layer selection without one: several selected layers
 /// transform together, so the active layer's *linked* mask is no target of its own then.
-pub(crate) fn selection_lone_target<'a>(st: &'a crate::DocState, named: Option<LayerId>, p: &Value) -> Result<Option<&'a Surface>> {
+pub fn selection_lone_target<'a>(st: &'a crate::DocState, named: Option<LayerId>, p: &Value) -> Result<Option<&'a Surface>> {
     let layer = named.or(st.active_layer);
     let linked = || layer.and_then(|id| st.doc.layer(id)).and_then(|l| l.mask.as_ref()).is_some_and(|m| m.linked);
     if named.is_none() && st.selected_layers().len() > 1 && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask && linked() {

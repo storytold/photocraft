@@ -3494,3 +3494,21 @@ mod free_transform_smart_filter_preview_tests;
 
 #[path = "warp_guide_options_tests.rs"]
 mod warp_guide_options_tests;
+
+/// With several layers selected the active layer's unlinked mask still has a box of its own; a linked one moves with
+/// the layers.
+#[test]
+fn only_an_unlinked_mask_is_a_target_of_its_own_among_several_layers() {
+    for linked in [false, true] {
+        let mut app = masked_app(linked);
+        let masked = app.session.active().unwrap().active_layer.unwrap();
+        let other = app.session.execute("layer.new.layer", json!({"name": "Other"})).unwrap()["layer"].as_u64().unwrap();
+        app.session.execute("layer.select", json!({"layer": other})).unwrap();
+        app.session.execute("layer.select", json!({"layer": masked.0, "mode": "add"})).unwrap();
+        app.sync_views();
+        app.ui.mask_target = true;
+        let ctx = app.ctx().clone();
+        begin(&mut app, &ctx).unwrap();
+        assert_eq!(open(&app).target.is_some(), !linked, "linked {linked}");
+    }
+}

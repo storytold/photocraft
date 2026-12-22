@@ -174,14 +174,10 @@ pub(super) enum Entry {
     Frame,
 }
 
-/// The mask, alpha channel or Quick Mask that opens a box of its own for `target_params`. Several selected layers
-/// transform together (`begin_several`): a mask target only applies to a single layer, while a channel or Quick Mask
-/// target still transforms on its own.
+/// The mask, alpha channel or Quick Mask that opens a box of its own for `target_params`, by the engine's rule for
+/// several selected layers.
 fn lone_surface<'a>(st: &'a photocraft_engine::DocState, target_params: &serde_json::Value) -> Result<Option<&'a photocraft_raster::Surface>, String> {
-    if st.selected_layers().len() > 1 && !photocraft_engine::channel_cmds::is_channel_target(target_params) {
-        return Ok(None);
-    }
-    photocraft_engine::transform_cmds::lone_target(&st.doc, st.active_layer, target_params).map_err(|e| e.to_string())
+    photocraft_engine::transform_cmds::selection_lone_target(st, None, target_params).map_err(|e| e.to_string())
 }
 
 fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Result<(), String> {
