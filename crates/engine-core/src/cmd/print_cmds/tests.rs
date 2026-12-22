@@ -255,6 +255,20 @@ fn japanese_paper_sizes_reach_the_pdf_page() {
     assert!(session("rgb", 8).execute("file.print", json!({"paper": "napkin", "dryRun": true})).is_err());
 }
 
+fn refuse_profile_conversion(id: &str, _: &Value) -> Result<()> {
+    if id == "edit.convertToProfile" { Err(EngineError::Other("outside the allowed folders".into())) } else { Ok(()) }
+}
+
+#[test]
+fn the_print_conversion_runs_under_the_printing_sessions_gate() {
+    let mut s = session("rgb", 8);
+    s.authorize = Some(refuse_profile_conversion);
+    let out = format!("{}/gated.pdf", tmp("gated"));
+    let r = s.execute("file.print", json!({"output": out, "dryRun": true, "colorHandling": "photocraftManages", "printerProfile": "coated-cmyk"}));
+    assert!(r.is_err(), "the nested conversion reads a profile, which the gate refuses");
+    assert!(!std::path::Path::new(&out).exists());
+}
+
 #[test]
 fn photocraft_manages_colors_converts_to_the_printer_profile() {
     let mut s = session("rgb", 8);

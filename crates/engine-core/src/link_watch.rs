@@ -109,6 +109,7 @@ fn note_out_of_date(s: &mut Session, index: usize) {
     let doc = st.doc.id.0;
     let now: HashSet<(u64, String)> = out_of_date(s, st).into_iter().map(|p| (doc, p)).collect();
     let open: HashSet<u64> = s.documents().iter().map(|d| d.doc.id.0).collect();
+    s.link_gates.retain(|d, _| open.contains(d));
     let mut next: HashSet<(u64, String)> = s.link_out_of_date.iter().filter(|(d, _)| *d != doc && open.contains(d)).cloned().collect();
     next.extend(now);
     if *s.link_out_of_date != next {
@@ -305,6 +306,12 @@ fn apply_link_stamps(s: &mut Session, doc: u64, now: Vec<(String, Vec<u64>, Opti
     }
     let mut updated = Vec::new();
     let mut warnings = Vec::new();
+    // A refresh runs outside the request that opened the document: under that request's gate, or
+    // the files its links name would be read with the desktop's own access.
+    let saved_gate = s.authorize;
+    if let Some(gate) = s.link_gates.get(&doc).copied() {
+        s.authorize = Some(gate);
+    }
     for (path, ids) in changed {
         // A preserved id can repeat in a file: only a layer the changed file is the source
         // of follows it, never another layer that borrowed the id.
@@ -338,6 +345,7 @@ fn apply_link_stamps(s: &mut Session, doc: u64, now: Vec<(String, Vec<u64>, Opti
             warnings.extend(notes);
         }
     }
+    s.authorize = saved_gate;
     if let Some(index) = s.active_index() {
         note_out_of_date(s, index);
     }
@@ -421,6 +429,30 @@ mod tests {
         assert!(is(centre(&s), RED));
         assert_eq!(s.execute("layer.smartObjects.updateChanged", json!({})).unwrap(), json!({"updated": []}));
         assert!(is(centre(&s), RED));
+    }
+
+    /// A gate that refuses the smart-object file read, as an automation policy does for a path
+    /// outside its roots.
+    fn refuse_link_reads(id: &str, _: &serde_json::Value) -> crate::Result<()> {
+        if id == "layer.smartObjects.updateModifiedContent" { Err(EngineError::Other("outside the allowed folders".into())) } else { Ok(()) }
+    }
+
+    #[test]
+    fn a_document_opened_under_a_gate_refreshes_its_links_under_it() {
+        let d = dir("gated");
+        let path = d.join("art.png");
+        std::fs::write(&path, png(10, 10, "#ff0000")).unwrap();
+        let mut s = crate::session();
+        s.authorize = Some(refuse_link_reads);
+        s.execute("file.new", json!({"width": 40, "height": 40})).unwrap();
+        s.execute("file.placeLinked", json!({"path": path.to_string_lossy()})).unwrap();
+        // The request is over: the later look runs with no gate installed.
+        s.authorize = None;
+        s.execute("layer.smartObjects.updateChanged", json!({})).unwrap();
+        save(&path, &png(10, 10, "#0000ff"));
+        assert_eq!(s.execute("layer.smartObjects.updateChanged", json!({})).unwrap(), json!({"updated": []}));
+        assert!(is(centre(&s), RED), "the document's own gate still guards its links");
+        assert!(s.authorize.is_none(), "the session's gate is put back");
     }
 
     #[test]
