@@ -251,8 +251,16 @@ fn document_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, selected: usize) {
 
 /// The upright box around `corners`; `None` without any, or when one is not finite.
 fn corners_box(corners: impl IntoIterator<Item = (f64, f64)>) -> Option<[f64; 4]> {
-    let b = corners.into_iter().map(|(x, y)| [x, y, x, y]).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])?;
-    b.iter().all(|v| v.is_finite()).then_some(b)
+    // `f64::min` and `f64::max` skip a NaN, so each corner is checked before it joins the box: a mapping that does
+    // not hold (a collapsed box) shows the box's own bounds, not the zero-size remainder of the corners that did.
+    corners
+        .into_iter()
+        .map(|(x, y)| (x.is_finite() && y.is_finite()).then_some([x, y, x, y]))
+        .try_fold(None, |acc: Option<[f64; 4]>, c| {
+            let c = c?;
+            Some(Some(acc.map_or(c, |a| [a[0].min(c[0]), a[1].min(c[1]), a[2].max(c[2]), a[3].max(c[3])])))
+        })
+        .flatten()
 }
 
 /// The frames of what a transform of `layer` moves: its own, or those of the layers in a group, whose joined frame may
