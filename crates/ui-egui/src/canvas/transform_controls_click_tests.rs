@@ -30,12 +30,27 @@ fn move_controls() -> AppHarness {
         app
     });
     h.run_steps(4);
-    let view = &mut h.state_mut().ui.views[0];
-    view.zoom = 1.0;
-    view.center = [300.0, 275.0];
-    view.clear_pending();
-    h.run_steps(4);
+    show_at(&mut h, 1.0, 0.0, [300.0, 275.0]);
     h
+}
+
+/// Shows the document at `zoom` and `rotation` round `center`, and checks that the canvas really shows it so: a click
+/// mapped through a view still on its way would miss the corner and prove nothing.
+fn show_at(h: &mut AppHarness, zoom: f32, rotation: f32, center: [f32; 2]) {
+    let view = &mut h.state_mut().ui.views[0];
+    view.zoom = zoom;
+    view.rotation = rotation;
+    view.center = center;
+    view.clear_pending();
+    h.run_steps(30);
+    let shown = testing::view(h.state()).unwrap();
+    assert!((shown.zoom - f64::from(zoom)).abs() < 1e-6, "the canvas shows {zoom}");
+    assert_eq!(shown.rotation != 0.0, rotation != 0.0);
+}
+
+fn button(h: &mut AppHarness, pos: egui::Pos2, pressed: bool) {
+    h.event(egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    h.run_steps(2);
 }
 
 fn click(h: &mut AppHarness, at: [f64; 2]) {
@@ -43,8 +58,7 @@ fn click(h: &mut AppHarness, at: [f64; 2]) {
     h.hover_at(pos);
     h.run_steps(2);
     for pressed in [true, false] {
-        h.event(egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-        h.run_steps(2);
+        button(h, pos, pressed);
         if pressed {
             assert!(h.state().ui.transform.is_none(), "press alone at {at:?} leaves the gesture undecided");
         }
@@ -80,16 +94,54 @@ fn corner_click_opens_the_unchanged_box_and_enter_or_escape_leaves_no_history() 
 }
 
 #[test]
-fn inside_edge_rotation_and_other_zoom_clicks_stay_with_move() {
+fn inside_edge_and_rotation_clicks_and_corners_of_other_views_stay_with_move() {
     let mut h = move_controls();
     for at in [[250.0, 250.0], [400.0, 275.0], [414.0, 350.0]] {
         click(&mut h, at);
         assert!(h.state().ui.transform.is_none(), "click at {at:?}");
     }
-    let view = &mut h.state_mut().ui.views[0];
-    view.zoom = 2.0;
-    view.clear_pending();
+    for (zoom, rotation) in [(2.0, 0.0), (1.0, 30.0)] {
+        show_at(&mut h, zoom, rotation, [300.0, 275.0]);
+        click(&mut h, [400.0, 350.0]);
+        assert!(h.state().ui.transform.is_none(), "corners at zoom {zoom}, rotation {rotation} stay drag-only");
+    }
+}
+
+/// Opening the session would drop the piece into its layer, a history step Escape leaves behind.
+#[test]
+fn a_corner_click_keeps_floating_pixels_floating() {
+    let mut h = move_controls();
+    let app = h.state_mut();
+    app.run("select.rect", json!({"x": 200, "y": 200, "width": 200, "height": 150})).unwrap();
+    assert!(crate::move_ui::float_selected(app, false, 20.0, 10.0));
     h.run_steps(4);
-    click(&mut h, [400.0, 350.0]);
-    assert!(h.state().ui.transform.is_none(), "200% retains drag-only corners");
+    let corner = super::frame(h.state()).expect("the controls frame the piece");
+    assert_eq!([corner.x1, corner.y1], [420.0, 360.0]);
+    let steps = h.state().session.active().unwrap().history.past_len();
+    click(&mut h, [420.0, 360.0]);
+    let after = h.state().session.active().unwrap();
+    assert!(photocraft_engine::float_cmds::floating(after).is_some(), "the piece still floats");
+    assert_eq!(after.history.past_len(), steps);
+    assert!(h.state().ui.transform.is_none());
+}
+
+/// A press that moves a little and lets go within the click distance is one press: one alert.
+#[test]
+fn a_wobbling_click_on_a_frame_with_the_background_shows_one_alert() {
+    let mut h = move_controls();
+    let background = h.state().session.active().unwrap().doc.layers[0].id;
+    h.state_mut().run("layer.select", json!({"layer": background.0, "mode": "add"})).unwrap();
+    show_at(&mut h, 1.0, 0.0, [800.0, 550.0]);
+    let pos = testing::to_screen(h.state(), [1000.0, 700.0]);
+    h.hover_at(pos);
+    h.run_steps(2);
+    button(&mut h, pos, true);
+    let near = pos + egui::vec2(1.0, 1.0);
+    h.hover_at(near);
+    h.run_steps(2);
+    button(&mut h, near, false);
+    h.run_steps(4);
+    let alerts = h.state().framework.dialogs.open_dialogs().into_iter().filter(|d| d.key.as_deref() == Some("alert")).count();
+    assert_eq!(alerts, 1);
+    assert!(h.state().ui.transform.is_none());
 }
