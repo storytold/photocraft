@@ -82,7 +82,7 @@ fn convert_targets(s: &Session, p: &Value, refusal: impl Fn(&TextShape) -> Optio
     let d = s.active().ok_or("no document open")?;
     let named = explicit_layer(s, p).map_err(|e| e.to_string())?;
     if let Some(id) = named.filter(|id| d.doc.layer(*id).is_none()) {
-        return Err(EngineError::NoLayer(id).to_string());
+        return Err(format!("no such layer {}", id.0));
     }
     let ids = named.map_or_else(|| d.selected_layers().to_vec(), |id| vec![id]);
     let mut why = if named.is_some() { "the named layer is not a type layer" } else { "no type layer is selected" };
@@ -114,7 +114,7 @@ pub fn converts_to_paragraph(s: &Session) -> Option<bool> {
 }
 
 fn toggles_to_paragraph(s: &Session, p: &Value) -> std::result::Result<bool, String> {
-    let ids = convert_targets(s, p, |shape| paragraph_refusal(shape).and(point_refusal(shape)))?;
+    let ids = convert_targets(s, p, |shape| point_refusal(shape).and(paragraph_refusal(shape)))?;
     let d = s.active().ok_or("no document open")?;
     let id = d.active_layer.filter(|id| ids.contains(id)).or_else(|| ids.first().copied());
     match id.and_then(|id| d.doc.layer(id)).map(|l| &l.content) {
@@ -1900,7 +1900,7 @@ pub fn specs() -> Vec<CommandSpec> {
         )),
         spec!("type.createWorkPath", "Create Work Path", &["Type"], LP, |s| work_path_target(s, &Value::Null).map(|_| ()), create_work_path),
         spec!("type.convertToShape", "Convert to Shape", &["Type"], CP, has_format_target, convert_to_shape),
-        spec!("type.rasterizeTypeLayer", "Rasterize Type Layer", &["Type"], CP, has_format_target, |s, p| { crate::extra_cmds::rasterize(s, p, Some("type")) }),
+        spec!("type.rasterizeTypeLayer", "Rasterize Type Layer", &["Type"], CP, has_format_target, |s, p| crate::extra_cmds::rasterize(s, p, Some("type"))),
         spec!(
             "type.convertToParagraphText",
             "Convert to Paragraph Text",
