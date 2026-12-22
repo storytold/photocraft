@@ -569,6 +569,21 @@ fn indexed_matte(s: &Session, p: &Value) -> Result<Option<[f32; 3]>> {
     Ok(Some(matte))
 }
 
+/// Sorts the entries of `colors` (no colour twice) from white down to black, red slowest and blue fastest, and moves
+/// `indices` along, so every pixel keeps its colour. An index past `colors` (the transparent entry) stays.
+fn white_first(colors: &mut [[u8; 3]], indices: &mut [u8]) {
+    let mut order: Vec<(u8, [u8; 3])> = (0..=u8::MAX).zip(colors.iter().copied()).collect();
+    order.sort_unstable_by_key(|&(_, color)| std::cmp::Reverse(color));
+    let mut moved: [u8; 256] = std::array::from_fn(|i| i as u8);
+    for ((new, slot), (old, color)) in (0..=u8::MAX).zip(colors.iter_mut()).zip(order) {
+        *slot = color;
+        moved[usize::from(old)] = new;
+    }
+    for i in indices {
+        *i = moved[usize::from(*i)];
+    }
+}
+
 fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.mode.indexedColor";
     let kind = PaletteKind::from_id(str_or(p, "palette", "selective"))
@@ -617,7 +632,13 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
             None
         };
         let w = doc.size.width as usize;
-        let indices = quantize::quantize(&mut px, w, &pal, dither, amount, transparent);
+        let mut indices = quantize::quantize(&mut px, w, &pal, dither, amount, transparent);
+        if kind == PaletteKind::Web {
+            // Only now: a pixel halfway between two entries takes the one listed first, so sorting the palette
+            // before the match would change pixels (#27172).
+            let opaque = transparent.unwrap_or(pal.len());
+            white_first(&mut pal[..opaque], &mut indices);
+        }
         let index_background = transparent.is_some() && kind == PaletteKind::Exact;
         single_layer(
             doc,
@@ -1091,6 +1112,9 @@ mod crop_32bit_turn_tests;
 #[cfg(test)]
 #[path = "image_mode_gray16_special_modes_tests.rs"]
 mod image_mode_gray16_special_modes_tests;
+#[cfg(test)]
+#[path = "mode_indexed_web_uniform_order_tests.rs"]
+mod mode_indexed_web_uniform_order_tests;
 
 #[cfg(test)]
 #[path = "../indexed_index_layer_tests.rs"]
