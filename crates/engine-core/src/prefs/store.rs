@@ -11,9 +11,18 @@ pub struct PrefsStore {
     settings_rev: u64,
     catalog_rev: u64,
     section_revs: std::collections::BTreeMap<String, u64>,
+    reset_on_quit: bool,
 }
 
 impl PrefsStore {
+    pub(crate) fn mark_reset_on_quit(&mut self) {
+        self.reset_on_quit = true;
+    }
+
+    pub(crate) fn take_reset_on_quit(&mut self) -> bool {
+        std::mem::take(&mut self.reset_on_quit)
+    }
+
     pub fn get(&self) -> &Preferences {
         &self.values
     }

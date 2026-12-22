@@ -286,13 +286,16 @@ impl PhotocraftApp {
         let ext = source_name.and_then(|p| std::path::Path::new(p).extension()).map(|e| e.to_string_lossy().to_ascii_lowercase());
         // An OpenRaster file only when it holds the whole document (#3806): else PSD is offered.
         let holds_ora = source_name.is_some_and(|p| photocraft_engine::file_cmds::holds_at(&st.doc, p));
+        // PSD, PSB and layered TIFF have no block for some layers: .pcraft is offered then.
+        let holds_psd = photocraft_engine::file_cmds::holds(&st.doc, "psd");
         // A JPEG whose lone layer has transparency it can't keep is offered as a PNG, as
         // Photoshop's Save does once pixels are deleted (#2223).
         let transparent_jpeg = ext.as_deref().and_then(photocraft_formats::from_extension) == Some(photocraft_formats::Format::Jpeg)
             && plain_raster(&st.doc).is_some_and(|l| !crate::opaque_layer(&st.doc, l));
         let writable = ext.is_some_and(|e| {
-            matches!(e.as_str(), photocraft_format::EXTENSION | "psd" | "psb")
-                || (matches!(e.as_str(), "tif" | "tiff") && photocraft_io::tiff_layers::keeps_layers(&st.doc))
+            e == photocraft_format::EXTENSION
+                || (matches!(e.as_str(), "psd" | "psb") && holds_psd)
+                || (matches!(e.as_str(), "tif" | "tiff") && holds_psd && photocraft_io::tiff_layers::keeps_layers(&st.doc))
                 || (e == "ora" && holds_ora)
                 || (flat && photocraft_formats::from_extension(&e).is_some_and(|f| f.capabilities().write == photocraft_formats::Availability::Available))
         });
@@ -306,6 +309,7 @@ impl PhotocraftApp {
                 let source = p.unwrap_or(&st.doc.name);
                 let ext = match photocraft_engine::file_cmds::extension(source).as_deref() {
                     Some("pdn") => "pcraft",
+                    _ if !holds_psd => "pcraft",
                     Some("kra" | "krz") => "ora",
                     _ => "psd",
                 };
