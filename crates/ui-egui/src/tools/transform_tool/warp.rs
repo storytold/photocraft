@@ -44,12 +44,15 @@ impl GridSelection {
 }
 
 /// Gives the session `warp` as its new warp (one `TransformEdit::Warp`), keeping whether it is on
-/// a type layer and the box it was entered from. The one place the warp glue writes the session's warp.
+/// a type layer, the box it was entered from and its flat shape. The one place the warp glue writes the session's warp.
 pub(super) fn set_warp(app: &mut PhotocraftApp, warp: Warp) {
     let now = app.nudge_bundle.now;
-    let on_type = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map_or_else(|| warps_type(app), |w| w.on_type);
+    let current = app.ui.transform.as_ref().and_then(|t| t.session.warp());
+    let flat = current.map(|w| w.flat_quad);
+    let on_type = current.map_or_else(|| warps_type(app), |w| w.on_type);
     if let Some(t) = app.ui.transform.as_mut() {
-        let warp = SessionWarp::new(warp, on_type).entered_from(t.changed_quad());
+        let flat = flat.unwrap_or_else(|| t.carried_corners(warp.bounds));
+        let warp = SessionWarp::new(warp, on_type).entered_from(t.changed_quad()).flat_at(flat);
         t.session.apply(TransformEdit::Warp(warp), now);
         if let Some(pv) = app.transform_preview.as_mut() {
             pv.warp_grid.sync(t.session.warp());
@@ -143,6 +146,61 @@ pub fn edit_session_warp(app: &mut PhotocraftApp, id: &str, params: &serde_json:
     let nw: Warp = serde_json::from_value(raw).map_err(|e| e.to_string())?;
     set_warp(app, nw);
     Ok(())
+}
+
+/// The one-patch grid with no edits of the session's warp, where the box held it as Warp was entered.
+fn flat_warp(w: &SessionWarp) -> Option<Warp> {
+    let b = w.warp.bounds;
+    let h = photocraft_algo::transform::Homography::rect_to_quad(b, w.flat_quad)?;
+    let mesh = BezierMesh::identity(b, 1, 1).map_points(|p| {
+        let (x, y) = h.apply(p[0], p[1]);
+        [x, y]
+    });
+    Some(Warp::custom(mesh, b))
+}
+
+/// Whether the session's grid has several patches and points moved off the flat grid: another grid size then drops
+/// those edits (#27835). The Default grid and a preset style keep their shape instead.
+fn grid_edited(w: &SessionWarp) -> bool {
+    // A stored grid read from a file is flat to about this many pixels.
+    const TOLERANCE: f64 = 1e-3;
+    let (us, vs) = (&w.mesh.us, &w.mesh.vs);
+    if w.warp.style != WarpStyle::Custom || (us.len() <= 2 && vs.len() <= 2) {
+        return false;
+    }
+    let Some(flat) = flat_warp(w).map(|flat| flat.to_mesh(1, 1)) else { return false };
+    let flat = BezierMesh::fit(&|s, t| flat.eval(s, t), us.clone(), vs.clone());
+    w.mesh.points.len() != flat.points.len()
+        || w.mesh.points.iter().zip(&flat.points).any(|(p, q)| (p.x - q[0]).abs() > TOLERANCE || (p.y - q[1]).abs() > TOLERANCE)
+}
+
+/// Whether the session's grid already is the even `columns` × `rows` one.
+fn has_grid(w: &SessionWarp, columns: usize, rows: usize) -> bool {
+    let even = |knots: &[f64], n: usize| knots.len() == n + 1 && knots.iter().enumerate().all(|(i, k)| (k - i as f64 / n as f64).abs() < 1e-4);
+    even(&w.mesh.us, columns) && even(&w.mesh.vs, rows)
+}
+
+/// The options bar's grid sizes and Custom Grid Size: an even `columns` × `rows` grid over the warp being edited, as
+/// one step of the session. A grid with edits is replaced by a flat one, after asking
+/// ([`crate::dialogs::warp_grid_prompt`]).
+pub(super) fn change_grid(app: &mut PhotocraftApp, columns: usize, rows: usize) -> Result<(), String> {
+    let params = json!({ "columns": columns, "rows": rows });
+    let discards = app.ui.transform.as_ref().and_then(|t| t.session.warp()).is_some_and(|w| !has_grid(w, columns, rows) && grid_edited(w));
+    if !discards {
+        return edit_session_warp(app, "edit.transform.warpGrid", &params);
+    }
+    if crate::dialogs::warp_grid_prompt::ask(app, &params) {
+        return Ok(());
+    }
+    flat_warp_grid(app, &params)
+}
+
+/// Replaces the session's warp by the flat grid `params` (`edit.transform.warpGrid`'s) describe, as one step.
+pub(crate) fn flat_warp_grid(app: &mut PhotocraftApp, params: &serde_json::Value) -> Result<(), String> {
+    let flat = app.ui.transform.as_ref().and_then(|t| t.session.warp()).and_then(flat_warp).ok_or("not warping")?;
+    let mut params = params.clone();
+    params["warp"] = serde_json::to_value(&flat).map_err(|e| e.to_string())?;
+    edit_session_warp(app, "edit.transform.warpGrid", &params)
 }
 
 /// Whether the open Warp grid's picked point is an inner anchor, where two split lines cross: the

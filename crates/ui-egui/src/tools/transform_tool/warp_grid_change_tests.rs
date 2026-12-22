@@ -1,0 +1,202 @@
+//! #27835: another grid size for a Warp grid whose points were moved asks first. OK starts from the flat grid, Cancel
+//! keeps the edit. A flat grid, an edited Default grid and a preset style change unasked and keep their shape. Driven
+//! through the window: the Grid menu and the question's buttons are clicked.
+
+use craft::ui::dialog::{StackDialog as _, StandardPrompt};
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::json;
+
+use super::CUSTOM_GRID;
+use crate::PhotocraftApp;
+use crate::dialogs::{alerts, warp_grid_prompt};
+use crate::transform_tool::{BezierMesh, Warp, WarpStyle};
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+/// The window over a document with a 200 × 150 layer at (150,120), a smart object when `smart`, Free Transform open.
+fn boxed(smart: bool) -> H {
+    let mut h = Harness::builder().with_size(egui::vec2(2400.0, 1000.0)).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 500, "height": 400})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("select.rect", json!({"x": 150, "y": 120, "width": 200, "height": 150})).unwrap();
+        app.run("edit.fill", json!({"color": "#c03020"})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        if smart {
+            app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        }
+        app
+    });
+    h.run_steps(4);
+    invoke(&mut h, "edit.freeTransform");
+    h
+}
+
+fn warping() -> H {
+    let mut h = boxed(false);
+    invoke(&mut h, "edit.transform.warp");
+    h
+}
+
+fn invoke(h: &mut H, id: &str) {
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, id, json!({})).unwrap();
+    h.run_steps(4);
+}
+
+fn warp(h: &H) -> Warp {
+    h.state().ui.transform.as_ref().and_then(|t| t.session.warp()).expect("still warping").warp.clone()
+}
+
+fn mesh(h: &H) -> BezierMesh {
+    warp(h).to_mesh(1, 1)
+}
+
+fn cells(h: &H) -> (usize, usize) {
+    let mesh = mesh(h);
+    (mesh.us.len() - 1, mesh.vs.len() - 1)
+}
+
+/// Moves the grid point `index` as a drag on the canvas does.
+fn move_point(h: &mut H, index: usize) {
+    let (mut mesh, bounds) = (mesh(h), warp(h).bounds);
+    mesh.points[index][0] += 20.0;
+    mesh.points[index][1] += 15.0;
+    crate::transform_tool::warp::set_warp(h.state_mut(), Warp::custom(mesh, bounds));
+    h.run_steps(2);
+}
+
+fn pick(h: &mut H, row: &str) {
+    h.get_by_role_and_label(Role::ComboBox, "Grid").click();
+    h.run_steps(3);
+    h.query_all_by_label(row).filter(|n| n.accesskit_node().role() != Role::ComboBox).last().unwrap_or_else(|| panic!("a {row} row")).click();
+    h.run_steps(4);
+}
+
+fn asks(h: &H) -> bool {
+    alerts::prompt_tagged::<warp_grid_prompt::WarpGridAsk>(h.state()).is_some()
+}
+
+fn press(h: &mut H, button: &str) {
+    assert!(asks(h), "the question is open");
+    h.get_by_role_and_label(Role::Button, button).click();
+    h.run_steps(4);
+    assert!(!asks(h), "{button} closes the question");
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+}
+
+/// How far the surfaces of `a` and `b` lie apart at most.
+fn apart(a: &BezierMesh, b: &BezierMesh) -> f64 {
+    let at = |i: usize| i as f64 / 12.0;
+    (0..=12)
+        .flat_map(|i| (0..=12).map(move |j| (at(i), at(j))))
+        .map(|(s, t)| {
+            let (p, q) = (a.eval(s, t), b.eval(s, t));
+            (p[0] - q[0]).hypot(p[1] - q[1])
+        })
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn an_edited_grid_asks_and_ok_starts_flat_in_one_step() {
+    for (row, now) in [("4 x 4", (4, 4)), ("Default", (1, 1))] {
+        let mut h = warping();
+        let flat = mesh(&h);
+        pick(&mut h, "3 x 3");
+        assert!(!asks(&h), "a flat grid changes at once");
+        move_point(&mut h, 33);
+        let edited = mesh(&h);
+        pick(&mut h, row);
+        assert_eq!(mesh(&h), edited, "{row}: nothing changes before the answer");
+        press(&mut h, "Cancel");
+        assert_eq!(mesh(&h), edited, "{row}: Cancel keeps the edit and the grid");
+        pick(&mut h, row);
+        press(&mut h, "OK");
+        assert_eq!(cells(&h), now, "{row}");
+        assert!(apart(&mesh(&h), &flat) < 1e-6, "{row}: the new grid is flat");
+        assert!(h.state_mut().ui.transform.as_mut().unwrap().session.undo());
+        assert_eq!(mesh(&h), edited, "{row}: one step of the session");
+    }
+}
+
+#[test]
+fn an_edited_default_grid_and_a_preset_keep_their_shape_unasked() {
+    let mut h = warping();
+    move_point(&mut h, 0);
+    let edited = mesh(&h);
+    pick(&mut h, "3 x 3");
+    assert!(!asks(&h));
+    assert_eq!(cells(&h), (3, 3));
+    assert!(apart(&mesh(&h), &edited) < 1e-6, "the moved corner stays");
+
+    let mut h = warping();
+    let flat = mesh(&h);
+    let bounds = warp(&h).bounds;
+    crate::transform_tool::warp::set_warp(h.state_mut(), Warp { style: WarpStyle::Arc, bend: 50.0, ..Warp::none(bounds) });
+    h.run_steps(2);
+    pick(&mut h, "4 x 4");
+    assert!(!asks(&h));
+    assert_eq!((warp(&h).style, cells(&h)), (WarpStyle::Custom, (4, 4)));
+    assert!(apart(&mesh(&h), &flat) > 10.0, "the arc stays");
+}
+
+#[test]
+fn custom_grid_size_asks_too() {
+    let mut h = warping();
+    let flat = mesh(&h);
+    pick(&mut h, "4 x 4");
+    move_point(&mut h, 42);
+    let edited = mesh(&h);
+    pick(&mut h, "Custom…");
+    let dialog = h.state().framework.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref() == Some(CUSTOM_GRID)).expect("the dialog").id;
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, dialog).unwrap();
+    h.run_steps(4);
+    assert_eq!(mesh(&h), edited);
+    press(&mut h, "OK");
+    assert_eq!(cells(&h), (3, 3));
+    assert!(apart(&mesh(&h), &flat) < 1e-6);
+}
+
+#[test]
+fn a_ticked_box_goes_ahead_unasked_from_then_on() {
+    let mut h = warping();
+    let flat = mesh(&h);
+    pick(&mut h, "3 x 3");
+    move_point(&mut h, 33);
+    pick(&mut h, "4 x 4");
+    let ctx = h.ctx.clone();
+    let prompt = h.state_mut().framework.dialogs.get_mut::<StandardPrompt>().expect("the question");
+    assert_eq!(prompt.json_fields().unwrap()["skip"], json!(false), "the box starts unticked");
+    prompt.set_json_field(&ctx, "skip", json!(true)).unwrap();
+    press(&mut h, "OK");
+    move_point(&mut h, 42);
+    pick(&mut h, "5 x 5");
+    assert!(!asks(&h));
+    assert_eq!(cells(&h), (5, 5));
+    assert!(apart(&mesh(&h), &flat) < 1e-6);
+}
+
+/// A box scaled before Warp: its flat grid is the scaled box, neither an edit nor lost with the edits.
+#[test]
+fn a_flat_grid_stays_where_the_box_put_it() {
+    for smart in [false, true] {
+        let mut h = boxed(smart);
+        h.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(0.5, 0.8));
+        h.run_steps(2);
+        invoke(&mut h, "edit.transform.warp");
+        let flat = mesh(&h);
+        assert!(!warp(&h).is_identity(), "smart {smart}: the box carried the grid");
+        pick(&mut h, "3 x 3");
+        pick(&mut h, "4 x 4");
+        assert!(!asks(&h), "smart {smart}: the scaled grid has no edits");
+        assert_eq!(cells(&h), (4, 4));
+        move_point(&mut h, 42);
+        pick(&mut h, "3 x 3");
+        press(&mut h, "OK");
+        assert!(apart(&mesh(&h), &flat) < 1e-6, "smart {smart}: back to the scaled box");
+    }
+}

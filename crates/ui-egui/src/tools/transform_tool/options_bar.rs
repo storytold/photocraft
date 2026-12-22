@@ -18,7 +18,7 @@ use photocraft_engine::prefs::Unit;
 
 use super::begin::{apply_edit, depth_unavailable_interpolations, enter_warp, warp_refusal, warps_type};
 use super::commit::{cancel, commit};
-use super::warp::{edit_session_warp, set_warp};
+use super::warp::{change_grid, set_warp};
 use super::{BezierMesh, PhotocraftApp, Warp, WarpStyle, json};
 use crate::option_cells::number;
 use crate::state::{SessionWarp, WarpGuideColor, WarpGuideOptions, WarpGuideShow};
@@ -351,7 +351,7 @@ fn warp_edit(app: &mut PhotocraftApp, edit: WarpFieldsEdit) {
             return;
         }
         WarpFieldsEdit::Grid(n) => {
-            let _ = edit_session_warp(app, "edit.transform.warpGrid", &json!({ "size": n }));
+            let _ = change_grid(app, n, n);
             return;
         }
         // Grid › Custom… asks for the columns and rows first (#12502).
@@ -430,15 +430,15 @@ fn open_custom_grid(app: &mut PhotocraftApp) {
     });
 }
 
-/// OK in Custom Grid Size: an even columns × rows grid over the warp being edited, the surface
-/// kept, as one step of the transform session. Cancel never gets here and changes nothing.
+/// OK in Custom Grid Size: an even columns × rows grid over the warp being edited, as one step of
+/// the transform session ([`change_grid`]). Cancel never gets here and changes nothing.
 pub(crate) fn run_custom_grid(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
-    let count = |key: &str| result.fields.number(key).filter(|n| n.is_finite()).map(|n| n.round().clamp(CUSTOM_GRID_RANGE.0, CUSTOM_GRID_RANGE.1) as u64);
+    let count = |key: &str| result.fields.number(key).filter(|n| n.is_finite()).map(|n| n.round().clamp(CUSTOM_GRID_RANGE.0, CUSTOM_GRID_RANGE.1) as usize);
     let (Some(columns), Some(rows)) = (count(COLUMNS), count(ROWS)) else {
         crate::dialogs::alerts::report_error(app, "the Custom Grid Size dialog has no columns or rows");
         return;
     };
-    if let Err(error) = edit_session_warp(app, "edit.transform.warpGrid", &json!({ "columns": columns, "rows": rows })) {
+    if let Err(error) = change_grid(app, columns, rows) {
         crate::dialogs::alerts::report_error(app, error);
     }
 }
@@ -446,6 +446,10 @@ pub(crate) fn run_custom_grid(app: &mut PhotocraftApp, _ctx: &egui::Context, res
 #[cfg(test)]
 #[path = "warp_custom_grid_dialog_tests.rs"]
 mod warp_custom_grid_dialog_tests;
+
+#[cfg(test)]
+#[path = "warp_grid_change_tests.rs"]
+mod warp_grid_change_tests;
 
 #[cfg(test)]
 #[path = "interpolation_label_tests.rs"]

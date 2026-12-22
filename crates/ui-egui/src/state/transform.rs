@@ -49,6 +49,8 @@ pub struct SessionWarp {
     /// The box the warp was entered from, when it had been changed: Properties keeps showing its bounds in Warp
     /// mode (#17888), where a [`stored`](Self::stored) warp's session has put its own frame in the box's place.
     pub entered_from: Option<[Point; 4]>,
+    /// Where the box held the corners of the warp's bounds when Warp was entered: the shape of a grid with no edits.
+    pub flat_quad: [[f64; 2]; 4],
 }
 
 impl SessionWarp {
@@ -58,7 +60,7 @@ impl SessionWarp {
         let points = source.points.iter().map(|p| Point::new(p[0], p[1])).collect();
         let bounds = Rect::new(warp.bounds[0], warp.bounds[1], warp.bounds[2], warp.bounds[3]);
         let mesh = WarpMesh::new(source.us, source.vs, points).unwrap_or_else(|| WarpMesh::identity(bounds, 1, 1));
-        Self { warp, mesh, on_type, stored: false, entered_from: None }
+        Self { warp, mesh, on_type, stored: false, entered_from: None, flat_quad: quad_array(BoxState::from_rect(bounds).quad) }
     }
 }
 
@@ -73,6 +75,12 @@ impl SessionWarp {
     /// ([`entered_from`](Self::entered_from)).
     pub fn entered_from(mut self, quad: Option<[Point; 4]>) -> Self {
         self.entered_from = quad;
+        self
+    }
+
+    /// This warp with its flat grid at `quad` ([`flat_quad`](Self::flat_quad)).
+    pub fn flat_at(mut self, quad: [[f64; 2]; 4]) -> Self {
+        self.flat_quad = quad;
         self
     }
 }
@@ -245,6 +253,20 @@ impl FreeTransform {
         let now = Homography([a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]]);
         let h = now.mul(&p.inverse);
         h.0.iter().all(|v| v.is_finite()).then_some(DocMap { h, frame: [p.frame.x0, p.frame.y0, p.frame.x1, p.frame.y1] })
+    }
+
+    /// Where the box, not in Warp mode, holds the corners of the document rect `bounds`: the rect itself while the box
+    /// is as it opened, or for a degenerate one.
+    pub fn carried_corners(&self, bounds: [f64; 4]) -> [[f64; 2]; 4] {
+        let corners = BoxState::from_rect(Rect::new(bounds[0], bounds[1], bounds[2], bounds[3])).quad;
+        let moved = if self.untouched() {
+            None
+        } else if self.placed.is_some() {
+            self.doc_map().map(|map| corners.map(|c| map.apply(c)))
+        } else {
+            self.session.homography().map(|map| corners.map(|c| map.apply(c)))
+        };
+        quad_array(moved.unwrap_or(corners))
     }
 
     /// The source frame as `[x0, y0, x1, y1]`.

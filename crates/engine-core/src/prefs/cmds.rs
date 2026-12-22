@@ -18,6 +18,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "edit.assignProfile.layers",
     "edit.freeTransform.videoLayer",
     "edit.freeTransform.smartFilters",
+    "edit.transform.warpGrid.discard",
     "notes.delete.confirmation",
     "contentAwareMove.noPixelsSelected",
     "layer.blankVideo.noPixelsSelected",
