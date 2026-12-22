@@ -263,3 +263,20 @@ fn bake_cube_keeps_the_adjustment_table_on_a_canvas_too_small_for_the_lattice() 
     let adjustments: Vec<&Layer> = doc.layers.iter().filter(|l| l.visible && matches!(l.content, LayerContent::Adjustment(_))).collect();
     assert_eq!(cube, bake_cube_layers(41, "t", &adjustments, doc.depth), "the adjustment-only table");
 }
+
+/// Grain follows the pixel position, so a table with it would be speckled: both exports leave it out and say so.
+#[test]
+fn a_grain_layer_is_left_out_of_the_table_and_named() {
+    let (mut s, invert) = session();
+    let plain = entries(&mut s);
+    let made = s.execute("layer.newAdjustmentLayer.grain", json!({"amount": 80})).unwrap();
+    let grain = made["layer"].as_u64().unwrap();
+    for params in [json!({"size": 7}), json!({"size": 7, "layers": [invert.0, grain]})] {
+        let r = s.execute("file.export.colorLookupTables", params.clone()).unwrap();
+        let table = parse(r["cube"].as_str().unwrap());
+        assert!(table.iter().flatten().zip(plain.iter().flatten()).all(|(a, b)| (a - b).abs() < 1.0 / 4096.0), "{params}: grain reached the table");
+        assert_eq!(r["layerCount"], 1, "{params}");
+        assert!(r["warnings"][0].as_str().unwrap().contains("Grain 1"), "{params}: {}", r["warnings"]);
+    }
+    assert!(s.execute("file.export.colorLookupTables", json!({"size": 7, "layers": [grain]})).is_err());
+}

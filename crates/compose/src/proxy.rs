@@ -139,6 +139,11 @@ fn needs_grain_grid(layer: &Layer, editing: Option<photocraft_doc::LayerId>) -> 
         if editing == Some(layer.id) || (amount.is_finite() && *amount > 0.0))
 }
 
+/// Whether `doc` shows a Grain layer that adds grain: a reduced copy would draw it coarser and stronger.
+pub fn has_active_grain(doc: &Document) -> bool {
+    crate::visible_layers(&doc.layers).iter().any(|l| needs_grain_grid(l, None))
+}
+
 /// A live edit can turn on Grain even if its committed amount is still zero.
 pub fn grain_needs_full_preview(doc: &Document, editing: photocraft_doc::LayerId) -> bool {
     crate::visible_layers(&doc.layers).iter().any(|l| needs_grain_grid(l, Some(editing)))

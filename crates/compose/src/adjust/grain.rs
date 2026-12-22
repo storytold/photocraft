@@ -37,17 +37,11 @@ impl GrainParams {
         // Calibrate cell width against the neighbour correlation at full Size on a
         // 1200 px short edge. Resolve strength separately so both renderers share it.
         let scale = pct(size) * edge;
-        let growth = scale / 1664.0;
-        let gain = if scale == 0.0 {
-            // Integer samples bypass smoothing. Match the RMS of 2D value noise:
-            // each axis averages (1 - smoothstep(t))² + smoothstep(t)² to 26/35.
-            26.0 / 35.0
-        } else {
-            // Keep the small-canvas spread, then taper to 40% at scale 1200.
-            1.0 / (1.0 + (scale - 300.0).max(0.0) / 600.0)
-        };
+        let growth = scale / 1900.0;
+        // Keep the small-canvas spread, then taper to 40% at scale 1200.
+        let gain = 1.0 / (1.0 + (scale - 300.0).max(0.0) / 600.0);
         GrainParams {
-            amount: pct(amount) * 0.75 * gain,
+            amount: pct(amount) * 0.557 * gain,
             inv_cell: 1.0 / (1.0 + growth),
             inv_fine_cell: 1.0 / (1.0 + growth / OCTAVE),
             roughness: pct(roughness),
@@ -66,7 +60,8 @@ fn hash01(i: i32, j: i32, seed: u32) -> f32 {
     (v >> 8) as f32 / 16_777_216.0
 }
 
-/// Smooth value noise in `0..1` at (`x`, `y`) lattice units.
+/// Smooth value noise around 0 at (`x`, `y`) lattice units, with the spread of one raw hash everywhere: blending four
+/// lattice values narrows the spread towards a cell's centre, which would show as a regular grid of weaker grain.
 #[inline]
 fn value_noise(x: f32, y: f32, seed: u32) -> f32 {
     let (x0, y0) = (x.floor(), y.floor());
@@ -75,19 +70,20 @@ fn value_noise(x: f32, y: f32, seed: u32) -> f32 {
     let (i, j) = (x0 as i32, y0 as i32);
     let top = hash01(i, j, seed) + (hash01(i + 1, j, seed) - hash01(i, j, seed)) * sx;
     let bottom = hash01(i, j + 1, seed) + (hash01(i + 1, j + 1, seed) - hash01(i, j + 1, seed)) * sx;
-    top + (bottom - top) * sy
+    let axis = |s: f32| (1.0 - s) * (1.0 - s) + s * s;
+    (top + (bottom - top) * sy - 0.5) / (axis(sx) * axis(sy)).sqrt()
 }
 
-/// A one-pixel cell needs no interpolation or conversion of the pixel position to float.
+/// Noise around 0. A one-pixel cell needs no interpolation or conversion of the pixel position to float.
 #[inline]
 fn octave_sample(x: i32, y: i32, inv_cell: f32, seed: u32) -> f32 {
-    if inv_cell == 1.0 { hash01(x, y, seed) } else { value_noise(x as f32 * inv_cell, y as f32 * inv_cell, seed) }
+    if inv_cell == 1.0 { hash01(x, y, seed) - 0.5 } else { value_noise(x as f32 * inv_cell, y as f32 * inv_cell, seed) }
 }
 
 #[inline]
 fn grain_noise(g: &GrainParams, x: i32, y: i32) -> f32 {
-    let coarse = (octave_sample(x, y, g.inv_cell, g.seed) - 0.5) * 2.0;
-    let fine = octave_sample(x, y, g.inv_fine_cell, g.seed.wrapping_add(SEED_STEP)) - 0.5;
+    let coarse = octave_sample(x, y, g.inv_cell, g.seed) * 2.0;
+    let fine = octave_sample(x, y, g.inv_fine_cell, g.seed.wrapping_add(SEED_STEP));
     coarse + (fine - coarse) * g.roughness
 }
 

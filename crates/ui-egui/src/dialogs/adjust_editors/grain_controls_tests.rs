@@ -141,3 +141,16 @@ fn first_grain_edit_is_one_history_step_and_undo_greys_size_again() {
     assert_eq!(settings(&h), (0.0, 25.0, 50.0));
     assert!(control(&h, Role::Slider, "Size").accesskit_node().is_disabled());
 }
+
+/// A filter dialog's preview of a large document must not draw the Grain layer on a reduced copy.
+#[test]
+fn visible_grain_keeps_filter_previews_at_full_resolution() {
+    let mut h = app_harness("grain", "rgb", 8);
+    h.state_mut().run("layer.setAdjustment", json!({"amount": 40})).unwrap();
+    h.state_mut().preview_test_area_multiplier = 10_000;
+    let mut doc = (*h.state().session.active().unwrap().doc).clone();
+    assert_eq!(crate::proxy::app_factor(h.state(), &doc), 1);
+    let id = layer(&h).0;
+    doc.layer_mut(id).unwrap().visible = false;
+    assert!(crate::proxy::app_factor(h.state(), &doc) > 1);
+}

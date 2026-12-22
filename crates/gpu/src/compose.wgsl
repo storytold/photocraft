@@ -622,12 +622,15 @@ fn grain_value(x: f32, y: f32, seed: u32) -> f32 {
     let j = i32(y0);
     let top = grain_hash(i, j, seed) + (grain_hash(i + 1, j, seed) - grain_hash(i, j, seed)) * sx;
     let bottom = grain_hash(i, j + 1, seed) + (grain_hash(i + 1, j + 1, seed) - grain_hash(i, j + 1, seed)) * sx;
-    return top + (bottom - top) * sy;
+    // Same spread at every position in the cell (compose::adjust::grain::value_noise).
+    let ax = (1.0 - sx) * (1.0 - sx) + sx * sx;
+    let ay = (1.0 - sy) * (1.0 - sy) + sy * sy;
+    return (top + (bottom - top) * sy - 0.5) / sqrt(ax * ay);
 }
 
 fn grain_octave(inv_cell: f32, seed: u32) -> f32 {
     if (inv_cell == 1.0) {
-        return grain_hash(adj_px.x, adj_px.y, seed);
+        return grain_hash(adj_px.x, adj_px.y, seed) - 0.5;
     }
     let pos = vec2<f32>(adj_px) * inv_cell;
     return grain_value(pos.x, pos.y, seed);
@@ -635,8 +638,8 @@ fn grain_octave(inv_cell: f32, seed: u32) -> f32 {
 
 // p0 = (amount, inverse coarse cell, roughness, inverse fine cell).
 fn grain_noise(p0: vec4<f32>, seed: u32) -> f32 {
-    let coarse = (grain_octave(p0.y, seed) - 0.5) * 2.0;
-    let fine = grain_octave(p0.w, seed + 7u) - 0.5;
+    let coarse = grain_octave(p0.y, seed) * 2.0;
+    let fine = grain_octave(p0.w, seed + 7u);
     return coarse + (fine - coarse) * p0.z;
 }
 

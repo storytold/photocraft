@@ -148,3 +148,31 @@ fn grain_size_softens_large_cells() {
     assert!((0.35..0.45).contains(&(large / small)), "large canvas spread {large}, small {small}");
     assert!(large_corr > small_corr && (0.45..0.6).contains(&large_corr), "neighbour correlations {small_corr} to {large_corr}");
 }
+
+/// A cell just wider than a pixel drifts slowly over the pixel grid. Pixels near its corners and near its centre must get
+/// the same spread, or the grain pulses in a regular grid.
+#[test]
+fn grain_strength_does_not_depend_on_the_position_in_a_cell() {
+    let canvas = Rect::from_xywh(0, 0, 400, 300);
+    let g = GrainParams::new(50.0, 25.0, 50.0, 3, canvas);
+    let (mut corner, mut centre) = (Vec::new(), Vec::new());
+    for y in 0..300 {
+        for x in 0..400 {
+            // Distance to the nearest lattice line on each axis, in cells: 0 on it, 0.5 half way.
+            let [dx, dy] = [x, y].map(|v| (v as f32 * g.inv_cell - (v as f32 * g.inv_cell).round()).abs());
+            let v = f64::from(grain_px(&g, [0.5; 3], x, y, false)[0]);
+            if dx < 0.12 && dy < 0.12 {
+                corner.push(v);
+            } else if dx > 0.38 && dy > 0.38 {
+                centre.push(v);
+            }
+        }
+    }
+    let spread = |v: &[f64]| {
+        let mean = v.iter().sum::<f64>() / v.len() as f64;
+        (v.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / v.len() as f64).sqrt()
+    };
+    assert!(corner.len() > 1000 && centre.len() > 1000);
+    let ratio = spread(&corner) / spread(&centre);
+    assert!((0.9..1.1).contains(&ratio), "corner spread is {ratio} of the centre's");
+}

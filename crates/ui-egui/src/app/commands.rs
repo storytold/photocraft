@@ -136,6 +136,11 @@ impl PhotocraftApp {
         {
             notices::io_result_warnings(self, reply, label);
         }
+        if id == "file.export.colorLookupTables"
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Exported the lookup table"));
+        }
         if id == "layer.smartObjects.embedAllLinked"
             && let Ok(reply) = &result
         {
