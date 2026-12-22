@@ -6,7 +6,7 @@ use super::{
     tool_memory, transform_tool, type_tool, type_transform, updates_ui, vector_ui, view_cmds,
 };
 
-mod clipboard;
+pub(super) mod clipboard;
 mod commands;
 pub(crate) use commands::{refusal_status, translated_refusal};
 #[cfg(not(target_arch = "wasm32"))]
