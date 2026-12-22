@@ -130,6 +130,9 @@ fn a_label_shows_the_move_cross_and_an_empty_spot_of_a_board_the_plain_arrow() {
     assert_eq!(d.cursor([350.0, 350.0]), Some(Cursor::System(CursorIcon::Default)), "over an empty spot of the board");
     assert_eq!(d.cursor([150.0, 150.0]), cross, "over a layer in the board");
     assert_eq!(d.cursor([500.0, 600.0]), cross, "off the boards");
+    d.app.run("select.rect", json!({"x": 100, "y": 100, "width": 50, "height": 50})).unwrap();
+    assert_eq!(d.cursor([350.0, 350.0]), cross, "with selected pixels: a drag there moves them");
+    d.app.run("select.deselect", json!({})).unwrap();
     d.app.ui.tool_options.move_auto_select = false;
     assert_eq!(d.cursor([350.0, 350.0]), cross, "Auto-Select off: a drag there moves the selected layer");
 }

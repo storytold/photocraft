@@ -878,11 +878,12 @@ impl CanvasTool for MoveRun<'_> {
             {
                 return Cursor::Painted(PaintedCursor::arrow(false));
             }
-            // Measured with no modifier and without the transform controls.
+            // Measured with no modifier, without the transform controls and with no selected pixels a press would move.
             if cx.mods == Mods::NONE
                 && app.ui.tool == Tool::Move
                 && app.ui.tool_options.move_auto_select
                 && self.state.run.is_none()
+                && !crate::move_ui::moves_selected_pixels_with(app, Tool::Move)
                 && at.is_some_and(|at| on_empty_board(app, [at.x, at.y]))
                 && crate::canvas::transform_controls_frame(app).is_none()
             {
