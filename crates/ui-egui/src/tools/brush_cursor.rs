@@ -112,12 +112,12 @@ pub(crate) fn sync_tip(app: &mut PhotocraftApp) {
     let brush = crate::stylus::Stylus::eraser_tip_brush(app).unwrap_or(&app.session.tools.brush);
     let key = TipKey::of(app, brush);
     let size = f64::from(brush.size);
+    // A fractional reduced size is in the key, so the held diameter is already its own.
+    let fractional = key.sampled.as_ref().is_some_and(|sampled| sampled.fractional_size.is_some());
     // The round ring's radii are in pixels, so it is rebuilt with the size, also where it stands in for a bitmap
     // without a traceable outline (#27511).
-    let fits = |tip: &BrushTip| !matches!(tip.outline, BrushTipOutline::Round { .. }) || tip.diameter == size;
+    let fits = |tip: &BrushTip| fractional || !matches!(tip.outline, BrushTipOutline::Round { .. }) || tip.diameter == size;
     if app.brush_tip.as_ref().is_some_and(|(held, tip)| *held == key && fits(tip)) {
-        let fractional = key.sampled.as_ref().is_some_and(|sampled| sampled.fractional_size.is_some());
-        // A fractional reduced size is in the key, so the held diameter is already its own.
         if let Some((_, tip)) = app.brush_tip.as_mut().filter(|_| !fractional) {
             tip.diameter = size;
         }
@@ -145,7 +145,7 @@ fn paint_format(app: &PhotocraftApp) -> Option<photocraft_color::PixelFormat> {
 
 /// The tip of `brush`: two circles for a plain round tip, else the engine's traced outlines.
 fn build(brush: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -> BrushTip {
-    let size = f64::from(brush.size);
+    let size = f64::from(photocraft_paint::outline::sampled_cursor_size(brush, format));
     if !is_plain(brush)
         && let (Some(mut normal), Some(mut full)) = (photocraft_paint::outline::tip_outline(brush, false), photocraft_paint::outline::tip_outline(brush, true))
     {
@@ -159,7 +159,6 @@ fn build(brush: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -
                 }
             }
         }
-        let size = f64::from(photocraft_paint::outline::sampled_cursor_size(brush, format));
         return BrushTip::new(size, BrushTipOutline::traced(TipRings::new(normal), TipRings::new(full)));
     }
     // The reference application's rings for a round tip of radius r and hardness h, fitted to its measured widths

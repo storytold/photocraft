@@ -154,6 +154,18 @@ fn the_ring_of_a_tip_too_small_to_trace_follows_the_size() {
 }
 
 #[test]
+fn a_tip_too_small_to_trace_shows_the_whole_pixel_size_it_is_painted_at() {
+    let corner = |size| {
+        let tile = GrayTile::from_fn(2, 2, |x, y| if x == 0 && y == 0 { 1.0 } else { 0.0 });
+        BrushSettings { size, tip: TipShape::Sampled(tile).into(), ..Default::default() }
+    };
+    let ring = build(&corner(1.5), Some(PixelFormat::RGBA8));
+    assert!(matches!(ring.outline, BrushTipOutline::Round { .. }), "{ring:?}");
+    assert_eq!(ring, build(&corner(2.0), Some(PixelFormat::RGBA8)));
+    assert_ne!(ring, build(&corner(1.5), Some(PixelFormat::RGBA32F)), "a float target is painted at the size as set");
+}
+
+#[test]
 fn actual_target_depth_and_tool_route_isolate_the_cached_alignment() {
     let mut app = app(32);
     *app.session.tools.brush = patch(10, 9, 10.0);
