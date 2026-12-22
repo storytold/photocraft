@@ -1,6 +1,7 @@
 //! #26493: Edit › Transform's flips and rotations (and Free Transform) refuse a `target` they don't know and a layer the
 //! document doesn't have as parameter errors, before anything changes. #26504: a flip or rotation of a hidden smart
-//! object, or of one locked in place, is refused as a disabled command, as the menu greys it (#25418, #25417).
+//! object or pixel layer, or of a smart object locked in place, is refused as a disabled command, as the menu greys it
+//! (#25418, #25417, #28115).
 
 use std::sync::Arc;
 
@@ -130,11 +131,31 @@ fn transform_again_is_refused_on_a_hidden_or_locked_smart_object() {
     assert!(err.contains("locked"), "{err}");
 }
 
+/// #28115: Edit › Transform is greyed on a hidden pixel layer too, and Warp is refused with the rest.
 #[test]
-fn a_hidden_pixel_layer_keeps_turning() {
+fn a_hidden_pixel_layer_is_not_turned_or_warped() {
     let (mut s, layer) = session();
+    s.execute("edit.transform", json!({"scaleX": 90})).unwrap();
     s.execute("layer.hideLayers", json!({"layer": layer.0})).unwrap();
+    for id in PRESETS.into_iter().chain(["edit.transform.again"]) {
+        let err = refused(&mut s, id, json!({}), AutomationErrorCode::CommandDisabled);
+        assert!(err.contains("hidden"), "{id}: {err}");
+    }
+    let arc = json!({"style": "arc", "bend": 50});
+    let named = json!({"layer": layer.0, "style": "arc", "bend": 50});
+    for p in [&arc, &named] {
+        let err = refused(&mut s, "edit.transform.warp", p.clone(), AutomationErrorCode::CommandDisabled);
+        assert!(err.contains("hidden"), "{err}");
+    }
+    // A targeted alpha channel turns instead of the layer; a warp works on the layer all the same.
+    s.execute("channel.target", json!({"channel": 0})).unwrap();
     s.execute("edit.transform.flipHorizontal", json!({})).unwrap();
+    refused(&mut s, "edit.transform.warp", arc.clone(), AutomationErrorCode::CommandDisabled);
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    // Shown again, both work.
+    s.execute("layer.showLayers", json!({"layer": layer.0})).unwrap();
+    s.execute("edit.transform.flipHorizontal", json!({})).unwrap();
+    s.execute("edit.transform.warp", arc).unwrap();
 }
 
 #[test]

@@ -231,9 +231,15 @@ pub fn commit(app: &mut PhotocraftApp) {
         // The warp's bounds are the frame it was built over (a stored smart warp's, or Warp Text's).
         let mut p = json!({"layer": t.layer, "rect": w.bounds, "warp": w, "interpolation": interpolation});
         // Free Transform's warp toggle on a pixel layer is a Free Transform step (#17579).
-        let pixels = app.session.active().and_then(|st| st.doc.layer(LayerId(t.layer))).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)));
+        let layer = app.session.active().and_then(|st| st.doc.layer(LayerId(t.layer)));
+        let pixels = layer.is_some_and(|l| matches!(l.content, LayerContent::Raster(_)));
+        // The layer was hidden after the box opened on it: the open box still commits (#28115).
+        let hidden = layer.is_some_and(|l| !l.visible);
         if t.free_transform_warp && pixels {
             p["stepName"] = json!("Free Transform");
+        }
+        if hidden {
+            p["_openBox"] = json!(true);
         }
         app.run("edit.transform.warp", p)
     } else {

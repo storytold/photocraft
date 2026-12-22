@@ -1460,3 +1460,7 @@ fn cancelled_frame_preparation_does_not_suppress_the_next_move_notice() {
     show_held_notice(&mut app, &ctx);
     assert!(prompt_tagged::<AlertOnce>(&app).is_some(), "the Move warning opens on release");
 }
+
+#[cfg(test)]
+#[path = "warp_hidden_layer_commit_tests.rs"]
+mod warp_hidden_layer_commit_tests;

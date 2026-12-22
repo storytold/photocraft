@@ -1,6 +1,6 @@
-//! A hidden active smart object greys Free Transform, the Transform submenu, Puppet Warp and
-//! Perspective Warp, and invoking them anyway opens nothing (#25398). A visible smart object and a
-//! hidden pixel layer keep today's states.
+//! A hidden active smart object or pixel layer greys Free Transform, the Transform submenu, Puppet
+//! Warp and Perspective Warp, and invoking them anyway opens nothing (#25398, #28115). A shown
+//! layer keeps them.
 
 use serde_json::{Value, json};
 
@@ -18,7 +18,7 @@ const IDS: [&str; 8] = [
     "edit.perspectiveWarp",
 ];
 
-fn app_with_smart_object() -> Box<PhotocraftApp> {
+fn app_with_pixel_layer() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
     app.sync_views();
@@ -26,6 +26,11 @@ fn app_with_smart_object() -> Box<PhotocraftApp> {
     app.run("select.rect", json!({"x": 10, "y": 10, "width": 30, "height": 30})).unwrap();
     app.run("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
+    app
+}
+
+fn app_with_smart_object() -> Box<PhotocraftApp> {
+    let mut app = app_with_pixel_layer();
     app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     app
 }
@@ -96,16 +101,31 @@ fn showing_the_smart_object_again_enables_them() {
     }
 }
 
+/// #28115: a hidden pixel layer greys and refuses them like a smart object, and nothing changes.
 #[test]
-fn a_hidden_pixel_layer_keeps_todays_state() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
-    app.sync_views();
-    app.run("layer.new.layer", json!({"name": "A"})).unwrap();
-    let before: Vec<bool> = IDS.iter().map(|id| in_menu(&app, id)).collect();
+fn a_hidden_pixel_layer_greys_and_refuses_the_transforms_and_warps() {
+    let mut app = app_with_pixel_layer();
+    app.run("edit.transform", json!({"matrix": [1, 0, 0, 1, 10, 0]})).unwrap();
+    let ids: Vec<&str> = IDS.into_iter().chain(["edit.transform.warp", "edit.transform.again"]).collect();
+    for id in &ids {
+        assert!(in_menu(&app, id), "{id} is enabled while the layer is shown");
+    }
     app.run("layer.hideLayers", json!({})).unwrap();
-    let after: Vec<bool> = IDS.iter().map(|id| in_menu(&app, id)).collect();
-    assert_eq!(before, after);
+    let doc = std::sync::Arc::clone(&app.session.active().unwrap().doc);
+    let steps = history_len(&app);
+    for id in &ids {
+        assert!(!in_menu(&app, id), "{id} is greyed in the Edit menu");
+        assert!(!listed(&mut app, id), "{id} is disabled in ui.menu.list");
+        assert!(control(&mut app, "ui.menu.invoke", json!({ "id": id })).is_err(), "{id} is refused");
+        assert!(app.distort.puppet.is_none() && app.distort.perspective.is_none() && app.ui.transform.is_none(), "{id} opened a session");
+    }
+    assert!(app.run("edit.transform.warp", json!({"style": "arc", "bend": 50})).is_err(), "a warp with parameters is refused");
+    assert!(std::sync::Arc::ptr_eq(&app.session.active().unwrap().doc, &doc), "the document is unchanged");
+    assert_eq!(history_len(&app), steps, "no History step");
+    app.run("layer.showLayers", json!({})).unwrap();
+    for id in &ids {
+        assert!(in_menu(&app, id), "{id} is enabled again");
+    }
 }
 
 #[test]
