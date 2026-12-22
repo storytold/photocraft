@@ -335,10 +335,12 @@ impl TextLayout {
     pub fn typing_shift(&self, offset: usize, upstream: bool, shift_pt: f32, size_pt: Option<f32>) -> f32 {
         let run = run_index_at(&self.run_starts, offset.saturating_sub(1));
         // The settings are the layer's; a fitted line draws them at its own scale.
-        let scale = self.fitted.get(self.caret_run(offset, upstream)).copied().unwrap_or(1.0);
+        let fitted = |run: usize| self.fitted.get(run).copied().filter(|s| *s > 0.0).unwrap_or(1.0);
+        let scale = fitted(self.caret_run(offset, upstream));
         let script = self.styles.get(run).map_or(0.0, |st| {
-            // Layout styles already have their superscript or subscript size reduction.
-            style::script_shift(st.baseline, size_pt.map_or(st.size_pt / style::SCRIPT_SIZE, |size| size * scale))
+            // Layout styles already have their superscript or subscript size reduction and their own line's scale.
+            let size = size_pt.unwrap_or(st.size_pt / style::SCRIPT_SIZE / fitted(run));
+            style::script_shift(st.baseline, size * scale)
         });
         let px = (shift_pt * scale + script) * self.px_per_pt;
         if px.is_finite() { px } else { 0.0 }

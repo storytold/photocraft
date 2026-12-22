@@ -178,7 +178,9 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
             let extent = extent.max(1.0);
             let size = if t.orientation == Orientation::Vertical { *width } else { *height };
             resized = (size - extent).abs() > 0.01;
-            if t.orientation == Orientation::Vertical {
+            if !resized {
+                // The box fits already and stays as it is stored.
+            } else if t.orientation == Orientation::Vertical {
                 // The first column stays at the box's right edge.
                 *x += *width - extent;
                 *width = extent;
