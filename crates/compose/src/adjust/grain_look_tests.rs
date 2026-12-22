@@ -42,7 +42,8 @@ fn grain_leaves_pure_black_and_white_and_adds_one_encoded_rgb_delta() {
 #[test]
 fn grain_has_the_same_shift_across_midtone_greys() {
     let canvas = Rect::from_xywh(0, 0, 301, 257);
-    let grain = GrainParams::new(57.0, 43.0, 29.0, 17, canvas);
+    // An Amount whose largest shift stays below 0.31, so that no grey clips and hides part of its shift.
+    let grain = GrainParams::new(27.0, 43.0, 29.0, 17, canvas);
     for x in 9..87 {
         let neutral = grain_px(&grain, [0.52; 3], x, 17, false);
         for tone in [0.31, 0.69] {
