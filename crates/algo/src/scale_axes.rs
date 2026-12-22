@@ -142,21 +142,34 @@ fn scale_in_bands(src: &Surface, bounds: Rect, [sx, sy, x0, y0]: [f64; 4], filte
         return Some(out);
     }
     if (ny as f64) < 0.25 * h as f64 {
-        // Rows averaged first (rule 4), as the source streams through; the averaged image is small.
-        let img = average_rows(&rows, (nx, h, n), ny.checked_mul(4)?, depth, band_samples, ctl)?;
+        // Rows averaged first (rule 4), a band at a time: each band of output rows builds only the
+        // averaged rows its taps read, as the source streams through, so the averaged image
+        // (nearly the source's size in `f32`) is never held whole.
+        let avg = ny.checked_mul(4)?;
         let (a, stretch) = filter.kernel(0.25);
-        let along_y = along_y.read(h, img.h);
-        let taps = tap_table(ny, img.h, a, stretch, along_y)?;
+        let along_y = along_y.read(h, avg);
+        if ctl.cancelled() {
+            return None;
+        }
+        let taps = tap_table(ny, avg, a, stretch, along_y)?;
+        let last = avg.saturating_sub(1) as i64;
+        // Bands are counted in the averaged rows they read, four per output row.
+        let band = (band / 4).max(1);
         for y0 in (0..ny).step_by(band) {
             let y1 = (y0 + band).min(ny);
+            let reach = taps.get(y0..y1).unwrap_or(&[]);
+            let r0 = reach.iter().map(|t| t.start.clamp(0, last)).min().unwrap_or(0) as usize;
+            let r1 = reach.iter().map(|t| (t.start + t.q.len() as i64 - 1).clamp(0, last)).max().unwrap_or(0) as usize + 1;
             if ctl.cancelled() {
                 return None;
             }
+            let img = average_rows(&rows, (nx, h, n), avg, r0..r1, depth, band_samples, ctl)?;
             write_band(&mut out, rect, y0, y1, depth, |y, x, px| {
                 if let Some(t) = taps.get(y) {
-                    blend_rows(&img, t, 0, img.h, x, depth, px);
+                    blend_rows(&img, t, r0, avg, x, depth, px);
                 }
             })?;
+            progress(y1);
         }
         return Some(out);
     }
@@ -595,13 +608,15 @@ fn mean_pixel(acc: &[f64], count: usize, depth: Depth, out: &mut [f32]) {
     }
 }
 
-/// [`average`] down the rows of an image of `(w, h, n)` that `rows` hands out a range at a time,
-/// at most about `budget` samples each, so the whole image is never held. `None` once `ctl` is
-/// cancelled or if the pixels can't be allocated.
+/// The rows `wanted` of [`average`] down the rows of an image of `(w, h, n)` to `len` rows (the
+/// result holds just those rows), where `rows` hands out a range of the image at a time, at most
+/// about `budget` samples each, so the whole image is never held. `None` once `ctl` is cancelled
+/// or if the pixels can't be allocated.
 fn average_rows(
     rows: &impl Fn(usize, usize) -> Option<Image>,
     (w, h, n): (usize, usize, usize),
     len: usize,
+    wanted: std::ops::Range<usize>,
     depth: Depth,
     budget: usize,
     ctl: &Interrupt,
@@ -609,14 +624,15 @@ fn average_rows(
     let line = w.checked_mul(n)?.max(1);
     let sum_line = w.checked_mul(n + 1)?.max(1);
     let read = (budget / line).max(1);
+    let total = wanted.len();
     // The averaged rows summed together: as many as one read covers.
-    let group = (read / h.div_ceil(len.max(1)).max(1)).clamp(1, len.max(1));
+    let group = (read / h.div_ceil(len.max(1)).max(1)).clamp(1, total.max(1));
     if ctl.cancelled() {
         return None;
     }
-    let mut px = zeros(line.checked_mul(len)?)?;
+    let mut px = zeros(line.checked_mul(total)?)?;
     for (g, out) in px.chunks_mut(line.checked_mul(group)?).enumerate() {
-        let first = g * group;
+        let first = wanted.start + g * group;
         let count = out.len() / line;
         let (from, to) = (span(first, h, len).0, span(first + count - 1, h, len).1);
         if ctl.cancelled() {
@@ -642,8 +658,6 @@ fn average_rows(
                 }
             });
             r0 = r1;
-            // Reading the source is nearly all the work of so small a result.
-            ctl.progress(r1 as f32 / h as f32);
         }
         for (i, (out, sum)) in out.chunks_exact_mut(line).zip(acc.chunks_exact(sum_line)).enumerate() {
             let (a, b) = span(first + i, h, len);
@@ -652,7 +666,7 @@ fn average_rows(
             }
         }
     }
-    Some(Image { w, h: len, n, px })
+    Some(Image { w, h: total, n, px })
 }
 
 #[cfg(test)]
@@ -814,7 +828,15 @@ mod tests {
         let src = ramp(PixelFormat::RGBA8, 90, 70);
         let bounds = Rect::new(0, 0, 90, 70);
         // Rows filtered (grown and shrunk), copied, and averaged first.
-        for place in [[1.3, 1.9, 2.4, 0.7], [0.8, 0.45, 1.1, 3.3], [1.6, 1.0, 0.5, 4.0], [1.2, 0.1, 0.0, 0.25], [0.1, 0.1, 0.3, 0.6], [0.1, 0.6, 0.0, 0.0]] {
+        for place in [
+            [1.3, 1.9, 2.4, 0.7],
+            [0.8, 0.45, 1.1, 3.3],
+            [1.6, 1.0, 0.5, 4.0],
+            [1.2, 0.1, 0.0, 0.25],
+            [0.1, 0.1, 0.3, 0.6],
+            [0.1, 0.6, 0.0, 0.0],
+            [1.0, 0.24, 0.0, 0.4],
+        ] {
             let whole = scale_in_bands(&src, bounds, place, Filter::Automatic, usize::MAX, &Interrupt::NONE).unwrap();
             let b = whole.content_bounds();
             for band in [1, 600, 2000] {
@@ -830,7 +852,7 @@ mod tests {
     fn a_reduction_reads_its_source_in_bounded_parts() {
         let src = ramp(PixelFormat::RGBA8, 400, 400);
         let whole = 400 * 400 * 4;
-        for (kx, ky) in [(0.125, 0.125), (0.125, 0.5), (1.0, 0.05), (0.125, 1.0)] {
+        for (kx, ky) in [(0.125, 0.125), (0.125, 0.5), (1.0, 0.05), (0.125, 1.0), (1.0, 0.24), (0.5, 0.24)] {
             LARGEST.set(0);
             scale_in_bands(&src, Rect::new(0, 0, 400, 400), [kx, ky, 0.0, 0.0], Filter::Automatic, whole / 16, &Interrupt::NONE).unwrap();
             assert!(LARGEST.get() < whole / 4, "{kx} x {ky}: {} of {whole} samples", LARGEST.get());
