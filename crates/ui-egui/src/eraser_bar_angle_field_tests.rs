@@ -5,9 +5,22 @@ use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
-use super::brush_angle_field_tests::{alerts, angle_field, bar, shown_angle, type_angle};
+use super::brush_angle_field_tests::{alerts, angle_field, bar, local, shown_angle, type_angle};
 use crate::Tool;
 use crate::paint_mouse::sync_tool_brush;
+
+/// The alerts' words around the range, whose degree marks are spaced by the system's region.
+const RANGE_START: &str = "An integer between -180";
+const RANGE_END: &str = "180° is required. Closest value inserted.";
+const INVALID_START: &str = "Invalid numeric entry. An integer between -180";
+const INVALID_END: &str = "180° is required. Restored last valid value.";
+
+/// Asserts `message` is the whole alert: `start`, the range, then `end`.
+fn assert_alert(message: &str, start: &str, end: &str) {
+    let squeezed = message.replace(' ', "");
+    assert!(message.starts_with(start), "{message:?}");
+    assert!(squeezed.ends_with(&end.replace(' ', "")), "{message:?}");
+}
 
 #[test]
 fn the_angle_sits_between_the_smoothing_gear_and_erase_to_history() {
@@ -34,7 +47,7 @@ fn the_field_edits_the_erasers_angle_and_the_brush_keeps_its_own() {
     assert_eq!(h.state().session.tools.brush.angle, 180.0, "past the range keeps the closest end");
     let shown = alerts(&h);
     assert_eq!(shown.len(), 1, "and says so once: {shown:?}");
-    assert!(shown[0].starts_with("An integer between"), "with the range alert, not the invalid-entry one: {shown:?}");
+    assert_alert(&shown[0], RANGE_START, RANGE_END);
 
     h.state_mut().ui.tool = Tool::Brush;
     sync_tool_brush(h.state_mut());
@@ -44,6 +57,18 @@ fn the_field_edits_the_erasers_angle_and_the_brush_keeps_its_own() {
     sync_tool_brush(h.state_mut());
     h.run_steps(2);
     assert_eq!(shown_angle(&h), Some(180.0), "the Eraser's field shows the Eraser's angle again");
+}
+
+#[test]
+fn a_fraction_keeps_its_whole_part_with_the_invalid_entry_alert() {
+    let mut h = bar(Tool::Eraser);
+    h.state_mut().run("tools.setBrush", json!({"brush": {"angle": 45.0}})).unwrap();
+    h.run_steps(2);
+    type_angle(&mut h, &local("12.5"));
+    assert_eq!(h.state().session.tools.brush.angle, 12.0, "the whole part is kept, not rounded");
+    let shown = alerts(&h);
+    assert_eq!(shown.len(), 1, "one alert: {shown:?}");
+    assert_alert(&shown[0], INVALID_START, INVALID_END);
 }
 
 #[test]
