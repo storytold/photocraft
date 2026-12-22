@@ -39,6 +39,30 @@ fn app_with(files: Arc<ScriptedFiles>) -> (Box<PhotocraftApp>, Arc<ScriptedFiles
     (app, files, written)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn selected_native_file_paths_can_reach_a_bounded_reader_without_preloading() {
+    let (mut app, files, _) = app();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("small.abr");
+    std::fs::write(&path, b"small selected file").unwrap();
+    let received = Rc::new(RefCell::new(None::<String>));
+    let captured = received.clone();
+    app.pick_file_filtered_with_path(&["abr"], move |_, file| {
+        match file {
+            crate::file_dialog::PickedFile::Path(path) => *captured.borrow_mut() = Some(path),
+            crate::file_dialog::PickedFile::Contents(_, _) => panic!("a native selection keeps its path"),
+        }
+        Ok(json!(null))
+    })
+    .unwrap();
+    answer(&files, chose(&path.to_string_lossy()));
+    // If the picker reads the file before calling us, this removal makes the regression fail.
+    std::fs::remove_file(&path).unwrap();
+    app.poll_file_dialog();
+    assert_eq!(received.borrow().as_deref(), Some(path.to_string_lossy().as_ref()));
+}
+
 #[test]
 fn the_save_pickers_identify_save_as_and_save_a_copy() {
     use craft::host::target::Os;

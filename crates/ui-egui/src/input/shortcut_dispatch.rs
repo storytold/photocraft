@@ -383,7 +383,7 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
     // A shared letter's Shift+letter is its row's default only while no other command has that key in the shortcuts
     // in effect: Shift+F stays Cycle Screen Mode Backward when the user gives F to tools.
     if !shared_letters.is_empty() {
-        let bridged = bridged_rows();
+        let bridged = bridged_rows(app);
         for (letter, _) in shared_letters {
             let id = next_in_group_id(letter);
             let Some(key) = binding(&format!("Shift+{letter}")) else { continue };
@@ -394,7 +394,31 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
             }
         }
     }
+    add_panel_command_rows(app, &mut rows);
     rows
+}
+
+fn add_panel_command_rows(app: &PhotocraftApp, rows: &mut Vec<CommandDef>) {
+    // Panel flyouts share commands with the menu bar. Keep a single definition per
+    // canonical command key and give it the panel's path.
+    let mut panel_keys = std::collections::HashSet::new();
+    for (panel, label, command) in crate::panels::panel_docking::shortcut_panel_rows(app) {
+        let key = command.key();
+        // Plain bridged commands are placed in the panel category in bridged_rows.
+        if !panel_keys.insert(key.clone()) || (key == command.id && is_bridged(&command.id)) {
+            continue;
+        }
+        let path = vec![panel, "Panel Menus".into(), label.clone()];
+        if let Some(def) = rows.iter_mut().find(|def| def.command.key() == key) {
+            if matches!(def.kind, CommandKind::Tool { .. }) || def.paths.iter().any(|path| path.first().is_some_and(|part| part == "Tools")) {
+                continue;
+            }
+            def.import_paths.append(&mut def.paths);
+            def.paths.push(path);
+        } else {
+            rows.push(CommandDef::new(command, label, Scope::app()).with_path(path));
+        }
+    }
 }
 
 /// Whether a command other than `own` has `key` in the shortcuts in effect: a key the user gave it (the active
@@ -426,8 +450,8 @@ pub(crate) fn keymap_command(id: &str) -> CommandRef {
 /// The rows of the commands the runtime defines ([`RUNTIME_COMMANDS`]) under their PhotoCraft ids, as the engine's
 /// catalog gives them with their default keys. The Keyboard Shortcuts dialog and a `.kys` import edit them with the
 /// rows of [`command_rows`]; the runtime's own catalog holds them under the framework commands.
-pub(crate) fn bridged_rows() -> Vec<CommandDef> {
-    photocraft_engine::keymap_defs::command_defs()
+pub(crate) fn bridged_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
+    let mut rows: Vec<_> = photocraft_engine::keymap_defs::command_defs()
         .into_iter()
         .map(|mut def| {
             if def.paths.is_empty() {
@@ -436,7 +460,20 @@ pub(crate) fn bridged_rows() -> Vec<CommandDef> {
             def
         })
         .filter(|def| is_bridged(&def.command.id))
-        .collect()
+        .collect();
+    for (panel, label, command) in crate::panels::panel_docking::shortcut_panel_rows(app) {
+        if !is_bridged(&command.id) || command.key() != command.id {
+            continue;
+        }
+        let path = vec![panel, "Panel Menus".into(), label.clone()];
+        if let Some(def) = rows.iter_mut().find(|def| def.command.key() == command.key()) {
+            def.import_paths.append(&mut def.paths);
+            def.paths.push(path);
+        } else {
+            rows.push(CommandDef::new(command, label, Scope::app()).with_path(path));
+        }
+    }
+    rows
 }
 
 /// The app's command catalog over `rows` ([`command_rows`]). The runtime rebuilds its keymap when `generation`
@@ -548,6 +585,11 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
         }
     }
     legacy_channel_keys(app, rows, &taken, &mut overrides);
+    // Disable Shortcuts for Hidden Toolbar Extras: an extra tool has no key, so its flyout row shows none (#12594).
+    for tool in crate::tool_shortcuts::keys_off(app) {
+        overrides.insert(crate::tool_shortcuts::id(tool), Vec::new());
+        overrides.insert(CommandRef::from(crate::panels::tool_commands::command_of(tool)).key(), Vec::new());
+    }
     overrides
 }
 
@@ -856,7 +898,18 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
             // An edit command the focused Find and Replace Text field did not take stays with it (#18268).
             let field_owns = matches!(bridged, Bridged::Edit(_)) && crate::dialogs::find_replace_ui::field_focused(app);
             if matches!(bridged, Bridged::Chrome(_) | Bridged::Edit(_) | Bridged::Stack(_)) && f.phase == FirePhase::Press && !field_owns {
-                dispatch(app, ctx, id);
+                let home_paste = id == "edit.paste"
+                    && f.source == FireSource::Key
+                    && app.session.active().is_none()
+                    && app.services.clipboard_get_image.is_some()
+                    && !app.automation_input
+                    && !ctx.data(|d| d.get_temp::<bool>(dry_run_id()).unwrap_or(false))
+                    && !text_input_owns_focus(ctx);
+                if home_paste {
+                    paste_home_clipboard_image(app, ctx);
+                } else {
+                    dispatch(app, ctx, id);
+                }
             }
             continue;
         }
@@ -893,6 +946,8 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
                         pick_tool(app, letter, step, true, f.time);
                         crate::spring_tools::held_by(app, id, letter);
                     }
+                    // Typed in an options-bar field (`tap_tool_letter`), the key of a hidden tool still gets here.
+                    None if f.source == FireSource::Key && crate::tool_shortcuts::keys_off(app).contains(&tool) => {}
                     None => crate::tool_memory::select(app, tool),
                 },
                 FirePhase::Release => crate::spring_tools::command_released(app, id, crate::tool_shortcuts::letter(app, tool).unwrap_or(tool.key()), f.time),
@@ -1030,18 +1085,32 @@ fn held_by_perspective_crop(app: &PhotocraftApp, f: &Fired) -> bool {
 /// Selects the tool the key `letter` picks. The group is the tools [`crate::tool_shortcuts::letter`] gives that letter, in the
 /// toolbar layout's order across slots (Edit › Toolbar); the rail's last-used memory is `app.ui.group_tools`, with the group's index among the letters as
 /// the slot. `plain` is a letter press with no Shift step: only those spring (#2672). `at` is the press's input time.
+///
+/// While Disable Shortcuts for Hidden Toolbar Extras is on, the letter picks only visible tools. As in the reference
+/// application, a plain letter pressed from outside the group does nothing when the group's last-used tool is hidden, and
+/// from a hidden tool of the group the letter returns to the last visible one. A press that cycles (Shift+letter, or the
+/// plain letter with Use Shift Key for Tool Switch off) goes to the first visible one instead (#12594).
 fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool, at: f64) {
     let mut group: Vec<Tool> = Tool::ALL.iter().copied().filter(|t| crate::tool_shortcuts::letter(app, *t) == Some(letter)).collect();
     let order = crate::panels::toolbar::layout_order(&app.session.prefs().toolbar);
     group.sort_by_key(|t| order.iter().position(|x| x == t).unwrap_or(usize::MAX));
+    let before = app.ui.tool;
+    let hidden = crate::tool_shortcuts::keys_off(app);
+    let from_hidden = group.contains(&before) && hidden.contains(&before);
+    let last_hidden = || app.ui.group_tools.iter().find(|t| group.contains(t)).is_some_and(|t| hidden.contains(t));
+    if plain && !group.contains(&before) && last_hidden() {
+        return;
+    }
+    group.retain(|t| !hidden.contains(t));
     let tools: Vec<RailTool<Tool>> = group.iter().map(|t| RailTool::new(*t, crate::panels::tool_commands::command_of(*t))).collect();
     let refs: Vec<&RailTool<Tool>> = tools.iter().collect();
     let slot = 0;
     let mut last = LastUsed::default();
-    if let Some(remembered) = app.ui.group_tools.iter().copied().find(|t| group.contains(t)) {
+    if from_hidden && step == PickStep::Next {
+        // The step after an extra tool wraps to the first visible one.
+    } else if let Some(remembered) = app.ui.group_tools.iter().copied().find(|t| group.contains(t)) {
         last.set(slot, remembered);
     }
-    let before = app.ui.tool;
     let Some(picked) = tool_pick(&refs, slot, &before, &last, step, |_| true).map(|t| t.id) else { return };
     // A tool switch forgets the Shift-click stroke anchor, as `tool_memory::select` does (#17669).
     if picked != before {
@@ -1157,6 +1226,31 @@ pub fn dispatch(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) {
     dispatch_as(app, ctx, &CommandRef::new(id), false);
 }
 
+/// A keyboard Paste on Home opens a document only when a valid image is actually on the OS clipboard.
+fn paste_home_clipboard_image(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let result = (|| -> Result<(), String> {
+        // This result distinguishes a valid unchanged image from an old signature retained after a failed read.
+        if !app.import_os_clipboard_with_presence()? {
+            return Ok(());
+        }
+        app.clip_read_for_paste = true;
+        app.run_typed("file.newFromClipboard", json!({})).map(|_| ()).map_err(|error| error.to_string())
+    })();
+    let outcome = match result {
+        Ok(()) => Outcome::Ran,
+        Err(error) => {
+            app.ui.status = crate::app::refusal_status(&error);
+            app.ui.status_error = true;
+            Outcome::Failed(error)
+        }
+    };
+    record(ctx, "edit.paste", outcome);
+}
+
+/// Whether a focused text control owns Paste, so the shortcut does not open a document over its input.
+fn text_input_owns_focus(ctx: &egui::Context) -> bool {
+    craft::ui::runtime::focus::focused_rec(ctx).is_some_and(|rec| rec.stop.text && !rec.stop.host)
+}
 /// [`dispatch`] of a fired command, its parameters included (an Appearance or Language row's choice); with `last`, an
 /// adjustment dialog opens at its last confirmed settings and New Layer makes the layer without its dialog.
 fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef, last: bool) {

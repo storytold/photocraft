@@ -2,6 +2,10 @@
 //! create clipping mask, Mode and Opacity, and Fill with neutral color with a swatch of that colour,
 //! OK and Cancel in a column on the right (#17371); OK runs `layer.new.layer` with them. The Layers
 //! panel's New Layer button makes a layer without asking, and ⌥-click opens the dialog, as in Photoshop.
+//!
+//! Layer › New Adjustment Layer's entries ask with the same dialog first, without the neutral fill row; OK runs the
+//! entry's `layer.newAdjustmentLayer.*` command with the values. The Layers panel's adjustment button still makes
+//! the layer at once (#25572).
 
 use craft::theme::Srgba;
 use craft::ui::contract::{Bind, Props as _, Show as _};
@@ -11,7 +15,7 @@ use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamK
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::value_drag::SliderScale;
-use photocraft_doc::{BlendMode, Document, LabelColor};
+use photocraft_doc::{BlendMode, DocId, Document, LabelColor};
 use photocraft_engine::new_layer::neutral_color;
 use serde_json::{Value, json};
 
@@ -21,9 +25,17 @@ use crate::dialogs::params;
 /// The command the dialog stands for; it is also the dialog's key.
 pub const COMMAND: &str = "layer.new.layer";
 
-/// Whether the hosted dialog with `key` is this one.
+/// The commands of Layer › New Adjustment Layer's entries.
+pub(crate) const ADJUSTMENT_PREFIX: &str = "layer.newAdjustmentLayer.";
+
+/// The key prefix of an adjustment layer's New Layer step: the step's key is this followed by the entry's command, so
+/// the command's own editor (Record Again on a recorded step opens it under the bare command id) stays with the
+/// generic command dialogs.
+pub(crate) const STEP_PREFIX: &str = "newAdjustmentLayerStep:";
+
+/// Whether the hosted dialog with `key` is this one: New Layer, or an adjustment layer's New Layer step.
 pub(crate) fn owns(key: &str) -> bool {
-    key == COMMAND
+    key == COMMAND || key.starts_with(STEP_PREFIX)
 }
 
 /// The label colour row of New Layer and New Group: "None" with a crossed chip, then each colour with its chip, as in
@@ -150,8 +162,84 @@ fn open_with_origin(app: &mut PhotocraftApp, origin: Value) -> Result<DialogId, 
     }))
 }
 
+/// Whether `id` is a Layer › New Adjustment Layer entry run without params (none, null or an empty object), which asks
+/// with the New Layer dialog first. Any other value, a scalar or an array included, goes to the engine, which refuses it.
+pub(crate) fn asks_adjustment_first(id: &str, params: &serde_json::Value) -> bool {
+    id.starts_with(ADJUSTMENT_PREFIX)
+        && match params {
+            Value::Null => true,
+            Value::Object(fields) => fields.is_empty(),
+            _ => false,
+        }
+}
+
+/// Opens the New Layer step of the adjustment layer `command` makes (`layer.newAdjustmentLayer.<kind>`): Name (the
+/// layer's numbered default name), Color, the clipping check box, Mode and Opacity, each at its default every time.
+pub(crate) fn open_adjustment(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
+    let kind = command.strip_prefix(ADJUSTMENT_PREFIX).ok_or("not a new adjustment layer command")?;
+    let doc = &app.session.active().ok_or("no document open")?.doc;
+    let base = match photocraft_engine::adjust_params::default_for(kind, doc.mode) {
+        Ok(adjustment) => adjustment.layer_label().to_string(),
+        Err(error) => return Err(error.to_string()),
+    };
+    let name = doc.next_layer_name(&base);
+    let mode_row = layer_mode_param(doc);
+    let opacity_row = new_layer_opacity_param(app.ctx());
+    let key = format!("{STEP_PREFIX}{command}");
+    let open_key = key.clone();
+    // The step belongs to the document it opened on: OK is refused once another has been activated (like Rename Layers).
+    let captured = json!({"gen": app.session.active_generation(), "document": doc.id.0});
+    Ok(params::open_param_unsaved(app, &open_key, DialogFields::new(), captured, move |fields: &mut DialogFields| {
+        let rows = vec![
+            Param::new("name", tl!("Name:"), ParamKind::text(name.clone())).max_chars(usize::MAX).beside_next().access_key('N'),
+            color_param().access_key('C'),
+            Param::new("clipToPrevious", tl!("Use previous layer to create clipping mask"), ParamKind::bool(false)).access_key_at('P', CLIPPING_P),
+            mode_row.clone().access_key('M'),
+            opacity_row.clone().access_key('O'),
+        ];
+        ParamDialog::command(&key, tl!("New Layer"), rows).values(Bind::bound(fields)).shaped(|dialog| dialog.button_place(ButtonPlace::Side))
+    }))
+}
+
+/// The command an adjustment layer's New Layer step stands for, and the parameters OK gives it for the step's values
+/// `p`: the values, with the layer's colour tag under `layerColor` (`color` is the adjustment's own, Photo Filter's
+/// RGB). `None` for any other dialog key.
+pub(crate) fn step_command(key: &str, mut p: Value) -> Option<(String, Value)> {
+    let command = key.strip_prefix(STEP_PREFIX)?;
+    if let Some(fields) = p.as_object_mut() {
+        fields.remove("fillNeutral");
+        if let Some(tag) = fields.remove("color") {
+            fields.insert("layerColor".into(), tag);
+        }
+    }
+    Some((command.to_string(), p))
+}
+
+/// The document an adjustment layer's New Layer step opened on: it closes with that document.
+pub(crate) fn document(captured: &Value) -> Option<DocId> {
+    captured.get("gen")?;
+    captured.get("document").and_then(Value::as_u64).map(DocId)
+}
+
+/// Refuses an adjustment layer step's OK once another document has been activated since it opened.
+pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    if !result.key.starts_with(STEP_PREFIX) {
+        return Ok(());
+    }
+    let captured = params::captured(app, &result.key);
+    if captured.get("gen").and_then(Value::as_u64) != Some(app.session.active_generation()) {
+        return Err(Label::from(tl!("The document changed. Open New Layer again.")));
+    }
+    Ok(())
+}
+
 /// OK: makes the layer the values describe.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
+    if let Some((command, p)) = step_command(&result.key, params(&result.fields)) {
+        let outcome = app.run(&command, p);
+        super::alerts::report(app, outcome);
+        return;
+    }
     let mut p = params(&result.fields);
     if let Value::Object(origin) = params::captured(app, COMMAND) {
         for (k, v) in origin {
@@ -384,3 +472,7 @@ mod new_layer_opacity_invalid_text_tests;
 #[cfg(test)]
 #[path = "new_layer_opacity_tooltip_tests.rs"]
 mod new_layer_opacity_tooltip_tests;
+
+#[cfg(test)]
+#[path = "new_adjustment_layer_step_tests.rs"]
+mod new_adjustment_layer_step_tests;

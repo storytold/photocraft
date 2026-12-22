@@ -230,6 +230,7 @@ const FILE_HANDLING_KEY_ORDER: &[&str] = &[
     "autosaveMinutes",
     "doNotAppendCopy",
     "ignoreExifProfileTag",
+    "ignoreRotationMetadata",
     "askBeforeSavingLayeredTiff",
     "maximizePsdCompatibility",
     "recentFileCount",
@@ -303,6 +304,25 @@ impl Default for NotificationsPage {
 }
 
 pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs";
+/// Preferences › Performance: the hover tip of each row the window draws from its rule (#25968). The rows PhotoCraft
+/// draws itself carry theirs in `custom_rows.rs`.
+const PERFORMANCE_HELP: [(&str, &str); 6] = [
+    (
+        "cacheTileSize",
+        "The size of the tiles the GPU canvas draws the image in: larger tiles suit large images, smaller ones small images with many layers. Applies at next launch.",
+    ),
+    (
+        "lowResolutionPreviews",
+        "Live previews of large documents draw from a smaller copy while you adjust: faster, but blocky when zoomed in. Applies at once.",
+    ),
+    (
+        "lowLatencyDrawing",
+        "Shows each frame without waiting for the display, so strokes follow the pen sooner but the canvas may tear. Applies at next launch.",
+    ),
+    ("gpuMemoryMb", "How much graphics memory the canvas may keep for layers and effects, in MB; 0 picks an amount for you. Applies at once."),
+    ("effectCacheMb", "How much memory layer effects may keep so they redraw faster, in MB. Applies at once."),
+    ("linuxDisplayServer", "Which display server the window opens on: X11 runs it through XWayland on a Wayland session. Applies at next launch."),
+];
 pub(super) const EXPORT_LOCATION: &str = "export.quickExportLocation";
 pub(super) const RECENT_FONTS: &str = "type.recentFonts";
 /// The one Tooltips switch, on the Notifications page (#17388).
@@ -542,7 +562,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         tweak(&mut rules, "performance.lowLatencyDrawing", |r| r.hidden());
     }
     tweak(&mut rules, "performance.foregroundCompositeCaching", |r| {
-        r.label("Foreground composite caching").help("Reuse rendered layers above the edited layer to speed up GPU compositing.")
+        r.label("Foreground composite caching").help("Reuse rendered layers above the edited layer to speed up GPU compositing. Applies at once.")
     });
     tweak(&mut rules, "tools.eraseWithBrushTipOnStylusEraser", |r| {
         r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
@@ -565,6 +585,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, "type.checkSpellingAsYouType", |r| {
         r.label("Check Spelling as You Type").help("Underlines misspelled words while you edit a type layer, without changing the image").group("Spelling")
     });
+    plugins_page(&mut rules);
     tweak(&mut rules, TYPE_ENGINE_NOTE, |r| r.label("Text Engine").group("Text Engine").custom_rows());
     page_tooltips(&mut rules);
 
@@ -572,8 +593,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     for path in ["tools.pressureCurve", "scratchDisks.disks", "fileHandling.recentFiles", "type.favoriteFonts"] {
         tweak(&mut rules, path, |r| r.custom());
     }
-    // Transparency & Gamut › Grid Colors (#25986): Custom…, separators and a checker icon per entry.
+    // Transparency & Gamut › Grid Colors and its two swatches follow the effective pair (#25986, #25994).
     tweak(&mut rules, super::custom_rows::GRID_COLORS, |r| r.custom());
+    tweak(&mut rules, super::custom_rows::GRID_CUSTOM_LIGHT, |r| r.custom());
+    tweak(&mut rules, super::custom_rows::GRID_CUSTOM_DARK, |r| r.custom());
     // RAW Defaults › Resolution handles typed commas and range alerts (#18027) and draws its unit
     // selector alongside the number.
     tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
@@ -659,6 +682,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, super::custom_rows::SPRING_TIMING, |r| r.label("Timing Sensitivity").custom_rows().shown_when("tools.springLoadedToolShortcuts", "true"));
 
     tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label("Reset All Warning Dialogs").custom_rows());
+    performance_help(&mut rules);
     general_page(&mut rules);
     // Preferences › Notifications (#17388): the page's one switch, and the two lines that stand beside it.
     // The intro and the System alerts row have no setting behind them, so the window draws their label and
@@ -698,6 +722,14 @@ fn general_page(rules: &mut BTreeMap<String, SettingRule>) {
         // them through the stand-in rows.
         tweak(rules, stored, |r| r.hidden().keep_on_reset());
         tweak(rules, shown, |r| r.label(label).group(TOOLS_OPTIONS_GROUP).second_column());
+    }
+}
+
+/// Preferences › Plugins: Enable Generator in its own group, the plug-in folder rows in a group after it (#25976).
+fn plugins_page(rules: &mut BTreeMap<String, SettingRule>) {
+    tweak(rules, "plugIns.generatorEnabled", |r| r.help("Enable Generator Plug-Ins.").group(PLUGINS_GENERATOR_GROUP));
+    for key in ["plugIns.useAdditionalPluginsFolder", "plugIns.additionalPluginsFolder"] {
+        tweak(rules, key, |r| r.group(PLUGINS_FOLDERS_GROUP));
     }
 }
 
@@ -743,6 +775,7 @@ fn file_handling_page(rules: &mut BTreeMap<String, SettingRule>) {
     row(rules, "autosaveMinutes", &|r| r.label("Recovery Interval").minutes(&craft::platform::autosave::INTERVAL_CHOICES_MINUTES).group(SAVING));
     row(rules, "doNotAppendCopy", &|r| r.group(SAVING));
     row(rules, "ignoreExifProfileTag", &|r| r.label("Ignore EXIF Profile Tag").group(COMPATIBILITY));
+    row(rules, "ignoreRotationMetadata", &|r| r.label("Ignore Rotation Metadata").group(COMPATIBILITY));
     row(rules, "askBeforeSavingLayeredTiff", &|r| r.label("Ask Before Saving Layered TIFF Files").group(COMPATIBILITY));
     row(rules, "maximizePsdCompatibility", &|r| {
         r.label("Maximize PSD and PSB File Compatibility").choices(&[("never", "Never"), ("always", "Always"), ("ask", "Ask")]).group(COMPATIBILITY)
@@ -792,6 +825,13 @@ const TOOLS_OPTIONS: [(&str, &str); 15] = [
     ("springLoadedTimingMs", "Timing Sensitivity"),
     ("zoomClickedPointToCenter", "Zoom Clicked Point to Center"),
 ];
+
+/// Gives each rule-drawn Performance row its [`PERFORMANCE_HELP`] tip.
+fn performance_help(rules: &mut BTreeMap<String, SettingRule>) {
+    for (key, text) in PERFORMANCE_HELP {
+        tweak(rules, &format!("performance.{key}"), |r| r.help(text));
+    }
+}
 
 /// PhotoCraft's own Tools rows (#18997), in the group under the reference rows.
 const TOOLS_OWN: [&str; 8] = [
@@ -927,6 +967,11 @@ fn interface_group(key: &str) -> &'static str {
         _ => "Options",
     }
 }
+
+/// Preferences › Plugins: the group of Enable Generator.
+const PLUGINS_GENERATOR_GROUP: &str = "Generator";
+/// Preferences › Plugins: the group of the two plug-in folder rows, after the Generator group.
+const PLUGINS_FOLDERS_GROUP: &str = "Additional Plug-ins";
 
 /// Changes the rule of `key`, starting one when it has none.
 fn tweak(rules: &mut BTreeMap<String, SettingRule>, key: &str, change: impl FnOnce(SettingRule) -> SettingRule) {
@@ -1100,8 +1145,16 @@ mod file_handling_layout_tests;
 mod tools_page_layout_tests;
 
 #[cfg(test)]
+#[path = "plugins_page_groups_tests.rs"]
+mod plugins_page_groups_tests;
+
+#[cfg(test)]
 #[path = "../raw_workflow_presets_tests.rs"]
 mod raw_workflow_presets_tests;
+
+#[cfg(test)]
+#[path = "performance_tooltips_tests.rs"]
+mod performance_tooltips_tests;
 
 #[cfg(test)]
 #[path = "gamut_opacity_field_tests.rs"]

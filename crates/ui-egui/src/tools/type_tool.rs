@@ -73,6 +73,7 @@ pub(crate) use pointer::{PathClick, PathSource, path_target};
 pub(crate) use pointer::{TypeSnapshot, TypeState, box_shape, create_layer, create_params, drain, tool};
 pub(crate) use spell_underline::{ignore_all, ignored_words, marked_words};
 pub use task_bar::show as show_task_bar;
+pub(crate) use values::box_size_key;
 pub(crate) use values::doc_unit;
 
 pub const PLACEHOLDER: &str = "Lorem Ipsum";
@@ -89,11 +90,6 @@ fn text_layer(doc: &Document, id: LayerId) -> Option<&TextLayer> {
 
 fn byte_of(text: &str, ci: usize) -> usize {
     photocraft_text::byte_index(text, ci)
-}
-
-fn hex(c: [f32; 4]) -> String {
-    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    format!("#{:02x}{:02x}{:02x}", b(c[0]), b(c[1]), b(c[2]))
 }
 
 fn session_key(app: &mut PhotocraftApp) -> String {
