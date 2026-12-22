@@ -1005,6 +1005,7 @@ slice.set
 slice.promote
 slice.delete
 slice.divide
+slice.copy
 slice.list
 layer.newLayerBasedSlice
 view.lockSlices
