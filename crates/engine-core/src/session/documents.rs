@@ -105,6 +105,15 @@ impl Session {
             self.active_layer_changes = self.active_layer_changes.wrapping_add(1);
             self.active_doc_for_generation = id;
             self.active_generation = self.active_generation.wrapping_add(1);
+            self.note_used();
+        }
+    }
+
+    /// Move the active document to the recent end of the order of use.
+    fn note_used(&mut self) {
+        if let Some(id) = self.active().map(|st| st.doc.id) {
+            self.used_order.retain(|&used| used != id);
+            self.used_order.push(id);
         }
     }
 
@@ -352,13 +361,16 @@ impl Session {
         self.pcraft_caches.remove(&d.doc.id);
         self.documents_generation = self.documents_generation.wrapping_add(1);
         self.open_document_order.retain(|&id| id != d.doc.id);
+        self.used_order.retain(|&id| id != d.doc.id);
+        let recent = self.used_order.iter().rev().find_map(|&id| self.docs.iter().position(|st| st.doc.id == id));
         self.active = if self.docs.is_empty() {
             None
         } else {
             Some(match self.active {
                 Some(active) if active > index => active - 1,
                 Some(active) if active < index => active,
-                _ => index.min(self.docs.len() - 1),
+                // The active document closed: back to the one used most recently.
+                _ => recent.unwrap_or_else(|| index.min(self.docs.len() - 1)),
             })
         };
         self.note_active_change();
@@ -486,6 +498,10 @@ pub(super) fn fix_active(st: &mut DocState) {
     fix_selection(st);
     channel_cmds::fix_view(st);
 }
+
+#[cfg(test)]
+#[path = "document_close_recent_tests.rs"]
+mod document_close_recent_tests;
 
 #[cfg(test)]
 mod close_tests {
