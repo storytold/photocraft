@@ -550,7 +550,11 @@ pub struct ToolState {
     /// The model values the current foreground (0) and background (1) were picked as, with their RGB: black keeps its
     /// hue and saturation across a reopen of the picker while its RGB is unchanged (#19690), and a colour picked in a
     /// Lab document keeps its L, a and b (#19720).
-    pub model_roles: [Option<RoleValues>; 2],
+    pub model_roles: RolePair,
+    /// [`model_roles`](Self::model_roles) of [`other_colors`](Self::other_colors), so a visit to a mask keeps them.
+    pub other_model_roles: RolePair,
+    /// [`model_roles`](Self::model_roles) of the pair in [`quick_mask_aside`](Self::quick_mask_aside).
+    pub quick_mask_aside_model_roles: RolePair,
     /// The active document is in Quick Mask ([`ToolState::quick_mask`]).
     pub quick_mask_on: bool,
     /// The pair Quick Mask put aside, with its CMYK roles: the Quick Mask pair outside Quick
@@ -572,6 +576,8 @@ pub enum RoleModel {
 
 /// A role's RGB, and the model and values it was picked as ([`ToolState::model_roles`]).
 pub type RoleValues = ([f32; 3], RoleModel, [f32; 3]);
+/// The values one foreground/background pair was picked as.
+pub type RolePair = [Option<RoleValues>; 2];
 
 /// Native CMYK inks associated with each color role.
 pub type CmykRoles = [CmykPair; 2];
@@ -716,9 +722,10 @@ impl ToolState {
             let (pair, roles) = &mut self.quick_mask_aside;
             std::mem::swap(&mut self.other_colors, pair);
             std::mem::swap(&mut self.cmyk_roles[1], roles);
+            std::mem::swap(&mut self.other_model_roles, &mut self.quick_mask_aside_model_roles);
             return;
         }
-        self.model_roles = [None; 2];
+        std::mem::swap(&mut self.model_roles, &mut self.other_model_roles);
         self.cmyk_roles.swap(0, 1);
         let [fg, bg] = std::mem::replace(&mut self.other_colors, [self.foreground, self.background]);
         self.foreground = fg;
@@ -734,7 +741,7 @@ impl ToolState {
             return false;
         }
         self.quick_mask_on = on;
-        self.model_roles = [None; 2];
+        std::mem::swap(&mut self.model_roles, &mut self.quick_mask_aside_model_roles);
         let (pair, roles) = &mut self.quick_mask_aside;
         std::mem::swap(&mut self.foreground, &mut pair[0]);
         std::mem::swap(&mut self.background, &mut pair[1]);
@@ -775,6 +782,8 @@ impl Default for ToolState {
             cmyk_picks: Vec::new(),
             cmyk_roles: [[None; 2]; 2],
             model_roles: [None; 2],
+            other_model_roles: [None; 2],
+            quick_mask_aside_model_roles: [None; 2],
             quick_mask_on: false,
             quick_mask_aside: (Self::MASK_COLORS, [None; 2]),
             sampled_brushes: 0,
@@ -1024,6 +1033,27 @@ mod cmyk_same_rgb_diagnostic_tests {
 
         assert!(s.tools.target_mask(true));
         assert_eq!(s.tools.picked_role_cmyk(0), Some(mask_inks));
+    }
+
+    #[test]
+    fn mask_and_quick_mask_visits_keep_the_picked_lab() {
+        let mut s = crate::session();
+        s.execute("tools.setColors", json!({"foreground": "#c900ff", "foregroundLab": [50.0, 100.0, -100.0]})).unwrap();
+        let picked = s.tools.picked_role_model(0);
+        assert!(picked.is_some());
+
+        s.tools.target_mask(true);
+        assert_eq!(s.tools.picked_role_model(0), None, "the mask pair has its own values");
+        s.tools.target_mask(false);
+        assert_eq!(s.tools.picked_role_model(0), picked);
+
+        s.tools.quick_mask(true);
+        assert_eq!(s.tools.picked_role_model(0), None, "the Quick Mask pair has its own values");
+        // The mask target changes while Quick Mask is on, and back.
+        s.tools.target_mask(true);
+        s.tools.target_mask(false);
+        s.tools.quick_mask(false);
+        assert_eq!(s.tools.picked_role_model(0), picked);
     }
 }
 

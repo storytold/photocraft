@@ -711,6 +711,13 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
         }
         _ => None,
     };
+    // Normal fills of a CMYK or Lab target blend the values the colour was picked as directly. Converting through the
+    // display RGB would discard them at partial opacity/coverage.
+    let native: Option<([f32; 4], usize)> = match (source, fmt.mode) {
+        (Source::Cmyk { cmyk, .. }, photocraft_color::ColorMode::Cmyk) if mode == BlendMode::Normal => Some((*cmyk, 4)),
+        (Source::Lab { .. }, photocraft_color::ColorMode::Lab) if mode == BlendMode::Normal => Some(([enc[0], enc[1], enc[2], 0.0], 3)),
+        _ => None,
+    };
     for y in tr.y0..tr.y1 {
         let row = (y - origin.y0) as usize * TILE_SIZE as usize;
         for x in tr.x0..tr.x1 {
@@ -734,13 +741,8 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
             for (c, v) in px.iter_mut().enumerate().take(n) {
                 *v = photocraft_color::read_sample(pb, fmt.sample, c);
             }
-            // Normal CMYK fills blend the chosen separation directly. Converting
-            // through the display RGB would discard it at partial opacity/coverage.
-            if fmt.mode == photocraft_color::ColorMode::Cmyk
-                && mode == BlendMode::Normal
-                && let Source::Cmyk { cmyk, .. } = source
-            {
-                let alpha = if fmt.alpha { px[4] } else { 1.0 };
+            if let Some((values, colors)) = &native {
+                let alpha = if fmt.alpha { px[*colors] } else { 1.0 };
                 let out_alpha = k + alpha * (1.0 - k);
                 let weight = if keep_alpha || !fmt.alpha {
                     k
@@ -749,11 +751,11 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
                 } else {
                     0.0
                 };
-                for (channel, ink) in cmyk.iter().enumerate() {
-                    enc[channel] = px[channel] * (1.0 - weight) + ink * weight;
+                for (channel, value) in values.iter().enumerate().take(*colors) {
+                    enc[channel] = px[channel] * (1.0 - weight) + value * weight;
                 }
                 if fmt.alpha {
-                    enc[4] = if keep_alpha { alpha } else { out_alpha };
+                    enc[*colors] = if keep_alpha { alpha } else { out_alpha };
                 }
                 photocraft_raster::encode_pixel(fmt, &enc[..n.min(8)], pb);
                 continue;
