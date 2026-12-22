@@ -72,7 +72,8 @@ pub(crate) fn angle_param(cmd: &str, p: &Value, default: f32) -> Result<f32> {
 /// with, as the reference application records them (#24779). A step without `from` or `to`
 /// keeps the toolbox colours it used, and the Foreground to Transparent default becomes two stops
 /// of that colour fading out, so it plays the same fill whatever the toolbox colours are then and
-/// saves as an `.atn` step. Each colour is the one the command used, at its precision: a given
+/// saves as an `.atn` step. A layer that got the Smooth method by default records it, as a step without
+/// a method plays its plain stops ([`played_new_layer`], #27124). Each colour is the one the command used, at its precision: a given
 /// hex string as given, else `#rrggbb` when that is exact and opaque, else `[r, g, b, a]` (the
 /// `.atn` writer rounds that to 8 bits, and refuses one with alpha).
 pub(crate) fn recorded_new_layer(s: &Session, p: Value) -> Value {
@@ -82,6 +83,12 @@ pub(crate) fn recorded_new_layer(s: &Session, p: Value) -> Value {
         Value::Object(o) => o,
         p => return p,
     };
+    // Runs after the command: the new layer is the active one.
+    let made = s.active().and_then(|d| d.doc.layer(d.active_layer?)).map(|l| &l.content);
+    let smooth = gradient_bake::Method::Smooth.name();
+    if names_no_method(&o) && matches!(made, Some(LayerContent::Fill(Fill::Gradient { interpolation: Some(i), .. })) if i.method == smooth) {
+        o.insert("method".into(), smooth.into());
+    }
     if o.get("stops").is_some_and(|v| !v.is_null()) {
         return Value::Object(o);
     }
@@ -115,6 +122,22 @@ pub(crate) fn recorded_new_layer(s: &Session, p: Value) -> Value {
         o.insert("to".into(), to);
     }
     Value::Object(o)
+}
+
+/// Whether the params of `layer.newFillLayer.gradient` leave its method to the default.
+fn names_no_method(p: &serde_json::Map<String, Value>) -> bool {
+    ["method", "smoothness"].iter().all(|k| p.get(*k).is_none_or(Value::is_null))
+}
+
+/// A stored `layer.newFillLayer.gradient` step without a method plays its plain stops, as it did before the command's
+/// default became Smooth (#27124).
+pub(crate) fn played_new_layer(p: &mut Value) {
+    if p.is_null() {
+        *p = json!({});
+    }
+    if let Some(o) = p.as_object_mut().filter(|o| names_no_method(o)) {
+        o.insert("method".into(), gradient_bake::Method::Classic.name().into());
+    }
 }
 
 fn num(p: &Value, k: &str) -> Option<f32> {
@@ -449,6 +472,14 @@ pub fn create_anchor(st: &crate::DocState) -> Option<LayerId> {
         return None;
     }
     crate::layer_place::topmost_ungrouped_selection(&st.doc, st.selected_layers())
+}
+
+/// Whether Smooth draws the colours of `f` without loss. Its bake clamps them to 0..=1 and gives each point the alpha
+/// of the nearest stop, so a brighter colour would be cut off and a fade by alpha become a hard edge (#27124).
+pub(crate) fn smooth_keeps_colours(f: &Fill) -> bool {
+    let Fill::Gradient { stops, .. } = f else { return false };
+    let alpha = stops.first().map(|s| s.1.alpha);
+    stops.iter().all(|(_, c)| Some(c.alpha) == alpha && c.c.iter().all(|v| (0.0..=1.0).contains(v)))
 }
 
 /// A new Gradient Fill layer's fill: Smooth method, converted to `mode` ([`fill_in_mode`]).
@@ -1097,6 +1128,10 @@ mod gradient_live_collapsed_artboard_tests;
 #[cfg(test)]
 #[path = "gradient_fill_selection_tests.rs"]
 mod gradient_fill_selection_tests;
+
+#[cfg(test)]
+#[path = "gradient_fill_menu_method_tests.rs"]
+mod gradient_fill_menu_method_tests;
 
 #[cfg(test)]
 #[path = "gradient_fill_method_tests.rs"]
