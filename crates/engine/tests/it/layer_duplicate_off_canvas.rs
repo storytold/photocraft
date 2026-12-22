@@ -529,3 +529,17 @@ fn a_group_mask_places_the_unmasked_fill_inside_it() {
     s.execute("layer.vectorMask.add", json!({"layer": group.0, "path": path})).unwrap();
     assert_eq!(copy(&mut s, &[group], true)["offset"], json!([-170, -110]));
 }
+
+/// The same through a group without a mask, where the fill lies beside a layer the outer mask hides.
+#[test]
+fn a_group_mask_places_an_unmasked_fill_in_a_subgroup_beside_a_hidden_layer() {
+    let (mut s, ids) = docs(&[("On canvas", 20, 20, 40, 20)]);
+    let fill = s.execute("layer.newFillLayer.solidColor", json!({"color": "#3366cc"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.select", json!({"layers": [ids[0].0, fill]})).unwrap();
+    let inner = s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap();
+    assert_eq!(s.documents()[0].doc.layer(LayerId(inner)).unwrap().children().map(|c| c.len()), Some(2));
+    let outer = LayerId(s.execute("layer.groupLayers", json!({"layer": inner})).unwrap()["layer"].as_u64().unwrap());
+    let path = json!({"subpaths": [{"closed": true, "knots": [[250, 150], [290, 150], [290, 170], [250, 170]]}]});
+    s.execute("layer.vectorMask.add", json!({"layer": outer.0, "path": path})).unwrap();
+    assert_eq!(copy(&mut s, &[outer], true)["offset"], json!([-170, -110]));
+}

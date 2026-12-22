@@ -419,8 +419,9 @@ fn counts_for_placement(layer: &Layer) -> bool {
 enum CopyPlacement {
     /// Moving an ancestor would separate its mask from a stationary descendant.
     Stationary,
-    /// A fill or adjustment that no mask limits: a group's mask can still bound it.
-    Unbounded,
+    /// Holds a fill or adjustment that no mask limits, beside content with these (maybe empty) bounds: a group's mask
+    /// can still bound it, and without one only the other content has a place.
+    Unbounded(Rect),
     Bounds(Rect),
 }
 
@@ -466,7 +467,10 @@ fn copy_placement(
             for child in g.children.iter().filter(|l| counts_for_placement(l)).filter_map(|l| copy_placement(l, doc, dest, paints, measured)) {
                 match child {
                     CopyPlacement::Stationary => stationary = true,
-                    CopyPlacement::Unbounded => unbounded = true,
+                    CopyPlacement::Unbounded(rect) => {
+                        unbounded = true;
+                        bounds = bounds.union(&rect);
+                    }
                     CopyPlacement::Bounds(rect) => bounds = bounds.union(&rect),
                 }
             }
@@ -499,7 +503,7 @@ fn copy_placement(
     let bounds = match [pixel, vector].into_iter().flatten().reduce(|a, b| a.intersect(&b)) {
         Some(mask) if unbounded => mask,
         Some(mask) => mask.intersect(&content),
-        None if content.is_empty() => return Some(CopyPlacement::Unbounded),
+        None if unbounded => return Some(CopyPlacement::Unbounded(content)),
         None => content,
     };
     (!bounds.is_empty()).then_some(CopyPlacement::Bounds(bounds))
@@ -659,8 +663,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
             .filter_map(|l| copy_placement(l, &sdoc, target, &paints, &mut measured))
             .filter_map(|placement| match placement {
                 CopyPlacement::Stationary => Some(sdoc.bounds()),
-                CopyPlacement::Unbounded => None,
-                CopyPlacement::Bounds(bounds) => Some(bounds),
+                CopyPlacement::Unbounded(bounds) | CopyPlacement::Bounds(bounds) => (!bounds.is_empty()).then_some(bounds),
             })
             .collect();
         let joint = each.iter().fold(Rect::EMPTY, |a, b| a.union(b));
