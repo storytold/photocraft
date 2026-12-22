@@ -1949,6 +1949,61 @@ fn revert_reloads_as_one_undoable_step() {
     assert!(s.execute("file.revert", json!({})).is_err());
 }
 
+/// A 40 × 24 JPEG stored landscape and tagged with EXIF Orientation 6 (#25913).
+pub(crate) fn landscape_jpeg_tagged_6() -> Vec<u8> {
+    use photocraft_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+    let img = Image::from_u8(40, 24, ChannelLayout::Rgb, vec![120; 40 * 24 * 3]).unwrap();
+    let jpeg = photocraft_codecs::encode(&img, Format::Jpeg, &EncodeOptions { jpeg_quality: 95, ..Default::default() }).unwrap();
+    let mut seg = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".to_vec();
+    let mut out = jpeg[..2].to_vec();
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&u16::try_from(seg.len() + 2).unwrap().to_be_bytes());
+    out.append(&mut seg);
+    out.extend_from_slice(&jpeg[2..]);
+    out
+}
+
+/// File › Revert and Load Files into Stack open a file as File › Open does: with Ignore Rotation Metadata on, a
+/// JPEG tagged with orientation 6 keeps its stored shape in all three (#25913).
+#[test]
+fn revert_and_stack_keep_the_stored_orientation_when_the_setting_is_on() {
+    let dir = tmp("ignore-rotation-siblings");
+    let path = join(&dir, "tagged.jpg");
+    std::fs::write(&path, landscape_jpeg_tagged_6()).unwrap();
+    let mut s = crate::session();
+    s.execute("prefs.set", json!({"path": "fileHandling.ignoreRotationMetadata", "value": true})).unwrap();
+    open_bytes_as(&mut s, &path, &std::fs::read(&path).unwrap(), None, Some(path.clone())).unwrap();
+    assert_eq!((doc(&s).size.width, doc(&s).size.height), (40, 24), "File › Open");
+    s.execute("file.revert", json!({})).unwrap();
+    assert_eq!((doc(&s).size.width, doc(&s).size.height), (40, 24), "File › Revert");
+    let stacked = super::open::import_opened(&s, "tagged.jpg", &std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!((stacked.size.width, stacked.size.height), (40, 24), "Load Files into Stack");
+    // Off, they all turn it upright, as before.
+    s.execute("prefs.set", json!({"path": "fileHandling.ignoreRotationMetadata", "value": false})).unwrap();
+    s.execute("file.revert", json!({})).unwrap();
+    assert_eq!((doc(&s).size.width, doc(&s).size.height), (24, 40), "File › Revert, setting off");
+}
+
+/// Batch turns its inputs upright with Ignore Rotation Metadata on, whether or not an option makes it
+/// open them with the user's preferences (#25913).
+#[test]
+fn batch_opens_upright_with_ignore_rotation_metadata_on() {
+    let dir = tmp("ignore-rotation-batch");
+    let path = join(&dir, "tagged.jpg");
+    std::fs::write(&path, landscape_jpeg_tagged_6()).unwrap();
+    let mut s = crate::session();
+    s.execute("prefs.set", json!({"path": "fileHandling.ignoreRotationMetadata", "value": true})).unwrap();
+    for (name, warnings, options) in [("plain", false, false), ("warnings", true, false), ("options", false, true)] {
+        let output = join(&dir, name);
+        let params = json!({"input": [path], "output": output, "format": "psd", "steps": [],
+            "suppressWarnings": warnings, "suppressOpenOptions": options});
+        let result = s.execute("file.automate.batch", params).unwrap();
+        assert!(result["errors"].as_array().unwrap().is_empty(), "{name}: {result}");
+        let saved = photocraft_io::import("tagged.psd", &std::fs::read(join(&output, "tagged.psd")).unwrap()).unwrap().document;
+        assert!(saved.size.height > saved.size.width, "{name}: {:?}", saved.size);
+    }
+}
+
 #[test]
 fn injected_import_failure_does_not_open_a_document() {
     let mut s = session(8, 8, 8);
@@ -2490,6 +2545,22 @@ fn rotated_jpegs_open_and_place_upright() {
     let r = s.execute("file.placeEmbedded", json!({"path": path})).unwrap();
     assert_eq!(r["bounds"], json!([40.0, 30.0, 60.0, 70.0]));
     assert!(composite(&s, 50, 35)[0] > 0.8 && composite(&s, 50, 65)[2] > 0.8);
+}
+
+/// With Ignore Rotation Metadata on, a smart object's source still opens upright (#25913): its later re-decodes turn
+/// it upright, so its first contents and placed shape must agree with them.
+#[test]
+fn smart_objects_stay_upright_with_ignore_rotation_metadata_on() {
+    let dir = tmp("orientation-ignored-smart");
+    let path = rotated_jpeg(&dir);
+    let mut s = session(100, 100, 8);
+    s.execute("prefs.set", json!({"path": "fileHandling.ignoreRotationMetadata", "value": true})).unwrap();
+    let r = s.execute("file.placeEmbedded", json!({"path": path})).unwrap();
+    let b: Vec<f64> = r["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert!(b[3] - b[1] > b[2] - b[0], "placed taller than wide, as upright: {b:?}");
+    assert!(composite(&s, 50, 35)[0] > 0.8 && composite(&s, 50, 65)[2] > 0.8, "red on top, blue below");
+    s.execute("file.openAsSmartObject", json!({"path": path})).unwrap();
+    assert!(doc(&s).size.height > doc(&s).size.width, "Open as Smart Object: upright");
 }
 
 #[test]

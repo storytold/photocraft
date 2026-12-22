@@ -282,6 +282,11 @@ pub(crate) fn alerts(app: &PhotocraftApp) -> Vec<DialogId> {
     host.get::<HostedAlert>().map(StackDialog::id).into_iter().chain(prompt_tagged::<AlertOnce>(app)).collect()
 }
 
+/// Whether a `StandardPrompt` is open, whatever it asks: [`open_prompt`] opens no other one meanwhile.
+pub(crate) fn prompt_open(app: &PhotocraftApp) -> bool {
+    app.framework.dialogs.get::<StandardPrompt>().is_some()
+}
+
 /// The open `StandardPrompt` when its tag is a `T`.
 pub(crate) fn prompt_tagged<T: std::any::Any>(app: &PhotocraftApp) -> Option<DialogId> {
     app.framework.dialogs.get::<StandardPrompt>().filter(|prompt| prompt.tag_as::<T>().is_some()).map(StackDialog::id)
