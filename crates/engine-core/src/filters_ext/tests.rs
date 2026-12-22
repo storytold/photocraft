@@ -507,7 +507,7 @@ fn clouds_resolve_seed_zero_to_a_fresh_seed_and_keep_explicit_seeds() {
         }
     }
     // Other seeded filters keep seed 0 as a seed: Photoshop records and replays theirs.
-    for id in ["filter.render.fibers", "filter.stylize.diffuse", "filter.pixelate.crystallize"] {
+    for id in ["filter.render.fibers", "filter.stylize.diffuse"] {
         let mut p = json!({});
         resolve_render_seed(id, &mut p);
         assert_eq!(p, json!({}), "{id}");

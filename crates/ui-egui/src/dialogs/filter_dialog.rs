@@ -1249,6 +1249,11 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
         params = params.into_iter().map(|p| crate::menus::frame_convert_row(app, layer, &p.key).unwrap_or(p)).collect();
     }
     let mut fields = fields(app, command, &params);
+    // Crystallize draws new cells on every run: the preview and OK share a seed drawn here, and the Seed field keeps
+    // its 0 (#27685).
+    if command == "filter.pixelate.crystallize" {
+        fields.set(photocraft_engine::filters_ext::DRAWN_SEED, FieldValue::Json(json!(photocraft_engine::filters_ext::fresh_seed())));
+    }
     let params = if command == "edit.definePattern" { super::define_pattern_dialog::rows(app, &fields, params)? } else { params };
     let params = if command == super::define_brush_dialog::COMMAND { brush_name_row(app, &fields, params) } else { params };
     let captured = if command == MATCH_COLOR {

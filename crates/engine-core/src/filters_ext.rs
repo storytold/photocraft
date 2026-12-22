@@ -35,24 +35,48 @@ fn s<'a>(p: &'a Value, k: &str, d: &'a str) -> &'a str {
 fn seed(p: &Value) -> u32 {
     i(p, "seed", 0) as u32
 }
-/// Clouds and Difference Clouds with no `seed`, or seed 0, draw a new pattern on every run, as
-/// Photoshop's do (#11338): this puts a fresh seed into the run's params. The menu item, Last
-/// Filter and a played action step all run with seed 0 (the journal keeps the step as it was
-/// called, so a recorded step stays random and saves as Photoshop's empty `Clds`), while a smart
-/// filter keeps the drawn seed in its params and re-renders the same clouds. An explicit seed is
-/// kept, so it stays reproducible. Other seeded filters keep seed 0 as a seed.
+/// The filters that draw a new pattern on every run with no `seed`, or seed 0, as in the reference
+/// application: Clouds and Difference Clouds (#11338), Crystallize (#27685). Other seeded filters
+/// keep seed 0 as a seed.
+fn draws_new_pattern(id: &str) -> bool {
+    matches!(id, "filter.render.clouds" | "filter.render.differenceClouds" | "filter.pixelate.crystallize")
+}
+
+/// The seed a dialog drew for its preview, passed beside a `seed` of 0 so that OK applies what the
+/// preview showed (#27685). It is for one run: the journal and a recorded step leave it out.
+pub const DRAWN_SEED: &str = "_drawnSeed";
+
+/// Puts the seed of this run into the params of a filter that draws a new pattern on every run: the
+/// one its dialog drew, else a fresh one. The menu item, Last Filter and a played action step all
+/// run with seed 0 (the journal keeps the step as it was called, so a recorded step stays random and
+/// is saved without a seed), while a smart filter keeps the drawn seed in its params and re-renders
+/// the same pattern. An explicit seed is kept, so it stays reproducible.
 pub(crate) fn resolve_render_seed(id: &str, p: &mut Value) {
-    if matches!(id, "filter.render.clouds" | "filter.render.differenceClouds")
-        && seed(p) == 0
+    if !draws_new_pattern(id) {
+        return;
+    }
+    let explicit = seed(p) != 0;
+    if let Value::Object(m) = p {
+        let drawn = m.remove(DRAWN_SEED).and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok()).filter(|v| *v != 0);
+        if !explicit {
+            m.insert("seed".into(), json!(drawn.unwrap_or_else(fresh_seed)));
+        }
+    }
+}
+
+/// The `run_params` hook: the journal (Last Filter, recorded actions) keeps the step without the seed
+/// its dialog drew, so a repeat draws a new pattern (#27685).
+pub(crate) fn journal_drawn_seed(_: &Session, id: &str, p: &mut Value) {
+    if draws_new_pattern(id)
         && let Value::Object(m) = p
     {
-        m.insert("seed".into(), json!(fresh_seed()));
+        m.remove(DRAWN_SEED);
     }
 }
 
 /// A new nonzero seed on each call, on native and on the web: the process's random hash keys,
 /// the wall clock and a call counter (so two calls in the same instant still differ).
-fn fresh_seed() -> u32 {
+pub fn fresh_seed() -> u32 {
     use std::hash::{BuildHasher, Hasher};
     use std::sync::atomic::{AtomicU64, Ordering};
     static DRAWS: AtomicU64 = AtomicU64::new(0);
