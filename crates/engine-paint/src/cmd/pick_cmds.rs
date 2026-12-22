@@ -319,7 +319,8 @@ fn probe_large_shape_draws(
 ) -> bool {
     // `shape_may_draw` sees a pattern paint as clear, so a shape painted with one is always probed.
     let patterned = |f: &photocraft_doc::Fill| matches!(f, photocraft_doc::Fill::Pattern { .. });
-    let with_pattern = part.fill.as_ref().is_some_and(patterned) || part.stroke.as_ref().is_some_and(|s| patterned(&s.paint));
+    // A stroke without width or opacity draws nothing, whatever it is painted with.
+    let with_pattern = part.fill.as_ref().is_some_and(patterned) || part.stroke.as_ref().is_some_and(|s| s.width > 0.0 && s.opacity > 0.0 && patterned(&s.paint));
     if !(with_pattern || photocraft_vector::shape_may_draw(part, format.sample)) {
         return false;
     }
@@ -904,6 +905,17 @@ mod tests {
         // shape is excluded by shape_may_draw.
         let over_cap_both = s.execute("layer.selectInRect", json!({"x": -37000, "y": -37000, "width": 10000, "height": 10000})).unwrap()["layers"].clone();
         assert_eq!(over_cap_both, json!([max_feathered]), "transparent shape stays excluded even when probe exceeds SHAPE_BOUNDS_MAX_PX");
+        // A patterned stroke that is switched off doesn't make that transparent shape one to probe.
+        s.edit("unseen pattern stroke", |doc, _| {
+            if let Some(LayerContent::Shape(sh)) = doc.layer_mut(LayerId(clear_id)).map(|l| &mut l.content) {
+                let paint = photocraft_doc::Fill::Pattern { name: "none".into(), id: String::new(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) };
+                sh.stroke = Some(photocraft_doc::ShapeStroke { paint, opacity: 0.0, ..Default::default() });
+            }
+            Ok(())
+        })
+        .unwrap();
+        let unseen_stroke = s.execute("layer.selectInRect", json!({"x": -37000, "y": -37000, "width": 4000, "height": 4000})).unwrap()["layers"].clone();
+        assert_eq!(unseen_stroke, json!([max_feathered]), "an invisible patterned stroke triggers no reach fallback");
     }
 
     /// A hide-all mask at density 0 hides nothing (the compositor applies density through
