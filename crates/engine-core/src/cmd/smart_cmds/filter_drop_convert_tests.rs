@@ -179,6 +179,7 @@ fn a_refused_drop_leaves_a_floating_piece_floating() {
         Ok(())
     })
     .unwrap();
+    let empty = new_layer(&mut s, "layer.new.layer", json!({}));
     let plain = painted_layer(&mut s);
     s.execute("select.rect", json!({"x": 2, "y": 8, "width": 10, "height": 10})).unwrap();
     s.execute("select.float", json!({"dx": 3, "dy": 0})).unwrap();
@@ -190,6 +191,7 @@ fn a_refused_drop_leaves_a_floating_piece_floating() {
         ("the source as the target", json!({"from": a.0, "to": a.0})),
         ("a filter out of range", json!({"from": a.0, "to": plain.0, "filter": 9})),
         ("a missing target", json!({"from": a.0, "to": 9999})),
+        ("an empty layer, which the conversion refuses", json!({"from": a.0, "to": empty.0})),
     ] {
         s.execute("layer.smartFilter.transfer", params).unwrap_err();
         let st = s.active().unwrap();

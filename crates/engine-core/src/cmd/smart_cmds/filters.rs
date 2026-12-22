@@ -446,11 +446,20 @@ fn check_transfer<'a>(doc: &'a Document, p: &Value) -> Result<Transfer<'a>> {
 }
 
 /// The transfer's refusals, given before a floating selection drops (`Session::admit`), so a refused drop leaves the
-/// piece floating: no drop, no History step. The empty-layer refusal needs the layer as the drop leaves it, so
-/// the command gives it.
+/// piece floating: no drop, no History step. The empty-layer refusal needs the layer as the drop leaves it: while a
+/// piece floats, the conversion is tried on the document as shown with the piece dropped, so an empty target is
+/// refused too (without a piece, the command's own conversion refuses it and changes nothing).
 pub(crate) fn admit_transfer(s: &Session, id: &str, p: &Value) -> Result<()> {
     match s.active() {
-        Some(st) if id == TRANSFER => check_transfer(&st.doc, p).map(|_| ()),
+        Some(st) if id == TRANSFER => {
+            let t = check_transfer(&st.doc, p)?;
+            if t.convert
+                && let Some(mut shown) = crate::float_cmds::displayed(st, (0, 0))
+            {
+                super::placing::convert_layer(&mut shown, t.to)?;
+            }
+            Ok(())
+        }
         _ => Ok(()),
     }
 }
