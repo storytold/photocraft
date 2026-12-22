@@ -624,7 +624,16 @@ pub struct PathWalker {
     /// Where the last step along the path was, for [`PathWalker::end_step`]. An airbrush dab short
     /// of a segment's end does not move it, so an end that spacing reached is not stepped twice.
     stepped: Option<(f64, f64)>,
+    /// Hold back a distance step that falls on the last point so far until the path runs past it
+    /// (see [`DabGenerator::for_color_replacement`]).
+    open_end: bool,
+    /// The step [`PathWalker::open_end`] holds back, with the direction of travel it was due with.
+    held: Option<(StrokePoint, f32)>,
 }
+
+/// How close to the path's end, in pixels, a step counts as on it ([`PathWalker::open_end`]): the
+/// summed `f32` spacing drifts, and a screen round trip moves the end by a fraction of a pixel.
+const OPEN_END_SLACK: f64 = 1.0 / 256.0;
 
 impl PathWalker {
     pub fn new(build_up_interval_ms: Option<f64>) -> Self {
@@ -644,6 +653,8 @@ impl PathWalker {
             cell: None,
             end_step_tolerance: None,
             stepped: None,
+            open_end: false,
+            held: None,
         }
     }
 
@@ -781,6 +792,9 @@ impl PathWalker {
             }
             self.emit_first(f, out);
         }
+        if self.held.is_some_and(|(at, _)| (p.x - at.x).hypot(p.y - at.y) > OPEN_END_SLACK) {
+            self.release_held(out);
+        }
         if len > 1e-9 {
             // Speed spacing needs the segment's duration; without timestamps (a straight ⇧-click
             // line, or input that carries no times) the segment is spaced by distance instead.
@@ -791,6 +805,13 @@ impl PathWalker {
                         let mut emitted = 0usize;
                         while self.next_at <= len + 1e-9 && emitted < MAX_DISTANCE_STEPS_PER_SEGMENT && self.step < MAX_STEPS_PER_STROKE {
                             let q = lerp_pt(&a, &p, (self.next_at / len).min(1.0));
+                            // A pointer trembling around the held step can travel a whole spacing.
+                            self.release_held(out);
+                            if self.open_end && self.next_at > len - OPEN_END_SLACK {
+                                self.held = Some((q, self.dir));
+                                self.next_at += step_len(&q, self.step).max(self.min_distance_step);
+                                break;
+                            }
                             self.emit(q, out);
                             self.next_at += step_len(&q, self.step.saturating_sub(1)).max(self.min_distance_step);
                             emitted += 1;
@@ -846,6 +867,15 @@ impl PathWalker {
             }
         }
         self.last = Some(p);
+    }
+
+    /// Lays the step [`PathWalker::open_end`] held back, where and in the direction it was due.
+    fn release_held(&mut self, out: &mut impl FnMut(StepInput)) {
+        if let Some((at, dir)) = self.held.take() {
+            let travel = std::mem::replace(&mut self.dir, dir);
+            self.emit(at, out);
+            self.dir = travel;
+        }
     }
 
     fn note_direction(&mut self, dx: f64, dy: f64) {
@@ -1569,6 +1599,17 @@ impl DabGenerator {
         // Treat a dab already within a small fraction of a document pixel as the endpoint.
         // A screen round trip can otherwise make a second dab build up almost on top of it.
         self.walker.end_step_tolerance = Some(1.0 / 256.0);
+        self
+    }
+
+    /// Color Replacement lays no dab on the stroke's very end: one that spacing puts there waits
+    /// until the pointer moves past it, so the end is covered by fewer dabs than the middle, as
+    /// the reference application measures (#12524). A click still lays its one dab. A small aliased
+    /// tip, which the tool doesn't offer, still draws its line pixel by pixel to the end.
+    #[must_use]
+    pub fn for_color_replacement(mut self) -> Self {
+        self.walker.open_end = true;
+        self.walker.end_step_tolerance = None;
         self
     }
 
