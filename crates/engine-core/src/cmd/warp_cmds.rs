@@ -639,8 +639,8 @@ fn remove_split(mesh: &mut BezierMesh, s: f64, t: f64, picked: Option<usize>) ->
         if x.is_multiple_of(3) && y.is_multiple_of(3) {
             let vertical = x > 0 && x < nx - 1;
             let horizontal = y > 0 && y < ny - 1;
-            // A one-way split adds only its own line, so its inner anchors identify only that line.
-            // A mesh that still holds the perpendicular thirds (an older warp) is read the same way.
+            // An edge anchor names the one line it ends. So does a crossing of a lone line with
+            // three even columns or rows: the lone line. Other crossings take the fallback below.
             if vertical && (!horizontal || mesh.us.len() == 3 && is_default_thirds(&mesh.vs)) {
                 return mesh.remove_split_u(x / 3);
             }
