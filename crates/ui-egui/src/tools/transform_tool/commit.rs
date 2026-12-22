@@ -76,6 +76,11 @@ pub(crate) fn answer_live_shape(app: &mut PhotocraftApp, session: u64, yes: bool
         cancel(app);
         return false;
     }
+    // Another document became active since the last frame: `commit` would drop the box, `end_if_left` applies it in
+    // its own document.
+    if transform_document(app) != app.active_doc_id().ok() {
+        return false;
+    }
     commit(app);
     app.ui.transform.is_none() || committing(app).is_some()
 }
