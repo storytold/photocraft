@@ -442,12 +442,11 @@ fn with_the_upper_text_open_the_nearer_text_takes_a_press_between_them() {
     assert!(regions.iter().any(|r| inside(r, x, near_lower)), "nearer the lower text it commits the edit");
 }
 
-/// #24476: an imported PSD type layer keeps Photoshop's pixels until edited, which can sit off our
-/// substituted layout. Clicking on those visible pixels edits the upper imported layer, not a lower
-/// text layer whose line happens to sit beneath them, while clear pixels inside the upper layer's
-/// bounds still let a lower line win and an invisible shifted layout does not steal clicks.
+/// #24476, #25623: an imported PSD type layer keeps Photoshop's pixels until edited, which can sit off our
+/// substituted layout. Its visible line, including gaps between its glyphs, wins over a lower line.
+/// Beyond the visible line ends lower text still wins and an invisible shifted layout cannot steal clicks.
 #[test]
-fn a_click_on_imported_upper_layers_visible_pixels_edits_the_upper_layer() {
+fn a_click_on_imported_upper_layers_visible_line_edits_the_upper_layer() {
     use photocraft_color::PixelFormat;
     use photocraft_doc::LayerContent;
     use photocraft_geom::Rect;
@@ -464,11 +463,11 @@ fn a_click_on_imported_upper_layers_visible_pixels_edits_the_upper_layer() {
     let under_layout = text(&mut app, "Under layout", 60.0, 120.0);
     app.run("layer.arrange.sendBackward", json!({"layer": under_layout.0})).unwrap();
 
-    // Give `upper` file-sourced pixels whose left ink block covers the left half of `lower`'s line
-    // and whose far-right ink block extends `shown_bounds` across a clear gap over `lower`'s line.
-    let mid_x = ((lx0 + lx1) / 2.0).round() as i32;
-    let ink_rect = Rect::new(lx0.floor() as i32, ly0.floor() as i32, mid_x - 8, ly1.ceil() as i32);
-    let far_rect = Rect::new(lx1.ceil() as i32 + 12, ly0.floor() as i32, lx1.ceil() as i32 + 24, ly1.ceil() as i32);
+    // Give `upper` two file-sourced ink blocks spanning part of the lower layer's line, with a clear gap.
+    let at = |f: f64| (lx0 + f * (lx1 - lx0)).round() as i32;
+    let mid_x = at(0.5);
+    let ink_rect = Rect::new(at(0.15), ly0.floor() as i32, at(0.4), ly1.ceil() as i32);
+    let far_rect = Rect::new(at(0.6), ly0.floor() as i32, at(0.75), ly1.ceil() as i32);
     app.session
         .edit("imported pixels", |doc, _| {
             let LayerContent::Text(t) = &mut doc.layer_mut(upper).unwrap().content else { panic!("text") };
@@ -485,32 +484,32 @@ fn a_click_on_imported_upper_layers_visible_pixels_edits_the_upper_layer() {
     assert!(ink_pt.0 > lx0 && ink_pt.0 < lx1 && ink_pt.1 > ly0 && ink_pt.1 < ly1, "ink sits on the lower line");
     assert_eq!(hit_layer(&mut app, ink_pt.0, ink_pt.1), Some(upper), "visible pixels of the imported upper layer win");
 
-    // Clear gap inside `upper`'s shown_bounds, over `lower`'s line: `lower` still wins.
-    let gap_pt = (f64::from(mid_x + 4), f64::from(ink_rect.y0 + ink_rect.y1) / 2.0);
-    assert!(gap_pt.0 > f64::from(ink_rect.x1) && gap_pt.0 < lx1, "gap is clear inside upper shown_bounds on lower line");
-    assert_eq!(hit_layer(&mut app, gap_pt.0, gap_pt.1), Some(lower), "clear gap inside upper bounds yields to lower line");
+    // The clear gap within the upper line band belongs to that line.
+    let gap_pt = (f64::from(mid_x), f64::from(ink_rect.y0 + ink_rect.y1) / 2.0);
+    assert!(gap_pt.0 > f64::from(ink_rect.x1) && gap_pt.0 < f64::from(far_rect.x0), "gap is clear inside upper shown_bounds on lower line");
+    assert_eq!(hit_layer(&mut app, gap_pt.0, gap_pt.1), Some(upper), "clear gap in the upper visible line belongs to it");
 
     // `type.hitTest` names the layer the Type tool picks.
     let named = |app: &mut PhotocraftApp, (x, y): (f64, f64)| app.run("type.hitTest", json!({"x": x, "y": y})).unwrap()["layer"].as_u64().map(LayerId);
     assert_eq!(named(&mut app, ink_pt), Some(upper), "type.hitTest on the visible pixels");
-    assert_eq!(named(&mut app, gap_pt), Some(lower), "type.hitTest in the clear gap");
+    assert_eq!(named(&mut app, gap_pt), Some(upper), "type.hitTest in the clear gap");
 
-    // With `lower` open for editing, the upper layer's visible pixels on its line commit the edit, as they win
-    // `hit_layer`, while the clear gap further than a pointer's reach from them stays the edit's. No task bar covers
-    // the gap.
+    // With `lower` open for editing, the upper line commits the edit, while space beyond its end stays with the edit.
+    let clear_pt = (f64::from(at(0.9)), gap_pt.1);
+    assert_eq!(named(&mut app, clear_pt), Some(lower), "type.hitTest beyond the visible line end");
     app.ui.panels.context_task_bar = false;
-    click(&mut app, gap_pt.0, gap_pt.1, Modifiers::NONE);
+    click(&mut app, clear_pt.0, clear_pt.1, Modifiers::NONE);
     assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower));
     let regions = super::layout::claimed_regions(&mut app);
     assert!(regions.iter().any(|r| inside(r, ink_pt.0, ink_pt.1)), "the upper pixels on the edited line commit the edit");
-    let clear_pt = ((f64::from(ink_rect.x1) + lx1) / 2.0, gap_pt.1);
+    assert!(regions.iter().any(|r| inside(r, gap_pt.0, gap_pt.1)), "the upper line gap commits the lower edit");
     let reach = app.tool_reach().ceil();
     assert!(
-        clear_pt.0 - f64::from(ink_rect.x1) > 3.0 * reach,
-        "the point is clear of the ink by more than the pointer's reach: {clear_pt:?} {ink_rect:?} {reach}"
+        clear_pt.0 - f64::from(far_rect.x1) > 3.0 * reach,
+        "the point is beyond the line by more than the pointer's reach: {clear_pt:?} {far_rect:?} {reach}"
     );
     assert_eq!(hit_layer(&mut app, clear_pt.0, clear_pt.1), Some(lower));
-    assert!(!regions.iter().any(|r| inside(r, clear_pt.0, clear_pt.1)), "the clear gap on the edited line stays the edit's");
+    assert!(!regions.iter().any(|r| inside(r, clear_pt.0, clear_pt.1)), "beyond the upper line end the lower edit keeps the press");
     super::commit(&mut app);
 
     // On `upper`'s shifted substituted layout where `upper` draws no pixels: `under_layout` wins.
@@ -524,8 +523,53 @@ fn a_click_on_imported_upper_layers_visible_pixels_edits_the_upper_layer() {
     assert!(!regions.iter().any(|r| inside(r, shifted_pt.0, shifted_pt.1)), "shifted layout does not claim the edited lower line");
     super::commit(&mut app);
 
-    // Real click on `upper`'s visible ink opens `upper` for editing.
-    assert_eq!(clicked(&mut app, ink_pt.0, ink_pt.1), Some(upper));
+    // A real click between the upper glyphs opens `upper` for editing.
+    assert_eq!(clicked(&mut app, gap_pt.0, gap_pt.1), Some(upper));
+}
+
+/// #24476: with the lower text open for editing, a press on the visible pixels of an imported layer above, over the
+/// edited line, is the Type tool's press that switches to the imported layer, as the hover and a click with no edit
+/// open find it; the edit does not keep it.
+#[test]
+fn with_the_lower_text_open_a_press_on_an_imported_upper_layers_pixels_over_its_line_switches() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::LayerContent;
+    use photocraft_geom::Rect;
+    use photocraft_raster::Surface;
+
+    let mut app = app();
+    let lower = text(&mut app, "Shadow line", 60.0, 200.0);
+    let [lx0, ly0, lx1, ly1] = line_box(&mut app, lower, 0);
+    let upper = text(&mut app, "Imported", 60.0, 120.0);
+    let mid_x = ((lx0 + lx1) / 2.0).round() as i32;
+    let ink_rect = Rect::new(lx0.floor() as i32, ly0.floor() as i32, mid_x - 8, ly1.ceil() as i32);
+    // A second visible line, a line's height further down, that reaches past the lower line's end (#25623).
+    let below = ink_rect.y1 + ink_rect.height() as i32;
+    let far_rect = Rect::new(ink_rect.x0, below, lx1.ceil() as i32 + 24, below + ink_rect.height() as i32);
+    app.session
+        .edit("imported pixels", |doc, _| {
+            let LayerContent::Text(t) = &mut doc.layer_mut(upper).unwrap().content else { panic!("text") };
+            let mut surf = Surface::new(PixelFormat::RGBA8);
+            surf.fill_rect(ink_rect, &[1.0, 1.0, 1.0, 1.0]);
+            surf.fill_rect(far_rect, &[1.0, 1.0, 1.0, 1.0]);
+            t.cache = Some(surf);
+            t.cache_from_file = Some(true);
+            Ok(())
+        })
+        .unwrap();
+
+    let ink_pt = (f64::from(ink_rect.x0 + ink_rect.x1) / 2.0, f64::from(ink_rect.y0 + ink_rect.y1) / 2.0);
+    assert_eq!(hit_layer(&mut app, ink_pt.0, ink_pt.1), Some(upper), "no edit open: the imported layer's pixels win");
+
+    // Open the lower layer in the clear part of the imported layer's bounds beyond its line's end, then press on the
+    // imported layer's ink over the lower line. No task bar covers the clear part.
+    app.ui.panels.context_task_bar = false;
+    let gap_pt = (f64::from(mid_x + 4), ink_pt.1);
+    click(&mut app, gap_pt.0, gap_pt.1, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower));
+    let regions = super::layout::claimed_regions(&mut app);
+    assert!(regions.iter().any(|r| inside(r, ink_pt.0, ink_pt.1)), "the imported layer's visible pixels claim the press");
+    super::commit(&mut app);
 }
 
 /// #24476: imported type whose layout agrees with its shown pixels (the font is installed) keeps its line boxes: a

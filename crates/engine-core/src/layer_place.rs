@@ -2,7 +2,8 @@
 //! active group when that group is open (an artboard, open or closed, when the layer's content is
 //! on the board); with nothing active, at the top of the stack. A layer that lands inside a clipping mask joins it: it is clipped when the layer
 //! just above its slot is clipped, the rule Photoshop follows on every insert (#2203), so a new
-//! layer (or group) between a base and its clipped layers never becomes their (empty) base.
+//! layer between a base and its clipped layers never becomes their (empty) base; a new group
+//! goes directly above the clipping stack, unclipped (#25796).
 //! Artboards are never nested or clipped: a new one goes to the top level.
 
 use std::collections::HashSet;
@@ -11,13 +12,26 @@ use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerPath, MAX_GROU
 
 /// Topmost of several selected root layers when none of them is a group.
 pub(crate) fn topmost_ungrouped_selection(doc: &Document, selected: &[LayerId]) -> Option<LayerId> {
+    topmost_selected_sibling(&doc.layers, selected)
+}
+
+/// New Group follows the topmost selected layer only when all are non-group siblings.
+pub(crate) fn new_group_selection_anchor(doc: &Document, selected: &[LayerId]) -> Option<LayerId> {
+    let siblings = match doc.layers.index().parent(*selected.first()?) {
+        Some(parent) => doc.layer(parent)?.children()?,
+        None => &doc.layers,
+    };
+    topmost_selected_sibling(siblings, selected)
+}
+
+fn topmost_selected_sibling(siblings: &[Layer], selected: &[LayerId]) -> Option<LayerId> {
     if selected.len() < 2 {
         return None;
     }
     let ids: HashSet<LayerId> = selected.iter().copied().collect();
-    let mut root = doc.layers.iter().rev().filter(|layer| layer.children().is_none() && ids.contains(&layer.id));
-    let top = root.next()?;
-    (root.count() + 1 == ids.len()).then_some(top.id)
+    let mut layers = siblings.iter().rev().filter(|layer| layer.children().is_none() && ids.contains(&layer.id));
+    let top = layers.next()?;
+    (layers.count() + 1 == ids.len()).then_some(top.id)
 }
 
 /// New Layer follows the topmost selected panel row, including a selection across
@@ -45,9 +59,16 @@ pub enum Place {
     /// group (or an artboard the content is on), else directly above it. A locked group takes the
     /// layer too, as in Photoshop (checked with Lock All): the layer is locked through it.
     Auto,
+    /// New adjustment layers also enter a selected collapsed plain group.
+    Adjustment,
     /// Canonical New Layer inside an expanded, visible, unlocked artboard: its optional neutral
     /// fill covers the document, so its centre must not disqualify that board.
     NewPlain,
+    /// Canonical New Group (`layer.new.group` with default `position: "above"`): like
+    /// [`Place::Auto`], except when it would split a clipping stack (outside the unmeasured
+    /// artboard, group-base and locked/hidden active-layer cases) it goes directly above the top
+    /// clipped layer, unclipped (#25796).
+    NewGroup,
     /// [`Place::Auto`] for a layer that is edited right after it is made (Type, Shape, Place's
     /// transform box, Paste, the Gradient tool's live gradient, video layers, Render and Vanishing
     /// Point drawing, a new frame): never inside a group with a lock of its own (all, pixels,
@@ -121,8 +142,8 @@ pub fn insertion_point(doc: &Document, anchor: Option<LayerId>, layer: &Layer, p
     let locks = &target.locks;
     let editable = !(locks.all || locks.pixels || locks.transparency || locks.position);
     match place {
-        Place::Auto | Place::AutoEditable | Place::NewPlain
-            if takes_new_layers(target, path.len(), layer, place == Place::NewPlain) && (place != Place::AutoEditable || editable) =>
+        Place::Auto | Place::Adjustment | Place::AutoEditable | Place::NewPlain | Place::NewGroup
+            if takes_new_layers(target, path.len(), layer, place) && (place != Place::AutoEditable || editable) =>
         {
             (path.clone(), target.children().map_or(0, <[Layer]>::len))
         }
@@ -140,6 +161,9 @@ pub fn insertion_point(doc: &Document, anchor: Option<LayerId>, layer: &Layer, p
 /// the layer on top of the stack.
 pub fn insert_new(doc: &mut Document, anchor: Option<LayerId>, mut layer: Layer, place: Place) -> LayerId {
     let id = layer.id;
+    let skip_clip_stack = place == Place::NewGroup
+        && doc.layers.iter().all(|l| l.artboard().is_none())
+        && anchor.and_then(|a| doc.path_of(a)).is_some_and(|p| doc.shown_at(&p) && !doc.locks_at(&p).any());
     let (parent, index) = insertion_point(doc, anchor, &layer, place);
     let sib = if parent.is_empty() { Some(&mut *doc.layers) } else { doc.layer_at_mut(&parent).and_then(Layer::children_mut) };
     if let Some(sib) = sib {
@@ -147,6 +171,13 @@ pub fn insert_new(doc: &mut Document, anchor: Option<LayerId>, mut layer: Layer,
         if layer.artboard().is_some() || matches!(layer.content, LayerContent::Filter(_)) {
             // Past the clipped layers above the slot, so their clipping mask stays whole. A filter
             // layer is never clipped either: it filters its whole stack beneath it.
+            while sib.get(index).is_some_and(|above| above.clipped) {
+                index += 1;
+            }
+            layer.clipped = false;
+        } else if skip_clip_stack && sib.get(index).is_some_and(|above| above.clipped) && !clip_base_is_group(sib, index) {
+            // A new group does not split a clipping stack: place it directly above the top clipped
+            // layer, unclipped (#25796).
             while sib.get(index).is_some_and(|above| above.clipped) {
                 index += 1;
             }
@@ -175,6 +206,17 @@ pub fn insert_new(doc: &mut Document, anchor: Option<LayerId>, mut layer: Layer,
         doc.layers.push(layer);
     }
     id
+}
+
+/// Whether the clipping stack that `sib[index]` belongs to has a group as its base.
+fn clip_base_is_group(sib: &[Layer], index: usize) -> bool {
+    let Some(mut base) = index.checked_sub(1) else {
+        return false;
+    };
+    while base > 0 && sib[base].clipped {
+        base -= 1;
+    }
+    !sib[base].clipped && sib[base].children().is_some()
 }
 
 /// A plain, unlocked pixel layer with no pixels, mask, clipping or video: a layer Stamp Visible or a pattern fill fills instead of adding one.
@@ -210,11 +252,11 @@ pub(crate) fn centre(bounds: photocraft_geom::Rect) -> (i32, i32) {
 /// takes a layer with content only when that content is centred on the board, as callers place
 /// it for the canvas (Place, Paste, a Type or Shape click): elsewhere the board would clip it.
 /// Only canonical New Layer opts out of that centre test for its full-canvas neutral fill.
-fn takes_new_layers(target: &Layer, depth: usize, layer: &Layer, new_plain: bool) -> bool {
+fn takes_new_layers(target: &Layer, depth: usize, layer: &Layer, place: Place) -> bool {
     let LayerContent::Group(g) = &target.content else { return false };
     let open = match &g.artboard {
-        Some(board) => new_plain || on_board(layer, board.rect),
-        None => g.expanded,
+        Some(board) => place == Place::NewPlain || on_board(layer, board.rect),
+        None => g.expanded || place == Place::Adjustment,
     };
     // A frame holds its image only (`layer.frame.set`/`setContent`), never new layers.
     open && target.frame.is_none() && layer.artboard().is_none() && depth + subtree_depth(layer) <= MAX_GROUP_DEPTH
@@ -254,7 +296,7 @@ fn above_board(doc: &Document, board: usize, layer: &Layer) -> (LayerPath, usize
     let Some((i, cover)) = cover else { return above };
     let locks = &cover.locks;
     let editable = !(locks.all || locks.pixels || locks.transparency || locks.position || locks.artboard);
-    if editable && takes_new_layers(cover, 1, layer, false) { (vec![i], cover.children().map_or(0, <[Layer]>::len)) } else { (Vec::new(), i + 1) }
+    if editable && takes_new_layers(cover, 1, layer, Place::AutoEditable) { (vec![i], cover.children().map_or(0, <[Layer]>::len)) } else { (Vec::new(), i + 1) }
 }
 
 /// Group nesting inside `layer` itself: 0 for a layer or an empty group, as
@@ -274,3 +316,7 @@ pub(crate) fn subtree_depth(layer: &Layer) -> usize {
 #[cfg(test)]
 #[path = "layer_place_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "new_group_clipping_stack_tests.rs"]
+mod new_group_clipping_stack_tests;

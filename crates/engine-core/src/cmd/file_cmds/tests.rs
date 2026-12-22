@@ -1595,6 +1595,48 @@ fn batch_open_source_refuses_a_result_that_replaces_another_open_file() {
 }
 
 #[test]
+fn batch_open_source_rechecks_live_document_paths_after_stop_for_errors_pause() {
+    let dir = tmp("batch-open-live-path-conflict");
+    let output = join(&dir, "out");
+    std::fs::create_dir_all(&output).unwrap();
+    let planned_b = join(&output, "B.png");
+    let sentinel = b"keep the other document's completed Save As";
+    let mut session = crate::session();
+    session.execute("file.new", json!({"name": "A", "width": 8, "height": 6})).unwrap();
+    session.execute("file.new", json!({"name": "B", "width": 8, "height": 6})).unwrap();
+    session.execute("file.new", json!({"name": "C", "width": 8, "height": 6})).unwrap();
+    assert!(session.set_active(1));
+    let b_layer = session.execute("layer.new.layer", json!({"name": "Batch target"})).unwrap()["layer"].as_u64().unwrap();
+    assert!(session.set_active(0));
+    session.set_batch_failure_questions(true);
+
+    let started = session
+        .execute(
+            "file.automate.batch",
+            json!({
+                "source": "open", "output": output, "format": "png", "stopOnError": true,
+                "steps": [["layer.select", {"layer": b_layer}]]
+            }),
+        )
+        .unwrap();
+    assert_eq!(started["pending"], true, "A lacks B's layer, so the run pauses before B");
+    assert!(matches!(session.opened_batch_question(), Some(crate::jobs::BatchQuestion::Failure { input, .. }) if input == "A"));
+
+    std::fs::write(&planned_b, sentinel).unwrap();
+    assert_eq!(session.active_index(), Some(0), "A is the document bound to the paused action");
+    assert!(session.set_active(2));
+    session.active_mut().unwrap().path = Some(planned_b.clone());
+    assert!(session.set_active(0), "restore the paused action's document before continuing");
+
+    let resumed = session.answer_opened_batch(true).unwrap().unwrap();
+    assert_eq!(resumed["pending"], true, "B is refused at its live write boundary");
+    assert!(
+        matches!(session.opened_batch_question(), Some(crate::jobs::BatchQuestion::Failure { message, .. }) if message.contains("replace another open document"))
+    );
+    assert_eq!(std::fs::read(&planned_b).unwrap(), sentinel, "the other document's completed output is preserved");
+}
+
+#[test]
 fn batch_open_source_save_step_leaves_an_unwritten_document_changed() {
     let mut session = crate::session();
     session.execute("file.new", json!({"name": "First", "width": 8, "height": 6})).unwrap();
@@ -1649,6 +1691,56 @@ fn batch_reports_file_failures_even_if_error_log_cannot_be_written() {
     let planned = join(&dir, &format!("{}.png", doc(&session).name));
     assert_eq!(result["plannedOutputs"], json!([planned]), "{result}");
     assert!(result["errorLogError"].as_str().is_some(), "{result}");
+}
+
+#[test]
+fn opened_batch_rechecks_error_log_after_a_paused_document_save_as() {
+    for continue_next in [true, false] {
+        let dir = tmp("batch-open-live-error-log-conflict");
+        let output = join(&dir, "out");
+        std::fs::create_dir_all(&output).unwrap();
+        let log = join(&dir, "errors.txt");
+        let sentinel = b"keep the document saved while Batch was paused";
+        std::fs::write(&log, sentinel).unwrap();
+
+        let mut session = crate::session();
+        session.execute("file.new", json!({"name": "A", "width": 8, "height": 6})).unwrap();
+        session.execute("file.new", json!({"name": "B", "width": 8, "height": 6})).unwrap();
+        assert!(session.set_active(1));
+        let b_layer = session.execute("layer.new.layer", json!({"name": "Batch target"})).unwrap()["layer"].as_u64().unwrap();
+        assert!(session.set_active(0));
+        session.set_batch_failure_questions(true);
+
+        let started = session
+            .execute(
+                "file.automate.batch",
+                json!({
+                    "source": "open", "output": output, "format": "png", "stopOnError": true, "errorLog": log,
+                    "steps": [["layer.select", {"layer": b_layer}]]
+                }),
+            )
+            .unwrap();
+        assert_eq!(started["pending"], true, "A lacks B's layer, so the run pauses before B");
+        assert!(matches!(session.opened_batch_question(), Some(crate::jobs::BatchQuestion::Failure { input, .. }) if input == "A"));
+
+        // A completed Save As during the prompt updates B's live document path.
+        assert!(session.set_active(1));
+        session.active_mut().unwrap().path = Some(log.clone());
+        assert!(session.set_active(0), "restore the paused action's document before answering");
+        assert_eq!(session.active_index(), Some(0));
+
+        let result = session.answer_opened_batch(continue_next).unwrap().unwrap();
+        assert_eq!(result["errors"].as_array().map(Vec::len), Some(1), "{result}");
+        assert!(result["errorLogError"].as_str().is_some_and(|error| error.contains("errorLog")), "{result}");
+        assert_eq!(std::fs::read(&log).unwrap(), sentinel, "the open document's completed Save As is preserved");
+        if continue_next {
+            assert_eq!(result["files"], json!([join(&output, "B.png")]), "{result}");
+            assert!(result.get("stopped").is_none(), "{result}");
+        } else {
+            assert_eq!(result["files"], json!([]), "{result}");
+            assert_eq!(result["stopped"], json!("A"), "{result}");
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -1855,6 +1947,61 @@ fn revert_reloads_as_one_undoable_step() {
     // An unsaved document cannot revert.
     s.execute("file.new", json!({})).unwrap();
     assert!(s.execute("file.revert", json!({})).is_err());
+}
+
+/// A 40 × 24 JPEG stored landscape and tagged with EXIF Orientation 6 (#25913).
+pub(crate) fn landscape_jpeg_tagged_6() -> Vec<u8> {
+    use photocraft_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+    let img = Image::from_u8(40, 24, ChannelLayout::Rgb, vec![120; 40 * 24 * 3]).unwrap();
+    let jpeg = photocraft_codecs::encode(&img, Format::Jpeg, &EncodeOptions { jpeg_quality: 95, ..Default::default() }).unwrap();
+    let mut seg = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".to_vec();
+    let mut out = jpeg[..2].to_vec();
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&u16::try_from(seg.len() + 2).unwrap().to_be_bytes());
+    out.append(&mut seg);
+    out.extend_from_slice(&jpeg[2..]);
+    out
+}
+
+/// File › Revert and Load Files into Stack open a file as File › Open does: with Ignore Rotation Metadata on, a
+/// JPEG tagged with orientation 6 keeps its stored shape in all three (#25913).
+#[test]
+fn revert_and_stack_keep_the_stored_orientation_when_the_setting_is_on() {
+    let dir = tmp("ignore-rotation-siblings");
+    let path = join(&dir, "tagged.jpg");
+    std::fs::write(&path, landscape_jpeg_tagged_6()).unwrap();
+    let mut s = crate::session();
+    s.execute("prefs.set", json!({"path": "fileHandling.ignoreRotationMetadata", "value": true})).unwrap();
+    open_bytes_as(&mut s, &path, &std::fs::read(&path).unwrap(), None, Some(path.clone())).unwrap();
+    assert_eq!((doc(&s).size.width, doc(&s).size.height), (40, 24), "File › Open");
+    s.execute("file.revert", json!({})).unwrap();
+    assert_eq!((doc(&s).size.width, doc(&s).size.height), (40, 24), "File › Revert");
+    let stacked = super::open::import_opened(&s, "tagged.jpg", &std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!((stacked.size.width, stacked.size.height), (40, 24), "Load Files into Stack");
+    // Off, they all turn it upright, as before.
+    s.execute("prefs.set", json!({"path": "fileHandling.ignoreRotationMetadata", "value": false})).unwrap();
+    s.execute("file.revert", json!({})).unwrap();
+    assert_eq!((doc(&s).size.width, doc(&s).size.height), (24, 40), "File › Revert, setting off");
+}
+
+/// Batch turns its inputs upright with Ignore Rotation Metadata on, whether or not an option makes it
+/// open them with the user's preferences (#25913).
+#[test]
+fn batch_opens_upright_with_ignore_rotation_metadata_on() {
+    let dir = tmp("ignore-rotation-batch");
+    let path = join(&dir, "tagged.jpg");
+    std::fs::write(&path, landscape_jpeg_tagged_6()).unwrap();
+    let mut s = crate::session();
+    s.execute("prefs.set", json!({"path": "fileHandling.ignoreRotationMetadata", "value": true})).unwrap();
+    for (name, warnings, options) in [("plain", false, false), ("warnings", true, false), ("options", false, true)] {
+        let output = join(&dir, name);
+        let params = json!({"input": [path], "output": output, "format": "psd", "steps": [],
+            "suppressWarnings": warnings, "suppressOpenOptions": options});
+        let result = s.execute("file.automate.batch", params).unwrap();
+        assert!(result["errors"].as_array().unwrap().is_empty(), "{name}: {result}");
+        let saved = photocraft_io::import("tagged.psd", &std::fs::read(join(&output, "tagged.psd")).unwrap()).unwrap().document;
+        assert!(saved.size.height > saved.size.width, "{name}: {:?}", saved.size);
+    }
 }
 
 #[test]
@@ -2398,6 +2545,22 @@ fn rotated_jpegs_open_and_place_upright() {
     let r = s.execute("file.placeEmbedded", json!({"path": path})).unwrap();
     assert_eq!(r["bounds"], json!([40.0, 30.0, 60.0, 70.0]));
     assert!(composite(&s, 50, 35)[0] > 0.8 && composite(&s, 50, 65)[2] > 0.8);
+}
+
+/// With Ignore Rotation Metadata on, a smart object's source still opens upright (#25913): its later re-decodes turn
+/// it upright, so its first contents and placed shape must agree with them.
+#[test]
+fn smart_objects_stay_upright_with_ignore_rotation_metadata_on() {
+    let dir = tmp("orientation-ignored-smart");
+    let path = rotated_jpeg(&dir);
+    let mut s = session(100, 100, 8);
+    s.execute("prefs.set", json!({"path": "fileHandling.ignoreRotationMetadata", "value": true})).unwrap();
+    let r = s.execute("file.placeEmbedded", json!({"path": path})).unwrap();
+    let b: Vec<f64> = r["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert!(b[3] - b[1] > b[2] - b[0], "placed taller than wide, as upright: {b:?}");
+    assert!(composite(&s, 50, 35)[0] > 0.8 && composite(&s, 50, 65)[2] > 0.8, "red on top, blue below");
+    s.execute("file.openAsSmartObject", json!({"path": path})).unwrap();
+    assert!(doc(&s).size.height > doc(&s).size.width, "Open as Smart Object: upright");
 }
 
 #[test]
@@ -3356,7 +3519,7 @@ fn named_batch_limits_nesting_and_keeps_the_callers_state() {
         }
         s.actions_mut().list.push(Action::new("Invert", vec![ActionStep::new("image.adjustments.invert", json!({}))])).unwrap();
         s.recording.playing = 16;
-        s.recording.playback_stack = (0..16).map(|i| format!("Parent{i}")).collect();
+        s.recording.playback_stack = (0..16).map(|i| format!("Parent{i}").into()).collect();
         let before = (s.actions().clone(), s.recording.clone());
         let error = s.execute("file.automate.batch", params.clone()).unwrap_err();
         assert!(error.to_string().contains("nesting exceeds 16"), "{error}");

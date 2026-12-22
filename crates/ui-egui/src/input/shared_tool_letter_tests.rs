@@ -213,3 +213,204 @@ fn a_shared_letter_row_leaves_a_shift_letter_the_user_assigned() {
     app.run("prefs.set", json!({"path": "shortcuts.image.duplicate", "value": ""})).unwrap();
     assert_eq!(row_defaults(&app, &id), Some(craft::keymap::Binding::parse("Shift+Q").into_iter().collect()));
 }
+
+/// Gives `tool` the further key `key`, as the dialog's second key row saves it.
+fn assign_further(app: &mut PhotocraftApp, key: &str, tool: Tool) {
+    let id = crate::tool_shortcuts::id(tool);
+    app.run("edit.keyboardShortcuts", json!({"alternates": {id: [key]}})).unwrap();
+}
+
+/// B as a further key of Blur, whose main key is Q: Blur is in the brushes' B group, and Q, which only it has, still
+/// selects just it (#21295).
+#[test]
+fn a_further_key_joins_its_letters_group_and_the_main_key_selects_the_tool() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("prefs.set", json!({"path": "shortcuts.select.editInQuickMaskMode", "value": ""})).unwrap();
+    assign(&mut app, "Q", &[Tool::Blur]);
+    assign_further(&mut app, "B", Tool::Blur);
+    let mut h = app_harness(app);
+    h.state_mut().ui.tool = Tool::Move;
+    tap(&mut h, Key::B, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    let brushes = Tool::ALL.into_iter().filter(|t| t.key() == 'B').count();
+    let mut seen = Vec::new();
+    for _ in 0..=brushes {
+        tap(&mut h, Key::B, Modifiers::SHIFT);
+        seen.push(h.state().ui.tool);
+    }
+    assert!(seen.contains(&Tool::Blur), "Shift+B reaches Blur: {seen:?}");
+    assert_eq!(seen.last(), Some(&Tool::Brush), "and wraps: {seen:?}");
+    tap(&mut h, Key::Q, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::Blur);
+}
+
+/// Blur shares B with the brushes and has Q for itself: Q selects Blur, not the group's last tool (#21295).
+#[test]
+fn a_further_key_of_its_own_selects_the_tool_that_shares_its_main_letter() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("prefs.set", json!({"path": "shortcuts.select.editInQuickMaskMode", "value": ""})).unwrap();
+    assign(&mut app, "B", &[Tool::Blur]);
+    assign_further(&mut app, "Q", Tool::Blur);
+    let mut h = app_harness(app);
+    h.state_mut().ui.tool = Tool::Move;
+    tap(&mut h, Key::B, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    tap(&mut h, Key::Q, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::Blur);
+}
+
+/// The dialog marks the toolbar's Hand Tool as alone on H, although the workspaces' hand tools have H too, and a
+/// workspace's tools do not join the toolbar's group (#21295).
+#[test]
+fn the_toolbars_shared_group_leaves_the_workspace_tools_out() {
+    let app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    let keymap = crate::prefs_ui::shortcuts::draft_keymap(&app);
+    let kind = |id: &str| keymap.catalog().iter().find(|row| row.command.id == id).map(|row| row.kind.clone());
+    assert_eq!(kind("tools.select.brush"), kind("tools.select.blur"));
+    assert!(kind("selectMask.hand").is_some());
+    assert_ne!(kind("tools.select.hand"), kind("selectMask.hand"));
+}
+
+/// K as a further key of Move, whose main key is V: K picks within Move and Frame, not within V's tools (#21295).
+#[test]
+fn a_further_key_picks_within_its_own_letters_group() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    assign_further(&mut app, "K", Tool::Move);
+    let mut h = app_harness(app);
+    h.state_mut().ui.tool = Tool::Move;
+    tap(&mut h, Key::K, Modifiers::SHIFT);
+    assert_eq!(h.state().ui.tool, Tool::Frame);
+    tap(&mut h, Key::B, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    tap(&mut h, Key::K, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::Frame, "K comes back to its group's last tool");
+    tap(&mut h, Key::K, Modifiers::SHIFT);
+    assert_eq!(h.state().ui.tool, Tool::Move);
+}
+
+/// Q is a further key of Blur and Sharpen and no tool's main key: Q picks within the two, whatever their main keys, and
+/// Blur's own main key N still selects Blur (#21295).
+#[test]
+fn a_letter_tools_have_only_as_a_further_key_picks_within_them() {
+    for shift_switch in [true, false] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("prefs.set", json!({"path": "shortcuts.select.editInQuickMaskMode", "value": ""})).unwrap();
+        app.run("prefs.set", json!({"path": format!("shortcuts.{}", crate::tool_shortcuts::PREVIEW_MODE), "value": ""})).unwrap();
+        assign(&mut app, "N", &[Tool::Blur]);
+        assign_further(&mut app, "Q", Tool::Blur);
+        assign_further(&mut app, "Q", Tool::Sharpen);
+        app.session.edit_prefs(|prefs| prefs.tools.use_shift_key_for_tool_switch = shift_switch);
+        let mut h = app_harness(app);
+        h.state_mut().ui.tool = Tool::Move;
+        tap(&mut h, Key::Q, Modifiers::NONE);
+        assert_eq!(h.state().ui.tool, Tool::Blur);
+        tap(&mut h, Key::Q, if shift_switch { Modifiers::SHIFT } else { Modifiers::NONE });
+        assert_eq!(h.state().ui.tool, Tool::Sharpen);
+        tap(&mut h, Key::V, Modifiers::NONE);
+        tap(&mut h, Key::Q, Modifiers::NONE);
+        assert_eq!(h.state().ui.tool, Tool::Sharpen, "Q comes back to its group's last tool");
+        tap(&mut h, Key::N, Modifiers::NONE);
+        assert_eq!(h.state().ui.tool, Tool::Blur);
+    }
+}
+
+/// Blur and Sharpen share N, and Blur has F10 for itself: F10 selects Blur, whichever of the two is active or was last,
+/// also where the plain letter cycles (#21295).
+#[test]
+fn a_further_key_that_is_no_letter_selects_just_its_tool() {
+    for shift_switch in [true, false] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("prefs.set", json!({"path": format!("shortcuts.{}", crate::tool_shortcuts::PREVIEW_MODE), "value": ""})).unwrap();
+        assign(&mut app, "N", &[Tool::Blur, Tool::Sharpen]);
+        // An imported shortcut set brings such a key; typed in the dialog, a tool's key must be a letter.
+        let alternates = json!({crate::tool_shortcuts::id(Tool::Blur): ["F10"]});
+        app.run("edit.keyboardShortcuts", json!({"alternates": alternates, "checkMenuKeys": false})).unwrap();
+        app.session.edit_prefs(|prefs| prefs.tools.use_shift_key_for_tool_switch = shift_switch);
+        let mut h = app_harness(app);
+        h.state_mut().ui.tool = Tool::Blur;
+        for _ in 0..2 {
+            tap(&mut h, Key::F10, Modifiers::NONE);
+            assert_eq!(h.state().ui.tool, Tool::Blur);
+        }
+        tap(&mut h, Key::N, if shift_switch { Modifiers::SHIFT } else { Modifiers::NONE });
+        assert_eq!(h.state().ui.tool, Tool::Sharpen);
+        tap(&mut h, Key::V, Modifiers::NONE);
+        tap(&mut h, Key::F10, Modifiers::NONE);
+        assert_eq!(h.state().ui.tool, Tool::Blur);
+    }
+}
+
+/// N as Blur's further key, with Toggle Preview Mode still on its default N: N selects Blur, whether N is Blur's only
+/// key or comes after a main one (#21295).
+#[test]
+fn a_further_letter_wins_over_another_commands_default() {
+    for main in [None, Some("X")] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        if let Some(main) = main {
+            app.run("edit.keyboardShortcuts", json!({"set": {crate::tool_shortcuts::id(Tool::Blur): main}})).unwrap();
+        }
+        assign_further(&mut app, "N", Tool::Blur);
+        let mut h = app_harness(app);
+        h.state_mut().ui.tool = Tool::Move;
+        tap(&mut h, Key::N, Modifiers::NONE);
+        assert_eq!(h.state().ui.tool, Tool::Blur, "main key {main:?}");
+    }
+}
+
+/// K is Frame's own letter and Move's further key: without the Shift preference the plain K steps between them (#21295).
+#[test]
+fn a_further_key_cycles_with_the_one_tool_that_has_it_as_its_main_letter() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    assign_further(&mut app, "K", Tool::Move);
+    app.session.edit_prefs(|prefs| prefs.tools.use_shift_key_for_tool_switch = false);
+    let mut h = app_harness(app);
+    h.state_mut().ui.tool = Tool::Frame;
+    for want in [Tool::Move, Tool::Frame] {
+        tap(&mut h, Key::K, Modifiers::NONE);
+        assert_eq!(h.state().ui.tool, want);
+    }
+}
+
+/// A tool whose only key is a further letter keeps it on its own command, whose key the tool's card shows (#21295).
+#[test]
+fn a_tools_only_letter_stays_on_its_command() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    assign_further(&mut app, "N", Tool::Blur);
+    let rows = crate::shortcut_dispatch::command_rows(&app);
+    let overrides = crate::shortcut_dispatch::overrides(&app, &rows);
+    let command = craft::ui::runtime::commands::CommandRef::from(crate::panels::tool_commands::command_of(Tool::Blur));
+    assert_eq!(overrides.get(&command.key()), Some(&["N".to_owned()][..]));
+}
+
+/// Q is a further key only of the lassos: a held Q switches for the hold and springs back on release (#21295).
+#[test]
+fn a_held_letter_tools_have_only_as_a_further_key_springs_back() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("prefs.set", json!({"path": "shortcuts.select.editInQuickMaskMode", "value": ""})).unwrap();
+    assign_further(&mut app, "Q", Tool::Lasso);
+    assign_further(&mut app, "Q", Tool::PolygonLasso);
+    let mut h = app_harness(app);
+    h.state_mut().ui.tool = Tool::Brush;
+    let q = |pressed| egui::Event::Key { key: Key::Q, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    h.event(q(true));
+    h.run_steps(30);
+    assert_eq!(h.state().ui.tool, Tool::Lasso);
+    h.event(q(false));
+    h.run_steps(4);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    assert_eq!(h.state().ui.spring, None);
+}
+
+/// Brush keeps B with its group and has Q for itself: Q selects Brush also when B's last tool is another (#21295).
+#[test]
+fn a_further_key_of_the_groups_first_tool_selects_it() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("prefs.set", json!({"path": "shortcuts.select.editInQuickMaskMode", "value": ""})).unwrap();
+    assign_further(&mut app, "Q", Tool::Brush);
+    let mut h = app_harness(app);
+    h.state_mut().ui.tool = Tool::Brush;
+    tap(&mut h, Key::B, Modifiers::SHIFT);
+    assert_ne!(h.state().ui.tool, Tool::Brush);
+    tap(&mut h, Key::Q, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+}

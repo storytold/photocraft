@@ -231,6 +231,8 @@ fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
         mode,
         depth,
         icc_profile,
+        // Narrowing's source gray: not composited, the tag it pairs with is compared above.
+        gray_before_linear: _,
         layers: _,
         channels,
         guides: _,
@@ -391,6 +393,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         mode: _,
         depth: _,
         icc_profile: _,
+        gray_before_linear,
         layers,
         channels: _,
         guides,
@@ -428,6 +431,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
     pixels_equal_with(a, b, video_frames_equal)
         && *id == b.id
         && *name == b.name
+        && *gray_before_linear == b.gray_before_linear
         && *layers == b.layers
         && *guides == b.guides
         && *ruler_origin == b.ruler_origin

@@ -3,7 +3,7 @@
 //! Center starts unchecked (the tool has no From Center option yet). Another shape layer active
 //! keeps today's remembered values. The Rectangle opens at its own defaults (#13339), not the Ellipse's.
 
-use craft::ui::dialog::{DialogId, StackDialog as _};
+use craft::ui::dialog::DialogId;
 use serde_json::{Value, json};
 
 use super::*;

@@ -203,7 +203,7 @@ pub(crate) enum ControlsPress {
     Refused,
 }
 
-/// Enter the existing Free Transform session on the first `Begin` of the controls' box: on every
+/// Enter Free Transform on a still corner click or the first `Begin` of the controls' box: on every
 /// selected layer, as the frame shows them (#6501). With the Background among them it shows the
 /// locked-layer alert and changes nothing (#11101).
 pub(crate) fn begin_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> ControlsPress {
@@ -228,19 +228,18 @@ pub(crate) fn begin_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> Co
 /// The Move tool's transform box in the accessibility tree.
 const CONTROLS_LABEL: &str = "Transform controls";
 
+/// The view the controls were measured in: 100% zoom in screen pixels, upright, with square pixels.
+fn measured_view(view: &craft::behavior::CanvasView, pixels_per_point: f32) -> bool {
+    (view.zoom * f64::from(pixels_per_point) - 1.0).abs() < 1e-6 && view.rotation == 0.0 && view.aspect == 1.0
+}
+
 /// The measured 100%-zoom zones, in screen points. Smaller boxes keep their original zones:
 /// opposing 23.5-pixel outer reaches must fit without overlapping. Other zooms and rotated views
 /// were not measured. Pixel distances divide by the display scale, not the document zoom.
 /// Half-pixel boundaries treat opposite sides symmetrically: integer offsets 0..=7 belong to
 /// the corner, 8..=10 to the edge, 11..=23 to rotation, and 24 and beyond to Move.
 fn measured_bands(view: &craft::behavior::CanvasView, start: kurbo::Rect, pixels_per_point: f32) -> Option<[f32; 4]> {
-    ((view.zoom * f64::from(pixels_per_point) - 1.0).abs() < 1e-6
-        && view.rotation == 0.0
-        && view.aspect == 1.0
-        && start.width() > 47.0
-        && start.height() > 47.0
-        && pixels_per_point.is_finite()
-        && pixels_per_point > 0.0)
+    (measured_view(view, pixels_per_point) && start.width() > 47.0 && start.height() > 47.0 && pixels_per_point.is_finite() && pixels_per_point > 0.0)
         .then(|| [10.5, 10.5, 7.5, 23.5].map(|pixels| pixels / pixels_per_point))
 }
 
@@ -273,7 +272,8 @@ fn controls_box(
 
 /// Move › Show Transform Controls over the canvas body `rect`: a `TransformBox` on [`frame`] whose inside and outside
 /// (past the corner rotate bands) and arrow keys stay the Move tool's. Its centre is the reference point: a drag there
-/// moves the point in a Free Transform session, not the layer (measured, #18161). Its first `Begin` runs [`begin_controls`]; once
+/// moves the point in a Free Transform session, not the layer (measured, #18161). Its first `Begin`, or a still click on a
+/// corner in the [`measured_view`], runs [`begin_controls`]; once
 /// a session starts, this pass's box events go to the session, and from the next pass the session's
 /// `TransformOverlay`, given the same [`box_id`](crate::transform_tool::box_id), carries the drag on.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect, idx: usize, session_box_shown: bool) {
@@ -311,7 +311,20 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect,
     // The rules a new session starts with (`TransformSession::box_rules` in Free mode), so the drag reads the same
     // before and after the hand-off.
     let out = controls_box(app, start, state, bounds, &space.view, ui.ctx().pixels_per_point(), id).show_at(ui, rect);
-    if ignore_press || !out.edit.events.iter().any(|event| matches!(event, EditEvent::Begin { .. })) {
+    if ignore_press {
+        return;
+    }
+    if !out.edit.events.iter().any(|event| matches!(event, EditEvent::Begin { .. })) {
+        // A still corner click opens the unchanged box on release (#25468). Use the grip the box hit, even on small
+        // frames. Other grips and views were not measured and stay drag-only, and so do floating pixels: a session
+        // drops them into the layer first, a history step Escape would leave behind.
+        // Any movement begins an edit, and its release then carries the edit's end: only a pass without edit events is a
+        // still click.
+        let still = out.edit.events.is_empty() && matches!(out.clicked, Some((BoxPart::Corner(_), _)));
+        let floating = app.session.active().is_some_and(|st| photocraft_engine::float_cmds::floating(st).is_some());
+        if still && !floating && measured_view(&space.view, ui.ctx().pixels_per_point()) {
+            begin_controls(app, ui.ctx());
+        }
         return;
     }
     if begin_controls(app, ui.ctx()) != ControlsPress::Started {
@@ -337,6 +350,10 @@ mod hit_zone_tests;
 #[cfg(test)]
 #[path = "transform_controls_zone_tests.rs"]
 mod transform_controls_zone_tests;
+
+#[cfg(test)]
+#[path = "transform_controls_click_tests.rs"]
+mod transform_controls_click_tests;
 
 #[cfg(test)]
 #[path = "../state/quick_mask_transform_controls_tests.rs"]

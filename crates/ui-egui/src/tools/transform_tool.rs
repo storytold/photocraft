@@ -29,6 +29,7 @@ pub(crate) use begin::video_layer_to_convert;
 pub(crate) use begin::{SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
 mod commit;
 mod draw;
+mod in_place;
 pub(crate) use draw::committed_columns;
 mod options_bar;
 mod preview;
@@ -40,12 +41,12 @@ pub(crate) use begin::moving_layers;
 pub(crate) use begin::moving_texel;
 pub(crate) use begin::{HeldNotice, show_held_notice};
 pub use begin::{
-    WARP_ONE_LAYER, begin, begin_copy, begin_from_frame, begin_placed, begin_selection, begin_symmetry, begin_warp, enter_warp, hold_warp, leave_warp,
-    warps_active_layer, warps_type,
+    WARP_ONE_LAYER, begin, begin_copy, begin_distorting, begin_from_frame, begin_placed, begin_selection, begin_symmetry, begin_warp, enter_warp, hold_warp,
+    leave_warp, warps_active_layer, warps_type,
 };
 pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
 use clip::ClipSource;
-pub(crate) use commit::{SAVE_FOR_WEB, TASK_BAR_CLICK, before_save, commit_for_save, committing, unsaved_transform};
+pub(crate) use commit::{SAVE_FOR_WEB, TASK_BAR_CLICK, before_save, commit_for_save, committing, points_preset, unsaved_transform};
 pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
 pub(crate) use draw::styled_composite;
@@ -192,11 +193,21 @@ pub struct OpenPreview {
     /// Each warp Warp mode went on as from a held one, with that hold ([`enter_warp`]): an Undo of that step holds
     /// it again.
     resumed: Vec<(Warp, HeldWarp)>,
+    /// Editable type set again at the box's scale in the background (#5901, #25135).
+    sharpening: Option<sharp_type::Sharpening>,
+    /// The composites of content that has to show in its place in the stack ([`in_place`], #17296).
+    in_place: in_place::InPlace,
 }
 
 /// Whether the open box can draw its moving pixels and the document underneath them.
 pub fn preview_ready(app: &PhotocraftApp) -> bool {
     app.transform_preview.as_ref().is_some_and(OpenPreview::ready)
+}
+
+/// The size of the open box's moving texels, which changes when editable type set again at the
+/// box's scale replaces them (sharp_type.rs): the canvas is drawn again to show them.
+pub fn preview_texels(app: &PhotocraftApp) -> Option<[usize; 2]> {
+    app.transform_preview.as_ref().map(|pv| pv.textures.size())
 }
 
 impl OpenPreview {
@@ -234,6 +245,8 @@ impl OpenPreview {
             held: None,
             redo_holds: Vec::new(),
             resumed: Vec::new(),
+            sharpening: None,
+            in_place: in_place::InPlace::new(session),
         }
     }
 
@@ -559,13 +572,16 @@ pub fn canvas_tool(session: &FreeTransform, snapped: Vec<SnapLine>) -> Transform
 pub fn tool_keys(app: &mut PhotocraftApp, (apply, discard): (bool, bool)) {
     if discard {
         cancel(app);
-    } else if apply {
+    } else if apply && !app.properties_transform_holds_enter {
         commit(app);
     }
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod locked_alert_text_tests;
 
 #[cfg(test)]
 mod sharp_type_tests;
