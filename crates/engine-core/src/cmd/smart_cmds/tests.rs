@@ -601,7 +601,7 @@ fn smart_filters_move_or_copy_to_another_smart_object() {
     assert_eq!(so(&s, a).smart_filters.len(), 1);
     assert_eq!(so(&s, b).smart_filters.len(), 2);
 
-    // Refused: onto itself, onto a layer that isn't a smart object, a bad index, no filters.
+    // Refused: onto itself, onto an empty layer (Convert to Smart Object refuses it, #12991), a bad index, no filters.
     let transfer = |s: &mut Session, p: Value| s.execute("layer.smartFilter.transfer", p);
     assert!(transfer(&mut s, json!({"from": a, "to": a})).is_err());
     assert!(transfer(&mut s, json!({"from": a, "to": pixel})).is_err());

@@ -1,9 +1,10 @@
 use super::rendering::{refresh_or_fail, refresh_or_fail_in};
 use super::source::source_bytes;
 use super::{
-    BlendMode, Document, EngineError, Layer, LayerContent, LayerId, LayerMask, Result, Session, SmartObject, Surface, Value, bad, json, layer_param, other,
-    parse_blend,
+    BlendMode, ColorMode, Document, EngineError, Layer, LayerContent, LayerId, LayerMask, Result, Session, SmartObject, Surface, Value, bad, json, layer_param,
+    other, parse_blend,
 };
+use photocraft_doc::VarKind;
 
 pub(super) fn smart(doc: &Document, id: LayerId) -> Result<&SmartObject> {
     match &doc.layer(id).ok_or(EngineError::NoLayer(id))?.content {
@@ -357,12 +358,46 @@ pub(super) fn move_filter(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
-/// Dragging smart filters onto another smart object in the Layers panel (#4271): they move there,
-/// or are copied with `copy` (⌥-drag in Photoshop). One filter (`filter`) lands on top of the
-/// target's filters; all of them (the Smart Filters row) are added on top too, with the filter
-/// mask when the target has none. Both smart objects are re-rendered in one undo step.
-pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
-    const CMD: &str = "layer.smartFilter.transfer";
+/// Whether smart filters dragged from another layer can land on layer `id`: a smart object takes them as it is, and
+/// a pixel, type, shape or fill layer is converted to a smart object as they land (#12991), where Convert to Smart
+/// Object is available (not in Bitmap or Indexed Color mode). As an empty layer is, a type layer with a Text
+/// Replacement variable is offered the drop and `layer.smartFilter.transfer` refuses it with the reason.
+pub fn takes_smart_filters(doc: &Document, id: LayerId) -> bool {
+    doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Smart(_)) || converts_for_smart_filters(doc, l))
+}
+
+/// The Text Replacement variable bound to type layer `l`, if it has one. Data sets replace the text of a type layer
+/// only, so converting it would leave the variable doing nothing while applying a set still reports success.
+fn text_variable<'a>(doc: &'a Document, l: &Layer) -> Option<&'a str> {
+    if !matches!(l.content, LayerContent::Text(_)) {
+        return None;
+    }
+    doc.variables.defs.iter().find(|d| d.layer == l.id && d.kind == VarKind::TextReplacement).map(|d| d.name.as_str())
+}
+
+/// A layer that a smart filter drop converts to a smart object first (#12991).
+fn converts_for_smart_filters(doc: &Document, l: &Layer) -> bool {
+    l.frame.is_none()
+        && !matches!(doc.mode, ColorMode::Bitmap | ColorMode::Indexed)
+        && matches!(l.content, LayerContent::Raster(_) | LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Fill(_))
+}
+
+const TRANSFER: &str = "layer.smartFilter.transfer";
+
+/// A `layer.smartFilter.transfer` call that passed its checks: the source smart object, the target (`convert`: not a
+/// smart object yet) and the filter named (`index`; none: all of them).
+struct Transfer<'a> {
+    from: LayerId,
+    to: LayerId,
+    copy: bool,
+    convert: bool,
+    src: &'a SmartObject,
+    index: Option<usize>,
+}
+
+/// Every refusal of `layer.smartFilter.transfer` that reads the document only, in the order the command gives them.
+fn check_transfer<'a>(doc: &'a Document, p: &Value) -> Result<Transfer<'a>> {
+    const CMD: &str = TRANSFER;
     let id_of = |key: &str| p.get(key).and_then(Value::as_u64).map(LayerId).ok_or_else(|| bad(CMD, format!("`{key}` must be a layer id")));
     let (from, to) = (id_of("from")?, id_of("to")?);
     if from == to {
@@ -374,10 +409,21 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "name the filter with `filter` (no `filter`: all of them)"));
     }
     let copy = p.get("copy").and_then(Value::as_bool).unwrap_or(false);
-    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let src = smart(doc, from)?;
-    let dst = smart(doc, to).map_err(|_| bad(CMD, "smart filters can only be dropped on a smart object"))?;
-    refuse_kept_filter(dst, None)?;
+    let target = doc.layer(to).ok_or(EngineError::NoLayer(to))?;
+    let convert = !matches!(target.content, LayerContent::Smart(_));
+    if convert {
+        if !converts_for_smart_filters(doc, target) {
+            return Err(bad(CMD, "smart filters can only be dropped on a smart object or on a layer Convert to Smart Object takes"));
+        }
+        if let Some(name) = text_variable(doc, target) {
+            return Err(other(format!(
+                "the type layer has the Text Replacement variable `{name}`, which would stop working on a smart object; remove the variable first"
+            )));
+        }
+    } else {
+        refuse_kept_filter(smart(doc, to)?, None)?;
+    }
     if !copy {
         refuse_kept_filter(src, None)?;
     }
@@ -389,7 +435,37 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_u64().map(|i| i as usize).filter(|i| *i < n).ok_or_else(|| bad(CMD, format!("`filter` must be 0..{n} (0 = bottom filter)")))?),
     };
-    let (filters, mask) = match index {
+    // A mockup filter that takes the target as its base or depth input would read the layer it sits on. A converted
+    // target is retargeted to the new smart object, so it is the same cycle; the command's dependency check finds
+    // the longer ones.
+    let moved = index.map_or(src.smart_filters.as_slice(), |i| std::slice::from_ref(&src.smart_filters[i]));
+    if moved.iter().any(|f| super::mockup::reads_layer(f, to)) {
+        return Err(other(crate::layer_multi_cmds::MOCKUP_CYCLE));
+    }
+    Ok(Transfer { from, to, copy, convert, src, index })
+}
+
+/// The transfer's refusals, given before a floating selection drops (`Session::admit`), so a refused drop leaves the
+/// piece floating: no drop, no History step. The empty-layer refusal needs the layer as the drop leaves it, so
+/// the command gives it.
+pub(crate) fn admit_transfer(s: &Session, id: &str, p: &Value) -> Result<()> {
+    match s.active() {
+        Some(st) if id == TRANSFER => check_transfer(&st.doc, p).map(|_| ()),
+        _ => Ok(()),
+    }
+}
+
+/// Dragging smart filters onto another smart object in the Layers panel (#4271): they move there,
+/// or are copied with `copy` (⌥-drag in Photoshop). One filter (`filter`) lands on top of the
+/// target's filters; all of them (the Smart Filters row) are added on top too, with the filter
+/// mask when the target has none. Both smart objects are re-rendered in one undo step. A pixel,
+/// type, shape or fill target is converted to a smart object first, in the same undo step, as
+/// the reference application does (#12991); a type layer with a Text Replacement variable is
+/// refused, so the variable keeps working.
+pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let Transfer { from, to, copy, convert, src, index } = check_transfer(doc, p)?;
+    let (mut filters, mask) = match index {
         Some(i) => (vec![src.smart_filters[i].clone()], None),
         None => (src.smart_filters.clone(), src.filter_mask.clone()),
     };
@@ -399,10 +475,25 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
         (false, true) => "Move Smart Filter",
         (false, false) => "Move Smart Filters",
     };
-    crate::jobs::edit_job(
+    // The layer selection as the drop found it: the edit's own selection fix-up runs before `finish` and would drop
+    // the replaced layer (or the rest of a multi-selection), so the converted layer takes its place in this one.
+    let selection = s.active().map(|st| st.selected_layers.clone()).unwrap_or_default();
+    crate::jobs::edit_job_then(
         s,
         label,
-        move |doc, _, ctx| {
+        move |doc, active, ctx| {
+            let to = if convert {
+                let smart = super::placing::convert_layer(doc, to)?;
+                if *active == Some(to) {
+                    *active = Some(smart);
+                }
+                // The conversion retargets the mockup inputs of filters in the document; these were captured
+                // before it, so they follow too (a mockup filter dropped on its own base is then a cycle).
+                super::mockup::retarget_filter_inputs(&mut filters, to, smart);
+                smart
+            } else {
+                to
+            };
             let dst = smart_mut(doc, to)?;
             dst.smart_filters.extend(filters);
             if dst.filter_mask.is_none() {
@@ -429,8 +520,18 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
             for &id in changed.iter().filter(|id| !mockups.contains(id)).chain(mockups.iter()) {
                 refresh_or_fail_in(doc, id, ctx)?;
             }
-            Ok(())
+            Ok(to)
         },
-        move |()| json!({"from": from.0, "to": to.0}),
+        move |s, target| {
+            if target != to
+                && let Some(st) = s.active()
+            {
+                // The converted layer keeps its place in the layer selection, as Convert to Smart Object's result does.
+                let selection = selection.into_iter().map(|id| if id == to { target } else { id }).collect();
+                let active = st.active_layer;
+                crate::layer_multi_cmds::reselect(s, selection, active);
+            }
+            Ok(json!({"from": from.0, "to": target.0, "converted": target != to}))
+        },
     )
 }
