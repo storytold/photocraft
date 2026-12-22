@@ -51,8 +51,8 @@ pub(crate) fn web_action(host: &mut dyn WebRecent, action: &StartAction, entries
         _ => return false,
     };
     if !automated
-        && entries.iter().any(|entry| entry.path == *path)
-        && let Some(key) = path.to_str()
+        && let Some(listed) = entries.iter().find(|entry| entry.path.as_os_str() == path.as_os_str())
+        && let Some(key) = listed.path.to_str()
     {
         if matches!(action, StartAction::OpenRecent(_)) {
             host.open(key);
@@ -654,6 +654,13 @@ mod tests {
         assert!(web_action(&mut host, &open, &entries, false));
         assert_eq!(host.0, ["new"]);
         assert!(web_action(&mut host, &StartAction::RemoveRecent("new".into()), &entries, false));
+        assert!(host.0.is_empty());
+        let nested = [RecentFile::new("folder/item", "Draft")];
+        assert!(web_action(&mut host, &StartAction::OpenRecent("folder/./item".into()), &nested, false));
+        assert!(host.0.is_empty());
+        assert!(web_action(&mut host, &StartAction::OpenRecent("folder/item".into()), &nested, false));
+        assert_eq!(host.0, ["folder/item"]);
+        assert!(web_action(&mut host, &StartAction::ClearRecent, &nested, false));
         assert!(host.0.is_empty());
         assert!(!web_action(&mut host, &StartAction::Open, &entries, false));
     }

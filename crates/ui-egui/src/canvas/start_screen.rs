@@ -53,6 +53,7 @@ pub(super) fn start_screen(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if let Some(host) = app.services.web_recent.as_deref_mut()
             && crate::home_recent_ui::web_action(host, &action, &recent, app.automation_input)
         {
+            ctx.request_repaint();
             continue;
         }
         // The recent list's own actions and Open; New is the New Document dialog's, Show in Folder the platform's.
