@@ -260,9 +260,7 @@ impl PhotocraftApp {
             return Ok((false, false));
         };
         let sig = clip_signature(w, h, &bytes);
-        if self.os_clip_sig == Some(sig)
-            && self.session.clipboard.as_ref().is_some_and(|clip| !self.clip_external || clip.resolution == resolution)
-        {
+        if self.os_clip_sig == Some(sig) && self.session.clipboard.as_ref().is_some_and(|clip| !self.clip_external || clip.resolution == resolution) {
             return Ok((false, true));
         }
         let r = photocraft_geom::Rect::new(0, 0, w as i32, h as i32);
