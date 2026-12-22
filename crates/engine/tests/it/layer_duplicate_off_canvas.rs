@@ -432,3 +432,65 @@ fn stationary_pixel_mask_only_blocks_centring_when_it_can_clip_the_destination()
         assert_eq!(copy(&mut s, &[group], true)["offset"], json!(offset));
     }
 }
+
+/// An Invert layer whose mask shows only a `w`×`h` rectangle at `x`,`y`.
+fn masked_invert(s: &mut Session, x: i32, y: i32, w: i32, h: i32) -> LayerId {
+    s.execute("select.rect", json!({"x": x, "y": y, "width": w, "height": h})).unwrap();
+    let id = s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    LayerId(id)
+}
+
+/// Measured in the reference application: beside other layers, in a group or selected with them, an adjustment layer
+/// has no say in the placement, whether its mask meets the destination, lies off it or is unlinked.
+#[test]
+fn a_masked_adjustment_beside_other_layers_only_follows_them() {
+    for (x, y, w, h) in [(10, 10, 50, 50), (0, 0, 100, 100), (300, 200, 50, 50)] {
+        for (grouped, linked) in [(true, true), (true, false), (false, true)] {
+            let (mut s, ids) = docs(&[("Off canvas", 250, 150, 40, 20)]);
+            let invert = masked_invert(&mut s, x, y, w, h);
+            let layers = if grouped {
+                let r = s.execute("layer.groupLayers", json!({"layers": [ids[0].0, invert.0]})).unwrap();
+                vec![LayerId(r["layer"].as_u64().unwrap())]
+            } else {
+                vec![ids[0], invert]
+            };
+            s.edit("Link", |doc, _| {
+                doc.layer_mut(invert).unwrap().mask.as_mut().unwrap().linked = linked;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(s.documents()[0].doc.layer(layers[0]).unwrap().children().map_or(0, |c| c.len()), if grouped { 2 } else { 0 });
+            assert_eq!(copy(&mut s, &layers, true)["offset"], json!([-170, -110]), "mask at {x},{y}, grouped {grouped}, linked {linked}");
+        }
+    }
+}
+
+/// Measured in the reference application: a masked adjustment layer is centred on its own, but not inside a group.
+#[test]
+fn a_group_of_only_a_masked_adjustment_keeps_its_place() {
+    let (mut s, _) = docs(&[]);
+    let invert = masked_invert(&mut s, 250, 150, 40, 20);
+    assert_eq!(copy(&mut s, &[invert], true)["offset"], json!([-170, -110]));
+    s.set_active(0);
+    let group = LayerId(s.execute("layer.groupLayers", json!({"layer": invert.0})).unwrap()["layer"].as_u64().unwrap());
+    assert_eq!(copy(&mut s, &[group], true)["offset"], json!([0, 0]));
+}
+
+/// An inverted path hides only its own area, so a fixed one matters only where it reaches the destination.
+#[test]
+fn stationary_inverted_vector_mask_only_blocks_centring_when_it_reaches_the_destination() {
+    for (x, feather, offset) in [(250, 0.0, [-170, -110]), (80, 0.0, [0, 0]), (250, 40.0, [0, 0])] {
+        let (mut s, ids) = docs(&[("Off canvas", 250, 150, 40, 20)]);
+        let group = LayerId(s.execute("layer.groupLayers", json!({"layer": ids[0].0})).unwrap()["layer"].as_u64().unwrap());
+        let path = json!({"subpaths": [{"closed": true, "knots": [[x, 40], [x + 40, 40], [x + 40, 60], [x, 60]]}]});
+        s.execute("layer.vectorMask.add", json!({"layer": group.0, "path": path})).unwrap();
+        s.edit("Fixed hole", |doc, _| {
+            let mask = doc.layer_mut(group).unwrap().vector_mask.as_mut().unwrap();
+            (mask.linked, mask.path.inverted, mask.feather) = (false, true, feather);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(copy(&mut s, &[group], true)["offset"], json!(offset), "path at {x}, feather {feather}");
+    }
+}

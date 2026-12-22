@@ -406,6 +406,16 @@ pub(crate) fn translate_copies(copies: &mut Document, destination: &Document, dx
     }
 }
 
+/// Whether `layer` helps decide where a copy lands. In a group, or copied together with other layers, an adjustment
+/// layer only follows them, wherever its mask lies; a group of nothing but adjustments has no place of its own.
+fn counts_for_placement(layer: &Layer) -> bool {
+    match &layer.content {
+        LayerContent::Adjustment(_) => false,
+        LayerContent::Group(g) => g.children.iter().any(counts_for_placement),
+        _ => true,
+    }
+}
+
 enum CopyPlacement {
     /// Moving an ancestor would separate its mask from a stationary descendant.
     Stationary,
@@ -436,12 +446,21 @@ fn copy_placement(
                 && !m.linked
                 && m.density > 0.0
                 && (m.surface.default_pixel().first() != Some(&1.0) || !feather(m.surface.content_bounds(), m.feather).intersect(&dest).is_empty())
-        }) || layer.vector_mask.as_ref().is_some_and(|m| m.enabled && !m.linked && m.density > 0.0 && (m.path.inverted || !m.path.is_empty())));
+        }) || layer.vector_mask.as_ref().is_some_and(|m| {
+            // An inverted path hides only its own area, and without knots everything; an upright one
+            // hides everything else, and without knots nothing.
+            let clips = if m.path.inverted && !m.path.is_empty() {
+                !photocraft_vector::feather::path_area(&m.path, photocraft_vector::feather::feather_sigma(m.feather)).intersect(&dest).is_empty()
+            } else {
+                m.path.inverted || !m.path.is_empty()
+            };
+            m.enabled && !m.linked && m.density > 0.0 && clips
+        }));
     let content = match &layer.content {
         LayerContent::Fill(_) | LayerContent::Adjustment(_) => None,
         LayerContent::Group(g) => {
             let mut bounds = Rect::EMPTY;
-            for child in g.children.iter().filter_map(|l| copy_placement(l, doc, dest, paints, measured)) {
+            for child in g.children.iter().filter(|l| counts_for_placement(l)).filter_map(|l| copy_placement(l, doc, dest, paints, measured)) {
                 match child {
                     CopyPlacement::Stationary => stationary = true,
                     CopyPlacement::Bounds(rect) => bounds = bounds.union(&rect),
@@ -615,9 +634,12 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         let mut measured = Rect::EMPTY;
         // Unlinked masks stay in document coordinates, even when the board has an offset.
         let target = board.map_or_else(|| ddoc.bounds(), |(_, b)| b);
+        // Adjustment layers copied on their own are placed by their masks.
+        let counted = copies.layers.iter().any(counts_for_placement);
         let each: Vec<Rect> = copies
             .layers
             .iter()
+            .filter(|l| if counted { counts_for_placement(l) } else { matches!(l.content, LayerContent::Adjustment(_)) })
             .filter_map(|l| copy_placement(l, &sdoc, target, &paints, &mut measured))
             .map(|placement| match placement {
                 CopyPlacement::Stationary => sdoc.bounds(),
