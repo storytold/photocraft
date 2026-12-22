@@ -39,7 +39,7 @@ const MAX_TEXTURE_BYTES: usize = 1 << 30;
 /// Why a preset's texture is replaced, for the warning: the file has no readable one, or the
 /// textures before it have used [`MAX_TEXTURE_BYTES`].
 const NOT_EMBEDDED: &str = "is not embedded in the file";
-const NO_ROOM: &str = "does not fit in the 1 GB kept for the textures of one file; import fewer brushes at a time to keep it";
+const NO_ROOM: &str = "does not fit in the 1 GB kept for the textures of one file; to keep it, split the brushes over several files";
 
 /// The presets read from one file plus everything that could not be mapped.
 #[derive(Clone, Debug, Default)]
