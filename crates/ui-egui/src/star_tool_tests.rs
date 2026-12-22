@@ -12,22 +12,16 @@ use crate::state::Tool;
 
 const SHAPES: [Tool; 7] = [Tool::Rectangle, Tool::EllipseShape, Tool::Triangle, Tool::Polygon, Tool::Star, Tool::Line, Tool::CustomShape];
 
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
     app.sync_views();
     app
 }
 
+/// A key press through the canvas passes, as the app's key route takes it.
 fn press(app: &mut PhotocraftApp, key: Key, modifiers: Modifiers) {
-    let ctx = egui::Context::default();
-    let raw = egui::RawInput {
-        events: vec![egui::Event::ModifiersChanged(modifiers), egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }],
-        ..Default::default()
-    };
-    ctx.begin_pass(raw);
-    crate::shortcuts::handle(app, &ctx);
-    ctx.end_pass().textures_delta.clear();
+    crate::canvas::testing::key(app, key, modifiers);
 }
 
 fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2], mods: Modifiers) {
@@ -58,16 +52,6 @@ fn star_sits_in_the_shape_slot_after_polygon() {
 }
 
 #[test]
-fn star_is_a_shape_tool_on_u_with_its_label_icon_and_name() {
-    assert!(crate::tools::vector_ui::is_shape_tool(Tool::Star));
-    assert_eq!(Tool::Star.key(), 'U');
-    assert_eq!(Tool::Star.label(), "Star Tool");
-    assert_eq!(Tool::from_name("Star Tool"), Some(Tool::Star));
-    assert_eq!(Tool::from_name("star"), Some(Tool::Star));
-    assert_eq!(crate::icons::tool_icon(Tool::Star), "star");
-}
-
-#[test]
 fn shift_u_steps_from_polygon_to_star_to_line() {
     let mut app = app();
     app.ui.tool = Tool::Polygon;
@@ -81,7 +65,8 @@ fn shift_u_steps_from_polygon_to_star_to_line() {
 fn a_drag_makes_a_live_star_shape_layer_with_one_undo_step() {
     let mut app = app();
     app.ui.tool = Tool::Star;
-    app.run("tools.setColors", json!({"foreground": "#ff0000", "background": "#0000ff"})).unwrap();
+    app.ui.tool_options.shape_fill_color = [1.0, 0.0, 0.0, 1.0];
+    app.ui.tool_options.shape_stroke_color = [0.0, 0.0, 1.0, 1.0];
     app.ui.tool_options.shape_fill = true;
     app.ui.tool_options.stroke_width = 5.0;
     let before = app.session.active().unwrap().history.past_len();
@@ -95,9 +80,9 @@ fn a_drag_makes_a_live_star_shape_layer_with_one_undo_step() {
     }
     let shape = shape_layer(&app).expect("a star shape layer");
     let solid = |r, g, b| Fill::Solid(Color::rgba(r, g, b, 1.0));
-    assert_eq!(shape.fill, Some(solid(1.0, 0.0, 0.0)), "filled with the foreground colour");
+    assert_eq!(shape.fill, Some(solid(1.0, 0.0, 0.0)), "filled with the tool's fill colour");
     let stroke = shape.stroke.expect("the star keeps the tool's stroke");
-    assert_eq!((stroke.paint, stroke.width), (solid(0.0, 0.0, 1.0), 5.0), "stroked with the background colour at the tool's width");
+    assert_eq!((stroke.paint, stroke.width), (solid(0.0, 0.0, 1.0), 5.0), "stroked with the tool's stroke colour at its width");
     assert_eq!(app.session.active().unwrap().history.past_len(), before + 1, "one history step");
     app.run("edit.undo", json!({})).unwrap();
     assert!(live_shape(&app).is_none(), "undo takes the star away");

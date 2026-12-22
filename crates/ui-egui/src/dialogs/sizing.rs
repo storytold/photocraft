@@ -1,79 +1,41 @@
-//! Photoshop-style Image Size and Canvas Size dialogs.
+//! Image Size and Canvas Size on the dialog host.
 //!
-//! Field values are stored in pixels (plus a display unit), so automation can set `width`/`height`
-//! directly and the dialog maps them to `image.imageSize` / `image.canvasSize` unchanged.
+//! The framework's forms own the fields, the linked size model and the column conversion. This file
+//! builds their values from the document and the preferences, and maps the confirmed result to
+//! `image.imageSize` / `image.canvasSize`.
 
-use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
-use serde_json::{Map, Value, json};
+use craft::behavior::{Anchor9, PixelSize};
+use craft::ui::contract::Bind;
+use craft::ui::dialog::{DialogId, DialogResult, dialog_id};
+use craft::ui::patterns::form_dialogs::{
+    CanvasExtension, CanvasSize, CanvasSizeResult, CanvasSizeValues, HostedCanvasSize, HostedImageSize, ImageSize, ImageSizeResult, ImageSizeValues, Resample,
+    TypedSide,
+};
+use craft::ui::runtime::env::{ColumnSize, Label, UnitKind};
+use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
+use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
-use crate::state::DialogKind;
-use crate::theme::Tokens;
 
-const UNITS: [(&str, &str); 7] =
-    [("px", "Pixels"), ("percent", "Percent"), ("in", "Inches"), ("cm", "Centimeters"), ("mm", "Millimeters"), ("pt", "Points"), ("pica", "Picas")];
+const IMAGE_COMMAND: &str = "image.imageSize";
+const CANVAS_COMMAND: &str = "image.canvasSize";
+/// Whether the open Image Size reopened a `keepPrintSize` step: OK keeps that step's intent though this image may
+/// already be at the step's resolution, so that nothing changes here (#11722).
+const KEEP_PRINT_SIZE: &str = "photocraft.image.imageSize.keepPrintSize";
+/// Whether the open Image Size reopened a step with both sides: OK keeps them, also on an image already that size (#25981).
+const FIXED_SIZE: &str = "photocraft.image.imageSize.fixedSize";
 
-/// Width-only unit of Image Size and Canvas Size (height has no Columns). Image Size measures it
-/// in columns of Preferences › Units & Rulers › Column Size; Canvas Size in whole inches (see
-/// [`canvas_columns_to_px`]).
-const COLUMNS: (&str, &str) = ("col", "Columns");
-
-/// Decimal places a Columns field shows.
-const COLUMN_DECIMALS: u32 = 3;
-
-/// Column Size in points, read from the dialog: (width, gutter). Photoshop's 180 pt / 12 pt when
-/// missing or degenerate: a width that isn't a positive finite number, or a gutter that isn't a
-/// finite number of at least zero (0 then), so the conversion never divides by zero.
-fn column_size(f: &Map<String, Value>) -> (f64, f64) {
-    let w = f.get("__colWidth").and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(180.0);
-    let g = f.get("__colGutter").and_then(Value::as_f64).filter(|v| v.is_finite()).map_or(12.0, |g| g.max(0.0));
-    (w, g)
-}
-
-/// Pixels → columns: `n` columns span `n × width + (n − 1) × gutter` points, so a width of
-/// `pt` points is `(pt + gutter) / (width + gutter)` columns. With `relative` (Canvas Size's
-/// deltas) the count applies to the magnitude and zero stays zero.
-fn px_to_columns(px: f64, res: f64, ppi: f64, (w, g): (f64, f64), relative: bool) -> f64 {
-    let pt = px / res.max(1.0) * ppi;
-    if relative {
-        if pt == 0.0 {
-            return 0.0;
-        }
-        return pt.signum() * (pt.abs() + g) / (w + g);
-    }
-    (pt + g) / (w + g)
-}
-
-/// Columns → pixels, the inverse of [`px_to_columns`].
-fn columns_to_px(n: f64, res: f64, ppi: f64, (w, g): (f64, f64), relative: bool) -> f64 {
-    let span = |n: f64| n * (w + g) - g;
-    let pt = if relative { if n == 0.0 { 0.0 } else { n.signum() * span(n.abs()).max(0.0) } } else { span(n) };
-    pt / ppi * res.max(1.0)
-}
-
-/// Canvas Size's Columns, measured in the reference application: one column is one inch at the
-/// document resolution, whatever Column Size says, and only whole columns count (1.5 is 2; a
-/// 1001 px canvas at 300 ppi shows as 3). Relative deltas the same way.
-fn canvas_columns_to_px(n: f64, res: f64) -> f64 {
-    n.round() * res.max(1.0)
-}
-
-/// Pixels → Canvas Size columns, rounded for display; the inverse of [`canvas_columns_to_px`].
-fn canvas_px_to_columns(px: f64, res: f64) -> f64 {
-    (px / res.max(1.0)).round()
-}
-
-/// Dialog unit for the Units & Rulers preference.
-fn pref_unit(u: photocraft_engine::prefs::Unit) -> &'static str {
+/// The dialog unit of the Units & Rulers preference.
+pub(crate) fn pref_unit(u: photocraft_engine::prefs::Unit) -> UnitKind {
     use photocraft_engine::prefs::Unit;
     match u {
-        Unit::Pixels => "px",
-        Unit::Percent => "percent",
-        Unit::Inches => "in",
-        Unit::Centimeters => "cm",
-        Unit::Millimeters => "mm",
-        Unit::Points => "pt",
-        Unit::Picas => "pica",
+        Unit::Pixels => UnitKind::Pixels,
+        Unit::Percent => UnitKind::Percent,
+        Unit::Inches => UnitKind::Inches,
+        Unit::Centimeters => UnitKind::Centimetres,
+        Unit::Millimeters => UnitKind::Millimetres,
+        Unit::Points => UnitKind::Points,
+        Unit::Picas => UnitKind::Picas,
     }
 }
 
@@ -90,495 +52,492 @@ pub(crate) fn pref_resample(i: photocraft_engine::prefs::Interpolation) -> &'sta
         Interpolation::PreserveDetails => "preserveDetails",
     }
 }
-const ANCHORS: [&str; 9] = ["topLeft", "top", "topRight", "left", "center", "right", "bottomLeft", "bottom", "bottomRight"];
 
+/// The name `image.imageSize` reads a method by.
+fn resample_key(method: Resample) -> &'static str {
+    match method {
+        Resample::Automatic => "automatic",
+        Resample::PreserveDetails => "preserveDetails",
+        Resample::BicubicSmoother => "bicubicSmoother",
+        Resample::BicubicSharper => "bicubicSharper",
+        Resample::Bicubic => "bicubic",
+        Resample::NearestNeighbor => "nearest",
+        Resample::Bilinear => "bilinear",
+        Resample::Lanczos => "lanczos",
+        // The enum is non-exhaustive: a method added later falls back to the preference default.
+        _ => "automatic",
+    }
+}
+
+/// The method an engine name stands for, through the one name table.
+fn resample_from_key(key: &str) -> Option<Resample> {
+    Resample::ALL.into_iter().find(|method| resample_key(*method) == key)
+}
+
+/// The method the Image Interpolation preference opens the dialog with.
+fn resample_of(i: photocraft_engine::prefs::Interpolation) -> Resample {
+    resample_from_key(pref_resample(i)).unwrap_or(Resample::Automatic)
+}
+
+/// The anchor name `image.canvasSize` reads.
+fn anchor_key(anchor: Anchor9) -> &'static str {
+    match anchor {
+        Anchor9::TopLeft => "topLeft",
+        Anchor9::Top => "top",
+        Anchor9::TopRight => "topRight",
+        Anchor9::Left => "left",
+        Anchor9::Centre => "center",
+        Anchor9::Right => "right",
+        Anchor9::BottomLeft => "bottomLeft",
+        Anchor9::Bottom => "bottom",
+        Anchor9::BottomRight => "bottomRight",
+        _ => "center",
+    }
+}
+
+/// The `extensionColor` parameter of a canvas extension.
+fn extension_param(extension: &CanvasExtension) -> Value {
+    let hex = |rgb: [f32; 3]| {
+        let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+        format!("#{:02x}{:02x}{:02x}", byte(rgb[0]), byte(rgb[1]), byte(rgb[2]))
+    };
+    match extension {
+        CanvasExtension::Foreground => json!("foreground"),
+        CanvasExtension::Background => json!("background"),
+        CanvasExtension::White => json!("white"),
+        CanvasExtension::Black => json!("black"),
+        // Keep Gray by name so the engine can decode it to linear light on 32-bit documents.
+        CanvasExtension::Gray => json!("gray"),
+        CanvasExtension::Other(rgb) => json!(hex(*rgb)),
+        CanvasExtension::Transparent => json!("transparent"),
+        _ => json!("background"),
+    }
+}
+
+/// What Canvas Size keeps from its last OK (#14581): Relative, the unit, and the ruler unit then, so a change of the
+/// ruler units since makes the next opening use the new ruler unit.
+const CANVAS_KEPT: &str = "photocraft.image.canvasSize.kept";
+/// The extension colour of the last Canvas Size run, with or without the dialog (#14581).
+const CANVAS_EXTENSION: &str = "photocraft.image.canvasSize.extensionColor";
+
+/// The `extensionColor` a Canvas Size run uses: the parameter, or the Background when it is absent or null, as the
+/// engine does (CodeRabbit on #16146).
+pub(crate) fn canvas_extension_of_params(params: &Value) -> Value {
+    params.get("extensionColor").filter(|v| !v.is_null()).cloned().unwrap_or_else(|| json!("background"))
+}
+
+/// The `extensionColor` of a successful Canvas Size run, for the next opening.
+pub(crate) fn note_canvas_extension(app: &PhotocraftApp, color: Value) {
+    if extension_of(&color).is_some() {
+        set_saved_value::<Option<Value>>(app.ctx(), &SaveKey::named(CANVAS_EXTENSION), Some(color));
+    }
+}
+
+/// The canvas extension an `extensionColor` value names: a name, or `#rrggbb` (an Other colour, even mid grey).
+fn extension_of(color: &Value) -> Option<CanvasExtension> {
+    let name = color.as_str()?;
+    Some(match name {
+        "foreground" => CanvasExtension::Foreground,
+        "background" => CanvasExtension::Background,
+        "white" => CanvasExtension::White,
+        "black" => CanvasExtension::Black,
+        "gray" => CanvasExtension::Gray,
+        "transparent" => CanvasExtension::Transparent,
+        hex => {
+            let hex = hex.strip_prefix('#')?;
+            if hex.len() != 6 {
+                return None;
+            }
+            let byte = |i: usize| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok();
+            let rgb = [byte(0)?, byte(2)?, byte(4)?];
+            CanvasExtension::Other(rgb.map(|b| f32::from(b) / 255.0))
+        }
+    })
+}
+
+/// Keeps a confirmed Canvas Size's Relative and unit, with the ruler unit they were picked under.
+fn keep_canvas(app: &PhotocraftApp, r: &CanvasSizeResult) {
+    let ruler = format!("{:?}", app.session.prefs().units_and_rulers.rulers);
+    let kept = json!({"relative": r.relative, "unit": r.unit, "ruler": ruler});
+    set_saved_value::<Option<Value>>(app.ctx(), &SaveKey::named(CANVAS_KEPT), Some(kept));
+}
+
+/// Canvas Size's opening values with what was kept applied: Relative, the unit unless the ruler units changed since,
+/// and the last run's extension colour, except Transparent on a document with a Background (the dialog lists it only
+/// for documents without one). The anchor always opens at the centre.
+fn kept_canvas(app: &PhotocraftApp, mut values: CanvasSizeValues, has_background: bool) -> CanvasSizeValues {
+    let ctx = app.ctx();
+    if let Some(kept) = saved_value::<Option<Value>>(ctx, &SaveKey::named(CANVAS_KEPT)) {
+        if let Some(on) = kept["relative"].as_bool() {
+            values = values.relative(on);
+        }
+        let ruler = format!("{:?}", app.session.prefs().units_and_rulers.rulers);
+        if kept["ruler"].as_str() == Some(ruler.as_str())
+            && let Ok(unit) = serde_json::from_value::<UnitKind>(kept["unit"].clone())
+        {
+            values = values.unit(unit);
+        }
+    }
+    if let Some(extension) = saved_value::<Option<Value>>(ctx, &SaveKey::named(CANVAS_EXTENSION)).as_ref().and_then(extension_of)
+        && !(has_background && matches!(extension, CanvasExtension::Transparent))
+    {
+        values = values.extension(extension);
+    }
+    values
+}
+
+/// Whether `command` is Image Size or Canvas Size.
 pub fn is_sizing(command: &str) -> bool {
-    matches!(command, "image.imageSize" | "image.canvasSize")
+    matches!(command, IMAGE_COMMAND | CANVAS_COMMAND)
 }
 
-/// Alt+Cancel (Reset): restore the dimensions and options from when the dialog opened.
-pub fn reset(f: &mut Map<String, Value>) {
-    if !f.contains_key("__sizing") {
-        return;
-    }
-    let w = num(f, "__origW");
-    let h = num(f, "__origH");
-    f.insert("width".into(), json!(w));
-    f.insert("height".into(), json!(h));
-    if f.get("__command").and_then(Value::as_str) == Some("image.imageSize") {
-        f.insert("resolution".into(), json!(num(f, "__origRes")));
-        f.insert("__constrain".into(), json!(true));
-        if let Some(r) = f.get("__resample").cloned() {
-            f.insert("resample".into(), r);
+/// The bytes a pixel of the flat image takes, for Image Size's "Image Size:" readout (#14768): the mode's colour
+/// channels at the document's depth, no alpha, whatever the layers store. An Indexed image is one index channel and a
+/// Bitmap one 1-bit channel, though both are stored expanded for editing. A Multichannel image counts its inks; with
+/// none it counts the mode's channels.
+fn flat_bytes_per_pixel(d: &photocraft_doc::Document) -> f64 {
+    use photocraft_color::ColorMode;
+    match d.mode {
+        ColorMode::Bitmap => 1.0 / 8.0,
+        ColorMode::Indexed => 1.0,
+        ColorMode::Multichannel => {
+            let inks = d.channels.iter().filter(|c| c.spot.is_some()).count();
+            (if inks == 0 { d.mode.color_channels() } else { inks } * d.depth.bytes()) as f64
         }
-    } else {
-        f.insert("relative".into(), json!(false));
-        f.insert("anchor".into(), json!("center"));
-        f.insert("extensionColor".into(), json!("background"));
+        mode => (mode.color_channels() * d.depth.bytes()) as f64,
     }
 }
 
-pub fn open(app: &mut PhotocraftApp, command: &str) -> Option<u64> {
-    let unit = pref_unit(app.session.prefs().units_and_rulers.rulers);
-    let mut resample = pref_resample(app.session.prefs().general.image_interpolation);
-    let pt_per_in = app.session.prefs().units_and_rulers.point_size.per_inch();
-    let column_width = app.session.prefs().units_and_rulers.column_width;
-    let column_gutter = app.session.prefs().units_and_rulers.gutter;
+/// Opens Image Size or Canvas Size for the active document; `None` without one.
+pub(crate) fn open(app: &mut PhotocraftApp, command: &str) -> Option<DialogId> {
+    open_with(app, command, &Value::Null)
+}
+
+/// [`open`] with the size in pixels and any recorded Image Size options.
+pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) -> Option<DialogId> {
+    let prefs = app.session.prefs();
+    let ur = &prefs.units_and_rulers;
+    let params = &recorded_pixels(command, params, &app.session.active()?.doc);
+    // A recorded step with both sides, also one resolved to both sides, is a fixed size, also on an image that
+    // already has it.
+    let fixed_size = params.get("width").is_some() && params.get("height").is_some();
+    let percent = command == IMAGE_COMMAND && recorded_percent(params).is_some();
+    let seeded = params.get("width").is_some() || params.get("height").is_some() || percent;
+    // A recorded size is in pixels, whatever the ruler unit; a recorded percentage in percent. A step whose pixels
+    // follow its resolution opens in inches, where a new resolution moves the pixels; one that sets the resolution
+    // alone opens in pixels, where it doesn't (#11722).
+    let keep_print_size = params.get("keepPrintSize").and_then(Value::as_bool) == Some(true);
+    let resolution_only = params.get("resolution").is_some();
+    let unit = match pref_unit(ur.rulers) {
+        _ if percent => UnitKind::Percent,
+        _ if seeded => UnitKind::Pixels,
+        UnitKind::Pixels | UnitKind::Percent if keep_print_size => UnitKind::Inches,
+        _ if resolution_only && !keep_print_size => UnitKind::Pixels,
+        unit => unit,
+    };
+    let points = ur.point_size.per_inch();
+    let columns = ColumnSize::new(ur.column_width, ur.gutter);
+    let interpolation = prefs.general.image_interpolation;
+    if command == IMAGE_COMMAND {
+        app.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(KEEP_PRINT_SIZE), keep_print_size));
+        app.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(FIXED_SIZE), fixed_size));
+    }
     let d = &app.session.active()?.doc;
-    let (w, h, res) = (d.size.width as f64, d.size.height as f64, d.resolution_dpi as f64);
-    let label = photocraft_engine::commands::find(command).map(|c| c.label).unwrap_or("Image Size…");
-    let mut f = Map::new();
-    f.insert("__command".into(), json!(command));
-    f.insert("__label".into(), json!(label));
-    f.insert("__sizing".into(), json!(true));
-    f.insert("__origW".into(), json!(w));
-    f.insert("__origH".into(), json!(h));
-    f.insert("__origRes".into(), json!(res));
-    f.insert("__unit".into(), json!(unit));
-    f.insert("__ptPerIn".into(), json!(pt_per_in));
-    f.insert("__colWidth".into(), json!(column_width));
-    f.insert("__colGutter".into(), json!(column_gutter));
-    f.insert("__bytesPerPixel".into(), json!(d.layers.first().and_then(|l| l.surface()).map_or(4, |s| s.format().bytes_per_pixel())));
-    f.insert("width".into(), json!(w));
-    f.insert("height".into(), json!(h));
-    if command == "image.imageSize" {
-        // Indexed Color resamples with Nearest Neighbor only, as the command does (#6019).
-        let indexed = d.mode == photocraft_color::ColorMode::Indexed;
-        if indexed && resample != "automatic" {
-            resample = "nearest";
+    let size = PixelSize::new(d.size.width, d.size.height);
+    let dpi = f64::from(d.resolution_dpi);
+    let bytes_per_pixel = flat_bytes_per_pixel(d);
+    let id = if command == IMAGE_COMMAND {
+        // Indexed Color and Bitmap resample with Nearest Neighbor only, as the command does (#6019, #14791).
+        let nearest_only = matches!(d.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap);
+        let mut method = resample_of(interpolation);
+        if nearest_only && method != Resample::Automatic {
+            method = Resample::NearestNeighbor;
         }
-        f.insert("__indexed".into(), json!(indexed));
-        f.insert("__constrain".into(), json!(true));
-        f.insert("resolution".into(), json!(res));
-        f.insert("resample".into(), json!(resample));
-        f.insert("__resample".into(), json!(resample));
+        let methods = if nearest_only { vec![Resample::Automatic, Resample::NearestNeighbor] } else { Vec::new() };
+        let values = ImageSizeValues::new(size).pixels_per_inch(dpi).points_per_inch(points).unit(unit).method(method).column_size(columns);
+        app.framework.dialogs.open(HostedImageSize::new(values, move |values: Bind<'_, ImageSizeValues>| {
+            ImageSize::new(values).methods(methods.clone()).bytes_per_pixel(bytes_per_pixel)
+        }))
     } else {
-        f.insert("relative".into(), json!(false));
-        f.insert("anchor".into(), json!("center"));
-        f.insert("extensionColor".into(), json!("background"));
-    }
-    Some(app.ui.open_dialog(DialogKind::Command, f))
+        let has_background = d.background().is_some();
+        let mut values =
+            CanvasSizeValues::new(size).pixels_per_inch(dpi).points_per_inch(points).unit(unit).has_background(has_background).column_size(columns);
+        // A recorded step opens on its own values; the menu on what the last OK and run kept (#14581).
+        if !seeded {
+            values = kept_canvas(app, values, has_background);
+        }
+        if let Some(anchor) = params.get("anchor").and_then(Value::as_str).and_then(anchor_from_key) {
+            values = values.anchor(anchor);
+        }
+        if let Some(extension) = params.get("extensionColor").and_then(extension_of)
+            && !(has_background && matches!(extension, CanvasExtension::Transparent))
+        {
+            values = values.extension(extension);
+        }
+        app.framework
+            .dialogs
+            .open(HostedCanvasSize::new(values, move |values: Bind<'_, CanvasSizeValues>| CanvasSize::new(values).bytes_per_pixel(bytes_per_pixel)))
+    };
+    seed(app, id, command == IMAGE_COMMAND, params);
+    Some(id)
 }
 
-fn num(f: &Map<String, Value>, k: &str) -> f64 {
-    f.get(k).and_then(Value::as_f64).unwrap_or(0.0)
+/// The percentage a step without a side scales both sides by (an explicit side wins, as in the command).
+fn recorded_percent(params: &Value) -> Option<&Value> {
+    params.get("percent").filter(|value| value.is_number() && params.get("width").is_none() && params.get("height").is_none())
 }
 
-/// Points per inch from Preferences › Units & Rulers › Point/Pica Size, stored when the dialog
-/// opens: 72 (PostScript) when missing or not a positive finite number.
-fn pt_per_in(f: &Map<String, Value>) -> f64 {
-    f.get("__ptPerIn").and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(72.0)
-}
-
-/// Pixels → display unit; `ppi` is points per inch (a pica is 12 points).
-fn to_unit(px: f64, unit: &str, orig: f64, res: f64, ppi: f64) -> f64 {
-    match unit {
-        "percent" => px / orig.max(1.0) * 100.0,
-        "in" => px / res.max(1.0),
-        "cm" => px / res.max(1.0) * 2.54,
-        "mm" => px / res.max(1.0) * 25.4,
-        "pt" => px / res.max(1.0) * ppi,
-        "pica" => px / res.max(1.0) * ppi / 12.0,
-        _ => px,
-    }
-}
-
-fn from_unit(v: f64, unit: &str, orig: f64, res: f64, ppi: f64) -> f64 {
-    match unit {
-        "percent" => v * orig / 100.0,
-        "in" => v * res,
-        "cm" => v / 2.54 * res,
-        "mm" => v / 25.4 * res,
-        "pt" => v / ppi * res,
-        "pica" => v / ppi * 12.0 * res,
-        _ => v,
-    }
-}
-
-pub fn human_bytes(b: f64) -> String {
-    if b >= 1024.0 * 1024.0 * 1024.0 {
-        format!("{:.2}G", b / (1024.0 * 1024.0 * 1024.0))
-    } else if b >= 1024.0 * 1024.0 {
-        format!("{:.1}M", b / (1024.0 * 1024.0))
+/// A recorded step's size in the pixels the dialog opens on (#24997): Image Size's `pt` sides and a `percent` beside one
+/// side, and Canvas Size's `percent` and `relative` sizes, resolved against `d` as the commands resolve them, so an
+/// unchanged OK applies what the step plays without its dialog.
+fn recorded_pixels(command: &str, params: &Value, d: &photocraft_doc::Document) -> Value {
+    let Some(object) = params.as_object() else { return params.clone() };
+    let mut p = object.clone();
+    let side = |key: &str| p.get(key).and_then(Value::as_f64).filter(|v| v.is_finite());
+    let (ow, oh) = (f64::from(d.size.width), f64::from(d.size.height));
+    let units = p.get("units").and_then(Value::as_str);
+    let (w, h) = if command == IMAGE_COMMAND {
+        let (mut w, mut h) = (side("width"), side("height"));
+        // A side alone, a percentage alone or Keep Print Size stays as typed: the dialog opens on it in its own unit,
+        // and OK records it again (#11722). Points and a percentage beside one side resolve to pixels.
+        if units != Some("pt") && (w.is_some() == h.is_some() || side("percent").is_none()) {
+            return params.clone();
+        }
+        if units == Some("pt") {
+            // Without resampling the command ignores the sides; points are 1/72 inch at this document's resolution.
+            let scale = f64::from(d.resolution_dpi) / 72.0;
+            let resample = p.get("resample").and_then(Value::as_str) != Some("none");
+            w = w.filter(|_| resample).map(|v| v * scale);
+            h = h.filter(|_| resample).map(|v| v * scale);
+        }
+        if let Some(pc) = side("percent").filter(|pc| *pc > 0.0) {
+            w = w.or(Some(ow * pc / 100.0));
+            h = h.or(Some(oh * pc / 100.0));
+        }
+        // A missing side keeps the aspect ratio, from the other side before rounding, as the command derives it.
+        match (w, h) {
+            (Some(w), None) => (Some(w), Some(w * oh / ow.max(1.0))),
+            (None, Some(h)) => (Some(h * ow / oh.max(1.0)), Some(h)),
+            sides => sides,
+        }
     } else {
-        format!("{:.0}K", (b / 1024.0).max(1.0))
+        let relative = p.get("relative").and_then(Value::as_bool).unwrap_or(false);
+        let percent = units == Some("percent");
+        let resolve = |v: Option<f64>, o: f64| {
+            let v = if percent { v.map(|v| v * o / 100.0) } else { v };
+            if relative { Some(o + v.unwrap_or(0.0)) } else { v }
+        };
+        (resolve(side("width"), ow), resolve(side("height"), oh))
+    };
+    for key in ["width", "height", "percent", "units", "relative"] {
+        p.remove(key);
+    }
+    for (key, v) in [("width", w), ("height", h)] {
+        if let Some(v) = v {
+            p.insert(key.into(), json!(v.round().clamp(1.0, 300_000.0)));
+        }
+    }
+    Value::Object(p)
+}
+
+/// The anchor an `image.canvasSize` anchor name stands for.
+fn anchor_from_key(key: &str) -> Option<Anchor9> {
+    [
+        Anchor9::TopLeft,
+        Anchor9::Top,
+        Anchor9::TopRight,
+        Anchor9::Left,
+        Anchor9::Centre,
+        Anchor9::Right,
+        Anchor9::BottomLeft,
+        Anchor9::Bottom,
+        Anchor9::BottomRight,
+    ]
+    .into_iter()
+    .find(|anchor| anchor_key(*anchor) == key)
+}
+
+/// Sets the recorded fields of `params` on the dialog `id`. A value the dialog refuses leaves the opening one.
+fn seed(app: &mut PhotocraftApp, id: DialogId, image: bool, params: &Value) {
+    let ctx = app.ctx().clone();
+    // Resample first: it decides which fields take input.
+    let keys: &[&str] = if image { &["resample", "constrain", "resolution", "width", "height", "scaleStyles"] } else { &["width", "height"] };
+    // A step with both sides is a fixed size: with the sides linked, the height would move the width again, and OK
+    // would record the height alone. A percentage is typed into the Width, which the dialog opened in percent.
+    let both = params.get("width").is_some() && params.get("height").is_some();
+    let percent = recorded_percent(params).filter(|_| image);
+    for key in keys {
+        let value = match *key {
+            "constrain" if image && both => Some(Value::Bool(false)),
+            "width" => params.get("width").or(percent).cloned(),
+            key => params.get(key).cloned(),
+        };
+        let Some(value) = value else { continue };
+        let value = match (*key, value.as_str()) {
+            ("resample", Some("none")) => Value::Null,
+            ("resample", Some(name)) => resample_from_key(name).and_then(|m| serde_json::to_value(m).ok()).unwrap_or_else(|| value.clone()),
+            _ => value.clone(),
+        };
+        let _ = app.framework.dialogs.set_json_field(&ctx, id, key, value);
     }
 }
 
-pub fn body(ui: &mut egui::Ui, f: &mut Map<String, Value>) {
-    if f.get("__command").and_then(Value::as_str) == Some("image.canvasSize") {
-        canvas_size(ui, f);
-    } else {
-        image_size(ui, f);
+/// Judges the held OK of the sizing editor of Record Again or of a paused menu step (the only sizing dialogs that hold
+/// their OK): a stale step, a changed document or a denied size refuses it and the editor stays open.
+fn answer_held(app: &mut PhotocraftApp) {
+    let id = dialog_id(HostedImageSize::KEY);
+    if let Some(result) = app.framework.dialogs.get_mut_by_id::<HostedImageSize>(id).and_then(HostedImageSize::take_ok) {
+        let answer = crate::actions::check_editor(app, id, IMAGE_COMMAND, &image_params(app, &result));
+        if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedImageSize>(id) {
+            dialog.answer_ok(answer.map_err(Label::from));
+        }
+    }
+    let id = dialog_id(HostedCanvasSize::KEY);
+    if let Some(result) = app.framework.dialogs.get_mut_by_id::<HostedCanvasSize>(id).and_then(HostedCanvasSize::take_ok) {
+        let answer = crate::actions::check_editor(app, id, CANVAS_COMMAND, &canvas_params(&result));
+        if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedCanvasSize>(id) {
+            dialog.answer_ok(answer.map_err(Label::from));
+        }
     }
 }
 
-fn label(ui: &mut egui::Ui, text: &str, width: f32) {
-    let t = Tokens::get(ui.ctx());
-    let (r, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
-    ui.painter().text(pos2(r.right() - 6.0, r.center().y), Align2::RIGHT_CENTER, text, egui::FontId::proportional(12.0), t.text_dim);
+/// Runs the answer of Image Size or Canvas Size, when one finished this pass.
+pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+    answer_held(app);
+    if let Some(result) = app.framework.dialogs.take::<HostedImageSize>() {
+        let params = match result {
+            DialogResult::Ok(r) => Some(image_params(app, &r)),
+            _ => None,
+        };
+        // One dialog of each type is open at a time, so its key names the dialog a paused playback holds.
+        finish(app, dialog_id(HostedImageSize::KEY), IMAGE_COMMAND, params);
+    }
+    if let Some(result) = app.framework.dialogs.take::<HostedCanvasSize>() {
+        let params = match result {
+            DialogResult::Ok(r) => {
+                keep_canvas(app, &r);
+                Some(canvas_params(&r))
+            }
+            _ => None,
+        };
+        finish(app, dialog_id(HostedCanvasSize::KEY), CANVAS_COMMAND, params);
+    }
 }
 
-fn info_row(ui: &mut egui::Ui, k: &str, v: String) {
-    let t = Tokens::get(ui.ctx());
-    ui.horizontal(|ui| {
-        label(ui, tl!(k), 90.0);
-        ui.label(egui::RichText::new(v).color(t.text).size(12.0));
+/// The `image.imageSize` parameters of a result. While the resolution is the opening one the
+/// document keeps its own, which may lie outside the dialog's range (#9260).
+///
+/// The size is what the user asked for, so that a recorded step does the same to an image of another size (#11722,
+/// #15451, #11721): with the sides linked, the side typed alone (its pixels) or the percentage typed; `keepPrintSize`
+/// when the pixels only followed a new resolution, or a reopened `keepPrintSize` step was confirmed unchanged; no size
+/// and Resample off when the size stayed (an action file states a resolution alone that way), unless the reopened step
+/// had both sides. Otherwise both sides.
+fn image_params(app: &PhotocraftApp, r: &ImageSizeResult) -> Value {
+    let doc = app.session.active().map(|st| (st.doc.size, f64::from(st.doc.resolution_dpi)));
+    let own = doc.map(|(_, dpi)| dpi);
+    let resolution = if r.resolution_changed { r.pixels_per_inch } else { own.unwrap_or(r.pixels_per_inch) };
+    let mut params = json!({
+        "resolution": resolution,
+        "resample": r.resample.map_or("none", resample_key),
+        "scaleStyles": r.scale_styles,
     });
+    let kept_print_size = app.ctx().data(|data| data.get_temp::<bool>(egui::Id::unique(KEEP_PRINT_SIZE))).unwrap_or(false);
+    let fixed_size = app.ctx().data(|data| data.get_temp::<bool>(egui::Id::unique(FIXED_SIZE))).unwrap_or(false);
+    let same = |size: photocraft_doc::Size| (size.width, size.height) == (r.size.width, r.size.height);
+    let size = match (r.linked && r.resample.is_some(), r.typed, doc) {
+        (true, Some(TypedSide { unit: UnitKind::Percent, value, .. }), _) => json!({"percent": value}),
+        (true, Some(TypedSide { width: true, .. }), _) => json!({"width": r.size.width}),
+        (true, Some(_), _) => json!({"height": r.size.height}),
+        (true, None, Some((size, dpi))) if r.resolution_changed && follows_resolution(size, dpi, r) => json!({"keepPrintSize": true}),
+        (true, None, Some((size, _))) if kept_print_size && same(size) => json!({"keepPrintSize": true}),
+        (_, None, Some((size, _))) if same(size) && !fixed_size => json!({"resample": "none"}),
+        _ => json!({"width": r.size.width, "height": r.size.height}),
+    };
+    if let (Some(params), Value::Object(size)) = (params.as_object_mut(), size) {
+        params.extend(size);
+    }
+    params
 }
 
-/// Width / height field in the current unit, writing back pixels. Returns true when edited.
-fn dim_field(ui: &mut egui::Ui, f: &mut Map<String, Value>, key: &str, orig_key: &str, id: &str) -> bool {
-    let unit = field_unit(f, key);
-    let res = f.get("resolution").and_then(Value::as_f64).unwrap_or(num(f, "__origRes"));
-    let orig = num(f, orig_key);
-    let px = num(f, key);
-    let ppi = pt_per_in(f);
-    if unit == COLUMNS.0 && f.get("__command").and_then(Value::as_str) == Some("image.canvasSize") {
-        let mut v = canvas_px_to_columns(px, res) as f32;
-        let lim = (300000.0 / res.max(1.0)).ceil() as f32;
-        let changed = crate::widgets::value_field_prec(ui, &mut v, -lim..=lim, "", 90.0, 0).accessible_name(tl!("Width")).changed();
-        if changed {
-            f.insert(key.into(), json!(canvas_columns_to_px(v as f64, res)));
-        }
-        let _ = id;
-        return changed;
-    }
-    if unit == COLUMNS.0 {
-        let cols = column_size(f);
-        let relative = f.get("relative").and_then(Value::as_bool).unwrap_or(false);
-        let mut v = px_to_columns(px, res, ppi, cols, relative) as f32;
-        let lim = px_to_columns(300000.0, res, ppi, cols, false).max(30000.0) as f32;
-        // No typed-unit conversion: Columns aren't a unit the field parser knows.
-        let changed = crate::widgets::value_field_prec(ui, &mut v, -lim..=lim, "", 90.0, COLUMN_DECIMALS).accessible_name(tl!("Width")).changed();
-        if changed {
-            f.insert(key.into(), json!(columns_to_px(v as f64, res, ppi, cols, relative)));
-        }
-        let _ = id;
-        return changed;
-    }
-    let mut v = to_unit(px, &unit, orig, res, ppi) as f32;
-    // The engine's 300000 px limit in this unit (never below 30000), so a large document's size
-    // isn't clamped when the field is drawn: egui clamps the shown value to the range, and the
-    // field reports that as an edit (#4162).
-    let lim = if unit == "px" { 300000.0 } else { to_unit(300000.0, &unit, orig, res, ppi).max(30000.0) as f32 };
-    let range = -lim..=lim;
-    // Each unit keeps its own precision: whole pixels, 3 places for inches, 2 for cm/mm/picas (#2434).
-    // A typed unit (`2in` while in pixels) converts at the dialog's resolution.
-    let units = crate::widgets::FieldUnits { unit: crate::widgets::unit_of_key(&unit), dpi: res, ppi };
-    let changed = crate::widgets::value_field_units(ui, &mut v, range, 90.0, crate::widgets::unit_decimals(&unit), units)
-        .accessible_name(if key == "width" { tl!("Width") } else { tl!("Height") })
-        .changed();
-    if changed {
-        let px = from_unit(v as f64, &unit, orig, res, ppi);
-        f.insert(key.into(), json!(if unit == "px" { px.round() } else { px }));
-    }
-    let _ = id;
-    changed
+/// Whether `r`'s size is `size` at `dpi` scaled to `r`'s resolution: the print size kept, as Image Size does in a
+/// physical unit with Resample on.
+fn follows_resolution(size: photocraft_doc::Size, dpi: f64, r: &ImageSizeResult) -> bool {
+    let scaled = |side: u32| (f64::from(side) * r.pixels_per_inch / dpi.max(1.0)).round();
+    scaled(size.width) == f64::from(r.size.width) && scaled(size.height) == f64::from(r.size.height)
 }
 
-/// The unit `key`'s field shows: the dialog's shared `__unit`, except a Width set to Columns
-/// (`__unitW`), which height can't follow.
-fn field_unit(f: &Map<String, Value>, key: &str) -> String {
-    let shared = f.get("__unit").and_then(Value::as_str).unwrap_or("px");
-    if key == "width" && f.get("__unitW").and_then(Value::as_str) == Some(COLUMNS.0) {
-        return COLUMNS.0.to_string();
-    }
-    if shared == COLUMNS.0 { "px".to_string() } else { shared.to_string() }
+/// The `image.canvasSize` parameters of a result: the size is absolute.
+fn canvas_params(r: &CanvasSizeResult) -> Value {
+    json!({
+        "width": r.size.width,
+        "height": r.size.height,
+        "relative": false,
+        "anchor": anchor_key(r.anchor),
+        "extensionColor": extension_param(&r.extension),
+    })
 }
 
-/// Unit menu beside the Width (`key` "width", which also offers Columns) or Height field.
-fn unit_dropdown(ui: &mut egui::Ui, f: &mut Map<String, Value>, key: &str, id: &str) {
-    let mut unit = field_unit(f, key);
-    let mut opts: Vec<(String, &str)> = UNITS.iter().map(|(k, l)| (k.to_string(), *l)).collect();
-    if key == "width" {
-        opts.push((COLUMNS.0.to_string(), COLUMNS.1));
-    }
-    if crate::widgets::dropdown(ui, id, tl!("Units"), &mut unit, &opts, 110.0) {
-        set_unit(f, key, &unit);
-    }
-}
-
-/// Picks `unit` from `key`'s menu: Columns applies to Width alone; any other unit applies to both
-/// fields, and on Width it leaves Columns.
-fn set_unit(f: &mut Map<String, Value>, key: &str, unit: &str) {
-    if unit == COLUMNS.0 {
-        if key == "width" {
-            f.insert("__unitW".into(), json!(COLUMNS.0));
+/// Runs `command` with `params` (`None`: the dialog was cancelled), then continues or abandons the
+/// paused playback that opened the dialog.
+fn finish(app: &mut PhotocraftApp, id: DialogId, command: &str, params: Option<Value>) {
+    // The editor Record Again opened answers the step it was opened for, not a new run of the command.
+    if crate::actions::record_again::owns_dialog(app, id) {
+        match params {
+            Some(params) => {
+                if let Err(e) = crate::actions::record_again::confirm(app, id, command, params) {
+                    app.ui.status = e;
+                    app.ui.status_error = true;
+                }
+            }
+            None => crate::actions::record_again::cancel(app, id),
         }
         return;
     }
-    if key == "width" {
-        f.remove("__unitW");
-    }
-    f.insert("__unit".into(), json!(unit));
-}
-
-fn image_size(ui: &mut egui::Ui, f: &mut Map<String, Value>) {
-    let t = Tokens::get(ui.ctx());
-    let (ow, oh) = (num(f, "__origW"), num(f, "__origH"));
-    let bpp = num(f, "__bytesPerPixel").max(1.0);
-    let resample = f.get("resample").and_then(Value::as_str).unwrap_or("bicubic").to_string();
-    let resampling = resample != "none";
-    if !resampling {
-        // Without resampling the pixel count is fixed (`image.imageSize` keeps it): only the
-        // resolution changes, so the readouts and fields always show the current pixels.
-        f.insert("width".into(), json!(ow));
-        f.insert("height".into(), json!(oh));
-    }
-    let (w, h) = (num(f, "width").round(), num(f, "height").round());
-    info_row(ui, tl!("Image Size:"), crate::i18n::fmt(tl!("{size} (was {old})"), &[("size", &human_bytes(w * h * bpp)), ("old", &human_bytes(ow * oh * bpp))]));
-    info_row(ui, tl!("Dimensions:"), format!("{} px × {} px", w as i64, h as i64));
-    ui.add_space(6.0);
-    // Photoshop keeps width and height linked while Resample is off.
-    let mut constrain = !resampling || f.get("__constrain").and_then(Value::as_bool).unwrap_or(true);
-    // With Resample off, a size in pixels or percent can't change (Photoshop disables those
-    // fields); a physical size (inches, cm…) changes the resolution instead.
-    // Width in Columns is a physical size, so it stays editable while Height (in pixels) isn't.
-    let editable = |f: &Map<String, Value>, key: &str| resampling || !matches!(field_unit(f, key).as_str(), "px" | "percent");
-    let w_row = ui.horizontal(|ui| {
-        label(ui, tl!("Width:"), 90.0);
-        let editable = editable(f, "width");
-        let c = ui.add_enabled_ui(editable, |ui| dim_field(ui, f, "width", "__origW", "is-w")).inner;
-        unit_dropdown(ui, f, "width", "is-unit-w");
-        c
-    });
-    let h_row = ui.horizontal(|ui| {
-        label(ui, tl!("Height:"), 90.0);
-        let editable = editable(f, "height");
-        let c = ui.add_enabled_ui(editable, |ui| dim_field(ui, f, "height", "__origH", "is-h")).inner;
-        unit_dropdown(ui, f, "height", "is-unit-h");
-        c
-    });
-    let (w_changed, h_changed) = (w_row.inner, h_row.inner);
-    if !resampling && (w_changed || h_changed) {
-        // The edited side's new pixel count at the current resolution gives its new physical size;
-        // keep the pixels and fit the resolution to that size instead.
-        let (key, orig) = if w_changed { ("width", ow) } else { ("height", oh) };
-        let res = f.get("resolution").and_then(Value::as_f64).unwrap_or(num(f, "__origRes"));
-        let px = num(f, key);
-        if px > 0.0 && px.is_finite() {
-            f.insert("resolution".into(), json!((res * orig / px).clamp(1.0, 30000.0)));
+    let token = crate::actions::token_of(app, id);
+    let abandon = |app: &mut PhotocraftApp| {
+        if let Some(token) = token {
+            crate::actions::abandoned(app, token);
         }
-        f.insert("width".into(), json!(ow));
-        f.insert("height".into(), json!(oh));
-    }
-    // `dim_field` allows negatives for Canvas Size's relative mode, but an image is at least
-    // one pixel: clamp here so the preview shows the size `image.imageSize` will apply.
-    for (key, changed) in [("width", w_changed), ("height", h_changed)] {
-        if changed && num(f, key) < 1.0 {
-            f.insert(key.into(), json!(1.0));
-        }
-    }
-    // Photoshop's chain bracket linking width and height (right of the unit dropdowns).
-    let x0 = w_row.response.rect.right().max(h_row.response.rect.right()) + 4.0;
-    let bracket = Rect::from_min_max(pos2(x0, w_row.response.rect.center().y), pos2(x0 + 14.0, h_row.response.rect.center().y));
-    let link = ui.interact(bracket.expand(2.0), ui.scope_id().with("constrain"), Sense::click());
-    let col = if constrain { t.text } else { t.text_faint };
-    if constrain {
-        let p = ui.painter();
-        let x = bracket.left() + 8.0;
-        p.line_segment([pos2(bracket.left(), bracket.top()), pos2(x, bracket.top())], Stroke::new(1.0, col));
-        p.line_segment([pos2(x, bracket.top()), pos2(x, bracket.center().y - 8.0)], Stroke::new(1.0, col));
-        p.line_segment([pos2(x, bracket.center().y + 8.0), pos2(x, bracket.bottom())], Stroke::new(1.0, col));
-        p.line_segment([pos2(x, bracket.bottom()), pos2(bracket.left(), bracket.bottom())], Stroke::new(1.0, col));
-    }
-    let chain = Rect::from_center_size(pos2(bracket.left() + 8.0, bracket.center().y), vec2(14.0, 14.0));
-    ui.painter().rect_filled(chain, 2.0, if link.hovered() { t.hover } else { Color32::TRANSPARENT });
-    crate::icons::paint(ui, chain, if constrain { "link" } else { "unlink" }, 11.0, col);
-    if link.on_hover_text(tl!("Constrain proportions")).clicked() && resampling {
-        constrain = !constrain;
-        f.insert("__constrain".into(), json!(constrain));
-    }
-    if constrain && resampling {
-        if w_changed {
-            f.insert("height".into(), json!((num(f, "width") * oh / ow.max(1.0)).round().max(1.0)));
-        } else if h_changed {
-            f.insert("width".into(), json!((num(f, "height") * ow / oh.max(1.0)).round().max(1.0)));
-        }
-    }
-    ui.horizontal(|ui| {
-        label(ui, tl!("Resolution:"), 90.0);
-        let mut r = f.get("resolution").and_then(Value::as_f64).unwrap_or(72.0) as f32;
-        if crate::widgets::value_field(ui, &mut r, 1.0..=30000.0, "", 90.0).accessible_name(tl!("Resolution")).changed() {
-            let r = r.max(1.0) as f64;
-            if !resampling {
-                // Without resampling the pixel count is fixed: physical size follows resolution.
-                f.insert("width".into(), json!(ow));
-                f.insert("height".into(), json!(oh));
-            } else {
-                // Resampling in a physical unit keeps the print size: the pixels follow the
-                // resolution (Photoshop). In pixels or percent the pixel count stays. Each field
-                // has its own unit (Width can be Columns, a physical unit, beside Height in
-                // pixels); with Constrain Proportions on, one physical side scales both.
-                let physical = |key: &str| !matches!(field_unit(f, key).as_str(), "px" | "percent");
-                let (pw, ph) = (physical("width"), physical("height"));
-                let old = f.get("resolution").and_then(Value::as_f64).unwrap_or(num(f, "__origRes"));
-                if old > 0.0 && old.is_finite() {
-                    for (key, scale) in [("width", pw || (constrain && ph)), ("height", ph || (constrain && pw))] {
-                        if scale {
-                            f.insert(key.into(), json!((num(f, key) * r / old).max(1.0)));
-                        }
-                    }
-                }
-            }
-            f.insert("resolution".into(), json!(r));
-        }
-        ui.label(egui::RichText::new(tl!("Pixels/Inch")).color(t.text_dim).size(12.0));
-    });
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        label(ui, "", 90.0);
-        let mut on = resampling;
-        if crate::widgets::checkbox(ui, &mut on, tl!("Resample")).changed() {
-            // Back on, it takes the method it had when the dialog opened.
-            let method = f.get("__resample").cloned().unwrap_or_else(|| json!("bicubic"));
-            f.insert("resample".into(), if on { method } else { json!("none") });
-            if !on {
-                f.insert("width".into(), json!(ow));
-                f.insert("height".into(), json!(oh));
+    };
+    let Some(params) = params else {
+        abandon(app);
+        return;
+    };
+    match crate::actions::run_step_dialog(app, id, command, params) {
+        Ok(_) => {
+            if let Some(token) = token
+                && let Err(e) = crate::actions::resume(app, token)
+            {
+                app.ui.status = e;
+                app.ui.status_error = true;
             }
         }
-        if resampling {
-            let mut cur = resample.clone();
-            // Photoshop's list, then Lanczos.
-            let opts = [
-                ("automatic".to_string(), tl!("Automatic")),
-                ("preserveDetails".to_string(), tl!("Preserve Details")),
-                ("bicubicSmoother".to_string(), tl!("Bicubic Smoother (enlargement)")),
-                ("bicubicSharper".to_string(), tl!("Bicubic Sharper (reduction)")),
-                ("bicubic".to_string(), tl!("Bicubic (smooth gradients)")),
-                ("nearest".to_string(), tl!("Nearest Neighbor (hard edges)")),
-                ("bilinear".to_string(), tl!("Bilinear")),
-                ("lanczos".to_string(), tl!("Lanczos (sharp)")),
-            ];
-            // Indexed Color: every other method blends colours the colour table doesn't have,
-            // which the command doesn't use and a save quantises away (#6019).
-            let indexed = f.get("__indexed").and_then(Value::as_bool) == Some(true);
-            let opts: Vec<_> = opts.into_iter().filter(|(k, _)| !indexed || k == "automatic" || k == "nearest").collect();
-            if crate::widgets::dropdown(ui, "is-resample", tl!("Resample"), &mut cur, &opts, 200.0) {
-                f.insert("resample".into(), json!(cur));
-            }
-        }
-    });
-}
-
-fn canvas_size(ui: &mut egui::Ui, f: &mut Map<String, Value>) {
-    let t = Tokens::get(ui.ctx());
-    let (ow, oh) = (num(f, "__origW"), num(f, "__origH"));
-    let bpp = num(f, "__bytesPerPixel").max(1.0);
-    let relative = f.get("relative").and_then(Value::as_bool).unwrap_or(false);
-    ui.label(egui::RichText::new(tl!("Current Size")).font(crate::theme::semibold(12.0)).color(t.text));
-    info_row(ui, tl!("Size:"), human_bytes(ow * oh * bpp));
-    info_row(ui, tl!("Width:"), format!("{} px", ow as i64));
-    info_row(ui, tl!("Height:"), format!("{} px", oh as i64));
-    ui.add_space(6.0);
-    crate::widgets::hairline(ui);
-    ui.add_space(6.0);
-    let (nw, nh) = if relative { (ow + num(f, "width"), oh + num(f, "height")) } else { (num(f, "width"), num(f, "height")) };
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(tl!("New Size")).font(crate::theme::semibold(12.0)).color(t.text));
-        ui.label(egui::RichText::new(human_bytes(nw.max(0.0) * nh.max(0.0) * bpp)).color(t.text_dim).size(12.0));
-    });
-    ui.horizontal(|ui| {
-        label(ui, tl!("Width:"), 90.0);
-        dim_field(ui, f, "width", "__origW", "cs-w");
-        unit_dropdown(ui, f, "width", "cs-unit-w");
-    });
-    ui.horizontal(|ui| {
-        label(ui, tl!("Height:"), 90.0);
-        dim_field(ui, f, "height", "__origH", "cs-h");
-        unit_dropdown(ui, f, "height", "cs-unit-h");
-    });
-    ui.horizontal(|ui| {
-        label(ui, "", 90.0);
-        let mut rel = relative;
-        if crate::widgets::checkbox(ui, &mut rel, tl!("Relative")).changed() {
-            // Convert between absolute and delta so the resulting canvas is unchanged.
-            let (w, h) = (num(f, "width"), num(f, "height"));
-            let (w, h) = if rel { (w - ow, h - oh) } else { (w + ow, h + oh) };
-            f.insert("width".into(), json!(w));
-            f.insert("height".into(), json!(h));
-            f.insert("relative".into(), json!(rel));
-        }
-    });
-    ui.horizontal(|ui| {
-        label(ui, tl!("Anchor:"), 90.0);
-        let cur = f.get("anchor").and_then(Value::as_str).unwrap_or("center").to_string();
-        if let Some(a) = anchor_grid(ui, &cur, nw - ow, nh - oh) {
-            f.insert("anchor".into(), json!(a));
-        }
-    });
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        label(ui, tl!("Canvas extension color:"), 150.0);
-        let mut cur = f.get("extensionColor").and_then(Value::as_str).unwrap_or("background").to_string();
-        let opts = [
-            ("foreground".to_string(), tl!("Foreground")),
-            ("background".to_string(), tl!("Background")),
-            ("white".to_string(), tl!("White")),
-            ("black".to_string(), tl!("Black")),
-            ("transparent".to_string(), tl!("Transparent")),
-        ];
-        if crate::widgets::dropdown(ui, "cs-ext", tl!("Canvas extension color:"), &mut cur, &opts, 140.0) {
-            f.insert("extensionColor".into(), json!(cur));
-        }
-    });
-}
-
-/// 3×3 anchor picker; arrows point away from the anchor in the directions the canvas grows.
-fn anchor_grid(ui: &mut egui::Ui, current: &str, dw: f64, dh: f64) -> Option<&'static str> {
-    let t = Tokens::get(ui.ctx());
-    let cell = 24.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(cell * 3.0, cell * 3.0), Sense::hover());
-    let ci = ANCHORS.iter().position(|a| *a == current).unwrap_or(4) as i32;
-    let (ax, ay) = (ci % 3, ci / 3);
-    let mut picked = None;
-    for (i, a) in ANCHORS.iter().enumerate() {
-        let (x, y) = (i as i32 % 3, i as i32 / 3);
-        let r = Rect::from_min_size(rect.min + vec2(x as f32 * cell, y as f32 * cell), vec2(cell, cell)).shrink(1.0);
-        let resp = ui.interact(r, ui.scope_id().with(("anchor", i)), Sense::click());
-        let selected = i as i32 == ci;
-        ui.painter().rect_filled(
-            r,
-            2.0,
-            if selected {
-                t.field.gamma_multiply(1.6)
-            } else if resp.hovered() {
-                t.hover
-            } else {
-                t.field
-            },
-        );
-        ui.painter().rect_stroke(r, 2.0, Stroke::new(1.0, t.separator), StrokeKind::Inside);
-        if selected {
-            ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(8.0, 8.0)), 1.0, t.text);
-        } else {
-            let (dx, dy) = (x - ax, y - ay);
-            // Only neighbouring cells show arrows (Photoshop behaviour); direction flips when shrinking.
-            if dx.abs() <= 1 && dy.abs() <= 1 {
-                let sx = if dw < 0.0 { -1.0 } else { 1.0 };
-                let sy = if dh < 0.0 { -1.0 } else { 1.0 };
-                let dir = vec2(dx as f32 * sx, dy as f32 * sy);
-                if dir != egui::Vec2::ZERO {
-                    let dir = dir.normalized();
-                    let c = r.center();
-                    let tip = c + dir * 6.0;
-                    let tail = c - dir * 5.0;
-                    let side = vec2(-dir.y, dir.x) * 3.5;
-                    let col = t.text_dim;
-                    ui.painter().line_segment([tail, tip], Stroke::new(1.3, col));
-                    ui.painter().add(egui::Shape::convex_polygon(vec![tip + dir * 1.5, tip - dir * 3.5 + side, tip - dir * 3.5 - side], col, Stroke::NONE));
-                }
-            }
-        }
-        if resp.clicked() {
-            picked = Some(*a);
+        Err(e) => {
+            app.ui.status = e;
+            app.ui.status_error = true;
+            abandon(app);
         }
     }
-    let _ = Color32::WHITE;
-    picked
 }
 
 #[cfg(test)]
+mod canvas_extension_greyed_tests;
+#[cfg(test)]
+mod canvas_size_readout_tests;
+#[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "image_size_resample_by_mode_tests.rs"]
+mod image_size_resample_by_mode_tests;
+
+#[cfg(test)]
+#[path = "image_size_scale_styles_tests.rs"]
+mod image_size_scale_styles_tests;
+
+#[cfg(test)]
+#[path = "number_field_letters_layers_image_size_tests.rs"]
+mod number_field_letters_layers_image_size_tests;
+
+#[cfg(test)]
+mod canvas_sticky_tests;

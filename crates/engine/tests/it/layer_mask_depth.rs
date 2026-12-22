@@ -29,13 +29,18 @@ fn newly_created_layer_masks_follow_document_depth() {
                 ("layer.layerMask.hideAll", false),
                 ("layer.layerMask.revealSelection", true),
             ] {
+                // Invert is refused in RGB 32-bit.
+                if command.ends_with("invert") && mode == "rgb" && depth == 32 {
+                    continue;
+                }
                 let mut s = session(depth, mode);
                 if selected {
                     s.execute("select.rect", json!({"x": 8, "y": 6, "width": 40, "height": 32, "antiAlias": false})).unwrap();
                 }
                 let before = s.active().unwrap().doc.clone();
                 let history = s.active().unwrap().history.past_len();
-                s.execute(command, json!({"color": "#000000"})).unwrap();
+                let params = if command.starts_with("layer.newFillLayer") { json!({"color": "#000000"}) } else { json!({}) };
+                s.execute(command, params).unwrap();
                 let d = s.active().unwrap();
                 let m = mask(&d.doc);
                 assert_eq!(m.surface.format(), PixelFormat::new(ColorMode::Grayscale, sample, false), "{command}, {depth}-bit {mode}");
@@ -113,7 +118,9 @@ fn soft_mask_edits_match_after_native_and_psd_reopen() {
 #[test]
 fn mask_creation_preserves_selection_coverage_and_existing_masks() {
     for depth in [8, 16, 32] {
-        for command in ["layer.newAdjustmentLayer.invert", "layer.layerMask.revealSelection", "gradient.fill.create"] {
+        // Invert is refused in RGB 32-bit, so there the adjustment layer is a Posterize.
+        let adjustment = if depth == 32 { "layer.newAdjustmentLayer.posterize" } else { "layer.newAdjustmentLayer.invert" };
+        for command in [adjustment, "layer.layerMask.revealSelection", "gradient.fill.create"] {
             let mut s = session(depth, "rgb");
             s.execute("layer.new.layer", json!({})).unwrap();
             s.edit("synthetic coverage", |doc, _| {
@@ -127,7 +134,8 @@ fn mask_creation_preserves_selection_coverage_and_existing_masks() {
             })
             .unwrap();
             let before = s.active().unwrap().doc.clone();
-            s.execute(command, json!({"from": [0, 0], "to": [64, 48]})).unwrap();
+            let params = if command == "gradient.fill.create" { json!({"from": [0, 0], "to": [64, 48]}) } else { json!({}) };
+            s.execute(command, params).unwrap();
             let after = &s.active().unwrap().doc;
             let added = after.layer(s.active().unwrap().active_layer.unwrap()).unwrap().mask.as_ref().unwrap();
             assert_eq!(
