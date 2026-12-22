@@ -425,8 +425,27 @@ fn justify_line(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), owner
 /// decorations from `d0`) between its first and last ink, as Photoshop justifies (its letter
 /// spacing range is 0, so only word spaces grow); returns what was added to the line's length:
 /// nothing when the line has no such space. `text` is the layer text the clusters' ranges index.
-fn justify_spaces(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), owners: &Owners, vertical: bool, slack: f32, text: &str) -> f32 {
-    if slack <= 0.0 || !slack.is_finite() {
+fn justify_spaces(out: &mut TextLayout, at: (usize, usize, usize), owners: &Owners, vertical: bool, slack: f32, text: &str) -> f32 {
+    if slack <= 0.0 {
+        return 0.0;
+    }
+    spread_over_spaces(out, at, owners, vertical, slack, text)
+}
+
+/// Tightens the word spaces of a line the every-line composer set wider than its width by
+/// `overrun` (at most [`super::compose::SPACE_SHRINK`] of their width), so the line ends at its
+/// edge; returns what was added to the line's length (negative).
+fn tighten_spaces(out: &mut TextLayout, at: (usize, usize, usize), owners: &Owners, vertical: bool, overrun: f32, text: &str) -> f32 {
+    if overrun <= 0.0 {
+        return 0.0;
+    }
+    spread_over_spaces(out, at, owners, vertical, -overrun, text)
+}
+
+/// Shares `slack` (negative to tighten) out over the word spaces of the line from `c0` between its
+/// first and last ink; returns `slack`, or nothing when the line has no such space.
+fn spread_over_spaces(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), owners: &Owners, vertical: bool, slack: f32, text: &str) -> f32 {
+    if !slack.is_finite() {
         return 0.0;
     }
     let blank = |c: &ClusterInfo| text.get(c.range.clone()).is_none_or(|t| t.chars().all(|ch| ch.is_whitespace() || ch.is_control()));
@@ -699,6 +718,9 @@ impl Para<'_> {
         let base = origin + self.indent_start - kern_align;
         // The line's own width takes the justify-last-line slack.
         let slack = self.line_avail(f).unwrap_or(0.0) - adv * self.break_scale - line_kern;
+        // An over-full line of the every-line composer tightens its spaces to the box width when
+        // it is placed (`place_line`), so it starts at the box edge rather than past it.
+        let slack = if self.composes_every_line() && self.space_shrink() > 0.0 { slack.max(0.0) } else { slack };
         // Parley aligned the unscaled line in `avail / break_scale`: scale its
         // indent and alignment offset back to the box.
         let scaled_offset = offset * (self.break_scale - 1.0);
@@ -843,6 +865,14 @@ impl Para<'_> {
         } else {
             0.0
         };
+        // The every-line composer may set a line a little wider than the box; its word spaces
+        // tighten so it ends at the edge.
+        if self.composes_every_line() && self.space_shrink() > 0.0 {
+            let overrun = adv + state.extra - self.justify_avail(f);
+            if overrun > 0.01 {
+                state.extra += tighten_spaces(out, (c0, g0, d0), &state.owners, env.vertical, overrun, env.text);
+            }
+        }
         if env.vertical {
             rotate_to_text_space(&mut out.glyphs[g0..], &state.vinfo, f.baseline);
         }
