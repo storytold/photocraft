@@ -256,3 +256,42 @@ fn canvas_without_an_active_layer_on_a_board_keeps_the_canvas_place() {
     let id = copy(&mut s, top, json!({"centerOutside": true}));
     assert_eq!((bounds(&s, id).x0, bounds(&s, id).y0), (175, 125), "the board itself active: canvas coordinates");
 }
+
+#[test]
+fn a_group_mask_cannot_hide_pixels_that_would_overflow_the_board_offset() {
+    let (mut s, [top, _, _]) = session();
+    s.set_active(0);
+    // Only the near patch shows. The original pixels at x = 175 still move with it.
+    let near = Rect::from_xywh(10, 10, 10, 10);
+    paint(&mut s, top, near);
+    let group = LayerId(s.execute("layer.groupLayers", json!({"layer": top.0})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("Clip group", |doc, _| {
+        let mut mask = photocraft_doc::LayerMask::hide_all();
+        mask.surface.fill_rect(near, &[1.0]);
+        doc.layer_mut(group).unwrap().mask = Some(mask);
+        Ok(())
+    })
+    .unwrap();
+    s.set_active(1);
+    s.execute("layer.new.artboard", json!({"name": "Far", "rect": [2_147_483_500_i64, 0, 100, 100], "exactFit": true})).unwrap();
+    let count = ab(&s).layer_count();
+    s.set_active(0);
+    let err = s.execute("layer.copyToDocument", json!({"document": 1, "layers": [group.0], "artboard": "Far", "centerOutside": true})).unwrap_err();
+    assert!(err.to_string().contains("outside the coordinates"), "{err}");
+    assert_eq!(ab(&s).layer_count(), count);
+}
+
+#[test]
+fn a_masked_fill_is_centred_on_the_destination_board_and_keeps_the_source_active() {
+    let (mut s, _) = session();
+    let (two, rect) = board(&s, "AB Two");
+    s.set_active(0);
+    s.execute("select.rect", json!({"x":250, "y":180, "width":40, "height":20})).unwrap();
+    let fill = LayerId(s.execute("layer.newFillLayer.solidColor", json!({"color":"#3366cc"})).unwrap()["layer"].as_u64().unwrap());
+    let id = copy(&mut s, fill, json!({"centerOutside":true, "activate":false, "artboard":"AB Two"}));
+    assert_eq!(s.active_index(), Some(0));
+    assert_eq!(ab(&s).artboard_of(id), Some(two));
+    let mask = ab(&s).layer(id).unwrap().mask.as_ref().unwrap().surface.content_bounds();
+    assert_eq!(mask.x0 - rect.x0, rect.x1 - mask.x1);
+    assert_eq!(mask.y0 - rect.y0, rect.y1 - mask.y1);
+}
