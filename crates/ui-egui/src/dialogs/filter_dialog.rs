@@ -419,7 +419,7 @@ pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>)
 /// The commands whose dialog reopens with the values of the last successful run, also a run from an action, a script
 /// or the control channel, as the reference does for Auto-Blend Layers (#14209). A dialog run remembers its values
 /// itself on OK.
-const STICKY_RUNS: &[&str] = &["edit.autoBlendLayers", super::stroke_ui::COMMAND];
+const STICKY_RUNS: &[&str] = &["edit.autoBlendLayers", super::stroke_ui::COMMAND, "filter.pixelate.crystallize"];
 
 /// Remembers, for the next opening of their dialog, the values the runs journaled from `from` on passed (#14209): only
 /// the keys a run passed that its dialog shows and remembers change, so a run that omits a value keeps the remembered
@@ -443,6 +443,17 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
         // Only Width follows a scripted Stroke. Match the whole pixels used by the engine's stroke_width.
         if let Some(width) = passed.get("width").and_then(Value::as_f64) {
             fields.set("width", width.clamp(1.0, 250.0).ceil());
+            set_saved_value(&ctx, &key, Some(fields));
+        }
+        return;
+    }
+    if command == "filter.pixelate.crystallize" {
+        // Only the size follows, as the filter used it, and never the seed (#27720).
+        if let Some(size) = passed.get("cellSize")
+            && let Some(photocraft_algo::FilterParams::Crystallize { cell_size, .. }) =
+                photocraft_engine::filters::params_for(command, &json!({ "cellSize": size }))
+        {
+            fields.set("cellSize", f64::from(cell_size));
             set_saved_value(&ctx, &key, Some(fields));
         }
         return;
@@ -2131,6 +2142,9 @@ pub(super) fn finish(
     // The shared form memory must retain the last successful interactive Batch output until
     // this run finishes. A recorded step editor must never change it.
     let held_batch_output = (cmd == BATCH_COMMAND).then(|| saved_batch_output(ctx));
+    // Crystallize's size likewise: a cancelled or failed job must not change what the dialog opens with (#27720).
+    let held_size = (cmd == "filter.pixelate.crystallize").then(|| saved_field(ctx, &cmd, "cellSize"));
+    let journal_from = app.session.journal.len();
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
     if outcome.is_ok()
         && let Some(before) = held_flatten
@@ -2210,6 +2224,12 @@ pub(super) fn finish(
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
         remember_successful_dialog_options(ctx, &cmd, result);
+        // Put back while the job runs: `remember_runs` stores the size when it lands.
+        let held_size = held_size.filter(|_| outcome.as_ref().is_ok_and(|reply| crate::jobs_ui::pending_job(reply).is_some()));
+        let size_pending = held_size.is_some();
+        if let Some(before) = held_size {
+            restore_field(ctx, &cmd, "cellSize", before);
+        }
         if let (Some(before), Ok(reply)) = (held_batch_output, &outcome) {
             let pending = reply.get("pending").and_then(Value::as_bool) == Some(true);
             if token.is_some() || pending || !batch_output_completed(reply) {
@@ -2228,7 +2248,12 @@ pub(super) fn finish(
         }
         // A step dialog of a playing action: the action continues after it.
         if let Some(token) = token {
-            crate::actions::resume(app, token)?;
+            let resumed = crate::actions::resume(app, token);
+            // Playback waits for its step's job itself, not in `jobs_ui::tick`, which remembers the other jobs' runs.
+            if size_pending {
+                remember_runs(app, journal_from);
+            }
+            resumed?;
         }
     } else {
         abandon(app, token);
@@ -2240,9 +2265,14 @@ const BATCH_COMMAND: &str = "file.automate.batch";
 
 /// The Output Folder the interactive Batch form remembered, if any.
 fn saved_batch_output(ctx: &egui::Context) -> Option<FieldValue> {
+    saved_field(ctx, BATCH_COMMAND, "output")
+}
+
+/// What `command`'s dialog remembers for `field`, if anything.
+fn saved_field(ctx: &egui::Context, command: &str, field: &str) -> Option<FieldValue> {
     use craft::ui::runtime::memory::{SaveKey, saved_value};
-    let key = SaveKey::named(super::params::memory_scope(BATCH_COMMAND));
-    saved_value::<Option<DialogFields>>(ctx, &key)?.get("output").cloned()
+    let key = SaveKey::named(super::params::memory_scope(command));
+    saved_value::<Option<DialogFields>>(ctx, &key)?.get(field).cloned()
 }
 
 /// Whether this Batch report can replace the last successful interactive Output Folder.
@@ -2260,13 +2290,18 @@ pub(crate) fn batch_output_completed(reply: &Value) -> bool {
 
 /// Updates just the interactive Output Folder, leaving other form options alone.
 pub(crate) fn restore_batch_output(ctx: &egui::Context, before: Option<FieldValue>) {
+    restore_field(ctx, BATCH_COMMAND, "output", before);
+}
+
+/// Puts back what `command`'s dialog remembered for `field`, leaving its other values alone.
+fn restore_field(ctx: &egui::Context, command: &str, field: &str, before: Option<FieldValue>) {
     use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
-    let key = SaveKey::named(super::params::memory_scope(BATCH_COMMAND));
+    let key = SaveKey::named(super::params::memory_scope(command));
     let Some(mut fields) = saved_value::<Option<DialogFields>>(ctx, &key) else { return };
     match before {
-        Some(output) => fields.set("output", output),
+        Some(value) => fields.set(field, value),
         None => {
-            fields.remove("output");
+            fields.remove(field);
         }
     }
     set_saved_value::<Option<DialogFields>>(ctx, &key, Some(fields));

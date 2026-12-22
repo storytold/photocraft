@@ -762,6 +762,11 @@ pub fn last_filter(s: &Session) -> Option<(String, Value)> {
     Some((id, params))
 }
 
+/// The `key` value of the last run of filter `id` in this session that had one (#27720).
+pub(crate) fn last_param(s: &Session, id: &str, key: &str) -> Option<Value> {
+    s.journal.iter().rev().filter(|(ran, _)| ran == id).find_map(|(_, p)| p.get(key).filter(|v| !v.is_null()).cloned())
+}
+
 /// The `redirect` hook: Last Filter runs as the filter it repeats, journaled, recorded in an
 /// action, faded and run as a job like that filter, so a recorded step replays the same filter
 /// anywhere (#3089), as Transform Again records its transform (#1440). The `target` and `layer` it
