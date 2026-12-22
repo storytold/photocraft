@@ -150,6 +150,7 @@ fn a_tip_saved_without_a_name_goes_by_the_preset_it_came_with() {
     let mut h = harness();
     let stamp = photocraft_paint::GrayTile::from_fn(8, 8, |x, _| if x < 4 { 1.0 } else { 0.0 });
     let import = photocraft_paint::GrayTile::from_fn(8, 8, |_, y| if y < 4 { 1.0 } else { 0.0 });
+    let grass = photocraft_paint::GrayTile::from_fn(8, 8, |x, y| if x < y { 1.0 } else { 0.0 });
     let brush = |tip: &photocraft_paint::GrayTile| photocraft_paint::BrushSettings {
         tip: photocraft_paint::TipShape::Sampled(tip.clone()).into(),
         size: 32.0,
@@ -164,13 +165,16 @@ fn a_tip_saved_without_a_name_goes_by_the_preset_it_came_with() {
         captures: Default::default(),
     };
     let presets = std::sync::Arc::make_mut(&mut *h.state_mut().session.tools.presets);
-    presets.extend([preset("Leaf Stamp 32 1", &stamp), preset("My variant", &stamp), preset("Sampled Brush 3", &import)]);
+    presets.extend([preset("Leaf Stamp 32 1", &stamp), preset("My variant", &stamp), preset("Sampled Brush 3", &import), preset("Grass 2 30", &grass)]);
 
     open_for(&mut h, Some(&brush(&stamp)));
     assert_eq!(name_field(&h), "Leaf Stamp 32 2", "the first preset with the tip, without its size and number");
     cancel(&mut h);
     open_for(&mut h, Some(&brush(&import)));
     assert_eq!(name_field(&h), "Sampled Brush 32 1", "an import's made-up number is not part of the tip's name");
+    cancel(&mut h);
+    open_for(&mut h, Some(&brush(&grass)));
+    assert_eq!(name_field(&h), "Grass 2 30 32 1", "numbers that aren't the preset's size and number stay");
 }
 
 #[test]

@@ -37,7 +37,7 @@ fn tip_name<'a>(presets: &'a [BrushPreset], brush: &'a BrushSettings) -> &'a str
     {
         return match preset.brush.tip_name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
             Some(name) => name,
-            None => without_numbers(&preset.name),
+            None => without_numbers(&preset.name, preset.brush.size),
         };
     }
     brush.tip_display_name()
@@ -81,17 +81,18 @@ fn first_available_name(presets: &[BrushPreset], mut candidates: impl Iterator<I
 }
 
 /// The tip's name in a preset's name: the name without the "<size> <number>" pairs this dialog
-/// appends ("Leaf Stamp 40 1" is the Leaf Stamp tip) and without the number an import gives an
+/// appends for a brush of `size` ("Leaf Stamp 40 1" at 40 px is the Leaf Stamp tip) and without the number an import gives an
 /// unnamed tip ("Sampled Brush 3"). A name that is only numbers stays whole.
-fn without_numbers(preset: &str) -> &str {
+fn without_numbers(preset: &str, size: f32) -> &str {
     const UNNAMED: &str = "Sampled Brush";
     let numeric = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit());
+    let own_size = (size.round() as i64).to_string();
     let mut tip = preset.trim();
     loop {
         let mut words = tip.rsplitn(3, ' ');
         let (Some(number), Some(size), Some(rest)) = (words.next(), words.next(), words.next()) else { break };
         let rest = rest.trim_end();
-        if !numeric(number) || !numeric(size) || rest.is_empty() {
+        if !numeric(number) || size != own_size || rest.is_empty() {
             break;
         }
         tip = rest;
