@@ -24,7 +24,7 @@ use craft::ui::runtime::env::{Env, Label, Word};
 use craft::ui::runtime::requests::ColorRequest;
 use craft::ui::sections::{GroupBox, Section};
 use craft::ui::style::TypeRole;
-use craft::ui::text::{HexField, NumberField, TextField, TextWords};
+use craft::ui::text::{NumberField, TextField, TextWords};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
@@ -80,6 +80,7 @@ pub(super) const GRID_CUSTOM_LIGHT: &str = "transparencyAndGamut.customLight";
 pub(super) const GRID_CUSTOM_DARK: &str = "transparencyAndGamut.customDark";
 /// A picker request for the first color of Custom…, followed by the second on OK.
 pub(super) const GRID_PICK_PAIR: &str = "transparencyAndGamut.pickCustomPair";
+pub(super) const GAMUT_COLOR: &str = "transparencyAndGamut.gamutWarningColor";
 /// Interface › Canvas Color, and the colour its Custom entry applies.
 pub(super) const CANVAS_COLOR: &str = "interface.canvasColor";
 pub(super) const CANVAS_CUSTOM: &str = "interface.canvasCustomColor";
@@ -184,7 +185,21 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             APPEARANCE_MODE => self.appearance_row(ui, draft),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
             SPRING_TIMING => spring_timing_row(ui, draft),
-            GAMUT_OPACITY => gamut_warning_opacity_row(ui, draft),
+            GAMUT_COLOR => {
+                let settings = draft.get::<prefs::TransparencyAndGamut>("transparencyAndGamut").unwrap_or_default();
+                let [r, g, b] = settings.gamut_color();
+                let color = craft::theme::Srgba::from(craft::theme::Rgba::rgb(r, g, b));
+                let swatch = Swatch::new(tl!("Color"), color).picker(GAMUT_COLOR).tooltip(tl!("Color to use for out of gamut image areas")).show(ui);
+                if let Some(request) = swatch.pick_color {
+                    *self.pending_color.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request);
+                }
+            }
+            GAMUT_OPACITY => {
+                Row::new().show(ui, |ui, _| {
+                    gamut_warning_opacity_row(ui, draft);
+                    Text::new("%").show(ui);
+                });
+            }
             RECENT_FONTS => recent_fonts_row(ui, draft),
             RAW_COLOR_SPACE => raw_color_space_row(ui, draft),
             RAW_SHARPEN_FOR => raw_sharpen_for_row(ui, draft),
@@ -207,7 +222,6 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             HOVER_WIDTH => hover_width_row(ui, draft, self.lang),
             HOVER_PANEL => hover_panel_row(ui, draft),
             GRID_COLORS => grid_colors_row(ui, draft, &self.pending_color),
-            GRID_CUSTOM_LIGHT | GRID_CUSTOM_DARK => grid_swatch_row(ui, draft, key, &self.pending_color),
             path_control_color_rows::PATH_COLOR => path_control_color_rows::path_row(ui, draft, self.path_color),
             path_control_color_rows::CONTROL_COLOR => path_control_color_rows::control_row(ui, draft),
             _ => {}
@@ -509,8 +523,14 @@ fn gamut_warning_opacity_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let env = Env::of(ui);
     let codec = NumberCodec::new(env.units().reader(None), 0).parse_with(parse_gamut_opacity);
     let label = Word::keyed("setting.transparencyAndGamut.gamutWarningOpacity", "Gamut warning opacity");
-    let shown =
-        NumberField::new(label, Bind::given(Some(f64::from(stored)))).range(lo..=hi).step(1.0).codec(codec).whole_only(true).popup_slider(lo..=hi).show(ui);
+    let shown = NumberField::new(label, Bind::given(Some(f64::from(stored))))
+        .range(lo..=hi)
+        .step(1.0)
+        .codec(codec)
+        .whole_only(true)
+        .popup_slider(lo..=hi)
+        .tooltip(tl!("Opacity for the out of gamut colored areas"))
+        .show(ui);
     if let Some(next) = shown.edit.events.landed().copied().flatten() {
         let next = next.round().clamp(lo, hi) as u32;
         if next != stored {
@@ -905,6 +925,7 @@ fn grid_color_entries() -> Vec<Entry<prefs::CheckerColors>> {
 fn grid_settings(draft: &SettingsDraft) -> prefs::TransparencyAndGamut {
     let defaults = prefs::TransparencyAndGamut::default();
     prefs::TransparencyAndGamut {
+        grid_size: draft.get("transparencyAndGamut.gridSize").unwrap_or(defaults.grid_size),
         grid_colors: draft.get(GRID_COLORS).unwrap_or_default(),
         custom_light: draft.get(GRID_CUSTOM_LIGHT).unwrap_or(defaults.custom_light),
         custom_dark: draft.get(GRID_CUSTOM_DARK).unwrap_or(defaults.custom_dark),
@@ -923,13 +944,14 @@ fn grid_picker(key: &str, color: [u8; 3]) -> ColorRequest {
 /// Transparency & Gamut › Grid Colors (#25986): Custom…, a separator, Light / Medium / Dark, a
 /// separator, and the five colour presets, each with a small checker icon in its two colours.
 fn grid_colors_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Option<ColorRequest>>) {
-    let grid = grid_settings(draft);
-    let current = grid.grid_colors;
+    let mut grid = grid_settings(draft);
     let pair = grid.colors();
-    let custom = prefs::TransparencyAndGamut { grid_colors: prefs::CheckerColors::Custom, ..grid }.colors();
+    let custom = prefs::TransparencyAndGamut { grid_colors: prefs::CheckerColors::Custom, ..grid.clone() }.colors();
     let entries = grid_color_entries();
-    let picked = Select::new(tl!("Grid colors"), Bind::given(current), &entries)
+    let picked = Select::new(tl!("Grid Colors"), Bind::given(grid.grid_colors), &entries)
         .id_salt(GRID_COLORS)
+        .enabled(grid.square().is_some())
+        .tooltip(tl!("Colors to use for the transparency background"))
         .picture(move |choice, cx, rect| {
             let pair = if *choice == prefs::CheckerColors::Custom {
                 custom
@@ -946,28 +968,48 @@ fn grid_colors_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex
         *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(grid_picker(GRID_PICK_PAIR, pair[0]));
     } else if let Some(picked) = picked {
         draft.set(GRID_COLORS, &picked);
+        grid.grid_colors = picked;
     }
+    grid_samples(ui, &grid, pending);
 }
 
-/// A swatch shows the active preset's color (or the stored custom color), and edits just that color.
-fn grid_swatch_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str, pending: &Mutex<Option<ColorRequest>>) {
-    let grid = grid_settings(draft);
-    let pair = grid.colors();
-    let [light, dark] = pair;
-    let (label, [r, g, b]) = if key == GRID_CUSTOM_LIGHT { (tl!("Custom light"), light) } else { (tl!("Custom dark"), dark) };
-    let color = Rgba::rgb(r, g, b);
-    Row::new().show(ui, |ui, _| {
-        let request = Swatch::new(label, Srgba::from(color)).picker(key).id_salt("choose").show(ui).pick_color;
-        if let Some(request) = request {
-            *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Transparency Grid Color")));
+/// Show the selected pair, keeping the two picker requests on the original custom colour keys.
+fn grid_samples(ui: &mut egui::Ui, grid: &prefs::TransparencyAndGamut, pending: &Mutex<Option<ColorRequest>>) {
+    use craft::ui::list::ThumbAspect;
+    use craft::ui::primitives::Checker;
+    use craft::ui::style::DataColor;
+
+    const SWATCH: f32 = 42.0;
+    const PREVIEW: f32 = 94.0;
+    let [light, dark] = grid.colors();
+    let square = grid.square();
+    ui.horizontal_wrapped(|ui| {
+        for (key, rgb, label) in
+            [(GRID_CUSTOM_LIGHT, light, tl!("First transparency background color")), (GRID_CUSTOM_DARK, dark, tl!("Second transparency background color"))]
+        {
+            let [r, g, b] = rgb;
+            let color = square.map(|_| craft::theme::Srgba::from(craft::theme::Rgba::rgb(r, g, b)));
+            let (_, rect) = ui.allocate_space(egui::Vec2::splat(SWATCH));
+            let swatch = Swatch::optional(label, color).id_salt(key).picker(key).enabled(color.is_some()).tooltip(label).show_at(ui, rect);
+            if let Some(request) = swatch.pick_color {
+                *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Transparency Grid Color")));
+            }
         }
-        let hex = HexField::hex(label, Bind::given(color)).id_salt("hex").show(ui);
-        // Custom previews a color while it is typed. A preset becomes Custom only on commit, so an abandoned edit keeps
-        // the preset.
-        let next = if grid.grid_colors == prefs::CheckerColors::Custom { hex.events.landed() } else { hex.events.committed() };
-        if let Some(next) = next.filter(|next| **next != color) {
-            let _ = grid_color_picked(ui.ctx(), draft, key, pair, Srgba::from(*next));
+        let remaining = ui.available_size_before_wrap().x;
+        if remaining.is_finite() && remaining > PREVIEW {
+            ui.add_space((remaining - PREVIEW).floor());
         }
+        let (_, rect) = ui.allocate_space(egui::Vec2::splat(PREVIEW));
+        Picture::painter(tl!("Transparency preview"), ThumbAspect::SQUARE, |cx, rect| {
+            if let Some(side) = square {
+                let color = |[r, g, b]: [u8; 3]| DataColor::new(egui::Color32::from_rgb(r, g, b));
+                cx.checker_with(&Checker::new().size(side).colors(color(light), color(dark)), rect, egui::CornerRadius::ZERO);
+            } else {
+                cx.data_shapes([egui::Shape::rect_filled(rect, 0.0, egui::Color32::WHITE)]);
+            }
+        })
+        .checker(false)
+        .show_at(ui, rect);
     });
 }
 
@@ -1793,3 +1835,7 @@ mod performance_range_alert_tests;
 #[cfg(test)]
 #[path = "select_custom_canvas_color_tests.rs"]
 mod select_custom_canvas_color_tests;
+
+#[cfg(test)]
+#[path = "transparency_gamut_page_tests.rs"]
+mod transparency_gamut_page_tests;
