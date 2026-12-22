@@ -101,7 +101,10 @@ use steps_image::{apply_image_from, transform_to};
 use steps_layer::quick_mask_ref;
 #[cfg(test)]
 use steps_make::make_from;
-pub(crate) use steps_perspective_crop::{CROP_EXPORT_CENTER, CROP_MAX_RESOLUTION, CROP_SOURCE, crop_playback_params};
+pub(crate) use steps_perspective_crop::{CROP_EXPORT_CENTER, CROP_MAX_RESOLUTION};
+/// An imported Perspective Crop step's stored settings, read as `image.perspectiveCrop` params (#18090): the
+/// desktop's interactive playback seeds its session from them.
+pub use steps_perspective_crop::{CROP_SOURCE, crop_playback_params};
 #[cfg(test)]
 use tables::{blend_label, blend_ps, channel_ref};
 
@@ -154,7 +157,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Load Actions…",
             menu: &[],
             shortcut: None,
-            params: r##"{"path":".atn file"?,"data":base64 bytes?,"set":name? (override the file's set name),"replace":bool=true (replace the actions of a set of the same name),"encoding":"auto"|label="auto" (the encoding of 8-bit step names: shift_jis, gbk, big5, euc-kr, windows-1252, macintosh…; auto works it out)} → {set, actions:[names], steps, unsupported:[{action, step, event, name}], functionKeys:[{action, key}], warnings, encoding}. Photoshop steps PhotoCraft cannot play become actions.photoshopStep steps (kept for Save Actions; they fail at playback with the step's name); tool selections and other steps with no document effect are imported switched off. Layer references by name replay in any document."##,
+            params: r##"{"path":".atn file"?,"data":base64 bytes?,"set":name? (override the file's set name),"replace":bool=true (replace the actions of a set of the same name; the file's action names are kept, also where another set has one),"encoding":"auto"|label="auto" (the encoding of 8-bit step names: shift_jis, gbk, big5, euc-kr, windows-1252, macintosh…; auto works it out)} → {set, actions:[names], indices:[rows of the loaded actions], steps, unsupported:[{action, step, event, name}], functionKeys:[{action, key}], warnings, encoding}. Photoshop steps PhotoCraft cannot play become actions.photoshopStep steps (kept for Save Actions; they fail at playback with the step's name); tool selections and other steps with no document effect are imported switched off. Layer references by name replay in any document."##,
             enabled: always,
             run: load,
             journal: false,
@@ -212,6 +215,9 @@ mod caf_action_values_tests;
 mod layer_props_tests;
 
 #[cfg(test)]
+mod layer_effects_set_tests;
+
+#[cfg(test)]
 mod layer_list_tests;
 
 #[cfg(test)]
@@ -249,6 +255,9 @@ mod fade_step_tests;
 
 #[cfg(test)]
 mod perspective_crop_step_tests;
+
+#[cfg(test)]
+mod deleted_call_export_tests;
 
 #[cfg(test)]
 #[path = "atn_cmds/canvas_size_default_anchor_tests.rs"]

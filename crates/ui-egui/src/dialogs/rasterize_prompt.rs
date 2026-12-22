@@ -1,5 +1,5 @@
-//! "Rasterize?" prompt: painting the pixels of a type, shape, Smart Object or fill layer with a
-//! pixel tool asks first, as Photoshop does ("This type layer must be rasterized before
+//! "Rasterize?" prompt: painting the pixels of a type, shape, Smart Object, fill or generative
+//! layer with a pixel tool asks first, as Photoshop does ("This type layer must be rasterized before
 //! proceeding. Its text will no longer be editable. Rasterize the type?"), instead of failing
 //! with a status-bar message.
 //!
@@ -34,6 +34,8 @@ pub enum Kind {
     Shape,
     SmartObject,
     Fill,
+    /// A generative layer: its pixels are one of its variations (#17243).
+    Generative,
 }
 
 /// What the prompt asked about: rasterize `layer` (a `kind` layer); with `filter`, then run that
@@ -55,7 +57,7 @@ pub(crate) struct Rasterize {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Type, Kind::Shape, Kind::SmartObject, Kind::Fill];
+    pub const ALL: [Kind; 5] = [Kind::Type, Kind::Shape, Kind::SmartObject, Kind::Fill, Kind::Generative];
 
     /// The command that rasterizes it.
     pub fn command(self) -> &'static str {
@@ -64,6 +66,8 @@ impl Kind {
             Kind::Shape => "layer.rasterize.shape",
             Kind::SmartObject => "layer.rasterize.smartObject",
             Kind::Fill => "layer.rasterize.fillContent",
+            // Rasterize › Layer keeps the pixels showing and drops the other variations.
+            Kind::Generative => "layer.rasterize.layer",
         }
     }
 
@@ -77,6 +81,10 @@ impl Kind {
                 "This smart object must be rasterized before proceeding. Edit Contents will no longer be available. Rasterize the smart object?"
             }
             Kind::Fill => "The fill for this layer must be rasterized before proceeding. It will no longer be editable as a fill. Rasterize the fill?",
+            // Not measured: the reference's generative layer is a smart object, worded here for what is lost.
+            Kind::Generative => {
+                "This generative layer must be rasterized before proceeding. Its other variations will no longer be available. Rasterize the generative layer?"
+            }
         }
     }
 }
@@ -90,7 +98,7 @@ pub fn paints_pixels(app: &PhotocraftApp, tool: Tool) -> bool {
 
 /// The active layer's kind when painting its pixels needs rasterizing first: the tool targets
 /// the layer's pixels (not its mask, an alpha channel or the Quick Mask) and the layer is a
-/// type, shape, Smart Object or fill layer that isn't locked.
+/// type, shape, Smart Object, fill or generative layer that isn't locked.
 pub fn needed(app: &PhotocraftApp) -> Option<(Kind, photocraft_doc::LayerId)> {
     if crate::canvas::paint_target(app) != json!("pixels") {
         return None;
@@ -104,6 +112,7 @@ pub fn needed(app: &PhotocraftApp) -> Option<(Kind, photocraft_doc::LayerId)> {
     }
     use photocraft_doc::LayerContent as C;
     let kind = match &l.content {
+        _ if l.generative.is_some() => Kind::Generative,
         C::Text(_) => Kind::Type,
         C::Shape(_) => Kind::Shape,
         C::Smart(_) => Kind::SmartObject,
@@ -129,6 +138,9 @@ pub fn intercept(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64, pressure: 
         return false;
     }
     let Some((kind, layer)) = needed(app) else { return false };
+    if tool == Tool::Brush && matches!(kind, Kind::SmartObject | Kind::Type) && app.session.prefs().general.create_new_layer_when_brushing {
+        return !brush_on_new_layer(app);
+    }
     match (tool, kind) {
         // The reference's Remove tool ignores a type layer: no prompt and no stroke (#12553).
         (Tool::Remove, Kind::Type) => return true,
@@ -150,6 +162,65 @@ pub fn intercept(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64, pressure: 
     }
     open(app, kind, layer, tool, [x, y, f64::from(pressure)]);
     true
+}
+
+/// The coalesce keys of the steps Brush presses open with a new layer (#25924). Each press's key carries the
+/// document's revision, so a later press's step never joins an earlier one.
+const NEW_LAYER_KEY: &str = "brushNewLayer-";
+
+/// The step's name once the stroke has joined it, as the reference application names it (#25924).
+const BRUSH_STEP: &str = "Brush Tool";
+
+/// Preferences › General › Create new layer when brushing (#25924): a Brush press on a Smart Object or type layer adds
+/// a pixel layer directly above it, which becomes the active layer, and the press paints there. The new layer opens a
+/// history step that the stroke joins ([`brush_new_layer_step`]). False when the layer could not be added: the press is
+/// then dropped, with the engine's reason in the status bar.
+fn brush_on_new_layer(app: &mut PhotocraftApp) -> bool {
+    let Some(revision) = app.session.active().map(|st| st.revision) else { return false };
+    match app.run("layer.new.layer", json!({ "coalesce": format!("{NEW_LAYER_KEY}{revision}") })) {
+        Ok(_) => true,
+        Err(e) => {
+            app.ui.status = e;
+            app.ui.status_error = true;
+            false
+        }
+    }
+}
+
+/// The coalesce key a Brush stroke commits with, and the revision before it: the key of the step a press opened with a
+/// new layer ([`brush_on_new_layer`]) while that step is still open and has no stroke yet, so the layer and the stroke
+/// are one history step and one Undo takes both away (#25924). `None` for any other stroke.
+pub(crate) fn brush_new_layer_step(app: &PhotocraftApp, tool: Tool) -> Option<(String, u64)> {
+    let st = app.session.active()?;
+    let key = st.coalesce.as_deref().filter(|key| key.starts_with(NEW_LAYER_KEY))?;
+    (tool == Tool::Brush && st.history.undo_label() != Some(BRUSH_STEP)).then(|| (key.to_owned(), st.revision))
+}
+
+/// Forgets the open new-layer step's key when its stroke ends without a commit (a pen stroke cancelled with Escape, or a
+/// document switch that ended the stroke), so a later stroke does not join the layer's creation step and one Undo of it
+/// takes the layer away too (#25924). The stroke may belong to a document that is no longer the active one, and only one
+/// gesture runs at a time, so every document's open key goes: a key left on any of them can only be this stroke's.
+pub(crate) fn forget_brush_new_layer_step(app: &mut PhotocraftApp) {
+    let ids = app.session.documents().iter().map(|st| st.doc.id).collect::<Vec<_>>();
+    for id in ids {
+        if let Some(st) = app.session.document_mut(id)
+            && st.coalesce.as_deref().is_some_and(|key| key.starts_with(NEW_LAYER_KEY))
+        {
+            st.coalesce = None;
+        }
+    }
+}
+
+/// Names the step "Brush Tool" once the stroke joined it (#25924): the step is still open under the key and the commit
+/// changed the document. A stroke that did not commit leaves the step as the new layer's.
+pub(crate) fn name_brush_new_layer_step(app: &mut PhotocraftApp, step: Option<(String, u64)>) {
+    if let Some((key, revision)) = step
+        && let Some(st) = app.session.active_mut()
+        && st.coalesce.as_deref() == Some(key.as_str())
+        && st.revision != revision
+    {
+        st.history.set_current_label(BRUSH_STEP);
+    }
 }
 
 /// The Classic gradient's Smart Object alert: OK, then Learn More, which opens PhotoCraft's own
@@ -426,6 +497,9 @@ fn convert_for_filter(app: &mut PhotocraftApp, ctx: &egui::Context, smart: bool,
 }
 
 #[cfg(test)]
+#[path = "gradient_rasterize_alert_tests.rs"]
+mod gradient_rasterize_alert_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -443,6 +517,10 @@ mod rasterize_prompt_fill_text_tests;
 #[cfg(test)]
 #[path = "../rasterize_prompt_history_name_tests.rs"]
 mod rasterize_prompt_history_name_tests;
+
+#[cfg(test)]
+#[path = "../fill_layer_mask_rasterize_prompt_tests.rs"]
+mod fill_layer_mask_rasterize_prompt_tests;
 
 #[cfg(test)]
 #[path = "../tools/remove_type_layer_tests.rs"]

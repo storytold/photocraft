@@ -402,6 +402,13 @@ mod panel_defaults {
         text(app, LayerId(ed.layer))
     }
 
+    fn new_style_from_options(app: &PhotocraftApp) -> photocraft_doc::text::CharStyle {
+        let mut fresh = new_app();
+        fresh.ui.tool_options = app.ui.tool_options.clone();
+        drag_create(&mut fresh, [600.0, 400.0], [1000.0, 700.0]);
+        created(&fresh).char_runs()[0].style.clone()
+    }
+
     /// #12463: settings the Character panel gives a selected type layer format it and are new
     /// type's too. The new type is made in a fresh app that has only the tool options, so it
     /// starts from them and not from this layer.
@@ -423,6 +430,46 @@ mod panel_defaults {
         let c = &t.char_runs()[0].style;
         assert_eq!(c.tracking, 80.0, "new type keeps the tracking");
         assert!(c.faux_bold, "new type keeps Faux Bold");
+    }
+
+    #[test]
+    fn opentype_menu_changes_reach_the_next_new_type() {
+        use photocraft_engine::type_extra_cmds::feature_on;
+        const FAMILY: &str = "OpenType Menu Defaults Mono";
+        photocraft_text::shared().lock().unwrap().register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
+        let mut app = new_app();
+        let id = LayerId(app.run("type.create", json!({"text": "A 1/2 B", "font": FAMILY, "size": 24})).unwrap()["layer"].as_u64().unwrap());
+        app.run("layer.select", json!({"layer": id.0, "mode": "replace"})).unwrap();
+        let ctx = app.ctx().clone();
+
+        crate::menus::invoke(&mut app, &ctx, "type.openType.fractions", json!({})).unwrap();
+        assert!(feature_on(&text(&app, id).char_runs()[0].style, "frac"));
+        app.ui.text_edit = Some(edit_of(id.0, 3, 0, "opentype-menu-selection"));
+        crate::menus::invoke(&mut app, &ctx, "type.openType.ordinals", json!({"on": true})).unwrap();
+        let runs = text(&app, id).char_runs();
+        assert!(feature_on(&runs[0].style, "ordn"));
+        assert!(!feature_on(&runs[1].style, "ordn"));
+        app.ui.text_edit = None;
+
+        let next = new_style_from_options(&app);
+        assert!(feature_on(&next, "frac") && feature_on(&next, "ordn"), "both menu changes reach new type");
+
+        crate::menus::invoke(&mut app, &ctx, "type.openType.fractions", json!({})).unwrap();
+        let next = new_style_from_options(&app);
+        assert!(!feature_on(&next, "frac"), "turning Fractions off is remembered too");
+        assert!(feature_on(&next, "ordn"), "another feature's default is retained");
+    }
+
+    #[test]
+    fn opentype_numerals_menu_replaces_the_default_figure_style() {
+        use photocraft_engine::type_extra_cmds::{NumeralsStyle, numerals_style_of};
+        let mut app = new_app();
+        app.run("type.create", json!({"text": "Type", "size": 24})).unwrap();
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, "type.openType.numerals.tabularLining", json!({})).unwrap();
+        assert_eq!(numerals_style_of(&new_style_from_options(&app)), Some(NumeralsStyle::TabularLining));
+        crate::menus::invoke(&mut app, &ctx, "type.openType.numerals.default", json!({})).unwrap();
+        assert_eq!(numerals_style_of(&new_style_from_options(&app)), Some(NumeralsStyle::Default));
     }
 
     /// #12463: a 0 % vertical scale the engine ignores on a type layer does not replace the
@@ -799,7 +846,15 @@ fn size_drag_is_live_and_one_history_step_per_drag() {
     let mut last = 20.0;
     for d in 0..2 {
         let name = field_name(&h, egui::accesskit::Role::SpinButton, "Font size");
-        let field = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, &name).rect().center();
+        // Only an options bar field's label or icon scrubs; a drag on its body selects text (#16814, measured, later
+        // than this test): the drag starts on the size icon, left of the field's text.
+        let body = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, &name).rect();
+        let text = h.query_all_by_role(egui::accesskit::Role::TextInput).map(|n| n.rect()).find(|r| body.contains(r.center())).unwrap_or(body);
+        let field = if text.left() - body.left() > 10.0 {
+            egui::pos2((body.left() + text.left()) / 2.0, body.center().y)
+        } else {
+            egui::pos2(body.left() - 8.0, body.center().y)
+        };
         h.hover_at(field);
         h.run_steps(1);
         press(&mut h, field, true);
@@ -1547,7 +1602,7 @@ fn postscript_only_style_shows_actual_subfamily() {
 
 /// Whether `check` holds within a few seconds. The type panels don't wait for the shared font
 /// engine (`fonts::faces_unless_busy`), and under `cargo test` other tests' threads use it too.
-fn font_engine_free_within(mut check: impl FnMut() -> bool) -> bool {
+pub(super) fn font_engine_free_within(mut check: impl FnMut() -> bool) -> bool {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         if check() {
@@ -1736,9 +1791,9 @@ mod multi_layer_formatting {
         let mut h = controls(app, false);
         h.get_by_role_and_label(Role::ComboBox, "Font family").click();
         h.run();
-        h.event(egui::Event::Text("JetBrains".into()));
-        h.run();
-        h.key_press(egui::Key::ArrowDown);
+        // The whole family name typed and Enter: the family alone. A face row picked from the search would set
+        // its style too (#17345).
+        h.event(egui::Event::Text("JetBrains Mono".into()));
         h.run();
         h.key_press(egui::Key::Enter);
         h.run();
@@ -2210,7 +2265,7 @@ fn type_mask_commits_the_glyphs_as_the_selection_in_one_step() {
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.layers.len(), layers, "no layer is left behind");
     assert_eq!(st.history.entries().len(), steps + 1);
-    assert_eq!(st.history.entries().last().map(String::as_str), Some("Type Mask Tool"));
+    assert_eq!(st.history.entries().last().map(String::as_str), Some("Type Mask Tool"), "#12071");
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(selection_bounds(&app), None, "one undo restores the selection");
     assert_eq!(app.session.active().unwrap().doc.layers.len(), layers);
@@ -2219,6 +2274,24 @@ fn type_mask_commits_the_glyphs_as_the_selection_in_one_step() {
     type_with(&mut app, Tool::VerticalTypeMask, "HELLO");
     let v = selection_bounds(&app).unwrap();
     assert!(v.height() > 2 * v.width(), "{v:?}");
+}
+
+/// #12071: while a Type Mask is being typed, History lists no "New Type Layer" for its hidden
+/// working layer; the session's one state is already the mask's.
+#[test]
+fn a_type_mask_being_typed_lists_no_new_type_layer() {
+    use crate::canvas::{ToolEvent, tool_event};
+    use crate::state::Tool;
+    for tool in [Tool::HorizontalTypeMask, Tool::VerticalTypeMask] {
+        let mut app = new_app();
+        app.ui.tool = tool;
+        tool_event(&mut app, ToolEvent::Down { x: 200.0, y: 300.0, pressure: 1.0 }, Modifiers::NONE);
+        tool_event(&mut app, ToolEvent::Up { x: 200.0, y: 300.0 }, Modifiers::NONE);
+        type_text(&mut app, "Mask");
+        assert!(app.ui.text_edit.as_ref().is_some_and(|e| e.mask), "{tool:?}: editing a mask");
+        let entries = app.session.active().unwrap().history.entries();
+        assert!(!entries.iter().any(|e| e == "New Type Layer"), "{tool:?}: {entries:?}");
+    }
 }
 
 /// #1055: Cancel throws a Type Mask session away: the selection and the layers stay as they were.

@@ -11,6 +11,7 @@ use crate::{PhotocraftApp, state::Tool, theme::AppTheme};
 fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, AppTheme::pro());
+        crate::canvas::testing::not_a_mac(&cc.egui_ctx);
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.run("prefs.set", json!({"path": "interface.language", "value": "en"})).unwrap();
         app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
