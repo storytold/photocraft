@@ -264,14 +264,22 @@ fn corners_box(corners: impl IntoIterator<Item = (f64, f64)>) -> Option<[f64; 4]
 }
 
 /// The frames of what a transform of `layer` moves: its own, or those of the layers in a group, whose joined frame may
-/// have corners that hold no layer. A pixel selection limits only a layer moved by itself: a group moves whole.
-fn leaf_frames(doc: &photocraft_doc::Document, layer: &Layer, in_group: bool, out: &mut Vec<photocraft_geom::Rect>) {
+/// have corners that hold no layer, as [x0, y0, x1, y1]. A pixel selection limits only a layer moved by itself: a group
+/// moves whole. A layer moved by itself has the frame its own Transform section shows (a shape's path, without the
+/// pixels its stroke adds), so opening the box changes no value before a drag; the layers in a group keep their pixels'
+/// bounds, as the closed readout of a group does.
+fn leaf_frames(doc: &photocraft_doc::Document, layer: &Layer, in_group: bool, out: &mut Vec<[f64; 4]>) {
     use photocraft_engine::transform_cmds as tc;
     match layer.children().filter(|_| layer.frame.is_none()) {
         Some(children) => children.iter().for_each(|child| leaf_frames(doc, child, true, out)),
+        None if in_group => {
+            let b = tc::whole_layer_bounds(doc, layer);
+            out.extend((!b.is_empty()).then(|| [b.x0, b.y0, b.x1, b.y1].map(f64::from)));
+        }
         None => {
-            let b = if in_group { tc::whole_layer_bounds(doc, layer) } else { tc::transform_bounds(doc, layer) };
-            out.extend((!b.is_empty()).then_some(b));
+            let b = tc::transform_bounds(doc, layer);
+            let f = if layer.surface().is_some() { crate::layer_props_ui::frame(layer, b) } else { [b.x0, b.y0, b.x1, b.y1].map(f64::from) };
+            out.extend(Some(f).filter(|f| f[2] > f[0] && f[3] > f[1]));
         }
     }
 }
@@ -297,13 +305,7 @@ fn several_layers_box(app: &mut PhotocraftApp) -> Option<[f64; 4]> {
         let content = Homography::rect_to_quad(t.rect_array(), quad).and_then(|h| {
             let mut frames = Vec::new();
             t.layers.iter().filter_map(|&id| st.doc.layer(LayerId(id))).for_each(|l| leaf_frames(&st.doc, l, false, &mut frames));
-            let corners: Vec<_> = frames
-                .iter()
-                .flat_map(|b| {
-                    let [x0, y0, x1, y1] = [b.x0, b.y0, b.x1, b.y1].map(f64::from);
-                    [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
-                })
-                .collect();
+            let corners: Vec<_> = frames.iter().flat_map(|&[x0, y0, x1, y1]| [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]).collect();
             // A corner behind the horizon of a box dragged inside out maps far off or mirrored: the box's bounds show then.
             let side = h.front_side(t.rect_array());
             if corners.iter().any(|&(x, y)| h.w(x, y) * side <= 0.0) {

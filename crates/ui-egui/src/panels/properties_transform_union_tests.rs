@@ -199,3 +199,27 @@ fn a_group_selected_with_its_child_follows_the_box() {
     drag(&mut h, [[200.0, 100.0], [900.0, 100.0], [800.0, 500.0], [100.0, 500.0]]);
     assert_eq!(window_fields(&h), [700.0, 400.0, 150.0, 100.0]);
 }
+
+/// A stroked shape selected with two layers: opening the box changes no value, as the closed readout frames the shape's
+/// path, not the pixels its stroke adds around it.
+#[test]
+fn a_shape_in_the_box_shows_its_path_not_its_stroke() {
+    let mut h = window();
+    let [a, b] = [0, 1].map(|i| h.state().session.active().unwrap().selected_layers()[i].0);
+    h.state_mut()
+        .run("shape.create", json!({"kind": "rect", "rect": [600, 50, 100, 100], "fill": "#3366cc", "stroke": {"width": 20, "color": "#000000"}}))
+        .unwrap();
+    let shape = h.state().session.active().unwrap().active_layer.unwrap().0;
+    for id in [a, b, shape] {
+        h.state_mut().run("layer.select", json!({"layer": id, "mode": "add"})).unwrap();
+    }
+    h.run_steps(4);
+    assert_eq!(h.state().session.active().unwrap().selected_layers().len(), 3, "the shape and both layers are selected");
+    let closed = window_fields(&h);
+    assert_eq!(closed, [700.0, 450.0, 100.0, 50.0], "the closed readout frames the path");
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.transform.skew", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.state().ui.transform.as_ref().expect("the box is open").layers.len(), 3, "one box over all three layers");
+    assert_eq!(window_fields(&h), closed, "the open box shows the same values before any drag");
+}
