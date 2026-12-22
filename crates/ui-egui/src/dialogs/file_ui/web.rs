@@ -8,7 +8,7 @@ use craft::behavior::PixelSize;
 use craft::ui::dialog::{DialogId, DialogResult, StackDialog};
 use craft::ui::patterns::form_dialogs::{
     Animation, ColorTable, ColorTableEdit, Dither, HostedSaveForWeb, Resample, SaveForWebOptions, SaveForWebResult, TableMarks, WantedVariant, WebFormat,
-    WebMetadata, WebPreset, WebSlice, WebSlices, WebVariant,
+    WebMetadata, WebPane, WebPreset, WebSlice, WebSlices, WebVariant,
 };
 use craft::ui::runtime::env::Label;
 use egui::load::SizedTexture;
@@ -269,10 +269,44 @@ fn pane_filter(pixels: [usize; 2], shown: egui::Vec2) -> egui::TextureOptions {
 /// Keeps the picture alive for the context (a texture handle frees it on drop) and names it for the dialog.
 fn texture(ctx: &egui::Context, key: egui::Id, image: egui::ColorImage, shown: egui::Vec2) -> SizedTexture {
     let filter = pane_filter(image.size, shown);
-    let handle = Arc::new(ctx.load_texture("web-pane", image, filter));
+    let image = Arc::new(image);
+    let handle = Arc::new(ctx.load_texture("web-pane", image.clone(), filter));
     let sized = SizedTexture::new(handle.id(), shown);
-    ctx.data_mut(|d| d.insert_temp(key, handle));
+    ctx.data_mut(|d| {
+        d.insert_temp(key, handle);
+        // The pixels the pane shows, for the Eyedropper tool.
+        d.insert_temp(key.with("pixels"), (image, shown));
+    });
     sized
+}
+
+/// The key of the Original pane's picture of document `doc_id`.
+fn original_key(doc_id: u64) -> egui::Id {
+    egui::Id::unique(("web-original", doc_id))
+}
+
+/// The key of the picture of encoded pane `index` of document `doc_id`.
+fn encoded_key(doc_id: u64, index: usize) -> egui::Id {
+    egui::Id::unique(("web-texture", doc_id, index))
+}
+
+/// The colour under the point `at` of `pane`'s picture (in the picture's pixels, as the dialog reports an Eyedropper
+/// click), read from the pixels the pane shows: the flattened document for Original, the encode with its colour table
+/// edits for the others. `None` while the pane has no picture.
+pub(super) fn sampled(ctx: &egui::Context, doc_id: u64, pane: WebPane, at: egui::Pos2) -> Option<[u8; 3]> {
+    let key = match pane {
+        WebPane::Original => original_key(doc_id),
+        WebPane::Encoded(index) => encoded_key(doc_id, index),
+        _ => return None,
+    }
+    .with("pixels");
+    let (image, shown) = ctx.data(|d| d.get_temp::<(Arc<egui::ColorImage>, egui::Vec2)>(key))?;
+    let [w, h] = image.size;
+    // The picture may be a reduced proxy of the size it is shown at.
+    let cell = |v: f32, shown: f32, n: usize| ((v / shown.max(1.0)) * n as f32).floor().clamp(0.0, n.saturating_sub(1) as f32) as usize;
+    let pixel = image.pixels.get(cell(at.y, shown.y, h) * w + cell(at.x, shown.x, w))?;
+    let [r, g, b, _] = pixel.to_srgba_unmultiplied();
+    Some([r, g, b])
 }
 
 /// The Original pane's picture: the flattened document, reduced to at most 2048 px on its long side.
@@ -291,7 +325,7 @@ fn original_texture(ctx: &egui::Context, doc: &photocraft_doc::Document) -> Size
             egui::ColorImage::from_rgba_unmultiplied([pw, ph], &rgba)
         })
         .unwrap_or_else(|_| egui::ColorImage::from_rgba_unmultiplied([1, 1], &[0; 4]));
-    texture(ctx, egui::Id::unique(("web-original", doc.id.0)), image, egui::vec2(w as f32, h as f32))
+    texture(ctx, original_key(doc.id.0), image, egui::vec2(w as f32, h as f32))
 }
 
 /// Opens Save for Web for the active document, seeded from the engine's last export (the one copy of what is
@@ -397,7 +431,7 @@ fn encode(ctx: &egui::Context, app: &PhotocraftApp, source: DocId, wanted: &Want
     let (w, h) = (encoded.width.max(1), encoded.height.max(1));
     let ratio = (fw * fh) / (f64::from(w) * f64::from(h)).max(1.0);
     let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &encoded.rgba);
-    let picture = texture(ctx, egui::Id::unique(("web-texture", doc.id.0, index)), image, egui::vec2(fw as f32, fh as f32));
+    let picture = texture(ctx, encoded_key(doc.id.0, index), image, egui::vec2(fw as f32, fh as f32));
     let mut variant = WebVariant::new(index, revision, picture, (encoded.bytes as f64 * ratio) as u64).proxy(ratio > 1.001);
     if let Some(colors) = encoded.colors {
         variant = variant.colors(colors as u16);
@@ -441,7 +475,14 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id) else { return };
     let wanted = dialog.wanted_variants();
     let (color, path, frame) = (dialog.take_color_request(), dialog.pick_path(), dialog.frame());
+    let sample = dialog.take_eyedropper_sample();
     let current = dialog.current().clone();
+    if let Some((pane, at)) = sample
+        && let Some([r, g, b]) = sampled(ctx, source.0, pane, at)
+        && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id)
+    {
+        dialog.answer_eyedropper(craft::theme::Srgba::rgb(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0));
+    }
     if let Some(request) = color {
         crate::color_picker_ui::open_for_request(app, id, request);
     }
