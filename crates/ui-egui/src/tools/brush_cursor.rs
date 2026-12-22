@@ -153,8 +153,9 @@ fn build(brush: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -
     }
     // The reference application's rings for a round tip of radius r, fitted to its outer widths at 100 % zoom, which
     // include about 3 px of stroke (#16831, #25362, #25431). Each ring has a soft and a hard end with the hardness mixing
-    // them; at each end the larger of two lines counts, the first for small tips and the second for large ones:
-    // - Normal, a little inside the nominal edge: soft 40 px -> 31, 100 -> 78, 2000 -> 1565; hard 1000 -> 999, 2000 -> 1999.
+    // them; at a soft end the larger of two lines counts, the first for small tips and the second for large ones:
+    // - Normal, a little inside the nominal edge: soft 40 px -> 31, 100 -> 78, 2000 -> 1565; hard 40 px -> 41, 1000 -> 999,
+    //   2000 -> 1999, with a share that grows with the log of the size from 40 to 2000 px.
     // - Full Size, out to most of the soft falloff: soft 20 px -> 33, 40 -> 65, 1000 -> 1649; hard at the nominal edge. It
     //   may cut through the dab's faint outer tail.
     // Normal is not clamped: a tip under 3 points across shows at its own size inside the framework's small-tip arms
@@ -162,7 +163,8 @@ fn build(brush: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -
     let radius = size / 2.0;
     let hardness = f64::from(brush.hardness).clamp(0.0, 1.0);
     let mix = |soft: f64, hard: f64| soft + (hard - soft) * hardness;
-    let normal = mix((0.68 * radius).max(0.7825 * radius - 1.5), (0.98 * radius).max(radius - 2.0));
+    let large = ((size.max(40.0) / 40.0).ln() / 50.0_f64.ln()).clamp(0.0, 1.0);
+    let normal = mix((0.68 * radius).max(0.7825 * radius - 1.5), radius * (0.98 + 0.018 * large));
     let full = mix((1.5 * radius).max(1.65 * radius - 2.0), radius).max(normal);
     BrushTip::new(size, BrushTipOutline::round(normal, full))
 }
