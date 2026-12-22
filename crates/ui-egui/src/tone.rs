@@ -435,6 +435,25 @@ fn composite_bins(
         }
         Ok(())
     });
+    // Validate the same inputs the isolated layer count sampled. A selection can skip
+    // unreadable tiles elsewhere on the canvas. A proxy still samples the full document.
+    if let HistSource::Layer(id) = source
+        && photocraft_raster::spill::any_failed()
+        && let Some(layer) = doc.layer(id)
+    {
+        let area = if k > 1 { doc.bounds() } else { region };
+        if let Some(selection) = sel {
+            // Its content bounds determined the area, so check the selection itself first.
+            selection.region_health(doc.bounds()).ok()?;
+        }
+        if let Some(surface) = layer.surface() {
+            surface.region_health(area).ok()?;
+        }
+        if let Some(mask) = layer.mask.as_ref().filter(|m| m.enabled) {
+            let reach = photocraft_compose::masks::pixel_feather_reach(layer);
+            mask.surface.region_health(area.inflate(reach).intersect(&doc.bounds())).ok()?;
+        }
+    }
     Some(level)
 }
 
@@ -733,9 +752,9 @@ fn histograms_since(app: &mut PhotocraftApp, source: HistSource, space: ToneSpac
         app.tone_hist = None;
         let target = match source {
             HistSource::BelowLayer(_) => return Arc::default(),
-            HistSource::Layer(id) | HistSource::Colors { layer: id, .. } => st.doc.layer(id).and_then(Layer::surface),
+            HistSource::Colors { layer: id, .. } => st.doc.layer(id).and_then(Layer::surface),
             HistSource::Channel { layer, surface } => channel_surface(&st.doc, layer, surface),
-            HistSource::UpTo(_) => None,
+            HistSource::Layer(_) | HistSource::UpTo(_) => None,
         };
         return if target.is_some_and(|s| s.region_health(st.doc.bounds()).is_err()) { Arc::default() } else { hist };
     }
@@ -1540,19 +1559,47 @@ mod tests {
             return;
         }
 
-        let s = split_doc(64, 64, 32, None);
+        use photocraft_geom::{Rect, TILE_SIZE};
+        let s = split_doc(TILE_SIZE as u32 * 2, 64, 32, None);
         let id = s.active().unwrap().active_layer.unwrap();
         let mut app = PhotocraftApp::new(s, crate::Services::default());
+        let doc = Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
+        let bg = doc.layers[0].id;
+        let mut mask = photocraft_doc::LayerMask::reveal_all();
+        mask.surface.fill_rect(Rect::new(0, 0, 32, 64), &[0.0]);
+        let background = doc.layer_mut(bg).unwrap();
+        *background.surface_mut().unwrap() = photocraft_raster::Surface::with_default(photocraft_doc::PixelFormat::RGBA8, &[1.0; 4]);
+        background.mask = Some(mask);
         let dir = tempfile::tempdir().unwrap();
         spill::use_test_volume_space();
         spill::configure_for_tests(dir.path(), 1).unwrap();
         spill::settle();
+        spill::set_budget(64 << 20);
         spill::scratch_handle_for_tests().unwrap().set_len(0).unwrap();
+        // The selection stays resident in the healthy right tile.
+        let mut selection = photocraft_raster::Surface::new(photocraft_doc::PixelFormat::GRAY8);
+        selection.fill_rect(Rect::new(TILE_SIZE, 0, TILE_SIZE + 32, 64), &[1.0]);
+        Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).selection = Some(selection);
         let hist = histograms(&mut app, HistSource::Layer(id), ToneSpace::Rgb);
         let doc = &app.session.active().unwrap().doc;
         assert!(doc.layer(id).unwrap().surface().unwrap().region_health(doc.bounds()).is_err());
         assert_eq!(hist.pixel_count, 0, "placeholder pixels are not samples");
         assert_eq!(hist[0], [0; 256]);
+        let masked = histograms(&mut app, HistSource::Layer(bg), ToneSpace::Rgb);
+        let doc = &app.session.active().unwrap().doc;
+        let layer = doc.layer(bg).unwrap();
+        assert!(layer.surface().unwrap().scratch_health().is_ok());
+        assert!(layer.mask.as_ref().unwrap().surface.scratch_health().is_err());
+        assert_eq!(masked.pixel_count, 0, "an unreadable mask invalidates the count");
+        for target in [id, bg] {
+            let selected = histograms_with_scope(&mut app, HistSource::Layer(target), ToneSpace::Rgb, HistScope::Selection);
+            assert_eq!(selected.pixel_count, 32 * 64, "the unreadable tile is outside the selection");
+            assert!(app.tone_hist.is_none());
+        }
+        let doc = Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
+        doc.layer_mut(bg).unwrap().mask.as_mut().unwrap().enabled = false;
+        let unmasked = histograms(&mut app, HistSource::Layer(bg), ToneSpace::Rgb);
+        assert_eq!(unmasked[0][255], TILE_SIZE as u32 * 2 * 64, "a disabled mask is not an input");
         spill::configure(None, 0).unwrap();
     }
 
