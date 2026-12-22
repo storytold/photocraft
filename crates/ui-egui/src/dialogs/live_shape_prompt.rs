@@ -6,6 +6,7 @@
 //! and nudges, and Free Transform Points' commit (#16902), ask the same question before their
 //! command, sharing its answer preference (`PREF`).
 
+use craft::behavior::IconId;
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use serde_json::Value;
 
@@ -107,6 +108,7 @@ fn open_dialog(app: &mut PhotocraftApp, r: PathRef, title: &str, command: &'stat
     }
     let prompt = StandardPrompt::custom(tl!(QUESTION).to_owned())
         .title(tl!(title).to_owned())
+        .icon(IconId::new("info"))
         .button(PromptChoice::Proceed, tl!("Yes").to_owned())
         .button(PromptChoice::Cancel, tl!("No").to_owned())
         .dont_show_again()

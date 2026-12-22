@@ -96,7 +96,8 @@ fn cutout_layer(app: &PhotocraftApp) -> Option<LayerId> {
         return None;
     }
     let ours = app.ui.task_bar_track.context == TaskBarContext::Cutout { doc: st.doc.id.0, layer: id.0 };
-    (ours || st.history.undo_label() == Some(REMOVE_BACKGROUND)).then_some(*id)
+    // `undo_label` is `None` when History States = 1 leaves no past state; the current state's label then names it.
+    (ours || st.history.undo_label().unwrap_or(st.history.current_label()) == REMOVE_BACKGROUND).then_some(*id)
 }
 
 /// Whether the bar can show now.
@@ -147,7 +148,9 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     if matches!(app.ui.task_bar_track.context, TaskBarContext::Cutout { .. }) && cutout_layer(app).is_none() {
         app.ui.task_bar_track.context = TaskBarContext::None;
     }
-    let Some(t) = target(app) else { return false };
+    // Shift+Tab hides the dock in this pass: the stored shell state lags a pass behind (#20092).
+    let hidden = crate::view_cmds::chrome_hiding_in(app, ui);
+    let Some(t) = target(app).filter(|_| !hidden) else { return false };
     let Some(st) = app.session.active() else { return false };
     let b = st.doc.bounds();
     let (x0, y0, x1, y1) = (f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1));
@@ -213,7 +216,7 @@ fn settings(ui: &mut egui::Ui, t: &Target, changes: &mut Vec<Change>) {
             changes.push(Change::View(mode));
         }
         Divider::horizontal().show(ui);
-        Button::command(CommandRef::new("select.selectAndMask")).show(ui);
+        Button::command(CommandRef::new("select.selectAndMask")).label(tl!("Select and Mask…")).show(ui);
     });
     ui.ctx().data_mut(|d| d.insert_temp(open_id, open));
 }

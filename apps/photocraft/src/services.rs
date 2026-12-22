@@ -1094,6 +1094,11 @@ pub fn automation(workspace: Option<photocraft_automation::AuthorizedWorkspace>)
     let locate = workspace.clone().map(|workspace| {
         Box::new(move |path: &str| workspace.location(path).map(|location| location.to_string_lossy().into_owned())) as photocraft_ui_egui::AutomationLocateFn
     });
+    let write_location = workspace.clone().map(|workspace| {
+        // Not lossy: a location that isn't UTF-8 would name another file, so the document records no file then.
+        Box::new(move |path: &str| workspace.write_location(path).and_then(|location| location.to_str().map(str::to_owned)))
+            as photocraft_ui_egui::AutomationLocateFn
+    });
     let replaces_file = workspace
         .clone()
         .map(|workspace| Box::new(move |path: &str, source: &str| workspace.replaces_file(path, Path::new(source))) as photocraft_ui_egui::SameFileFn);
@@ -1110,7 +1115,7 @@ pub fn automation(workspace: Option<photocraft_automation::AuthorizedWorkspace>)
         Box::new(|id: &str, params: &serde_json::Value| photocraft_automation::workspace::authorize_desktop_engine_step(id, params))
             as photocraft_ui_egui::AutomationCommandFn
     });
-    photocraft_ui_egui::AutomationServices { read, write, open_pcraft, locate, replaces_file, save, command, authorize }
+    photocraft_ui_egui::AutomationServices { read, write, open_pcraft, locate, write_location, replaces_file, save, command, authorize }
 }
 
 /// What agent requests may read, write and run with the agent settings' folders
@@ -1122,6 +1127,28 @@ pub fn agent_automation(settings: &craft::automation::agents::AgentSettings) -> 
     match crate::automation_workspace(&no_flags, settings) {
         Ok((workspace, warning)) => (automation(Some(workspace)), warning.map(|w| format!("Agents can connect, but without file access there: {w}"))),
         Err(e) => (automation(Some(photocraft_automation::AuthorizedWorkspace::default())), Some(format!("Agents can connect, but without file access: {e}"))),
+    }
+}
+
+/// The in-app agent's tools (Window › Agent, `Services::agent_tools`): PhotoCraft's MCP tool set on
+/// a thread of its own, through the agent link to this window, with the agent folders the link applies
+/// (the person's own, else this launch's default agent folder).
+pub fn agent_tools() -> photocraft_ui_egui::AgentToolsService {
+    photocraft_ui_egui::AgentToolsService {
+        serve: Box::new(|bridge, settings| {
+            let Some(dir) = config_dir() else {
+                log::warn!("the agent's tools need PhotoCraft's settings folder, and there is none");
+                return;
+            };
+            let folders = settings.folders_with(crate::agent_default_folder().as_deref());
+            let (read, write): (Vec<_>, Vec<_>) = (folders.read.into_iter().collect(), folders.write.into_iter().collect());
+            let roots = craft::agent::Roots::new(&read, &write).unwrap_or_else(|e| {
+                log::warn!("the agent gets no file access: {e}");
+                craft::agent::Roots::default()
+            });
+            photocraft_automation::in_app::serve(bridge, roots, dir);
+        }),
+        instructions: photocraft_automation::in_app::INSTRUCTIONS,
     }
 }
 
@@ -1167,6 +1194,7 @@ pub fn native(
         automation_write: automation.write,
         automation_open_pcraft: automation.open_pcraft,
         automation_locate: automation.locate,
+        automation_write_location: automation.write_location,
         automation_replaces_file: automation.replaces_file,
         automation_save: automation.save,
         automation_command: automation.command,
