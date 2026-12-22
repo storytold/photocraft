@@ -1012,6 +1012,27 @@ fn with_text_layer<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&m
     Ok(r)
 }
 
+/// Turns type layers into pixel layers as one history step.
+pub(crate) fn rasterize_type_layers(s: &mut Session, ids: &[LayerId]) -> Result<()> {
+    s.edit("Rasterize Type", |doc, _| {
+        let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
+        for &id in ids {
+            let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            let LayerContent::Text(t) = &mut l.content else {
+                return Err(EngineError::Other(format!("layer {} is not a type layer", id.0)));
+            };
+            if t.cache.is_none() {
+                refresh_at(dpi, format, t);
+            }
+            let surface = t.cache.take().unwrap_or_else(|| photocraft_raster::Surface::new(format));
+            let surface = if surface.format() == format { surface } else { surface.convert(format) };
+            l.content = LayerContent::Raster(surface);
+            l.psd_blocks.retain(|(k, _)| k != b"TySh");
+        }
+        Ok(())
+    })
+}
+
 /// Direct formatting follows the selected Type layers, while an explicit layer or character
 /// range keeps its single-layer scope. Selected groups are not expanded.
 pub(crate) fn format_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
@@ -1728,21 +1749,7 @@ pub fn specs() -> Vec<CommandSpec> {
             journal: true,
             run: |s, p| {
                 let id = layer_id(s, p)?;
-                s.edit("Rasterize Type", |doc, _| {
-                    let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
-                    let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-                    let LayerContent::Text(t) = &mut l.content else {
-                        return Err(EngineError::Other(format!("layer {} is not a type layer", id.0)));
-                    };
-                    if t.cache.is_none() {
-                        refresh_at(dpi, format, t);
-                    }
-                    let surface = t.cache.take().unwrap_or_else(|| photocraft_raster::Surface::new(format));
-                    let surface = if surface.format() == format { surface } else { surface.convert(format) };
-                    l.content = LayerContent::Raster(surface);
-                    l.psd_blocks.retain(|(k, _)| k != b"TySh");
-                    Ok(())
-                })?;
+                rasterize_type_layers(s, &[id])?;
                 Ok(json!({ "layer": id.0 }))
             },
         },

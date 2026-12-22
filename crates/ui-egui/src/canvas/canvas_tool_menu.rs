@@ -1862,10 +1862,22 @@ fn choose_pasteboard(app: &mut PhotocraftApp, menu: &CanvasToolMenu, command: &s
     app.run(&command, params).map(|_| ())
 }
 
-/// Whether a type menu's row is live for the type it was opened on. Create Work Path is greyed in the menu bar with
-/// several type layers selected (#27881); here it takes the clicked layer alone, so it is live as Convert to Shape is.
+/// The layer a type menu's convert rows change: the edited one, else the clicked one, which opening the menu made
+/// active. The menu bar's rows take every selected type layer instead (#27881). `None` during a Type Mask edit.
+fn type_row_layer(app: &PhotocraftApp) -> Option<u64> {
+    match app.ui.text_edit.as_ref() {
+        Some(edit) => (!edit.mask).then_some(edit.layer),
+        None => app.session.active().and_then(|st| st.active_layer).map(|id| id.0),
+    }
+}
+
+/// Whether a type menu's row is live, a convert row for the one layer it changes ([`type_row_layer`]).
 fn type_row_enabled(app: &PhotocraftApp, command: &str) -> bool {
-    crate::menus::is_enabled(app, if command == "type.createWorkPath" { "type.convertToShape" } else { command })
+    let Some(layer) = type_row_layer(app).filter(|_| ENDS_TYPE_EDIT.contains(&command)) else { return crate::menus::is_enabled(app, command) };
+    // The menu bar greys Create Work Path with several type layers selected. The clicked layer alone is its source
+    // here, so the shell's own rules are read from Convert to Shape.
+    let shell = if command == "type.createWorkPath" { "type.convertToShape" } else { command };
+    crate::menus::is_enabled(app, shell) && app.session.is_enabled_with(command, &json!({"layer": layer}))
 }
 
 pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) -> bool {
@@ -2448,14 +2460,8 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: b
             if ENDS_TYPE_EDIT.contains(&command) {
                 // Ending the edit deletes a new layer left empty and selects a neighbour, so name the edited
                 // layer first: the command then refuses instead of changing the neighbour.
-                if let Some(edited) = app.ui.text_edit.as_ref().filter(|e| !e.mask).map(|e| e.layer) {
-                    params["layer"] = json!(edited);
-                } else if app.ui.text_edit.is_none()
-                    && let Some(clicked) = app.session.active().and_then(|st| st.active_layer)
-                {
-                    // Opening the menu made the clicked type active: its rows change that layer alone, where the menu
-                    // bar's take every selected type layer (#27881).
-                    params["layer"] = json!(clicked.0);
+                if let Some(layer) = type_row_layer(app) {
+                    params["layer"] = json!(layer);
                 }
                 crate::type_tool::commit(app);
             }

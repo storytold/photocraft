@@ -539,6 +539,12 @@ fn create_work_path(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"subpaths": n}))
 }
 
+fn rasterize_type_layer(s: &mut Session, p: &Value) -> Result<Value> {
+    let ids = convert_targets(s, p, |_| None).map_err(EngineError::Other)?;
+    crate::type_cmds::rasterize_type_layers(s, &ids)?;
+    Ok(json!({"layer": ids.get(lead_index(s, &ids)).map(|id| id.0), "layers": id_list(&ids)}))
+}
+
 fn convert_to_shape(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = convert_targets(s, p, |_| None).map_err(EngineError::Other)?;
     let n = s.edit("Convert to Shape", |doc, _| {
@@ -1900,7 +1906,7 @@ pub fn specs() -> Vec<CommandSpec> {
         )),
         spec!("type.createWorkPath", "Create Work Path", &["Type"], LP, |s| work_path_target(s, &Value::Null).map(|_| ()), create_work_path),
         spec!("type.convertToShape", "Convert to Shape", &["Type"], CP, has_format_target, convert_to_shape),
-        spec!("type.rasterizeTypeLayer", "Rasterize Type Layer", &["Type"], CP, has_format_target, |s, p| crate::extra_cmds::rasterize(s, p, Some("type"))),
+        spec!("type.rasterizeTypeLayer", "Rasterize Type Layer", &["Type"], CP, has_format_target, rasterize_type_layer),
         spec!(
             "type.convertToParagraphText",
             "Convert to Paragraph Text",

@@ -111,6 +111,24 @@ fn a_named_layer_converts_alone() {
     }
 }
 
+/// A null `"layer"` is no layer, so it means the selection; and calls sharing a `"coalesce"` key share one step.
+#[test]
+fn null_layer_means_the_selection_and_coalesced_calls_share_a_step() {
+    for (command, start, result, _) in CONVERTS {
+        let (mut s, text, pixels) = scene_in(start);
+        select(&mut s, &[text[0], text[1], pixels]);
+        s.execute(command, json!({"layer": null})).unwrap();
+        assert_eq!(kinds(&s, &text), [result; 2], "{command}");
+        assert!(s.undo());
+        for id in text {
+            s.execute(command, json!({"layer": id.0, "coalesce": "k"})).unwrap();
+        }
+        assert_eq!(kinds(&s, &text), [result; 2], "{command}");
+        assert!(s.undo());
+        assert_eq!(kinds(&s, &text), [start; 2], "{command}: one Undo for both calls");
+    }
+}
+
 #[test]
 fn create_work_path_takes_exactly_one_type_layer() {
     let (mut s, text, _) = scene();

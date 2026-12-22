@@ -577,6 +577,32 @@ fn type_layer_menu_in_a_multiselection_acts_on_the_clicked_type() {
     assert!(text_of(&app, top).is_some(), "not the other selected type");
 }
 
+/// #27881: the Convert rows are judged on the clicked type, not on the selection. Path text can't convert, whatever
+/// is selected beside it.
+#[test]
+fn type_layer_menu_greys_convert_for_clicked_path_text_beside_point_text() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.ui.tool = Tool::Type;
+    let point = app.run("type.create", json!({"text": "Top", "size": 30, "x": 10, "y": 40})).unwrap()["layer"].as_u64().unwrap();
+    let on_path = app.run("type.create", json!({"text": "Low", "size": 30, "x": 10, "y": 90})).unwrap()["layer"].as_u64().unwrap();
+    app.run("shape.create", json!({"kind": "rect", "rect": [10, 90, 190, 98]})).unwrap();
+    let source = app.session.active().unwrap().active_layer.unwrap().0;
+    app.run("type.attachToPath", json!({"layer": on_path, "shape": source})).unwrap();
+    app.run("layer.select", json!({"layer": point})).unwrap();
+    app.run("layer.select", json!({"layer": on_path, "mode": "add"})).unwrap();
+    assert!(crate::menus::is_enabled(&app, "type.convertToParagraphText"), "the selected point text converts from the menu bar");
+    let at = [25.0, 80.0];
+    assert_eq!(crate::type_tool::hit_layer(&mut app, at[0], at[1]).map(|l| l.0), Some(on_path));
+    assert!(open_here(&mut app, Tool::Type, at));
+    let menu = app.ui.canvas_tool_menu.as_ref().unwrap();
+    assert!(matches!(menu.kind, MenuKind::TypeLayer { shape: TypeShape::Other }), "{:?}", menu.kind);
+    for command in ["type.convertToParagraphText", "type.convertToPointText"] {
+        assert!(!entry_enabled(&app, menu, command), "{command}");
+    }
+    assert!(entry_enabled(&app, menu, "type.convertToShape"));
+}
+
 #[test]
 fn type_edit_menu_lists_spelling_suggestions_for_the_word_under_the_pointer() {
     let mut app = app();
