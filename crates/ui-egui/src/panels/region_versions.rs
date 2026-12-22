@@ -568,8 +568,14 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         &ui.hidden_work_path,
         (&ui.analysis, ui.analysis.hide_color_samplers, &ui.slices, &ui.frame_tool, &ui.artboard_tool),
     ));
-    let sessions =
-        (crate::transform_tool::bar_key(app), crate::puppet_ui::bar_key(app), crate::perspective_ui::bar_key(app), crate::crop_ui::bar::bar_key(app));
+    let sessions = (
+        crate::transform_tool::bar_key(app),
+        crate::puppet_ui::bar_key(app),
+        crate::perspective_ui::bar_key(app),
+        crate::crop_ui::bar::bar_key(app),
+        // The options bar asks for the key focus with nothing else changed, and only a run of the canvas takes it (#27757).
+        ui.transform.as_ref().is_some_and(|t| t.canvas_focus_pending),
+    );
     let crop = app.canvas_tools.crop.tool.frame().map(|frame| [frame.rect.x0, frame.rect.y0, frame.rect.x1, frame.rect.y1, frame.angle].map(f64::to_bits));
     let task_bars = (
         crate::transform_task_bar::eligible(app),
