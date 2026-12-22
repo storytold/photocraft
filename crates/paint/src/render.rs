@@ -644,6 +644,16 @@ impl BrushContext {
             dp.clear();
             dp.resize(w * h, 0.0);
         }
+        if let Some(fine) = d.fine.filter(|_| !dual && w > 0) {
+            for (yy, row) in out.chunks_exact_mut(w).enumerate() {
+                let dy = f64::from(rect.y0) + yy as f64 + 0.5 - d.center.y;
+                for (xx, dst) in row.iter_mut().enumerate() {
+                    let dx = f64::from(rect.x0) + xx as f64 + 0.5 - d.center.x;
+                    *dst = fine.falloff(dx.hypot(dy) as f32) * d.alpha;
+                }
+            }
+            return;
+        }
         let b = &self.brush;
         let (hardness, mips) = if dual { (b.dual_brush.hardness, self.dual_tip.as_deref()) } else { (b.hardness, self.tip.as_deref()) };
         let aliased = b.aliased && !dual;
@@ -1521,6 +1531,16 @@ impl StrokeRenderer {
         // pixel and the stroke darkens its own rim when composited, not every dab's.
         let wet = self.ctx.brush.wet_edges;
         self.ctx.rasterize_into(dab, false, rect, &mut self.scratch, wet.then_some(&mut self.depth_scratch));
+        if dab.fine.is_some() && !rect.is_empty() {
+            // `accumulate` adds `v · (ceiling − c)`: the share that lifts `c` to this dab's own
+            // strength, so overlapping dabs leave the strongest one.
+            for (row, y) in self.scratch.chunks_exact_mut(rect.width() as usize).zip(rect.y0..) {
+                for (v, x) in row.iter_mut().zip(rect.x0..) {
+                    let room = dab.opacity - self.cov.get(x, y);
+                    *v = if room > 0.0 { (1.0 - (1.0 - *v) * dab.opacity / room).max(0.0) } else { 0.0 };
+                }
+            }
+        }
         let mut native = [0.0f32; 8];
         let col = match (self.per_dab_color, self.fmt) {
             (true, Some(fmt)) => {
