@@ -520,6 +520,10 @@ mod tests;
 mod tool_key_default_tests;
 
 #[cfg(test)]
+#[path = "tool_key_hidden_tests.rs"]
+mod tool_key_hidden_tests;
+
+#[cfg(test)]
 #[path = "shared_tool_letter_tests.rs"]
 mod shared_tool_letter_tests;
 
