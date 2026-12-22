@@ -79,3 +79,22 @@ fn other_options_and_the_preserve_fill_keys_still_fill() {
         s.execute("edit.fill", json!({"contents": "history", "state": history_len(&s) - 1})).unwrap_or_else(|e| panic!("{name} history: {e}"));
     }
 }
+
+/// A refusal comes after the moved piece of a mask dropped, so the drop is taken back with it.
+#[test]
+fn a_refused_fill_leaves_a_floating_mask_piece_floating() {
+    for (id, params) in [
+        ("edit.fill", json!({"contents": "black", "target": "mask", "mode": "hue"})),
+        ("edit.fillHistory", json!({"target": "mask", "preserveTransparency": true})),
+        ("edit.fillForeground", json!({"target": "mask", "mode": "hue"})),
+    ] {
+        let mut s = session("mask");
+        s.execute("select.rect", json!({"x": 2, "y": 2, "width": 4, "height": 4})).unwrap();
+        s.execute("select.float", json!({"dx": 3, "dy": 0, "target": "mask"})).unwrap();
+        let (before, steps) = (plane(&s, "mask"), history_len(&s));
+        assert!(s.execute(id, params).is_err(), "{id}: refused");
+        assert!(s.active().unwrap().floating.is_some(), "{id}: the piece still floats");
+        assert!(plane(&s, "mask") == before, "{id}: the mask is unchanged");
+        assert_eq!(history_len(&s), steps, "{id}: no history state");
+    }
+}
