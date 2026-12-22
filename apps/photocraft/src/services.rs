@@ -1415,7 +1415,7 @@ pub fn native(
                     // The caller's PNG precedes its pixels, so platforms with a single PNG
                     // type retain its density. The pixels also supply native TIFF and DIB.
                     let offer = [CRAFT_OBJECTS.flavor(objects), Flavor::new(PNG, png), Flavor::rgba8(&image)];
-                    clipboard.write(&offer).map_err(|e| e.to_string())?;
+                    let _written = clipboard.write(&offer).map_err(|e| e.to_string())?;
                     os.forget_after_write();
                     Ok(())
                 } else {
