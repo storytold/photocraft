@@ -132,7 +132,7 @@ impl AbrWriter {
         let mut db = Descriptor::new("dualBrush").with("useDualBrush", Value::Boolean(dual.enabled));
         if dual.enabled {
             let tip = self
-                .tip(&dual.tip)?
+                .tip(&dual.tip, None)?
                 .with("Dmtr", pixels(dual.size))
                 .with("Hrdn", percent(dual.hardness))
                 .with("Angl", degrees(dual.angle))
