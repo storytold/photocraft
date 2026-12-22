@@ -19,6 +19,7 @@ fn preferences_submenu_reads_in_the_reference_order_with_two_separators() {
             "AI Integrations…",
             "Interface…",
             "Workspace…",
+            "Notifications…",
             "Tools…",
             "History Log…",
             "File Handling…",
@@ -49,6 +50,7 @@ fn preferences_submenu_ids_are_unchanged() {
             "edit.preferences.integrations",
             "edit.preferences.interface",
             "edit.preferences.workspace",
+            "edit.preferences.notifications",
             "edit.preferences.tools",
             "edit.preferences.historyLog",
             "edit.preferences.fileHandling",
@@ -93,7 +95,7 @@ fn preferences_sidebar_page_ids_follow_the_menu_order() {
 
     let menu_ids: Vec<_> = rows().into_iter().filter_map(|(_, command)| command.strip_prefix("edit.preferences.")).collect();
     let section_ids: Vec<_> = photocraft_engine::prefs::SECTIONS.iter().map(|(id, _)| *id).collect();
-    let pages = preference_pages();
+    let pages = preference_pages(crate::i18n::framework_i18n().from_code("en").unwrap());
     let page_ids: Vec<_> = pages.iter().map(|page| page.id.as_str()).collect();
     assert_eq!(section_ids, menu_ids);
     assert_eq!(page_ids, menu_ids);
@@ -101,12 +103,12 @@ fn preferences_sidebar_page_ids_follow_the_menu_order() {
 }
 
 #[test]
-fn integrations_page_translation_uses_the_menu_label_without_ellipsis() {
+fn integrations_page_title_uses_the_menu_label_without_ellipsis() {
     let (label, id) = rows()[2];
-    let catalog = crate::i18n::framework_i18n();
     for lang in crate::i18n::Lang::all() {
-        let framework_lang = catalog.from_code(lang.code()).unwrap();
         let expected = crate::i18n::tr_id(lang, id, label).trim_end_matches('…');
-        assert_eq!(catalog.tid(framework_lang, "settingsPage.integrations", "AI Integrations"), expected, "{}", lang.code());
+        let framework_lang = crate::i18n::framework_i18n().from_code(lang.code()).unwrap();
+        let actual = crate::prefs::prefs_ui::preference_pages(framework_lang).into_iter().find(|page| page.id == "integrations").unwrap().title;
+        assert_eq!(actual, expected, "{}", lang.code());
     }
 }

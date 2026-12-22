@@ -1,5 +1,5 @@
 use super::content::empty_in;
-use super::fx_cache::{effect_maps_with, fx_over_budget, layer_identity, texture_identity};
+use super::fx_cache::{distant_group_stroke_bounds, fx_over_budget, layer_identity, local_effect_maps_with, texture_identity};
 use super::{Buffer, BufferAlloc, Document, InfallibleBufferAlloc, Layer, LayerContent, Rect, adjust, advanced, effects, pattern};
 
 type VectorMaskSlot = std::sync::Arc<std::sync::OnceLock<photocraft_vector::CompiledVectorMask>>;
@@ -48,12 +48,22 @@ pub(crate) struct Ctx<'a> {
     pub(crate) tone_luts: Vec<(&'a photocraft_doc::Adjustment, std::sync::OnceLock<[Vec<f32>; 4]>)>,
     pub(crate) vector_masks: RenderVectorMasks,
     pub(crate) cmyk_shapes: super::shape_split::RenderCmykShapes,
+    pub(crate) projected_shapes: super::shape_split::RenderProjectedShapes,
     /// Effect maps used by this render, by cache key: built before the parallel tiles (see
     /// [`prepare_effects`]) and held for the whole render (or band, for maps clipped to it: the
     /// `bool`), so eviction can't force a rebuild.
     pub(crate) fx_maps: std::sync::Mutex<std::collections::HashMap<u64, (std::sync::Arc<effects::FxMaps>, bool)>>,
-    /// The rectangle being rendered (a band of [`render_bands`]); see [`effect_region`].
+    /// The rectangle being rendered (a band of [`render_bands`]); see `fx_cache::effect_region_in`.
     pub(crate) fx_clip: std::sync::Mutex<Option<Rect>>,
+    /// Bounded group pages shared while rendering the current band, and (in a projected render) the
+    /// pages and displaced shadow maps still in use, which count as held.
+    pub(crate) paged_fx: std::sync::Mutex<super::fx_cache::PagedFxMaps>,
+    /// Taken by a projected render while it checks a build against its memory limit and while a
+    /// finished build turns from reserved into held, so a check never sees it as neither. Taken
+    /// before `fx_maps` and `paged_fx`, never while something is built.
+    pub(crate) fx_admission: std::sync::Mutex<()>,
+    /// Gradient stroke shape/whole-region bounds for groups with displaced child shadows.
+    pub(crate) paged_stroke_bounds: std::sync::Mutex<std::collections::HashMap<(u64, u64), (Rect, Rect)>>,
     /// The whole-region effect maps of this render's layers wouldn't fit in the effect cache
     /// together ([`fx_over_budget`]), so local ones are clipped to the render rect (#8330).
     pub(crate) fx_over_budget: bool,
@@ -131,8 +141,12 @@ impl<'a> Ctx<'a> {
             depth: doc.depth,
             vector_masks: RenderVectorMasks::default(),
             cmyk_shapes: Default::default(),
+            projected_shapes: Default::default(),
             fx_maps: Default::default(),
             fx_clip: Default::default(),
+            paged_fx: Default::default(),
+            fx_admission: Default::default(),
+            paged_stroke_bounds: Default::default(),
             fx_over_budget: fx_over_budget(&doc.layers, doc.bounds()),
             layer_keys: Default::default(),
             tone_luts: prepare_tones(&doc.layers, 0),
@@ -146,10 +160,18 @@ impl<'a> Ctx<'a> {
         if *clip != Some(rect) {
             *clip = Some(rect);
             self.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, (_, clipped)| !*clipped);
+            *self.paged_fx.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
+            self.projected_shapes.release_band();
         }
     }
 
     pub(crate) fn apply_adjustment(&self, adj: &photocraft_doc::Adjustment, buf: &mut Buffer) {
+        // RAW Develop develops each tile as its part of the canvas, so Vignette and Grain line up
+        // across tiles (#1755).
+        if let photocraft_doc::Adjustment::RawDevelop { settings } = adj {
+            adjust::raw_develop::apply(settings, buf, self.canvas, Some(self.depth), self.mode);
+            return;
+        }
         let cached = self.tone_luts.iter().find(|(a, _)| std::ptr::eq(*a, adj));
         // Without a cached table, only a stand-in's tables (unrounded Curves) are built here;
         // other documents take `apply_in`, which builds the same tables as `for_doc` would.
@@ -173,7 +195,7 @@ impl<'a> Ctx<'a> {
             };
             adjust::apply_tone(buf, *space, luts, identity, extrapolate);
         } else {
-            adjust::apply_in(adj, buf, self.transfer, Some(self.depth), self.mode);
+            adjust::apply_in_canvas(adj, buf, self.transfer, Some(self.depth), self.mode, self.canvas);
         }
     }
 }
@@ -222,9 +244,16 @@ where
 {
     let mut todo = Vec::new();
     effect_layers(layers, rect, 0, &mut todo);
-    let build = |l: &std::borrow::Cow<Layer>| setting(&mut || effect_maps_with(l, rect, cx, alloc).map(|_| ()));
+    let build = |l: &std::borrow::Cow<Layer>| {
+        if effects::distant_shadow_in_children(l) {
+            return setting(&mut || distant_group_stroke_bounds(l, cx, alloc).map(|_| ()));
+        }
+        setting(&mut || local_effect_maps_with(l, rect, cx, alloc).map(|_| ()))
+    };
+    // A projected render works within a memory limit: one build at a time, so what it needs does
+    // not depend on the number of cores.
     #[cfg(not(target_arch = "wasm32"))]
-    if todo.len() > 1 {
+    if todo.len() > 1 && alloc.render_mode().is_none() {
         use rayon::prelude::*;
         return todo.par_iter().try_for_each(build);
     }

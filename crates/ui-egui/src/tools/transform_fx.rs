@@ -10,8 +10,15 @@
 //! the style is laid over the resampled texels by the CPU compositor's `composite_with_effects`
 //! (the code that draws the layer once the transform is applied).
 //!
-//! The composite is drawn over transparency with Normal blending, like the mesh it replaces: a
-//! layer's or an effect's blend mode shows against the layers under it only after the commit.
+//! A layer whose own blend mode reaches the layers under it (#11588: black on a Screen layer used to
+//! preview black) is composited over those layers: the preview document, or only its group's own
+//! layers inside a Normal group. The box then draws only what the layer changes there, since the
+//! canvas shows those layers already. Otherwise the composite is drawn over transparency with
+//! Normal blending, like the mesh it replaces.
+//!
+//! A layer with an unlinked mask goes the same way, with or without a style (#4560): its mask stays
+//! where it is while the pixels move, so it can't be carried by the moving texels. [`PlacedMask`]
+//! reads it in document space and clips the resampled pixels with it, as the commit will.
 
 use craft::imaging::ui::transform_preview::{StylePlan, StyledContent, StyledSource};
 use craft::ui::canvas::PixelRect;
@@ -19,9 +26,11 @@ use egui::{Color32, ColorImage};
 use photocraft_color::{BlendMode, PixelFormat};
 use photocraft_compose::Buffer;
 use photocraft_compose::effects::{self, TextureCtx};
+use photocraft_compose::psblend;
 use photocraft_doc::{Document, Effect, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::PhotocraftApp;
 
@@ -29,9 +38,11 @@ use crate::PhotocraftApp;
 /// effect at default settings on an Apple M3 Pro, release build. A Stroke costs the most by far
 /// (two chamfer distance fields over the whole composite, 46 ns whatever its width); shadows and
 /// glows build one blurred map (5 to 7 ns), Satin and Bevel & Emboss a little more (8 to 14 ns)
-/// and overlays next to nothing. Resampling, laying the style on and the upload add about 12 ns.
+/// and overlays next to nothing. Resampling, laying the style on and the upload add about 12 ns,
+/// and an unlinked mask that clips the pixels (copying them, a read of the mask and a multiply)
+/// about 4 ns more, as the clipping group's own lookup is counted.
 pub fn pixel_cost_ns(layer: &Layer) -> f64 {
-    let enabled = || layer.effects.items.iter().filter(|e| e.enabled());
+    let enabled = || layer.effects.items.iter().filter(|e| layer.effects.enabled && e.enabled());
     let maps: f64 = enabled()
         .map(|e| match e {
             Effect::Stroke(_) | Effect::ColorOverlay { .. } | Effect::GradientOverlay { .. } | Effect::PatternOverlay { .. } => 1.0,
@@ -41,20 +52,33 @@ pub fn pixel_cost_ns(layer: &Layer) -> f64 {
         .sum();
     // Every Stroke reads the same two distance fields.
     let fields = if enabled().any(|e| matches!(e, Effect::Stroke(_))) { 46.0 } else { 0.0 };
-    12.0 + maps + fields
+    let placed = if has_placed_mask(layer) { 4.0 } else { 0.0 };
+    12.0 + maps + fields + placed
 }
 
 /// The moving layer as the compositor styles it at `scale`: its style at that scale with its
 /// opacity, fill and Advanced Blending, over plain pixels (the texels are rendered already, with
-/// the masks applied).
+/// the linked masks applied: the unlinked ones stay in place and clip them in [`PlacedMask`]).
+/// Effects switched off as a whole are left out, as the compositor leaves them out
+/// (`photocraft_compose::effects::has_effects`); the effects pass itself only reads each effect's
+/// own switch.
 pub fn work_layer(layer: &Layer, scale: f64) -> Layer {
     let mut l = layer.clone();
+    if !l.effects.enabled {
+        l.effects.items.clear();
+    }
     l.content = LayerContent::Raster(Surface::new(PixelFormat::RGBA8));
     l.mask = None;
     l.vector_mask = None;
     l.fill_cache = None;
     l.blend = BlendMode::Normal;
     photocraft_engine::image_cmds::scale_effects_preview(&mut l.effects, scale as f32);
+    for e in &mut l.effects.items {
+        // A pattern stroke's phase is in pixels: at the work scale, as its pattern is (#16766).
+        if let Effect::Stroke(st) = e {
+            st.fill.phase = (st.fill.phase.0 * scale as f32, st.fill.phase.1 * scale as f32);
+        }
+    }
     l.effects.reference = l.effects.reference.map(|(x, y)| (x * scale, y * scale));
     l
 }
@@ -66,27 +90,345 @@ pub struct LayerStyleSource<'a> {
     /// The moving layer as it is now: its style, opacity, fill and Advanced Blending, so edits
     /// made while the box is open show.
     layer: &'a Layer,
-    /// Changes whenever the document or the layer's opacity or fill does.
+    /// Changes whenever the document or the layer's opacity, fill or blend mode does.
     revision: u64,
+    /// The layers under the moving one when its blend mode reaches them ([`blends_with_backdrop`]).
+    under: Option<Under<'a>>,
+    /// The document columns the commit keeps ([`committed_columns`](crate::transform_tool::committed_columns)).
+    columns: Option<(f64, f64)>,
+}
+
+/// The layers a blend mode meets: the preview document (or one group of it), and the render of it
+/// kept between composites.
+#[derive(Clone, Copy)]
+struct Under<'a> {
+    doc: &'a Arc<Document>,
+    backdrop: &'a Backdrop,
+    /// The group whose own layers the mode meets, when the moving layer is inside one that
+    /// composites its children apart.
+    group: Option<LayerId>,
 }
 
 impl<'a> LayerStyleSource<'a> {
-    /// The source of the open session's moving layer. `None` for a layer without a style (also
-    /// once it is switched off while the box is open) or a hidden one: the bare pixels are drawn
-    /// instead.
+    /// The source of the open session's moving layer. `None` for a layer without a style, an
+    /// unlinked mask or a blend mode that reaches the layers under it (also once they are switched
+    /// off while the box is open) or a hidden one: the bare pixels are drawn instead.
     pub fn new(app: &'a PhotocraftApp) -> Option<Self> {
         let (t, pv) = (app.ui.transform.as_ref()?, app.transform_preview.as_ref()?);
         let st = app.session.active().filter(|st| st.doc.id == pv.doc.id)?;
-        let layer = st.doc.layer(LayerId(t.layer)).filter(|l| l.visible && effects::has_effects(l))?;
-        Some(Self { doc: &st.doc, layer, revision: revision_of(st.revision, layer) })
+        let id = LayerId(t.layer);
+        let scope = blend_scope(&st.doc, id);
+        let layer = st.doc.layer(id).filter(|l| l.visible && (scope.is_some() || effects::has_effects(l) || has_placed_mask(l)))?;
+        let under = scope.map(|group| Under { doc: &pv.doc, backdrop: pv.backdrop(), group });
+        let columns = crate::transform_tool::committed_columns(app);
+        Some(Self { doc: &st.doc, layer, revision: revision_of(st.revision, layer), under, columns })
     }
+}
+
+/// Whether `layer` has an enabled mask that is not linked to it: a mask that stays in place while
+/// a transform moves the layer's pixels.
+pub(crate) fn has_placed_mask(layer: &Layer) -> bool {
+    layer.mask.as_ref().is_some_and(|m| m.enabled && !m.linked) || layer.vector_mask.as_ref().is_some_and(|v| v.enabled && !v.linked)
+}
+
+/// A layer's enabled unlinked masks in document space, as the compositor applies them (density,
+/// feather, the vector mask and the pixel mask together): they stay where they are while the box
+/// moves the pixels, and clip them there.
+pub(crate) struct PlacedMask {
+    surface: Surface,
+    density: f32,
+}
+
+impl PlacedMask {
+    /// `layer`'s enabled unlinked masks over `canvas`. With `hiding`, only those that hide the
+    /// layer's style (Layer / Vector Mask Hides Effects on a styled layer), which clip the
+    /// composite; else the others, which shape the pixels the style is drawn from. `None` when
+    /// no such mask is there.
+    pub(crate) fn of(layer: &Layer, canvas: Rect, hiding: bool) -> Option<Self> {
+        let styled = effects::has_effects(layer);
+        let a = &layer.advanced;
+        Self::select(layer, canvas, |pixel| (styled && if pixel { a.layer_mask_hides_effects } else { a.vector_mask_hides_effects }) == hiding)
+    }
+
+    /// All of `layer`'s enabled unlinked masks over `canvas`, whatever they do to its style: Warp
+    /// mode draws no composite, so its texels carry them.
+    pub(crate) fn all(layer: &Layer, canvas: Rect) -> Option<Self> {
+        Self::select(layer, canvas, |_| true)
+    }
+
+    /// `layer`'s enabled unlinked masks over `area` that `keep` takes (`true` asks for the pixel
+    /// mask, `false` for the vector mask).
+    fn select(layer: &Layer, area: Rect, keep: impl Fn(bool) -> bool) -> Option<Self> {
+        let mut only = Layer::new(layer.name.clone(), LayerContent::Raster(Surface::new(PixelFormat::RGBA8)));
+        only.id = layer.id;
+        only.mask = layer.mask.clone().filter(|m| m.enabled && !m.linked && keep(true));
+        only.vector_mask = layer.vector_mask.clone().filter(|v| v.enabled && !v.linked && keep(false));
+        if only.mask.is_none() && only.vector_mask.is_none() {
+            return None;
+        }
+        // A vector mask or a feather: the compositor's combined mask. A plain pixel mask: its
+        // values with the density.
+        if let Some(surface) = photocraft_compose::masks::combined_mask(&only, area) {
+            return Some(Self { surface, density: 1.0 });
+        }
+        only.mask.map(|m| Self { surface: m.surface, density: m.density })
+    }
+
+    /// How much the mask lets through where it reads `value`, 0 to 1.
+    fn passes(&self, value: f32) -> f32 {
+        (1.0 - self.density * (1.0 - value)).clamp(0.0, 1.0)
+    }
+
+    /// Clip `px` (straight-alpha texels of `rect`, row by row, in work pixels at `scale` work
+    /// pixels per document pixel) with the mask: each texel by the document pixel under its centre.
+    pub(crate) fn clip(&self, px: &mut [[f32; 4]], rect: Rect, scale: f64) {
+        let width = rect.width() as usize;
+        if width == 0 || !(scale.is_finite() && scale > 0.0) {
+            return;
+        }
+        let doc = |v: i32| ((f64::from(v) + 0.5) / scale).floor() as i32;
+        // The document columns the rows cover: the mask is read once per row, a tile lookup per run.
+        let (first, last) = (doc(rect.x0), doc(rect.x1.saturating_sub(1)));
+        let Ok(columns) = usize::try_from(i64::from(last) - i64::from(first) + 1) else { return };
+        // Reduced (fewer texels than columns), the texels skip columns: only those under them are read.
+        let dense = columns <= width;
+        bands(px, width * BAND_ROWS, |i, band| {
+            let y0 = rect.y0.saturating_add((i * BAND_ROWS) as i32);
+            let mut row = vec![0.0; if dense { columns } else { 0 }];
+            let mut read = None;
+            for (r, line) in band.chunks_mut(width).enumerate() {
+                let y = doc(y0.saturating_add(r as i32));
+                if !dense {
+                    for (j, p) in line.iter_mut().enumerate() {
+                        p[3] *= self.passes(self.surface.sample_channel(doc(rect.x0.saturating_add(j as i32)), y, 0));
+                    }
+                    continue;
+                }
+                if read != Some(y) {
+                    self.surface.sample_row_strided(y, first, 1, 0, &mut row);
+                    read = Some(y);
+                }
+                for (j, p) in line.iter_mut().enumerate() {
+                    let x = doc(rect.x0.saturating_add(j as i32));
+                    let value = usize::try_from(x.saturating_sub(first)).ok().and_then(|k| row.get(k)).copied().unwrap_or(1.0);
+                    p[3] *= self.passes(value);
+                }
+            }
+        });
+    }
+
+    /// Clip premultiplied `image`, whose `base_uv` extent covers the document area `area`, with the
+    /// mask where it is: each texel by the document pixel under its centre.
+    pub(crate) fn clip_image(&self, image: &mut ColorImage, base_uv: [f32; 2], area: Rect) {
+        let [w, h] = image.size;
+        if w == 0 || h == 0 || area.is_empty() {
+            return;
+        }
+        // Document pixels per texel along each axis.
+        let step = |pixels: u32, texels: usize, uv: f32| f64::from(pixels) / (texels as f64 * f64::from(uv)).max(f64::MIN_POSITIVE);
+        let (sx, sy) = (step(area.width(), w, base_uv[0]), step(area.height(), h, base_uv[1]));
+        let at = |origin: i32, step: f64, t: usize| origin.saturating_add(((t as f64 + 0.5) * step).floor() as i32);
+        for (ty, line) in image.pixels.chunks_mut(w).enumerate() {
+            let y = at(area.y0, sy, ty);
+            for (tx, texel) in line.iter_mut().enumerate() {
+                let keep = self.passes(self.surface.sample_channel(at(area.x0, sx, tx), y, 0));
+                let [r, g, b, a] = texel.to_array();
+                let scale = |c: u8| (f32::from(c) * keep).round() as u8;
+                *texel = Color32::from_rgba_premultiplied(scale(r), scale(g), scale(b), scale(a));
+            }
+        }
+    }
+}
+
+/// Whether layer `id` blends with the layers under it in a way the box must show ([`blend_scope`]).
+pub(crate) fn blends_with_backdrop(doc: &Document, id: LayerId) -> bool {
+    blend_scope(doc, id).is_some()
+}
+
+/// Where layer `id`'s blend mode meets what is under it, when the box must show that: `Some(None)`
+/// for the whole preview document, `Some(Some(group))` for the layers of a group that composites its
+/// children apart (anything but Pass Through), where the mode meets only the group's own layers. The
+/// group then joins what is under it as plain pixels (see [`joins_plainly`]), so what the box adds
+/// over the canvas is the same as over the group's own layers.
+///
+/// `None` for a mode that is Normal or Dissolve (which doesn't mix with what is under it), for a layer with controls the compositor applies around the
+/// blend and the composite here does not (channels left out, Blend If, a knockout), in a group that doesn't join what is under it plainly (a
+/// Pass Through one the compositor renders apart, below 100% Fill say, or mixes back with the
+/// layers under it, below 100% Opacity or through a mask), and for layers whose pixels the canvas
+/// can't give the mode's result over: under an adjustment layer (the preview document holds it, so
+/// its render is adjusted already and the moving pixels blended over it would not be) and under a
+/// layer of the document that is not drawn over the box (a blend mode, say), which the commit
+/// applies over the blended result, not under it. Those keep the bare pixels.
+fn blend_scope(doc: &Document, id: LayerId) -> Option<Option<LayerId>> {
+    let blends_alone = |l: &Layer| {
+        !matches!(l.blend, BlendMode::Normal | BlendMode::PassThrough | BlendMode::Dissolve)
+            && l.excluded_channels == 0
+            && !fill_split_by_masks(l)
+            && !photocraft_compose::blend_if_active(l, doc.mode)
+            && l.advanced.knockout == photocraft_doc::Knockout::None
+    };
+    if !doc.layer(id).is_some_and(blends_alone) {
+        return None;
+    }
+    let index = doc.layers.index();
+    let mut scope = None;
+    let mut parent = index.parent(id);
+    while let Some(group) = parent {
+        let g = doc.layer(group)?;
+        if !joins_plainly(doc, g) {
+            return None;
+        }
+        if g.blend != BlendMode::PassThrough {
+            scope.get_or_insert(group);
+        }
+        parent = index.parent(group);
+    }
+    // Nothing under it in its group: the mode meets transparency, which leaves the pixels as they are.
+    if let Some(group) = scope
+        && !doc.layer(group).is_some_and(|g| crate::transform_tool::has_visible_under(g, id))
+    {
+        return None;
+    }
+    (!crate::transform_tool::has_adjustments_over(doc, id) && !crate::transform_tool::has_uncovered_over(doc, id)).then_some(scope)
+}
+
+/// Whether the compositor splits `l`'s masks from its own transparency to blend it: one of the
+/// special eight with Transparency Shapes Layer off and a mask
+/// (`blend_layer_into` in `photocraft_compose`). The moving texels carry both multiplied together,
+/// so the composite here can't take them apart.
+fn fill_split_by_masks(l: &Layer) -> bool {
+    special_fill(l) && !l.advanced.transparency_shapes && (l.mask.is_some() || l.vector_mask.is_some())
+}
+
+/// Whether Fill changes `l`'s blend instead of its coverage (`psblend::composite_fill`): one of the
+/// special eight below 100% Fill, or with Transparency Shapes Layer off, where the layer's own
+/// transparency is taken as Fill.
+fn special_fill(l: &Layer) -> bool {
+    psblend::fill_is_special(l.blend) && (l.fill_opacity < 1.0 || !l.advanced.transparency_shapes)
+}
+
+/// Whether group `g` composites over what is under it as its own pixels would: Normal or Pass
+/// Through, opaque, with no mask, style, frame, Blend If, Advanced Blending or clipping, and no
+/// layer clipped to it. Then a Normal group's pixels over the canvas are the same as over the
+/// group's layers and the canvas under them (`over` is associative), and a Pass Through group's
+/// layers composite straight onto the canvas (`photocraft_compose::composite` renders one with any
+/// of those apart, or mixes it back with the layers under it).
+pub(crate) fn joins_plainly(doc: &Document, g: &Layer) -> bool {
+    matches!(g.blend, BlendMode::Normal | BlendMode::PassThrough)
+        && g.visible
+        && !g.clipped
+        && g.opacity >= 1.0
+        && g.fill_opacity >= 1.0
+        && g.mask.is_none()
+        && g.vector_mask.is_none()
+        && g.frame.is_none()
+        && g.excluded_channels == 0
+        && g.advanced.is_default()
+        && !effects::has_effects(g)
+        && !photocraft_compose::blend_if_active(g, doc.mode)
+        && matches!(&g.content, LayerContent::Group(group) if group.artboard.is_none() && group.frame_stroke.is_none())
+        && !crate::transform_tool::has_clipped_over(&doc.layers, g.id)
+}
+
+/// The preview document rendered around the box, kept while the document, the scale and the area
+/// it needs stay the same, so dragging the box does not composite the layers under it on every
+/// frame.
+#[derive(Default)]
+pub(crate) struct Backdrop(Mutex<Option<Rendered>>);
+
+/// The document (and group of it) rendered, the scale, and the render in work pixels at that scale.
+type Rendered = (Arc<Document>, Option<LayerId>, u64, Arc<Buffer>);
+
+impl Backdrop {
+    /// `under.doc` over `shown` (work pixels at `scale`), or more of it: only `under.group` and
+    /// what holds it, over transparency, when the moving layer is inside a group. Each work pixel
+    /// takes the document pixel under its centre. The document is composited in bands, each
+    /// sampled down as it comes, so a large document previewed small never holds a copy at its
+    /// own resolution.
+    fn render(&self, under: Under, shown: Rect, scale: f64) -> Arc<Buffer> {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((doc, group, at, buf)) = kept.as_ref()
+            && Arc::ptr_eq(doc, under.doc)
+            && *group == under.group
+            && *at == scale.to_bits()
+            && buf.rect.contains_rect(&shown)
+        {
+            return Arc::clone(buf);
+        }
+        // Half the box's width and height again on every side, so small moves of the box reuse it.
+        let (dx, dy) = ((shown.x1 - shown.x0) / 2, (shown.y1 - shown.y0) / 2);
+        let wide = Rect::new(shown.x0.saturating_sub(dx), shown.y0.saturating_sub(dy), shown.x1.saturating_add(dx), shown.y1.saturating_add(dy));
+        let bounds = under.doc.bounds();
+        let work = |v: i32| (f64::from(v) * scale).floor() as i32;
+        let in_doc = Rect::new(work(bounds.x0), work(bounds.y0), (f64::from(bounds.x1) * scale).ceil() as i32, (f64::from(bounds.y1) * scale).ceil() as i32);
+        let wide = wide.intersect(&in_doc).union(&shown);
+        let source = |v: i32| ((f64::from(v) + 0.5) / scale).floor() as i32;
+        let needed = Rect::new(source(wide.x0), source(wide.y0), source(wide.x1 - 1) + 1, source(wide.y1 - 1) + 1);
+        let columns: Vec<i32> = (wide.x0..wide.x1).map(source).collect();
+        let width = columns.len();
+        let mut out = Buffer::transparent(wide);
+        let mut sample = |band: Buffer| -> Result<(), std::convert::Infallible> {
+            let band_width = band.rect.width() as usize;
+            for (row, y) in out.px.chunks_mut(width.max(1)).zip(wide.y0..wide.y1) {
+                let sy = source(y);
+                if sy < band.rect.y0 || sy >= band.rect.y1 {
+                    continue;
+                }
+                let line = (sy - band.rect.y0) as usize * band_width;
+                for (o, &sx) in row.iter_mut().zip(&columns) {
+                    if sx >= band.rect.x0
+                        && sx < band.rect.x1
+                        && let Some(p) = band.px.get(line + (sx - band.rect.x0) as usize)
+                    {
+                        *o = *p;
+                    }
+                }
+            }
+            Ok(())
+        };
+        let sampled = match under.group {
+            Some(group) => {
+                let mut alone = (**under.doc).clone();
+                crate::transform_tool::show_only(&mut alone.layers, &[group]);
+                photocraft_compose::render_bands(&alone, needed, 0, &mut sample)
+            }
+            None => photocraft_compose::render_bands(under.doc, needed, 0, &mut sample),
+        };
+        let Ok(()) = sampled;
+        let buf = Arc::new(out);
+        *kept = Some((Arc::clone(under.doc), under.group, scale.to_bits(), Arc::clone(&buf)));
+        buf
+    }
+}
+
+/// What the box draws over `under` (as the canvas shows it) so the two give `result`, all
+/// unmultiplied: transparent where the moving layer leaves `under` as it was.
+fn over_part(result: [f32; 4], under: [f32; 4]) -> [f32; 4] {
+    // Below half an 8-bit step, the texture holds no difference.
+    const STEP: f32 = 0.5 / 255.0;
+    let premultiplied = |p: [f32; 4]| [p[0] * p[3], p[1] * p[3], p[2] * p[3]];
+    let (r, u) = (premultiplied(result), premultiplied(under));
+    // `a` over `under` has alpha `a + under (1 - a)`; over an opaque `under` every `a` gives 1,
+    // and the opaque result itself is drawn where it differs.
+    let alpha = if under[3] < 1.0 - STEP {
+        ((result[3] - under[3]) / (1.0 - under[3])).clamp(0.0, 1.0)
+    } else if r.iter().zip(u).all(|(r, u)| (r - u).abs() < STEP) {
+        0.0
+    } else {
+        1.0
+    };
+    if alpha < STEP {
+        return [0.0; 4];
+    }
+    let c = |i: usize| ((r[i] - u[i] * (1.0 - alpha)) / alpha).clamp(0.0, 1.0);
+    [c(0), c(1), c(2), alpha]
 }
 
 /// The document's `revision` mixed with what the preview shows beyond the document's pixels.
 pub(crate) fn revision_of(revision: u64, layer: &Layer) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (revision, layer.id.0, layer.opacity.to_bits(), layer.fill_opacity.to_bits()).hash(&mut hasher);
+    (revision, layer.id.0, layer.opacity.to_bits(), layer.fill_opacity.to_bits(), layer.blend).hash(&mut hasher);
     hasher.finish()
 }
 
@@ -104,9 +446,55 @@ impl StyledSource for LayerStyleSource<'_> {
     }
 
     fn compose(&self, plan: &StylePlan, content: &StyledContent) -> Option<ColorImage> {
-        let work = work_layer(self.layer, plan.scale);
-        compose(self.doc, &work, plan, content).map(|buf| image(&buf))
+        let canvas = self.doc.bounds();
+        let content_rect = rect(content.rect);
+        if content.texels.len() != content_rect.width() as usize * content_rect.height() as usize {
+            return None;
+        }
+        // The unlinked masks stay where they are: they clip the pixels in their new place.
+        let mut content = keep_columns(content, self.columns, plan.scale).unwrap_or_else(|| content.clone());
+        if let Some(mask) = PlacedMask::of(self.layer, canvas, false) {
+            mask.clip(&mut content.texels, content_rect, plan.scale);
+        }
+        if self.under.is_none() && !effects::has_effects(self.layer) {
+            // No style: the pixels as the plain mesh draws them, at the layer's opacity and fill.
+            let opacity = (self.layer.opacity * self.layer.fill_opacity).clamp(0.0, 1.0);
+            let mut buf = Buffer { rect: content_rect, px: content.texels };
+            for p in &mut buf.px {
+                p[3] *= opacity;
+            }
+            return Some(image(&crop(&buf, rect(plan.shown))));
+        }
+        let mut work = work_layer(self.layer, plan.scale);
+        let under = self.under.map(|under| {
+            work.blend = self.layer.blend;
+            under.backdrop.render(under, rect(plan.shown), plan.scale)
+        });
+        let mut out = compose_over(self.doc, &work, plan, content, under.as_deref())?;
+        if let Some(mask) = PlacedMask::of(self.layer, canvas, true) {
+            let shown = out.rect;
+            mask.clip(&mut out.px, shown, plan.scale);
+        }
+        Some(image(&out))
     }
+}
+
+/// `content` without the texels outside the document columns `columns` (at `scale` work pixels per
+/// document pixel), which the commit drops; `None` when it keeps them all.
+pub(crate) fn keep_columns(content: &StyledContent, columns: Option<(f64, f64)>, scale: f64) -> Option<StyledContent> {
+    let (left, right) = columns?;
+    let (left, right) = (left * scale, right * scale);
+    let width = content.rect.width().max(1) as usize;
+    let mut kept = content.clone();
+    for row in kept.texels.chunks_mut(width) {
+        for (i, texel) in row.iter_mut().enumerate() {
+            let centre = f64::from(content.rect.x0) + i as f64 + 0.5;
+            if centre < left || centre > right {
+                *texel = [0.0; 4];
+            }
+        }
+    }
+    Some(kept)
 }
 
 /// `r` as the compositor's rectangle.
@@ -114,15 +502,22 @@ fn rect(r: PixelRect) -> Rect {
     Rect::new(r.x0, r.y0, r.x1, r.y1)
 }
 
-/// Composite the resampled `content` with `work`'s style over `plan.shown`, on transparency.
+/// Composite the resampled `content` (taken, not copied) with `work`'s style over `plan.shown`, on
+/// transparency.
 /// `work` is [`work_layer`] at `plan.scale`; `doc` gives the global light and the patterns. `None`
 /// when `content` does not fill its rectangle.
-pub(crate) fn compose(doc: &Document, work: &Layer, plan: &StylePlan, content: &StyledContent) -> Option<Buffer> {
+pub(crate) fn compose(doc: &Document, work: &Layer, plan: &StylePlan, content: StyledContent) -> Option<Buffer> {
+    compose_over(doc, work, plan, content, None)
+}
+
+/// [`compose`], over `under` (work pixels covering `plan.shown`) when given: the result is then
+/// what to draw over `under` to show the composite ([`over_part`]).
+fn compose_over(doc: &Document, work: &Layer, plan: &StylePlan, content: StyledContent, under: Option<&Buffer>) -> Option<Buffer> {
     let content_rect = rect(content.rect);
     if content.texels.len() != content_rect.width() as usize * content_rect.height() as usize {
         return None;
     }
-    let content = Buffer { rect: content_rect, px: content.texels.clone() };
+    let content = Buffer { rect: content_rect, px: content.texels };
     let bounds = rect(plan.bounds);
     let shape: Vec<f32> = content.px.iter().map(|p| p[3]).collect();
     let anchor = work.effects.reference.unwrap_or((f64::from(bounds.x0), f64::from(bounds.y0)));
@@ -132,18 +527,75 @@ pub(crate) fn compose(doc: &Document, work: &Layer, plan: &StylePlan, content: &
     let shown = rect(plan.shown);
     let quantum = photocraft_compose::adjustment_quantum(doc.depth);
     let width = shown.width() as usize;
+    // A style-free layer blends as the compositor's `blend_layer_into` does, where Fill below 100%
+    // and, with Transparency Shapes Layer off, the layer's own transparency change the blend of the
+    // special eight; the effects pass takes both as coverage.
+    let fill_blend = under.is_some() && !effects::has_effects(work) && special_fill(work);
     let mut out = Buffer::transparent(shown);
     bands(&mut out.px, width * BAND_ROWS, |i, px| {
         let y0 = shown.y0.saturating_add((i * BAND_ROWS) as i32);
         let band = Rect::new(shown.x0, y0, shown.x1, y0.saturating_add((px.len() / width.max(1)) as i32));
-        let mut over = Buffer::transparent(band);
-        effects::composite_with_effects(work, &crop(&content, band), &mut over, &maps, bounds, &doc.patterns, quantum);
+        let below = under.map(|u| crop(u, band));
+        let mut over = below.clone().unwrap_or_else(|| Buffer::transparent(band));
+        let layer = crop(&content, band);
+        let mut draw = || {
+            if fill_blend {
+                blend_fill(work, &layer, &mut over);
+            } else {
+                effects::composite_with_effects(work, &layer, &mut over, &maps, bounds, &doc.patterns, quantum);
+            }
+        };
+        // The blend over the layers under the box takes the document's blend flags, as its
+        // commit does. They are per thread, so each band sets them where it runs.
+        if under.is_some() {
+            in_blend_space(doc, draw)
+        } else {
+            draw()
+        }
         // Copied, not moved out, so `over` hands its band back to the scratch pool on drop.
-        for (o, p) in px.iter_mut().zip(over.px.iter().copied()) {
-            *o = p;
+        match &below {
+            Some(below) => {
+                for ((o, p), u) in px.iter_mut().zip(over.px.iter().copied()).zip(below.px.iter().copied()) {
+                    *o = over_part(p, u);
+                }
+            }
+            None => {
+                for (o, p) in px.iter_mut().zip(over.px.iter().copied()) {
+                    *o = p;
+                }
+            }
         }
     });
     Some(out)
+}
+
+/// Runs `f` with the blend flags the compositor sets for `doc` (`photocraft_compose`'s
+/// `in_blend_space`): Lab documents mix Normal in CIELAB, 32-bit ones don't clip, and 8-bit RGB
+/// ones compare whole-level luminosities for Darker and Lighter Color.
+fn in_blend_space<R>(doc: &Document, f: impl FnOnce() -> R) -> R {
+    use photocraft_color::{ColorMode, SampleType};
+    let lab = doc.mode == ColorMode::Lab;
+    let hdr = doc.depth == SampleType::F32;
+    let eight_bit = doc.depth == SampleType::U8 && doc.mode == ColorMode::Rgb;
+    psblend::with_lab_mix(lab, || psblend::with_hdr(hdr, || psblend::with_eight_bit(eight_bit, f)))
+}
+
+/// `content` blended into `backdrop` in `work`'s mode with its Opacity and Fill, as the compositor
+/// blends a layer without a style: Fill changes the blend of the special eight
+/// ([`psblend::composite_fill`]). With Transparency Shapes Layer off, the content's own
+/// transparency is taken as Fill too ([`blend_scope`] leaves out the masked layers where that
+/// differs).
+fn blend_fill(work: &Layer, content: &Buffer, backdrop: &mut Buffer) {
+    for (b, s) in backdrop.px.iter_mut().zip(&content.px) {
+        if s[3] <= 0.0 {
+            continue;
+        }
+        *b = if work.advanced.transparency_shapes {
+            psblend::composite_fill(work.blend, *b, *s, work.opacity, work.fill_opacity, 1.0)
+        } else {
+            psblend::composite_fill(work.blend, *b, [s[0], s[1], s[2], 1.0], work.opacity, work.fill_opacity * s[3], 1.0)
+        };
+    }
 }
 
 /// Rows composited per parallel band.
@@ -212,6 +664,7 @@ mod tests {
             position: StrokePosition::Outside,
             paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
             overprint: false,
+            fill: Default::default(),
         })
     }
 
@@ -259,6 +712,25 @@ mod tests {
         assert_eq!(pattern_stroke_scale(&work_layer(&with_pattern(20.0), 1.0)), Some(20.0));
     }
 
+    /// A pattern stroke's phase is drawn at the work scale, as its pattern is: half the size, half the phase; the
+    /// layer's own phase stays (#24408 review).
+    #[test]
+    fn work_layer_scales_a_pattern_strokes_phase() {
+        let Effect::Stroke(mut st) = stroke(3.0) else { panic!("a stroke") };
+        st.paint = FxPaint::Pattern { name: "Bubbles".into(), id: String::new(), scale: 1.0 };
+        st.fill.phase = (10.0, 6.0);
+        let layer = styled(vec![Effect::Stroke(st)]);
+        let phase = |l: &Layer| {
+            l.effects.items.iter().find_map(|e| match e {
+                Effect::Stroke(st) => Some(st.fill.phase),
+                _ => None,
+            })
+        };
+        assert_eq!(phase(&work_layer(&layer, 0.5)), Some((5.0, 3.0)));
+        assert_eq!(phase(&work_layer(&layer, 1.0)), Some((10.0, 6.0)), "full size keeps it");
+        assert_eq!(phase(&layer), Some((10.0, 6.0)), "the layer's phase is not changed");
+    }
+
     fn doc() -> Document {
         Document::new("t", photocraft_geom::Size::new(200, 200), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8)
     }
@@ -282,7 +754,7 @@ mod tests {
     fn composite(layer: &Layer, w: usize, h: usize, quad: [Point; 4], zoom: f32) -> (ColorImage, StylePlan) {
         let texels = ColorImage::new([w, h], vec![BLUE; w * h]);
         let doc = doc();
-        let source = LayerStyleSource { doc: &doc, layer, revision: 0 };
+        let source = LayerStyleSource { doc: &doc, layer, revision: 0, under: None, columns: None };
         let (plan, content) = planned(&source, &texels, quad, zoom);
         (source.compose(&plan, &content).expect("composited"), plan)
     }
@@ -338,7 +810,7 @@ mod tests {
         let quad = [Point::new(40.0, 20.0), Point::new(150.0, 40.0), Point::new(130.0, 180.0), Point::new(20.0, 150.0)];
         let texels = ColorImage::new([30, 40], (0..1200).map(|i| if i % 7 == 0 { Color32::TRANSPARENT } else { BLUE }).collect());
         let doc = doc();
-        let source = LayerStyleSource { doc: &doc, layer: &l, revision: 0 };
+        let source = LayerStyleSource { doc: &doc, layer: &l, revision: 0, under: None, columns: None };
         let (plan, content) = planned(&source, &texels, quad, 1.0);
         assert!(plan.shown.height() as usize > 2 * BAND_ROWS, "{:?}", plan.shown);
         let banded = source.compose(&plan, &content).expect("composited");

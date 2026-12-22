@@ -87,9 +87,10 @@ pub struct Footprint {
     /// `rect.width() × rect.height()` coverage values in 0..1 (already multiplied by flow/pressure).
     pub cov: Vec<f32>,
     /// `cov` with the tip's own edge forced to full coverage: the dab's non-edge modulation (per-tip
-    /// Texture combine × Wet Edges at the dab's depth) times flow/pressure, per pixel (#13160).
+    /// Texture combine × Wet Edges at the dab's depth, or for a measured plain round tip the Wet Edges
+    /// coverage curve on the dab's own coverage, at least one half) times flow/pressure, per pixel (#13160).
     /// `None` when the brush carries neither, and for every footprint not built by a runner that
-    /// asks for the map ([`crate::BrushContext::footprint_with_mods`], [`apply_dab_stroke_with_mods`]):
+    /// asks for the map ([`crate::BrushContext::footprint_with_mods`], [`apply_color_replacement_dab_stroke`]):
     /// the modulation is then 1 and the value is the dab's alpha.
     pub mods: Option<Vec<f32>>,
 }
@@ -160,24 +161,30 @@ pub fn stroke_coverage(stroke: &Stroke) -> (Rect, Vec<f32>) {
 /// a two-point stroke spanning the accepted coordinate range fills 93,754 of them, 1.5 GB, which
 /// is why the cheap gate exists at all.
 pub fn stroke_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect, Vec<f32>)> {
-    coverage_with_renderer(stroke, max_pixels, crate::StrokeRenderer::new(&stroke.brush, None, 1.0))
+    bounded_coverage(stroke, max_pixels, crate::StrokeRenderer::new(&stroke.brush, None, 1.0), false)
 }
 
 /// Bounded stroke coverage with a clock that runs only while the brush is held still.
 pub fn stationary_airbrush_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect, Vec<f32>)> {
     let renderer = crate::StrokeRenderer::new(&stroke.brush, None, 1.0).with_stationary_airbrush();
-    coverage_with_renderer(stroke, max_pixels, renderer)
+    bounded_coverage(stroke, max_pixels, renderer, true)
 }
 
 /// History Brush's coverage with the same extent admission as [`stroke_coverage_within`].
 /// Live strokes use [`crate::StrokeRenderer::for_history_brush`] for the identical dab policy.
 pub fn history_brush_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect, Vec<f32>)> {
-    coverage_with_renderer(stroke, max_pixels, crate::StrokeRenderer::for_history_brush(&stroke.brush))
+    bounded_coverage(stroke, max_pixels, crate::StrokeRenderer::for_history_brush(&stroke.brush), false)
 }
 
 /// Admits the rendered extent before making a dense coverage buffer. A caller can supply the
 /// same renderer it uses for live previews so the replay uses the same brush policy.
-pub fn coverage_with_renderer(stroke: &Stroke, max_pixels: u64, mut r: crate::StrokeRenderer) -> Option<(Rect, Vec<f32>)> {
+pub fn coverage_with_renderer(stroke: &Stroke, max_pixels: u64, r: crate::StrokeRenderer) -> Option<(Rect, Vec<f32>)> {
+    bounded_coverage(stroke, max_pixels, r, false)
+}
+
+/// [`coverage_with_renderer`]; with `require_complete`, a stroke whose renderer ran out of its dab
+/// budget has no coverage rather than a partial one.
+fn bounded_coverage(stroke: &Stroke, max_pixels: u64, mut r: crate::StrokeRenderer, require_complete: bool) -> Option<(Rect, Vec<f32>)> {
     // Rendering is what the budget is for, so it cannot be the first thing that happens: the
     // tiles are built by `push` and held until the dense buffer is made, and a two-point stroke
     // spanning the accepted coordinate range fills 93,754 of them (1.5 GB) before the check
@@ -189,6 +196,9 @@ pub fn coverage_with_renderer(stroke: &Stroke, max_pixels: u64, mut r: crate::St
     }
     r.push(&stroke.points);
     r.finish();
+    if require_complete && r.budget_exhausted() {
+        return None;
+    }
     let b = r.bounds();
     if u64::from(b.width()).saturating_mul(u64::from(b.height())) > max_pixels {
         return None;
@@ -464,19 +474,20 @@ pub fn apply_dab_stroke(
     apply_dab_stroke_opts(target, stroke, selection, lock_transparency, halo, DabStrokeMode::Plain, effect)
 }
 
-/// Like [`apply_dab_stroke`], but each [`Footprint`] also carries the dab's modulation map
-/// ([`Footprint::mods`]) — for the one effect that hardens the tip's edge and must keep the rest
-/// of the dab's strength (Color Replacement with Anti-alias off, #13160). It costs a second
-/// rasterising pass per dab, so it is a separate entry point, not the default.
-pub fn apply_dab_stroke_with_mods(
+/// Run Color Replacement dabs, which leave the stroke's very end open
+/// ([`crate::dynamics::DabGenerator::for_color_replacement`], #12524). With `mods`, each
+/// [`Footprint`] also carries the dab's modulation map ([`Footprint::mods`]): with Anti-alias off
+/// the effect hardens the tip's edge and must keep the rest of the dab's strength (#13160). The
+/// map costs a second rasterising pass per dab.
+pub fn apply_color_replacement_dab_stroke(
     target: &mut Surface,
     stroke: &Stroke,
     selection: Option<&Surface>,
     lock_transparency: bool,
-    halo: i32,
+    mods: bool,
     effect: impl FnMut(&mut Region, &Footprint),
 ) -> Result<Rect, StrokeTooLarge> {
-    apply_dab_stroke_opts(target, stroke, selection, lock_transparency, halo, DabStrokeMode::Modulated, effect)
+    apply_dab_stroke_opts(target, stroke, selection, lock_transparency, 0, DabStrokeMode::ColorReplacement { mods }, effect)
 }
 
 /// Run Background Eraser dabs, including for a colour-channel target: on the tool's half-tip
@@ -501,7 +512,10 @@ pub fn background_eraser_half_tip(limits: crate::replace::Limits) -> bool {
 #[derive(PartialEq, Eq)]
 enum DabStrokeMode {
     Plain,
-    Modulated,
+    ColorReplacement {
+        /// Footprints carry their modulation map ([`Footprint::mods`]).
+        mods: bool,
+    },
     BackgroundEraser,
 }
 
@@ -516,7 +530,8 @@ fn apply_dab_stroke_opts(
 ) -> Result<Rect, StrokeTooLarge> {
     let ds = match mode {
         DabStrokeMode::BackgroundEraser => crate::dabs_with(stroke, crate::dynamics::DabGenerator::new(&stroke.brush, 1.0).for_background_eraser()),
-        DabStrokeMode::Plain | DabStrokeMode::Modulated => dabs(stroke),
+        DabStrokeMode::ColorReplacement { .. } => crate::dabs_with(stroke, crate::dynamics::DabGenerator::new(&stroke.brush, 1.0).for_color_replacement()),
+        DabStrokeMode::Plain => dabs(stroke),
     };
     if ds.is_empty() {
         return Ok(Rect::EMPTY);
@@ -535,7 +550,7 @@ fn apply_dab_stroke_opts(
     // dominated a long thin stroke's memory (#11135).
     let mut work = Region::read(target, outer);
     for (i, d) in ds.iter().enumerate() {
-        let fp = if mode == DabStrokeMode::Modulated { ctx.footprint_with_mods(d, i) } else { ctx.footprint(d, i) };
+        let fp = if mode == (DabStrokeMode::ColorReplacement { mods: true }) { ctx.footprint_with_mods(d, i) } else { ctx.footprint(d, i) };
         effect(&mut work, &fp);
     }
     mix_back_banded(target, &work, bounds, stroke.brush.opacity, selection, lock_transparency);
@@ -908,6 +923,16 @@ mod tests {
     }
 
     #[test]
+    fn stationary_repeats_cannot_silently_commit_partial_coverage() {
+        let mut st = stroke(&[(10.0, 10.0), (10.0, 10.0)], 8.0, 1.0);
+        st.brush.build_up = true;
+        st.points[1].time = 2000.0;
+        let renderer = crate::StrokeRenderer::new(&st.brush, None, 1.0).with_stationary_airbrush().with_dab_area_budget(256);
+        assert!(bounded_coverage(&st, 4096, renderer, true).is_none());
+        assert!(stationary_airbrush_coverage_within(&st, 4096).is_some());
+    }
+
+    #[test]
     fn coverage_matches_apply_stroke_bounds() {
         let st = stroke(&[(10.0, 10.0), (40.0, 12.0)], 8.0, 1.0);
         let (r, cov) = stroke_coverage(&st);
@@ -984,7 +1009,7 @@ mod tests {
         let asked = ctx.footprint_with_mods(&d, 0);
         assert!(asked.mods.is_some(), "the asked footprint carries the wet modulation");
         // At a dab's centre Wet Edges keep 59 % of the paint (#17316): that factor times the dab's alpha.
-        assert_eq!(asked.modulated_at(40, 40), 0.59 * 0.5);
+        assert!((asked.modulated_at(40, 40) - 0.59 * 0.5).abs() < 1e-6);
         // A brush with neither modulation keeps no map even when asked: factor 1, the dab's alpha.
         let plain = crate::BrushContext::new(&BrushSettings::default());
         assert!(plain.footprint_with_mods(&d, 0).mods.is_none(), "no modulation on this brush");

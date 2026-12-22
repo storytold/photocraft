@@ -375,9 +375,10 @@ fn updated_recovery_entry(recovery_dir: &Path, key: &str) -> Option<RecoveryEntr
     };
     let Some(metadata) = manifest.document.committed_recovery else {
         return recovery_entry(recovery_dir, key).map(|mut entry| {
-            // Legacy snapshots can still match the initial grant. A sidecar never supplies
-            // authority to attach a snapshot to a later file revision.
-            entry.info.update_file = None;
+            // A legacy sidecar cannot attest which file revision the snapshot belongs to.
+            // Keep the content recoverable without associating it with a save destination.
+            entry.info.original_path = None;
+            entry.info.update_file = Some(UpdateRecoveryFile::Detached);
             entry.committed_manifest = Some(manifest_digest);
             entry
         });
@@ -745,6 +746,28 @@ mod tests {
         assert!(own.iter().all(|p| p.is_file()), "this process's temp files are kept");
         assert!(others.iter().all(|p| p.is_file()), "anything else is left alone");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn legacy_updated_recovery_keeps_content_without_a_save_destination() {
+        let dir = std::env::temp_dir().join(format!(
+            "pcraft-legacy-update-recovery-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let doc =
+            Arc::new(Document::new("Work", photocraft_doc::Size { width: 4, height: 4 }, photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8));
+        let saver = Autosaver::new(&dir, "work");
+        saver.request(doc.clone(), 1, Some("original.pcraft".into()), SaveOptions::default());
+        assert!(saver.flush().is_some_and(|result| result.is_ok()));
+        let ordinary = list_recovery(&dir);
+        assert_eq!(ordinary[0].info.original_path.as_deref(), Some("original.pcraft"));
+        let updated = list_updated_recovery(&dir);
+        assert_eq!(updated[0].info.original_path, None);
+        assert_eq!(updated[0].info.update_file, Some(UpdateRecoveryFile::Detached));
+        assert_eq!(recover(&updated[0]).unwrap(), *doc);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

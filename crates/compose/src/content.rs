@@ -54,7 +54,7 @@ pub(crate) fn render_content_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx:
             let gradient = if matches!(original, Fill::Gradient { .. }) { alloc.gradient(layer.id) } else { None };
             let projected = alloc.fill(original);
             let f = gradient.map(|(fill, _, _)| fill).or(projected.as_ref()).unwrap_or(original);
-            match &layer.fill_cache {
+            let mut fill_buf = match &layer.fill_cache {
                 // Photoshop's own rendering, valid while the fill is unchanged.
                 Some(c) if gradient.map_or_else(|| c.fill == *f, |(_, _, cache_matches)| cache_matches) => {
                     surface_to_scratch_with(&c.surface, rect, mask.as_deref(), alloc)?
@@ -76,7 +76,17 @@ pub(crate) fn render_content_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx:
                     }
                 }
                 _ => render_fill_with(f, rect, fill_frame(layer, cx.canvas), cx.patterns, adjustment_quantum(cx.depth), alloc)?,
+            };
+            if let Some(end) = alloc.fills_end_at().filter(|end| !end.contains_rect(&rect)) {
+                let w = rect.width().max(1) as usize;
+                for (i, p) in fill_buf.px.iter_mut().enumerate() {
+                    let (x, y) = (rect.x0.saturating_add((i % w) as i32), rect.y0.saturating_add((i / w) as i32));
+                    if !(end.x0..end.x1).contains(&x) || !(end.y0..end.y1).contains(&y) {
+                        *p = [0.0; 4];
+                    }
+                }
             }
+            fill_buf
         }
         LayerContent::Adjustment(_) => return Ok(None),
         _ => match layer.surface() {
@@ -91,15 +101,16 @@ pub(crate) fn render_content_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx:
         recycle_mask(Some(m));
     }
     // A Frame's stroke lies over its masked content; the frame doesn't clip it.
-    if let Some(stroke) = shape_split::frame_stroke(layer, cx.canvas, cx.depth) {
-        blend_into(&mut buf, &surface_to_buffer_with(&stroke, rect, alloc)?, BlendMode::Normal, 1.0);
+    if let Some(stroke) = shape_split::frame_stroke_buffer_with(layer, rect, cx, alloc)? {
+        blend_into(&mut buf, &stroke, BlendMode::Normal, 1.0);
     }
     Ok(Some(buf))
 }
 
 /// The shape `layer`'s effect maps are built from over `rect` (row-major; for the GPU
 /// compositor): its content's alpha (masks applied), joined with the [`effect_outline`] of a
-/// filled shape. Zero for adjustment layers.
+/// filled shape. Zero for adjustment layers. A fill layer's shape ends at the canvas (zero past
+/// it), as does a group's fill layers' share of its shape, though they render on past it.
 ///
 /// See also [`stroke_frame`].
 pub fn layer_shape(doc: &Document, layer: &Layer, rect: Rect) -> Vec<f32> {
@@ -109,19 +120,30 @@ pub fn layer_shape(doc: &Document, layer: &Layer, rect: Rect) -> Vec<f32> {
 }
 
 /// The frame a gradient stroke `st` of `layer` is laid out in (`effects::FxMaps::stroke_frame`),
-/// from the layer's cached effect maps; `None` when `st` isn't a gradient stroke of the layer.
-/// For the GPU compositor.
+/// from the layer's cached effect maps; `None` when `st` isn't a gradient stroke of the layer or
+/// has Align with Layer off (it then spans the layer's effects frame). For the GPU compositor.
 pub fn stroke_frame(doc: &Document, layer: &Layer, st: &photocraft_doc::StrokeFx) -> Option<Rect> {
     if !matches!(st.paint, photocraft_doc::FxPaint::Gradient(_)) || !effects::has_effects(layer) {
         return None;
     }
     let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
     let cx = Ctx::for_doc(doc, &patterns);
+    if effects::distant_shadow_in_children(layer) {
+        // The same frame as the CPU maps: a plain group's stroke spans the canvas.
+        if let Some(canvas) = super::fx_cache::group_stroke_canvas(layer, &cx) {
+            return Some(canvas);
+        }
+        let bounds = match super::fx_cache::distant_group_stroke_bounds(layer, &cx, &InfallibleBufferAlloc) {
+            Ok(bounds) => bounds,
+            Err(never) => match never {},
+        };
+        return bounds.map(|(shape, whole)| effects::stroke_frame_from_bounds(shape, effects::stroke_widths(st).1, whole));
+    }
     effect_maps(layer, doc.bounds(), &cx).stroke_frame(st)
 }
 
 /// Exact live Gradient Stroke geometry and coverage from the compositor's existing maps.
-/// Gradient strokes are non-local maps: effect_region uses the same full source region for
+/// Gradient strokes are non-local maps: effect_region_in uses the same full source region for
 /// this lookup, CPU partial rendering and GPU planning. The global map key is unchanged.
 pub fn gradient_stroke_layout(doc: &Document, layer: &Layer) -> Option<effects::GradientStrokeLayout> {
     if !layer.effects.enabled || !layer.effects.items.iter().any(|e| {
@@ -155,7 +177,7 @@ pub fn gradient_stroke_layout(doc: &Document, layer: &Layer) -> Option<effects::
             || effect_maps(&source, doc.bounds(), &cx),
         )
     });
-    let frames = strokes.iter().map(|st| maps.stroke_frame(st)).collect::<Option<Vec<_>>>()?;
+    let frames = strokes.iter().map(|st| maps.stroke_frame(st)).collect();
     Some(effects::GradientStrokeLayout { shape: maps.gradient_shape()?.clone(), frames })
 }
 
@@ -195,7 +217,8 @@ fn render_fill_with<A: BufferAlloc>(
         Fill::Pattern { name, id, scale, angle, link, phase } => {
             let mut buffer = alloc.filled(rect, [0.0; 4])?;
             if let Some(tile) = patterns.get(id, name) {
-                pattern::render_into(&tile, &pattern::Placement::new(frame, *link, *phase, *scale, *angle), rect, &mut buffer.px);
+                pattern::render_into(&tile, &pattern::Placement::fill(frame, *link, *phase, *scale, *angle), rect, &mut buffer.px);
+                patterns.project_buffer(&mut buffer.px);
             }
             Ok(buffer)
         }
@@ -209,7 +232,7 @@ fn surface_to_scratch(s: &Surface, rect: Rect) -> Buffer {
     buf
 }
 
-fn surface_to_scratch_with<A: BufferAlloc>(s: &Surface, rect: Rect, coverage: Option<&[f32]>, alloc: &A) -> Result<Buffer, A::Error> {
+pub(crate) fn surface_to_scratch_with<A: BufferAlloc>(s: &Surface, rect: Rect, coverage: Option<&[f32]>, alloc: &A) -> Result<Buffer, A::Error> {
     if let Some(buffer) = alloc.surface_with_coverage(s, rect, coverage)? {
         return Ok(buffer);
     }

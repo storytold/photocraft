@@ -129,7 +129,12 @@ pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let active = app.session.active();
     let document = active.map(|st| Size::new(st.doc.size.width as f64, st.doc.size.height as f64));
     let file_size = active.and_then(|st| app.document_file_size(st));
-    let zoom = crate::canvas::active_view(app).map(|view| view.zoom);
+    let zoom = app
+        .session
+        .active_index()
+        .and_then(|idx| crate::canvas::tools::birds_eye_view(app, idx))
+        .map(|overview| overview.original().zoom)
+        .or_else(|| crate::canvas::active_view(app).map(|view| view.zoom));
     let message =
         (!app.ui.status.is_empty()).then(|| StatusMessage::new(app.ui.status.clone()).tone(if app.ui.status_error { Tone::Warn } else { Tone::Neutral }));
     let render_path = chrome_ui::render_path_label(app)
@@ -141,6 +146,11 @@ pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let (mut body_sent, mut trailing_sent) = (Vec::new(), Vec::new());
     Bar::new("", BarKind::Status)
         .trailing(|ui, _| {
+            // With nothing to show the group takes no room, and the framework runs a view its empty clip hides in every
+            // pass: show none then.
+            if render_path.is_none() && redraw.is_none() && progress.is_none() {
+                return;
+            }
             let props = TrailingProps { render_path: render_path.clone(), redraw: redraw.clone(), job: progress.clone(), out: Outbox::new(&mut trailing_sent) };
             let _ = MemoView::new("status-bar-trailing", props, trailing_view).show(ui);
         })
@@ -243,7 +253,13 @@ fn file_size_readout(ui: &mut egui::Ui, item: StatusItem, bytes: Option<u64>) {
 /// picked in the main status bar's menu, which picking here changes too), as the reference application's floating
 /// document windows have along their bottom (#16415). `view` is the window's canvas as its last pass showed it; a window
 /// not shown yet has an empty bar. Returns a view the zoom field set.
-pub(crate) fn document_window_status(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: usize, view: Option<CanvasView>) -> Option<CanvasView> {
+pub(crate) fn document_window_status(
+    app: &mut PhotocraftApp,
+    ui: &mut egui::Ui,
+    host: crate::canvas::CanvasHost,
+    view: Option<CanvasView>,
+) -> Option<CanvasView> {
+    let doc = host.idx;
     let values = chrome_ui::status_values_of(app, doc);
     let item = chrome_ui::status_item(&app.ui.chrome);
     let document = app.session.documents().get(doc);
@@ -252,7 +268,8 @@ pub(crate) fn document_window_status(app: &mut PhotocraftApp, ui: &mut egui::Ui,
     let (mut picked, mut edited, mut invalid_zoom) = (None, None, None);
     Bar::new("", BarKind::Status).show(ui, |ui, _| {
         if let (Some(size), Some(view)) = (size, view) {
-            let out = StatusReadout::new(Bind::given(view.zoom), size, item, &values).clamp_out_of_range(true).colon_ratio(true).show(ui);
+            let zoom = crate::canvas::tools::floating_status_zoom(app, host, view.zoom);
+            let out = StatusReadout::new(Bind::given(zoom), size, item, &values).clamp_out_of_range(true).colon_ratio(true).show(ui);
             file_size_readout(ui, item, file_size);
             picked = out.item;
             edited = out.zoom_edits.value().map(|zoom| {
