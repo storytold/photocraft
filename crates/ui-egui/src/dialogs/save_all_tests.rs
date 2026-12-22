@@ -404,6 +404,23 @@ fn a_save_of_its_own_right_after_a_format_prompt_answers_stays_in_the_recording(
     assert!(saves[0].params.get("tiffCompression").is_none(), "the user's plain save is kept, not the run's TIFF save: {saves:?}");
 }
 
+/// Contents saved as a flat file that can no longer hold them: Save updates the smart object and
+/// then asks for a file name, since that file is still out of date (#27790).
+#[test]
+fn save_asks_for_a_file_when_the_contents_own_file_is_out_of_date() {
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files, &[(Some("/pics/parent.psd"), false)], &written);
+    let app = h.state_mut();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("layer.smartObjects.editContents", json!({})).unwrap();
+    app.session.active_mut().unwrap().path = Some("/pics/contents.png".into());
+    app.run("layer.new.layer", json!({})).unwrap();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(app, &ctx, "file.save", json!({})).unwrap();
+    assert!(app.file_dialog_open(), "a name is asked for");
+    assert!(app.session.active().unwrap().is_dirty());
+}
+
 /// An Edit Contents document saves back into its smart object, which journals Save Contents, not
 /// `file.save`: that step stays out of the recording too.
 #[test]
