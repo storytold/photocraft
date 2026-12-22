@@ -250,7 +250,7 @@ pub(crate) struct OpenAdjust {
     pub(crate) picker_base: Option<Value>,
     /// The picker and parameters its last sample produced: the sample is the latest edit while the parameters still match.
     picked: Option<(TonePicker, Value)>,
-    /// What the editor reads: histograms, channels, swatches. Rebuilt only when the target changes.
+    /// What the editor reads: histograms, channels, swatches. Only an unavailable histogram follows scratch recovery.
     pub(crate) setup: Arc<Mutex<EditorSetup>>,
     /// The recorded parameters the value was seeded from, for seeding again when an unresolved target resolves.
     recorded: Value,
@@ -780,6 +780,7 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
     let space = photocraft_engine::adjust_params::default_space(mode);
     let gray_plane = if matches!(kind, "levels" | "curves") { target.channel.as_ref().and_then(|c| c.gray) } else { None };
     let gray = gray_context(app, kind, target);
+    let mut failed_histogram_at = None;
     let histograms = match target.layer {
         Some(layer) if needs_histogram(kind) => {
             let source = match gray_plane {
@@ -790,7 +791,11 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
                 },
             };
             let scope = if kind == "threshold" && matches!(source, HistSource::Layer(_)) { tone::HistScope::Selection } else { tone::HistScope::WholeInput };
+            let scratch = crate::scratch_reads::generation();
             let counted = tone::histograms_with_scope(app, source, space, scope);
+            if counted.ch.is_empty() {
+                failed_histogram_at = Some(scratch);
+            }
             values::panel_histograms(&counted, space, gray, target.channel.as_ref())
         }
         _ => Vec::new(),
@@ -806,6 +811,7 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
             values::tone_channels(space, gray, target.channel.as_ref())
         },
         histograms,
+        failed_histogram_at,
         pickers_unavailable,
         gradients: if kind == "gradientMap" { adjust_editors::gradient_presets(app) } else { Vec::new() },
         swatches: if kind == "gradientMap" { gradient_map_swatches(&app.session.tools) } else { adjust_editors::swatches(app) },
@@ -1328,6 +1334,17 @@ fn follow_target(app: &mut PhotocraftApp, id: DialogId) {
     }
     let Ok(target) = resolved else { return };
     if target.layer == open.target.layer && target.channel == open.target.channel {
+        // Retry only failed snapshots after a scratch transition. Keep the live editor,
+        // picker and preview state, and never replace a valid opening count.
+        let failed = open.setup.lock().ok().and_then(|s| s.failed_histogram_at);
+        if failed.is_some_and(|generation| generation != crate::scratch_reads::generation()) {
+            let (kind, mode, setup) = (open.kind.clone(), open.mode, open.setup.clone());
+            let retry = build_setup(app, &kind, &target, mode, false);
+            if let Ok(mut shared) = setup.lock() {
+                shared.histograms = retry.histograms;
+                shared.failed_histogram_at = retry.failed_histogram_at;
+            }
+        }
         return;
     }
     let (kind, smart_mode) = (open.kind.clone(), curve_mode(app, &open.kind, &target));

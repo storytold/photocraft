@@ -1596,7 +1596,12 @@ mod tests {
         background.mask = Some(mask);
         spill::evict_all_for_tests();
         assert_eq!(spill::stats().resident_bytes, 0);
-        spill::scratch_handle_for_tests().unwrap().set_len(0).unwrap();
+        use std::io::{Read, Seek, Write};
+        let mut file = spill::scratch_handle_for_tests().unwrap();
+        file.rewind().unwrap();
+        let mut original = Vec::new();
+        file.read_to_end(&mut original).unwrap();
+        file.set_len(0).unwrap();
         // The selection stays resident in the healthy right tile.
         let mut selection = photocraft_raster::Surface::new(photocraft_doc::PixelFormat::GRAY8);
         selection.fill_rect(Rect::new(TILE_SIZE, 0, TILE_SIZE + 32, 64), &[1.0]);
@@ -1625,6 +1630,26 @@ mod tests {
         doc.layer_mut(bg).unwrap().mask.as_mut().unwrap().enabled = false;
         let unmasked = histograms(&mut app, HistSource::Layer(bg), ToneSpace::Rgb);
         assert_eq!(unmasked[0][255], TILE_SIZE as u32 * 2 * 64, "a disabled mask is not an input");
+
+        // A failed opening snapshot can recover without retargeting or reopening Levels.
+        let doc = Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
+        doc.layer_mut(id).unwrap().effects.items.clear();
+        let dialog = crate::adjust_dialog::open(&mut app, "image.adjustments.levels").unwrap();
+        let setup = app.adjust_open.as_ref().unwrap().setup.clone();
+        assert!(setup.lock().unwrap().failed_histogram_at.is_some());
+        let params = crate::adjust_dialog::command_params(&app, dialog);
+        file.rewind().unwrap();
+        file.write_all(&original).unwrap();
+        file.sync_all().unwrap();
+        let doc = &app.session.active().unwrap().doc;
+        for (_, tile) in doc.layer(id).unwrap().surface().unwrap().tiles() {
+            tile.try_bytes().unwrap();
+        }
+        let ctx = app.ctx().clone();
+        crate::adjust_dialog::take(&mut app, &ctx);
+        assert_eq!(setup.lock().unwrap().histograms[0][0], TILE_SIZE as u32 * 64);
+        assert!(setup.lock().unwrap().failed_histogram_at.is_none());
+        assert_eq!(crate::adjust_dialog::command_params(&app, dialog), params);
         spill::configure(None, 0).unwrap();
     }
 
