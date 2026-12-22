@@ -126,13 +126,19 @@ fn moving_set_for(app: &PhotocraftApp, moving_pixels: Option<bool>) -> Vec<Layer
     set
 }
 
-/// The Single Row and Single Column Marquee select the line under the pointer: the selection's edges are no target,
-/// or a click on the last selected line would land on the line beside it (#18173). Their press inside the selection
-/// and the selection drag already leave the selection out. With Command held the press goes to the Move stand-in,
-/// whose layer move snaps to the selection as the Move tool's does. The press decides for its whole gesture: Command
-/// pressed during a line drag leaves the release with the marquee, so the selection stays out until it ends.
-fn line_marquee(app: &PhotocraftApp) -> bool {
-    if !matches!(app.ui.tool, Tool::SingleRowMarquee | Tool::SingleColumnMarquee) || app.canvas_tools.mover.has_active_press() {
+/// A marquee being drawn is not pulled to the selection there is, whatever View › Snap To says: a box ends where the
+/// pointer is (#28094), and a Single Row or Single Column click selects the line under the pointer, not the one beside
+/// it (#18173). A press inside the selection and the selection drag already leave the selection out. A guide dragged
+/// from the ruler and an open Free Transform are not the box marquees' own drag. With Command held the press goes to
+/// the Move stand-in, whose layer move snaps to the selection as the Move tool's does. The press decides for its whole
+/// gesture: Command pressed during a drag leaves the release with the marquee, so the selection stays out until it ends.
+fn draws_marquee(app: &PhotocraftApp) -> bool {
+    let marquee = match app.ui.tool {
+        Tool::SingleRowMarquee | Tool::SingleColumnMarquee => true,
+        Tool::RectMarquee | Tool::EllipseMarquee => !app.guide_dragging && app.ui.transform.is_none(),
+        _ => false,
+    };
+    if !marquee || app.canvas_tools.mover.has_active_press() {
         return false;
     }
     app.canvas_tools.selection.marquee.phase() != SelectPhase::Idle || !moves_as_move_tool(app)
@@ -183,7 +189,7 @@ pub(crate) fn options(app: &PhotocraftApp, doc: Option<DocId>) -> SnapOptions {
     o.grid = st.grid && show.grid;
     o.layers = st.layers;
     o.document_bounds = st.document_bounds;
-    o.selection = !selection_moves(app, moving_pixels(app).unwrap_or(false)) && !line_marquee(app);
+    o.selection = !selection_moves(app, moving_pixels(app).unwrap_or(false)) && !draws_marquee(app);
     o.smart_guides = app.ui.view.shows(show.smart_guides);
     o
 }

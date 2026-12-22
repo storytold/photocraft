@@ -1499,6 +1499,8 @@ mod brush_settings_eraser_modes_tests;
 #[cfg(test)]
 mod marquee_draw_snap_tests;
 #[cfg(test)]
+mod marquee_selection_snap_tests;
+#[cfg(test)]
 mod mixer_brush_settings_greyed_tests;
 
 #[cfg(test)]
