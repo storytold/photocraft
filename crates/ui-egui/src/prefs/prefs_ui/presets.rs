@@ -1,10 +1,12 @@
 //! Edit › Presets › Preset Manager and Export/Import Presets, as hosted dialogs read back by `take`.
 
+use craft::behavior::GesturePhase;
 use craft::ui::contract::{Bind, Entry};
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
-use craft::ui::patterns::presets::{HostedPresetManager, PresetEvent};
+use craft::ui::patterns::presets::{HostedPresetManager, PresetEvent, PresetReorder};
 use craft::ui::runtime::env::Label;
+use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -17,13 +19,10 @@ type Manager = HostedPresetManager<String>;
 /// The command and dialog key of Export/Import Presets.
 const IO: &str = "edit.presets.exportImportPresets";
 
-/// The kinds the manager lists, with their ids in `edit.presets.presetManager`.
+/// The kinds the manager lists, with their ids in `edit.presets.presetManager`. Brushes, custom shapes and patterns
+/// are managed in their own panels.
 fn kinds() -> Vec<Entry<String>> {
-    vec![
-        Entry::new("brushes".to_string(), tl!("Brushes")),
-        Entry::new("customShapes".to_string(), tl!("Custom Shapes")),
-        Entry::new("patterns".to_string(), tl!("Patterns")),
-    ]
+    vec![Entry::new("contours".to_string(), tl!("Contours")), Entry::new("tools".to_string(), tl!("Tools"))]
 }
 
 /// The footer buttons of `kind`: Load… imports Photoshop brushes (.abr), so only Brushes has it.
@@ -41,11 +40,13 @@ fn load_names(app: &mut PhotocraftApp, kind: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Opens the Preset Manager on Brushes.
+/// Opens the Preset Manager, on Contours every time. A row drags to a new place, and the list's move shortcut moves the
+/// focused row (#26037).
 pub(crate) fn open_manager(app: &mut PhotocraftApp) -> DialogId {
-    let mut manager = Manager::new(tl!("Preset Manager"), kinds(), "brushes".to_string());
-    manager.names(load_names(app, "brushes"));
-    manager.actions(actions_for("brushes"));
+    let mut manager = Manager::new(tl!("Preset Manager"), kinds(), "contours".to_string());
+    manager.reorder(Some(PresetReorder::items()));
+    manager.names(load_names(app, "contours"));
+    manager.actions(actions_for("contours"));
     app.framework.dialogs.open(manager)
 }
 
@@ -116,23 +117,65 @@ fn take_manager(app: &mut PhotocraftApp) {
     }
 }
 
-/// Runs a Preset Manager row's rename or delete of `kind`'s preset at the event's index. For a custom shape, the Shapes
-/// panel's selection and the Custom Shape tool's shape stay on their shapes, as after the panel's own rename or delete
-/// (#14291).
+/// Runs a Preset Manager row's rename, delete or move of `kind`'s preset at the event's index. For a custom shape, the
+/// Shapes panel's selection and the Custom Shape tool's shape stay on their shapes, as after the panel's own rename or
+/// delete (#14291).
 pub(crate) fn run_event(app: &mut PhotocraftApp, kind: &str, event: PresetEvent<usize>) {
     let (request, deleted) = match event {
         PresetEvent::Rename { key, text, .. } => (json!({"action": "rename", "kind": kind, "index": key, "newName": text}), None),
         PresetEvent::Delete(key) => (json!({"action": "delete", "kind": kind, "index": key}), Some(key)),
+        // A dropped drag or the move shortcut on one preset (#26037). Several presets dragged at once were not measured
+        // and stay where they are.
+        PresetEvent::Reorder(edit) if matches!(edit.phase(), Some(GesturePhase::Commit) | None) => {
+            if let Some(mv) = edit.value().filter(|mv| !mv.copy && mv.keys.len() == 1) {
+                run_move(app, kind, mv.key, mv.to);
+            }
+            return;
+        }
         _ => return,
     };
     let chosen = (kind == "customShapes").then(|| preset_browser::shapes_before_manager_edit(app, deleted));
+    // A tool preset's names before the edit: the Tool Presets panel keeps its selection by name.
+    let tools_before = (kind == "tools").then(|| tool_preset_names(app));
+    let at = request["index"].as_u64().and_then(|at| usize::try_from(at).ok());
     match app.run("edit.presets.presetManager", request) {
         Ok(_) => {
             if let Some(chosen) = chosen {
                 preset_browser::keep_chosen_shapes(app, chosen);
             }
+            if let (Some(before), Some(at)) = (tools_before, at) {
+                follow_tool_preset_selection(app, &before, at, deleted.is_some());
+            }
         }
         Err(error) => app.ui.status = error,
+    }
+}
+
+/// Moves `kind`'s preset at `index` to `to`, counted among the presets left once it is taken out, as a drag or the move
+/// shortcut reports it. The new order is the order the Tool Presets panel and the contour pickers show.
+fn run_move(app: &mut PhotocraftApp, kind: &str, index: usize, to: usize) {
+    if let Err(error) = app.run("edit.presets.presetManager", json!({"action": "move", "kind": kind, "index": index, "to": to})) {
+        app.ui.status = error;
+    }
+}
+
+/// The names of the tool presets, in the Tool Presets panel's order.
+fn tool_preset_names(app: &PhotocraftApp) -> Vec<String> {
+    app.session.presets().tool_presets.iter().map(|preset| preset.name.clone()).collect()
+}
+
+/// After the Preset Manager renamed or deleted the tool preset at `at` of `before`, the Tool Presets panel's selection
+/// follows it as after the panel's own rename or delete: a rename moves it to the stored name (the one name the list
+/// did not have), a delete clears it.
+fn follow_tool_preset_selection(app: &mut PhotocraftApp, before: &[String], at: usize, deleted: bool) {
+    let id = preset_browser::TOOL_PRESETS.id;
+    if before.get(at).is_none_or(|name| app.ui.presets_ui.selected.get(id) != Some(name)) {
+        return;
+    }
+    if deleted {
+        app.ui.presets_ui.selected.remove(id);
+    } else if let Some(renamed) = tool_preset_names(app).into_iter().find(|name| !before.contains(name)) {
+        app.ui.presets_ui.selected.insert(id.into(), renamed);
     }
 }
 
