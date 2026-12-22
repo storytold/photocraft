@@ -181,3 +181,25 @@ fn a_flat_grid_leaves_only_the_box() {
     click_toggle(&mut h);
     assert!(held(&h).is_none());
 }
+
+/// Editing a smart object's stored warp first leaves nothing behind that a later warp on the moved box would be taken
+/// for: that one is kept, over the box's own picture.
+#[test]
+fn a_warp_made_after_editing_a_stored_one_is_kept() {
+    let mut h = transforming(|app| {
+        smart(app);
+        app.run("layer.smartObjects.warp", json!({"style": "flag", "bend": 40, "rect": [150, 120, 350, 270]})).unwrap();
+    });
+    let texels = |h: &H| h.state().transform_preview.as_ref().unwrap().textures.size();
+    let of_box = texels(&h);
+    click_toggle(&mut h);
+    assert_eq!(session_warp(&h).map(|w| w.style), Some(WarpStyle::Flag), "the stored warp is edited");
+    assert_ne!(texels(&h), of_box, "over the source without it");
+    click_toggle(&mut h);
+    scale(&mut h, 1.2);
+    click_toggle(&mut h);
+    let bent = bend(&mut h);
+    click_toggle(&mut h);
+    assert_eq!(held(&h), Some(bent), "the new warp stays with the box");
+    assert_eq!(texels(&h), of_box, "over the box's picture");
+}

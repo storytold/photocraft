@@ -1170,15 +1170,20 @@ fn keep_placed_masks_in_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if app.ui.transform.as_ref().is_some_and(|t| app.session.active().and_then(|st| st.doc.layer(LayerId(t.layer))).is_some_and(flattened)) {
         finish_preview(app, ctx, true);
     }
+    // This is an ordinary Warp: a stored warp is edited without coming here ([`enter_warp`]). The texels kept from
+    // editing one earlier are stale, also for a layer with no mask to keep: leaving would take them for its own.
+    if let Some(pv) = app.transform_preview.as_mut()
+        && pv.other_texels.as_ref().is_some_and(|o| o.stored_warp)
+    {
+        pv.other_texels = None;
+    }
     let (Some(t), Some(pv), Some(st)) = (app.ui.transform.as_ref(), app.transform_preview.as_ref(), app.session.active()) else { return };
     if t.selection || t.target.is_some() || t.path.is_some() || pv.styled.is_none() || pv.several.is_some() || !pv.ready() {
         return;
     }
     let (id, session) = (LayerId(t.layer), t.id);
     let Some(layer) = st.doc.layer(id) else { return };
-    // This is an ordinary Warp: a stored warp is edited without coming here ([`enter_warp`]). A
-    // pair left from editing it earlier is stale like any other: the session is back on the box's
-    // texels, and leaving this Warp must bring those back, not the unwarped source.
+    // A pair left from an earlier entry is stale: the session is back on the box's texels, and the masks may have changed.
     let stale = pv.other_texels.is_some();
     // The area the box's texels cover, as the mesh takes it ([`enter_warp`]): a placed smart
     // object's frame, an unfiltered source's, else the box's.
