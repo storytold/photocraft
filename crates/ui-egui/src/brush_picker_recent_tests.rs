@@ -170,24 +170,31 @@ fn a_deleted_preset_leaves_the_row_while_another_spelling_stays() {
     assert_eq!(recent(&app), [n[1].clone()], "its entry does not stand for the other spelling");
 }
 
-/// The keys of the row stay on their own presets while namesakes before them go, and leave with them.
-#[test]
-fn an_entry_follows_its_own_namesake() {
-    let mut app = app();
-    let n = names(&app);
+/// Adds three presets called "Twin", of sizes 31, 32 and 33.
+fn add_twins(app: &mut PhotocraftApp) {
     let lib = std::sync::Arc::make_mut(&mut *app.session.tools.presets);
     for size in [31.0, 32.0, 33.0] {
         let mut twin = lib[0].clone();
         (twin.name, twin.brush.size) = ("Twin".into(), size);
         lib.push(twin);
     }
+}
+
+/// The sizes of the "Twin" presets the row's entries stand for.
+fn twins(app: &PhotocraftApp) -> Vec<f32> {
+    let recent = &app.ui.brush_picker_state.recent;
+    recent.iter().filter_map(|e| e.key.preset_in(&app.session.tools.presets)).filter(|p| p.name == "Twin").map(|p| p.brush.size).collect()
+}
+
+/// The keys of the row stay on their own presets while namesakes before them go, and leave with them.
+#[test]
+fn an_entry_follows_its_own_namesake() {
+    let mut app = app();
+    let n = names(&app);
+    add_twins(&mut app);
     app.run("tools.setBrush", json!({"preset": "Twin", "presetOccurrence": 1})).unwrap();
     note_recent(&mut app);
     pick(&mut app, &n[1]);
-    let twins = |app: &PhotocraftApp| -> Vec<f32> {
-        let recent = &app.ui.brush_picker_state.recent;
-        recent.iter().filter_map(|e| e.key.preset_in(&app.session.tools.presets)).filter(|p| p.name == "Twin").map(|p| p.brush.size).collect()
-    };
     assert_eq!(twins(&app), [32.0]);
 
     app.run("brush.presets.delete", json!({"name": "Twin"})).unwrap();
@@ -198,4 +205,27 @@ fn an_entry_follows_its_own_namesake() {
     note_recent(&mut app);
     assert!(names(&app).contains(&"Twin".to_string()), "a namesake remains");
     assert_eq!(recent(&app), [n[1].clone()], "the entry goes with its preset");
+}
+
+/// A brush used while the pointer is on the row waits to join it, and follows its preset meanwhile.
+#[test]
+fn a_waiting_entry_follows_its_own_namesake() {
+    let mut app = app();
+    let n = names(&app);
+    add_twins(&mut app);
+    pick(&mut app, &n[2]);
+    let mut h = harness(app);
+    let row = h.get_by_label("Recent brushes").rect().center();
+    h.hover_at(row);
+    h.run_steps(2);
+    h.state_mut().run("tools.setBrush", json!({"preset": "Twin", "presetOccurrence": 1})).unwrap();
+    note_recent(h.state_mut());
+    pick(h.state_mut(), &n[1]);
+    assert!(twins(h.state()).is_empty(), "the brush waits while the pointer is on the row");
+
+    h.state_mut().run("brush.presets.delete", json!({"name": "Twin"})).unwrap();
+    note_recent(h.state_mut());
+    h.hover_at(egui::pos2(1190.0, 890.0));
+    h.run_steps(2);
+    assert_eq!(twins(h.state()), [32.0], "it joins the row as the preset that was used");
 }

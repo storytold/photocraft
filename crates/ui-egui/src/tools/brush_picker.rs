@@ -123,11 +123,20 @@ pub(crate) fn note_recent(app: &mut PhotocraftApp) {
     // Entries are noted under the preset's own spelling, so another spelling at that place is another preset.
     let exists = |key: &BrushKey| key.preset_in(&tools.presets).is_some_and(|p| key.preset_name().is_some_and(|(name, _)| p.name == name));
     let mut state = (*app.ui.brush_picker_state).clone();
-    let moved = follow_recent(&mut state.recent, &tools.followed_presets);
+    let moved = tools.followed_presets.iter().any(|f| f.now.as_ref() != Some(&f.noted));
+    if moved {
+        // The brushes waiting while the pointer is on the row join it now, so they follow as well.
+        state.release_recent();
+        follow_recent(&mut state.recent, &tools.followed_presets);
+    }
     if state.note_recent(current, exists) || moved {
         *app.ui.brush_picker_state = state;
     }
-    let noted = app.ui.brush_picker_state.recent.iter().filter_map(|entry| entry.key.preset_name());
+    let shown = &app.ui.brush_picker_state;
+    let mut with_waiting = (**shown).clone();
+    with_waiting.release_recent();
+    let waiting = with_waiting.recent.iter().filter(|entry| shown.recent.iter().all(|e| e.key != entry.key));
+    let noted = shown.recent.iter().chain(waiting).filter_map(|entry| entry.key.preset_name());
     let followed: Vec<_> = noted.map(|(name, nth)| (name.to_owned(), nth)).map(|noted| FollowedPreset { now: Some(noted.clone()), noted }).collect();
     if app.session.tools.followed_presets != followed {
         app.session.tools.followed_presets = followed;
@@ -135,20 +144,15 @@ pub(crate) fn note_recent(app: &mut PhotocraftApp) {
 }
 
 /// Puts each entry on the preset it was noted for, which a library edit may have left at another occurrence of its
-/// name, and drops the entries whose preset is gone. Returns whether an entry changed.
-fn follow_recent(recent: &mut Vec<RecentBrush<BrushKey>>, followed: &[FollowedPreset]) -> bool {
-    let mut changed = false;
+/// name, and drops the entries whose preset is gone.
+fn follow_recent(recent: &mut Vec<RecentBrush<BrushKey>>, followed: &[FollowedPreset]) {
     recent.retain_mut(|entry| {
         let noted = entry.key.preset_name();
-        let Some(preset) = followed.iter().find(|f| noted == Some((f.noted.0.as_str(), f.noted.1)) && f.now.as_ref() != Some(&f.noted)) else {
-            return true;
-        };
-        changed = true;
+        let Some(preset) = followed.iter().find(|f| noted == Some((f.noted.0.as_str(), f.noted.1))) else { return true };
         let Some((name, nth)) = &preset.now else { return false };
         entry.key = BrushKey::preset(name, *nth);
         true
     });
-    changed
 }
 
 /// Runs a pick of the recent row (#25077): switches to the entry's tool through its select command, so the tool's own
