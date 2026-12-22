@@ -358,3 +358,21 @@ fn a_stored_paragraph_style_with_the_reserved_id_is_not_listed_and_warns() {
     assert_eq!(l["styles"].as_array().unwrap().len(), 1, "only Basic Paragraph: the stored style could not be applied");
     assert!(l["warnings"][0].as_str().unwrap().contains("Shadow"));
 }
+
+#[test]
+fn a_basic_paragraph_with_a_stored_id_reserves_id_zero_not_that_id() {
+    let (mut s, _) = session("Hello");
+    {
+        let ts = &mut std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).text_styles;
+        ts.basic.id = 7;
+        // Id 7 is a selectable style; id 0 is Basic Paragraph and can't be a stored style's id.
+        ts.paragraph.push(ParagraphStyleDef { id: 7, name: "Seven".into(), ..Default::default() });
+        ts.paragraph.push(ParagraphStyleDef { id: 0, name: "Zero".into(), ..Default::default() });
+    }
+    let l = s.execute("type.paragraphStyle.list", json!({})).unwrap();
+    let names: Vec<_> = l["styles"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_string()).collect();
+    assert_eq!(names, ["Basic Paragraph", "Seven"]);
+    assert_eq!(l["styles"][0]["id"], 0);
+    assert_eq!(l["styles"][1]["id"], 7);
+    assert!(l["warnings"][0].as_str().unwrap().contains("Zero"));
+}
