@@ -303,6 +303,25 @@ impl Default for NotificationsPage {
 }
 
 pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs";
+/// Preferences › Performance: the hover tip of each row the window draws from its rule (#25968). The rows PhotoCraft
+/// draws itself carry theirs in `custom_rows.rs`.
+const PERFORMANCE_HELP: [(&str, &str); 6] = [
+    (
+        "cacheTileSize",
+        "The size of the tiles the GPU canvas draws the image in: larger tiles suit large images, smaller ones small images with many layers. Applies at next launch.",
+    ),
+    (
+        "lowResolutionPreviews",
+        "Live previews of large documents draw from a smaller copy while you adjust: faster, but blocky when zoomed in. Applies at once.",
+    ),
+    (
+        "lowLatencyDrawing",
+        "Shows each frame without waiting for the display, so strokes follow the pen sooner but the canvas may tear. Applies at next launch.",
+    ),
+    ("gpuMemoryMb", "How much graphics memory the canvas may keep for layers and effects, in MB; 0 picks an amount for you. Applies at once."),
+    ("effectCacheMb", "How much memory layer effects may keep so they redraw faster, in MB. Applies at once."),
+    ("linuxDisplayServer", "Which display server the window opens on: X11 runs it through XWayland on a Wayland session. Applies at next launch."),
+];
 pub(super) const EXPORT_LOCATION: &str = "export.quickExportLocation";
 pub(super) const RECENT_FONTS: &str = "type.recentFonts";
 /// The one Tooltips switch, on the Notifications page (#17388).
@@ -542,7 +561,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         tweak(&mut rules, "performance.lowLatencyDrawing", |r| r.hidden());
     }
     tweak(&mut rules, "performance.foregroundCompositeCaching", |r| {
-        r.label("Foreground composite caching").help("Reuse rendered layers above the edited layer to speed up GPU compositing.")
+        r.label("Foreground composite caching").help("Reuse rendered layers above the edited layer to speed up GPU compositing. Applies at once.")
     });
     tweak(&mut rules, "tools.eraseWithBrushTipOnStylusEraser", |r| {
         r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
@@ -660,6 +679,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, super::custom_rows::SPRING_TIMING, |r| r.label("Timing Sensitivity").custom_rows().shown_when("tools.springLoadedToolShortcuts", "true"));
 
     tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label("Reset All Warning Dialogs").custom_rows());
+    performance_help(&mut rules);
     general_page(&mut rules);
     // Preferences › Notifications (#17388): the page's one switch, and the two lines that stand beside it.
     // The intro and the System alerts row have no setting behind them, so the window draws their label and
@@ -801,6 +821,13 @@ const TOOLS_OPTIONS: [(&str, &str); 15] = [
     ("springLoadedTimingMs", "Timing Sensitivity"),
     ("zoomClickedPointToCenter", "Zoom Clicked Point to Center"),
 ];
+
+/// Gives each rule-drawn Performance row its [`PERFORMANCE_HELP`] tip.
+fn performance_help(rules: &mut BTreeMap<String, SettingRule>) {
+    for (key, text) in PERFORMANCE_HELP {
+        tweak(rules, &format!("performance.{key}"), |r| r.help(text));
+    }
+}
 
 /// PhotoCraft's own Tools rows (#18997), in the group under the reference rows.
 const TOOLS_OWN: [&str; 8] = [
@@ -1120,6 +1147,10 @@ mod plugins_page_groups_tests;
 #[cfg(test)]
 #[path = "../raw_workflow_presets_tests.rs"]
 mod raw_workflow_presets_tests;
+
+#[cfg(test)]
+#[path = "performance_tooltips_tests.rs"]
+mod performance_tooltips_tests;
 
 #[cfg(test)]
 #[path = "gamut_opacity_field_tests.rs"]
