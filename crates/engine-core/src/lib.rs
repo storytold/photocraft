@@ -170,6 +170,10 @@ pub use cmd::vp_cmds;
 pub use cmd::warp_cmds;
 pub use cmd::web_cmds;
 pub use cmd::wia_cmds;
+/// One entry of [`Session::smart_origins`]: the document, the contents, the file they came from and the bytes it holds
+/// for.
+pub type SmartOrigin = (photocraft_doc::DocId, photocraft_doc::SmartContentsId, String, std::sync::Arc<Vec<u8>>);
+
 pub use doc_state::{CopiedShapeAttributes, CopiedStyle, DocState, DocStateInputs, PRECHECKED, RoleModel, ToolState, selected_in};
 pub use error::{EngineError, Result};
 pub use install::{command_tables, install, register, session};
@@ -300,7 +304,7 @@ pub struct Session {
     /// links against (#12239). Session state only. The entry also holds the embedded bytes it was
     /// recorded for: Edit Contents uses it only while the object still holds those very bytes, so
     /// Replace Contents, Relink and Convert to Linked end it, and Undo of that step brings it back.
-    pub smart_origins: Vec<(photocraft_doc::DocId, photocraft_doc::SmartContentsId, String, std::sync::Arc<Vec<u8>>)>,
+    pub smart_origins: Vec<SmartOrigin>,
     /// Type › Save Default Type Styles: character and paragraph style new type layers start from.
     pub type_defaults: Option<(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)>,
     /// The font store `type.resolveMissingFonts` with `download` installs missing families from

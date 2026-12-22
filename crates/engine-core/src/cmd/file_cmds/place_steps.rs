@@ -341,6 +341,8 @@ impl PlaceSteps {
             deselect: input.on_selection.is_some(),
             origin: match (&input.file, &input.linked) {
                 (PlaceFile::Path(path), None) => Some(absolute_path(path)),
+                // The file dialog reads the file itself and names it by its full path; a bare name says nothing.
+                (PlaceFile::Bytes(_), None) if std::path::Path::new(&input.name).is_absolute() => Some(input.name.clone()),
                 _ => None,
             },
         })

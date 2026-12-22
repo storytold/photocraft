@@ -4841,7 +4841,6 @@ fn memory_preflight(name: &str, source: crate::jobs::OpenSource) -> crate::jobs:
         confirm_damage: true,
         smart_object: false,
         origin: None,
-        origin: None,
     }
 }
 

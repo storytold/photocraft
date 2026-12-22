@@ -132,6 +132,15 @@ fn edit_contents_resolves_links_against_the_embedded_file() {
     assert_eq!(shown["args"], json!(args));
     s.execute("layer.smartObjects.editContents", json!({"layer": nested.0})).expect("the relative link resolves next to inner.pcraft");
 
+    // The file dialog reads the file itself and places its bytes under the full path.
+    let mut picked = crate::session();
+    picked.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    let bytes = std::fs::read(&inner_file).unwrap();
+    crate::file_cmds::place_bytes(&mut picked, &inner_file.to_string_lossy(), bytes, None, &json!({"smartObject": true})).unwrap();
+    picked.execute("layer.smartObjects.editContents", json!({})).unwrap();
+    let nested = picked.active().unwrap().doc.walk().into_iter().find(|(_, _, l)| matches!(l.content, LayerContent::Smart(_))).map(|(_, _, l)| l.id).unwrap();
+    picked.execute("layer.smartObjects.editContents", json!({"layer": nested.0})).expect("a picked file's relative link resolves next to it");
+
     // Without the file it came from, the same contents have nothing to resolve against.
     let mut bare = crate::session();
     bare.execute("file.new", json!({"width": 32, "height": 32})).unwrap();

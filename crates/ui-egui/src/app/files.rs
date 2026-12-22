@@ -178,6 +178,7 @@ impl PhotocraftApp {
                 question,
                 policy_applied: false,
                 smart_object: false,
+                smart_origins: Vec::new(),
             },
         );
         Ok(warnings)
@@ -606,7 +607,7 @@ impl PhotocraftApp {
             settings.jpeg_quality = e.jpeg_quality.map(|q| q.clamp(1, 100));
             settings.webp_lossless = e.webp_lossless.unwrap_or(settings.webp_lossless);
             settings.webp_quality = e.webp_quality.map(|q| q.min(100));
-            settings.document_path = st.path.as_deref().map(std::path::PathBuf::from);
+            settings.document_path = st.link_path().map(std::path::PathBuf::from);
             settings.pcraft_cache = self.session.pcraft_cache(st.doc.id).cloned();
         }
         settings

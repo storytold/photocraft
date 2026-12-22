@@ -619,6 +619,7 @@ fn profile_cancel_cancels_whole_queue_including_memory_prompts() {
             question: Some(json!({"missing": false, "working": "sRGB", "embedded": "Adobe RGB"})),
             policy_applied: false,
             smart_object: false,
+            smart_origins: Vec::new(),
         },
     );
 
@@ -651,6 +652,7 @@ fn mixed_prompts_follow_arrival_order_fifo() {
             question: None,
             policy_applied: false,
             smart_object: false,
+            smart_origins: Vec::new(),
         },
     );
 
