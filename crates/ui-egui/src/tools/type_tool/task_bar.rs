@@ -56,11 +56,11 @@ fn shortcut_family<'a>(rows: &'a [HostFontRow], key: &str) -> Option<&'a str> {
     rows.iter().find(|row| row.key == key && matches!(row.kind, craft::font_manager::picker::HostFontKind::Face(_))).map(|row| row.key.as_str())
 }
 
-fn remember_font_pick(ctx: &egui::Context, id: egui::Id, shortcut: Option<&str>, catalogue: Option<&str>) {
-    if catalogue.is_some() {
-        ctx.data_mut(|data| data.remove::<String>(id));
-    } else if let Some(key) = shortcut {
+fn remember_font_pick(ctx: &egui::Context, id: egui::Id, shortcut: Option<&str>, catalogue_step: bool) {
+    if let Some(key) = shortcut {
         ctx.data_mut(|data| data.insert_temp(id, key.to_owned()));
+    } else if catalogue_step {
+        ctx.data_mut(|data| data.remove::<String>(id));
     }
 }
 
@@ -238,7 +238,8 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
     super::fonts::finish_font_state(app, font_state);
     super::values::follow_family(app, crate::type_font_preview::PreviewOwner::TaskBar, pick.preview, pick.rested.as_deref());
     let shortcut = pick.host_picked.as_deref().and_then(|key| shortcut_family(rows, key));
-    remember_font_pick(ui.ctx(), shortcut_id, shortcut, pick.picked.as_deref());
+    let catalogue_step = pick.picked.is_some() || pick.edit.events.began() || pick.edit.events.value().is_some();
+    remember_font_pick(ui.ctx(), shortcut_id, shortcut, catalogue_step);
     if let Some(picked) = pick.picked.or_else(|| shortcut.map(str::to_owned)) {
         fam = picked;
         app.ui.tool_options.type_font = fam.clone();
@@ -456,10 +457,10 @@ mod tests {
     fn a_catalogue_pick_leaves_the_shortcut_even_when_the_family_is_unchanged() {
         let ctx = egui::Context::default();
         let id = egui::Id::unique("shortcut-selection");
-        remember_font_pick(&ctx, id, Some("Family A"), None);
-        remember_font_pick(&ctx, id, None, None);
+        remember_font_pick(&ctx, id, Some("Family A"), false);
+        remember_font_pick(&ctx, id, None, false);
         assert_eq!(ctx.data(|data| data.get_temp::<String>(id)).as_deref(), Some("Family A"));
-        remember_font_pick(&ctx, id, None, Some("Family A"));
+        remember_font_pick(&ctx, id, None, true);
         assert!(ctx.data(|data| data.get_temp::<String>(id)).is_none());
     }
 
