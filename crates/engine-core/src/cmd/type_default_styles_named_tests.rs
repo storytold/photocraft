@@ -1,0 +1,180 @@
+//! #27923: Save Default Type Styles keeps the document's named character and paragraph styles, and Load
+//! Default Type Styles adds them to a document's style lists. Neither touches a layer or the history.
+
+use serde_json::{Value, json};
+
+use photocraft_doc::text_styles::{CharacterStyleDef, ParagraphStyleDef};
+use photocraft_doc::{Document, LayerContent, LayerId, TextStyles};
+
+use crate::Session;
+
+const SAVE: &str = "type.saveDefaultTypeStyles";
+const LOAD: &str = "type.loadDefaultTypeStyles";
+
+fn new_doc(s: &mut Session) {
+    s.execute("file.new", json!({"width": 300, "height": 200})).unwrap();
+}
+
+fn add_type(s: &mut Session, params: Value) -> LayerId {
+    LayerId(s.execute("type.create", params).unwrap()["layer"].as_u64().unwrap())
+}
+
+fn char_def(id: u32, name: &str, size: f32) -> CharacterStyleDef {
+    CharacterStyleDef { id, name: name.into(), attrs: json!({"size_pt": size, "underline": true}).as_object().unwrap().clone() }
+}
+
+fn para_def(id: u32, name: &str) -> ParagraphStyleDef {
+    ParagraphStyleDef {
+        id,
+        name: name.into(),
+        para_attrs: json!({"align": "Center"}).as_object().unwrap().clone(),
+        char_attrs: json!({"size_pt": 48.0}).as_object().unwrap().clone(),
+    }
+}
+
+fn set_styles(s: &mut Session, character: Vec<CharacterStyleDef>, paragraph: Vec<ParagraphStyleDef>) {
+    s.edit("styles", |doc, _| {
+        doc.text_styles = TextStyles { character, paragraph, ..Default::default() };
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn doc(s: &Session) -> &Document {
+    &s.active().unwrap().doc
+}
+
+/// The document without its style lists: what Load must leave alone.
+fn apart_from_styles(s: &Session) -> Document {
+    Document { text_styles: TextStyles::default(), ..doc(s).clone() }
+}
+
+fn history(s: &Session) -> Vec<String> {
+    s.active().unwrap().history.entries().into_iter().map(|e| format!("{e:?}")).collect()
+}
+
+/// A session whose saved set holds "Big" and "Head", saved while a pixel layer was active.
+fn saved() -> Session {
+    let mut s = crate::session();
+    new_doc(&mut s);
+    add_type(&mut s, json!({"text": "Src", "x": 40, "y": 90, "size": 48, "align": "center"}));
+    set_styles(&mut s, vec![char_def(1, "Big", 40.0)], vec![para_def(1, "Head")]);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let before = history(&s);
+    let r = s.execute(SAVE, json!({})).unwrap();
+    assert_eq!((&r["characterStyles"], &r["paragraphStyles"]), (&json!(1), &json!(1)), "{r}");
+    assert_eq!(history(&s), before);
+    s
+}
+
+#[test]
+fn load_adds_the_saved_styles_and_changes_no_layer_and_no_history() {
+    let mut s = saved();
+    new_doc(&mut s);
+    let a = add_type(&mut s, json!({"text": "Abc", "x": 50, "y": 100, "size": 12}));
+    let b = add_type(&mut s, json!({"text": "Def", "x": 50, "y": 150, "size": 20}));
+    // The document's own styles keep their place and ids; one is in use.
+    set_styles(&mut s, vec![char_def(7, "Own", 12.0)], Vec::new());
+    s.edit("use", |doc, _| {
+        let LayerContent::Text(t) = &mut doc.layer_mut(a).unwrap().content else { panic!("type") };
+        t.runs[0].style.style_sheet = Some(7);
+        Ok(())
+    })
+    .unwrap();
+    s.select_layer(a).unwrap();
+    s.execute("layer.select", json!({"layer": b.0, "mode": "add"})).unwrap();
+    let (layers, steps) = (apart_from_styles(&s), history(&s));
+    let r = s.execute(LOAD, json!({})).unwrap();
+    assert_eq!(r["loaded"], true, "{r}");
+    assert_eq!(apart_from_styles(&s), layers, "both selected type layers keep their look and style link");
+    assert_eq!(history(&s), steps);
+    let styles = &doc(&s).text_styles;
+    let names: Vec<_> = styles.character.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(names, ["Own", "Big"]);
+    assert_ne!(styles.character[1].id, 7, "a fresh id");
+    assert_eq!(styles.character[1].attrs, char_def(1, "Big", 40.0).attrs);
+    assert_eq!(styles.paragraph, [para_def(1, "Head")]);
+}
+
+#[test]
+fn load_works_with_a_pixel_layer_active_and_needs_a_type_layer_in_the_document() {
+    let mut s = saved();
+    new_doc(&mut s);
+    let before = doc(&s).clone();
+    let r = s.execute(LOAD, json!({})).unwrap();
+    assert_eq!((&r["loaded"], &r["reason"]), (&json!(false), &json!("noTypeLayer")), "{r}");
+    assert_eq!(*doc(&s), before);
+    add_type(&mut s, json!({"text": "Abc", "x": 50, "y": 100}));
+    s.execute("layer.new.layer", json!({})).unwrap();
+    assert_eq!(s.execute(LOAD, json!({})).unwrap()["loaded"], true);
+    assert_eq!(doc(&s).text_styles.character.len(), 1);
+}
+
+#[test]
+fn load_keeps_a_style_whose_name_the_document_has_and_says_so() {
+    let mut s = saved();
+    new_doc(&mut s);
+    add_type(&mut s, json!({"text": "Abc", "x": 50, "y": 100}));
+    set_styles(&mut s, vec![char_def(1, "Big", 20.0)], Vec::new());
+    let r = s.execute(LOAD, json!({})).unwrap();
+    assert_eq!(r["loaded"], true, "the paragraph style is new: {r}");
+    assert_eq!(r["skipped"], json!({"character": ["Big"], "paragraph": []}));
+    assert_eq!(doc(&s).text_styles.character, [char_def(1, "Big", 20.0)]);
+    // Again: nothing is new, and the document is not touched.
+    let revision = s.active().unwrap().revision;
+    let r = s.execute(LOAD, json!({})).unwrap();
+    assert_eq!((&r["loaded"], &r["reason"]), (&json!(false), &json!("allNamesExist")), "{r}");
+    assert_eq!(s.active().unwrap().revision, revision);
+}
+
+#[test]
+fn save_replaces_the_earlier_set_and_nothing_saved_loads_nothing() {
+    let mut s = crate::session();
+    new_doc(&mut s);
+    add_type(&mut s, json!({"text": "Abc", "x": 50, "y": 100, "size": 60}));
+    let before = doc(&s).clone();
+    let r = s.execute(LOAD, json!({})).unwrap();
+    assert_eq!((&r["loaded"], &r["reason"]), (&json!(false), &json!("noSavedStyles")), "{r}");
+    assert_eq!(*doc(&s), before);
+
+    let mut s = saved();
+    new_doc(&mut s);
+    add_type(&mut s, json!({"text": "Abc", "x": 50, "y": 100, "size": 60}));
+    // No named styles here: the save leaves an empty set.
+    s.execute(SAVE, json!({})).unwrap();
+    assert_eq!(s.execute(LOAD, json!({})).unwrap()["reason"], "noSavedStyles");
+}
+
+/// New type starts plain, whatever the layer that was active at the save looked like.
+#[test]
+fn a_save_does_not_change_new_type() {
+    let create = json!({"text": "Abc", "x": 50, "y": 100});
+    let style = |s: &Session, id: LayerId| match &doc(s).layer(id).unwrap().content {
+        LayerContent::Text(t) => (t.char_runs(), t.paragraph_runs()),
+        c => panic!("not type: {}", c.kind_name()),
+    };
+    let mut plain = crate::session();
+    new_doc(&mut plain);
+    let id = add_type(&mut plain, create.clone());
+    let expected = style(&plain, id);
+    let mut s = saved();
+    let id = add_type(&mut s, create);
+    assert_eq!(style(&s, id), expected);
+}
+
+/// Load during a coalesced text edit: the edit goes on as the one state it was.
+#[test]
+fn load_does_not_split_a_text_edit_in_progress() {
+    let mut s = saved();
+    new_doc(&mut s);
+    let id = add_type(&mut s, json!({"text": "Abc", "x": 50, "y": 100}));
+    let typed = |s: &mut Session, text: &str| {
+        s.execute("type.edit", json!({"layer": id.0, "start": 3, "end": 3, "text": text, "coalesce": "edit-1"})).unwrap();
+    };
+    typed(&mut s, "d");
+    let steps = history(&s).len();
+    s.execute(LOAD, json!({})).unwrap();
+    typed(&mut s, "e");
+    assert_eq!(history(&s).len(), steps);
+    assert_eq!(doc(&s).text_styles.character.len(), 1);
+}
