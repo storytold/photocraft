@@ -66,3 +66,67 @@ fn other_fill_placements_keep_the_existing_sampling() {
         assert_eq!(render(&tile, &fill, rect), render(&tile, &prior, rect), "link={link} phase={phase:?} scale={scale} angle={angle}");
     }
 }
+
+/// #26332: the reference application's test tile, 20 x 20: red, green, blue and black quadrants
+/// (top left, top right, bottom left, bottom right), with one white pixel at (0, 0).
+fn quadrant_pattern() -> Pattern {
+    const SIDE: i32 = 20;
+    let mut surface = Surface::new(PixelFormat::RGBA8);
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let px = match (x < SIDE / 2, y < SIDE / 2) {
+                _ if (x, y) == (0, 0) => [1.0, 1.0, 1.0, 1.0],
+                (true, true) => [1.0, 0.0, 0.0, 1.0],
+                (false, true) => [0.0, 1.0, 0.0, 1.0],
+                (true, false) => [0.0, 0.0, 1.0, 1.0],
+                (false, false) => [0.0, 0.0, 0.0, 1.0],
+            };
+            surface.write_pixel(x, y, &px);
+        }
+    }
+    Pattern::new("Quadrant test tile", surface, SIDE as u32, SIDE as u32)
+}
+
+/// The letter of the test tile's colour a rendered pixel shows: W, R, G, B or K.
+fn letter(px: [f32; 4]) -> char {
+    match (px[0] > 0.5, px[1] > 0.5, px[2] > 0.5) {
+        (true, true, true) => 'W',
+        (true, false, false) => 'R',
+        (false, true, false) => 'G',
+        (false, false, true) => 'B',
+        (false, false, false) => 'K',
+        _ => '?',
+    }
+}
+
+/// The 22 pixels of row 0 or column 0 of an unlinked 100 % Pattern Fill of the quadrant tile at
+/// `angle`, on a 400 x 300 px RGB 8-bit document as measured.
+fn measured_line(angle: f32, column: bool) -> String {
+    let tile = quadrant_pattern();
+    let fill = Fill::Pattern { name: tile.name.clone(), id: tile.id.clone(), scale: 1.0, angle, link: false, phase: (0.0, 0.0) };
+    let mut doc = Document::new("Pattern Fill", Size::new(400, 300), ColorMode::Rgb, SampleType::U8);
+    doc.patterns.push(tile);
+    doc.layers.push(Layer::new("Pattern Fill", LayerContent::Fill(fill)));
+    let rect = if column { Rect::new(0, 0, 1, 22) } else { Rect::new(0, 0, 22, 1) };
+    crate::render(&doc, rect).px.iter().map(|px| letter(*px)).collect()
+}
+
+/// #26332: the three strings measured on the reference application. Along the axis that keeps the
+/// tile's direction (row 0 at Angle 90) the render matches exactly. Along the reversed axis (column
+/// 0 at Angle 90, row 0 at Angle -90) the measured strings hold the white pixel twice in 20 cells
+/// (cells 0, 19 and 20) and lose one cell of the second quadrant, which no rotation of the tile grid
+/// can give: a one-to-one quarter turn shows each tile pixel once per 20 cells. The render keeps the
+/// one-to-one turn and differs from those two strings at exactly those two cells, 10 and 19.
+#[test]
+fn quarter_turns_match_the_measured_strings_except_the_reversed_axis_edge_cells() {
+    assert_eq!(measured_line(90.0, false), "WRRRRRRRRRBBBBBBBBBBWR", "Angle 90, row 0");
+    for (what, got, measured) in [
+        ("Angle 90, column 0", measured_line(90.0, true), "WGGGGGGGGGRRRRRRRRRWWG"),
+        ("Angle -90, row 0", measured_line(-90.0, false), "WBBBBBBBBBRRRRRRRRRWWB"),
+    ] {
+        assert_eq!(got.len(), measured.len(), "{what}: {got}");
+        assert_eq!(got.matches('W').count(), 2, "{what}: one white pixel per 20 cells: {got}");
+        let differing: Vec<usize> = got.chars().zip(measured.chars()).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect();
+        assert_eq!(differing, [10, 19], "{what}: rendered {got}, measured {measured}");
+    }
+}
