@@ -152,3 +152,59 @@ fn a_click_on_the_image_that_commits_a_value_still_paints() {
     click_doc(&mut h, [32.0, 24.0]);
     assert_eq!((h.state().session.tools.brush.angle, steps(&h)), (30.0, n + 1));
 }
+
+/// The strokes of a click just beside the image reach over its edge.
+#[test]
+fn a_click_near_the_edge_that_commits_a_value_still_paints_what_reaches_the_image() {
+    let mut h = harness();
+    h.state_mut().run("edit.fill", json!({"color": "#2030c0"})).unwrap();
+    h.state_mut().run("history.setSource", json!({"state": 0})).unwrap();
+    let n = steps(&h);
+    draft(&mut h, "Opacity", "30");
+    let pixels = |h: &H| h.state().session.active().unwrap().doc.background().and_then(|l| l.surface()).unwrap().rgba(0, 24);
+    let before = pixels(&h);
+    click_doc(&mut h, [-2.0, 24.0]);
+    assert_eq!(steps(&h), n + 1);
+    assert_ne!(pixels(&h), before);
+}
+
+/// The box around this path overlaps the image; the path itself does not.
+#[test]
+fn a_drag_around_a_corner_that_commits_a_value_only_commits() {
+    let mut h = harness();
+    h.state_mut().run("tools.setBrush", json!({"brush": {"size": 1.0}})).unwrap();
+    let n = steps(&h);
+    draft(&mut h, "Angle", "30");
+    let path = [[-30.0, 24.0], [-30.0, -30.0], [32.0, -30.0]].map(|at| crate::canvas::testing::to_screen(h.state(), at));
+    h.hover_at(path[0]);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: path[0], button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    for pos in &path[1..] {
+        h.event(egui::Event::PointerMoved(*pos));
+        h.run_steps(1);
+    }
+    h.event(egui::Event::PointerButton { pos: path[2], button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(4);
+    assert_eq!((h.state().session.tools.brush.angle, steps(&h)), (30.0, n));
+}
+
+/// Enter closes the alert while the button is still down.
+#[test]
+fn an_alert_closed_before_the_release_still_counts_the_click_as_a_stroke() {
+    let mut h = harness();
+    let n = steps(&h);
+    draft(&mut h, "Angle", "400");
+    let pos = crate::canvas::testing::to_screen(h.state(), PASTEBOARD);
+    h.hover_at(pos);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(3);
+    assert_eq!(alerts(&h), 1);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(alerts(&h), 0);
+    h.event(egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(4);
+    assert_eq!((h.state().session.tools.brush.angle, steps(&h)), (180.0, n + 1));
+}

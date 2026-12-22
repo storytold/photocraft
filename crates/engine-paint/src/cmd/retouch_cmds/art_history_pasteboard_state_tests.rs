@@ -82,3 +82,18 @@ fn a_selection_or_locked_transparency_keeps_the_pasteboard_click_quiet() {
     click(&mut s, [-300, 16], json!({"state": n})).unwrap();
     assert_eq!(steps(&s), n, "locked transparency");
 }
+
+/// The shell's click that only commits a typed value.
+#[test]
+fn pasteboard_state_off_records_only_a_stroke_that_paints() {
+    let mut s = held_back_session(8);
+    let n = steps(&s);
+    for size in [8, 5000] {
+        click(&mut s, [-20000, 16], json!({"pasteboardState": false, "size": size})).unwrap();
+        assert_eq!(steps(&s), n, "size {size}");
+    }
+    let before = pixels(&s);
+    click(&mut s, [-2, 16], json!({"pasteboardState": false})).unwrap();
+    assert_eq!(steps(&s), n + 1);
+    assert_ne!(pixels(&s), before);
+}

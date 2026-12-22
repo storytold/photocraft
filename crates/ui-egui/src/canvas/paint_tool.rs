@@ -39,6 +39,7 @@ pub(crate) struct PaintStroke {
     pub(crate) tool: Tool,
     /// A History Brush or Erase to History stroke's options as at the press: a tool key during the
     /// drag changes the tool and its brush, not the stroke (`retouch_ui::history_brush_params`).
+    /// For the Art History Brush, params added to the options bar's.
     pub(crate) history_params: Option<serde_json::Value>,
     /// Where the stroke began (the ⇧-click line's first point when it has one).
     pub(crate) start: [f64; 2],
@@ -70,6 +71,8 @@ pub(crate) struct PaintStroke {
     /// The press came from a pen, by the pointer's own kind: with Windows Ink the tablet feed reads
     /// nothing, so the feed alone does not tell a pen from a mouse.
     pub(crate) pen: bool,
+    /// The press ended the edit of a text field, and its value brought up no alert (#27170).
+    pub(crate) ended_edit: bool,
 }
 
 impl PaintStroke {
@@ -91,6 +94,7 @@ impl PaintStroke {
             background_mouse_line: false,
             pointer_at: None,
             pen: false,
+            ended_edit: false,
         }
     }
 
@@ -222,27 +226,6 @@ pub(crate) fn note_press(ctx: &egui::Context, raw_input: &egui::RawInput) {
         let editing = ctx.text_edit_focused();
         ctx.data_mut(|data| data.insert_temp(press_in_field_id(), editing));
     }
-}
-
-/// Whether an Art History Brush gesture only ended the edit of a typed value: its press left a text field and it never
-/// reached the image. When the value brought up an alert, the gesture still counts as a stroke (#27170).
-fn only_ends_an_edit(app: &PhotocraftApp, stroke: &PaintStroke) -> bool {
-    if stroke.tool != Tool::ArtHistoryBrush
-        || !app.ctx().data(|data| data.get_temp::<bool>(press_in_field_id())).unwrap_or(false)
-        || !app.framework.dialogs.open_dialogs().is_empty()
-    {
-        return false;
-    }
-    // The box around the points: a fast drag can cross the image without a point on it.
-    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-    for p in &stroke.points {
-        lo = [lo[0].min(p[0]), lo[1].min(p[1])];
-        hi = [hi[0].max(p[0]), hi[1].max(p[1])];
-    }
-    app.session.active().is_some_and(|st| {
-        let b = st.doc.bounds();
-        hi[0] < f64::from(b.x0) || hi[1] < f64::from(b.y0) || lo[0] >= f64::from(b.x1) || lo[1] >= f64::from(b.y1)
-    })
 }
 
 /// Does a `tool` stroke change while the pointer is held still: a live stroke's airbrush or
@@ -517,6 +500,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     stroke.clear = clear;
     stroke.line = from.is_some();
     stroke.pen = pointer.kind == PointerKind::Pen;
+    stroke.ended_edit = app.ctx().data(|data| data.get_temp(press_in_field_id())).unwrap_or(false);
     // A stored Clear or Behind that the target refuses paints as Normal (#17552), so it chains
     // its Auto Erase choice like a Normal stroke. Held Clear is explicit erase.
     let refused = |behind| photocraft_engine::brush_cmds::refuses_stroke_mode(&app.session, &json!({"target": paint_target(app)}), behind);
@@ -574,6 +558,8 @@ impl CanvasTool for PaintTool<'_> {
             // The readout request lasts one pass: a pass without pointer input repeats it.
             app.brush_resize.hud(app, cx);
             let Some(stroke) = state.stroke.as_mut() else { return };
+            // Noted while the button is down: Enter can close the alert before the release.
+            stroke.ended_edit &= app.framework.dialogs.open_dialogs().is_empty();
             crate::adjustment_brush::choose_readout(app, stroke.tool, &stroke.points, cx);
             let stale_mixer =
                 stroke.tool == Tool::MixerBrush && app.live_stroke.is_some() && app.session.active_index().is_none_or(|idx| live_stroke(app, idx).is_none());
@@ -721,9 +707,9 @@ impl CanvasTool for PaintTool<'_> {
                 stroke.line = true;
                 stroke.background_mouse_line = line.mouse;
             }
-            if only_ends_an_edit(app, &stroke) {
-                drop_stroke(app, state);
-                return;
+            // Such a click beside the image only commits the value; the engine knows whether the stroke painted (#27170).
+            if stroke.tool == Tool::ArtHistoryBrush && stroke.ended_edit && app.framework.dialogs.open_dialogs().is_empty() {
+                stroke.history_params = Some(json!({"pasteboardState": false}));
             }
             super::strokes::finish(app, stroke);
             app.trail = None;

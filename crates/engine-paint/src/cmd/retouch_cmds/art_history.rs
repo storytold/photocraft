@@ -456,7 +456,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     // transparency) is a quiet no-op; one the tolerance alone holds back adds an unchanged state (#12636),
     // and so does one on the pasteboard (#27170).
     let on_canvas = |&[x, y, _]: &[f32; 3]| canvas.contains(x.floor() as i32, y.floor() as i32);
-    let on_pasteboard = !pts.iter().any(on_canvas);
+    let on_pasteboard = !pts.iter().any(on_canvas) && p.get("pasteboardState").and_then(Value::as_bool).unwrap_or(true);
     let mut nothing_written = false;
     let dmg = run_stroke(s, "Art History Brush", id, p, |doc, surf, sel, lock| {
         // Not measured with a selection or Lock Transparency, which the Background always has.
