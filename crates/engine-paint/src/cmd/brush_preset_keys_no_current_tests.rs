@@ -35,7 +35,7 @@ fn first_and_last_still_select_from_an_unselected_brush() {
     for command in ["tools.firstBrush", "tools.lastBrush"] {
         let mut s = crate::session();
         s.execute("tools.setBrush", json!({"reset": true})).unwrap();
-        let order = super::panel_order(&s.tools.presets);
+        let order = super::panel_layout(&s.tools.presets);
         let index = if command == "tools.firstBrush" { order.first() } else { order.last() }.copied().unwrap();
         let expected = s.tools.presets[index].clone();
         let expected_brush = expected.picked_over(&s.tools.brush);
