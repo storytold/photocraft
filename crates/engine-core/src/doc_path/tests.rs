@@ -174,7 +174,7 @@ fn undoing_replace_contents_restores_the_embedded_origin() {
 
     s.execute("edit.undo", json!({})).unwrap();
     s.execute("layer.smartObjects.editContents", json!({})).unwrap();
-    assert!(s.active().unwrap().link_base.is_some(), "the original contents are back, with their origin");
+    assert_eq!(s.active().unwrap().link_base.as_deref(), Some(&*inner_file.to_string_lossy()), "the original contents are back, with their origin");
 }
 
 /// Undo of Update Smart Objects (Save Contents) puts the earlier embedded bytes back, and with them
@@ -199,12 +199,12 @@ fn undoing_save_contents_keeps_the_embedded_origin() {
 
     s.execute("edit.undo", json!({})).unwrap();
     s.execute("layer.smartObjects.editContents", json!({})).unwrap();
-    assert!(s.active().unwrap().link_base.is_some(), "the original contents are back, with their origin");
+    assert_eq!(s.active().unwrap().link_base.as_deref(), Some(&*inner_file.to_string_lossy()), "the original contents are back, with their origin");
     s.execute("file.close", json!({"save": "discard"})).unwrap();
 
     s.execute("edit.redo", json!({})).unwrap();
     s.execute("layer.smartObjects.editContents", json!({})).unwrap();
-    assert!(s.active().unwrap().link_base.is_some(), "the saved contents have the origin too");
+    assert_eq!(s.active().unwrap().link_base.as_deref(), Some(&*inner_file.to_string_lossy()), "the saved contents have the origin too");
 }
 
 /// New Smart Object via Copy gives the copy independent contents from the same file: its Edit
