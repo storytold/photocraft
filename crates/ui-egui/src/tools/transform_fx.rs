@@ -502,6 +502,14 @@ fn rect(r: PixelRect) -> Rect {
     Rect::new(r.x0, r.y0, r.x1, r.y1)
 }
 
+/// The document's canvas in the preview's pixels (`scale` × document pixels): the frame of a
+/// gradient not aligned with the layer.
+fn canvas(doc: &Document, scale: f64) -> Rect {
+    let c = doc.bounds();
+    let at = |v: i32| (f64::from(v) * scale).round() as i32;
+    Rect::new(at(c.x0), at(c.y0), at(c.x1), at(c.y1))
+}
+
 /// Composite the resampled `content` (taken, not copied) with `work`'s style over `plan.shown`, on
 /// transparency.
 /// `work` is [`work_layer`] at `plan.scale`; `doc` gives the global light and the patterns. `None`
@@ -542,7 +550,7 @@ fn compose_over(doc: &Document, work: &Layer, plan: &StylePlan, content: StyledC
             if fill_blend {
                 blend_fill(work, &layer, &mut over);
             } else {
-                effects::composite_with_effects(work, &layer, &mut over, &maps, bounds, &doc.patterns, quantum);
+                effects::composite_with_effects(work, &layer, &mut over, &maps, (bounds, canvas(doc, plan.scale)), &doc.patterns, quantum, doc.mode);
             }
         };
         // The blend over the layers under the box takes the document's blend flags, as its
@@ -803,6 +811,37 @@ mod tests {
         }
     }
 
+    /// #15000 review round 2: the preview composites the resampled layer over transparency, so
+    /// the "opaque backdrop under the layer" condition the issue measured never holds there: an
+    /// Inside stroke at 50 % opacity with Overprint on previews today's replace path (the band
+    /// pixel carries the stroke's own alpha over nothing), not the document's blend over the
+    /// layer's pixels, and the flag moves nothing in the preview. Pinned, not redesigned: making
+    /// the preview match the document would mean compositing it onto the document's backdrop.
+    #[test]
+    fn an_inside_stroke_with_overprint_previews_today_s_rule_on_transparency() {
+        let inside = |overprint: bool| {
+            Effect::Stroke(StrokeFx {
+                common: FxCommon::new(BlendMode::Normal, 0.5),
+                size: 4.0,
+                position: StrokePosition::Inside,
+                paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
+                overprint,
+                fill: Default::default(),
+            })
+        };
+        let quad = rect_quad([60.0, 60.0, 140.0, 140.0]);
+        let (off, plan) = composite(&styled(vec![inside(false)]), 20, 20, quad, 1.0);
+        let (on, _) = composite(&styled(vec![inside(true)]), 20, 20, quad, 1.0);
+        assert_eq!(off.pixels, on.pixels, "the preview composites over transparency: the flag must not move it");
+        // In the document this band (2 px inside a 4 px inside stroke) is 127.0.127.5 over the
+        // blue layer; the preview keeps today's rule: the stroke over nothing - measured at this
+        // head: the band pixel is 128.0.0 with the stroke's own 50 % alpha.
+        let p = at(&on, &plan, 62.0, 100.0);
+        assert!(p.r() == 128 && p.g() == 0 && p.b() == 0 && (p.a() as i32 - 128).abs() <= 2, "band pixel {p:?}");
+        // Past the band the block's own colour is untouched.
+        assert!(is(at(&on, &plan, 100.0, 100.0), FILL));
+    }
+
     /// The style is laid on in parallel bands: the result is the one a single pass gives.
     #[test]
     fn bands_join_without_a_seam() {
@@ -828,9 +867,10 @@ mod tests {
             &crop(&content, shown),
             &mut whole,
             &maps,
-            bounds,
+            (bounds, canvas(&doc, plan.scale)),
             &doc.patterns,
             photocraft_compose::adjustment_quantum(doc.depth),
+            doc.mode,
         );
         assert!(banded.pixels == image(&whole).pixels, "banded and whole composites differ");
         assert!(banded.pixels.iter().any(|p| is(*p, RED)) && banded.pixels.iter().any(|p| is(*p, GREEN)) && banded.pixels.iter().any(|p| is(*p, FILL)));
