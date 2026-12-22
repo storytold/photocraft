@@ -383,7 +383,8 @@ pub(crate) fn rect_around(d: &Dab, reach: f32) -> Rect {
     Rect::new(cx.saturating_sub(rr), cy.saturating_sub(rr), cx.saturating_add(rr).saturating_add(1), cy.saturating_add(rr).saturating_add(1))
 }
 
-/// Shared renderer eligibility; cursor metadata must not guess a different painted path.
+/// Whether a dab at the tip's defined size or above takes the measured hot spot. Below that size
+/// [`ReducedTip`] does; the cursor covers both through [`sampled_dab_measured`].
 pub(crate) fn sampled_pixel_hotspot_applies(
     b: &BrushSettings,
     binary: bool,
@@ -394,7 +395,7 @@ pub(crate) fn sampled_pixel_hotspot_applies(
 ) -> bool {
     // Only binary, static native/enlarged primary tips were measured. Pressure and effectful
     // Shape Dynamics keep the legacy mapping as size or pose changes; an enabled but inert
-    // section remains static. The cursor shares this eligibility.
+    // section remains static.
     sampled_dab_measured(b, binary, d, dual, pixel_hotspot) && dimensions.is_some_and(|(w, h)| 2.0 * d.radius >= w.max(h) as f32)
 }
 

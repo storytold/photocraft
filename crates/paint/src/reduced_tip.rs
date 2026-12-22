@@ -86,8 +86,8 @@ impl ReducedTip {
         // Linear in the brush size between the two levels' own sizes.
         let blend = if level < m.reduced.len() { (2.0 - 2.0 * (1u64 << level.min(40)) as f32 / step).clamp(0.0, 1.0) } else { 0.0 };
         let hot = ((w / 2) as f32, (h / 2) as f32);
-        // The footprint starts half a pixel before the hot spot's scaled offset. A blurred level
-        // reaches one pixel further, and an odd width counts as the next even one.
+        // Pixel centres count from one document pixel before the hot spot's scaled offset. A
+        // blurred level reaches one pixel further, and an odd width counts as the next even one.
         let more = if level >= 1 { 1.0 } else { 0.0 };
         let span = |hot: f32, n: usize| {
             let from = -hot / step - 1.0;
