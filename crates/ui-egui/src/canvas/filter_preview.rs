@@ -454,7 +454,7 @@ pub(super) fn ensure_proxy_preview(app: &mut PhotocraftApp, idx: usize, zoom: f3
     if fine < k && app.gpu.as_ref().is_some_and(|g| g.supports(&doc)) {
         k = fine;
     }
-    if k <= 1 {
+    if k <= 1 || photocraft_compose::proxy::grain_needs_full_preview(&doc, layer) {
         return None;
     }
     let fresh = matches!(&app.proxy, Some((d, r, kk, _)) if *d == doc_id && *r == revision && *kk == k);
@@ -471,7 +471,7 @@ pub(super) fn ensure_proxy_preview(app: &mut PhotocraftApp, idx: usize, zoom: f3
         let l = proxy.layer(layer)?;
         let LayerContent::Adjustment(a) = &l.content else { return None };
         let kind = photocraft_engine::commands::adjustment_kind(a);
-        let preview = photocraft_engine::adjust_params::from_params(kind, &params, Some(a), proxy.mode).unwrap_or_else(|_| a.clone());
+        let preview = photocraft_engine::adjust_params::layer_from_params(kind, &params, a, proxy.mode, layer).unwrap_or_else(|_| a.clone());
         let mut p = (*proxy).clone();
         if let Some(lm) = p.layer_mut(layer) {
             lm.content = LayerContent::Adjustment(preview);

@@ -43,3 +43,9 @@ Check of 2026-12-20 (standards/naming.md rule 4): "Agent" is an ordinary descrip
 program that acts for the person. Several unrelated editors and development tools name a panel or
 mode that runs such a program "Agent" or "Agent panel" in this descriptive sense. No register search
 was run for this single common word. This is a naming record, not a legal determination.
+
+## Grain (layer.newAdjustmentLayer.grain)
+
+Layer › New Adjustment Layer › Grain… (#1748) and its Properties rows (Amount, Size, Roughness) use plain descriptive words for the film grain the layer adds.
+
+Check of 2026-12-02 (standards/naming.md rule 4): no mark named or containing "Grain" on the reference application owner's published trademark list. Several unrelated photo editors use the word for the same effect, and PhotoCraft already uses it for a Filter Gallery filter. The USPTO, EUIPO/TMview and WIPO registers were not searched. This is a naming record, not a legal determination.
