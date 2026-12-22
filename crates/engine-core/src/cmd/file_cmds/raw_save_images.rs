@@ -262,10 +262,13 @@ fn numbers_taken_names(options: &SaveImagesOptions) -> bool {
 }
 
 /// Writes `bytes` to `path`, never over a file that is there: with `number_from`, the extension of `path`, a taken name
-/// is retried as `name_1`, `name_2`… Returns the path written; its `Some` says the file is in place but its completion could
-/// not be confirmed (the folder could not be flushed).
+/// is retried as `name_1`, `name_2`… A name that is visibly taken is skipped without staging the bytes, so a folder full
+/// of earlier saves costs a lookup per number, not a write; the no-replace write still claims the name atomically, and
+/// a name another program takes meanwhile moves on to the next number. A cancel on `ctx` ends the search before the next
+/// try. Returns the path written; its `Some` says the file is in place but its completion could not be confirmed (the
+/// folder could not be flushed).
 #[cfg(not(target_arch = "wasm32"))]
-fn publish(path: &str, bytes: &[u8], number_from: Option<&str>) -> Result<(String, Option<String>)> {
+fn publish(path: &str, bytes: &[u8], number_from: Option<&str>, ctx: &JobCtx) -> Result<(String, Option<String>)> {
     /// The last number tried for a taken name.
     const LAST_TAKEN_NUMBER: u32 = 9999;
     let target = std::path::Path::new(path);
@@ -275,24 +278,34 @@ fn publish(path: &str, bytes: &[u8], number_from: Option<&str>) -> Result<(Strin
     let mut out = path.to_owned();
     let mut number = 0;
     loop {
-        match photocraft_format::write_noreplace(std::path::Path::new(&out), bytes) {
-            Ok(()) => return Ok((out, None)),
-            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => match number_from {
-                Some(extension) if number < LAST_TAKEN_NUMBER => {
-                    number += 1;
-                    let suffix = format!(".{extension}");
-                    out = format!("{}_{number}{suffix}", path.strip_suffix(&suffix).unwrap_or(path));
-                }
-                _ => return Err(EngineError::Other(format!("{out} already exists; Save Images never replaces a file"))),
-            },
-            Err(error) if error.published => return Ok((out, Some(error.to_string()))),
+        ctx.check()?;
+        // Directories and dangling symlinks count as taken too.
+        let taken = match std::fs::symlink_metadata(&out) {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(error) => return Err(EngineError::Other(format!("{out}: {error}"))),
+        };
+        if !taken {
+            match photocraft_format::write_noreplace(std::path::Path::new(&out), bytes) {
+                Ok(()) => return Ok((out, None)),
+                Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) if error.published => return Ok((out, Some(error.to_string()))),
+                Err(error) => return Err(EngineError::Other(format!("{out}: {error}"))),
+            }
+        }
+        match number_from {
+            Some(extension) if number < LAST_TAKEN_NUMBER => {
+                number += 1;
+                let suffix = format!(".{extension}");
+                out = format!("{}_{number}{suffix}", path.strip_suffix(&suffix).unwrap_or(path));
+            }
+            _ => return Err(EngineError::Other(format!("{out} already exists; Save Images never replaces a file"))),
         }
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-fn publish(path: &str, _bytes: &[u8], _number_from: Option<&str>) -> Result<(String, Option<String>)> {
+fn publish(path: &str, _bytes: &[u8], _number_from: Option<&str>, _ctx: &JobCtx) -> Result<(String, Option<String>)> {
     Err(EngineError::Other(format!("cannot write {path}: no file system on the web")))
 }
 
@@ -324,7 +337,7 @@ fn save_one(prefs: &Preferences, input: &RawSaveInput, index: usize, options: &S
     // Past this point the file is written whole, or not at all.
     ctx.check()?;
     let extension = options.extension_text();
-    let (out, unconfirmed) = publish(&out, &bytes, numbers_taken_names(options).then_some(extension.as_str()))?;
+    let (out, unconfirmed) = publish(&out, &bytes, numbers_taken_names(options).then_some(extension.as_str()), ctx)?;
     let note = match (note, unconfirmed) {
         (Some(note), Some(more)) => Some(format!("{note}; {more}")),
         (note, more) => note.or(more),
