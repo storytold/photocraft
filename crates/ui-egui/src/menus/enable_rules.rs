@@ -796,6 +796,10 @@ mod quick_mask_select_menu_tests;
 mod locked_layer_filter_enable_tests;
 
 #[cfg(test)]
+#[path = "fill_several_layers_greyed_tests.rs"]
+mod fill_several_layers_greyed_tests;
+
+#[cfg(test)]
 #[path = "several_layers_distort_greyed_tests.rs"]
 mod several_layers_distort_greyed_tests;
 

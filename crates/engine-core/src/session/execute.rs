@@ -239,6 +239,9 @@ impl Session {
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
+        if let Some(why) = commands::fill_several_layers_refusal(self, spec.id, params) {
+            return Err(why.into());
+        }
         // A named layer is converted whatever else is selected; the menu (no params) is greyed
         // with several layers selected (#17306).
         if spec.id == crate::background_cmds::CMD && params.get("layer").is_some_and(|l| !l.is_null()) {
