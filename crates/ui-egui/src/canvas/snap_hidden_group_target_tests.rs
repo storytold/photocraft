@@ -40,16 +40,29 @@ fn test_document(depth: usize, hide_group: bool) -> Box<PhotocraftApp> {
     app
 }
 
-/// Drags B sideways so that its left edge would land on `left`: where it lands.
-fn drag_b_to(app: &mut PhotocraftApp, left: i32) -> i32 {
-    let m = egui::Modifiers::NONE;
-    let (x, y) = (f64::from(left) + 75.0, 460.0);
-    tool_event(app, ToolEvent::Down { x: 675.0, y, pressure: 1.0 }, m);
-    tool_event(app, ToolEvent::Move { x: (675.0 + x) / 2.0, y, pressure: 1.0 }, m);
-    tool_event(app, ToolEvent::Move { x, y, pressure: 1.0 }, m);
-    tool_event(app, ToolEvent::Up { x, y }, m);
+/// Where B's left edge is now.
+fn b_left(app: &PhotocraftApp) -> i32 {
     let st = app.session.active().unwrap();
     st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds().x0
+}
+
+/// Drags B sideways from where it is so that its left edge would land on `left`: where it lands.
+fn drag_b_to(app: &mut PhotocraftApp, left: i32) -> i32 {
+    let m = egui::Modifiers::NONE;
+    let (from, x, y) = (f64::from(b_left(app)) + 75.0, f64::from(left) + 75.0, 460.0);
+    tool_event(app, ToolEvent::Down { x: from, y, pressure: 1.0 }, m);
+    tool_event(app, ToolEvent::Move { x: (from + x) / 2.0, y, pressure: 1.0 }, m);
+    tool_event(app, ToolEvent::Move { x, y, pressure: 1.0 }, m);
+    tool_event(app, ToolEvent::Up { x, y }, m);
+    b_left(app)
+}
+
+/// Shows or hides the outermost group around A, through the same command as its eye.
+fn set_group_visible(app: &mut PhotocraftApp, visible: bool) {
+    let doc = &app.session.active().unwrap().doc;
+    let (path, _, _) = doc.walk().into_iter().find(|(_, _, l)| l.name == "A").unwrap();
+    let group = doc.layer_at(&path[..1]).unwrap().id.0;
+    app.run("layer.setProps", json!({"layer": group, "visible": visible})).unwrap();
 }
 
 #[test]
@@ -64,5 +77,27 @@ fn a_layer_in_a_hidden_group_does_not_pull() {
 fn a_layer_in_a_shown_group_pulls() {
     for depth in [1, 2] {
         assert_eq!(drag_b_to(&mut test_document(depth, false), 104), 100, "A inside {depth} group(s)");
+    }
+}
+
+#[test]
+fn hiding_the_group_between_drags_drops_the_target() {
+    for depth in [1, 2] {
+        let mut app = test_document(depth, false);
+        assert_eq!(drag_b_to(&mut app, 104), 100, "A inside {depth} shown group(s)");
+        set_group_visible(&mut app, false);
+        assert_eq!(drag_b_to(&mut app, 700), 700, "away from A");
+        assert_eq!(drag_b_to(&mut app, 104), 104, "A inside {depth} group(s), hidden since the last drag");
+    }
+}
+
+#[test]
+fn showing_the_group_between_drags_brings_the_target_back() {
+    for depth in [1, 2] {
+        let mut app = test_document(depth, true);
+        assert_eq!(drag_b_to(&mut app, 104), 104, "A inside {depth} hidden group(s)");
+        set_group_visible(&mut app, true);
+        assert_eq!(drag_b_to(&mut app, 700), 700, "away from A");
+        assert_eq!(drag_b_to(&mut app, 104), 100, "A inside {depth} group(s), shown since the last drag");
     }
 }
