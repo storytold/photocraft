@@ -9,6 +9,7 @@ use parley::{Alignment, AlignmentOptions, FontFeatures, Layout, LayoutContext, P
 use photocraft_doc::text::{CharStyle, ParagraphStyle, TextAlign, TextDirection};
 
 use super::area::{LineMetrics, MAX_AREA_PASSES, area_metrics, break_area};
+use super::compose::break_every_line;
 use super::paragraphs::{TabWidth, strip_break, tab_widths};
 use super::style::{
     PALT, SYNTHETIC_SMALL_CAPS_SCALE, SmallCapsMode, drawn_style, effective_horizontal_scale, feature_list, hangul_runs, probe_smcp, proportional_metrics,
@@ -622,7 +623,14 @@ impl<'a> Para<'a> {
             layout.set_text_indent(self.first_indent / self.break_scale, parley::IndentOptions::default());
         }
         let Some(a) = &env.area else {
-            layout.break_all_lines(self.avail.map(|a| a / self.break_scale));
+            match self.avail.map(|a| a / self.break_scale) {
+                // Paragraph text set to the every-line composer weighs all its line breaks
+                // together (#13403).
+                Some(avail) if self.composes_every_line() => {
+                    break_every_line(layout, &self.ptext, avail, self.first_indent / self.break_scale, self.space_shrink())
+                }
+                avail => layout.break_all_lines(avail),
+            }
             return (Vec::new(), false);
         };
         // Plan every row with the paragraph's real line metrics (its tallest font and
@@ -633,6 +641,21 @@ impl<'a> Para<'a> {
         let from = self.area_origin(m, flow);
         let first_px = self.first_style().size_pt * env.k;
         break_area(layout, a, from, m, (self.indent_start, self.indent_end), first_px, self.break_scale, &self.area_budget)
+    }
+
+    /// Whether box text breaks its lines together ([`break_every_line`]): a paragraph set to the
+    /// every-line composer. Hyphenated text keeps greedy breaking, and so does text with tabs
+    /// (their widths settle after breaking); the single-line composer fills each line as far as it
+    /// goes.
+    pub(super) fn composes_every_line(&self) -> bool {
+        self.avail.is_some() && self.env.area.is_none() && !self.ps.hyphenate && self.ps.every_line_composer && self.tabs.is_empty()
+    }
+
+    /// How far the every-line composer may tighten a line's word spaces to fit it
+    /// ([`super::compose::SPACE_SHRINK`]). Not under horizontal scale, which changes the line's
+    /// widths after breaking.
+    pub(super) fn space_shrink(&self) -> f64 {
+        if self.break_scale == 1.0 { super::compose::SPACE_SHRINK } else { 0.0 }
     }
 
     /// The widths of the tabs on the broken lines of `layout`.
