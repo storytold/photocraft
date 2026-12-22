@@ -178,3 +178,26 @@ fn load_does_not_split_a_text_edit_in_progress() {
     assert_eq!(history(&s).len(), steps);
     assert_eq!(doc(&s).text_styles.character.len(), 1);
 }
+
+/// Undo and Redo inside the edit step through the typing and leave the loaded styles in place.
+#[test]
+fn stepping_back_past_the_load_in_a_text_edit_keeps_the_loaded_styles() {
+    let mut s = saved();
+    new_doc(&mut s);
+    let key = "type-1";
+    let id = add_type(&mut s, json!({"text": "", "x": 50, "y": 100, "coalesce": key}));
+    let typed = |s: &mut Session, at: usize, text: &str| {
+        s.execute("type.edit", json!({"layer": id.0, "replace": {"start": at, "end": at, "text": text}, "coalesce": key})).unwrap();
+    };
+    let step = |s: &mut Session, direction: &str| s.execute("type.editStep", json!({"session": key, "direction": direction})).unwrap()["stepped"] == true;
+    let names = |s: &Session| (doc(s).text_styles.character[0].name.clone(), doc(s).text_styles.paragraph[0].name.clone());
+    let loaded = ("Big".to_string(), "Head".to_string());
+    typed(&mut s, 0, "a");
+    typed(&mut s, 1, "b");
+    assert!(step(&mut s, "back"), "a step forward is kept too");
+    assert_eq!(s.execute(LOAD, json!({})).unwrap()["loaded"], true);
+    assert!(step(&mut s, "back"), "back past the load");
+    assert_eq!(names(&s), loaded);
+    assert!(step(&mut s, "forward") && step(&mut s, "forward"));
+    assert_eq!(names(&s), loaded);
+}

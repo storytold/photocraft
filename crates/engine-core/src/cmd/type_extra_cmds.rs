@@ -1649,39 +1649,43 @@ fn load_defaults(s: &mut Session) -> Result<Value> {
         return Ok(reply((0, 0), (&[], &[]), Some("noTypeLayer")));
     }
     let own = &doc.text_styles;
-    let (chars, chars_kept): (Vec<_>, Vec<_>) = saved.character.iter().partition(|d| own.character.iter().all(|o| o.name != d.name));
-    let (paras, paras_kept): (Vec<_>, Vec<_>) = saved.paragraph.iter().partition(|d| own.paragraph.iter().all(|o| o.name != d.name));
-    let chars_kept: Vec<&str> = chars_kept.iter().map(|d| d.name.as_str()).collect();
-    let paras_kept: Vec<&str> = paras_kept.iter().map(|d| d.name.as_str()).collect();
-    let added = (chars.len(), paras.len());
+    let chars_kept: Vec<&str> = saved.character.iter().map(|d| d.name.as_str()).filter(|n| own.character.iter().any(|o| o.name == *n)).collect();
+    let paras_kept: Vec<&str> = saved.paragraph.iter().map(|d| d.name.as_str()).filter(|n| own.paragraph.iter().any(|o| o.name == *n)).collect();
+    let added = (saved.character.len() - chars_kept.len(), saved.paragraph.len() - paras_kept.len());
     let out = reply(added, (&chars_kept, &paras_kept), (added == (0, 0)).then_some("allNamesExist"));
     if added == (0, 0) {
         return Ok(out);
     }
-    let full = || EngineError::Other("no free text style id".into());
-    let mut add = TextStyles::default();
-    let mut next = own.next_char_id();
-    for def in chars {
-        let id = next.ok_or_else(full)?;
-        next = id.checked_add(1);
-        add.character.push(CharacterStyleDef { id, ..def.clone() });
-    }
-    let mut next = own.next_para_id();
-    for def in paras {
-        let id = next.ok_or_else(full)?;
-        next = id.checked_add(1);
-        add.paragraph.push(ParagraphStyleDef { id, ..def.clone() });
-    }
+    let saved = saved.clone();
     // An unrecorded edit ends a run of coalesced steps; a text edit in progress goes on as one state.
     let run = s.active().and_then(|st| st.coalesce.clone());
-    s.edit_with("Load Default Type Styles", false, |doc, _| {
-        crate::layer_copy_cmds::land_text_styles(doc, add);
-        Ok(())
-    })?;
+    s.edit_with("Load Default Type Styles", false, |doc, _| add_new_styles(&mut doc.text_styles, &saved))?;
     if let Some(st) = s.active_mut() {
         st.coalesce = run;
+        // Undo inside that edit takes back typing, not the load, which has no step of its own.
+        st.type_steps.amend(|doc| add_new_styles(&mut doc.text_styles, &saved))?;
     }
     Ok(out)
+}
+
+/// Adds the styles of `from` whose names `to` lacks, under fresh ids.
+fn add_new_styles(to: &mut TextStyles, from: &TextStyles) -> Result<()> {
+    let full = || EngineError::Other("no free text style id".into());
+    let had = to.character.len();
+    for def in &from.character {
+        if to.character.iter().take(had).all(|o| o.name != def.name) {
+            let id = to.next_char_id().ok_or_else(full)?;
+            to.character.push(CharacterStyleDef { id, ..def.clone() });
+        }
+    }
+    let had = to.paragraph.len();
+    for def in &from.paragraph {
+        if to.paragraph.iter().take(had).all(|o| o.name != def.name) {
+            let id = to.next_para_id().ok_or_else(full)?;
+            to.paragraph.push(ParagraphStyleDef { id, ..def.clone() });
+        }
+    }
+    Ok(())
 }
 
 // ---------- Reset Character ----------

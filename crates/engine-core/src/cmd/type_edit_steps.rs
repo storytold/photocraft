@@ -88,6 +88,13 @@ impl TypeSteps {
         self.back.iter().map(|(d, _)| &**d).chain(self.forward.iter().map(|u| &*u.doc))
     }
 
+    /// Makes a change that is no step of the session in every document it can step to, so stepping
+    /// neither takes the change back nor brings it in.
+    pub(crate) fn amend(&mut self, mut f: impl FnMut(&mut Document) -> Result<()>) -> Result<()> {
+        let docs = self.back.iter_mut().map(|(d, _)| d).chain(self.forward.iter_mut().map(|u| &mut u.doc));
+        docs.into_iter().try_for_each(|d| f(Arc::make_mut(d)))
+    }
+
     /// Whether no change is kept.
     pub(crate) fn is_empty(&self) -> bool {
         self.back.is_empty() && self.forward.is_empty()

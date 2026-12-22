@@ -240,3 +240,25 @@ fn a_style_toggle_in_an_empty_mask_still_leaves_no_layer_behind() {
         assert_eq!(now.len(), states.len() + 1, "{what}: one state added: {now:?}");
     }
 }
+
+/// #27923: Save and Load Default Type Styles record no step, so they leave the empty mask open.
+#[test]
+fn default_type_styles_leave_an_empty_mask_open() {
+    for (tool, paragraph) in cases() {
+        let what = format!("{tool:?}, paragraph={paragraph}");
+        let mut app = new_app(tool);
+        app.run("type.characterStyle.new", json!({"name": "Big", "attrs": {"size": 48}, "fromSelection": false})).unwrap();
+        app.run("type.saveDefaultTypeStyles", json!({})).unwrap();
+        app.run("file.new", json!({"width": 800, "height": 400})).unwrap();
+        app.sync_views();
+        let before = layers(&app);
+        empty_mask(&mut app, paragraph);
+        let ctx = app.ctx().clone();
+        let r = crate::menus::invoke(&mut app, &ctx, "type.loadDefaultTypeStyles", json!({})).unwrap();
+        assert_eq!(r["loaded"], true, "{what}: {r}");
+        app.run("type.saveDefaultTypeStyles", json!({})).unwrap();
+        assert!(app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "{what}: the mask stays open");
+        super::cancel(&mut app);
+        assert_eq!(layers(&app), before, "{what}: cancelling still takes the working layer away");
+    }
+}
