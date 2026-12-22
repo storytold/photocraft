@@ -12,11 +12,11 @@
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use photocraft_algo::liquify::{LiquifyField, LiquifyStroke, apply_liquify, auto_cell};
+use photocraft_algo::liquify::{LiquifyField, LiquifyStroke, apply_liquify, apply_liquify_with, auto_cell};
 use photocraft_algo::perspective::{PerspectiveMap, Plane, Straighten, straighten};
-use photocraft_algo::puppet::{PuppetDensity, PuppetMesh, PuppetMode, PuppetPin, PuppetWarp, puppet_warp, puppet_warp_with_mask, warp_with_mesh};
+use photocraft_algo::puppet::{PuppetDensity, PuppetMesh, PuppetMode, PuppetPin, PuppetWarp, puppet_warp_with_mask_with, warp_with_mesh_with};
 use photocraft_algo::transform::Interp;
-use photocraft_algo::warp::{Fold, warp_mesh_gray_ctl, warp_mesh_surface_with};
+use photocraft_algo::warp::{Fold, Outline, warp_mesh_gray_checked, warp_mesh_surface_checked};
 use photocraft_color::PixelFormat;
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, Locks, SmartFilter};
 use photocraft_geom::Rect;
@@ -159,47 +159,75 @@ fn interp(p: &Value) -> Interp {
 
 // ---------- pixel operations ----------
 
+/// Rows [`mix_by_selection`] reads, blends and writes at a time, checking for a cancel before each.
+const MIX_BAND_ROWS: i32 = 64;
+
+/// Tiles [`mix_by_selection`] prunes between cancel checks.
+const MIX_PRUNE_TILES: usize = 64;
+
 /// Mixes `new` over `old` by the selection's coverage (premultiplied when there is alpha).
 ///
 /// Where the selection covers nothing the result is `old`, so only the part of the content
 /// bounds the selection reaches is blended into a copy of `old`: a small selection over distant
-/// sparse content no longer expands the empty space between them. Refused, before any dense
-/// buffer, when that part would still pass the working budget.
-fn mix_by_selection(old: &Surface, new: &Surface, sel: &Surface) -> Result<Surface> {
+/// sparse content no longer expands the empty space between them. Refused, before any pixel is
+/// read, when that part would still pass the working budget. Works in bands of
+/// [`MIX_BAND_ROWS`] rows: each band reads its rows of both inputs, blends them and writes them
+/// into the result, so no full-area buffer is held. Checks `ctl` before the first band, before
+/// each band and between batches of the final prune; `Err(Cancelled)` once it is cancelled (#210).
+fn mix_by_selection(old: &Surface, new: &Surface, sel: &Surface, ctl: &Interrupt) -> Result<Surface> {
+    let cancelled = || if ctl.cancelled() { Err(EngineError::Cancelled) } else { Ok(()) };
+    cancelled()?;
     let content = old.content_bounds().union(&new.content_bounds());
     // Outside its tiles the selection's coverage is its default: an empty default lets the
     // blend keep to the selection's bounds.
     let sel_default_empty = sel.default_pixel().first().is_none_or(|v| *v <= 0.0);
     let area = if sel_default_empty { content.intersect(&sel.content_bounds()) } else { content };
-    let mut out = old.clone();
     if area.is_empty() {
-        return Ok(out);
+        return Ok(old.clone());
     }
     let fmt = old.format();
     let n = fmt.channels();
+    // Refuses what it refused before banding, so the refusal doesn't change; the bands no longer
+    // hold the three full-area f32 buffers this budget was sized for.
     crate::allocation::check_dense(area, (n as u64).saturating_mul(12), "blending Liquify through the selection")?;
-    let (o, w) = (old.read_region(area), new.read_region(area));
-    let mut r = vec![0.0f32; o.len()];
+    // Shares `old`'s tiles until a band writes to them.
+    let mut out = old.clone();
     let aw = area.width() as usize;
-    for (i, ((op, np), rp)) in o.chunks_exact(n).zip(w.chunks_exact(n)).zip(r.chunks_exact_mut(n)).enumerate() {
-        let k = sel.sample_channel(area.x0 + (i % aw) as i32, area.y0 + (i / aw) as i32, 0).clamp(0.0, 1.0);
-        if !fmt.alpha {
-            for c in 0..n {
-                rp[c] = op[c] + (np[c] - op[c]) * k;
+    let (mut o, mut w, mut r) = (Vec::new(), Vec::new(), Vec::new());
+    let mut y0 = area.y0;
+    while y0 < area.y1 {
+        cancelled()?;
+        let band = Rect::new(area.x0, y0, area.x1, y0.saturating_add(MIX_BAND_ROWS).min(area.y1));
+        old.read_region_into(band, &mut o);
+        new.read_region_into(band, &mut w);
+        r.clear();
+        r.resize(o.len(), 0.0f32);
+        for (i, ((op, np), rp)) in o.chunks_exact(n).zip(w.chunks_exact(n)).zip(r.chunks_exact_mut(n)).enumerate() {
+            let k = sel.sample_channel(band.x0 + (i % aw) as i32, band.y0 + (i / aw) as i32, 0).clamp(0.0, 1.0);
+            if !fmt.alpha {
+                for c in 0..n {
+                    rp[c] = op[c] + (np[c] - op[c]) * k;
+                }
+                continue;
             }
-            continue;
+            let a = n - 1;
+            let oa = op[a] + (np[a] - op[a]) * k;
+            rp[a] = oa;
+            for c in 0..a {
+                let pm = op[c] * op[a] + (np[c] * np[a] - op[c] * op[a]) * k;
+                rp[c] = if oa > 0.0 { (pm / oa).clamp(0.0, 1.0) } else { 0.0 };
+            }
         }
-        let a = n - 1;
-        let oa = op[a] + (np[a] - op[a]) * k;
-        rp[a] = oa;
-        for c in 0..a {
-            let pm = op[c] * op[a] + (np[c] * np[a] - op[c] * op[a]) * k;
-            rp[c] = if oa > 0.0 { (pm / oa).clamp(0.0, 1.0) } else { 0.0 };
+        out.write_region(band, &r);
+        y0 = band.y1;
+    }
+    let mut cursor = out.prune_cursor();
+    loop {
+        cancelled()?;
+        if out.prune_batch(&mut cursor, MIX_PRUNE_TILES) {
+            return Ok(out);
         }
     }
-    out.write_region(area, &r);
-    out.prune();
-    Ok(out)
 }
 
 /// Liquifies a surface over `canvas` (the field's extent).
@@ -211,49 +239,72 @@ pub fn liquify_surface(surf: &Surface, strokes: &[LiquifyStroke], cell: f64, can
 /// Puppet-warps a surface's content; `None` when the result would span more than
 /// [`photocraft_algo::puppet::MAX_WARP_PIXELS`].
 pub fn puppet_surface(surf: &Surface, w: &PuppetWarp, interp: Interp) -> Option<Surface> {
+    puppet_surface_with(surf, w, interp, &Interrupt::NONE).ok().flatten()
+}
+
+/// [`puppet_surface`], checking `ctl` around the solve and per destination tile while drawing;
+/// `Err(Cancelled)` once it is cancelled.
+pub fn puppet_surface_with(surf: &Surface, w: &PuppetWarp, interp: Interp, ctl: &Interrupt) -> Result<Option<Surface>> {
     let b = surf.content_bounds();
     if w.is_identity() || b.is_empty() {
-        return Some(surf.clone());
+        return Ok(Some(surf.clone()));
     }
-    puppet_warp(surf, b, w, interp)
+    let warped = puppet_warp_with_mask_with(surf, b, w, interp, None, ctl).map_err(|_| EngineError::Cancelled)?;
+    Ok(warped.map(|(out, _)| out))
 }
 
 /// Perspective-warps a surface's content.
 pub fn perspective_surface(surf: &Surface, planes: &[Plane], interp: Interp) -> Surface {
-    perspective_surface_with(surf, planes, interp, &Interrupt::NONE).unwrap_or_else(|| surf.clone())
+    perspective_surface_with(surf, planes, interp, &Interrupt::NONE).ok().flatten().unwrap_or_else(|| surf.clone())
 }
 
 /// [`perspective_surface`], checking `ctl` per destination tile; `None` once it is cancelled.
-pub fn perspective_surface_with(surf: &Surface, planes: &[Plane], interp: Interp, ctl: &Interrupt) -> Option<Surface> {
+pub fn perspective_surface_with(surf: &Surface, planes: &[Plane], interp: Interp, ctl: &Interrupt) -> Result<Option<Surface>> {
     let b = surf.content_bounds();
     if PerspectiveMap::is_identity(planes) || b.is_empty() {
-        return Some(surf.clone());
+        return Ok(Some(surf.clone()));
     }
-    let Some(m) = PerspectiveMap::new(planes) else { return Some(surf.clone()) };
-    warp_mesh_surface_with(surf, b, &|x, y| m.map(x, y), Fold::Rows, interp, ctl)
+    let Some(m) = PerspectiveMap::new(planes) else { return Ok(Some(surf.clone())) };
+    Ok(warp_mesh_surface_checked(surf, b, &|x, y| m.map(x, y), Fold::Rows, interp, Outline::Antialiased, ctl)?)
 }
 
 /// Smart-filter hook: re-applies a stored Liquify / Puppet / Perspective Warp to a rendered
 /// smart object (`None` for other ids).
 pub fn apply_to_surface(id: &str, params: &Value, surf: &Surface, canvas: Rect) -> Option<Surface> {
+    // Nothing cancels `Interrupt::NONE`, so the warp always completes.
+    apply_to_surface_with(id, params, surf, canvas, &Interrupt::NONE).map(|r| r.unwrap_or_else(|_| surf.clone()))
+}
+
+/// [`apply_to_surface`] under the replaying job's `ctl` (#210): the warp checks it as it goes and
+/// gives `Some(Err(Cancelled))` once it is cancelled, so Cancel reaches a smart object's
+/// re-render mid-warp as it reaches a pixel layer's.
+pub fn apply_to_surface_with(id: &str, params: &Value, surf: &Surface, canvas: Rect, ctl: &Interrupt) -> Option<Result<Surface>> {
+    let cancelled = || if ctl.cancelled() { Err(EngineError::Cancelled) } else { Ok(()) };
     match id {
         LIQUIFY => {
             let (strokes, cell) = liquify_params(id, params, canvas).ok()?;
-            Some(liquify_surface(surf, &strokes, cell, canvas))
+            let Some(field) = LiquifyField::from_strokes_with(canvas, cell, &strokes, ctl) else { return Some(Err(EngineError::Cancelled)) };
+            Some(cancelled().and_then(|()| apply_liquify_with(surf, &field, ctl).ok_or(EngineError::Cancelled)))
         }
         // A stored warp too far to render leaves the smart object as it is (#1019).
         PUPPET | PUPPET_SMART => {
             // A mesh stored with the filter (from a Photoshop file) is drawn as it is; one that
             // can't be drawn leaves the pins to solve.
             let b = surf.content_bounds();
-            if let Some((mesh, deformed)) = stored_puppet_mesh(params).filter(|_| !b.is_empty())
-                && let Some(out) = warp_with_mesh(surf, b, &mesh, &deformed, interp(params))
-            {
-                return Some(out);
+            if let Some((mesh, deformed)) = stored_puppet_mesh(params).filter(|_| !b.is_empty()) {
+                match warp_with_mesh_with(surf, b, &mesh, &deformed, interp(params), ctl) {
+                    Err(_) => return Some(Err(EngineError::Cancelled)),
+                    Ok(Some(out)) => return Some(Ok(out)),
+                    Ok(None) => {}
+                }
             }
-            Some(puppet_surface(surf, &puppet_params(id, params).ok()?, interp(params)).unwrap_or_else(|| surf.clone()))
+            let w = puppet_params(id, params).ok()?;
+            Some(puppet_surface_with(surf, &w, interp(params), ctl).map(|out| out.unwrap_or_else(|| surf.clone())))
         }
-        PERSPECTIVE | PERSPECTIVE_SMART => Some(perspective_surface(surf, &perspective_params(id, params).ok()?, interp(params))),
+        PERSPECTIVE | PERSPECTIVE_SMART => {
+            let planes = perspective_params(id, params).ok()?;
+            Some(perspective_surface_with(surf, &planes, interp(params), ctl).and_then(|s| s.ok_or(EngineError::Cancelled)))
+        }
         _ => None,
     }
 }
@@ -264,9 +315,23 @@ fn target(s: &Session, p: &Value) -> Result<LayerId> {
     crate::commands::layer_param(s, p)
 }
 
+/// Whether the selection is more than one layer for Puppet Warp, Perspective Warp and
+/// Content-Aware Scale: several plain layers, a group plus a layer (not the Background), or a layer
+/// with a linked partner. A group alone, or with the Background, is not measured and stays allowed.
+pub fn several_layers_selected(doc: &Document, selected: &[LayerId]) -> bool {
+    let layers: Vec<&Layer> = selected.iter().filter_map(|id| doc.layer(*id)).collect();
+    if layers.len() > 1 && layers.iter().all(|l| !l.is_group()) {
+        return true;
+    }
+    if layers.len() > 1 && layers.iter().any(|l| l.is_group()) && layers.iter().any(|l| !l.is_group() && !doc.is_background(l.id)) {
+        return true;
+    }
+    layers.iter().any(|l| !l.is_group() && l.link_group.is_some_and(|g| doc.walk().iter().any(|(_, _, o)| o.id != l.id && o.link_group == Some(g))))
+}
+
 pub(crate) fn one_layer_distort(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
-    if d.selected_layers().len() > 1 && d.selected_layers().iter().all(|id| d.doc.layer(*id).is_some_and(|layer| !layer.is_group())) {
+    if several_layers_selected(&d.doc, d.selected_layers()) {
         return Err("select a single layer: this command works on one layer at a time".into());
     }
     Ok(())
@@ -287,8 +352,10 @@ pub(crate) fn named_layer_enabled(id: &str, s: &Session, p: &Value) -> Option<st
     if !(matches!(id, PUPPET | PERSPECTIVE | CONTENT_AWARE_SCALE) && names_layer(p)) {
         return None;
     }
-    Some(target(s, p).map_err(|e| e.to_string()).and_then(|layer| {
-        if id == CONTENT_AWARE_SCALE { crate::edit_menu_cmds::pixel_layer_id(s, layer).map(|_| ()) } else { pixel_layer_kind_of(s, layer, "layer") }
+    Some(target(s, p).map_err(|e| e.to_string()).and_then(|layer| match id {
+        CONTENT_AWARE_SCALE => crate::edit_menu_cmds::pixel_layer_id(s, layer).map(|_| ()),
+        PERSPECTIVE => pixel_layer_kind_of(s, layer, "layer").and_then(|()| perspective_selection(s, layer)),
+        _ => pixel_layer_kind_of(s, layer, "layer"),
     }))
 }
 
@@ -319,6 +386,21 @@ fn smart_layer(s: &Session) -> std::result::Result<(), String> {
         Some(LayerContent::Smart(_)) => Ok(()),
         _ => Err("the active layer is not a smart object".into()),
     }
+}
+
+/// Perspective Warp warps a pixel layer whole, whatever the selection, but is unavailable on a
+/// smart object while there is a selection, as in the reference application (#25055).
+fn perspective_selection(s: &Session, id: LayerId) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    if d.doc.selection.is_some() && matches!(d.doc.layer(id).map(|l| &l.content), Some(LayerContent::Smart(_))) {
+        return Err("Perspective Warp can't be used on a smart object while there is a selection: deselect first".into());
+    }
+    Ok(())
+}
+
+fn active_perspective_selection(s: &Session) -> std::result::Result<(), String> {
+    let id = s.active().and_then(|d| d.active_layer).ok_or("no active layer")?;
+    perspective_selection(s, id)
 }
 
 fn check_locks(l: &Layer, group: Locks, position: bool) -> Result<()> {
@@ -502,23 +584,22 @@ fn liquify(s: &mut Session, p: &Value) -> Result<Value> {
         p,
         false,
         Box::new(move |surf, sel, _, ctl| {
-            let field = LiquifyField::from_strokes(canvas, cell, &strokes);
+            // Checked before the field is allocated and between strokes, so Cancel stops the
+            // replay instead of waiting for the rest of the strokes.
+            let field = LiquifyField::from_strokes_with(canvas, cell, &strokes, ctl).ok_or(EngineError::Cancelled)?;
             let _ = report.set(field.max_displacement());
             if field.is_identity() {
                 return Ok(None);
             }
-            if ctl.cancelled() {
-                return Err(EngineError::Cancelled);
-            }
-            let out = apply_liquify(surf, &field);
+            let out = apply_liquify_with(surf, &field, ctl).ok_or(EngineError::Cancelled)?;
             Ok(Some(match sel {
-                Some(sel) => mix_by_selection(surf, &out, sel)?,
+                Some(sel) => mix_by_selection(surf, &out, sel, ctl)?,
                 None => out,
             }))
         }),
         None,
         Some(Box::new(move |ctl: &Interrupt| {
-            let field = LiquifyField::from_strokes(canvas, cell, &smart_strokes);
+            let field = LiquifyField::from_strokes_with(canvas, cell, &smart_strokes, ctl).ok_or(EngineError::Cancelled)?;
             if ctl.cancelled() {
                 return Err(EngineError::Cancelled);
             }
@@ -576,14 +657,14 @@ fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         s.active().and_then(|d| d.doc.layer(id)).and_then(|l| l.mask.as_ref()).filter(|m| m.linked && !follows_target(cmd, p)).map(|m| m.surface.clone());
     let moved_mask: Arc<Mutex<Option<Surface>>> = Arc::default();
     let left = moved_mask.clone();
-    let layer_fn: LayerFn = Box::new(move |surf, sel, _, _| {
+    let layer_fn: LayerFn = Box::new(move |surf, sel, _, ctl| {
         deform_selected(&name, "Puppet Warp", surf, sel, &|x| {
             let b = x.content_bounds();
             if b.is_empty() {
                 return Ok(x.clone());
             }
             let too_far = || bad(&name, "the pins stretch the content too far: the result would cover more than 2^30 pixels");
-            let (out, mask) = puppet_warp_with_mask(x, b, &w, it, linked.as_ref()).ok_or_else(too_far)?;
+            let (out, mask) = puppet_warp_with_mask_with(x, b, &w, it, linked.as_ref(), ctl).map_err(|_| EngineError::Cancelled)?.ok_or_else(too_far)?;
             *left.lock().unwrap_or_else(PoisonError::into_inner) = mask;
             Ok(out)
         })
@@ -599,25 +680,18 @@ fn perspective(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     }
     let planes = perspective_params(cmd, p)?;
     let id = target(s, p)?;
+    perspective_selection(s, id).map_err(EngineError::Other)?;
     let smart = matches!(s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content), Some(LayerContent::Smart(_)));
     if PerspectiveMap::is_identity(&planes) && !smart {
         return Ok(json!({"layer": id.0, "changed": false, "planes": planes}));
     }
     let it = interp(p);
     let map = PerspectiveMap::new(&planes);
-    let mask_fn: MaskFn = Some(Box::new(move |m, sel, ctl| {
+    // The whole layer and its linked mask warp, whatever the selection (#25055): the preview shows
+    // the whole layer, and the reference application ignores the selection here.
+    let mask_fn: MaskFn = Some(Box::new(move |m, _, ctl| {
         let Some(map) = &map else { return Ok(m.clone()) };
-        let f = |x, y| map.map(x, y);
-        let whole = |m: &Surface| warp_mesh_gray_ctl(m, &f, Fold::Rows, Interp::Bilinear, ctl).ok_or(EngineError::Cancelled);
-        match sel {
-            Some(sel) => crate::transform_cmds::move_gray_selected(
-                m,
-                sel,
-                &|lifted, src| warp_mesh_surface_with(lifted, src, &f, Fold::Rows, Interp::Bilinear, ctl).ok_or(EngineError::Cancelled),
-                &whole,
-            ),
-            None => whole(m),
-        }
+        warp_mesh_gray_checked(m, &|x, y| map.map(x, y), Fold::Rows, Interp::Bilinear, ctl)?.ok_or(EngineError::Cancelled)
     }));
     let warped = planes.clone();
     let name = cmd.to_owned();
@@ -627,8 +701,8 @@ fn perspective(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         "Perspective Warp",
         p,
         true,
-        Box::new(move |surf, sel, _, ctl| {
-            deform_selected(&name, "Perspective Warp", surf, sel, &|x| perspective_surface_with(x, &warped, it, ctl).ok_or(EngineError::Cancelled)).map(Some)
+        Box::new(move |surf, _, _, ctl| {
+            deform_selected(&name, "Perspective Warp", surf, None, &|x| perspective_surface_with(x, &warped, it, ctl)?.ok_or(EngineError::Cancelled)).map(Some)
         }),
         mask_fn,
         None,
@@ -680,7 +754,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Edit"],
             shortcut: None,
             params: Q,
-            enabled: pixel_layer,
+            enabled: |s| pixel_layer(s).and_then(|()| active_perspective_selection(s)),
             journal: true,
             run: |s, p| perspective(s, p, PERSPECTIVE),
         },
@@ -690,7 +764,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: Q,
-            enabled: smart_layer,
+            enabled: |s| smart_layer(s).and_then(|()| active_perspective_selection(s)),
             journal: true,
             run: |s, p| perspective(s, p, PERSPECTIVE_SMART),
         },
@@ -703,3 +777,7 @@ mod tests;
 #[cfg(test)]
 #[path = "distort_several_layers_refused_tests.rs"]
 mod distort_several_layers_refused_tests;
+
+#[cfg(test)]
+#[path = "distort_group_or_linked_refused_tests.rs"]
+mod distort_group_or_linked_refused_tests;

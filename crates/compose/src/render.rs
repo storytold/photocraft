@@ -121,11 +121,11 @@ fn render_tiled_with_alloc<A: BufferAlloc + Sync>(
     let tile = tile.max(1);
     // Lab documents mix Normal blending in CIELAB, as Photoshop does (psblend::LAB_MIX); 32-bit
     // documents don't clip Add / Divide or Hue / Saturation / Color / Luminosity at 1 (psblend::HDR).
-    let lab = doc.mode == photocraft_color::ColorMode::Lab;
+    let lab = cx.mode == photocraft_color::ColorMode::Lab;
     let hdr = doc.depth == photocraft_color::SampleType::F32;
     let eight_bit = eight_bit_rgb(doc);
     // CMYK layers are read through the document's own CMYK profile (thread-local scope).
-    let cmyk = cmyk_space(doc);
+    let cmyk = if cx.mode == doc.mode { cmyk_space(doc) } else { None };
     let cmyk = cmyk.as_ref();
     if rect.is_empty() {
         return alloc.filled(rect, [0.0; 4]);
@@ -135,16 +135,29 @@ fn render_tiled_with_alloc<A: BufferAlloc + Sync>(
         return alloc.filled(Rect::EMPTY, [0.0; 4]);
     }
     // A CMYK stack with adjustment layers the inks carry exactly composites on the inks.
-    if let Some(buf) = native::render_cmyk_with(doc, rect, tile, alloc)? {
+    if cx.mode == doc.mode
+        && let Some(buf) = native::render_cmyk_with(doc, rect, tile, alloc)?
+    {
         return Ok(buf);
     }
     // A Lab stack with adjustment layers that work on L, a and b composites on its stored values.
-    if let Some(buf) = native_lab::render_lab_with(doc, rect, tile, alloc)? {
+    if cx.mode == doc.mode
+        && let Some(buf) = native_lab::render_lab_with(doc, rect, tile, alloc)?
+    {
         return Ok(buf);
     }
     cx.set_fx_clip(rect);
-    let prefix = cache.and_then(|c| c.prepare(doc).map(|p| (c, p)));
-    let run = |t: Rect| photocraft_color::convert::with_cmyk_space(cmyk, || in_blend_space(lab, hdr, eight_bit, || render_tile(doc, t, cx, prefix, alloc)));
+    // A filter layer at the top level reads the root layers beneath it past each tile, so it
+    // recomposites them; resuming from a cached composite would leave the cached ones out.
+    // An RGB prefix has already lost the original ink channels. Reuse the tile scheduler,
+    // but composite the whole stack on inks before converting to display RGB.
+    let inks = cx.mode == doc.mode && cmyk::blends_on_inks(doc);
+    let prefix = cache.filter(|_| !inks).and_then(|c| c.prepare(doc).map(|p| (c, p))).filter(|_| !super::filter_layer::root_filter(&doc.layers));
+    let run = |t: Rect| {
+        photocraft_color::convert::with_cmyk_space(cmyk, || {
+            if inks { cmyk::display_tile(doc, t, cx, alloc) } else { in_blend_space(lab, hdr, eight_bit, || render_tile(doc, t, cx, prefix, alloc)) }
+        })
+    };
     if i64::from(rect.width()) <= i64::from(tile) && i64::from(rect.height()) <= i64::from(tile) {
         return run(rect);
     }
@@ -225,11 +238,12 @@ pub(crate) fn eight_bit_rgb(doc: &Document) -> bool {
 }
 
 /// Runs `f` with this thread's document blend flags set ([`psblend::LAB_MIX`], [`psblend::HDR`],
-/// [`psblend::EIGHT_BIT`]),
+/// [`psblend::EIGHT_BIT`]) and no filter layer input being composited on it
+/// ([`super::filter_layer::from_top`]),
 /// then restores the values they had (also on unwind): a nested rayon job can run another tile
 /// on this thread mid-composite, and clearing the flags there broke the outer tile (#1112).
 pub(crate) fn in_blend_space<R>(lab: bool, hdr: bool, eight_bit: bool, f: impl FnOnce() -> R) -> R {
-    psblend::with_lab_mix(lab, || psblend::with_hdr(hdr, || psblend::with_eight_bit(eight_bit, f)))
+    super::filter_layer::from_top(|| psblend::with_lab_mix(lab, || psblend::with_hdr(hdr, || psblend::with_eight_bit(eight_bit, f))))
 }
 
 /// The document's own CMYK profile for reading its CMYK pixels (`None`: not a CMYK document,
@@ -257,7 +271,7 @@ pub enum RenderBandsError<E> {
     Sink(E),
 }
 
-enum RenderBandsCoreError<E, A> {
+pub(crate) enum RenderBandsCoreError<E, A> {
     Allocation(A),
     Sink(E),
 }
@@ -292,7 +306,7 @@ pub fn render_bands_cached<E>(doc: &Document, rect: Rect, band_rows: i32, cache:
     }
 }
 
-fn render_bands_with_alloc<A: BufferAlloc + Sync, E>(
+pub(crate) fn render_bands_with_alloc<A: BufferAlloc + Sync, E>(
     doc: &Document,
     rect: Rect,
     band_rows: i32,
@@ -305,7 +319,11 @@ fn render_bands_with_alloc<A: BufferAlloc + Sync, E>(
     }
     // Keep prepared pixels and compiled vector masks across bands without retaining any rendered band.
     let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
-    let cx = Ctx::for_doc(doc, &patterns);
+    let mut cx = Ctx::for_doc(doc, &patterns);
+    if let Some(mode) = alloc.render_mode() {
+        cx.mode = mode;
+        cx.transfer = adjust::Transfer::for_document(mode, doc.depth);
+    }
     let rows = band_rows_for(rect.width(), band_rows);
     let mut y = rect.y0;
     while y < rect.y1 {
@@ -461,6 +479,8 @@ pub fn render_layer(layer: &Layer, rect: Rect) -> Buffer {
             cmyk_shapes: Default::default(),
             fx_maps: Default::default(),
             fx_clip: Default::default(),
+            paged_fx: Default::default(),
+            paged_stroke_bounds: Default::default(),
             fx_over_budget: false,
             tone_luts: prepare_tones(std::slice::from_ref(layer), 0),
             curve_levels: true,

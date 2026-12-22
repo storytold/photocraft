@@ -13,6 +13,26 @@ pub fn is_work(name: Option<&str>) -> bool {
     name.is_none_or(|n| n.is_empty() || n.eq_ignore_ascii_case("work") || n == "Work Path")
 }
 
+/// Whether the params' `name` is the active layer's path. `"layer"` is, unless `"saved": true` says the name
+/// belongs to a saved path that happens to be called "layer" (the Paths panel sends that for such a row, #21546).
+pub fn names_layer(p: &Value) -> bool {
+    p.get("name").and_then(Value::as_str) == Some("layer") && p.get("saved").and_then(Value::as_bool) != Some(true)
+}
+
+/// The path the params' `name` and `saved` target; see [`resolve_path`] and [`names_layer`].
+pub(super) fn resolve_path_for(s: &Session, p: &Value) -> Result<Path> {
+    let name = p.get("name").and_then(Value::as_str);
+    if name == Some("layer") && !names_layer(p) {
+        return resolve_saved_path(s, "layer");
+    }
+    resolve_path(s, name)
+}
+
+fn resolve_saved_path(s: &Session, n: &str) -> Result<Path> {
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    d.doc.paths.iter().find(|p| p.name == n).map(|p| p.path.clone()).ok_or_else(|| EngineError::Other(format!("no path named \"{n}\"")))
+}
+
 /// The path a command targets: `"work"`/absent → the work path (falling back to the active
 /// layer's shape path or vector mask when there is none), `"layer"` → the active layer's,
 /// otherwise a saved path by name.
@@ -31,8 +51,7 @@ pub(super) fn resolve_path(s: &Session, name: Option<&str>) -> Result<Path> {
     if is_work(name) {
         return d.doc.work_path.clone().or_else(layer_path).ok_or_else(|| EngineError::Other("no work path".into()));
     }
-    let n = name.unwrap_or_default();
-    d.doc.paths.iter().find(|p| p.name == n).map(|p| p.path.clone()).ok_or_else(|| EngineError::Other(format!("no path named \"{n}\"")))
+    resolve_saved_path(s, name.unwrap_or_default())
 }
 
 /// `path` cut down to the subpaths `p["subpaths"]` lists (Path Selection's Fill Subpath… and Stroke Subpath…, #13289),
@@ -95,13 +114,25 @@ pub(super) fn paths_list(s: &Session) -> Result<Value> {
 }
 
 /// The tools that override these shared commands' normal History labels with their own name:
-/// Freeform Pen (#12829), Line (#13244), Triangle (#13354), Ellipse (#13223), and Polygon (#13300).
-const TOOL_HISTORY_NAMES: [&str; 5] = ["Freeform Pen", "Line Tool", "Triangle Tool", "Ellipse Tool", "Polygon Tool"];
+/// Freeform Pen (#12829), Line (#13244), Triangle (#13354), Ellipse (#13223), Polygon (#13300), and Custom Shape
+/// (#13461).
+const TOOL_HISTORY_NAMES: [&str; 6] = ["Freeform Pen", "Line Tool", "Triangle Tool", "Ellipse Tool", "Polygon Tool", "Custom Shape Tool"];
 
 /// The names the Pen's per-click path edits record themselves under (#12890): the Work Path is written anchor by
 /// anchor, and each click is the step the reference application names. They belong to the Pen's drawing, like the
-/// tool names above; any other `path.set` keeps the normal Work Path or Save Path label.
-pub const PEN_STEP_NAMES: [&str; 6] = ["New Work Path", "New Anchor Point", "Close Path", "New Path Component", "Pick-up Path", "Drag Anchor Point"];
+/// tool names above; any other `path.set` keeps the normal Work Path or Save Path label. The last three (a handle
+/// dragged alone, an anchor removed, one inserted) were not measured in the reference.
+pub const PEN_STEP_NAMES: [&str; 9] = [
+    "New Work Path",
+    "New Anchor Point",
+    "Close Path",
+    "New Path Component",
+    "Pick-up Path",
+    "Drag Anchor Point",
+    "Drag Direction Point",
+    "Delete Anchor Point",
+    "Add Anchor Point",
+];
 
 /// The step Path Selection's drag of a whole saved path or shape layer records (#13290), as the
 /// reference application names it. Only `path.set` and `shape.edit` accept it.
@@ -114,8 +145,9 @@ pub(super) fn pen_history_name<'a>(p: &Value, cmd: &str, default: &'a str) -> Re
         Some(v) => TOOL_HISTORY_NAMES.into_iter().chain(PEN_STEP_NAMES).find(|&n| v.as_str() == Some(n)).ok_or_else(|| {
             bad(
                 cmd,
-                "`historyName` must be \"Freeform Pen\", \"Line Tool\", \"Triangle Tool\", \"Ellipse Tool\", \"Polygon Tool\" or a Pen step name: \
-                     \"New Work Path\", \"New Anchor Point\", \"Close Path\", \"New Path Component\", \"Pick-up Path\", \"Drag Anchor Point\"",
+                "`historyName` must be \"Freeform Pen\", \"Line Tool\", \"Triangle Tool\", \"Ellipse Tool\", \"Polygon Tool\", \"Custom Shape Tool\" or a Pen step name: \
+                     \"New Work Path\", \"New Anchor Point\", \"Close Path\", \"New Path Component\", \"Pick-up Path\", \"Drag Anchor Point\", \
+                     \"Drag Direction Point\", \"Delete Anchor Point\", \"Add Anchor Point\"",
             )
         }),
     }
@@ -177,12 +209,36 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
     if follows {
         crate::symmetry_cmds::follow_path_edit(s, &source);
     }
-    let path = resolve_path(s, name.as_deref())?;
+    let path = resolve_path_for(s, p)?;
     Ok(json!({ "name": name.unwrap_or_else(|| "work".into()), "path": path_json(&path) }))
 }
 
 pub(super) fn path_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
+    // `"name": "layer"` with a `layer`: that layer's vector mask (#13291). A shape layer's own
+    // path is never deleted here. Without a `layer`, "layer" is a saved path's name as ever.
+    if names_layer(p)
+        && let Some(layer) = p.get("layer")
+    {
+        if !layer.is_u64() {
+            return Err(bad("path.delete", "`layer` must be a layer id"));
+        }
+        let id = layer_id(s, p)?;
+        // Symmetry's `layer` source resolves the active shape path first, otherwise its vector
+        // mask. Only deleting the active non-shape mask removes that current source.
+        let symmetry = s
+            .active()
+            .filter(|st| st.active_layer == Some(id))
+            .and_then(|st| st.doc.layer(id))
+            .filter(|layer| !matches!(&layer.content, LayerContent::Shape(_)))
+            .and_then(|_| crate::symmetry_cmds::symmetry_before_layer_path_delete(s));
+        s.edit("Delete Path", |doc, _| {
+            let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            l.vector_mask.take().map(|_| ()).ok_or_else(|| EngineError::Other("layer has no vector mask".into()))
+        })?;
+        crate::symmetry_cmds::path_deleted(s, symmetry);
+        return Ok(Value::Null);
+    }
     // Deleting the path that painting symmetry mirrors across leaves symmetry off (#17384). The
     // work path answers to "work", "" and "Work Path", while symmetry stores it as "work".
     let deleted = name.as_deref().unwrap_or("work");
@@ -237,8 +293,8 @@ pub(super) fn clipping_path_clear(s: &mut Session, _p: &Value) -> Result<Value> 
 
 /// The path `path.transform` edits: `layer`'s shape path or vector mask (its vector mask alone when
 /// `vector_mask` is set), else the work path or a saved path.
-fn transform_target(s: &Session, name: &str, layer: Option<LayerId>, vector_mask: bool) -> Result<Path> {
-    let Some(id) = layer else { return resolve_path(s, Some(name)) };
+fn transform_target(s: &Session, p: &Value, layer: Option<LayerId>, vector_mask: bool) -> Result<Path> {
+    let Some(id) = layer else { return resolve_path_for(s, p) };
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     if vector_mask {
@@ -360,7 +416,7 @@ fn map_selected_points(path: &Path, anchors: &[[usize; 2]], map: &PathMap) -> Re
 pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.transform";
     let name = p.get("name").and_then(Value::as_str).unwrap_or("work").to_owned();
-    let layer_id = if name == "layer" { Some(layer_id(s, p)?) } else { None };
+    let layer_id = if names_layer(p) { Some(layer_id(s, p)?) } else { None };
     let vector_mask = match p.get("vectorMask") {
         None => false,
         Some(Value::Bool(v)) => *v,
@@ -379,13 +435,13 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
     // path before anything changes: a stale anchor list must refuse, not move another point.
     let anchors = anchor_list(CMD, p)?;
     if let Some(anchors) = &anchors {
-        acted_on_bounds(CMD, &transform_target(s, &name, layer_id, vector_mask)?, Some(anchors))?;
+        acted_on_bounds(CMD, &transform_target(s, p, layer_id, vector_mask)?, Some(anchors))?;
     }
     // The box Distort, Perspective and Warp frame: `rect`, else the bounds of what is transformed.
     let frame = |s: &Session| -> Result<[f64; 4]> {
         let r = match coords(p, "rect", 4)? {
             Some(r) => [r[0], r[1], r[2], r[3]],
-            None => acted_on_bounds(CMD, &transform_target(s, &name, layer_id, vector_mask)?, anchors.as_deref())?,
+            None => acted_on_bounds(CMD, &transform_target(s, p, layer_id, vector_mask)?, anchors.as_deref())?,
         };
         if r[2] - r[0] <= 0.0 || r[3] - r[1] <= 0.0 {
             return Err(bad(CMD, "`rect` must have a positive width and height (a straight path needs a `rect`)"));
@@ -439,7 +495,7 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
         let angle = number("angle", 0.0)?;
         // An explicit `layer` parameter determines both the transformed path and its pivot (#3062);
         // `anchors` pivots on the bounds of the anchors it names.
-        let path = transform_target(s, &name, layer_id, vector_mask)?;
+        let path = transform_target(s, p, layer_id, vector_mask)?;
         let [x0, y0, x1, y1] = acted_on_bounds(CMD, &path, anchors.as_deref())?;
         let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
         PathMap::Affine(
@@ -516,7 +572,7 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
             let path = doc.work_path.take().ok_or_else(|| EngineError::Other("no work path".into()))?;
             let symmetry = follows.then(|| {
                 crate::symmetry_cmds::deactivate(doc);
-                photocraft_doc::PathSymmetry { preset: None, active: true }
+                photocraft_doc::PathSymmetry { active: true, ..Default::default() }
             });
             doc.paths.push(NamedPath { name: to.clone(), path, psd_raw: None, symmetry });
             return Ok(());
@@ -542,7 +598,7 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = resolve_path(s, p.get("name").and_then(Value::as_str))?;
+    let path = resolve_path_for(s, p)?;
     // Validate before rasterizing or touching selection history. An unchecked feather value
     // could silently become zero (negative/string), or expand into an excessive blur.
     let feather = match p.get("feather") {
@@ -608,7 +664,7 @@ pub(super) fn select_to_work_path(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = chosen_subpaths(resolve_path(s, p.get("name").and_then(Value::as_str))?, p, "path.fill")?;
+    let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.fill")?;
     let fg = s.tools.foreground;
     let c = p.get("color").and_then(color).unwrap_or(Color::rgba(fg[0], fg[1], fg[2], fg[3]));
     let rgb = c.to_rgb();
@@ -763,7 +819,7 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
 }
 
 pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = chosen_subpaths(resolve_path(s, p.get("name").and_then(Value::as_str))?, p, "path.stroke")?;
+    let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.stroke")?;
     let tool = p.get("tool").and_then(Value::as_str).unwrap_or("brush");
     let simulate = match p.get("simulatePressure") {
         None | Some(Value::Null) => false,

@@ -136,14 +136,38 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
     if format.trim_start_matches('.').is_empty() || format.contains(['/', '\\']) || format.chars().any(char::is_control) {
         return Err(EngineError::BadParams { cmd: cmd.into(), msg: "format must be a filename extension".into() });
     }
+    // TIFF results are `.tif` files that keep their layers, the composite on white without an
+    // alpha channel (#13898), unless the call says otherwise.
+    let tiff = matches!(format.trim_start_matches('.').to_ascii_lowercase().as_str(), "tif" | "tiff");
+    let format = if tiff { "tif" } else { format };
+    let mut params = p.clone();
+    if tiff {
+        for (key, default) in [("tiffLayers", true), ("tiffTransparency", false)] {
+            // An absent key and a null one both mean "not given" (`tiff_bool_param` reads null as unset).
+            if p.get(key).is_none_or(Value::is_null) {
+                params[key] = json!(default);
+            }
+        }
+    }
+    let p = &params;
     let fit = match (size_param(p, "width"), size_param(p, "height")) {
         (None, None) => None,
         (w, h) => Some(json!({"width": w.unwrap_or(1e9), "height": h.unwrap_or(1e9), "dontEnlarge": true})),
     };
     let to_srgb = p.get("convertToSrgb").and_then(Value::as_bool).unwrap_or(false);
     let save = SaveOpts::from_params(s, p, cmd)?.or_quality(8.0);
+    let folder_inputs = if source == "folder" { Some(image_processor_folder_inputs(p, &output)?) } else { None };
     let flat_format = flattens_for(format);
-    let process = |scratch: &mut Session, _: &str| {
+    let process = |scratch: &mut Session, out: &str| {
+        // TIFF results are `.tif` now, so a `.tif` source in the output folder is a name collision: refuse it,
+        // as the multi-format path does, rather than write the result over the source.
+        if tiff
+            && let Some(inputs) = &folder_inputs
+            && super::paths::is_file(out)
+            && inputs.iter().any(|input| super::paths::same_file(&input.path, out))
+        {
+            return Err(EngineError::Other(format!("output would replace a source file: {out}")));
+        }
         run_processor_action(scratch, action.as_ref(), flat_format)?;
         if to_srgb && scratch.active().is_some_and(|d| d.doc.mode != ColorMode::Rgb) {
             scratch.execute("image.mode.rgb", json!({}))?;
@@ -153,10 +177,9 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(false)
     };
-    let r = if source == "folder" {
-        let inputs = image_processor_folder_inputs(p, &output)?;
+    let r = if let Some(inputs) = &folder_inputs {
         let opened = Cell::new(false);
-        let result = process_image_processor_folder(s, &inputs, &output, format, save, &opened, &process);
+        let result = process_image_processor_folder(s, inputs, &output, format, save, &opened, &process);
         if let Some(action) = &action {
             action.hand_back(s);
         }
@@ -259,7 +282,8 @@ fn processor_format(s: &Session, key: &str, extension: &'static str, options: &V
         "psd" => (json!({"maximizeCompatibility": processor_bool(options, "maximizeCompatibility", true)?}), false),
         _ => {
             let compression = if processor_bool(options, "lzw", false)? { "lzw" } else { "none" };
-            (json!({"tiffLayers": true, "tiffCompression": compression}), false)
+            // The composite on white, without an alpha channel, as the reference writes it (#13898).
+            (json!({"tiffLayers": true, "tiffTransparency": false, "tiffCompression": compression}), false)
         }
     };
     let save = SaveOpts::from_params(s, &params, IMAGE_PROCESSOR)?;
@@ -282,6 +306,9 @@ struct ProcessorAction {
     script_spent: Cell<u64>,
     /// The caller's automation gate, which an action automation wrote keeps for the actions it calls.
     automation_gate: Option<fn(&str, &Value) -> Result<()>>,
+    /// The caller's package folder name ([`Session::package_folder_name`]), so a Package step names
+    /// its folder as when the action is played (#13098).
+    package_folder_name: Option<crate::PackageFolderName>,
     /// Whether the run is inside a played action, a batch or another processor: it hands its charges back.
     nested: bool,
 }
@@ -313,7 +340,7 @@ fn processor_action(s: &Session, p: &Value) -> Result<Option<ProcessorAction>> {
     let (_, action, _) = crate::actions_cmds::playback_plan(s, &json!({"action": index})).map_err(rebrand)?;
     let nested = s.recording.playing > 0 || s.recording.batch_depth > 0;
     let mut playback_stack = s.recording.playback_stack.clone();
-    playback_stack.push(action.name.clone());
+    playback_stack.push(crate::actions_record::PlaybackFrame::of(index, &action));
     let recording = crate::ActionRecording {
         playing: s.recording.playing.saturating_add(1),
         playback_stack,
@@ -343,6 +370,7 @@ fn processor_action(s: &Session, p: &Value) -> Result<Option<ProcessorAction>> {
         spent,
         script_spent: Cell::new(s.recording.script_steps),
         automation_gate: s.automation_gate,
+        package_folder_name: s.package_folder_name.clone(),
         nested,
     }))
 }
@@ -376,6 +404,7 @@ fn run_processor_action(scratch: &mut Session, action: Option<&ProcessorAction>,
     scratch.recording.script_steps = action.script_spent.get();
     // An action automation wrote, called from this one, keeps the gate the caller's session holds.
     scratch.automation_gate = action.automation_gate;
+    scratch.package_folder_name = action.package_folder_name.clone();
     // The steps, and the actions they call, run under the gate of the caller or, with none, the one the action keeps.
     let caller_gate = scratch.authorize;
     scratch.authorize = caller_gate.or(action.gate);
@@ -472,6 +501,10 @@ fn run_processor_formats_with(
                 fit_image(scratch, fit)?;
             }
             if format.srgb {
+                // Convert to Profile refuses a Bitmap document (#15924), so it goes to RGB first.
+                if scratch.active().is_some_and(|d| d.doc.mode == ColorMode::Bitmap) {
+                    scratch.execute("image.mode.rgb", json!({}))?;
+                }
                 scratch.execute("edit.convertToProfile", json!({"profile": "srgb", "flatten": true}))?;
             }
             Ok(false)
@@ -535,6 +568,12 @@ pub(super) fn load_files_into_stack(s: &mut Session, p: &Value) -> Result<Value>
     let mut stack = Document::new(doc_name, photocraft_doc::Size::new(w, h), base.mode, depth);
     stack.resolution_dpi = base.resolution_dpi;
     stack.icc_profile = base.icc_profile.clone();
+    // Keep the bottom source's photographic metadata with its other document settings (#26330).
+    // The stack has its own layers and pixels, so PSD passthrough resources and cached composites
+    // from the source do not belong to it.
+    stack.metadata.exif = base.metadata.exif.clone();
+    stack.metadata.xmp = base.metadata.xmp.clone();
+    stack.metadata.text = base.metadata.text.clone();
     let fmt = stack.pixel_format();
     // The first file on top, the last at the bottom (layers are stored bottom first).
     let mut first = None;
@@ -565,6 +604,9 @@ pub(super) fn load_files_into_stack(s: &mut Session, p: &Value) -> Result<Value>
         // files are not measured and keep today's reference, the first file (it used to be the bottom layer).
         let reference = align_reference(first, n);
         s.execute("edit.autoAlignLayers", json!({"projection": "auto", "reference": reference}))?;
+        // The canvas grows to the union of the aligned layers, as the reference's does (#13999):
+        // no aligned layer is cut off, and the new area is transparent. Nothing moved, no change.
+        s.execute("image.revealAll", json!({}))?;
         if smart {
             s.edit("Convert to Smart Object", |doc, active| {
                 let layers = std::mem::take(&mut *doc.layers);

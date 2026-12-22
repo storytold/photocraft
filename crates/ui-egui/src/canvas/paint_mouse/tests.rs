@@ -7,12 +7,27 @@ use super::*;
 use crate::canvas::{ToolEvent, tool_event};
 
 mod gradient_ctrl_right_click;
+mod gradient_right_click;
+mod gradient_right_click_layer_kinds;
 mod right_click;
 
 mod gradient_fill_layer_shift_right_click;
 
 pub(super) fn harness(prefs: Option<&str>) -> Harness<'static, Box<PhotocraftApp>> {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    harness_on(prefs, None)
+}
+
+/// [`harness`] on the window system `windows` (`None`: the headless default, which reports no buttons).
+pub(super) fn harness_on(prefs: Option<&str>, windows: Option<std::sync::Arc<craft::window::system::FakeSystem>>) -> Harness<'static, Box<PhotocraftApp>> {
+    let mut app = match &windows {
+        // The runtime takes its window system when it is installed, before the app is made on the context.
+        Some(windows) => {
+            let ctx = egui::Context::default();
+            PhotocraftApp::setup_context_with(&ctx, crate::theme::AppTheme::default(), windows.clone());
+            PhotocraftApp::with_context(ctx, photocraft_engine::Session::new(), crate::Services::default())
+        }
+        None => PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default()),
+    };
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
     app.run("tools.setColors", json!({"foreground": "#0000ff"})).unwrap();
@@ -235,13 +250,19 @@ fn shift_click_connects_to_the_previous_brush_stroke() {
     let strokes = strokes(&h);
     assert_eq!(strokes.len(), 2, "a Shift-click commits one connected stroke");
     let points = strokes[1]["points"].as_array().unwrap();
-    // The previous endpoint, then the clicked one. While the button is held, smoothing that is
-    // still catching up repeats the clicked point with later times.
-    assert_eq!(points[0][0], previous[0]);
+    // Where the previous stroke's paint ended, then the clicked point. The default 10 % Smoothing
+    // leaves the brush behind the release point of the horizontal drag, so the line starts on the
+    // same row, at or behind it (#17941). While the button is held, smoothing that is still
+    // catching up repeats the clicked point with later times.
     assert_eq!(points[0][1], previous[1]);
+    assert!(points[0][0].as_f64().unwrap() <= previous[0].as_f64().unwrap(), "{points:?}");
     let clicked = &points[1];
     assert!(points[1..].iter().all(|p| p[0] == clicked[0] && p[1] == clicked[1]), "{points:?}");
-    assert!(alpha_at(&h, end + vec2(60.0, 40.0)) > 0.9, "the segment between the strokes is painted");
+    // The middle of the connecting line itself is painted (the brush may lag the release point by some way).
+    let (x, y) = ((points[0][0].as_f64().unwrap() + clicked[0].as_f64().unwrap()) / 2.0, (points[0][1].as_f64().unwrap() + clicked[1].as_f64().unwrap()) / 2.0);
+    let st = h.state().session.active().unwrap();
+    let mid = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x as i32, y as i32)[3];
+    assert!(mid > 0.9, "the segment between the strokes is painted: {mid} at {x}, {y}");
 }
 
 #[test]
@@ -293,16 +314,18 @@ fn right_stroke_erases_with_pen_pressure_through_the_control_channel_path() {
     assert_eq!(s[0]["erase"], json!(true));
     let first = s[0]["points"][0][2].as_f64().unwrap();
     assert!((first - 0.4).abs() < 1e-3, "pressure reaches the erasing stroke: {first}");
-    // With the default preference the right button opens the picker and nothing paints.
+    // With the default preference the right button opens the picker and nothing paints; the next right-click closes
+    // it (#23076) and paints nothing either.
     let mut h = harness(None);
     secondary_pen_stroke(&mut h);
     assert!(strokes(&h).is_empty(), "nothing paints");
+    assert!(picker_at(&h).is_some(), "the right button opens the picker");
     let c = h.state().last_canvas_rect.center();
     h.event(egui::Event::PointerMoved(c));
     h.run_steps(1);
     press(&mut h, c, PointerButton::Secondary, true);
     press(&mut h, c, PointerButton::Secondary, false);
-    assert!(picker_at(&h).is_some() && strokes(&h).is_empty());
+    assert!(picker_at(&h).is_none() && strokes(&h).is_empty());
 }
 
 #[test]
@@ -373,6 +396,35 @@ fn the_brush_is_a_per_tool_option_that_presets_keep() {
     tool_event(&mut app, ToolEvent::Down { x: 5.0, y: 5.0, pressure: 1.0 }, Modifiers::NONE);
     assert_eq!(amount(&app), 0.0);
     tool_event(&mut app, ToolEvent::Up { x: 30.0, y: 5.0 }, Modifiers::NONE);
+}
+
+/// #23765: the Healing Brush's Pen Pressure size is its own, so a tool first picked after it with
+/// untouched dynamics starts with the generic Shape Dynamics; edited dynamics are passed on.
+#[test]
+fn tools_first_picked_after_the_healing_brush_do_not_inherit_its_pen_pressure_size() {
+    let first_tools = [Tool::SpotHealing, Tool::Remove, Tool::PatternStamp, Tool::Blur, Tool::Sharpen, Tool::MixerBrush];
+    for tool in first_tools {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+        app.ui.tool = Tool::Healing;
+        sync_tool_brush(&mut app);
+        assert!(app.session.tools.brush.shape_dynamics.enabled, "the Healing Brush starts at Pen Pressure");
+        app.ui.tool = tool;
+        sync_tool_brush(&mut app);
+        let generic = BrushSettings::default().shape_dynamics;
+        assert_eq!(app.session.tools.brush.shape_dynamics, generic, "{tool:?} starts with the generic dynamics");
+        assert!(!app.session.tools.brush.shape_dynamics.enabled, "{tool:?} starts with Shape Dynamics off");
+    }
+    // Dynamics the user edited are still passed on.
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.ui.tool = Tool::Healing;
+    sync_tool_brush(&mut app);
+    app.session.tools.brush.shape_dynamics.size.jitter = 0.5;
+    let edited = app.session.tools.brush.shape_dynamics.clone();
+    app.ui.tool = Tool::SpotHealing;
+    sync_tool_brush(&mut app);
+    assert_eq!(app.session.tools.brush.shape_dynamics, edited, "edited dynamics carry over");
 }
 
 /// #10263: the Art History Brush starts at full opacity the first time it is picked, with its own
@@ -623,6 +675,28 @@ fn held_tilde_on_the_background_paints_the_background_colour() {
     let st = app.session.active().unwrap();
     let px = st.doc.layer(bg).unwrap().surface().unwrap().rgba((d.x + v.center[0]) as i32, (d.y + v.center[1]) as i32);
     assert!(px[1] > 0.9 && px[0] < 0.1 && px[2] < 0.1, "the background green, not the foreground blue: {px:?}");
+}
+
+#[test]
+fn remove_starts_with_pressure_size_off_then_remembers_its_own_choice() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.ui.tool = Tool::Healing;
+    sync_tool_brush(&mut app);
+    app.session.tools.brush.pressure_size = true;
+    assert!(!app.ui.tool_brushes.iter().any(|(tool, _)| *tool == Tool::Remove));
+
+    app.ui.tool = Tool::Remove;
+    sync_tool_brush(&mut app);
+    assert!(!app.session.tools.brush.pressure_size);
+    assert_eq!(app.session.tools.brush.size, REMOVE_TOOL_SIZE);
+
+    app.session.tools.brush.pressure_size = true;
+    app.ui.tool = Tool::Healing;
+    sync_tool_brush(&mut app);
+    app.session.tools.brush.pressure_size = false;
+    app.ui.tool = Tool::Remove;
+    sync_tool_brush(&mut app);
+    assert!(app.session.tools.brush.pressure_size, "returning to Remove keeps its own choice");
 }
 
 /// #9014: each tool keeps the preset its brush was picked from, as in Photoshop's Brushes panel:

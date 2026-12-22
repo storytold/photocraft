@@ -96,7 +96,7 @@ const FORMAT_HIGH: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const F16_BUDGET_PX: u64 = 100_000_000;
 const VIEW_UNIFORM_SIZE: u64 = 128;
 const VIEW_FLOATS: usize = 32;
-const TILE_UNIFORM_SIZE: u64 = 32;
+const TILE_UNIFORM_SIZE: u64 = 48;
 
 /// Whether this view can use the GPU canvas. Flip and non-square pixel aspect correction are
 /// still CPU blits (the shader's filtering assumes square pixels); rotation is a shader uniform.
@@ -129,6 +129,9 @@ pub struct ViewParams {
     /// before the display LUT; `None` when off. The display LUT must then leave it out
     /// (`ColorState::gpu_canvas_lut`).
     pub hdr: Option<[f32; 2]>,
+    /// View › Pixel Art Preview: sample the texture's full-resolution level nearest at any zoom, so zoomed out each
+    /// device pixel shows one stored texel instead of a filtered average (#9831).
+    pub unfiltered: bool,
 }
 
 /// When high-bit documents get an `Rgba16Float` canvas texture.
@@ -266,6 +269,7 @@ impl GpuCanvas {
         if self.rs.adapter.get_info().device_type != wgpu::DeviceType::Cpu && std::env::var_os("PHOTOCRAFT_CPU_COMPOSE").is_none() {
             compositor_build::start(
                 &self.rs.device,
+                self.rs.adapter.get_info().backend,
                 photocraft_gpu::Compositor::preferred_acc_format(&self.rs.adapter),
                 ctx,
                 &self.compositor_build,
@@ -560,6 +564,20 @@ impl GpuCanvas {
         }
     }
 
+    /// Apply Preferences' Foreground composite caching to the current or future compositor.
+    pub(crate) fn set_foreground_composite_caching(&self, enabled: bool) {
+        let changed = self.rs.renderer.read().callback_resources.get::<Resources>().is_some_and(|res| res.foreground_composite_caching != enabled);
+        if changed {
+            let mut r = self.rs.renderer.write();
+            if let Some(res) = r.callback_resources.get_mut::<Resources>() {
+                res.foreground_composite_caching = enabled;
+                if let Some(comp) = &mut res.compositor {
+                    comp.set_foreground_composite_caching(enabled);
+                }
+            }
+        }
+    }
+
     /// The document area the view shows: full refreshes composite it last, so its layer pages
     /// are the ones still resident for the edits that follow.
     pub fn set_focus(&self, focus: Option<photocraft_geom::Rect>) {
@@ -818,6 +836,7 @@ impl GpuCanvas {
         if let Some(b) = res.compositor_cache_budget {
             comp.set_composite_cache_budget(b);
         }
+        comp.set_foreground_composite_caching(res.foreground_composite_caching);
         comp.set_focus(res.compositor_focus);
         let key = doc.id.0;
         let format = self.format_for(doc.depth, size);
@@ -1110,6 +1129,8 @@ impl GpuCanvas {
         res.luts.retain(|k, _| live.contains(&k.0));
         res.residency.retain(|d| live.contains(&d));
         res.display_lut_signatures.retain(|k, _| live.contains(&k.0));
+        // The view uniforms of canvases that stopped drawing (a closed view's tab, pane or window).
+        resources::age_views(&mut res.views, |view| &mut view.idle);
     }
 
     pub(crate) fn display_lut_signature(&self, doc: u64, output: u32) -> Option<(u64, u8)> {
@@ -1245,6 +1266,9 @@ impl GpuCanvas {
 mod edge_gpu_tests;
 
 #[cfg(test)]
+mod foreground_cache_tests;
+
+#[cfg(test)]
 mod mip_gpu_tests;
 
 #[cfg(test)]
@@ -1252,6 +1276,11 @@ mod sharp_gpu_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod unfiltered_gpu_tests;
+#[cfg(test)]
+mod zoom_out_gpu_tests;
 
 /// Test-only fault injection: makes the next rectangle upload panic, by default the way wgpu does
 /// when the driver removed the device between two polls (#13529), or with a message of the test's own.
