@@ -8,7 +8,7 @@
 //! selected component.
 
 use egui::{Event, Key};
-use photocraft_doc::{Path, PathOp};
+use photocraft_doc::{FillRule, Path, PathOp};
 use photocraft_engine::{EngineError, Result as EngineResult};
 use photocraft_geom::Point;
 use serde_json::json;
@@ -166,28 +166,32 @@ fn component_at(path: &Path, at: [f64; 2], tol: f64) -> Option<std::ops::Range<u
         return components.into_iter().find(|c| c.contains(&s));
     }
     components.into_iter().rev().find(|c| {
-        // Even-odd over the component's flattened subpaths: a hole in it is not inside.
-        let crossings: usize = path
+        // The path's fill rule over the component's flattened subpaths, as it is drawn: a hole in it is not inside.
+        let (crossings, winding) = path
             .subpaths
             .get(c.clone())
             .unwrap_or_default()
             .iter()
             .filter(|s| s.closed)
             .map(|s| crossings(&photocraft_vector::flatten::flatten_subpath(s, 0.25).pts, at))
-            .sum();
-        crossings % 2 == 1
+            .fold((0, 0), |(n, w), (crossings, winding)| (n + crossings, w + winding));
+        match path.fill_rule {
+            FillRule::NonZero => winding != 0,
+            FillRule::EvenOdd => crossings % 2 == 1,
+        }
     })
 }
 
-/// How many edges of the closed polygon `pts` a ray from `at` to the right crosses.
-fn crossings(pts: &[(f64, f64)], at: [f64; 2]) -> usize {
+/// How many edges of the closed polygon `pts` a ray from `at` to the right crosses, and its winding number round `at`.
+fn crossings(pts: &[(f64, f64)], at: [f64; 2]) -> (usize, i32) {
     let n = pts.len();
     (0..n)
-        .filter(|&i| {
-            let (Some(&(xi, yi)), Some(&(xj, yj))) = (pts.get(i), pts.get((i + 1) % n)) else { return false };
-            (yi > at[1]) != (yj > at[1]) && at[0] < (xj - xi) * (at[1] - yi) / (yj - yi) + xi
+        .filter_map(|i| {
+            let (&(xi, yi), &(xj, yj)) = (pts.get(i)?, pts.get((i + 1) % n)?);
+            let crosses = (yi > at[1]) != (yj > at[1]) && at[0] < (xj - xi) * (at[1] - yi) / (yj - yi) + xi;
+            crosses.then_some(if yj > yi { 1 } else { -1 })
         })
-        .count()
+        .fold((0, 0), |(n, w), step| (n + 1, w + step))
 }
 
 /// The structure a component selection's indices address: per-subpath identity (knot count and

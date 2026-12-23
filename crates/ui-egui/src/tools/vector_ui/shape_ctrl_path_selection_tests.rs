@@ -230,19 +230,24 @@ fn a_ctrl_drag_on_a_type_path_leaves_the_work_path() {
     assert_eq!((work(&app), counts(&app)), before);
 }
 
+/// The inner of two joined squares is a hole or filled by the path's fill rule; only a filled one takes the press.
 #[test]
-fn a_ctrl_drag_in_a_hole_of_an_inactive_shape_changes_nothing() {
-    let mut app = app(Tool::Rectangle);
-    let id = two_squares(&mut app);
-    let square = |lo: f64, hi: f64, op: &str| json!({"closed": true, "op": op, "knots": [[lo, lo], [hi, lo], [hi, hi], [lo, hi]]});
-    app.run("shape.edit", json!({"layer": id, "path": {"subpaths": [square(100.0, 400.0, "combine"), square(200.0, 300.0, "join")]}})).unwrap();
-    app.run("layer.new.layer", json!({})).unwrap();
-    app.sync_views();
-    let state = |app: &PhotocraftApp| (corners(app, id), counts(app), app.session.active().unwrap().active_layer);
-    let before = state(&app);
-    drag(&mut app, [250.0, 250.0], [280.0, 270.0], CTRL, CTRL);
-    assert_eq!(state(&app), before);
-    // On the solid part the same shape is the target.
-    drag(&mut app, [150.0, 150.0], [160.0, 150.0], CTRL, CTRL);
-    assert_eq!(corners(&app, id), [[110.0, 100.0], [210.0, 200.0]]);
+fn a_ctrl_drag_inside_joined_squares_follows_the_fill_rule() {
+    for (rule, filled) in [("evenodd", false), ("nonzero", true)] {
+        let mut app = app(Tool::Rectangle);
+        let id = two_squares(&mut app);
+        let square = |lo: f64, hi: f64, op: &str| json!({"closed": true, "op": op, "knots": [[lo, lo], [hi, lo], [hi, hi], [lo, hi]]});
+        let path = json!({"fillRule": rule, "subpaths": [square(100.0, 400.0, "combine"), square(200.0, 300.0, "join")]});
+        app.run("shape.edit", json!({"layer": id, "path": path})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.sync_views();
+        let state = |app: &PhotocraftApp| (corners(app, id), counts(app), app.session.active().unwrap().active_layer);
+        let before = state(&app);
+        drag(&mut app, [250.0, 250.0], [260.0, 250.0], CTRL, CTRL);
+        if filled {
+            assert_eq!(corners(&app, id), [[110.0, 100.0], [210.0, 200.0]], "{rule}");
+        } else {
+            assert_eq!(state(&app), before, "{rule}");
+        }
+    }
 }
