@@ -1189,6 +1189,29 @@ impl History {
         undo.iter().chain(redo.iter()).chain(self.held_undone.iter())
     }
 
+    /// Every document history holds, what a rollback or a taken back Clear History needs included.
+    pub fn documents(&self) -> impl Iterator<Item = &Arc<Document>> {
+        let listed = self.undo.iter().chain(&self.redo).chain(&self.held_undone);
+        let cleared = self.cleared.iter().flat_map(|c| c.undo.iter().chain(&c.redo));
+        let last = self.last_record.iter().flat_map(|r| r.evicted.iter().map(|e| &e.state.doc).chain([&r.before]));
+        listed.chain(cleared).map(|s| &s.doc).chain(last)
+    }
+
+    /// Swaps each document `replacement` gives another for, for a change that is no step and so
+    /// must be in every state a step can lead to. The replacements keep the documents' pixels and
+    /// embedded contents: the memory figures don't change.
+    pub fn replace_documents(&mut self, replacement: impl Fn(&Arc<Document>) -> Option<Arc<Document>>) {
+        let listed = self.undo.iter_mut().chain(&mut self.redo).chain(&mut self.held_undone);
+        let cleared = self.cleared.iter_mut().flat_map(|c| c.undo.iter_mut().chain(&mut c.redo));
+        let last = self.last_record.iter_mut().flat_map(|r| r.evicted.iter_mut().map(|e| &mut e.state.doc).chain([&mut r.before]));
+        for doc in listed.chain(cleared).map(|s| &mut s.doc).chain(last) {
+            if let Some(new) = replacement(doc) {
+                *doc = new;
+            }
+        }
+        self.changed();
+    }
+
     /// Approximate unique pixel bytes held by history (tiles not shared with `current`).
     pub fn unique_bytes(&self, current: &Document) -> usize {
         let mut seen = HashSet::new();
