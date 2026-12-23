@@ -558,10 +558,9 @@ pub(super) fn load_files_into_stack(s: &mut Session, p: &Value) -> Result<Value>
     let raw_ppi = raw_open_resolution(s);
     // Reading and decoding many photographs takes long: the desktop runs it on a worker, with
     // progress and Cancel, so the window keeps drawing (#27611). No open document is involved.
-    crate::jobs::run(
+    crate::jobs::run_without_document(
         s,
         "Load Files into Stack",
-        false,
         move |ctx| build_stack(ctx, cmd, &paths, &opts, raw_ppi, smart && !align),
         move |s, stack| add_stack(s, stack, align, smart),
     )
