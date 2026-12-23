@@ -130,6 +130,23 @@ fn the_drag_that_starts_the_edit_shows_the_flyout_too() {
     assert_eq!(selection(&h), (0, 1), "the drag selects the one character");
     wait(&mut h);
     assert!(flyout(&h), "the flyout shows after the wait");
+
+    // A quick drag: its only move and its release come in one pass.
+    super::super::commit(h.state_mut());
+    h.run_steps(30);
+    assert!(!flyout(&h), "the flyout went with the edit");
+    let (a, b) = (glyph(&mut h, id, 0, 0.15), glyph(&mut h, id, 0, 0.85));
+    h.hover_at(a);
+    h.run_steps(1);
+    button(&mut h, a, true, Modifiers::NONE);
+    h.input_mut().events.extend([
+        egui::Event::PointerMoved(b),
+        egui::Event::PointerButton { pos: b, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+    ]);
+    h.run_steps(1);
+    assert_eq!(selection(&h), (0, 1), "the quick drag selects the one character");
+    wait(&mut h);
+    assert!(flyout(&h), "the flyout shows after a quick drag too");
 }
 
 #[test]

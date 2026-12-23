@@ -52,7 +52,7 @@ pub(crate) struct TypeState {
     /// The press of the running gesture began editing the type under it: its drag selects from the press to the
     /// pointer, as a drag on type already being edited does (#27103). The editor takes only presses made after it
     /// shows, so the tool follows this one. Set by that press, taken by its release, cleared by a cancel or `drain`.
-    pub(super) selecting: Option<EditDrag>,
+    selecting: Option<EditDrag>,
     /// The press of this pass ended an open session (the editor commits on a background press): it starts no new
     /// text, as in Photoshop. Set by the canvas controls before the tool runs, taken by the press, cleared by `drain`.
     pub(super) began_with_session: bool,
@@ -84,11 +84,11 @@ pub(crate) struct TypeState {
 
 /// A press that began an edit, while its button is held.
 #[derive(Debug)]
-pub(super) struct EditDrag {
+struct EditDrag {
     /// The edit session it began: the drag selects in no other.
     session: String,
     /// The pointer moved past the click distance. Until then the press is a click, which leaves a bare caret.
-    pub(super) moved: bool,
+    moved: bool,
 }
 
 /// What a hover type hit depends on: the document and its revision, the document point, the zoom (the hit slop),
@@ -758,7 +758,7 @@ impl CanvasTool for TypeTool<'_> {
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         if self.state.selecting.as_ref().is_some_and(|drag| drag.moved) {
             self.select_to(pointer, cx);
-            // The next pass of the text editor reads the end of this drag (`glyph_alternates`).
+            self.state.glyph_flyout.tool_drag_ended();
             craft::ui::runtime::frame::request_repaint(self.scope.ctx());
         }
         if self.state.selecting.take().is_some() {
