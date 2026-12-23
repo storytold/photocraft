@@ -790,8 +790,9 @@ fn layer_above_band(app: &mut PhotocraftApp, f: fn(&mut photocraft_doc::Layer)) 
 fn paint_layer_below_band(app: &mut PhotocraftApp) {
     app.session
         .edit("base", |doc, a| {
-            let at = doc.layers.iter().position(|l| Some(l.id) == a).unwrap();
-            doc.layers[at - 1].surface_mut().unwrap().fill_rect(Rect::new(0, 0, 4096, 128), &[0.0, 0.0, 1.0, 1.0]);
+            let at = doc.layers.iter().position(|l| Some(l.id) == *a).unwrap();
+            let below = doc.layers[at - 1].id;
+            doc.layer_mut(below).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 4096, 128), &[0.0, 0.0, 1.0, 1.0]);
             Ok(())
         })
         .unwrap();
