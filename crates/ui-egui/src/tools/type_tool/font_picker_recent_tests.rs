@@ -69,6 +69,7 @@ fn pick(h: &mut H, family: &str, how: &str) {
             h.key_press(egui::Key::Enter);
         }
         _ => {
+            scroll_until(h, family, |rows| rows.iter().any(|row| row == family));
             let row = h.query_all_by_role(Role::TreeItem).find(|n| n.accesskit_node().label().as_deref() == Some(family)).expect("the family row");
             if how == "right" { row.click_secondary() } else { row.click() }
         }
