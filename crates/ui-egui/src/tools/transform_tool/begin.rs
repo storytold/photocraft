@@ -901,9 +901,16 @@ fn begin_lone(
 fn begin_path(app: &mut PhotocraftApp, params: serde_json::Value, path: photocraft_doc::vector::Path) -> Result<(), String> {
     let (x0, y0, x1, y1) =
         crate::vector_ui::free_transform_point_bounds(&params, &path).or_else(|| path.control_bounds()).ok_or("the path has no points to transform")?;
-    // A straight horizontal or vertical path still gets a box to turn.
-    let rect = [x0, y0, x1.max(x0 + 1.0), y1.max(y0 + 1.0)];
-    open_path_box(app, params, path, rect, true)
+    open_path_box(app, params, path, box_over_line([x0, y0, x1, y1]), true)
+}
+
+/// `rect` at least one unit wide and high, so a straight horizontal or vertical path still gets a
+/// box to turn. It widens to both sides: the box's centre stays on the line, and a flip or a turn
+/// about it leaves the path on its line (#27075).
+fn box_over_line([x0, y0, x1, y1]: [f64; 4]) -> [f64; 4] {
+    let widen = |lo: f64, hi: f64| if hi - lo < 1.0 { ((lo + hi) / 2.0 - 0.5, (lo + hi) / 2.0 + 0.5) } else { (lo, hi) };
+    let ((x0, x1), (y0, y1)) = (widen(x0, x1), widen(y0, y1));
+    [x0, y0, x1, y1]
 }
 
 /// Free Transform Path on a path the caller chose (`params` names it for `path.transform`), as the
@@ -924,10 +931,7 @@ pub fn begin_symmetry(app: &mut PhotocraftApp) -> Result<(), String> {
     let straight = st.symmetry.as_ref().and_then(|s| s.preset()).is_some();
     let path = photocraft_engine::symmetry_cmds::box_path(&app.session).ok_or("no painting symmetry on the canvas to transform")?;
     let (x0, y0, x1, y1) = path.control_bounds().ok_or("no painting symmetry on the canvas to transform")?;
-    // A straight axis gets a box one unit across, centred on it, so the box turns it about its own line.
-    let widen = |lo: f64, hi: f64| if hi - lo < 1.0 { ((lo + hi) / 2.0 - 0.5, (lo + hi) / 2.0 + 0.5) } else { (lo, hi) };
-    let ((x0, x1), (y0, y1)) = (widen(x0, x1), widen(y0, y1));
-    open_path_box(app, json!({ "symmetry": true }), path, [x0, y0, x1, y1], !straight)
+    open_path_box(app, json!({ "symmetry": true }), path, box_over_line([x0, y0, x1, y1]), !straight)
 }
 
 /// The Free Transform box over `rect` drawing `path` through it, for Free Transform Path (`params`

@@ -104,3 +104,41 @@ fn warp_then_ok_on_one_anchor_commits() {
     assert!(app.ui.transform.is_none(), "the box closed: {}", app.ui.status);
     assert_eq!(steps(&app), n + 1, "one history step");
 }
+
+/// A one-pixel-tall or -wide box must be centred on a straight component: its padding must not
+/// shift selected anchors perpendicular to the line when it is flipped or rotated.
+#[test]
+fn straight_component_transform_keeps_anchors_on_the_line() {
+    for (line, selected, operation, expected) in [
+        ([[100, 500], [300, 500]], [100.0, 500.0], "edit.transform.flipVertical", [100.0, 500.0]),
+        ([[100, 500], [300, 500]], [100.0, 500.0], "edit.transform.rotate180", [300.0, 500.0]),
+        ([[500, 100], [500, 300]], [500.0, 100.0], "edit.transform.flipHorizontal", [500.0, 100.0]),
+        ([[500, 100], [500, 300]], [500.0, 100.0], "edit.transform.rotate180", [500.0, 300.0]),
+    ] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.session.execute("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+        app.sync_views();
+        app.run(
+            "path.set",
+            json!({"name": "Path 1", "path": {"subpaths": [
+                {"closed": false, "knots": line},
+                {"closed": true, "knots": [[10, 10], [50, 10], [50, 50], [10, 50]]},
+            ]}}),
+        )
+        .unwrap();
+        app.ui.selected_path = Some("Path 1".into());
+        app.ui.tool = Tool::DirectSelection;
+        testing::click(&mut app, selected, Modifiers::NONE);
+        assert_eq!(app.ui.direct_selection.anchors, vec![[0, 0]], "{operation}: select one endpoint");
+        let before = path1(&app);
+        menu(&mut app, "edit.freeTransform");
+        menu(&mut app, operation);
+        crate::transform_tool::commit(&mut app);
+        assert!(app.ui.transform.is_none(), "{operation}: {}", app.ui.status);
+        let after = path1(&app);
+        let mut expected_line = anchors(&before, 0);
+        expected_line[0] = expected;
+        assert_eq!(anchors(&after, 0), expected_line, "{operation}: the line's unselected anchor stays put");
+        assert_eq!(anchors(&after, 1), anchors(&before, 1), "{operation}: the other component stays put");
+    }
+}

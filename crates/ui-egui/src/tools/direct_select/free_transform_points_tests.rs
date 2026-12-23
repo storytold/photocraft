@@ -419,3 +419,26 @@ fn one_anchor_on_a_shape_layer_frames_the_shape_and_moves_alone() {
     moved.sort_by(|a, b| a[0].partial_cmp(&b[0]).unwrap().then(a[1].partial_cmp(&b[1]).unwrap()));
     assert_eq!(moved, vec![[550.0, 50.0], [550.0, 200.0], [750.0, 200.0], [770.0, 70.0]], "only the corner moved");
 }
+
+/// A whole straight path (nothing selected, so no anchors are named) also turns about its own line:
+/// its box is widened to both sides of the line, not to one (#27075).
+#[test]
+fn a_whole_straight_path_stays_on_its_line() {
+    let horizontal = [[100.0, 500.0], [300.0, 500.0]];
+    let vertical = [[500.0, 100.0], [500.0, 300.0]];
+    for (line, id, expected) in [
+        (horizontal, "edit.transform.flipVertical", horizontal),
+        (horizontal, "edit.transform.rotate180", [horizontal[1], horizontal[0]]),
+        (vertical, "edit.transform.flipHorizontal", vertical),
+        (vertical, "edit.transform.rotate180", [vertical[1], vertical[0]]),
+    ] {
+        let mut app = saved_path_app();
+        app.run("path.set", json!({"name": "Path 1", "path": {"subpaths": [{"closed": false, "knots": line}]}})).unwrap();
+        open_box(&mut app);
+        assert_eq!(box_params(&app), json!({"name": "Path 1"}), "{id}: the box takes the whole path");
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, id, json!({})).unwrap_or_else(|e| panic!("{id}: {e}"));
+        commit_box(&mut app);
+        assert_eq!(anchors(&path1(&app), 0), expected, "{id}: the path stays on its line");
+    }
+}
