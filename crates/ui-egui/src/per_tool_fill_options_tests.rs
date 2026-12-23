@@ -58,7 +58,8 @@ fn change_in_bar(h: &mut H, tool: Tool) {
 
 /// What a click with `tool` hands its command.
 fn clicked(app: &mut PhotocraftApp, tool: Tool) -> Trio {
-    app.run("select.deselect", json!({})).unwrap();
+    // Refused when nothing is selected, which is as good: the wand would only deselect inside a selection.
+    let _ = app.run("select.deselect", json!({}));
     app.ui.tool = tool;
     let before = app.session.journal.len();
     tool_event(app, ToolEvent::Down { x: 40.0, y: 40.0, pressure: 1.0 }, Modifiers::NONE);
