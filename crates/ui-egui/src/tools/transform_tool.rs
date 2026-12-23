@@ -26,7 +26,7 @@ mod begin;
 mod clip;
 pub(crate) use begin::video_layer_to_convert;
 #[cfg(test)]
-pub(crate) use begin::{SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
+pub(crate) use begin::{SMART_FILTERS_GROUP, SMART_FILTERS_KEPT, SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
 mod commit;
 mod draw;
 mod in_place;
@@ -187,6 +187,9 @@ pub struct OpenPreview {
     /// letters that draw outside its text box, or point type's ink past its text box (faux italic,
     /// baseline shift, overhanging glyphs, #20036). They are mapped through the frame's transform.
     texture_rect: Option<photocraft_geom::Rect>,
+    /// The pixels of the smart objects one layer's box moves (the layer, or those in the group) drawn
+    /// without their smart filters; empty when it moves none, or shows them filtered.
+    unfiltered: preview::Unfiltered,
     /// The layers under a moving layer whose blend mode reaches them, rendered for its composite
     /// (#11588).
     backdrop: crate::transform_fx::Backdrop,
@@ -247,6 +250,7 @@ impl OpenPreview {
             several: None,
             clip: None,
             texture_rect: None,
+            unfiltered: preview::Unfiltered::new(),
             backdrop: crate::transform_fx::Backdrop::default(),
             held: None,
             redo_holds: Vec::new(),
@@ -277,6 +281,8 @@ struct Several {
     /// moving layer (groups, type, shapes, smart objects, pixel layers without a selection) moves
     /// whole, so the live document holds what it moves, children and their looks included.
     lifted: Vec<(LayerId, photocraft_raster::Surface)>,
+    /// The moving smart objects without their smart filters, kept so that an edit elsewhere does not render them again.
+    unfiltered: preview::Unfiltered,
     /// The document showing only the moving layers, as last composited.
     moving: Document,
     /// The box's frame.
@@ -298,12 +304,13 @@ fn preview_authorization(app: &PhotocraftApp) -> Option<crate::services::Automat
 }
 
 impl Several {
-    /// `live` showing only the layers `ids`, with the `lifted` pixels in place of their layers'.
+    /// `live` showing only the layers `ids`, with the `lifted` pixels in place of their layers' and the
+    /// smart objects as `unfiltered` holds them, which is brought up to date first.
     /// Clipped layers whose clipping base is not moving are detached so the hidden base does not
     /// clip them away (#5239); clipping groups whose base moves with them stay clipped (#22617), except those
     /// moving whole over a base that lifts only its selected pixels: the rest of that base stays on
     /// the canvas, so clipped to the lifted part they would vanish over it.
-    fn shown(live: &Document, ids: &[LayerId], lifted: &[(LayerId, photocraft_raster::Surface)]) -> Document {
+    fn shown(live: &Document, ids: &[LayerId], lifted: &[(LayerId, photocraft_raster::Surface)], unfiltered: &mut preview::Unfiltered) -> Document {
         let mut d = live.clone();
         // Before `show_only`: whether a group base moves whole reads its children's own visibility.
         let lifted_ids: Vec<LayerId> = lifted.iter().map(|(id, _)| *id).collect();
@@ -313,7 +320,8 @@ impl Several {
             if let Some(l) = d.layer_mut(*id)
                 && l.visible
             {
-                let _ = preview::use_unfiltered_smart_pixels(live, l);
+                preview::render_unfiltered(live, l, unfiltered);
+                preview::show_unfiltered(l, unfiltered);
             }
         }
         for (id, surf) in lifted {
@@ -324,17 +332,16 @@ impl Several {
         d
     }
 
-    /// The bounds of the visible Smart Objects previewed without their filters.
+    /// The bounds of the visible Smart Objects previewed without their filters, those in groups included.
     fn unfiltered_bounds(moving: &Document, ids: &[LayerId]) -> photocraft_geom::Rect {
         ids.iter()
-            .filter_map(|&id| {
-                let layer = moving.layer(id)?;
-                match &layer.content {
-                    LayerContent::Smart(smart) if layer.visible && !smart.filters_enabled && !smart.smart_filters.is_empty() => {
-                        smart.cache.as_ref().map(photocraft_raster::Surface::content_bounds)
-                    }
-                    _ => None,
+            .filter_map(|&id| moving.layer(id).filter(|layer| layer.visible))
+            .flat_map(preview::shown_within)
+            .filter_map(|layer| match &layer.content {
+                LayerContent::Smart(smart) if !smart.filters_enabled && !smart.smart_filters.is_empty() => {
+                    smart.cache.as_ref().map(photocraft_raster::Surface::content_bounds)
                 }
+                _ => None,
             })
             .filter(|bounds| !bounds.is_empty())
             .fold(photocraft_geom::Rect::EMPTY, |rect, bounds| rect.union(&bounds))
