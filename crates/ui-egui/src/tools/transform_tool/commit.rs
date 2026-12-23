@@ -755,7 +755,8 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         // Hidden now, the layer or its groups may be shown again: the visibility hides the preview.
         super::clip::show_with_ancestors(&mut doc, moving.id);
         // Letters outside a text box stay in the texels, which keep the area they are drawn over.
-        let (image, uv) = super::preview::preview_image(&doc, moving.id, None, pv.texture_rect.unwrap_or(b), max_side, true);
+        // Smart objects stay without their smart filters.
+        let (image, uv) = super::preview::preview_image(&doc, moving.id, None, pv.texture_rect.unwrap_or(b), max_side, true, &pv.unfiltered);
         let pixels = craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv);
         pv.textures = craft::imaging::ui::transform_preview::PreviewTextures::new(&mut app.texture_serials, format!("transform-{}", pv.session), pixels);
     }
@@ -763,7 +764,9 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
     // again when an edit changed how they look.
     if let Some(sv) = pv.several.as_mut() {
         let authorize = pv.source_authorize.or(authorize);
-        let now = photocraft_engine::smart_cmds::with_source_context(st.path.as_deref(), authorize, || Several::shown(&st.doc, &sv.ids, &sv.lifted));
+        let now = photocraft_engine::smart_cmds::with_source_context(st.path.as_deref(), authorize, || {
+            Several::shown(&st.doc, &sv.ids, &sv.lifted, &mut sv.unfiltered)
+        });
         if now.layers != sv.moving.layers {
             sv.moving = now;
             pv.textures = sv.render(&mut app.texture_serials);
@@ -773,6 +776,16 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         && let Some(live) = st.doc.layer(LayerId(t.layer))
     {
         pv.opacity = if live.visible { live.opacity * live.fill_opacity } else { 0.0 };
+    }
+    // A group composited in its place in the stack shows the live layers in it: a smart object shown or
+    // edited since the box opened is drawn without its smart filters too.
+    if t.layers.is_empty()
+        && let Some(group) = st.doc.layer(LayerId(t.layer)).filter(|l| super::in_place::blends_through(l, st.doc.mode))
+    {
+        let authorize = pv.source_authorize.or(authorize);
+        photocraft_engine::smart_cmds::with_source_context(st.path.as_deref(), authorize, || {
+            super::preview::render_unfiltered(&st.doc, group, &mut pv.unfiltered);
+        });
     }
     follow.revision = st.revision;
     pv.doc = Arc::new(pd);
@@ -1022,7 +1035,7 @@ fn step(app: &mut PhotocraftApp, redo: bool) -> serde_json::Value {
     let had_warp = t.session.warp().is_some();
     // The warp a step out of Warp mode leaves: a Redo's may be a hold (a box mode picked in Warp mode, #12493), an
     // Undo's the warp a held one went on as.
-    let leaving = t.session.warp().map(|w| w.warp.clone());
+    let leaving = t.session.warp().map(|w| (w.warp.clone(), w.flat_grid()));
     let was_held = app.transform_preview.as_ref().is_some_and(|pv| pv.held.is_some());
     let moved = if redo { t.session.redo() } else { t.session.undo() };
     if !moved {
@@ -1042,11 +1055,11 @@ fn step(app: &mut PhotocraftApp, redo: bool) -> serde_json::Value {
             pv.redo_holds.push(was_held);
         }
         if redo && had_warp && !now_warp && pv.redo_holds.pop() == Some(true) {
-            pv.held = leaving.clone().map(|warp| super::HeldWarp { warp, start });
+            pv.held = leaving.clone().map(|(warp, flat)| super::HeldWarp { warp, flat, start });
         }
         // Warp mode back on a held warp (`enter_warp`): its Undo holds the warp again, its Redo takes it back.
         if !redo && had_warp && !now_warp {
-            pv.held = pv.resumed.iter().rev().find(|(warp, _)| Some(warp) == leaving.as_ref()).map(|(_, held)| held.clone());
+            pv.held = pv.resumed.iter().rev().find(|(warp, _)| leaving.as_ref().is_some_and(|(left, _)| warp == left)).map(|(_, held)| held.clone());
         }
         if redo && !had_warp && now_warp {
             pv.held = None;
