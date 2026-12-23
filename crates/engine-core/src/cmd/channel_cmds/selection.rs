@@ -220,6 +220,12 @@ pub(super) fn load_channel(s: &mut Session, p: &Value, always_report: bool) -> R
             m.format() == PixelFormat::GRAY8 && m.default_pixel().first().is_none_or(|v| *v == 0.0) && m.content_bounds().intersect(&area) == m.content_bounds()
         });
     let label_owned = label.to_string();
+    // Nothing more than half selected: the reference application warns that the edges won't show, after
+    // recording the step (#18436); the shell shows that warning. This walks the mask, so the job does it.
+    let with_weak = move |selection: Option<Surface>| {
+        let weak = selection.as_ref().is_none_or(|mask| crate::cmd::table::core::select_menu::no_pixels_above_half(mask, area));
+        (selection, weak)
+    };
     crate::jobs::run(
         s,
         label,
@@ -232,7 +238,7 @@ pub(super) fn load_channel(s: &mut Session, p: &Value, always_report: bool) -> R
             if let Some((band, plane)) = band_matches.then(|| src.transparency_band(&|| ctx.cancelled())).flatten() {
                 ctx.check()?;
                 ctx.progress(0.5, "Making selection");
-                return Ok(sel::combine_band_scaled(old.as_ref(), &plane, band, mode));
+                return Ok(with_weak(sel::combine_band_scaled(old.as_ref(), &plane, band, mode)));
             }
             let mut plane = match luminosity.map(|l| l.gray(cmd)).transpose()?.flatten() {
                 Some(plane) => plane,
@@ -247,12 +253,9 @@ pub(super) fn load_channel(s: &mut Session, p: &Value, always_report: bool) -> R
             // reference application combines one: ⌘⇧⌥-clicking the composite again narrows a luminosity
             // selection to brighter tones each time (lights, brighter lights, … up to the pure whites),
             // where min / max would leave it unchanged.
-            Ok(sel::combine_scaled(old.as_ref(), &plane, area, mode))
+            Ok(with_weak(sel::combine_scaled(old.as_ref(), &plane, area, mode)))
         },
-        move |s, selection| {
-            // Nothing more than half selected: the reference application warns that the edges won't show, after
-            // recording the step (#18436); the shell shows that warning.
-            let weak = selection.as_ref().is_none_or(|mask| crate::cmd::table::core::select_menu::no_pixels_above_half(mask, area));
+        move |s, (selection, weak)| {
             let selected = s.edit(&label_owned, |doc, _| {
                 doc.selection = selection;
                 Ok(doc.selection.is_some())
