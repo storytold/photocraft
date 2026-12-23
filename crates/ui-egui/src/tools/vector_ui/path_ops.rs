@@ -857,6 +857,8 @@ pub(crate) enum PathSelectionEvent {
 /// A Path Selection drag in progress.
 #[derive(Clone, Debug)]
 pub(crate) struct PathSelectionDrag {
+    /// The selected tool at the press: Path Selection, or the pen or anchor tool ⌘⌥ turned into it.
+    pub tool: Tool,
     /// The press, in document points.
     pub start: [f64; 2],
     /// The pointer's last document point.
@@ -893,6 +895,12 @@ impl PathSelectionTool {
     /// The drag in progress.
     pub(super) fn drag(&self) -> Option<&PathSelectionDrag> {
         self.drag.as_ref()
+    }
+
+    /// Drops a drag that began while another tool than `tool` was selected. A tool key during the drag gives the rest of
+    /// the gesture to the new tool, so this one never sees its release.
+    pub(super) fn end_for_other_tool(&mut self, tool: Tool) {
+        self.drag.take_if(|drag| drag.tool != tool);
     }
 
     /// Records what the press targeted. The Vector family's `drain` calls it after a `Press` event,
@@ -993,8 +1001,16 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
 
     fn press(&mut self, pointer: &craft::ui::canvas::ToolPointer, cx: &mut craft::ui::canvas::ToolContext<'_>) -> craft::ui::canvas::ToolAction {
         let Some(at) = doc_point(pointer, cx) else { return craft::ui::canvas::ToolAction::Ignored };
-        self.tool.drag =
-            Some(PathSelectionDrag { start: at, last: at, mods: pointer.mods, shift: pointer.mods.shift, on_selected: false, owner: None, snap: [0.0; 2] });
+        self.tool.drag = Some(PathSelectionDrag {
+            tool: self.scope.with_app(|app| app.ui.tool),
+            start: at,
+            last: at,
+            mods: pointer.mods,
+            shift: pointer.mods.shift,
+            on_selected: false,
+            owner: None,
+            snap: [0.0; 2],
+        });
         self.tool.events.push(PathSelectionEvent::Press { at, shift: pointer.mods.shift });
         craft::ui::canvas::ToolAction::Claimed
     }

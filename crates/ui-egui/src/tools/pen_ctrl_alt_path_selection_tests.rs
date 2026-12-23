@@ -129,6 +129,35 @@ fn ctrl_alt_drag_on_a_pixel_layer_without_a_path_changes_nothing() {
     }
 }
 
+#[test]
+fn ctrl_alt_drag_off_every_component_leaves_the_path() {
+    for tool in TOOLS {
+        let mut app = setup(tool);
+        let before = steps(&app);
+        drag(&mut app, [300.0, 250.0], [330.0, 290.0], BOTH, false);
+        assert_eq!(moves(&app), first_moved([0.0; 2]), "{tool:?}: nothing was pressed, so nothing moved");
+        assert_eq!(steps(&app), before, "{tool:?}: no History step");
+    }
+}
+
+#[test]
+fn a_tool_switch_during_the_drag_ends_the_temporary_path_selection() {
+    for tool in TOOLS {
+        for other in [Tool::Brush, Tool::PathSelection] {
+            let mut app = setup(tool);
+            press(&mut app, [150.0, 100.0], BOTH);
+            move_to(&mut app, [165.0, 120.0], BOTH);
+            app.ui.tool = other;
+            release(&mut app, [180.0, 140.0], Modifiers::NONE);
+            app.ui.tool = tool;
+            drag(&mut app, [100.0, 100.0], [120.0, 120.0], Modifiers::COMMAND, false);
+            let mut expected = first_moved([0.0; 2]);
+            expected[0] = [20.0, 20.0];
+            assert_eq!(moves(&app), expected, "{tool:?} after {other:?}: ⌘ moves one anchor, not the component");
+        }
+    }
+}
+
 /// ⌘⌥ while a path is being drawn was not measured: it is not Path Selection, which would move the whole Work Path.
 #[test]
 fn ctrl_alt_on_a_path_being_drawn_leaves_its_other_anchors() {
