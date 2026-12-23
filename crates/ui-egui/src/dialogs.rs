@@ -1075,6 +1075,8 @@ mod define_pattern_empty_name_tests;
 pub(crate) mod delete_brush_group_alert;
 pub mod delete_group_alert;
 pub mod delete_layer_prompt;
+#[cfg(test)]
+mod diffuse_position_tests;
 pub mod discard_ui;
 pub mod disk_change_prompt;
 pub mod distort_ui;

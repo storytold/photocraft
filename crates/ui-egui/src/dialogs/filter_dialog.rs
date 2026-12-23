@@ -1064,6 +1064,10 @@ fn builder(
         if matches!(key.as_str(), "edit.definePattern" | super::define_brush_dialog::COMMAND) {
             dialog = dialog.shaped(|dialog| dialog.button_place(craft::ui::dialog::ButtonPlace::Side));
         }
+        // Diffuse opens where it was last closed (#29478). Its own key: `memory_scope` holds the values.
+        if key == "filter.stylize.diffuse" && !smart_edit {
+            dialog = dialog.shaped(|dialog| dialog.remember(SaveKey::new("photocraft.filter.stylize.diffuse.placement")));
+        }
         if let Some(canvas) = canvas {
             dialog = dialog.canvas(canvas);
         }
