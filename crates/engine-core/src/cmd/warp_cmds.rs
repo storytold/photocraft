@@ -730,7 +730,7 @@ fn split(s: &mut Session, p: &Value, cmd: &str, how: Split) -> Result<Value> {
     let at_src = at.and_then(|a| t.inverse().map(|inv| hom_apply(&inv, a)));
     let out = split_warp(&w, at_src, how).ok_or_else(|| bad(cmd, "nothing to split or remove there"))?;
     let label = if matches!(how, Split::Remove) { "Remove Warp Split" } else { "Split Warp" };
-    store_warp(s, label, id, &out, false)?;
+    store_warp(s, label, id, &out, Pixels::Refresh)?;
     Ok(json!({"layer": id.0, "warp": out}))
 }
 
@@ -751,15 +751,28 @@ fn stored_warp(s: &Session, cmd: &str) -> Result<(LayerId, Warp, Homography)> {
     Ok((id, w, crate::smart_cmds::placement(sm)))
 }
 
-/// Gives smart object `id` the warp `out`: one history step `label`. `reshapes`: the warp puts pixels elsewhere, so the
-/// step is refused when the source can't be rendered again.
-fn store_warp(s: &mut Session, label: &str, id: LayerId, out: &Warp, reshapes: bool) -> Result<()> {
+/// What [`store_warp`] does about the smart object's rendered pixels.
+#[derive(Clone, Copy, PartialEq)]
+enum Pixels {
+    /// The warp changes nothing that is drawn: the cache, and the file's freshness stamp, stay as they are.
+    Keep,
+    /// Render again when the source allows; keep the cached pixels when it doesn't.
+    Refresh,
+    /// The warp puts pixels elsewhere, so the step is refused when the source can't be rendered again.
+    Require,
+}
+
+/// Gives smart object `id` the warp `out`: one history step `label`.
+fn store_warp(s: &mut Session, label: &str, id: LayerId, out: &Warp, pixels: Pixels) -> Result<()> {
     s.edit(label, |doc, _| {
         if let Some(Layer { content: LayerContent::Smart(sm), .. }) = doc.layer_mut(id) {
             sm.warp = Some(out.clone());
         }
-        if !crate::smart_cmds::refresh(doc, id)? && reshapes {
-            return Err(EngineError::Other("the warp can't change because the smart object's contents are unavailable".into()));
+        if pixels != Pixels::Keep {
+            let refreshed = crate::smart_cmds::refresh(doc, id)?;
+            if pixels == Pixels::Require {
+                crate::smart_cmds::require_refresh(doc, id, refreshed)?;
+            }
         }
         Ok(())
     })
@@ -805,7 +818,10 @@ fn convert_anchor(s: &mut Session, p: &Value) -> Result<Value> {
             let name = doc.layer(id).map_or("", |l| l.name.as_str());
             return Err(EngineError::Other(format!("layer \"{name}\" is locked")));
         }
-        store_warp(s, "Convert Warp Anchor Point", id, &out, out.mesh != w.mesh)?;
+        // Smooth to corner moves nothing, and corner to smooth moves nothing that already lies on a line: only a
+        // mesh that changes has to be drawn again (and needs the contents to do it).
+        let pixels = if out.mesh != w.mesh { Pixels::Require } else { Pixels::Keep };
+        store_warp(s, "Convert Warp Anchor Point", id, &out, pixels)?;
         return Ok(json!({"layer": id.0, "warp": out, "corner": out.is_corner(index)}));
     }
     Ok(json!({"warp": out, "corner": out.is_corner(index)}))

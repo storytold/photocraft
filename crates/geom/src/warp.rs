@@ -1404,12 +1404,12 @@ impl Warp {
     }
 
     /// Switches split point `index` of the custom mesh between smooth and corner. Smooth to corner moves nothing; corner
-    /// to smooth lines the handles up again. `None` for any other point.
+    /// to smooth lines the handles up again. `None` for any other point, and for a malformed mesh in either direction.
     pub fn with_converted_anchor(&self, index: usize) -> Option<Warp> {
         let at = self.split_point_knots(index)?;
         let mut out = self.clone();
+        let mesh = out.mesh.as_mut().filter(|m| m.is_valid())?;
         if self.is_corner(index) {
-            let mesh = out.mesh.as_mut().filter(|m| m.is_valid())?;
             out.corners.retain(|&c| mesh.split_point_at(c) != Some(index));
             mesh.align_handles(index);
             if !mesh.is_valid() {
