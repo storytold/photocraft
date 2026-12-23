@@ -296,7 +296,7 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
                     "Fill with History needs a source of the document's colour mode and bit depth: set a matching source in the History panel".into(),
                 ));
             }
-            match crate::channel_cmds::read_target_surface(history_doc.as_ref(), id, p) {
+            match crate::history_source::read_source_target(&st.doc, history_doc.as_ref(), id, p) {
                 Ok(src) => Source::Surface(src),
                 // A pixel layer the source state lacks (a new, duplicated or flattened layer) counts as transparent
                 // there, as in the reference application; the Background (after Flatten Image) takes white, not the

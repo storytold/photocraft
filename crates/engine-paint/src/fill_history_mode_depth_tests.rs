@@ -125,3 +125,65 @@ fn changes_outside_the_rule_keep_filling() {
         fills(&mut s, change);
     }
 }
+
+/// History Brush and Fill › History read an older state's saved channel where that channel sat
+/// then, not at its index now: a new spot channel moves the alpha channels up by one (#27562).
+mod channel_index {
+    use serde_json::json;
+
+    use crate::Session;
+
+    fn tone(s: &Session, channel: usize) -> f32 {
+        s.active().unwrap().doc.channels[channel].surface.sample_channel(4, 4, 0)
+    }
+
+    fn fill(s: &mut Session, contents: &str, channel: usize) {
+        s.execute("edit.fill", json!({"contents": contents, "target": {"channel": channel}})).unwrap();
+    }
+
+    /// `Alpha 1` black and `Alpha 2` white, then a spot channel in front of them; the state before it.
+    fn with_a_spot_after(channels: &[&str]) -> (Session, usize) {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 16, "height": 8, "background": "white"})).unwrap();
+        for name in channels {
+            s.execute("channel.new", json!({"name": name})).unwrap();
+        }
+        for (i, contents) in ["black", "white"].into_iter().take(channels.len()).enumerate() {
+            fill(&mut s, contents, i);
+        }
+        let before = s.active().unwrap().history.past_len();
+        s.execute("channel.newSpot", json!({"name": "Ink", "fromSelection": false})).unwrap();
+        (s, before)
+    }
+
+    #[test]
+    fn fill_history_reads_the_channel_the_state_held_not_its_neighbour() {
+        let (mut s, state) = with_a_spot_after(&["Alpha 1", "Alpha 2"]);
+        // `Alpha 1` is channel 1 now; the older state holds `Alpha 2` there.
+        fill(&mut s, "white", 1);
+        assert_eq!(tone(&s, 1), 1.0);
+        s.execute("edit.fill", json!({"contents": "history", "state": state, "target": {"channel": 1}})).unwrap();
+        assert_eq!(tone(&s, 1), 0.0, "Alpha 1 comes back as it was");
+        assert_eq!(tone(&s, 2), 1.0, "Alpha 2 is not touched");
+    }
+
+    #[test]
+    fn the_older_state_has_no_channel_at_the_new_index() {
+        let (mut s, state) = with_a_spot_after(&["Alpha 1"]);
+        // The older state has one channel, so index 1 does not exist there.
+        fill(&mut s, "white", 1);
+        s.execute("edit.fill", json!({"contents": "history", "state": state, "target": {"channel": 1}})).unwrap();
+        assert_eq!(tone(&s, 1), 0.0);
+    }
+
+    #[test]
+    fn a_channel_that_was_renamed_keeps_its_index() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 16, "height": 8, "background": "white"})).unwrap();
+        s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
+        let before = s.active().unwrap().doc.clone();
+        s.execute("channel.rename", json!({"channel": 0, "name": "Edges"})).unwrap();
+        assert_eq!(crate::history_source::source_channel_index(&s.active().unwrap().doc, &before, 0), 0);
+        assert_eq!(crate::history_source::source_channel_index(&s.active().unwrap().doc, &before, 5), 5);
+    }
+}

@@ -103,6 +103,62 @@ pub fn refuse_other_format(st: &DocState, source: &Document) -> Result<()> {
     Ok(())
 }
 
+/// Where the saved or spot channel at `index` of `current` sits in `source`, an older state or a
+/// snapshot (a channel has no identity of its own, and New Spot Channel, Channel Order and Delete
+/// Channel move the others). The channels of both are lined up in order by name and kind (spot or
+/// not), as the longest run they share, so a channel that only moved is found where it is. A
+/// channel that is not in the run (renamed, or made after `source`) keeps `index`, which also holds
+/// for an `index` past the end of `current`.
+pub fn source_channel_index(current: &Document, source: &Document, index: usize) -> usize {
+    fn key(c: &photocraft_doc::AlphaChannel) -> (&str, bool) {
+        (c.name.as_str(), c.spot.is_some())
+    }
+    let (now, then) = (&current.channels, &source.channels);
+    if index >= now.len() {
+        return index;
+    }
+    // `run[i][j]`: the length of the longest shared run of `now[i..]` and `then[j..]`.
+    let mut run = vec![vec![0usize; then.len() + 1]; now.len() + 1];
+    for i in (0..now.len()).rev() {
+        for j in (0..then.len()).rev() {
+            run[i][j] = if key(&now[i]) == key(&then[j]) { run[i + 1][j + 1] + 1 } else { run[i + 1][j].max(run[i][j + 1]) };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < now.len() && j < then.len() {
+        if key(&now[i]) == key(&then[j]) {
+            if i == index {
+                return j;
+            }
+            (i, j) = (i + 1, j + 1);
+        } else if run[i + 1][j] >= run[i][j + 1] {
+            if i == index {
+                return index;
+            }
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    index
+}
+
+/// [`read_target_surface`](crate::channel_cmds::read_target_surface) of `source`, an older state or
+/// a snapshot of `current`: a saved or spot channel target is read from where that channel sits in
+/// `source` ([`source_channel_index`]), not from its place in `current`.
+pub fn read_source_target<'a>(current: &Document, source: &'a Document, layer: Option<LayerId>, p: &Value) -> Result<&'a Surface> {
+    use crate::channel_cmds::{Target, read_target_surface, target_of};
+    if let Target::Alpha(i) = target_of(p) {
+        let at = source_channel_index(current, source, i);
+        if at != i {
+            let mut moved = p.clone();
+            moved["target"]["channel"] = serde_json::json!(at);
+            return read_target_surface(source, layer, &moved);
+        }
+    }
+    read_target_surface(source, layer, p)
+}
+
 /// The History Brush's source layer of an Indexed document, repainted with the current colour table
 /// after Image › Mode converted the document to Indexed Color again (#17840). Each source pixel
 /// keeps its palette index and takes that index's colour in `to`: the recorded index where it holds,

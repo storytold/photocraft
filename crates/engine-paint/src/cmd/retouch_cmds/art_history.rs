@@ -301,7 +301,7 @@ fn source_surface(s: &Session, id: Option<photocraft_doc::LayerId>, p: &Value) -
         _ => id,
     });
     super::history_source(s, id, p, CMD).map_err(|e| {
-        if crate::channel_cmds::read_target_surface(&doc, id, p).is_err() {
+        if crate::history_source::read_source_target(&st.doc, &doc, id, p).is_err() {
             if pixels {
                 EngineError::Other(LACKS_LAYER.into())
             } else if mask {
