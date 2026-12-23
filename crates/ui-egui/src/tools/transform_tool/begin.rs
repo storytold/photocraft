@@ -232,10 +232,6 @@ fn begin_with_params(app: &mut PhotocraftApp, ctx: &egui::Context, params: serde
     let lone =
         if empty_fill_mask { None } else { photocraft_engine::channel_transform::source_bounds(&doc, st.active_layer, &params).map_err(|e| e.to_string())? };
     if let Some(bounds) = lone {
-        if photocraft_engine::channel_transform::check_locks(&doc, st.active_layer, &params).is_err() {
-            crate::dialogs::alerts::alert(app, tl!(LOCKED));
-            return Err(LOCKED.into());
-        }
         if !photocraft_engine::channel_transform::visible(&app.session, &params).map_err(|e| e.to_string())? {
             return Err(photocraft_engine::channel_transform::HIDDEN.into());
         }

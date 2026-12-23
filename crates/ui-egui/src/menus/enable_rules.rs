@@ -281,7 +281,7 @@ fn hidden_smart_object_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
 /// On a pixel layer with a selection it is Lock image pixels or Lock all that refuses it, and Lock position as well
 /// when the layer has a linked vector mask, whose path moves whole (#28136). Over several layers, linked ones included,
 /// one such pixel layer is enough with a selection; without one they keep their alert. An open box keeps its own rules.
-///
+/// A targeted raster mask shares its lock rules with the isolated transform command.
 fn lock_blocks_transform(app: &crate::PhotocraftApp, target: &serde_json::Value) -> bool {
     let Some(st) = app.session.active() else { return false };
     if app.ui.transform.is_some() {
