@@ -61,24 +61,27 @@ fn uniform_with_fewer_colours_than_a_cube_keeps_its_forced_black_and_white() {
 }
 
 #[test]
-fn the_transparent_entry_follows_the_web_colours() {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 8, "height": 8, "background": "transparent"})).unwrap();
-    s.edit("half white", |doc, active| {
-        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
-        surf.fill_rect(photocraft_geom::Rect::new(0, 0, 4, 8), &[1.0; 4]);
-        Ok(())
-    })
-    .unwrap();
-    let r = convert(&mut s, json!({"palette": "web", "dither": "none"}));
-    assert_eq!(r, json!({"colors": 217, "transparentIndex": 216}));
-    let table = s.active().unwrap().doc.color_table.as_ref().unwrap();
-    assert!(descends(&table.colors[..216]));
-    assert_eq!(table.transparent, Some(216));
-    let doc = &s.active().unwrap().doc;
-    let layer = &doc.layers[0];
-    let known = doc.color_indices.as_ref().unwrap().known(layer.id, layer.surface().unwrap(), doc.bounds()).unwrap();
-    assert_eq!(known[..8], [0, 0, 0, 0, 216, 216, 216, 216], "white, then clear");
+fn the_transparent_entry_follows_the_colours() {
+    // One of Uniform's 64 colours is the transparent entry, so the cube that fits the others has 27.
+    for (params, opaque) in [(json!({"palette": "web", "dither": "none"}), 216), (json!({"palette": "uniform", "colors": 64, "dither": "none"}), 27)] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8, "background": "transparent"})).unwrap();
+        s.edit("half white", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surf.fill_rect(photocraft_geom::Rect::new(0, 0, 4, 8), &[1.0; 4]);
+            Ok(())
+        })
+        .unwrap();
+        let r = convert(&mut s, params);
+        assert_eq!(r, json!({"colors": opaque + 1, "transparentIndex": opaque}));
+        let doc = &s.active().unwrap().doc;
+        let table = doc.color_table.as_ref().unwrap();
+        assert!(descends(&table.colors[..usize::from(opaque)]), "{opaque} colours");
+        assert_eq!(table.transparent, Some(opaque));
+        let layer = &doc.layers[0];
+        let known = doc.color_indices.as_ref().unwrap().known(layer.id, layer.surface().unwrap(), doc.bounds()).unwrap();
+        assert_eq!(known[..8], [0, 0, 0, 0, opaque, opaque, opaque, opaque], "white, then clear");
+    }
 }
 
 #[test]
