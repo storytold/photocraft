@@ -61,6 +61,21 @@ fn outlines(h: &H, at: Pos2, widest: f32) -> Vec<Vec<Pos2>> {
         .collect()
 }
 
+/// The image the window shows as its pointer is a small cross: ink on the hotspot and along the four arms from it, none
+/// between them.
+fn assert_pointer_image_is_a_cross(h: &H) {
+    let image = h.output().platform_output.cursor_image.as_ref().expect("the window's pointer image");
+    let ([width, height], [x, y]) = (image.size.map(i32::from), image.hotspot.map(i32::from));
+    let ink = |dx: i32, dy: i32| {
+        let (x, y) = (x + dx, y + dy);
+        let inside = (0..width).contains(&x) && (0..height).contains(&y);
+        inside && image.rgba.get(((y * width + x) * 4 + 3) as usize).is_some_and(|alpha| *alpha > 0)
+    };
+    assert!(ink(0, 0), "the hotspot is marked");
+    assert!([(2, 0), (-2, 0), (0, 2), (0, -2)].iter().all(|(dx, dy)| ink(*dx, *dy)), "all four arms are drawn");
+    assert!([(3, 3), (-3, 3), (3, -3), (-3, -3)].iter().all(|(dx, dy)| !ink(*dx, *dy)), "nothing between the arms");
+}
+
 /// Whether `p` lies inside the closed line `ring`.
 fn inside(ring: &[Pos2], p: Pos2) -> bool {
     let crosses = |i: usize| {
@@ -82,6 +97,7 @@ fn the_cross_follows_the_pointer_inside_one_pixel_and_the_outline_stays() {
         for (x, y) in [(100.1, 150.1), (100.8, 150.7)] {
             hover(&mut h, x, y, Modifiers::NONE);
             assert!(is_cross(&cursor(&h)), "{tool:?} at ({x}, {y}): {:?}", cursor(&h));
+            assert_pointer_image_is_a_cross(&h);
             let at = screen(&h, x, y);
             let rings = outlines(&h, at, size * zoom + 4.0);
             assert!(!rings.is_empty(), "{tool:?} at ({x}, {y}): the filled pixels are outlined");
@@ -133,7 +149,7 @@ fn the_outline_follows_the_edges_of_the_pixels_a_click_fills() {
 fn the_crosshair_setting_keeps_the_outline_and_the_other_cursors_stay() {
     let (zoom, size) = (12.0, 5.0);
     let mut h = canvas(Tool::Pencil, zoom, size);
-    let mut at_rest = |h: &mut H| {
+    let at_rest = |h: &mut H| {
         hover(h, 99.0, 150.0, Modifiers::NONE);
         hover(h, 100.3, 150.6, Modifiers::NONE);
         let at = screen(h, 100.3, 150.6);
