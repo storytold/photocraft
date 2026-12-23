@@ -847,6 +847,16 @@ impl PathWalker {
                             self.next_at += step_len(&q, self.step.saturating_sub(1)).max(self.min_distance_step);
                             emitted += 1;
                         }
+                        // If `open_end` withholds a step landing right on this segment's end, hold
+                        // it even when the budget is already spent: if the stroke ends here an
+                        // unrestricted open-end stroke never emits it, whereas moving past releases
+                        // it through `emit` and flags `dropped`.
+                        if self.open_end && self.next_at <= len + 1e-9 && self.next_at > len - OPEN_END_SLACK {
+                            let q = lerp_pt(&a, &p, (self.next_at / len).min(1.0));
+                            self.release_held(out);
+                            self.held = Some((q, self.dir));
+                            self.next_at += step_len(&q, self.step).max(self.min_distance_step);
+                        }
                         // Cut short: the rest of the segment is skipped, spacing restarts at its end.
                         // Only when a cap held back a step that was still due; a segment that ends right at the cap keeps its carry-over.
                         let cut_short = self.next_at <= len + 1e-9;
@@ -2443,6 +2453,32 @@ mod walker_budget_tests {
             (2, false),
             "zero-pressure airbrush slots past budget must stay quiet"
         );
+    }
+
+    #[test]
+    fn open_end_withheld_endpoint_does_not_flag_dropped_until_path_moves_past() {
+        let brush = BrushSettings { size: 40.0, spacing: 0.25, ..Default::default() }; // 10 px spacing
+        let run = |pts: &[StrokePoint], max_steps: Option<u64>| {
+            let mut generator = DabGenerator::new(&brush, 1.0).for_color_replacement();
+            if let Some(limit) = max_steps {
+                generator = generator.with_max_steps(limit);
+            }
+            let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+            generator.push(pts, &mut dabs, &mut dual);
+            generator.finish(&mut dabs, &mut dual);
+            (dabs.len(), generator.dabs_dropped())
+        };
+
+        // Ending exactly one spacing interval away: open_end withholds the endpoint dab,
+        // so an unrestricted stroke emits only the initial dab and a 1-step cap dropped nothing.
+        let exact_end = [StrokePoint::new(0.0, 0.0, 1.0), StrokePoint::new(10.0, 0.0, 1.0)];
+        assert_eq!(run(&exact_end, None), (1, false));
+        assert_eq!(run(&exact_end, Some(1)), (1, false), "withheld open_end endpoint must not flag dropped");
+
+        // Moving past that endpoint releases the held dab, which the 1-step cap genuinely drops.
+        let past_end = [StrokePoint::new(0.0, 0.0, 1.0), StrokePoint::new(10.0, 0.0, 1.0), StrokePoint::new(15.0, 0.0, 1.0)];
+        assert_eq!(run(&past_end, None), (2, false));
+        assert_eq!(run(&past_end, Some(1)), (1, true), "moving past the held endpoint must flag dropped");
     }
 }
 
