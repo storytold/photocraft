@@ -6,6 +6,7 @@ use egui::accesskit::{Role, Toggled};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_doc::{AlphaChannel, Color};
+use photocraft_engine::channel_cmds::QuickMaskOptions;
 use serde_json::{Value, json};
 
 use super::{ColorIndicates, open, open_new_channel, open_new_spot};
@@ -258,7 +259,8 @@ fn quick_mask_options_show_and_keep_the_current_settings() {
     assert_eq!((after.indicates, after.color, after.opacity), (before.indicates, before.color, before.opacity));
 }
 
-/// An undo takes the mask's options back but not the session's, and a mask in another document has its own.
+/// An undo takes the mask's options back but not the session's, and a mask in another document has its own. OK leaves
+/// what was not edited as each of the two has it.
 #[test]
 fn quick_mask_options_are_those_of_the_mask_that_is_on() {
     let enter = ("select.editInQuickMaskMode", json!({"on": true}));
@@ -274,6 +276,7 @@ fn quick_mask_options_are_those_of_the_mask_that_is_on() {
             let mut h = harness(commands);
             assert!(h.state_mut().session.set_active(0));
             assert_eq!(mask(&h), (ColorIndicates::MaskedAreas, [1.0, 0.0, 0.0], 0.5), "{case}");
+            let session = h.state().session.quick_mask_options;
             let id = open(h.state_mut(), &json!("quickMask")).unwrap();
             h.run_steps(4);
             assert_eq!(drawn(&h), shows(None, Some("Masked Areas"), "Opacity", 50.0), "{case}");
@@ -286,6 +289,8 @@ fn quick_mask_options_are_those_of_the_mask_that_is_on() {
             press_ok(&mut h);
             let opacity = if edited.is_some() { 0.4 } else { 0.5 };
             assert_eq!(mask(&h), (ColorIndicates::MaskedAreas, [1.0, 0.0, 0.0], opacity), "{case}, opacity edited to {edited:?}");
+            let kept = QuickMaskOptions { opacity: if edited.is_some() { opacity } else { session.opacity }, ..session };
+            assert_eq!(h.state().session.quick_mask_options, kept, "{case}, opacity edited to {edited:?}");
         }
     }
 }
