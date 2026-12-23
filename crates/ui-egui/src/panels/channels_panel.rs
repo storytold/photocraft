@@ -247,24 +247,52 @@ fn rename_request() -> egui::Id {
     egui::Id::unique("photocraft.channels.rename")
 }
 
-/// What the last pass that showed the rows had: the document, its active row and how many rows there were.
-type Shown = (photocraft_doc::DocId, Option<Row>, usize);
+/// What the last pass that showed the rows had.
+#[derive(Clone)]
+struct Shown {
+    document: photocraft_doc::DocId,
+    /// The active row.
+    active: Option<Row>,
+    /// The names of the alpha and spot channels, in order.
+    channels: Vec<String>,
+}
 
-/// The row to scroll into view in this pass: the active one, when it changed since the panel last showed this document
-/// (a new channel, a channel key, a command). Fewer rows (a deleted channel) and a switch of document leave the list
-/// where it is, and so does an active channel that stays the same, so the user can scroll away from it.
-fn reveal(ctx: &egui::Context, document: photocraft_doc::DocId, rows: &[ChannelRow<Row>]) -> Option<Row> {
-    let now: Shown = (document, channels::targeted_row(rows).map(|row| row.key), rows.len());
+impl Shown {
+    /// The name of the active alpha or spot channel.
+    fn active_name(&self) -> Option<&String> {
+        match self.active {
+            Some(Row::Alpha(i)) => self.channels.get(i),
+            _ => None,
+        }
+    }
+}
+
+/// The row to scroll into view in this pass: the active one, when another channel became active since the panel last
+/// showed this document (a new channel, a channel key, a command). A switch of document leaves the list where it is,
+/// and so does an active channel that stays the same, so the user can scroll away from it.
+fn reveal(ctx: &egui::Context, st: &photocraft_engine::DocState, rows: &[ChannelRow<Row>]) -> Option<Row> {
+    let now = Shown {
+        document: st.doc.id,
+        active: channels::targeted_row(rows).map(|row| row.key),
+        channels: st.doc.channels.iter().map(|channel| channel.name.clone()).collect(),
+    };
     let slot = egui::Id::unique("photocraft.channels.shown");
     let before = ctx.data_mut(|d| {
         let before = d.get_temp::<Shown>(slot);
-        d.insert_temp(slot, now);
+        d.insert_temp(slot, now.clone());
         before
     });
-    match before {
-        Some((shown, key, count)) if shown != now.0 || key == now.1 || now.2 < count => None,
-        _ => now.1,
+    let Some(before) = before else { return now.active };
+    if before.document != now.document || before.active == now.active {
+        return None;
     }
+    // Deleting the active channel falls back to the composite: the list does not jump to it.
+    let deleted = now.channels.len() < before.channels.len() && st.channel_view.target == ChannelTarget::Composite;
+    // Rows are named by their index, so a move or a deleted channel above gives the same active channel another row.
+    let renumbered = now.channels.len() <= before.channels.len()
+        && now.channels != before.channels
+        && now.active_name().is_some_and(|name| before.active_name() == Some(name));
+    if deleted || renumbered { None } else { now.active }
 }
 
 /// The Channels panel body.
@@ -294,7 +322,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         // The dock also runs the body to measure it: only the pass that shows the rows can scroll them.
         if super::region_versions::real_pass(ui)
-            && let Some(key) = reveal(&ctx, st.doc.id, &rows)
+            && let Some(key) = reveal(&ctx, st, &rows)
         {
             panel = panel.reveal(key);
         }
