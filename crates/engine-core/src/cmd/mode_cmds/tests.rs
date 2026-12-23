@@ -92,6 +92,29 @@ fn rotate_arbitrary_keeps_the_background_opaque_with_a_translucent_background_co
 }
 
 #[test]
+fn rotate_arbitrary_turns_a_generative_backgrounds_variations() {
+    let mut s = session(40, 20, 8, "rgb");
+    s.edit("Generative Fill", |doc, _| {
+        let fmt = doc.pixel_format();
+        let shown = doc.layers[0].surface().unwrap().clone();
+        let mut hidden = Surface::new(fmt);
+        hidden.fill_rect(Rect::new(0, 0, 40, 20), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+        doc.layers[0].generative = Some(std::sync::Arc::new(photocraft_doc::Generative::new("a cloud", vec![shown, hidden])));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("tools.setColors", json!({"background": "#00ff00"})).unwrap();
+    s.execute("image.rotation.arbitrary", json!({"angle": 30})).unwrap();
+    s.execute("layer.generative.selectVariation", json!({"index": 1})).unwrap();
+    let d = doc(&s);
+    let (w, h) = (d.size.width as i32, d.size.height as i32);
+    let surf = d.layers[0].surface().unwrap();
+    assert_eq!(surf.rgba(0, 0), [0.0, 1.0, 0.0, 1.0], "the uncovered corner is background colour");
+    assert_eq!(surf.rgba(w - 1, h - 1), [0.0, 1.0, 0.0, 1.0]);
+    assert_eq!(surf.rgba(w / 2, h / 2), [1.0, 0.0, 0.0, 1.0], "the variation's own pixels, turned");
+}
+
+#[test]
 fn straighten_keeps_the_full_precision_angle() {
     // Rounded to f32 this angle crosses a whole pixel: 1003 px instead of 1002, so a rotated crop
     // that sized its canvas with `rotated_size` at f64 would land 1 px off.
