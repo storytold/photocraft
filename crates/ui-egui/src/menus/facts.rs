@@ -166,6 +166,8 @@ struct ShownFacts<'a> {
     point_controls: Option<(u64, bool, bool)>,
     extras: crate::state::Extras,
     view: &'a crate::view_cmds::ViewOptions,
+    /// View › Flip Horizontal's tick, the active view's own (#8461).
+    flip_horizontal: bool,
     /// View › Pixel Aspect Ratio lists the saved ratios as items of their own (#9950).
     /// Each saved ratio's name and the bits of its factor.
     custom_pars: Vec<(&'a str, u32)>,
@@ -217,6 +219,7 @@ impl<'a> MenuFacts<'a> {
                 point_controls: crate::canvas::PointBoxMemo::menu_state(app),
                 extras: ui.extras,
                 view: &ui.view,
+                flip_horizontal: crate::view_cmds::flip_checked(app),
                 custom_pars: ui.shell.custom_pars.iter().map(|c| (c.name.as_str(), c.ratio.to_bits())).collect(),
                 artboard_names_hidden: prefs.artboard_names_hidden,
                 bars: (ui.panels.options_bar, ui.panels.status_bar, ui.panels.menu_bar, ui.panels.context_task_bar),
