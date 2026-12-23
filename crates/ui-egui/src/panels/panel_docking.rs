@@ -693,8 +693,8 @@ const AUTO_SHOW_HIDDEN_PANELS: &str = "workspace.autoShowHiddenPanels";
 /// The preference Auto-Collapse Iconic Panels sets, as Preferences › Workspace shows it.
 const AUTO_COLLAPSE_ICON_PANELS: &str = "workspace.autoCollapseIconPanels";
 
-/// The command the tab menu's Interface Options… row runs: Preferences open at Interface.
-pub(crate) const INTERFACE_OPTIONS: &str = "edit.preferences.interface";
+/// The command the tab menu's Interface Options… row runs: Preferences open at Workspace, which holds the settings of the two toggles above it.
+pub(crate) const INTERFACE_OPTIONS: &str = "edit.preferences.workspace";
 
 /// The `prefs.set` that turns Auto-Show Hidden Panels over from its value now: the tab menu's row runs it, and its
 /// state checks the row while the preference is on.
@@ -781,7 +781,7 @@ pub(crate) fn shortcut_panel_rows(app: &PhotocraftApp) -> Vec<(String, String, C
 }
 
 /// The host's rows of a docked tab's and a docked icon's menu: Auto-Show Hidden Panels, checked from the preference,
-/// and Interface Options…, which opens Preferences › Interface.
+/// and Interface Options…, which opens Preferences › Workspace.
 pub(crate) fn tab_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     vec![
         PanelRow::Labelled(Label::from(tl!("Auto-Show Hidden Panels").to_string()), auto_show_toggle(app)),
