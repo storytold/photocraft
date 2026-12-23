@@ -247,6 +247,26 @@ fn rename_request() -> egui::Id {
     egui::Id::unique("photocraft.channels.rename")
 }
 
+/// What the last pass that showed the rows had: the document, its active row and how many rows there were.
+type Shown = (photocraft_doc::DocId, Option<Row>, usize);
+
+/// The row to scroll into view in this pass: the active one, when it changed since the panel last showed this document
+/// (a new channel, a channel key, a command). Fewer rows (a deleted channel) and a switch of document leave the list
+/// where it is, and so does an active channel that stays the same, so the user can scroll away from it.
+fn reveal(ctx: &egui::Context, document: photocraft_doc::DocId, rows: &[ChannelRow<Row>]) -> Option<Row> {
+    let now: Shown = (document, channels::targeted_row(rows).map(|row| row.key), rows.len());
+    let slot = egui::Id::unique("photocraft.channels.shown");
+    let before = ctx.data_mut(|d| {
+        let before = d.get_temp::<Shown>(slot);
+        d.insert_temp(slot, now);
+        before
+    });
+    match before {
+        Some((shown, key, count)) if shown != now.0 || key == now.1 || now.2 < count => None,
+        _ => now.1,
+    }
+}
+
 /// The Channels panel body.
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
@@ -271,6 +291,12 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         if let Some(key) = rename {
             panel = panel.start_rename(key);
+        }
+        // The dock also runs the body to measure it: only the pass that shows the rows can scroll them.
+        if super::region_versions::real_pass(ui)
+            && let Some(key) = reveal(&ctx, st.doc.id, &rows)
+        {
+            panel = panel.reveal(key);
         }
         panel.show(ui).events
     };
@@ -570,6 +596,10 @@ mod channels_legacy_keys_tests;
 #[cfg(test)]
 #[path = "channels_indexed_rows_tests.rs"]
 mod channels_indexed_rows_tests;
+
+#[cfg(test)]
+#[path = "channels_reveal_tests.rs"]
+mod channels_reveal_tests;
 
 #[cfg(test)]
 #[path = "channels_multichannel_rows_tests.rs"]
