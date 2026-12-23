@@ -2642,6 +2642,9 @@ fn mcp_refuses_no_system_fonts_when_the_window_may_answer() {
     let env = [("PHOTOCRAFT_CONFIG_DIR", dir.as_os_str()), ("CRAFT_FLAGS_FILE", flags.as_os_str())];
     let r = mcp_session(&[&args[..], &["--headless"]].concat(), &env, &[("command_list", json!({}))]);
     assert_ne!(r[0]["isError"], true, "{}", r[0]);
+    // A protocol error has no `result`, so look for the list itself.
+    let listed = r[0]["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(listed.contains("type.create"), "{}", r[0]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
