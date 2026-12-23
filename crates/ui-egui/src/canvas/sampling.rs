@@ -264,6 +264,14 @@ pub fn eyedropper_color(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<[f32; 3
     sample_color(app, at, options.size, options.source)
 }
 
+/// Whether [`eyedropper_color`] finds a colour at document point `at`, read from the document without running a command.
+pub(super) fn eyedropper_finds_color(app: &PhotocraftApp, at: [f64; 2]) -> bool {
+    let options = app.ui.tool_options.eyedropper;
+    let (Some(st), Some(source)) = (app.session.active(), SampleLayers::parse(options.source.id())) else { return false };
+    let zoom = f64::from(app.current_zoom());
+    at.iter().all(|v| v.is_finite()) && sample_color_at(&st.doc, st.active_layer, at[0], at[1], options.size.pixels(), Some(zoom), source)[3] > 0.0
+}
+
 /// The active document's composite colour at document point (x, y), averaged over the Eyedropper's
 /// Sample Size as Photoshop's dialog eyedroppers (Curves, Color Picker) do. `None` off the image or
 /// over transparency.

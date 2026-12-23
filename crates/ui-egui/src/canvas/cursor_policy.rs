@@ -226,13 +226,23 @@ pub(super) fn shape_alt_sets_fill(tool: Tool) -> bool {
 /// constrained shape from the centre; the Line tool's Shift+Alt was not measured and keeps drawing (#13245).
 /// Control+Alt is excluded, as in [`alt_samples`].
 pub(crate) fn shape_alt_samples(app: &mut PhotocraftApp, mods: Mods, x: f64, y: f64) -> bool {
+    shape_alt_eyedropper(app, mods) && super::sampling::eyedropper_color(app, [x, y]).is_some()
+}
+
+/// Whether an Alt press at document point `at` would sample ([`shape_alt_samples`]), for the pointer before the press
+/// (#28276): it only reads the document, as hovering must run no command. With ⌘ the Move stand-in has the pointer.
+pub(super) fn shape_alt_hover_samples(app: &PhotocraftApp, mods: Mods, at: [f64; 2]) -> bool {
+    !mods.cmd && shape_alt_eyedropper(app, mods) && super::sampling::eyedropper_finds_color(app, at)
+}
+
+/// The conditions of [`shape_alt_samples`] that don't depend on the point.
+fn shape_alt_eyedropper(app: &PhotocraftApp, mods: Mods) -> bool {
     mods.alt
         && !mods.ctrl
         && (!mods.shift || !matches!(app.ui.tool, Tool::Star | Tool::Line))
         && shape_alt_sets_fill(app.ui.tool)
         && app.ui.tool_options.shape_mode == craft::draw::ui::VectorMode::Shape
         && crate::vector_ui::active_shape_path(app).is_none()
-        && super::sampling::eyedropper_color(app, [x, y]).is_some()
 }
 
 /// Whether ⌥ loads the Mixer Brush with paint from the canvas instead of painting.
@@ -496,6 +506,10 @@ mod smart_fill_cursor_tests;
 #[cfg(test)]
 #[path = "rectangle_alt_eyedropper_tests.rs"]
 mod rectangle_alt_eyedropper_tests;
+
+#[cfg(test)]
+#[path = "shape_alt_hover_cursor_tests.rs"]
+mod shape_alt_hover_cursor_tests;
 
 #[cfg(test)]
 #[path = "ellipse_alt_eyedropper_tests.rs"]
