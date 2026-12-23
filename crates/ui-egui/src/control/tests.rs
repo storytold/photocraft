@@ -1447,6 +1447,31 @@ fn app_save_takes_maximize_compatibility() {
     assert_eq!(written.borrow().len(), 6, "a bad maximizeCompatibility writes nothing");
 }
 
+/// #7435: `app.save` with `removeLocation` writes a copy: the document keeps its own file and its unsaved state.
+#[test]
+fn app_save_without_the_location_is_a_copy() {
+    let services = crate::Services {
+        export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, s: &crate::ExportSettings| Ok((vec![u8::from(s.remove_location)], Vec::new())))),
+        automation_write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let r = call(&mut app, &ctx, "app.save", json!({"path": "own.psd"}));
+    assert_eq!(r["result"]["path"], "own.psd", "{r}");
+    let own = app.session.active().unwrap().path.clone();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let dirty = app.session.active().unwrap().is_dirty();
+
+    let r = call(&mut app, &ctx, "app.save", json!({"path": "share.psd", "removeLocation": true}));
+    assert_eq!(r["result"]["path"], "share.psd", "{r}");
+    let st = app.session.active().unwrap();
+    assert_eq!((&st.path, st.is_dirty()), (&own, dirty), "the copy is not the document's file");
+    let r = call(&mut app, &ctx, "app.save", json!({"removeLocation": true}));
+    assert!(r["error"].as_str().unwrap().contains("needs a `path`"), "{r}");
+}
+
 /// `app.save` takes JPEG Options (`quality` 0–12, `jpegFormat`) and never stops at the prompt;
 /// a value it can't read is an error that writes nothing.
 #[test]

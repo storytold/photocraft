@@ -290,3 +290,40 @@ fn file_info_returns_the_gps_values_of_the_document() {
     let edited = s.execute("file.fileInfo", json!({"title": "Revised"})).unwrap();
     assert_eq!(edited["gps"], info["gps"]);
 }
+
+/// #7435: Save a Copy with `removeLocation` writes no position and no city, keeps the date, and
+/// leaves the open document as it was.
+#[test]
+fn save_a_copy_can_leave_the_location_out() {
+    const XMP: &str = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
+<rdf:Description xmlns:exif=\"http://ns.adobe.com/exif/1.0/\" xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\" exif:GPSLatitude=\"45,26.05N\" \
+exif:GPSLongitude=\"12,20.32E\" exif:DateTimeOriginal=\"2024-05-01T10:30:00\" photoshop:City=\"Venezia\"/></rdf:RDF></x:xmpmeta>";
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
+    s.edit("metadata", |doc, _| {
+        doc.metadata.xmp = Some(XMP.into());
+        doc.metadata.exif = Some(std::sync::Arc::new(exif_with_gps(&[(1, V::Ascii("N")), (2, V::Rational(&[(45, 1), (26, 1), (3, 1)]))])));
+        Ok(())
+    })
+    .unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let shown = s.execute("file.fileInfo", json!({})).unwrap();
+    for file in ["copy.jpg", "copy.png", "copy.psd"] {
+        for (remove, positioned) in [(json!(null), true), (json!(false), true), (json!(true), false)] {
+            let path = dir.path().join(file).to_string_lossy().into_owned();
+            s.execute("file.saveACopy", json!({"path": path, "removeLocation": remove})).unwrap();
+            let copy = photocraft_io::import(file, &std::fs::read(&path).unwrap()).unwrap().document.metadata;
+            let gps = gps_data(copy.exif.as_deref().map(Vec::as_slice), copy.xmp.as_deref());
+            assert_eq!(gps.get("position").is_some(), positioned, "{file}, {remove}: {gps}");
+            let xmp = copy.xmp.unwrap();
+            assert_eq!(xmp.contains("Venezia"), positioned, "{file}, {remove}");
+            assert!(xmp.contains("2024-05-01T10:30:00"), "{file}, {remove}: the date stays");
+        }
+    }
+    assert_eq!(s.execute("file.fileInfo", json!({})).unwrap(), shown, "the open document keeps its location");
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+    let refused = dir.path().join("refused.jpg");
+    let error = s.execute("file.saveACopy", json!({"path": refused.to_string_lossy(), "removeLocation": "yes"})).unwrap_err().to_string();
+    assert!(error.contains("`removeLocation` must be true or false") && !refused.exists(), "{error}");
+}

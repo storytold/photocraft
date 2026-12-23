@@ -1879,6 +1879,9 @@ fn app_save(app: &mut PhotocraftApp, params: &Value) -> Reply {
         Err(error) => return err(error),
     };
     let path = str_param(params, "path").map(str::to_string);
+    if choices.remove_location && path.is_none() {
+        return invalid_params("app.save: `removeLocation` saves a copy, so it needs a `path`");
+    }
     run_waiting_command(app, wait_param(params), move |app| {
         // Saving bypasses `menus::invoke`: a Type box drag in progress applies its box first.
         crate::type_box_preview::end_drag(app);

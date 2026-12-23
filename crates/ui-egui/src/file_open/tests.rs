@@ -1817,6 +1817,37 @@ fn a_played_save_a_copy_with_alpha_channels_off_leaves_out_the_quick_mask() {
     assert!(st.doc.quick_mask.is_some() && st.doc.channels.len() == 1, "the open document keeps its Quick Mask and channel");
 }
 
+/// #7435: a played Save a Copy step with `removeLocation` asks the exporter to leave the location out, as
+/// `file.saveACopy` does; a step without it doesn't.
+#[test]
+fn a_played_save_a_copy_can_leave_the_location_out() {
+    let exported: Rc<RefCell<Vec<bool>>> = Rc::default();
+    let e = exported.clone();
+    let services = Services {
+        export: Some(Box::new(move |_: &Document, _: &str, settings: &crate::ExportSettings| {
+            e.borrow_mut().push(settings.io_options().remove_location);
+            Ok((b"out".to_vec(), Vec::new()))
+        })),
+        write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 8, "height": 6})).unwrap();
+    let steps = [json!({"path": "/pics/a.jpg", "removeLocation": true}), json!({"path": "/pics/b.jpg"})]
+        .map(|params| craft::automation::actions::ActionStep::new("file.saveACopy", params));
+    app.session.actions_mut().list.push(craft::automation::actions::Action::new("copies", steps.to_vec())).unwrap();
+    let played = app.run("actions.play", json!({"action": 0})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(*exported.borrow(), [true, false]);
+    // Save As would make the file without the location the document's own.
+    let ctx = egui::Context::default();
+    for command in ["file.saveAs", "file.save"] {
+        let error = menus::invoke(&mut app, &ctx, command, json!({"path": "/pics/c.jpg", "removeLocation": true})).unwrap_err();
+        assert!(error.contains("use file.saveACopy"), "{command}: {error}");
+    }
+    assert_eq!(exported.borrow().len(), 2);
+}
+
 /// #4400: a new document saved under a name is listed in Open Recent (and on the Home screen),
 /// as opening it is; a Save a Copy isn't, since the document doesn't live there.
 #[test]

@@ -59,6 +59,7 @@ pub use gradient_bake::{Method as GradientMethod, bake as bake_gradient, bake_sm
 mod duotone_map;
 mod kra;
 pub mod linked;
+pub mod location;
 pub mod memory;
 mod multichannel_map;
 mod ora;
@@ -488,6 +489,9 @@ pub struct ExportOptions {
     /// Leave EXIF out of a flat raster export. Resolution is kept when the encoder can
     /// store it outside EXIF. Pixel orientation and the ICC profile follow the usual rules.
     pub strip_exif: bool,
+    /// Leave out where the photo was taken and keep the rest of its metadata, in every format
+    /// ([`location::without_location`]).
+    pub remove_location: bool,
     /// Targa: bits per pixel of an RGB file. `None` writes 32 when the document has an alpha
     /// channel or transparency, else 24; Save As asks, starting at [`tga_default_bits`].
     pub tga_bits: Option<TgaBits>,
@@ -540,6 +544,7 @@ impl Default for ExportOptions {
             preserve_alpha: false,
             xmp: XmpEmbed::All,
             strip_exif: false,
+            remove_location: false,
             tga_bits: None,
             bmp_bits: None,
             image_previews: true,
@@ -1462,6 +1467,9 @@ fn export_stages_with_renderer(
     ctl: &photocraft_raster::Interrupt,
     renderer: Option<&mut dyn BandRenderer>,
 ) -> Result<EncodedExport, IoError> {
+    if opts.remove_location {
+        return export_without_location(doc, name_or_ext, opts, ctl, renderer);
+    }
     let ext = extension(name_or_ext);
     if opts.strip_exif && (ext == photocraft_format::EXTENSION || matches!(ext.as_str(), "ora" | "pdf" | "psd" | "psb")) {
         return Err(IoError::Unsupported("EXIF removal requires a flat raster output format".into()));
@@ -1573,6 +1581,28 @@ fn export_stages_with_renderer(
         return Ok(res.into());
     }
     flat::export_flat_with_renderer(doc, format, opts, ctl, renderer).map(EncodedExport::from)
+}
+
+/// The same export of a copy of `doc` that has no location; what could not be removed comes first
+/// in the warnings.
+fn export_without_location(
+    doc: &Document,
+    name_or_ext: &str,
+    opts: &ExportOptions,
+    ctl: &photocraft_raster::Interrupt,
+    renderer: Option<&mut dyn BandRenderer>,
+) -> Result<EncodedExport, IoError> {
+    let layered = match extension(name_or_ext).as_str() {
+        photocraft_format::EXTENSION | "psd" | "psb" => true,
+        "tif" | "tiff" => opts.tiff_layers && tiff_layers::would_write_layers(doc),
+        _ => false,
+    };
+    let (copy, mut warnings) = location::without_location(doc, layered);
+    let opts = ExportOptions { remove_location: false, ..opts.clone() };
+    let mut res = export_stages_with_renderer(&copy, name_or_ext, &opts, ctl, renderer)?;
+    warnings.append(&mut res.warnings);
+    res.warnings = warnings;
+    Ok(res)
 }
 
 /// The flattened document at its canvas size, in 8-bit RGBA like a `.pcraft` file's two previews,

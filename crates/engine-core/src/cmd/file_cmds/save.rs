@@ -62,6 +62,8 @@ pub struct SaveOpts {
     /// File Handling › Save Full-Size Composite in .pcraft Files, off by default). The save may
     /// omit it; check the manifest's `full_composite` member.
     pub pcraft_full_composite: bool,
+    /// Leave out where the photo was taken (Save a Copy's `"removeLocation"`).
+    pub remove_location: bool,
 }
 
 impl Default for SaveOpts {
@@ -85,6 +87,7 @@ impl Default for SaveOpts {
             image_previews: true,
             psd_maximize_compatibility: true,
             pcraft_full_composite: false,
+            remove_location: false,
         }
     }
 }
@@ -118,6 +121,7 @@ impl SaveOpts {
             image_previews: file_handling.image_previews != crate::prefs::Ask::Never,
             psd_maximize_compatibility: maximize_compatibility_param(p, cmd)?.unwrap_or(file_handling.maximize_psd_compatibility != crate::prefs::Ask::Never),
             pcraft_full_composite: pcraft_full_composite_param(p, cmd)?.unwrap_or(file_handling.pcraft_full_composite),
+            remove_location: remove_location_param(p, cmd)?,
         })
     }
 
@@ -154,6 +158,21 @@ pub fn tga_bits_param(p: &Value, cmd: &str) -> Result<Option<photocraft_io::TgaB
             .map(Some)
             .ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: format!("`tgaBits` must be 24 or 32, got {v}") }),
     }
+}
+
+/// Whether `p` asks a copy to leave its location out (`"removeLocation": bool`; absent or null:
+/// no). Anything else is a bad parameter of command `cmd`, and so is asking a command that doesn't
+/// save a copy: the document's own file would then differ from the open document (#7435).
+pub fn remove_location_param(p: &Value, cmd: &str) -> Result<bool> {
+    let bad = |msg: String| EngineError::BadParams { cmd: cmd.into(), msg };
+    let asked = match p.get("removeLocation") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad(format!("`removeLocation` must be true or false, got {v}")))?,
+    };
+    if asked && !matches!(cmd, "file.saveACopy" | "app.save") {
+        return Err(bad("`removeLocation` is for a copy: use file.saveACopy".into()));
+    }
+    Ok(asked)
 }
 
 /// Whether `p` asks a `.pcraft` save for the full-size composite (`"pcraftFullComposite": bool`;
@@ -282,6 +301,7 @@ pub(super) fn encode_with_interrupt(doc: &Document, path: &str, save: impl Into<
         image_previews: save.image_previews,
         psd_maximize_compatibility: save.psd_maximize_compatibility,
         pcraft_full_composite: save.pcraft_full_composite,
+        remove_location: save.remove_location,
         // Linked files a PSD embeds are resolved against the document being worked on.
         document_path: crate::doc_path::current(),
         // An untrusted session's stored paths are document data: embed none of them.

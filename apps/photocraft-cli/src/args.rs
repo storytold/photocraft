@@ -121,6 +121,10 @@ pub(crate) struct ExportArgs {
     /// Scrub requires a flat raster output; PSD, PSB and .pcraft otherwise keep their XMP.
     #[arg(long, value_name = "all|none|scrub", value_parser = metadata)]
     pub(crate) metadata: Option<ExportMetadata>,
+    /// Leave out where the photo was taken (GPS position and place names); its date, camera and
+    /// other metadata stay
+    #[arg(long)]
+    pub(crate) remove_location: bool,
 }
 
 /// Convert between formats (.pcraft, .psd, .png, .jpg, .tif, .webp, .exr, …)

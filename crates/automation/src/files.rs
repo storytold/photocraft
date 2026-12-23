@@ -107,6 +107,12 @@ fn named_for_output(doc: &Document, path: &str) -> Document {
     named
 }
 
+/// `doc` as a native bundle saves it: without its location when `opts` asks for that, with the
+/// warnings about what could not be removed.
+fn without_location_if_asked(doc: Document, opts: &ExportOptions) -> (Document, Vec<String>) {
+    if opts.remove_location { photocraft_io::location::without_location(&doc, true) } else { (doc, Vec::new()) }
+}
+
 /// Save or export `doc` to `path`, choosing the format from the extension
 /// (or `format_override`, an extension such as `"png"`). `writer` makes
 /// repeated `.pcraft` saves incremental. Returns warnings about lost data.
@@ -164,10 +170,10 @@ pub fn save_with_renderer_keeping(
         if let Some(name) = path.file_name() {
             named.name = name.to_string_lossy().into_owned();
         }
+        let (named, mut warnings) = without_location_if_asked(named, opts);
         let mut local = PcraftWriter::new();
         let w = writer.unwrap_or(&mut local);
         w.save_path(&named, path, &native_options(&named, opts)?)?;
-        let mut warnings = Vec::new();
         if let Some(r) = renderer {
             warnings.push("native .pcraft format uses CPU compositor for previews".into());
             warnings.extend(r.drain_diagnostics());
@@ -209,11 +215,10 @@ pub fn save_bytes_with_renderer(
         .or_else(|| Path::new(name).extension().map(|extension| extension.to_string_lossy().to_ascii_lowercase()))
         .ok_or_else(|| AutomationError::BadRequest(format!("cannot tell the format of `{name}`; pass a format")))?;
     if ext == photocraft_format::EXTENSION {
-        let named = named_for_output(doc, name);
+        let (named, mut warnings) = without_location_if_asked(named_for_output(doc, name), opts);
         // Encode before draining: if the options check or the encode fails, the queued
         // diagnostics stay with the renderer for the caller to report alongside the error.
         let bytes = photocraft_format::save_to_bytes(&named, &native_options(&named, opts)?)?;
-        let mut warnings = Vec::new();
         if let Some(r) = renderer {
             warnings.push("native .pcraft format uses CPU compositor for previews".into());
             warnings.extend(r.drain_diagnostics());
