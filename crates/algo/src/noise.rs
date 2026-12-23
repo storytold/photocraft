@@ -18,13 +18,13 @@ pub(crate) fn hash01(x: i32, y: i32, c: u32, seed: u32) -> f32 {
     (h >> 8) as f32 / (1u32 << 24) as f32
 }
 
-/// Amount 100 % spans ±50 % of the range (uniform); Gaussian uses the same
-/// amount as ~2σ.
+/// Amount is a share of the full range: Uniform spreads evenly over ±Amount, and Gaussian's
+/// standard deviation is Amount (#27279).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn add(src: &Image, out: Rect, ctx: &Ctx, amount: f32, dist: Distribution, mono: bool, seed: u32) -> Vec<f32> {
     let n = src.ch;
     let cc = if ctx.alpha { n - 1 } else { n };
-    let a = amount.max(0.0) / 100.0 * 0.5;
+    let a = amount.max(0.0) / 100.0;
     let mut res = src.crop(out);
     let w = out.width() as usize;
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
@@ -37,7 +37,7 @@ pub(crate) fn add(src: &Image, out: Rect, ctx: &Ctx, amount: f32, dist: Distribu
             Distribution::Gaussian => {
                 let u1 = hash01(x, y, ch * 2 + 101, seed).max(1e-7);
                 let u2 = hash01(x, y, ch * 2 + 102, seed);
-                (-2.0 * u1.ln()).sqrt() * (std::f32::consts::TAU * u2).cos() * a * 0.5
+                (-2.0 * u1.ln()).sqrt() * (std::f32::consts::TAU * u2).cos() * a
             }
         };
         // Integer storage clamps on write; float surfaces keep the value.
