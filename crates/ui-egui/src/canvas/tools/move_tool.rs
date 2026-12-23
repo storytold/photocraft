@@ -503,9 +503,11 @@ fn snap_moving_type(
         let mut offset = kurbo::Vec2::ZERO;
         let mut lines = Vec::new();
         for (along, at, extent, component) in [(Axis::Y, center.x, (rect.y0, rect.y1), &mut offset.x), (Axis::X, center.y, (rect.x0, rect.x1), &mut offset.y)] {
-            if let Some(target) = targets.nearest_within(along, at, Some(extent), reach, SnapKinds::ALL) {
+            if let Some(mut target) = targets.nearest_within(along, at, Some(extent), reach, SnapKinds::ALL) {
                 *component = target.position - at;
                 // The SDK constructs guide lines. Keep the selected target and extend its line across the old box.
+                // The box met it where it pulls; its centre may lie beyond that, so the limit goes for the line.
+                target.pull_extent = None;
                 let mut selected = SnapTargets::new().reach_past_spans();
                 selected.add(target);
                 let point = if along == Axis::Y { Point::new(target.position, center.y) } else { Point::new(center.x, target.position) };

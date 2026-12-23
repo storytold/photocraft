@@ -17,6 +17,7 @@ use craft::ui::style::DataColor;
 use egui::Color32;
 use photocraft_doc::{DocId, LayerId};
 use photocraft_engine::layer_multi_cmds::move_targets;
+use photocraft_engine::prefs::GuidesGridAndSlices;
 use photocraft_engine::snap::{PointTypeGuides, layer_rect, point_type_guides, target_rect_of};
 
 use crate::PhotocraftApp;
@@ -45,6 +46,9 @@ struct Key {
     boards_only: bool,
     /// A Path Selection drag leaves locked layers out (#20769); `build` checks the locks.
     skip_locked: bool,
+    /// The active artboard and Show Inactive Artboard Guides: they decide which guides are drawn, and only those pull
+    /// (#27081). Neither changes the document.
+    guide_rule: (Option<LayerId>, bool),
 }
 
 /// The last built targets, kept at `PhotocraftApp::snap_cache`.
@@ -270,10 +274,11 @@ fn add_point_type_targets(targets: &mut SnapTargets, geometry: PointTypeGuides, 
     }
 }
 
-/// What `build` does besides the document's own targets: equal-spacing pulls, the slices' edges, and leaving
-/// out layers locked with Lock All.
+/// What `build` does besides the document's own targets: the preferences that decide which guides are drawn,
+/// equal-spacing pulls, the slices' edges, and leaving out layers locked with Lock All.
 #[derive(Clone, Copy)]
-struct BuildFlags {
+struct BuildFlags<'a> {
+    prefs: &'a GuidesGridAndSlices,
     equal_gaps: bool,
     slices: bool,
     skip_locked: bool,
@@ -285,14 +290,21 @@ fn build(
     exclude: &[LayerId],
     grid: (Point, Vec2),
     start: Option<[f64; 4]>,
-    BuildFlags { equal_gaps, slices, skip_locked }: BuildFlags,
+    BuildFlags { prefs, equal_gaps, slices, skip_locked }: BuildFlags<'_>,
 ) -> SnapTargets {
     let doc = &st.doc;
     let bounds = Rect::new(0.0, 0.0, doc.size.width as f64, doc.size.height as f64);
-    let guides = doc.guides.vertical.iter().map(|g| (Axis::Y, *g)).chain(doc.guides.horizontal.iter().map(|g| (Axis::X, *g)));
     // Layer and selection edges snap a box beside them too, as in the reference application: their spans only shape
     // the drawn smart guide.
-    let mut t = SnapTargets::new().reach_past_spans().with_document(options, bounds, guides, Some(grid));
+    let mut t = SnapTargets::new().reach_past_spans().with_document(options, bounds, [], Some(grid));
+    if options.on && options.guides {
+        // The drawn guides, each over the length it is drawn with (#27081).
+        for (along, position, extent) in crate::rulers::drawn_guides(doc, st.active_layer, prefs) {
+            let mut guide = SnapTarget::new(along, position, SnapKind::Guide);
+            guide.pull_extent = extent;
+            t.add(guide);
+        }
+    }
     if equal_gaps {
         t = t.pull_to_equal_gaps();
     }
@@ -427,6 +439,7 @@ fn targets_from(
     });
     let slices = app.session.active_index() == Some(idx) && snaps_to_slices(app);
     let skip_locked = path_drag || skip_locked(app, idx);
+    let prefs = &app.session.prefs().guides_grid_and_slices;
     let key = Key {
         doc: st.doc.id,
         revision: st.revision,
@@ -439,6 +452,7 @@ fn targets_from(
         slices,
         boards_only,
         skip_locked,
+        guide_rule: (st.active_layer.and_then(|id| st.doc.artboard_of(id)), prefs.show_inactive_artboard_guides),
     };
     let mut cache = app.snap_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(c) = cache.as_ref().filter(|c| c.key == key) {
@@ -452,7 +466,7 @@ fn targets_from(
     } else {
         exclude
     };
-    let targets = Arc::new(build(st, &options, exclude, grid, start, BuildFlags { equal_gaps, slices, skip_locked }));
+    let targets = Arc::new(build(st, &options, exclude, grid, start, BuildFlags { prefs, equal_gaps, slices, skip_locked }));
     *cache = Some(SnapCache { key, targets: targets.clone() });
     targets
 }
@@ -571,6 +585,9 @@ pub(crate) fn smart_guide_color(app: &PhotocraftApp) -> Option<DataColor> {
         .map(|c| DataColor::new(Color32::from_rgb(c[0], c[1], c[2])))
 }
 
+#[cfg(test)]
+#[path = "snap_artboard_guides_tests.rs"]
+mod snap_artboard_guides_tests;
 #[cfg(test)]
 #[path = "snap_background_target_tests.rs"]
 mod snap_background_target_tests;
