@@ -859,11 +859,13 @@ struct LayerInterpolation {
     /// The canvas whose edge a pixel layer's downscale, and its linked mask's, repeats instead of
     /// fading (Convert to Layers).
     canvas: Option<Rect>,
+    /// A plain move puts pixels on whole pixels ([`whole_pixel_move`]).
+    whole_pixels: bool,
 }
 
 impl LayerInterpolation {
     fn uniform(interp: Interp) -> Self {
-        Self { pixels: interp, other: interp, smart_placement: None, canvas: None }
+        Self { pixels: interp, other: interp, smart_placement: None, canvas: None, whole_pixels: false }
     }
 
     /// The `requested` method, or `default` when the request names none.
@@ -871,7 +873,7 @@ impl LayerInterpolation {
         let other = requested.unwrap_or(default);
         let pixels = if doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32 && other != Interp::Nearest { Interp::Bilinear } else { other };
         // A smart object draws every bicubic alike, and keeps its own method when none is named.
-        Self { pixels, other, smart_placement: requested.map(Interp::without_variants), canvas: None }
+        Self { pixels, other, smart_placement: requested.map(Interp::without_variants), canvas: None, whole_pixels: true }
     }
 }
 
@@ -889,10 +891,13 @@ fn apply_transform(
     if locks.position || locks.all {
         return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
     }
+    let given = (h, affine);
+    let moved = if interp.whole_pixels && moves_as_pixels(l) { whole_pixel_move(h, affine) } else { None };
+    let (h, affine) = moved.as_ref().map_or(given, |(h, a)| (h, Some(*a)));
     if h.is_identity() {
         if let LayerContent::Group(g) = &mut l.content {
             for c in g.children.iter_mut() {
-                apply_transform(None, locks, c, h, affine, interp, ctl)?;
+                apply_transform(None, locks, c, given.0, given.1, interp, ctl)?;
             }
         }
         return Ok(());
@@ -913,7 +918,7 @@ fn apply_transform(
     match &mut l.content {
         LayerContent::Group(g) => {
             for c in g.children.iter_mut() {
-                apply_transform(None, locks, c, h, affine, interp, ctl)?;
+                apply_transform(None, locks, c, given.0, given.1, interp, ctl)?;
             }
         }
         LayerContent::Text(t) => {
@@ -1480,6 +1485,30 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
     )
 }
 
+/// `h` with its offset on whole pixels when it only moves (no scale, turn or skew), with its affine form;
+/// `None` for any other map. The reference application puts a moved pixel layer on whole pixels, so its
+/// pixels keep their values, while a scale or turn keeps the fraction (#28955). Halves round up, also
+/// below zero, as the edges of a scale do.
+fn whole_pixel_move(h: &Homography, affine: Option<Affine>) -> Option<(Homography, Affine)> {
+    let [a, b, c, d, e, f] = affine?.m;
+    // A box given as a quad has float noise in its scale, and its offset may lie a hair below a half.
+    const NOISE: f64 = 1e-9;
+    let only_moves = [a - 1.0, b, c, d - 1.0].iter().all(|v| v.abs() < NOISE);
+    if !only_moves || h.is_identity() {
+        return None;
+    }
+    let whole = |v: f64| (v + 0.5 + NOISE).floor();
+    let moved = Affine { m: [1.0, 0.0, 0.0, 1.0, whole(e), whole(f)] };
+    Some((crate::smart_cmds::affine_homography(&moved), moved))
+}
+
+/// Does Free Transform move `l` as pixels, which a plain move puts on whole pixels? Type, shapes and smart
+/// objects redraw from their source at any offset, and a frame keeps its own geometry. A group counts for
+/// the masks it has itself: each layer in it is asked again.
+fn moves_as_pixels(l: &Layer) -> bool {
+    l.frame.is_none() && !matches!(l.content, LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_))
+}
+
 /// The edit of [`transform`]: the layers `ids` (or the lone mask or channel of `id`) and the
 /// selection outline.
 #[allow(clippy::too_many_arguments)]
@@ -1501,8 +1530,12 @@ fn transform_doc(
     if let Some(sel) = sel.as_ref().filter(|_| carries && !h.is_identity()) {
         check_budget(sel.content_bounds(), h, "selection", sel.format())?;
     }
+    // The selection outline moves with the pixels it selects, and so does a lone mask or channel.
+    let moved = whole_pixel_move(h, affine);
+    let pixels_h = moved.as_ref().map_or(h, |(h, _)| h);
     if lone {
         // A targeted unlinked mask, alpha channel or Quick Mask transforms by itself.
+        let h = pixels_h;
         if !h.is_identity() {
             use crate::channel_cmds::{Target, target_of};
             let interp = match target_of(p) {
@@ -1555,8 +1588,8 @@ fn transform_doc(
         }
         crate::smart_cmds::restore_unrendered(doc, taken, |c, sampling| warp_surface(c, c.content_bounds(), h, sampling))?;
         // The selection outline moves with the pixels; layers that move whole leave it.
-        if let Some(sel) = doc.selection.as_ref().filter(|_| carries) {
-            doc.selection = Some(warp_gray(sel, h, Interp::Bilinear)?).filter(|s| !s.content_bounds().is_empty());
+        if let Some(sel) = doc.selection.as_ref().filter(|_| carries && !pixels_h.is_identity()) {
+            doc.selection = Some(warp_gray(sel, pixels_h, Interp::Bilinear)?).filter(|s| !s.content_bounds().is_empty());
         }
     }
     Ok(())
@@ -1568,7 +1601,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Free Transform",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection, using each horizontal paragraph box),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"=Preferences › General › Image Interpolation, "bicubicAutomatic" out of the box (pixels, masks and channels: Smoother and Sharper use Image Size's filters; Automatic is Sharper along an axis that shrinks and Smoother along one that grows when the box keeps its axes, and Bicubic otherwise; 32-bit RGB draws every smooth method as Bilinear; a smart object draws every bicubic alike, and keeps its own method when none is named),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs; default "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target (a filter mask moves its smart object; an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask too with a selection or on an adjustment layer, else it moves with its layer)}"##,
+        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection, using each horizontal paragraph box),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px? (a move with no scale or turn lands pixels on whole pixels),"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"=Preferences › General › Image Interpolation, "bicubicAutomatic" out of the box (pixels, masks and channels: Smoother and Sharper use Image Size's filters; Automatic is Sharper along an axis that shrinks and Smoother along one that grows when the box keeps its axes, and Bicubic otherwise; 32-bit RGB draws every smooth method as Bilinear; a smart object draws every bicubic alike, and keeps its own method when none is named),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs; default "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target (a filter mask moves its smart object; an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask too with a selection or on an adjustment layer, else it moves with its layer)}"##,
         enabled: has_layer,
         journal: true,
         run: transform,
@@ -1576,6 +1609,10 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 mod painted_bounds;
+
+#[cfg(test)]
+#[path = "transform_cmds/transform_whole_pixel_move_tests.rs"]
+mod transform_whole_pixel_move_tests;
 
 #[cfg(test)]
 mod tests;
