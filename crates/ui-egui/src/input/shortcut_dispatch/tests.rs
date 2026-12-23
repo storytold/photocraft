@@ -7,7 +7,8 @@ use photocraft_engine::actions_cmds::ActionsExt;
 use std::collections::HashSet;
 
 use craft::behavior::{geometry::CropBox, kurbo::Rect};
-use craft::keymap::Chord;
+use craft::keymap::{Chord, CommandDef, Scope};
+use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::focus;
 use craft::ui::runtime::keys::focus_holds;
 use craft::ui::runtime::windows::WindowHost;
@@ -1461,6 +1462,21 @@ fn the_channel_load_keys_give_way_to_a_chord_the_user_assigned_elsewhere() {
     // Hide Sampling Area is a key of its workspace only.
     let fired = legacy_channel_fired(false, "rgb", json!({"fill.hide_tint": "Cmd+Alt+3"}), &["Cmd+Alt+3"]);
     assert_eq!(fired[0], ["channel.load.slot3"], "a workspace's key takes nothing away");
+}
+
+/// #27554: a command with parameters is saved under its whole key. Its chord is the user's as well.
+#[test]
+fn the_channel_load_keys_give_way_to_a_command_with_parameters() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services());
+    let command = CommandRef::with_params("layers.thumbnails", json!({"size": "large"}));
+    let mut rows = command_rows(&app);
+    rows.push(CommandDef::new(command.clone(), "Large Thumbnails", Scope::app()));
+    app.session.prefs.edit(|prefs| {
+        prefs.shortcuts.insert(command.key(), "Cmd+Alt+3".into());
+    });
+    let bound = super::overrides(&app, &rows);
+    assert_eq!(bound.get("channel.load.slot3"), Some(&[] as &[String]));
+    assert_eq!(bound.get("channel.load.slot4"), None);
 }
 
 /// #27554: a load command that gives its default key up keeps its further keys, but not one an action holds.
