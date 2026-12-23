@@ -40,20 +40,48 @@ fn a_new_document_opens_as_the_last_tab_of_the_active_pane() {
     struct Case {
         pane: usize,
         new_documents: usize,
+        /// The pane whose front document gets New Window for Document, the extra view then moved to `pane` as its
+        /// front tab: the previous document's front view is an extra view, in another pane than its first view when
+        /// this is not `pane`. `None`: the front view is the document's first view.
+        extra_view_of: Option<usize>,
     }
     let cases = [
-        Case { pane: 0, new_documents: 1 },
-        Case { pane: 1, new_documents: 1 },
-        Case { pane: 2, new_documents: 1 },
-        Case { pane: 1, new_documents: 2 },
-        Case { pane: 2, new_documents: 3 },
+        Case { pane: 0, new_documents: 1, extra_view_of: None },
+        Case { pane: 1, new_documents: 1, extra_view_of: None },
+        Case { pane: 2, new_documents: 1, extra_view_of: None },
+        Case { pane: 1, new_documents: 2, extra_view_of: None },
+        Case { pane: 2, new_documents: 3, extra_view_of: None },
+        Case { pane: 1, new_documents: 1, extra_view_of: Some(1) },
+        Case { pane: 1, new_documents: 1, extra_view_of: Some(2) },
+        Case { pane: 2, new_documents: 2, extra_view_of: Some(0) },
+        Case { pane: 0, new_documents: 1, extra_view_of: Some(2) },
     ];
-    for Case { pane, new_documents } in cases {
+    for Case { pane, new_documents, extra_view_of } in cases {
         let mut h = three_up();
         assert_eq!(panes(&h).len(), 3, "3-up shows three panes");
-        let front = panes(&h)[pane].1.expect("the pane shows a document");
+        let front = panes(&h)[extra_view_of.unwrap_or(pane)].1.expect("the pane shows a document");
         super::activate_view(h.state_mut(), front);
         h.run_steps(2);
+        if extra_view_of.is_some() {
+            let ctx = h.ctx.clone();
+            crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+            h.run_steps(4);
+            let active = h.state().session.active_index().expect("a document is active");
+            let extra = super::front_key(h.state(), active).expect("the active document has a front view");
+            assert_ne!(extra.view, 0, "New Window for Document makes an extra view the front view");
+            // Move the extra view to the active pane, in front.
+            let groups = &mut h.state_mut().ui.document_windows.docked;
+            for group in groups.iter_mut() {
+                group.documents.retain(|key| *key != extra);
+                if group.shown == Some(extra) {
+                    group.shown = group.documents.first().copied();
+                }
+            }
+            groups[pane].documents.push(extra);
+            groups[pane].shown = Some(extra);
+            h.run_steps(2);
+            assert_eq!(panes(&h)[pane].1, Some(extra), "the extra view is the front view of pane {pane}");
+        }
         let mut expected = panes(&h);
 
         for i in 1..=new_documents {
