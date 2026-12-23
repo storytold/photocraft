@@ -63,6 +63,7 @@ fn undo_after_leaving_the_opened_warp_returns_to_it() {
     let ctx = app.ctx().clone();
     invoke(&mut app, &ctx, WARP, json!({})).unwrap();
     settle(&mut app);
+    let (warp, quad) = (session_warp(&app).clone(), quad_of(open(&app)));
     leave_warp(&mut app);
     settle(&mut app);
     move_box(&mut app, 4.0, 0.0);
@@ -70,7 +71,8 @@ fn undo_after_leaving_the_opened_warp_returns_to_it() {
     for _ in 0..4 {
         undo(&mut app);
     }
-    assert!(open(&app).session.warp().is_some(), "back in the opened Warp");
+    assert_eq!(session_warp(&app), &warp, "back in the opened Warp");
+    assert_eq!(quad_of(open(&app)), quad, "the move of the box is undone");
 }
 
 /// Warp picked while a Free Transform box is open is a step of that session: Undo goes back to the box.
