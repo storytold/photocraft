@@ -236,6 +236,8 @@ mod empty_type_tests;
 #[cfg(test)]
 mod find_tests;
 #[cfg(test)]
+mod group_arrow_tests;
+#[cfg(test)]
 mod hidden_target_row_edit_tests;
 #[cfg(test)]
 mod locked_group_tests;
