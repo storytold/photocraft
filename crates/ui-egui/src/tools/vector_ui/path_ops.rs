@@ -568,47 +568,57 @@ fn pick_shape_among(doc: &Document, at: [f64; 2], tol: f64, keep: impl Fn(photoc
         if board.is_some_and(|a| !a.rect.contains(x, y)) {
             continue;
         }
-        if let LayerContent::Shape(sh) = &l.content {
-            if near_outline(&sh.path, at, tol) && photocraft_vector::edit::hit(&sh.path, photocraft_geom::Point::new(at[0], at[1]), tol, &[]).is_some() {
-                return Some(l.id);
-            }
-            if sh.fill.is_some() {
-                if let Some(surf) = l.surface() {
-                    let mut px = [[0.0f32; 4]; 1];
-                    surf.read_rgba_into(photocraft_doc::Rect::from_xywh(x, y, 1, 1), &mut px);
-                    if px[0][3] > 0.0 {
-                        return Some(l.id);
-                    }
-                }
-                if let Some(photocraft_doc::LiveShape::Rect { rect, .. }) = &sh.live {
-                    let x0 = rect[0].min(rect[0] + rect[2]);
-                    let x1 = rect[0].max(rect[0] + rect[2]);
-                    let y0 = rect[1].min(rect[1] + rect[3]);
-                    let y1 = rect[1].max(rect[1] + rect[3]);
-                    if at[0] >= x0 && at[0] <= x1 && at[1] >= y0 && at[1] <= y1 {
-                        return Some(l.id);
-                    }
-                }
-                if let Some(photocraft_doc::LiveShape::Ellipse { rect }) = &sh.live {
-                    let rx = rect[2].abs() / 2.0;
-                    let ry = rect[3].abs() / 2.0;
-                    if rx > 1e-6 && ry > 1e-6 {
-                        let cx = rect[0] + rect[2] / 2.0;
-                        let cy = rect[1] + rect[3] / 2.0;
-                        let dx = (at[0] - cx) / rx;
-                        let dy = (at[1] - cy) / ry;
-                        if dx * dx + dy * dy <= 1.0 {
-                            return Some(l.id);
-                        }
-                    }
-                }
-                if sh.path.subpaths.iter().any(|sp| point_in_subpath(sp, at)) {
-                    return Some(l.id);
-                }
-            }
+        if let LayerContent::Shape(sh) = &l.content
+            && (shape_inked_at(l, sh, at, tol) || (sh.fill.is_some() && sh.path.subpaths.iter().any(|sp| point_in_subpath(sp, at))))
+        {
+            return Some(l.id);
         }
     }
     None
+}
+
+/// Whether the shape layer `id` has ink at `at`: its path or an anchor within `tol`, a non-transparent pixel of its
+/// surface, or the live rectangle or ellipse it was drawn as. A hole of its fill rule has none, though the pick finds the
+/// shape there ([`pick_shape_at`] counts the inside of each closed subpath).
+pub(super) fn shape_inked_at_point(doc: &Document, id: photocraft_doc::LayerId, at: [f64; 2], tol: f64) -> bool {
+    match doc.layer(id) {
+        Some(l) => matches!(&l.content, LayerContent::Shape(sh) if shape_inked_at(l, sh, at, tol)),
+        None => false,
+    }
+}
+
+fn shape_inked_at(l: &photocraft_doc::Layer, sh: &photocraft_doc::ShapeLayer, at: [f64; 2], tol: f64) -> bool {
+    if near_outline(&sh.path, at, tol) && photocraft_vector::edit::hit(&sh.path, photocraft_geom::Point::new(at[0], at[1]), tol, &[]).is_some() {
+        return true;
+    }
+    if sh.fill.is_none() {
+        return false;
+    }
+    let (x, y) = (at[0].floor() as i32, at[1].floor() as i32);
+    if let Some(surf) = l.surface() {
+        let mut px = [[0.0f32; 4]; 1];
+        surf.read_rgba_into(photocraft_doc::Rect::from_xywh(x, y, 1, 1), &mut px);
+        if px[0][3] > 0.0 {
+            return true;
+        }
+    }
+    match &sh.live {
+        Some(photocraft_doc::LiveShape::Rect { rect, .. }) => {
+            let x0 = rect[0].min(rect[0] + rect[2]);
+            let x1 = rect[0].max(rect[0] + rect[2]);
+            let y0 = rect[1].min(rect[1] + rect[3]);
+            let y1 = rect[1].max(rect[1] + rect[3]);
+            at[0] >= x0 && at[0] <= x1 && at[1] >= y0 && at[1] <= y1
+        }
+        Some(photocraft_doc::LiveShape::Ellipse { rect }) => {
+            let rx = rect[2].abs() / 2.0;
+            let ry = rect[3].abs() / 2.0;
+            let cx = rect[0] + rect[2] / 2.0;
+            let cy = rect[1] + rect[3] / 2.0;
+            rx > 1e-6 && ry > 1e-6 && ((at[0] - cx) / rx).powi(2) + ((at[1] - cy) / ry).powi(2) <= 1.0
+        }
+        _ => false,
+    }
 }
 
 /// Whether `at` lies within `tol` of the box round `path`'s anchors and control points, which

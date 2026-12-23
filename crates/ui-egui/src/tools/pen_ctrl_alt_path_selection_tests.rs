@@ -241,6 +241,20 @@ fn ctrl_alt_drag_on_a_locked_shape_keeps_the_selected_path() {
     }
 }
 
+#[test]
+fn ctrl_alt_press_on_an_unselected_shape_deselects_the_saved_path_with_active_layers() {
+    // The shape tools lend Path Selection through the same press; with Select: Active Layers the shape is not one
+    // Path Selection would pick, yet it can be edited and the press is on it, as before the lent press went its own way.
+    for tool in TOOLS.into_iter().chain([Tool::Rectangle]) {
+        let (mut app, pressed, _) = shape_off_the_target(tool, SAVED, json!({"subpaths": [{"closed": true, "knots": FIRST}]}));
+        app.ui.tool_options.path_select_all_layers = false;
+        let before = shape(&app, pressed);
+        drag(&mut app, [150.0, 100.0], [180.0, 140.0], BOTH, false);
+        assert_eq!(app.ui.selected_path, None, "{tool:?}: the press was on a shape, off the saved path");
+        assert_eq!(shape(&app, pressed), before, "{tool:?}: Select: Active Layers does not pick the unselected shape");
+    }
+}
+
 fn active_layer(app: &PhotocraftApp) -> u64 {
     app.session.active().unwrap().active_layer.unwrap().0
 }

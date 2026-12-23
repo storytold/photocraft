@@ -423,11 +423,18 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 // the shape: the press and the drag act on it, not on the saved path (#13270).
                 let tol = crate::path_components::press_tolerance(app);
                 // Any shape counts here, whatever Select: says: the press leaves the saved path alone. Which shape
-                // the press selects is `path_selection_finish_snapped`'s (#13272).
+                // the press selects is `path_selection_finish_snapped`'s (#13272). A lent press does so for a shape
+                // that can be edited only, and not in a hole of its fill: a locked shape has nothing to take over and
+                // a hole is no shape pressed, so both keep the saved path.
                 let lent = crate::direct_select::lender(app.ui.tool);
+                let hit = app.session.active().and_then(|st| super::pick_shape_at(&st.doc, at, tol));
                 if lent {
+                    let inked = |app: &PhotocraftApp, id| app.session.active().is_some_and(|st| super::path_ops::shape_inked_at_point(&st.doc, id, at, tol));
+                    if hit.is_some_and(|id| crate::direct_select::writable(app, &PathRef::Layer(id.0)) && inked(app, id)) {
+                        crate::path_components::untarget_saved_path_off(app, at, tol);
+                    }
                     super::path_ops::target_pressed_shape(app, at, tol);
-                } else if app.session.active().is_some_and(|st| super::pick_shape_at(&st.doc, at, tol).is_some()) {
+                } else if hit.is_some() {
                     crate::path_components::untarget_saved_path_off(app, at, tol);
                 }
                 let on_selected = crate::path_components::press(app, at, shift);
