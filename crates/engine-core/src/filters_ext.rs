@@ -13,6 +13,7 @@ use photocraft_algo::{
     self as algo, BlurPath, BlurQuality, BlurShape, DepthSource, DiffuseMode, Distribution, ExtrudeType, FieldPin, FilterParams, HsbModel, IrisPin, LensType,
     Light, LightKind, MezzotintType, SmartBlurMode, SpinPin, TextureChannel, TileFill, UndefinedAreas, WindMethod, ZigZagStyle,
 };
+use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Layer};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
@@ -540,17 +541,59 @@ pub(crate) fn resolve_shape_path(s: &Session, id: &str, p: &mut Value) -> Result
     Ok(())
 }
 
-/// A flattened document (or one of its layers) as an RGBA map image, and whether it is 8-bit.
+/// A flattened document (or one of its layers) as a map image, and whether it is 8-bit. Displace
+/// shifts by the map's first two channels: a CMYK or Lab document's own, red and green otherwise.
 fn map_from_document(doc: &Document, layer: Option<u64>) -> Option<(algo::Image, bool)> {
-    let buf = match layer.and_then(|l| doc.layer(photocraft_doc::LayerId(l))) {
-        Some(l) => crate::adjust_cmds::layer_alone(doc, l, l.surface().map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds())),
+    let layer = layer.and_then(|l| doc.layer(photocraft_doc::LayerId(l)));
+    let area = layer.and_then(Layer::surface).map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds());
+    let levels = doc.depth == SampleType::U8;
+    if matches!(doc.mode, ColorMode::Cmyk | ColorMode::Lab) {
+        return native_map(doc, layer, area).map(|img| (img, levels));
+    }
+    let buf = match layer {
+        Some(l) => crate::adjust_cmds::layer_alone(doc, l, area),
         None => photocraft_compose::flatten(doc),
     };
     if buf.rect.is_empty() {
         return None;
     }
     let img = algo::Image { rect: buf.rect, ch: 4, data: buf.px.iter().flatten().copied().collect() };
-    Some((img, doc.depth == photocraft_color::SampleType::U8))
+    Some((img, levels))
+}
+
+/// [`map_from_document`] in a CMYK or Lab document's own channels: cyan and magenta (inverted, so
+/// no ink is the positive end), or lightness and a. Clear pixels read 0, as in an RGB map.
+fn native_map(doc: &Document, layer: Option<&Layer>, area: Rect) -> Option<algo::Image> {
+    // Past the render limit the map is empty, as an RGB one is.
+    if area.is_empty() || u64::from(area.width()) * u64::from(area.height()) > photocraft_compose::MAX_RENDER_PIXELS {
+        return None;
+    }
+    // One layer is flattened as a document of its own, which keeps its channel values.
+    let only = layer.map(|l| {
+        let mut l = l.clone();
+        l.clipped = false;
+        let mut one = doc.clone();
+        one.layers = vec![l].into();
+        one
+    });
+    let fmt = PixelFormat::new(doc.mode, SampleType::F32, true);
+    let surface = photocraft_compose::composite_to_surface(only.as_ref().unwrap_or(doc), area, fmt, None);
+    // A neutral a is stored as level 128, which is an 8-bit map's zero; a deeper map's is half.
+    let a_offset = if doc.depth == SampleType::U8 { 0.0 } else { 0.5 - photocraft_compose::adjust::LAB_NEUTRAL };
+    let n = fmt.channels();
+    let data = surface
+        .read_region(area)
+        .chunks_exact(n)
+        .flat_map(|p| {
+            let alpha = p[n - 1];
+            match doc.mode {
+                _ if alpha <= 0.0 => [0.0; 4],
+                ColorMode::Cmyk => [1.0 - p[0], 1.0 - p[1], 0.0, alpha],
+                _ => [p[0], p[1] + a_offset, 0.0, alpha],
+            }
+        })
+        .collect();
+    Some(algo::Image { rect: area, ch: 4, data })
 }
 
 /// Resolves inputs that live outside the target layer: Displace's map (`mapPath`, or
