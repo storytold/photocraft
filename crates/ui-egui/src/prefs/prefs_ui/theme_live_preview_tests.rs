@@ -220,6 +220,7 @@ fn a_mode_pick_that_selects_the_saved_theme_does_not_keep_the_look() {
     crate::prefs_ui::sync_appearance(h.state_mut(), &ctx);
     assert_loading(&h, &sample);
     assert_ne!(h.state().ui.theme, light_gray, "the light pick stays on screen");
+    assert!(h.state().ui.theme.is_dark(), "the saved dark slot shows in dark mode");
 }
 
 /// An outside write that saves the theme being previewed makes it the saved look: the next theme to load, picked
@@ -242,4 +243,70 @@ fn a_pick_saved_from_outside_is_the_saved_look_while_the_next_theme_loads() {
     assert_loading(&h, &sample);
     crate::prefs_ui::sync_appearance(h.state_mut(), &ctx);
     assert_shows(&h, &light_gray);
+}
+
+/// The window's pick stays on screen only while it is what the window selects: the draft switched to the slot of a
+/// theme that another writer saved and the suite still loads shows that theme as far as the suite has it.
+#[test]
+fn a_pick_the_window_no_longer_selects_does_not_stay_when_the_other_slot_loads() {
+    let (mut h, light_gray, sample) = light_gray_picked_beside_an_installed_theme();
+    let ctx = h.ctx.clone();
+    // The saved mode is light, as the pick: the pick is a theme of the slot in use.
+    h.state_mut().run("prefs.set", json!({"values": {"interface.appearanceMode": "light"}})).unwrap();
+    h.run_steps(3);
+    assert_shows(&h, &light_gray);
+    // Another writer saves only the dark slot; the suite loads it.
+    h.state_mut().run("prefs.set", json!({"values": {"interface.darkTheme": sample.as_str()}})).unwrap();
+    let app = h.state_mut();
+    app.framework.sync_theme(&mut app.session);
+    assert_loading(&h, &sample);
+    assert_shows(&h, &light_gray);
+    assert!(set_draft(h.state_mut(), "interface.appearanceMode", PrefValue::Text("dark".into())));
+    crate::prefs_ui::sync_appearance(h.state_mut(), &ctx);
+    assert_loading(&h, &sample);
+    assert_ne!(h.state().ui.theme, light_gray, "the pick stays on screen");
+    assert!(h.state().ui.theme.is_dark(), "the dark slot shows in dark mode");
+}
+
+/// A theme the suite still loads, picked in the window over another pick on screen, does not leave the earlier pick
+/// there: here another writer saved that theme for the light slot and the window's pick follows it.
+#[test]
+fn a_pick_replaced_by_a_loading_theme_does_not_stay() {
+    let (mut h, light_gray, sample) = light_gray_picked_beside_an_installed_theme();
+    let ctx = h.ctx.clone();
+    h.state_mut().run("prefs.set", json!({"values": {"interface.lightTheme": sample.as_str()}})).unwrap();
+    let app = h.state_mut();
+    app.framework.sync_theme(&mut app.session);
+    assert_loading(&h, &sample);
+    assert!(set_draft(h.state_mut(), "interface.lightTheme", PrefValue::Text(sample.as_str().into())));
+    crate::prefs_ui::sync_appearance(h.state_mut(), &ctx);
+    assert_ne!(h.state().ui.theme, light_gray, "the superseded pick stays on screen");
+}
+
+/// The desktop's mode can make the saved appearance select the look a window pick shows: it is the saved look then,
+/// and the next saved theme to load keeps it, as the window's end does not repaint it.
+#[test]
+fn a_pick_the_desktop_made_the_saved_look_is_kept_while_the_next_theme_loads() {
+    use craft::theme_store::Op;
+    use craft::theme_store::testing::{SAMPLE_THEME_ID, SAMPLE_THEME_JSON};
+    let mut h = window();
+    let ctx = h.ctx.clone();
+    h.state().framework.suite().watch().request(Op::Import { bytes: Arc::from(SAMPLE_THEME_JSON.as_bytes()), as_copy: false, show_in_apps: true });
+    craft::ui::testing::style::report_os_theme(&ctx, true);
+    h.state_mut().run("prefs.set", json!({"values": {"interface.appearanceMode": "auto"}})).unwrap();
+    h.run_steps(3);
+    assert!(set_draft(h.state_mut(), "interface.appearanceMode", PrefValue::Text("light".into())));
+    h.run_steps(2);
+    assert_shows(&h, &AppTheme::classic());
+    craft::ui::testing::style::report_os_theme(&ctx, false);
+    h.run_steps(2);
+    assert_shows(&h, &AppTheme::classic());
+    crate::dialogs::testing::cancel(h.state_mut(), preferences()).unwrap();
+    h.run_steps(2);
+    assert_shows(&h, &AppTheme::classic());
+    let sample = craft::theme::ThemeId::parse(SAMPLE_THEME_ID).unwrap();
+    h.state_mut().pick_theme(&ctx, &sample, false);
+    assert_loading(&h, &sample);
+    crate::prefs_ui::sync_appearance(h.state_mut(), &ctx);
+    assert_shows(&h, &AppTheme::classic());
 }

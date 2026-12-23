@@ -260,13 +260,19 @@ pub(crate) fn sync_appearance(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // A restored or embedding-supplied pin must not suppress native appearance events.
     ctx.set_theme(egui::ThemePreference::System);
     // The native service also covers Wayland sessions where winit has no system theme.
+    let system = system_theme(app, ctx);
     let interface = shown_interface(app);
-    let (slot, dark) = selected_slot(&interface, system_theme(app, ctx));
+    let (slot, dark) = selected_slot(&interface, system);
+    let picked = shows_pick(app, &interface, system);
     let shown = &app.ui.theme;
-    if dark == shown.is_dark() && (slot == shown.id().as_str() || app.framework.shows_fallback_for(slot, shown)) {
+    let on_screen = dark == shown.is_dark() && (slot == shown.id().as_str() || app.framework.shows_fallback_for(slot, shown));
+    drop(interface);
+    if on_screen {
+        // The look stays, but whether it is still a pick may have changed: the saved appearance can have come to select
+        // it (an outside write, or the desktop's mode), and Cancel can have ended the window's pick.
+        app.framework.preview_shown = picked;
         return;
     }
-    drop(interface);
     show_selected_theme(app, ctx);
 }
 
@@ -279,17 +285,21 @@ pub(crate) fn show_selected_theme(app: &mut PhotocraftApp, ctx: &egui::Context) 
     let (id, dark) = selected_theme(&interface, system);
     let previewing = shows_pick(app, &interface, system);
     drop(interface);
-    // A library theme the suite is loading: the current look stays until the suite's read shows it, unless that look
-    // is a Preferences pick that no longer applies (Cancel, the mode set back, or the saved appearance caught up with
-    // it): then the theme shows as far as the suite has it, never the discarded pick.
-    if app.framework.theme_availability(&id) == Err(crate::app::framework::ThemeUnavailable::Loading) && (previewing || !app.framework.preview_shown) {
+    let loading = app.framework.theme_availability(&id) == Err(crate::app::framework::ThemeUnavailable::Loading);
+    // A library theme the suite is loading: the current look stays until the suite's read shows it, unless that look is
+    // a Preferences pick the selection has left (Cancel, the mode set back, another pick or slot, or the saved
+    // appearance caught up with it): then the theme shows as far as the suite has it, never the superseded pick. The
+    // pick that is itself the selected theme stays.
+    let shown = &app.ui.theme;
+    if loading && (!app.framework.preview_shown || (shown.id() == &id && shown.is_dark() == dark)) {
         return;
     }
     let selected = app.framework.theme_for(&id, dark, ctx);
     if app.ui.theme != selected {
         app.apply_theme(ctx, selected);
     }
-    app.framework.preview_shown = previewing;
+    // The look a loading theme shows as far as the suite has it is no pick, unless it is that theme itself.
+    app.framework.preview_shown = previewing && (!loading || app.ui.theme.id() == &id);
 }
 
 #[cfg(test)]
