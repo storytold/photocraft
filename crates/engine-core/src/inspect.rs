@@ -124,9 +124,9 @@ fn layer_sel(
     meta: Option<&photocraft_doc::Metadata>,
     detail: bool,
 ) -> Value {
-    // A pixel layer by what it shows, as `layer.list` and the transform box measure it (#27071).
+    // A pixel layer by what it shows, as `layer.list` and the transform box measure it (#27071): none when that is nothing.
     let bounds = match &l.content {
-        LayerContent::Raster(s) => Some(photocraft_compose::bounds::painted_bounds(s)),
+        LayerContent::Raster(s) => Some(photocraft_compose::bounds::painted_bounds(s)).filter(|r| !r.is_empty()),
         _ => l.surface().map(|s| s.content_bounds()),
     };
     let bounds = bounds.map(|r| [r.x0, r.y0, r.width() as i32, r.height() as i32]);

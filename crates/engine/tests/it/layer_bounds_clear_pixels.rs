@@ -51,6 +51,11 @@ fn listed(s: &mut Session, id: u64) -> Value {
     r["layers"].as_array().unwrap().iter().find(|l| l["id"] == id).unwrap()["bounds"].clone()
 }
 
+/// The bounds `photocraft-cli info` prints for a layer.
+fn inspected(s: &Session, id: u64) -> Value {
+    photocraft_engine::inspect::layer(s.active().unwrap().doc.layer(LayerId(id)).unwrap())["bounds"].clone()
+}
+
 fn transform_box(s: &Session, id: u64) -> Value {
     let doc = &s.active().unwrap().doc;
     let r = photocraft_engine::transform_cmds::whole_layer_bounds(doc, doc.layer(LayerId(id)).unwrap());
@@ -105,8 +110,7 @@ fn a_png_with_coloured_clear_pixels_lists_the_artwork() {
     let id = s.active().unwrap().doc.layers[0].id.0;
     assert_eq!(pixel(&s, id, 0, 0), [1.0, 1.0, 1.0, 0.0], "the file's hidden white is kept");
     assert_eq!(listed(&mut s, id), json!([2, 1, 4, 4]));
-    let info = photocraft_engine::inspect::layer(s.active().unwrap().doc.layer(LayerId(id)).unwrap());
-    assert_eq!(info["bounds"], json!([2, 1, 4, 4]), "what `photocraft-cli info` prints");
+    assert_eq!(inspected(&s, id), json!([2, 1, 4, 4]));
     assert_eq!(listed(&mut s, id), transform_box(&s, id));
 }
 
@@ -115,6 +119,7 @@ fn a_fully_erased_layer_is_empty() {
     let (mut s, a) = half_erased(8);
     erase(&mut s, Rect::new(40, 10, 60, 30));
     assert_eq!(listed(&mut s, a), Value::Null);
+    assert_eq!(inspected(&s, a), Value::Null);
     let b = rect_layer(&mut s, Rect::new(70, 50, 90, 70));
     let c = rect_layer(&mut s, Rect::new(80, 75, 100, 95));
     select(&mut s, &[a, b, c]);
