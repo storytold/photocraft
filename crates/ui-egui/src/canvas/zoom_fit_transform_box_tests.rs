@@ -3,9 +3,11 @@
 
 use craft::behavior::CanvasView;
 use craft::behavior::kurbo::Point;
+use craft::ui::canvas::ViewCommands;
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::canvas::document_windows::{active_key, view_mut, view_of, views_of};
 use crate::canvas::testing::{ctx, shown, view, window};
 use crate::state::Tool;
 
@@ -49,7 +51,7 @@ fn fit_on_screen_shows_every_handle_of_an_open_free_transform() {
     let canvas = fitted(&mut app);
     assert!(!shows(&canvas, &LAYER), "without a box the canvas alone is fitted");
     invoke(&mut app, "edit.freeTransform");
-    assert_eq!(view(&app).unwrap().zoom, canvas.zoom, "opening the box leaves the zoom");
+    assert!((view(&app).unwrap().zoom - canvas.zoom).abs() < 1e-6, "opening the box leaves the zoom");
     let boxed = fitted(&mut app);
     assert!(shows(&boxed, &LAYER), "every corner of the box is on screen");
     let middle = |v: &CanvasView| v.to_screen(Point::new(400.0, 250.0));
@@ -90,4 +92,40 @@ fn fit_on_screen_ignores_the_box_of_another_document() {
     let other = fitted(&mut app);
     assert!(app.ui.transform.is_some(), "the box is still open on its own document");
     assert_eq!(other.zoom, alone.zoom, "the document without the box is fitted alone");
+}
+
+/// A box inside the canvas is in view with the canvas, so the fit is the canvas's own.
+#[test]
+fn a_box_inside_the_canvas_leaves_the_fit_as_it_was() {
+    let mut app = app(false);
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 100, "y": 100, "width": 300, "height": 200})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#28a046"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let alone = fitted(&mut app);
+    invoke(&mut app, "edit.freeTransform");
+    let boxed = fitted(&mut app);
+    assert!(app.ui.transform.is_some(), "the box is open");
+    assert_eq!(boxed.zoom, alone.zoom);
+}
+
+/// Window > Arrange > New Window for Document: only the document's front view draws the box, so the other one fits the
+/// canvas alone.
+#[test]
+fn fit_on_screen_in_a_view_without_the_box_shows_the_canvas_alone() {
+    let mut app = app(false);
+    invoke(&mut app, "window.arrange.newWindowForDocument");
+    invoke(&mut app, "window.arrange.twoUpVertical");
+    let front = active_key(&app).expect("a document is open");
+    let other = views_of(&app, front.doc).into_iter().find(|key| *key != front).expect("the document has two views");
+    let fit = |app: &mut PhotocraftApp, key| {
+        view_mut(app, key).expect("the view is kept").request(ViewCommands::FitOnScreen);
+        shown(app);
+        view_of(app, key).expect("the view is kept").zoom
+    };
+    let (front_alone, other_alone) = (fit(&mut app, front), fit(&mut app, other));
+    invoke(&mut app, "edit.freeTransform");
+    assert!(app.ui.transform.is_some(), "the box is open");
+    assert_eq!(fit(&mut app, other), other_alone, "the view without the box");
+    assert!(fit(&mut app, front) < front_alone, "the view that draws the box zooms out to it");
 }

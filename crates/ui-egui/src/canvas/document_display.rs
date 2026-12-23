@@ -2,6 +2,7 @@
 //! pasteboard, the canvas controls of the body in their order, the document's picture (a GPU picture or the CPU
 //! composite, and the Channels panel's view over it), and the tool host that runs between the controls and the picture.
 
+use craft::behavior::canvas::ZoomScheme;
 use craft::behavior::geometry::crop::normalized_angle;
 use craft::behavior::geometry::quad::Homography;
 use craft::behavior::kurbo::{Point, Rect as Rect64, Size};
@@ -296,7 +297,7 @@ pub(super) fn autoscroll_view(view: &mut CanvasView, step: egui::Vec2, size: Siz
 /// What the view commands fit and fill: the document, its artboard (the active board, else the last, production's
 /// Fit Artboard), and the resolutions Print Size and Actual Pixels read. Fit Layers asks [`layer_bounds`] itself. Fit
 /// on Screen fits inside the part of the canvas the scroll bars, `bars` points thick, leave, with a margin of whole
-/// screen pixels at `pixels_per_point`.
+/// screen pixels at `pixels_per_point`, and enlarges a small document up to the greatest zoom.
 pub(crate) fn view_target(app: &PhotocraftApp, idx: usize, pixels_per_point: f32, bars: f32) -> ViewTarget {
     let doc = &app.session.documents()[idx].doc;
     let margin_px = fit_margin_px(app, idx);
@@ -310,6 +311,7 @@ pub(crate) fn view_target(app: &PhotocraftApp, idx: usize, pixels_per_point: f32
         .ppi(f64::from(doc.resolution_dpi))
         .screen_ppi(if screen_ppi >= 1.0 { screen_ppi.floor() } else { screen_ppi })
         .fit_margin(f64::from(margin_px / pixels_per_point))
+        .fit_ceiling(ZoomScheme::PHOTOSHOP.max_device())
         .covered(CoveredEdges::new(0.0, 0.0, bars, bars));
     if let Some(page) = pages.iter().find(|p| p.active == Some(true)).or_else(|| pages.last()) {
         target = target.artboard(page.rect);
@@ -322,9 +324,17 @@ pub(crate) fn view_target(app: &PhotocraftApp, idx: usize, pixels_per_point: f32
 const FIT_MARGIN_BOX_PX: f32 = 18.0;
 const FIT_BOX_OUTSET: f64 = 1.0;
 
+/// The greatest zoom of a fit the app places a view with.
+const PLACED_FIT_CEILING: f64 = 1.0;
+
+/// Whether the last Fit on Screen `pending` asks for is the app placing the view (a new, floating or cropped document),
+/// which stops at 100 %, and not the user's command, which enlarges a small document to fill the view.
+fn places_fit(pending: &[ViewRequest]) -> bool {
+    pending.iter().rev().find(|request| request.command() == ViewCommands::FitOnScreen).is_some_and(|request| matches!(request, ViewRequest::Place(_)))
+}
+
 /// Queues the view commands routed to canvas `id` (a shortcut's) after the ones the app asked of `view`, and says whether
-/// there were any. The canvas would run them itself without telling the app first, which has to know of a Fit on Screen
-/// before the pass: what it fits depends on it.
+/// there were any. The canvas would run them itself without telling the app first.
 pub(super) fn queue_routed_commands(ctx: &egui::Context, id: egui::Id, view: &mut View) -> bool {
     let mut any = false;
     while let Some((command, _)) = take_around::<ViewCommands>(ctx, id, &CommandChain::default()) {
@@ -334,19 +344,29 @@ pub(super) fn queue_routed_commands(ctx: &egui::Context, id: egui::Id, view: &mu
     any
 }
 
-/// `target` for a pass that runs the Fit on Screen the user asked of `view`: with a transform box on document `idx`, the
+/// `target` for a pass that runs the Fit on Screen the user asked of `view` on `host`: with a transform box there, the
 /// fit shows the box along with the document, so handles outside a small canvas come into view. A view the app places
 /// itself (a new document's fit) fits the document alone.
-fn with_transform_box(app: &mut PhotocraftApp, idx: usize, view: &View, pixels_per_point: f32, target: ViewTarget) -> ViewTarget {
-    if !view.pending.contains(&ViewRequest::Command(ViewCommands::FitOnScreen)) {
+fn with_transform_box(app: &mut PhotocraftApp, host: CanvasHost, view: &View, pixels_per_point: f32, target: ViewTarget) -> ViewTarget {
+    let asked = view.pending.iter().any(|request| request.command() == ViewCommands::FitOnScreen);
+    if !asked || places_fit(&view.pending) {
         return target;
     }
-    fit_transform_box(app, idx, pixels_per_point, target).unwrap_or(target)
+    fit_transform_box(app, host, pixels_per_point, target).unwrap_or(target)
 }
 
-/// `target` with the transform box on document `idx` as what Fit on Screen shows too; `None` without a box.
-pub(super) fn fit_transform_box(app: &mut PhotocraftApp, idx: usize, pixels_per_point: f32, target: ViewTarget) -> Option<ViewTarget> {
-    let shown = super::transform_controls::shown_box(app, idx)?;
+/// `target` with the transform box on `host`'s canvas as what Fit on Screen shows too. `None` without a box there, which
+/// a document's other views (New Window for Document) never have, and with one inside the document, which is in view with
+/// the document alone.
+pub(super) fn fit_transform_box(app: &mut PhotocraftApp, host: CanvasHost, pixels_per_point: f32, target: ViewTarget) -> Option<ViewTarget> {
+    if !host.is_primary(app) {
+        return None;
+    }
+    let shown = super::transform_controls::shown_box(app, host.idx)?;
+    let document = target.fitted_bounds();
+    if document.union(shown) == document {
+        return None;
+    }
     Some(target.fit_area(shown.inflate(FIT_BOX_OUTSET, FIT_BOX_OUTSET)).fit_margin(fit_box_margin(pixels_per_point)))
 }
 
@@ -485,19 +505,32 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         }
     }
     let label = super::tabs::tab_title_at(app, idx, view.zoom * 100.0);
-    let navigation = navigation(app);
+    let mut navigation = navigation(app);
+    // A view told to jump jumps for its queued commands too.
+    navigation.animated_zoom &= !jumped;
     let follows_pointer = view_follows_pointer(app, idx);
     // The document grid uses device pixels, just like 100% zoom. Checker paints in this viewport's points.
     let checker = checkerboard(app).map(|mut checker| {
         checker.size = checker.size.map(|size| size / ppp);
         checker
     });
+    // A press on a ruler strip places a guide, and the rulers report it only inside the canvas's pass, after this snap is
+    // built: a double press commits its guide in that first pass. Say so now, as the guide drag later in the pass does.
+    if !measuring && app.ui.extras.rulers && app.session.active_index() == Some(idx) && super::rulers::strip_pressed(ui, rect) {
+        app.guide_dragging = true;
+    }
     let snap = super::snap_ui::snap(app, idx);
-    let target = view_target(app, idx, ppp, scroll_bar_thickness(app, ui));
-    if !measuring {
+    let mut target = view_target(app, idx, ppp, scroll_bar_thickness(app, ui));
+    // What a shortcut's Fit on Screen shows (a transform box too) and how far it enlarges are decided before the pass, so
+    // the app has to know of it by then. In the pass of a placed fit it comes after that one. While the Hand tool's
+    // overview is on, the canvas takes no view commands, so what is routed to it is left there.
+    if !measuring && (places_fit(&view.pending) || tools::birds_eye_view(app, idx).is_none()) {
         queue_routed_commands(ctx, id, view);
     }
-    let target = with_transform_box(app, idx, view, ppp, target);
+    if places_fit(&view.pending) {
+        target = target.fit_ceiling(PLACED_FIT_CEILING);
+    }
+    let target = with_transform_box(app, host, view, ppp, target);
     let state = &app.session.documents()[idx];
     let (fit_doc, active, selected) = (std::sync::Arc::clone(&state.doc), state.active_layer, state.selected_layers.clone());
     let fit_layers = move || Some(layer_bounds(&fit_doc, active, &selected));
@@ -1084,8 +1117,10 @@ fn contextual_task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, bar_area: Rec
         drawn |= crate::tools::type_tool::task_bar::show(app, ui, bar_area);
         drawn |= crate::tools::adjustment_brush::task_bar(app, ui, bar_area);
         // The bar after Remove Background takes the mask bar's place (#19674), which takes the image bar's (#16753).
-        let cutout = crate::tools::cutout_task_bar::show(app, ui, bar_area);
-        drawn |= cutout || crate::tools::mask_task_bar::show(app, ui, bar_area);
+        if crate::tools::cutout_task_bar::show(app, ui, bar_area) || crate::tools::mask_task_bar::show(app, ui, bar_area) {
+            // Load as selection makes the selection bar eligible inside show; it shares the id and waits a pass (#23457).
+            return;
+        }
     }
     drawn |= crate::frame_tool::task_bar::show(ui, app, bar_area);
     drawn |= crate::tools::selection_task_bar::show(app, ui, bar_area);
