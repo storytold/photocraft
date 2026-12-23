@@ -822,7 +822,7 @@ fn the_dedupe_keeps_the_first_file_of_a_case_colliding_name_and_says_the_rest() 
 fn temp_folder_folds_case() -> bool {
     let tmp = tempfile::tempdir().expect("a temp folder");
     std::fs::write(tmp.path().join("probe.mnu"), "").expect("the probe file is written");
-    tmp.path().join("PROBE.MNU").exists()
+    tmp.path().join("PROBE.MNU").try_exists().expect("the probe's other spelling can be looked up")
 }
 
 /// The same rule end to end, on a folder that really holds both spellings. A file system that folds case cannot make
