@@ -7,7 +7,7 @@
 //! 3. the stroke width and the stroke type button (the framework's `StrokeCells`, which the options bar shows too);
 //! 4. Corner radius: a popover with the radius of all corners, then Top Left, Top Right, Bottom Left and Bottom Right;
 //! 5. Duplicate layer (`layer.duplicate`) and More properties (`window.panel.properties`, shown);
-//! 6. the ⋯ menu (the bar's: Hide bar, Pin bar position, Reset bar position).
+//! 6. the ⋯ menu (the bar's: Hide bar, Reset bar position, Pin bar position).
 //!
 //! Shown while exactly one layer is selected and it is a shape layer holding one live rectangle, Window › Contextual
 //! Task Bar is ticked, and no Crop tool, transform, canvas gesture or dialog is running. Other shapes (an ellipse, a

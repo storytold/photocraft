@@ -9,7 +9,7 @@
 //! 5. Left / Center / Right alignment toggles, the active one shown on;
 //! 6. Dynamic Text toggle, on while the layer is Dynamic Text ([`super::dynamic_text`]);
 //! 7. More text options: a popover with Leading (Auto when empty), Tracking, Faux Bold, Faux Italic and Underline;
-//! 8. the ⋯ menu (the widget's: Hide bar, Pin bar position, Reset bar position, then More Properties).
+//! 8. the ⋯ menu (the widget's: Hide bar, Reset bar position, Pin bar position, then More Properties).
 //!
 //! Shown when Window → Contextual Task Bar is on, there is an active document and no dialog is open, and either
 //! - a text-edit session is live and a Type-family tool is active: the bar is for the edited layer; or
