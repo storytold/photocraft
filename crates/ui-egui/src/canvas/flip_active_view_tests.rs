@@ -83,6 +83,9 @@ fn a_flip_stays_with_its_view_in_a_floating_window_and_with_its_document() {
     invoke(&mut h, "window.arrange.floatInWindow");
     invoke(&mut h, FLIP);
     assert!(mirrored(&h, second) && !mirrored(&h, first), "only the floating window's document is mirrored");
+    invoke(&mut h, "window.arrange.newWindowForDocument");
+    let new = active_key(h.state()).unwrap();
+    assert!(new != second && mirrored(&h, second) && !mirrored(&h, new) && !checked(&h), "a new window starts unmirrored");
     activate(&mut h, first);
     assert!(!checked(&h));
     invoke(&mut h, "window.arrange.consolidateAllToTabs");

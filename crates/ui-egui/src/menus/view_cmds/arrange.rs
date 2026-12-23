@@ -343,7 +343,8 @@ fn new_window(app: &mut PhotocraftApp, k: &str) -> Result<Value, String> {
             crate::canvas::document_area::apply_arranged(app, Arranged::Windows);
         }
         None => {
-            let view = app.ui.views.get(idx).cloned().ok_or("no document")?;
+            // A new window starts unmirrored, also from a mirrored view.
+            let view = View { flip_horizontal: false, ..app.ui.views.get(idx).cloned().ok_or("no document")? };
             let around = space(app);
             let window = initial_size(size, around.area.size(), app.ctx().pixels_per_point());
             let space = ArrangeSpace::new(around.area, window, around.step, Some(key));
