@@ -4,7 +4,7 @@
 
 use craft::behavior::kurbo::Point;
 use craft::ui::canvas::ToolHost;
-use egui::{Event, Modifiers, PointerButton, Pos2, Rect, vec2};
+use egui::{Event, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
 use egui_kittest::Harness;
 use serde_json::json;
 
@@ -89,6 +89,40 @@ fn an_eyedropper_drag_over_another_documents_tile_keeps_the_first_documents_coor
     assert_eq!(pointer(&h), Some([230, 180]));
 }
 
+/// Two views of one document side by side, as with a floating window in the web app: the drag is the first one's.
+#[test]
+fn an_eyedropper_drag_over_another_view_of_the_document_keeps_the_last_coordinates() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    app.ui.tool = Tool::Eyedropper;
+    // The new view is in front, the first one behind it.
+    let behind = crate::state::ViewKey::first(app.session.documents()[0].doc.id);
+    let hosts = [CanvasHost::primary(&app, 0), CanvasHost { view: behind.view, ..CanvasHost::main(0) }];
+    let own = Rect::from_min_size(pos2(20.0, 20.0), vec2(440.0, 340.0));
+    let other = own.translate(vec2(480.0, 0.0));
+    let mut h: H = Harness::builder().with_size(vec2(960.0, 400.0)).with_context(ctx).build_ui_state(
+        move |ui, app: &mut Box<PhotocraftApp>| {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                let views = (app.ui.views[0].clone(), app.ui.extra_views.get(behind).cloned().expect("the first view"));
+                crate::canvas::canvas_view(app, ui, hosts[0], own, views.0, true);
+                crate::canvas::canvas_view(app, ui, hosts[1], other, views.1, false);
+            });
+        },
+        app,
+    );
+    h.run_steps(4);
+    assert!(own.contains_rect(canvas(&h)), "the new view is the active document's canvas");
+    drag_out(&mut h, other.center());
+    assert_eq!(pointer(&h), Some([230, 180]));
+    let over = other.center();
+    button(&mut h, over, false);
+    let released = pointer(&h);
+    assert!(released.is_some() && released != Some([230, 180]), "after the release they follow the pointer again: {released:?}");
+}
+
 #[test]
 fn back_inside_the_view_the_coordinates_follow_the_drag_again() {
     let mut h = new_app(1, Tool::Eyedropper);
@@ -115,6 +149,26 @@ fn the_pass_of_a_release_outside_the_view_already_clears_the_coordinates() {
     drag_out(&mut h, outside);
     h.event(Event::PointerButton { pos: outside, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.step();
+    assert_eq!(pointer(&h), None);
+}
+
+/// The first press ends while the Hand is selected, so the Eyedropper doesn't see its release.
+#[test]
+fn a_pan_with_space_that_leaves_the_view_clears_the_coordinates() {
+    let mut h = new_app(1, Tool::Eyedropper);
+    let inside = screen(&h, [230.0, 180.0]);
+    move_to(&mut h, inside);
+    button(&mut h, inside, true);
+    h.state_mut().ui.tool = Tool::Hand;
+    h.run_steps(2);
+    button(&mut h, inside, false);
+    h.state_mut().ui.tool = Tool::Eyedropper;
+    h.run_steps(2);
+    h.event(Event::Key { key: egui::Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    button(&mut h, inside, true);
+    let outside = above(&h);
+    move_to(&mut h, outside);
     assert_eq!(pointer(&h), None);
 }
 

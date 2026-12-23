@@ -78,6 +78,20 @@ pub(crate) fn picture_cost_trace_id() -> egui::Id {
     egui::Id::unique("trace-picture-cost")
 }
 
+/// The document point the Info panel reads after the pass of canvas `id`, whose pointer is over `hovered`.
+///
+/// An Eyedropper drag outside its view leaves the last point inside it there, over another view of the document too
+/// (#27174). The release arrives in this pass's input before the tools run, so the button still held decides, not the
+/// gesture the host ends later in the pass.
+fn info_point(app: &PhotocraftApp, ui: &egui::Ui, id: egui::Id, primary: bool, hovered: Option<[f64; 2]>) -> Option<[f64; 2]> {
+    let held = app.ui.tool == crate::state::Tool::Eyedropper && ui.input(|i| i.pointer.any_down());
+    match app.canvas_tools.eyedropper.sampling_on(ui.ctx()).filter(|_| held) {
+        Some(sampled) if sampled != id => app.hover_doc,
+        None if primary => hovered,
+        _ => hovered.or(app.hover_doc),
+    }
+}
+
 #[cfg(test)]
 #[path = "pattern_preview_tile_bounds_tests.rs"]
 mod pattern_preview_tile_bounds_tests;
@@ -516,13 +530,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
                     let at = space.view.to_doc(pos);
                     [at.x, at.y]
                 });
-            // An Eyedropper drag outside its view leaves the last point inside it on the Info panel (#27174). The
-            // release arrives in this pass's input before the tools run, so the button still held decides, not the
-            // gesture the host ends later in the pass.
-            let samples_outside = app.ui.tool == crate::state::Tool::Eyedropper
-                && ui.input(|i| i.pointer.any_down())
-                && app.canvas_tools.eyedropper.sampling_on(ui.ctx()) == Some(id);
-            let next = if primary && !samples_outside { hovered } else { hovered.or(app.hover_doc) };
+            let next = info_point(app, ui, id, primary, hovered);
             if app.hover_doc != next {
                 app.hover_doc = next;
                 // The Info panel may have already drawn earlier in this frame.
