@@ -13,9 +13,9 @@
 
 use craft::behavior::IconId;
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::display::Icon;
-use craft::ui::form::SliderField;
+use craft::ui::form::{Field, SliderField};
 use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
@@ -141,13 +141,23 @@ fn spacing_row(ui: &mut egui::Ui, brush: &mut BrushSettings) -> (Option<String>,
     (key, out.out_of_range)
 }
 
+/// A pen select set to `control` with its caption drawn at its left (#27164): the entry the user picked, if any.
+fn pen_select(ui: &mut egui::Ui, caption: &str, control: &str, entries: &[Entry<String>]) -> Option<String> {
+    Field::new(caption.to_owned())
+        .side(SideLabel::new())
+        .sizing(Sizing::Content)
+        .show(ui, |ui, _| Select::new(caption.to_owned(), Bind::given(control.to_string()), entries).show(ui).events.committed().cloned())
+        .inner
+        .flatten()
+}
+
 /// The "Size:" and, with a `tolerance_control`, "Tolerance:" pen selects, each with its tablet warning
 /// while set to a pen control.
 fn pen_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: Option<&mut String>) {
     let entries = pen_entries();
     let size = Row::new().show(ui, |ui, _| {
         let control = size_control(brush);
-        let picked = Select::new(tl!("Size:"), Bind::given(control.to_string()), &entries).show(ui).events.committed().cloned();
+        let picked = pen_select(ui, tl!("Size:"), control, &entries);
         if warns(control) {
             warning(ui);
         }
@@ -158,7 +168,7 @@ fn pen_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: Opt
     }
     let Some(tolerance_control) = tolerance_control else { return };
     Row::new().show(ui, |ui, _| {
-        let picked = Select::new(tl!("Tolerance:"), Bind::given(tolerance_control.clone()), &entries).show(ui).events.committed().cloned();
+        let picked = pen_select(ui, tl!("Tolerance:"), tolerance_control, &entries);
         if warns(tolerance_control) {
             warning(ui);
         }
@@ -175,3 +185,7 @@ mod warning_tests;
 #[cfg(test)]
 #[path = "../background_eraser_popup_angle_roundness_tests.rs"]
 mod angle_roundness_tests;
+
+#[cfg(test)]
+#[path = "compact_popup_pen_labels_tests.rs"]
+mod compact_popup_pen_labels_tests;
