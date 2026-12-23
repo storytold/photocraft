@@ -1,12 +1,13 @@
 //! #27780: Select Layer Above / Below / Top / Bottom and Add Layer Above / Below to Selection step through the Layers
 //! panel's rows. While the filter deselects what it hides ([`settle`](super::settle)), a step onto an unlisted row would
 //! be undone at once and the next one would start over from no layer, so these commands follow the listed rows instead,
-//! wrapping at the ends as the engine's do.
+//! wrapping at the ends as the engine's do. A layer inside a closed group is a row of its own where the filtered panel
+//! lists it (every type but Artboard and Group).
 
 use craft::layers::ui::tree::LayerTree as _;
 use photocraft_doc::LayerId;
 use photocraft_engine::EngineError;
-use photocraft_engine::layer_nav_cmds::{panel_rows, row_of};
+use photocraft_engine::layer_nav_cmds::{panel_rows, row_of, rows_with_closed_groups};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -36,7 +37,8 @@ fn step_of(id: &str) -> Option<(Step, bool)> {
 fn target(app: &PhotocraftApp, step: Step) -> Option<(LayerId, bool)> {
     let filter = super::listing(&app.ui);
     let st = app.session.active()?;
-    let rows = panel_rows(&st.doc);
+    // The filtered panel opens closed groups to list a match inside one, except under the Artboard and Group types.
+    let rows = if filter.lists_closed_contents() { rows_with_closed_groups(&st.doc) } else { panel_rows(&st.doc) };
     let tree = crate::panels::layers_tree::PhotoLayers::new(app, st, filter, false, None);
     let listed: Vec<usize> = (0..rows.len()).filter(|&row| tree.listed(&rows[row], filter)).collect();
     let (&first, &last) = (listed.first()?, listed.last()?);

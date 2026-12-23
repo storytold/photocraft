@@ -18,18 +18,28 @@ fn has_layers(s: &Session) -> std::result::Result<(), String> {
 /// The Layers panel's rows, top to bottom: each group before its children, collapsed groups
 /// without them.
 pub fn panel_rows(doc: &Document) -> Vec<LayerId> {
-    fn rec(layers: &[Layer], out: &mut Vec<LayerId>) {
+    rows(doc, false)
+}
+
+/// [`panel_rows`] with the children of collapsed groups too: the rows a filtered panel can list, which opens every group
+/// to show a match inside it.
+pub fn rows_with_closed_groups(doc: &Document) -> Vec<LayerId> {
+    rows(doc, true)
+}
+
+fn rows(doc: &Document, closed_too: bool) -> Vec<LayerId> {
+    fn rec(layers: &[Layer], closed_too: bool, out: &mut Vec<LayerId>) {
         for l in layers.iter().rev() {
             out.push(l.id);
             if let LayerContent::Group(g) = &l.content
-                && g.expanded
+                && (g.expanded || closed_too)
             {
-                rec(&g.children, out);
+                rec(&g.children, closed_too, out);
             }
         }
     }
     let mut out = Vec::new();
-    rec(&doc.layers, &mut out);
+    rec(&doc.layers, closed_too, &mut out);
     out
 }
 

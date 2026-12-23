@@ -382,3 +382,32 @@ fn the_layer_steps_skip_the_layers_the_filter_hides() {
     h.run_steps(4);
     assert_eq!(step(&mut h, "layer.selectBelow"), ["Bottom"]);
 }
+
+/// The panel lists the layers inside a closed group under a Kind filter, so the layer steps reach them.
+#[test]
+fn the_layer_steps_reach_a_listed_layer_inside_a_closed_group() {
+    // Top to bottom: the group G (hidden) with P2 and P1 inside, Top, SO (hidden), Bottom, Background.
+    let mut h = harness(document());
+    for name in ["P1", "P2"] {
+        h.state_mut().run("layer.new.layer", json!({"name": name})).unwrap();
+    }
+    let (p1, p2) = (layer_id(h.state(), "P1").0, layer_id(h.state(), "P2").0);
+    h.state_mut().run("layer.select", json!({"layer": p1})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer": p2, "mode": "add"})).unwrap();
+    h.state_mut().run("layer.groupLayers", json!({"name": "G"})).unwrap();
+    let group = layer_id(h.state(), "G").0;
+    h.state_mut().run("layer.setExpanded", json!({"layer": group, "expanded": false})).unwrap();
+    let top = layer_id(h.state(), "Top").0;
+    h.state_mut().run("layer.select", json!({"layer": top})).unwrap();
+    control(&mut h, "ui.set", json!({"layerFilter": pixel()}));
+    h.run_steps(4);
+    assert_eq!(selected(h.state()), ["Top"]);
+    for want in ["P1", "P2"] {
+        h.state_mut().run("layer.selectAbove", json!({})).unwrap();
+        h.run_steps(4);
+        assert_eq!(selected(h.state()), [want]);
+    }
+    h.state_mut().run("layer.selectBelow", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(selected(h.state()), ["P1"]);
+}
