@@ -1,6 +1,6 @@
 //! How much of paragraph text its box leaves out, and the box that would hold all of it.
 
-use photocraft_doc::text::{TextLayer, TextShape};
+use photocraft_doc::{TextLayer, text::TextShape};
 
 use crate::{TextEngine, TextLayout};
 
