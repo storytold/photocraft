@@ -22,8 +22,10 @@ fn the_two_colour_commands_are_tools_rows_with_icons_default_first() {
         let key = Binding::parse(key).unwrap_or_else(|_| panic!("{key} is a key"));
         assert_eq!(def.defaults.first(), Some(&key), "{id} keeps its default key");
     }
-    let (first, second) = (toolbar_rank(default), toolbar_rank(swap));
-    assert!(first.is_some() && first < second, "default colours come first");
-    let last_tool = rows.iter().filter(|r| crate::tool_shortcuts::tool(&r.command.id).is_some()).filter_map(toolbar_rank).max();
-    assert!(last_tool < first, "after the tools");
+    // Neither row is ranked: they sit among the unranked extra rows in catalog order, after every ranked tool, and
+    // default colours comes before switch colours.
+    assert_eq!((toolbar_rank(default), toolbar_rank(swap)), (None, None), "the colour rows are not ranked");
+    let at = |id: &str| rows.iter().position(|row| row.command.id == id).unwrap_or_else(|| panic!("{id} is a row"));
+    assert!(at("tools.defaultColors") < at("tools.swapColors"), "default colours come first");
+    assert!(at("tools.smoothing.1") < at("tools.defaultColors"), "the colour rows keep their catalog place after the extra rows");
 }
