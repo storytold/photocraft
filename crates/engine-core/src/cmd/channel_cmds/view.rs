@@ -147,6 +147,19 @@ impl ChannelView {
             self.before_quick_mask = Some(ChannelTarget::Alpha(remap(t)));
         }
     }
+    /// The document's colour mode changed, from one with `before` colour channels to one with
+    /// `after`: the new channels are not the old ones, so no index carries over (#29067). A targeted
+    /// colour channel becomes the composite and every colour channel is shown. An alpha channel or a
+    /// mask stays the target, and one shown without any colour channel stays shown that way.
+    pub(crate) fn change_mode(&mut self, before: usize, after: usize) {
+        let color = matches!(self.target, ChannelTarget::Color(_));
+        let hidden = !color && self.visible_colors(before) == 0;
+        if color {
+            self.target = ChannelTarget::Composite;
+        }
+        self.selected_colors.clear();
+        self.color_hidden = if hidden { vec![true; after] } else { Vec::new() };
+    }
     /// The layer mask shown on the canvas (#196) and how, if its layer still has a mask.
     pub fn shown_layer_mask<'a>(&self, doc: &'a Document) -> Option<(&'a photocraft_doc::LayerMask, crate::mask_view_cmds::MaskViewMode)> {
         let v = self.layer_mask?;
@@ -281,6 +294,8 @@ pub(crate) enum RedoView {
     EnterQuickMask,
     /// Exit Quick Mask in Multichannel: the saved ink is targeted again.
     ExitQuickMask,
+    /// Another colour mode, from one with `before` colour channels: [`ChannelView::change_mode`].
+    ChangeMode { before: usize },
     /// A step that sets the whole view after its edit (Image › Mode › Multichannel): redo brings
     /// that view back.
     Whole(Box<ChannelView>),
@@ -311,6 +326,7 @@ impl RedoView {
                     v.all_inks = every_ink;
                 }
             }
+            Self::ChangeMode { before } => v.change_mode(before, color_count(doc)),
             Self::Whole(ref view) => v.clone_from(view),
         }
     }
@@ -322,7 +338,14 @@ pub(crate) fn keep_view_for_undo_and_redo(s: &mut Session, before: Option<(u64, 
 }
 
 fn keep_view(s: &mut Session, before: Option<(u64, ChannelView)>, redo: Option<RedoView>) {
-    let (Some(st), Some((from, view))) = (s.active_mut(), before) else { return };
+    if let (Some(st), Some((from, view))) = (s.active_mut(), before) {
+        keep_step_view(st, from, view, redo);
+    }
+}
+
+/// Keep `view` for the undo of the step just recorded, which started from the state `from`, and
+/// `redo` for its redo.
+pub(crate) fn keep_step_view(st: &mut DocState, from: u64, view: ChannelView, redo: Option<RedoView>) {
     let Some(to) = st.history.row_id(st.history.past_len()) else { return };
     let history = &st.history;
     st.undo_channel_views.retain(|(kept_from, kept_to, ..)| *kept_to != to && history.row_of(*kept_from).is_some() && history.row_of(*kept_to).is_some());
