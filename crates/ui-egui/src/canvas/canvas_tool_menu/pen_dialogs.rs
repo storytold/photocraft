@@ -171,10 +171,16 @@ fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Optio
     }
     let key = command.to_owned();
     let title = title(command);
+    if command == "path.stroke" {
+        // Keep OK immediately after Simulate Pressure in the tab order on every platform.
+        app.framework.dialogs.key_env(command, |values| {
+            values.set(craft::ui::sections::DialogFooterLook::End);
+        });
+    }
     crate::dialogs::params::open_param(app, command, fields, Value::Null, move |fields: &mut DialogFields| {
         let dialog = ParamDialog::command(key.clone(), tl!(title).to_string(), rows.clone()).values(Bind::bound(fields));
         if key == "path.stroke" {
-            dialog.shaped(|dialog| dialog.initial_focus(Initial::Control))
+            dialog.button_places(0, 1).shaped(|dialog| dialog.initial_focus(Initial::Control))
         } else {
             dialog.opens_on_field(key == "edit.defineCustomShape")
         }

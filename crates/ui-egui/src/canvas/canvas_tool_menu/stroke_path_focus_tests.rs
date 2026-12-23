@@ -1,8 +1,5 @@
 use egui::{Key, accesskit::Role};
-use egui_kittest::{
-    Harness,
-    kittest::{NodeT, Queryable},
-};
+use egui_kittest::{Harness, kittest::Queryable};
 
 use super::{
     pen_dialogs,
@@ -32,7 +29,7 @@ fn stroke_tabs_from_tool_through_pressure_to_ok_and_escape_cancels() {
         for label in ["Simulate Pressure", "OK"] {
             h.key_press(Key::Tab);
             h.run_steps(3);
-            assert!(h.get_by_label(label).is_focused(), "{label}");
+            assert!(h.get_by_label(label).is_focused(), "{label}, cancel focused = {}", h.get_by_label("Cancel").is_focused());
         }
         h.key_press(Key::Escape);
         h.run_steps(3);
