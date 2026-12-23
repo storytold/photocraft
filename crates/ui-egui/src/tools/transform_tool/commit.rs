@@ -6,7 +6,7 @@ use craft::draw::ui::transform::{TransformEdit, TransformPreset, TransformReques
 use super::begin::{fold_made, moves_group, moving_layers, rect_to_quad_affine, take_back_made};
 use super::preview::Preparation;
 use super::{
-    Arc, DocId, FreeTransform, JobEvent, JobId, JobOutcome, LayerContent, LayerId, MadeLayer, OpenPreview, PhotocraftApp, SessionWarp, Several, json,
+    Arc, DocId, FreeTransform, JobEvent, JobId, JobOutcome, LayerContent, LayerId, MadeLayer, OpenPreview, PhotocraftApp, SessionWarp, Several, Warp, json,
     preset_for_command, swap_mode_texels,
 };
 
@@ -158,7 +158,9 @@ pub fn commit(app: &mut PhotocraftApp) {
     let rect = [result_rect.x0, result_rect.y0, result_rect.x1, result_rect.y1];
     let quad = state.quad.map(|p| [whole_if_noise(p.x), whole_if_noise(p.y)]);
     let interpolation = interpolation.id();
-    let warp = warp.map(|w| w.warp);
+    // A stored warp made flat goes as no warp: its flat grid is upright in the document, which under a rotated placement
+    // is not flat over the source and would be stored as a warp (#27783).
+    let warp = warp.map(|w| if w.replaces_stored && w.warp.is_identity() { Warp::none(w.warp.bounds) } else { w.warp });
     // A smart object's box is over its source: what the commit applies is the change in document
     // space since the box opened, the preview rect's corners through it.
     let (rect, quad) = match (t.placed, map) {
@@ -810,6 +812,24 @@ const COPY_SVG: &str = photocraft_engine::layer_svg_cmds::ID;
 const SHARE_MENU: &str = "file.export.shareJpg";
 const SHARE: &str = "file.export.share";
 
+/// Why [`greys_layer_menu`] greys a command (English; the status bar shows it translated).
+pub(crate) const COMMIT_FIRST: &str = "Commit or cancel the transform first";
+
+/// Whether an open transform box greys `id`: the whole Layer menu, as in the reference application, because its
+/// commands would act on the layers from before the box (#27896). The Merge rows' Alt variants, Stamp Visible and Stamp
+/// Down, have no row of their own and go with them.
+pub(crate) fn greys_layer_menu(app: &PhotocraftApp, id: &str) -> bool {
+    static LAYER_MENU: std::sync::LazyLock<std::collections::HashSet<&str>> = std::sync::LazyLock::new(|| {
+        // Where `menus::base_rows` takes the menu's rows from: the catalogue, the shell's and the engine's commands.
+        let catalog = crate::menu_catalog::CATALOG.iter().map(|&(path, _, _, id)| (path, id));
+        let shell = crate::menus::UI_COMMANDS.iter().map(|&(id, _, path, _)| (path, id));
+        let engine = photocraft_engine::command_specs().iter().map(|c| (c.menu, c.id));
+        let rows = catalog.chain(shell).chain(engine).filter(|(path, _)| path.first() == Some(&"Layer")).map(|(_, id)| id);
+        rows.flat_map(|id| std::iter::once(id).chain(photocraft_engine::stamp_cmds::alt_variant(id))).collect()
+    });
+    app.ui.transform.is_some() && LAYER_MENU.contains(id)
+}
+
 /// While transforming, Undo and Redo apply to the box: `Some(enabled)` for those commands (and
 /// Toggle Last State, which would change the document under the box), `None` for the rest.
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
@@ -887,15 +907,6 @@ fn box_command(id: &str) -> bool {
             | SHARE_MENU
             | SHARE
     ) || preset_for_command(id).is_some()
-}
-
-/// The commands that read the document's pixels and are refused while a box is open: the
-/// reference application greys Cut, Copy and Copy Merged during a Free Transform rather than
-/// copying the untransformed layer, so they do nothing until the box is committed (#12876).
-/// Layer via Copy and Cut are left out: they make a new layer instead of filling the clipboard,
-/// so they are a different case.
-pub fn reads_the_pixels(id: &str) -> bool {
-    matches!(id, "edit.copy" | "edit.cut" | "edit.copyMerged")
 }
 
 /// `None` for other commands or when not transforming.

@@ -46,8 +46,10 @@ pub use begin::{
 };
 pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
 use clip::ClipSource;
-pub(crate) use commit::{SAVE_FOR_WEB, TASK_BAR_CLICK, answer_live_shape, before_save, commit_for_save, committing, points_preset, unsaved_transform};
-pub use commit::{apply_box, apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event, reads_the_pixels};
+pub(crate) use commit::{
+    COMMIT_FIRST, SAVE_FOR_WEB, TASK_BAR_CLICK, answer_live_shape, before_save, commit_for_save, committing, greys_layer_menu, points_preset, unsaved_transform,
+};
+pub use commit::{apply_box, apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
 pub(crate) use draw::styled_composite;
 #[cfg(test)]
@@ -55,7 +57,7 @@ pub(crate) use draw::{NavigatorAbove, navigator_above_key};
 pub use draw::{SessionShown, show_in_canvas};
 pub(crate) use draw::{forget_navigator_above, navigator_shapes};
 pub(crate) use draw::{moves_selection, selection_map, warp_grid_menu};
-pub(crate) use options_bar::{bar_key, bar_layout_key, owns_custom_grid, run_custom_grid};
+pub(crate) use options_bar::{bar_key, bar_layout_key, note_press, owns_custom_grid, run_custom_grid};
 pub use options_bar::{options_bar, reset_warp};
 pub(crate) use preview::show_only;
 use preview::{Above, composite_image, detach_unkept_clips};
@@ -65,6 +67,18 @@ pub(crate) use preview::{has_adjustments_over, has_clipped_over, has_uncovered_o
 pub(crate) use preview::{poll_preview, read_surface};
 pub(crate) use sharp_type::sharpen_type;
 pub use warp::{edit_session_warp, picked_inner_anchor, split};
+
+/// The commands that read the document's pixels and are refused while a box is open: the
+/// reference application greys Cut, Copy and Copy Merged during a Free Transform rather than
+/// copying the untransformed layer, so they do nothing until the box is committed (#12876).
+/// Layer via Copy and Cut are left out: they make a new layer instead of filling the clipboard,
+/// so they are a different case.
+///
+/// It lives here rather than in `commit` so the branch does not sit in the `commit` re-export
+/// list, which main rewrites whenever it adds a name there.
+pub fn reads_the_pixels(id: &str) -> bool {
+    matches!(id, "edit.copy" | "edit.cut" | "edit.copyMerged")
+}
 
 /// Opens a prepared box once its job has landed (see [`Preparing`]).
 type FinishPrepared = Box<dyn FnOnce(&mut PhotocraftApp, preview::Prepared) -> Result<(), String>>;
@@ -166,7 +180,7 @@ pub struct OpenPreview {
     follow: Option<Follow>,
     /// The commit running as a background job (#1015): the moving pixels stay on screen, without
     /// the box, until it lands; Esc cancels it. The session ends with the job.
-    committing: Option<JobId>,
+    pub(crate) committing: Option<JobId>,
     /// Content-Aware Scale's live preview (cas_transform.rs).
     pub(crate) content_aware: Option<crate::cas_transform::Live>,
     /// While a smart object's stored warp is edited (begin.rs `preview_without_smart_warp`):
