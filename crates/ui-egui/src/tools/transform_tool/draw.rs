@@ -87,6 +87,8 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
     let Shown { edits, snapped, held, apply, far_press, discard, mesh, picked, cylinder, bend, busy, picture, menu_command } = shown;
     if let Some(pv) = app.transform_preview.as_mut() {
         pv.warp_grid.picked = picked;
+        // The pass that lands or cancels a drag ends it; the button is down for the passes between its steps.
+        pv.warp_grid.pressed = busy || ui.ctx().input(|i| i.pointer.primary_down());
     }
     let mut need_warp = false;
     let settings = super::settings(app);

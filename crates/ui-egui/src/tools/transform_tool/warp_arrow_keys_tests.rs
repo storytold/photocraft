@@ -167,6 +167,35 @@ fn a_grid_edit_after_the_arrows_keeps_the_move() {
     assert!((split.point(3, 3).x - 340.0).abs() < 1.0, "the split runs through the point given: {:?}", split.point(3, 3));
 }
 
+/// An arrow pressed while a drag of the grid runs is taken and does nothing: the drag applies its steps to the warp it
+/// captured at the press, which would drop the move and still leave its session step. Once the drag has landed the
+/// arrows move the warp again.
+#[test]
+fn an_arrow_during_a_grid_drag_is_lost_without_a_step() {
+    let mut h = warp_harness(Tool::Move, |_| {});
+    let view = crate::canvas::document_display::active_view(h.state()).unwrap();
+    let from = view.to_screen(craft::behavior::kurbo::Point::new(320.0, 320.0));
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let (bounds, history) = (layer_bounds(h.state()), steps(h.state()));
+    h.event(egui::Event::PointerMoved(from));
+    h.run_steps(1);
+    h.event(button(from, true));
+    h.run_steps(1);
+    h.event(egui::Event::PointerMoved(from + egui::vec2(20.0, 0.0)));
+    h.run_steps(1);
+    arrows(&mut h, Key::ArrowRight, Modifiers::NONE, 2);
+    assert_eq!(session_warp(h.state()).moved, craft::behavior::kurbo::Vec2::ZERO, "no move while the button is down");
+    h.event(egui::Event::PointerMoved(from + egui::vec2(40.0, 0.0)));
+    h.run_steps(1);
+    h.event(button(from + egui::vec2(40.0, 0.0), false));
+    h.run_steps(3);
+    assert_eq!(session_warp(h.state()).moved, craft::behavior::kurbo::Vec2::ZERO, "the landed drag has no arrow move");
+    assert_eq!((layer_bounds(h.state()), steps(h.state())), (bounds, history), "the layer behind the session did not move either");
+    let landed = warp_mesh(h.state());
+    arrows(&mut h, Key::ArrowRight, Modifiers::NONE, 1);
+    assert_moved(&h, &landed, (1.0, 0.0));
+}
+
 /// Reset is the untouched box again.
 #[test]
 fn reset_takes_the_arrow_moves_back() {

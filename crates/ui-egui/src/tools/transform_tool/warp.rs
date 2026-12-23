@@ -14,6 +14,9 @@ pub(super) struct GridSelection {
     /// Gives the grid fresh widget memory when the old point indices no longer apply.
     pub(super) generation: u64,
     pub(super) picked: Option<usize>,
+    /// A press of the grid, the bend handle or the cylinder was running when the warp was last shown: the mouse button
+    /// is down on a control, or its drag has not landed yet.
+    pub(super) pressed: bool,
 }
 
 impl GridSelection {
@@ -161,9 +164,11 @@ pub(crate) fn nudge_step(direction: Vec2, far: bool) -> Option<Vec2> {
 /// of the session like a drag, so the preview follows it, Escape drops it and the commit applies it with the rest. Every
 /// warp keeps its style, as in the reference application. Nothing moves while the warp is applied. Type layers move by
 /// whole pixels, so over type the preview shows the whole move rounded ([`SessionWarp::moved_by`]), where the commit
-/// puts the layer.
+/// puts the layer. The key is lost, not kept, while a press of the grid, the bend handle or the cylinder runs: the
+/// press applies every step of its drag to the warp it captured, so a move made meanwhile would be dropped by the next
+/// step or by the cancel, and still be left as a step of the session.
 pub(crate) fn nudge_warp(app: &mut PhotocraftApp, by: Vec2, now: f64) {
-    if app.transform_preview.as_ref().is_none_or(|pv| pv.committing.is_some()) {
+    if app.transform_preview.as_ref().is_none_or(|pv| pv.committing.is_some() || pv.warp_grid.pressed) || app.ctx().input(|i| i.pointer.primary_down()) {
         return;
     }
     app.nudge_bundle.now = now;
