@@ -143,3 +143,15 @@ fn numbers_in_the_range_are_stored_without_an_alert() {
         assert_eq!(h.state().session.prefs().file_handling.recent_file_count, typed);
     }
 }
+
+#[test]
+fn enter_on_a_number_in_the_range_goes_on_to_ok() {
+    for typed in [0_u32, 55] {
+        let mut h = window();
+        type_over(&mut h, &typed.to_string());
+        leave_with(&mut h, egui::Key::Enter);
+        assert!(alerts(&h).is_empty(), "{typed}: {:?}", alerts(&h));
+        assert!(!window_open(h.state()), "{typed}: Enter closes Preferences through OK");
+        assert_eq!(h.state().session.prefs().file_handling.recent_file_count, typed);
+    }
+}
