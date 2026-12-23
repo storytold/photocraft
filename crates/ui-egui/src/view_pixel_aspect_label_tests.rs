@@ -40,3 +40,17 @@ fn only_the_factor_of_a_translated_label_changes() {
         assert_eq!(shown("Anamorphic 2:1 (2)", "Anamorph 2:1 (2)"), "Anamorph 2:1 (2)", "{region}");
     }
 }
+
+/// A region with its own digits writes the whole factor in them, not Latin digits around that script's decimal mark.
+#[test]
+fn a_region_with_its_own_digits_writes_the_whole_factor_in_them() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.framework.use_number_region("ar-EG");
+    let i18n = app.framework.host().i18n().unwrap();
+    i18n.set_region(&craft::i18n::Region::from_tag("ar-EG"), craft::i18n::Digits::Locale);
+    let factor = i18n.format().number_ungrouped(0.91, 2);
+    assert!(!factor.contains(|c: char| c.is_ascii_digit()), "{factor}");
+    let english = "D1/DV NTSC (0.91)";
+    let shown = crate::workspace_ui::region_par_label(&app, english, english.to_owned());
+    assert_eq!(shown, format!("D1/DV NTSC ({factor})"));
+}

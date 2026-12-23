@@ -105,7 +105,12 @@ mod tests {
         assert!(!listed.is_empty());
         assert_eq!(listed.iter().map(|e| e.command()).collect::<Vec<_>>(), english.iter().map(|e| e.command()).collect::<Vec<_>>());
         for (shown, en) in listed.iter().zip(&english) {
-            assert_eq!(shown.english().unwrap_or(shown.label()).as_str(), en.label().as_str(), "{:?} keeps its English name", shown.command());
+            assert_eq!(
+                shown.english().unwrap_or(shown.label()).as_str(),
+                en.english().unwrap_or(en.label()).as_str(),
+                "{:?} keeps its English name",
+                shown.command()
+            );
         }
         assert!(listed.iter().any(|e| e.english().is_some_and(|english| english.as_str() != e.label().as_str())), "some label is translated");
     }
