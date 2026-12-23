@@ -1215,6 +1215,9 @@ fn object_selection(s: &mut Session, p: &Value) -> Result<Value> {
             return Ok(json!({ "selected": selected, "changed": false }));
         }
         check_sampled_pixels(&d.doc, d.active_layer, all_layers, bbox)?;
+        if grabcut::object_lasso_exceeds_work_limit(canvas, &pts, OBJECT_SELECT_WORK_PX) {
+            return Err(bad("select.object", "lasso outline is too complex; simplify the outline or use Rectangle mode"));
+        }
         let found = find_object_in_lasso(&d.doc, d.active_layer, all_layers, &pts);
         return apply(s, "Object Selection", object_edge(canvas, p, found.as_ref()).as_deref(), mode(p, "replace"));
     }

@@ -38,6 +38,8 @@ pub(crate) struct RetouchTools {
     offset: Option<[i32; 2]>,
     /// The outline a Patch or Content-Aware Move press outside the selection draws.
     lasso: LassoTool,
+    /// Whether the Object Selection drag in progress started in Lasso mode.
+    object_lasso: bool,
     /// The freehand polygon points collected while Object Selection drags in Lasso mode.
     object_lasso_points: Vec<[f64; 2]>,
     /// The outline drag of an Object Selection press inside the selection (see `RetouchTool::drags_outline`).
@@ -219,8 +221,9 @@ impl CanvasTool for RetouchTool<'_> {
             state.last = at;
             state.shift = mods.shift;
             state.offset = None;
+            state.object_lasso = self.object_lasso;
             state.object_lasso_points.clear();
-            if self.object_lasso {
+            if state.object_lasso {
                 state.object_lasso_points.push(at);
             }
             return ToolAction::Claimed;
@@ -249,7 +252,7 @@ impl CanvasTool for RetouchTool<'_> {
             state.last = at;
             state.shift = shift;
             state.offset = offset;
-            if self.object_lasso {
+            if state.object_lasso {
                 let append = state.object_lasso_points.last().is_none_or(|last| (at[0] - last[0]).hypot(at[1] - last[1]) >= 1.5);
                 if append {
                     // Keep the full freehand path represented within the command cap by
@@ -295,11 +298,11 @@ impl CanvasTool for RetouchTool<'_> {
         let start = press.start;
         state.last = end;
         state.shift = mods.shift;
+        let object_lasso = std::mem::take(&mut state.object_lasso);
         let mut lasso_points = std::mem::take(&mut state.object_lasso_points);
-        if self.object_lasso && lasso_points.last().is_none_or(|last| *last != end) {
+        if object_lasso && lasso_points.last().is_none_or(|last| *last != end) {
             lasso_points.push(end);
         }
-        let object_lasso = self.object_lasso;
         self.scope.with_app(|app| match tool {
             // The rectangle or lasso combines as its press decided, as the cursor's badge showed.
             Tool::ObjectSelection if object_lasso => retouch_ui::finish_object_selection_lasso(app, start, end, &lasso_points, press.modifiers),
@@ -326,6 +329,7 @@ impl CanvasTool for RetouchTool<'_> {
         let mut state = self.state.borrow_mut();
         state.press = None;
         state.offset = None;
+        state.object_lasso = false;
         state.object_lasso_points.clear();
         state.drag.cancel(&self.probe, reason, cx);
         if self.lassos() {
@@ -341,7 +345,7 @@ impl CanvasTool for RetouchTool<'_> {
             let Some(press) = state.press().filter(|press| press.tool == Tool::ObjectSelection) else { return };
             let Some(space) = cx.space() else { return };
             let minimum = retouch_ui::OBJECT_SELECTION_MIN_RECT_SIDE;
-            if self.object_lasso {
+            if state.object_lasso {
                 let mut doc_pts = state.object_lasso_points.clone();
                 let last = state.last_point();
                 if doc_pts.last().is_none_or(|p| *p != last) {
@@ -435,7 +439,7 @@ impl CanvasTool for RetouchTool<'_> {
     /// Content-Aware Move lasso takes them as the lasso says.
     fn takes_every_move(&self) -> bool {
         let mut state = self.state.borrow_mut();
-        state.drag.active() || (self.object_lasso && state.press.is_some()) || (self.lassos() && state.lasso.pass(&self.probe).takes_every_move())
+        state.drag.active() || (state.object_lasso && state.press.is_some()) || (self.lassos() && state.lasso.pass(&self.probe).takes_every_move())
     }
 
     fn command_form(&self) -> ToolPath {

@@ -155,10 +155,8 @@ struct ScanEdge {
     yj: f64,
 }
 
-/// Object Selection (lasso mode): GrabCut initialised from the closed polygon `points` (outside =
-/// definite background, inside = probable foreground). Runs on a working copy of about `work_px`
-/// pixels, then re-cuts the boundary at full resolution. `canvas` bounds the analysis.
-pub fn object_select_lasso(sampler: &dyn Sampler, canvas: Rect, points: &[(f32, f32)], work_px: usize) -> Option<Region> {
+/// Working window and downsampling step for a lasso polygon over `canvas`.
+fn lasso_window(canvas: Rect, points: &[(f32, f32)], work_px: usize) -> Option<(Rect, usize)> {
     if points.len() < 3 || points.len() > MAX_OBJECT_LASSO_POINTS || points.iter().any(|&(x, y)| !x.is_finite() || !y.is_finite()) {
         return None;
     }
@@ -177,6 +175,44 @@ pub fn object_select_lasso(sampler: &dyn Sampler, canvas: Rect, points: &[(f32, 
     let margin = ((bbox.width().max(bbox.height()) as f32 * 0.15).ceil() as i32).max(8);
     let window = bbox.inflate(margin).intersect(&canvas);
     let step = super::scale_for(window, work_px);
+    Some((window, step))
+}
+
+/// Whether rasterising `points` at `work_px` over `canvas` would exceed [`MAX_OBJECT_LASSO_EDGE_SAMPLES`].
+pub fn object_lasso_exceeds_work_limit(canvas: Rect, points: &[(f32, f32)], work_px: usize) -> bool {
+    let Some((window, step)) = lasso_window(canvas, points, work_px) else {
+        return false;
+    };
+    let step_f = step as f64;
+    let y0_f = window.y0 as f64;
+    let y_hi = window.y1 as f64 + step_f * 0.5;
+    let mut edge_samples: u64 = 0;
+    let mut j = points.len() - 1;
+    for i in 0..points.len() {
+        let yi = points[i].1 as f64;
+        let yj = points[j].1 as f64;
+        j = i;
+        if yi == yj {
+            continue;
+        }
+        let (top, bottom) = if yi < yj { (yi, yj) } else { (yj, yi) };
+        if bottom <= y0_f || top > y_hi {
+            continue;
+        }
+        let span = (bottom.min(y_hi) - top.max(y0_f)).max(0.0);
+        edge_samples = edge_samples.saturating_add((span / step_f).ceil() as u64 + 1);
+        if edge_samples > MAX_OBJECT_LASSO_EDGE_SAMPLES {
+            return true;
+        }
+    }
+    false
+}
+
+/// Object Selection (lasso mode): GrabCut initialised from the closed polygon `points` (outside =
+/// definite background, inside = probable foreground). Runs on a working copy of about `work_px`
+/// pixels, then re-cuts the boundary at full resolution. `canvas` bounds the analysis.
+pub fn object_select_lasso(sampler: &dyn Sampler, canvas: Rect, points: &[(f32, f32)], work_px: usize) -> Option<Region> {
+    let (window, step) = lasso_window(canvas, points, work_px)?;
     let img = sampler.rgb_scaled(window, step);
     let (lw, lh) = (img.w, img.h);
     if lw == 0 || lh == 0 {
@@ -186,7 +222,7 @@ pub fn object_select_lasso(sampler: &dyn Sampler, canvas: Rect, points: &[(f32, 
     let step_f = step as f64;
     let x0_f = window.x0 as f64;
     let y0_f = window.y0 as f64;
-    let y_hi = (window.y1 as f64).max(y0_f + ((lh - 1) * step) as f64 + half_step);
+    let y_hi = window.y1 as f64 + half_step;
     let mut edges: Vec<ScanEdge> = Vec::with_capacity(points.len());
     let mut edge_samples: u64 = 0;
     let mut j = points.len() - 1;
