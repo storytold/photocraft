@@ -233,7 +233,12 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     let mut layer = doc.layer(id).ok_or("no layer")?;
     let frame_only =
         app.ui.tool == crate::state::Tool::Frame && layer.frame.is_some() && crate::frame_tool::target(app, layer) == crate::frame_tool::Target::Frame;
-    if photocraft_engine::transform_cmds::locked_for_transform(&doc, id) {
+    // Only the menu's commands convert a video layer first, and only with its pixels targeted (`video_layer_to_convert`).
+    let locked = match entry {
+        Entry::Command | Entry::Distorting if target == "pixels" => photocraft_engine::transform_cmds::locked_once_converted(&doc, id),
+        _ => photocraft_engine::transform_cmds::locked_for_transform(&doc, id),
+    };
+    if locked {
         // Photoshop refuses before the box opens rather than when it is committed (#2585).
         crate::dialogs::alerts::alert(app, tl!(LOCKED));
         return Err(LOCKED.into());
@@ -477,7 +482,7 @@ pub(crate) fn video_layer_to_convert(app: &PhotocraftApp) -> Option<(DocId, u64,
     let state = app.session.active()?;
     let layer = state.active_layer?;
     if state.doc.layer(layer)?.video.is_none()
-        || photocraft_engine::transform_cmds::locked_for_transform(&state.doc, layer)
+        || photocraft_engine::transform_cmds::locked_once_converted(&state.doc, layer)
         || crate::canvas::paint_target(app).as_str() != Some("pixels")
         || crate::vector_ui::free_transform_path(app).is_some()
     {
