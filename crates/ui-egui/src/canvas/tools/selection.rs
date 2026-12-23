@@ -1136,7 +1136,9 @@ fn apply(app: &mut PhotocraftApp, prompted: &mut bool, tool: Tool, event: Select
 fn wand_click(app: &mut PhotocraftApp, click: &WandClick) {
     let (x, y) = (click.at.x.floor(), click.at.y.floor());
     let on_canvas = app.session.active().is_some_and(|st| st.doc.bounds().contains(x as i32, y as i32));
-    if click.operation == SelectionOperation::New && !on_canvas {
+    // A Bitmap document refuses every wand click, beside the canvas too, so the command answers there (#27202).
+    let bitmap = app.session.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Bitmap);
+    if click.operation == SelectionOperation::New && !on_canvas && !bitmap {
         if app.session.is_enabled("select.deselect") {
             deselect(app);
         } else if app.session.active().is_some() {
@@ -1164,6 +1166,9 @@ fn wand_click(app: &mut PhotocraftApp, click: &WandClick) {
             // button, not the status line (#11784). The engine ran nothing, so the selection and the
             // History are already as they were.
             let _ = crate::dialogs::alerts::alert(app, tl!(photocraft_engine::selection_cmds::WAND_GROUP_TARGET_ERROR));
+        }
+        Err(e) if e == photocraft_engine::selection_cmds::WAND_BITMAP_ERROR => {
+            let _ = crate::dialogs::alerts::alert(app, tl!(photocraft_engine::selection_cmds::WAND_BITMAP_ERROR));
         }
         // Every other answer, and every other tool's error, stays on the status line (`run`).
         Err(e) => crate::dialogs::alerts::report_error(app, e),

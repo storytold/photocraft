@@ -61,3 +61,30 @@ fn a_press_on_a_pixel_layer_opens_no_dialog() {
     press(&mut app);
     assert!(alerts(&app).is_empty());
 }
+
+/// #27202: in a Bitmap document a press on the canvas and one beside it both open the alert, and
+/// the selection and the history stay.
+#[test]
+fn a_press_in_a_bitmap_document_opens_the_error_dialog() {
+    for at in [32.0, -30.0] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+        app.run("image.mode.grayscale", json!({})).unwrap();
+        app.run("image.mode.bitmap", json!({"method": "threshold"})).unwrap();
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+        app.ui.tool = Tool::MagicWand;
+        app.sync_views();
+        let before = app.session.active().unwrap().history.past_len();
+        tool_event(&mut app, ToolEvent::Down { x: at, y: at, pressure: 1.0 }, Modifiers::NONE);
+        tool_event(&mut app, ToolEvent::Up { x: at, y: at }, Modifiers::NONE);
+        let shown = alerts(&app);
+        assert_eq!(shown.len(), 1, "press at {at}: {shown:?}");
+        for word in ["Magic Wand", "Bitmap", "Grayscale"] {
+            assert!(shown[0].contains(word), "press at {at}: {shown:?} names {word}");
+        }
+        let doc = app.session.active().unwrap();
+        assert_eq!(doc.history.past_len(), before, "press at {at}: no history step");
+        let bounds = doc.doc.selection.as_ref().map(|s| s.content_bounds());
+        assert_eq!(bounds, Some(photocraft_geom::Rect::new(0, 0, 4, 4)), "press at {at}: selection unchanged");
+    }
+}
