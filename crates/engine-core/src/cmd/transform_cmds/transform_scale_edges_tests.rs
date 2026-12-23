@@ -9,10 +9,15 @@ fn a_scaled_selection_lands_on_whole_pixels_with_hard_edges() {
             let what = format!("{depth} bit {interpolation}");
             let mut s = crate::session();
             s.execute("file.new", json!({"width": 400, "height": 300, "depth": depth, "background": "transparent"})).unwrap();
-            for (x, y, w, h, color) in [(100, 75, 200, 150, "#0000ff"), (140, 90, 80, 90, "#ff0000")] {
-                s.execute("select.rect", json!({"x": x, "y": y, "width": w, "height": h})).unwrap();
-                s.execute("edit.fill", json!({"contents": "color", "color": color})).unwrap();
-            }
+            s.execute("layer.new.layer", json!({})).unwrap();
+            s.edit("Test pattern", |doc, active| {
+                let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+                surface.fill_rect(Rect::new(100, 75, 300, 225), &[0.0, 0.0, 1.0, 1.0]);
+                surface.fill_rect(Rect::new(140, 90, 220, 180), &[1.0, 0.0, 0.0, 1.0]);
+                Ok(())
+            })
+            .unwrap();
+            s.execute("select.rect", json!({"x": 140, "y": 90, "width": 80, "height": 90})).unwrap();
             s.execute("edit.transform", json!({"scaleX": 173, "scaleY": 173, "reference": "center", "interpolation": interpolation})).unwrap();
             let st = s.active().unwrap();
             let layer = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();

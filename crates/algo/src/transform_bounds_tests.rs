@@ -227,13 +227,16 @@ fn a_scale_has_opaque_edges_at_rounded_bounds_at_every_depth() {
 
 /// Deep layers reduced to a box that rounds to no pixel keep a trace instead of vanishing.
 #[test]
-fn a_deep_layer_reduced_below_a_pixel_does_not_vanish() {
-    let (src8, area) = lined_layer();
-    let h = scale_about_centre(0.004, 0.004, 0.0, 0.0);
-    for sample in [photocraft_color::SampleType::U16, photocraft_color::SampleType::F32] {
-        let src = src8.try_convert(PixelFormat::new(src8.format().mode, sample, true)).unwrap();
-        let warped = warp_surface(&src, area, &h, Interp::Bilinear).unwrap();
-        assert!(!warped.content_bounds().is_empty(), "{sample:?}");
+fn a_deep_line_reduced_below_a_pixel_does_not_vanish() {
+    let line = Rect::new(101, 75, 102, 225);
+    let h = Homography([0.5, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0]);
+    for format in [PixelFormat::RGBA16, PixelFormat::RGBA32F] {
+        let mut src = Surface::new(format);
+        src.fill_rect(line, &[0.5, 0.5, 0.5, 1.0]);
+        for interp in [Interp::Bilinear, Interp::Bicubic] {
+            let warped = warp_surface(&src, line, &h, interp).unwrap();
+            assert!(!warped.content_bounds().is_empty(), "{format:?} {interp:?}");
+        }
     }
 }
 
