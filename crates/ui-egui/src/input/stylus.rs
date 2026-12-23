@@ -217,13 +217,6 @@ impl Stylus {
 }
 
 impl Stylus {
-    /// Follows a frame's touch events before the app sees them ([`touch_drawing`]). `known` are the touch ids the
-    /// platform knows as a pen's ([`crate::Services::pen_touches`]), `disabled` the Disable Touch Drawing preference.
-    /// True when a pen contact was down in the frame.
-    pub(crate) fn route_touches(&mut self, raw: &mut egui::RawInput, disabled: bool, known: Option<Vec<egui::TouchId>>, modifiers: egui::Modifiers) -> bool {
-        self.touch_drawing.begin_frame(raw, disabled, known, self.feed.pen_down(), modifiers)
-    }
-
     /// Records the pointer the paint tool is handling: its time in milliseconds and its pen
     /// reading (the runtime's pen source gives each move its own, interpolated). `None` is a
     /// pointer with no reading. The pose is state of one pointer, so a second pass of a frame

@@ -486,3 +486,58 @@ fn a_pen_that_reports_its_force_late_still_paints() {
     s.app.run_steps(4);
     assert!(s.app.query_by_label_contains("Open…").is_some(), "the menu stays open");
 }
+
+/// A busy window can miss its repaint. eframe then runs the app's logic alone, after its input hook, and hands the hook
+/// the same input again with the next pass (`update_logic_only`). By then the pen can be gone, or down for its next
+/// stroke, which has a new id once it left the tablet's range.
+#[test]
+fn strokes_that_wait_for_a_late_pass_are_painted_as_ever() {
+    use std::sync::{Arc, Mutex};
+    const NEXT: u64 = 8;
+    let strokes = |palm: bool, waits: bool, apart: f32| {
+        let mut s = Screen::new(true);
+        let seen: Arc<Mutex<Vec<TouchId>>> = Arc::default();
+        let ids = seen.clone();
+        s.app.state_mut().services.pen_touches = Some(Box::new(move || std::mem::take(&mut *ids.lock().unwrap())));
+        let feed = s.app.state().stylus.feed.clone();
+        let at = s.center();
+        let line = |s: &mut Screen, id: u64, from: Pos2| {
+            let mut events = Vec::new();
+            for step in 1..=3 {
+                events.extend(s.winit.contact(id, TouchPhase::Move, from + vec2(20.0 * step as f32, 0.0), Some(0.5)));
+            }
+            events.extend(s.winit.contact(id, TouchPhase::End, from + vec2(60.0, 0.0), Some(0.0)));
+            events
+        };
+        let mut events = Vec::new();
+        if palm {
+            events.extend(s.winit.contact(FINGER, TouchPhase::Start, at + vec2(120.0, 90.0), None));
+        }
+        seen.lock().unwrap().push(TouchId(PEN));
+        events.extend(s.winit.contact(PEN, TouchPhase::Start, at, Some(0.5)));
+        events.extend(line(&mut s, PEN, at));
+        if waits {
+            let ctx = s.app.ctx.clone();
+            let mut raw = egui::RawInput { events, ..Default::default() };
+            eframe::App::raw_input_hook(s.app.state_mut(), &ctx, &mut raw);
+            events = raw.events;
+        }
+        let next = at + vec2(0.0, apart);
+        seen.lock().unwrap().push(TouchId(NEXT));
+        feed.set(Some(PenSample { pressure: 0.5, ..Default::default() }));
+        events.extend(s.winit.contact(NEXT, TouchPhase::Start, next, Some(0.5)));
+        s.frame(events);
+        s.app.run_steps(6);
+        feed.set(None);
+        let events = line(&mut s, NEXT, next);
+        s.frame(events);
+        s.app.run_steps(6);
+        s.app.state().session.active().unwrap().history.past_len()
+    };
+    for palm in [false, true] {
+        for apart in [0.0, 40.0] {
+            let (late, ever) = (strokes(palm, true, apart), strokes(palm, false, apart));
+            assert!(ever > 1 && late == ever, "palm {palm}, apart {apart}: {late} of {ever}");
+        }
+    }
+}

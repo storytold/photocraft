@@ -398,12 +398,10 @@ impl eframe::App for PhotocraftApp {
             stylus::StylusFeed::of(ctx).source().set_barrel(input.held || input.pressed);
             self.stylus.barrel.apply(input, &mut raw_input.events, modifiers);
         }
-        // A pen held still is no touch screen's press-and-hold right click (stylus.rs).
+        // The touches themselves are followed when a pass takes them (`touch_drawing::WindowTouches`).
         let pens = self.services.pen_touches.as_ref().map(|touches| touches());
-        let modifiers = ctx.input(|i| i.modifiers);
         let disabled = cfg!(not(target_arch = "wasm32")) && self.session.prefs().tools.disable_touch_drawing;
-        let pen_down = self.stylus.route_touches(raw_input, disabled, pens, modifiers);
-        stylus::pen_hold_is_no_right_click(ctx, pen_down);
+        self.stylus.touch_drawing.begin_frame(disabled, pens);
         // The OS's moves.
         let moves = raw_input.events.iter().filter(|e| matches!(e, egui::Event::PointerMoved(_))).count();
         self.perf.stage.start(frame_start, moves);

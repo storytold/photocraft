@@ -288,16 +288,18 @@ impl TouchDrawing {
     }
 }
 
-/// The state of every OS window. Cloning shares it: eframe runs `App::raw_input_hook` for the main window only, so the
-/// others' input is followed in an egui plugin ([`WindowTouches`]), which has no app.
+/// The state of every OS window. Cloning shares it: the windows' input is followed in an egui plugin
+/// ([`WindowTouches`]), which has no app.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TouchWindows(Arc<Mutex<Windows>>);
 
 #[derive(Debug, Default)]
 struct Windows {
     disabled: bool,
-    /// The touch ids the platform knew as a pen's when the main window's frame began, which the windows it draws share.
+    /// The touch ids the platform knew as a pen's since the main window's last pass, which the windows it draws share.
     known: Option<Vec<TouchId>>,
+    /// The main window's pass has used `known`.
+    used: bool,
     by_id: egui::ViewportIdMap<TouchDrawing>,
     /// The window whose canvas runs.
     current: egui::ViewportId,
@@ -307,6 +309,7 @@ impl Windows {
     fn route(&mut self, raw: &mut egui::RawInput, feed_down: bool, modifiers: Modifiers) -> bool {
         let window = self.by_id.entry(raw.viewport_id).or_default();
         window.disabled = self.disabled;
+        self.used |= raw.viewport_id == egui::ViewportId::ROOT;
         window.route(&mut raw.events, self.known.as_deref(), feed_down, modifiers)
     }
 }
@@ -321,12 +324,14 @@ impl TouchWindows {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The main window's frame begins: [`TouchDrawing::route`] with the preference and the pen ids of now.
-    pub fn begin_frame(&self, raw: &mut egui::RawInput, disabled: bool, known: Option<Vec<TouchId>>, feed_down: bool, modifiers: Modifiers) -> bool {
+    /// The main window's input comes in, with the Disable Touch Drawing preference and the touch ids the platform knows
+    /// as a pen's ([`crate::Services::pen_touches`]). Without a pass, as when the window missed its repaint, the input
+    /// waits for the next one, and so do the ids.
+    pub fn begin_frame(&self, disabled: bool, known: Option<Vec<TouchId>>) {
         let mut windows = self.lock();
         windows.disabled = disabled;
-        windows.known = known;
-        windows.route(raw, feed_down, modifiers)
+        let waiting = if std::mem::take(&mut windows.used) { None } else { windows.known.take() };
+        windows.known = known.map(|known| waiting.into_iter().flatten().chain(known).collect());
     }
 
     /// See [`TouchDrawing::note_pass`]. The calls below are about the window of this pass.
@@ -363,8 +368,9 @@ impl TouchWindows {
     }
 }
 
-/// Follows the input of the OS windows other than the main one, floating documents' among them. It must be added ahead
-/// of the runtime's plugin (`app::framework::install`), whose input hook appends the injected steps.
+/// Follows the touches of every OS window as its pass takes them. `App::raw_input_hook` would be the wrong place: eframe
+/// runs it for the main window only, and again for input that no pass took. It must be added ahead of the plugins that
+/// read or append presses (`app::framework::install`).
 pub(crate) struct WindowTouches;
 
 impl egui::Plugin for WindowTouches {
@@ -373,11 +379,11 @@ impl egui::Plugin for WindowTouches {
     }
 
     fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-        if input.viewport_id != egui::ViewportId::ROOT {
-            let feed_down = StylusFeed::of(ctx).pen_down();
-            let modifiers = ctx.input_for(input.viewport_id, |i| i.modifiers);
-            TouchWindows::of(ctx).lock().route(input, feed_down, modifiers);
-        }
+        let feed_down = StylusFeed::of(ctx).pen_down();
+        let modifiers = ctx.input_for(input.viewport_id, |i| i.modifiers);
+        let pen_down = TouchWindows::of(ctx).lock().route(input, feed_down, modifiers);
+        // A pen held still is no touch screen's press-and-hold right click (stylus.rs).
+        super::pen_hold_is_no_right_click(ctx, pen_down);
     }
 }
 
