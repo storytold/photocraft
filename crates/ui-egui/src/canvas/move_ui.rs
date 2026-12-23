@@ -515,7 +515,12 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         app.move_preview = None;
         return None;
     };
-    let aim = if app.vector_mask_targeted() { MoveAim::VectorMask } else { MoveAim::from(app.layer_mask_targeted()) };
+    // The target the release's `layer.translate` gets.
+    let aim = match app.with_mask_target("layer.translate", json!({})).get("target").and_then(serde_json::Value::as_str) {
+        Some("vectorMask") => MoveAim::VectorMask,
+        Some("mask") => MoveAim::Mask,
+        _ => MoveAim::Layer,
+    };
     let st = app.session.documents().get(idx)?;
     let (doc_id, revision, doc) = (st.doc.id, st.revision, st.doc.clone());
     let pattern = app.ui.view.pattern_preview;

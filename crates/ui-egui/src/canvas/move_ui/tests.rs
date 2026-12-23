@@ -1533,6 +1533,30 @@ fn a_selection_drag_moves_part_of_the_mask_only_when_the_mask_is_targeted() {
     }
 }
 
+/// An adjustment layer's unlinked mask stays put, in the preview and after the release, when the layer itself is dragged
+/// with a selection; targeted, the mask gives up its selected part (#27066).
+#[test]
+fn a_selection_drag_of_an_adjustment_layer_leaves_its_unlinked_mask_in_place() {
+    for mask_target in [false, true] {
+        let (mut app, id) = masked_layer_without_pixels("adjustment");
+        app.run("layer.layerMask.linked", json!({"linked": false})).unwrap();
+        app.ui.mask_target = mask_target;
+        app.ui.tool = Tool::Move;
+        let landed = |doc: &photocraft_doc::Document| doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(45, 15, 0) == 0.0;
+        let m = egui::Modifiers::NONE;
+        crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, m);
+        crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 50.0, y: 20.0, pressure: 1.0 }, m);
+        let shown = super::display_doc(&mut app, 0).expect("a live preview").0;
+        assert_eq!(landed(&shown), mask_target, "preview, mask targeted: {mask_target}");
+        crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 50.0, y: 20.0 }, m);
+        assert_eq!(offset(&app).is_some(), mask_target, "mask targeted: {mask_target}: a piece floats");
+        if mask_target {
+            app.run("select.drop", json!({})).unwrap();
+        }
+        assert_eq!(landed(&app.session.active().unwrap().doc), mask_target, "release, mask targeted: {mask_target}");
+    }
+}
+
 /// A 100 × 80 document whose active layer is of `kind`, with a linked white mask holding two black patches,
 /// (10..30)² and one 40 px below it, and the upper one selected.
 fn masked_layer_without_pixels(kind: &str) -> (Box<PhotocraftApp>, photocraft_doc::LayerId) {
