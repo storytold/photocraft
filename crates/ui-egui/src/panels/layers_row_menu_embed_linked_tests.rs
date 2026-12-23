@@ -60,6 +60,27 @@ fn a_file_embedded_in_the_opened_psd_counts_as_embedded() {
     assert!(!has(&m, EMBED));
 }
 
+#[test]
+fn a_library_graphic_row_has_no_embed_linked() {
+    let uuid = "01234567-89ab-cdef-0123-456789abcdef";
+    let (mut app, id) = smart_object_linked_to(uuid);
+    let link = photocraft_io::linked::LibraryLink {
+        element_reference: "cloud-asset://library.example/assets/graphic".into(),
+        name: "Logo".into(),
+        library_name: "Brand assets".into(),
+        date_modified: None,
+    };
+    app.session
+        .edit("psd block", |doc, _| {
+            doc.metadata.psd_global_blocks.push((*b"8BIM", *b"lnk2", photocraft_io::linked::encode_library_linked_file(uuid, "Logo.png", &link).into()));
+            Ok(())
+        })
+        .unwrap();
+    let m = menu(&app, id);
+    assert!(!has(&m, EMBED), "there is no file to embed");
+    assert!(has(&m, TO_LINKED), "the row keeps the entries it had");
+}
+
 /// One `liFD` (embedded file) item of a PSD linked-layer block: length, type, version, Pascal id,
 /// Unicode name, file type, creator, data length, no descriptor, then the data.
 fn embedded_record(uuid: &str) -> Vec<u8> {
