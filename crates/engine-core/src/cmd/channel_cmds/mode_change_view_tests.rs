@@ -118,9 +118,12 @@ fn undo_of_coalesced_mode_changes_returns_to_the_first_view() {
 #[test]
 fn undo_and_redo_of_an_action_that_changes_the_mode_follow_the_mode() {
     use crate::actions_cmds::{Action, ActionStep, ActionsExt};
-    for command in ["image.mode.cmyk", "image.mode.multichannel"] {
+    // The last one ends in the mode it started from.
+    for steps in [&["image.mode.cmyk"][..], &["image.mode.multichannel"], &["image.mode.grayscale", "image.mode.rgb"]] {
+        let command = steps.join(", ");
+        let steps = steps.iter().map(|id| ActionStep::new(*id, json!({}))).collect();
         let mut s = session();
-        s.actions_mut().list.push(Action::new("Convert", vec![ActionStep::new(command, json!({}))])).unwrap();
+        s.actions_mut().list.push(Action::new("Convert", steps)).unwrap();
         target(&mut s, "red");
         let before = view(&s);
         let past = s.active().unwrap().history.past_len();
@@ -134,4 +137,19 @@ fn undo_and_redo_of_an_action_that_changes_the_mode_follow_the_mode() {
         assert!(s.redo());
         assert_eq!(view(&s), after, "{command}");
     }
+}
+
+/// A conversion folded into Delete Channel: redo makes both changes to the view.
+#[test]
+fn redo_of_a_mode_change_folded_into_another_step_targets_the_composite() {
+    let mut s = session();
+    target(&mut s, "red");
+    let before = view(&s);
+    s.execute("channel.delete", json!({"channel": "Alpha 1", "coalesce": "both"})).unwrap();
+    s.execute("image.mode.cmyk", json!({"coalesce": "both"})).unwrap();
+    assert!(s.undo());
+    assert_eq!(view(&s), before);
+    assert_eq!(s.active().unwrap().doc.channels.len(), 1, "one state");
+    assert!(s.redo());
+    assert_whole_composite(&s, "redo");
 }

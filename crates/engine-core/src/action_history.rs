@@ -153,6 +153,7 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             st.history.end_visibility_capture();
             continue;
         }
+        let mode_changed = st.doc.mode != before.doc.mode || crate::channel_cmds::mode_changed_since(st, &before.saved.history);
         let mut history = before.saved.history.clone();
         // Discarded command-local rows may have been visible while a dialog was open. Their
         // identifiers must not be allocated to a different state after consolidation.
@@ -208,9 +209,10 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         // started from the one before them, and the states the history kept their own.
         let from = before.saved.history.row_id(before.saved.history.past_len());
         crate::symmetry_cmds::state_made(st, from, before.symmetry.clone());
-        // So are the channel views its steps kept: over another colour mode, the one state goes back
-        // to the view from before the action and forward to the one the action left (#29067).
-        if st.doc.mode != before.doc.mode
+        // So are the channel views its steps kept: when one changed the colour mode, the one state goes
+        // back to the view from before the action and forward to the one the action left (#29067).
+        if mode_changed
+            && from != st.history.row_id(st.history.past_len())
             && let Some(from) = from
         {
             let after = crate::channel_cmds::RedoView::Whole(Box::new(st.channel_view.clone()));

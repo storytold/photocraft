@@ -345,11 +345,19 @@ fn keep_view(s: &mut Session, before: Option<(u64, ChannelView)>, redo: Option<R
 
 /// Keep `view` for the undo of the step just recorded, which started from the state `from`, and
 /// `redo` for its redo. A step folded into the one before it made no state of its own (`from` is
-/// the current one): undo then leaves both, for the view the first kept or else `view`.
+/// the current one): undo then leaves both, for the view the first kept or else `view`, and redo
+/// makes the changes of both.
 pub(crate) fn keep_step_view(st: &mut DocState, mut from: u64, view: ChannelView, redo: Option<RedoView>) {
     let Some(to) = st.history.row_id(st.history.past_len()) else { return };
     if from == to {
-        if st.undo_channel_views.iter().any(|(_, kept_to, ..)| *kept_to == to) {
+        if st.coalesce.is_none() {
+            return;
+        }
+        if let Some((.., kept)) = st.undo_channel_views.iter_mut().find(|(_, kept_to, ..)| *kept_to == to) {
+            // Redo reaches the last mode at once, so the first mode change covers one after it.
+            if !matches!((kept.last(), &redo), (Some(RedoView::ChangeMode { .. }), Some(RedoView::ChangeMode { .. }))) {
+                kept.extend(redo);
+            }
             return;
         }
         let Some(earlier) = st.history.past_len().checked_sub(1).and_then(|row| st.history.row_id(row)) else { return };
@@ -357,7 +365,7 @@ pub(crate) fn keep_step_view(st: &mut DocState, mut from: u64, view: ChannelView
     }
     let history = &st.history;
     st.undo_channel_views.retain(|(kept_from, kept_to, ..)| *kept_to != to && history.row_of(*kept_from).is_some() && history.row_of(*kept_to).is_some());
-    st.undo_channel_views.push((from, to, view, redo));
+    st.undo_channel_views.push((from, to, view, redo.into_iter().collect()));
 }
 
 /// Undo just left the state `left` for the current one: when that undid a step with a kept view,
@@ -377,7 +385,19 @@ pub(crate) fn restore_view_after_undo(st: &mut DocState, left: Option<u64>) {
 pub(crate) fn restore_view_after_redo(st: &mut DocState, left: Option<u64>) {
     let Some(left) = left else { return };
     let Some(id) = st.history.row_id(st.history.past_len()) else { return };
-    let Some(redo) = st.undo_channel_views.iter().find(|(from, to, ..)| *from == left && *to == id).and_then(|(.., redo)| redo.clone()) else { return };
+    let Some((.., redo)) = st.undo_channel_views.iter().find(|(from, to, ..)| *from == left && *to == id) else { return };
     let doc = st.doc.clone();
-    redo.apply(&mut st.channel_view, &doc);
+    for change in redo {
+        change.apply(&mut st.channel_view, &doc);
+    }
+}
+
+/// Whether a step since `earlier`, a history this document's goes on from, changed the colour mode,
+/// also when a later one changed it back.
+pub(crate) fn mode_changed_since(st: &DocState, earlier: &photocraft_ops::History) -> bool {
+    st.undo_channel_views.iter().any(|(_, to, _, redo)| {
+        redo.iter().any(|change| matches!(change, RedoView::ChangeMode { .. } | RedoView::Whole(_)))
+            && st.history.row_of(*to).is_some()
+            && earlier.row_of(*to).is_none()
+    })
 }
