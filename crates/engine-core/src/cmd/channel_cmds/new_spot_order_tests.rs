@@ -223,6 +223,60 @@ fn deleting_the_state_of_a_new_spot_channel_brings_the_view_back() {
     }
 }
 
+/// With Allow Non-Linear History a new state goes after the later ones, which stay: Undo leaves it for the last of them.
+#[test]
+fn undo_to_a_later_state_that_stayed_brings_the_view_back() {
+    let mut s = document(&["Alpha 1"]);
+    s.execute("history.options", json!({"allowNonLinearHistory": true})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    assert!(s.undo());
+    s.execute("channel.target", json!({"channel": "red"})).unwrap();
+    set_eye(&mut s, "Alpha 1", true);
+    let before = view(&s).clone();
+    new_spot(&mut s, "Ink");
+    assert!(s.undo());
+    assert_eq!(s.active().unwrap().doc.layers.len(), 2, "the state that stayed");
+    assert_eq!((names(&s), view(&s)), (vec!["Alpha 1"], &before));
+    s.execute("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+    assert!(s.redo());
+    assert_eq!((names(&s), active(&s)), (vec!["Ink", "Alpha 1"], Some("Alpha 1")));
+}
+
+/// History panel › Delete of a state between two others makes one step of the two steps beside it.
+#[test]
+fn deleting_a_state_between_two_others_joins_what_their_steps_keep() {
+    // The first new spot channel's state goes while it is an earlier state, the current one and a later one.
+    for undone in 0..=2 {
+        let mut s = document(&["Alpha 1"]);
+        s.execute("history.options", json!({"allowNonLinearHistory": true})).unwrap();
+        s.execute("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+        let before = view(&s).clone();
+        new_spot(&mut s, "First");
+        let first = s.active().unwrap().history.past_len();
+        new_spot(&mut s, "Second");
+        for _ in 0..undone {
+            assert!(s.undo());
+        }
+        s.execute("history.deleteState", json!({"state": first})).unwrap();
+        assert!(undone > 0 || s.undo());
+        assert_eq!((names(&s), view(&s)), (vec!["Alpha 1"], &before), "{undone} undone");
+        assert!(s.redo());
+        assert_eq!((names(&s), active(&s)), (vec!["First", "Second", "Alpha 1"], Some("Alpha 1")), "{undone} undone");
+    }
+
+    // A state that kept no view, before the one of a new spot channel.
+    let mut s = document(&["Alpha 1"]);
+    s.execute("history.options", json!({"allowNonLinearHistory": true})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let between = s.active().unwrap().history.past_len();
+    s.execute("channel.target", json!({"channel": "red"})).unwrap();
+    let before = view(&s).clone();
+    new_spot(&mut s, "Ink");
+    s.execute("history.deleteState", json!({"state": between})).unwrap();
+    assert!(s.undo());
+    assert_eq!((names(&s), view(&s)), (vec!["Alpha 1"], &before));
+}
+
 /// Not measured, so kept: in Quick Mask the mask stays what is edited, and leaving it targets the ink from before.
 #[test]
 fn in_quick_mask_the_mask_stays_active_and_the_saved_ink_moves_with_its_channel() {

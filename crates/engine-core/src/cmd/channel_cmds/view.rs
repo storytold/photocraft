@@ -270,10 +270,12 @@ pub fn composite_name(mode: ColorMode) -> &'static str {
 // Undo of a step that targets the channel it creates
 
 /// Before New Channel or Calculations (Result: New Channel), which target the channel they make:
-/// the history state the step starts from and the channel view then.
+/// the history state that Undo of the step goes back to and the channel view then.
 pub(crate) fn view_before_step(s: &Session) -> Option<(u64, ChannelView)> {
     let st = s.active()?;
-    Some((st.history.row_id(st.history.past_len())?, st.channel_view.clone()))
+    // With Allow Non-Linear History the later states stay, and Undo leaves the new one for the last of them.
+    let above = if st.history.non_linear { st.history.row_ids().last() } else { st.history.row_id(st.history.past_len()) };
+    Some((above?, st.channel_view.clone()))
 }
 
 /// After that step: undoing it (leaving the state it made for the one it started from) brings
@@ -398,4 +400,21 @@ pub(crate) fn restore_view_after_redo(st: &mut DocState, left: Option<u64>) {
     let Some(redo) = st.undo_channel_views.iter().find(|(from, to, ..)| *from == left && *to == id).and_then(|(.., redo)| redo.clone()) else { return };
     let doc = st.doc.clone();
     redo.apply(&mut st.channel_view, &doc);
+}
+
+/// History panel › Delete took the state `gone` out of the list and left the ones beside it: Undo and Redo go straight
+/// from one to the other now, so what the two steps kept belongs to one step.
+pub(crate) fn join_views_over(st: &mut DocState, [above, gone, below]: [Option<u64>; 3]) {
+    let mut taken = |from: Option<u64>, to: Option<u64>| {
+        let i = st.undo_channel_views.iter().position(|kept| (Some(kept.0), Some(kept.1)) == (from, to))?;
+        Some(st.undo_channel_views.remove(i))
+    };
+    let (first, next) = (taken(above, gone), taken(gone, below));
+    let (Some(above), Some(below)) = (above, below) else { return };
+    let Some(view) = first.as_ref().or(next.as_ref()).map(|kept| kept.2.clone()) else { return };
+    let redo = match (first.and_then(|kept| kept.3), next.and_then(|kept| kept.3)) {
+        (Some(first), Some(next)) => Some(first.then(next)),
+        (first, next) => first.or(next),
+    };
+    st.undo_channel_views.push((above, below, view, redo));
 }
