@@ -989,17 +989,21 @@ fn new_from_clipboard(s: &mut Session) -> Result<Value> {
     Ok(json!({"document": i, "width": w, "height": h}))
 }
 
-fn layer_via(s: &mut Session, cut: bool) -> Result<Value> {
+/// `pixels` asks a copy with a selection to lift the selected pixels from a shape layer too.
+fn layer_via(s: &mut Session, cut: bool, pixels: bool) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let id = active_id(s)?;
     let has_sel = d.doc.selection.is_some();
-    if !has_sel && !cut && crate::layer_multi_cmds::multi(s, &Value::Null) {
+    let multi = !cut && crate::layer_multi_cmds::multi(s, &Value::Null);
+    if !has_sel && multi {
         // No selection, several layers selected: copy every one of them (Photoshop, #2777).
         return crate::layer_multi_cmds::duplicate_selected(s, true, "Layer Via Copy");
     }
-    if !has_sel && !cut {
-        // No selection: Layer via Copy duplicates the whole layer (Photoshop).
-        let nid = s.edit("Layer Via Copy", |doc, active| {
+    // One shape layer with a selection: the whole shape is copied, still editable, and the selection stays.
+    let whole_shape = has_sel && !cut && !multi && !pixels && d.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)));
+    if !cut && (!has_sel || whole_shape) {
+        let label = if whole_shape { "Shape Layer Via Copy" } else { "Layer Via Copy" };
+        let nid = s.edit(label, |doc, active| {
             let src = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
             let mut dup = src.duplicate();
             dup.name = doc.copy_name(&src.name);
@@ -1613,8 +1617,16 @@ pub fn specs() -> Vec<CommandSpec> {
             has_clip,
             |s, p| paste(s, p, true)
         ),
-        spec!("layer.new.layerViaCopy", "Layer Via Copy", &["Layer", "New"], Some("Cmd+J"), "{}", layer_new_mode_enabled, |s, _| layer_via(s, false)),
-        spec!("layer.new.layerViaCut", "Layer Via Cut", &["Layer", "New"], Some("Cmd+Shift+J"), "{}", can_layer_via_cut, |s, _| layer_via(s, true)),
+        spec!(
+            "layer.new.layerViaCopy",
+            "Layer Via Copy",
+            &["Layer", "New"],
+            Some("Cmd+J"),
+            r##"{"pixels":bool?} (with a selection a shape layer is copied whole; "pixels":true copies its selected pixels)"##,
+            layer_new_mode_enabled,
+            |s, p| layer_via(s, false, p.get("pixels").and_then(Value::as_bool).unwrap_or(false))
+        ),
+        spec!("layer.new.layerViaCut", "Layer Via Cut", &["Layer", "New"], Some("Cmd+Shift+J"), "{}", can_layer_via_cut, |s, _| layer_via(s, true, false)),
         spec!("layer.mergeVisible", "Merge Visible", &["Layer"], Some("Cmd+Shift+E"), "{}", has_doc, |s, _| merge_visible(s)),
         spec!("image.autoTone", "Auto Tone", &["Image"], Some("Cmd+Shift+L"), "{}", has_pixels, |s, _| auto_adjust(s, "tone")),
         spec!("image.autoContrast", "Auto Contrast", &["Image"], Some("Cmd+Alt+Shift+L"), "{}", has_pixels, |s, _| auto_adjust(s, "contrast")),
@@ -1692,3 +1704,7 @@ mod transform_again_needs_prior_tests;
 #[cfg(test)]
 #[path = "layer_new_special_modes_tests.rs"]
 mod layer_new_special_modes_tests;
+
+#[cfg(test)]
+#[path = "shape_layer_via_copy_tests.rs"]
+mod shape_layer_via_copy_tests;
