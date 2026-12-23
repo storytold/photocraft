@@ -1243,11 +1243,19 @@ impl BezierMesh {
         let new = [old[0] + d[0], old[1] + d[1]];
         let mut out = self.clone();
         out.shift_handle(index, d);
-        let scale = old[0].hypot(old[1]) * new[0].hypot(new[1]);
-        // A handle that lies on its point has no direction to turn from or to.
-        if !corner && scale > 1e-12 {
-            let (cos, sin) = ((old[0] * new[0] + old[1] * new[1]) / scale, (old[0] * new[1] - old[1] * new[0]) / scale);
-            let turned = [opposite[0] * cos - opposite[1] * sin, opposite[0] * sin + opposite[1] * cos];
+        // A handle that comes to lie on its point has no direction to turn to: the opposite one stays.
+        if let Some(to) = direction(new).filter(|_| !corner) {
+            let turned = match direction(old) {
+                Some(from) => {
+                    let (cos, sin) = (from[0] * to[0] + from[1] * to[1], from[0] * to[1] - from[1] * to[0]);
+                    [opposite[0] * cos - opposite[1] * sin, opposite[0] * sin + opposite[1] * cos]
+                }
+                // It lay on its point, so there is no angle to turn by: the opposite one goes straight across from it.
+                None => {
+                    let length = opposite[0].hypot(opposite[1]);
+                    [-to[0] * length, -to[1] * length]
+                }
+            };
             out.shift_handle(other, [turned[0] - opposite[0], turned[1] - opposite[1]]);
         }
         out.is_valid().then_some(out)
@@ -1289,6 +1297,17 @@ impl BezierMesh {
     pub fn control_bounds(&self) -> [f64; 4] {
         self.points.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])])
     }
+}
+
+/// `v` at length 1, `None` when it has no length. Scaled down first, so a long vector does not overflow.
+fn direction(v: [f64; 2]) -> Option<[f64; 2]> {
+    let largest = v[0].abs().max(v[1].abs());
+    if largest <= 1e-12 {
+        return None;
+    }
+    let v = [v[0] / largest, v[1] / largest];
+    let length = v[0].hypot(v[1]);
+    Some([v[0] / length, v[1] / length])
 }
 
 fn move_control_points(points: &mut [[f64; 2]], nx: usize, ny: usize, cols: usize, rows: usize, shares: &[f64], delta: [f64; 2]) {
