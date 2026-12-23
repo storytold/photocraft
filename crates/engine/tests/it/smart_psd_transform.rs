@@ -189,11 +189,18 @@ fn a_mesh_warp_acts_as_on_a_layer_stored_at_its_own_size() {
 fn a_frame_fits_the_image_as_one_stored_at_its_own_size() {
     for mode in ["contentToFrame", "frameToContent", "centerContent"] {
         let run = |k: f64| {
-            let (mut s, _) = opened(k);
-            let made = s.execute("layer.new.frameFromLayers", json!({})).unwrap();
+            let (mut s, id) = opened(k);
+            let made = s.execute("layer.new.frame", json!({"x": 8, "y": 4, "width": 40, "height": 50})).unwrap();
             let frame = made["layer"].as_u64().unwrap();
+            // As a file opens it: the placed layer in the frame, not drawn again yet.
+            s.edit("Framed image", |doc, _| {
+                let image = doc.remove(LayerId(id)).unwrap();
+                *doc.layer_mut(LayerId(frame)).unwrap().children_mut().unwrap() = vec![image];
+                Ok(())
+            })
+            .unwrap();
             s.execute("layer.frame.fit", json!({"layer": frame, "mode": mode})).unwrap();
-            let art = shown(doc(&s), smart(doc(&s)).0);
+            let art = shown(doc(&s), id);
             (art, doc(&s).layer(LayerId(frame)).unwrap().frame.as_ref().unwrap().transform.m)
         };
         let (art, frame) = run(1.0);
