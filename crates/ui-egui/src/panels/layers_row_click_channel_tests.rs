@@ -137,3 +137,26 @@ fn a_thumbnail_click_that_selects_by_itself_makes_the_composite_active() {
         }
     }
 }
+
+/// A plain click on a frame's content selects the frame's child: a new selection from the frame, the same one from the
+/// child.
+#[test]
+fn a_click_on_a_frames_content_compares_with_the_child_it_selects() {
+    for (from_child, composite) in [(false, true), (true, false)] {
+        let mut s = Session::new();
+        s.execute("file.new", json!({"width": 160, "height": 120, "depth": 8})).unwrap();
+        let content = s.execute("layer.new.layer", json!({"name": "Content"})).unwrap()["layer"].as_u64().unwrap();
+        let frame = s.execute("layer.new.frame", json!({"x": 20, "y": 18, "width": 90, "height": 68})).unwrap()["layer"].as_u64().unwrap();
+        s.execute("layer.setProps", json!({"layer": frame, "name": "Frame"})).unwrap();
+        s.execute("layer.frame.setContent", json!({"layer": frame, "content": content})).unwrap();
+        let child = s.active().unwrap().doc.layer(photocraft_doc::LayerId(frame)).unwrap().children().unwrap()[0].id;
+        s.execute("layer.select", json!({"layer": if from_child { child.0 } else { frame }, "mode": "replace"})).unwrap();
+        s.execute("channel.target", json!({"channel": "red"})).unwrap();
+        let mut h = harness(s);
+        assert!(!shows_composite(&h), "red is targeted first");
+        let at = thumb(&h, "Frame", LayerPart::FrameContent).center();
+        click(&mut h, at, Modifiers::NONE);
+        assert_eq!(h.state().session.active().unwrap().selected_layers(), &[child]);
+        assert_eq!(shows_composite(&h), composite, "from the child: {from_child}");
+    }
+}

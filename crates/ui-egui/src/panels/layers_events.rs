@@ -483,8 +483,19 @@ fn end_mask_view(app: &PhotocraftApp, l: &Layer, actions: &mut Vec<Action>) {
 /// [`target_composite`] for a row's select event: a primary-button click only. Keys, a right-click, a marquee and the
 /// filter bar keep the channel (not measured).
 fn target_composite_on_click(st: &photocraft_engine::DocState, select: &LayerSelect<LayerId>, actions: &mut Vec<Action>) {
-    if select.click {
-        target_composite(st, &select.change, actions);
+    if !select.click {
+        return;
+    }
+    // A plain click on a frame's content names the frame, but selects its child.
+    let child = match &select.change {
+        SelectionChange::Set(ids) if ids.len() == 1 && select.part == Some(LayerPart::FrameContent) && select.mods == Mods::default() => {
+            st.doc.layer(ids[0]).filter(|l| l.frame.is_some()).and_then(|l| l.children()).and_then(|children| children.first())
+        }
+        _ => None,
+    };
+    match child {
+        Some(child) => target_composite(st, &SelectionChange::Set(vec![child.id]), actions),
+        None => target_composite(st, &select.change, actions),
     }
 }
 
