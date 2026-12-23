@@ -108,10 +108,11 @@ fn reset_under_a_placement_removes_only_the_warp() {
     }
 }
 
-/// A stored warp whose grid is upright in the document, but not over its flipped source, opens flat. Left alone, or
+/// A flat grid committed on a flipped object removes its warp and keeps the flip (#27072). It used to store a warp that
+/// turned the source back. A document may still hold one: it opens as the picture shows it, turned. Left alone, or
 /// after a drag that ends where it began, it stays; Reset removes it, also when such a drag follows.
 #[test]
-fn reset_removes_a_stored_warp_that_is_flat_only_in_the_document() {
+fn reset_removes_a_stored_warp_that_turns_a_flipped_source_back() {
     use craft::behavior::{EditEvent, EditEvents, GestureId};
 
     let ctx = egui::Context::default();
@@ -126,12 +127,28 @@ fn reset_removes_a_stored_warp_that_is_flat_only_in_the_document() {
     let b = session_warp(&app).bounds;
     cancel(&mut app);
     app.run("edit.transform.warp", json!({"warp": Warp::custom(BezierMesh::identity(b, 1, 1), b), "rect": b})).unwrap();
+    assert!(stored(&app).is_none(), "a flat grid is no warp under a flip either");
+    assert_eq!(bounds(&app), bounds(&plain), "where the unwarped object is");
+    app.run("edit.undo", json!({})).unwrap();
+
+    let b = stored(&app).expect("the arc").bounds;
+    let turned = Warp::custom(BezierMesh::identity(b, 1, 1).map_points(|[x, y]| [b[0] + b[2] - x, y]), b);
+    app.session
+        .edit("Turned back", |doc, active| {
+            if let Some(LayerContent::Smart(sm)) = active.and_then(|id| doc.layer_mut(id)).map(|l| &mut l.content) {
+                sm.warp = Some(turned.clone());
+            }
+            Ok(())
+        })
+        .unwrap();
     let kept = stored(&app).expect("a warp is stored");
     assert!(!kept.is_identity(), "not flat over the source");
     let before = steps(&app);
 
     begin_warp(&mut app, &ctx).unwrap();
-    assert!(session_warp(&app).is_identity(), "flat in the document");
+    let shown = session_warp(&app);
+    let ends = [shown.bounds[0], shown.bounds[2]].map(|x| shown.map(x, shown.bounds[1]).0);
+    assert!(ends[0] > ends[1], "turned in the document, as the picture is: {ends:?}");
     let opened = app.ui.transform.as_ref().and_then(|t| t.session.warp()).unwrap().mesh.clone();
     let mut dragged = opened.clone();
     dragged.points[0].x -= 4.0;
@@ -160,7 +177,8 @@ fn reset_removes_a_stored_warp_that_is_flat_only_in_the_document() {
     // A Free Transform copy, whose session keeps no opening state.
     crate::menus::invoke(&mut app, &ctx, "edit.freeTransformCopy", json!({})).unwrap();
     enter_warp(&mut app, &ctx).unwrap();
-    assert!(app.ui.transform.as_ref().is_some_and(|t| t.made.is_some()) && session_warp(&app).is_identity(), "a copy, flat");
+    assert!(app.ui.transform.as_ref().is_some_and(|t| t.made.is_some()), "a copy");
+    assert_eq!(session_warp(&app).mesh, shown.mesh, "on the same grid");
     drag_and_back(&mut app);
     commit(&mut app);
     assert_eq!(stored(&app), Some(kept), "the copy keeps the warp");
