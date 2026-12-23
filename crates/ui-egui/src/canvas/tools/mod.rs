@@ -504,6 +504,7 @@ impl CanvasTool for Preflight<'_, '_> {
         // A finger under Disable Touch Drawing only moves the view: the press, its drags and its release reach no tool.
         let (blocked, maker) = self.scope.with_app(|app| (app.stylus.touch_drawing.blocks(pointer.pos), app.stylus.touch_drawing.maker(pointer.pos)));
         if blocked && pointer.button == PointerButton::Primary && !self.inner.view_only() {
+            self.scope.with_app(|app| app.stylus.touch_drawing.refuse(pointer.pos));
             return ToolAction::Done;
         }
         // A pen's press that comes a pass after its touch event has lost its force, which would paint a mouse's full dab.

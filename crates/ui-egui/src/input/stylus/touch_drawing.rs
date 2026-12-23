@@ -8,12 +8,15 @@
 //!
 //! While the pen touches, it owns the pointer: fingers that rest on the screen or come down then are dropped until they
 //! lift, so they neither move the stroke, lend it their force, nor pinch the view under it.
+//!
+//! egui-winit follows the contacts of each OS window on its own, so each window has its own state ([`TouchWindows`]).
 
 use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use egui::{Event, Modifiers, PointerButton, Pos2, TouchDeviceId, TouchId, TouchPhase};
 
-use super::{CONTACTS, PenContacts};
+use super::{CONTACTS, PenContacts, StylusFeed};
 
 /// Most passes after its event's own that the canvas gets a press in.
 const LATE_PASSES: u32 = 1;
@@ -40,12 +43,20 @@ pub(crate) enum Maker {
     },
 }
 
+/// A primary press, and the contact it came from.
+#[derive(Clone, Copy, Debug)]
+struct Press {
+    pos: Pos2,
+    maker: Maker,
+    contact: Option<TouchId>,
+}
+
 /// What egui-winit's pointer events after a touch event are: the ones it made from a dropped finger go with it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Follows {
     Nothing,
     /// The press of a contact.
-    Press(Maker),
+    Press(TouchId, Maker),
     /// A dropped finger's pointer events at `pos`.
     Dropped {
         pos: Pos2,
@@ -56,14 +67,19 @@ enum Follows {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TouchDrawing {
     /// Preferences › Tools › Disable Touch Drawing.
-    pub disabled: bool,
+    disabled: bool,
+    contacts: PenContacts,
     fingers: Vec<Finger>,
     /// The contact egui-winit makes the pointer from (its `pointer_touch_id`).
     owner: Option<TouchId>,
-    /// The primary presses no pass has taken yet, in order: where, and what made it.
-    presses: VecDeque<(Pos2, Maker)>,
+    /// The pen contact whose pointer events are made here, as egui-winit follows another contact.
+    driven: Option<TouchId>,
+    /// The contact down whose press the canvas last refused.
+    refused: Option<TouchId>,
+    /// The primary presses no pass has taken yet, in order.
+    presses: VecDeque<Press>,
     /// The last presses the passes took, the newest last.
-    taken: VecDeque<(Pos2, Maker)>,
+    taken: VecDeque<Press>,
     /// How many passes ago the last press came.
     quiet: u32,
     /// The pass [`Self::note_pass`] last read.
@@ -72,25 +88,30 @@ pub(crate) struct TouchDrawing {
 
 impl TouchDrawing {
     /// What made the primary press at `pos` that the canvas gets in this pass.
-    pub fn maker(&self, pos: Pos2) -> Maker {
-        self.taken.iter().rev().find(|(at, _)| *at == pos).map_or(Maker::Mouse, |(_, maker)| *maker)
+    fn maker(&self, pos: Pos2) -> Maker {
+        self.taken.iter().rev().find(|press| press.pos == pos).map_or(Maker::Mouse, |press| press.maker)
     }
 
     /// Whether the primary press at `pos` is a finger's that must not reach a tool.
-    pub fn blocks(&self, pos: Pos2) -> bool {
+    fn blocks(&self, pos: Pos2) -> bool {
         self.disabled && self.maker(pos) == Maker::Finger
     }
 
+    /// The canvas gave the press at `pos` to no tool.
+    fn refuse(&mut self, pos: Pos2) {
+        self.refused = self.taken.iter().rev().find(|press| press.pos == pos).and_then(|press| press.contact);
+    }
+
     /// Whether a press that may come in this pass is such a finger's.
-    pub fn blocks_now(&self) -> bool {
-        self.disabled && self.quiet <= LATE_PASSES && self.taken.back().is_some_and(|(_, maker)| *maker == Maker::Finger)
+    fn blocks_now(&self) -> bool {
+        self.disabled && self.quiet <= LATE_PASSES && self.taken.back().is_some_and(|press| press.maker == Maker::Finger)
     }
 
     /// Follows a frame's `events` before the app sees them, and drops the fingers' while the pen touches. `known` are
     /// the touch ids the platform knows as a pen's ([`PenContacts::follow`]); `feed_down` says the tablet feed's pen
     /// touches (WinTab, whose pen arrives as a mouse). True when a pen contact was down at any point of the frame.
-    pub fn route(&mut self, events: &mut Vec<Event>, contacts: &mut PenContacts, known: Option<&[TouchId]>, feed_down: bool, modifiers: Modifiers) -> bool {
-        let mut pen = contacts.pen_down();
+    fn route(&mut self, events: &mut Vec<Event>, known: Option<&[TouchId]>, feed_down: bool, modifiers: Modifiers) -> bool {
+        let mut pen = self.contacts.pen_down();
         let mut out = Vec::with_capacity(events.len());
         if self.disabled && feed_down {
             self.yield_to_pen(&mut out, modifiers);
@@ -102,10 +123,13 @@ impl TouchDrawing {
                 continue;
             };
             let ends = matches!(phase, TouchPhase::End | TouchPhase::Cancel);
-            let before = contacts.is_pen(id);
-            contacts.follow(&event, known);
-            let is_pen = if ends { before } else { contacts.is_pen(id) };
+            let before = self.contacts.is_pen(id);
+            self.contacts.follow(&event, known);
+            let is_pen = if ends { before } else { self.contacts.is_pen(id) };
             pen |= is_pen == Some(true);
+            // Without known ids a contact can turn out to be the pen's only at its first force.
+            let late = phase == TouchPhase::Move && before == Some(false) && is_pen == Some(true);
+            let comes_down = is_pen == Some(true) && (late || phase == TouchPhase::Start);
             let owns = self.owner.is_none_or(|owner| owner == id);
             match phase {
                 TouchPhase::Start if owns => self.owner = Some(id),
@@ -114,7 +138,7 @@ impl TouchDrawing {
             }
             follows = Follows::Nothing;
             if is_pen == Some(false) {
-                let dropped = self.finger(device_id, id, phase, pos, self.disabled && (feed_down || contacts.pen_down()));
+                let dropped = self.finger(device_id, id, phase, pos, self.disabled && (feed_down || self.contacts.pen_down()));
                 if dropped {
                     if owns {
                         follows = Follows::Dropped { pos };
@@ -123,19 +147,28 @@ impl TouchDrawing {
                 }
             }
             if is_pen == Some(true) {
-                // Without known ids a contact can turn out to be the pen's only at its first force.
                 self.fingers.retain(|finger| finger.id != id);
-                if self.disabled && phase == TouchPhase::Start {
+                if self.disabled && comes_down {
                     self.yield_to_pen(&mut out, modifiers);
                 }
             }
             if phase == TouchPhase::Start && owns {
-                follows = Follows::Press(if is_pen == Some(true) { pen_maker(force) } else { Maker::Finger });
+                follows = Follows::Press(id, if is_pen == Some(true) { pen_maker(force) } else { Maker::Finger });
             }
             out.push(event);
+            if self.disabled && late && owns {
+                self.press_again(id, pos, force, modifiers, &mut out);
+            }
             // The finger still counts as egui-winit's pointer, so the pen's pointer events are missing.
-            if self.disabled && is_pen == Some(true) && !owns {
-                self.pen_pointer(phase, pos, force, modifiers, &mut out);
+            if self.disabled && comes_down && !owns {
+                self.driven = Some(id);
+                self.pen_pointer(TouchPhase::Start, id, pos, force, modifiers, &mut out);
+            } else if self.driven == Some(id) && !owns {
+                self.pen_pointer(phase, id, pos, force, modifiers, &mut out);
+            }
+            if ends {
+                self.driven = self.driven.filter(|driven| *driven != id);
+                self.refused = self.refused.filter(|refused| *refused != id);
             }
         }
         *events = out;
@@ -148,11 +181,12 @@ impl TouchDrawing {
             (Event::PointerMoved(at), Follows::Dropped { pos }) if *at == pos => return follows,
             (Event::PointerButton { button: PointerButton::Primary, .. }, Follows::Dropped { .. }) => return follows,
             (Event::PointerGone, Follows::Dropped { .. }) => return Follows::Nothing,
-            (Event::PointerMoved(_), Follows::Press(_)) => follows,
+            (Event::PointerMoved(_), Follows::Press(..)) => follows,
             _ => Follows::Nothing,
         };
         if let Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, .. } = &event {
-            self.pressed(*pos, if let Follows::Press(maker) = follows { maker } else { Maker::Mouse });
+            let (contact, maker) = if let Follows::Press(id, maker) = follows { (Some(id), maker) } else { (None, Maker::Mouse) };
+            self.pressed(Press { pos: *pos, maker, contact });
         }
         out.push(event);
         next
@@ -191,30 +225,41 @@ impl TouchDrawing {
         }
     }
 
-    /// The pointer events egui-winit makes from a contact, for a pen it did not make them from.
-    fn pen_pointer(&mut self, phase: TouchPhase, pos: Pos2, force: Option<f32>, modifiers: Modifiers, out: &mut Vec<Event>) {
-        let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
-        match phase {
-            TouchPhase::Start => {
-                self.pressed(pos, pen_maker(force));
-                out.extend([Event::PointerMoved(pos), button(true)]);
-            }
-            TouchPhase::Move => out.push(Event::PointerMoved(pos)),
-            TouchPhase::End => out.extend([button(false), Event::PointerGone]),
-            TouchPhase::Cancel => out.push(Event::PointerGone),
+    /// Contact `id` came down as a finger and is the pen's: its press counts as the pen's when the canvas has yet to
+    /// get it, and comes again when the canvas refused it. A press something else took, such as a button, stays.
+    fn press_again(&mut self, id: TouchId, pos: Pos2, force: Option<f32>, modifiers: Modifiers, out: &mut Vec<Event>) {
+        if let Some(press) = self.presses.iter_mut().find(|press| press.contact == Some(id)) {
+            press.maker = pen_maker(force);
+        } else if self.refused == Some(id) {
+            self.refused = None;
+            out.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers });
+            self.pen_pointer(TouchPhase::Start, id, pos, force, modifiers, out);
         }
     }
 
-    fn pressed(&mut self, pos: Pos2, maker: Maker) {
+    /// The pointer events egui-winit makes from a contact, for a pen it did not make them from.
+    fn pen_pointer(&mut self, phase: TouchPhase, id: TouchId, pos: Pos2, force: Option<f32>, modifiers: Modifiers, out: &mut Vec<Event>) {
+        let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+        match phase {
+            TouchPhase::Start => {
+                self.pressed(Press { pos, maker: pen_maker(force), contact: Some(id) });
+                out.extend([Event::PointerMoved(pos), button(true)]);
+            }
+            TouchPhase::Move => out.push(Event::PointerMoved(pos)),
+            TouchPhase::End | TouchPhase::Cancel => out.extend([button(false), Event::PointerGone]),
+        }
+    }
+
+    fn pressed(&mut self, press: Press) {
         if self.presses.len() >= CONTACTS {
             self.presses.pop_front();
         }
-        self.presses.push_back((pos, maker));
+        self.presses.push_back(press);
     }
 
     /// Takes over the press the running pass carries, once per pass, before a tool gets it. The runtime gives a pass at
     /// most one press and keeps their order; a press nothing announced (automation) is no finger's.
-    pub fn note_pass(&mut self, ctx: &egui::Context) {
+    fn note_pass(&mut self, ctx: &egui::Context) {
         let pass = (ctx.viewport_id(), ctx.cumulative_pass_nr());
         if self.pass == Some(pass) {
             return;
@@ -228,13 +273,106 @@ impl TouchDrawing {
             })
         });
         let Some(pos) = press else { return };
-        let at = self.presses.iter().position(|(at, _)| *at == pos);
-        let maker = at.and_then(|at| self.presses.drain(..=at).next_back()).map_or(Maker::Mouse, |(_, maker)| maker);
+        let at = self.presses.iter().position(|press| press.pos == pos);
+        let press = at.and_then(|at| self.presses.drain(..=at).next_back()).unwrap_or(Press { pos, maker: Maker::Mouse, contact: None });
         if self.taken.len() >= CONTACTS {
             self.taken.pop_front();
         }
-        self.taken.push_back((pos, maker));
+        self.taken.push_back(press);
         self.quiet = 0;
+    }
+}
+
+/// The state of every OS window. Cloning shares it: eframe runs `App::raw_input_hook` for the main window only, so the
+/// others' input is followed in an egui plugin ([`WindowTouches`]), which has no app.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TouchWindows(Arc<Mutex<Windows>>);
+
+#[derive(Debug, Default)]
+struct Windows {
+    disabled: bool,
+    /// The touch ids the platform knew as a pen's when the main window's frame began, which the windows it draws share.
+    known: Option<Vec<TouchId>>,
+    by_id: egui::ViewportIdMap<TouchDrawing>,
+    /// The window whose canvas runs.
+    current: egui::ViewportId,
+}
+
+impl Windows {
+    fn route(&mut self, raw: &mut egui::RawInput, feed_down: bool, modifiers: Modifiers) -> bool {
+        let window = self.by_id.entry(raw.viewport_id).or_default();
+        window.disabled = self.disabled;
+        window.route(&mut raw.events, self.known.as_deref(), feed_down, modifiers)
+    }
+}
+
+impl TouchWindows {
+    /// The state of `ctx`, which its app and its plugin share.
+    pub fn of(ctx: &egui::Context) -> Self {
+        ctx.data_mut(|data| data.get_temp_mut_or_default::<Self>(egui::Id::unique("photocraft::stylus::touch_windows")).clone())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Windows> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The main window's frame begins: [`TouchDrawing::route`] with the preference and the pen ids of now.
+    pub fn begin_frame(&self, raw: &mut egui::RawInput, disabled: bool, known: Option<Vec<TouchId>>, feed_down: bool, modifiers: Modifiers) -> bool {
+        let mut windows = self.lock();
+        windows.disabled = disabled;
+        windows.known = known;
+        windows.route(raw, feed_down, modifiers)
+    }
+
+    /// See [`TouchDrawing::note_pass`]. The calls below are about the window of this pass.
+    pub fn note_pass(&self, ctx: &egui::Context) {
+        let mut windows = self.lock();
+        windows.current = ctx.viewport_id();
+        windows.by_id.entry(ctx.viewport_id()).or_default().note_pass(ctx);
+    }
+
+    fn with<R>(&self, read: impl FnOnce(&mut TouchDrawing) -> R) -> R {
+        let mut windows = self.lock();
+        let current = windows.current;
+        read(windows.by_id.entry(current).or_default())
+    }
+
+    /// See [`TouchDrawing::maker`].
+    pub fn maker(&self, pos: Pos2) -> Maker {
+        self.with(|window| window.maker(pos))
+    }
+
+    /// See [`TouchDrawing::blocks`].
+    pub fn blocks(&self, pos: Pos2) -> bool {
+        self.with(|window| window.blocks(pos))
+    }
+
+    /// See [`TouchDrawing::blocks_now`].
+    pub fn blocks_now(&self) -> bool {
+        self.with(|window| window.blocks_now())
+    }
+
+    /// See [`TouchDrawing::refuse`].
+    pub fn refuse(&self, pos: Pos2) {
+        self.with(|window| window.refuse(pos));
+    }
+}
+
+/// Follows the input of the OS windows other than the main one, floating documents' among them. It must be added ahead
+/// of the runtime's plugin (`app::framework::install`), whose input hook appends the injected steps.
+pub(crate) struct WindowTouches;
+
+impl egui::Plugin for WindowTouches {
+    fn debug_name(&self) -> &'static str {
+        "photocraft.window_touches"
+    }
+
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if input.viewport_id != egui::ViewportId::ROOT {
+            let feed_down = StylusFeed::of(ctx).pen_down();
+            let modifiers = ctx.input_for(input.viewport_id, |i| i.modifiers);
+            TouchWindows::of(ctx).lock().route(input, feed_down, modifiers);
+        }
     }
 }
 

@@ -402,3 +402,60 @@ fn without_known_ids_a_forceless_contact_is_a_finger() {
     s.drag(PEN, at, vec2(60.0, 0.0), Some(0.6));
     assert_ne!(s.revision(), before);
 }
+
+/// A pen whose pointer events are made here, because egui-winit still follows the palm, leaves no button held.
+#[test]
+fn a_pen_over_a_resting_hand_always_releases_its_press() {
+    for (cancelled, switched_off) in [(true, false), (false, true), (true, true)] {
+        let mut s = Screen::new(true);
+        let at = s.center();
+        let held = |s: &Screen| s.app.ctx.input(|input| input.pointer.primary_down());
+        s.touch(FINGER, TouchPhase::Start, at + vec2(120.0, 90.0), None);
+        s.touch(PEN, TouchPhase::Start, at, Some(0.5));
+        s.touch(PEN, TouchPhase::Move, at + vec2(30.0, 0.0), Some(0.5));
+        assert!(held(&s), "the pen presses");
+        if switched_off {
+            s.app.state_mut().run("prefs.set", json!({"path": "tools.disableTouchDrawing", "value": false})).unwrap();
+        }
+        s.touch(PEN, if cancelled { TouchPhase::Cancel } else { TouchPhase::End }, at + vec2(30.0, 0.0), None);
+        s.app.run_steps(3);
+        assert!(!held(&s), "cancelled {cancelled}, switched off {switched_off}");
+    }
+}
+
+/// Without known ids a pen that comes down with no force yet is told from a finger at its first force.
+#[test]
+fn a_pen_that_reports_its_force_late_still_paints() {
+    use egui_kittest::kittest::Queryable;
+    for palm in [false, true] {
+        for together in [false, true] {
+            let mut s = Screen::new(true);
+            s.app.state_mut().services.pen_touches = None;
+            let (at, before) = (s.center(), s.revision());
+            if palm {
+                s.touch(FINGER, TouchPhase::Start, at + vec2(120.0, 90.0), None);
+            }
+            let mut events = s.winit.contact(PEN, TouchPhase::Start, at, Some(0.0));
+            if !together {
+                s.frame(std::mem::take(&mut events));
+                s.app.run_steps(2);
+                assert_eq!(s.revision(), before);
+            }
+            events.extend(s.winit.contact(PEN, TouchPhase::Move, at + vec2(10.0, 0.0), Some(0.6)));
+            s.frame(events);
+            s.touch(PEN, TouchPhase::Move, at + vec2(60.0, 0.0), Some(0.6));
+            s.touch(PEN, TouchPhase::End, at + vec2(60.0, 0.0), Some(0.0));
+            s.app.run_steps(4);
+            assert_ne!(s.revision(), before, "palm {palm}, in one frame {together}");
+        }
+    }
+    // A button took the first press: it gets no second one, which would close the menu again.
+    let mut s = Screen::new(true);
+    s.app.state_mut().services.pen_touches = None;
+    let file = s.app.get_by_label("File").rect().center();
+    s.touch(PEN, TouchPhase::Start, file, Some(0.0));
+    s.touch(PEN, TouchPhase::Move, file, Some(0.6));
+    s.touch(PEN, TouchPhase::End, file, Some(0.0));
+    s.app.run_steps(4);
+    assert!(s.app.query_by_label_contains("Open…").is_some(), "the menu stays open");
+}

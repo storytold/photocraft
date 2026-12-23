@@ -140,6 +140,11 @@ impl StylusFeed {
     pub fn get(&self) -> Option<PenSample> {
         self.0.current().map(PenSample::of_pointer)
     }
+
+    /// Whether the pen touches the tablet.
+    fn pen_down(&self) -> bool {
+        self.get().is_some_and(|pen| pen.pressure > 0.0)
+    }
 }
 
 fn feed_id() -> egui::Id {
@@ -167,12 +172,10 @@ pub struct Stylus {
     time_ms: f64,
     /// The highest pen pressure (before the curve) since the drag began, for a tap's one dab.
     peak: f32,
-    /// The pen's touch contacts in the raw input, so a held pen is no press-and-hold right click.
-    pub(crate) pen_contacts: PenContacts,
     /// Pen presses made with the barrel button become right presses (`pen_barrel`).
     pub(crate) barrel: crate::pen_barrel::BarrelRightClick,
     /// Preferences › Tools › Disable Touch Drawing: whose press the canvas gets.
-    pub(crate) touch_drawing: touch_drawing::TouchDrawing,
+    pub(crate) touch_drawing: touch_drawing::TouchWindows,
     /// Tilt X, tilt Y, rotation of each point of the current drag (parallel to its points).
     pub(crate) stroke: Vec<[f32; 3]>,
     /// Whether each drag point carried pen pressure, independent of its numeric value.
@@ -186,13 +189,13 @@ pub struct Stylus {
 
 impl Default for Stylus {
     fn default() -> Self {
-        Self::over(StylusFeed::default())
+        Self::over(StylusFeed::default(), Default::default())
     }
 }
 
 impl Stylus {
-    /// The stylus state of an app whose platform writes the pen into `feed`.
-    pub(crate) fn over(feed: StylusFeed) -> Self {
+    /// The stylus state of an app whose platform writes the pen into `feed`; `touch_drawing` follows its windows' touches.
+    pub(crate) fn over(feed: StylusFeed, touch_drawing: touch_drawing::TouchWindows) -> Self {
         Self {
             feed,
             use_pressure: true,
@@ -203,9 +206,8 @@ impl Stylus {
             pose: None,
             time_ms: 0.0,
             peak: 0.0,
-            pen_contacts: PenContacts::default(),
             barrel: Default::default(),
-            touch_drawing: touch_drawing::TouchDrawing::default(),
+            touch_drawing,
             stroke: Vec::new(),
             pressure_present: Vec::new(),
             rotation_available: Vec::new(),
@@ -216,10 +218,10 @@ impl Stylus {
 
 impl Stylus {
     /// Follows a frame's touch events before the app sees them ([`touch_drawing`]). `known` are the touch ids the
-    /// platform knows as a pen's ([`crate::Services::pen_touches`]). True when a pen contact was down in the frame.
-    pub(crate) fn route_touches(&mut self, raw: &mut egui::RawInput, known: Option<&[egui::TouchId]>, modifiers: egui::Modifiers) -> bool {
-        let feed_down = self.feed.get().is_some_and(|pen| pen.pressure > 0.0);
-        self.touch_drawing.route(&mut raw.events, &mut self.pen_contacts, known, feed_down, modifiers)
+    /// platform knows as a pen's ([`crate::Services::pen_touches`]), `disabled` the Disable Touch Drawing preference.
+    /// True when a pen contact was down in the frame.
+    pub(crate) fn route_touches(&mut self, raw: &mut egui::RawInput, disabled: bool, known: Option<Vec<egui::TouchId>>, modifiers: egui::Modifiers) -> bool {
+        self.touch_drawing.begin_frame(raw, disabled, known, self.feed.pen_down(), modifiers)
     }
 
     /// Records the pointer the paint tool is handling: its time in milliseconds and its pen
