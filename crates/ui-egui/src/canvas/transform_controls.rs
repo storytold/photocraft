@@ -314,6 +314,7 @@ fn controls_box(
         .rules(rules)
         .rotate_zone(RotateZone::Band)
         .reference_point(true)
+        .reference_point_at_rest(false)
         .inside_moves(false)
         .session_arrows(false)
         .id(id);
@@ -325,8 +326,9 @@ fn controls_box(
 }
 
 /// Move › Show Transform Controls over the canvas body `rect`: a `TransformBox` on [`frame`] whose inside and outside
-/// (past the corner rotate bands) and arrow keys stay the Move tool's. Its centre is the reference point: a drag there
-/// moves the point in a Free Transform session, not the layer (measured, #18161). Its first `Begin`, or a still click on a
+/// (past the corner rotate bands) and arrow keys stay the Move tool's. Its centre is the reference point, not drawn until
+/// a press holds it or the keys pick it (measured, #25467): a drag there moves the point in a Free Transform session,
+/// not the layer (measured, #18161). Its first `Begin`, or a still click on a
 /// corner in the [`measured_view`], runs [`begin_controls`]; once
 /// a session starts, this pass's box events go to the session, and from the next pass the session's
 /// `TransformOverlay`, given the same [`box_id`](crate::transform_tool::box_id), carries the drag on.
@@ -418,3 +420,7 @@ mod quick_mask_transform_controls_tests;
 #[cfg(test)]
 #[path = "transform_controls_locked_hidden_tests.rs"]
 mod transform_controls_locked_hidden_tests;
+
+#[cfg(test)]
+#[path = "transform_controls_reference_point_tests.rs"]
+mod transform_controls_reference_point_tests;
