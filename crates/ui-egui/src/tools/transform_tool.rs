@@ -571,10 +571,20 @@ pub fn canvas_tool(session: &FreeTransform, snapped: Vec<SnapLine>) -> Transform
     TransformTool::new(&session.session, snapped)
 }
 
+/// Escape in the session: with a Split button armed on the warp grid it only ends that mode, else it cancels the
+/// session. A commit that runs keeps Escape for itself, and a warp with no grid has nothing to split (#27832).
+fn escape(app: &mut PhotocraftApp) {
+    if warp_grid_menu(app) && app.transform_preview.as_mut().and_then(|pv| pv.split.take()).is_some() {
+        app.ctx().request_repaint();
+        return;
+    }
+    cancel(app);
+}
+
 /// Applies what the tool's keys asked for: `(apply, discard)` from `TransformTool::take_keys`.
 pub fn tool_keys(app: &mut PhotocraftApp, (apply, discard): (bool, bool)) {
     if discard {
-        cancel(app);
+        escape(app);
     } else if apply && !app.properties_transform_holds_enter {
         apply_box(app);
     }
@@ -600,3 +610,6 @@ mod smart_object_mode_bar_tests;
 
 #[cfg(test)]
 mod bar_mode_key_tests;
+
+#[cfg(test)]
+mod warp_split_escape_tests;
