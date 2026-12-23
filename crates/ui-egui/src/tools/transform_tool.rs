@@ -47,8 +47,8 @@ pub use begin::{
 pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
 use clip::ClipSource;
 pub(crate) use commit::{
-    COMMIT_FIRST, SAVE_FOR_WEB, TASK_BAR_CLICK, answer_live_shape, before_save, commit_for_save, committing, greys_layer_menu, holds_bend, points_preset,
-    unsaved_transform,
+    COMMIT_FIRST, SAVE_FOR_WEB, TASK_BAR_CLICK, answer_live_shape, before_save, commit_for_save, committing, greys_layer_menu, points_preset,
+    transform_document, unsaved_transform,
 };
 pub use commit::{apply_box, apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
@@ -442,6 +442,11 @@ impl HeldWarp {
 fn quad_to_quad(from: [[f64; 2]; 4], to: [[f64; 2]; 4]) -> Option<Homography> {
     let unit = [0.0, 0.0, 1.0, 1.0];
     Some(Homography::rect_to_quad(unit, to)?.mul(&Homography::rect_to_quad(unit, from)?.inverse()?))
+}
+
+/// Whether the open box holds a bend while a box mode is picked: it is still on screen and commits with the box.
+pub(crate) fn holds_bend(app: &PhotocraftApp) -> bool {
+    app.transform_preview.as_ref().is_some_and(|pv| pv.held.is_some())
 }
 
 /// The warp held under the open box's mode, carried to where the box is now ([`HeldWarp`]); `None` in Warp mode, with

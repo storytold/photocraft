@@ -460,14 +460,10 @@ fn opens_export_dialog(id: &str) -> bool {
     matches!(id, "file.export.exportAs" | "layer.exportAs")
 }
 
-fn transform_document(app: &PhotocraftApp) -> Option<DocId> {
+/// The document the open box belongs to, `None` without a box.
+pub(crate) fn transform_document(app: &PhotocraftApp) -> Option<DocId> {
     app.ui.transform.as_ref()?;
     app.transform_preview.as_ref().map(|preview| preview.doc.id)
-}
-
-/// Whether the open box holds a bend while a box mode is picked: it is still on screen and commits with the box.
-pub(crate) fn holds_bend(app: &PhotocraftApp) -> bool {
-    app.transform_preview.as_ref().is_some_and(|pv| pv.held.is_some())
 }
 
 pub(crate) fn unsaved_transform(app: &PhotocraftApp) -> Option<DocId> {
@@ -476,7 +472,7 @@ pub(crate) fn unsaved_transform(app: &PhotocraftApp) -> Option<DocId> {
         (Some(_), Some(_)) => transform.warp_differs_from_opening(),
         _ => !transform.untouched(),
     };
-    let has_unsaved_change = has_unsaved_change || holds_bend(app);
+    let has_unsaved_change = has_unsaved_change || super::holds_bend(app);
     (committing(app).is_some() || has_unsaved_change).then(|| transform_document(app)).flatten()
 }
 
