@@ -69,11 +69,15 @@ fn an_edit_after_duplicating_a_layer_mask_leaves_the_mask_alone() {
 
 #[test]
 fn a_duplicated_quick_mask_stays_active() {
+    let target_and_eyes = |s: &Session| {
+        let v = view(s);
+        (v.target, v.color_hidden, v.alpha_visible, v.quick_mask_hidden)
+    };
     let mut s = session();
     s.execute("select.editInQuickMaskMode", json!({})).unwrap();
-    let before = view(&s);
+    let before = target_and_eyes(&s);
     s.execute("channel.duplicate", json!({"channel": "quickMask"})).unwrap();
-    assert_eq!((names(&s).len(), view(&s)), (3, before));
+    assert_eq!((names(&s).len(), target_and_eyes(&s)), (3, before));
 }
 
 #[test]

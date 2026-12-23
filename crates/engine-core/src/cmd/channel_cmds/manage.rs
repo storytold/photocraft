@@ -154,7 +154,7 @@ pub(super) fn duplicate_channel(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad(cmd, "the destination document must have the same size"));
             }
             let prev = s.active_index();
-            // A copy made inside the document becomes its active channel; a copied Quick Mask leaves Quick Mask active
+            // A copy made inside the document becomes its active channel; copying the Quick Mask leaves the target as it is
             // (#27478).
             let activates = prev == Some(di) && r != ChanRef::QuickMask;
             s.set_active(di);
