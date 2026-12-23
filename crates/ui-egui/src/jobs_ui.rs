@@ -215,6 +215,8 @@ pub struct JobsUi {
     pub saves: Vec<SaveJob>,
     /// The window was asked to close while a save was writing: close it once none is left.
     pub close_after_saves: bool,
+    /// Quit Anyway was answered: the next quit doesn't ask about running exports.
+    pub quit_exports: bool,
     /// The open tab shown in the canvas area instead of the active document.
     pub focus: Option<JobId>,
     /// The job the latest [`run`] started (the control channel waits on it).
@@ -739,6 +741,7 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// pass finds none. While the Batch question is open Escape is its prompt's (it answers Stop), so it is left in the input.
 pub(crate) fn escape(app: &mut PhotocraftApp, ctx: &egui::Context, job: Option<JobInfo>) {
     if let Some(job) = job
+        && !crate::discard_ui::asking(app)
         && !craft::ui::runtime::focus::focused_rec(ctx).is_some_and(|r| r.stop.text)
         && !(job.command == "file.automate.batch" && app.session.batch_interrupt_waiting(job.id))
         && crate::window_keys::take_escape(ctx)
@@ -1287,6 +1290,11 @@ pub fn dialog(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let j = match foreground_save(app) {
         Some(j) => j,
         None => {
+            // A question about quitting or closing goes first: under this window it could not be
+            // answered, and a job that is stuck would keep the app open.
+            if crate::discard_ui::asking(app) {
+                return;
+            }
             let Some(j) = app.session.active_job() else {
                 return;
             };
