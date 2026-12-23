@@ -61,13 +61,12 @@ pub(super) fn set_reset_warp(app: &mut PhotocraftApp, warp: Warp) {
 fn write_warp(app: &mut PhotocraftApp, warp: Warp, reset: bool) {
     let now = app.nudge_bundle.now;
     let current = app.ui.transform.as_ref().and_then(|t| t.session.warp());
-    let opened_flat = current.is_some_and(|w| w.flat_over_stored);
-    let replaces_stored = if opened_flat {
-        reset || app.ui.transform.as_ref().and_then(|t| t.warp_opening.as_ref()).is_none_or(|opening| opening.warp.warp != warp)
-    } else {
-        current.is_some_and(|w| w.replaces_stored)
+    let opened_flat = current.and_then(|w| w.flat_over_stored.clone());
+    let replaces_stored = match &opened_flat {
+        Some(opening) => reset || *opening != warp,
+        None => current.is_some_and(|w| w.replaces_stored),
     };
-    let flat_over_stored = opened_flat && !reset;
+    let flat_over_stored = opened_flat.filter(|_| !reset);
     let on_type = current.map_or_else(|| warps_type(app), |w| w.on_type);
     let warp = SessionWarp { replaces_stored, flat_over_stored, ..SessionWarp::new(warp, on_type) };
     if let Some(t) = app.ui.transform.as_mut() {

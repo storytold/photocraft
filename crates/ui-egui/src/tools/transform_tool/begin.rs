@@ -1018,7 +1018,11 @@ fn stored_session_warp(layer: &photocraft_doc::Layer) -> Option<SessionWarp> {
     let LayerContent::Smart(sm) = &layer.content else { return None };
     let flat_over_source = sm.warp.as_ref().is_none_or(Warp::is_identity);
     let warp = SessionWarp::new(photocraft_engine::warp_cmds::smart_warp_doc_space(layer)?, false).stored();
-    Some(if warp.warp.is_identity() { SessionWarp { flat_over_stored: !flat_over_source, ..warp } } else { warp.replacing_stored() })
+    if !warp.warp.is_identity() {
+        return Some(warp.replacing_stored());
+    }
+    let flat_over_stored = (!flat_over_source).then(|| warp.warp.clone());
+    Some(SessionWarp { flat_over_stored, ..warp })
 }
 
 /// Start (or switch an active Free Transform into) Warp mode.

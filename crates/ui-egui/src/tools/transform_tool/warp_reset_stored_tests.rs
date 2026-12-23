@@ -142,7 +142,7 @@ fn reset_removes_a_stored_warp_that_is_flat_only_in_the_document() {
     };
     drag_and_back(&mut app);
     commit(&mut app);
-    assert_eq!((stored(&app), steps(&app)), (Some(kept), before), "nothing was edited");
+    assert_eq!((stored(&app), steps(&app)), (Some(kept.clone()), before), "nothing was edited");
 
     for drag_after in [false, true] {
         begin_warp(&mut app, &ctx).unwrap();
@@ -156,6 +156,14 @@ fn reset_removes_a_stored_warp_that_is_flat_only_in_the_document() {
         assert_eq!(bounds(&app), bounds(&plain), "where the unwarped object is");
         app.run("edit.undo", json!({})).unwrap();
     }
+
+    // A Free Transform copy, whose session keeps no opening state.
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransformCopy", json!({})).unwrap();
+    enter_warp(&mut app, &ctx).unwrap();
+    assert!(app.ui.transform.as_ref().is_some_and(|t| t.made.is_some()) && session_warp(&app).is_identity(), "a copy, flat");
+    drag_and_back(&mut app);
+    commit(&mut app);
+    assert_eq!(stored(&app), Some(kept), "the copy keeps the warp");
 }
 
 /// Edits between entering Warp and going flat, and leaving Warp mode and coming back, don't lose that a warp is stored.
