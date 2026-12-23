@@ -15,8 +15,54 @@ fn a_disabled_lone_mask_keeps_the_grey_preview() {
     begin(&mut app, &gpu_ctx()).unwrap();
 
     assert_eq!(app.ui.transform.as_ref().unwrap().target, Some(json!("mask")));
-    assert!(app.transform_preview.as_ref().unwrap().live_mask.is_none());
-    assert!(live_mask_doc(&mut app).is_none());
+    move_box(&mut app, 6.0, 0.0);
+    crate::canvas::display_doc(&mut app, 0);
+    assert!(!live_mask_drawn(&app), "the grey values show");
+
+    // #29102 review: enabled while the box is open, the mask previews live.
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("Enable mask", |doc, _| {
+            doc.layer_mut(layer).unwrap().mask.as_mut().unwrap().enabled = true;
+            Ok(())
+        })
+        .unwrap();
+    crate::canvas::display_doc(&mut app, 0);
+    assert!(live_mask_drawn(&app), "live once it shows");
+}
+
+/// #29102 review: an edit made while the box is open (another layer hidden) shows in the live frame, the
+/// frames after it, and the committed picture.
+#[test]
+fn a_lone_mask_frame_follows_edits_made_while_its_box_is_open() {
+    let mut app = masked_app(false);
+    app.ui.mask_target = true;
+    begin(&mut app, &gpu_ctx()).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let other = app.session.active().unwrap().doc.layers.iter().find(|l| l.id != layer).unwrap().id;
+    let picture = |d: &Document| photocraft_compose::render(d, d.bounds()).px.clone();
+    move_box(&mut app, 6.0, 0.0);
+    let (before, _) = crate::canvas::display_doc(&mut app, 0);
+    assert!(live_mask_drawn(&app));
+    app.session
+        .edit("Hide", |doc, _| {
+            doc.layer_mut(other).unwrap().visible = false;
+            Ok(())
+        })
+        .unwrap();
+    let (hidden, _) = crate::canvas::display_doc(&mut app, 0);
+    assert!(live_mask_drawn(&app), "still live");
+    assert!(!hidden.layer(other).unwrap().visible);
+    assert!(picture(&hidden) != picture(&before), "the hidden layer is gone from the frame");
+    // The next box position builds from the document as it is now.
+    move_box(&mut app, 2.0, 0.0);
+    let (moved, _) = crate::canvas::display_doc(&mut app, 0);
+    assert!(live_mask_drawn(&app));
+    assert!(!moved.layer(other).unwrap().visible);
+    let preview = picture(&moved);
+    commit(&mut app);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert!(preview == picture(&app.session.active().unwrap().doc), "the preview is the committed picture");
 }
 
 /// #29102 review: a layer that isn't drawn shows nothing through its mask, so the grey values show

@@ -24,7 +24,8 @@ type LiveBox = ([[f64; 2]; 4], bool);
 pub(super) struct LiveMask {
     /// The moving values, grey + alpha (`split_gray_selected`).
     lifted: photocraft_raster::Surface,
-    /// The revision of the document the session began from.
+    /// The revision of the document the preview's document is taken from: the one the session began
+    /// from, then each edit made while the box is open ([`follow`]).
     revision: u64,
     /// The box the latest frame was built for, and that frame (`None` when it couldn't be).
     pub(super) built: Option<LiveBox>,
@@ -51,8 +52,9 @@ impl LiveMask {
 /// The document to show while a lone layer mask's box is open, built again only when the box or the
 /// Nearest Neighbor choice changes. `None` for other sessions, or when the frame can't be built (past
 /// the transform budget, a degenerate box, a large mask without workers): the canvas then shows the mask vacated under its grey values.
-/// A mask disabled, or its layer hidden, while the box is open changes nothing in the picture: the
-/// document as it is now shows under the grey values.
+/// A mask disabled, or its layer hidden, at open or while the box is open changes nothing in the
+/// picture: the document as it is now shows under the grey values. Edits made while the box is open (another
+/// layer hidden, the mask shown again) rebuild the frame from the document as it is then ([`follow`]).
 pub(crate) fn live_mask_doc(app: &mut PhotocraftApp) -> Option<(Arc<Document>, u64)> {
     let frame = app.frame;
     app.transform_preview.as_mut()?.live_mask.as_mut()?.drawn = frame;
@@ -64,6 +66,10 @@ pub(crate) fn live_mask_doc(app: &mut PhotocraftApp) -> Option<(Arc<Document>, u
         (live.built, live.shown, live.running) = (None, None, None);
         return Some(now);
     }
+    if pv.live_mask.as_ref()?.revision != st.revision {
+        follow(&st.doc, st.revision, LayerId(t.layer), t.target.as_ref()?, app.transform_preview.as_mut()?);
+    }
+    let pv = app.transform_preview.as_ref()?;
     let live = pv.live_mask.as_ref()?;
     let want = (t.quad_array(), t.session.interpolation() == Interpolation::NearestNeighbor);
     // The frame for this box is shown, or one is on its way: the latest box follows when it lands.
@@ -104,6 +110,24 @@ pub(crate) fn live_mask_doc(app: &mut PhotocraftApp) -> Option<(Arc<Document>, u
         }
     }
     app.transform_preview.as_ref()?.live_mask.as_ref()?.shown.clone()
+}
+
+/// Brings the preview's document up to `doc`, the document after an edit made while the box is open:
+/// it keeps the mask vacated of the moving values and takes the rest from `doc`. The frame shown and the one
+/// on its way are of the old document, so they go; the next one is built from the new.
+fn follow(doc: &Document, revision: u64, layer: LayerId, target: &serde_json::Value, pv: &mut super::OpenPreview) {
+    let params = json!({ "target": target });
+    let rest = photocraft_engine::transform_cmds::lone_target(&pv.doc, Some(layer), &params).ok().flatten().cloned();
+    let Some(live) = pv.live_mask.as_mut() else { return };
+    (live.revision, live.built, live.shown, live.running) = (revision, None, None, None);
+    live.areas.clear();
+    let mut next = doc.clone();
+    if let Some(rest) = rest
+        && let Ok(Some(surf)) = photocraft_engine::transform_cmds::lone_target_mut(&mut next, Some(layer), &params)
+    {
+        *surf = rest;
+        pv.doc = Arc::new(next);
+    }
 }
 
 /// Shows a finished background frame. Runs every frame, as the canvas is not drawn again until

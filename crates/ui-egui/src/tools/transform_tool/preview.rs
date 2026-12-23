@@ -507,8 +507,9 @@ pub(super) fn prepare_lone(
     let (lifted, rest) = tc::split_gray_selected(surf, sel).map_err(|e| e.to_string())?.ok_or("this channel can't be transformed")?;
     check_cancel(canceled)?;
     let mut pd = doc.clone();
-    // Alpha channels and the Quick Mask change nothing in the picture: they keep the grey preview.
-    let shows_through_layer = *target == json!("mask") && mask_shows(doc, layer) && previews_live(doc, layer);
+    // Alpha channels and the Quick Mask change nothing in the picture: they keep the grey preview. A mask
+    // that isn't shown now (disabled, or its layer not drawn) keeps its live state: it may show later.
+    let shows_through_layer = *target == json!("mask") && previews_live(doc, layer);
     let tp = json!({ "target": target });
     if let Ok(Some(s)) = tc::lone_target_mut(&mut pd, Some(layer), &tp) {
         *s = rest;
