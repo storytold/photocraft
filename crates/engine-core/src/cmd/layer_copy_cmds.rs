@@ -931,6 +931,8 @@ pub(crate) fn duplicate_to_new_document(s: &mut Session, p: &Value) -> Result<Va
         before.id = st.doc.id;
         st.history.set_current_layers(Default::default());
         st.history.record("Duplicate Layer", Arc::new(before), st.layer_target());
+        // The copies have never been saved; closing the new document must ask before discarding them.
+        st.saved_revision = 0;
     }
     let mut out = json!({"document": index, "layers": new_ids.iter().map(|l| l.0).collect::<Vec<_>>()});
     if let [one] = new_ids.as_slice()
@@ -941,19 +943,42 @@ pub(crate) fn duplicate_to_new_document(s: &mut Session, p: &Value) -> Result<Va
     Ok(out)
 }
 
-/// The destination's artboard `artboard` names (#14613), with its rectangle; `None` when the param is absent or
-/// null. A name that is not one of the destination's top-level artboards is an error; with several of that name,
-/// the lowest in the stack.
+/// The destination's artboard `artboardId` or `artboard` (its name) picks (#14613), with its rectangle; `None` when both
+/// are absent or null. One that is not a top-level artboard of the destination is an error. The id is exact; with
+/// several artboards of the name, the name means the topmost in the stack.
 fn destination_artboard(ddoc: &Document, p: &Value) -> Result<Option<(LayerId, Rect)>> {
+    if let Some(value) = p.get("artboardId").filter(|v| !v.is_null()) {
+        let id = value.as_u64().map(LayerId).ok_or_else(|| bad(format!("`artboardId` must be an artboard's layer id, not {value}")))?;
+        return ddoc
+            .artboards()
+            .into_iter()
+            .find(|(board, ..)| *board == id)
+            .map(|(id, _, board)| Some((id, board.rect)))
+            .ok_or_else(|| bad(format!("`artboardId` {} is not an artboard of the destination document", id.0)));
+    }
     match p.get("artboard") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(name)) => ddoc
             .artboards()
             .into_iter()
-            .find(|(_, n, _)| *n == name.as_str())
+            .rfind(|(_, n, _)| *n == name.as_str())
             .map(|(id, _, board)| Some((id, board.rect)))
             .ok_or_else(|| bad(format!("`artboard` `{name}` is not an artboard of the destination document"))),
         Some(other) => Err(bad(format!("`artboard` must be an artboard's name, not {other}"))),
+    }
+}
+
+/// The `run_params` hook: a journaled step names the artboard its `artboardId` picked, since ids mean nothing in another
+/// document. Resolved as the copy starts: `document` is a tab index, and the tabs can move while the copy runs as a job.
+pub(crate) fn journal_artboard(s: &Session, id: &str, params: &mut Value) {
+    if id != CMD {
+        return;
+    }
+    let Some(board) = params.as_object_mut().and_then(|p| p.remove("artboardId")).and_then(|v| v.as_u64()).map(LayerId) else { return };
+    let Ok(Some(dest)) = doc_index(s, params, "document") else { return };
+    let name = s.documents().get(dest).and_then(|d| d.doc.layer(board)).map(|l| l.name.clone());
+    if let (Some(name), Some(p)) = (name, params.as_object_mut()) {
+        p.insert("artboard".into(), json!(name));
     }
 }
 
@@ -963,7 +988,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Copy Layers to Document",
         menu: &[],
         shortcut: None,
-        params: r##"{"document":index (destination),"layers":[id,…]?=the source's selected layers,"source":index?=active,"selectionOnly":bool=false (copy selected pixels from one raster layer),"center":bool=false (centre on the destination's canvas),"centerOutside":bool=false (centre only copies that would land wholly off the destination's canvas; without `artboard`, a destination whose active layer is inside an artboard takes the copies into that artboard as `artboard` does),"at":[x,y]? (centre the copies on this point),"offset":[dx,dy]?=[0,0] (from their place in the source),"name":str? (one layer: the copy's name),"activate":bool=true (false: the active document stays active),"artboard":str? (an artboard of the destination, by name: the copies go inside it at their source position offset by its origin, centred in it when that puts them wholly off it)}"##,
+        params: r##"{"document":index (destination),"layers":[id,…]?=the source's selected layers,"source":index?=active,"selectionOnly":bool=false (copy selected pixels from one raster layer),"center":bool=false (centre on the destination's canvas),"centerOutside":bool=false (centre only copies that would land wholly off the destination's canvas; without `artboard`, a destination whose active layer is inside an artboard takes the copies into that artboard as `artboard` does),"at":[x,y]? (centre the copies on this point),"offset":[dx,dy]?=[0,0] (from their place in the source),"name":str? (one layer: the copy's name),"activate":bool=true (false: the active document stays active),"artboard":str? (an artboard of the destination, by name, the topmost of that name: the copies go inside it at their source position offset by its origin, centred in it when that puts them wholly off it),"artboardId":int? (the same by layer id, instead of `artboard`: exact when several artboards share a name)}"##,
         enabled,
         run: copy_to_document,
         journal: true,
