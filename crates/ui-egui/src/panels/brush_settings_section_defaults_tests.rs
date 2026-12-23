@@ -357,3 +357,34 @@ fn a_texture_whose_library_pattern_is_gone_comes_back_turned_off() {
     assert!(!gone.texture.enabled);
     assert_eq!(gone.texture.pattern_id, b.texture.pattern_id);
 }
+
+/// A saved pattern whose file can't be read is not in the library either, but it isn't deleted: the texture stays on.
+#[test]
+fn a_texture_whose_pattern_file_cannot_be_read_stays_on() {
+    use photocraft_engine::preset_store::{MemBackend, open};
+    let store = MemBackend::default();
+    let mut session = photocraft_engine::Session::new();
+    assert!(session.attach_preset_store(open(Box::new(store.clone()))).is_empty());
+    session.execute("file.new", json!({"width": 100, "height": 100})).unwrap();
+    session.execute("edit.definePattern", json!({"name": "Mine"})).unwrap();
+    let at = session.patterns.items.iter().position(|p| p.name == "Mine").unwrap();
+    let mine = session.patterns.items.remove(at);
+    session.patterns.items.insert(0, mine);
+    let mut app = PhotocraftApp::new(session, crate::Services::default());
+    crate::tool_memory::select(&mut app, Tool::Brush);
+    crate::paint_mouse::sync_tool_brush(&mut app);
+    let mut b = reset(&mut app);
+    b.texture.enabled = true;
+    let saved = remembered_settings(&b).unwrap();
+
+    for (name, bytes) in store.files.lock().unwrap().iter_mut() {
+        if name.starts_with("pattern-") {
+            *bytes = b"broken".to_vec();
+        }
+    }
+    let mut next = photocraft_engine::Session::new();
+    assert_eq!(next.attach_preset_store(open(Box::new(store))).len(), 1, "one file is skipped");
+    let back = restored_settings(&next, &saved).unwrap().texture;
+    assert!(back.enabled);
+    assert_eq!(back.pattern_id, b.texture.pattern_id);
+}

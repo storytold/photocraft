@@ -1834,7 +1834,7 @@ impl PresetStoreExt for Session {
                         b.texture.pattern = Pattern::Tile(crate::pattern_cmds::brush_tile(&p));
                     }
                 }
-                None if self.preset_store().is_some() => b.texture.enabled = false,
+                None if self.preset_store().is_some_and(|st| !st.patterns.unread(id)) => b.texture.enabled = false,
                 None => {}
             }
         }
