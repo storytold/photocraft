@@ -49,8 +49,12 @@ impl RoundDab {
     }
 
     fn pixels(&self) -> usize {
-        self.rect.width() as usize * self.rect.height() as usize
+        rect_pixels(&self.rect)
     }
+}
+
+fn rect_pixels(rect: &Rect) -> usize {
+    rect.width() as usize * rect.height() as usize
 }
 
 struct TileBatch<'a> {
@@ -109,11 +113,14 @@ impl StrokeRenderer {
                 let rect = self.ctx.dab_rect(dab, false);
                 (!rect.is_empty() && self.clip.is_none_or(|clip| !clip.intersect(&rect).is_empty())).then_some((dab, rect))
             }));
-            for &(dab, rect) in &candidates {
-                let Some(round) = RoundDab::new(&self.ctx, dab, rect) else { break };
-                round_dabs.push(round);
+            // Too little work to split over tiles: paint the dabs one by one, without preparing tips.
+            if parallel(candidates.iter().map(|(_, rect)| rect_pixels(rect)).sum()) {
+                for &(dab, rect) in &candidates {
+                    let Some(round) = RoundDab::new(&self.ctx, dab, rect) else { break };
+                    round_dabs.push(round);
+                }
             }
-            if round_dabs.len() == candidates.len() && parallel(round_dabs.iter().map(RoundDab::pixels).sum()) {
+            if round_dabs.len() == candidates.len() {
                 self.raster_round_batch(&round_dabs);
             } else {
                 for &(dab, rect) in &candidates {

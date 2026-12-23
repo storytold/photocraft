@@ -1737,9 +1737,9 @@ impl StrokeRenderer {
         }
     }
 
-    /// The coverage tiles touched since the last call (or `composite`), as one rectangle clipped to
+    /// The coverage tiles changed since the last call (or `composite`), as one rectangle clipped to
     /// the stroke bounds, and forget them: what a live preview that composites its own paint has
-    /// to redraw.
+    /// to redraw. A Dual Brush stroke counts every tile a dab touched.
     pub fn take_dirty_rect(&mut self) -> Rect {
         let r = self
             .cov
@@ -1806,7 +1806,7 @@ impl StrokeRenderer {
 
     /// Composite the stroke buffer onto `target`, reading original pixels from `pre` (the
     /// pre-stroke surface; pass a clone of the target taken before the first `push`). With
-    /// `all = false` only tiles touched since the last composite are processed (interactive use).
+    /// `all = false` only tiles changed since the last composite are processed (interactive use).
     /// Returns the damaged rectangle.
     pub fn composite(&mut self, pre: &Surface, target: &mut Surface, selection: Option<&Surface>, lock_transparency: bool, all: bool) -> Rect {
         let keys: Vec<(i32, i32)> = if all {

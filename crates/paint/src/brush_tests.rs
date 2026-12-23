@@ -1516,7 +1516,7 @@ fn composite_live_redraws_only_tiles_whose_coverage_changed() {
             tail = r.composite_live(tail, &pre, &mut live, None, false).1;
             let mut done = pre.clone();
             render_stroke(&mut done, &b, &pts[..n * 3 + chunk.len()], None, false, 1.0);
-            let all = Rect::new(0, 0, 800, 500);
+            let all = Rect::new(0, 0, 800, 600);
             assert!(live.read_region(all) == done.read_region(all), "{name}: after chunk {n} the live preview differs from the finished stroke");
         }
     }
