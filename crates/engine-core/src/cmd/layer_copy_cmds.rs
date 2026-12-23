@@ -465,8 +465,10 @@ enum CopyPlacement {
 /// Accumulate the full moving pixels separately for the artboard coordinate check, even when
 /// a group clips them or a stationary mask prevents centring. Measure each shape only once.
 /// `None`: nothing to show, which no mask further up brings back.
+/// A layer that only `follows` has just its fixed masks looked for: its pixels are not read to see what its masks show.
 fn copy_placement(
     layer: &Layer,
+    follows: bool,
     doc: &Document,
     dest: Rect,
     paints: &photocraft_compose::shape_paint::ShapePaints<'_>,
@@ -504,12 +506,12 @@ fn copy_placement(
                     *measured = measured.union(&moving_pixels(child, doc, paints));
                     continue;
                 }
-                let counts = counts && counts_for_placement(child);
-                let Some(placement) = copy_placement(child, doc, dest, paints, measured) else { continue };
+                let follows = follows || !(counts && counts_for_placement(child));
+                let Some(placement) = copy_placement(child, follows, doc, dest, paints, measured) else { continue };
                 match placement {
                     // Also in a child that only follows: the copy leaves its fixed mask behind (#27230).
                     CopyPlacement::Stationary => stationary = true,
-                    _ if !counts => {}
+                    _ if follows => {}
                     CopyPlacement::Unbounded(rect) => {
                         unbounded = true;
                         bounds = bounds.union(&rect);
@@ -525,7 +527,7 @@ fn copy_placement(
         _ => {
             let bounds = crate::damage::align_bounds_with(layer, doc, paints, doc.pixel_format().sample)?;
             *measured = measured.union(&bounds);
-            (placed_pixels(layer, bounds, doc.bounds())?, false)
+            (if follows { bounds } else { placed_pixels(layer, bounds, doc.bounds())? }, false)
         }
     };
     if content.is_empty() && !unbounded {
@@ -562,7 +564,7 @@ fn placing_bounds(layers: &[Layer], doc: &Document, dest: Rect, paints: &photocr
             continue;
         }
         let counts = counts_for_placement(l);
-        match copy_placement(l, doc, dest, paints, measured) {
+        match copy_placement(l, !counts, doc, dest, paints, measured) {
             Some(CopyPlacement::Stationary) => {
                 shows = true;
                 each.push(doc.bounds());
@@ -579,7 +581,7 @@ fn placing_bounds(layers: &[Layer], doc: &Document, dest: Rect, paints: &photocr
     // Adjustment layers copied on their own, or beside layers that show nothing, are placed by their masks.
     if !shows {
         for l in layers.iter().filter(|l| matches!(l.content, LayerContent::Adjustment(_))) {
-            match copy_placement(l, doc, dest, paints, measured) {
+            match copy_placement(l, false, doc, dest, paints, measured) {
                 Some(CopyPlacement::Stationary) => each.push(doc.bounds()),
                 Some(CopyPlacement::Unbounded(bounds) | CopyPlacement::Bounds(bounds)) if !bounds.is_empty() => each.push(bounds),
                 _ => {}
