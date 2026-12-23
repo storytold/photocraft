@@ -505,6 +505,8 @@ fn shell_dialogs_are_listed_and_driven_through_ui_dialog() {
     app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
     crate::menus::invoke(&mut app, &ctx, "view.pixelAspectRatio.custom", json!({})).unwrap();
     let id = top_dialog(&mut app, &ctx)["id"].clone();
+    // The dialog opens on a usable name; one of only spaces is refused.
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": id, "field": "name", "value": "  "}))["ok"], true);
     let r = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": id}));
     assert_eq!(r["ok"], false);
     assert!(r["error"].as_str().unwrap_or("").contains("name"), "{r}");
