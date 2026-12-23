@@ -615,7 +615,7 @@ fn a_cancelled_warp_stops_in_a_selected_linked_mask() {
     let rect = Rect::new(10, 10, 20, 20);
     let w = Warp::preset(WarpStyle::Flag, 35.0, rect_f(rect));
     let ctl = Interrupt::cancel_only(&|| true);
-    let r = warp_layer(Some(&sel), Locks::default(), &mut l, &w, rect, (Interp::Bicubic, Outline::Antialiased), None, &ctl);
+    let r = warp_layer(Some(Lift::of(&sel)), Locks::default(), &mut l, &w, rect, (Interp::Bicubic, Outline::Antialiased), None, &ctl);
     assert!(matches!(r, Err(EngineError::Cancelled)), "{r:?}");
 }
 

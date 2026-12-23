@@ -83,6 +83,7 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     let names = name.clone().map(|copy| (copy, layer.name.clone()));
     // The "Duplicate:" row names the active layer; it is empty with several layers selected (#14602).
     let duplicating = if selected.len() > 1 { String::new() } else { layer.name.clone() };
+    let background = st.doc.is_background(layer.id).then(|| layer.name.clone());
     let shown_for = std::sync::Mutex::new(source.to_string());
     // The proposal the As: field currently holds: only an untouched one is replaced when the destination changes.
     let proposal = std::sync::Mutex::new(name.clone().unwrap_or_default());
@@ -115,7 +116,14 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
         }
         let mut rows = vec![Param::read_only_text("duplicating", tl!("Duplicate:"), duplicating.clone())];
         match &name {
-            Some(name) => rows.push(Param::new("name", tl!("As:"), ParamKind::text(name.clone()))),
+            Some(name) => {
+                let row = Param::new("name", tl!("As:"), ParamKind::text(name.clone()));
+                // A Background stays the Background of a new document, under its own name (#28113).
+                rows.push(match &background {
+                    Some(own) if fields.text("document") == Some("new") => row.disabled_value(FieldValue::Text(own.clone())).disabled(),
+                    _ => row,
+                });
+            }
             // Several layers keep their names: As: is shown greyed and empty, under a key OK does not read (#14602).
             None => rows.push(Param::new("asSeveral", tl!("As:"), ParamKind::text("")).disabled().not_remembered()),
         }
@@ -278,6 +286,12 @@ fn duplicate(app: &mut PhotocraftApp, fields: &DialogFields) -> Result<Value, St
         Destination::New => {
             if let Some(doc_name) = fields.text("documentName").filter(|n| !n.is_empty()) {
                 params.insert("documentName".into(), json!(doc_name));
+            }
+            // As: is greyed for a Background: its own name goes along, not one typed for another destination (#28113).
+            if let Some(name) = params.get_mut("name")
+                && let Some(own) = app.session.active().and_then(|st| st.doc.background().filter(|l| st.active_layer == Some(l.id)))
+            {
+                *name = json!(own.name);
             }
             params.insert("document".into(), json!("new"));
             app.run_command("layer.duplicate", Value::Object(params))
