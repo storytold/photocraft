@@ -521,7 +521,8 @@ fn click_targets_composite(st: &photocraft_engine::DocState, change: &SelectionC
     };
     let selected = st.selected_layers();
     match change {
-        SelectionChange::Set(ids) if !ids.is_empty() => alpha || ids.as_slice() != selected,
+        // The panel lists a range from its anchor to its lead, not in document order: compare the members.
+        SelectionChange::Set(ids) if !ids.is_empty() => alpha || ids.len() != selected.len() || !ids.iter().all(|id| selected.contains(id)),
         // Ctrl+click on the only selected layer leaves it selected.
         SelectionChange::Toggle(id) => alpha || selected != [*id],
         _ => false,
