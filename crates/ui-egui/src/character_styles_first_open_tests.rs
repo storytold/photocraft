@@ -249,22 +249,24 @@ fn with_auto_collapse_a_style_panel_stays_open_under_its_color_picker() {
     }
 }
 
-/// The picker keeps only the style panels open. A press in it closes any other panel that is open beside the column.
+/// The picker keeps only its own panel open. A press in it closes any other panel that is open beside the column.
 #[test]
 fn with_auto_collapse_another_panel_closes_under_the_color_picker_of_a_style() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let mut app = app();
-    app.run("prefs.set", json!({"path": "workspace.autoCollapseIconPanels", "value": true})).unwrap();
-    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
-    let style = app.run("type.characterStyle.new", json!({"fromSelection": false, "attrs": {"color": "#ff0000"}})).unwrap()["id"].as_u64().unwrap();
-    choose(&mut app, "characterStyles");
-    invoke(&mut app, "window.panel.float", json!({"panel": "characterStyles"}));
-    choose(&mut app, "notes");
-    color_picker::open(&mut app, Kind::Character, u32::try_from(style).unwrap()).unwrap();
-    let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
-    assert!(is_front(h.state(), "notes"));
-    let dialog = h.get_by_role_and_label(Role::Dialog, "Color Picker (Text Color)").rect();
-    click(&mut h, dialog.min + vec2(100.0, 150.0));
-    assert!(!is_front(h.state(), "notes"), "the press closes Notes");
-    assert!(is_front(h.state(), "characterStyles") && h.state().dialog_open(), "the picker of the floating panel stays open");
+    for other in ["notes", "paragraphStyles"] {
+        let mut app = app();
+        app.run("prefs.set", json!({"path": "workspace.autoCollapseIconPanels", "value": true})).unwrap();
+        app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+        let style = app.run("type.characterStyle.new", json!({"fromSelection": false, "attrs": {"color": "#ff0000"}})).unwrap()["id"].as_u64().unwrap();
+        choose(&mut app, "characterStyles");
+        invoke(&mut app, "window.panel.float", json!({"panel": "characterStyles"}));
+        choose(&mut app, other);
+        color_picker::open(&mut app, Kind::Character, u32::try_from(style).unwrap()).unwrap();
+        assert!(is_front(&app, other), "{other} is open when the picker opens");
+        let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Color Picker (Text Color)").rect();
+        click(&mut h, dialog.min + vec2(100.0, 150.0));
+        assert!(!is_front(h.state(), other), "the press closes {other}");
+        assert!(is_front(h.state(), "characterStyles") && h.state().dialog_open(), "the picker of the floating panel stays open");
+    }
 }
