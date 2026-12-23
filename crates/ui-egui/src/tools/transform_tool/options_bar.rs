@@ -183,11 +183,25 @@ pub(crate) fn note_press(ctx: &egui::Context, input: &egui::RawInput) {
     if let Some(press) = last {
         ctx.data_mut(|data| data.insert_temp(egui::Id::unique("pc-warp-bar-press"), press));
     }
+    // The press or release of a click in a popup, for `popup_just_clicked`.
+    if input.events.iter().any(|event| matches!(event, egui::Event::PointerButton { .. })) {
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|data| {
+            let press = data.get_temp::<LastPress>(egui::Id::unique("pc-warp-bar-press"));
+            if matches!(press, Some(LastPress::Pointer { in_popup: true, .. })) {
+                data.insert_temp(egui::Id::unique("pc-popup-click"), pass);
+            }
+        });
+    }
 }
 
-/// Whether the window's last press was the pointer's, not a key's.
-pub(crate) fn last_press_was_pointer(ctx: &egui::Context) -> bool {
-    matches!(ctx.data(|data| data.get_temp(egui::Id::unique("pc-warp-bar-press"))), Some(LastPress::Pointer { .. }))
+/// The passes a list may take to report the row a click picked.
+const PICK_PASSES: u64 = 4;
+
+/// Whether the pointer has just clicked in an open popup, so a change that arrives now is a pick from it.
+pub(crate) fn popup_just_clicked(ctx: &egui::Context) -> bool {
+    let clicked = ctx.data(|data| data.get_temp::<u64>(egui::Id::unique("pc-popup-click")));
+    clicked.is_some_and(|pass| ctx.cumulative_pass_nr().saturating_sub(pass) <= PICK_PASSES)
 }
 
 /// Whether a list or popup opened from this bar (Grid, Warp, the guide-line gear) has closed since the bar last ran, by

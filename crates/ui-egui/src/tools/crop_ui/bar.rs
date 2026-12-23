@@ -88,8 +88,9 @@ pub(crate) fn preset_list(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 fn preset_outputs(app: &mut PhotocraftApp, ratio: Option<CropRatioChange>, new_preset: bool, delete_preset: bool, selection: bool) {
     if let Some(change) = ratio {
         refit(app, change.editing);
-        // A choice made with the keyboard keeps the focus where it is, so the bar stays usable by keyboard.
-        if !change.editing && crate::transform_tool::last_press_was_pointer(app.ctx()) {
+        // Only a row clicked in a list hands the keyboard over: a choice made with the keyboard, Clear, the swap button
+        // and the fields leave the focus where it is.
+        if !change.editing && crate::transform_tool::popup_just_clicked(app.ctx()) {
             app.canvas_tools.crop.canvas_focus_pending = true;
             app.ctx().request_repaint();
         }

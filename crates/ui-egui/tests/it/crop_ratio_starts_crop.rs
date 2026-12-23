@@ -92,6 +92,24 @@ fn enter_crops_to_the_ratio_just_chosen() {
 }
 
 #[test]
+fn only_a_pick_from_the_list_hands_the_keyboard_to_the_canvas() {
+    let mut h = harness();
+    pick_tool(&mut h, "crop");
+    choose(&mut h, "16 : 9");
+    let focused = |h: &Harness| h.ctx.memory(|memory| memory.focused());
+    let canvas = focused(&h).expect("the canvas has the keyboard after the pick");
+    h.get_all_by_role_and_label(Role::ComboBox, "Crop ratio").next().expect("a preset list").focus();
+    h.run_steps(4);
+    assert_ne!(focused(&h), Some(canvas), "the list took the keyboard");
+
+    let before = shown(&h).rect;
+    let swap = h.get_by_label("Swaps height and width").rect().center();
+    click_at(&mut h, swap);
+    assert_ne!(shown(&h).rect, before, "the button swapped the ratio");
+    assert_ne!(focused(&h), Some(canvas), "the swap button leaves the keyboard in the bar");
+}
+
+#[test]
 fn a_drag_inside_the_frame_just_fitted_repositions_the_crop() {
     let mut h = harness();
     pick_tool(&mut h, "crop");
