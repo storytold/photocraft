@@ -281,38 +281,328 @@ pub fn autosave_now(app: &mut PhotocraftApp) {
     app.autosave.autosave_now();
 }
 
-/// Consume each new journal batch once and append the configured text representation.
-/// Disabled, filtered and failed batches stay consumed: a failed append may have written
-/// a prefix already. Report its path and I/O error without rolling back successful edits;
-/// successful or skipped writes leave unrelated status messages untouched.
-fn history_log(app: &mut PhotocraftApp) {
-    let n = app.session.journal.len();
-    if n <= app.prefs_rt.log_len {
-        app.prefs_rt.log_len = n;
-        return;
-    }
-    let hl = app.session.prefs().history_log.clone();
-    let start = app.prefs_rt.log_len;
-    app.prefs_rt.log_len = n;
-    if !hl.enabled || hl.file_path.is_empty() || hl.destination == prefs::LogDestination::Metadata {
-        return;
-    }
-    let Some(append) = app.services.append_text.as_mut() else { return };
-    let mut text = String::new();
-    for (id, params) in &app.session.journal[start..] {
-        let label = photocraft_engine::commands::find(id).map_or(id.as_str(), |c| c.label).trim_end_matches('…');
-        match hl.detail {
-            prefs::LogDetail::SessionsOnly => {
-                if matches!(id.as_str(), "file.new" | "file.open" | "file.close" | "file.openAs") {
-                    text.push_str(&format!("{label}\n"));
-                }
-            }
-            prefs::LogDetail::Concise => text.push_str(&format!("{label}\n")),
-            prefs::LogDetail::Detailed => text.push_str(&format!("{label}  {id} {params}\n")),
+/// The History Log's line end: CRLF on Windows, LF elsewhere (#25932).
+const LOG_NL: &str = if cfg!(windows) { "\r\n" } else { "\n" };
+
+/// One History Log session line: what happened, written after its time stamp (#25932).
+#[derive(Clone, Debug, PartialEq)]
+enum LogEvent {
+    Launched,
+    Quit,
+    /// The opened document's file name.
+    Opened(String),
+    /// The saved document's full path.
+    Saved(String),
+    /// The closed document's file name.
+    Closed(String),
+    /// A Save or Save As step that wrote a copy: the document did not move to the file, so there is no saved line
+    /// and the step keeps its own line, as Save a Copy does.
+    Step(String, serde_json::Value),
+}
+
+impl LogEvent {
+    fn text(&self) -> String {
+        match self {
+            LogEvent::Launched => "PhotoCraft launched".into(),
+            LogEvent::Quit => "PhotoCraft quit".into(),
+            LogEvent::Opened(name) => format!("File {} opened", one_line(name)),
+            LogEvent::Saved(path) => format!("File {} saved", one_line(path)),
+            LogEvent::Closed(name) => format!("File {} closed", one_line(name)),
+            LogEvent::Step(id, _) => step_name(id).to_string(),
         }
     }
+
+    /// The event Detailed writes under the line, at two tabs.
+    fn event(&self) -> Option<&'static str> {
+        match self {
+            LogEvent::Opened(_) => Some("Open"),
+            LogEvent::Saved(_) => Some("Save"),
+            LogEvent::Closed(_) => Some("Close"),
+            LogEvent::Launched | LogEvent::Quit | LogEvent::Step(..) => None,
+        }
+    }
+}
+
+/// What the History Log last saw of an open document: its id, and the file name its session lines use. A document
+/// with no file (File > New, until it is saved) has no name and gets no closed line.
+pub(super) type LogDoc = (u64, Option<String>);
+
+/// A document event the open, save and close paths reported since the last pass, with the journal length at that
+/// moment: the event's line goes after that many journal steps.
+#[derive(Clone, Debug)]
+pub(super) enum LogReport {
+    /// The document with this id was opened from the file of this name.
+    Opened(usize, u64, String),
+    /// The document with this id was saved to this path.
+    Saved(usize, u64, String),
+    /// A save wrote a copy: the document stays where it was. The second number is the journal place of the step
+    /// that made the save.
+    Copied(usize, usize),
+    /// The document with this id was closed.
+    Closed(usize, u64),
+}
+
+/// The file name of `path`; a path with none stands for itself.
+fn file_name(path: &str) -> String {
+    std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |file| file.to_string_lossy().into_owned())
+}
+
+/// `text` on one line: a line break, tab or other control character is written as its escape (`\n`), so a file name
+/// or a parameter text never starts a line of its own in the log.
+fn one_line(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The commands the session lines stand for: they write no step line of their own. Save a Copy has no session line
+/// and keeps its step line, and so does a Save or Save As that wrote a copy ([`LogEvent::Step`]).
+fn is_session_command(id: &str) -> bool {
+    matches!(id, "file.new" | "file.open" | "file.openAs" | "file.close" | "file.closeAll" | "file.closeOthers" | "file.save" | "file.saveAs" | "file.exit")
+}
+
+/// The step's name: the command's label, which is the History panel's name for most steps (a command that names its
+/// step after the tool that sent it, as `select.lasso` does, is logged under its label); an unknown id stands for
+/// itself.
+fn step_name(id: &str) -> &str {
+    photocraft_engine::commands::find(id).map_or(id, |c| c.label).trim_end_matches('…')
+}
+
+/// A parameter key in words: `radius` gives "Radius", `useLegacy` "Use legacy".
+fn key_words(key: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in key.chars().enumerate() {
+        if i == 0 {
+            out.extend(c.to_uppercase());
+        } else if c.is_uppercase() {
+            out.push(' ');
+            out.extend(c.to_lowercase());
+        } else if c == '_' {
+            out.push(' ');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// A parameter value as text, never JSON: an integer exactly, a float without a zero fraction, text on one line
+/// without quotes, a list as its items after commas, a group of named values as `Name: value` after commas. A list
+/// or group inside another is set in parentheses.
+fn readable(value: &serde_json::Value) -> String {
+    use serde_json::Value;
+    let inner = |value: &Value| match value {
+        Value::Array(_) | Value::Object(_) => format!("({})", readable(value)),
+        _ => readable(value),
+    };
+    match value {
+        Value::Null => "none".into(),
+        Value::Bool(on) => on.to_string(),
+        Value::String(text) => one_line(text),
+        // A float's display drops a zero fraction: 1.0 reads "1". Integers are written as they are: an f64 would
+        // round one above 2^53.
+        Value::Number(n) if n.is_f64() => n.as_f64().map_or_else(|| n.to_string(), |f| format!("{f}")),
+        Value::Number(n) => n.to_string(),
+        Value::Array(items) => items.iter().map(inner).collect::<Vec<_>>().join(", "),
+        Value::Object(map) => map.iter().map(|(key, value)| format!("{}: {}", key_words(&one_line(key)), inner(value))).collect::<Vec<_>>().join(", "),
+    }
+}
+
+/// Detailed's parameter lines of a step, `Name: value unit`: the unit is the one the command's parameter doc names,
+/// `px` written as "pixels". Keys starting with `_` are bookkeeping and are left out.
+fn parameter_lines(id: &str, params: &serde_json::Value) -> Vec<String> {
+    let Some(map) = params.as_object() else { return Vec::new() };
+    let schema = photocraft_engine::commands::find(id).and_then(photocraft_engine::param_schema::of);
+    map.iter()
+        .filter(|(key, _)| !key.starts_with('_'))
+        .map(|(key, value)| {
+            let unit = schema.and_then(|schema| schema.param(key)).and_then(|param| param.unit()).map(|unit| if unit == "px" { "pixels" } else { unit });
+            let name = key_words(&one_line(key));
+            match unit {
+                Some(unit) => format!("{name}: {} {unit}", readable(value)),
+                None => format!("{name}: {}", readable(value)),
+            }
+        })
+        .collect()
+}
+
+/// The text one History Log pass appends at `detail`: the `steps` and the session `events` in the order they
+/// happened, each event after as many steps as its number says. Session lines carry the time `stamp` and a tab; a
+/// step line is a tab and the step's name; Detailed adds the name again at two tabs and each parameter at three.
+fn log_text(stamp: &str, detail: prefs::LogDetail, steps: &[(String, serde_json::Value)], events: &[(usize, LogEvent)], nl: &str) -> String {
+    let detailed = matches!(detail, prefs::LogDetail::Detailed);
+    let mut text = String::new();
+    let step_line = |text: &mut String, id: &str, params: &serde_json::Value| {
+        if matches!(detail, prefs::LogDetail::SessionsOnly) {
+            return;
+        }
+        let name = step_name(id);
+        text.push_str(&format!("\t{name}{nl}"));
+        if detailed {
+            text.push_str(&format!("\t\t{name}{nl}"));
+            for line in parameter_lines(id, params) {
+                text.push_str(&format!("\t\t\t{line}{nl}"));
+            }
+        }
+    };
+    let step_lines = |text: &mut String, steps: &[(String, serde_json::Value)]| {
+        for (id, params) in steps.iter().filter(|(id, _)| !is_session_command(id)) {
+            step_line(text, id, params);
+        }
+    };
+    let mut done = 0;
+    for (after, event) in events {
+        let upto = (*after).clamp(done, steps.len());
+        step_lines(&mut text, &steps[done..upto]);
+        done = upto;
+        if let LogEvent::Step(id, params) = event {
+            step_line(&mut text, id, params);
+            continue;
+        }
+        text.push_str(&format!("{stamp}\t{}{nl}", event.text()));
+        if let Some(name) = event.event().filter(|_| detailed) {
+            text.push_str(&format!("\t\t{name}{nl}"));
+        }
+    }
+    step_lines(&mut text, &steps[done..]);
+    text
+}
+
+/// The documents opened, saved and closed since the last pass, each with the number of this pass's journal steps
+/// (those from `start`) its line follows. Opens and saves are the ones [`history_log_opened`] and
+/// [`history_log_saved`] were told of, in their place among the steps; the saved revision is no sign of a save,
+/// since view changes move it on a clean document. A file that reached the session by another way is opened before
+/// the steps. A close a command made is the one [`history_log_closes`] noted, in its place among the steps; any other
+/// comes from the open documents against what the last pass saw, after the steps, so every way of closing reaches
+/// the log: a document that had an opened or saved line gets its closed line under the same file name, also when it
+/// was opened and closed between two passes. A save that wrote a copy gives its Save or Save As step back its line.
+/// The reports and the view are consumed whether or not the log writes, so turning the log on never writes old
+/// events.
+fn session_events(app: &mut PhotocraftApp, start: usize, end: usize) -> Vec<(usize, LogEvent)> {
+    let mut seen = std::mem::take(&mut app.prefs_rt.log_docs);
+    let steps = end.saturating_sub(start);
+    let mut events = Vec::new();
+    for report in std::mem::take(&mut app.prefs_rt.log_reports) {
+        let place = |at: usize| at.saturating_sub(start).min(steps);
+        match report {
+            LogReport::Opened(at, id, name) => {
+                // The id was already open: that document went and this one took its id since the last pass.
+                if let Some((_, Some(old))) = seen.iter().position(|d| d.0 == id).map(|i| seen.remove(i)) {
+                    events.push((place(at), LogEvent::Closed(old)));
+                }
+                seen.push((id, Some(name.clone())));
+                events.push((place(at), LogEvent::Opened(name)));
+            }
+            LogReport::Saved(at, id, path) => {
+                let name = Some(file_name(&path));
+                match seen.iter().position(|d| d.0 == id) {
+                    Some(i) => seen[i].1 = name,
+                    None => seen.push((id, name)),
+                }
+                events.push((place(at), LogEvent::Saved(path)));
+            }
+            LogReport::Copied(at, step) => {
+                if let Some((id, params)) = copy_step(&app.session.journal, step) {
+                    events.push((place(at), LogEvent::Step(id.clone(), params.clone())));
+                }
+            }
+            LogReport::Closed(at, id) => {
+                if let Some((_, Some(name))) = seen.iter().position(|d| d.0 == id).map(|i| seen.remove(i)) {
+                    events.push((place(at), LogEvent::Closed(name)));
+                }
+            }
+        }
+    }
+    let mut now: Vec<LogDoc> = Vec::new();
+    let mut found = Vec::new();
+    for d in app.session.documents() {
+        let known = seen.iter().find(|s| s.0 == d.doc.id.0);
+        // The file the document is in now; else the name it was opened under (a read-only file and a template keep
+        // no path); else the name a file admitted as bytes (a drop, the web build) came with.
+        let name = d.path.as_deref().map(file_name).or_else(|| known.and_then(|s| s.1.clone())).or_else(|| d.source_filename.clone());
+        if known.is_none()
+            && let Some(name) = &name
+        {
+            found.push((0, LogEvent::Opened(name.clone())));
+        }
+        now.push((d.doc.id.0, name));
+    }
+    let closed: Vec<_> = seen.into_iter().filter(|s| !now.iter().any(|d| d.0 == s.0)).filter_map(|s| s.1).map(|name| (steps, LogEvent::Closed(name))).collect();
+    app.prefs_rt.log_docs = now;
+    found.extend(events);
+    found.extend(closed);
+    // Stable: events at the same place keep the order they were reported in.
+    found.sort_by_key(|(at, _)| *at);
+    found
+}
+
+/// The Save or Save As step at the journal place `step`, the one that wrote a copy. Any other step there (Save a
+/// Copy, an export) keeps its own line and needs none from the copy.
+fn copy_step(journal: &[(String, serde_json::Value)], step: usize) -> Option<&(String, serde_json::Value)> {
+    journal.get(step).filter(|step| matches!(step.0.as_str(), "file.save" | "file.saveAs"))
+}
+
+/// Tells the History Log that the document `doc` was opened from the file named `name` (its path or file name):
+/// its next pass writes the opened line. For a template opened from bytes, which takes an "Untitled-N" name, the
+/// open passes the file it came from.
+pub(crate) fn history_log_opened(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, name: &str) {
+    let at = app.session.journal.len();
+    app.prefs_rt.log_reports.push(LogReport::Opened(at, doc.0, file_name(name)));
+}
+
+/// Tells the History Log that a save wrote a copy: its Save or Save As step keeps its line, as Save a Copy does, and
+/// there is no saved line. `step` is the journal place of the save's step when the save started earlier (a
+/// background save); without it the step is the one journaled next, right after the write.
+pub(crate) fn history_log_copied(app: &mut PhotocraftApp, step: Option<usize>) {
+    let at = app.session.journal.len();
+    app.prefs_rt.log_reports.push(LogReport::Copied(at, step.unwrap_or(at)));
+}
+
+/// Notes the documents the History Log knows that are no longer open, after a command ran: each closed line goes
+/// where the close happened among the steps, before the steps that follow it.
+pub(crate) fn history_log_closes(app: &mut PhotocraftApp) {
+    let mut live: Vec<u64> = app.prefs_rt.log_docs.iter().map(|d| d.0).collect();
+    for report in &app.prefs_rt.log_reports {
+        match report {
+            LogReport::Opened(_, id, _) | LogReport::Saved(_, id, _) if !live.contains(id) => live.push(*id),
+            LogReport::Closed(_, id) => live.retain(|open| open != id),
+            _ => {}
+        }
+    }
+    live.retain(|id| !app.session.documents().iter().any(|d| d.doc.id.0 == *id));
+    let at = app.session.journal.len();
+    app.prefs_rt.log_reports.extend(live.into_iter().map(|id| LogReport::Closed(at, id)));
+}
+
+/// Tells the History Log that the document `doc` was saved to the file at `path`: its next pass writes the saved
+/// line, and the document's closed line names that file.
+pub(crate) fn history_log_saved(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, path: &str) {
+    let at = app.session.journal.len();
+    app.prefs_rt.log_reports.push(LogReport::Saved(at, doc.0, path.to_string()));
+}
+
+/// The local time stamp of a session line.
+fn log_stamp() -> String {
+    chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+/// The text-file History Log settings, when the log writes a text file.
+fn text_log(app: &PhotocraftApp) -> Option<prefs::HistoryLog> {
+    let hl = app.session.prefs().history_log.clone();
+    (hl.enabled && !hl.file_path.is_empty() && hl.destination != prefs::LogDestination::Metadata).then_some(hl)
+}
+
+/// Appends `text` to the log file; a failure shows the path and the I/O error in the status line.
+fn append_log(app: &mut PhotocraftApp, hl: &prefs::HistoryLog, text: &str) {
+    let Some(append) = app.services.append_text.as_mut() else { return };
     if !text.is_empty()
-        && let Err(e) = append(&hl.file_path, &text)
+        && let Err(e) = append(&hl.file_path, text)
     {
         // Keep the batch consumed: the append may already have written part of it.
         // Even in an LTR interface, adjacent RTL directory names can swap across a separator.
@@ -324,5 +614,35 @@ fn history_log(app: &mut PhotocraftApp) {
     }
 }
 
+/// Consume each new journal batch and each session event once and append them in the reference application's format
+/// (#25932): time-stamped session lines (launch, open, save, close), a tab-indented line per step, and at Detailed
+/// each step's parameters. Disabled, filtered and failed batches stay consumed: a failed append may have written a
+/// prefix already. Report its path and I/O error without rolling back successful edits; successful or skipped writes
+/// leave unrelated status messages untouched.
+fn history_log(app: &mut PhotocraftApp) {
+    let launched = !std::mem::replace(&mut app.prefs_rt.log_launched, true);
+    let n = app.session.journal.len();
+    let start = app.prefs_rt.log_len.min(n);
+    app.prefs_rt.log_len = n;
+    let mut events = session_events(app, start, n);
+    if launched {
+        events.insert(0, (0, LogEvent::Launched));
+    }
+    let Some(hl) = text_log(app) else { return };
+    let text = log_text(&log_stamp(), hl.detail, &app.session.journal[start..], &events, LOG_NL);
+    append_log(app, &hl, &text);
+}
+
+/// The History Log's last lines as the application quits: what is still pending, then "PhotoCraft quit".
+pub(crate) fn history_log_quit(app: &mut PhotocraftApp) {
+    history_log(app);
+    let Some(hl) = text_log(app) else { return };
+    let text = log_text(&log_stamp(), hl.detail, &[], &[(0, LogEvent::Quit)], LOG_NL);
+    append_log(app, &hl, &text);
+}
+
 #[cfg(test)]
 mod history_log_tests;
+
+#[cfg(test)]
+mod history_log_format_tests;
