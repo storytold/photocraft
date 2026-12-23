@@ -507,12 +507,14 @@ pub(super) fn sample_pixels(surf: &photocraft_raster::Surface, max_side: usize) 
 
 fn mark_unmodified(app: &mut PhotocraftApp, index: usize) {
     let active = app.session.active_index();
+    let used = app.session.use_order();
     app.session.set_active(index);
     if let Some(st) = app.session.active_mut() {
         st.saved_revision = st.revision;
     }
     if let Some(i) = active {
         app.session.set_active(i);
+        app.session.restore_use_order(used);
     }
     app.sync_views();
 }
@@ -527,11 +529,13 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
         // the document still opens in the workflow's colour space and depth.
         if let Some(index) = e.document.and_then(|id| document_index(app, id)) {
             let active = app.session.active_index();
+            let used = app.session.use_order();
             if let Err(err) = apply_raw_conversions(app, index, &pending.defaults) {
                 crate::notices::error(app, format!("{}: {err}", pending.raw.name));
             }
             if let Some(i) = active {
                 app.session.set_active(i);
+                app.session.restore_use_order(used);
             }
             if matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)) {
                 mark_unmodified(app, index);

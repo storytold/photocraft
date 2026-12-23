@@ -1847,6 +1847,8 @@ impl Session {
 struct OpenedBatch {
     originals: Vec<(u64, String, String)>,
     previous: Option<u64>,
+    /// The order of use when the run started, put back with `previous`.
+    used: Vec<photocraft_doc::DocId>,
     planned: Option<Vec<String>>,
     format: String,
     policy: BatchPolicy,
@@ -1900,6 +1902,7 @@ impl OpenedBatch {
         Ok(Self {
             originals,
             previous,
+            used: s.use_order(),
             planned,
             format: format.to_owned(),
             policy: policy.clone(),
@@ -2063,6 +2066,7 @@ impl OpenedBatch {
             && let Some(position) = s.documents().iter().position(|state| state.doc.id.0 == id)
         {
             s.set_active(position);
+            s.restore_use_order(self.used);
         }
         let log_failure = log_validation_failure.or_else(|| error_log_failure(self.policy.error_log.as_deref(), &self.errors));
         let skipped = self.originals.iter().skip(self.done).map(|(_, name, _)| name.clone()).collect();

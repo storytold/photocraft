@@ -29,6 +29,8 @@ pub struct Run {
     current: Option<DocId>,
     /// The tab that was active when the run started, shown again at the end.
     active: Option<DocId>,
+    /// The documents in their order of use when the run started, put back with that tab.
+    used: Vec<DocId>,
     /// The journal's length when the current save started: a save that wrote journals a step.
     journal: usize,
     /// The current document's revision when its save started, the one the save writes: the job
@@ -77,6 +79,7 @@ pub(crate) fn start(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<Valu
             queue,
             current: None,
             active,
+            used: app.session.use_order(),
             journal: 0,
             revision: 0,
             wrote: false,
@@ -260,6 +263,7 @@ fn finish(app: &mut PhotocraftApp) {
     let Some(mut run) = app.save_all.take() else { return };
     if let Some(i) = run.active.and_then(|doc| index_of(app, doc)) {
         app.session.set_active(i);
+        app.session.restore_use_order(std::mem::take(&mut run.used));
     }
     // A document closed since its save was written, so it counts.
     let kept = |app: &PhotocraftApp, (doc, revision): (DocId, Option<u64>)| {

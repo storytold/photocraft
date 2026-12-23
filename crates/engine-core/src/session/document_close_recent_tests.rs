@@ -50,6 +50,18 @@ fn a_visit_that_is_put_back_does_not_count_as_use() {
 }
 
 #[test]
+fn a_document_opened_during_a_visit_stays_in_the_order_of_use() {
+    let mut s = opened();
+    assert!(s.set_active(2));
+    let used = s.use_order();
+    s.add_document(Document::new("F", photocraft_geom::Size::new(2, 2), photocraft_doc::ColorMode::Rgb, photocraft_color::SampleType::U8), None);
+    assert!(s.set_active(2));
+    s.restore_use_order(used);
+    s.execute("file.close", json!({})).unwrap();
+    assert_eq!(active_name(&s), "F");
+}
+
+#[test]
 fn a_document_listed_for_the_neighbour_choice_closes_to_the_next_tab() {
     let mut s = opened();
     for index in [4, 2, 0, 3, 1] {

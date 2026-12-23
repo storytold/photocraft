@@ -124,7 +124,10 @@ impl Session {
     }
 
     /// Put back an order taken with [`Self::use_order`], once the caller's own document is active again.
-    pub fn restore_use_order(&mut self, order: Vec<photocraft_doc::DocId>) {
+    /// Documents opened in between stay in the order, as used after the ones it holds.
+    pub fn restore_use_order(&mut self, mut order: Vec<photocraft_doc::DocId>) {
+        let opened: Vec<_> = self.used_order.iter().copied().filter(|id| !order.contains(id)).collect();
+        order.extend(opened);
         self.used_order = order;
         self.used_order.retain(|&id| self.docs.iter().any(|st| st.doc.id == id));
         self.note_used();
