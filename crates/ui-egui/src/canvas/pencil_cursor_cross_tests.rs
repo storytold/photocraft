@@ -143,6 +143,21 @@ fn the_outline_follows_the_edges_of_the_pixels_a_click_fills() {
     }
 }
 
+/// The outline is stepped from exactly 100 % on; just below, where a pointer or pinch zoom can stop, it is the smooth
+/// disc.
+#[test]
+fn the_outline_is_smooth_just_below_100_percent() {
+    let size = 13.0;
+    for (zoom, stepped) in [(1.0, true), (0.995, false), (0.9995, false)] {
+        let mut h = canvas(Tool::Pencil, zoom, size);
+        hover(&mut h, 99.0, 150.0, Modifiers::NONE);
+        hover(&mut h, 100.3, 150.6, Modifiers::NONE);
+        assert!(is_cross(&cursor(&h)), "{zoom}x keeps the cross");
+        let at = screen(&h, 100.3, 150.6);
+        assert_eq!(!outlines(&h, at, size + 4.0).is_empty(), stepped, "{zoom}x");
+    }
+}
+
 /// Show Crosshair in Brush Tip keeps the Pencil's outline and still swaps the Block's square for the crosshair; Precise,
 /// Standard and Caps Lock show their own pointer with no outline.
 #[test]

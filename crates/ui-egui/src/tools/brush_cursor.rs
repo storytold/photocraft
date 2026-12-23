@@ -9,7 +9,7 @@
 //! The ring is black over a light backdrop and white over a dark one ([`ring_tone`]), read from the displayed
 //! composite around the pointer.
 
-use craft::behavior::kurbo::{BezPath, Point, Rect};
+use craft::behavior::kurbo::{BezPath, Point, Rect, Vec2};
 use craft::behavior::{CanvasView, Cursor, CursorIcon, OutlineWeight, PaintedCursor, PointerSample, RingTone};
 use craft::keymap::Mods;
 use craft::ui::canvas::ToolContext;
@@ -171,15 +171,15 @@ struct AliasedKey {
     format: Option<photocraft_color::PixelFormat>,
 }
 
+/// How far under one device pixel a document pixel at exactly 100 % may come out: the view's zoom is per point, so at a
+/// fractional display scale it is rounded on the way there and back. No zoom a user can tell from 100 % is this close.
+const PIXEL_ROUNDING: f32 = 1e-5;
+
 /// The boundary of the pixels a click of the aliased tip at document point `at` fills, in document units, traced again
 /// only when the brush or the target's format changed. `None` while a document pixel is under a device pixel on screen,
 /// where the steps cannot be told from the smooth disc, and for a tip that cannot be traced.
 fn pixel_footprint(app: &mut PhotocraftApp, at: Point, view: &CanvasView, pixels_per_point: f32) -> Option<BezPath> {
-    // A hair under one: a zoom of exactly 100 % may come out rounded down.
-    let shows_pixels = [egui::Vec2::X, egui::Vec2::Y].iter().all(|axis| {
-        let [origin, end] = [Point::ZERO, Point::new(f64::from(axis.x), f64::from(axis.y))].map(|p| view.to_screen(p));
-        (end - origin).length() * pixels_per_point >= 0.99
-    });
+    let shows_pixels = [Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)].iter().all(|axis| view.map_vec(*axis).length() * pixels_per_point >= 1.0 - PIXEL_ROUNDING);
     if !shows_pixels || !(at.x.is_finite() && at.y.is_finite()) {
         return None;
     }
