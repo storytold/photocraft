@@ -154,16 +154,21 @@ fn typed_values_read_in_the_fields_unit() {
     assert_eq!(bounds(&h)[1], 300, "a typed unit converts at the document's resolution");
 }
 
-/// A shape takes the smallest step the inch field shows, though it is far under half a pixel.
+/// A shape takes the smallest step the inch field shows, though it is far under half a pixel: also from a width that
+/// stands barely more than half a step below the typed one.
 #[test]
 fn a_shape_takes_a_thousandth_of_an_inch() {
-    let mut h = harness(Kind::Shape);
-    pick(&mut h, "Width", "Inches");
-    type_into(&mut h, "Width", "2.001");
-    let st = h.state().session.active().unwrap();
-    let photocraft_doc::LayerContent::Shape(shape) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("still a shape") };
-    let bounds = shape.path.control_bounds().unwrap();
-    assert!((bounds.2 - bounds.0 - 2.001 * 150.0).abs() < 0.01, "2.001 in at 150 ppi: {bounds:?}");
+    for (width, typed, inches) in [(300.0, "2.001", 2.001), (300.2239, "2.002", 2.002)] {
+        let mut h = harness(Kind::Shape);
+        h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [150, 75, width, 150], "fill": "#cc6644"})).unwrap();
+        h.run_steps(4);
+        pick(&mut h, "Width", "Inches");
+        type_into(&mut h, "Width", typed);
+        let st = h.state().session.active().unwrap();
+        let photocraft_doc::LayerContent::Shape(shape) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("still a shape") };
+        let bounds = shape.path.control_bounds().unwrap();
+        assert!((bounds.2 - bounds.0 - inches * 150.0).abs() < 0.01, "{typed} in from {width} px at 150 ppi: {bounds:?}");
+    }
 }
 
 /// The picks hold until the rulers' unit changes, which every field follows again; the old ruler unit does not bring them

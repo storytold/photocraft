@@ -35,7 +35,7 @@ const ONE_COLUMN: &[ColumnWidth] = &[ColumnWidth::fill(1.0)];
 /// `edit.transform` params that scale the content box `b` = [x0, y0, x1, y1] to `w` x `h`, keeping
 /// the top-left corner (Photoshop's Properties W/H fields), or `layer.translate` params for X/Y.
 /// `tol` is the smallest change, in px, that counts as an edit (see [`edit_tolerance`]).
-pub fn transform_params(layer: u64, b: [f64; 4], w: Option<f32>, h: Option<f32>, linked: bool, tol: f32) -> Option<Value> {
+pub fn transform_params(layer: u64, b: [f64; 4], w: Option<f64>, h: Option<f64>, linked: bool, tol: f64) -> Option<Value> {
     // Keep the transform geometry in f64. Rounding the linked W/H ratio and
     // quad corners to f32 can introduce a tiny anisotropic scale, which makes
     // a diagonal live ArrowLine lose its editable parameters after resizing.
@@ -43,7 +43,7 @@ pub fn transform_params(layer: u64, b: [f64; 4], w: Option<f32>, h: Option<f32>,
     if !bw.is_finite() || !bh.is_finite() || bw <= 0.0 || bh <= 0.0 {
         return None;
     }
-    let (mut nw, mut nh) = (w.map(f64::from).unwrap_or(bw).max(1.0), h.map(f64::from).unwrap_or(bh).max(1.0));
+    let (mut nw, mut nh) = (w.unwrap_or(bw).max(1.0), h.unwrap_or(bh).max(1.0));
     if linked {
         if w.is_some() {
             nh = (nw * bh / bw).max(1.0);
@@ -51,7 +51,7 @@ pub fn transform_params(layer: u64, b: [f64; 4], w: Option<f32>, h: Option<f32>,
             nw = (nh * bw / bh).max(1.0);
         }
     }
-    if (nw - bw).abs() < f64::from(tol) && (nh - bh).abs() < f64::from(tol) {
+    if (nw - bw).abs() < tol && (nh - bh).abs() < tol {
         return None;
     }
     let (x0, y0) = (b[0], b[1]);
@@ -70,11 +70,12 @@ fn half_step(unit: Unit, least: usize) -> f64 {
 /// half a pixel is noise. A shape's path is fractional and is scaled to exactly the typed size,
 /// so anything past the field's own rounding (half its last shown decimal) is an edit: 400.25 px
 /// typed as 400 applies, while focusing and leaving the field (which re-reads its rounded text)
-/// doesn't. `step_px` is the field's [`half_step`], in px; the
-/// 2 % over it cover the rounding of a value that stands right on the half step.
-fn edit_tolerance(layer: &Layer, step_px: f64) -> f32 {
+/// doesn't. `step_px` is the field's [`half_step`], in px. The
+/// millionth over it covers only the float error of a value right on the half step: the next value the field
+/// can show may be barely more than half a step away.
+fn edit_tolerance(layer: &Layer, step_px: f64) -> f64 {
     match &layer.content {
-        LayerContent::Shape(sh) if !sh.path.inverted => ((step_px * 1.02) as f32).min(0.5),
+        LayerContent::Shape(sh) if !sh.path.inverted => (step_px * (1.0 + 1e-6)).min(0.5),
         _ => 0.5,
     }
 }
@@ -243,15 +244,15 @@ fn current_line(app: &PhotocraftApp, id: LayerId) -> Option<LiveShape> {
 /// [`line_frame_scale`](photocraft_engine::vector_cmds::line_frame_scale), one "Scale Paths" step;
 /// X / Y move it. The angle only shows the line's (typed angles were not measured), and a
 /// mirrored, zero or non-finite size is no edit.
-fn apply_line_transform(app: &mut PhotocraftApp, layer: &Layer, rect: Rect, tol: (f32, f32), events: &EditEvents<TransformRow>) {
+fn apply_line_transform(app: &mut PhotocraftApp, layer: &Layer, rect: Rect, tol: (f64, f64), events: &EditEvents<TransformRow>) {
     for event in events.iter() {
         let (EditEvent::Commit { before: Mixed::Same(before), after, .. } | EditEvent::Set { before: Mixed::Same(before), after, .. }) = event else {
             continue;
         };
         let (bw, bh) = box_size(before);
         let (aw, ah) = box_size(after);
-        let w_changed = (aw - bw).abs() >= f64::from(tol.0);
-        let h_changed = (ah - bh).abs() >= f64::from(tol.1);
+        let w_changed = (aw - bw).abs() >= tol.0;
+        let h_changed = (ah - bh).abs() >= tol.1;
         let parts = after.state.parts(rect, after.skew_v);
         let mirrored = !(parts.w > 0.0 && parts.h > 0.0);
         if (w_changed || h_changed)
@@ -279,7 +280,7 @@ fn apply_line_transform(app: &mut PhotocraftApp, layer: &Layer, rect: Rect, tol:
 /// Applies the edits the Transform fields committed in this pass: a W or H change past `tol` is one
 /// `edit.transform`, an X or Y change one `layer.translate`. A commit that left the box where it was
 /// (a click with no change, a value the field rounds back to the shown one) changes nothing.
-fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f32, f32), events: &EditEvents<TransformRow>) {
+fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f64, f64), events: &EditEvents<TransformRow>) {
     // While a transform box is open the section is a read-out ([`transform_section`]): an edit here would change the
     // layer under the box, which holds its own copy, and Done or Cancel would then mix the two.
     if app.ui.transform.is_some() {
@@ -291,12 +292,12 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
         };
         let (bw, bh) = box_size(before);
         let (aw, ah) = box_size(after);
-        let w_changed = (aw - bw).abs() >= f64::from(tol.0);
-        let h_changed = (ah - bh).abs() >= f64::from(tol.1);
+        let w_changed = (aw - bw).abs() >= tol.0;
+        let h_changed = (ah - bh).abs() >= tol.1;
         if w_changed || h_changed {
             // Linked, the typed side carries the other one along.
-            let w = w_changed.then_some(aw as f32);
-            let h = (h_changed && !(linked && w.is_some())).then_some(ah as f32);
+            let w = w_changed.then_some(aw);
+            let h = (h_changed && !(linked && w.is_some())).then_some(ah);
             let tolerance = match (w, h) {
                 (Some(_), None) => tol.0,
                 (None, Some(_)) => tol.1,
@@ -482,7 +483,7 @@ struct TransformBody<'a> {
     #[memo_props(covered_by = "key", reason = "the key holds the document's size")]
     doc: (f64, f64),
     #[memo_props(covered_by = "key", reason = "the key holds the tolerances")]
-    tol: (f32, f32),
+    tol: (f64, f64),
     #[memo_props(covered_by = "key", reason = "the key holds whether the box is a type layer's changed one")]
     type_box: bool,
 }
