@@ -38,6 +38,39 @@ impl Default for Runtime {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+const FAILED_INSTALL_PREFIX: &str = "PhotoCraft ";
+#[cfg(not(target_arch = "wasm32"))]
+const FAILED_INSTALL_MIDDLE: &str = " was installed a moment ago, but the copy that is running still reports ";
+#[cfg(not(target_arch = "wasm32"))]
+const FAILED_INSTALL_SUFFIX: &str = ", so the installer did not replace it.";
+#[cfg(not(target_arch = "wasm32"))]
+const FAILED_INSTALL_MSG: &str =
+    "PhotoCraft {version} was installed a moment ago, but the copy that is running still reports {running}, so the installer did not replace it.";
+
+#[cfg(not(target_arch = "wasm32"))]
+fn format_failed_install_reason(version: &str, running: &str) -> String {
+    crate::i18n::fmt(FAILED_INSTALL_MSG, &[("version", version), ("running", running)])
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_failed_install_reason(reason: &str) -> Option<(&str, &str)> {
+    let rest = reason.strip_prefix(FAILED_INSTALL_PREFIX)?.strip_suffix(FAILED_INSTALL_SUFFIX)?;
+    let (version, running) = rest.split_once(FAILED_INSTALL_MIDDLE)?;
+    (!version.is_empty() && !running.is_empty()).then_some((version, running))
+}
+
+/// Translates the loop-guard reason produced on the background `update-check` thread on the UI
+/// thread, where `crate::i18n::current()` holds the active UI language (per `AGENTS.md` rule 16,
+/// English is the key and translations live in `storytold/craft-i18n`). Other errors pass through.
+#[cfg(not(target_arch = "wasm32"))]
+fn translate_failed_install_reason(reason: &str) -> String {
+    let Some((version, running)) = parse_failed_install_reason(reason) else {
+        return reason.to_owned();
+    };
+    crate::i18n::fmt(crate::i18n::t(FAILED_INSTALL_MSG), &[("version", version), ("running", running)])
+}
+
 /// The `Updater`'s own check, except for a release this copy installed itself a moment ago and
 /// still is not: the install did not take effect here, so offering it again would only loop
 /// (update, restart, the same prompt). The check says why instead (#10477).
@@ -50,13 +83,7 @@ fn check_skipping_a_failed_install() -> Result<Option<craft::update::Release>, c
     match found {
         Some(release) if craft::update::Paths::for_app(app).is_ok_and(|paths| installed_in(&paths, &release.tag)) => {
             let version = release.tag.trim_start_matches(['v', 'V']);
-            Err(crate::i18n::fmt(
-                crate::i18n::t(
-                    "PhotoCraft {version} was installed a moment ago, but the copy that is running still reports {running}, so the installer did not replace it.",
-                ),
-                &[("version", version), ("running", running)],
-            )
-            .into())
+            Err(format_failed_install_reason(version, running).into())
         }
         found => Ok(found),
     }
@@ -158,7 +185,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // An available release shows in the updater's prompt instead of the result window.
     let Some(updater) = app.updates_rt.updater.as_ref() else { return };
     let wanted = app.ui.updates_open && *updater.status() != Status::Idle && !updater.prompt_open();
-    let status = updater.status().clone();
+    let status = match updater.status().clone() {
+        Status::Failed(reason) => Status::Failed(translate_failed_install_reason(&reason)),
+        other => other,
+    };
     let dialogs = &mut app.framework.dialogs;
     if wanted {
         if let Ok(id) = dialogs.open_unless_open(UpdateCheckDialog::new(photocraft_engine::build_info::VERSION)) {
@@ -175,7 +205,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// The updater's installation progress or error line, for `ui.inspect`.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn status_message(app: &PhotocraftApp) -> Option<String> {
-    app.updates_rt.updater.as_ref()?.status_message()
+    app.updates_rt.updater.as_ref()?.status_message().map(|msg| translate_failed_install_reason(&msg))
 }
 
 /// The web build has no updater, so no message.
@@ -317,6 +347,16 @@ mod tests {
         assert!(installed_in(&paths, "v0.18.0"));
         assert!(installed_in(&paths, "0.18.0"));
         assert!(!installed_in(&paths, "v0.19.0"));
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn failed_install_reason_is_matched_for_ui_thread_translation() {
+        let english = format_failed_install_reason("0.18.0", "0.17.0");
+        assert_eq!(parse_failed_install_reason(&english), Some(("0.18.0", "0.17.0")));
+        assert_eq!(translate_failed_install_reason(&english), english);
+        assert_eq!(parse_failed_install_reason("network timeout"), None);
+        assert_eq!(translate_failed_install_reason("network timeout"), "network timeout");
     }
 }
 
