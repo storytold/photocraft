@@ -31,6 +31,9 @@ use crate::{EngineError, Result, Session};
 mod convert_profile_fogra39_tests;
 #[cfg(test)]
 mod convert_profile_same_tests;
+#[cfg(test)]
+#[path = "duotone_to_grayscale_tests.rs"]
+mod duotone_to_grayscale_tests;
 pub mod gradient_projection;
 mod profile_dither;
 #[cfg(test)]
@@ -1435,7 +1438,7 @@ pub fn convert_document_from(doc: &mut Document, untagged: &Profile, dst: &Profi
 
 /// Turns a Duotone document into the sRGB document it displays as: every gray pixel and colour
 /// value becomes its printed ink colour ([`Duotone::render`], sRGB like the inks), so converting
-/// to a colour mode keeps the inks' look, as Photoshop converts them to their equivalents.
+/// to a colour mode or with Image › Mode › Grayscale keeps the inks' look.
 /// Other documents (and Duotone without inks) are left alone.
 fn ink_duotone(doc: &mut Document) {
     if doc.mode != ColorMode::Duotone {
@@ -1609,6 +1612,11 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
                 flatten_for_conversion(doc, active, "image.mode.grayscale")?;
             } else if matches!(mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab) && crate::image_cmds::has_rgb8_vibrance(doc) {
                 crate::image_cmds::discard_mode_vibrance(doc, active);
+            }
+            // Image › Mode › Grayscale grays the printed colours, not the gray under the inks (#29017).
+            // Done here because Convert to Profile and opening a file keep that gray.
+            if mode == ColorMode::Grayscale {
+                ink_duotone(doc);
             }
             convert_document_from(doc, &untagged, &dst, intent, bpc)
         })?;
