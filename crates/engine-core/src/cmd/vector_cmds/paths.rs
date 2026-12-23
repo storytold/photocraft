@@ -826,6 +826,31 @@ pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => v.as_bool().ok_or_else(|| bad("path.stroke", "`simulatePressure` must be true or false"))?,
     };
     if let Some(&(_, cmd)) = STROKE_PATH_TOOLS.iter().find(|(t, _)| *t == tool) {
+        // Some tools' own commands paint in modes where Stroke Path refuses them (#29339). The check sits here
+        // because mouse strokes share those commands. A mask or channel target is left to the command.
+        if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && !p.get("target").is_some_and(Value::is_object) {
+            use photocraft_color::{ColorMode, SampleType};
+            let name = match tool {
+                "healingBrush" => "healing brush",
+                "spotHealingBrush" => "spot healing brush",
+                "dodge" => "dodge tool",
+                "burn" => "burn tool",
+                "sponge" => "sponge tool",
+                _ => "",
+            };
+            let why = s.active().and_then(|st| match (st.doc.mode, st.doc.depth, tool) {
+                (ColorMode::Rgb, SampleType::F32, "spotHealingBrush" | "dodge" | "burn" | "sponge") => {
+                    Some("it does not work with 32 bit per channel images (convert image to 8 or 16 bit per channel to edit).")
+                }
+                (ColorMode::Bitmap, _, "healingBrush" | "spotHealingBrush") => {
+                    Some("it does not work with Bitmap images (convert image to Grayscale mode to edit).")
+                }
+                _ => None,
+            });
+            if let Some(why) = why {
+                return Err(EngineError::Other(format!("Could not use the {name} because {why}")));
+            }
+        }
         let lines = vector::flatten_path(&path, 0.1);
         return stroke_with_command(s, p, cmd, &lines, simulate);
     }
