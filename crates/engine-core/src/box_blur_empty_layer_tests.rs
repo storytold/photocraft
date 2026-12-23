@@ -77,3 +77,28 @@ fn a_mask_channel_or_quick_mask_target_and_a_smart_object_still_run() {
     s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     runs(&mut s, json!({"radius": 1}));
 }
+
+#[test]
+fn a_refusal_leaves_a_floating_selection_floating() {
+    let (mut s, paint, empty) = session();
+    s.execute("layer.select", json!({"layer": paint.0})).unwrap();
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    refused(&mut s, BOX_BLUR, json!({"radius": 1, "layer": empty.0}));
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece still floats");
+    // On a layer with pixels the piece drops first, as before.
+    s.execute(BOX_BLUR, json!({"radius": 1})).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_none());
+}
+
+#[test]
+fn a_layer_its_default_pixel_covers_is_not_empty() {
+    let (mut s, _, empty) = session();
+    s.edit("covered", |doc, _| {
+        let surface = doc.layer_mut(empty).unwrap().surface_mut().unwrap();
+        *surface = photocraft_raster::Surface::with_default(surface.format(), &[0.5, 0.5, 0.5, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    runs(&mut s, json!({"radius": 1}));
+}
