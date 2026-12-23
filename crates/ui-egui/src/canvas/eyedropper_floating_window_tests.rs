@@ -564,25 +564,31 @@ fn a_modifier_click_on_the_other_fallback_layer_window_in_the_keys_pass_leaves_t
 
 #[test]
 fn a_view_that_replaces_the_sampled_one_in_its_fallback_layer_window_does_not_inherit_the_next_key() {
-    let mut desktop = Desktop::fallback();
-    desktop.sample_b_inside_main();
-    // The sampled view went (its tab closed with no press or activation elsewhere) and another view of the window's
-    // document, which was not sampled, took its place.
-    let b = desktop.b;
-    let b_doc = desktop.h.state().session.documents()[1].doc.id;
-    let view = desktop.h.state().ui.views[1].clone();
-    let state = desktop.h.state_mut();
-    let second = state.ui.extra_views.mint(b_doc);
-    state.ui.extra_views.insert(second, view);
-    let (group, _) = state.ui.document_windows.floating.iter_mut().find(|(group, _)| group.id == b).unwrap();
-    group.documents = vec![second];
-    group.shown = Some(second);
-    desktop.steps(3);
-    let before = contents(&desktop);
-    desktop.delete_inside_main();
-    assert_eq!(desktop.h.state().session.active_index(), Some(0), "the key does not make the window's new view active");
-    assert!(untouched(&desktop, &before, 1), "the key must not edit B through the view that took the sampled one's place");
-    assert!(!untouched(&desktop, &before, 0), "the key edits A");
+    // With the key in a later pass, and in the first pass after the change (a command run after the pass's settling
+    // closed the sampled view, so no settling came in between).
+    for settled_first in [true, false] {
+        let mut desktop = Desktop::fallback();
+        desktop.sample_b_inside_main();
+        // The sampled view went (its tab closed with no press or activation elsewhere) and another view of the window's
+        // document, which was not sampled, took its place.
+        let b = desktop.b;
+        let b_doc = desktop.h.state().session.documents()[1].doc.id;
+        let view = desktop.h.state().ui.views[1].clone();
+        let state = desktop.h.state_mut();
+        let second = state.ui.extra_views.mint(b_doc);
+        state.ui.extra_views.insert(second, view);
+        let (group, _) = state.ui.document_windows.floating.iter_mut().find(|(group, _)| group.id == b).unwrap();
+        group.documents = vec![second];
+        group.shown = Some(second);
+        if settled_first {
+            desktop.steps(3);
+        }
+        let before = contents(&desktop);
+        desktop.delete_inside_main();
+        assert_eq!(desktop.h.state().session.active_index(), Some(0), "the key does not make the window's new view active (settled first: {settled_first})");
+        assert!(untouched(&desktop, &before, 1), "the key must not edit B through the view that took the sampled one's place (settled first: {settled_first})");
+        assert!(!untouched(&desktop, &before, 0), "the key edits A (settled first: {settled_first})");
+    }
 }
 
 #[test]

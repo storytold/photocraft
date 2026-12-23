@@ -1732,7 +1732,13 @@ pub(super) fn document_window_canvas(
         // The runtime strips shortcut keys before this body. `keyed` retains real press/text/clipboard input for
         // this viewport (not release-only passes), so promotion happens at the input's origin, not a later drain
         // whose current OS focus might belong to a different window.
-        let deferred = ui.ctx().data(|d| d.get_temp::<DeferredActivation>(deferred_activation_key()));
+        // A mark inside the main window holds only while its window still shows the sampled view: the pass's settling
+        // runs after this canvas, so a view that replaced it since (a close through a command, say) must not take the
+        // key the mark awaits.
+        let deferred = ui
+            .ctx()
+            .data(|d| d.get_temp::<DeferredActivation>(deferred_activation_key()))
+            .filter(|pending| pending.viewport != egui::ViewportId::ROOT || window_shows(app, pending.window) == Some(pending.view));
         let keyed = deferred.is_some_and(|pending| {
             pending.window == window
                 && pending.viewport == ui.ctx().viewport_id()
