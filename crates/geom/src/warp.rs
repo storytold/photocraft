@@ -1233,15 +1233,16 @@ impl BezierMesh {
     }
 
     /// Drags a handle of a split point by `d`. At a smooth point the opposite handle turns by the same angle and keeps
-    /// its length, so a straight line stays straight through the point; at a `corner` it stays where it is. `None` for
-    /// any other point, a malformed mesh and a drag to non-finite coordinates.
+    /// its length, so a straight line stays straight through the point; inside the grid the two handles of the crossing
+    /// line turn along as well. At a `corner` the others stay where they are. `None` for any other point, a malformed
+    /// mesh and a drag to non-finite coordinates.
     pub fn with_dragged_handle(&self, index: usize, d: [f64; 2], corner: bool) -> Option<BezierMesh> {
         if !self.is_valid() {
             return None;
         }
         let (anchor, other) = self.handle_pair(index)?;
         let from = |k: usize| [self.points[k][0] - self.points[anchor][0], self.points[k][1] - self.points[anchor][1]];
-        let (old, opposite) = (from(index), from(other));
+        let old = from(index);
         let new = [old[0] + d[0], old[1] + d[1]];
         let mut out = self.clone();
         out.shift_handle(index, d);
@@ -1249,8 +1250,17 @@ impl BezierMesh {
         // A handle that lies on its point has no direction to turn from or to.
         if !corner && scale > 1e-12 {
             let (cos, sin) = ((old[0] * new[0] + old[1] * new[1]) / scale, (old[0] * new[1] - old[1] * new[0]) / scale);
-            let turned = [opposite[0] * cos - opposite[1] * sin, opposite[0] * sin + opposite[1] * cos];
-            out.shift_handle(other, [turned[0] - opposite[0], turned[1] - opposite[1]]);
+            let mut turn = |k: usize| {
+                let h = from(k);
+                out.shift_handle(k, [h[0] * cos - h[1] * sin - h[0], h[0] * sin + h[1] * cos - h[1]]);
+            };
+            turn(other);
+            // The line that crosses there; at an edge point none runs on through it, and its inward handle stays.
+            let across = if index.abs_diff(anchor) == 1 { self.nx() } else { 1 };
+            if let Some((_, before)) = self.handle_pair(anchor + across).filter(|&(a, _)| a == anchor) {
+                turn(before);
+                turn(anchor + across);
+            }
         }
         out.is_valid().then_some(out)
     }

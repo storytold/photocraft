@@ -13,6 +13,9 @@ const CONVERT: &str = "edit.transform.convertWarpAnchorPoint";
 const CENTRE: usize = 24;
 const LEFT: usize = 23;
 const RIGHT: usize = 25;
+/// Its upper and lower handles.
+const UP: usize = 17;
+const DOWN: usize = 31;
 
 /// Warp open on a red square with a 2 × 2 grid.
 fn warping() -> Harness {
@@ -96,10 +99,12 @@ fn it_is_enabled_with_an_interior_or_edge_split_point_picked() {
 fn a_picked_point_becomes_a_corner_from_the_right_click_menu_and_smooth_again() {
     let mut h = warping();
     let steps = h.state().session.active().unwrap().history.past_len();
-    // Smooth, as every split point is at first: the left handle turns with the right one.
+    // Smooth, as every split point is at first: the other three handles turn with the right one (#28872).
     drag(&mut h, RIGHT, vec2(0.0, -30.0));
     assert!(handle(&h, RIGHT).y < -1.0 && handle(&h, LEFT).y > 1.0, "the pair turned");
     assert!(on_one_line(handle(&h, LEFT), handle(&h, RIGHT)));
+    assert!(on_one_line(handle(&h, UP), handle(&h, DOWN)));
+    assert!(handle(&h, UP).x < -1.0, "the crossing line turned the same way");
 
     pick(&mut h, CENTRE);
     let smooth = session_warp(h.state()).warp.clone();

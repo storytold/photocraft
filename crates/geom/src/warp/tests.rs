@@ -824,6 +824,39 @@ fn a_smooth_points_opposite_handle_turns_with_the_dragged_one_and_keeps_its_leng
 }
 
 #[test]
+fn a_smooth_inner_points_whole_cross_turns_with_the_dragged_handle() {
+    let w = two_by_two();
+    let mesh = w.mesh.clone().unwrap();
+    let turned = |a: [f64; 2], b: [f64; 2]| (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]);
+    for (dragged, d) in [(25, [30.0, -50.0]), (23, [5.0, 30.0]), (31, [40.0, 0.0]), (17, [-20.0, 9.0])] {
+        let out = w.drag_handle(&mesh, dragged, d).unwrap();
+        let angle = turned(from_centre(&mesh, dragged), from_centre(&out, dragged));
+        for other in [17, 23, 25, 31].into_iter().filter(|&k| k != dragged) {
+            let (a, b) = (from_centre(&mesh, other), from_centre(&out, other));
+            assert!((turned(a, b) - angle).abs() < 1e-9, "{other} turns as far as {dragged}: {a:?} {b:?}");
+            assert!((a[0].hypot(a[1]) - b[0].hypot(b[1])).abs() < 1e-9, "{other} keeps its length");
+        }
+        // The point between two handles goes where they carry it, so no line close to the split point creases.
+        for (between, h, v) in [(16, 23, 17), (18, 25, 17), (30, 23, 31), (32, 25, 31)] {
+            let (h, v) = (from_centre(&out, h), from_centre(&out, v));
+            assert!(near(from_centre(&out, between), [h[0] + v[0], h[1] + v[1]], 1e-9), "{between}");
+        }
+    }
+}
+
+#[test]
+fn an_edge_points_inward_handle_stays_when_the_edge_turns() {
+    let w = two_by_two();
+    let mesh = w.mesh.clone().unwrap();
+    // The top edge's split point is 3, the left edge's 21; 10 and 22 are their inward handles.
+    for (dragged, other, inward) in [(4, 2, 10), (28, 14, 22)] {
+        let out = w.drag_handle(&mesh, dragged, [12.0, -30.0]).unwrap();
+        assert_ne!(out.points[other], mesh.points[other], "{other} turns");
+        assert_eq!(out.points[inward], mesh.points[inward], "{inward} stays");
+    }
+}
+
+#[test]
 fn a_corners_handles_move_alone_and_converting_back_puts_them_on_one_line() {
     let w = two_by_two().with_converted_anchor(24).unwrap();
     assert!(w.is_corner(24) && w.mesh == two_by_two().mesh, "smooth to corner moves nothing");
