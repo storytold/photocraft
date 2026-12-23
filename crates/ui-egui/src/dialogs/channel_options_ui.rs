@@ -87,8 +87,10 @@ pub fn fields(app: &PhotocraftApp, channel: &Value) -> Option<DialogFields> {
         return Some(open_fields(None, None, o.color.to_rgb(), f64::from((o.opacity.clamp(0.0, 1.0) * 100.0).round()), "opacity"));
     }
     let (name, indicates, color, percent) = if channel.as_str() == Some("quickMask") {
+        // The mask that is on has its own: an undo takes back its options, not the session's (#27469).
         let o = app.session.quick_mask_options;
-        (None, kind(o.indicates), o.color, o.opacity)
+        let live = doc.quick_mask.as_ref().map(|q| (None, kind(q.indicates), q.color, q.opacity));
+        live.unwrap_or((None, kind(o.indicates), o.color, o.opacity))
     } else {
         let ch = doc.channels.get(usize::try_from(channel.as_u64()?).ok()?)?;
         match ch.spot {
@@ -163,13 +165,13 @@ fn rows(kind: Kind, spot: bool) -> Vec<Param> {
 fn build(key: &'static str, channel: Value) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     move |f: &mut DialogFields| {
         let kind = kind_of(key, &channel);
-        let dialog = ParamDialog::new(key, title(kind), rows(kind, f.text("indicates") == Some("spot")));
-        if kind == Kind::LayerMask { dialog.values(Bind::bound(f)) } else { dialog }
+        // Bound to the opening values: on its own the form draws the rows' defaults, and OK sends those (#27469).
+        ParamDialog::new(key, title(kind), rows(kind, f.text("indicates") == Some("spot"))).values(Bind::bound(f))
     }
 }
 
 fn open_with(app: &mut PhotocraftApp, key: &'static str, fields: DialogFields, channel: Value) -> DialogId {
-    if kind_of(key, &channel) == Kind::LayerMask {
+    if matches!(kind_of(key, &channel), Kind::Channel | Kind::QuickMask | Kind::LayerMask) {
         let opening = params(&fields, &channel);
         let captured = json!({ "channel": channel, "opening": opening });
         return params::open_param_unsaved(app, key, fields, captured, build(key, channel));
@@ -275,9 +277,12 @@ pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
         if let Some(opening) = captured.get("opening").and_then(Value::as_object)
             && let Some(values) = command.as_object_mut()
         {
-            // Only send edited overlay values so accepting the rounded display preserves the preference.
-            values.retain(|key, value| key == "channel" || opening.get(key) != Some(value));
-            if values.len() == 1 {
+            // Only send edited values so accepting the rounded display preserves the preference and the channel. A spot
+            // channel turned into an alpha channel, or back, takes every value shown but the name: the two keep them apart (#27469).
+            let spot = json!("spot");
+            let turned = (opening.get("indicates") == Some(&spot)) != (values.get("indicates") == Some(&spot));
+            values.retain(|key, value| (turned && key != "name") || key == "channel" || opening.get(key) != Some(value));
+            if values.len() == 1 && channel == "mask" {
                 return;
             }
         }
@@ -294,3 +299,7 @@ mod tests;
 #[cfg(test)]
 #[path = "layer_mask_display_options_open_values_tests.rs"]
 mod layer_mask_display_options_open_values_tests;
+
+#[cfg(test)]
+#[path = "channel_options_open_values_tests.rs"]
+mod channel_options_open_values_tests;
