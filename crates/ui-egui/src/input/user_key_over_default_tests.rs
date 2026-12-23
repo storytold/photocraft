@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use super::tests::{app_harness, tap};
 use super::{command_rows, overrides, set_dry_run, take_log};
+use crate::state::Tool;
 use crate::{PhotocraftApp, Services};
 
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
@@ -74,6 +75,49 @@ fn the_other_command_keeps_its_other_keys() {
     assert_eq!(shown(&h, "edit.paste").as_deref(), Some("Cmd+V"));
 }
 
+/// The Shift+letter step of a tool group and the Brush Smoothing keys are known to their catalog rows only. A command
+/// that no menu lists can be given such a key.
+#[test]
+fn a_default_key_that_only_the_row_knows_gives_way_too() {
+    let mut h = app_with(json!({"set": {"tool.reset": "Alt+5", "tool.resetAll": "Shift+G"}}));
+    crate::tool_memory::select(h.state_mut(), Tool::Brush);
+    h.run_steps(2);
+    let state = |h: &AppHarness| (h.state().ui.tool, h.state().session.tools.brush.smoothing.amount);
+    let before = state(&h);
+    for (command, key) in [("tool.reset", "Alt+5"), ("tool.resetAll", "Shift+G")] {
+        assert_eq!(crate::shortcuts::default_shortcut(command), None);
+        assert_eq!(fired(&mut h, key), [command], "{key}");
+        assert_eq!(state(&h), before, "{key} sets no smoothing and picks no tool");
+    }
+    fired(&mut h, "Alt+6");
+    assert_eq!(state(&h), (Tool::Brush, 0.6), "the other steps keep theirs");
+}
+
+/// A key that binds nothing takes no default away: one of a tool whose keys are off, and a further key past those a
+/// command answers to, as a hand-edited settings file can hold.
+#[test]
+fn a_key_that_is_saved_but_not_bound_takes_no_default_away() {
+    let mut h = app_with(json!({"set": {"tools.select.blur": "Q"}}));
+    crate::tool_memory::select(h.state_mut(), Tool::Move);
+    // A tool's own key picks the tool and runs no command.
+    for (off, runs, picked) in [(true, vec!["select.editInQuickMaskMode"], Tool::Move), (false, vec![], Tool::Blur)] {
+        h.state_mut().run("edit.toolbar", json!({"reset": true, "extras": [["Blur"]], "disableHiddenShortcuts": off})).unwrap();
+        h.run_steps(2);
+        take_log(&h.ctx);
+        assert_eq!(fired(&mut h, "Q"), runs, "the hidden tool's keys are off: {off}");
+        assert_eq!(h.state().ui.tool, picked, "the hidden tool's keys are off: {off}");
+    }
+
+    let mut h = app_with(json!({}));
+    h.state_mut().session.edit_prefs(|prefs| {
+        let keys = (1..=photocraft_engine::prefs::MAX_ALTERNATES).map(|n| format!("Cmd+Alt+Shift+F{n}")).chain(["Cmd+I".into()]);
+        prefs.alternate_shortcuts.insert("view.fitOnScreen".into(), keys.collect());
+    });
+    h.run_steps(2);
+    assert_eq!(fired(&mut h, "Cmd+I"), ["image.adjustments.invert"]);
+    assert_eq!(fired(&mut h, "Cmd+Alt+Shift+F8"), ["view.fitOnScreen"]);
+}
+
 /// Nothing takes a default away here: a key saved for a command that does not exist, a key used inside a workspace, a
 /// letter two tools share, and a key the user gave both commands.
 #[test]
@@ -82,7 +126,7 @@ fn a_default_key_stays_where_no_other_command_was_given_it() {
     assert_eq!(fired(&mut h, "Cmd+I"), ["image.adjustments.invert"]);
     assert_eq!(fired(&mut h, "Q"), ["select.editInQuickMaskMode"]);
 
-    let gradient = crate::tool_shortcuts::id(crate::state::Tool::Gradient);
+    let gradient = crate::tool_shortcuts::id(Tool::Gradient);
     assert_eq!(crate::shortcuts::default_shortcut(&gradient).as_deref(), Some("G"));
     let h = app_with(json!({"set": {"tools.select.move": "G", "image.duplicate": "Cmd+Alt+2", "select.loadLuminosity": "Cmd+Alt+2"}}));
     let bound = overrides(h.state(), &command_rows(h.state()));

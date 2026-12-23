@@ -568,7 +568,7 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
         .filter(|(id, key)| id.starts_with(crate::actions::SHORTCUT_PREFIX) && !key.is_empty())
         .filter_map(|(_, key)| Chord::parse(key).ok())
         .collect();
-    let given = given_keys(prefs, rows);
+    let given = given_keys(app, rows);
     for (tool, mut keys) in own_keys {
         keys.retain(|key| !held_by_action(&taken, key));
         overrides.insert(crate::tool_shortcuts::select_only_id(tool), keys);
@@ -619,6 +619,10 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
             let main = crate::shortcuts::effective_shortcut(app, id, crate::shortcuts::default_shortcut(id).as_deref());
             let mut keys: Vec<String> = main.iter().cloned().collect();
             keys.extend(prefs.alternates(id, main.as_deref()));
+            // Only the row itself knows the default key of a Brush Smoothing step or of a group's Shift+letter.
+            if keys.is_empty() && overrides.get(id).is_none() {
+                keys.extend(row.defaults.iter().map(ToString::to_string));
+            }
             let lost = |key: &String| held_by_action(&taken, key) || given_to_another(given, id, key);
             if keys.iter().any(lost) {
                 keys.retain(|key| !lost(key));
@@ -737,13 +741,19 @@ fn user_chords_except(prefs: &photocraft_engine::prefs::Preferences, id: &str) -
 }
 
 /// The keys the user gave in Keyboard Shortcuts (main and further keys), each with its command: one of `rows` or one the
-/// runtime defines. An entry for any other id takes no key away: it binds nothing, or only inside a workspace.
-fn given_keys<'a>(prefs: &'a photocraft_engine::prefs::Preferences, rows: &[CommandDef]) -> Vec<(&'a str, Chord)> {
-    let known = |id: &str| is_bridged(id) || rows.iter().any(|row| row.command.id == id);
+/// runtime defines. An entry that binds nothing takes no key away: one for any other id (it may bind inside a
+/// workspace), one of a tool whose keys are off (#12594), and a runtime command's further key past those it answers to.
+fn given_keys<'a>(app: &'a PhotocraftApp, rows: &[CommandDef]) -> Vec<(&'a str, Chord)> {
+    let prefs = app.session.prefs();
+    let off: Vec<String> = crate::tool_shortcuts::keys_off(app).into_iter().map(crate::tool_shortcuts::id).collect();
+    let binds = |id: &str| is_bridged(id) || rows.iter().any(|row| row.command.id == id && !off.contains(&row.command.id));
     let main = prefs.shortcuts.iter().map(|(id, key)| (id.as_str(), key.as_str()));
-    let further = prefs.alternate_shortcuts.iter().flat_map(|(id, keys)| keys.iter().map(move |key| (id.as_str(), key.as_str())));
+    let further = prefs.alternate_shortcuts.iter().flat_map(|(id, keys)| {
+        let answered = if is_bridged(id) { photocraft_engine::prefs::MAX_ALTERNATES } else { keys.len() };
+        keys.iter().take(answered).map(move |key| (id.as_str(), key.as_str()))
+    });
     let given: Vec<(&str, Chord)> = main.chain(further).filter_map(|(id, key)| Some((id, Chord::parse(key).ok()?))).collect();
-    given.into_iter().filter(|(id, _)| known(id)).collect()
+    given.into_iter().filter(|(id, _)| binds(id)).collect()
 }
 
 /// Whether `key`, a key of command `id`, is one the user `given` another command and not `id` itself.
