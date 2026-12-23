@@ -616,6 +616,13 @@ fn placing_bounds(layers: &[Layer], doc: &Document, dest: Rect, paints: &photocr
     each
 }
 
+/// The bounds of the pixels `layer` and its children store, clear ones with a colour included: what a translation moves,
+/// where [`crate::layer_multi_cmds::layer_bounds`] measures only the pixels that show.
+fn stored_bounds(layer: &Layer) -> Rect {
+    let own = layer.surface().map_or(Rect::EMPTY, |s| s.content_bounds());
+    layer.children().unwrap_or_default().iter().fold(own, |r, l| r.union(&stored_bounds(l)))
+}
+
 /// The bounds of what `layer`'s linked masks and its children's hold other than their default value: a translation
 /// moves them with the layer.
 fn linked_mask_bounds(layer: &Layer) -> Rect {
@@ -791,9 +798,10 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let (dx, dy) = (dx.round() as i32, dy.round() as i32);
     // A board far out can put the copies past the coordinates a layer can have: refuse before anything moves.
-    // What moves: the copies' measured pixels (not the source canvas a fixed mask is placed by) and their linked masks,
-    // which move with them also where they reach past the layer's pixels.
-    let moved = copies.layers.iter().fold(measured, |r, l| r.union(&linked_mask_bounds(l)));
+    // What moves: the copies' measured pixels (not the source canvas a fixed mask is placed by), every pixel they store,
+    // also the clear ones that keep a colour, which the measure leaves out but the move carries (and clips past the
+    // limit), and their linked masks, which move with them also where they reach past the layer's pixels.
+    let moved = copies.layers.iter().fold(measured, |r, l| r.union(&stored_bounds(l)).union(&linked_mask_bounds(l)));
     let fits = |v: i32, d: i32| i32::try_from(i64::from(v) + i64::from(d)).is_ok();
     if board.is_some() && !(fits(moved.x0, dx) && fits(moved.x1, dx) && fits(moved.y0, dy) && fits(moved.y1, dy)) {
         return Err(bad("the copies would land outside the coordinates a layer can have on that artboard"));
