@@ -605,6 +605,13 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         let has_clear = transparency && px.iter().any(|q| q[3] < 0.5);
+        // With no clear pixel there is no transparent entry, and every pixel is on the solid side
+        // of the half-way split: make it solid, as it would be next to a clear one (#29062).
+        if transparency && !has_clear {
+            for pixel in &mut px {
+                pixel[3] = 1.0;
+            }
+        }
         let mut pal = quantize::build_palette(&px, kind, if has_clear { colors.saturating_sub(1).max(2) } else { colors }, forced).map_err(|e| bad(CMD, e))?;
         // Exact must reserve one palette slot for clear pixels.
         if kind == PaletteKind::Exact && has_clear && pal.len() >= 256 {
@@ -1085,6 +1092,9 @@ mod rotate_canvas_tiny_angle_tests;
 
 #[cfg(test)]
 mod color_table_presets_tests;
+#[cfg(test)]
+#[path = "mode_indexed_partial_alpha_tests.rs"]
+mod mode_indexed_partial_alpha_tests;
 #[cfg(test)]
 #[path = "crop_32bit_turn_tests.rs"]
 mod crop_32bit_turn_tests;
