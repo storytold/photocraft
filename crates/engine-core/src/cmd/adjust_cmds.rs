@@ -814,9 +814,7 @@ pub(crate) fn color_lookup_refusal(s: &Session, p: &Value) -> Result<()> {
 
 /// Whether `s` has a pixel the layer shows, as the reference application's "the active layer is
 /// empty" counts it: alpha above 0, so pixels the Eraser cleared (it keeps their colour bytes) are
-/// empty. Stored pixels beside the canvas count too; for an opaque default, only those that differ from
-/// the default pixel, since the fill there can't be told from paint. A tile that can't be read from
-/// scratch storage is an error, not an empty layer.
+/// empty. A tile that can't be read from scratch storage is an error, not an empty layer.
 pub(crate) fn has_visible_pixels(s: &Surface, canvas: Rect) -> Result<bool> {
     let fmt = s.format();
     if !fmt.alpha {
@@ -835,27 +833,6 @@ pub(crate) fn has_visible_pixels(s: &Surface, canvas: Rect) -> Result<bool> {
                 for x in inside.x0..inside.x1 {
                     let i = ((y - at.y0) * side + (x - at.x0)) as usize * bpp;
                     if bytes.get(i..i + bpp).is_some_and(|px| photocraft_color::read_sample(px, fmt.sample, alpha) > 0.0) {
-                        return Ok(true);
-                    }
-                }
-            }
-        }
-        // Beside the canvas the default fill can't be told from paint, so a pixel there counts only when it is
-        // visible and differs from the default pixel, as a pixel of a transparent default does anywhere.
-        let default = s.default_bytes();
-        for (tc, tile) in s.tiles() {
-            let bytes = tile.try_bytes().map_err(photocraft_raster::AllocationError::ScratchRead)?;
-            let at = tc.rect();
-            for y in at.y0..at.y1 {
-                for x in at.x0..at.x1 {
-                    if canvas.contains(x, y) {
-                        continue;
-                    }
-                    let i = ((y - at.y0) * side + (x - at.x0)) as usize * bpp;
-                    if let Some(px) = bytes.get(i..i + bpp)
-                        && px != default
-                        && photocraft_color::read_sample(px, fmt.sample, alpha) > 0.0
-                    {
                         return Ok(true);
                     }
                 }

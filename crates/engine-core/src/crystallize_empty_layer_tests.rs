@@ -10,6 +10,8 @@ use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::Session;
+use crate::adjust_cmds::{BLACK_WHITE_EMPTY, BLACK_WHITE_ID};
+use crate::jobs::Started;
 
 const CRYSTALLIZE: &str = "filter.pixelate.crystallize";
 const EMPTY: &str = "Could not complete the command because the selected area is empty.";
@@ -200,9 +202,16 @@ fn a_piece_dropped_beside_the_canvas_on_an_opaque_default_layer_still_runs() {
         s.execute("select.all", json!({})).unwrap();
         s.execute("select.float", json!({"dx": 40})).unwrap();
         assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "a piece floats");
-        let call = json!({"cellSize": 5});
-        if start_job { s.start(CRYSTALLIZE, call).map(drop) } else { s.execute(CRYSTALLIZE, call).map(drop) }.expect("paint beside the canvas is not empty");
-        assert!(crate::float_cmds::floating(s.active().unwrap()).is_none(), "the piece dropped");
+        let (steps, call) = (s.active().unwrap().history.past_len(), json!({"cellSize": 5}));
+        if start_job {
+            let Started::Job(job) = s.start(CRYSTALLIZE, call).expect("paint beside the canvas is not empty") else { panic!("a background job") };
+            s.wait_job(job).expect("the filter ran");
+        } else {
+            s.execute(CRYSTALLIZE, call).expect("paint beside the canvas is not empty");
+        }
+        let st = s.active().unwrap();
+        assert!(crate::float_cmds::floating(st).is_none(), "the piece dropped");
+        assert_eq!(st.history.past_len(), steps + 2, "the piece dropped, then the filter ran");
     }
 }
 
@@ -218,7 +227,8 @@ fn a_layer_with_pixels_only_outside_the_canvas_runs() {
 }
 
 /// An opaque default shows wherever nothing is stored, but a layer erased over the canvas still runs when it has paint
-/// beside the canvas; the default colour there is only fill.
+/// beside the canvas; the default colour there is only fill. Black & White looks at the canvas of such a layer alone and
+/// refuses it, as before.
 #[test]
 fn an_opaque_default_layer_with_pixels_only_outside_the_canvas_runs() {
     let (mut s, _, empty) = session();
@@ -235,6 +245,8 @@ fn an_opaque_default_layer_with_pixels_only_outside_the_canvas_runs() {
         Ok(())
     })
     .unwrap();
+    let error = s.execute(BLACK_WHITE_ID, json!({})).expect_err("the canvas is empty");
+    assert_eq!(error.to_string(), BLACK_WHITE_EMPTY);
     runs(&mut s, json!({"cellSize": 5}));
 }
 

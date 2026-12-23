@@ -447,10 +447,29 @@ pub(crate) fn crystallize_refusal(s: &Session, p: &Value) -> Result<()> {
         // Without alpha every pixel is covered, also where nothing is stored.
         && surface.format().alpha
         && !crate::adjust_cmds::has_visible_pixels(surface, d.doc.bounds())?
+        && !paint_beside_canvas(surface, d.doc.bounds())?
     {
         return Err(EngineError::Other(SELECTED_AREA_EMPTY.into()));
     }
     Ok(())
+}
+
+/// Whether `s` has a visible pixel beside the canvas that differs from the default pixel (#27719). In a layer that is
+/// opaque by default, as some imported backgrounds are, `has_visible_pixels` looks at the canvas alone, because the fill
+/// beside it can't be told from paint. Only Crystallize asks this: the commands that share that function stay as they
+/// are.
+fn paint_beside_canvas(s: &Surface, canvas: Rect) -> Result<bool> {
+    let (fmt, default) = (s.format(), s.default_bytes());
+    let (alpha, bpp, side) = (fmt.channels() - 1, fmt.bytes_per_pixel(), photocraft_geom::TILE_SIZE as usize);
+    for (tc, tile) in s.tiles() {
+        let bytes = tile.try_bytes().map_err(photocraft_raster::AllocationError::ScratchRead)?;
+        let at = tc.rect();
+        let beside = |i: usize| !canvas.contains(at.x0 + (i % side) as i32, at.y0 + (i / side) as i32);
+        if bytes.chunks_exact(bpp).enumerate().any(|(i, px)| px != default && beside(i) && photocraft_color::read_sample(px, fmt.sample, alpha) > 0.0) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
