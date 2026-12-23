@@ -39,4 +39,15 @@ fn warp_and_seam_scaling_refuse_a_generative_layer() {
         assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "{cmd} dropped the floating selection");
         assert!(state(&s) == before, "{cmd} changed the layer or added a History step with a floating selection");
     }
+
+    // The same as a background job: the refusal comes before a worker starts, so dispatch puts the float back.
+    for (cmd, params) in [("edit.transform.warp", json!({"style": "arc", "bend": 50})), ("edit.contentAwareScale", json!({"width": 30}))] {
+        let err = match s.start(cmd, params) {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("{cmd} started a job on a generative layer"),
+        };
+        assert!(err.contains("must be rasterized"), "{cmd}: {err}");
+        assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "{cmd} dropped the floating selection");
+        assert!(state(&s) == before, "{cmd} changed the layer or added a History step when started as a job");
+    }
 }
