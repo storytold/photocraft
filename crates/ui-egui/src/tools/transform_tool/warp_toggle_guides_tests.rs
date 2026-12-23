@@ -95,6 +95,18 @@ fn edit_transform_greys_it_over_a_cylinder_warp() {
 }
 
 #[test]
+fn edit_transform_greys_it_while_the_warp_commits_in_the_background() {
+    let mut app = warping();
+    app.transform_preview.as_mut().unwrap().committing = Some(JobId(u64::MAX));
+    assert!(!enabled(&app), "greyed: the grid is hidden while the commit runs");
+    let before = show(&app);
+    assert!(toggle(&mut app).is_err(), "refused, not a silent change of the saved mode");
+    assert_eq!(show(&app), before);
+    app.transform_preview.as_mut().unwrap().committing = None;
+    assert!(enabled(&app), "enabled again once no commit runs");
+}
+
+#[test]
 fn edit_transform_greys_it_in_warp_over_type() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 200, "height": 100})).unwrap();

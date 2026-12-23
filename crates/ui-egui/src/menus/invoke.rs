@@ -1417,7 +1417,7 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             Ok(transform_reply(app))
         })()),
         "edit.transform.toggleWarpGuides" => Some(if super::enable_rules::disabled(app, id) {
-            Err(tl!("Toggle Guides needs an open Warp grid: a Cylinder warp and Warp over type have none").into())
+            Err(tl!("Toggle Guides needs an open Warp grid: a Cylinder warp, Warp over type and a Warp being applied have none").into())
         } else {
             app.ui.tool_options.warp_guides.toggle();
             Ok(json!({"showGuides": app.ui.tool_options.warp_guides.show}))
