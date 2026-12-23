@@ -141,7 +141,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         // The W/H chain: with it on, a new W or H scales the other by the same factor.
         let mut size = Mixed::each([Some(slot.scale[0]), Some(slot.scale[1])]);
         let mut linked = slot.linked;
-        let out = LinkedFields::new(tl!("Size"), Bind::bound(&mut size), Bind::bound(&mut linked)).captions(["W", "H"]).range(-1000.0..=1000.0).show(ui);
+        let out = LinkedFields::new(tl!("Size"), Bind::bound(&mut size), Bind::bound(&mut linked)).captions(["W", "H"]).range(1.0..=400.0).decimals(1).show(ui);
         if let Some(new) = out.edit.events.landed() {
             let gesture = out.edit.events.last().and_then(EditEvent::id);
             if let Some(w) = new[0].same().copied().flatten().filter(|w| (w - slot.scale[0]).abs() > 1e-9) {
