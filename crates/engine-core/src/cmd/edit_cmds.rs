@@ -741,7 +741,7 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     };
     let (dx, dy) = shift.map(|(dx, dy, _)| (dx, dy)).unwrap_or_else(|| {
         let painted = clip.source == Some(d.doc.id);
-        paste_offset_with_selection(&clip, d.doc.id, canvas, p, in_place, selection, painted)
+        paste_offset(&clip, d.doc.id, canvas, p, in_place, selection, painted)
     });
     if mode.is_none()
         && let Some(layers) = clip.layers.as_deref().filter(|_| crate::layer_copy_cmds::layered(d.doc.mode))
@@ -837,15 +837,6 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
     Ok(json!({"layer": id.0, "offset": [dx, dy]}))
 }
 
-/// How far a paste moves the clipboard pixels: not at all in place (or when they lie on the
-/// canvas and no `center` is given), else onto `center` (the view centre from the UI) or the
-/// canvas centre, then kept on the canvas as Photoshop keeps it: pixels that fit stay wholly
-/// inside, larger ones start at the canvas's top-left corner (#6759). `"clampToCanvas": false`
-/// skips that, for Paste Into / Outside, which centre on the selection.
-pub(crate) fn paste_offset(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool) -> (i32, i32) {
-    paste_offset_with_selection(clip, doc, canvas, p, in_place, None, false)
-}
-
 /// [`paste_offset`] for a paste into a channel, a mask or the Quick Mask of `doc`: the painted
 /// pixels go onto the centre of the active selection, also when they come from another document
 /// (#29308). An explicit `center`, Paste in Place and a copied whole layer are placed without it.
@@ -855,12 +846,18 @@ pub(crate) fn channel_paste_offset(clip: &Clip, doc: &Document, p: &Value, in_pl
     } else {
         None
     };
-    paste_offset_with_selection(clip, doc.id, doc.bounds(), p, in_place, selection, true)
+    paste_offset(clip, doc.id, doc.bounds(), p, in_place, selection, true)
 }
 
+/// How far a paste moves the clipboard pixels: not at all in place (or when they lie on the
+/// canvas and no `center` is given), else onto `center` (the view centre from the UI) or the
+/// canvas centre, then kept on the canvas as Photoshop keeps it: pixels that fit stay wholly
+/// inside, larger ones start at the canvas's top-left corner (#6759). `"clampToCanvas": false`
+/// skips that, for Paste Into / Outside, which centre on the selection.
+///
 /// With a `selection` the paste is centred on it; `painted` then measures the clip by its painted
 /// pixels instead of the whole copied area.
-fn paste_offset_with_selection(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool, selection: Option<Rect>, painted: bool) -> (i32, i32) {
+fn paste_offset(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool, selection: Option<Rect>, painted: bool) -> (i32, i32) {
     let home = clip.source == Some(doc);
     let unplaced = p.get("center").is_none() && p.get("viewportCenter").is_none() && selection.is_none();
     if in_place || (home && clip.bounds.intersect(&canvas) == clip.bounds && unplaced) {
