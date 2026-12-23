@@ -96,6 +96,13 @@ impl EyedropperState {
         self.frame = None;
     }
 
+    /// Forgets a ring whose canvas runs no gesture: its press ended without reaching the tool. Every canvas pass calls
+    /// it first, whatever tool is selected, so the ring is gone before another tool's gesture (a pan, say) can begin
+    /// on that canvas and be taken for the press the ring outlived.
+    pub(crate) fn forget_ended(&mut self, ctx: &egui::Context) {
+        self.ring = self.ring.filter(|(canvas, _)| ToolHost::in_gesture(ctx, *canvas));
+    }
+
     /// The canvas on which a held press samples the foreground or background colour, `None` between presses and while
     /// the press moves a colour sampler. A press that ended without reaching the tool leaves its ring behind.
     pub(crate) fn sampling_on(&self, ctx: &egui::Context) -> Option<egui::Id> {
@@ -215,9 +222,7 @@ impl<'a> PcEyedropper<'a> {
         };
         // Only this canvas's running gesture keeps the ring: one that ended without reaching the tool leaves none.
         let canvas = host.canvas_id();
-        // A ring whose canvas runs no gesture is stale. Forget it here, so that a later gesture of another tool on that
-        // canvas (a pan, say) is not taken for the press it outlived.
-        state.ring = state.ring.filter(|(on, _)| ToolHost::in_gesture(scope.ctx(), *on));
+        state.forget_ended(scope.ctx());
         let ring = state.ring.filter(|(on, _)| *on == canvas && ToolHost::in_gesture(scope.ctx(), canvas)).map(|(_, ring)| ring);
         PcEyedropper {
             scope,
