@@ -256,6 +256,23 @@ fn a_stroked_shape_keeps_its_size_zoomed_out() {
     }
 }
 
+/// The commit puts a plain move on whole pixels, and the preview shows the group there.
+#[test]
+fn a_group_moved_by_a_fraction_previews_on_whole_pixels() {
+    let mut app = document();
+    add(&mut app, group(BlendMode::Multiply, Vec::new()));
+    open_box(&mut app);
+    move_box(&mut app, 100.25, 0.0);
+    // Both sides of the moved square's edges, which a fractional offset would blend.
+    let points = [(119, 30), (120, 30), (159, 30), (160, 30)];
+    let shown = preview_points(&app, 1.0, &points);
+    commit(&mut app);
+    for ((x, y), p) in points.into_iter().zip(shown) {
+        let committed = document_at(&app, x, y);
+        assert!(p.iter().zip(committed).all(|(a, b)| a.abs_diff(b) <= 2), "at {x},{y}: preview {p:?}, committed {committed:?}");
+    }
+}
+
 /// A move the commit refuses for its reach leaves the group where it is, zoomed out too, where the
 /// reduced group's corner is still within the reach.
 #[test]

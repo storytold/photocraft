@@ -128,3 +128,24 @@ fn pixels_moved_with_a_smart_object_stay_beside_it() {
         assert!((sm.transform.m[4].fract() - 0.8).abs() < 1e-6, "grouped {grouped}: {:?}", sm.transform);
     }
 }
+
+#[test]
+fn a_move_that_rounds_to_none_leaves_the_background() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 30})).unwrap();
+    let before = layer(&s).clone();
+    let background = |s: &Session| s.active().unwrap().doc.is_background(before.id);
+    s.execute("edit.transform", json!({"dx": 0.3, "dy": -0.4})).unwrap();
+    assert!(background(&s));
+    assert_eq!((&layer(&s).name, layer(&s).locks), (&before.name, before.locks));
+    s.execute("edit.transform", json!({"dx": 0.5})).unwrap();
+    assert!(!background(&s), "a move of a whole pixel makes it a normal layer");
+
+    assert!(s.undo());
+    s.edit("Lock All", |doc, _| {
+        doc.layer_mut(before.id).unwrap().locks.all = true;
+        Ok(())
+    })
+    .unwrap();
+    assert!(s.execute("edit.transform", json!({"dx": 0.3})).is_err());
+}
