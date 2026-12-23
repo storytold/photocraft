@@ -23,6 +23,7 @@ use serde_json::Value;
 /// photocraft-cli: headless PhotoCraft
 #[derive(Parser)]
 #[command(name = "photocraft-cli", version = photocraft_engine::build_info::long_version_static(), propagate_version = true, arg_required_else_help = true)]
+#[command(after_help = "A series of pictures or many steps? Use `serve`, which keeps one session open.")]
 pub(crate) struct Cli {
     #[command(subcommand)]
     pub(crate) command: Command,
@@ -183,6 +184,7 @@ pub(crate) struct InfoArgs {
 #[derive(Args)]
 #[command(group(ArgGroup::new("source").args(["file", "new"])))]
 #[command(group(ArgGroup::new("work").args(["cmd", "out"]).required(true).multiple(true)))]
+#[command(after_help = "A series of pictures or many steps should use `photocraft-cli serve`, which keeps one session open.")]
 pub(crate) struct RunArgs {
     /// The document to open
     pub(crate) file: Option<PathBuf>,
