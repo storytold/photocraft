@@ -13,7 +13,7 @@ fn brush_starts_selected_and_the_first_tool_strokes_with_the_pencil() {
     work_path(&mut app);
     app.ui.tool = Tool::Pen;
     choose_open(&mut app, "path.stroke");
-    let mut h = Harness::builder().with_size(egui::vec2(1000.0, 1000.0)).build_app(|ui, app| crate::dialogs::run(app, ui), app);
+    let mut h = Harness::builder().with_size(egui::vec2(1000.0, 1600.0)).build_app(|ui, app| crate::dialogs::run(app, ui), app);
     h.run_steps(4);
     let tool = h.get_by_role(Role::ComboBox);
     assert_eq!(tool.value().as_deref(), Some("Brush"));
