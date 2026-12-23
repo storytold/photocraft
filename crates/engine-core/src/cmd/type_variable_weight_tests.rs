@@ -217,13 +217,36 @@ fn a_weight_change_keeps_the_condensed_width() {
     // Another listed style brings its own width.
     let back = width(json!({"font": family}), &[json!({"fontStyle": CONDENSED}), json!({"weight": 700}), json!({"fontStyle": "Bold"})]);
     assert!(same(back, bold), "{back} vs {bold}");
+    // So does a static one, also for the weights chosen after it.
+    let extra = width(json!({"font": family, "weight": 800}), &[]);
+    let after_static = [json!({"fontStyle": CONDENSED}), json!({"weight": 700}), json!({"fontStyle": "Regular"}), json!({"weight": 800})];
+    let back = width(json!({"font": family}), &after_static);
+    assert!(same(back, extra), "{back} vs {extra}");
+    // One request naming the family, a style and a weight starts from that style's width.
+    let instance = json!({"font": format!("{}-LightCondensed", family.replace(' ', ""))});
+    let back = width(instance, &[json!({"font": family, "fontStyle": "Regular", "weight": 700})]);
+    assert!(same(back, bold), "{back} vs {bold}");
+}
+
+/// A variable face alone: its own style is not drawn at the width an earlier style left.
+#[test]
+fn a_variable_familys_own_style_brings_its_own_width() {
+    let family = "Mixed Weight Alone";
+    install(vec![variable_face(family)]);
+    let regular = width(json!({"font": family}), &[]);
+    let back = width(json!({"font": family}), &[json!({"fontStyle": CONDENSED}), json!({"weight": 700}), json!({"fontStyle": "Regular"})]);
+    assert!(same(back, regular), "{back} vs {regular}");
+    // The optical size keeps following the type size: no instance is pinned by its name.
+    let (style, _) = drawn(json!({"font": family}), &[json!({"fontStyle": "Bold"})]);
+    assert_eq!((style.postscript_name, style.weight), (None, 700));
 }
 
 /// A condensed static face gives way only to a variable face that is as condensed.
 #[test]
 fn a_condensed_static_face_keeps_its_width_at_another_weight() {
     for (family, widths, reaches) in [("Mixed Weight Narrow", [75.0, 100.0, 100.0], true), ("Mixed Weight Wide", [100.0, 100.0, 125.0], false)] {
-        let mut condensed = static_face(&INTER_REGULAR, family, 401);
+        // Other advances than the normal 400 face, so the laid out width tells the two apart.
+        let mut condensed = static_face(&INTER_MEDIUM, family, 401);
         let mut parts = tables(&condensed);
         // usWidthClass 3: 75 %.
         parts.iter_mut().find(|(tag, _)| tag == b"OS/2").unwrap().1[6..8].copy_from_slice(&3u16.to_be_bytes());

@@ -280,7 +280,7 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     let font_style = p.get("fontStyle").and_then(Value::as_str);
     let same_family = family.is_some_and(|v| v == s.font_family);
     if let Some(v) = family {
-        if same_family && p.get("weight").is_some() {
+        if same_family && font_style.is_none() && p.get("weight").is_some() {
             carry_named_width(s);
         }
         s.font_family = v.to_string();
@@ -293,6 +293,7 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
             if resolved.exact {
                 s.variations.retain(|f| f.axis != "wght");
                 s.font_family = resolved.family;
+                drop_width_axis(s, &mut text.fonts);
                 s.weight = resolved.weight;
                 s.italic = resolved.italic;
                 s.postscript_name = Some(v.to_string());
@@ -315,16 +316,16 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
             s.weight = face.weight.round() as u16;
             s.italic = face.italic;
             s.postscript_name = face.postscript_name;
+            drop_width_axis(s, &mut text.fonts);
         } else if let Some(instance) = text.fonts.named_style_instance(&s.font_family, v, s.italic) {
             // A named instance of a variable face: its own weight and width, not a guess (#27104).
+            // The style stays without the instance's PostScript name, which would also pin the
+            // optical size to the instance's instead of following the type size.
             s.weight = instance.weight;
             s.italic = instance.italic;
-            s.postscript_name = instance.postscript_name;
+            s.variations.retain(|f| f.axis != "wdth");
             if let Some(value) = instance.width {
-                s.variations.retain(|f| f.axis != "wdth");
-                if s.postscript_name.is_none() {
-                    s.variations.push(FontVariation { axis: "wdth".into(), value });
-                }
+                s.variations.push(FontVariation { axis: "wdth".into(), value });
             }
         }
         hit(true);
@@ -385,6 +386,14 @@ fn carry_named_width(s: &mut CharStyle) {
         && let Some(value) = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.named_width(&s.font_family, ps)
     {
         s.variations.push(FontVariation { axis: "wdth".into(), value });
+    }
+}
+
+/// Drops the `wdth` axis value for a face chosen by name, which has its own width as it has its own
+/// weight (#27104). A family with no width axis ignores the value, so there it stays as set.
+fn drop_width_axis(s: &mut CharStyle, fonts: &mut photocraft_text::FontDb) {
+    if fonts.faces(&s.font_family).iter().any(|f| f.axes.iter().any(|(tag, ..)| tag == "wdth")) {
+        s.variations.retain(|f| f.axis != "wdth");
     }
 }
 
