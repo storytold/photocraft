@@ -360,7 +360,7 @@ fn an_unchanged_edit_ended_by_a_layers_panel_click_on_another_layer_records_one_
     click_into(&mut app, id);
     let before = history(&app);
     // The panel's order: commit first, then select.
-    crate::type_tool::commit_before_selecting(&mut app, &[other.0]);
+    crate::type_tool::commit_before_selecting(&mut app, &[other.0], false);
     app.run("layer.select", json!({"layer": other.0})).unwrap();
     assert_eq!(app.session.active().unwrap().active_layer, Some(other));
     ended(&app, id, &before, "click on another layer's row");
@@ -373,7 +373,7 @@ fn a_layers_panel_click_on_the_edited_layers_row_records_one_state() {
     let (mut app, id) = app();
     click_into(&mut app, id);
     let before = history(&app);
-    crate::type_tool::commit_before_selecting(&mut app, &[id.0]);
+    crate::type_tool::commit_before_selecting(&mut app, &[id.0], false);
     ended(&app, id, &before, "click on the edited layer's row");
 }
 
