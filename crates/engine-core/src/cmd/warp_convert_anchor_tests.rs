@@ -11,9 +11,13 @@ fn session() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 800, "height": 600})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("select.rect", json!({"x": 200, "y": 150, "width": 400, "height": 300})).unwrap();
-    s.execute("edit.fill", json!({"color": "#c03020"})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
+    s.edit("paint", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let px = photocraft_raster::from_rgba(&surface.format(), [0.8, 0.2, 0.1, 1.0]);
+        surface.fill_rect(Rect::new(200, 150, 600, 450), &px);
+        Ok(())
+    })
+    .unwrap();
     s
 }
 

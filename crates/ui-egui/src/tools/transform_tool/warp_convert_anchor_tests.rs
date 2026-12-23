@@ -59,8 +59,8 @@ fn pick(h: &mut Harness, index: usize) {
 /// Edit › Transform's row as the menu shows it.
 fn enabled(h: &mut Harness) -> bool {
     let ctx = h.ctx.clone();
-    let model = crate::menus::items::model(h.state_mut(), &ctx);
-    crate::menus::items::row(model.rows(), CONVERT).expect("Convert Warp Anchor Point is in the menu").enabled
+    let model = crate::menus::model(h.state_mut(), &ctx);
+    crate::menus::row(model.rows(), CONVERT).expect("Convert Warp Anchor Point is in the menu").enabled
 }
 
 /// Handle `index` as seen from the inner split point.
