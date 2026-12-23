@@ -8,7 +8,7 @@ use crate::PhotocraftApp;
 use photocraft_engine::mask_view_cmds::OVERLAY_ID;
 
 /// A `mode` document with a pixel layer and one alpha channel.
-fn app(mode: &str) -> PhotocraftApp {
+fn app(mode: &str) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 20, "height": 10, "mode": mode})).unwrap();
     app.run("layer.new.layer", json!({"name": "Top"})).unwrap();
