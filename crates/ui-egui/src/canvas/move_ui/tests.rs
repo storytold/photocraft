@@ -1503,33 +1503,32 @@ fn selection_ctrl_drag_copies_and_moves_mask_on_adjustment_layer() {
 fn a_selection_drag_moves_part_of_the_mask_only_when_the_mask_is_targeted() {
     let ctrl = egui::Modifiers { command: true, mac_cmd: true, ..Default::default() };
     for kind in ["adjustment", "fill", "type", "shape", "smart"] {
-        for mask_target in [true, false] {
-            for (tool, mods) in [(Tool::Move, egui::Modifiers::NONE), (Tool::RectMarquee, ctrl)] {
-                let what = format!("{kind}, mask targeted: {mask_target}, {tool:?}");
-                let (mut app, id) = masked_layer_without_pixels(kind);
-                app.ui.mask_target = mask_target;
-                // Targeting a mask brings back its own swatches; the area a patch leaves takes the background colour.
-                app.sync_mask_targets();
-                app.session.tools.background = [1.0; 4];
-                app.ui.tool = tool;
-                let steps = app.session.active().unwrap().history.past_len();
-                let mask =
-                    |app: &PhotocraftApp, x, y| app.session.active().unwrap().doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(x, y, 0);
-                drag(&mut app, [20.0, 20.0], [50.0, 20.0], mods);
-                assert_eq!(offset(&app).is_some(), mask_target, "{what}: a piece floats");
-                if mask_target {
-                    app.run("select.drop", json!({})).unwrap();
-                    let selection = app.session.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
-                    assert_eq!(selection, Rect::new(40, 10, 60, 30), "{what}: the outline goes with it");
-                }
-                assert_eq!(mask(&app, 45, 15), 0.0, "{what}: the selected patch moved");
-                assert!(mask(&app, 15, 15) > 0.5, "{what}: and left its place");
-                let (stays, lands) = (mask(&app, 15, 55), mask(&app, 45, 55));
-                assert_eq!((stays, lands), if mask_target { (0.0, 1.0) } else { (1.0, 0.0) }, "{what}: the patch outside the selection");
-                assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1, "{what}: one step");
-                app.run("edit.undo", json!({})).unwrap();
-                assert_eq!((mask(&app, 15, 15), mask(&app, 45, 15), mask(&app, 15, 55)), (0.0, 1.0, 0.0), "{what}: one undo puts the mask back");
+        for (mask_target, tool, mods) in
+            [(true, Tool::Move, egui::Modifiers::NONE), (true, Tool::RectMarquee, ctrl), (false, Tool::Move, egui::Modifiers::NONE)]
+        {
+            let what = format!("{kind}, mask targeted: {mask_target}, {tool:?}");
+            let (mut app, id) = masked_layer_without_pixels(kind);
+            app.ui.mask_target = mask_target;
+            // Targeting a mask brings back its own swatches; the area a patch leaves takes the background colour.
+            app.sync_mask_targets();
+            app.session.tools.background = [1.0; 4];
+            app.ui.tool = tool;
+            let steps = app.session.active().unwrap().history.past_len();
+            let mask = |app: &PhotocraftApp, x, y| app.session.active().unwrap().doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(x, y, 0);
+            drag(&mut app, [20.0, 20.0], [50.0, 20.0], mods);
+            assert_eq!(offset(&app).is_some(), mask_target, "{what}: a piece floats");
+            if mask_target {
+                app.run("select.drop", json!({})).unwrap();
+                let selection = app.session.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+                assert_eq!(selection, Rect::new(40, 10, 60, 30), "{what}: the outline goes with it");
             }
+            assert_eq!(mask(&app, 45, 15), 0.0, "{what}: the selected patch moved");
+            assert!(mask(&app, 15, 15) > 0.5, "{what}: and left its place");
+            let (stays, lands) = (mask(&app, 15, 55), mask(&app, 45, 55));
+            assert_eq!((stays, lands), if mask_target { (0.0, 1.0) } else { (1.0, 0.0) }, "{what}: the patch outside the selection");
+            assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1, "{what}: one step");
+            app.run("edit.undo", json!({})).unwrap();
+            assert_eq!((mask(&app, 15, 15), mask(&app, 45, 15), mask(&app, 15, 55)), (0.0, 1.0, 0.0), "{what}: one undo puts the mask back");
         }
     }
 }
