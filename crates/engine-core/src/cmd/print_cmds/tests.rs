@@ -1316,6 +1316,65 @@ fn recording_spooler(preferred: bool, seen: &std::sync::Arc<std::sync::Mutex<Vec
     }
 }
 
+/// A custom event on Print (#26531) fires with the built-in one, on the printed document.
+#[test]
+fn a_custom_print_event_runs_on_the_printed_document_after_a_tab_switch() {
+    if !in_child("cmd::print_cmds::tests::a_custom_print_event_runs_on_the_printed_document_after_a_tab_switch", &[]) {
+        return;
+    }
+    const EVENTS: &str = "file.scripts.scriptEventsManager";
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut s = session("rgb", 8);
+    let printed = s.active().unwrap().doc.id;
+    let before = s.active().unwrap().doc.size;
+    *s.print_spooler_mut() = Some(recording_spooler(true, &seen));
+    s.execute(EVENTS, json!({"addEvent": {"name": "Print Name", "label": "file.print"}})).unwrap();
+    s.execute(EVENTS, json!({"add": {"event": "file.print", "steps": [["image.imageRotation.90cw", {}]]}})).unwrap();
+    let crate::jobs::Started::Job(job) = s.start("file.print", json!({})).unwrap() else {
+        panic!("a print that is sent runs as a job");
+    };
+    // The user moves to another document while the print runs.
+    s.execute("file.new", json!({"width": 40, "height": 10})).unwrap();
+    s.wait_job(job).unwrap();
+    let viewed = s.active().unwrap().doc.size;
+    assert_eq!((viewed.width, viewed.height), (40, 10), "the viewed document is left alone: {:?}", s.file_menu.event_log);
+    let source = s.documents().iter().find(|st| st.doc.id == printed).unwrap().doc.size;
+    assert_eq!((source.width, source.height), (before.height, before.width), "the binding rotated the printed document");
+    assert_eq!(s.file_menu.event_log.len(), 1, "{:?}", s.file_menu.event_log);
+}
+
+/// A print whose document was closed while it ran has no document for its events: none fire on another one.
+#[test]
+fn a_custom_print_event_does_not_run_on_another_document_when_the_printed_one_closed() {
+    if !in_child("cmd::print_cmds::tests::a_custom_print_event_does_not_run_on_another_document_when_the_printed_one_closed", &[]) {
+        return;
+    }
+    const EVENTS: &str = "file.scripts.scriptEventsManager";
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut s = session("rgb", 8);
+    let printed = s.active().unwrap().doc.id;
+    *s.print_spooler_mut() = Some(recording_spooler(true, &seen));
+    s.execute(EVENTS, json!({"addEvent": {"name": "Print Name", "label": "file.print"}})).unwrap();
+    s.execute(EVENTS, json!({"add": {"event": "file.print", "steps": [["image.imageRotation.90cw", {}]]}})).unwrap();
+    let crate::jobs::Started::Job(job) = s.start("file.print", json!({})).unwrap() else {
+        panic!("a print that is sent runs as a job");
+    };
+    // The user opens another document and closes the printed one while the print runs.
+    s.execute("file.new", json!({"width": 40, "height": 10})).unwrap();
+    let index = s.documents().iter().position(|st| st.doc.id == printed).unwrap();
+    s.set_active(index);
+    s.execute("file.close", json!({"force": true})).unwrap();
+    s.wait_job(job).unwrap();
+    let left = s.active().unwrap().doc.size;
+    assert_eq!((left.width, left.height), (40, 10), "the document left open is not rotated: {:?}", s.file_menu.event_log);
+    // The next command's custom event still fires.
+    s.execute(EVENTS, json!({"addEvent": {"name": "Flip Name", "label": "image.imageRotation.flipCanvasHorizontal"}})).unwrap();
+    s.execute(EVENTS, json!({"add": {"event": "image.imageRotation.flipCanvasHorizontal", "steps": [["image.imageRotation.90cw", {}]]}})).unwrap();
+    s.execute("image.imageRotation.flipCanvasHorizontal", json!({})).unwrap();
+    let left = s.active().unwrap().doc.size;
+    assert_eq!((left.width, left.height), (10, 40), "the next command fires its event: {:?}", s.file_menu.event_log);
+}
+
 #[test]
 fn a_preferred_app_spooler_takes_the_job() {
     if !in_child("cmd::print_cmds::tests::a_preferred_app_spooler_takes_the_job", &[]) {
