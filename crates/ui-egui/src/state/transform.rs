@@ -50,7 +50,8 @@ pub struct SessionWarp {
     /// it is an edit, not an untouched session (#27783). Every later warp of the session keeps this.
     pub replaces_stored: bool,
     /// The stored warp opened flat in the document but is not flat over the source (an upright grid on a flipped
-    /// object). As opened it is untouched; an edit that asks for a flat warp, such as Reset, replaces it.
+    /// object). As opened it is untouched, and any other warp replaces it. Reset replaces it for good and clears this:
+    /// a later warp that equals the opening one is then an edit too.
     pub flat_over_stored: bool,
     /// The box the warp was entered from, when it had been changed: Properties keeps showing its bounds in Warp
     /// mode (#17888), where a [`stored`](Self::stored) warp's session has put its own frame in the box's place.
@@ -216,7 +217,7 @@ impl FreeTransform {
             warp.warp != opening.warp.warp
                 || warp.mesh != opening.warp.mesh
                 || warp.on_type != opening.warp.on_type
-                || (warp.flat_over_stored && warp.replaces_stored)
+                || (opening.warp.flat_over_stored && warp.replaces_stored)
                 || self.session.quad().map(|p| [p.x, p.y]) != opening.quad
                 || {
                     let r = self.session.rect();

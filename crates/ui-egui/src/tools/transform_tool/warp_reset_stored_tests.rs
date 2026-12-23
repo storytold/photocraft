@@ -109,7 +109,7 @@ fn reset_under_a_placement_removes_only_the_warp() {
 }
 
 /// A stored warp whose grid is upright in the document, but not over its flipped source, opens flat. Left alone, or
-/// after a drag that ends where it began, it stays; Reset removes it.
+/// after a drag that ends where it began, it stays; Reset removes it, also when such a drag follows.
 #[test]
 fn reset_removes_a_stored_warp_that_is_flat_only_in_the_document() {
     use craft::behavior::{EditEvent, EditEvents, GestureId};
@@ -135,18 +135,27 @@ fn reset_removes_a_stored_warp_that_is_flat_only_in_the_document() {
     let opened = app.ui.transform.as_ref().and_then(|t| t.session.warp()).unwrap().mesh.clone();
     let mut dragged = opened.clone();
     dragged.points[0].x -= 4.0;
-    for mesh in [dragged, opened] {
-        super::super::warp::grid_edit(&mut app, &EditEvents::from(EditEvent::update(GestureId::new(1), mesh)), false);
-    }
+    let drag_and_back = |app: &mut PhotocraftApp| {
+        for mesh in [&dragged, &opened] {
+            super::super::warp::grid_edit(app, &EditEvents::from(EditEvent::update(GestureId::new(1), mesh.clone())), false);
+        }
+    };
+    drag_and_back(&mut app);
     commit(&mut app);
     assert_eq!((stored(&app), steps(&app)), (Some(kept), before), "nothing was edited");
 
-    begin_warp(&mut app, &ctx).unwrap();
-    reset_warp(&mut app);
-    assert!(app.ui.transform.as_ref().is_some_and(|t| t.warp_differs_from_opening()), "Reset is an unsaved change");
-    commit(&mut app);
-    assert!(stored(&app).is_none(), "no warp is stored");
-    assert_eq!(bounds(&app), bounds(&plain), "where the unwarped object is");
+    for drag_after in [false, true] {
+        begin_warp(&mut app, &ctx).unwrap();
+        reset_warp(&mut app);
+        if drag_after {
+            drag_and_back(&mut app);
+        }
+        assert!(app.ui.transform.as_ref().is_some_and(|t| t.warp_differs_from_opening()), "Reset is an unsaved change");
+        commit(&mut app);
+        assert!(stored(&app).is_none(), "drag after Reset {drag_after}: no warp is stored");
+        assert_eq!(bounds(&app), bounds(&plain), "where the unwarped object is");
+        app.run("edit.undo", json!({})).unwrap();
+    }
 }
 
 /// Edits between entering Warp and going flat, and leaving Warp mode and coming back, don't lose that a warp is stored.
