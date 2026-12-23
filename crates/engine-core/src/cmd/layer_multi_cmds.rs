@@ -29,7 +29,7 @@ pub use moves::{
     MoveAim, affected_mockups, background_moves, move_locks, move_targets, move_to, moved, moved_target, moved_wrapping, moves_inks, moves_mask_alone,
     preview_move, set_position, split_move, translate, wrapped_delta,
 };
-pub(crate) use moves::{mockup_dependency_order, validate_mockup_dependencies, wrap_path, wrap_surface, wraps_linked_masks};
+pub(crate) use moves::{mockup_dependency_order, move_layer_fitting, validate_mockup_dependencies, wrap_path, wrap_surface, wraps_linked_masks};
 pub use selection::targets;
 pub use selection::top_level;
 use selection::{doc_state, find_layers, select_all_layers, select_linked};

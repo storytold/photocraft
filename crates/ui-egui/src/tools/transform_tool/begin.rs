@@ -1388,7 +1388,7 @@ pub fn hold_warp(app: &mut PhotocraftApp) -> bool {
     let edits_stored = app.transform_preview.as_ref().is_none_or(|pv| pv.other_texels.as_ref().is_some_and(|o| o.stored_warp));
     let texture_frame = app.transform_preview.as_ref().and_then(|pv| pv.texture_frame);
     let Some(t) = app.ui.transform.as_mut() else { return false };
-    let Some(warp) = t.session.warp().filter(|w| !w.on_type && !edits_stored).map(|w| w.warp.clone()) else { return false };
+    let Some(warp) = t.session.warp().filter(|w| !w.on_type && !edits_stored).map(|w| w.applied()) else { return false };
     t.session.apply(TransformEdit::LeaveWarp, now);
     let start = t.quad_array();
     let flat = match t.placed.map(|p| p.frame).or(texture_frame) {

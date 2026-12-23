@@ -3,9 +3,9 @@ use super::{Deserialize, Serialize};
 use craft::behavior::Anchor9;
 use craft::behavior::geometry::TransformMode;
 use craft::behavior::geometry::quad::{BoxDrag, BoxPart, BoxState};
-use craft::behavior::kurbo::{Point, Rect};
+use craft::behavior::kurbo::{Point, Rect, Vec2};
 use craft::draw::ui::transform::{TransformPhase, TransformSession, TransformSettings, TransformWarp};
-use craft::imaging::ui::warp::WarpMesh;
+use craft::imaging::ui::warp::{CylinderValues, WarpMesh};
 use craft::keymap::Mods;
 use photocraft_algo::transform::Homography;
 use serde_json::{Value, json};
@@ -36,9 +36,10 @@ fn mode_name(mode: TransformMode) -> &'static str {
 /// with the control mesh the imaging warp grid edits, copied once when the warp is made.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionWarp {
-    /// The warp the engine commands take.
+    /// The warp before [`moved`](Self::moved); [`applied`](Self::applied) is the one the engine commands take.
     pub warp: photocraft_geom::warp::Warp,
-    /// The same warp's control mesh in the imaging library's form.
+    /// The warp's control mesh in the imaging library's form, where the canvas shows it: moved by
+    /// [`moved`](Self::moved).
     pub mesh: WarpMesh,
     /// The warp is Warp Text on an editable type layer: committing it changes the style even when it is the
     /// identity warp (a Warp Text set back to None).
@@ -50,6 +51,12 @@ pub struct SessionWarp {
     /// The box the warp was entered from, when it had been changed: Properties keeps showing its bounds in Warp
     /// mode (#17888), where a [`stored`](Self::stored) warp's session has put its own frame in the box's place.
     pub entered_from: Option<[Point; 4]>,
+    /// How far the arrow keys moved the whole warp (#27831), as shown and committed: whole pixels over type. Kept beside
+    /// the warp, since a preset style is defined over its box and has no place of its own.
+    pub moved: Vec2,
+    /// The exact sum of the arrow keys' steps, which [`moved`](Self::moved) is made from: over type the sum is rounded,
+    /// not each step, so in a turned view the warp keeps to the arrow's direction.
+    pub nudged: Vec2,
 }
 
 impl SessionWarp {
@@ -59,7 +66,7 @@ impl SessionWarp {
         let points = source.points.iter().map(|p| Point::new(p[0], p[1])).collect();
         let bounds = Rect::new(warp.bounds[0], warp.bounds[1], warp.bounds[2], warp.bounds[3]);
         let mesh = WarpMesh::new(source.us, source.vs, points).unwrap_or_else(|| WarpMesh::identity(bounds, 1, 1));
-        Self { warp, mesh, on_type, stored: false, entered_from: None }
+        Self { warp, mesh, on_type, stored: false, entered_from: None, moved: Vec2::ZERO, nudged: Vec2::ZERO }
     }
 }
 
@@ -70,6 +77,34 @@ impl SessionWarp {
         self
     }
 
+    /// This warp moved by `by` in all ([`nudged`](Self::nudged)). Steps in a turned view are not whole numbers, so
+    /// arrows that cancel out end a rounding error away from no move: that is no move.
+    pub fn moved_by(mut self, by: Vec2) -> Self {
+        let moved = if self.on_type || by.hypot() < 1e-9 { by.round() } else { by };
+        self.mesh = Self::new(self.warp.clone(), self.on_type).mesh;
+        self.mesh.points.iter_mut().for_each(|p| *p += moved);
+        self.moved = moved;
+        self.nudged = by;
+        self
+    }
+
+    /// The warp with its move in it: a cylinder stays one, a moved preset is the custom warp of its shape.
+    pub fn applied(&self) -> photocraft_geom::warp::Warp {
+        use photocraft_geom::warp::Warp;
+        let by = self.moved;
+        if by == Vec2::ZERO {
+            return self.warp.clone();
+        }
+        self.cylinder()
+            .and_then(|v| Warp::cylinder(&v.to_array(), self.warp.bounds))
+            .unwrap_or_else(|| Warp::custom(self.warp.to_mesh(1, 1).map_points(|p| [p[0] + by.x, p[1] + by.y]), self.warp.bounds))
+    }
+
+    /// The seven values of a cylinder where the canvas shows it; `None` for any other warp.
+    pub fn cylinder(&self) -> Option<CylinderValues> {
+        crate::transform_tool::cylinder_values(&self.warp).map(|v| cylinder_moved(v, self.moved))
+    }
+
     /// This warp as entered from (or edited since it was entered from) the changed box `quad`
     /// ([`entered_from`](Self::entered_from)).
     pub fn entered_from(mut self, quad: Option<[Point; 4]>) -> Self {
@@ -78,13 +113,22 @@ impl SessionWarp {
     }
 }
 
+/// The cylinder `v` moved by `by`.
+pub fn cylinder_moved(mut v: CylinderValues, by: Vec2) -> CylinderValues {
+    v.left += by.x;
+    v.right += by.x;
+    v.top += by.y;
+    v.bottom += by.y;
+    v
+}
+
 impl TransformWarp for SessionWarp {
     fn frame(&self) -> Option<Rect> {
         self.stored.then(|| Rect::new(self.warp.bounds[0], self.warp.bounds[1], self.warp.bounds[2], self.warp.bounds[3]))
     }
 
     fn is_identity(&self) -> bool {
-        !self.on_type && self.warp.is_identity()
+        !self.on_type && self.moved == Vec2::ZERO && self.warp.is_identity()
     }
 }
 
@@ -311,6 +355,7 @@ impl FreeTransform {
             "pivot": [pivot.x, pivot.y],
             "interpolation": s.interpolation().id(),
             "warp": s.warp().map(|w| &w.warp),
+            "warpMoved": s.warp().map(|w| [w.moved.x, w.moved.y]),
             "selection": self.selection,
             "target": self.target,
             "path": self.path,

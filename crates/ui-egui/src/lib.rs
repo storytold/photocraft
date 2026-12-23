@@ -539,6 +539,8 @@ pub struct PhotocraftApp {
     /// A Properties › Transform field was clicked while a transform box is open: Enter stays in
     /// the panel instead of committing the box, while Escape still cancels it (#18645).
     pub(crate) properties_transform_holds_enter: bool,
+    /// The box session whose open warp the options bar applies once the canvas has read this pass's keys (#27831).
+    pub(crate) warp_apply_waits: Option<u64>,
     /// The Color Picker dialog asking for a screen sample: the dialog and the field that took it.
     pub(crate) dialog_dropper: Option<(craft::ui::dialog::DialogId, String)>,
     /// The tool that was active before the foreground or background Color Picker's dropper made the Eyedropper the
