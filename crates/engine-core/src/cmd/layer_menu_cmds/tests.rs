@@ -543,7 +543,9 @@ fn content_options_reports_the_editor() {
     let mut s = session(8, "rgb");
     assert!(!s.is_enabled("layer.layerContentOptions"));
     s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
-    assert_eq!(s.execute("layer.layerContentOptions", json!({})).unwrap()["editor"], json!("adjustment:levels"));
+    // Greyed for an adjustment layer (#27151); the Layers panel shows its Properties without this command.
+    assert!(!s.is_enabled("layer.layerContentOptions"));
+    assert!(s.execute("layer.layerContentOptions", json!({})).is_err());
     s.execute("layer.newFillLayer.solidColor", json!({})).unwrap();
     assert_eq!(s.execute("layer.layerContentOptions", json!({})).unwrap()["editor"], json!("fill"));
 }

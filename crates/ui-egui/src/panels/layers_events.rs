@@ -523,6 +523,22 @@ fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: O
     }
 }
 
+pub(crate) const CONTENT_OPTIONS: &str = "layer.layerContentOptions";
+
+/// Whether a double-click on the active layer's thumbnail and its Edit Adjustment… can open its content: always but
+/// during a crop. The menu entry for the same command is greyed for more layers (#27151, #27154, #27155).
+pub(crate) fn opens_content(app: &PhotocraftApp) -> bool {
+    app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(|l| !matches!(l.content, LayerContent::Raster(_) | LayerContent::Group(_)))
+        && !crate::perspective_crop_ui::blocks_menu(app, CONTENT_OPTIONS)
+        && !crate::crop_ui::blocks(app, CONTENT_OPTIONS)
+}
+
+/// Whether Edit Adjustment… in a row's menu is live: as [`opens_content`], but an open transform box greys it with the
+/// Layer menu (#27896). The double-click applies the box first.
+pub(crate) fn edits_adjustment(app: &PhotocraftApp) -> bool {
+    app.ui.transform.is_none() && opens_content(app)
+}
+
 /// A double click or Enter that isn't a rename.
 fn activate(
     app: &mut PhotocraftApp,
@@ -578,7 +594,7 @@ fn activate(
                     return;
                 }
                 ActivateOn::Thumbnail(LayerPart::Pixels) if l.frame.is_none() => match &l.content {
-                    LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Shape(_) => "layer.layerContentOptions",
+                    LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Shape(_) => CONTENT_OPTIONS,
                     LayerContent::Smart(_) => "layer.smartObjects.editContents",
                     LayerContent::Text(_) => "type.editText",
                     _ => "layer.layerStyle.blendingOptions",
@@ -594,6 +610,9 @@ fn activate(
             if crate::menus::is_enabled_after_transform(app, command) {
                 // Null params: run like the menu item, dialog included.
                 actions.push((command.into(), Value::Null));
+            } else if command == CONTENT_OPTIONS && opens_content(app) {
+                // Its menu entry is greyed for more layers than this double-click (#27151, #27154, #27155).
+                actions.push((CONTENT_OPTIONS.into(), Value::Null));
             }
         }
         LayerRowKey::Effects(id, index) => {
