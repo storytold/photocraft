@@ -71,11 +71,9 @@ fn marquee_and_lasso_grey_the_measured_rows_in_indexed_and_bitmap() {
                 entries.iter().map(|entry| entry["id"].as_str()).collect::<Vec<_>>(),
                 MEASURED_SELECTION_MENU.iter().map(|row| row.map(|(_, id)| id)).collect::<Vec<_>>()
             );
-            assert_eq!(
-                crate::menus::is_enabled(&app, "filter.lastFilter"),
-                mode == ColorMode::Indexed,
-                "the saved filter is available outside this popup in Indexed; Bitmap already has an engine gate"
-            );
+            for command in ["filter.lastFilter", "filter.blur.boxBlur"] {
+                assert!(!crate::menus::is_enabled(&app, command), "{mode:?}: {command} is not available outside this popup either (#27244)");
+            }
             for command in GREY_IN_BOTH {
                 assert!(!enabled(&entries, command), "{mode:?} {tool:?}: {command}");
             }
