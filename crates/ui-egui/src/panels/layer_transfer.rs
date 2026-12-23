@@ -20,7 +20,7 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
-use crate::canvas::tools::move_tool::MoveLayerDrag;
+use crate::canvas::tools::move_tool::{LockedRelease, MoveLayerDrag};
 use crate::state::ViewKey;
 
 /// The layers being dragged and where from.
@@ -36,6 +36,8 @@ struct Transfer {
     /// Destination resolved on release by [`prepare`], carried to [`finish`] so layout/stacking
     /// changes during `extra_windows` cannot redirect an already-cancelled Move.
     prepared_target: Option<(DocId, DropTarget)>,
+    /// A lone Background's drag: what a release back in its own document opens, as if it had never left (#27054).
+    locked: Option<LockedRelease>,
 }
 
 pub(super) fn key() -> egui::Id {
@@ -83,12 +85,13 @@ fn panel_transfer(app: &PhotocraftApp, ctx: &egui::Context) -> Option<Transfer> 
         label: label_of(&source.doc, &layers),
         selection_only: false,
         prepared_target: None,
+        locked: None,
     })
 }
 
 /// Starts a Move-tool transfer of `layers` from the active document; `grab` is the document point
 /// the drag grabbed.
-fn begin(app: &PhotocraftApp, ctx: &egui::Context, layers: Vec<LayerId>, grab: [f64; 2]) -> bool {
+fn begin(app: &PhotocraftApp, ctx: &egui::Context, layers: Vec<LayerId>, grab: [f64; 2], locked: Option<LockedRelease>) -> bool {
     let Some(st) = app.session.active() else { return false };
     // Several selected layers move whole; the engine's selected-pixel copy intentionally accepts
     // exactly one raster layer.
@@ -100,6 +103,7 @@ fn begin(app: &PhotocraftApp, ctx: &egui::Context, layers: Vec<LayerId>, grab: [
         label: label_of(&st.doc, &layers),
         selection_only,
         prepared_target: None,
+        locked,
     };
     ctx.data_mut(|d| d.insert_temp(key(), t));
     true
@@ -305,7 +309,7 @@ fn arm_move_transfer(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize)
             Some(st) if st.is_layer_selected(active) => st.selected_layers().to_vec(),
             _ => vec![active],
         };
-        if !begin(app, ctx, layers, grab) {
+        if !begin(app, ctx, layers, grab, drag.locked) {
             return false;
         }
     }
@@ -546,6 +550,24 @@ pub(crate) fn drop(app: &mut PhotocraftApp, ctx: &egui::Context, dest: usize, ta
     clear(ctx);
     let docs = app.session.documents();
     let Some(src) = docs.iter().position(|d| d.doc.id == t.source) else { return };
+    if dest == src
+        && let Some(locked) = t.locked
+    {
+        if app.session.active_index() != Some(dest) {
+            app.session.set_active(dest);
+        }
+        app.jobs.focus = None;
+        match locked {
+            LockedRelease::Offer(target) if crate::move_lock::background_target(app) == Some(target) => {
+                crate::dialogs::move_background_prompt::open(app, target);
+            }
+            LockedRelease::Offer(_) => {}
+            LockedRelease::Alert => {
+                crate::move_lock::prompt(app);
+            }
+        }
+        return;
+    }
     if dest == src
         && let DropTarget::Canvas(at) = target
     {

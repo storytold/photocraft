@@ -102,6 +102,15 @@ impl Run {
     }
 }
 
+/// What releasing a refused drag in its own document opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LockedRelease {
+    /// The offer to convert the Background.
+    Offer(crate::move_lock::BackgroundTarget),
+    /// The alert that the layer is locked.
+    Alert,
+}
+
 /// A whole-layer drag, for the panels' layer transfer (`layer_transfer::{move_drag, arm_move_transfer}`).
 pub(crate) struct MoveLayerDrag {
     /// The press, in document space.
@@ -112,6 +121,8 @@ pub(crate) struct MoveLayerDrag {
     pub moves_selection: bool,
     /// The lone Background the drag copies to another document, whatever the press did to the layer selection.
     pub background: Option<photocraft_doc::LayerId>,
+    /// What that Background's drag opens when it comes back to its own document (`None`: nothing).
+    pub locked: Option<LockedRelease>,
 }
 
 /// The Move tool's state between passes.
@@ -185,7 +196,18 @@ impl MoveTool {
     /// Background.
     pub(crate) fn layer_drag(&self) -> Option<MoveLayerDrag> {
         let r = self.run.as_ref().filter(|r| matches!(r.kind, Kind::Layers | Kind::Pixels) || r.background.is_some())?;
-        Some(MoveLayerDrag { start: r.start, floating_before: r.floating_before.clone(), moves_selection: r.kind == Kind::Pixels, background: r.background })
+        let locked = match r.kind {
+            Kind::Background(target) => Some(LockedRelease::Offer(target)),
+            Kind::LockedDrag => Some(LockedRelease::Alert),
+            _ => None,
+        };
+        Some(MoveLayerDrag {
+            start: r.start,
+            floating_before: r.floating_before.clone(),
+            moves_selection: r.kind == Kind::Pixels,
+            background: r.background,
+            locked,
+        })
     }
 }
 
@@ -706,7 +728,8 @@ impl CanvasTool for MoveRun<'_> {
             let background = lone_background(app, [at.x, at.y], pointer.mods);
             let (action, mut run) = press_at(app, [at.x, at.y], pointer.mods, style);
             if let Some(run) = run.as_mut().filter(|_| background.is_some()) {
-                run.background = background;
+                // Only from the modes the copy takes: a Duotone drag stays one the lock refuses.
+                run.background = background.filter(|_| app.session.active().is_some_and(|st| photocraft_engine::layer_copy_cmds::layered(st.doc.mode)));
                 // An alert at the first move would end the drag before it reaches the other document.
                 if run.kind == Kind::Refused {
                     run.kind = Kind::LockedDrag;

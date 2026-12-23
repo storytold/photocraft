@@ -774,6 +774,7 @@ fn drop_clears_jobs_focus_when_destination_already_active() {
         label: "paint".to_string(),
         selection_only: false,
         prepared_target: None,
+        locked: None,
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
@@ -792,6 +793,7 @@ fn drop_clears_jobs_focus_when_destination_already_active() {
         label: "paint".to_string(),
         selection_only: false,
         prepared_target: None,
+        locked: None,
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t_same));
 
@@ -895,6 +897,7 @@ fn frame_drop_always_centres_layer_even_on_same_size_documents() {
         label: "paint".to_string(),
         selection_only: false,
         prepared_target: None,
+        locked: None,
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
@@ -917,6 +920,7 @@ fn tab_drop_preserves_position_on_same_size_documents() {
         label: "paint".to_string(),
         selection_only: false,
         prepared_target: None,
+        locked: None,
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
@@ -941,6 +945,7 @@ fn shift_canvas_drop_preserves_position_on_same_size_documents() {
         label: "paint".to_string(),
         selection_only: false,
         prepared_target: None,
+        locked: None,
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
@@ -1030,7 +1035,15 @@ fn stale_release_in_inactive_floating_viewport_does_not_fire_on_new_root_drag() 
     ctx.data_mut(|d| {
         d.insert_temp(
             super::key(),
-            super::Transfer { source: source_doc, layers: vec![paint.0], grab: None, label: "paint".to_string(), selection_only: false, prepared_target: None },
+            super::Transfer {
+                source: source_doc,
+                layers: vec![paint.0],
+                grab: None,
+                label: "paint".to_string(),
+                selection_only: false,
+                prepared_target: None,
+                locked: None,
+            },
         );
     });
     super::finish(h.state_mut(), &ctx);
@@ -1225,4 +1238,37 @@ fn a_lone_background_released_in_its_own_document_still_asks_and_copies_nothing(
         assert_eq!(*docs[0].doc, *before, "depth {depth}");
         assert_eq!(docs[1].doc.layers.len(), 1, "depth {depth}: nothing is copied");
     }
+}
+
+#[test]
+fn a_lone_background_that_visits_another_tab_and_comes_back_still_asks() {
+    // (depth, Auto-Select, a dialog opens): a 16-bit drag with Auto-Select on is the marquee, which opens nothing.
+    for (depth, auto_select, asks) in [(8, false, true), (8, true, true), (16, false, true), (16, true, false)] {
+        let mut h = flat_harness("rgb", depth, auto_select);
+        let before = h.state().session.documents()[0].doc.clone();
+        let grab = to_screen(&active_view(h.state()), 9.0, 11.0);
+        let (over_dest, over_source) = (tab(&h, "dest-doc"), tab(&h, "source-doc"));
+        let back = to_screen(&active_view(h.state()), 20.0, 15.0);
+        drag_along(&mut h, &[grab, over_dest, over_source, back], Modifiers::NONE);
+        let docs = h.state().session.documents();
+        let case = format!("depth {depth}, Auto-Select {auto_select}");
+        assert_eq!(h.state().dialog_open(), asks, "{case}");
+        assert_eq!(h.state().session.active_index(), Some(0), "{case}: the source is shown");
+        assert_eq!(*docs[0].doc, *before, "{case}: the source is unchanged");
+        assert_eq!(docs[1].doc.layers.len(), 1, "{case}: nothing is copied");
+    }
+}
+
+#[test]
+fn a_duotone_background_which_no_document_takes_is_refused_as_locked() {
+    let mut h = flat_harness("grayscale", 8, false);
+    h.state_mut().run("image.mode.duotone", json!({"type": "monotone"})).unwrap();
+    h.run_steps(2);
+    assert!(h.state().session.active().unwrap().doc.background().is_some());
+    let grab = to_screen(&active_view(h.state()), 9.0, 11.0);
+    let over_tab = tab(&h, "dest-doc");
+    drag_along(&mut h, &[grab, over_tab], Modifiers::NONE);
+    assert!(h.state().dialog_open(), "the lock alert opens");
+    assert!(!h.state().ui.status_error, "no failed copy: {}", h.state().ui.status);
+    assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1);
 }
