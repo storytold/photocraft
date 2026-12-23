@@ -245,6 +245,34 @@ fn preview_scaling_leaves_pattern_scales_unclamped() {
     assert_eq!(scales(&clamped), vec![0.01; 3]);
 }
 
+/// Pattern phases are in pixels, so a preview at half the size halves them, the Stroke's included:
+/// the reduced first redraw and the Free Transform previews all scale styles this way.
+#[test]
+fn preview_scaling_moves_pattern_phases() {
+    let s = pattern_styled(100.0);
+    let mut fx = active(&s).effects.clone();
+    for e in &mut fx.items {
+        match e {
+            Effect::PatternOverlay { phase, .. } => *phase = (8.0, 4.0),
+            Effect::BevelEmboss(b) => b.texture.as_mut().expect("texture").phase = (8.0, 4.0),
+            Effect::Stroke(st) => st.fill.phase = (8.0, 4.0),
+            _ => {}
+        }
+    }
+    crate::image_cmds::scale_effects_preview(&mut fx, 0.5);
+    let phases: Vec<_> = fx
+        .items
+        .iter()
+        .filter_map(|e| match e {
+            Effect::PatternOverlay { phase, .. } => Some(*phase),
+            Effect::BevelEmboss(b) => b.texture.as_ref().map(|t| t.phase),
+            Effect::Stroke(st) => Some(st.fill.phase),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(phases, vec![(4.0, 2.0); 3]);
+}
+
 #[test]
 fn image_size_scale_styles_keeps_pattern_scales_within_the_dialog_range() {
     // 40x30 -> 400x300 with Scale Styles multiplies by 10: 500 % would become 5000 %.
