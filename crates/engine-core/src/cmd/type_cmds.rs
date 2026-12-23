@@ -1012,6 +1012,27 @@ fn with_text_layer<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&m
     Ok(r)
 }
 
+/// Turns type layers into pixel layers as one history step.
+pub(crate) fn rasterize_type_layers(s: &mut Session, ids: &[LayerId]) -> Result<()> {
+    s.edit("Rasterize Type", |doc, _| {
+        let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
+        for &id in ids {
+            let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            let LayerContent::Text(t) = &mut l.content else {
+                return Err(EngineError::Other(format!("layer {} is not a type layer", id.0)));
+            };
+            if t.cache.is_none() {
+                refresh_at(dpi, format, t);
+            }
+            let surface = t.cache.take().unwrap_or_else(|| photocraft_raster::Surface::new(format));
+            let surface = if surface.format() == format { surface } else { surface.convert(format) };
+            l.content = LayerContent::Raster(surface);
+            l.psd_blocks.retain(|(k, _)| k != b"TySh");
+        }
+        Ok(())
+    })
+}
+
 /// Direct formatting follows the selected Type layers, while an explicit layer or character
 /// range keeps its single-layer scope. Selected groups are not expanded.
 pub(crate) fn format_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
@@ -1261,8 +1282,8 @@ fn info(s: &Session, p: &Value) -> Result<Value> {
 }
 
 /// A type layer (not yet rendered or added) from `type.create`'s params: text, point `x`/`y` or
-/// paragraph `box`, `orientation`, character and paragraph keys, starting from the default type
-/// styles in the foreground colour. Shared with the Type Mask tools' `type.createSelection`.
+/// paragraph `box`, `orientation`, character and paragraph keys, starting from plain type in the
+/// foreground colour. Shared with the Type Mask tools' `type.createSelection`.
 pub fn new_text_layer(s: &Session, p: &Value, cmd: &str) -> Result<TextLayer> {
     crate::commands::check_f32_values(cmd, p)?;
     let orientation = match p.get("orientation") {
@@ -1275,12 +1296,8 @@ pub fn new_text_layer(s: &Session, p: &Value, cmd: &str) -> Result<TextLayer> {
     check_size_tracking(p).map_err(|m| bad(cmd, m))?;
     check_list(p).map_err(|m| bad(cmd, m))?;
     let text = norm_text(p.get("text").and_then(Value::as_str).unwrap_or(""));
-    // Type › Save Default Type Styles sets the starting styles; the colour is always
-    // the foreground colour, as in Photoshop.
-    let (mut style, mut para) = s
-        .type_defaults
-        .clone()
-        .unwrap_or_else(|| (CharStyle { font_family: photocraft_text::fonts::DEFAULT_FAMILY.into(), ..Default::default() }, ParagraphStyle::default()));
+    let mut style = CharStyle { font_family: photocraft_text::fonts::DEFAULT_FAMILY.into(), ..Default::default() };
+    let mut para = ParagraphStyle::default();
     let fg = s.tools.foreground;
     style.color = Color::rgba(fg[0], fg[1], fg[2], fg[3]);
     apply_char_props(&mut style, p);
@@ -1728,21 +1745,7 @@ pub fn specs() -> Vec<CommandSpec> {
             journal: true,
             run: |s, p| {
                 let id = layer_id(s, p)?;
-                s.edit("Rasterize Type", |doc, _| {
-                    let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
-                    let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-                    let LayerContent::Text(t) = &mut l.content else {
-                        return Err(EngineError::Other(format!("layer {} is not a type layer", id.0)));
-                    };
-                    if t.cache.is_none() {
-                        refresh_at(dpi, format, t);
-                    }
-                    let surface = t.cache.take().unwrap_or_else(|| photocraft_raster::Surface::new(format));
-                    let surface = if surface.format() == format { surface } else { surface.convert(format) };
-                    l.content = LayerContent::Raster(surface);
-                    l.psd_blocks.retain(|(k, _)| k != b"TySh");
-                    Ok(())
-                })?;
+                rasterize_type_layers(s, &[id])?;
                 Ok(json!({ "layer": id.0 }))
             },
         },
@@ -2011,3 +2014,7 @@ mod vertical_history_name_tests;
 #[cfg(test)]
 #[path = "type_history_names_tests.rs"]
 mod type_history_names_tests;
+
+#[cfg(test)]
+#[path = "type_default_styles_new_text_tests.rs"]
+mod default_styles_new_text_tests;

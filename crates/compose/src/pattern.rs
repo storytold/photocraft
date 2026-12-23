@@ -54,6 +54,8 @@ pub(crate) struct PreparedPatterns<'a> {
     budget: usize,
     /// How the document the patterns are painted into takes their colours (see [`pattern_rgba`]).
     space: PatternSpace,
+    /// Optional native CMYK/Lab → working Gray projection for `gray_bands` brush capture (#21405).
+    native_gray: Option<NativePatternGray<'a>>,
     state: Mutex<PreparedState>,
     over_budget: OverBudget,
 }
@@ -64,6 +66,7 @@ impl<'a> PreparedPatterns<'a> {
             patterns,
             budget,
             space: PatternSpace::Mode(ColorMode::Rgb),
+            native_gray: None,
             state: Mutex::new(PreparedState { slots: HashMap::new(), reserved_bytes: 0 }),
             over_budget: OverBudget::default(),
         }
@@ -77,7 +80,53 @@ impl<'a> PreparedPatterns<'a> {
     /// Patterns painted in `space`.
     pub(crate) fn in_space(mut self, space: PatternSpace) -> Self {
         self.space = space;
+        self.native_gray = None;
         self
+    }
+
+    /// Patterns converted from the document's native CMYK/Lab space straight into working Gray.
+    /// Tiles stay in the document's mode so bilinear scaling, rotation and minification match
+    /// flattening in `doc.mode`, and sampled pixels project through `transform` afterward.
+    pub(crate) fn in_native_gray(mut self, projection: NativePatternGray<'a>) -> Self {
+        self.space = PatternSpace::Mode(projection.mode);
+        self.native_gray = Some(projection);
+        self
+    }
+
+    fn build_tile(&self, p: &Pattern) -> Option<Tile> {
+        match self.native_gray {
+            Some(proj) => photocraft_color::convert::with_cmyk_space(proj.cmyk, || Tile::new_in(p, self.space)),
+            None => Tile::new_in(p, self.space),
+        }
+    }
+
+    /// Run `f` with the document's CMYK profile active when projecting native patterns.
+    pub(crate) fn with_projection_space<R>(&self, f: impl FnOnce() -> R) -> R {
+        match self.native_gray {
+            Some(proj) => photocraft_color::convert::with_cmyk_space(proj.cmyk, f),
+            None => f(),
+        }
+    }
+
+    /// Project one sampled pattern pixel through the native CMYK/Lab → working Gray transform
+    /// (caller must be inside [`Self::with_projection_space`]). No-op for normal renders.
+    #[inline]
+    pub(crate) fn project_pixel(&self, pixel: [f32; 4]) -> [f32; 4] {
+        match self.native_gray {
+            Some(proj) => proj.project_pixel(pixel),
+            None => pixel,
+        }
+    }
+
+    /// Project a rendered pattern buffer through the native CMYK/Lab → working Gray transform.
+    /// No-op for normal renders.
+    pub(crate) fn project_buffer(&self, pixels: &mut [[f32; 4]]) {
+        let Some(proj) = self.native_gray else { return };
+        photocraft_color::convert::with_cmyk_space(proj.cmyk, || {
+            for pixel in pixels.iter_mut() {
+                *pixel = proj.project_pixel(*pixel);
+            }
+        });
     }
 
     /// How the patterns' colours are painted: a colour mode's pixel-format conversion, or grey
@@ -128,7 +177,7 @@ impl<'a> PreparedPatterns<'a> {
                 // while its initializer is running inside an effect-map OnceLock.
                 // Run on the requesting worker to preserve its active CMYK profile.
                 slot.get_or_init(|| {
-                    let tile = Tile::new_in(p, self.space)?;
+                    let tile = self.build_tile(p)?;
                     if tile.source.is_none() {
                         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                         state.slots.remove(&key);
@@ -167,7 +216,7 @@ impl<'a> PreparedPatterns<'a> {
                         );
                     }
                 }
-                let tile = Tile::new_in(p, self.space).map(Arc::new)?;
+                let tile = self.build_tile(p).map(Arc::new)?;
                 live.retain(|_, w| w.strong_count() > 0);
                 if tile.source.is_some() {
                     live.insert(key, Arc::downgrade(&tile));
@@ -175,6 +224,53 @@ impl<'a> PreparedPatterns<'a> {
                 Some(tile)
             }
         }
+    }
+}
+
+/// Native CMYK/Lab pattern conversion into the active working Gray space (#21405).
+#[derive(Clone, Copy)]
+pub(crate) struct NativePatternGray<'a> {
+    pub mode: ColorMode,
+    pub depth: SampleType,
+    pub transform: &'a craft_cms::Transform,
+    pub cmyk: Option<&'a Arc<photocraft_color::convert::CmykSpace>>,
+    /// Set when a painted sample could not be converted: the render then fails, as it does for
+    /// the other sources, instead of painting an unconverted or invented colour.
+    pub failed: &'a AtomicBool,
+}
+
+impl NativePatternGray<'_> {
+    #[inline]
+    fn project_pixel(self, q: [f32; 4]) -> [f32; 4] {
+        if q[3] <= 0.0 {
+            return [0.0; 4];
+        }
+        self.convert(q).unwrap_or_else(|| {
+            self.failed.store(true, Ordering::Relaxed);
+            [0.0, 0.0, 0.0, q[3]]
+        })
+    }
+
+    /// `None` for a non-finite sample and for one the transform cannot convert.
+    fn convert(self, q: [f32; 4]) -> Option<[f32; 4]> {
+        let native_fmt = PixelFormat::new(self.mode, SampleType::F32, true);
+        let color_channels = self.mode.color_channels();
+        let mut native_px = [0.0f32; 5];
+        photocraft_raster::from_rgba_into(&native_fmt, q, &mut native_px);
+        // Before the depth rounding, which would turn a NaN into a plausible 0.
+        if !q.iter().chain(&native_px).all(|v| v.is_finite()) {
+            return None;
+        }
+        let color = native_px.get_mut(..color_channels)?;
+        for sample in color.iter_mut() {
+            *sample = quantize_sample(*sample, self.depth);
+        }
+        let mut converted = [0.0f32; 16];
+        self.transform.eval(color, &mut converted).ok()?;
+        converted[0].is_finite().then(|| {
+            let gray = quantize_sample(converted[0], self.depth);
+            [gray, gray, gray, q[3]]
+        })
     }
 }
 
@@ -361,6 +457,12 @@ fn pattern_rgba_rows_in(p: &Pattern, space: impl Into<PatternSpace>, top: u32, b
 fn rgb_to_profile_gray() -> Option<Arc<craft_cms::Transform>> {
     let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
     craft_cms::transform::cached(craft_cms::Builtin::Srgb.profile(), craft_cms::Builtin::SGray.profile(), opts).ok()
+}
+
+fn quantize_sample(v: f32, depth: SampleType) -> f32 {
+    let mut encoded = [0u8; 4];
+    photocraft_color::write_sample(&mut encoded, depth, 0, v);
+    photocraft_color::read_sample(&encoded, depth, 0)
 }
 
 /// The pixels of a paintable pattern as they paint in `space` ([`pattern_rgba`]), rounded
