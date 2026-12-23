@@ -642,6 +642,114 @@ fn a_wrongly_typed_value_resets_only_itself_and_is_repaired_on_disk() {
     assert_eq!(next.session.prefs().file_handling.autosave_minutes, 5);
 }
 
+/// Services on the settings folder `dir` on disk.
+#[cfg(not(target_arch = "wasm32"))]
+fn services_on_folder(dir: &std::path::Path) -> crate::Services {
+    let options = OpenOptions::new(Location::Dir(dir.to_path_buf())).debounce(Duration::ZERO);
+    crate::Services { settings: Some(SettingsStore::<prefs::SavedPrefs>::open_with(options)), ..Default::default() }
+}
+
+/// A gradient a newer version wrote, beside one this version reads, and a wrongly typed preference.
+#[cfg(not(target_arch = "wasm32"))]
+fn seed_unreadable(dir: &std::path::Path) -> (std::path::PathBuf, String) {
+    use photocraft_engine::presets::PresetsExt;
+    let fresh = photocraft_engine::Session::new();
+    let gradient = fresh.presets().to_json(&fresh)["gradients"][0]["items"][0].clone();
+    let saved = json!({
+        "schema_version": <prefs::SavedPrefs as Settings>::SCHEMA_VERSION,
+        "fileHandling": {"recentFileCount": "ten"},
+        "presets": {"gradients": [{"name": "Mine", "items": [gradient, {"name": "Sunset", "mesh": "newer"}]}]},
+    });
+    let path = dir.join("config.toml");
+    let text = toml::to_string(&saved).unwrap();
+    std::fs::write(&path, &text).unwrap();
+    (path, text)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn values_that_do_not_read_are_kept_in_a_copy_before_the_file_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, original) = seed_unreadable(dir.path());
+    let ctx = egui::Context::default();
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services_on_folder(dir.path()));
+    // Two saves: the store's own backup holds the file before the last one only.
+    for states in [12, 13] {
+        tick(&mut app, &ctx);
+        app.run("prefs.set", json!({"values": {"performance.historyStates": states}})).unwrap();
+        tick(&mut app, &ctx);
+    }
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(!saved.contains("Sunset") && saved.contains("\"Mine\""), "the readable part is saved");
+    let copies: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().path()).filter(|p| *p != path).collect();
+    let copy = copies.iter().find(|p| std::fs::read_to_string(p).is_ok_and(|text| text == original)).expect("a copy of the file as it was");
+    let notice = app.ui.notices.iter().find(|n| n.title == "Some preferences were reset").expect("a notice");
+    let text: Vec<_> = notice.lines.iter().map(|line| notice.text(line)).collect();
+    assert!(text[0].contains("fileHandling.recentFileCount, presets.gradients"), "{text:?}");
+    assert!(text[1].contains(&copy.display().to_string()), "{text:?}");
+    // The saved file reads whole: no second notice and no second copy.
+    let count = std::fs::read_dir(dir.path()).unwrap().count();
+    let mut next = PhotocraftApp::new(photocraft_engine::Session::new(), services_on_folder(dir.path()));
+    tick(&mut next, &ctx);
+    assert!(next.ui.notices.iter().all(|n| n.title != "Some preferences were reset"));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), count);
+}
+
+/// A newer version's file is never written, so launches must not pile up copies of it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_newer_versions_file_is_left_alone_without_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, text) = seed_unreadable(dir.path());
+    let version = <prefs::SavedPrefs as Settings>::SCHEMA_VERSION;
+    let newer = text.replace(&format!("schema_version = {version}"), &format!("schema_version = {}", version + 1));
+    assert_ne!(newer, text);
+    std::fs::write(&path, &newer).unwrap();
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services_on_folder(dir.path()));
+    app.run("prefs.set", json!({"values": {"performance.historyStates": 12}})).unwrap();
+    tick(&mut app, &egui::Context::default());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "no copy");
+    assert!(app.ui.notices.iter().any(|n| n.title == "Some preferences were reset"));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_file_that_cannot_be_copied_is_not_saved_until_it_can() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, original) = seed_unreadable(dir.path());
+    let services = services_on_folder(dir.path());
+    // Between the store's read and the copy the path stops being a file that can be read.
+    let aside = dir.path().join("aside");
+    std::fs::rename(&path, &aside).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    use super::startup::COPY_RETRY;
+    let held = "Preferences aren't being saved";
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    let ctx = egui::Context::default();
+    let start = Instant::now();
+    super::save::tick(&mut app, &ctx, start);
+    app.run("prefs.set", json!({"values": {"performance.historyStates": 12}})).unwrap();
+    super::save::tick(&mut app, &ctx, start + COPY_RETRY);
+    assert!(crate::tool_memory::save_on_exit(&mut app).is_err());
+    let notice = app.ui.notices.iter().find(|n| n.title == held).expect("a notice");
+    assert!(notice.sticky && notice.text(&notice.lines[0]).contains("presets.gradients"));
+
+    // The file can be read again: it stays as it was until the next try, which copies it before the save.
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&aside, &path).unwrap();
+    super::save::tick(&mut app, &ctx, start + COPY_RETRY + COPY_RETRY / 2);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    super::save::tick(&mut app, &ctx, start + COPY_RETRY * 2);
+    super::save::tick(&mut app, &ctx, start + COPY_RETRY * 3);
+    assert!(std::fs::read_to_string(&path).unwrap().contains("historyStates = 12"));
+    let copies = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().path());
+    let kept = copies.filter(|p| p.to_string_lossy().contains("unreadable")).map(|p| std::fs::read_to_string(p).unwrap()).collect::<Vec<_>>();
+    assert_eq!(kept, [original]);
+    assert!(app.ui.notices.iter().all(|n| n.title != held));
+    assert!(app.ui.notices.iter().any(|n| n.title == "Some preferences were reset"));
+}
+
 /// Another instance saves a change after this one opened a spelled-out file (#20819) with a
 /// wrongly typed value; the repair of that value saves this instance's settings, and the other
 /// instance's change survives it and comes back into the session.
