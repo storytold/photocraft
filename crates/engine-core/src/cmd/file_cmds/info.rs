@@ -81,13 +81,13 @@ fn xml_unescape(s: &str) -> String {
 pub(super) fn find_element<'a>(xmp: &'a str, tag: &str) -> Option<(usize, usize, &'a str)> {
     let open = format!("<{tag}");
     let mut from = xmp.find(&open)?;
-    // A History CDATA section can quote exact Basic XML tags. Neither end of a
+    // A History CDATA section or a comment can quote exact Basic XML tags. Neither end of a
     // matched property may come from that character data.
     let mut cdata = Vec::new();
-    if xmp.contains("<![CDATA[") {
+    if xmp.contains("<![CDATA[") || xmp.contains("<!--") {
         let mut events = craft_xml::Options::default().events(xmp.as_bytes());
         while let Ok(Some(event)) = events.next() {
-            if matches!(event, craft_xml::Event::CData(_)) {
+            if matches!(event, craft_xml::Event::CData(_) | craft_xml::Event::Comment(_)) {
                 cdata.push(events.span());
             }
         }
@@ -238,7 +238,7 @@ pub fn read_file_info(xmp: Option<&str>) -> Value {
 }
 
 /// The document's Photoshop History text, as an RDF property of the document.
-fn file_history(xmp: Option<&str>) -> String {
+pub fn file_history(xmp: Option<&str>) -> String {
     const HISTORY: &str = "photoshop:History";
     let Some(xmp) = xmp.filter(|xmp| xmp.contains("History")) else { return String::new() };
     let canonical = craft_xml::Canonical::new(&[("rdf", RDF_NS), ("photoshop", "http://ns.adobe.com/photoshop/1.0/"), ("x", "adobe:ns:meta/")]);
@@ -258,6 +258,76 @@ fn file_history(xmp: Option<&str>) -> String {
                 .or_else(|| description.attr(HISTORY).map(std::borrow::Cow::Borrowed))
         })
         .map_or_else(String::new, std::borrow::Cow::into_owned)
+}
+
+/// The packet with `text` as its `photoshop:History` property, creating the property (and a
+/// packet) when there is none (#25931). Line ends are written as `&#xA;`, as the reference
+/// application writes them; characters XML has no form for are left out. Every other property
+/// stays verbatim: a History element is rewritten where it is, under the prefix the packet binds
+/// to the namespace, and a missing one (or one held as an attribute) becomes a description of its
+/// own at the end of the RDF element.
+///
+/// `None` when the stored packet cannot take it: one without an RDF element, which only File
+/// Info's OK replaces, or one where [`file_history`] would not read the text back. The caller
+/// then leaves the packet as it is.
+pub fn with_history(xmp: Option<&str>, text: &str) -> Option<String> {
+    const HISTORY: &str = "photoshop:History";
+    let mut x = match xmp {
+        Some(stored) if rdf_end_tag(stored).is_some() => stored.to_string(),
+        // An RDF element closed on the spot holds no property yet: it is opened to take the first.
+        Some(stored) if !stored.trim().is_empty() => match rdf_scan(stored).empty {
+            Some((slash, name)) => format!("{}>\n </{}>{}", &stored[..slash], &stored[name], &stored[slash + 2..]),
+            None => return None,
+        },
+        _ => EMPTY_PACKET.to_string(),
+    };
+    // XML 1.0 has no form for the other control characters, escaped or not.
+    let text: String = text.chars().filter(|c| matches!(c, '\t' | '\n' | '\r') || (*c >= ' ' && !matches!(c, '\u{fffe}' | '\u{ffff}'))).collect();
+    let escaped = xml_escape(&text).replace('\r', "&#xD;").replace('\n', "&#xA;");
+    let mut tags = vec![HISTORY.to_string()];
+    for prefix in prefixes_of(&x, PHOTOSHOP_NS) {
+        let tag = format!("{prefix}:History");
+        if !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
+    let mut written = false;
+    for tag in &tags {
+        while let Some((a, b, _)) = find_attr(&x, tag) {
+            x.replace_range(a..b, "");
+        }
+        if !written && let Some((a, b, _)) = find_element(&x, tag) {
+            x.replace_range(a..b, &format!("<{tag}>{escaped}</{tag}>"));
+            written = true;
+        }
+    }
+    if !written {
+        let (at, bound) = rdf_end_scan(&x).map_or((x.len(), false), |(a, _, bound)| (a, bound));
+        // As in [`write_file_info`]: the description binds `rdf:` unless the open elements already do.
+        let bind = if bound { String::new() } else { format!(" xmlns:rdf=\"{RDF_NS}\"") };
+        let desc = format!(
+            "  <rdf:Description rdf:about=\"\"{bind} xmlns:photoshop=\"{PHOTOSHOP_NS}\">\n   <{HISTORY}>{escaped}</{HISTORY}>\n  </rdf:Description>\n "
+        );
+        x.insert_str(at, &desc);
+    }
+    (file_history(Some(&x)) == text).then_some(x)
+}
+
+const PHOTOSHOP_NS: &str = "http://ns.adobe.com/photoshop/1.0/";
+
+/// The prefixes `x` declares for the namespace `ns` (`xmlns:prefix="ns"`), in document order.
+fn prefixes_of(x: &str, ns: &str) -> Vec<String> {
+    x.match_indices(ns)
+        .filter_map(|(at, _)| {
+            let quote = x[..at].chars().next_back().filter(|c| matches!(c, '"' | '\''))?;
+            if !x[at + ns.len()..].starts_with(quote) {
+                return None;
+            }
+            let declared = x[..at - 1].trim_end().strip_suffix('=')?.trim_end();
+            let (_, prefix) = declared.rsplit_once("xmlns:")?;
+            (!prefix.is_empty() && prefix.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))).then(|| prefix.to_string())
+        })
+        .collect()
 }
 
 /// File Info's read-only Camera Data, as (result key, English label) in display order.
@@ -439,6 +509,19 @@ fn rdf_end_tag(x: &str) -> Option<(usize, usize)> {
 /// already closed (or closed on the spot) contributes nothing, and a rebinding of `rdf` to another
 /// namespace on that element or an ancestor counts as unbound (#11116).
 fn rdf_end_scan(x: &str) -> Option<(usize, usize, bool)> {
+    rdf_scan(x).end
+}
+
+/// What one pass over a packet finds of its RDF element.
+struct RdfScan {
+    /// [`rdf_end_scan`]'s result.
+    end: Option<(usize, usize, bool)>,
+    /// The last RDF element closed on the spot (`<rdf:RDF …/>`): the byte index of its `/>` and
+    /// the range of its name.
+    empty: Option<(usize, std::ops::Range<usize>)>,
+}
+
+fn rdf_scan(x: &str) -> RdfScan {
     let b = x.as_bytes();
     let is_ws = |c: u8| matches!(c, b' ' | b'\t' | b'\r' | b'\n');
     // One entry per open element: the prefixes its start tag declares; the default namespace is
@@ -453,6 +536,7 @@ fn rdf_end_scan(x: &str) -> Option<(usize, usize, bool)> {
         local == "RDF" && bindings.get(prefix).and_then(|b| b.last()).is_some_and(|rdf| *rdf)
     };
     let mut found: Option<(usize, usize, bool)> = None;
+    let mut empty: Option<(usize, std::ops::Range<usize>)> = None;
     let mut i = 0usize;
     while i < b.len() {
         if b[i] != b'<' {
@@ -548,7 +632,18 @@ fn rdf_end_scan(x: &str) -> Option<(usize, usize, bool)> {
             // A truncated start tag: nothing after it is markup.
             break;
         }
-        if !self_closed {
+        if self_closed {
+            // Its own declarations decide before the open elements' (Namespaces in XML 1.0, section 6).
+            let name = &x[name_start..name_end];
+            let prefix = name.split_once(':').map_or("", |(prefix, _)| prefix);
+            let rdf = match decls.iter().rev().find(|(declared, _)| declared == prefix) {
+                Some((_, rdf)) => *rdf && name.rsplit(':').next() == Some("RDF"),
+                None => resolves_to_rdf(&bindings, name),
+            };
+            if rdf {
+                empty = Some((j - 2, name_start..name_end));
+            }
+        } else {
             for (prefix, rdf) in &decls {
                 bindings.entry(prefix.clone()).or_default().push(*rdf);
             }
@@ -556,7 +651,7 @@ fn rdf_end_scan(x: &str) -> Option<(usize, usize, bool)> {
         }
         i = j;
     }
-    found
+    RdfScan { end: found, empty }
 }
 /// Parse the `xmlns[:prefix] = "uri"` namespace declaration starting at `i` in `x` (`x[i..]` is
 /// known to begin with `xmlns`, inside a start tag). Returns the declared prefix (empty for the
