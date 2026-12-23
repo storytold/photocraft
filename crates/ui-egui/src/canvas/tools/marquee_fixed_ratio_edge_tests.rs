@@ -30,7 +30,7 @@ fn drag(app: &mut PhotocraftApp, from: (f64, f64), to: (f64, f64)) -> (Option<Bo
         tool_event(app, ToolEvent::Move { x: from.0 + (to.0 - from.0) * t, y: from.1 + (to.1 - from.1) * t, pressure: 1.0 }, m);
     }
     let shown = match app.canvas_tools.selection.marquee.phase() {
-        SelectPhase::Marquee { rect } => rect,
+        SelectPhase::Marquee { rect, .. } => rect,
         phase => panic!("a marquee is being drawn: {phase:?}"),
     };
     tool_event(app, ToolEvent::Up { x: to.0, y: to.1 }, m);
