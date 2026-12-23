@@ -11,6 +11,7 @@ mod image_assets_scratch;
 mod lut_row_cache_purge;
 mod mask_cache_purge;
 mod memory_gate;
+mod render_cache_release;
 mod render_video_scratch;
 mod scratch_disk;
 mod scratch_pause;
