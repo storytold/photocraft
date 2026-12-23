@@ -2343,8 +2343,14 @@ pub fn remembered_settings(b: &BrushSettings) -> Option<Value> {
 }
 
 /// The brush of a recorded stroke as JSON: as [`remembered_settings`], or in full with a bitmap too big for that. A library
-/// pattern does not go by its id here: the stroke must not depend on what the library holds when it is painted.
+/// pattern does not go by its id here: the stroke must not depend on what the library holds when it is painted. Neither does
+/// the generated pattern that stands in for one the library could not give.
 pub fn recorded_settings(b: &BrushSettings) -> Value {
+    if b.texture.pattern_id.is_some() && matches!(b.texture.pattern, Pattern::Procedural { .. }) {
+        let mut painted = b.clone();
+        painted.texture.pattern_id = None;
+        return recorded_settings(&painted);
+    }
     let references = ref_pattern(&b.texture.pattern).and_then(|_| remembered_settings(b));
     references.unwrap_or_else(|| brush_json(b))
 }

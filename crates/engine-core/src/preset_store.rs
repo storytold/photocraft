@@ -1824,9 +1824,10 @@ impl PresetStoreExt for Session {
             load(r)?;
         }
         // A texture remembered by the id of its library pattern (see `remembered_settings`) is a placeholder
-        // until the tile is made from the library. While the saved patterns are not loaded yet, and when the
-        // pattern cannot be read, the placeholder stays, so the next call tries again. With the pattern deleted
-        // meanwhile, the texture goes off: it would paint the placeholder, another pattern.
+        // until the tile is made from the library. While the saved patterns are not loaded yet, the placeholder
+        // stays, so the next call tries again. It also stays for a pattern whose file the library could not read
+        // at the start, and comes back with it at a start that can. With the pattern deleted meanwhile, the
+        // texture goes off: it would paint the placeholder, another pattern.
         if let (Pattern::Procedural { .. }, Some(id)) = (&b.texture.pattern, &b.texture.pattern_id) {
             match self.patterns.items.iter().find(|p| p.id == *id) {
                 Some(p) => {

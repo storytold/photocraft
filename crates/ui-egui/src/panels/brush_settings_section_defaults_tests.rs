@@ -7,7 +7,7 @@ use egui_kittest::{
     kittest::{NodeT, Queryable},
 };
 use photocraft_engine::BrushSettings;
-use photocraft_engine::brush_cmds::{remembered_settings, restored_settings};
+use photocraft_engine::brush_cmds::{merge_brush, remembered_settings, restored_settings};
 use photocraft_engine::paint::{Control, MaskMode, Pattern};
 use photocraft_engine::preset_store::PresetStoreExt;
 use serde_json::json;
@@ -371,6 +371,30 @@ fn a_recorded_history_brush_stroke_carries_a_large_library_pattern_itself() {
     let params = crate::retouch_ui::history_brush_params(&app);
     let recorded: BrushSettings = serde_json::from_value(params["brush"].clone()).unwrap();
     assert_eq!(recorded.texture, b.texture);
+}
+
+/// While the library can't give a pattern, a stroke paints the generated one in its place. So does its recorded step, also
+/// after the pattern is there.
+#[test]
+fn a_recorded_stroke_keeps_the_stand_in_of_a_missing_pattern() {
+    let mut app = app(Tool::Brush);
+    let mut b = reset(&mut app);
+    b.texture.enabled = true;
+    assert!(b.texture.pattern_id.is_some());
+    let pattern = std::mem::take(&mut b.texture.pattern);
+    crate::tool_memory::select(&mut app, Tool::HistoryBrush);
+    crate::paint_mouse::sync_tool_brush(&mut app);
+    *app.session.tools.brush = b.clone();
+
+    // As the step is painted again, over a brush that still has the id.
+    let params = crate::retouch_ui::history_brush_params(&app);
+    let mut recorded = merge_brush(&app.session.tools.brush, &params["brush"], "paint.historyBrush").unwrap();
+    app.session.load_brush_tips(&mut recorded).unwrap();
+    assert!(recorded.texture.enabled);
+    assert_eq!(recorded.texture.pattern, b.texture.pattern);
+
+    app.session.load_brush_tips(&mut b).unwrap();
+    assert_eq!(b.texture.pattern, pattern, "the brush itself gets the library's pattern");
 }
 
 /// A saved pattern whose file can't be read is not in the library either, but it isn't deleted: the texture stays on.
