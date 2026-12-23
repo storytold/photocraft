@@ -172,6 +172,26 @@ fn undo_of_an_action_past_the_history_limit_returns_to_the_first_view() {
     assert_eq!(view(&s), before);
 }
 
+/// The same for a step before the action: its state is dropped while the action plays and comes back with the view its
+/// undo returns to.
+#[test]
+fn an_action_past_the_history_limit_keeps_the_views_of_earlier_steps() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+    let mut s = session();
+    let steps = ["image.mode.cmyk", "image.mode.rgb"].iter().map(|id| ActionStep::new(*id, json!({}))).collect();
+    s.actions_mut().list.push(Action::new("Round trip", steps)).unwrap();
+    // The current state and two to undo: the action and New Channel.
+    s.active_mut().unwrap().history.max_states = 3;
+    target(&mut s, "red");
+    let before = view(&s);
+    s.execute("channel.new", json!({})).unwrap();
+    s.execute("actions.play", json!({"action": "Round trip"})).unwrap();
+    assert!(s.undo(), "the action");
+    assert!(s.undo(), "New Channel");
+    assert_eq!(s.active().unwrap().doc.channels.len(), 1);
+    assert_eq!(view(&s), before);
+}
+
 /// Folded conversions with different channel counts and a deleted channel between them: redo keeps the alpha channel
 /// alone on the canvas.
 #[test]
