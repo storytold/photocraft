@@ -409,3 +409,35 @@ fn a_smart_object_shown_under_the_open_box_previews_without_its_filters() {
     assert_eq!(shown[1], [255; 4], "nothing where the filter would put it");
     cancel(&mut app);
 }
+
+/// A source that a transform the commit allows would carry too far is not previewed: the group follows the box with
+/// its filters instead of staying where it was.
+#[test]
+fn a_source_too_large_for_the_box_previews_with_its_filters() {
+    for zoom in [1.0, 0.5] {
+        let mut app = document();
+        let id = add(&mut app, pixels("blue", Rect::new(20, 20, 60, 60), [0.0, 0.0, 1.0, 1.0]));
+        app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        app.session.execute("filter.other.offset", json!({"horizontal": 100, "undefinedAreas": "transparent"})).unwrap();
+        let smart = app.session.active().unwrap().active_layer.unwrap_or(id);
+        // The source far left of the filtered pixels, which stay at 120,20-160,60.
+        edit(&mut app, smart, |l| {
+            l.blend = BlendMode::Multiply;
+            let LayerContent::Smart(sm) = &mut l.content else { panic!("expected a Smart Object") };
+            sm.transform.m[4] -= 20_000.0;
+        });
+        app.session.execute("layer.groupLayers", json!({})).unwrap();
+        let g = app.session.active().unwrap().active_layer.unwrap();
+        edit(&mut app, g, |l| l.blend = BlendMode::PassThrough);
+        open_box(&mut app);
+        // 60 times as wide from its left edge: the source would end past the reach of a transform.
+        app.ui.transform.as_mut().unwrap().edit_box(|b| {
+            let x = b.quad[0].x;
+            for p in &mut b.quad {
+                p.x = x + (p.x - x) * 60.0;
+            }
+        });
+        assert_eq!(preview_points(&app, zoom, &[(190, 40)]), [[0, 0, 255, 255]], "zoom {zoom}: the group follows the box");
+        cancel(&mut app);
+    }
+}

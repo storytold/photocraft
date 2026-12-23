@@ -541,12 +541,19 @@ fn an_edit_under_a_box_over_several_layers_renders_only_a_changed_source_again()
     assert_eq!(texel(&app, [8, 20]), egui::Color32::RED, "the changed object is rendered again, still without its filters");
 }
 
-/// A style inside the group is drawn around the unfiltered source, past the box and the source's own pixels.
+/// A style inside the group is drawn around the unfiltered source, past the source's own pixels, whether the box is
+/// on the filtered pixels or, with none left, on the source.
 #[test]
 fn a_group_keeps_the_style_around_a_source_its_filter_moved_away() {
+    for (by, left) in [(40, 56.0), (160, 16.0)] {
+        style_around_a_moved_source(by, left);
+    }
+}
+
+fn style_around_a_moved_source(by: i32, left: f64) {
     let mut app = app_with_square(128, Rect::new(16, 16, 36, 36));
     app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-    app.session.execute("filter.other.offset", json!({"horizontal": 40, "undefinedAreas": "transparent"})).unwrap();
+    app.session.execute("filter.other.offset", json!({"horizontal": by, "undefinedAreas": "transparent"})).unwrap();
     let id = app.session.active().unwrap().active_layer.unwrap();
     app.session
         .edit("shadow", |doc, _| {
@@ -563,7 +570,9 @@ fn a_group_keeps_the_style_around_a_source_its_filter_moved_away() {
     group_selected(&mut app, 1);
     let ctx = app.ctx().clone();
     begin(&mut app, &ctx).unwrap();
-    assert_eq!(super::rect_of(open(&app))[0], 56.0, "the box stays on the filtered pixels");
+    assert_eq!(super::rect_of(open(&app))[0], left, "offset {by}: the box is on what it frames, without the style");
     assert_eq!(texel(&app, [20, 26]), egui::Color32::RED);
-    assert!(texel(&app, [11, 26]).a() > 0, "the shadow left of the source");
+    assert!(texel(&app, [11, 26]).a() > 0, "offset {by}: the shadow left of the source");
+    let quad = super::super::draw::texture_quad(open(&app), app.transform_preview.as_ref().unwrap());
+    assert!(quad[0].x < 16.0, "offset {by}: the texture is drawn where its pixels are");
 }

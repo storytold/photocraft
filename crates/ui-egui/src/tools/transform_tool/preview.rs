@@ -81,7 +81,8 @@ impl Prepared {
                 placed.frame = frame;
             } else {
                 super::begin::frame_empty_box(app, frame);
-                preview.texture_frame = Some(frame);
+                // `texture_rect` tells where the pixels are when they cover more than the new box.
+                preview.texture_frame = self.texture_rect.is_none().then_some(frame);
             }
         }
         preview.above = self.above;
@@ -320,21 +321,23 @@ pub(super) fn prepare_layer(
         render_unfiltered(doc, layer, &mut unfiltered);
     }
     // A group's box stays on what it framed, as in the reference, and its texture covers the sources reaching
-    // past that too, with the styles in the group drawn around them.
-    let sources = unfiltered_bounds(layer, &unfiltered);
-    let texture = if matches!(layer.content, LayerContent::Group(_)) && !b.is_empty() && !sources.is_empty() {
-        texture.union(&sources.inflate(super::style_reach(doc, &[id])))
-    } else {
-        texture
+    // past that too, with the styles in the group drawn around them. A group that framed nothing opens its
+    // box on the sources.
+    let sources = if matches!(layer.content, LayerContent::Group(_)) { unfiltered_bounds(layer, &unfiltered) } else { photocraft_geom::Rect::EMPTY };
+    let styled_sources = sources.inflate(super::style_reach(doc, &[id]));
+    let texture = match (sources.is_empty(), b.is_empty()) {
+        (true, _) => texture,
+        (false, true) => styled_sources,
+        (false, false) => texture.union(&styled_sources),
     };
     check_cancel(canceled)?;
     let ((image, uv), bounds) = moving_preview_image(doc, id, lifted.as_ref(), texture, max_side, Flat::box_phase(bare, styled), &unfiltered);
     if bounds.is_empty() {
         return Err("Could not transform: the layer is empty".into());
     }
-    // Only an unfiltered smart object, or a group with nothing else to frame, moves the texture off `texture`.
-    let texture_frame =
-        (bounds != texture).then(|| craft::behavior::kurbo::Rect::new(f64::from(bounds.x0), f64::from(bounds.y0), f64::from(bounds.x1), f64::from(bounds.y1)));
+    // An unfiltered smart object moves the texture off `texture`.
+    let frame = if b.is_empty() && !sources.is_empty() { Some(sources) } else { (bounds != texture).then_some(bounds) };
+    let texture_frame = frame.map(|r| craft::behavior::kurbo::Rect::new(f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)));
     Ok(Prepared {
         texture_frame,
         source_authorize: None,
@@ -742,7 +745,7 @@ pub(super) fn warp_preview_image(
 }
 
 /// A placed object can keep its transform box while its preview texture covers a different area: its
-/// pixels in `unfiltered` cover their own bounds. A group keeps the area `b`, unless it is empty.
+/// pixels in `unfiltered` cover their own bounds. A group keeps the area `b`.
 pub(super) fn moving_preview_image(
     doc: &Document,
     id: LayerId,
@@ -770,9 +773,8 @@ pub(super) fn moving_preview_image(
                 }
             }
             if let Some(l) = solo.layer_mut(id) {
-                // Only what shows in it: `unfiltered` can hold a smart object hidden in this document.
                 let bounds = unfiltered_bounds(l, unfiltered);
-                if !bounds.is_empty() && (b.is_empty() || !matches!(l.content, LayerContent::Group(_))) {
+                if !bounds.is_empty() && !matches!(l.content, LayerContent::Group(_)) {
                     b = bounds;
                 }
                 show_unfiltered(l, unfiltered);
