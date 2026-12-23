@@ -133,7 +133,7 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // In the contents' pixels, as the re-render below places it.
     let mut in_pixels = sm.clone();
-    super::contents::restate_keeping_record(&mut in_pixels, || preview_frame_box(&st.doc, sm).or_else(|| source_box(&st.doc, sm)));
+    super::contents::restate_keeping_record(&mut in_pixels, |sm| preview_frame_box(&st.doc, sm).or_else(|| source_box(&st.doc, sm)));
     let sm = &in_pixels;
     // Already at 100 %, unrotated, unskewed, without Distort, Perspective or Warp (a whole-pixel move
     // is no transform: the reset keeps the object where it sits): the reference application leaves

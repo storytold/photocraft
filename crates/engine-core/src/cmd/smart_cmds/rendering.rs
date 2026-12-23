@@ -521,10 +521,7 @@ fn preview_box(sm: &SmartObject, bytes: &Arc<Vec<u8>>) -> Option<[f64; 4]> {
 /// a layer from a PSD may be placed by another stored size ([`restate_keeping_record`], #27064).
 /// Works from the bytes the render uses, so a linked file isn't read again.
 fn restate_for_render(doc: &Document, sm: &mut SmartObject, name: &str, original: &Arc<Vec<u8>>, bytes: &[u8]) {
-    if sm.psd_raw.is_some() {
-        let pixels = preview_box(sm, original).or_else(|| display_box(doc, sm, name, bytes));
-        restate_keeping_record(sm, || pixels);
-    }
+    restate_keeping_record(sm, |sm| preview_box(sm, original).or_else(|| display_box(doc, sm, name, bytes)));
 }
 
 /// Renders a smart object from its source. `Ok(None)` when the source is unavailable (a missing
@@ -817,16 +814,15 @@ fn refresh_layer_in(doc: &Document, l: &mut Layer, ctx: &JobCtx) -> Result<bool>
     let Some((name, original)) = source_bytes(&doc.metadata, &sm.source) else { return Ok(false) };
     let bytes = display_source(sm, &original);
     let is_svg = is_vector_svg(sm, &name, &bytes);
-    restate_for_render(doc, sm, &name, &original, &bytes);
+    // Placement, record and pixels change together: callers keep the layer when the render fails.
+    let mut updated = sm.clone();
+    restate_for_render(doc, &mut updated, &name, &original, &bytes);
     let render = |obj: &SmartObject| render_source(doc, obj, ctx, &name, &bytes, is_svg, None);
-    if sm.smart_filters.iter().any(|f| f.params["__mockupPendingCalibration"] == true) {
-        let mut updated = sm.clone();
+    if updated.smart_filters.iter().any(|f| f.params["__mockupPendingCalibration"] == true) {
         super::mockup::retry_pending_calibration(doc, &mut updated, ctx, render)?;
-        updated.cache = Some(render(&updated)?);
-        *sm = updated;
-    } else {
-        sm.cache = Some(render(sm)?);
     }
+    updated.cache = Some(render(&updated)?);
+    *sm = updated;
     Ok(true)
 }
 
@@ -882,7 +878,9 @@ fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool, ctx: &JobCtx) -
     let prepared = (!is_svg || sm.stack_mode.is_some()).then(|| raster_source(&name, &bytes, doc, &sm, is_svg)).transpose()?;
     let frame = prepared.as_ref().map(|img| img.bounds).or_else(|| photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).ok());
     let size = frame.filter(|r| !r.is_empty()).map(|r| Size::new(r.width(), r.height()));
-    if !recenter {
+    // Contents stored in the PSD itself can't have been edited since: their size is the one the
+    // record's stored size stands for, as on any other redraw.
+    if !recenter || super::source::embedded_source_bytes(&doc.metadata, &sm.source).is_some() {
         restate_for_render(doc, &mut sm, &name, &original, &bytes);
     } else if sm.psd_raw.is_some()
         && let Some(pixels) = preview_box(&sm, &original).or_else(|| display_box(doc, &sm, &name, &bytes))

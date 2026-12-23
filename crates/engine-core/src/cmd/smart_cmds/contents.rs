@@ -5,8 +5,8 @@ use super::rendering::{
 };
 use super::source::{authorized_source_bytes, source_bytes};
 use super::{
-    Affine, Arc, DocId, Document, EngineError, LayerContent, LayerId, Metadata, Result, Session, SmartContentsId, SmartLink, SmartObject, SmartSource, Value,
-    affine_homography, bad, base_name, decode_source, encode_source, json, layer_param, other, placement, set_placement,
+    Affine, Arc, DocId, Document, EngineError, Layer, LayerContent, LayerId, Metadata, Result, Session, SmartContentsId, SmartLink, SmartObject, SmartSource,
+    Value, affine_homography, bad, base_name, decode_source, encode_source, json, layer_param, other, placement, set_placement,
 };
 use photocraft_geom::warp::{Warp, WarpStyle};
 
@@ -436,8 +436,8 @@ fn units_fit(sm: &SmartObject, pixels: impl FnOnce() -> Option<[f64; 4]>) -> Opt
 /// Restates `sm`'s placement for its contents' pixels ([`psd_units_fit`]) and keeps its PSD record,
 /// whose stored size becomes the pixel size, so the two still agree and a later call changes
 /// nothing. `pixels` gives the contents' box. Every render from the contents starts here (#27064).
-pub(super) fn restate_keeping_record(sm: &mut SmartObject, pixels: impl FnOnce() -> Option<[f64; 4]>) {
-    if let Some((m, pixels)) = units_fit(sm, pixels)
+pub(super) fn restate_keeping_record(sm: &mut SmartObject, pixels: impl FnOnce(&SmartObject) -> Option<[f64; 4]>) {
+    if let Some((m, pixels)) = units_fit(sm, || pixels(sm))
         && rebase_record(sm, pixels)
     {
         compose_fit(sm, &m, None, pixels);
@@ -452,6 +452,17 @@ pub(super) fn rebase_record(sm: &mut SmartObject, [x0, y0, x1, y1]: [f64; 4]) ->
         sm.psd_raw = Some(Arc::new(raw));
     }
     changed
+}
+
+/// `layer`'s placement restated for the pixels of the contents it still has in `doc`, then its PSD
+/// record dropped: for a caller that is about to give it other contents.
+pub fn detach_psd_in_pixels(doc: &Document, layer: &mut Layer) {
+    if let LayerContent::Smart(sm) = &mut layer.content
+        && let Some((m, pixels)) = psd_units_fit(doc, sm)
+    {
+        compose_fit(sm, &m, None, pixels);
+    }
+    detach_psd(layer);
 }
 
 /// [`psd_units_fit`] applied to smart object `id` of `doc`, before its PSD record is dropped.

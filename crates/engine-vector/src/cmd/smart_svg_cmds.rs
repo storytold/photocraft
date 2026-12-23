@@ -373,6 +373,8 @@ fn update_contents_with_frame_budget(s: &mut Session, p: &Value, native: bool, f
     let mut pixels = 0u64;
     for instance in ids {
         let mut replacement = doc.layer(instance).cloned().ok_or(EngineError::NoLayer(instance))?;
+        // While it still has the contents its PSD record is about.
+        crate::smart_cmds::detach_psd_in_pixels(doc, &mut replacement);
         let LayerContent::Smart(sm) = &mut replacement.content else { return Err(EngineError::NoLayer(instance)) };
         let bounds = placed_bounds(sm, size)?;
         let extent = if sm.filters_enabled && sm.smart_filters.iter().any(|filter| filter.visible) { bounds.union(&doc.bounds()) } else { bounds };
@@ -383,8 +385,6 @@ fn update_contents_with_frame_budget(s: &mut Session, p: &Value, native: bool, f
         sm.source = source.clone();
         sm.source_size = None;
         sm.vector_preview = vector_preview.clone();
-        // Before the render: the record is about the replaced contents.
-        crate::smart_cmds::detach_psd(&mut replacement);
         replacements.push(replacement);
     }
     // Finish every fallible render before committing any document state.

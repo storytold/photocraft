@@ -223,3 +223,66 @@ fn a_frame_fits_the_image_as_one_stored_at_its_own_size() {
         }
     }
 }
+
+/// Update All Modified Content redraws contents stored in the PSD where the file showed them.
+#[test]
+fn updating_modified_content_keeps_the_frame() {
+    for k in [0.5, 2.0] {
+        let (mut s, id) = opened(k);
+        let (before, was) = (shown(doc(&s), id), quad(doc(&s), id));
+        for time in ["once", "twice"] {
+            let updated = s.execute("layer.smartObjects.updateAllModifiedContent", json!({})).unwrap();
+            assert_eq!(updated["updated"], json!([id]));
+            assert!(same_frame(shown(doc(&s), id), before), "{time}, stored at {k}: {before:?} became {:?}", shown(doc(&s), id));
+            assert!(close(quad(doc(&s), id), was), "{time}, stored at {k}: another box");
+        }
+    }
+}
+
+/// Saving edited SVG contents back keeps the layer's frame.
+#[test]
+fn updating_svg_contents_keeps_the_frame() {
+    let svg =
+        |colour: &str| format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="{colour}"/></svg>"##);
+    for k in [0.5, 1.0, 2.0] {
+        let mut s = Session::new();
+        s.execute("file.new", json!({"width": 200, "height": 120})).unwrap();
+        photocraft_engine::file_cmds::place_bytes(&mut s, "logo.svg", svg("#ff0000").into_bytes(), None, &json!({"scale": 200})).unwrap();
+        let opened = photocraft_io::import("placed.psd", &with_stored_size_scaled(doc(&s), k)).unwrap().document;
+        let (id, _) = smart(&opened);
+        let mut s = Session::new();
+        s.add_document(opened, None);
+        s.select_layer(LayerId(id)).unwrap();
+        let before = shown(doc(&s), id);
+        let out = s.execute("layer.smartObjects.exportSvg", json!({"layer": id})).unwrap();
+        let edited =
+            json!({"layer": id, "svg": svg("#0000ff"), "document": out["document"], "fingerprint": out["fingerprint"], "contentsId": out["contentsId"]});
+        let updated = s.execute("layer.smartObjects.updateSvg", edited).unwrap();
+        assert_eq!(updated["updated"], true);
+        assert!(same_frame(shown(doc(&s), id), before), "stored at {k}: {before:?} became {:?}", shown(doc(&s), id));
+    }
+}
+
+/// A redraw that fails leaves the layer as it was: its placement and record belong to the pixels it keeps.
+#[test]
+fn a_failed_redraw_leaves_the_layer_alone() {
+    let (mut s, id) = opened(0.5);
+    s.edit("Unusable filter", |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(LayerId(id)).unwrap().content else { panic!("smart") };
+        sm.smart_filters.push(photocraft_doc::SmartFilter {
+            command: "filter.blur.shapeBlur".into(),
+            params: json!({"shapeName": "Missing"}),
+            blend: photocraft_doc::BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        });
+        Ok(())
+    })
+    .unwrap();
+    let mut layer = doc(&s).layer(LayerId(id)).unwrap().clone();
+    let before = smart(doc(&s)).1;
+    assert!(refresh_layer(doc(&s), &mut layer).is_err(), "the filter has no shape to blur with");
+    let LayerContent::Smart(after) = &layer.content else { panic!("smart") };
+    assert_eq!(after.transform, before.transform);
+    assert_eq!(after.psd_raw, before.psd_raw);
+}
