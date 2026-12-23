@@ -3093,6 +3093,9 @@ mod pen_free_transform_label_tests;
 mod path_selection_states_tests;
 
 #[cfg(test)]
+mod stroke_path_focus_tests;
+
+#[cfg(test)]
 mod make_selection_dialog_tests;
 
 #[cfg(test)]
