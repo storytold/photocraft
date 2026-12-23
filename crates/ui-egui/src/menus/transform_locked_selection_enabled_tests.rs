@@ -122,3 +122,26 @@ fn a_pixel_lock_on_one_of_several_layers_greys_the_items_with_a_selection() {
         }
     }
 }
+
+/// Rotate and Flip of a targeted vector mask turn its path, not the pixels: only Lock all keeps it, so only that greys them.
+#[test]
+fn a_targeted_vector_mask_still_flips_unless_lock_all_is_on() {
+    for (lock, runs) in [("pixels", true), ("position", true), ("all", false)] {
+        let mut app = app_with(true, json!({"pixels": false}));
+        app.run("path.set", json!({"path": {"subpaths": [{"knots": [[12, 12], [30, 12], [12, 36]]}]}})).unwrap();
+        app.run("layer.vectorMask.currentPath", json!({})).unwrap();
+        app.run("layer.lockLayers", json!({ lock: true })).unwrap();
+        app.ui.vector_mask_target = true;
+        assert!(app.vector_mask_targeted());
+        let layer = |app: &PhotocraftApp| {
+            let st = app.session.active().unwrap();
+            st.doc.layer(st.active_layer.unwrap()).unwrap().clone()
+        };
+        let before = layer(&app);
+        assert_eq!(enabled(&app, "edit.transform.flipHorizontal"), runs, "{lock}");
+        assert_eq!(app.run("edit.transform.flipHorizontal", json!({})).is_ok(), runs, "the command agrees: {lock}");
+        let after = layer(&app);
+        assert_eq!(after.vector_mask != before.vector_mask, runs, "{lock}: the path");
+        assert!(after.content == before.content, "{lock}: the pixels stay");
+    }
+}

@@ -421,6 +421,9 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     if id == "edit.transform.again" && !target.is_object() && target != "quickMask" && lock_blocks_transform(app, &serde_json::Value::Null) {
         return true;
     }
+    // Rotate and Flip of a targeted vector mask turn its path alone, which only Lock all refuses (`path.transform`).
+    let path_alone = app.vector_mask_targeted() && photocraft_engine::channel_cmds::follows_vector_mask_target(id);
+    let locked = || lock_blocks_transform(app, &target) && (!path_alone || active.is_some_and(|l| st.doc.effective_locks(l.id).all));
     // Several layers selected: one box moves them all (#6501); with the Background among them it
     // refuses as locked when it opens (#11101). It doesn't warp, and doesn't distort while
     // editable type is among them.
@@ -430,7 +433,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         // selected is a box over its link group, which doesn't warp either.
         let targets = photocraft_engine::transform_cmds::box_targets(&st.doc, &targets);
         if targets.len() > 1 || targets.first() != st.active_layer.as_ref() {
-            if lock_blocks_transform(app, &target) {
+            if locked() {
                 return true;
             }
             let text = targets.iter().any(|t| st.doc.layer(*t).is_some_and(photocraft_engine::transform_cmds::holds_type));
@@ -464,7 +467,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         // A linked mask or a filter mask transforms with its layer, so the lock refuses it there too; an unlinked mask
         // transforms by itself.
         let unlinked_mask = target == "mask" && active.and_then(|l| l.mask.as_ref()).is_some_and(|m| !m.linked);
-        if !unlinked_mask && lock_blocks_transform(app, &target) {
+        if !unlinked_mask && locked() {
             return true;
         }
         // Before a box opens, Warp already refuses an ordinary group. A separately targeted mask
