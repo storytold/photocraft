@@ -45,6 +45,13 @@ fn row_is(h: &H, label: &str, color: Color32) -> bool {
     fills.iter().any(|(rect, fill)| *fill == color && texts.iter().any(|(text, at)| text == label && rect.contains(at.center())))
 }
 
+/// The fill right behind each text `label`, in paint order: the list row is the last one.
+fn row_fill(h: &H, label: &str) -> Vec<Color32> {
+    let (texts, fills) = painted(h);
+    let behind = |at: &Rect| fills.iter().rev().find(|(rect, _)| rect.contains(at.center())).map(|(_, fill)| *fill);
+    texts.iter().filter(|(text, _)| text == label).filter_map(|(_, at)| behind(at)).collect()
+}
+
 /// The selected layer row and the selected page row are `color`, and no unselected row is.
 fn assert_selected(h: &H, color: Color32) {
     let other = if color == BLUE { GREY } else { BLUE };
@@ -102,11 +109,16 @@ fn a_scripted_change_shows_and_other_themes_keep_their_row_colour() {
     h.run_steps(3);
     assert_selected(&h, BLUE);
     assert!(h.state_mut().run("prefs.set", json!({"path": "interface.highlightColor", "value": "red"})).is_err());
-    // Blue is measured on the medium theme only.
-    h.state_mut().run("prefs.set", json!({"path": "interface.darkTheme", "value": "craft.pro"})).unwrap();
-    h.run_steps(3);
-    let (_, fills) = painted(&h);
-    assert!(fills.iter().all(|(_, fill)| *fill != BLUE), "{fills:?}");
+    // Blue is measured on the medium theme only: on another theme the selected rows look as they do with Default.
+    let mut rows = |highlight: &str| {
+        h.state_mut().run("prefs.set", json!({"values": {"interface.darkTheme": "craft.pro", "interface.highlightColor": highlight}})).unwrap();
+        h.run_steps(3);
+        ["Upper", "Interface", "Background", "General"].map(|label| row_fill(&h, label))
+    };
+    let default = rows("default");
+    let [layer, page, other_layer, other_page] = default.each_ref().map(|fills| fills.last());
+    assert!(layer.is_some() && page.is_some() && layer != other_layer && page != other_page, "the theme marks its selected rows: {default:?}");
+    assert_eq!(rows("blue"), default);
 }
 
 /// The dropdown is the first row after the themes.
