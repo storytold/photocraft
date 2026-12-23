@@ -185,6 +185,11 @@ pub(crate) fn note_press(ctx: &egui::Context, input: &egui::RawInput) {
     }
 }
 
+/// Whether the window's last press was the pointer's, not a key's.
+pub(crate) fn last_press_was_pointer(ctx: &egui::Context) -> bool {
+    matches!(ctx.data(|data| data.get_temp(egui::Id::unique("pc-warp-bar-press"))), Some(LastPress::Pointer { .. }))
+}
+
 /// Whether a list or popup opened from this bar (Grid, Warp, the guide-line gear) has closed since the bar last ran, by
 /// Enter, Space or a press in a popup or the bar. Any other close leaves the key focus alone: it stays where Escape, Tab
 /// or a press elsewhere put it.

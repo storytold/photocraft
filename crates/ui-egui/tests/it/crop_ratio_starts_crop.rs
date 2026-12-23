@@ -50,10 +50,22 @@ fn pick_tool(h: &mut Harness, tool: &str) {
 fn choose(h: &mut Harness, entry: &str) {
     let lists = h.get_all_by_role_and_label(Role::ComboBox, "Crop ratio");
     let list = lists.min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).expect("the options bar's preset list");
-    list.click();
+    let at = list.rect().center();
+    click_at(h, at);
+    let at = h.get_by_label(entry).rect().center();
+    click_at(h, at);
+    h.run_steps(4);
+}
+
+/// A click of the mouse at `at`: hover, press, release over separate passes.
+fn click_at(h: &mut Harness, at: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
     h.run_steps(3);
-    h.get_by_label(entry).click();
-    h.run_steps(6);
 }
 
 fn enter(h: &mut Harness) {

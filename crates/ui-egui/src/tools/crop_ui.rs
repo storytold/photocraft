@@ -19,11 +19,14 @@ pub(crate) mod bar;
 #[cfg(test)]
 mod bitmap_straighten_tests;
 
-/// The crop host kept at `app.canvas_tools.crop`: the framework tool and nothing else.
+/// The crop host kept at `app.canvas_tools.crop`: the framework tool and the hand-over of the key focus.
 #[derive(Default)]
 pub(crate) struct CropHost {
     /// The Crop tool, with the pending frame and its history.
     pub(crate) tool: CropTool,
+    /// A ratio or size was chosen with the pointer: the canvas takes the key focus from the control it left it on, so
+    /// the next Enter applies the crop instead of opening the list again (#27078).
+    pub(crate) canvas_focus_pending: bool,
 }
 
 /// What one pass of the Crop tool needs from the app, taken before the app is lent to the tool host.
@@ -132,6 +135,7 @@ pub(crate) fn each_pass(app: &mut PhotocraftApp) {
     if app.ui.tool == Tool::Crop {
         return;
     }
+    app.canvas_tools.crop.canvas_focus_pending = false;
     let Some(document) = document(app) else { return };
     let keeps_pending = app.stylus.tool_before_eraser == Some(Tool::Crop);
     let (settings, units) = (settings(app), units(app));
