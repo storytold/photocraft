@@ -46,10 +46,10 @@ fn a_grayscale_document_gives_gray_and_its_alpha_channel() {
 #[test]
 fn alpha_and_spot_channels_keep_their_whole_name_after_the_colors() {
     let mut s = document("oracle", "rgb");
-    s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
     s.execute("channel.newSpot", json!({"name": "Spot 1"})).unwrap();
+    s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
     split(&mut s);
-    assert_eq!(names(&s), ["oracle_Red", "oracle_Green", "oracle_Blue", "oracle_Alpha 1", "oracle_Spot 1"]);
+    assert_eq!(names(&s), ["oracle_Red", "oracle_Green", "oracle_Blue", "oracle_Spot 1", "oracle_Alpha 1"]);
 }
 
 #[test]
