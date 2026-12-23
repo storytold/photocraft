@@ -311,7 +311,8 @@ fn arm_move_transfer(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize)
         if let Some(st) = app.session.active_mut() {
             st.floating = previous.map(|f| photocraft_engine::float_cmds::Floating { revision: st.revision, ..f });
         }
-        // The source keeps the layer selection it had before the press.
+        // The grabbed Background is selected in the source, as a layer Auto-Select picks is: the marquee deselected it,
+        // or it already was deselected at the press.
         if drag.background.is_some() && app.session.active().is_some_and(|st| !st.is_layer_selected(active)) {
             let _ = app.run("layer.select", json!({"layer": active.0}));
         }

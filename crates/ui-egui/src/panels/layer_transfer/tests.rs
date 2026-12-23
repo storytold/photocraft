@@ -1201,6 +1201,24 @@ fn a_lone_background_dragged_onto_a_tab_is_copied_and_leaves_the_source() {
     }
 }
 
+/// Auto-Select deselects a lone Background on a click or a marquee over it: the next drag copies it all the same.
+#[test]
+fn a_deselected_lone_background_is_still_copied_with_auto_select() {
+    for depth in [8, 16] {
+        let mut h = flat_harness("rgb", depth, true);
+        h.state_mut().run("select.deselectLayers", json!({})).unwrap();
+        h.run_steps(2);
+        let source = &h.state().session.documents()[0];
+        assert!(source.selected_layers().is_empty());
+        let (before, steps) = (source.doc.clone(), source.history.entries().len());
+        let grab = to_screen(&active_view(h.state()), 9.0, 11.0);
+        let over_tab = tab(&h, "dest-doc");
+        let drop = h.state().last_canvas_rect.center();
+        drag_along(&mut h, &[grab, over_tab, drop], Modifiers::NONE);
+        assert_background_copied(&mut h, &before, steps, &format!("depth {depth}"));
+    }
+}
+
 #[test]
 fn a_lone_background_can_be_dragged_directly_between_tiles_and_floating_windows() {
     for floating in [false, true] {

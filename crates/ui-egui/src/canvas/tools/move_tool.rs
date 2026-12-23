@@ -467,8 +467,9 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
     (ToolAction::Claimed, Some(run))
 }
 
-/// The document's only layer when it is the selected Background and the Move tool pressed it at `p`: its drag can copy
-/// it to another document (#27054).
+/// The document's only layer when it is the Background and the Move tool pressed it at `p`: its drag can copy it to
+/// another document (#27054). With Auto-Select off it must be selected, as any layer the tool moves; with it on, a click
+/// or an earlier marquee may have deselected it.
 fn lone_background(app: &PhotocraftApp, p: [f64; 2], mods: Mods) -> Option<(photocraft_doc::DocId, photocraft_doc::LayerId)> {
     let st = app.session.active()?;
     let [layer] = st.doc.layers.as_slice() else { return None };
@@ -476,7 +477,7 @@ fn lone_background(app: &PhotocraftApp, p: [f64; 2], mods: Mods) -> Option<(phot
         && !mods.cmd
         && !mods.alt
         && st.doc.is_background(layer.id)
-        && st.selected_layers() == [layer.id]
+        && (app.ui.tool_options.move_auto_select || st.selected_layers() == [layer.id])
         && st.doc.selection.is_none()
         && st.doc.quick_mask.is_none()
         && st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::Composite
