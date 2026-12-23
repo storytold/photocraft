@@ -147,6 +147,10 @@ fn a_locked_layer_among_the_selected_ones_converts_none() {
     assert!(s.active().unwrap().doc.effective_locks(text[0]).all);
     select(&mut s, &text);
     let before = steps(&s);
-    assert!(s.execute("type.convertToParagraphText", json!({})).is_err());
-    assert_eq!((kinds(&s, &text), steps(&s)), (vec!["point"; 2], before));
+    // #27912: every command that would change the locked layer is greyed, as running it converts none.
+    for command in ["type.convertToParagraphText", "type.togglePointParagraph", "type.convertToShape", "type.rasterizeTypeLayer"] {
+        assert!(!s.is_enabled(command), "{command}");
+        assert!(s.execute(command, json!({})).is_err(), "{command}");
+        assert_eq!((kinds(&s, &text), steps(&s)), (vec!["point"; 2], before), "{command}");
+    }
 }
