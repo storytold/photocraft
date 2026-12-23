@@ -520,11 +520,13 @@ fn every_displayed_shortcut_dispatches_from_where_focus_usually_is_for(place: Pl
     set_dry_run(&h.ctx, true);
     put_focus(&mut h, place);
     let typing = WindowHost::of(&h.ctx).typing();
-    let items = crate::menus::menu_rows(h.state());
     for (id, sc, live) in displayed(h.state()) {
         if !live {
             continue;
         }
+        // Read again for each press: an earlier one may have changed an entry's state, as Hide Layers does for Merge
+        // Down (#27146).
+        let items = crate::menus::menu_rows(h.state());
         let chord = Chord::parse(&sc).unwrap_or_else(|_| panic!("{id}: unparsable {sc}"));
         // A press the focused component holds (the Layers rows' stacking and visibility keys)
         // is the component's and reaches no app command.
