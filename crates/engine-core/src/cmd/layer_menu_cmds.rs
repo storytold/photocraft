@@ -402,8 +402,9 @@ fn decontaminate_masked(surf: &Surface, mask: &Surface, r: Rect, radius: f32, am
     const LEVELS: photocraft_color::PixelFormat = photocraft_color::PixelFormat::GRAY8;
     // An 8-bit mask shares its tiles; a deeper one is looked at a tile at a time.
     let outline = || mask.tiles().fold(Rect::EMPTY, |all, (tc, _)| all.union(&mask.convert_region(LEVELS, tc.rect()).content_bounds()));
-    // A mask that reveals what it never touched has no smaller box than the layer.
-    let area = if mask.default_pixel().iter().any(|v| *v > 0.0) { r } else { outline().intersect(&r) };
+    // A mask that reveals what it never touched has no smaller box than the layer. Its value there counts in levels too.
+    let untouched = mask.convert_region(LEVELS, Rect::EMPTY);
+    let area = if untouched.default_pixel().iter().any(|v| *v > 0.0) { r } else { outline().intersect(&r) };
     const PURPOSE: &str = "decontaminating a masked layer";
     // The nearest revealed pixel of every pixel, and the mask's level at it.
     crate::allocation::check_dense(area, std::mem::size_of::<[i32; 2]>() as u64 + 1, PURPOSE)?;

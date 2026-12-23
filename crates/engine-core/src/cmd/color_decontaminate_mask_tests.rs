@@ -242,11 +242,12 @@ fn a_16_bit_layer_with_one_almost_opaque_pixel_keeps_to_its_own_transparency() {
 /// The mask's box reaches past the layer, and its far part costs no copy of it: only the layer's part is converted.
 #[test]
 fn a_deeper_mask_that_reaches_far_past_the_layer_gives_the_result_of_an_8_bit_one() {
-    let cleaned = |sample: photocraft_color::SampleType| {
+    let cleaned = |sample: photocraft_color::SampleType, untouched: f32| {
         let mut s = session("rgb", 8, BARS);
         s.edit("mask", |doc, active| {
             let mut mask = LayerMask::hide_all();
-            mask.surface = mask.surface.convert(photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Grayscale, sample, false));
+            let format = photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Grayscale, sample, false);
+            mask.surface = Surface::with_default(format, &[untouched]);
             mask.surface.fill_rect(Rect::new(80, 40, 120, 160), &[1.0]);
             mask.surface.fill_rect(Rect::new(120, 40, 150, 160), &[0.5]);
             // Too faint for 8 bits, so it is no part of the box; then a far part that is.
@@ -259,8 +260,10 @@ fn a_deeper_mask_that_reaches_far_past_the_layer_gives_the_result_of_an_8_bit_on
         clean(&mut s, json!({"amount": 100}));
         pixels(&s).clone()
     };
-    let eight = cleaned(photocraft_color::SampleType::U8);
-    assert_eq!(cleaned(photocraft_color::SampleType::U16), eight);
+    let eight = cleaned(photocraft_color::SampleType::U8, 0.0);
+    assert_eq!(cleaned(photocraft_color::SampleType::U16, 0.0), eight);
+    // Where the mask was never touched, a value too faint for 8 bits makes no difference either.
+    assert_eq!(cleaned(photocraft_color::SampleType::U16, 0.001), eight);
     assert!(apart(eight.rgba(199, 100), [0.0, 1.0, 0.0, 1.0]) < 0.02, "the box goes on to the layer's edge: {:?}", eight.rgba(199, 100));
     assert_eq!(eight.rgba(25, 100), [1.0, 0.0, 0.0, 1.0], "left of the box nothing changes");
 }
