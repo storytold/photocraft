@@ -21,9 +21,10 @@ fn mask_layer(app: &PhotocraftApp) -> Option<LayerId> {
 }
 
 /// Whether the menu greys Close and Close Tab Group: while a transform box is open and has been changed, as the
-/// reference does (#25389). An unchanged box leaves them enabled. A drag on the box changes it when it ends, so the
-/// panel does not run again in the middle of one; a Warp drag counts from its first move. A bend held while a box mode
-/// is picked is a change too. A box that is still being applied in another document greys nothing here.
+/// reference does (#25389). An unchanged box leaves them enabled. A drag on the box counts once it ends, so the answer
+/// does not change in the middle of one; a Warp drag counts from its first move, so there the answer, and the panel's
+/// version key with it, can change mid-drag (no menu can be open then). A bend held while a box mode is picked is a
+/// change too. A box that is still being applied in another document greys nothing here.
 pub(crate) fn close_held(app: &PhotocraftApp) -> bool {
     let here = || crate::transform_tool::transform_document(app).is_none_or(|document| app.active_doc_id() == Ok(document));
     app.ui.transform.as_ref().is_some_and(|transform| here() && (transform.change_applied() || crate::transform_tool::holds_bend(app)))
