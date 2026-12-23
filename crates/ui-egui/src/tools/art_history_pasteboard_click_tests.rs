@@ -144,6 +144,8 @@ fn a_later_click_in_the_same_batch_is_a_stroke() {
         ("Enter first", Some(Key::Enter), &[Modifiers::NONE][..]),
     ] {
         let mut h = harness();
+        // Else the Command-click deselects the layer the next stroke paints on.
+        h.state_mut().ui.tool_options.move_auto_select = false;
         let n = steps(&h);
         draft(&mut h, "Angle", "30");
         let pos = crate::canvas::testing::to_screen(h.state(), PASTEBOARD);
@@ -157,8 +159,9 @@ fn a_later_click_in_the_same_batch_is_a_stroke() {
 fn a_drag_across_the_image_without_a_sample_on_it_still_adds_a_state() {
     let mut h = harness();
     h.state_mut().ui.tool_options.art_history_tolerance = 100.0;
-    h.state_mut().run("edit.fill", json!({"color": "#2030c0"})).unwrap();
+    h.state_mut().run("edit.fill", json!({"color": "#f0f0f0"})).unwrap();
     let n = steps(&h);
+    let before = background_pixel(&h, 32, 24);
     draft(&mut h, "Angle", "30");
     let [from, to] = [PASTEBOARD, [94.0, 24.0]].map(|at| crate::canvas::testing::to_screen(h.state(), at));
     h.hover_at(from);
@@ -169,6 +172,7 @@ fn a_drag_across_the_image_without_a_sample_on_it_still_adds_a_state() {
     h.event(egui::Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(4);
     assert_eq!((h.state().session.tools.brush.angle, steps(&h)), (30.0, n + 1));
+    assert_eq!(background_pixel(&h, 32, 24), before);
 }
 
 /// A held press starts new strokes around the pointer, here some on the image, where the tolerance holds them back.
@@ -178,7 +182,7 @@ fn a_held_press_beside_the_image_that_commits_a_value_keeps_the_undone_steps() {
     let app = h.state_mut();
     app.ui.tool_options.art_history_area = 50.0;
     app.ui.tool_options.art_history_tolerance = 100.0;
-    for color in ["#2030c0", "#c03020"] {
+    for color in ["#f0f0f0", "#e8e8e8"] {
         app.run("edit.fill", json!({"color": color})).unwrap();
     }
     assert!(app.session.undo());
