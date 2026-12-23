@@ -100,7 +100,7 @@ pub(super) struct InPlaceSource<'a> {
     covering: &'a [LayerId],
     layer: LayerId,
     /// [`super::OpenPreview::unfiltered`]: the group's smart objects without their smart filters.
-    unfiltered: &'a [(LayerId, Surface)],
+    unfiltered: &'a [super::preview::SourcePixels],
     change: Change<'a>,
     /// The document area the box changes; empty when none of it is on the canvas.
     area: Rect,
@@ -301,7 +301,7 @@ impl StyledSource for InPlaceSource<'_> {
 
 /// Whether `layer` is a Pass Through group whose content composites differently over the layers
 /// under it than on its own: something in it takes them into account.
-fn blends_through(layer: &Layer, mode: ColorMode) -> bool {
+pub(super) fn blends_through(layer: &Layer, mode: ColorMode) -> bool {
     layer.blend == BlendMode::PassThrough && matches!(&layer.content, LayerContent::Group(g) if g.children.iter().any(|c| meets_layers_below(c, mode)))
 }
 

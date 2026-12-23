@@ -65,7 +65,9 @@ pub(super) fn frame_empty_box(app: &mut PhotocraftApp, frame: Rect) {
     let Some(t) = app.ui.transform.as_ref() else { return };
     let old = t.session.rect();
     if t.layers.is_empty() && (old.width() <= 0.0 || old.height() <= 0.0) {
-        let session = configured(app, TransformSession::new(frame), BoxAllow::default(), true).placement_menu(t.session.has_placement_menu());
+        // The new box refuses what the content still cannot do: a group does not warp.
+        let allow = t.session.allows();
+        let session = configured(app, TransformSession::new(frame), allow, allow.warp).placement_menu(t.session.has_placement_menu());
         if let Some(t) = app.ui.transform.as_mut() {
             t.session = session;
         }

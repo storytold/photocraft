@@ -270,6 +270,8 @@ struct Several {
     /// moving layer (groups, type, shapes, smart objects, pixel layers without a selection) moves
     /// whole, so the live document holds what it moves, children and their looks included.
     lifted: Vec<(LayerId, photocraft_raster::Surface)>,
+    /// The moving smart objects without their smart filters, kept so that an edit elsewhere does not render them again.
+    unfiltered: preview::Unfiltered,
     /// The document showing only the moving layers, as last composited.
     moving: Document,
     /// The box's frame.
@@ -291,12 +293,13 @@ fn preview_authorization(app: &PhotocraftApp) -> Option<crate::services::Automat
 }
 
 impl Several {
-    /// `live` showing only the layers `ids`, with the `lifted` pixels in place of their layers'.
+    /// `live` showing only the layers `ids`, with the `lifted` pixels in place of their layers' and the
+    /// smart objects as `unfiltered` holds them, which is brought up to date first.
     /// Clipped layers whose clipping base is not moving are detached so the hidden base does not
     /// clip them away (#5239); clipping groups whose base moves with them stay clipped (#22617), except those
     /// moving whole over a base that lifts only its selected pixels: the rest of that base stays on
     /// the canvas, so clipped to the lifted part they would vanish over it.
-    fn shown(live: &Document, ids: &[LayerId], lifted: &[(LayerId, photocraft_raster::Surface)]) -> Document {
+    fn shown(live: &Document, ids: &[LayerId], lifted: &[(LayerId, photocraft_raster::Surface)], unfiltered: &mut preview::Unfiltered) -> Document {
         let mut d = live.clone();
         // Before `show_only`: whether a group base moves whole reads its children's own visibility.
         let lifted_ids: Vec<LayerId> = lifted.iter().map(|(id, _)| *id).collect();
@@ -306,8 +309,8 @@ impl Several {
             if let Some(l) = d.layer_mut(*id)
                 && l.visible
             {
-                let unfiltered = preview::render_unfiltered(live, l);
-                preview::show_unfiltered(l, &unfiltered);
+                preview::render_unfiltered(live, l, unfiltered);
+                preview::show_unfiltered(l, unfiltered);
             }
         }
         for (id, surf) in lifted {

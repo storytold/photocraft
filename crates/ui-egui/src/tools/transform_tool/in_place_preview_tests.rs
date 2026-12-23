@@ -379,3 +379,32 @@ fn a_blending_smart_object_in_the_group_previews_without_its_filters() {
         cancel(&mut app);
     }
 }
+
+/// A smart object in the group that is shown only while the box is open shows without its smart filters too.
+#[test]
+fn a_smart_object_shown_under_the_open_box_previews_without_its_filters() {
+    let mut app = document();
+    let id = add(&mut app, pixels("blue", Rect::new(20, 20, 60, 60), [0.0, 0.0, 1.0, 1.0]));
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.other.offset", json!({"horizontal": 100, "undefinedAreas": "transparent"})).unwrap();
+    let smart = app.session.active().unwrap().active_layer.unwrap_or(id);
+    edit(&mut app, smart, |l| l.blend = BlendMode::Multiply);
+    app.session.execute("layer.groupLayers", json!({})).unwrap();
+    let g = app.session.active().unwrap().active_layer.unwrap();
+    edit(&mut app, g, |l| {
+        l.blend = BlendMode::PassThrough;
+        let children = l.children_mut().unwrap();
+        children[0].visible = false;
+        children.insert(0, pixels("white", Rect::new(10, 10, 190, 70), [1.0; 4]));
+    });
+    open_box(&mut app);
+    move_box(&mut app, 0.0, 60.0);
+    let points = [(30, 110), (140, 110)];
+    assert_eq!(preview_points(&app, 1.0, &points), [[255; 4]; 2], "hidden");
+    edit(&mut app, smart, |l| l.visible = true);
+    follow_edits(&mut app);
+    let shown = preview_points(&app, 1.0, &points);
+    assert_eq!(shown[0], [0, 0, 255, 255], "the source, moved with the box");
+    assert_eq!(shown[1], [255; 4], "nothing where the filter would put it");
+    cancel(&mut app);
+}

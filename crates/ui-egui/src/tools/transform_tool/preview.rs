@@ -315,7 +315,10 @@ pub(super) fn prepare_layer(
     // A paragraph's frame is its text box, but its letters can draw outside it (descenders,
     // accents): the image covers both, and the frame's transform carries that area (`texture_quad`).
     let texture = if matches!(layer.content, LayerContent::Text(_)) { b.union(&photocraft_engine::transform_cmds::content_frame(doc, layer)) } else { b };
-    let unfiltered = if matches!(mode, LayerPreview::Unfiltered) { render_unfiltered(doc, layer) } else { Unfiltered::new() };
+    let mut unfiltered = Unfiltered::new();
+    if matches!(mode, LayerPreview::Unfiltered) {
+        render_unfiltered(doc, layer, &mut unfiltered);
+    }
     check_cancel(canceled)?;
     let ((image, uv), bounds) = moving_preview_image(doc, id, lifted.as_ref(), texture, max_side, Flat::box_phase(bare, styled), &unfiltered);
     if bounds.is_empty() {
@@ -388,8 +391,9 @@ pub(super) fn prepare_several(
     let stack = (lifted.is_empty() && stays_between(doc, &ids)).then(Vec::new);
     let styled = stack.is_some();
     // Opacity, fill, masks and styles are in the composite already.
-    let mut several =
-        Several { name: format!("transform-{session}"), max_side, moving: Several::shown(doc, &ids, &lifted), lifted, ids, frame: b, rect: b, stack };
+    let mut unfiltered = Unfiltered::new();
+    let moving = Several::shown(doc, &ids, &lifted, &mut unfiltered);
+    let mut several = Several { name: format!("transform-{session}"), max_side, moving, unfiltered, lifted, ids, frame: b, rect: b, stack };
     check_cancel(canceled)?;
     if b.is_empty() {
         several.frame = Several::unfiltered_bounds(&several.moving, &several.ids);
@@ -584,8 +588,22 @@ pub(super) fn has_rendered_smart_filters(smart: &photocraft_doc::SmartObject) ->
     smart.filters_enabled && smart.smart_filters.iter().any(|filter| filter.visible)
 }
 
-/// The moving smart objects' pixels without their smart filters, as the box opened.
-pub(super) type Unfiltered = Vec<(LayerId, photocraft_raster::Surface)>;
+/// A moving smart object's pixels without its smart filters.
+pub(super) struct SourcePixels {
+    id: LayerId,
+    /// The object as it was when its pixels were rendered: an edit to it renders them again.
+    of: photocraft_doc::SmartObject,
+    pub(super) pixels: photocraft_raster::Surface,
+}
+
+/// The pixels of the moving smart objects that show smart filters, each rendered once.
+pub(super) type Unfiltered = Vec<SourcePixels>;
+
+/// The pixels in `unfiltered` for `layer`, when it is a smart object that shows smart filters.
+fn source_pixels<'a>(layer: &photocraft_doc::Layer, unfiltered: &'a [SourcePixels]) -> Option<&'a photocraft_raster::Surface> {
+    let LayerContent::Smart(smart) = &layer.content else { return None };
+    unfiltered.iter().find(|s| s.id == layer.id && has_rendered_smart_filters(smart)).map(|s| &s.pixels)
+}
 
 /// `layer` and, when it is a group, the visible layers in it, however deep. Only `layer`'s own visibility
 /// is left to the caller.
@@ -606,29 +624,32 @@ pub(super) fn shows_smart_filters(layer: &photocraft_doc::Layer) -> bool {
     shown_within(layer).any(|l| matches!(&l.content, LayerContent::Smart(smart) if has_rendered_smart_filters(smart)))
 }
 
-/// The pixels, without their smart filters, of the smart objects moving `layer` moves.
-pub(super) fn render_unfiltered(doc: &Document, layer: &photocraft_doc::Layer) -> Unfiltered {
-    shown_within(layer)
-        .filter_map(|l| match &l.content {
-            // A missing linked source can still have a usable cached image. Keep that cache if there
-            // are no source pixels to preview, without changing the live document or its filter stack.
-            LayerContent::Smart(smart) if has_rendered_smart_filters(smart) => {
-                Some((l.id, photocraft_engine::smart_cmds::render_below_filter(doc, smart, 0).ok()??))
-            }
-            _ => None,
-        })
-        .collect()
+/// Adds to `unfiltered` the pixels, without their smart filters, of the smart objects moving `layer` moves.
+/// Those already in it are rendered again only when the object changed.
+pub(super) fn render_unfiltered(doc: &Document, layer: &photocraft_doc::Layer, unfiltered: &mut Unfiltered) {
+    for l in shown_within(layer) {
+        let LayerContent::Smart(smart) = &l.content else { continue };
+        if !has_rendered_smart_filters(smart) || unfiltered.iter().any(|s| s.id == l.id && s.of == *smart) {
+            continue;
+        }
+        unfiltered.retain(|s| s.id != l.id);
+        // A missing linked source can still have a usable cached image. Keep that cache if there
+        // are no source pixels to preview, without changing the live document or its filter stack.
+        if let Ok(Some(pixels)) = photocraft_engine::smart_cmds::render_below_filter(doc, smart, 0) {
+            unfiltered.push(SourcePixels { id: l.id, of: smart.clone(), pixels });
+        }
+    }
 }
 
 /// Replace the smart-filter results in `layer` and the layers in it, only in a temporary document drawn
 /// by Free Transform.
-pub(super) fn show_unfiltered(layer: &mut photocraft_doc::Layer, unfiltered: &[(LayerId, photocraft_raster::Surface)]) {
+pub(super) fn show_unfiltered(layer: &mut photocraft_doc::Layer, unfiltered: &[SourcePixels]) {
     if unfiltered.is_empty() {
         return;
     }
     let mut stack = vec![layer];
     while let Some(layer) = stack.pop() {
-        let pixels = unfiltered.iter().find(|(id, _)| *id == layer.id).map(|(_, surface)| surface);
+        let pixels = source_pixels(layer, unfiltered);
         match &mut layer.content {
             LayerContent::Group(g) => stack.extend(g.children.iter_mut()),
             LayerContent::Smart(smart) => {
@@ -687,7 +708,7 @@ pub(super) fn preview_image(
     b: photocraft_geom::Rect,
     max_side: usize,
     bare: bool,
-    unfiltered: &[(LayerId, photocraft_raster::Surface)],
+    unfiltered: &[SourcePixels],
 ) -> (egui::ColorImage, [f32; 2]) {
     moving_preview_image(doc, id, lifted, b, max_side, Flat::box_phase(bare, bare), unfiltered).0
 }
@@ -716,7 +737,7 @@ pub(super) fn moving_preview_image(
     mut b: photocraft_geom::Rect,
     max_side: usize,
     flat: Flat,
-    unfiltered: &[(LayerId, photocraft_raster::Surface)],
+    unfiltered: &[SourcePixels],
 ) -> ((egui::ColorImage, [f32; 2]), photocraft_geom::Rect) {
     let layer = doc.layer(id);
     // Groups and type/fill layers preview from a flattened render of just that layer.
@@ -736,15 +757,16 @@ pub(super) fn moving_preview_image(
                 }
             }
             if let Some(l) = solo.layer_mut(id) {
-                show_unfiltered(l, unfiltered);
-                let bounds = unfiltered
-                    .iter()
-                    .map(|(_, surface)| surface.content_bounds())
+                // Only what shows in it: `unfiltered` can hold a smart object hidden in this document.
+                let bounds = shown_within(l)
+                    .filter_map(|shown| source_pixels(shown, unfiltered))
+                    .map(photocraft_raster::Surface::content_bounds)
                     .filter(|bounds| !bounds.is_empty())
                     .fold(photocraft_geom::Rect::EMPTY, |rect, bounds| rect.union(&bounds));
                 if !bounds.is_empty() {
                     b = if matches!(l.content, LayerContent::Group(_)) { b.union(&bounds) } else { bounds };
                 }
+                show_unfiltered(l, unfiltered);
                 if flat.bare {
                     l.effects.enabled = false;
                 }

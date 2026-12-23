@@ -450,6 +450,7 @@ fn a_group_shows_a_source_its_filter_moved_away() {
         let ctx = app.ctx().clone();
         begin(&mut app, &ctx).unwrap();
         assert!(open(&app).session.homography().is_some(), "offset {by}: the box is usable");
+        assert!(!open(&app).session.allows().warp, "offset {by}: a group does not warp, whatever its box opened on");
         if by == 40 {
             assert_eq!(texel(&app, [20, 26]), egui::Color32::RED);
             assert_eq!(texel(&app, [60, 26]).a(), 0, "the preview skips the offset");
@@ -499,4 +500,43 @@ fn a_group_stays_without_filters_when_a_blend_mode_is_set_while_the_box_is_open(
     assert!(app.transform_preview.as_ref().unwrap().bare, "the texels were read again");
     assert_eq!(texel(&app, [16, 26]), egui::Color32::RED);
     assert_eq!(texel(&app, [15, 26]).a(), 0);
+}
+
+/// An edit elsewhere reuses the source pixels of a several-layer box; an edit to the smart object renders them again.
+#[test]
+fn an_edit_under_a_box_over_several_layers_renders_only_a_changed_source_again() {
+    let mut app = app_with_square(80, Rect::new(8, 12, 26, 36));
+    let red = convert_and_blur(&mut app);
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(44, 12, 62, 36), &[0.0, 0.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    let blue = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.select", json!({"layer": red.0, "mode": "add"})).unwrap();
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    // Pixels no render gives, so the texels tell whether they were used again.
+    let several = app.transform_preview.as_mut().unwrap().several.as_mut().unwrap();
+    several.unfiltered[0].pixels.fill_rect(Rect::new(8, 12, 26, 36), &[0.0, 1.0, 0.0, 1.0]);
+    app.session
+        .edit("fade", |doc, _| {
+            doc.layer_mut(blue).unwrap().opacity = 0.5;
+            Ok(())
+        })
+        .unwrap();
+    super::follow_edits(&mut app);
+    assert!(texel(&app, [44, 20]).a() < 255, "the edit shows");
+    assert_eq!(texel(&app, [8, 20]), egui::Color32::GREEN, "the kept pixels are used again");
+    app.session
+        .edit("filter", |doc, _| {
+            let LayerContent::Smart(smart) = &mut doc.layer_mut(red).unwrap().content else { panic!("expected a Smart Object") };
+            smart.smart_filters[0].opacity = 0.5;
+            Ok(())
+        })
+        .unwrap();
+    super::follow_edits(&mut app);
+    assert_eq!(texel(&app, [8, 20]), egui::Color32::RED, "the changed object is rendered again, still without its filters");
 }

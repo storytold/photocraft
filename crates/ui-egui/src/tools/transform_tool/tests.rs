@@ -1770,7 +1770,7 @@ fn several_preview_detaches_clipped_ancestors() {
     group.clipped = true;
     doc.layers.push(Layer::raster("hidden base", PixelFormat::RGBA8));
     doc.layers.push(group);
-    let shown = Several::shown(doc, &[first_id, second_id], &[]);
+    let shown = Several::shown(doc, &[first_id, second_id], &[], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[16 * image.size[0] + 16], Color32::from_rgb(255, 0, 0));
     assert_eq!(image.pixels[16 * image.size[0] + 40], Color32::from_rgb(0, 255, 0));
@@ -1867,7 +1867,7 @@ fn several_preview_keeps_inner_clipping_while_detaching_unmoving_outer_base() {
     doc.layers.push(Layer::raster("unmoving outer base", PixelFormat::RGBA8));
     doc.layers.push(group);
 
-    let shown = Several::shown(doc, &[inner_base_id, inner_clip_id], &[]);
+    let shown = Several::shown(doc, &[inner_base_id, inner_clip_id], &[], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[24 * image.size[0] + 24], Color32::GREEN, "inner clipped layer shows inside its moving inner base");
     assert_eq!(image.pixels[8 * image.size[0] + 8], Color32::TRANSPARENT, "inner clipped layer stays clipped outside its moving inner base");
@@ -1891,7 +1891,7 @@ fn several_preview_keeps_clipping_when_selected_base_is_hidden() {
     let clip_id = clip.id;
     doc.layers.push(clip);
 
-    let shown = Several::shown(doc, &[base_id, clip_id], &[]);
+    let shown = Several::shown(doc, &[base_id, clip_id], &[], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[24 * image.size[0] + 24], Color32::TRANSPARENT, "hidden base keeps its clipped layer hidden");
     assert_eq!(image.pixels[8 * image.size[0] + 8], Color32::TRANSPARENT);
@@ -1919,7 +1919,7 @@ fn several_preview_keeps_whole_clipped_layers_over_the_unselected_part_of_a_lift
     doc.layers.push(group);
 
     let (part, _) = photocraft_engine::transform_cmds::split_selected(doc.layer(base_id).unwrap().surface().unwrap(), &sel).unwrap();
-    let shown = Several::shown(doc, &[base_id, group_id], &[(base_id, part)]);
+    let shown = Several::shown(doc, &[base_id, group_id], &[(base_id, part)], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[24 * image.size[0] + 40], Color32::GREEN, "the group shows over the unselected part of its base");
 }
@@ -1945,7 +1945,7 @@ fn several_preview_keeps_nested_whole_layers_over_the_unselected_part_of_a_lifte
     doc.layers.push(outer);
 
     let (part, _) = photocraft_engine::transform_cmds::split_selected(doc.layer(base_id).unwrap().surface().unwrap(), &sel).unwrap();
-    let shown = Several::shown(doc, &[base_id, nested_id], &[(base_id, part)]);
+    let shown = Several::shown(doc, &[base_id, nested_id], &[(base_id, part)], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[24 * image.size[0] + 40], Color32::GREEN, "the nested group shows over the unselected part of the base");
 }
@@ -1971,7 +1971,7 @@ fn several_preview_detaches_layers_clipped_to_a_partly_moving_group_base() {
     let clip_id = clip.id;
     doc.layers.push(clip);
 
-    let shown = Several::shown(doc, &[moving_id, clip_id], &[]);
+    let shown = Several::shown(doc, &[moving_id, clip_id], &[], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[32 * image.size[0] + 48], Color32::GREEN, "the clipped layer shows over the group child left on the canvas");
 }
@@ -1998,7 +1998,7 @@ fn several_preview_keeps_whole_clipped_layers_over_the_unselected_part_of_a_lift
     let clip_id = clip.id;
     doc.layers.push(clip);
 
-    let shown = Several::shown(doc, &[child_id, clip_id], &[(child_id, part)]);
+    let shown = Several::shown(doc, &[child_id, clip_id], &[(child_id, part)], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[24 * image.size[0] + 40], Color32::GREEN, "the clipped layer shows over the unselected part of the group child");
 }
