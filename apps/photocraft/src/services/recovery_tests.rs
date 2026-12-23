@@ -67,3 +67,29 @@ fn deferred_recovery_preserves_pixels_and_metadata_until_the_adopted_entry_is_di
     drop(services);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// What Save compares the file with after a recovery survives the restart exactly, whatever the
+/// file's time: a real file's, none, or one the sidecar can't hold (the snapshot is still written).
+#[test]
+fn the_stamp_of_the_documents_own_file_survives_recovery() {
+    let (dir, doc, _) = snapshot("stamp");
+    let own = dir.join("original.psd");
+    std::fs::write(&own, b"as last saved").unwrap();
+    let own = own.to_string_lossy().into_owned();
+    let seen = local_file_stamp(&own).unwrap();
+    assert!(seen.modified.is_some());
+    let before_1970 = std::time::UNIX_EPOCH.checked_sub(std::time::Duration::from_secs(1));
+    assert!(before_1970.is_some());
+    let undated = FileStamp { modified: None, ..seen };
+    for (given, kept) in [(seen, seen), (undated, undated), (FileStamp { modified: before_1970, ..seen }, undated)] {
+        let mut services = recovery_services(Some(dir.clone()));
+        services.autosave.as_mut().unwrap()(&Arc::new(doc.clone()), 8, Some(&own), Some(given)).unwrap();
+        let written = services.flush_autosaves.as_mut().unwrap()();
+        assert!(matches!(written.as_slice(), [(.., Ok(()))]), "{written:?}");
+        let found = recovery_services(Some(dir.clone())).recover.as_mut().unwrap()();
+        let entry = found.iter().find(|r| r.path.as_deref() == Some(own.as_str())).unwrap();
+        assert_eq!(entry.stamp, Some(kept));
+        services.discard_autosave.as_mut().unwrap()(doc.id.0);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
