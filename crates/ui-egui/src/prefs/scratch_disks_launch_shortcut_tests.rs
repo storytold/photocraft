@@ -9,7 +9,7 @@ use egui_kittest::kittest::Queryable;
 use photocraft_engine::prefs::{SavedPrefsExt as _, ScratchDisk};
 use serde_json::json;
 
-use crate::{PhotocraftApp, Services};
+use crate::PhotocraftApp;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
@@ -53,7 +53,7 @@ fn launch(held: Option<bool>) -> (H, Arc<AtomicBool>) {
 }
 
 fn open(h: &H) -> bool {
-    h.query_by_label(TITLE).is_some()
+    h.query_all_by_label(TITLE).next().is_some()
 }
 
 fn click(h: &mut H, role: Role, name: &str) {
