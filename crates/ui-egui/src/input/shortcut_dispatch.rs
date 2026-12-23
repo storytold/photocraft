@@ -630,7 +630,7 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
             }
         }
     }
-    legacy_channel_keys(app, rows, &taken, &mut overrides);
+    legacy_channel_keys(app, rows, &taken, &given, &mut overrides);
     // Disable Shortcuts for Hidden Toolbar Extras: an extra tool has no key, so its flyout row shows none (#12594).
     for tool in crate::tool_shortcuts::keys_off(app) {
         overrides.insert(crate::tool_shortcuts::id(tool), Vec::new());
@@ -664,7 +664,7 @@ pub(crate) fn legacy_channel_keys_on(app: &PhotocraftApp) -> bool {
 /// ⌘-digit and ⌥⌘-digit keys of 100%, the composite, Load Luminosity and the channel slots, never a key the user gave a
 /// command or an action holds; ⌥⌘0 still zooms to 100%. Only the keymap changes: the menus ([`crate::menus::items`])
 /// and Edit › Keyboard Shortcuts show the commands' own keys, as the reference application does.
-fn legacy_channel_keys(app: &PhotocraftApp, rows: &[CommandDef], taken: &[Chord], overrides: &mut Overrides) {
+fn legacy_channel_keys(app: &PhotocraftApp, rows: &[CommandDef], taken: &[Chord], given: &[(&str, Chord)], overrides: &mut Overrides) {
     use photocraft_engine::prefs::{legacy_channel_shortcuts, replaced_by_legacy_channel_keys};
     let Some(layout) = legacy_channel_layout(app) else { return };
     let table = legacy_channel_shortcuts(layout);
@@ -688,7 +688,8 @@ fn legacy_channel_keys(app: &PhotocraftApp, rows: &[CommandDef], taken: &[Chord]
         let main = crate::shortcuts::effective_shortcut(app, id, crate::shortcuts::default_shortcut(id).as_deref());
         let mut keys: Vec<String> = main.iter().cloned().collect();
         keys.extend(prefs.alternates(id, main.as_deref()));
-        keys.retain(|key| !held_by_action(taken, key) && (explicit(id, key) || !chord(key).is_some_and(|c| digits.contains(&c))));
+        let lost = |key: &str| held_by_action(taken, key) || given_to_another(given, id, key);
+        keys.retain(|key| !lost(key) && (explicit(id, key) || !chord(key).is_some_and(|c| digits.contains(&c))));
         // A command the user left without a key stays without one.
         let cleared = prefs.shortcuts.get(id).is_some_and(String::is_empty);
         for (key, _) in table.iter().filter(|(_, command)| *command == id) {

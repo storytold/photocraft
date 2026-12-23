@@ -93,6 +93,19 @@ fn a_default_key_that_only_the_row_knows_gives_way_too() {
     assert_eq!(state(&h), (Tool::Brush, 0.6), "the other steps keep theirs");
 }
 
+/// Use Legacy Channel Shortcuts gives the commands with a digit key their keys anew.
+#[test]
+fn a_key_the_user_gave_a_command_stays_with_it_with_the_legacy_channel_keys_on() {
+    let mut h = app_with(json!({"set": {"image.duplicate": "Cmd+Alt+0"}}));
+    assert!(photocraft_engine::prefs::default_alternates("view.actualPixels").any(|key| key == "Cmd+Alt+0"));
+    for legacy in [false, true] {
+        h.state_mut().session.edit_prefs(|prefs| prefs.use_legacy_channel_shortcuts = legacy);
+        h.run_steps(2);
+        assert_eq!(super::legacy_channel_keys_on(h.state()), legacy);
+        assert_eq!(fired(&mut h, "Cmd+Alt+0"), ["image.duplicate"], "legacy channel keys: {legacy}");
+    }
+}
+
 /// A key that binds nothing takes no default away: one of a tool whose keys are off, and a further key past those a
 /// command answers to, as a hand-edited settings file can hold.
 #[test]
