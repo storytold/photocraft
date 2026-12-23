@@ -1,8 +1,8 @@
 //! #14000: in Load Files into Stack (Files mode), OK and Attempt to Automatically Align Source
 //! Images require at least two files in the list. With 0 or 1 file both are greyed; from 2 on both
 //! are enabled. The align checkbox keeps its ticked state while greyed and shows again once a second
-//! file is added. Create Smart Object stays enabled at every row count. Use: Folder and Statistics
-//! keep their existing rules.
+//! file is added. Create Smart Object stays enabled at every row count. Use: Folder keeps its
+//! existing rules in both dialogs.
 
 use std::sync::Arc;
 
@@ -36,7 +36,7 @@ fn pngs(tag: &str, names: &[&str]) -> (String, Vec<String>) {
     (dir.to_string_lossy().into_owned(), paths)
 }
 
-fn harness() -> Harness<'static, Box<PhotocraftApp>> {
+pub(super) fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     let files: Arc<dyn craft::host::Files> = Arc::new(ScriptedFiles::answering(vec![]));
     Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
@@ -49,14 +49,14 @@ fn fields<'a>(h: &'a Harness<'_, Box<PhotocraftApp>>, id: DialogId) -> &'a Dialo
 }
 
 /// Puts `files` in the Files row (with Use: Files or Folder and `folder`) and lets the dialog redraw.
-fn source(h: &mut Harness<'_, Box<PhotocraftApp>>, id: DialogId, files: &[String], folder: Option<&str>) {
+pub(super) fn source(h: &mut Harness<'_, Box<PhotocraftApp>>, id: DialogId, files: &[String], folder: Option<&str>) {
     let ctx = h.ctx.clone();
     let value = json!({"files": files, "folder": folder.unwrap_or(""), "useFolder": folder.is_some()});
     h.state_mut().framework.dialogs.set_json_field(&ctx, id, "files", value).unwrap();
     h.run_steps(3);
 }
 
-fn disabled(h: &Harness<'_, Box<PhotocraftApp>>, label: &str) -> bool {
+pub(super) fn disabled(h: &Harness<'_, Box<PhotocraftApp>>, label: &str) -> bool {
     h.get_by_label(label).accesskit_node().is_disabled()
 }
 
@@ -91,29 +91,21 @@ fn load_files_into_stack_greys_ok_and_align_until_two_files() {
 }
 
 #[test]
-fn folder_mode_and_statistics_keep_their_rules() {
-    let (dir, paths) = pngs("rules", &["a.png"]);
-    let mut h = harness();
-    let id = open(h.state_mut());
-    h.run_steps(3);
-    // Use: Folder needs a chosen folder; Align takes input either way.
-    source(&mut h, id, &[], Some(""));
-    assert!(disabled(&h, "OK"), "no folder chosen");
-    assert!(!disabled(&h, ALIGN));
-    source(&mut h, id, &[], Some(&dir));
-    assert!(!disabled(&h, "OK"), "a chosen folder confirms");
-    assert!(!disabled(&h, ALIGN));
-
-    // Statistics confirms one file, and the file count never greys its Align.
-    let mut h = harness();
-    let id = open_statistics(h.state_mut());
-    h.run_steps(3);
-    source(&mut h, id, &[], None);
-    assert!(disabled(&h, "OK"), "Statistics with no file");
-    assert!(!disabled(&h, ALIGN));
-    source(&mut h, id, &paths[..1], None);
-    assert!(!disabled(&h, "OK"), "Statistics with one file");
-    assert!(!disabled(&h, ALIGN));
+fn folder_mode_keeps_its_rules_in_both_dialogs() {
+    let (dir, _) = pngs("rules", &["a.png"]);
+    for open_dialog in [open, open_statistics] {
+        let mut h = harness();
+        let id = open_dialog(h.state_mut());
+        h.run_steps(3);
+        // Use: Folder needs a chosen folder; Align takes input either way.
+        source(&mut h, id, &[], Some(""));
+        assert!(disabled(&h, "OK"), "no folder chosen");
+        assert!(!disabled(&h, ALIGN));
+        source(&mut h, id, &[], Some(&dir));
+        assert!(!disabled(&h, "OK"), "a chosen folder confirms");
+        assert!(!disabled(&h, ALIGN));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

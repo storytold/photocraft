@@ -511,8 +511,11 @@ impl Ctx<'_> {
         if let Some(fx) = rec.block(b"lmfx").or(single) {
             let (enabled, items) = crate::effects_map::parse_lfx2(&fx.data).unwrap_or_else(|| (blocks::effects_enabled(&fx.data), Vec::new()));
             l.effects = Effects { enabled, items, psd_raw: single.map(|b| Arc::new(b.data.clone())), reference: None };
-            // A legacy copy would come back on export if the modern style were cleared.
-            l.psd_blocks.retain(|(key, _)| key != b"lrFX");
+            // Groups use only their modern style. A non-group layer can carry the legacy
+            // block alongside it for an unchanged export.
+            if rec.section_type().is_folder() {
+                l.psd_blocks.retain(|(key, _)| key != b"lrFX");
+            }
         } else if let Some(fx) = rec.block(b"lrFX")
             && !rec.section_type().is_folder()
             && let Some((enabled, items)) = crate::effects_map::parse_lrfx(&fx.data)
@@ -582,11 +585,15 @@ impl Ctx<'_> {
         }
     }
 
-    /// Tells that a layer's Dynamic Text layout is kept and saved but not drawn: `drawn` says
-    /// whether the layer shows the file's pixels (else it is drawn as ordinary type).
-    fn warn_dynamic_layout(&mut self, name: &str, layout: photocraft_doc::text::DynamicLayout, drawn: bool) {
+    /// Tells that a layer's Dynamic Text layout is kept and saved but not drawn: `drawn`
+    /// says whether the layer shows the file's pixels (else it is drawn as ordinary type).
+    fn warn_dynamic_layout(&mut self, name: &str, t: &TextLayer, drawn: bool) {
         use photocraft_doc::text::DynamicLayout;
-        let layout = match layout {
+        let Some(d) = t.dynamic else { return };
+        if photocraft_text::TextEngine::fits_block(t) || t.text.is_empty() {
+            return;
+        }
+        let layout = match d.layout {
             DynamicLayout::Block => "block",
             DynamicLayout::Circle => "circle",
             DynamicLayout::Arch => "arch",
@@ -594,7 +601,8 @@ impl Ctx<'_> {
         };
         let shown =
             if drawn { "the text shows the file's pixels until it is edited" } else { "the file has no pixels for it, so it is drawn as ordinary type" };
-        self.warn(format!("layer \"{name}\": its {layout} layout is kept and saved, but not drawn yet; {shown}"));
+        let not_drawn = if layout == "block" { "drawn only in a text box, and not for very long text" } else { "not drawn yet" };
+        self.warn(format!("layer \"{name}\": its {layout} layout is kept and saved, but {not_drawn}; {shown}"));
     }
 
     fn layer_from_record(&mut self, rec: &LayerRecord) -> Layer {
@@ -677,9 +685,7 @@ impl Ctx<'_> {
                 let cache = self.record_surface(rec, &name);
                 let drawn = !cache.content_bounds().is_empty() || photocraft_text::psd::engine_text_is_blank(&block.data);
                 t.cache = drawn.then_some(cache);
-                if let Some(d) = t.dynamic {
-                    self.warn_dynamic_layout(&name, d.layout, drawn);
-                }
+                self.warn_dynamic_layout(&name, &t, drawn);
                 t.cache_from_file = Some(drawn);
                 t.psd_raw = principal(b"TySh");
                 LayerContent::Text(t)

@@ -378,9 +378,11 @@ fn transform_geometry_with_artboards(doc: &mut Document, a: &Affine, artboard_re
 pub enum Refresh {
     /// Shapes only (their pixels are clipped to the canvas, which may have grown).
     Shapes,
-    /// After a crop: keep existing shape cache pixels inside the canvas, clip pixels outside it,
-    /// and render only shapes without a cache.
-    CropShapes,
+    /// After a crop: clip existing shape caches, and render shapes with changed paint placement
+    /// or a missing cache.
+    CropShapes { translated_old_canvas: Rect, dx: i32, dy: i32 },
+    /// After trimming an export copy, preserve the existing painted shape pixels.
+    ClipShapeCaches,
     /// Type, shapes and smart objects (after a resampling map: Image Size, Image Rotation ›
     /// Arbitrary). Smart objects whose source is unavailable keep their (already mapped) cache;
     /// so does imported type set in a font that isn't installed ([`keeps_own_pixels`]), which
@@ -426,7 +428,12 @@ fn refresh_layers(doc: &mut Document, what: Refresh, defer_mockups: bool) {
             match &mut l.content {
                 LayerContent::Group(g) => rec(snapshot, &mut g.children, what, defer_mockups),
                 LayerContent::Shape(sh) => match what {
-                    Refresh::CropShapes => {
+                    Refresh::CropShapes { translated_old_canvas, dx, dy }
+                        if photocraft_compose::shape_paint::crop_changes_paint_layout(sh, translated_old_canvas, snapshot.bounds(), dx, dy) =>
+                    {
+                        crate::vector_cmds::refresh_shape(snapshot, sh);
+                    }
+                    Refresh::CropShapes { .. } | Refresh::ClipShapeCaches => {
                         if let Some(cache) = &mut sh.cache {
                             *cache = crop_shape_cache(cache, snapshot.bounds());
                         } else {

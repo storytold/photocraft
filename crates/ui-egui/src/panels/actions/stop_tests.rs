@@ -175,7 +175,8 @@ fn a_stop_restores_a_suspended_recording_once_for_every_exit() {
             assert!(app.session.recording.target.is_some());
             app.run("actions.stop", json!({})).unwrap();
             let owner = app.session.actions().list.actions().iter().find(|a| a.name == "Owner").unwrap();
-            assert_eq!(owner.steps, vec![ActionStep::new("actions.play", json!({"action": "Stop Test"}))]);
+            // The recorded call names the played action's set, as the engine records it (#26172).
+            assert_eq!(owner.steps, vec![ActionStep::new("actions.play", json!({"action": "Stop Test", "set": "Stops"}))]);
             assert_idle(&app);
         }
     }

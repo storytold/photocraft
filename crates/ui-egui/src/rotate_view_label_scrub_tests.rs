@@ -20,6 +20,7 @@ fn app(ppp: f32) -> H {
     let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_pixels_per_point(ppp).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.use_en_us_number_region();
         app.background_jobs = false;
         app.run("prefs.set", json!({"values": {"general.animatedZoom": false}})).unwrap();
         for _ in 0..2 {

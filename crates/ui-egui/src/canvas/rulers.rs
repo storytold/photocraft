@@ -213,20 +213,111 @@ pub(crate) fn texts(app: &PhotocraftApp, idx: usize) -> Option<(RulerText, Ruler
     let doc = &app.session.documents().get(idx)?.doc;
     let ur = &app.session.prefs().units_and_rulers;
     let (unit, dpi, ppi) = (ur.rulers, f64::from(doc.resolution_dpi), ur.point_size.per_inch());
-    let text = |extent: f64| RulerText::new(RulerUnits::new(unit.from_px(1.0, dpi, extent, ppi), Ticks::decimal(unit == Unit::Pixels)), unit_kind(unit));
+    let text = |extent: f64| RulerText::new(RulerUnits::new(unit.from_px(1.0, dpi, extent, ppi), ruler_ticks(unit)), unit_kind(unit));
     Some((text(f64::from(doc.size.width)), text(f64::from(doc.size.height))))
 }
 
+/// The least distance between two labelled ticks, in screen points: at 100 % a 300 ppi document is labelled every
+/// 50 px, 1 in, 1 cm, 5 mm, 12 pt and 1 pica (#26013).
+const LABEL_GAP: f64 = 40.0;
+/// How wide one unit must be on screen before its labels step in fractions of it: below this an inch, a centimetre
+/// or a pica is labelled whole, as at 100 %.
+const FRACTIONS_FROM: f64 = 8.0 * LABEL_GAP;
+
+/// How the rulers step their labels in `unit` (#26013): pixels in whole 1, 2, 5 × 10ⁿ; points in multiples of 12
+/// (and 6, 3, 2, 1 when zoomed in); the other units in whole 1, 2, 5 × 10ⁿ, in fractions only once one unit is wider
+/// than [`FRACTIONS_FROM`]. Guides snap to the same ticks with Shift.
+fn ruler_ticks(unit: Unit) -> Ticks {
+    match unit {
+        Unit::Pixels => Ticks::Custom(pixel_step),
+        Unit::Points => Ticks::Custom(point_step),
+        Unit::Picas => Ticks::Custom(pica_step),
+        _ => Ticks::Custom(unit_step),
+    }
+}
+
+/// 1, 2, 5 × 10ⁿ for n from 0 up.
+fn whole_steps() -> impl Iterator<Item = f64> {
+    (0..=12).flat_map(|e| [1.0, 2.0, 5.0].map(|m| m * 10f64.powi(e)))
+}
+
+/// 1, 2, 2.5, 5 × 10ⁿ for n below 0: the fractions the rulers labelled in before (`Ticks::decimal`).
+fn fraction_steps() -> impl Iterator<Item = f64> {
+    (-6..0).flat_map(|e| [1.0, 2.0, 2.5, 5.0].map(|m| m * 10f64.powi(e)))
+}
+
+/// The first of `steps` (units) at least [`LABEL_GAP`] wide when a unit is `points_per_unit` points; `None` when
+/// none is, or the scale is no number.
+fn first_wide(points_per_unit: f64, steps: impl Iterator<Item = f64>) -> Option<f64> {
+    let least = LABEL_GAP / points_per_unit;
+    (least.is_finite() && least > 0.0).then_some(())?;
+    steps.into_iter().find(|step| *step >= least)
+}
+
+/// A whole step, or a fraction of the unit once it is wider than [`FRACTIONS_FROM`].
+fn decimal_step(points_per_unit: f64) -> f64 {
+    let fraction = (points_per_unit > FRACTIONS_FROM).then(|| first_wide(points_per_unit, fraction_steps())).flatten();
+    fraction.or_else(|| first_wide(points_per_unit, whole_steps())).unwrap_or(1.0)
+}
+
+fn pixel_step(points_per_unit: f64) -> (f64, u32) {
+    (first_wide(points_per_unit, whole_steps()).unwrap_or(1.0), 10)
+}
+
+fn unit_step(points_per_unit: f64) -> (f64, u32) {
+    (decimal_step(points_per_unit), 10)
+}
+
+/// Points: 1, 2, 3, 6, 12, 24, 36, 72, then 144 × 1, 2, 5 × 10ⁿ; a step of 6 or more is cut in sixths.
+fn point_step(points_per_unit: f64) -> (f64, u32) {
+    if points_per_unit > FRACTIONS_FROM {
+        return unit_step(points_per_unit);
+    }
+    let ladder = [1.0, 2.0, 3.0, 6.0, 12.0, 24.0, 36.0, 72.0].into_iter().chain(whole_steps().map(|step| step * 144.0));
+    let step = first_wide(points_per_unit, ladder).unwrap_or(1.0);
+    (step, if step >= 6.0 { 6 } else { 10 })
+}
+
+/// Picas: as the other units, with a whole pica cut in sixths (2 pt).
+fn pica_step(points_per_unit: f64) -> (f64, u32) {
+    let step = decimal_step(points_per_unit);
+    (step, if step == 1.0 { 6 } else { 10 })
+}
+
 /// The rulers of document `host.idx`'s canvas, which the canvas shows along its top and left edges while View >
-/// Rulers is on: the view lies inside them. `zero` holds the zero point they edit; the document's own is set here.
-/// Only the active document's canvas takes the pointer. [`run_rulers`] runs what they reported.
+/// Rulers is on: the view lies inside them. Give the document's committed zero point to the ruler, which keeps the
+/// drag proposal between passes until [`run_rulers`] applies its completed edit. Only the active canvas takes the pointer.
 /// A right-click on the corner opens no menu (either ruler still opens the units menu), and the pointer over the
 /// rulers and the corner is the plain arrow, as in the reference application (#19590).
-pub(crate) fn strips<'a>(app: &PhotocraftApp, host: CanvasHost, zero: &'a mut Point) -> Option<Rulers<'a>> {
-    let doc = app.session.documents().get(host.idx)?.doc.clone();
-    *zero = Point::new(doc.ruler_origin[0], doc.ruler_origin[1]);
+pub(crate) fn strips(app: &PhotocraftApp, host: CanvasHost) -> Option<Rulers<'static>> {
+    let doc = &app.session.documents().get(host.idx)?.doc;
+    let zero = Point::new(doc.ruler_origin[0], doc.ruler_origin[1]);
     let primary = app.session.active_index() == Some(host.idx);
-    app.ui.extras.rulers.then(|| Rulers::new("Rulers", Bind::bound(zero)).interactive(primary).units(&UNIT_KINDS[..]).corner_menu(false).arrow_pointer(true))
+    app.ui.extras.rulers.then(|| Rulers::new("Rulers", Bind::given(zero)).interactive(primary).units(&UNIT_KINDS[..]).corner_menu(false).arrow_pointer(true))
+}
+
+/// Whether the primary button went down this pass over the top or left ruler strip of the canvas shown over `canvas`,
+/// or is held from a press that began there. The rulers report their guide only from inside the canvas's pass, after
+/// the canvas's snap is built, and a double press on a strip commits its guide in that first pass with no drag before
+/// it, so the snap reads this to know a guide is placed. A press on the corner is the zero point's, not a guide's.
+pub(crate) fn strip_pressed(ui: &egui::Ui, canvas: egui::Rect) -> bool {
+    let (top, left, _corner) = Rulers::strips(ui, canvas);
+    let ctx = ui.ctx();
+    let to_viewport = ctx.layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+    let pressed = ctx.input(|i| {
+        let pointer = &i.pointer;
+        if pointer.primary_pressed() {
+            pointer.latest_pos()
+        } else if pointer.primary_down() {
+            pointer.press_origin()
+        } else {
+            None
+        }
+    });
+    pressed.is_some_and(|at| {
+        let at = to_viewport.inverse() * at;
+        top.contains(at) || left.contains(at)
+    })
 }
 
 /// The pointer while a guide is dragged out of a ruler: the double arrow across it, following the direction Alt turns
@@ -242,7 +333,7 @@ pub(crate) fn guide_pointer(ctx: &egui::Context, view: &craft::behavior::CanvasV
 
 /// The pointer while the zero point is dragged out of the corner: the crosshair, from the drag's start to the button's
 /// release. `canvas` is the rect the rulers were shown at, whose top left square (up to where the view lies) is the
-/// corner. The drag is read from the pointer, not from the zero point's edit, which does not span the drag.
+/// corner. Read the pointer so the cursor also follows passes with no new zero-point edit event.
 pub(crate) fn zero_pointer(ctx: &egui::Context, canvas: egui::Rect, rulers: &craft::ui::canvas::RulersOutput) {
     use craft::behavior::{CursorIcon, CursorPriority};
     let corner = egui::Rect::from_min_max(canvas.min, rulers.content_rect().min);
@@ -270,7 +361,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     let page = DocRect::new(0.0, 0.0, w, h);
 
     let show = app.document_show(Some(doc.id));
-    if show.grid {
+    if app.grid_visible(Some(doc.id)) {
         let preview = crate::prefs_ui::overlay_preview(app);
         let grid = preview.as_ref().unwrap_or(g);
         let major = grid_major_px(grid, f64::from(doc.resolution_dpi.max(1.0)), [w, h], ppi);
