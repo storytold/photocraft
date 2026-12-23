@@ -53,7 +53,8 @@ pub(crate) fn on_target(app: &PhotocraftApp, at: [f64; 2], tol: f64) -> bool {
 /// The selected components: their path and the first subpath of each, in order. With Direct
 /// Selection, the components that have a selected anchor (#13219), on whichever path its marquee
 /// reached. `None` with nothing selected, a selection on a path that is gone or locked, or another
-/// tool (they show no selection, so they act on none).
+/// tool (they show no selection, so they act on none), except a shape tool during a ⌘/Ctrl press
+/// (`DirectSelection::lent`).
 pub(crate) fn selected(app: &PhotocraftApp) -> Option<(PathRef, Path, Vec<usize>)> {
     let (r, path) = selection_target(app)?;
     let components = path.components();

@@ -195,3 +195,37 @@ fn ctrl_shows_the_work_path_it_can_move() {
     let first = st.doc.work_path.as_ref().unwrap().subpaths[0].knots[0].anchor;
     assert_eq!([first.x, first.y], [120.0, 110.0]);
 }
+
+/// The tool that is picked takes the release, so the lent drag must end there and not take over the next shape drag.
+#[test]
+fn a_tool_picked_during_a_ctrl_drag_ends_it() {
+    let mut app = app(Tool::Rectangle);
+    let id = two_squares(&mut app);
+    let (before, layers) = (corners(&app, id), counts(&app).0);
+    testing::press(&mut app, [450.0, 150.0], CTRL);
+    testing::move_to(&mut app, [480.0, 190.0], Modifiers::NONE);
+    app.ui.tool = Tool::Brush;
+    testing::move_to(&mut app, [490.0, 200.0], Modifiers::NONE);
+    testing::release(&mut app, [490.0, 200.0], Modifiers::NONE);
+    app.ui.tool = Tool::Rectangle;
+    drag(&mut app, [200.0, 400.0], [300.0, 500.0], Modifiers::NONE, Modifiers::NONE);
+    assert_eq!(corners(&app, id), before);
+    assert_eq!(counts(&app).0, layers + 1, "the plain drag draws");
+}
+
+#[test]
+fn a_ctrl_drag_on_a_type_path_leaves_the_work_path() {
+    let mut app = app(Tool::Rectangle);
+    app.run("type.create", json!({"x": 20, "y": 70, "text": "Hello path", "size": 36, "color": "#000000"})).unwrap();
+    let line = json!({"name": "work", "path": {"subpaths": [{"closed": false, "knots": [[150, 100], [150, 300]]}]}});
+    app.run("path.set", line.clone()).unwrap();
+    app.run("type.attachToPath", json!({"start": 4})).unwrap();
+    app.run("path.set", line).unwrap();
+    app.ui.selected_path = None;
+    app.sync_views();
+    let work = |app: &PhotocraftApp| app.session.active().unwrap().doc.work_path.clone();
+    let before = (work(&app), counts(&app));
+    assert!(before.0.is_some());
+    drag(&mut app, [150.0, 200.0], [190.0, 230.0], CTRL, CTRL);
+    assert_eq!((work(&app), counts(&app)), before);
+}

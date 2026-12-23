@@ -871,6 +871,8 @@ pub(crate) struct PathSelectionDrag {
     pub owner: Option<super::VectorOwner>,
     /// How far View › Snap To pulls the path at `last`, added to the pointer's travel (#19817).
     pub snap: [f64; 2],
+    /// Whether a shape tool lent Path Selection for this press (⌘/Ctrl held, #25464).
+    lent: bool,
 }
 
 impl PathSelectionDrag {
@@ -910,6 +912,23 @@ impl PathSelectionTool {
         if let Some(d) = &mut self.drag {
             d.on_selected = yes;
         }
+    }
+
+    /// Marks the drag as one a shape tool lent Path Selection for. The Vector family's `drain` calls it on the press.
+    pub(super) fn lend_drag(&mut self) {
+        if let Some(d) = &mut self.drag {
+            d.lent = true;
+        }
+    }
+
+    /// Whether the drag in progress is a shape tool's ([`Self::lend_drag`]).
+    pub(super) fn drag_lent(&self) -> bool {
+        self.drag.as_ref().is_some_and(|d| d.lent)
+    }
+
+    /// Ends the drag with no edit.
+    pub(super) fn drop_drag(&mut self) {
+        self.drag = None;
     }
 
     /// The pass's events, in order.
@@ -993,8 +1012,16 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
 
     fn press(&mut self, pointer: &craft::ui::canvas::ToolPointer, cx: &mut craft::ui::canvas::ToolContext<'_>) -> craft::ui::canvas::ToolAction {
         let Some(at) = doc_point(pointer, cx) else { return craft::ui::canvas::ToolAction::Ignored };
-        self.tool.drag =
-            Some(PathSelectionDrag { start: at, last: at, mods: pointer.mods, shift: pointer.mods.shift, on_selected: false, owner: None, snap: [0.0; 2] });
+        self.tool.drag = Some(PathSelectionDrag {
+            start: at,
+            last: at,
+            mods: pointer.mods,
+            shift: pointer.mods.shift,
+            on_selected: false,
+            owner: None,
+            snap: [0.0; 2],
+            lent: false,
+        });
         self.tool.events.push(PathSelectionEvent::Press { at, shift: pointer.mods.shift });
         craft::ui::canvas::ToolAction::Claimed
     }

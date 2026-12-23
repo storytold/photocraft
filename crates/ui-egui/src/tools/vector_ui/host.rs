@@ -73,7 +73,7 @@ fn path_selection_lent(app: &PhotocraftApp, state: &VectorTools, host: CanvasHos
         return false;
     }
     if ToolHost::in_gesture(app.ctx(), host.canvas_id()) {
-        return state.path_selection.drag().is_some();
+        return state.path_selection.drag_lent();
     }
     let frame = craft::ui::runtime::pointer::frame(app.ctx());
     crate::direct_select::lends_path_selection(app.ui.tool, frame.press_mods.unwrap_or(frame.mods))
@@ -414,8 +414,13 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 let lent = super::shapes::is_shape_tool(app.ui.tool);
                 if lent {
                     super::path_ops::target_pressed_shape(app, at, tol);
+                    state.path_selection.lend_drag();
                 }
                 let on_selected = crate::path_components::press(app, at, shift);
+                // The release would move another path than the pressed one (a Type Path's component): it moves nothing.
+                if lent && app.ui.direct_selection.target != super::path_ops::target_path(app).map(|(target, _)| target) {
+                    crate::path_components::deselect_components(app);
+                }
                 state.path_selection.pressed_on_selected(on_selected);
                 // A lent press off every component has nothing to drag, so it gets no owner and previews nothing.
                 if (!lent || app.ui.direct_selection.lent)
@@ -433,6 +438,11 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 }
             }
         }
+    }
+    // A tool picked during a lent drag takes the release, so the drag ends here: left behind, it would take over the next
+    // shape drag.
+    if state.path_selection.drag_lent() && !super::shapes::is_shape_tool(app.ui.tool) {
+        state.path_selection.drop_drag();
     }
     // The Path Selection a shape tool lent ends with its press, released or cancelled: the shape tool has no component
     // selection of its own (#25464).
