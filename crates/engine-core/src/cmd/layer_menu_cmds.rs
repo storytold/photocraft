@@ -389,20 +389,25 @@ fn decontamination_alpha(surf: &Surface, r: Rect) -> Surface {
     alpha
 }
 
-/// Whether every pixel of `r` is fully opaque in `alpha` (GRAY8, from [`decontamination_alpha`]).
-fn is_opaque(alpha: &Surface, r: Rect) -> bool {
-    r.tiles().all(|tc| alpha.read_region(tc.rect().intersect(&r)).iter().all(|a| *a >= 1.0))
+/// Whether every pixel of `r` is fully opaque in `surf`, which has an alpha channel. At its own depth: in 8 bits an
+/// almost opaque pixel of a 16-bit layer would count too.
+fn is_opaque(surf: &Surface, r: Rect) -> bool {
+    r.tiles().all(|tc| surf.read_region(tc.rect().intersect(&r)).chunks_exact(surf.channels()).all(|px| px.last().is_some_and(|a| *a >= 1.0)))
 }
 
 /// Color Decontaminate on an opaque layer with a layer mask (#27187): the colours the mask fully reveals spread over
 /// the pixels it doesn't, inside the box around its non-zero pixels. `r` is the layer's content.
 fn decontaminate_masked(surf: &Surface, mask: &Surface, r: Rect, radius: f32, amount: f32) -> Result<Surface> {
     // In 8-bit levels, as the values were measured, so a 16-bit mask takes the same box and revealed pixels.
-    let mask = mask.convert(photocraft_color::PixelFormat::GRAY8);
+    const LEVELS: photocraft_color::PixelFormat = photocraft_color::PixelFormat::GRAY8;
+    // An 8-bit mask shares its tiles; a deeper one is looked at a tile at a time.
+    let outline = || mask.tiles().fold(Rect::EMPTY, |all, (tc, _)| all.union(&mask.convert_region(LEVELS, tc.rect()).content_bounds()));
     // A mask that reveals what it never touched has no smaller box than the layer.
-    let area = if mask.default_pixel().iter().any(|v| *v > 0.0) { r } else { mask.content_bounds().intersect(&r) };
+    let area = if mask.default_pixel().iter().any(|v| *v > 0.0) { r } else { outline().intersect(&r) };
     const PURPOSE: &str = "decontaminating a masked layer";
-    crate::allocation::check_dense(area, std::mem::size_of::<[i32; 2]>() as u64, PURPOSE)?;
+    // The nearest revealed pixel of every pixel, and the mask's level at it.
+    crate::allocation::check_dense(area, std::mem::size_of::<[i32; 2]>() as u64 + 1, PURPOSE)?;
+    let mask = mask.convert_region(LEVELS, area);
     let mut near = crate::allocation::filled(area.width() as usize * area.height() as usize, [0; 2], PURPOSE)?;
     Ok(photocraft_algo::matting::spread_revealed_colors(surf, &mask, area, &mut near, radius, amount))
 }
@@ -424,11 +429,11 @@ fn color_decontaminate(s: &mut Session, p: &Value) -> Result<Value> {
         if r.is_empty() || !surf.format().alpha {
             return Ok(());
         }
-        let alpha = decontamination_alpha(surf, r);
-        if let Some(mask) = mask.filter(|_| is_opaque(&alpha, r)) {
+        if let Some(mask) = mask.filter(|_| is_opaque(surf, r)) {
             *surf = decontaminate_masked(surf, &mask, r, radius, amount)?;
             return Ok(());
         }
+        let alpha = decontamination_alpha(surf, r);
         *surf = photocraft_algo::matting::decontaminate_surface(surf, &alpha, radius, amount);
         Ok(())
     })?;

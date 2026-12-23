@@ -221,6 +221,50 @@ fn a_disabled_mask_changes_nothing_on_an_opaque_layer() {
     assert_eq!(pixels(&s), &before);
 }
 
+/// In 8 bits an alpha of 65534 of 65535 would read as opaque, and the mask would drive the command.
+#[test]
+fn a_16_bit_layer_with_one_almost_opaque_pixel_keeps_to_its_own_transparency() {
+    let run = |mut s: Session| {
+        s.edit("almost opaque", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().write_pixel(10, 10, &[1.0, 0.0, 0.0, 65534.0 / 65535.0]);
+            Ok(())
+        })
+        .unwrap();
+        let before = pixels(&s).clone();
+        clean(&mut s, json!({"amount": 100}));
+        (before, pixels(&s).clone())
+    };
+    let (before, with) = run(masked("rgb", 16, BARS));
+    assert_eq!(with, run(session("rgb", 16, BARS)).1, "the same as without the mask");
+    assert_eq!(with.pixel(50, 100), before.pixel(50, 100), "the mask's soft edge is left alone");
+}
+
+/// The mask's box reaches past the layer, and its far part costs no copy of it: only the layer's part is converted.
+#[test]
+fn a_deeper_mask_that_reaches_far_past_the_layer_gives_the_result_of_an_8_bit_one() {
+    let cleaned = |sample: photocraft_color::SampleType| {
+        let mut s = session("rgb", 8, BARS);
+        s.edit("mask", |doc, active| {
+            let mut mask = LayerMask::hide_all();
+            mask.surface = mask.surface.convert(photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Grayscale, sample, false));
+            mask.surface.fill_rect(Rect::new(80, 40, 120, 160), &[1.0]);
+            mask.surface.fill_rect(Rect::new(120, 40, 150, 160), &[0.5]);
+            // Too faint for 8 bits, so it is no part of the box; then a far part that is.
+            mask.surface.fill_rect(Rect::new(20, 20, 30, 30), &[0.001]);
+            mask.surface.fill_rect(Rect::new(5000, 100, 5010, 110), &[1.0]);
+            doc.layer_mut(active.unwrap()).unwrap().mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+        clean(&mut s, json!({"amount": 100}));
+        pixels(&s).clone()
+    };
+    let eight = cleaned(photocraft_color::SampleType::U8);
+    assert_eq!(cleaned(photocraft_color::SampleType::U16), eight);
+    assert!(apart(eight.rgba(199, 100), [0.0, 1.0, 0.0, 1.0]) < 0.02, "the box goes on to the layer's edge: {:?}", eight.rgba(199, 100));
+    assert_eq!(eight.rgba(25, 100), [1.0, 0.0, 0.0, 1.0], "left of the box nothing changes");
+}
+
 #[test]
 fn a_layer_with_transparent_pixels_of_its_own_gives_the_same_result_with_and_without_a_mask() {
     // Not measured: such a layer keeps cleaning its own transparency edge only.

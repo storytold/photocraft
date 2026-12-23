@@ -976,8 +976,8 @@ pub fn decontaminate_surface(src: &Surface, alpha: &Surface, radius: f32, amount
 
 /// Marks every pixel of `area` with the pixel nearest to it that `mask` (GRAY8) fully reveals, in `near` (row-major, one
 /// entry a pixel). False, with `near` unusable, when nothing is fully revealed or nothing partly: a hard edge was not
-/// measured. Two sweeps hand each pixel its neighbours' nearest one (P.-E. Danielsson, "Euclidean Distance Mapping",
-/// 1980), so the cost doesn't grow with the distance.
+/// measured. The cost doesn't grow with the distance: first comes the nearest one in each pixel's own column, then the
+/// nearest of those along its row (P. Felzenszwalb and D. Huttenlocher, "Distance Transforms of Sampled Functions", 2012).
 fn nearest_revealed(mask: &Surface, area: Rect, near: &mut [[i32; 2]]) -> bool {
     const NONE: [i32; 2] = [i32::MAX; 2];
     let (w, h) = (area.width() as usize, area.height() as usize);
@@ -994,39 +994,52 @@ fn nearest_revealed(mask: &Surface, area: Rect, near: &mut [[i32; 2]]) -> bool {
     if !full || !partly {
         return false;
     }
-    let distance = |[sx, sy]: [i32; 2], x: i32, y: i32| (i64::from(sx) - i64::from(x)).pow(2) + (i64::from(sy) - i64::from(y)).pow(2);
-    // One row against its neighbour row, then along itself both ways.
-    let sweep = |line: &mut [[i32; 2]], beside: Option<&[[i32; 2]]>, y: i32| {
-        let closer = |slot: &mut [i32; 2], other: [i32; 2], x: i32| {
-            if other != NONE && (*slot == NONE || distance(other, x, y) < distance(*slot, x, y)) {
-                *slot = other;
-            }
-        };
-        if let Some(beside) = beside {
-            for ((i, slot), x) in line.iter_mut().enumerate().zip(area.x0..) {
-                for other in beside.iter().skip(i.saturating_sub(1)).take(if i == 0 { 2 } else { 3 }) {
-                    closer(slot, *other, x);
-                }
+    let rows_away = |[_, sy]: [i32; 2], y: i32| (i64::from(sy) - i64::from(y)).abs();
+    for k in 1..h {
+        let (above, rest) = near.split_at_mut(k * w);
+        for (slot, up) in rest[..w].iter_mut().zip(&above[(k - 1) * w..]) {
+            if *slot == NONE {
+                *slot = *up;
             }
         }
-        let mut last = NONE;
-        for (slot, x) in line.iter_mut().zip(area.x0..) {
-            closer(slot, last, x);
-            last = *slot;
-        }
-        last = NONE;
-        for (slot, x) in line.iter_mut().zip(area.x0..area.x1).rev() {
-            closer(slot, last, x);
-            last = *slot;
-        }
-    };
-    for y in 0..h {
-        let (above, rest) = near.split_at_mut(y * w);
-        sweep(&mut rest[..w], y.checked_sub(1).map(|k| &above[k * w..]), area.y0 + y as i32);
     }
-    for y in (0..h).rev() {
-        let (upper, below) = near.split_at_mut((y + 1) * w);
-        sweep(&mut upper[y * w..], below.get(..w), area.y0 + y as i32);
+    for k in (1..h).rev() {
+        let (upper, below) = near.split_at_mut(k * w);
+        let y = area.y0 + k as i32 - 1;
+        for (slot, down) in upper[(k - 1) * w..].iter_mut().zip(&*below) {
+            if *down != NONE && (*slot == NONE || rows_away(*down, y) < rows_away(*slot, y)) {
+                *slot = *down;
+            }
+        }
+    }
+    // The first x of row `y` that is nearer to `right` than to `left`, which lies in a column before it.
+    let first_nearer = |left: [i32; 2], right: [i32; 2], y: i32| {
+        let [(lx, l), (rx, r)] = [left, right].map(|source| (i64::from(source[0]), rows_away(source, y).pow(2)));
+        (rx * rx - lx * lx + r - l).div_euclid(2 * (rx - lx)) + 1
+    };
+    // The sources that are the nearest one somewhere along the row, each with the first x where it is.
+    let mut kept: Vec<([i32; 2], i64)> = Vec::new();
+    for (line, y) in near.chunks_exact_mut(w).zip(area.y0..) {
+        kept.clear();
+        for source in line.iter().filter(|source| **source != NONE) {
+            let from = loop {
+                let Some(&(last, start)) = kept.last() else { break i64::from(area.x0) };
+                let from = first_nearer(last, *source, y);
+                if from > start {
+                    break from;
+                }
+                kept.pop();
+            };
+            kept.push((*source, from));
+        }
+        let mut next = kept.iter().peekable();
+        let mut nearest = NONE;
+        for (slot, x) in line.iter_mut().zip(i64::from(area.x0)..) {
+            while let Some((source, _)) = next.next_if(|(_, start)| *start <= x) {
+                nearest = *source;
+            }
+            *slot = nearest;
+        }
     }
     true
 }
@@ -1295,6 +1308,38 @@ mod tests {
     use super::*;
     use crate::segment::ImageSampler;
     use photocraft_color::SampleType;
+
+    /// #27187, checked against every revealed pixel in turn.
+    #[test]
+    fn every_pixel_gets_the_revealed_pixel_nearest_to_it() {
+        let nearest = |area: Rect, revealed: &[[i32; 2]]| {
+            let mut mask = Surface::new(PixelFormat::GRAY8);
+            mask.fill_rect(area, &[0.5]);
+            for [x, y] in revealed {
+                mask.write_pixel(*x, *y, &[1.0]);
+            }
+            let mut near = vec![[0; 2]; area.width() as usize * area.height() as usize];
+            assert!(nearest_revealed(&mask, area, &mut near));
+            near
+        };
+        let squared = |[ax, ay]: [i32; 2], [bx, by]: [i32; 2]| (ax - bx).pow(2) + (ay - by).pow(2);
+        let area = Rect::new(-7, 5, 34, 36);
+        let mut seed = 27187u32;
+        let mut below = |limit: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((seed >> 16) % limit) as i32
+        };
+        for count in [1, 2, 3, 5, 12, 80, 600] {
+            let revealed: Vec<[i32; 2]> = (0..count).map(|_| [area.x0 + below(area.width()), area.y0 + below(area.height())]).collect();
+            for (i, got) in nearest(area, &revealed).into_iter().enumerate() {
+                let at = [area.x0 + i as i32 % area.width() as i32, area.y0 + i as i32 / area.width() as i32];
+                assert!(revealed.contains(&got), "{at:?} took {got:?}");
+                assert_eq!(Some(squared(got, at)), revealed.iter().map(|r| squared(*r, at)).min(), "{at:?} took {got:?} of {count}");
+            }
+        }
+        // Handing on a neighbour's nearest pixel misses this one: 292 against 293.
+        assert_eq!(nearest(Rect::new(0, 0, 32, 32), &[[2, 20], [6, 22], [14, 23]])[6 * 32 + 12], [6, 22]);
+    }
 
     #[test]
     fn feather_keeps_the_scalar_kernel_order_and_repeats_edge_pixels() {
