@@ -937,22 +937,36 @@ fn reset_transform_rebases_both_sold_and_sole_blocks_and_exports_consistently() 
     assert_eq!(out_sole.descriptor.get("PgNm"), Some(&craft_psd::descriptor::Value::Integer(3)));
 }
 
-/// A fit that only restates units differs per axis by the rounding of a stored size to whole
-/// pixels: a preset warp stays a preset (on the contents' bounds). A real stretch still stores a mesh.
+/// `sm` with a preset warp over `stored`, fitted onto contents of `pixels`: as a units restatement
+/// when `units_only`, else as a replacement. Returns the warp after.
+fn fitted_preset(stored: [f64; 4], pixels: [f64; 4], units_only: bool) -> Warp {
+    let mut sm = SmartObject::new(SmartSource::Linked { path: "x.png".into() }, Affine::IDENTITY, None);
+    sm.warp = Some(Warp::preset(WarpStyle::Arc, 50.0, stored));
+    // The fit from the contents' pixels onto the stored frame.
+    let m = Affine { m: [stored[2] / (pixels[2] - pixels[0]), 0.0, 0.0, stored[3] / (pixels[3] - pixels[1]), 0.0, 0.0] };
+    contents::compose_fit(&mut sm, &m, None, pixels, units_only);
+    sm.warp.unwrap()
+}
+
+/// A fit that only restates units differs per axis by the rounding of either size to whole units: a
+/// preset warp stays a preset (on the contents' bounds), whether the stored size or the pixels were
+/// rounded. A real stretch still stores a mesh.
 #[test]
 fn a_preset_warp_survives_a_fit_that_only_rounds_to_whole_pixels() {
-    let place = |pixels: [f64; 4]| {
-        let stored = [0.0, 0.0, 60.4, 45.2];
-        let mut sm = SmartObject::new(SmartSource::Linked { path: "x.png".into() }, Affine::IDENTITY, None);
-        sm.warp = Some(Warp::preset(WarpStyle::Arc, 50.0, stored));
-        // The fit from the contents' pixels onto the stored frame.
-        let m = Affine { m: [stored[2] / (pixels[2] - pixels[0]), 0.0, 0.0, stored[3] / (pixels[3] - pixels[1]), 0.0, 0.0] };
-        contents::compose_fit(&mut sm, &m, None, pixels);
-        sm.warp.unwrap()
-    };
-    let rounded = place([0.0, 0.0, 60.0, 45.0]);
+    let rounded = fitted_preset([0.0, 0.0, 60.4, 45.2], [0.0, 0.0, 60.0, 45.0], true);
     assert_eq!(rounded.style, WarpStyle::Arc);
     assert_eq!(rounded.bounds, [0.0, 0.0, 60.0, 45.0]);
     assert_eq!(rounded.bend, 50.0);
-    assert_eq!(place([0.0, 0.0, 60.0, 20.0]).style, WarpStyle::Custom, "a real stretch");
+    // 1003 × 751 px at 300 dpi are 240.72 × 180.24 pt, stored as 241 × 180: the stored size is the smaller.
+    let points = fitted_preset([0.0, 0.0, 241.0, 180.0], [0.0, 0.0, 1003.0, 751.0], true);
+    assert_eq!(points.style, WarpStyle::Arc, "stored size rounded in points");
+    assert_eq!(fitted_preset([0.0, 0.0, 60.0, 45.0], [0.0, 0.0, 60.0, 20.0], true).style, WarpStyle::Custom, "a real stretch");
+}
+
+/// Replacing contents by others of another shape is a stretch however small the difference: the
+/// tolerance for rounding is for a restatement of units only.
+#[test]
+fn a_preset_warp_follows_a_replacement_of_another_shape_as_a_mesh() {
+    assert_eq!(fitted_preset([0.0, 0.0, 20.0, 20.0], [0.0, 0.0, 20.0, 21.0], false).style, WarpStyle::Custom);
+    assert_eq!(fitted_preset([0.0, 0.0, 20.0, 10.0], [0.0, 0.0, 1.0, 1.0], false).style, WarpStyle::Custom);
 }

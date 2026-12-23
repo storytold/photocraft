@@ -282,23 +282,34 @@ fn already_fitted(m: &Affine) -> bool {
 /// as output coordinates, so a custom mesh and a cylinder have both mapped by `rebase`: the mesh's
 /// relative shape holds over the new contents, and with [`Fit::Contents`] that is the exact
 /// conjugation of the fit. A uniform fit leaves a preset's percentage bend exact too. A preset is
-/// one Bezier patch (`to_mesh` splits it exactly), so a *stretched* fit (axis ratios further apart
-/// than the rounding of a size to whole pixels) stores it as that mesh, its
+/// one Bezier patch (`to_mesh` splits it exactly), so a *stretched* fit stores it as that mesh, its
 /// points mapped by `inv`, rather than keeping a bend percentage that would now measure the wrong
 /// axis — the same way a rotated Warp commit stores a cylinder as its mesh. A cylinder stays a
 /// cylinder under a fit, since a fit is axis-aligned and
 /// [`crate::warp_cmds::cylinder_in_source`] follows the change of aspect in the ellipses' depth, so
 /// a PSD save still writes `warpCylinder`.
-fn fit_warp(w: &Warp, inv: &Affine, rebase: &Affine, box_new: [f64; 4]) -> Option<Warp> {
+///
+/// A fit that only restates units (`units_only`: a PSD's stored size to the contents' pixels) keeps a
+/// preset when its axis ratios differ by no more than the rounding of the two sizes to whole units
+/// ([`MAX_ROUNDING_SLACK`] at most); any other fit is a stretch as soon as the ratios differ.
+fn fit_warp(w: &Warp, inv: &Affine, rebase: &Affine, box_new: [f64; 4], units_only: bool) -> Option<Warp> {
     let by = |a: &Affine, p: [f64; 2]| [a.m[0] * p[0] + a.m[2] * p[1] + a.m[4], a.m[1] * p[0] + a.m[3] * p[1] + a.m[5]];
-    // The axis ratios of a fit that only restates units differ by the rounding of a stored size to
-    // whole pixels (or by a fractional stored size): up to half a pixel per axis. Within that, the
-    // fit is uniform and a preset stays a preset; its bend then differs from the exact one by under
-    // a pixel. Past it the fit is a real stretch.
-    let (w_new, h_new) = ((box_new[2] - box_new[0]).abs(), (box_new[3] - box_new[1]).abs());
-    let ratio_slack = if w_new > 0.0 && h_new > 0.0 { 0.5 / w_new + 0.5 / h_new } else { 0.0 };
-    let ratio_gap = (inv.m[0] - inv.m[3]).abs() / inv.m[0].abs().max(inv.m[3].abs()).max(f64::MIN_POSITIVE);
-    let stretched = ratio_gap > ratio_slack.max(1e-9) || inv.m[1].abs() > 1e-9 || inv.m[2].abs() > 1e-9;
+    // A fit that only restates units (`units_only`) has axis ratios that differ by the rounding of
+    // either size to whole units (a stored size in points, the contents' pixels): up to half a unit
+    // of each size per axis. Within that, the fit is uniform and a preset stays a preset; its bend
+    // then differs from the exact one by under a unit. The slack is capped, so small contents don't
+    // pass a real stretch for rounding. A replacement of other contents is no restatement: any
+    // difference in the axis ratios is a stretch there.
+    let stretched = if units_only {
+        let (w_px, h_px) = ((box_new[2] - box_new[0]).abs(), (box_new[3] - box_new[1]).abs());
+        let (w_st, h_st) = (w_px / inv.m[0].abs(), h_px / inv.m[3].abs());
+        let slack = (0.5 / w_px + 0.5 / h_px + 0.5 / w_st + 0.5 / h_st).min(MAX_ROUNDING_SLACK);
+        let gap = (inv.m[0] - inv.m[3]).abs() / inv.m[0].abs().max(inv.m[3].abs());
+        // A NaN (no sizes) is not within the slack.
+        gap.is_nan() || gap > slack.max(1e-9) || inv.m[1].abs() > 1e-9 || inv.m[2].abs() > 1e-9
+    } else {
+        (inv.m[0] - inv.m[3]).abs() > 1e-9 || inv.m[1].abs() > 1e-9 || inv.m[2].abs() > 1e-9
+    };
     // A custom mesh's knots are normalised over its own bounds, which a PSD may store wider or
     // narrower than the contents' frame: they move with the points, so every source pixel keeps
     // the mesh parameter it had. `rebase` is axis-aligned with positive scales, so the mapped
@@ -320,6 +331,9 @@ fn fit_warp(w: &Warp, inv: &Affine, rebase: &Affine, box_new: [f64; 4]) -> Optio
         _ => Some(Warp { bounds: rebased, mesh: None, ..w.clone() }),
     }
 }
+
+/// The most the axis ratios of a units-only fit may differ ([`fit_warp`]) and still count as rounding.
+const MAX_ROUNDING_SLACK: f64 = 0.05;
 
 /// Places smart object `id`'s new contents against the frame its old contents filled, as `fit` says
 /// ([`fit_map`]), and its warp with them ([`fit_warp`]). [`Fit::Contents`] fills the frame, keeping
@@ -361,7 +375,7 @@ fn fit_replaced_contents(doc: &mut Document, id: LayerId, frame: Option<[f64; 4]
         },
     };
     let sm = smart_mut(doc, id)?;
-    let warp_kept = compose_fit(sm, &m, rebase.as_ref(), new);
+    let warp_kept = compose_fit(sm, &m, rebase.as_ref(), new, false);
     let mut notes = Vec::new();
     if shape > SHAPE_SLACK && fit == Fit::Contents {
         notes.push(format!(
@@ -387,14 +401,15 @@ fn fit_replaced_contents(doc: &mut Document, id: LayerId, frame: Option<[f64; 4]
 /// Composes fit `m` (from the contents' box `new` onto the frame) under `sm`'s placement, and its
 /// warp with it ([`fit_warp`]). `rebase` maps the frame onto `new` for a [`Fit::Cover`] or
 /// [`Fit::Contain`] fit; `None` takes the fit's own inverse, as a [`Fit::Contents`] fit does.
+/// `units_only` says the fit restates units for the same art ([`restate_units`]), not a replacement.
 /// Returns true when the fit has no inverse, so the warp was kept as it was and still spans the old
 /// source space: the caller says so.
-pub(super) fn compose_fit(sm: &mut SmartObject, m: &Affine, rebase: Option<&Affine>, new: [f64; 4]) -> bool {
+pub(super) fn compose_fit(sm: &mut SmartObject, m: &Affine, rebase: Option<&Affine>, new: [f64; 4], units_only: bool) -> bool {
     // A fit this extreme leaves the warp's source space: keep the warp and say so, rather than
     // leave it silently spanning the replaced contents' pixels.
     let inverse = m.inverse();
     let warp = match (&sm.warp, inverse) {
-        (Some(w), Some(inv)) => fit_warp(w, &inv, rebase.unwrap_or(&inv), new),
+        (Some(w), Some(inv)) => fit_warp(w, &inv, rebase.unwrap_or(&inv), new, units_only),
         (Some(w), None) => Some(w.clone()),
         (None, _) => None,
     };
@@ -448,19 +463,26 @@ pub(super) fn restate_keeping_record(sm: &mut SmartObject, pixels: impl FnOnce(&
     if let Some((m, pixels)) = units_fit(sm, || pixels(sm))
         && rebase_record(sm, pixels)
     {
-        let before = sm.placement_json();
-        compose_fit(sm, &m, None, pixels);
-        // A restatement only changes units: the art lands where it did, so an imported Puppet Warp
-        // mesh (document pixels) made for the placement before still fits the one after.
-        let after = sm.placement_json();
-        if after != before {
-            for f in sm.smart_filters.iter_mut().filter(|f| f.command == crate::distort_cmds::PUPPET_SMART) {
-                if let Some(mesh) = f.params.get_mut("mesh").and_then(Value::as_object_mut)
-                    && mesh.get("placement") == Some(&before)
-                {
-                    mesh.insert("placement".into(), after.clone());
-                }
-            }
+        restate_units(sm, &m, pixels);
+    }
+}
+
+/// Composes `m`, a fit that only restates `sm`'s placement in the units of its contents' `pixels`
+/// ([`units_fit`]), and keeps its imported Puppet Warp meshes: the art lands where it did, so a mesh
+/// (document pixels) made for the placement before still fits the one after, and its saved placement
+/// follows. A mesh made for another placement stays as it was, and is solved again from its pins.
+pub(super) fn restate_units(sm: &mut SmartObject, m: &Affine, pixels: [f64; 4]) {
+    let before = sm.placement_json();
+    compose_fit(sm, m, None, pixels, true);
+    let after = sm.placement_json();
+    if after == before {
+        return;
+    }
+    for f in sm.smart_filters.iter_mut().filter(|f| f.command == crate::distort_cmds::PUPPET_SMART) {
+        if let Some(mesh) = f.params.get_mut("mesh").and_then(Value::as_object_mut)
+            && mesh.get("placement") == Some(&before)
+        {
+            mesh.insert("placement".into(), after.clone());
         }
     }
 }
@@ -481,7 +503,7 @@ pub fn detach_psd_in_frame(layer: &mut Layer, frame: Option<(f64, f64)>) {
     if let LayerContent::Smart(sm) = &mut layer.content
         && let Some((m, pixels)) = units_fit(sm, || frame.map(|(w, h)| [0.0, 0.0, w, h]))
     {
-        compose_fit(sm, &m, None, pixels);
+        restate_units(sm, &m, pixels);
     }
     detach_psd(layer);
 }
@@ -492,7 +514,7 @@ pub fn detach_psd_in_pixels(doc: &Document, layer: &mut Layer) {
     if let LayerContent::Smart(sm) = &mut layer.content
         && let Some((m, pixels)) = psd_units_fit(doc, sm)
     {
-        compose_fit(sm, &m, None, pixels);
+        restate_units(sm, &m, pixels);
     }
     detach_psd(layer);
 }
@@ -500,7 +522,7 @@ pub fn detach_psd_in_pixels(doc: &Document, layer: &mut Layer) {
 /// [`psd_units_fit`] applied to smart object `id` of `doc`, before its PSD record is dropped.
 fn restate_psd_placement(doc: &mut Document, id: LayerId) -> Result<()> {
     if let Some((m, pixels)) = psd_units_fit(doc, smart(doc, id)?) {
-        compose_fit(smart_mut(doc, id)?, &m, None, pixels);
+        restate_units(smart_mut(doc, id)?, &m, pixels);
     }
     Ok(())
 }
@@ -692,7 +714,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
                 && !already_fitted(&m)
                 && m.inverse().is_some()
             {
-                compose_fit(sm, &m, None, new);
+                compose_fit(sm, &m, None, new, false);
             }
             let name = match &sm.source {
                 SmartSource::Embedded { file_name, .. } => file_name.as_str(),
