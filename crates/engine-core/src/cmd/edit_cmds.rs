@@ -1120,6 +1120,13 @@ fn auto_adjust(s: &mut Session, kind: &str) -> Result<Value> {
                 (p.in_black, p.in_white) = (lo, hi);
             }
         }
+        "darkLight" => {
+            use photocraft_algo::tone::auto_levels::{Kind, analyze};
+            let rows = analyze(surf, area, Kind::DarkLight, &photocraft_raster::Interrupt::NONE).map_err(|e| EngineError::Other(e.to_string()))?;
+            for (p, [black, white, gamma]) in per.iter_mut().zip(rows) {
+                (p.in_black, p.in_white, p.gamma) = (black, white, gamma);
+            }
+        }
         _ => {
             for (c, p) in per.iter_mut().enumerate() {
                 (p.in_black, p.in_white) = clip_points(&h[c], clip);
@@ -1151,6 +1158,23 @@ fn auto_adjust(s: &mut Session, kind: &str) -> Result<Value> {
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+/// Image › Auto Tone with the algorithm `p` names: `perChannel`, its own, or `darkLight`, Find Dark & Light Colors
+/// (#28043), which the reference application greys in CMYK documents.
+fn auto_tone(s: &mut Session, p: &Value) -> Result<Value> {
+    let bad = || EngineError::BadParams { cmd: "image.autoTone".into(), msg: "`algorithm` is \"perChannel\" or \"darkLight\"".into() };
+    match p.get("algorithm") {
+        None | Some(Value::Null) => auto_adjust(s, "tone"),
+        Some(v) => match v.as_str().ok_or_else(bad)? {
+            "perChannel" => auto_adjust(s, "tone"),
+            "darkLight" if s.active().is_some_and(|d| d.doc.mode == ColorMode::Cmyk) => {
+                Err(EngineError::Other("Find Dark & Light Colors is not available in CMYK documents".into()))
+            }
+            "darkLight" => auto_adjust(s, "darkLight"),
+            _ => Err(bad()),
+        },
+    }
 }
 
 fn toggle_last_state(s: &mut Session) -> Result<Value> {
@@ -1591,7 +1615,15 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("layer.new.layerViaCopy", "Layer Via Copy", &["Layer", "New"], Some("Cmd+J"), "{}", layer_new_mode_enabled, |s, _| layer_via(s, false)),
         spec!("layer.new.layerViaCut", "Layer Via Cut", &["Layer", "New"], Some("Cmd+Shift+J"), "{}", can_layer_via_cut, |s, _| layer_via(s, true)),
         spec!("layer.mergeVisible", "Merge Visible", &["Layer"], Some("Cmd+Shift+E"), "{}", has_doc, |s, _| merge_visible(s)),
-        spec!("image.autoTone", "Auto Tone", &["Image"], Some("Cmd+Shift+L"), "{}", has_pixels, |s, _| auto_adjust(s, "tone")),
+        spec!(
+            "image.autoTone",
+            "Auto Tone",
+            &["Image"],
+            Some("Cmd+Shift+L"),
+            r##"{"algorithm":"perChannel|darkLight"="perChannel"} (perChannel stretches each channel to its own ends; darkLight is Find Dark & Light Colors, which makes the darkest and the lightest colour neutral, not in CMYK)"##,
+            has_pixels,
+            auto_tone
+        ),
         spec!("image.autoContrast", "Auto Contrast", &["Image"], Some("Cmd+Alt+Shift+L"), "{}", has_pixels, |s, _| auto_adjust(s, "contrast")),
         spec!("image.autoColor", "Auto Color", &["Image"], Some("Cmd+Shift+B"), "{}", has_pixels, |s, _| auto_adjust(s, "color")),
         spec!("edit.toggleLastState", "Toggle Last State", &["Edit"], Some("Cmd+Alt+Z"), "{}", has_doc, |s, _| toggle_last_state(s)),
@@ -1659,6 +1691,10 @@ mod flatten_history_match_tests;
 #[cfg(test)]
 #[path = "layer_via_cut_locked_group_tests.rs"]
 mod layer_via_cut_locked_group_tests;
+
+#[cfg(test)]
+#[path = "auto_dark_light_command_tests.rs"]
+mod auto_dark_light_command_tests;
 
 #[cfg(test)]
 #[path = "transform_again_needs_prior_tests.rs"]
