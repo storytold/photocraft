@@ -277,15 +277,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn read_file_within_refuses_a_pipe_without_waiting_for_a_writer() {
-        let path = std::env::temp_dir().join(format!("pc-read-within-fifo-{}", std::process::id()));
-        let Ok(made) = std::process::Command::new("mkfifo").arg(&path).status() else { return };
-        assert!(made.success(), "mkfifo failed");
+        // The pipe lives in its own temporary folder, which is removed even when the test fails.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pipe");
+        rustix::fs::mknodat(rustix::fs::CWD, &path, rustix::fs::FileType::Fifo, rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR, 0)
+            .expect("a named pipe could not be made");
         // Read on another thread, so that a reader that waits fails the test instead of hanging it.
         let (send, receive) = std::sync::mpsc::channel();
         let pipe = path.clone();
         std::thread::spawn(move || send.send(read_file_within(pipe, 10).map_err(|e| e.kind())));
         let read = receive.recv_timeout(std::time::Duration::from_secs(10));
-        std::fs::remove_file(&path).unwrap();
         assert_eq!(read, Ok(Err(std::io::ErrorKind::InvalidInput)));
     }
 
