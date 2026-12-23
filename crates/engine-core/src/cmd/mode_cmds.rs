@@ -607,7 +607,8 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
         let has_clear = transparency && px.iter().any(|q| q[3] < 0.5);
         // With no clear pixel there is no transparent entry, and every pixel is on the solid side
         // of the half-way split: make it solid, as it would be next to a clear one (#29062).
-        if transparency && !has_clear {
+        // Only measured for 8-bit images; other depths keep their alpha.
+        if transparency && !has_clear && doc.depth == SampleType::U8 {
             for pixel in &mut px {
                 pixel[3] = 1.0;
             }
