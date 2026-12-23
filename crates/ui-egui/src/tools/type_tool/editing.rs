@@ -438,6 +438,16 @@ pub(crate) fn commit_before_locking(app: &mut PhotocraftApp, targets: &[u64]) {
     commit_ending(app, true);
 }
 
+/// Whether committing the open edit turns its text into a selection or ink and deletes its layer: a Type Mask, and new
+/// text in the modes that keep no type layer (#12041, #17919).
+pub(crate) fn commit_removes_layer(app: &PhotocraftApp) -> bool {
+    let (Some(ed), Some(st)) = (app.ui.text_edit.as_ref(), app.session.active()) else { return false };
+    let layer = LayerId(ed.layer);
+    let Some(text) = text_layer(&st.doc, layer).filter(|text| !text.text.trim().is_empty()) else { return ed.mask };
+    ed.mask
+        || ed.created && (photocraft_engine::type_cmds::commits_as_selection(st.doc.mode, text) || photocraft_engine::type_cmds::commits_as_ink_fill(st, layer))
+}
+
 /// End the match selection Find and Replace Text showed on the canvas. Showing a match is a view of it, not an
 /// edit the user ends, so an unchanged selection records no state; the window's replacements are its own
 /// "Find Replace" state (#14667).
