@@ -79,14 +79,14 @@ fn black_pixels_of_a_background_without_alpha_move_too() {
 }
 
 /// Those black pixels are priced too: a stretch of them past the memory budget is refused. The selection's own
-/// outline (one byte a pixel) fits, so only the pixels' price can refuse it.
+/// outline (two bytes a pixel, the pixels take four) fits, so only the pixels' price can refuse it.
 #[test]
 fn black_pixels_of_a_background_without_alpha_are_priced() {
     let mut s = session(8);
     drop_alpha(&mut s);
     s.execute("select.rect", json!({"x": 10, "y": 20, "width": 10, "height": 10})).unwrap();
     let before = s.active().unwrap().doc.clone();
-    let stretch = json!({"rect": [10, 20, 20, 30], "matrix": [1e5, 0, 0, 1, -1e6, 0], "interpolation": "nearest"});
+    let stretch = json!({"rect": [10, 20, 20, 30], "matrix": [7e4, 0, 0, 1, -7e5, 0], "interpolation": "nearest"});
     let err = s.execute("edit.transform", stretch).unwrap_err().to_string();
     assert!(err.contains("too large to transform: the transformed layer"), "{err}");
     assert!(s.active().unwrap().doc == before, "the document is untouched");
