@@ -194,12 +194,12 @@ fn auto_collapse_iconic_panels_follows_and_sets_the_preference() {
 }
 
 #[test]
-fn interface_options_opens_preferences_at_interface() {
+fn interface_options_opens_preferences_at_workspace() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = harness();
     assert!(!crate::prefs_ui::window_open(h.state()), "Preferences starts closed");
     right_click_tab(&mut h, "Layers");
     pick(&mut h, INTERFACE_OPTIONS);
     assert!(crate::prefs_ui::window_open(h.state()), "Interface Options… opened Preferences");
-    assert_eq!(h.state().ui.palette.recents.first(), Some(&CommandRef::new(panel_docking::INTERFACE_OPTIONS)), "through Edit › Preferences › Interface…");
+    assert_eq!(h.state().ui.palette.recents.first(), Some(&CommandRef::new("edit.preferences.workspace")), "through Edit › Preferences › Workspace…");
 }
