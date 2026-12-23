@@ -194,9 +194,10 @@ fn paints_by_canvas(layers: &[Layer]) -> bool {
     })
 }
 
-/// Cuts the pixel layers, their masks and the channels of `doc` down to what the ring of `area` around `canvas` shows
-/// at `factor` document pixels per texel, so the crop copies the ring and not the whole document. Only where each
-/// pixel comes from the pixels at its own place: effects and filters reach further, and read their layer's bounds.
+/// Cuts the pixel layers, their masks and the channels of `doc` down to the tiles the ring of `area` around `canvas` shows
+/// at `factor` document pixels per texel, so neither the crop nor a reduction works through the rest of the document.
+/// The tiles are shared, not copied. Only where each pixel comes from the pixels at its own place: effects and filters
+/// reach further, and read their layer's bounds.
 fn keep_ring(doc: &mut Document, area: DRect, canvas: DRect, factor: u32) {
     if !photocraft_compose::proxy::proxy_faithful(doc) {
         return;
@@ -207,11 +208,9 @@ fn keep_ring(doc: &mut Document, area: DRect, canvas: DRect, factor: u32) {
         DRect::new(canvas.x0.saturating_add(margin), canvas.y0.saturating_add(margin), canvas.x1.saturating_sub(margin), canvas.y1.saturating_sub(margin));
     let keep = if inner.x0 < inner.x1 && inner.y0 < inner.y1 { ring(area, inner) } else { vec![area] };
     let cut = |surface: &mut Surface| {
-        let content = surface.content_bounds();
         let mut out = Surface::with_default(surface.format(), &surface.default_pixel());
-        for part in keep.iter().map(|part| part.intersect(&content)).filter(|part| !part.is_empty()) {
-            out.write_interleaved(part, &surface.to_interleaved(part));
-        }
+        let shown = |at: DRect| keep.iter().any(|part| !part.intersect(&at).is_empty());
+        out.put_tiles(surface.tiles().filter(|(at, _)| shown(at.rect())).map(|(at, tile)| (*at, Arc::clone(tile))));
         *surface = out;
     };
     photocraft_engine::image_cmds::for_each_layer(&mut doc.layers, &mut |layer| {
@@ -251,16 +250,13 @@ impl Scratch {
             return None;
         }
         let k = i32::try_from(look.factor).unwrap_or(i32::MAX).max(1);
-        if k > 1 && ring(area, canvas).iter().map(pixels).sum::<u64>() > MAX_COMPOSITED {
-            // Reduced first: the ring alone is too much to copy at full size.
-            let small = cells(area, k);
-            let mut doc = super::background_redraw::preview_document(doc, look.factor);
-            keep_ring(&mut doc, small, cells(canvas, k), 1);
-            let doc = cropped(doc, small, look.fill)?;
-            return Some(Self { doc, origin: [small.x0 * k, small.y0 * k], reduced: true });
-        }
         let mut doc = doc.clone();
         keep_ring(&mut doc, area, canvas, look.factor);
+        if k > 1 && ring(area, canvas).iter().map(pixels).sum::<u64>() > MAX_COMPOSITED {
+            let small = cells(area, k);
+            let doc = cropped(super::background_redraw::preview_document(&doc, look.factor), small, look.fill)?;
+            return Some(Self { doc, origin: [small.x0 * k, small.y0 * k], reduced: true });
+        }
         let whole = cropped(doc, area, look.fill)?;
         let reduced = k > 1 && look.draft && !look.sampled && photocraft_compose::proxy::proxy_faithful(&whole);
         let doc = if reduced { Arc::new(photocraft_compose::proxy::proxy_document(&whole, look.factor)) } else { whole };
