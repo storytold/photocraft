@@ -881,8 +881,11 @@ fn match_color_source_layer_picker_keeps_references_with_the_source() {
 }
 
 /// #28159: the Source Layer menu lists the layers of the document `source` names now, not of those open at first.
+/// Both the helper the row reads and the entries the dialog draws are checked.
 #[test]
 fn match_color_source_layer_menu_follows_opened_and_closed_documents() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
     use photocraft_doc::{Color, ColorMode, SampleType, Size};
 
     let make = |name: &str| {
@@ -891,33 +894,54 @@ fn match_color_source_layer_menu_follows_opened_and_closed_documents() {
         doc
     };
     let listed = |app: &PhotocraftApp, id| rows::source_layers(&fields_of(app, id)).map(|layers| layers.into_iter().map(|(_, name)| name).collect::<Vec<_>>());
+    // The menu of the Source Layer row as drawn: whether it is enabled, and the entries it opens with.
+    let drawn = |h: &mut Harness<'static, Box<PhotocraftApp>>| {
+        h.run_steps(3);
+        let combo = h
+            .query_all_by_role(Role::ComboBox)
+            .find(|node| node.accesskit_node().label().as_deref().is_some_and(|l| l.trim_end_matches(':') == "Source Layer"))
+            .expect("Source Layer menu");
+        let enabled = !combo.accesskit_node().is_disabled();
+        combo.click();
+        h.run_steps(2);
+        let entries = h.query_all_by_role(Role::ListBoxOption).map(|node| node.accesskit_node().label().unwrap_or_default()).collect::<Vec<_>>();
+        if !entries.is_empty() {
+            // Close the menu again with the entry that is already chosen.
+            h.query_all_by_role(Role::ListBoxOption).next().expect("an entry").click();
+            h.run_steps(2);
+        }
+        (enabled, entries)
+    };
     let mut session = photocraft_engine::Session::new();
     for name in ["earlier", "reference", "target"] {
         session.add_document(make(name), None);
     }
-    let mut app = PhotocraftApp::new(session, Default::default());
-    let id = open(&mut app, MATCH_COLOR).unwrap();
-    set(&mut app, id, "source", json!("1"));
-    assert!(app.session.close(0).is_some());
-    passes(&mut app, 2);
-    assert_eq!(fields_of(&app, id).text("source"), Some("0"), "the same document at its new index");
-    assert_eq!(listed(&app, id), Some(vec!["reference layer".to_owned()]));
+    let mut h = harness(PhotocraftApp::new(session, Default::default()), egui::vec2(900.0, 1000.0));
+    let id = open(h.state_mut(), MATCH_COLOR).unwrap();
+    set(h.state_mut(), id, "source", json!("1"));
+    assert!(h.state_mut().session.close(0).is_some());
+    h.run_steps(3);
+    assert_eq!(fields_of(h.state(), id).text("source"), Some("0"), "the same document at its new index");
+    assert_eq!(listed(h.state(), id), Some(vec!["reference layer".to_owned()]));
+    assert_eq!(drawn(&mut h), (true, vec!["Merged".to_owned(), "reference layer".to_owned()]), "the menu draws the source's own layers");
 
-    assert!(app.session.close(0).is_some());
-    passes(&mut app, 2);
-    assert_eq!(listed(&app, id), None, "a closed source lists no layers");
-    assert!(try_set(&mut app, id, "sourceLayer", json!(1)).is_err(), "its menu is disabled");
+    assert!(h.state_mut().session.close(0).is_some());
+    h.run_steps(3);
+    assert_eq!(listed(h.state(), id), None, "a closed source lists no layers");
+    assert!(try_set(h.state_mut(), id, "sourceLayer", json!(1)).is_err(), "its menu is disabled");
+    assert_eq!(drawn(&mut h), (false, vec![]), "the drawn menu is disabled and opens no layers");
 
     for name in ["second", "third", "late"] {
-        app.session.add_document(make(name), None);
+        h.state_mut().session.add_document(make(name), None);
     }
-    passes(&mut app, 2);
+    h.run_steps(3);
     // Index 3 did not exist when the dialog opened.
-    let layer = app.session.documents()[3].doc.layers[0].id;
-    app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id).unwrap().set_field("source", FieldValue::Text("3".into()));
-    assert_eq!(listed(&app, id), Some(vec!["late layer".to_owned()]));
-    set(&mut app, id, "sourceLayer", json!(layer));
-    assert_eq!(field_json(&app, id, "sourceLayer"), json!(layer));
+    let layer = h.state().session.documents()[3].doc.layers[0].id;
+    h.state_mut().framework.dialogs.get_mut_by_id::<HostedParamDialog>(id).unwrap().set_field("source", FieldValue::Text("3".into()));
+    assert_eq!(listed(h.state(), id), Some(vec!["late layer".to_owned()]));
+    assert_eq!(drawn(&mut h), (true, vec!["Merged".to_owned(), "late layer".to_owned()]), "the menu draws a document opened after the dialog");
+    set(h.state_mut(), id, "sourceLayer", json!(layer));
+    assert_eq!(field_json(h.state(), id, "sourceLayer"), json!(layer));
 }
 
 /// Send an actual control-protocol request and require its synchronous reply.
