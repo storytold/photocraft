@@ -60,7 +60,7 @@ fn shows_selection(app: &PhotocraftApp) -> bool {
 /// The document's size, its resolution and its history steps.
 fn state(app: &PhotocraftApp) -> (Size, f32, usize) {
     let st = app.session.active().unwrap();
-    (st.doc.size, st.doc.resolution_dpi, st.history.len())
+    (st.doc.size, st.doc.resolution_dpi, st.history.entries().len())
 }
 
 fn selected(app: &PhotocraftApp) -> bool {
@@ -112,13 +112,15 @@ fn the_first_edit_of_the_selections_frame_is_free_and_clears_the_stored_value() 
 
 #[test]
 fn escape_on_the_untouched_frame_keeps_the_selection_and_frames_the_canvas() {
-    for store in [(|_| {}) as fn(&mut CropSettings), square] {
+    // A stored ratio, which the selection's frame ignored, shapes the canvas's frame again.
+    let fitted = Rect::new(150.0, 0.0, 650.0, 500.0);
+    for (store, canvas) in [((|_| {}) as fn(&mut CropSettings), CANVAS), (square, fitted)] {
         let mut app = app(true, store);
         let before = state(&app);
         key(&mut app, Key::Escape, NONE);
         frame(&mut app);
         assert!(selected(&app), "the selection stays");
-        assert_eq!(shown(&app), CANVAS);
+        assert_eq!(shown(&app), canvas);
         assert!(!shows_selection(&app) && !crop_ui::pending(&app));
         key(&mut app, Key::Enter, NONE);
         assert_eq!(state(&app), before, "no history step, and Enter no longer crops to the selection");
