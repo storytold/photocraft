@@ -160,6 +160,26 @@ fn the_full_document_stays_where_the_preview_moved_after_a_tab_closed() {
     assert_eq!(app.session.documents()[1].doc.id, last);
 }
 
+/// Two files dropped before a tab, the second one's preview first: they still end in drop order.
+#[test]
+fn a_preview_shown_before_an_earlier_dropped_file_still_ends_in_drop_order() {
+    let mut app = app_with_a_document();
+    let old = app.session.documents()[0].doc.id;
+    // The first file of the drop has no tab yet. It has no job either, so it lands when the test says.
+    let first = OpenTab { job: JobId(100), name: "x.psd".into(), path: None, error_source: None, slot: Some(0), order: None };
+    app.jobs.opens.push(first.clone());
+    start_open(&mut app, "y.dng", None, OpenSource::Bytes(Arc::new(dng(true))), Some(1), None).unwrap();
+    until_previewed(&mut app);
+    app.jobs.opens.retain(|o| o.job != first.job);
+    app.session.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    let x = app.session.documents().last().unwrap().doc.id;
+    finish_open_tab(&mut app, &first, &json!({"docId": x.0})).unwrap();
+    until_opened(&mut app);
+    let ids: Vec<_> = app.session.documents().iter().map(|st| st.doc.id).collect();
+    assert_eq!(ids.len(), 3);
+    assert_eq!((ids[0], ids[2]), (x, old), "the second file stands between the first and the old tab");
+}
+
 /// Automation tells a preview from the finished document: the inspect commands mark it.
 #[test]
 fn inspect_marks_a_preview_until_the_full_document_takes_over() {

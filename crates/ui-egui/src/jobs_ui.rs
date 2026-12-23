@@ -196,6 +196,8 @@ pub struct JobsUi {
     pub opens: Vec<OpenTab>,
     /// The preview document each opening raw shows meanwhile (see [`show_previews`]).
     pub(crate) previews: Vec<(JobId, DocId)>,
+    /// Opens whose preview took the drop slot for good: the full document stays where it stands.
+    placed_previews: std::collections::HashSet<JobId>,
     /// Source bytes of a pathless raw background open, kept until its job ends (#12415).
     pub(crate) open_bytes: std::collections::HashMap<JobId, Arc<Vec<u8>>>,
     /// Sets of files opened together that still have members opening (see [`OpenOrder`]).
@@ -850,6 +852,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
         // open prompt clears the tabs).
         let kept = app.jobs.open_bytes.remove(&e.id);
         let preview = app.jobs.previews.iter().position(|(j, _)| *j == e.id).map(|p| app.jobs.previews.remove(p).1);
+        let placed = app.jobs.placed_previews.remove(&e.id);
         let Some(i) = app.jobs.opens.iter().position(|o| o.job == e.id) else {
             close_preview(app, preview);
             return;
@@ -858,10 +861,10 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
         let source = tab.path.as_deref().or(tab.error_source.as_deref()).unwrap_or(&tab.name);
         match e.outcome {
             JobOutcome::Done(v) => {
-                // A preview already took the drop slot. Closing or dragging tabs may have moved it
-                // since, so the full document stays where it stands.
+                // A preview that took the drop slot may have moved since, with tabs closed or
+                // dragged: the full document stays where it stands.
                 let replaced = preview.is_some_and(|old| replace_preview(app, old, &v));
-                let slot = if replaced { None } else { tab.slot };
+                let slot = if replaced && placed { None } else { tab.slot };
                 if let Err(err) = finish_open_tab_with(app, &tab, slot, &v, kept) {
                     app.open_failed_in_batch(source, &err, tab.order);
                 }
@@ -1000,6 +1003,12 @@ fn show_previews(app: &mut PhotocraftApp) {
                 // restore, which goes by position; the active document keeps the focus through the move.
                 if let Some(to) = app.jobs.opens.iter().find(|o| o.job == job).and_then(|o| o.slot) {
                     let _ = app.session.execute("document.move", json!({"document": index, "to": to}));
+                    // A file of an earlier slot without a tab yet still lands before this one. The slot
+                    // is then applied again on landing, which keeps files dropped together in order.
+                    let earlier_waiting = app.jobs.opens.iter().any(|o| o.slot.is_some_and(|s| s < to) && !app.jobs.previews.iter().any(|(j, _)| *j == o.job));
+                    if !earlier_waiting {
+                        app.jobs.placed_previews.insert(job);
+                    }
                 }
                 app.session.set_job_lock(job, Some(new));
             }
