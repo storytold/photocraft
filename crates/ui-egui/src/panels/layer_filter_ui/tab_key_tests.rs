@@ -94,6 +94,46 @@ fn tab_after_a_mouse_pick_in_either_filter_dropdown_keeps_the_panels() {
 }
 
 #[test]
+fn tab_after_a_keyboard_pick_in_the_effect_dropdown_goes_to_the_switch_and_keeps_the_panels() {
+    let mut h = harness();
+    pick_with_the_mouse(&mut h, KIND_FILTER_TYPE, "Effect");
+    assert_eq!(h.state().ui.layer_filter.by, FilterBy::Effect, "the mouse picked Effect");
+
+    let field = h.get_by_role_and_label(Role::ComboBox, EFFECT).rect();
+    click(&mut h, field.center(), Modifiers::NONE);
+    for key in [Key::ArrowDown, Key::ArrowDown, Key::Enter] {
+        tap(&mut h, key, Modifiers::NONE);
+    }
+    assert_eq!(h.state().ui.layer_filter.effect, EffectKind::InnerShadow, "the keys picked Inner Shadow");
+    assert_eq!(focused_dropdowns(&h), [EFFECT], "the effect dropdown keeps the focus after the pick");
+
+    tap(&mut h, Key::Tab, Modifiers::NONE);
+    assert!(panels_shown(&h), "the panels stay");
+    assert!(h.get_by_label(SWITCH).is_focused(), "Tab goes from the effect dropdown to the filter's switch");
+}
+
+#[test]
+fn tab_after_escape_in_either_filter_dropdown_keeps_the_panels() {
+    let mut h = harness();
+    pick_with_the_mouse(&mut h, KIND_FILTER_TYPE, "Effect");
+    assert_eq!(h.state().ui.layer_filter.by, FilterBy::Effect, "the mouse picked Effect");
+
+    let field = h.get_by_role_and_label(Role::ComboBox, EFFECT_FILTER_TYPE).rect();
+    click(&mut h, field.center(), Modifiers::NONE);
+    tap(&mut h, Key::Escape, Modifiers::NONE);
+    tap(&mut h, Key::Tab, Modifiers::NONE);
+    assert!(panels_shown(&h), "Tab after Escape in the type dropdown keeps the panels");
+    assert_eq!(focused_dropdowns(&h), [EFFECT], "Tab goes from the type dropdown to the effect dropdown");
+
+    let field = h.get_by_role_and_label(Role::ComboBox, EFFECT).rect();
+    click(&mut h, field.center(), Modifiers::NONE);
+    tap(&mut h, Key::Escape, Modifiers::NONE);
+    tap(&mut h, Key::Tab, Modifiers::NONE);
+    assert!(panels_shown(&h), "Tab after Escape in the effect dropdown keeps the panels");
+    assert!(h.get_by_label(SWITCH).is_focused(), "Tab goes from the effect dropdown to the filter's switch");
+}
+
+#[test]
 fn tab_after_a_pick_in_the_blend_mode_dropdown_still_hides_the_panels() {
     let mut h = harness();
     pick_with_the_mouse(&mut h, BLEND_MODE, "Multiply");
