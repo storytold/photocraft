@@ -38,8 +38,14 @@ fn alike<T: PartialEq>(runs: impl IntoIterator<Item = (usize, T)>, start: usize,
 
 /// Whether a running text edit has characters selected that all have the same formatting. What New does with mixed
 /// formatting was not measured (#27573). A paragraph style gives its characters defaults, and the new style holds the
-/// difference to those of one paragraph: on a paragraph in another style it could change how the text looks.
+/// difference to those of one paragraph: on a paragraph in another style it could change how the text looks. An edit
+/// that stays in a background document is not one: the command applies in the active document, where its layer id
+/// is missing or names another layer.
 fn edits_one_look(app: &PhotocraftApp) -> bool {
+    let Some(active) = app.session.active().map(|st| st.doc.id.0) else { return false };
+    if app.ui.text_edit.as_ref().is_some_and(|ed| ed.document.is_some_and(|document| document != active)) {
+        return false;
+    }
     let Some((_, Some([start, end]))) = crate::type_tool::target(app) else { return false };
     let Some(text) = crate::type_tool::target_text(app) else { return false };
     let byte = |at: usize| text.text.char_indices().nth(at).map_or(text.text.len(), |(byte, _)| byte);
@@ -99,8 +105,9 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         Some(TextStyleAction::New { from_selection, .. }) => {
             let mut p = tgt.clone();
             p["fromSelection"] = json!(from_selection);
-            // The characters the style is made from take it, as in the reference application (#27573).
-            let applied = !paragraph && edits_one_look(app);
+            // The characters the style is made from take it, as in the reference application (#27573). A style
+            // not made from the selection (no target in the active document) is not put on any text.
+            let applied = !paragraph && from_selection && edits_one_look(app);
             if applied {
                 p["apply"] = json!(true);
             }
