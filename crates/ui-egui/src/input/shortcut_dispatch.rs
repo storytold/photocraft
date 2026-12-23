@@ -253,6 +253,20 @@ fn push_row(rows: &mut Vec<CommandDef>, index: &mut HashMap<String, usize>, def:
     }
 }
 
+/// Files the default colours and switch colours keys, which are in no menu, under Tools with their toolbar buttons'
+/// icons (#27761).
+fn file_color_key(def: &mut CommandDef) {
+    let icon = match def.command.id.as_str() {
+        "tools.defaultColors" => "fg-bg-colors",
+        "tools.swapColors" => "colors-swap",
+        _ => return,
+    };
+    def.icon = Some(icon.into());
+    if def.paths.is_empty() {
+        def.paths.push(vec!["Tools".into(), def.label.clone()]);
+    }
+}
+
 /// Every row of the app's command catalog, one per command id, first source first: the tools and
 /// the held keys, the engine's and shell's commands with their menu paths, the live menu items
 /// with no command of their own, the recorded actions, and the alternate keys. Ids the runtime defines
@@ -318,18 +332,7 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
         if def.paths.is_empty() && def.command.id == "type.togglePointParagraph" {
             def.paths.push(vec!["Type".into(), def.label.clone()]);
         }
-        // The two colour keys are in no menu; they are filed under Tools with their toolbar buttons' icons (#27761).
-        let color_icon = match def.command.id.as_str() {
-            "tools.defaultColors" => Some("fg-bg-colors"),
-            "tools.swapColors" => Some("colors-swap"),
-            _ => None,
-        };
-        if let Some(icon) = color_icon {
-            def.icon = Some(icon.into());
-            if def.paths.is_empty() {
-                def.paths.push(vec!["Tools".into(), def.label.clone()]);
-            }
-        }
+        file_color_key(&mut def);
         push_row(&mut rows, &mut index, def);
     }
 
