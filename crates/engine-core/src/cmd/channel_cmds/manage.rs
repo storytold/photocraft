@@ -363,11 +363,14 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
             })?;
         }
         ChanRef::QuickMask => {
-            // Quick Mask Options persist for the session; the live Quick Mask follows them.
+            // Quick Mask Options persist for the session; the live Quick Mask follows them. What `p` leaves out comes from
+            // the live mask: after an undo, or in another document, its options are not the session's (#27469).
+            let live = doc.quick_mask.as_ref().map(|q| QuickMaskOptions { color: q.color, opacity: q.opacity, indicates: q.indicates });
+            let now = live.unwrap_or(s.quick_mask_options);
             let mut probe = AlphaChannel {
-                color: s.quick_mask_options.color,
-                opacity: s.quick_mask_options.opacity,
-                indicates: s.quick_mask_options.indicates,
+                color: now.color,
+                opacity: now.opacity,
+                indicates: now.indicates,
                 ..AlphaChannel::new("Quick Mask", Surface::new(PixelFormat::GRAY8))
             };
             apply(&mut probe)?;
