@@ -16,15 +16,15 @@ const DUAL_BRUSH: usize = 4;
 struct State {
     app: Box<PhotocraftApp>,
     brush: BrushSettings,
-    /// Whether any pass reported an edit (a history key).
-    edited: bool,
+    /// How many edit events the passes reported, with or without a history key (a pick is a keyless `Set`).
+    events: usize,
 }
 
 type H = Harness<'static, State>;
 
 fn harness(section: usize, brush: BrushSettings) -> H {
     let mut ready = false;
-    let state = State { app: PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default()), brush, edited: false };
+    let state = State { app: PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default()), brush, events: 0 };
     let mut h = Harness::builder().with_context(state.app.ctx().clone()).with_size(vec2(340.0, 1400.0)).build_ui_state(
         move |ui, state: &mut State| {
             if !ready {
@@ -33,7 +33,7 @@ fn harness(section: usize, brush: BrushSettings) -> H {
                 return;
             }
             let out = section_body(&mut state.app, ui, &mut state.brush, section, Tool::Brush);
-            state.edited |= out.key.is_some();
+            state.events += out.events;
         },
         state,
     );
@@ -85,7 +85,7 @@ fn a_stored_mode_the_dual_list_leaves_out_is_still_named_and_survives_opening_th
         h.key_press(egui::Key::Escape);
         h.run_steps(3);
         assert_eq!(h.state().brush, dual(mode), "{name} stays stored");
-        assert!(!h.state().edited, "opening the list with {name} stored reports no edit");
+        assert_eq!(h.state().events, 0, "opening the list with {name} stored reports no edit");
     }
 }
 
@@ -96,5 +96,6 @@ fn a_mode_picked_over_a_stored_subtract_replaces_it() {
     h.get_by_role_and_label(Role::ListBoxOption, "Hard Mix").click();
     h.run_steps(3);
     assert_eq!(h.state().brush.dual_brush.mode, MaskMode::HardMix);
+    assert!(h.state().events > 0, "a pick is counted as an edit event");
     assert_eq!(mode_list(&h).accesskit_node().value().as_deref(), Some("Hard Mix"));
 }

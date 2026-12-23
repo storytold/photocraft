@@ -79,6 +79,9 @@ pub(crate) struct SectionOut {
     pub picked: Option<String>,
     /// The history key of the last edit of the pass (`history_keys::coalesce`), for `commit_keyed`.
     pub key: Option<String>,
+    /// How many edit events the pass took in, whether or not they have a key (a one-step `Set` has none).
+    #[cfg(test)]
+    pub events: usize,
 }
 
 impl SectionOut {
@@ -87,6 +90,10 @@ impl SectionOut {
     pub(crate) fn merge(&mut self, later: SectionOut) {
         self.picked = later.picked.or(self.picked.take());
         self.key = later.key.or(self.key.take());
+        #[cfg(test)]
+        {
+            self.events += later.events;
+        }
     }
 
     /// Takes the edit events of `edit` into the pass's key; whether it held any.
@@ -99,6 +106,10 @@ impl SectionOut {
         let mut any = false;
         for event in events.iter() {
             self.key = history_keys::coalesce("brush", event);
+            #[cfg(test)]
+            {
+                self.events += 1;
+            }
             any = true;
         }
         any
