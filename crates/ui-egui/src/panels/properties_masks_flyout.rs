@@ -21,8 +21,8 @@ fn mask_layer(app: &PhotocraftApp) -> Option<LayerId> {
 }
 
 /// Whether the menu greys Close and Close Tab Group: while a transform box is open and has been changed, as the
-/// reference does (#25389). An unchanged box leaves them enabled, and a drag changes it when it ends, so the panel does
-/// not run again in the middle of one. A bend held while a box mode is picked is a change too.
+/// reference does (#25389). An unchanged box leaves them enabled, and a drag on the box changes it when it ends, so
+/// the panel does not run again in the middle of one. A bend held while a box mode is picked is a change too.
 pub(crate) fn close_held(app: &PhotocraftApp) -> bool {
     app.ui.transform.as_ref().is_some_and(|transform| transform.change_applied() || crate::transform_tool::holds_bend(app))
 }

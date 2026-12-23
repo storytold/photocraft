@@ -278,8 +278,9 @@ impl FreeTransform {
         }
     }
 
-    /// Whether the box has been changed by what is applied so far: a running drag counts once it ends. In Warp mode
-    /// the warp alone decides, against the one the box opened with.
+    /// Whether the box has been changed by what is applied so far: a running drag on the box counts once it ends.
+    /// In Warp mode the warp alone decides, against the one the box opened with; the session stores a warp drag as it
+    /// runs, so that one counts from its first move.
     pub(crate) fn change_applied(&self) -> bool {
         if self.session.warp().is_some() {
             return if self.warp_opening.is_some() { self.warp_differs_from_opening() } else { !self.untouched() };
