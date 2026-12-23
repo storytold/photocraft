@@ -243,6 +243,14 @@ fn shown_interface(app: &PhotocraftApp) -> Cow<'_, prefs::Interface> {
     }
 }
 
+/// Whether `shown` ([`shown_interface`]) selects another theme or mode than the saved appearance does, so what is on
+/// screen is a pick of the open Preferences window. Compared with the saved preferences, not with the window's own
+/// baseline: a pick that matches what was saved meanwhile, or a mode set back to the saved one with a pick left in the
+/// slot not in use, shows the saved look and is no preview.
+fn shows_pick(app: &PhotocraftApp, shown: &prefs::Interface, system: Option<egui::Theme>) -> bool {
+    selected_slot(shown, system) != selected_slot(&app.session.prefs().interface, system)
+}
+
 /// Shows the theme the saved appearance mode and slots select, or the open Preferences window's
 /// pick over them ([`shown_interface`]), without changing them, when it isn't the one on screen.
 /// Runs every frame, so it only compares the slot's id and the mode; a slot the suite can't
@@ -266,11 +274,14 @@ pub(crate) fn sync_appearance(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// from the one on screen: also after the suite moved (`Framework::sync_theme`), when a library
 /// theme's definition may have changed under the same id.
 pub(crate) fn show_selected_theme(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let (id, dark) = selected_theme(&shown_interface(app), system_theme(app, ctx));
-    let previewing = super::dialogs::theme_preview(app).is_some_and(|preview| preview.shows(dark));
+    let system = system_theme(app, ctx);
+    let interface = shown_interface(app);
+    let (id, dark) = selected_theme(&interface, system);
+    let previewing = shows_pick(app, &interface, system);
+    drop(interface);
     // A library theme the suite is loading: the current look stays until the suite's read shows it, unless that look
-    // is a Preferences pick that no longer applies (Cancel, or the mode set back): then the theme shows as far as the
-    // suite has it, never the discarded pick.
+    // is a Preferences pick that no longer applies (Cancel, the mode set back, or the saved appearance caught up with
+    // it): then the theme shows as far as the suite has it, never the discarded pick.
     if app.framework.theme_availability(&id) == Err(crate::app::framework::ThemeUnavailable::Loading) && (previewing || !app.framework.preview_shown) {
         return;
     }

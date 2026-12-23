@@ -147,6 +147,7 @@ fn an_installed_theme_previews_before_the_suite_loads_it() {
     open_preferences(h.state_mut(), "interface");
     assert!(set_draft(h.state_mut(), "interface.darkTheme", PrefValue::Text(SAMPLE_THEME_ID.into())));
     h.run_steps(2);
+    assert_eq!(h.state().ui.theme.id().as_str(), SAMPLE_THEME_ID, "the draft shows before OK");
     crate::dialogs::testing::confirm(h.state_mut(), preferences()).unwrap();
     for _ in 0..4 {
         h.step();
@@ -199,6 +200,42 @@ fn a_saved_pick_stays_while_the_next_theme_loads() {
     let (mut h, light_gray, sample) = light_gray_picked_beside_an_installed_theme();
     let ctx = h.ctx.clone();
     crate::dialogs::testing::confirm(h.state_mut(), preferences()).unwrap();
+    h.run_steps(3);
+    assert_shows(&h, &light_gray);
+    h.state_mut().pick_theme(&ctx, &sample, false);
+    assert_loading(&h, &sample);
+    crate::prefs_ui::sync_appearance(h.state_mut(), &ctx);
+    assert_shows(&h, &light_gray);
+}
+
+/// With the mode switched to Sync with system on a dark desktop, the saved dark slot is the one in use: a light pick
+/// left in the window shows nothing, so it does not keep the look while the saved dark theme loads.
+#[test]
+fn a_mode_pick_that_selects_the_saved_theme_does_not_keep_the_look() {
+    let (mut h, light_gray, sample) = light_gray_picked_beside_an_installed_theme();
+    let ctx = h.ctx.clone();
+    h.state_mut().pick_theme(&ctx, &sample, true);
+    assert_loading(&h, &sample);
+    assert!(set_draft(h.state_mut(), "interface.appearanceMode", PrefValue::Text("auto".into())));
+    crate::prefs_ui::sync_appearance(h.state_mut(), &ctx);
+    assert_loading(&h, &sample);
+    assert_ne!(h.state().ui.theme, light_gray, "the light pick stays on screen");
+}
+
+/// An outside write that saves the theme being previewed makes it the saved look: the next theme to load, picked
+/// outside as well, keeps it on screen.
+#[test]
+fn a_pick_saved_from_outside_is_the_saved_look_while_the_next_theme_loads() {
+    let (mut h, light_gray, sample) = light_gray_picked_beside_an_installed_theme();
+    let ctx = h.ctx.clone();
+    let values = json!({"interface.lightTheme": light_gray.id().as_str(), "interface.appearanceMode": "light"});
+    h.state_mut().run("prefs.set", json!({"values": values})).unwrap();
+    // The suite follows the write before the window's document has taken it over.
+    let app = h.state_mut();
+    if app.framework.sync_theme(&mut app.session) {
+        crate::prefs_ui::show_selected_theme(app, &ctx);
+    }
+    crate::prefs_ui::sync_appearance(app, &ctx);
     h.run_steps(3);
     assert_shows(&h, &light_gray);
     h.state_mut().pick_theme(&ctx, &sample, false);
