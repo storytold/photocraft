@@ -834,3 +834,62 @@ fn a_fractional_warp_box_far_from_the_origin_is_read_back() {
         assert!(got.iter().zip(made).all(|(g, m)| (g - m).abs() < 0.01), "{got:?} for {made:?}");
     }
 }
+
+/// A smart object turned by 30 degrees with a grid stored on it that moves one point, and the grid Warp mode shows.
+fn turned_smart_object_with_a_warp() -> (Session, LayerId, Warp) {
+    let mut s = session(8);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.execute("edit.transform", json!({"rotate": 30})).unwrap();
+    let LayerContent::Smart(sm) = &s.active().unwrap().doc.layer(id).unwrap().content else { panic!("smart") };
+    let r = sm.cache.as_ref().unwrap().content_bounds();
+    let b = [r.x0, r.y0, r.x1, r.y1].map(f64::from);
+    let mut w = Warp::custom(BezierMesh::identity(b, 1, 1), b);
+    w.mesh.as_mut().unwrap().points[5][0] += 6.0;
+    s.execute("edit.transform.warp", json!({"layer": id.0, "rect": b, "warp": w})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    let shown = smart_warp_to_edit(doc, doc.layer(id).unwrap()).unwrap();
+    (s, id, shown)
+}
+
+fn finished(s: &mut Session, params: Value) -> Value {
+    let crate::jobs::Started::Job(job) = s.start("edit.transform.warp", params).unwrap() else { panic!("ran inline") };
+    s.wait_job(job).unwrap()
+}
+
+/// Whether an untouched grid of a turned smart object is told from the stored warp is asked in the job, which gives
+/// the same answers as inline: no step for the grid as Warp mode showed it, one for a grid with a point moved.
+#[test]
+fn a_started_warp_tells_the_untouched_grid_of_a_turned_smart_object_in_its_job() {
+    let (mut s, id, shown) = turned_smart_object_with_a_warp();
+    let steps = s.active().unwrap().history.past_len();
+    let stored = |s: &Session| match &s.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Smart(sm) => sm.warp.clone(),
+        _ => panic!("smart"),
+    };
+    let before = stored(&s);
+    let r = finished(&mut s, json!({"layer": id.0, "rect": shown.bounds, "warp": shown}));
+    assert_eq!(r["changed"], false);
+    assert_eq!((stored(&s), s.active().unwrap().history.past_len()), (before.clone(), steps), "untouched");
+
+    let mut nudged = shown.clone();
+    nudged.mesh.as_mut().unwrap().points[5][0] += 2.0;
+    let r = finished(&mut s, json!({"layer": id.0, "rect": nudged.bounds, "warp": nudged}));
+    assert_eq!(r["changed"], true);
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+    assert_ne!(stored(&s), before);
+}
+
+/// The read of the stored warp for editing, which a commit compares with in its job, stops once the job is cancelled.
+#[test]
+fn a_cancelled_job_stops_reading_the_stored_warp_of_a_turned_smart_object() {
+    let (s, id, shown) = turned_smart_object_with_a_warp();
+    let doc = &s.active().unwrap().doc;
+    let layer = doc.layer(id).unwrap();
+    let ctx = crate::jobs::JobCtx::new();
+    assert_eq!(smart_warp_to_edit_in(doc, layer, &ctx).unwrap().as_ref(), Some(&shown));
+    assert!(is_stored_fit(doc, id, &shown, &ctx).unwrap());
+    ctx.cancel();
+    assert!(matches!(smart_warp_to_edit_in(doc, layer, &ctx), Err(EngineError::Cancelled)));
+    assert!(matches!(is_stored_fit(doc, id, &shown, &ctx), Err(EngineError::Cancelled)));
+}

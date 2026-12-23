@@ -1829,6 +1829,27 @@ fn a_narrow_patch_and_a_fractional_box_open_again_as_left() {
     assert!((want.0 - got.0).hypot(want.1 - got.1) < 1.0, "{got:?} for {want:?}");
 }
 
+/// A smart filter that spreads the pixels (a blur) doesn't move the box a first warp opened on: Warp mode opens a smart
+/// object on its pixels without the filters, so reopened over a turn by exactly 45 degrees, where the stored box doesn't
+/// tell the box, it opens on that one (#27072).
+#[test]
+fn a_blurred_smart_object_turned_by_45_degrees_opens_again_over_the_box_of_its_unfiltered_pixels() {
+    let (_, quad) = warp_placements().into_iter().find(|(name, _)| name.contains("45")).unwrap();
+    let (mut s, id) = placed_smart_of(quad, true);
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 8})).unwrap();
+    let sm = active_smart(&s);
+    assert!(!sm.smart_filters.is_empty());
+    let unfiltered = crate::smart_cmds::render_below_filter(&s.active().unwrap().doc, &sm, 0).unwrap().unwrap().content_bounds();
+    assert_ne!(sm.cache.as_ref().unwrap().content_bounds(), unfiltered, "the blur spreads the pixels");
+    let b = [unfiltered.x0, unfiltered.y0, unfiltered.x1, unfiltered.y1].map(f64::from);
+    let mut left = photocraft_geom::warp::Warp::custom(photocraft_geom::warp::BezierMesh::identity(b, 1, 1), b);
+    left.mesh.as_mut().unwrap().points[5][0] += 10.0;
+    commit_warp(&mut s, id, &left);
+    let doc = &s.active().unwrap().doc;
+    let shown = crate::warp_cmds::smart_warp_to_edit(doc, doc.layer(LayerId(id)).unwrap()).unwrap();
+    assert_eq!(shown.bounds, left.bounds);
+}
+
 fn convert_to_layers(s: &mut Session) -> Value {
     s.execute("layer.smartObjects.convertToLayers", json!({})).unwrap()
 }

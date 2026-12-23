@@ -144,33 +144,47 @@ fn preset_through(w: &Warp, h: &Homography, b: [f64; 4]) -> Option<Warp> {
 /// what a commit stores ([`placed_warp`]). An even grid of up to 5 x 5 patches comes back as it was left ([`even_grid`]);
 /// any other as a finer grid that gives the same picture.
 pub fn smart_warp_to_edit(doc: &Document, layer: &Layer) -> Option<Warp> {
-    let shown = smart_warp_doc_space(layer)?;
-    let LayerContent::Smart(sm) = &layer.content else { return None };
+    // Nothing here can cancel it.
+    smart_warp_to_edit_in(doc, layer, &crate::jobs::JobCtx::new()).ok().flatten()
+}
+
+/// [`smart_warp_to_edit`] for a job: it asks `ctx` whether to stop between its steps, the source read, the box, each
+/// candidate grid and the fit, and ends with [`EngineError::Cancelled`] once the job is cancelled.
+fn smart_warp_to_edit_in(doc: &Document, layer: &Layer, ctx: &crate::jobs::JobCtx) -> Result<Option<Warp>> {
+    let Some(shown) = smart_warp_doc_space(layer) else { return Ok(None) };
+    let LayerContent::Smart(sm) = &layer.content else { return Ok(None) };
     let place = crate::smart_cmds::placement(sm);
     if keeps_upright(&place) {
-        return Some(shown);
+        return Ok(Some(shown));
     }
-    let w = sm.warp.as_ref()?;
-    let read = || {
-        let inv = place.inverse()?;
+    let Some(w) = sm.warp.as_ref() else { return Ok(None) };
+    let read = || -> Result<Option<Warp>> {
+        let Some(inv) = place.inverse() else { return Ok(None) };
+        ctx.check()?;
         let c = crate::smart_cmds::source_box(doc, sm).unwrap_or(w.bounds);
         let b = hull(box_corners(c).map(|p| hom_apply(&place, p)));
         // Else whole pixels, as the box a first warp opens on.
-        let b = warped_box(w.bounds, &place, &inv, b).or_else(|| opening_box(doc, sm, &inv)).unwrap_or([
-            (b[0] + 1e-6).floor(),
-            (b[1] + 1e-6).floor(),
-            (b[2] - 1e-6).ceil(),
-            (b[3] - 1e-6).ceil(),
-        ]);
+        let solved = match warped_box(w.bounds, &place, &inv, b) {
+            Some(solved) => Some(solved),
+            None => {
+                ctx.check()?;
+                opening_box(doc, sm, &inv)
+            }
+        };
+        let b = solved.unwrap_or([(b[0] + 1e-6).floor(), (b[1] + 1e-6).floor(), (b[2] - 1e-6).ceil(), (b[3] - 1e-6).ceil()]);
         if w.is_identity() {
             // A flat warp keeps its own lines, which nothing in the picture shows.
             let one = || vec![0.0, 1.0];
             let (us, vs) = w.mesh.as_ref().map_or_else(|| (one(), one()), |m| (m.us.clone(), m.vs.clone()));
-            return Some(Warp::custom(BezierMesh::fit(&|s, v| [b[0] + s * (b[2] - b[0]), b[1] + v * (b[3] - b[1])], us, vs), b));
+            return Ok(Some(Warp::custom(BezierMesh::fit(&|s, v| [b[0] + s * (b[2] - b[0]), b[1] + v * (b[3] - b[1])], us, vs), b)));
         }
-        even_grid(w, &place, c, b).or_else(|| fit_through(w, &inv, &place, b, &Homography::IDENTITY))
+        if let Some(grid) = even_grid(w, &place, c, b, ctx)? {
+            return Ok(Some(grid));
+        }
+        ctx.check()?;
+        Ok(fit_through(w, &inv, &place, b, &Homography::IDENTITY))
     };
-    Some(read().unwrap_or(shown))
+    Ok(Some(read()?.unwrap_or(shown)))
 }
 
 /// The grid of `shown`, what [`smart_warp_to_edit`] gives for `layer`, with no edits: where the placement carries the
@@ -186,12 +200,12 @@ pub fn smart_flat_to_edit(layer: &Layer, shown: &Warp) -> Option<BezierMesh> {
 /// The coarsest evenly split grid (up to 5 x 5 patches) over the document box `b` that puts the contents, the source
 /// box `c` placed by `place`, where the stored warp `w` does, within [`EVEN_GRID_TOLERANCE`]. Only the contents count:
 /// past them the stored warp says nothing about the grid it was made from, and the grid's corners lie there under a
-/// rotated placement. `None` when no such grid does.
-fn even_grid(w: &Warp, place: &Homography, c: [f64; 4], b: [f64; 4]) -> Option<Warp> {
+/// rotated placement. `None` when no such grid does; an error when `ctx` is cancelled meanwhile.
+fn even_grid(w: &Warp, place: &Homography, c: [f64; 4], b: [f64; 4], ctx: &crate::jobs::JobCtx) -> Result<Option<Warp>> {
     const SAMPLES: u32 = 32;
     let (bw, bh) = (b[2] - b[0], b[3] - b[1]);
     if !(bw > 0.0 && bh > 0.0) {
-        return None;
+        return Ok(None);
     }
     let step = |i: u32| f64::from(i) / f64::from(SAMPLES);
     let sample = |p: [f64; 2]| {
@@ -217,14 +231,18 @@ fn even_grid(w: &Warp, place: &Homography, c: [f64; 4], b: [f64; 4]) -> Option<W
     });
     let mut grids: Vec<(usize, usize)> = (1..=5).flat_map(|rows| (1..=5).map(move |cols| (cols, rows))).collect();
     grids.sort_by_key(|&(cols, rows)| (cols * rows, cols.abs_diff(rows)));
-    grids.into_iter().find_map(|(cols, rows)| {
-        let mesh = BezierMesh::identity(b, cols, rows).fitted_to(&samples)?;
+    for (cols, rows) in grids {
+        ctx.check()?;
+        let Some(mesh) = BezierMesh::identity(b, cols, rows).fitted_to(&samples) else { continue };
         let near = |&(at, to): &([f64; 2], [f64; 2])| {
             let got = mesh.eval(at[0], at[1]);
             (got[0] - to[0]).hypot(got[1] - to[1]) <= EVEN_GRID_TOLERANCE
         };
-        samples.iter().chain(&own).all(near).then(|| Warp::custom(mesh, b))
-    })
+        if samples.iter().chain(&own).all(near) {
+            return Ok(Some(Warp::custom(mesh, b)));
+        }
+    }
+    Ok(None)
 }
 
 /// Points inside each patch between the knots `k`: at its quarters.
@@ -277,11 +295,13 @@ fn warped_box(sb: [f64; 4], place: &Homography, inv: &Homography, near: [f64; 4]
 }
 
 /// The box of the placed picture without its warp, which a first warp opens on, when a commit on it stored the warp of
-/// `sm`. It tells which box it was where [`warped_box`] can't.
+/// `sm`. It tells which box it was where [`warped_box`] can't. Warp mode opens a smart object on its pixels without
+/// the smart filters, which can spread them (a blur), so the box is theirs: the render stops below the filters, which
+/// also keeps it to the placed stage (no filter is run).
 fn opening_box(doc: &Document, sm: &photocraft_doc::SmartObject, inv: &Homography) -> Option<[f64; 4]> {
     let mut flat = sm.clone();
     let sb = flat.warp.take()?.bounds;
-    let r = crate::smart_cmds::render(doc, &flat).ok()??.content_bounds();
+    let r = crate::smart_cmds::render_below_filter(doc, &flat, 0).ok()??.content_bounds();
     let b = [r.x0, r.y0, r.x1, r.y1].map(f64::from);
     (!r.is_empty() && is_stored_as(b, inv, sb)).then_some(b)
 }
@@ -400,18 +420,28 @@ pub(crate) fn cylinder_in_source(w: &Warp, inv: &Homography, sb: [f64; 4]) -> Op
     Some(Warp::custom(mesh, sb))
 }
 
-/// Whether `w` is exactly what Warp mode shows for `layer`'s stored warp ([`smart_warp_to_edit`]), so committing it
-/// untouched changes nothing. Of a stored cylinder: the same cylinder over the same box, or its mesh (what a rotated
-/// placement shows, and what Warp mode showed before it had a cylinder editor); stored as a custom warp instead, the
-/// cylinder would be lost, as a PSD keeps it only as `warpCylinder` (#4112). Of any warp under a placement that isn't
-/// upright: the mesh fitted for editing, which stored again would replace the warp with a fit of its fit (#27072).
-fn is_stored_warp(doc: &Document, layer: &Layer, w: &Warp) -> bool {
+/// Whether `w` is exactly what Warp mode shows for `layer`'s stored cylinder ([`smart_warp_doc_space`]), so committing
+/// it untouched changes nothing: the same cylinder over the same box, or its mesh (what a rotated placement shows, and
+/// what Warp mode showed before it had a cylinder editor); stored as a custom warp instead, the cylinder would be lost,
+/// as a PSD keeps it only as `warpCylinder` (#4112). Cheap: it reads neither the source nor fits a grid.
+fn is_stored_cylinder(layer: &Layer, w: &Warp) -> bool {
     let LayerContent::Smart(sm) = &layer.content else { return false };
-    let Some(stored) = sm.warp.as_ref() else { return false };
-    if stored.style == WarpStyle::Cylinder && smart_warp_doc_space(layer).is_some_and(|shown| same_warp(&shown, w)) {
-        return true;
-    }
-    !keeps_upright(&crate::smart_cmds::placement(sm)) && smart_warp_to_edit(doc, layer).is_some_and(|shown| same_warp(&shown, w))
+    sm.warp.as_ref().is_some_and(|stored| stored.style == WarpStyle::Cylinder) && smart_warp_doc_space(layer).is_some_and(|shown| same_warp(&shown, w))
+}
+
+/// Whether Warp mode shows `layer`'s stored warp as a fit ([`smart_warp_to_edit`]): a smart object with one under a
+/// placement that isn't upright. Comparing with it reads the source and fits grids, so it is done where it can be
+/// cancelled ([`is_stored_fit`]).
+fn is_fitted_for_editing(layer: &Layer) -> bool {
+    let LayerContent::Smart(sm) = &layer.content else { return false };
+    sm.warp.is_some() && !keeps_upright(&crate::smart_cmds::placement(sm))
+}
+
+/// Whether `w` is exactly the mesh fitted for editing the stored warp of `layer` in `doc` ([`smart_warp_to_edit`]),
+/// which stored again would replace the warp with a fit of its fit (#27072). `Err` once `ctx` is cancelled.
+fn is_stored_fit(doc: &Document, id: LayerId, w: &Warp, ctx: &crate::jobs::JobCtx) -> Result<bool> {
+    let Some(layer) = doc.layer(id).filter(|l| is_fitted_for_editing(l)) else { return Ok(false) };
+    Ok(smart_warp_to_edit_in(doc, layer, ctx)?.is_some_and(|shown| same_warp(&shown, w)))
 }
 
 /// Whether `w` is the warp `shown`, a cylinder or a mesh, up to rounding.
@@ -953,9 +983,13 @@ fn apply(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         return Ok(json!({"layer": id.0, "changed": false}));
     }
     // An untouched stored warp (Warp mode, then Enter) stays as it is, with no history step.
-    if p.get("mesh").is_none() && s.active().is_some_and(|d| d.doc.layer(id).is_some_and(|l| is_stored_warp(&d.doc, l, &w))) {
+    let no_mesh = p.get("mesh").is_none();
+    if no_mesh && s.active().is_some_and(|d| d.doc.layer(id).is_some_and(|l| is_stored_cylinder(l, &w))) {
         return Ok(json!({"layer": id.0, "changed": false}));
     }
+    // Under a turned placement that is told from the stored warp fitted for editing, which reads the source and fits
+    // grids: in the job, where it can be cancelled and does not hold up the caller.
+    let compare_fit = no_mesh && s.active().is_some_and(|d| d.doc.layer(id).is_some_and(is_fitted_for_editing));
     let interp = Interp::parse(p.get("interpolation").and_then(Value::as_str).unwrap_or("bicubic"));
     // Preferences › General › Image Interpolation at Nearest Neighbor turns off the antialiasing of
     // the warped outline (measured), whatever `interpolation` the warp samples with.
@@ -964,12 +998,22 @@ fn apply(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let background = s.tools.background;
     // A background job when started with `Session::start` (as Free Transform, #4218): the warp of
     // a large layer runs on a worker with progress, and can be cancelled.
-    crate::jobs::edit_job(
+    // A smart object's warp is a Free Transform step in the reference; the rest stay Warp (#12492).
+    let step = if is_smart { "Free Transform" } else { label };
+    let changed = move || json!({"layer": id.0, "changed": true, "rect": [rect.x0, rect.y0, rect.x1, rect.y1]});
+    let compare = w.clone();
+    let warp = move |doc: &mut Document, _: &mut Option<LayerId>, ctx: &crate::jobs::JobCtx| {
+        ctx.stage(0.0, 1.0, "Warping", |ctl| warp_doc(doc, id, &w, rect, ((interp, outline), background), content_knots, ctl))
+    };
+    if !compare_fit {
+        return crate::jobs::edit_job(s, step, warp, move |()| changed());
+    }
+    crate::jobs::edit_job_unless_same(
         s,
-        // A smart object's warp is a Free Transform step in the reference; the rest stay Warp (#12492).
-        if is_smart { "Free Transform" } else { label },
-        move |doc, _, ctx| ctx.stage(0.0, 1.0, "Warping", |ctl| warp_doc(doc, id, &w, rect, ((interp, outline), background), content_knots, ctl)),
-        move |()| json!({"layer": id.0, "changed": true, "rect": [rect.x0, rect.y0, rect.x1, rect.y1]}),
+        step,
+        move |doc, ctx| is_stored_fit(doc, id, &compare, ctx),
+        warp,
+        move |done| done.map_or_else(|| json!({"layer": id.0, "changed": false}), |()| changed()),
     )
 }
 
