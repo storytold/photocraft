@@ -202,6 +202,11 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
             "ok": false, "error": "command is unavailable while a modal dialog is open", "errorCode": "command_disabled", "reason": reason,
         }));
     }
+    // Under an open transform box the Layer menu is greyed whatever the params say: its commands would act on the
+    // layers from before the box (#27896).
+    if req.method == "ui.menu.invoke" && crate::transform_tool::greys_layer_menu(app, id) {
+        return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: crate::transform_tool::COMMIT_FIRST.into() });
+    }
     // A bare click on a row `ui.menu.list` reports greyed does nothing in the menu, so it refuses here with the reason
     // instead of opening a dialog whose OK can only fail (#26187). A request with params is a call for that command and
     // goes on to its own checks, and with no document open the command's own no-document reply stands. `engine.execute`

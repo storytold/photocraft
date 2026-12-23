@@ -1185,6 +1185,22 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             }
             app.run(id, params.clone())
         })()),
+        // Create Work Path ends a running text edit first (#28145): the layer stays type, so nothing else would end the
+        // edit. An edit whose commit takes its layer away stays open, since the path is made from that layer.
+        "type.createWorkPath" if crate::type_tool::active_edit(app).is_some() && !crate::type_tool::commit_removes_layer(app) => {
+            let mut params = if params.is_null() { json!({}) } else { params.clone() };
+            // Ending the edit deletes a new layer left empty and selects a neighbour, and names a new layer after its
+            // text. So the layer is looked up first: the command then refuses instead of outlining the neighbour, and
+            // finds a layer given by its old name. A call the engine refuses leaves the edit open.
+            if app.session.precheck(id, &params).is_ok()
+                && let Ok(layer) = photocraft_engine::commands::layer_param(&app.session, &params)
+                && app.session.active().and_then(|st| st.doc.layer(layer)).is_some_and(|target| matches!(target.content, photocraft_doc::LayerContent::Text(_)))
+            {
+                params["layer"] = json!(layer.0);
+                crate::type_tool::commit(app);
+            }
+            Some(app.run(id, params))
+        }
         "type.pasteLoremIpsum" if app.ui.text_edit.is_none() && params.as_object().is_none_or(|object| object.is_empty()) => Some(Ok(Value::Null)),
         // Type › Match Font… without params: its window (with params: the engine searches or applies).
         crate::dialogs::match_font_ui::COMMAND if params.as_object().is_none_or(|object| object.is_empty()) => Some(crate::dialogs::match_font_ui::open(app)),
@@ -1591,6 +1607,9 @@ fn boundary_step(app: &mut PhotocraftApp, ctx: &egui::Context, params: &Value, u
 #[cfg(test)]
 #[path = "select_sky_status_tests.rs"]
 mod select_sky_status_tests;
+#[cfg(test)]
+#[path = "view_extras_off_grid_tests.rs"]
+mod view_extras_off_grid_tests;
 #[cfg(test)]
 #[path = "view_show_grid_extras_off_tests.rs"]
 mod view_show_grid_extras_off_tests;
