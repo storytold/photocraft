@@ -119,6 +119,30 @@ pub(crate) fn kept_by_perspective_crop(app: &PhotocraftApp, id: &str, params: &V
     closes_the_active_view(id, params) && crate::canvas::document_windows::perspective_crop_keeps_active_view(app)
 }
 
+/// Applies the active document's unsaved Free Transform before a view's close makes another document active. `false`
+/// when the transform stays open (refused, still being applied, or a question about it open): the close must not go on,
+/// and the status line says why.
+fn apply_transform_before_handover(app: &mut PhotocraftApp) -> bool {
+    if app.active_doc_id().ok() != crate::transform_tool::unsaved_transform(app) {
+        return true;
+    }
+    let asked = crate::dialogs::live_shape_prompt::open_question(app);
+    crate::transform_tool::commit(app);
+    let message = if asked.is_none() && crate::dialogs::live_shape_prompt::open_question(app).is_some() {
+        tl!("Answer the open question first.")
+    } else if crate::transform_tool::committing(app).is_some() {
+        tl!("Free Transform is still being applied; try again when it has finished.")
+    } else if app.ui.transform.is_some() {
+        // The refusal's reason is in the status line already.
+        return false;
+    } else {
+        return true;
+    };
+    app.ui.status = message.into();
+    app.ui.status_error = true;
+    false
+}
+
 /// Park `id` behind a prompt if it would discard unsaved work, or hold the Close of a clean document (alone, or in Close All / Close Others) until its running save succeeds (see [`crate::jobs_ui::close_when_saved`]). A Close of one of two views of a document closes that view here. Returns whether it did any of these: the command itself must not run then.
 pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
     // A pending Perspective Crop quad asks "Crop the image before closing?" before the unsaved-changes question (#18074).
@@ -127,8 +151,16 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
     }
     // Close without a document named closes the active view. One of two views of a document (New Window for Document)
     // closes alone and discards nothing, so nothing asks (#28425). While a question is open every view stays.
-    if closes_the_active_view(id, params) && app.discard.is_none() && crate::canvas::document_windows::close_active_view(app) {
-        return true;
+    if closes_the_active_view(id, params) && app.discard.is_none() {
+        // The window's next tab shows another document, which then becomes active, and a Free Transform open on this one
+        // is applied (or dropped, when refused) as that switch happens. Apply it first, and keep both views when it
+        // stays open, so the user can go on editing.
+        if crate::canvas::document_windows::close_hands_over_to_another_document(app) && !apply_transform_before_handover(app) {
+            return true;
+        }
+        if crate::canvas::document_windows::close_active_view(app) {
+            return true;
+        }
     }
     let (target, docs) = discarded(app, id, params);
     if docs.is_empty() {

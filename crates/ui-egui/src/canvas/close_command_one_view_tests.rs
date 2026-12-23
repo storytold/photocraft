@@ -138,3 +138,56 @@ fn a_window_of_tabs_activates_the_tab_it_shows_next() {
     assert_eq!(app.ui.document_windows.floating[0].0.documents, [w2]);
     assert_eq!(app.session.active().unwrap().doc.id, w2.doc);
 }
+
+/// W1 in two views and W2, all three in one floating window with W1's second view active and a red rectangle on its
+/// layer, and Free Transform open with its box moved 50 px right.
+fn window_with_open_transform() -> (App, ViewKey, ViewKey, ViewKey) {
+    let (mut h, first, second) = two_views(true);
+    invoke(&mut h, "window.arrange.floatInWindow");
+    h.state_mut().run("file.new", json!({"width": 200, "height": 100, "name": "W2"})).unwrap();
+    h.run_steps(4);
+    let w2 = ViewKey::first(h.state().session.active().unwrap().doc.id);
+    super::super::document_windows::activate_view(h.state_mut(), second);
+    h.run_steps(4);
+    let app = h.state_mut();
+    app.run("select.rect", json!({"x": 100, "y": 100, "width": 100, "height": 60})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    invoke(&mut h, "edit.freeTransform");
+    let t = h.state_mut().ui.transform.as_mut().expect("Free Transform is open");
+    t.edit_box(|b| *b = b.moved((50.0, 40.0).into()));
+    h.run_steps(2);
+    (h, first, second, w2)
+}
+
+/// The window's next tab shows another document, which the close makes active: the open Free Transform is applied in
+/// its own document first, not left to the switch, which drops a refused one.
+#[test]
+fn a_close_that_hands_over_to_another_document_applies_the_transform_first() {
+    let (mut h, first, _, w2) = window_with_open_transform();
+    file_close(&mut h);
+    let app = h.state();
+    assert!(app.ui.transform.is_none(), "the box closed");
+    assert_eq!(views_of(app, first.doc), [first]);
+    assert_eq!(app.session.active().unwrap().doc.id, w2.doc);
+    let top = app.session.documents()[0].doc.layers.last().unwrap();
+    assert_eq!(top.surface().unwrap().content_bounds(), photocraft_geom::Rect::new(150, 140, 250, 200), "the move was applied");
+}
+
+/// A transform the engine refuses keeps both views and the box, with the reason in the status line.
+#[test]
+fn a_close_keeps_both_views_when_the_transform_is_refused() {
+    let (mut h, first, second, _) = window_with_open_transform();
+    let t = h.state_mut().ui.transform.as_mut().unwrap();
+    t.edit_box(|b| b.quad = [[0.0, 0.0], [4.0e6, 0.0], [4.0e6, 4.0e6], [0.0, 4.0e6]].map(|[x, y]: [f64; 2]| (x, y).into()));
+    h.run_steps(2);
+    for close in [ctrl_w as fn(&mut App), file_close] {
+        close(&mut h);
+        let app = h.state();
+        assert!(app.ui.transform.is_some(), "the box stays open");
+        assert!(app.ui.status_error);
+        assert_eq!(views_of(app, first.doc), [first, second], "both views stay");
+        assert_eq!(app.session.active().unwrap().doc.id, first.doc, "this document stays active");
+        assert!(app.discard.is_none());
+    }
+}
