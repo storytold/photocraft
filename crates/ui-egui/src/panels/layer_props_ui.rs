@@ -265,9 +265,10 @@ pub(crate) fn sync_transform_panel_focus(app: &mut PhotocraftApp, ctx: &egui::Co
     }
     // A key of this pass (Escape cancelling the box, Shift+Tab hiding the panels) can end the hold after the captures
     // above were made, and a capture reaches the window's next input hook. One more pass, which makes none, lets the
-    // next key reach the document instead of being withheld by that one. It is asked for only on a key press, so an
-    // idle hold repaints nothing.
-    if ctx.input(|i| i.raw.events.iter().any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))) {
+    // next key reach the document instead of being withheld by that one. It is asked for only after a key press, so an
+    // idle hold repaints nothing. The runtime's own record of the pass's keys is read, not egui's input: the runtime
+    // takes a bare Escape and Tab out of egui's input and answers them itself.
+    if craft::ui::runtime::keys::keyed(ctx) {
         ctx.request_repaint();
     }
 }
