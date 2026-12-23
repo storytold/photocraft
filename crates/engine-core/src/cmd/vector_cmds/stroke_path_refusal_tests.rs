@@ -42,11 +42,21 @@ fn refused(s: &mut Session, params: Value, why: &str) {
     assert_eq!(steps(s), before, "{params} added a history state");
 }
 
-/// Stroke Path with `params` succeeds and adds a history state.
-fn strokes(s: &mut Session, params: Value) {
-    let before = steps(s);
+/// A point on the left side of the saved square, which the stroke covers.
+const PROBE: (i32, i32) = (20, 50);
+
+/// The pixel of layer `id` at [`PROBE`].
+fn layer_pixel(s: &Session, id: LayerId) -> [f32; 4] {
+    s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().rgba(PROBE.0, PROBE.1)
+}
+
+/// Stroke Path with `params` succeeds, adds a history state and changes the pixel `probe` reads,
+/// the one of the layer that gets painted.
+fn strokes(s: &mut Session, params: Value, probe: impl Fn(&Session) -> [f32; 4]) {
+    let (before, pixel) = (steps(s), probe(s));
     s.execute("path.stroke", params.clone()).unwrap_or_else(|e| panic!("{params}: {e}"));
     assert!(steps(s) > before, "{params} added no history state");
+    assert_ne!(probe(s), pixel, "{params} painted nothing on the target");
 }
 
 #[test]
@@ -68,7 +78,7 @@ fn several_selected_layers_are_refused_and_one_visible_layer_is_stroked() {
         refused(&mut s, stroke(tool), "several layers selected; select one layer to stroke the path");
     }
     s.execute("layer.select", json!({"layer": a.0})).unwrap();
-    strokes(&mut s, stroke("pencil"));
+    strokes(&mut s, stroke("pencil"), |s| layer_pixel(s, a));
 }
 
 #[test]
@@ -78,7 +88,7 @@ fn the_cases_that_were_not_measured_keep_todays_behaviour() {
     s.execute("layer.select", json!({"layer": a.0, "mode": "add"})).unwrap();
     let mut named = stroke("pencil");
     named["layer"] = json!(b.0);
-    strokes(&mut s, named);
+    strokes(&mut s, named, |s| layer_pixel(s, b));
 
     // A visible layer inside a hidden group is stroked by the Brush.
     let (mut s, _, b) = session();
@@ -87,12 +97,29 @@ fn the_cases_that_were_not_measured_keep_todays_behaviour() {
     assert_ne!(group, b, "the new group is active");
     s.execute("layer.setProps", json!({"layer": group.0, "visible": false})).unwrap();
     s.execute("layer.select", json!({"layer": b.0})).unwrap();
-    strokes(&mut s, stroke("brush"));
+    strokes(&mut s, stroke("brush"), |s| layer_pixel(s, b));
 
-    // A hidden layer with its mask targeted is not refused for being hidden.
+    // A hidden layer with its mask targeted is not refused for being hidden. Today the stroke
+    // paints the layer's pixels, whatever is targeted.
     let (mut s, _, b) = session();
     s.execute("layer.layerMask.revealAll", json!({})).unwrap();
     s.execute("channel.target.layerMask", json!({})).unwrap();
     s.execute("layer.setProps", json!({"layer": b.0, "visible": false})).unwrap();
-    strokes(&mut s, stroke("brush"));
+    strokes(&mut s, stroke("brush"), |s| layer_pixel(s, b));
+
+    // A hidden layer with an alpha channel targeted.
+    let (mut s, _, b) = session();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 80, "height": 80})).unwrap();
+    s.execute("select.saveSelection", json!({"name": "Alpha 1"})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": {"alpha": 0}})).unwrap();
+    s.execute("layer.setProps", json!({"layer": b.0, "visible": false})).unwrap();
+    strokes(&mut s, stroke("brush"), |s| layer_pixel(s, b));
+
+    // A hidden layer with the Quick Mask targeted.
+    let (mut s, _, b) = session();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 80, "height": 80})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.execute("layer.setProps", json!({"layer": b.0, "visible": false})).unwrap();
+    strokes(&mut s, stroke("brush"), |s| layer_pixel(s, b));
 }
