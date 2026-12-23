@@ -4,6 +4,7 @@
 use super::*;
 use craft::behavior::{EditEvent, Mixed};
 use craft::draw::ui::transform::TransformEdit;
+use photocraft_engine::jobs::{JobEvent, JobOutcome};
 use photocraft_engine::smart_cmds::{contents_of, decode_source};
 use photocraft_geom::warp::{Warp, WarpStyle};
 use std::cell::RefCell;
@@ -131,6 +132,49 @@ fn cancel_keeps_a_warp_that_could_not_be_applied() {
         assert_eq!(app.session.active().map(|d| d.doc.id), Some(design), "{command}: back at the open box");
         assert_eq!(app.ui.transform.as_ref().map(|t| t.id), open, "{command}: the box is still open");
         assert_eq!(crate::transform_tool::unsaved_transform(app), Some(design), "{command}: with its warp");
+    }
+}
+
+/// A transform still being applied in the background when the question about the contents shows them
+/// stays open if it is refused, before the answer or after Cancel.
+#[test]
+fn cancel_keeps_a_transform_refused_in_the_background() {
+    for command in [EXIT, "file.closeAll"] {
+        for refused_first in [true, false] {
+            let case = format!("{command}, refused before Cancel: {refused_first}");
+            let (mut app, _) = editing_contents(1, true);
+            let (design, contents) = (doc_id(&app, 0), doc_id(&app, 1));
+            app.session.set_active(0);
+            app.run("layer.new.layer", json!({})).unwrap();
+            app.run("edit.fill", json!({"color": "#c03020"})).unwrap();
+            app.sync_views();
+            let ctx = app.ctx().clone();
+            crate::transform_tool::begin(&mut app, &ctx).unwrap();
+            let job = JobId(u64::MAX);
+            app.transform_preview.as_mut().unwrap().committing = Some(job);
+            let refuse = |h: &mut Prompted| {
+                let outcome = JobOutcome::Failed("over the pixel budget".into());
+                let event = JobEvent { id: job, command: "edit.transform".into(), label: String::new(), document: Some(design), outcome, error: None };
+                crate::transform_tool::on_job_event(h.state_mut(), &event);
+                crate::transform_tool::end_if_left(h.state_mut());
+            };
+
+            let mut h = prompt_for(app, command, craft::host::target::Os::Windows);
+            assert!(asks_about(&h, contents), "{case}");
+            crate::transform_tool::end_if_left(h.state_mut());
+            if refused_first {
+                refuse(&mut h);
+            }
+            answer(&mut h, "cancel", false);
+            crate::transform_tool::end_if_left(h.state_mut());
+            if !refused_first {
+                refuse(&mut h);
+            }
+            let app = h.state();
+            assert_eq!(app.session.active().map(|d| d.doc.id), Some(design), "{case}: back at the open box");
+            assert!(app.ui.transform.is_some() && app.transform_preview.is_some(), "{case}: the box is still open");
+            assert!(crate::transform_tool::committing(app).is_none(), "{case}: and can be changed");
+        }
     }
 }
 
