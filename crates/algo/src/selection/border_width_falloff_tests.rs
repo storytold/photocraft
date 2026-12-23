@@ -1,6 +1,6 @@
 //! Select > Modify > Border across a straight edge against the reference measurement (#26935).
 
-use super::border;
+use super::{border, edt};
 
 const W: usize = 400;
 const H: usize = 300;
@@ -43,9 +43,12 @@ fn the_band_matches_the_measured_strength_at_every_measured_width() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The levels per pixel at 1, 2, ... 20 px: 255 divided by the width, or by the next even one, and rounded.
+const STEPS: [i32; 20] = [128, 128, 64, 64, 43, 43, 32, 32, 26, 26, 21, 21, 18, 18, 16, 16, 14, 14, 13, 13];
+
 #[test]
 fn every_whole_width_up_to_20_reaches_its_width_to_both_sides_in_even_steps() {
-    for width in 1..=20usize {
+    for (width, step) in (1usize..).zip(STEPS) {
         let b = band(width as f32);
         let got = left_edge(&b);
         // x = 99 and 100 are at 49 and 50 here.
@@ -53,8 +56,7 @@ fn every_whole_width_up_to_20_reaches_its_width_to_both_sides_in_even_steps() {
         assert_eq!(full, if width % 2 == 0 { vec![49, 50] } else { vec![50] }, "full pixels at {width} px");
         let soft: Vec<usize> = (0..100).filter(|&i| got[i] > 0).collect();
         assert_eq!((soft[0], soft.len()), (50 - width, 2 * width + width % 2), "band at {width} px");
-        let step = got[50] - got[51];
-        for i in 50..49 + width {
+        for i in 50..49 + width.max(2) {
             assert_eq!(got[i] - got[i + 1], step, "{width} px: one step per pixel, {got:?}");
         }
     }
@@ -88,17 +90,29 @@ fn the_inner_corner_stays_square_and_the_middle_is_deselected() {
     }
 }
 
-/// The selection surrounds the corner of a hole there, so the distances are not whole pixels.
 #[test]
-fn an_odd_band_fades_out_around_the_corner_of_a_hole() {
-    let m: Vec<f32> = (0..60 * 60).map(|i| if (20..40).contains(&(i % 60)) && (20..40).contains(&(i / 60)) { 0.0 } else { 1.0 }).collect();
-    for width in [1.0f32, 3.0, 5.0, 7.0] {
-        let b = border(&m, 60, 60, width);
-        let step = 1.0 / (width + 1.0);
-        for i in 0..10 {
-            // Diagonally away from the hole, one pixel at a time: about 1.41 px farther each.
-            let (near, far) = (b[(19 - i) * 61], b[(18 - i) * 61]);
-            assert!(near >= far && near - far < 1.6 * step, "{width} px, {i} px from the hole: {near} then {far}");
+fn a_selection_that_is_not_one_rectangle_keeps_the_linear_ramp() {
+    const SIZE: usize = 60;
+    let rect = |x: std::ops::Range<usize>, y: std::ops::Range<usize>| move |px: usize, py: usize| x.contains(&px) && y.contains(&py);
+    let (whole, right, lower) = (rect(15..45, 15..45), rect(30..45, 15..45), rect(15..45, 30..45));
+    let (hole, corner, apart, below) = (rect(25..35, 25..35), rect(44..45, 44..45), rect(48..52, 15..45), rect(15..45, 48..52));
+    type Shape<'a> = (&'a str, &'a dyn Fn(usize, usize) -> bool);
+    let shapes: [Shape<'_>; 6] = [
+        ("a hole", &|x, y| whole(x, y) && !hole(x, y)),
+        ("an L", &|x, y| right(x, y) || lower(x, y)),
+        ("a missing corner", &|x, y| whole(x, y) && !corner(x, y)),
+        ("two side by side", &|x, y| whole(x, y) || apart(x, y)),
+        ("two one below the other", &|x, y| whole(x, y) || below(x, y)),
+        ("a circle", &|x, y| (x as f32 - 29.5).hypot(y as f32 - 29.5) < 15.0),
+    ];
+    for (name, on) in &shapes {
+        let on: Vec<bool> = (0..SIZE * SIZE).map(|i| on(i % SIZE, i / SIZE)).collect();
+        let m: Vec<f32> = on.iter().map(|on| f32::from(u8::from(*on))).collect();
+        let off: Vec<bool> = on.iter().map(|on| !on).collect();
+        let (to_on, to_off) = (edt(&on, SIZE, SIZE), edt(&off, SIZE, SIZE));
+        for width in [1.0f32, 2.0, 3.0, 5.0, 10.0, 20.0] {
+            let linear: Vec<f32> = (0..on.len()).map(|i| (1.0 - (if on[i] { to_off[i] } else { to_on[i] } - 1.0) / width).clamp(0.0, 1.0)).collect();
+            assert!(border(&m, SIZE, SIZE, width) == linear, "{name} at {width} px");
         }
     }
 }
