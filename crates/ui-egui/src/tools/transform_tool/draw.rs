@@ -348,8 +348,8 @@ fn show_above(pv: &OpenPreview, ui: &mut egui::Ui, rect: egui::Rect) {
 /// (the document's whole area), for the panel to paint over its image of the document under the box (#17186).
 /// That image has the moving layer left out, as the canvas's does; the canvas draws the layer through the box,
 /// and this does the same at the Navigator's scale from the same textures, so a drag costs a mesh and no
-/// recomposite, except for a layer in a clipping group (#6700), whose group is composited at that scale as the
-/// canvas composites it. Empty without a box over a layer's pixels (a mask, a channel, a selection, a path or a
+/// recomposite, except for a layer in a clipping group (#6700) or in a masked group (#27058), which is composited
+/// at that scale as the canvas composites it. Empty without a box over a layer's pixels (a mask, a channel, a selection, a path or a
 /// frame is not part of the picture).
 pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: egui::Rect) -> Vec<egui::Shape> {
     let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview) else { return Vec::new() };
@@ -379,7 +379,9 @@ pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: e
     // A layer in a clipping group, where the canvas draws the group's composite: bare, a clipped layer would cover
     // its whole box and the layers clipped to a moving base would be missing.
     let boxed = t.session.phase() == TransformPhase::Box && t.session.warp().is_none();
-    let clip = ClipSource::new(app).filter(|_| boxed);
+    // In a masked group, bare pixels would show what the group's mask hides.
+    let masked = app.session.active().is_some_and(|st| crate::transform_fx::in_masked_group(&st.doc, LayerId(t.layer)));
+    let clip = if masked { composited(app) } else { ClipSource::new(app).map(|s| Box::new(s) as Box<dyn StyledSource + '_>) }.filter(|_| boxed);
     let (map, textures) = match t.session.warp() {
         Some(w) => (PreviewMap::mesh(&w.mesh, t.session.rect()), &pv.textures),
         None => {
@@ -396,7 +398,7 @@ pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: e
         frame.quad_scale = map.source_scale(textures.size());
         frame.nearest = nearest;
         frame.dragging = t.session.dragging();
-        cache.composite(ctx, &frame, source, display.as_ref())
+        cache.composite(ctx, &frame, source.as_ref(), display.as_ref())
     });
     // Content that shows only in its place in the stack (#17296), as the canvas composites it.
     let in_place = InPlaceSource::new(app);

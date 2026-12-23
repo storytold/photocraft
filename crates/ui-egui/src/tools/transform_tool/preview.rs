@@ -303,8 +303,9 @@ pub(super) fn prepare_layer(
     // Texels read bare (no style, opacity or fill) for the composite that lays those on itself.
     let bare = whole && bare_texels(doc, id, clip.as_ref());
     // An unlinked mask stays in place while the layer moves: the composite clips the moved
-    // pixels with it in document space (#4560).
-    let styled = bare || (whole && crate::transform_fx::has_placed_mask(layer));
+    // pixels with it in document space (#4560). So do the masks of the groups around the layer,
+    // also for the selected part of it (#27058).
+    let styled = bare || (whole && crate::transform_fx::has_placed_mask(layer)) || crate::transform_fx::in_group_with_mask(doc, id);
     check_cancel(canceled)?;
     let above = plan.image(max_side);
     check_cancel(canceled)?;
@@ -606,8 +607,8 @@ pub(super) struct Flat {
     /// Leaves the layer's opacity and fill out, which the box's composite lays on (an unlinked
     /// mask's, #4560) and the mesh tints the texels with.
     opaque: bool,
-    /// Keeps the unlinked masks in the render. The box's composite applies them in place (#4560),
-    /// so its texels leave them out; Warp draws the texels through a mesh with no composite, so
+    /// Keeps the unlinked masks and those of the groups around the layer in the render. The box's
+    /// composite applies them in place (#4560, #27058), so its texels leave them out; Warp draws the texels through a mesh with no composite, so
     /// the mask moves with the pixels there.
     placed_masks: bool,
 }
@@ -699,6 +700,9 @@ pub(super) fn moving_preview_image(
                     }
                 }
             }
+            if !flat.placed_masks {
+                unmask_groups(&mut solo, id);
+            }
             let buf = photocraft_compose::render(&solo, b);
             let mut s = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
             let flat: Vec<f32> = buf.px.iter().flat_map(|p| *p).collect();
@@ -720,6 +724,18 @@ pub(super) fn moving_preview_image(
     // The styled preview draws the style over the bare pixels, so the adjustments can't go under it.
     let image = if flat.bare { pixels.image } else { adjusted(doc, id, b, pixels.image) };
     ((image, pixels.base_uv), b)
+}
+
+/// Takes the masks off the groups holding layer `id` of `doc`: they stay in place while the layer
+/// moves, so they can't be in its texels.
+pub(super) fn unmask_groups(doc: &mut Document, id: LayerId) {
+    let Some(path) = doc.path_of(id) else { return };
+    for n in 1..path.len() {
+        if let Some(g) = path.get(..n).and_then(|p| doc.layer_at_mut(p)) {
+            g.mask = None;
+            g.vector_mask = None;
+        }
+    }
 }
 
 /// `image` (texels of `b`) with the adjustment layers over layer `id` applied, as the canvas
@@ -1484,6 +1500,10 @@ pub(crate) fn solo_layer(layers: &mut [photocraft_doc::Layer], id: LayerId) {
 pub(super) fn contains(l: &photocraft_doc::Layer, id: LayerId) -> bool {
     l.id == id || matches!(&l.content, LayerContent::Group(g) if g.children.iter().any(|c| contains(c, id)))
 }
+
+#[cfg(test)]
+#[path = "group_mask_preview_tests.rs"]
+mod group_mask_preview_tests;
 
 #[cfg(test)]
 #[path = "in_place_preview_tests.rs"]
