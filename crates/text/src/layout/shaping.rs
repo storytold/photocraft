@@ -848,25 +848,44 @@ impl<'a> Para<'a> {
         let wide = if self.env.wraps { self.tab_px } else { 0.0 };
         let mut roman_spacing: Vec<f32> = self.roman.iter().map(|r| r.1).collect();
         let mut layout = self.shape(lcx, fcx, &vec![wide; self.tabs.len()], &roman_spacing);
+        // Only the layout returned counts the points found without room for their hyphen and the
+        // re-breaks spent on them: those of a layout thrown away are given back.
+        let start = self.tight_state();
         if !self.roman.is_empty() {
             let _ = self.break_lines(&mut layout, flow);
+            self.restore_tight_state(&start);
             let advances = cluster_advances(&layout, &self.roman);
             roman_spacing = self.roman.iter().zip(&advances).map(|((_, track, em, _), a)| a.map_or(*track, |a| em + track - (a - track))).collect();
             layout = self.shape(lcx, fcx, &vec![wide; self.tabs.len()], &roman_spacing);
         }
         let (mut slots, mut full) = self.break_lines(&mut layout, flow);
-        if self.env.wraps
-            && !self.tabs.is_empty()
-            && let Some((settled, settled_slots, settled_full)) = self.settle_tabs(lcx, fcx, &layout, flow, &roman_spacing)
-        {
-            layout = settled;
-            slots = settled_slots;
-            full = settled_full;
+        if self.env.wraps && !self.tabs.is_empty() {
+            let safe = self.tight_state();
+            if let Some((settled, settled_slots, settled_full)) = self.settle_tabs(lcx, fcx, &layout, flow, &roman_spacing, &start) {
+                layout = settled;
+                slots = settled_slots;
+                full = settled_full;
+            } else {
+                // The safe layout is kept.
+                self.restore_tight_state(&safe);
+            }
         }
         (layout, slots, full)
     }
 
+    /// The points found without room for their hyphen and the re-breaks left (see `break_lines`).
+    fn tight_state(&self) -> (Vec<usize>, usize) {
+        (self.no_room.borrow().clone(), self.hyphen_rebreaks.get())
+    }
+
+    fn restore_tight_state(&self, (no_room, rebreaks): &(Vec<usize>, usize)) {
+        self.no_room.borrow_mut().clone_from(no_room);
+        self.hyphen_rebreaks.set(*rebreaks);
+    }
+
     /// Re-breaks until the tab widths the layout gives agree with the ones it was shaped for.
+    /// Each break starts from the hyphenation state `start`, as the layout it may replace did:
+    /// what a layout found that is not kept is dropped with it.
     fn settle_tabs(
         &self,
         lcx: &mut LayoutContext<RunBrush>,
@@ -874,6 +893,7 @@ impl<'a> Para<'a> {
         layout: &Layout<RunBrush>,
         flow: &Flow,
         roman_spacing: &[f32],
+        start: &(Vec<usize>, usize),
     ) -> Option<(Layout<RunBrush>, Vec<Slot>, bool)> {
         let first = self.tab_widths(layout);
         let mut want: Vec<f32> = first.iter().map(|t| t.width).collect();
@@ -885,6 +905,7 @@ impl<'a> Para<'a> {
                 return None;
             }
             let mut next = self.shape(lcx, fcx, &spacing, roman_spacing);
+            self.restore_tight_state(start);
             let (next_slots, next_full) = self.break_lines(&mut next, flow);
             let got: Vec<f32> = self.tab_widths(&next).iter().map(|t| t.width).collect();
             if got.iter().zip(&want).all(|(a, b)| (a - b).abs() < 0.01) {
