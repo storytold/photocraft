@@ -183,6 +183,7 @@ pub use dialogs::paragraph_text_size;
 pub(crate) use dialogs::pattern_fill_ui;
 pub use dialogs::preset_group_prompt;
 pub use dialogs::rasterize_prompt;
+pub(crate) use dialogs::save_as_icc_ui;
 pub use dialogs::screen_picker;
 pub use dialogs::select_mask_ui;
 pub use dialogs::shape_dialog;
@@ -1175,6 +1176,9 @@ mod dialog_title_ellipsis_tests;
 
 #[cfg(test)]
 mod profile_open_tests;
+
+#[cfg(test)]
+mod save_as_icc_option_tests;
 
 #[cfg(test)]
 mod type_missing_font_brackets_tests;

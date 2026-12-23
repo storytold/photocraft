@@ -143,6 +143,11 @@ pub(crate) mod params {
         ParamFamily::new(new_group_ui::owns, new_group_ui::run),
         ParamFamily { check: Some(count_group_name_ui::check), ..ParamFamily::new(count_group_name_ui::owns, count_group_name_ui::run) },
         ParamFamily {
+            cancel: Some(super::save_as_icc_ui::cancel),
+            document: Some(super::save_as_icc_ui::document),
+            ..ParamFamily::new(super::save_as_icc_ui::owns, super::save_as_icc_ui::run)
+        },
+        ParamFamily {
             check: Some(rename_layers_ui::check),
             document: Some(rename_layers_ui::document),
             ..ParamFamily::new(rename_layers_ui::owns, rename_layers_ui::run)
@@ -1155,6 +1160,7 @@ pub(crate) mod replace_vector_mask_prompt;
 mod rotate_canvas_layout_tests;
 pub(crate) mod rotate_canvas_ui;
 pub mod save_all;
+pub(crate) mod save_as_icc_ui;
 #[path = "save_formats_customize.rs"]
 pub(crate) mod save_formats_customize;
 #[cfg(test)]

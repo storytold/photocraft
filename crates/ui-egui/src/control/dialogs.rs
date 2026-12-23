@@ -357,6 +357,11 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
         let align = fields.get(sources::ALIGN).cloned().unwrap_or(Value::Bool(true));
         return Some((sources::COMMAND.to_owned(), json!({"paths": paths, "useOpenDocuments": false, "align": align})));
     }
+    // Save As's ICC Profile question is no command, but its OK writes the file it holds back (#26063): it is judged as
+    // that Save As, with the picked path and the box's answer.
+    if key == crate::save_as_icc_ui::KIND {
+        return crate::save_as_icc_ui::held_command(app, &fields_of(app, id));
+    }
     // An adjustment layer's New Layer step is judged as the command its OK runs, with the values it gives it.
     if host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some() && key.starts_with(crate::dialogs::new_layer_ui::STEP_PREFIX) {
         // The values it runs with: opacity as a fraction, the mode normalized, the name trimmed.

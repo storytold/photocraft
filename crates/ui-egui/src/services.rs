@@ -3,15 +3,16 @@ use super::FileDialogFn;
 use super::{Document, OsEvent, Value, dds_options_ui, jobs_ui, jpeg_options_ui, monitor_status, targa_options_ui, tiff_options_ui};
 
 /// The error a save gets while another save waits on its format prompt.
-pub(crate) const SAVE_OPTIONS_OPEN: &str = "Answer the TIFF, Targa, DDS or JPEG Options before starting another save";
+pub(crate) const SAVE_OPTIONS_OPEN: &str = "Answer the TIFF, Targa, DDS or JPEG Options or the Save As ICC Profile question before starting another save";
 
 /// The format answers a save takes instead of asking: PDF spot plates (`"pdfSpotPlates"`),
 /// the Targa bits per pixel (`"tgaBits"`),
 /// the DDS options (`"ddsCompression"`, `"ddsMipmaps"`), JPEG Options (`"quality"` 0–12,
 /// `"jpegFormat"`), TIFF Options (`"tiffCompression"`, `"tiffTransparency"`, `"tiffPyramid"`,
-/// `"tiffLayers"`) and a PSD/PSB's Maximize Compatibility (`"maximizeCompatibility"`). `None`
-/// asks in Save As and takes the default in automation saves, which never prompt (Maximize
-/// Compatibility: Preferences › File Handling decides).
+/// `"tiffLayers"`), a PSD/PSB's Maximize Compatibility (`"maximizeCompatibility"`) and Save As's
+/// ICC Profile (`"embedProfile"`, `file.saveAs` and `file.save`). `None` asks in Save As and takes the default
+/// in automation saves, which never prompt (Maximize Compatibility: Preferences › File Handling
+/// decides; ICC Profile: embedded).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FormatChoices {
     pub tga_bits: Option<photocraft_io::TgaBits>,
@@ -20,6 +21,9 @@ pub struct FormatChoices {
     pub tiff: Option<tiff_options_ui::TiffChoice>,
     pub maximize_compatibility: Option<bool>,
     pub pdf_spot_plates: Option<bool>,
+    /// Save As › ICC Profile: `Some(false)` writes the file without the document's profile; the
+    /// open document keeps it (#26063).
+    pub embed_profile: Option<bool>,
 }
 
 impl FormatChoices {
@@ -32,6 +36,7 @@ impl FormatChoices {
             tiff: tiff_options_ui::choice_param(params, cmd)?,
             maximize_compatibility: maximize_param(params, cmd)?,
             pdf_spot_plates: pdf_spot_plates_param(params, cmd)?,
+            embed_profile: embed_profile_param(params, cmd)?,
         })
     }
 
@@ -45,6 +50,7 @@ impl FormatChoices {
             tiff: tiff_options_ui::choice_param(params, cmd)?,
             maximize_compatibility: maximize_param(params, cmd)?,
             pdf_spot_plates: pdf_spot_plates_param(params, cmd)?,
+            embed_profile: embed_profile_param(params, cmd)?,
         })
     }
 
@@ -55,6 +61,7 @@ impl FormatChoices {
             dds: self.dds.unwrap_or(settings.dds),
             psd_maximize_compatibility: self.maximize_compatibility.unwrap_or(settings.psd_maximize_compatibility),
             pdf_spot_plates: self.pdf_spot_plates.unwrap_or(settings.pdf_spot_plates),
+            embed_icc: self.embed_profile.unwrap_or(settings.embed_icc),
             ..settings
         };
         let settings = match self.tiff {
@@ -87,6 +94,24 @@ impl FormatChoices {
         if let Some(spot_plates) = self.pdf_spot_plates {
             step["pdfSpotPlates"] = spot_plates.into();
         }
+        if let Some(embed) = self.embed_profile {
+            step["embedProfile"] = embed.into();
+        }
+    }
+}
+
+/// `"embedProfile"` of a `file.saveAs` call: Save As › ICC Profile (#26063). A `file.save` takes
+/// it too: File › Save that asked for a file name shows the same box, and its recorded step keeps
+/// the answer. Save a Copy and the automation saves keep embedding the profile, so other commands
+/// ignore the key.
+fn embed_profile_param(params: &Value, cmd: &str) -> Result<Option<bool>, String> {
+    if cmd != "file.saveAs" && cmd != "file.save" {
+        return Ok(None);
+    }
+    match params.get("embedProfile") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(embed)) => Ok(Some(*embed)),
+        Some(other) => Err(format!("{cmd}: `embedProfile` must be true or false, got {other}")),
     }
 }
 

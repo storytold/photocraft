@@ -240,6 +240,22 @@ fn jpeg_app(path: Option<&str>, layered: bool) -> (Box<PhotocraftApp>, Arc<Scrip
     (app, files, written)
 }
 
+/// The user leaves Save As's "ICC Profile" box ticked and answers OK: a document opened from a JPEG has a profile, so
+/// its Save As asks about it once the dialog has answered (#26063).
+fn keep_profile(app: &mut PhotocraftApp) {
+    crate::dialogs::testing::show(app);
+    let host = &app.framework.dialogs;
+    let id = host
+        .stack()
+        .ids()
+        .find(|id| {
+            host.get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(*id).and_then(craft::ui::dialog::StackDialog::key)
+                == Some(crate::save_as_icc_ui::KIND)
+        })
+        .expect("Save As asks about the ICC profile");
+    crate::dialogs::testing::confirm(app, id).unwrap();
+}
+
 // PLAN: assumed dialogs-w59: `app.parked_save: Option<ParkedSave>` with `path`, `copy` and `record` as the old `jpeg_options` had, and JPEG Options hosted as `format_prompts::HostedFormatOptions` with `quality` and `format` fields.
 /// What the open JPEG Options asks about: the file, whether the save is a copy, and the command
 /// it records as.
@@ -292,6 +308,7 @@ fn layered_flat_source_save_defaults_to_psd_without_overwriting_source() {
         assert_eq!(app.session.active().unwrap().path.as_deref(), Some("/pics/My image.JPEG"));
         answer(&files, chose("/pics/My image.psd"));
         app.poll_file_dialog();
+        keep_profile(&mut app);
         assert_eq!(*written.borrow(), ["/pics/My image.psd"]);
         assert_eq!(app.session.active().unwrap().path.as_deref(), Some("/pics/My image.psd"));
         assert_eq!(app.session.active().unwrap().doc.layers.len(), 2);
@@ -306,6 +323,7 @@ fn layered_filename_only_save_defaults_to_psd() {
     assert_eq!(asked_save(&files), "My image.psd");
     answer(&files, chose("My image.psd"));
     app.poll_file_dialog();
+    keep_profile(&mut app);
     assert_eq!(*written.borrow(), ["My image.psd"]);
 }
 
@@ -363,6 +381,7 @@ fn a_jpeg_with_transparency_is_offered_as_png() {
     menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
     answer(&files, chose("/pics/photo.png"));
     app.poll_file_dialog();
+    keep_profile(&mut app);
     assert_eq!(*written.borrow(), ["/pics/photo.png"]);
     assert_eq!(app.session.active().unwrap().path.as_deref(), Some("/pics/photo.png"));
 }
@@ -408,6 +427,7 @@ fn layered_save_respects_explicit_jpeg_choices() {
     // The file service settles the typed extension's case, so the answer is already lowercase.
     answer(&files, chose("/exports/chosen.jpeg"));
     app.poll_file_dialog();
+    keep_profile(&mut app);
     // JPEG Options asks first (FILE-215-19, #5563). The JPEG can't hold the layers, so it is a
     // copy and the document keeps its file (#2550).
     assert_eq!(parked(&app).map(|(path, copy, _)| (path, copy)), Some(("/exports/chosen.jpeg".to_string(), true)));
@@ -448,6 +468,7 @@ fn plain_save_of_a_flat_jpeg_asks_jpeg_options_and_records_a_plain_save() {
     menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
     answer(&files, chose("/pics/photo.jpg"));
     app.poll_file_dialog();
+    keep_profile(&mut app);
     assert_eq!(parked(&app).map(|(_, copy, record)| (record, copy)), Some(("file.save", false)));
     assert!(written.borrow().is_empty());
     confirm_options(&mut app);
@@ -477,6 +498,7 @@ fn plain_save_of_a_flat_jpeg_records_and_replays_a_changed_quality() {
     menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
     answer(&files, chose("/pics/photo.jpg"));
     app.poll_file_dialog();
+    keep_profile(&mut app);
     set_option(&mut app, "quality", json!(3));
     set_option(&mut app, "format", json!("progressive"));
     confirm_options(&mut app);
@@ -1651,6 +1673,7 @@ fn save_of_a_flat_file_asks_after_the_dialog_when_another_app_changed_it() {
     menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
     answer(&files, chose(path));
     app.poll_file_dialog();
+    keep_profile(&mut app);
     assert!(written.borrow().is_empty(), "the changed file is not replaced before the answer");
     let id = disk_prompt(&app).expect("Save asks first");
     crate::dialogs::confirm(&mut app, &ctx, id).unwrap();

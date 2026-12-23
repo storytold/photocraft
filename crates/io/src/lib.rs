@@ -1498,16 +1498,35 @@ fn export_stages_with_renderer(
         return Ok(res.into());
     }
     if ext == photocraft_format::EXTENSION {
-        let doc = named_for_file(doc, name_or_ext);
-        let thumbnail = Some(photocraft_compose::thumbnail(doc.as_ref(), 256));
+        let source = named_for_file(doc, name_or_ext);
+        // Saved without its profile (Save As › ICC Profile unticked): the file holds none, like the other formats.
+        // The previews are then tagged with the profile an untagged document's composite gets, so their pixels are
+        // converted to it from the profile the file leaves out: a viewer shows the colours the document has.
+        // They are still rendered from the document with its profile, which the compositor reads its pixels through
+        // (a CMYK document's inks, a gray document's patterns).
+        let mut doc = std::borrow::Cow::Borrowed(source.as_ref());
+        let mut retag = None;
+        if !opts.encode.embed_icc && doc.icc_profile.is_some() {
+            let from = psd_thumbnail::composite_profile(source.as_ref());
+            doc.to_mut().icc_profile = None;
+            retag = Some(PreviewRetag::new(&from, &pcraft_full_composite_icc(doc.as_ref())));
+        }
+        let retagged = |mut image: photocraft_raster::Rgba8Image| {
+            if let Some(retag) = &retag {
+                retag.convert(&mut image);
+            }
+            image
+        };
+        let thumbnail = Some(retagged(photocraft_compose::thumbnail(source.as_ref(), 256)));
         ctl.check().map_err(|_| IoError::Cancelled)?;
         ctl.progress(PCRAFT_THUMBNAIL_DONE);
-        let composite = Some(photocraft_compose::thumbnail(doc.as_ref(), 1024));
+        let composite = Some(retagged(photocraft_compose::thumbnail(source.as_ref(), 1024)));
         ctl.check().map_err(|_| IoError::Cancelled)?;
         ctl.progress(PCRAFT_PREVIEWS_DONE);
         let mut full_composite = None;
         if opts.pcraft_full_composite {
-            full_composite = with_span(ctl, PCRAFT_PREVIEWS_DONE, PCRAFT_FULL_COMPOSITE_DONE, |ctl| pcraft_full_composite_with(doc.as_ref(), ctl))?;
+            full_composite =
+                with_span(ctl, PCRAFT_PREVIEWS_DONE, PCRAFT_FULL_COMPOSITE_DONE, |ctl| pcraft_full_composite_with(source.as_ref(), ctl))?.map(retagged);
             ctl.check().map_err(|_| IoError::Cancelled)?;
             ctl.progress(PCRAFT_FULL_COMPOSITE_DONE);
         }
@@ -1518,7 +1537,8 @@ fn export_stages_with_renderer(
             Some(cache) => cache.encode(doc.as_ref(), &previews)?,
             None => photocraft_format::save_to_bytes(doc.as_ref(), &previews)?,
         };
-        return Ok(ExportResult { bytes, warnings: Vec::new() }.into());
+        let warnings = retag.and_then(PreviewRetag::warning).into_iter().collect();
+        return Ok(ExportResult { bytes, warnings }.into());
     }
     if ext == "psd" || ext == "psb" {
         let o = PsdExportOptions {
@@ -1573,6 +1593,52 @@ fn export_stages_with_renderer(
         return Ok(res.into());
     }
     flat::export_flat_with_renderer(doc, format, opts, ctl, renderer).map(EncodedExport::from)
+}
+
+/// The colour conversion of a `.pcraft` file's previews when the file is saved without the document's profile
+/// (#26063): from the profile the document's composite is in to the one the previews are tagged with.
+struct PreviewRetag {
+    /// `None` when both profiles hold the same colours: the pixels stay as they are.
+    transform: Option<craft_cms::Transform>,
+    /// Why the pixels could not be converted, if they could not.
+    refused: std::cell::RefCell<Option<String>>,
+}
+
+impl PreviewRetag {
+    fn new(from: &craft_cms::Profile, tagged: &[u8]) -> Self {
+        let transform = craft_cms::Profile::parse(tagged).map_err(|e| e.to_string()).and_then(|to| {
+            if from.same_colors(&to) {
+                return Ok(None);
+            }
+            craft_cms::Transform::new(from, &to, craft_cms::Intent::RelativeColorimetric, true).map(Some).map_err(|e| e.to_string())
+        });
+        match transform {
+            Ok(transform) => Self { transform, refused: None.into() },
+            Err(e) => Self { transform: None, refused: Some(e).into() },
+        }
+    }
+
+    /// Converts `image`'s straight-alpha pixels in place, a block at a time so a full-size composite is not held twice.
+    fn convert(&self, image: &mut photocraft_raster::Rgba8Image) {
+        const BLOCK: usize = 4 << 16;
+        let Some(transform) = &self.transform else { return };
+        let mut source = Vec::with_capacity(BLOCK.min(image.pixels.len()));
+        for block in image.pixels.chunks_mut(BLOCK) {
+            source.clear();
+            source.extend_from_slice(block);
+            if let Err(e) = transform.convert_u8(&source, 4, block, 4, true) {
+                *self.refused.borrow_mut() = Some(e.to_string());
+                return;
+            }
+        }
+    }
+
+    /// The save's warning when the previews kept the document's colour values under the other profile's tag.
+    fn warning(self) -> Option<String> {
+        self.refused
+            .into_inner()
+            .map(|e| format!("the file's previews could not be converted for a save without the profile, so their colours are approximate: {e}"))
+    }
 }
 
 /// The flattened document at its canvas size, in 8-bit RGBA like a `.pcraft` file's two previews,
