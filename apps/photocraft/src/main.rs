@@ -990,6 +990,7 @@ fn main() -> eframe::Result {
             app.services.right_button_down = tablet::right_button_service();
             app.services.pen_barrel = tablet::pen_barrel_service(&app.stylus.feed);
             app.services.pen_end = tablet::pen_end_service();
+            app.services.pen_touches = tablet::pen_touches_service();
             // Paths on the command line (Linux/Windows file associations, `photocraft a.psd`).
             app.open_paths(&files);
             if !unreadable_paths.is_empty() {

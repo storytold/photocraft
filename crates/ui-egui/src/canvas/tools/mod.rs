@@ -24,7 +24,7 @@ use std::collections::HashMap;
 
 use craft::behavior::geometry::SnapLine;
 use craft::behavior::kurbo::Size;
-use craft::behavior::{CancelReason, Cursor, GesturePhase, PointerButton};
+use craft::behavior::{CancelReason, Cursor, GesturePhase, PointerButton, PointerKind, PointerSample};
 use craft::draw::ui::{CropShown, CropToolPass};
 use craft::keymap::{Key, Mods};
 use craft::ui::canvas::{
@@ -41,6 +41,7 @@ use super::scroll_all_windows::{self, Source};
 use super::zoom_all_windows;
 use crate::PhotocraftApp;
 use crate::state::Tool;
+use crate::stylus::touch_drawing::Maker;
 
 /// A family tool built for one pass: it borrows the pass's [`ToolScope`] and its family's state.
 pub(crate) type FamilyTool<'a> = Box<dyn CanvasTool + 'a>;
@@ -500,6 +501,20 @@ impl CanvasTool for Preflight<'_, '_> {
     }
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        // A finger under Disable Touch Drawing only moves the view: the press, its drags and its release reach no tool.
+        let (blocked, maker) = self.scope.with_app(|app| (app.stylus.touch_drawing.blocks(pointer.pos), app.stylus.touch_drawing.maker(pointer.pos)));
+        if blocked && pointer.button == PointerButton::Primary && !self.inner.view_only() {
+            return ToolAction::Done;
+        }
+        // A pen's press that comes a pass after its touch event has lost its force, which would paint a mouse's full dab.
+        let forced;
+        let pointer = match maker {
+            Maker::Pen { force } if pointer.kind == PointerKind::Mouse && pointer.button == PointerButton::Primary => {
+                forced = pointer.kind(PointerKind::Touch).sample(PointerSample::new(force).with_rotation(None));
+                &forced
+            }
+            _ => pointer,
+        };
         let tool = self.tool;
         let doc = cx.space().map(|space| space.view.to_doc(pointer.pos));
         if self.selected_canvas
@@ -598,6 +613,10 @@ impl CanvasTool for Preflight<'_, '_> {
     }
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
+        // No stand-in gets a blocked finger's press either.
+        if button == PointerButton::Primary && !self.inner.view_only() && self.scope.with_app(|app| app.stylus.touch_drawing.blocks_now()) {
+            return true;
+        }
         if self.selected_canvas && color_hud_press(self.tool, button, mods).is_some() {
             return true;
         }
@@ -974,6 +993,7 @@ fn overlay_blocks_hover(ctx: &egui::Context) -> bool {
 /// the picture of the same pass. The document's own canvas (`CanvasHost::primary`) also offers tool stand-ins.
 pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out: &ToolPass, mut shown: BodyShown, covered: CoveredEdges) -> ToolHostResponse {
     let ctx = ui.ctx().clone();
+    app.stylus.touch_drawing.note_pass(&ctx);
     let scoped_eyedropper = super::sampling::has_inactive_source(app);
     if app.ui.tool == Tool::Eyedropper && app.session.active_index() != Some(host.idx) && !scoped_eyedropper {
         // Let the pane or window activate the document without running the Eyedropper.

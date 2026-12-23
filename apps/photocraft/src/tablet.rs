@@ -33,13 +33,57 @@ pub fn pen_reading(reading: Reading) -> PenSample {
 
 /// Writes paired native readings into `feed` (`None` = a mouse).
 pub fn reading_sink(feed: StylusFeed) -> impl Fn(Option<Reading>) + Send + Sync + 'static {
-    move |reading| feed.set(reading.map(pen_reading))
+    move |reading| {
+        #[cfg(target_os = "windows")]
+        pen_ids::note();
+        feed.set(reading.map(pen_reading));
+    }
 }
 
 /// Legacy sample-only fixtures intentionally provide no rotation provenance.
 #[cfg(test)]
 pub fn sink(feed: StylusFeed) -> impl Fn(Option<Sample>) + Send + Sync + 'static {
     move |s| feed.set(s.map(pen_sample))
+}
+
+/// The pointer ids Windows reports as a pen's (`PT_PEN`): the pressure cannot tell a pen from a finger, as a touch
+/// screen without a force sensor reports half pressure. winit's touch ids are the pointer ids.
+#[cfg(target_os = "windows")]
+mod pen_ids {
+    use std::sync::{Mutex, PoisonError};
+
+    /// The pens seen since the last [`take`]: one can leave before the frame that handles its contact.
+    static SEEN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+    fn add(seen: &mut Vec<u32>) {
+        if let Some(id) = craft_tablet::windows_ink::pen_pointer_id()
+            && !seen.contains(&id)
+        {
+            seen.push(id);
+        }
+    }
+
+    /// The Ink reader calls the sink for each pen message before winit handles it.
+    pub fn note() {
+        add(&mut SEEN.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+
+    pub fn take() -> Vec<egui::TouchId> {
+        let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+        add(&mut seen);
+        std::mem::take(&mut *seen).into_iter().map(|id| egui::TouchId(u64::from(id))).collect()
+    }
+}
+
+/// Which touch contacts are a pen's, by the device's own type (Windows).
+#[cfg(target_os = "windows")]
+pub fn pen_touches_service() -> Option<photocraft_ui_egui::PenTouchesFn> {
+    Some(Box::new(pen_ids::take))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn pen_touches_service() -> Option<photocraft_ui_egui::PenTouchesFn> {
+    None
 }
 
 /// Starts the pen reader for the main window, writing into `feed`; `wintab` is the WinTab preference (Windows).
@@ -479,6 +523,36 @@ mod tests {
         assert_eq!(app.ui.tool, Tool::Brush);
     }
 
+    /// The pointer hooks' state is the process's: the tests that write it take turns.
+    #[cfg(target_os = "windows")]
+    static INK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Windows: the device's own type names the pen's contacts, also a pen that left before the frame, and never a
+    /// finger's.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_pen_contacts_come_from_the_device_type() {
+        use craft_tablet::windows_ink::{WM_POINTERDOWN, WM_POINTERLEAVE, WM_POINTERUP, WM_POINTERUPDATE, handle_pointer_message};
+        let _turn = INK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let touches = pen_touches_service().unwrap();
+        let sink = reading_sink(StylusFeed::default());
+        let [pen, finger] = [41, 42];
+        handle_pointer_message(WM_POINTERLEAVE, 1, |_| None);
+        touches();
+        for message in [WM_POINTERDOWN, WM_POINTERUPDATE, WM_POINTERUP] {
+            handle_pointer_message(message, finger, |_| None);
+            sink(None);
+        }
+        assert!(touches().is_empty(), "a finger is no pen");
+        handle_pointer_message(WM_POINTERDOWN, pen, |_| Some(0));
+        sink(Some(Reading::new(Sample { pressure: 0.5, ..Default::default() }, None)));
+        handle_pointer_message(WM_POINTERDOWN, finger, |_| None);
+        handle_pointer_message(WM_POINTERLEAVE, pen, |_| None);
+        sink(None);
+        assert_eq!(touches(), [egui::TouchId(pen as u64)], "the pen touched and left before the frame");
+        assert!(touches().is_empty(), "its id is free for a finger again");
+    }
+
     /// Windows: what the pointer hooks record reaches the Eraser switch through the service the
     /// app installs (#2285).
     #[cfg(target_os = "windows")]
@@ -488,6 +562,7 @@ mod tests {
             PEN_FLAG_ERASER, PEN_FLAG_INVERTED, WM_POINTERDOWN, WM_POINTERLEAVE, WM_POINTERUP, WM_POINTERUPDATE, handle_pointer_message,
         };
         use photocraft_ui_egui::stylus::Stylus;
+        let _turn = INK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         app.services.pen_end = pen_end_service();
         app.ui.tool = Tool::Brush;
