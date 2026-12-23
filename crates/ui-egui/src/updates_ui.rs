@@ -65,10 +65,15 @@ fn parse_failed_install_reason(reason: &str) -> Option<(&str, &str)> {
 /// English is the key and translations live in `storytold/craft-i18n`). Other errors pass through.
 #[cfg(not(target_arch = "wasm32"))]
 fn translate_failed_install_reason(reason: &str) -> String {
+    translate_failed_install_reason_with(reason, crate::i18n::t)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn translate_failed_install_reason_with<'a>(reason: &str, translate: impl FnOnce(&'static str) -> &'a str) -> String {
     let Some((version, running)) = parse_failed_install_reason(reason) else {
         return reason.to_owned();
     };
-    crate::i18n::fmt(crate::i18n::t(FAILED_INSTALL_MSG), &[("version", version), ("running", running)])
+    crate::i18n::fmt(translate(FAILED_INSTALL_MSG), &[("version", version), ("running", running)])
 }
 
 /// The `Updater`'s own check, except for a release this copy installed itself a moment ago and
@@ -205,7 +210,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// The updater's installation progress or error line, for `ui.inspect`.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn status_message(app: &PhotocraftApp) -> Option<String> {
-    app.updates_rt.updater.as_ref()?.status_message().map(|msg| translate_failed_install_reason(&msg))
+    let updater = app.updates_rt.updater.as_ref()?;
+    if let Some(msg) = updater.status_message() {
+        return Some(translate_failed_install_reason(&msg));
+    }
+    match updater.status() {
+        craft::update::updater::Status::Failed(reason) => Some(translate_failed_install_reason(reason)),
+        _ => None,
+    }
 }
 
 /// The web build has no updater, so no message.
@@ -351,12 +363,32 @@ mod tests {
 
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
-    fn failed_install_reason_is_matched_for_ui_thread_translation() {
+    fn failed_install_reason_is_translated_and_exposed_to_ui_inspect() {
         let english = format_failed_install_reason("0.18.0", "0.17.0");
         assert_eq!(parse_failed_install_reason(&english), Some(("0.18.0", "0.17.0")));
-        assert_eq!(translate_failed_install_reason(&english), english);
+        assert_eq!(
+            translate_failed_install_reason_with(&english, |key| {
+                assert_eq!(key, FAILED_INSTALL_MSG);
+                "PhotoCraft {version} wurde installiert, es läuft jedoch noch {running}."
+            }),
+            "PhotoCraft 0.18.0 wurde installiert, es läuft jedoch noch 0.17.0."
+        );
         assert_eq!(parse_failed_install_reason("network timeout"), None);
-        assert_eq!(translate_failed_install_reason("network timeout"), "network timeout");
+        assert_eq!(translate_failed_install_reason_with("network timeout", |_| panic!("unrelated errors must not be translated")), "network timeout");
+
+        // End-to-end: a background check failing with the loop-guard reason surfaces through
+        // `status_message` (`ui.inspect`) after `show` polls the updater on the UI thread.
+        let source: craft::update::updater::CheckSource = Arc::new(move || Err(format_failed_install_reason("0.18.0", "0.17.0").into()));
+        let mut app = app();
+        app.updates_rt.updater = Some(craft::update::updater::Updater::new(&crate::UPDATE_APP, "0.17.0").with_source(source));
+        let ctx = app.ctx().clone();
+        menus::invoke(&mut app, &ctx, "help.checkForUpdates", serde_json::json!({})).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while status_message(&app).is_none() && std::time::Instant::now() < deadline {
+            show(&mut app, &ctx);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(status_message(&app).as_deref(), Some(english.as_str()));
     }
 }
 
