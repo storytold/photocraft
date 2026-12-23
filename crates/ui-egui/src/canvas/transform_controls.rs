@@ -127,7 +127,7 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
         }
         // The box Free Transform opens on them: the content's frames joined (#20036).
         let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
-        photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids)
+        crate::transform_tool::video_canvas_frame(app).unwrap_or_else(|| photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids))
     };
     if b.is_empty() {
         return None;
@@ -418,3 +418,7 @@ mod transform_controls_locked_hidden_tests;
 #[cfg(test)]
 #[path = "transform_controls_reference_point_tests.rs"]
 mod transform_controls_reference_point_tests;
+
+#[cfg(test)]
+#[path = "transform_controls_video_layer_tests.rs"]
+mod transform_controls_video_layer_tests;

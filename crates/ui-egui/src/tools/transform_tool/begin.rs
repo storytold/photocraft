@@ -282,7 +282,8 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     }
     // Use the same Free Transform frame as the multi-layer and rect-less engine routes.
     // The ordinary ink check above still handles empty layers and the independent preview path.
-    let b = photocraft_engine::transform_cmds::transform_frame_of(&doc, &[id]);
+    let canvas = if entry == Entry::Controls { video_canvas_frame(app) } else { None };
+    let b = canvas.unwrap_or_else(|| photocraft_engine::transform_cmds::transform_frame_of(&doc, &[id]));
     // A paragraph's letters can draw outside its text box (descenders, accents): the preview image
     // covers the box joined with them (`prepare_layer`), and the box's transform carries that area.
     let texture = b.union(&ink);
@@ -467,6 +468,19 @@ fn prepare_command(
             finish(app, prepared)
         }
     }
+}
+
+/// The whole canvas, the box Move › Show Transform Controls draws on a lone blank-made video layer whose current frame
+/// has pixels, as measured in the reference application (#27189). [`begin_from_controls`] opens its session on the same
+/// frame, so the grip a drag took stays under the pointer. Not measured, so the content's box stays: an empty frame,
+/// several or linked layers, a selection, and loaded footage, whose own size the layer does not keep.
+pub(crate) fn video_canvas_frame(app: &PhotocraftApp) -> Option<photocraft_geom::Rect> {
+    let (_, _, id) = video_layer_to_convert(app)?;
+    let st = app.session.active()?;
+    let layer = st.doc.layer(id)?;
+    let blank = layer.video.as_ref().is_some_and(|video| video.source == photocraft_doc::VideoSource::Blank);
+    let whole = blank && st.doc.selection.is_none() && photocraft_engine::float_cmds::floating(st).is_none();
+    (whole && !photocraft_engine::transform_cmds::content_frame(&st.doc, layer).is_empty()).then(|| st.doc.bounds())
 }
 
 /// A single video layer whose content the Edit transform command would put in the box.
