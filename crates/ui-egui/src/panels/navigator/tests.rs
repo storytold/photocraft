@@ -181,10 +181,17 @@ fn a_typed_zoom_takes_with_animated_zoom() {
     let mut h = whole_app(true);
     // The Navigator's field is the upper of exactly two zoom fields (the status bar's is at the bottom): with only
     // one there, typing into it would not test the Navigator.
-    let mut fields: Vec<egui::Rect> = h.get_all_by_label("Zoom").filter(|n| n.accesskit_node().role() == Role::SpinButton).map(|n| n.rect()).collect();
-    assert_eq!(fields.len(), 2, "the Navigator's and the status bar's zoom fields: {fields:?}");
-    fields.sort_by(|a, b| a.top().total_cmp(&b.top()));
-    let field = fields[0];
+    let fields = |h: &Harness<'static, Box<PhotocraftApp>>| {
+        let mut fields: Vec<(egui::Rect, Option<String>)> = h
+            .get_all_by_label("Zoom")
+            .filter(|n| n.accesskit_node().role() == Role::SpinButton)
+            .map(|n| (n.rect(), n.accesskit_node().value().map(|v| v.to_string())))
+            .collect();
+        assert_eq!(fields.len(), 2, "the Navigator's and the status bar's zoom fields: {fields:?}");
+        fields.sort_by(|a, b| a.0.top().total_cmp(&b.0.top()));
+        fields
+    };
+    let field = fields(&h)[0].0;
     h.hover_at(field.center());
     h.run_steps(1);
     h.drag_at(field.center());
@@ -197,6 +204,13 @@ fn a_typed_zoom_takes_with_animated_zoom() {
     h.run_steps(1);
     h.key_press(egui::Key::Enter);
     h.run_steps(60);
+    let shown = {
+        let app = h.state();
+        shown_camera(&h.ctx, CanvasHost::primary(app, 0), &app.ui.views[0], app.canvas_ppp()).0
+    };
     assert!((h.state().ui.views[0].zoom - 3.0).abs() < 1e-3, "the canvas zooms to the typed 300 %: {}", h.state().ui.views[0].zoom);
-    assert!(percents(&h).iter().any(|p| (p - 300.0).abs() < 0.5), "the zoom fields show the typed 300 %: {:?}", percents(&h));
+    assert!((shown - 3.0).abs() < 1e-3, "the displayed canvas reaches the typed 300 %: {shown}");
+    let navigator = fields(&h)[0].1.clone();
+    let navigator = navigator.as_deref().and_then(|v| v.trim().trim_end_matches('%').trim().parse::<f32>().ok());
+    assert!(navigator.is_some_and(|p| (p - 300.0).abs() < 0.5), "the Navigator's own zoom field shows the typed 300 %: {navigator:?}");
 }
