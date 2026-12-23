@@ -580,6 +580,10 @@ mod channels_multichannel_rows_tests;
 mod channels_multichannel_thumbnail_tests;
 
 #[cfg(test)]
+#[path = "channels_quick_mask_delete_key_tests.rs"]
+mod channels_quick_mask_delete_key_tests;
+
+#[cfg(test)]
 #[path = "channels_quick_mask_footer_tests.rs"]
 mod channels_quick_mask_footer_tests;
 
