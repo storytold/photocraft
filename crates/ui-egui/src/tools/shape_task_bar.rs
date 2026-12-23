@@ -85,10 +85,6 @@ fn target_with(app: &PhotocraftApp, chrome_hiding: bool) -> Option<Target> {
         return None;
     }
     let st = app.session.active()?;
-    // A selection on the canvas brings its own bar instead (#29026).
-    if crate::tools::selection_task_bar::selected_on_canvas(app) {
-        return None;
-    }
     let [id] = st.selected_layers() else { return None };
     let layer = st.doc.layer(*id)?;
     // Hidden by itself or by a group around it: the shape is not on the canvas.
@@ -98,6 +94,11 @@ fn target_with(app: &PhotocraftApp, chrome_hiding: bool) -> Option<Target> {
     let LayerContent::Shape(shape) = &layer.content else { return None };
     // Only a live rectangle was measured in the reference; other shapes keep no bar.
     if !matches!(shape.live, Some(LiveShape::Rect { .. })) {
+        return None;
+    }
+    // A selection on the canvas brings its own bar instead (#29026). Checked only once the layer is a live rectangle,
+    // as it may scan the selection's bounds.
+    if crate::tools::selection_task_bar::selected_on_canvas(app) {
         return None;
     }
     let (x0, y0, x1, y1) = shape.path.control_bounds()?;
