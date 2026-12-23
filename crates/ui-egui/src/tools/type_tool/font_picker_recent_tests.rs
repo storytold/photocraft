@@ -109,7 +109,15 @@ fn picks_by_click_right_click_and_enter_head_the_reopened_list_newest_first() {
     let shown = rows(&h);
     assert_eq!(shown[0], "JetBrains Mono", "the newest stays: {shown:?}");
     let one_recent = shown_rows(&h);
-    assert_eq!(one_recent[1], two_recents[2], "the older recent leaves the section, so all families start one row higher: {one_recent:?}");
+    // Every row after the section sits one row higher. A run of rows, not one, tells the lists apart when the
+    // first ordinary family is Inter, as it is without system fonts: the retained recent Inter row then equals it.
+    let same = (one_recent.len() - 1).min(two_recents.len() - 2);
+    assert!(same >= 2, "rows enough to compare: {one_recent:?} / {two_recents:?}");
+    assert_eq!(
+        one_recent[1..1 + same],
+        two_recents[2..2 + same],
+        "the older recent leaves the section, so all families start one row higher: {one_recent:?} / {two_recents:?}"
+    );
     scroll_until(&mut h, "Inter among all families", |rows| rows.iter().any(|row| row == "Inter"));
 }
 
