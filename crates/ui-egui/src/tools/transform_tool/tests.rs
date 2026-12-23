@@ -3386,6 +3386,19 @@ fn an_emptied_paragraph_shows_no_transform_controls() {
     assert!(crate::canvas::transform_controls_frame(&app).is_none(), "so the Move tool shows no controls for it");
 }
 
+/// Read the isolated preview the canvas uploads for a small CPU-rendered mask test.
+fn isolated_transform_preview(app: &mut PhotocraftApp, ctx: &egui::Context) -> Arc<egui::ColorImage> {
+    let mut texture = None;
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        texture = crate::channel_transform_preview::texture(app, ui.ctx(), 0, None);
+    });
+    let changes = output.textures_delta.set.get(&texture.expect("an isolated transform texture")).expect("a texture upload");
+    let egui::ImageData::Color(image) = &changes.last().expect("a texture image").image;
+    let image = image.clone();
+    output.textures_delta.clear();
+    image
+}
+
 #[test]
 fn free_transform_selection_of_adjustment_layer_mask_previews_and_commits() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -3407,15 +3420,12 @@ fn free_transform_selection_of_adjustment_layer_mask_previews_and_commits() {
     begin(&mut app, &ctx).unwrap();
     assert_eq!(open(&app).target, Some(json!("mask")), "selection transform targets the mask");
     assert_eq!(rect_of(open(&app)), [10.0, 10.0, 30.0, 30.0]);
-    let pv = app.transform_preview.as_ref().unwrap();
-    let preview_layer = pv.doc.layer(id).unwrap();
-    assert!(preview_layer.visible, "unselected parts of the adjustment stay visible during preview");
-    let preview_mask = &preview_layer.mask.as_ref().unwrap().surface;
-    assert!(preview_mask.sample_channel(15, 15, 0) > 0.99, "selected mask region is vacated in preview doc");
-    assert!(preview_mask.sample_channel(15, 55, 0) < 0.01, "unselected mask region stays intact in preview doc");
-    let shown = shown_texels(&app);
-    assert_eq!(texel_alpha(&shown, 5, 5), 255, "lifted mask preview has opaque texels");
     move_box(&mut app, 30.0, 0.0);
+    let shown = isolated_transform_preview(&mut app, &ctx);
+    assert_eq!(shown.size, [80, 80]);
+    assert_eq!(shown[(15, 15)], Color32::BLACK, "Invert now applies in the vacated region");
+    assert_eq!(shown[(45, 15)], Color32::WHITE, "the moved mask hides Invert at its destination");
+    assert_eq!(shown[(15, 55)], Color32::WHITE, "the unselected mask still hides Invert");
     commit(&mut app);
     assert!(!app.ui.status_error, "{}", app.ui.status);
     let st = app.session.active().unwrap();
@@ -3430,12 +3440,16 @@ fn free_transform_selection_of_pixel_layer_targeted_linked_mask_previews_mask() 
     app.ui.mask_target = true;
     app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 16})).unwrap();
     app.sync_views();
+    app.run("view.layerMask", json!({"mode": "gray"})).unwrap();
     let ctx = app.ctx().clone();
     begin(&mut app, &ctx).unwrap();
     assert_eq!(open(&app).target, Some(json!("mask")));
-    let shown = shown_texels(&app);
-    assert_eq!(texel_alpha(&shown, 4, 4), 255, "targeted mask selection previews its own mask texels");
     move_box(&mut app, 20.0, 0.0);
+    let shown = isolated_transform_preview(&mut app, &ctx);
+    assert_eq!(shown.size, [64, 64]);
+    assert_eq!(shown[(4, 4)], Color32::WHITE, "the source reveals again");
+    assert_eq!(shown[(24, 4)], Color32::BLACK, "the mask preview follows the box");
+    assert_eq!(shown[(4, 24)], Color32::BLACK, "mask pixels outside the selection stay put");
     commit(&mut app);
     assert!(!app.ui.status_error, "{}", app.ui.status);
     let st = app.session.active().unwrap();

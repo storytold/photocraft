@@ -1497,26 +1497,35 @@ fn selection_ctrl_drag_copies_and_moves_mask_on_adjustment_layer() {
     app.ui.tool_options.move_auto_select = false;
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
-    assert!(super::moves_selected_pixels_with(&app, Tool::Move), "Move floats selected mask on adjustment layer");
+    assert_eq!(super::channel_target(&app), Some(super::MoveTarget::Mask(id)));
     let mask_at = |doc: &photocraft_doc::Document, x, y| doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(x, y, 0);
+    let move_patch = |app: &mut PhotocraftApp, [x, y]: [f64; 2], [to_x, to_y]: [f64; 2], alt| {
+        let st = app.session.active().unwrap();
+        let before = st.doc.clone();
+        let history = st.history.past_len();
+        let mods = egui::Modifiers { command: true, mac_cmd: true, alt, ..Default::default() };
+        crate::canvas::tool_event(app, ToolEvent::Down { x, y, pressure: 1.0 }, mods);
+        crate::canvas::tool_event(app, ToolEvent::Move { x: to_x, y: to_y, pressure: 1.0 }, mods);
+        let (shown, _) = super::display_doc(app, 0).expect("live mask preview");
+        assert!(std::sync::Arc::ptr_eq(&app.session.active().unwrap().doc, &before));
+        crate::canvas::tool_event(app, ToolEvent::Up { x: to_x, y: to_y }, mods);
+        let st = app.session.active().unwrap();
+        assert_eq!(st.doc.layer(id), shown.layer(id));
+        assert_eq!(st.doc.selection, shown.selection);
+        assert_eq!(st.history.past_len(), history + 1);
+        assert_eq!(offset(app), None, "the native mask edit commits on release");
+    };
     // Ctrl+Alt-drag inside the selection copies the selected mask patch instead of snapping back.
-    let copy_mods = egui::Modifiers { command: true, mac_cmd: true, alt: true, ..Default::default() };
-    drag(&mut app, [20.0, 20.0], [50.0, 20.0], copy_mods);
-    assert_eq!(offset(&app), Some((30, 0)), "copied mask patch floats at dragged offset");
-    let shown = super::display_doc(&mut app, 0).expect("live preview of floating mask").0;
-    assert_eq!(mask_at(&shown, 15, 15), 0.0, "preview keeps original mask patch");
-    assert_eq!(mask_at(&shown, 45, 15), 0.0, "preview shows copied mask patch at offset");
-    app.run("select.drop", json!({})).unwrap();
+    move_patch(&mut app, [20.0, 20.0], [50.0, 20.0], true);
     let st = app.session.active().unwrap();
     assert_eq!(mask_at(&st.doc, 15, 15), 0.0, "original mask patch kept");
     assert_eq!(mask_at(&st.doc, 45, 15), 0.0, "copied mask patch committed");
     assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(40, 10, 60, 30), "selection moved with copy");
     // Ctrl-drag inside the selection moves (cuts) the selected mask patch cleanly.
-    let cut_mods = egui::Modifiers { command: true, mac_cmd: true, ..Default::default() };
-    drag(&mut app, [50.0, 20.0], [50.0, 45.0], cut_mods);
-    assert_eq!(offset(&app), Some((0, 25)), "cut mask patch floats at dragged offset");
-    app.run("select.drop", json!({})).unwrap();
+    move_patch(&mut app, [50.0, 20.0], [50.0, 45.0], false);
     let st = app.session.active().unwrap();
+    assert_eq!(mask_at(&st.doc, 15, 15), 0.0, "the original patch stays");
+    assert_eq!(mask_at(&st.doc, 45, 15), 1.0, "the previous location is vacated");
     assert_eq!(mask_at(&st.doc, 45, 40), 0.0, "cut mask patch landed");
     assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(40, 35, 60, 55), "selection moved with cut");
 }
