@@ -264,18 +264,30 @@ fn a_condensed_static_face_keeps_its_width_at_another_weight() {
     }
 }
 
+/// The normal width of an instance is kept too when the face's own default is another one.
+#[test]
+fn a_weight_change_keeps_a_normal_width_that_is_not_the_default() {
+    let family = "Mixed Weight Extended";
+    install(vec![variable_face_over(family, b"wdth", [100.0, 125.0, 125.0])]);
+    let axes = width(json!({"font": family}), &[json!({"variations": {"wght": 700, "wdth": 100}})]);
+    let default = width(json!({"font": family, "weight": 700}), &[]);
+    assert!(!same(axes, default), "the axis shows: {axes} vs {default}");
+    let kept = width(json!({"font": format!("{}-LightCondensed", family.replace(' ', ""))}), &[json!({"weight": 700})]);
+    assert!(same(kept, axes), "{kept} vs {axes}, default {default}");
+}
+
 /// An upright variable face that slants through an axis draws italic type slanted forward.
 #[test]
 fn an_italic_weight_uses_the_slant_axis() {
-    let family = "Mixed Weight Slant";
-    let mut faces = statics(family);
-    faces.push(variable_face_over(family, b"slnt", [-10.0, 0.0, 0.0]));
-    install(faces);
-    let upright = width(json!({"font": family, "weight": 900}), &[]);
-    let axes = width(json!({"font": family}), &[json!({"variations": {"wght": 900, "slnt": -10}})]);
-    assert!(!same(axes, upright), "the axis shows: {axes} vs {upright}");
-    let italic = width(json!({"font": family, "weight": 900, "italic": true}), &[]);
-    assert!(same(italic, axes), "{italic} vs {axes}, upright {upright}");
+    for (family, mut faces) in [("Mixed Weight Slant", statics("Mixed Weight Slant")), ("Alone Weight Slant", Vec::new())] {
+        faces.push(variable_face_over(family, b"slnt", [-10.0, 0.0, 0.0]));
+        install(faces);
+        let upright = width(json!({"font": family, "weight": 900}), &[]);
+        let axes = width(json!({"font": family}), &[json!({"variations": {"wght": 900, "slnt": -10}})]);
+        assert!(!same(axes, upright), "the axis shows: {axes} vs {upright}");
+        let italic = width(json!({"font": family, "weight": 900, "italic": true}), &[]);
+        assert!(same(italic, axes), "{family}: {italic} vs {axes}, upright {upright}");
+    }
 }
 
 /// The slant decides before the weight: an upright variable face does not replace a static italic
