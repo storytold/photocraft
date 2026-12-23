@@ -622,10 +622,12 @@ impl CanvasTool for Preflight<'_, '_> {
     /// A quick-pick chord keeps the pointer: the press is the preflight's. Otherwise the Adjustment
     /// Brush keeps its own ⌥-press but lends the pointer to the Eyedropper stand-in while "Choose an
     /// object" is on, so ⌥ shows the eyedropper (#20043); a dialog's canvas pick keeps its own ⌥.
+    /// A shape tool lends the pointer where its ⌥-press samples (#28276).
     fn lends(&self, cx: &ToolContext<'_>) -> bool {
         (self.dialog || !self.scope.with_app(|app| super::quick_pick::takes(app, cx.mods)))
             && (self.inner.lends(cx)
-                || (self.own_tool && self.alt_stand_in && self.scope.with_app(|app| super::cursor_policy::adjustment_brush_alt_samples(app, cx.mods))))
+                || (self.own_tool && self.alt_stand_in && self.scope.with_app(|app| super::cursor_policy::adjustment_brush_alt_samples(app, cx.mods)))
+                || self.shape_lends(cx))
     }
 
     fn autoscrolls(&self) -> bool {
@@ -654,6 +656,16 @@ impl CanvasTool for Preflight<'_, '_> {
 }
 
 impl Preflight<'_, '_> {
+    /// Whether an ⌥-press of the selected shape tool at the pointer would go to the Eyedropper stand-in (`press`).
+    fn shape_lends(&self, cx: &ToolContext<'_>) -> bool {
+        if self.dialog || !self.own_tool || !self.alt_stand_in {
+            return false;
+        }
+        let (Some(space), Some(pointer)) = (cx.space(), cx.pointer.as_ref()) else { return false };
+        let at = space.view.to_doc(pointer.pos);
+        self.scope.with_app(|app| super::cursor_policy::shape_alt_hover_samples(app, cx.mods, [at.x, at.y]))
+    }
+
     /// The refusals of a painting press: a hidden or locked target, a layer that must be rasterized first, a group, a
     /// Clone Stamp with no source, the Spot Healing Brush's Alt-click, and the first Mixer Brush stroke under a symmetry
     /// (its one-time alert). Each says why itself; true when the press is refused.

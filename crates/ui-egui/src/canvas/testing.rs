@@ -305,15 +305,16 @@ pub(crate) fn secondary_click(app: &mut PhotocraftApp, at: [f64; 2], mods: Modif
     settle(app);
 }
 
-/// A double click at `at`: one click with a count of 2, so egui counts the presses. The second press shares a frame
-/// with the first release, as in a quick double click, so its own release is reported one frame after the input is
-/// delivered: the window asks for that frame, and so does this.
+/// A double click at `at`: two clicks in a row, each press and release in a frame of its own. A click with a count of 2
+/// puts the second press in the first release's frame, which the path overlay misses (storytold/craft-libs#10849).
 pub(crate) fn double_click(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
     shown(app);
     let pos = to_screen(app, at);
-    WindowHost::of(&ctx(app)).inject_click(egui::ViewportId::ROOT, pos, PointerButton::Primary, 2, held(mods), false);
+    let host = WindowHost::of(&ctx(app));
+    for _ in 0..2 {
+        host.inject_click(egui::ViewportId::ROOT, pos, PointerButton::Primary, 1, held(mods), false);
+    }
     settle(app);
-    run_frame(app);
 }
 
 /// A key press and release with `mods` held. The app's key route runs first in the frame and reads the claims the tool
