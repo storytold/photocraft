@@ -258,21 +258,20 @@ fn stayed_beside_image(app: &PhotocraftApp, stroke: &PaintStroke) -> bool {
     })
 }
 
-/// Does the segment from `a` to `b` pass through the inside of `rect`?
+/// Does the segment from `a` to `b` reach `rect`, whose right and bottom edges are outside it?
 fn segment_crosses(a: [f64; 2], b: [f64; 2], rect: photocraft_geom::Rect) -> bool {
     let (mut from, mut to) = (0.0f64, 1.0f64);
     for (a, b, lo, hi) in [(a[0], b[0], rect.x0, rect.x1), (a[1], b[1], rect.y0, rect.y1)] {
         let (d, lo, hi) = (b - a, f64::from(lo), f64::from(hi));
-        if d == 0.0 {
-            if a < lo || a >= hi {
-                return false;
-            }
-        } else {
+        if d != 0.0 {
             let (enter, leave) = if d > 0.0 { ((lo - a) / d, (hi - a) / d) } else { ((hi - a) / d, (lo - a) / d) };
             (from, to) = (from.max(enter), to.min(leave));
         }
     }
-    from < to
+    // The middle of the part between the edges tells a touched corner and a segment along an edge apart.
+    let mid = (from + to) / 2.0;
+    let at = [a[0] + (b[0] - a[0]) * mid, a[1] + (b[1] - a[1]) * mid];
+    from <= to && rect.contains(at[0].floor() as i32, at[1].floor() as i32)
 }
 
 /// Does a `tool` stroke change while the pointer is held still: a live stroke's airbrush or

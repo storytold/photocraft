@@ -53,6 +53,10 @@ fn steps(h: &H) -> usize {
     h.state().session.active().unwrap().history.past_len()
 }
 
+fn background_pixel(h: &H, x: i32, y: i32) -> [f32; 4] {
+    h.state().session.active().unwrap().doc.background().and_then(|l| l.surface()).unwrap().rgba(x, y)
+}
+
 fn alerts(h: &H) -> usize {
     h.state().framework.dialogs.open_dialogs().len()
 }
@@ -225,10 +229,14 @@ fn an_out_of_range_angle_alerts_and_the_click_still_adds_a_state() {
 #[test]
 fn a_click_on_the_image_that_commits_a_value_still_paints() {
     let mut h = harness();
+    h.state_mut().run("edit.fill", json!({"color": "#2030c0"})).unwrap();
+    h.state_mut().run("history.setSource", json!({"state": 0})).unwrap();
     let n = steps(&h);
     draft(&mut h, "Angle", "30");
+    let before = background_pixel(&h, 32, 24);
     click_doc(&mut h, [32.0, 24.0]);
     assert_eq!((h.state().session.tools.brush.angle, steps(&h)), (30.0, n + 1));
+    assert_ne!(background_pixel(&h, 32, 24), before);
 }
 
 /// The strokes of a click just beside the image reach over its edge.
@@ -239,11 +247,10 @@ fn a_click_near_the_edge_that_commits_a_value_still_paints_what_reaches_the_imag
     h.state_mut().run("history.setSource", json!({"state": 0})).unwrap();
     let n = steps(&h);
     draft(&mut h, "Opacity", "30");
-    let pixels = |h: &H| h.state().session.active().unwrap().doc.background().and_then(|l| l.surface()).unwrap().rgba(0, 24);
-    let before = pixels(&h);
+    let before = background_pixel(&h, 0, 24);
     click_doc(&mut h, [-2.0, 24.0]);
     assert_eq!(steps(&h), n + 1);
-    assert_ne!(pixels(&h), before);
+    assert_ne!(background_pixel(&h, 0, 24), before);
 }
 
 /// The box around this path overlaps the image; the path itself does not.
