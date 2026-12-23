@@ -182,7 +182,7 @@ pub fn face_warps(lm: &Landmarks, s: &FaceSliders) -> Vec<LocalWarp> {
         let c = lm[i];
         push(s.eye_size.get(i), &|a| f.warp(c, 0.45, [1.0 + 0.3 * a, 1.0 + 0.3 * a], 0.0, [0.0, 0.0]));
         push(s.eye_width.get(i), &|a| f.warp(c, 0.45, [1.0 + 0.3 * a, 1.0], 0.0, [0.0, 0.0]));
-        push(s.eye_height.get(i), &|a| f.warp(c, 0.45, [1.0, 1.0], 0.0, [0.0, -0.12 * a]));
+        push(s.eye_height.get(i), &|a| f.warp(c, 0.45, [1.0, 1.0 + 0.12 * a], 0.0, [0.0, 0.0]));
         // Positive tilt raises the outer corner: the content moves toward the warp's map, and a
         // clockwise turn by `side · angle` would carry the outer corner (at `side · u`) down.
         push(s.eye_tilt.get(i), &|a| f.warp(c, 0.45, [1.0, 1.0], -side * 0.35 * a, [0.0, 0.0]));
@@ -195,11 +195,13 @@ pub fn face_warps(lm: &Landmarks, s: &FaceSliders) -> Vec<LocalWarp> {
         push(s.smile, &|a| f.warp(lm[i], 0.35, [1.0, 1.0], 0.0, [side * 0.03 * a, -0.08 * a]));
     }
     push(s.upper_lip, &|a| f.warp(f.at(mouth, 0.0, -0.08 * mouth_w), 0.3 * mouth_w.max(0.5), [1.0, 1.0], 0.0, [0.0, -0.05 * a]));
-    push(s.lower_lip, &|a| f.warp(f.at(mouth, 0.0, 0.12 * mouth_w), 0.3 * mouth_w.max(0.5), [1.0, 1.0], 0.0, [0.0, 0.05 * a]));
+    // Positive makes the lower lip thinner: its bottom edge moves up.
+    push(s.lower_lip, &|a| f.warp(f.at(mouth, 0.0, 0.12 * mouth_w), 0.3 * mouth_w.max(0.5), [1.0, 1.0], 0.0, [0.0, -0.05 * a]));
     push(s.mouth_width, &|a| f.warp(mouth, 0.75 * mouth_w.max(0.5), [1.0 + 0.25 * a, 1.0], 0.0, [0.0, 0.0]));
     push(s.mouth_height, &|a| f.warp(mouth, 0.6 * mouth_w.max(0.5), [1.0, 1.0 + 0.3 * a], 0.0, [0.0, 0.0]));
     push(s.forehead, &|a| f.warp(f.at(eye_mid, 0.0, -0.9), 0.9, [1.0, 1.0], 0.0, [0.0, -0.15 * a]));
-    push(s.chin_height, &|a| f.warp(f.at(mouth, 0.0, 0.7), 0.65, [1.0, 1.0], 0.0, [0.0, 0.15 * a]));
+    // Positive raises the bottom of the chin.
+    push(s.chin_height, &|a| f.warp(f.at(mouth, 0.0, 0.7), 0.65, [1.0, 1.0], 0.0, [0.0, -0.15 * a]));
     for side in [-1.0f64, 1.0] {
         push(s.jawline, &|a| f.warp(f.at(mouth, side * 0.85, 0.3), 0.6, [1.0, 1.0], 0.0, [side * 0.14 * a, 0.0]));
         push(s.face_width, &|a| f.warp(f.at(nose, side * 0.95, 0.1), 0.85, [1.0, 1.0], 0.0, [side * 0.15 * a, 0.0]));
@@ -267,14 +269,40 @@ mod tests {
     }
 
     #[test]
-    fn smile_lifts_the_mouth_corners_and_chin_height_lowers_the_chin() {
+    fn eye_height_stretches_the_eyes_in_place() {
+        for (v, taller) in [(100.0, 1.0), (-100.0, -1.0)] {
+            let f = field(FaceSliders { eye_height: EyeSlider::Both(v), ..Default::default() });
+            for x in [40.0, 60.0] {
+                // Taller: content from nearer the eye's centre shows above and below it.
+                let (above, centre, below) = (source(&f, [x, 46.0]), source(&f, [x, 50.0]), source(&f, [x, 54.0]));
+                assert!((above[1] - 46.0) * taller > 0.2, "{v}: {above:?}");
+                assert!((54.0 - below[1]) * taller > 0.2, "{v}: {below:?}");
+                assert!((centre[1] - 50.0).abs() < 0.05, "{v}: the eye stays where it is: {centre:?}");
+                // Its width stays the same.
+                for side in [x - 4.0, x + 4.0] {
+                    assert!((source(&f, [side, 50.0])[0] - side).abs() < 0.05, "{v}: {side}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_positive_lower_lip_raises_its_bottom_edge() {
+        let f = field(FaceSliders { lower_lip: 100.0, ..Default::default() });
+        assert!(source(&f, [50.0, 74.0])[1] > 74.0 + 0.2, "a thinner lip");
+        let f = field(FaceSliders { lower_lip: -100.0, ..Default::default() });
+        assert!(source(&f, [50.0, 74.0])[1] < 74.0 - 0.2, "a fuller lip");
+    }
+
+    #[test]
+    fn smile_lifts_the_mouth_corners_and_chin_height_raises_the_chin() {
         let f = field(FaceSliders { smile: 100.0, ..Default::default() });
         // Content from below the corner now shows at it: the corner moved up.
         assert!(source(&f, [43.0, 71.0])[1] > 71.0 + 0.3);
         let f = field(FaceSliders { chin_height: 100.0, ..Default::default() });
-        assert!(source(&f, [50.0, 88.0])[1] < 88.0 - 0.5, "the chin moved down");
-        let f = field(FaceSliders { chin_height: -100.0, ..Default::default() });
         assert!(source(&f, [50.0, 84.0])[1] > 84.0 + 0.5, "the chin moved up");
+        let f = field(FaceSliders { chin_height: -100.0, ..Default::default() });
+        assert!(source(&f, [50.0, 88.0])[1] < 88.0 - 0.5, "the chin moved down");
     }
 
     #[test]
@@ -307,13 +335,13 @@ mod tests {
 
     #[test]
     fn the_frame_follows_a_tilted_face() {
-        // The same face turned 90° clockwise (eyes one above the other): eye height moves along x.
+        // The same face turned 90° clockwise (eyes one above the other): nose height moves along x.
         let rot = |p: [f64; 2]| [100.0 - p[1], p[0]];
         let turned: Landmarks = FACE.map(rot);
         let mut f = LiquifyField::new(Rect::new(0, 0, 100, 120), 1.0);
-        apply_faces(&mut f, &[(turned, FaceSliders { eye_height: EyeSlider::Both(100.0), ..Default::default() })], &Interrupt::NONE).unwrap();
-        let eye = turned[0];
-        let d = f.sample(eye[0], eye[1]);
+        apply_faces(&mut f, &[(turned, FaceSliders { nose_height: 100.0, ..Default::default() })], &Interrupt::NONE).unwrap();
+        let nose = turned[2];
+        let d = f.sample(nose[0], nose[1]);
         assert!(d[0].abs() > 1.0 && d[1].abs() < 0.2, "{d:?}");
     }
 
