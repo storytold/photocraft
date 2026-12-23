@@ -12,7 +12,7 @@ use egui::{Color32, ColorImage};
 use photocraft_engine::display_color::CanvasDisplay;
 
 use super::channel_view::Overlay;
-use super::display::{LiveProposal, cache_key, display_image};
+use super::display::{BakedChecker, LiveProposal, cache_key, display_image};
 use super::textures::{CanvasPicture, ProxyPreview, canvas_picture, damage_since};
 use super::{Document, PhotocraftApp};
 use photocraft_geom::Rect as DRect;
@@ -42,16 +42,18 @@ pub(crate) struct Shown {
     /// Reduced reads sample one document pixel per texel instead of averaging (View › Pixel Art Preview, #9831), so a
     /// switch gives the source another revision and the display keeps no texels read the other way.
     sampled: bool,
+    /// The checkerboard mixed into the texels, so other cells or colours give another revision.
+    checker: Option<BakedChecker>,
 }
 
 impl Shown {
     fn of(p: &CanvasPicture, display_key: u64, sampled: bool) -> Self {
-        Shown { revision: p.revision, key: p.preview_key ^ display_key, bounds: p.bounds, reduced: p.reduced, sampled }
+        Shown { revision: p.revision, key: p.preview_key ^ display_key, bounds: p.bounds, reduced: p.reduced, sampled, checker: None }
     }
 
     fn revision(&self, id: photocraft_doc::DocId, view: u64) -> Revision {
         let b = self.bounds;
-        Revision::of(&(id.0, self.revision, self.key, view, (b.x0, b.y0, b.x1, b.y1), self.reduced, self.sampled))
+        Revision::of(&(id.0, self.revision, self.key, view, (b.x0, b.y0, b.x1, b.y1), self.reduced, self.sampled, self.checker))
     }
 }
 
@@ -137,8 +139,7 @@ struct Picture<'a> {
 }
 
 impl<'a> Picture<'a> {
-    fn new(app: &'a PhotocraftApp, idx: usize, p: CanvasPicture, display_key: u64, sampled: bool) -> Self {
-        let shown = Shown::of(&p, display_key, sampled);
+    fn new(app: &'a PhotocraftApp, idx: usize, p: CanvasPicture, display_key: u64, shown: Shown) -> Self {
         Picture { app, idx, doc: p.doc, now: (p.revision, p.preview_key), display_key, last_damage: p.last_damage, shown }
     }
 
@@ -150,7 +151,7 @@ impl<'a> Picture<'a> {
     fn damage(&self, seen: Shown) -> Option<PixelRect> {
         // A reduced or moved picture is in other pixels than the document's damage, and texels read sampled are other
         // pixels than texels read averaged.
-        if seen.reduced || self.shown.reduced || seen.bounds != self.shown.bounds || seen.sampled != self.shown.sampled {
+        if seen.reduced || self.shown.reduced || seen.bounds != self.shown.bounds || seen.sampled != self.shown.sampled || seen.checker != self.shown.checker {
             return None;
         }
         let r = damage_since(self.app, self.idx, (seen.revision, seen.key), self.now, self.display_key, self.last_damage)?;
@@ -201,28 +202,41 @@ pub(crate) struct CompositePrep {
     display: Option<Arc<CanvasDisplay>>,
     revision: Revision,
     log_key: (photocraft_doc::DocId, u32),
-    sampled: bool,
+    shown: Shown,
 }
 
 impl CompositePrep {
     /// Document `idx`'s picture on `output` (`None`: the main window's display); `None` when no such document is open.
     /// `live` is the gradient a tool proposes this pass.
     pub(crate) fn new(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, output: Option<u32>, live: LiveProposal<'_>) -> Option<Self> {
+        Self::over_checker(app, ctx, idx, output, live, None)
+    }
+
+    /// [`Self::new`] with `checker`, the checkerboard under the picture, mixed into its full-resolution texels, which
+    /// are then opaque. A picture in other pixels than the document's leaves it out.
+    pub(crate) fn over_checker(
+        app: &mut PhotocraftApp,
+        ctx: &egui::Context,
+        idx: usize,
+        output: Option<u32>,
+        live: LiveProposal<'_>,
+        checker: Option<BakedChecker>,
+    ) -> Option<Self> {
         let mut p = canvas_picture(app, ctx, idx, output, ProxyPreview::Document, live)?;
         let display = p.display.take();
-        let sampled = app.ui.view.pixel_art_preview;
-        let shown = Shown::of(&p, p.display_key, sampled);
+        let checker = checker.filter(|_| !p.reduced && p.bounds == p.doc.bounds());
+        let shown = Shown { checker, ..Shown::of(&p, p.display_key, app.ui.view.pixel_art_preview) };
         let revision = shown.revision(p.id, 0);
         let log_key = cache_key(p.id, output);
         app.raster_logs.entry(log_key).or_default().composite.record(revision, shown);
-        Some(CompositePrep { idx, picture: p, display, revision, log_key, sampled })
+        Some(CompositePrep { idx, picture: p, display, revision, log_key, shown })
     }
 
     /// The source over `app`, the app this was prepared with.
     pub(crate) fn source(self, app: &PhotocraftApp) -> PhotoComposite<'_> {
         let log = app.raster_logs.get(&self.log_key).map(|l| &l.composite);
         let display_key = self.picture.display_key;
-        PhotoComposite { picture: Picture::new(app, self.idx, self.picture, display_key, self.sampled), display: self.display, revision: self.revision, log }
+        PhotoComposite { picture: Picture::new(app, self.idx, self.picture, display_key, self.shown), display: self.display, revision: self.revision, log }
     }
 }
 
@@ -257,7 +271,11 @@ impl RasterSource for PhotoComposite<'_> {
         let sampled = self.picture.shown.sampled;
         self.picture.read(region, factor, out, |area, factor| {
             let buf = if sampled { photocraft_compose::render_sampled_by(doc, area, factor) } else { photocraft_compose::render_reduced_by(doc, area, factor) };
-            let img = display_image(self.display.as_deref(), &buf);
+            let mut img = display_image(self.display.as_deref(), &buf);
+            // A reduced texel covers several cells: it stays translucent over the checkerboard the canvas draws.
+            if let Some(checker) = self.picture.shown.checker.filter(|_| factor == 1) {
+                checker.mix_under(&mut img, [area.x0, area.y0]);
+            }
             Some((img.size[0], img.pixels))
         });
     }
@@ -354,7 +372,8 @@ impl OverlayPrep {
     /// The source over `app`, the app this was prepared with.
     pub(crate) fn source(self, app: &PhotocraftApp) -> ChannelOverlay<'_> {
         let log = app.raster_logs.get(&self.log_key).map(|l| &l.overlay);
-        let picture = Picture::new(app, self.idx, self.picture, 0, false);
+        let shown = Shown::of(&self.picture, 0, false);
+        let picture = Picture::new(app, self.idx, self.picture, 0, shown);
         ChannelOverlay { picture, overlay: self.overlay, tint: self.tint, key: self.key, revision: self.revision, log }
     }
 }

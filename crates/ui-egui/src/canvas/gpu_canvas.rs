@@ -134,6 +134,17 @@ pub struct ViewParams {
     pub unfiltered: bool,
 }
 
+/// The transparency checkerboard the canvas draws under a picture, for the shader to mix the picture with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CheckerUnder {
+    /// Where a light cell's top-left corner sits, in egui points.
+    pub origin: egui::Pos2,
+    /// The side of a cell in device pixels.
+    pub cell: f32,
+    pub light: [u8; 3],
+    pub dark: [u8; 3],
+}
+
 /// When high-bit documents get an `Rgba16Float` canvas texture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HighPolicy {
@@ -1258,7 +1269,13 @@ impl GpuCanvas {
 
     /// Add the paint callback drawing `params` into `rect` (clipped by the painter's clip rect).
     pub fn paint(painter: &egui::Painter, rect: egui::Rect, params: ViewParams) {
-        painter.add(egui_wgpu::Callback::new_paint_callback(rect, CanvasCallback { rect, params }));
+        Self::paint_over(painter, rect, params, None);
+    }
+
+    /// [`Self::paint`] over the checkerboard `checker`: its cells and the picture are mixed in linear light, and the
+    /// document's area is drawn opaque.
+    pub fn paint_over(painter: &egui::Painter, rect: egui::Rect, params: ViewParams, checker: Option<CheckerUnder>) {
+        painter.add(egui_wgpu::Callback::new_paint_callback(rect, CanvasCallback { rect, params, checker }));
     }
 }
 
