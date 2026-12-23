@@ -630,7 +630,8 @@ fn chip_pair<'a>(app: &PhotocraftApp, active: &'a mut Well) -> SwatchPair<'a> {
 /// the stored colours keep their RGB values. Other modes draw the colours as they are (#17605).
 /// In Quick Mask, or with a layer mask or an ordinary alpha channel targeted, every mode draws them in grey (#17490).
 /// With one colour channel of an RGB document targeted they are greys too (#17567).
-/// An RGB 32-bit document holds linear light, so its composite draws the colours encoded to sRGB (#27759).
+/// An RGB 32-bit document holds linear light, so its composite draws the colours encoded to sRGB (#27759);
+/// a component above 1.0 keeps its stored value.
 pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
     let tools = &app.session.tools;
     let colors = [tools.foreground, tools.background];
@@ -655,7 +656,7 @@ pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
     let linear = app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::F32)
         && photocraft_engine::color_channels::selected(&app.session).is_none();
     if linear {
-        let encode = photocraft_color::convert::linear_to_srgb;
+        let encode = |v: f32| if v > 1.0 { v } else { photocraft_color::convert::linear_to_srgb(v) };
         return colors.map(|[r, g, b, a]| [encode(r), encode(g), encode(b), a]);
     }
     if app.session.active().is_none_or(|st| st.doc.mode != ColorMode::Bitmap) {

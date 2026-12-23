@@ -28,6 +28,13 @@ fn rgb_32_bit_chips_draw_the_linear_colours_encoded_to_srgb() {
 }
 
 #[test]
+fn rgb_32_bit_components_above_one_keep_the_stored_value() {
+    let mut app = app_at(32);
+    app.session.tools.foreground = [2.0, 1.5, 0.0, 0.5];
+    assert_eq!(chip_colors(&app)[0], [2.0, 1.5, 0.0, 0.5]);
+}
+
+#[test]
 fn lower_depths_and_two_targeted_channels_draw_the_stored_colours() {
     for depth in [8, 16] {
         assert_eq!(chip_colors(&app_at(depth)), STORED, "{depth}");
