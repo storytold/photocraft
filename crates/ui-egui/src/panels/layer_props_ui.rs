@@ -263,6 +263,13 @@ pub(crate) fn sync_transform_panel_focus(app: &mut PhotocraftApp, ctx: &egui::Co
     for chord in [Chord::new(Mods::CMD, Key::A), Chord::plain(Key::Tab)].into_iter().chain(DIGITS.map(Chord::plain)) {
         craft::ui::runtime::keys::capture(ctx, owner, chord);
     }
+    // A key of this pass (Escape cancelling the box, Shift+Tab hiding the panels) can end the hold after the captures
+    // above were made, and a capture reaches the window's next input hook. One more pass, which makes none, lets the
+    // next key reach the document instead of being withheld by that one. It is asked for only on a key press, so an
+    // idle hold repaints nothing.
+    if ctx.input(|i| i.raw.events.iter().any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))) {
+        ctx.request_repaint();
+    }
 }
 
 /// Keeps track of whether a Properties › Transform field click holds Enter while a transform box
