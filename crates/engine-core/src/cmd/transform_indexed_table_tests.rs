@@ -101,6 +101,26 @@ fn a_feathered_selection_moves_whole_pixels() {
     assert_eq!(row(&soft), row(&hard));
 }
 
+/// A selection that is selected outside its tiles (a default of 1, with a hole) stays so, and so does a hole's edge.
+#[test]
+fn a_selection_selected_outside_its_tiles_keeps_its_coverage() {
+    let s = session(0);
+    let doc = &s.active().unwrap().doc;
+    let mut sel = Surface::with_default(PixelFormat::GRAY8, &[1.0]);
+    sel.fill_rect(Rect::new(40, 30, 60, 50), &[0.0]);
+    sel.fill_rect(Rect::new(10, 10, 12, 12), &[0.3]);
+    let hard = lifting_selection(doc, Some(sel)).unwrap().unwrap();
+    assert_eq!(hard.default_pixel(), vec![1.0]);
+    assert_eq!(hard.read_region(Rect::new(0, 0, 100, 80)).iter().filter(|v| **v == 0.0).count(), 20 * 20 + 2 * 2);
+    assert!(hard.read_region(Rect::new(0, 0, 100, 80)).iter().all(|v| *v == 0.0 || *v == 1.0));
+    // A default below half is unselected outside the tiles.
+    let mut sel = Surface::with_default(PixelFormat::GRAY8, &[0.3]);
+    sel.fill_rect(Rect::new(40, 30, 60, 50), &[1.0]);
+    let hard = lifting_selection(doc, Some(sel)).unwrap().unwrap();
+    assert_eq!(hard.default_pixel(), vec![0.0]);
+    assert_eq!(hard.read_region(Rect::new(0, 0, 100, 80)).iter().filter(|v| **v == 1.0).count(), 20 * 20);
+}
+
 #[test]
 fn the_area_left_behind_takes_the_nearest_table_colour() {
     for (cmd, p) in [("edit.transform", json!({"rotate": 45})), ("edit.transform.warp", edits().remove(3).2)] {

@@ -1124,8 +1124,10 @@ pub(crate) fn lifting_selection(doc: &Document, sel: Option<Surface>) -> Result<
         Some(sel) if doc.mode == ColorMode::Indexed => sel,
         other => return Ok(other),
     };
+    // Outside its tiles a selection holds its default coverage, which may be selected (an inverted selection).
     let area = sel.content_bounds();
-    let mut hard = Surface::new(sel.format());
+    let outside = if sel.default_pixel().first().is_some_and(|&v| v >= 0.5) { 1.0 } else { 0.0 };
+    let mut hard = Surface::with_default(sel.format(), &vec![outside; sel.format().channels()]);
     if !area.is_empty() {
         let mut px = crate::allocation::read_region(&sel, area, "transforming selected pixels")?;
         px.iter_mut().for_each(|v| *v = if *v >= 0.5 { 1.0 } else { 0.0 });
