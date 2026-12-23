@@ -423,30 +423,29 @@ fn justify_line(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), owner
 
 /// Distributes `slack` over the word spaces of the line from `c0` (and its glyphs from `g0`, its
 /// decorations from `d0`) between its first and last ink, as Photoshop justifies (its letter
-/// spacing range is 0, so only word spaces grow); returns what was added to the line's length, or
-/// `None` when the line has no such space. Only the spaces after the last tab before ink grow, so
-/// the text behind each tab stays on its stop; without one there nothing is added. `text` is the
-/// layer text the clusters' ranges index.
-fn justify_spaces(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), owners: &Owners, vertical: bool, slack: f32, text: &str) -> Option<f32> {
+/// spacing range is 0, so only word spaces grow); returns what was added to the line's length:
+/// nothing when the line has no such space. Spaces after the line's last tab grow alone, so the
+/// text behind each tab stays on its stop; without one there, the spaces before the tab grow.
+/// `text` is the layer text the clusters' ranges index.
+fn justify_spaces(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), owners: &Owners, vertical: bool, slack: f32, text: &str) -> f32 {
     if slack <= 0.0 || !slack.is_finite() {
-        return None;
+        return 0.0;
     }
     let blank = |c: &ClusterInfo| text.get(c.range.clone()).is_none_or(|t| t.chars().all(|ch| ch.is_whitespace() || ch.is_control()));
     let clusters = &out.clusters[c0..];
-    let (first, last) = (clusters.iter().position(|c| !blank(c))?, clusters.iter().rposition(|c| !blank(c))?);
+    let (Some(first), Some(last)) = (clusters.iter().position(|c| !blank(c)), clusters.iter().rposition(|c| !blank(c))) else { return 0.0 };
     let is = |c: &ClusterInfo, ch: &str| text.get(c.range.clone()) == Some(ch);
     let mut space: Vec<bool> = clusters.iter().enumerate().map(|(i, c)| i > first && i < last && is(c, " ")).collect();
-    if !space.contains(&true) {
-        return None;
-    }
-    // Growing a gap before a tab would move the text behind it off its stop.
+    // Growing a space before a tab moves the text behind it off its stop.
     if let Some(tab) = clusters[..last].iter().rposition(|c| is(c, "\t")) {
         let field = clusters[tab..].iter().position(|c| !blank(c)).map_or(last, |i| tab + i);
-        space[..field].fill(false);
+        if space[field..].contains(&true) {
+            space[..field].fill(false);
+        }
     }
     let n = space.iter().filter(|s| **s).count();
     if n == 0 {
-        return Some(0.0);
+        return 0.0;
     }
     let step = slack / n as f32;
     // Each cluster moves by the growth of the spaces before it.
@@ -466,7 +465,7 @@ fn justify_spaces(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), own
         }
     }
     Stretch::new(owners, &shift, &grow).apply(&mut out.glyphs[g0..], &mut out.decorations[d0..], vertical);
-    Some(slack)
+    slack
 }
 
 /// Line space → text space (90° clockwise); upright glyphs centred on the column.
@@ -833,14 +832,14 @@ impl Para<'_> {
             let at = (c0, g0, d0);
             // The word spaces take the slack, so the letters of a word keep their distances; a
             // line without one (a single word, a script without spaces) moves its letters.
-            state.extra += justify_spaces(out, at, &state.owners, env.vertical, slack, env.text)
-                .unwrap_or_else(|| justify_line(out, at, &state.owners, env.vertical, slack, env.whole_pixel));
+            let spread = justify_spaces(out, at, &state.owners, env.vertical, slack, env.text);
+            state.extra += if spread > 0.0 { spread } else { justify_line(out, at, &state.owners, env.vertical, slack, env.whole_pixel) };
         }
         // A line a forced line break (Shift+Return) ends is justified like the paragraph's other
         // lines, as in Photoshop; parley leaves a line ending in a newline unjustified.
         if env.wraps && justified && !f.last && self.text_of(line.text_range()).ends_with('\n') {
             let slack = self.justify_avail(f) - (adv + state.extra);
-            state.extra += justify_spaces(out, (c0, g0, d0), &state.owners, env.vertical, slack, env.text).unwrap_or(0.0);
+            state.extra += justify_spaces(out, (c0, g0, d0), &state.owners, env.vertical, slack, env.text);
         }
         let justified_added = state.extra - extra_before;
         self.follow_justified_text(&mut out.glyphs[g0..], &mut out.decorations[d0..], &state.owners, &slots, env.vertical, justified_added);

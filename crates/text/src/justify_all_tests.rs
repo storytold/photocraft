@@ -76,3 +76,20 @@ fn a_last_line_without_a_word_space_spreads_its_letters() {
         assert!(grown[0] > 1.0 && grown.iter().all(|g| (g - grown[0]).abs() < 0.01), "{text:?}: {grown:?}");
     }
 }
+
+/// With no word space behind the last tab, the ones before it fill the line: typing a space in
+/// "ab<tab>cd" never leaves the line short of its edge or pulls a word apart.
+#[test]
+fn a_word_space_before_the_last_tab_fills_the_line_when_none_follows_it() {
+    let text = "ab cd\tef";
+    for fractional_widths in [true, false] {
+        let layer = TextLayer { fractional_widths, ..boxed(text) };
+        let (left, all) = (lay(&layer, TextAlign::Left), lay(&layer, TextAlign::JustifyAll));
+        assert!((all.lines[0].x1 - LENGTH).abs() < 0.5, "the line reaches the far edge: {:?}", all.lines[0]);
+        let (before, after) = (starts(&left), starts(&all));
+        for word in [0, 3, 6] {
+            let (was, is) = (before[word + 1] - before[word], after[word + 1] - after[word]);
+            assert!((was - is).abs() < 0.01, "the letters at {word} are {is} apart, were {was}");
+        }
+    }
+}
