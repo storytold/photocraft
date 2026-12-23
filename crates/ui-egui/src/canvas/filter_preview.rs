@@ -9,6 +9,8 @@ use super::textures::texture_buffer;
 use super::{Document, PhotocraftApp};
 use photocraft_doc::LayerContent;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod duotone_preview_tests;
 #[cfg(test)]
 mod tests;
 
@@ -224,7 +226,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
                 }
                 .filter(|_| !cancel.cancelled())
                 .map(|doc| {
-                    let buffer = photocraft_compose::flatten(&doc);
+                    let buffer = canvas_buffer(&task.command, &doc);
                     (std::sync::Arc::new(doc), buffer)
                 });
                 crate::dialogs::filter_preview_worker::Computed { fast: fast && result.is_some(), result, ms: crate::gpu_canvas::now_ms() - t0 }
@@ -270,7 +272,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
             ),
         }
         .map(|doc| {
-            let buffer = photocraft_compose::flatten(&doc);
+            let buffer = canvas_buffer(&request.command, &doc);
             (std::sync::Arc::new(doc), buffer)
         });
         publish_filter_preview(app, idx, request, computed, crate::gpu_canvas::now_ms() - t0, false);
@@ -278,6 +280,14 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     let preview = app.filter_preview.as_ref()?;
     let result = preview.result.as_ref()?;
     Some((preview.key.k, key, [result.size.width, result.size.height]))
+}
+
+/// The pixels the canvas shows of the preview `doc` of `command`: Image › Mode › Duotone changes no pixels, so its preview
+/// is flattened with the inks on top, as the canvas shows the document after OK. The stored result stays without
+/// them, for the channel views.
+fn canvas_buffer(command: &str, doc: &Document) -> photocraft_compose::Buffer {
+    let inked = if command == "image.mode.duotone" { photocraft_engine::mode_cmds::display_document(doc) } else { None };
+    photocraft_compose::flatten(inked.as_ref().unwrap_or(doc))
 }
 
 /// Round Corners rounds every selected shape layer drawn as a path, but the preview's session selects the active
