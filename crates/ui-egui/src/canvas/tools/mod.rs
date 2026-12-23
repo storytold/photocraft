@@ -24,12 +24,12 @@ use std::collections::HashMap;
 
 use craft::behavior::geometry::SnapLine;
 use craft::behavior::kurbo::Size;
-use craft::behavior::{CancelReason, Cursor, GesturePhase, PointerButton, PressPhase};
+use craft::behavior::{CancelReason, Cursor, GesturePhase, PointerButton, PressStart};
 use craft::draw::ui::{CropShown, CropToolPass};
 use craft::keymap::{Key, Mods};
 use craft::ui::canvas::{
     CanvasTool, ContextSource, CoveredEdges, HandTool, Momentary, MomentaryCommands, NavigationOptions, NoTool, RotateViewTool, Snap, StandInKey, ToolAccess,
-    ToolAction, ToolClaims, ToolContext, ToolHost, ToolHostResponse, ToolKey, ToolPass, ToolPath, ToolPointer, ToolRegion, ZoomDrag, ZoomTool, canvas_snap,
+    ToolAction, ToolClaims, ToolContext, ToolHost, ToolHostResponse, ToolKey, ToolPass, ToolPath, ToolPointer, ToolRegion, ZoomTool, canvas_snap,
 };
 use craft::ui::primitives::Draw;
 use craft::ui::runtime::env::Env;
@@ -121,10 +121,8 @@ pub(crate) struct CanvasTools {
     stroke_origin: Option<([f64; 2], StrokeOrigin)>,
     /// The active document which an inactive Eyedropper gesture deliberately left active.
     inactive_eyedropper_from: Option<u64>,
-    /// The canvas of a floating window that the press in progress made the active one (#27193).
-    pub(crate) activating_press: Option<CanvasHost>,
-    /// This pass ends the Zoom click that activated its window: the tool doesn't see the release, so nothing zooms.
-    zoom_click_only_activates: bool,
+    /// The last press that made a floating window the active one, with that window's canvas (#27193).
+    pub(crate) activating_press: Option<(CanvasHost, PressStart)>,
     /// Secondary angles before their first shared update, keyed by document identity. Keep these through an option
     /// change so cancelling a live drag can still undo its earlier updates without changing any other camera state.
     rotation_before: HashMap<photocraft_doc::DocId, f32>,
@@ -165,7 +163,6 @@ impl Default for CanvasTools {
             stroke_origin: None,
             inactive_eyedropper_from: None,
             activating_press: None,
-            zoom_click_only_activates: false,
             rotation_before: HashMap::new(),
             #[cfg(test)]
             frames: None,
@@ -739,7 +736,6 @@ fn with_rig<R>(
     // The one Zoom tool keeps the press of the canvas it began on, and its pass advances that press; another
     // canvas (an Arrange tile beside it) runs no Zoom tool until the press ends, or it would take the press's view.
     let zoom_elsewhere = tools.gesture_on.is_some_and(|(_, on)| on != host && ToolHost::in_gesture(ctx, on.canvas_id()));
-    let only_activates = tools.zoom_click_only_activates;
     // Tools that own state the app lends nobody are built before the scope takes the app. The Crop tool edits the active
     // document's frame, so only that document's canvas runs it (#18368); a gesture keeps it to its cancel.
     let crops_here = app.session.active_index() == Some(host.idx) || in_gesture;
@@ -835,7 +831,7 @@ fn with_rig<R>(
             }
             match fam {
                 Family::Hand => hand as &mut dyn CanvasTool,
-                Family::Zoom if zoom_elsewhere || only_activates => dynamic(boxed.insert(Box::new(NoTool))),
+                Family::Zoom if zoom_elsewhere => dynamic(boxed.insert(Box::new(NoTool))),
                 Family::Zoom => zoom as &mut dyn CanvasTool,
                 Family::RotateView => rotate as &mut dyn CanvasTool,
                 Family::Crop => match crop_pass.as_mut() {
@@ -949,26 +945,6 @@ fn with_rig<R>(
     result
 }
 
-/// Whether the press of `phase` is far enough from where it went down for Scrubby Zoom to take it as a drag.
-fn starts_scrub(phase: &PressPhase) -> bool {
-    let (PressPhase::Held { start, pos, .. }
-    | PressPhase::DragStart { start, pos, .. }
-    | PressPhase::Drag { start, pos, .. }
-    | PressPhase::Release { start, pos, .. }) = phase
-    else {
-        return false;
-    };
-    let moved = *pos - start.origin;
-    moved.x.abs().max(moved.y.abs()) >= ZoomDrag::START
-}
-
-/// Whether `phase` lets go of a primary press the Zoom tool reads as a click. Every release of a Scrubby Zoom press
-/// that never was a drag ([`starts_scrub`]) is one.
-fn ends_zoom_click(tool: Tool, phase: &PressPhase, scrubby: bool) -> bool {
-    let PressPhase::Release { start, click, .. } = phase else { return false };
-    tool == Tool::Zoom && start.button == PointerButton::Primary && (*click || scrubby)
-}
-
 fn creating_selection(tools: &CanvasTools, tool: Tool, mods: Mods) -> bool {
     match tool {
         Tool::ObjectSelection => tools.retouch.press().is_some_and(|press| press.tool == tool),
@@ -1056,21 +1032,16 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         // The left button may have come up first: the press that ended the drag is over once the right one is up too.
         crate::gradient_ui::tool::forget_released_secondary(&mut tools.gradient, &ctx);
     }
-    // A scrub stays one when it comes back to its start, so its press is forgotten as soon as it has moved that far.
-    if tools.activating_press == Some(host) && tools.zoom.options.scrubby_zoom && starts_scrub(&out.press.phase) {
-        tools.activating_press = None;
-    }
-    tools.zoom_click_only_activates = tools.activating_press == Some(host) && ends_zoom_click(tool, &out.press.phase, tools.zoom.options.scrubby_zoom);
     let (mut response, hover_scrolls) = with_rig(app, &ctx, host, &mut tools, primary, shown, |selected, tool_host| {
         let response = tool_host.smart_guide_color(smart).temporary_tool(temporary).run(ui, out, selected);
         (response, selected.autoscrolls_on_hover())
     });
-    if std::mem::take(&mut tools.zoom_click_only_activates) {
-        // The tool still holds the press whose release it was not given.
-        tools.zoom = ZoomTool::new(tools.zoom.options);
-    }
-    if tools.activating_press == Some(host) && !out.press.phase.button_down() {
-        tools.activating_press = None;
+    // The Zoom tool reports a step for a click alone, not for a drag, a scrub or a press held still. The click whose
+    // press made this window the active one does no more than that: its step is taken back, here and for the windows
+    // that would follow it.
+    let activated = out.press.phase.start().is_some_and(|start| tools.activating_press == Some((host, start)));
+    if activated && response.zoom_step.take().is_some() {
+        response.view = out.view;
     }
     // A secondary press in the pass of the primary press that began the drag comes after the host started it.
     if primary && !dragging && !consumed_secondary && tools.gradient.from.is_some() {

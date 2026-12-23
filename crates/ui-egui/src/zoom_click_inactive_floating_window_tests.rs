@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use craft::behavior::{Monitor, MonitorKey};
+use craft::behavior::{CanvasView, Monitor, MonitorKey};
 use craft::ui::canvas::ToolHost;
 use craft::window::system::FakeSystem;
 use egui::{
@@ -33,6 +33,8 @@ struct Os {
     rects: ViewportIdMap<Rect>,
     events: ViewportIdMap<Vec<Event>>,
     focused: Option<ViewportId>,
+    /// The clock of every window, in seconds: each pass of the desktop takes a sixtieth.
+    time: f64,
 }
 
 impl Os {
@@ -60,6 +62,7 @@ impl Os {
             viewport_id: id,
             viewports: self.infos(),
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            time: Some(self.time),
             focused: self.focused.unwrap_or(ViewportId::ROOT) == id,
             events: self.events.remove(&id).unwrap_or_default(),
             ..Default::default()
@@ -155,6 +158,7 @@ impl Desktop {
                     *rect = *moved;
                 }
             }
+            self.os.borrow_mut().time += 1.0 / 60.0;
             let mut input = self.os.borrow_mut().input(ViewportId::ROOT, MAIN);
             self.app.raw_input_hook(&self.ctx, &mut input);
             let mut frame = eframe::Frame::_new_kittest();
@@ -176,10 +180,15 @@ impl Desktop {
         self.os.borrow_mut().events.entry(id).or_default().extend(events);
     }
 
+    /// The view window `n` drew last.
+    fn drawn(&self, n: usize) -> CanvasView {
+        let host = CanvasHost { idx: n, window: Some(self.windows[n]), view: 0 };
+        ToolHost::shown_space(&self.ctx, host.canvas_id()).expect("the window shows its canvas").view
+    }
+
     /// The point at the middle of the canvas of window `n`, in that window.
     fn middle(&self, n: usize) -> Pos2 {
-        let host = CanvasHost { idx: n, window: Some(self.windows[n]), view: 0 };
-        ToolHost::shown_space(&self.ctx, host.canvas_id()).expect("the window shows its canvas").view.rect.center()
+        self.drawn(n).rect.center()
     }
 
     fn zooms(&self) -> Vec<f32> {
@@ -231,6 +240,24 @@ fn a_zoom_click_into_an_inactive_window_only_activates_it() {
             assert_eq!(desktop.places(), places, "{case}: no window changes its size or place");
         }
     }
+}
+
+#[test]
+fn with_animated_zoom_the_activating_click_never_shows_another_zoom() {
+    let mut desktop = Desktop::new(true);
+    let (before, at) = (desktop.drawn(1), desktop.middle(1));
+    desktop.send(1, vec![Event::PointerMoved(at)]);
+    desktop.passes(2);
+    desktop.os.borrow_mut().focused = Some(desktop.viewport(1));
+    for (pressed, passes) in [(true, 2), (false, 30)] {
+        desktop.send(1, vec![button(at, pressed, Modifiers::NONE)]);
+        for pass in 0..passes {
+            desktop.passes(1);
+            let drawn = desktop.drawn(1);
+            assert_eq!((drawn.zoom, drawn.center), (before.zoom, before.center), "pressed {pressed}, pass {pass}");
+        }
+    }
+    assert_eq!(desktop.active(), Some(1));
 }
 
 #[test]
@@ -315,27 +342,47 @@ fn a_zoom_drag_that_starts_in_an_inactive_window_still_zooms_it() {
     }
 }
 
-#[test]
-fn a_scrub_out_and_back_in_an_inactive_window_is_given_to_the_tool_and_is_no_click() {
-    let mut desktop = Desktop::new(false);
+/// The zoom of window `n` after a press in its middle and `after`, each group of events in a pass of its own, `late`
+/// seconds after the pass before it.
+fn zoom_after_press(n: usize, animated: bool, late: f64, after: impl Fn(Pos2) -> Vec<Vec<Event>>) -> f32 {
+    let mut desktop = Desktop::new(animated);
     desktop.app.ui.tool_options.zoom_scrubby = true;
-    let at = desktop.middle(1);
-    desktop.send(1, vec![Event::PointerMoved(at)]);
+    let at = desktop.middle(n);
+    desktop.send(n, vec![Event::PointerMoved(at)]);
     desktop.passes(2);
-    desktop.os.borrow_mut().focused = Some(desktop.viewport(1));
-    desktop.send(1, vec![button(at, true, Modifiers::NONE)]);
+    desktop.os.borrow_mut().focused = Some(desktop.viewport(n));
+    desktop.send(n, vec![button(at, true, Modifiers::NONE)]);
     desktop.passes(1);
-    assert!(desktop.app.canvas_tools.activating_press.is_some(), "the press activated the window");
-    for offset in [20.0, 0.0] {
-        desktop.send(1, vec![Event::PointerMoved(at + vec2(offset, 0.0))]);
+    for events in after(at) {
+        desktop.os.borrow_mut().time += late;
+        desktop.send(n, events);
         desktop.passes(1);
-        assert_eq!(desktop.app.canvas_tools.activating_press, None, "{offset} points away: a scrub, so its release is the tool's");
     }
-    desktop.send(1, vec![button(at, false, Modifiers::NONE)]);
-    desktop.passes(3);
-    let zoom = desktop.zooms()[1];
-    desktop.click(1, Modifiers::NONE);
-    assert!(desktop.zooms()[1] > zoom, "the next click zooms: {zoom} to {:?}", desktop.zooms());
+    desktop.passes(40);
+    assert_eq!(desktop.active(), Some(n));
+    assert_eq!(desktop.zooms()[1 - n], 0.5, "the other document stays");
+    desktop.zooms()[n]
+}
+
+#[test]
+fn a_scrub_out_and_back_zooms_an_inactive_window_as_it_does_the_active_one() {
+    // 40 points out is a scrub, and it stays one 5 points from its start: also when it all comes in one pass.
+    let [out, back] = [40.0, 5.0].map(|x| move |at: Pos2| Event::PointerMoved(at + vec2(x, 0.0)));
+    let up = |at: Pos2| button(at + vec2(5.0, 0.0), false, Modifiers::NONE);
+    let slow = |at: Pos2| vec![vec![out(at)], vec![back(at)], vec![up(at)]];
+    let fast = |at: Pos2| vec![vec![out(at), back(at), up(at)]];
+    let [active, inactive] = [0, 1].map(|n| [zoom_after_press(n, false, 0.0, slow), zoom_after_press(n, false, 0.0, fast)]);
+    assert!(active.iter().all(|zoom| *zoom != 0.5), "the fixture: the scrub zooms, {active:?}");
+    assert_eq!(inactive, active);
+}
+
+#[test]
+fn a_press_held_still_zooms_an_inactive_window_as_it_does_the_active_one() {
+    // The release is the first pass after the half second the press was held.
+    let release = |at: Pos2| vec![vec![button(at, false, Modifiers::NONE)]];
+    let [active, inactive] = [0, 1].map(|n| zoom_after_press(n, true, 0.5, release));
+    assert!(active > 0.5 && active < 0.6, "the fixture: the hold zooms a little, a click would step to 66.7 %: {active}");
+    assert_eq!(inactive, active);
 }
 
 #[test]
