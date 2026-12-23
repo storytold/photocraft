@@ -354,3 +354,121 @@ fn the_canvas_and_the_navigator_draw_the_composite() {
     cancel(&mut app);
     assert_eq!(document_at(&app, 50, 50), before, "Esc brings the group back");
 }
+
+/// A smart object that blends with the layers under its Pass Through group shows without its smart filters while
+/// the box is open, also where they moved its pixels out of the box (#25570).
+#[test]
+fn a_blending_smart_object_in_the_group_previews_without_its_filters() {
+    for zoom in [1.0, 0.5] {
+        let mut app = document();
+        let id = add(&mut app, pixels("blue", Rect::new(20, 20, 60, 60), [0.0, 0.0, 1.0, 1.0]));
+        app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        app.session.execute("filter.other.offset", json!({"horizontal": 100, "undefinedAreas": "transparent"})).unwrap();
+        let smart = app.session.active().unwrap().active_layer.unwrap_or(id);
+        edit(&mut app, smart, |l| l.blend = BlendMode::Multiply);
+        app.session.execute("layer.groupLayers", json!({})).unwrap();
+        let g = app.session.active().unwrap().active_layer.unwrap();
+        edit(&mut app, g, |l| l.blend = BlendMode::PassThrough);
+        open_box(&mut app);
+        move_box(&mut app, 0.0, 60.0);
+        assert!(styled_composite(&app, zoom).is_some(), "the group is composited in its place");
+        let shown = preview_points(&app, zoom, &[(30, 110), (140, 110), (30, 30)]);
+        assert_eq!(shown[0], [0, 0, 255, 255], "zoom {zoom}: the source, moved with the box");
+        assert_eq!(shown[1], [255, 255, 255, 255], "zoom {zoom}: nothing where the filter would put it");
+        assert_eq!(shown[2], [255, 255, 255, 255], "zoom {zoom}: nor where it was");
+        cancel(&mut app);
+    }
+}
+
+/// A smart object in the group that is shown only while the box is open shows without its smart filters too, also
+/// where they had moved its pixels into the box from outside it.
+#[test]
+fn a_smart_object_shown_under_the_open_box_previews_without_its_filters() {
+    let mut app = document();
+    let id = add(&mut app, pixels("blue", Rect::new(20, 20, 60, 60), [0.0, 0.0, 1.0, 1.0]));
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.other.offset", json!({"horizontal": 100, "undefinedAreas": "transparent"})).unwrap();
+    let smart = app.session.active().unwrap().active_layer.unwrap_or(id);
+    edit(&mut app, smart, |l| l.blend = BlendMode::Multiply);
+    app.session.execute("layer.groupLayers", json!({})).unwrap();
+    let g = app.session.active().unwrap().active_layer.unwrap();
+    edit(&mut app, g, |l| {
+        l.blend = BlendMode::PassThrough;
+        let children = l.children_mut().unwrap();
+        children[0].visible = false;
+        children.insert(0, pixels("white", Rect::new(110, 10, 190, 70), [1.0; 4]));
+    });
+    open_box(&mut app);
+    move_box(&mut app, 0.0, 60.0);
+    let points = [(30, 110), (140, 110)];
+    assert_eq!(preview_points(&app, 1.0, &points), [[255; 4]; 2], "hidden");
+    edit(&mut app, smart, |l| l.visible = true);
+    follow_edits(&mut app);
+    let shown = preview_points(&app, 1.0, &points);
+    assert_eq!(shown[0], [0, 0, 255, 255], "the source, moved with the box");
+    assert_eq!(shown[1], [255; 4], "nothing where the filter would put it");
+    cancel(&mut app);
+}
+
+/// Adds `layer` as a smart object that multiplies, its filter moving them `by` to the right.
+fn add_moved(app: &mut PhotocraftApp, layer: Layer, by: i32) -> LayerId {
+    let id = add(app, layer);
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.other.offset", json!({"horizontal": by, "undefinedAreas": "transparent"})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap_or(id);
+    edit(app, id, |l| l.blend = BlendMode::Multiply);
+    id
+}
+
+/// [`add_moved`] with its filtered pixels at 120,20-160,60 and its source far to the left of them.
+fn add_far_source(app: &mut PhotocraftApp) -> LayerId {
+    let id = add_moved(app, pixels("far", Rect::new(20, 20, 60, 60), [0.0, 0.0, 1.0, 1.0]), 100);
+    edit(app, id, |l| {
+        let LayerContent::Smart(sm) = &mut l.content else { panic!("expected a Smart Object") };
+        sm.transform.m[4] -= 20_000.0;
+    });
+    id
+}
+
+/// Opens the box on the selected layers in a Pass Through group and makes it 60 times as wide from its left edge,
+/// which carries a far source past the reach of a transform.
+fn widen_group(app: &mut PhotocraftApp) {
+    app.session.execute("layer.groupLayers", json!({})).unwrap();
+    let g = app.session.active().unwrap().active_layer.unwrap();
+    edit(app, g, |l| l.blend = BlendMode::PassThrough);
+    open_box(app);
+    app.ui.transform.as_mut().unwrap().edit_box(|b| {
+        let x = b.quad[0].x;
+        for p in &mut b.quad {
+            p.x = x + (p.x - x) * 60.0;
+        }
+    });
+}
+
+/// A source that a transform the commit allows would carry too far is not previewed: the group follows the box with
+/// its filters instead of staying where it was.
+#[test]
+fn a_source_too_large_for_the_box_previews_with_its_filters() {
+    for zoom in [1.0, 0.5] {
+        let mut app = document();
+        add_far_source(&mut app);
+        widen_group(&mut app);
+        assert_eq!(preview_points(&app, zoom, &[(190, 40)]), [[0, 0, 255, 255]], "zoom {zoom}: the group follows the box");
+        cancel(&mut app);
+    }
+}
+
+/// A smart object hidden while the box is open draws nothing, so its source does not keep the others' filters on.
+#[test]
+fn a_hidden_source_too_large_for_the_box_leaves_the_others_without_filters() {
+    let mut app = document();
+    let far = add_far_source(&mut app);
+    // Its source at 120-130, the filtered pixels at 150-160: 60 times as wide, only the source reaches x 190.
+    add_moved(&mut app, pixels("near", Rect::new(120, 20, 130, 60), [0.0, 0.0, 1.0, 1.0]), 30);
+    app.session.execute("layer.select", json!({ "layer": far.0, "mode": "add" })).unwrap();
+    widen_group(&mut app);
+    edit(&mut app, far, |l| l.visible = false);
+    follow_edits(&mut app);
+    assert_eq!(preview_points(&app, 1.0, &[(190, 40)]), [[0, 0, 255, 255]], "the source of the one still shown");
+    cancel(&mut app);
+}

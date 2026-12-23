@@ -80,7 +80,7 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Va
 }
 
 pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> EngineResult<Value> {
-    if crate::perspective_crop_ui::blocks_menu(app, id) {
+    if crate::perspective_crop_ui::blocks_menu(app, id) || crate::discard_ui::kept_by_perspective_crop(app, id, &params) {
         return Err(EngineError::Automation {
             code: AutomationErrorCode::CommandDisabled,
             message: tl!("This command is unavailable while a Perspective Crop is pending.").into(),
@@ -122,6 +122,9 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     // The View items the menu greys with no document open change nothing then, so no later document opens flipped (#19551).
     if crate::view_cmds::needs_document(id) && app.session.active().is_none() {
         return Err(EngineError::Automation { code: AutomationErrorCode::NoDocument, message: tl!("No document is open.").into() });
+    }
+    if let Some(message) = crate::discard_ui::view_close_refusal(app, id, &params) {
+        return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
     }
     if crate::discard_ui::intercept(app, id, &params) {
         return Ok(Value::Null);
@@ -1261,10 +1264,7 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
 /// Commands already dispatched to the edited text or selected Type layers, rather than the
 /// active layer. The enabled check must use that same target while a mask keeps a pixel layer active.
 pub(super) fn formats_type(id: &str) -> bool {
-    id.starts_with("type.antiAlias.")
-        || id.starts_with("type.orientation.")
-        || id.starts_with("type.openType.")
-        || matches!(id, "type.warpText" | "type.loadDefaultTypeStyles")
+    id.starts_with("type.antiAlias.") || id.starts_with("type.orientation.") || id.starts_with("type.openType.") || id == "type.warpText"
 }
 
 pub(super) fn steps_type_size(id: &str) -> bool {
