@@ -31,10 +31,11 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
     let st = app.session.active()?;
     let layer = st.active_layer?;
     let LayerContent::Fill(Fill::Solid(color)) = st.doc.layer(layer)?.content else { return None };
-    if let Some(alert) = refuse_locked(app, layer) {
-        return Some(alert);
+    // Refused before a colour is picked (#18346), by the rule of `cmds::SET`: Lock Image Pixels alone lets it through
+    // (#27159).
+    if let Err(why) = photocraft_engine::commands::check_all_unlocked(&st.doc, layer) {
+        return Some(crate::dialogs::alerts::alert(app, why.to_string()));
     }
-    let st = app.session.active()?;
     let document = st.doc.id;
     // A CMYK fill reopens showing its own inks, not ones recomputed from its sRGB stand-in (#8568).
     let kept = (color.mode == photocraft_color::ColorMode::Cmyk).then(|| inks_model(color.c));
@@ -43,9 +44,9 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
     Some(color_picker_ui::open_for(app, "Color Picker (Solid Color)", start, kept, PickTarget::SolidFill { document, layer, domain }))
 }
 
-/// A fill `layer` whose pixels are locked (Lock Image Pixels or Lock All, its own or a group's)
-/// can't take a new colour or pattern: the alert the engine would give at OK, shown before the
-/// picker or Pattern Fill dialog opens, so no pick is wasted (#18346). `None` when it is unlocked.
+/// A Pattern Fill `layer` whose pixels are locked (Lock Image Pixels or Lock All, its own or a group's)
+/// can't take a new pattern: the alert the engine would give at OK, shown before the Pattern Fill
+/// dialog opens, so no pick is wasted (#18346). `None` when it is unlocked.
 pub(crate) fn refuse_locked(app: &mut PhotocraftApp, layer: LayerId) -> Option<DialogId> {
     let st = app.session.active()?;
     let why = photocraft_engine::commands::check_pixels_unlocked(&st.doc, layer).err()?;
