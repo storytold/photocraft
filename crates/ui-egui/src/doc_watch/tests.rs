@@ -207,6 +207,8 @@ fn automation_app_reading(read: impl Fn(&str) -> Result<Vec<u8>, String> + 'stat
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
     app.session.edit_prefs(|p| p.general.auto_update_open_documents = true);
     app.doc_watch.inline();
+    // The setting is on before the open.
+    frames(&mut app);
     let ctx = app.ctx().clone();
     let (request, _reply) = crate::control::ControlRequest::new("app.open", json!({"path": "art.png"}));
     assert!(matches!(crate::control::handle(&mut app, &ctx, &request), crate::control::Reply::Done(_)), "app.open answers at once");
