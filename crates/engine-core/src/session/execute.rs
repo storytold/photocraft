@@ -111,6 +111,10 @@ impl Session {
         if let Some(why) = hidden_target::refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
         }
+        // An empty Box Blur target is refused before dispatch drops a floating selection (#27243).
+        if id == crate::filters::BOX_BLUR_ID && crate::float_cmds::drops_for(self, id) {
+            crate::filters::box_blur_empty_refusal(self, &run_params)?;
+        }
         // An empty Black & White target stays enabled, but must refuse before dispatch drops a
         // floating selection: dropping it would move the selection and add a History step.
         // Shadows/Highlights likewise (#26564).
