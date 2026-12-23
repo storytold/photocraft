@@ -53,31 +53,29 @@ fn grain_seed_is_stable_from_the_first_preview_and_survives_reset() {
     assert_eq!(adjustment_of(&s, copied), adjustment_of(&s, layer));
 }
 
-/// A file keeps its layer ids, so neither a copy open beside it nor the file opened again may get the first
-/// edit's seed a second time (#25442).
+/// A file keeps its document and layer ids, so neither the file opened again nor a copy open beside it may get
+/// the first edit's seed a second time (#25442).
 #[test]
 fn a_first_edit_in_another_opening_of_the_layer_gets_its_own_seed() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
     let mut s = session(8, "rgb");
     let layer = grain(&mut s, json!({}));
-    s.execute("file.saveAs", json!({"path": path("a.pcraft")})).unwrap();
+    let file = photocraft_format::save_to_bytes(doc(&s), &Default::default()).unwrap();
+    let id = doc(&s).id;
     s.execute("file.close", json!({})).unwrap();
-    std::fs::copy(path("a.pcraft"), path("b.pcraft")).unwrap();
 
-    let mut first_edit = |name: &str| {
-        s.execute("file.open", json!({"path": path(name)})).unwrap();
-        assert_eq!(seed(&s, layer), 0, "{name}: the file keeps the layer's id, without a seed");
+    let first_edit = |s: &mut Session| {
+        s.add_document(photocraft_format::load_from_bytes(&file).unwrap(), None);
+        assert_eq!(seed(s, layer), 0, "the file has the layer under its id, without a seed");
         s.execute("layer.setAdjustment", json!({"layer": layer.0, "amount": 50})).unwrap();
-        let seed = seed(&s, layer);
-        if name == "b.pcraft" {
-            s.execute("file.close", json!({"save": false})).unwrap();
-        }
-        seed
+        seed(s, layer)
     };
-    // a stays open beside the copy, which is opened twice.
-    let seeds = [first_edit("a.pcraft"), first_edit("b.pcraft"), first_edit("b.pcraft")];
-    assert!(seeds[0] != seeds[1] && seeds[1] != seeds[2] && seeds[0] != seeds[2], "{seeds:?}");
+    let first = first_edit(&mut s);
+    assert_eq!(doc(&s).id, id);
+    s.execute("file.close", json!({"save": "discard"})).unwrap();
+    let again = first_edit(&mut s);
+    assert_eq!(doc(&s).id, id, "opened again under the same id");
+    assert_ne!(again, first, "opened again");
+    assert_ne!(first_edit(&mut s), again, "a copy open beside it");
 }
 
 #[test]
