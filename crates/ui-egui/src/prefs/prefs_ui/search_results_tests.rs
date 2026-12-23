@@ -17,7 +17,12 @@ type App = Harness<'static, Box<PhotocraftApp>>;
 
 /// The window on a fresh app, open on General, with `text` typed into its search field.
 fn searching(text: &str) -> App {
-    let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(|cc| {
+    searching_in(800.0, text)
+}
+
+/// [`searching`] in an app window of the given height.
+fn searching_in(height: f32, text: &str) -> App {
+    let mut h = Harness::builder().with_size(vec2(1280.0, height)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.background_jobs = false;
@@ -114,7 +119,8 @@ fn every_general_setting_found_says_what_it_does() {
 /// Turkish folds `I` to a dotless i. The window previews it before Apply, while its search keeps the app's rules.
 #[test]
 fn the_fields_list_what_the_panel_lists_while_another_language_previews() {
-    let mut h = searching("I");
+    // The panel builds only the rows in view, so the window is tall enough for all of them.
+    let mut h = searching_in(40_000.0, "I");
     assert!(super::dialogs::set_draft(h.state_mut(), "interface.language", craft::ui::patterns::preferences::PrefValue::Choice("tr".into())));
     h.run_steps(4);
     tap(&mut h, Key::Enter, Modifiers::NONE);
@@ -129,7 +135,8 @@ fn the_fields_list_what_the_panel_lists_while_another_language_previews() {
             rows.filter_map(|row| row.accesskit_node().label()).collect()
         })
         .collect();
-    assert!(lists.iter().any(|shown| shown.len() > 1 && listed.starts_with(shown)), "{listed:?} begins as the panel does: {lists:?}");
+    assert!(listed.len() > 1, "{listed:?}");
+    assert!(lists.contains(&listed), "{listed:?} is what the panel lists: {lists:?}");
 }
 
 #[test]
@@ -187,14 +194,14 @@ fn the_settings_of_the_pages_the_app_draws_are_results_too() {
     // Every setting listed for Cursors is on the page, under its label.
     set(&mut h, "search", json!("")).expect("search is a field");
     set(&mut h, "page", json!("cursors")).expect("page is a field");
-    let mut listed = 0;
+    let mut listed = std::collections::BTreeSet::new();
     for word in ["cursor", "brush", "crosshair"] {
         set(&mut h, "search", json!(word)).expect("search is a field");
         for found in fields(&h)["results"].as_array().unwrap().iter().filter(|found| found["page"] == json!("cursors")) {
             let label = found["label"].as_str().unwrap();
             assert!(h.query_all_by_label(label).next().is_some(), "{label} is on the Cursors page");
-            listed += 1;
+            listed.insert(found["key"].as_str().unwrap().to_string());
         }
     }
-    assert!(listed >= cursors, "all {cursors} settings are found: {listed}");
+    assert_eq!(listed.len(), cursors, "every setting is found: {listed:?}");
 }
