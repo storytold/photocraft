@@ -1570,7 +1570,7 @@ mod tests {
         let mut engine = crate::TextEngine::new();
         engine.fonts.system_loaded = true;
         engine.fonts.load_installed(&catalog);
-        let registered = |engine: &mut crate::TextEngine, family: &str| engine.fonts.fcx.collection.family_id(family).is_some();
+        let registered = |engine: &crate::TextEngine, family: &str| !engine.fonts.waiting.lists(family);
         let listed = engine.fonts.families();
         assert!(listed.iter().any(|f| f == plain) && listed.iter().any(|f| f == fallback), "{listed:?}");
 
@@ -1581,18 +1581,18 @@ mod tests {
             layer
         };
         let _ = engine.layout(&text("Name badge", super::DEFAULT_FAMILY), 72.0);
-        assert!(!registered(&mut engine, plain) && !registered(&mut engine, fallback), "plain Latin text needs neither");
+        assert!(!registered(&engine, plain) && !registered(&engine, fallback), "plain Latin text needs neither");
 
         let _ = engine.layout(&text("Name badge", plain), 72.0);
-        assert!(registered(&mut engine, plain), "the text names it");
-        assert!(!registered(&mut engine, fallback));
+        assert!(registered(&engine, plain), "the text names it");
+        assert!(!registered(&engine, fallback));
 
         let mono = skrifa::FontRef::new(super::JETBRAINS_MONO_REGULAR.as_slice()).unwrap();
         let inter = skrifa::FontRef::new(super::INTER_REGULAR.as_slice()).unwrap();
         let only_mono = mono.charmap().mappings().filter_map(|(c, _)| char::from_u32(c)).find(|c| c.is_alphanumeric() && inter.charmap().map(*c).is_none());
         let only_mono = only_mono.expect("a letter only the fallback has");
         let layout = engine.layout(&text(&only_mono.to_string(), super::DEFAULT_FAMILY), 72.0);
-        assert!(registered(&mut engine, fallback), "the default family lacks {only_mono:?}");
+        assert!(registered(&engine, fallback), "the default family lacks {only_mono:?}");
         assert!(layout.glyphs.iter().any(|g| g.id != 0), "the fallback draws {only_mono:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
