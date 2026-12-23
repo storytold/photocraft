@@ -1,9 +1,14 @@
 //! Brush tip outlines for the painting cursor: closed rings in units of the brush radius
 //! (1 = size / 2), screen-oriented (x right, y down), ready for the UI to scale by the radius.
+//! The Pencil's aliased dab is whole pixels instead: [`aliased_outline`] traces them, in pixels.
 
 use std::collections::HashMap;
 
+use photocraft_color::PixelFormat;
+use photocraft_geom::{Point, Rect};
+
 use crate::brush::{BrushSettings, TipShape};
+use crate::render::BrushContext;
 use crate::tile::GrayTile;
 
 /// Segments in the outline of a computed round tip.
@@ -15,6 +20,14 @@ const MIN_AREA: f32 = 0.9;
 /// "Full size" outlines everything above 1/255; the normal cursor outlines the 50 % contour.
 const FULL_THRESHOLD: f32 = 1.0 / 255.0;
 const HALF_THRESHOLD: f32 = 0.5;
+/// The largest tip, in pixels, [`aliased_outline`] traces. Past it the smooth outline is within a pixel
+/// of the stair-steps, and tracing would take longer than a frame.
+const MAX_ALIASED_SIZE: f32 = 500.0;
+/// The most corners an aliased outline may have; a more ragged sampled tip gets none.
+const MAX_ALIASED_CORNERS: usize = 1 << 14;
+/// Pixel-edge directions, clockwise on screen (y down): east, south, west, north. A right turn
+/// is the next one.
+const DIRS: [[i64; 2]; 4] = [[1, 0], [0, 1], [-1, 0], [0, -1]];
 /// The sharpest corner a traced ring keeps. The cursor strokes its rings with mitred joins, whose
 /// spike grows as 1 / sin(angle / 2): a hair-thin strand of a tip, simplified to a needle, would
 /// shoot a line across the canvas (#23897). At 20° a corner's miter stays under 6 line widths.
@@ -52,6 +65,115 @@ pub fn tip_outline(b: &BrushSettings, full: bool) -> Option<Vec<Vec<[f32; 2]>>> 
             trace(t, if full { FULL_THRESHOLD } else { HALF_THRESHOLD }, (sn, cs, fx, fy, ro))
         }
     }
+}
+
+/// The whole pixels one aliased (Pencil) dab of `b` fills in a target of `format`, for its cursor
+/// (#5262, #27044): closed rings of pixel corners in pixels (x right, y down) around a dab centred at
+/// the origin. Each ring keeps the filled pixels on its right, so an outer ring runs clockwise on
+/// screen and a hole counter-clockwise; where two filled pixels touch only at a corner, each ring turns
+/// there to stay on its own pixel. A click at (x, y), snapped to `grid_center(x, y, b.size)` as the
+/// Pencil's is, fills the same pixels moved by `grid_center(x, y, b.size) - grid_center(0, 0, b.size)`.
+///
+/// The rings come from the renderer's own rasterisation, so they are what a click at full pressure
+/// paints: tip, size, roundness, angle, flips and the measured rims. What changes from dab to dab (Shape
+/// Dynamics, Scattering, Texture, the Dual Brush) is left out: the cursor shows the plain tip. `None`
+/// when the tip fills nothing, or is too big or too ragged to outline.
+pub fn aliased_outline(b: &BrushSettings, format: Option<PixelFormat>) -> Option<Vec<Vec<[i32; 2]>>> {
+    if b.size > MAX_ALIASED_SIZE {
+        return None;
+    }
+    let mut b = b.bounded_for_render();
+    // As the Pencil prepares its brush: hard, with the tip's own hardness left to pick the rim.
+    b.aliased = true;
+    b.pencil_rim_hardness.get_or_insert(b.hardness);
+    b.hardness = 1.0;
+    b.pressure_size = false;
+    b.shape_dynamics.enabled = false;
+    b.texture.enabled = false;
+    b.dual_brush.enabled = false;
+    b.wet_edges = false;
+    b.noise = false;
+    // On the grid, where a click at the origin lands: a square tip's block hangs on the dab's own point.
+    let (x, y) = crate::grid_center(0.0, 0.0, b.size);
+    let mut dab = crate::Dab::round(Point::new(f64::from(x), f64::from(y)), (b.size / 2.0).max(0.5), 1.0);
+    dab.angle = b.angle.to_radians();
+    dab.roundness = b.roundness.clamp(0.01, 1.0);
+    dab.flip_x = b.flip_x;
+    dab.flip_y = b.flip_y;
+    let ctx = BrushContext::new(&b).for_format(format);
+    let rect = ctx.dab_rect(&dab, false);
+    let mut cov = Vec::new();
+    ctx.rasterize(&dab, false, rect, &mut cov);
+    pixel_rings(&cov, rect)
+}
+
+/// The boundary of the pixels of `rect` that `cov` (row-major) covers, as the rings
+/// [`aliased_outline`] describes: one corner per turn, so collinear edges make one side.
+fn pixel_rings(cov: &[f32], rect: Rect) -> Option<Vec<Vec<[i32; 2]>>> {
+    let (w, h) = (i64::from(rect.width()), i64::from(rect.height()));
+    let filled =
+        |x: i64, y: i64| (0..w).contains(&x) && (0..h).contains(&y) && usize::try_from(y * w + x).ok().and_then(|i| cov.get(i)).is_some_and(|c| *c > 0.0);
+    // The edges leaving each corner ((w + 1) × (h + 1) of them, row-major): bit k heads DIRS[k].
+    let corner = |x: i64, y: i64| usize::try_from(y * (w + 1) + x).ok();
+    let mut ways = vec![0u8; corner(w, h)? + 1];
+    let mut edges = 0usize;
+    for y in 0..h {
+        for x in 0..w {
+            if !filled(x, y) {
+                continue;
+            }
+            // Each side facing an empty pixel, run with this pixel on its right: the top heads
+            // east from the top-left corner, the right side south, the bottom west, the left north.
+            for (k, (nx, ny), (cx, cy)) in [(0, (x, y - 1), (x, y)), (1, (x + 1, y), (x + 1, y)), (2, (x, y + 1), (x + 1, y + 1)), (3, (x - 1, y), (x, y + 1))]
+            {
+                if !filled(nx, ny)
+                    && let Some(c) = corner(cx, cy).and_then(|i| ways.get_mut(i))
+                {
+                    *c |= 1u8 << k;
+                    edges += 1;
+                }
+            }
+        }
+    }
+    let mut used = vec![0u8; ways.len()];
+    let (mut rings, mut corners) = (Vec::new(), 0usize);
+    for (sx, sy) in (0..=h).flat_map(|y| (0..=w).map(move |x| (x, y))) {
+        let start = corner(sx, sy)?;
+        for k0 in 0..4usize {
+            if ways.get(start).is_none_or(|b| b & (1 << k0) == 0) || used.get(start).is_some_and(|b| b & (1 << k0) != 0) {
+                continue;
+            }
+            // Follow the edges until back on this one; each step takes one, so `edges` bounds
+            // the walk. A corner has one way on, or two where filled pixels touch diagonally:
+            // there the right turn stays on the pixel this ring follows.
+            let (mut x, mut y, mut k) = (sx, sy, k0);
+            let (mut ring, mut closed) = (Vec::new(), false);
+            for _ in 0..edges {
+                *used.get_mut(corner(x, y)?)? |= 1 << k;
+                let [dx, dy] = *DIRS.get(k)?;
+                (x, y) = (x + dx, y + dy);
+                let here = *ways.get(corner(x, y)?)?;
+                let next = if here.count_ones() == 1 { here.trailing_zeros() as usize } else { (k + 1) % 4 };
+                if here & (1 << next) == 0 {
+                    return None;
+                }
+                if next != k {
+                    ring.push([i32::try_from(i64::from(rect.x0) + x).ok()?, i32::try_from(i64::from(rect.y0) + y).ok()?]);
+                }
+                k = next;
+                if (x, y, k) == (sx, sy, k0) {
+                    closed = true;
+                    break;
+                }
+            }
+            corners += ring.len();
+            if !closed || corners > MAX_ALIASED_CORNERS {
+                return None;
+            }
+            rings.push(ring);
+        }
+    }
+    (!rings.is_empty()).then_some(rings)
 }
 
 /// The roundness a tip is drawn with: its short axis stays at least a pixel, so it grows as the
@@ -584,5 +706,70 @@ mod tests {
             let b = BrushSettings { size: 40.0, angle, roundness: 0.5, ..Default::default() };
             assert!(tip_outline(&b, false).is_none(), "angle {angle}");
         }
+    }
+
+    /// The outline holds exactly the pixels one real dab paints, at 8, 16 and 32 bits: round, squashed,
+    /// turned, flipped and square tips, a sampled tip with a hole, and sizes with a measured rim.
+    #[test]
+    fn aliased_outlines_hold_the_pixels_one_dab_paints() {
+        let ring_tip = GrayTile::from_fn(24, 24, |x, y| {
+            let d = (x as f32 - 11.5).hypot(y as f32 - 11.5) / 12.0;
+            if (0.35..0.85).contains(&d) { 1.0 } else { 0.0 }
+        });
+        let mut brushes: Vec<BrushSettings> =
+            [1.0, 2.0, 2.6, 3.0, 4.0, 4.4, 5.0, 9.0, 13.0, 17.0, 30.0].map(|size| BrushSettings { size, ..Default::default() }).into();
+        brushes.extend([
+            BrushSettings { size: 17.0, hardness: 0.0, ..Default::default() },
+            BrushSettings { size: 9.0, roundness: 0.5, angle: 30.0, flip_x: true, ..Default::default() },
+            BrushSettings { size: 9.0, roundness: 0.01, angle: 45.0, ..Default::default() },
+            BrushSettings { size: 12.0, tip: TipShape::Sampled(ring_tip).into(), ..Default::default() },
+            BrushSettings { size: 9.0, square: true, ..Default::default() },
+            BrushSettings { size: 12.5, square: true, ..Default::default() },
+        ]);
+        for b in &brushes {
+            for fmt in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
+                let rings = aliased_outline(b, Some(fmt)).unwrap_or_default();
+                for at in [[20.3, 15.6], [-7.5, 3.0]] {
+                    let what = format!("{} px, roundness {}, hardness {}, {fmt:?} at {at:?}", b.size, b.roundness, b.hardness);
+                    let pencil = BrushSettings {
+                        aliased: true,
+                        hardness: 1.0,
+                        pencil_rim_hardness: Some(b.hardness),
+                        flow: 1.0,
+                        pressure_size: false,
+                        color: [0.0, 0.0, 0.0, 1.0],
+                        ..b.clone()
+                    };
+                    let mut s = photocraft_raster::Surface::new(fmt);
+                    let ((cx, cy), (ox, oy)) = (crate::grid_center(at[0], at[1], b.size), crate::grid_center(0.0, 0.0, b.size));
+                    // The Pencil's click is snapped to the grid before it is painted.
+                    crate::render::render_stroke(&mut s, &pencil, &[crate::StrokePoint::new(f64::from(cx), f64::from(cy), 1.0)], None, false, 1.0);
+                    let (dx, dy) = ((cx - ox) as i32, (cy - oy) as i32);
+                    for y in -25..45 {
+                        for x in -30..45 {
+                            assert_eq!(holds(&rings, x - dx, y - dy), s.rgba(x, y)[3] > 0.0, "{what}: pixel ({x}, {y})");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether pixel (`x`, `y`) lies inside `rings`: a ray to its right crosses an odd number of upright sides.
+    fn holds(rings: &[Vec<[i32; 2]>], x: i32, y: i32) -> bool {
+        let sides = rings.iter().flat_map(|r| (0..r.len()).map(move |i| (r[i], r[(i + 1) % r.len()])));
+        sides.filter(|(a, b)| a[0] == b[0] && a[0] > x && a[1].min(b[1]) <= y && y < a[1].max(b[1])).count() % 2 == 1
+    }
+
+    /// Hostile sizes and poses never panic, and a tip too big to trace or that paints nothing has no outline.
+    #[test]
+    fn hostile_or_huge_aliased_tips_get_no_outline_or_a_finite_one() {
+        for v in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, 0.0, 1e9] {
+            let _ = aliased_outline(&BrushSettings { size: v, ..Default::default() }, None);
+            let _ = aliased_outline(&BrushSettings { size: 9.0, roundness: v, angle: v, hardness: v, ..Default::default() }, Some(PixelFormat::RGBA8));
+        }
+        assert!(aliased_outline(&BrushSettings { size: 5000.0, ..Default::default() }, None).is_none());
+        let blank = GrayTile::from_fn(8, 8, |_, _| 0.0);
+        assert!(aliased_outline(&BrushSettings { size: 9.0, tip: TipShape::Sampled(blank).into(), ..Default::default() }, None).is_none());
     }
 }
