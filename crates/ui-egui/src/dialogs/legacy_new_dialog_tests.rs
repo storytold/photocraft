@@ -1,0 +1,274 @@
+//! #25926: with Preferences › General › Use Legacy "New Document" Interface on, File › New opens the classic New
+//! dialog; off, the New Document dialog.
+
+use craft::ui::dialog::DialogId;
+use egui::accesskit::Role;
+use egui::{Event, Key, Modifiers};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT as _, Queryable};
+use photocraft_doc::Document;
+use serde_json::{Value, json};
+
+use crate::PhotocraftApp;
+use crate::input::shortcut_dispatch::tests::{app_harness, tap};
+
+type AppHarness = Harness<'static, Box<PhotocraftApp>>;
+
+const PREF: &str = "general.useLegacyNewDocumentInterface";
+const ARTBOARD_TYPES: [&str; 4] = ["web", "mobile", "iconography", "artboard"];
+
+fn harness(legacy: bool) -> AppHarness {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("prefs.set", json!({"values": {"interface.language": "en"}})).unwrap();
+    if legacy {
+        app.run("prefs.set", json!({"path": PREF, "value": true})).unwrap();
+    }
+    app_harness(app)
+}
+
+/// The open dialogs' ids and fields, the top one last.
+fn dialogs(h: &AppHarness) -> Vec<(DialogId, Value)> {
+    h.state().framework.dialogs.open_dialogs().into_iter().map(|d| (d.id, d.fields.unwrap_or_default())).collect()
+}
+
+/// Whether the one open dialog is the classic one: only it has a Document Type.
+fn classic(h: &AppHarness) -> bool {
+    let open = dialogs(h);
+    assert_eq!(open.len(), 1, "one dialog is open: {open:?}");
+    open[0].1.get("documentType").is_some()
+}
+
+/// Presses Ctrl+N with the preference on and returns the classic dialog.
+fn open(h: &mut AppHarness) -> DialogId {
+    tap(h, Key::N, Modifiers::COMMAND);
+    h.run_steps(6);
+    assert!(classic(h), "Ctrl+N opens the classic dialog");
+    dialogs(h)[0].0
+}
+
+fn fields(h: &AppHarness, id: DialogId) -> Value {
+    dialogs(h).into_iter().find(|(open, _)| *open == id).expect("the New dialog is open").1
+}
+
+fn set(h: &mut AppHarness, id: DialogId, field: &str, value: Value) {
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, field, value.clone()).unwrap_or_else(|e| panic!("{field} = {value}: {e}"));
+    h.run_steps(2);
+}
+
+/// Types `text` over the number field `name` and leaves it with Tab.
+fn type_number(h: &mut AppHarness, name: &str, text: &str) {
+    h.get_by_role_and_label(Role::SpinButton, name).click();
+    h.run_steps(2);
+    tap(h, Key::A, Modifiers::COMMAND);
+    h.event(Event::Text(text.into()));
+    h.run_steps(2);
+    tap(h, Key::Tab, Modifiers::NONE);
+    h.run_steps(4);
+}
+
+fn press(h: &mut AppHarness, button: &str) {
+    h.get_by_role_and_label(Role::Button, button).click();
+    h.run_steps(6);
+}
+
+fn active(h: &AppHarness) -> &Document {
+    &h.state().session.active().expect("a document is open").doc
+}
+
+fn number(value: &Value) -> f64 {
+    value.as_f64().unwrap_or_else(|| panic!("a number: {value}"))
+}
+
+#[test]
+fn the_preference_picks_the_dialog_file_new_opens() {
+    let mut h = harness(false);
+    assert_eq!(h.state_mut().run("prefs.get", json!({"path": PREF})).unwrap()["value"], json!(false), "off by default");
+    tap(&mut h, Key::N, Modifiers::COMMAND);
+    h.run_steps(6);
+    assert!(!classic(&h), "off: Ctrl+N opens the New Document dialog");
+    tap(&mut h, Key::Escape, Modifiers::NONE);
+    h.run_steps(4);
+
+    h.state_mut().run("prefs.set", json!({"path": PREF, "value": true})).unwrap();
+    open(&mut h);
+    tap(&mut h, Key::Escape, Modifiers::NONE);
+    h.run_steps(4);
+    assert!(dialogs(&h).is_empty(), "Escape closes it");
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "file.new", json!({})).unwrap();
+    h.run_steps(6);
+    assert!(classic(&h), "on: the menu item opens the classic dialog");
+    press(&mut h, "Cancel");
+    assert!(dialogs(&h).is_empty(), "Cancel closes it");
+    assert!(h.state().session.documents().is_empty(), "Escape and Cancel create nothing");
+
+    crate::menus::invoke(h.state_mut(), &ctx, "file.new", json!({"width": 12, "height": 8})).unwrap();
+    h.run_steps(4);
+    assert!(dialogs(&h).is_empty(), "file.new with params opens no dialog");
+    assert_eq!((active(&h).size.width, active(&h).size.height), (12, 8));
+}
+
+#[test]
+fn ok_creates_the_document_the_rows_describe() {
+    let mut h = harness(true);
+    let id = open(&mut h);
+    // The opening focus is in Name with its text selected, so typing replaces it.
+    h.event(Event::Text("Leaflet".into()));
+    h.run_steps(2);
+    set(&mut h, id, "unit", json!(fields(&h, id)["unit"]));
+    set(&mut h, id, "documentType", json!("usPaper"));
+    set(&mut h, id, "preset", json!("legal"));
+    set(&mut h, id, "colorMode", json!("Cmyk"));
+    set(&mut h, id, "depth", json!("Sixteen"));
+    set(&mut h, id, "background", json!("Transparent"));
+    press(&mut h, "OK");
+    assert!(dialogs(&h).is_empty(), "OK closes the dialog");
+
+    let made = active(&h);
+    let got = (made.name.clone(), made.size, made.resolution_dpi, made.mode, made.depth, made.layers.len(), made.layers[0].name.clone());
+    // Legal is 8.5 x 14 in.
+    assert_eq!((got.0.as_str(), got.1.width, got.1.height, got.2), ("Leaflet", 2550, 4200, 300.0));
+    let params = json!({"name": "Leaflet", "width": 2550, "height": 4200, "resolution": 300, "mode": "cmyk", "depth": 16, "background": "transparent"});
+    h.state_mut().run("file.new", params).unwrap();
+    let direct = active(&h);
+    let want = (direct.name.clone(), direct.size, direct.resolution_dpi, direct.mode, direct.depth, direct.layers.len(), direct.layers[0].name.clone());
+    assert_eq!(got, want, "the same document as file.new makes from those values");
+}
+
+#[test]
+fn the_name_counts_up_past_the_open_documents() {
+    let mut h = harness(true);
+    let id = open(&mut h);
+    assert_eq!(fields(&h, id)["name"], "Untitled-1");
+    press(&mut h, "OK");
+    let id = open(&mut h);
+    assert_eq!(fields(&h, id)["name"], "Untitled-2");
+    press(&mut h, "OK");
+    assert_eq!(active(&h).name, "Untitled-2");
+}
+
+#[test]
+fn each_type_applies_its_first_size_and_says_whether_it_makes_an_artboard() {
+    let mut h = harness(true);
+    let id = open(&mut h);
+    for (kind, first) in [
+        ("usPaper", "letter"),
+        ("internationalPaper", "a4"),
+        ("photo", "landscape-3x2"),
+        ("web", "web-most-common"),
+        ("mobile", "iphone-16"),
+        ("film", "hdtv-1080p"),
+        ("iconography", "icon-152"),
+        ("art", "grid-1000"),
+        ("artboard", "iphone-16"),
+    ] {
+        set(&mut h, id, "documentType", json!(kind));
+        assert_eq!(fields(&h, id)["preset"], json!(first), "{kind}");
+        let artboard = ARTBOARD_TYPES.contains(&kind);
+        assert_eq!(fields(&h, id)["artboard"], json!(artboard), "{kind}");
+        assert_eq!(h.query_by_role_and_label(Role::ComboBox, "Artboard Size").is_some(), artboard, "{kind}: the size row's label");
+        assert_eq!(h.query_by_role_and_label(Role::ComboBox, "Size").is_some(), !artboard, "{kind}: the size row's label");
+        assert_eq!(h.query_by_role_and_label(Role::ComboBox, "Pixel Aspect Ratio").is_some(), !artboard, "{kind}: the aspect row");
+    }
+    for kind in ["default", "custom"] {
+        set(&mut h, id, "documentType", json!(kind));
+        assert_eq!(fields(&h, id)["preset"], Value::Null, "{kind} has no Size list");
+        assert!(h.get_by_role_and_label(Role::ComboBox, "Size").accesskit_node().is_disabled(), "{kind}: Size is greyed");
+    }
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, id, "documentType", json!("clipboard")).is_err(), "no image on the clipboard");
+}
+
+#[test]
+fn the_default_size_is_metric_and_an_edit_makes_it_custom() {
+    let mut h = harness(true);
+    let id = open(&mut h);
+    let shown = fields(&h, id);
+    assert_eq!((&shown["documentType"], &shown["size"]["width"], &shown["size"]["height"]), (&json!("default"), &json!(1890), &json!(1417)));
+    let width = h.get_by_role_and_label(Role::SpinButton, "Width").accesskit_node().value();
+    assert_eq!(width.as_deref(), Some("16"), "the width reads in centimetres");
+
+    // Each side has its own unit: the height in pixels keeps its pixels when the resolution changes.
+    set(&mut h, id, "heightUnit", json!("Pixels"));
+    assert_eq!(fields(&h, id)["documentType"], "default", "a unit is only how a value shows");
+    set(&mut h, id, "resolutionUnit", json!("PixelsPerInch"));
+    type_number(&mut h, "Resolution", "150");
+    let shown = fields(&h, id);
+    assert_eq!((number(&shown["size"]["width"]), number(&shown["size"]["height"])), (945.0, 1417.0));
+    assert_eq!(shown["documentType"], "custom");
+}
+
+#[test]
+fn a_number_past_the_range_alerts_and_takes_the_closest() {
+    let mut h = harness(true);
+    let id = open(&mut h);
+    set(&mut h, id, "documentType", json!("film"));
+    type_number(&mut h, "Width", "400000");
+    let (_, alert) = dialogs(&h).pop().unwrap();
+    assert_eq!(alert["message"], "An integer between 1 and 300000 is required. Closest value inserted.");
+    assert_eq!(fields(&h, id)["size"]["width"], 300_000);
+    assert!(h.state().session.documents().is_empty());
+}
+
+#[test]
+fn a_clipboard_image_is_offered_at_its_size() {
+    let mut h = harness(true);
+    h.state_mut().run("file.new", json!({"name": "Source", "width": 200, "height": 100})).unwrap();
+    h.state_mut().run("select.rect", json!({"x": 0, "y": 0, "width": 123, "height": 45})).unwrap();
+    h.state_mut().run("edit.copy", json!({})).unwrap();
+    let id = open(&mut h);
+    let shown = fields(&h, id);
+    assert_eq!((&shown["documentType"], &shown["size"]["width"], &shown["size"]["height"]), (&json!("clipboard"), &json!(123), &json!(45)));
+}
+
+#[test]
+fn the_image_size_follows_the_values() {
+    let mut h = harness(true);
+    let id = open(&mut h);
+    for (mode, depth, size) in [("Rgb", "Eight", "175.8K"), ("Grayscale", "Eight", "58.6K"), ("Bitmap", "One", "7.4K")] {
+        set(&mut h, id, "size", json!({"width": 300, "height": 200}));
+        set(&mut h, id, "colorMode", json!(mode));
+        assert_eq!(fields(&h, id)["depth"], depth);
+        assert!(h.query_by_label(size).is_some(), "{mode} reads {size}");
+    }
+}
+
+#[test]
+fn tab_reaches_every_row_and_button_in_order() {
+    let mut h = harness(true);
+    open(&mut h);
+    for preset in ["Save Preset...", "Delete Preset..."] {
+        assert!(h.get_by_role_and_label(Role::Button, preset).accesskit_node().is_disabled(), "{preset} is not available here");
+    }
+    let mut reached: Vec<String> = Vec::new();
+    for _ in 0..40 {
+        let focused = h.root().children_recursive().find(|n| n.is_focused()).and_then(|n| n.accesskit_node().label()).unwrap_or_default();
+        if reached.contains(&focused) {
+            break;
+        }
+        reached.push(focused);
+        tap(&mut h, Key::Tab, Modifiers::NONE);
+        h.run_steps(2);
+    }
+    let rows = [
+        "Name",
+        "Document Type",
+        "Width",
+        "Width Unit",
+        "Height",
+        "Height Unit",
+        "Resolution",
+        "Resolution Unit",
+        "Color Mode",
+        "Depth",
+        "Background Contents",
+        "Custom background color",
+        "Color Profile",
+        "Pixel Aspect Ratio",
+        "OK",
+        "Cancel",
+    ];
+    let known: Vec<&str> = reached.iter().map(String::as_str).filter(|name| rows.contains(name)).collect();
+    assert_eq!(known, rows, "all stops: {reached:?}");
+}

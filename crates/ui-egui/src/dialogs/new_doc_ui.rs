@@ -26,7 +26,7 @@ pub(crate) const LAST_CREATED: SaveKey = SaveKey::new("photocraft.file.new");
 const WINDOW: SaveKey = SaveKey::new("photocraft.file.new.window");
 
 /// The Color Profile entry Don't Color Manage (#14032): the `profile` that makes `file.new` create an untagged document.
-const UNMANAGED: &str = "none";
+pub(crate) const UNMANAGED: &str = "none";
 
 /// The colour modes the dialog offers, with the engine's mode of each.
 const MODES: [(ColorMode, DialogMode); 5] = [
@@ -128,7 +128,7 @@ fn store_preset_events(app: &mut PhotocraftApp) {
 
 /// Creates the document from what Create answered. Only a created document updates the last created settings, the
 /// recent list and the pixel aspect ratio, so a failed Create changes none of them.
-fn create(app: &mut PhotocraftApp, options: &DocumentOptions) {
+pub(crate) fn create(app: &mut PhotocraftApp, options: &DocumentOptions) {
     if let Err(error) = app.run("file.new", create_params(options)) {
         app.ui.status = error;
         return;
@@ -148,7 +148,7 @@ fn create(app: &mut PhotocraftApp, options: &DocumentOptions) {
 
 /// View › Pixel Aspect Ratio's saved custom ratios as the dialog's own entries: `(id, name)` with the view's
 /// `custom:<ratio>:<name>` ids, in the view menu's order. The names are the user's.
-fn custom_pixel_aspects(app: &PhotocraftApp) -> Vec<(String, String)> {
+pub(crate) fn custom_pixel_aspects(app: &PhotocraftApp) -> Vec<(String, String)> {
     app.ui.shell.custom_pars.iter().map(|c| (format!("custom:{}:{}", c.ratio, c.name), c.name.clone())).collect()
 }
 
