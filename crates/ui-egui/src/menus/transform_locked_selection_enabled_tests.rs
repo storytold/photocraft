@@ -79,16 +79,16 @@ fn again_is_greyed_by_the_lock_that_refuses_it() {
 /// transform of that target is refused.
 #[test]
 fn a_targeted_mask_greys_the_items_only_when_its_transform_is_refused() {
-    for linked in [true, false] {
+    for (linked, lock) in [(true, "position"), (true, "pixels"), (true, "all"), (false, "position"), (false, "pixels")] {
         let mut app = app_with(true, json!({"pixels": false}));
         app.run("layer.layerMask.revealAll", json!({})).unwrap();
         app.run("layer.layerMask.linked", json!({"linked": linked})).unwrap();
-        app.run("layer.lockLayers", json!({"pixels": true})).unwrap();
+        app.run("layer.lockLayers", json!({ lock: true })).unwrap();
         app.ui.mask_target = true;
         assert_eq!(crate::canvas::paint_target(&app), "mask");
         let states: Vec<bool> = IDS.iter().map(|id| enabled(&app, id)).collect();
         let runs = app.run("edit.transform", json!({"target": "mask", "matrix": [1, 0, 0, 1, 10, 0]})).is_ok();
-        assert_eq!(states, [runs; IDS.len()], "linked: {linked}");
-        assert!(linked || runs, "an unlinked mask transforms by itself");
+        assert_eq!(states, [runs; IDS.len()], "linked: {linked}, {lock}");
+        assert_eq!(runs, !linked || lock == "pixels", "a lock in place keeps a linked mask only: linked {linked}, {lock}");
     }
 }

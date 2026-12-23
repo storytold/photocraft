@@ -281,7 +281,10 @@ fn hidden_smart_object_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
 /// On a pixel layer with a selection it is Lock image pixels or Lock all that refuses it, and Lock position as well
 /// when the layer has a linked vector mask, whose path moves whole (#28136). Several layers and an open box keep their
 /// own rules.
-fn lock_blocks_transform(app: &crate::PhotocraftApp) -> bool {
+///
+/// A linked mask that `target` names and that moves by itself has its own rule
+/// ([`photocraft_engine::transform_cmds::linked_mask_locked`]), the one the box and the command ask.
+fn lock_blocks_transform(app: &crate::PhotocraftApp, target: &serde_json::Value) -> bool {
     let Some(st) = app.session.active() else { return false };
     if app.ui.transform.is_some() || st.selected_layers().len() > 1 {
         return false;
@@ -292,7 +295,14 @@ fn lock_blocks_transform(app: &crate::PhotocraftApp) -> bool {
             LayerContent::Raster(_) => st.doc.selection.is_some(),
             _ => false,
         };
-        greys && photocraft_engine::transform_cmds::locked_for_transform(&st.doc, layer.id)
+        let p = serde_json::json!({ "target": target });
+        let lone = photocraft_engine::transform_cmds::lone_target(&st.doc, Some(layer.id), &p).is_ok_and(|t| t.is_some());
+        greys
+            && if lone {
+                photocraft_engine::transform_cmds::linked_mask_locked(&st.doc, Some(layer.id), &p)
+            } else {
+                photocraft_engine::transform_cmds::locked_for_transform(&st.doc, layer.id)
+            }
     })
 }
 
@@ -403,7 +413,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         return false;
     }
     // Again repeats on the layer itself, also while its mask is targeted (#28136).
-    if id == "edit.transform.again" && !target.is_object() && target != "quickMask" && lock_blocks_transform(app) {
+    if id == "edit.transform.again" && !target.is_object() && target != "quickMask" && lock_blocks_transform(app, &serde_json::Value::Null) {
         return true;
     }
     // Several layers selected: one box moves them all (#6501); with the Background among them it
@@ -446,7 +456,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         // A linked mask or a filter mask transforms with its layer, so the lock refuses it there too; an unlinked mask
         // transforms by itself.
         let unlinked_mask = target == "mask" && active.and_then(|l| l.mask.as_ref()).is_some_and(|m| !m.linked);
-        if !unlinked_mask && lock_blocks_transform(app) {
+        if !unlinked_mask && lock_blocks_transform(app, &target) {
             return true;
         }
         // Before a box opens, Warp already refuses an ordinary group. A separately targeted mask
@@ -814,6 +824,10 @@ mod quick_mask_select_menu_tests;
 #[cfg(test)]
 #[path = "locked_layer_filter_enable_tests.rs"]
 mod locked_layer_filter_enable_tests;
+
+#[cfg(test)]
+#[path = "fill_several_layers_greyed_tests.rs"]
+mod fill_several_layers_greyed_tests;
 
 #[cfg(test)]
 #[path = "several_layers_distort_greyed_tests.rs"]
