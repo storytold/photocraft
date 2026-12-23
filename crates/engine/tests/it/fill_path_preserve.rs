@@ -1,5 +1,5 @@
 //! #29234: `path.fill` with `preserveTransparency` paints what `edit.fill` paints with it when the path is the
-//! selection, in every colour mode and depth.
+//! selection, in every colour mode and depth. #29204: so does each entry of its Contents.
 
 use photocraft_engine::Session;
 use photocraft_raster::Surface;
@@ -30,6 +30,12 @@ fn session((_, depth, convert): Document) -> Session {
     if let Some(id) = convert {
         s.execute(id, json!({})).unwrap_or_else(|e| panic!("{id}: {e}"));
     }
+    // History paints this state back over the green that hides it.
+    let current = s.active().unwrap().history.entries().len() - 1;
+    s.execute("history.setSource", json!({"state": current})).unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 0, "width": 40, "height": 20})).unwrap();
+    s.execute("edit.fill", json!({"color": "#33cc66"})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
     s
 }
 
@@ -46,7 +52,9 @@ fn filled_both_ways(document: Document, fill: &Value) -> [Surface; 2] {
     path.execute("path.fill", fill.clone()).unwrap_or_else(|e| panic!("path.fill {fill}: {e}"));
     selection.execute("select.rect", json!({"x": 5, "y": 5, "width": 50, "height": 30})).unwrap();
     let mut fill = fill.clone();
-    fill["contents"] = json!("color");
+    if fill.get("contents").is_none() {
+        fill["contents"] = json!("color");
+    }
     selection.execute("edit.fill", fill.clone()).unwrap_or_else(|e| panic!("edit.fill {fill}: {e}"));
     [pixels(&path), pixels(&selection)]
 }
@@ -63,6 +71,27 @@ fn a_path_fill_matches_edit_fill() {
                 let fill = json!({"color": "#c81e1e", "mode": mode, "opacity": opacity, "preserveTransparency": true});
                 let [path, selection] = filled_both_ways(document, &fill);
                 assert_eq!(path, selection, "{name}, {mode} at {opacity} %");
+            }
+        }
+    }
+}
+
+/// Without Preserve Transparency only History paints as `edit.fill` in every document, the colours in RGB.
+#[test]
+fn each_contents_entry_matches_edit_fill() {
+    for document in DOCUMENTS {
+        let (name, ..) = document;
+        for contents in ["foreground", "background", "color", "history", "black", "gray", "white"] {
+            if name == "Indexed" && contents == "history" {
+                continue; // Refused by both.
+            }
+            for (preserve, opacity) in [(true, 100), (true, 60), (false, 100)] {
+                if !preserve && contents != "history" && !name.starts_with("RGB") {
+                    continue;
+                }
+                let fill = json!({"contents": contents, "color": "#c81e1e", "opacity": opacity, "preserveTransparency": preserve});
+                let [path, selection] = filled_both_ways(document, &fill);
+                assert_eq!(path, selection, "{name}: {fill}");
             }
         }
     }

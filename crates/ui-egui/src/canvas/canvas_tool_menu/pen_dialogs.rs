@@ -6,7 +6,7 @@
 
 use craft::ui::contract::Bind;
 use craft::ui::dialog::Alert;
-use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
 use serde_json::{Value, json};
 
@@ -81,17 +81,45 @@ fn make_selection_params(app: &PhotocraftApp) -> Vec<Param> {
     ]
 }
 
+/// What Fill Path can fill with, in the dialog's order: (`path.fill` contents, label).
+pub(super) const FILL_CONTENTS: [(&str, &str); 7] = [
+    ("foreground", "Foreground Color"),
+    ("background", "Background Color"),
+    ("color", "Color…"),
+    ("history", "History"),
+    ("black", "Black"),
+    ("gray", "50% Gray"),
+    ("white", "White"),
+];
+
+/// The Fill Path dialog (#29204): Contents, Blending and Rendering.
 fn fill_params(app: &PhotocraftApp) -> Vec<Param> {
-    let fg = app.session.tools.foreground;
     // Fill Path paints the layer's pixels whatever the Channels panel targets.
     let forced = forced_preserve_transparency(app, &Value::Null);
     vec![
-        plain("color", "Color:", ParamKind::color(Some([fg[0], fg[1], fg[2]]))),
+        Param::section(tl!("Contents").to_string()),
+        fill_contents(app),
+        Param::section(tl!("Blending").to_string()),
         number("opacity", "Opacity:", (0.0, 100.0), 100.0, 0),
         preserve_row(forced).not_remembered(),
+        Param::section(tl!("Rendering").to_string()),
         number("feather", "Feather Radius (pixels):", (0.0, 250.0), 0.0, 1),
-        plain("antiAlias", "Anti-aliased", ParamKind::bool(true)),
+        plain("antiAlias", "Anti-alias", ParamKind::bool(true)),
     ]
+}
+
+/// The Contents list, greyed as in Edit › Fill. Color… opens the Color Picker at the colour under `color`.
+fn fill_contents(app: &PhotocraftApp) -> Param {
+    let options = FILL_CONTENTS.iter().map(|(key, label)| (key.to_string(), tl!(label).to_string().into())).collect();
+    let history = app.session.active().is_some_and(photocraft_engine::history_source::fill_source_usable);
+    let mode = app.session.active().map(|st| st.doc.mode);
+    let greyed = mode.map_or(&[][..], photocraft_engine::fill_cmds::greyed_contents);
+    let greyed = FILL_CONTENTS.iter().map(|(key, _)| *key).filter(|key| greyed.contains(key) || *key == "history" && !history);
+    plain("contents", "Contents:", ParamKind::choice(options, Some("foreground".into())))
+        .separated_at(3)
+        .separated_at(4)
+        .disabled_options(greyed)
+        .option_picks_color("color", "color", tl!("Fill Color"))
 }
 
 /// Photoshop's Stroke Path dialog: the brush-based tool to stroke with (painting with that tool's
@@ -158,6 +186,12 @@ fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Optio
     let mut fields = DialogFields::new();
     match command {
         "select.toWorkPath" => {}
+        // Color… opens its picker on the foreground colour.
+        "path.fill" => {
+            let [r, g, b, _] = app.session.tools.foreground;
+            fields.set("name", name);
+            fields.set("color", FieldValue::Color([r, g, b]));
+        }
         // The shape's name is typed; the path it is defined from rides along.
         "edit.defineCustomShape" => fields.set("path", name),
         _ => fields.set("name", name),
@@ -272,15 +306,19 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
         }
         "path.fill" => {
             let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-            let [r, g, b] = f.color("color").unwrap_or([0.0; 3]);
-            json!({
+            let contents = f.text("contents").unwrap_or("foreground");
+            let mut fill = json!({
                 "name": name,
-                "color": format!("#{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b)),
+                "contents": contents,
                 "opacity": num("opacity", 100.0),
                 "preserveTransparency": f.bool(PRESERVE).unwrap_or(false),
                 "feather": round1(num("feather", 0.0)),
                 "antiAlias": f.bool("antiAlias").unwrap_or(true),
-            })
+            });
+            if let Some([r, g, b]) = f.color("color").filter(|_| contents == "color") {
+                fill["color"] = json!(format!("#{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b)));
+            }
+            fill
         }
         "path.stroke" => json!({"name": name, "tool": f.text("tool").unwrap_or("brush"), "simulatePressure": f.bool("simulatePressure").unwrap_or(false)}),
         "path.clippingPath.set" => json!({"name": name, "flatness": num("flatness", 0.0)}),

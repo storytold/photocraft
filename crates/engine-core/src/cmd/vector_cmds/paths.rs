@@ -1,9 +1,10 @@
 use super::params::{color, f64p, layer_id, op_from, parse_path, path_json};
 use super::shape::{map_path, map_shape, transform_shape, with_shape};
 use super::{
-    Affine, BlendMode, ClippingPath, Color, Document, EngineError, LayerContent, LayerId, NamedPath, Path, Point, Rect, Result, SelectionMode, Session, Value,
-    bad, json, parse_blend, sel, vector,
+    Affine, BlendMode, ClippingPath, Document, EngineError, LayerContent, LayerId, NamedPath, Path, Point, Rect, Result, SelectionMode, Session, Value, bad,
+    json, parse_blend, sel, vector,
 };
+use crate::history_source;
 use crate::pixel_fill::{Blend, Source, blend_into, keep_in_color_table};
 use photocraft_color::ColorMode;
 use photocraft_color::convert::CmykSpace;
@@ -670,17 +671,13 @@ pub(super) fn select_to_work_path(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.fill")?;
-    let fg = s.tools.foreground;
-    let c = p.get("color").and_then(color).unwrap_or(Color::rgba(fg[0], fg[1], fg[2], fg[3]));
-    let rgb = c.to_rgb();
-    let src = [rgb[0], rgb[1], rgb[2], c.alpha];
     let opacity = (f64p(p, "opacity").unwrap_or(100.0) / 100.0).clamp(0.0, 1.0) as f32;
     let mode = p.get("mode").and_then(Value::as_str).and_then(parse_blend).unwrap_or(BlendMode::Normal);
+    let contents = fill_contents(s, p, mode)?;
     let feather = f64p(p, "feather").unwrap_or(0.0) as f32;
     let aa = p.get("antiAlias").and_then(Value::as_bool).unwrap_or(true);
     let id = layer_id(s, p)?;
     let keep_alpha = keeps_alpha(s, p, id, mode)?;
-    let source = edit_fill_source(s, src);
     s.edit("Fill Path", |doc, _| {
         let area = doc.bounds();
         let r = vector::fill_rasterizer(&path, vector::DEFAULT_TOLERANCE);
@@ -705,18 +702,24 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
         let cmyk = CmykSpace::for_profile(doc.icc_profile.as_ref());
         let table = doc.color_table.clone().filter(|t| doc.mode == ColorMode::Indexed && !t.colors.is_empty());
         let locks = doc.effective_locks(id);
+        let background = doc.is_background(id);
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         if locks.pixels || locks.all {
             return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)));
         }
         let lock = locks.transparency;
         let surf = l.surface_mut().ok_or_else(|| EngineError::Other("Fill Path needs a pixel layer".into()))?;
-        if keep_alpha {
-            return photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
-                fill_keeping_alpha(surf, area, &cov, &source, (mode, opacity), table.as_ref())
-            });
+        match &contents {
+            FillContents::History(source) => {
+                let blend = Blend { mode, opacity, keep_alpha: keep_alpha || lock, restore: true, threshold: false, mask_target: false };
+                blend_into(surf, area, &history_pixels(source, id, background)?, Some(&sel::mask_to_surface(&cov, area)), blend)?;
+                surf.prune();
+            }
+            FillContents::Color(_, source) if keep_alpha => {
+                photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || fill_keeping_alpha(surf, area, &cov, source, (mode, opacity), table.as_ref()))?
+            }
+            FillContents::Color(src, _) => paint_coverage(surf, area, &cov, *src, opacity, mode, lock),
         }
-        paint_coverage(surf, area, &cov, src, opacity, mode, lock);
         Ok(())
     })?;
     Ok(Value::Null)
@@ -767,6 +770,63 @@ fn fill_keeping_alpha(
     }
     surf.prune();
     Ok(())
+}
+
+/// What `path.fill` puts into the path.
+enum FillContents {
+    /// A colour, and the same one as Edit › Fill takes it.
+    Color([f32; 4], Source<'static>),
+    /// The layer as it is in this history state or snapshot.
+    History(std::sync::Arc<Document>),
+}
+
+/// The `contents` param of `path.fill` (#29204), with the names Edit › Fill uses. Without it, `color`.
+fn fill_contents(s: &Session, p: &Value, mode: BlendMode) -> Result<FillContents> {
+    let refused = |why: String| bad("path.fill", why);
+    let contents = match p.get("contents") {
+        None | Some(Value::Null) => "color",
+        Some(v) => v.as_str().ok_or_else(|| refused(format!("`contents` must be a string, not {v}")))?,
+    };
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let picked = |color| Ok(FillContents::Color(color, edit_fill_source(s, color)));
+    let gray = |v| Ok(FillContents::Color([v, v, v, 1.0], Source::Color([v, v, v, 1.0])));
+    match contents.to_ascii_lowercase().as_str() {
+        "foreground" => picked(s.tools.foreground),
+        "background" => picked(s.tools.background),
+        "color" => picked(p.get("color").and_then(color).map_or(s.tools.foreground, |c| {
+            let [r, g, b, ..] = c.to_rgb();
+            [r, g, b, c.alpha]
+        })),
+        "history" => fill_history(st, p, mode).map(FillContents::History),
+        "black" => gray(0.0),
+        "gray" if st.doc.mode == ColorMode::Bitmap => Err(refused("50% Gray is not available in Bitmap documents".into())),
+        "gray" => gray(128.0 / 255.0),
+        "white" => gray(1.0),
+        _ => Err(refused(format!("unknown contents `{contents}` (foreground|background|color|history|black|gray|white)"))),
+    }
+}
+
+/// The document Fill Path's History takes its pixels from, refused where Edit › Fill refuses it.
+fn fill_history(st: &crate::DocState, p: &Value, mode: BlendMode) -> Result<std::sync::Arc<Document>> {
+    if matches!(st.doc.mode, ColorMode::Indexed | ColorMode::Bitmap) {
+        return Err(bad("path.fill", "History is not available in Indexed Color and Bitmap documents"));
+    }
+    crate::pixel_fill::check_mode_available("path.fill", &st.doc, mode)?;
+    let source = history_source::paint_source(st, p, "path.fill")?;
+    if !history_source::same_mode_and_depth(st, &source) {
+        return Err(EngineError::Other(
+            "Fill Path with History needs a source of the document's colour mode and bit depth: set a matching source in the History panel".into(),
+        ));
+    }
+    Ok(source)
+}
+
+/// Layer `id` in `source`. A layer that state lacks counts as transparent there, the Background as white, as in Edit › Fill.
+fn history_pixels(source: &Document, id: LayerId, background: bool) -> Result<Source<'_>> {
+    match source.layer(id) {
+        Some(layer) => layer.surface().map(Source::Surface).ok_or_else(|| EngineError::Other("the layer had no pixels in that history state".into())),
+        None => Ok(Source::Color(if background { [1.0; 4] } else { [0.0; 4] })),
+    }
 }
 
 /// Composites `src` × coverage onto a surface over `area` (any pixel format).

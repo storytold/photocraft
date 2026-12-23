@@ -295,3 +295,6 @@ mod color_balance_identity_tests;
 
 #[cfg(test)]
 mod fill_path_preserve_tests;
+
+#[cfg(test)]
+mod fill_path_contents_tests;
