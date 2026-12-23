@@ -10,9 +10,8 @@
 //! 6. the ⋯ menu (the bar's: Hide bar, Pin bar position, Reset bar position).
 //!
 //! Shown while exactly one layer is selected and it is a shape layer holding one live rectangle, Window › Contextual
-//! Task Bar is ticked, and no Crop tool, transform, canvas gesture or dialog is running. A selection on the canvas
-//! brings its own bar instead (#29026). Other shapes (an ellipse, a path, several shapes in one layer) were not
-//! measured in the reference, so they keep no bar.
+//! Task Bar is ticked, and no Crop tool, transform, canvas gesture or dialog is running. Other shapes (an ellipse, a
+//! path, several shapes in one layer) were not measured in the reference, so they keep no bar.
 
 use craft::behavior::kurbo::Point;
 use craft::behavior::overlay::{Align, Side};
@@ -86,6 +85,10 @@ fn target_with(app: &PhotocraftApp, chrome_hiding: bool) -> Option<Target> {
         return None;
     }
     let st = app.session.active()?;
+    // A selection on the canvas brings its own bar instead (#29026).
+    if crate::tools::selection_task_bar::selected_on_canvas(app) {
+        return None;
+    }
     let [id] = st.selected_layers() else { return None };
     let layer = st.doc.layer(*id)?;
     // Hidden by itself or by a group around it: the shape is not on the canvas.
@@ -95,10 +98,6 @@ fn target_with(app: &PhotocraftApp, chrome_hiding: bool) -> Option<Target> {
     let LayerContent::Shape(shape) = &layer.content else { return None };
     // Only a live rectangle was measured in the reference; other shapes keep no bar.
     if !matches!(shape.live, Some(LiveShape::Rect { .. })) {
-        return None;
-    }
-    // A selection has its own bar.
-    if crate::tools::selection_task_bar::selected_on_canvas(app) {
         return None;
     }
     let (x0, y0, x1, y1) = shape.path.control_bounds()?;
