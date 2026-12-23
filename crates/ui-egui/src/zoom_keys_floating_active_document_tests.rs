@@ -133,7 +133,6 @@ mod key_window {
 
     use super::*;
     use crate::canvas::document_windows::{host_of, views_of};
-    use crate::shortcut_dispatch::view_command;
     use crate::state::{Tool, ViewKey};
 
     const MAIN: egui::Vec2 = vec2(1100.0, 780.0);
@@ -323,7 +322,7 @@ mod key_window {
                 assert_eq!(by_key[1 - index], before[1 - index], "{command} reached the other document");
 
                 self.reset();
-                self.clicks.borrow_mut().push(MenuEvent::Click(CommandRef::from(view_command(command).unwrap())));
+                self.clicks.borrow_mut().push(MenuEvent::Click(CommandRef::new(command)));
                 let ctx = self.h.ctx.clone();
                 crate::native_menu::poll(self.h.state_mut(), &ctx);
                 self.steps(3);
