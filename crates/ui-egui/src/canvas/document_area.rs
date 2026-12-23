@@ -463,6 +463,10 @@ mod status_bar_in_document_area_tests;
 mod arrange_new_window_tab_tests;
 
 #[cfg(test)]
+#[path = "document_tab_consolidate_enabled_tests.rs"]
+mod document_tab_consolidate_enabled_tests;
+
+#[cfg(test)]
 #[path = "eyedropper_inactive_right_click_tests.rs"]
 mod eyedropper_inactive_right_click_tests;
 
