@@ -3,7 +3,10 @@
 use super::*;
 
 fn write_png(name: &str) -> String {
-    let dir = std::env::temp_dir().join(format!("photocraft-open-as-so-number-{}", std::process::id()));
+    // A folder of its own for each file: the tests run at the same time and write the same name.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("photocraft-open-as-so-number-{}-{id}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let img = photocraft_codecs::Image::from_u8(4, 4, photocraft_codecs::ChannelLayout::Rgb, vec![90; 48]).unwrap();
     let path = dir.join(name).to_string_lossy().into_owned();
@@ -38,6 +41,8 @@ fn the_number_goes_on_from_the_highest_open_one() {
         (&["small-3"], "small-4"),
         (&["small-1", "small-3"], "small-4"),
         (&["small-9", "small-10"], "small-11"),
+        (&["small-4294967296"], "small-4294967297"),
+        (&["small-18446744073709551615"], "small-1"),
     ] {
         assert_eq!(opened(&mut with_open(open), &path), want, "with {open:?} open");
     }
