@@ -69,3 +69,14 @@ fn all_keys_come_in_the_reference_order() {
             .with("Strt", Value::Integer(-5)),
     );
 }
+
+#[test]
+fn a_nan_value_is_left_out_and_a_nan_descriptor_number_reads_as_zero() {
+    writes_as(
+        vibrance(f32::NAN, 12.0, f32::NAN, 0.0, false),
+        Descriptor::new("null").with("useLegacy", Value::Boolean(false)).with("Strt", Value::Integer(12)),
+        vibrance(0.0, 12.0, 0.0, 0.0, false),
+    );
+    let bytes = vdesc(Descriptor::new("null").with("vibrance", Value::Double(f64::NAN)).with("Strt", Value::Double(12.0)));
+    assert_eq!(parse(b"vibA", &bytes, None, Channels::Rgb), vibrance(0.0, 12.0, 0.0, 0.0, true));
+}

@@ -197,7 +197,8 @@ fn percent(x: f32, lo: f32, hi: f32) -> Value {
 /// the current method carries `useLegacy` false (#18837); a legacy layer has no `useLegacy` key at all, the layout
 /// older files have, so an all-zero legacy layer is an empty descriptor.
 pub(super) fn vibrance(vibrance: f32, saturation: f32, temperature: f32, tint: f32, use_legacy: bool) -> Vec<u8> {
-    let nonzero = |x: f32| (x.clamp(-100.0, 100.0).round() != 0.0).then(|| percent(x, -100.0, 100.0));
+    // A NaN is no stored value: it is left out like a 0.
+    let nonzero = |x: f32| (!x.is_nan() && x.clamp(-100.0, 100.0).round() != 0.0).then(|| percent(x, -100.0, 100.0));
     let mut d = Descriptor::new("null");
     for (key, value) in [("temperature", nonzero(temperature)), ("tint", nonzero(tint))] {
         if let Some(value) = value {
