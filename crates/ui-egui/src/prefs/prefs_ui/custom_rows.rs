@@ -109,6 +109,8 @@ pub(super) struct PrefsCustom {
     gpu_info: Vec<String>,
     adapters: Vec<String>,
     installed_ram: Option<u64>,
+    /// Holding Ctrl+Alt at launch opens Scratch Disk Preferences here, so the Scratch Disks page says so.
+    scratch_launch_keys: bool,
     /// The path tools' gear colour, which Path Options shows when no entry has it.
     path_color: Option<[u8; 3]>,
     /// The agent link's state, for the Agents page.
@@ -140,6 +142,7 @@ impl PrefsCustom {
             gpu_info,
             adapters: app.perf.gpu_info.adapters.clone(),
             installed_ram: crate::gpu_canvas::physical_memory().filter(|n| *n > 0),
+            scratch_launch_keys: app.services.scratch_disk_keys_held.is_some(),
             path_color: app.ui.tool_options.path_options.color,
             #[cfg(not(target_arch = "wasm32"))]
             agent_status: app.services.agent_link.as_ref().map(|link| link.status().clone()).unwrap_or_default(),
@@ -177,7 +180,12 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             super::fields::EXPORT_LOCATION => export_location_row(ui, draft),
             RAW_XMP_SIDECARS => raw_xmp_sidecars_row(ui, draft),
             GPU_BACKEND => self.gpu_rows(ui, draft),
-            SCRATCH_DISKS => scratch_disks_row(ui, draft),
+            SCRATCH_DISKS => {
+                scratch_disks_row(ui, draft);
+                if self.scratch_launch_keys {
+                    scratch_launch_hint(ui);
+                }
+            }
             "fileHandling.recentFiles" | "type.favoriteFonts" => self.clear_row(ui, key, draft),
             "tools.pressureCurve" => pressure_curve_row(ui, draft),
             // The Notifications page's intro line (#17388): one caption, no control and no second
@@ -1506,7 +1514,7 @@ fn move_scratch_disk(disks: &mut [Value], from: usize, step: isize) -> Option<us
 
 /// Per disk a numbered pick, a checkbox and a path, two arrows right of the list that move the picked disk, an Add disk
 /// button, and the warning when the scratch directory reports no free space.
-fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+pub(super) fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let disks: Vec<Value> = draft.get(SCRATCH_DISKS).unwrap_or_default();
     let picked = scratch_disk_selection(ui).filter(|i| *i < disks.len());
     let mut clicked = None;
@@ -1592,6 +1600,14 @@ fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         );
         Text::new(warning).tone(Tone::Warn).show(ui);
     }
+}
+
+/// The note under the scratch disks about the window Ctrl+Alt opens at launch (#25984).
+fn scratch_launch_hint(ui: &mut egui::Ui) {
+    Row::new().show(ui, |ui, _| {
+        Icon::new(IconSpec::svg(IconId::new("info"))).show(ui);
+        Text::new(tl!("You can also change your scratch disks by holding control-alt when launching PhotoCraft.")).show(ui);
+    });
 }
 
 /// The pen's pressure response.
@@ -1886,6 +1902,9 @@ fn cursor_preview_image(bitmap: Option<&CursorBitmap>, scale: f32, painting: boo
 #[cfg(test)]
 #[path = "../scratch_disks_last_active_tests.rs"]
 mod scratch_disks_last_active_tests;
+#[cfg(test)]
+#[path = "../scratch_disks_launch_shortcut_tests.rs"]
+mod scratch_disks_launch_shortcut_tests;
 #[cfg(test)]
 #[path = "../scratch_disks_reorder_tests.rs"]
 mod scratch_disks_reorder_tests;
