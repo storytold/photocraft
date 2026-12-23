@@ -339,7 +339,7 @@ fn run_on_object(s: &mut Session, kind: &str, subtract: bool, pick: Pick) -> Res
         let mut mask = mask_at_depth(LayerMask::hide_all(), depth)?;
         paint_object_mask(&mut mask, region, subtract, doc.bounds());
         let entry = entry_of(kind).map_or(kind, |e| e.label);
-        // Made after the steps that can fail, so a refused click takes no Grain seed.
+        // Made after the mask steps, so their failure takes no Grain seed. An edit refused as it is applied leaves a gap.
         let mut l = Layer::new(doc.next_layer_name(entry), LayerContent::Adjustment(new_adjustment(kind, mode)?));
         l.mask = Some(mask);
         // Directly above the active layer: with the Background active, above it and below the layer
@@ -431,7 +431,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             };
             let clip = doc.bounds().union(&mask.surface.tile_bounds());
             let painted = photocraft_paint::render_stroke_clipped(&mut mask.surface, &brush, &pts, None, false, zoom, Some(clip));
-            // Made after the steps that can fail, so a refused stroke takes no Grain seed.
+            // Made after the mask steps, so their failure takes no Grain seed. An edit refused as it is applied leaves a gap.
             let mut l = Layer::new(doc.next_layer_name(label), LayerContent::Adjustment(new_adjustment(kind, mode)?));
             l.mask = Some(mask);
             let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::Auto);
