@@ -78,7 +78,7 @@ fn flat_saturated_source_keeps_rgb_output_in_gamut() {
 fn almost_flat_source_scale_is_continuous_with_flat_source() {
     let target_pixels: Vec<[f32; 4]> = (0..16).map(|i| pixel([i * 16, i * 16, i * 16])).collect();
     let target = lab_stats(&target_pixels, None).unwrap();
-    let flat = LabStats { mean: [50.0, 10.0, -20.0], std: [0.0; 3] };
+    let flat = LabStats { mean: [50.0, 10.0, -20.0], std: [0.0; 3], opponent_mean: [0.0; 3], opponent_std: [0.0; 3] };
     // This probe is inside the numerical low-spread guard, where continuity is intended.
     let almost_flat = LabStats { std: [1.0e-6; 3], ..flat };
 
@@ -106,7 +106,7 @@ fn low_but_measurable_source_uses_its_full_contrast_ratio() {
         })
         .collect();
     let target = lab_stats(&pixels, None).unwrap();
-    let source = LabStats { mean: target.mean, std: [0.5; 3] };
+    let source = LabStats { std: [0.5; 3], ..target };
     assert!(source.std[0] > 1.0e-4);
     assert!(target.std[0] > 1.0e-4);
 
