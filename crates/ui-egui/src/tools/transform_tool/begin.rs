@@ -98,9 +98,9 @@ pub(crate) const SMART_FILTERS_ONE: &str =
 /// The smart-filter notice over several layers, one or more of the layers it moves filtered.
 pub(crate) const SMART_FILTERS_SEVERAL: &str =
     "Some of the layers you are transforming have smart filters. They are turned off during the preview and applied again when you commit the transform.";
-/// The smart-filter notice over one group holding a filtered smart object, however deep.
-pub(crate) const SMART_FILTERS_GROUP: &str =
-    "This group holds layers with smart filters. The filters are turned off during the preview and applied again when you commit the transform.";
+/// The smart-filter notice over one group holding a filtered smart object, however deep. The exception is a Pass Through group
+/// composited in its place, whose filters stay on while its sources are over the transform limit.
+pub(crate) const SMART_FILTERS_GROUP: &str = "This group holds layers with smart filters. The filters are turned off during the preview, except while the layers would be too large without them, and applied again when you commit the transform.";
 /// The smart-filter notice over a box whose preview keeps the filters: the Frame tool's drag of a frame's
 /// content, which reuses the pixels it has.
 pub(crate) const SMART_FILTERS_KEPT: &str = "This layer has smart filters. They are applied again to the result when you commit the transform.";
