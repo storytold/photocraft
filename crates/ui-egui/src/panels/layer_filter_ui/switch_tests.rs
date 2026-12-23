@@ -148,3 +148,16 @@ fn switching_selected_on_with_nothing_selected_takes_the_empty_selection() {
     assert!(!h.state().ui.layer_filter_off);
     assert!(rows(&h).is_empty(), "{:?}", rows(&h));
 }
+
+/// #28120: at one panel width the switch stands at the same place for each of the ten filter types.
+#[test]
+fn the_switch_keeps_its_place_for_every_filter_type() {
+    let mut h = fixture();
+    let place = h.get_by_label(SWITCH).rect();
+    for by in ["name", "effect", "mode", "attribute", "color", "smartObject", "selected", "artboard", "group", "kind"] {
+        let set = control(&mut h, "ui.set", json!({"layerFilter": {"by": by}}));
+        assert_eq!(set["ok"], true, "{by}: {set}");
+        let now = h.get_by_label(SWITCH).rect();
+        assert!((now.left() - place.left()).abs() < 0.5, "{by}: the switch at {now:?}, for Kind at {place:?}");
+    }
+}
