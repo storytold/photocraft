@@ -734,6 +734,7 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
     let mods = pointer::mods(ui.ctx());
     let [first, second] = match app.ui.tool {
         _ if !has_document => [None, None],
+        crate::state::Tool::Move if app.ui.transform.is_none() && mods.is_none() => temporary_move_hint(mods),
         crate::state::Tool::Brush if pointer::mods(ui.ctx()).is_none() => {
             let hint = if cfg!(target_os = "macos") {
                 tl!("Drag to paint with the foreground color. Shift, Option and Command change the brush options.")
@@ -741,6 +742,14 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
                 tl!("Drag to paint with the foreground color. Shift, Alt and Ctrl change the brush options.")
             };
             [Some(hint), None]
+        }
+        crate::state::Tool::SelectionBrush => {
+            let options = if cfg!(target_os = "macos") {
+                tl!("Shift, Option and Command change the selection options.")
+            } else {
+                tl!("Shift, Alt and Ctrl change the selection options.")
+            };
+            [Some(tl!("Click and drag to mark an area with the Selection Brush.")), Some(options)]
         }
         crate::state::Tool::Gradient => crate::gradient_ui::tool::info_hint(pointer::mods(ui.ctx())),
         crate::state::Tool::RotateView if hover_pixel(app).is_some() => {
@@ -822,8 +831,16 @@ mod info_rotate_view_hint_tests;
 mod info_tool_hint_tests;
 
 #[cfg(test)]
+#[path = "info_move_tool_hint_tests.rs"]
+mod info_move_tool_hint_tests;
+
+#[cfg(test)]
 #[path = "../info_brush_tool_hint_tests.rs"]
 mod info_brush_tool_hint_tests;
+
+#[cfg(test)]
+#[path = "../info_selection_brush_hint_tests.rs"]
+mod info_selection_brush_hint_tests;
 
 #[cfg(test)]
 #[path = "../info_panel_polygonal_lasso_hint_tests.rs"]
@@ -849,9 +866,9 @@ mod info_temporary_hand_hint_tests;
 #[path = "info_type_hint_tests.rs"]
 mod info_type_hint_tests;
 
-/// The Info panel's Color Sampler readouts and the (document, revision, Sample Size, working CMYK) they were
-/// composited for.
-pub(crate) type SamplerReadouts = ((photocraft_doc::DocId, u64, u32, String), std::sync::Arc<Vec<Value>>);
+/// The Info panel's Color Sampler readouts and the (document, revision, Sample Size, working CMYK, the points while a
+/// drag carries one) they were composited for.
+pub(crate) type SamplerReadouts = ((photocraft_doc::DocId, u64, u32, String, Option<Vec<u64>>), std::sync::Arc<Vec<Value>>);
 
 /// The Color Sampler readouts of the active document, composited once per revision (#4528):
 /// adding, moving or deleting a sampler and every pixel edit bump the revision, so between them
@@ -863,13 +880,16 @@ pub(crate) fn sampler_readouts(app: &mut PhotocraftApp) -> std::sync::Arc<Vec<Va
     let Some(st) = app.session.active() else { return std::sync::Arc::default() };
     // Working-space edits leave document revision unchanged, but must refresh the CMYK cells.
     let working = if st.doc.mode == photocraft_doc::ColorMode::Rgb { app.session.color().settings.working_cmyk.clone() } else { String::new() };
-    let key = (st.doc.id, st.revision, size, working);
+    // A drag that carries a point shows its colour before the release places it (#14734).
+    let points = crate::analysis::canvas::live_samplers(app);
+    let carried = (points != st.color_samplers).then(|| points.iter().flatten().map(|v| v.to_bits()).collect::<Vec<_>>());
+    let key = (st.doc.id, st.revision, size, working, carried);
     if let Some((k, v)) = &app.info_samplers
         && *k == key
     {
         return v.clone();
     }
-    let list = app.session.execute("view.colorSamplers.list", json!({"size": size})).ok();
+    let list = photocraft_engine::sampler_cmds::readouts(&app.session, &points, size).ok();
     let v = std::sync::Arc::new(list.as_ref().and_then(|v| v["samplers"].as_array()).cloned().unwrap_or_default());
     app.info_samplers = Some((key, v.clone()));
     v

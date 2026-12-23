@@ -608,6 +608,40 @@ fn hue_ranges_apply_in_full_to_dull_colours() {
     assert!((p[0] - p[1]).abs() < 1e-6 && (p[1] - p[2]).abs() < 1e-6 && (p[0] - (0.4 + 0.6 * 0.17)).abs() < 1e-4, "{p:?}");
 }
 
+/// Photoshop's own render (merged image of psd-tools `adjustments/huesaturation_rgb.psd`, layer
+/// "Hue/Saturation 2" over cyans): a range's Lightness comes before its hue and saturation change.
+/// Cyans there lowers the Lightness by 91 and raises the Saturation by 20, so the cyan is darkened
+/// before its saturation is scaled; the other way round it came out about 10 levels too dark.
+#[test]
+fn a_range_lightens_before_its_hue_and_saturation_change() {
+    let range = |hue: f32, saturation: f32, lightness: f32, bounds: [f32; 4]| HueRange { hue, saturation, lightness, bounds };
+    let adj = Adjustment::HueSaturation {
+        hue: -27.0,
+        saturation: 0.0,
+        lightness: 10.0,
+        colorize: false,
+        ranges: [
+            range(19.0, 14.0, 26.0, [-45.0, -15.0, 15.0, 90.0]),
+            range(-38.0, 93.0, 27.0, [-30.0, -1.0, 29.0, 59.0]),
+            HueRange::neutral(2),
+            range(-17.0, 20.0, -91.0, [135.0, 165.0, 195.0, 225.0]),
+            range(38.0, -78.0, 43.0, [222.0, 260.0, 353.0, 383.0]),
+            range(36.0, 0.0, -26.0, [-85.0, -49.0, 50.0, 137.0]),
+        ],
+        inactive: None,
+    };
+    let measured = [([128u8, 228, 235], [139u8, 150, 143]), ([79, 223, 234], [94, 110, 99]), ([30, 222, 236], [50, 71, 57])];
+    for (input, want) in measured {
+        let c = input.map(|v| v as f32 / 255.0);
+        let mut b = Buffer { rect: Rect::new(0, 0, 1, 1), px: vec![[c[0], c[1], c[2], 1.0]] };
+        apply(&adj, &mut b);
+        for (i, w) in want.iter().enumerate() {
+            let got = b.px[0][i] * 255.0;
+            assert!((got - *w as f32).abs() <= 1.5, "{input:?} channel {i}: {got} vs {w}");
+        }
+    }
+}
+
 #[test]
 fn black_white_weights() {
     let d = [40.0, 60.0, 40.0, 60.0, 20.0, 80.0];
@@ -779,7 +813,7 @@ fn lab_hue_saturation_range_lightness_leaves_greys_alone() {
     for r in &mut ranges {
         r.lightness = -50.0;
     }
-    let table = hue_range_tables(&ranges);
+    let table = hue_range_tables(&ranges, false);
     let neutral = 128.0 / 255.0;
     // Exactly neutral and with the float noise a round trip through RGB leaves behind.
     for (da, db) in [(0.0, 0.0), (-0.0002, 0.00005), (0.0002, -0.0002)] {
@@ -804,7 +838,7 @@ fn lab_hue_saturation_ranges_hit_the_colours_they_are_named_for() {
         for edited in 0..6 {
             let mut ranges = HueRange::defaults();
             ranges[edited].lightness = -50.0;
-            let table = hue_range_tables(&ranges);
+            let table = hue_range_tables(&ranges, false);
             let mut ch = [l / 100.0, (a + 128.0) / 255.0, (b + 128.0) / 255.0];
             lab_hue_saturation(&mut ch, 0.0, 0.0, 0.0, Some(&table));
             let darkened = ch[0] < l / 100.0 - 0.01;

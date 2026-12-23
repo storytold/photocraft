@@ -329,14 +329,14 @@ impl Tokens {
             text_dim: c(ColorToken::TextMuted),
             text_faint: c(ColorToken::TextFaint),
             icon: c(ColorToken::TextNormal),
-            accent: c(ColorToken::AccentSolid),
+            accent: c(ColorToken::AccentIndicator),
             accent_soft: c(ColorToken::AccentSoft),
             accent_border: c(ColorToken::AccentBorder),
             accent_text: c(ColorToken::AccentText),
             separator: c(ColorToken::LineDivider),
             shadow: c(ColorToken::SurfaceShadow),
-            primary_bg: c(ColorToken::AccentStrong),
-            primary_text: c(ColorToken::TextOnStrong),
+            primary_bg: c(ColorToken::AccentFill),
+            primary_text: c(ColorToken::TextOnAccentFill),
             danger: c(ColorToken::StatusBadSolid),
             warning: c(ColorToken::StatusWarnSolid),
             radius_sm: radius.sm,
@@ -346,7 +346,11 @@ impl Tokens {
             pro: false,
             tab_strip: c(ColorToken::SurfaceChrome),
             row_selected: c(ColorToken::StateSelected),
-            histogram_bg: c(ColorToken::DataBackdrop),
+            // A curve graph's tone backdrop: `text.muted` at half strength, as craft-imaging draws it.
+            histogram_bg: {
+                let [r, g, b, a] = t.color(ColorToken::TextMuted).with_alpha(0x80).0;
+                Color32::from_rgba_unmultiplied(r, g, b, a)
+            },
             histogram_level: 225,
             caption_close: c(ColorToken::CaptionCloseHover),
             caption_close_text: c(ColorToken::CaptionCloseText),

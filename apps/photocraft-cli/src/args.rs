@@ -310,15 +310,17 @@ pub(crate) struct CommandsArgs {
     pub(crate) filter: Option<String>,
 }
 
-/// Run the MCP server on stdio: in the open PhotoCraft window when the person lets agents use it
-/// (ArtCraft Launcher › Settings › AI agents), otherwise headless
+/// Run the MCP server on stdio, kept inside --automation-read-root and --automation-write-root;
+/// refuses to start without both, unless --bridge reaches a running app
 ///
-/// The open window is found again on every call, with no port or token to configure. Without
-/// the person's consent, or with --headless, it runs headless: each automation root grants that
-/// direction of file access; an omitted root denies it. Prefer absolute root paths in MCP client
+/// With both roots it works in the open PhotoCraft window when the person lets agents use it
+/// (ArtCraft Launcher › Settings › AI agents) and the window's agent folders lie inside the roots,
+/// otherwise headless inside them; --headless is always headless. The open window is found again
+/// on every call, with no port or token to configure. Prefer absolute root paths in MCP client
 /// configurations. Bridge (--bridge or PHOTOCRAFT_CONTROL_PORT): a running `photocraft --control
-/// <port>`; set the roots on the desktop app, root flags are refused, and the token flags require
-/// it.
+/// <port>`, which keeps agents to its own automation folders (its root flags, else the agent
+/// folders in its preferences); it needs no roots here, root flags are refused, and the token flags
+/// require it.
 #[derive(Args)]
 pub(crate) struct McpArgs {
     /// Always work headless, without the open window
@@ -425,6 +427,14 @@ enum ServerOptionError {
     /// `--when-closed` is about the open app, which a bridge names itself.
     #[error("--when-closed is for the open window; --bridge names the app itself")]
     BridgeWhenClosed,
+    /// `mcp` without a bridge keeps to the roots it is given, so it needs both (AGENTS.md rule 18).
+    #[error(
+        "`mcp` needs folders to keep to: give both --automation-read-root DIR and --automation-write-root DIR, or --bridge PORT for a running `photocraft --control PORT`, which keeps agents to its own folders (docs/mcp.md)"
+    )]
+    McpNeedsRoots,
+    /// `mcp --headless` keeps to the roots it is given, so it needs both (AGENTS.md rule 18).
+    #[error("a headless session needs folders to keep to: give both --automation-read-root DIR and --automation-write-root DIR (docs/mcp.md)")]
+    HeadlessNeedsRoots,
 }
 
 impl ServerOptionError {
@@ -432,7 +442,7 @@ impl ServerOptionError {
         let kind = match self {
             Self::BridgeVar(_) | Self::GpuVar(_) => ErrorKind::ValueValidation,
             Self::BridgeRoots | Self::BridgeGpu | Self::HeadlessBridge(_) | Self::BridgeWhenClosed => ErrorKind::ArgumentConflict,
-            Self::NeedsTransport { .. } => ErrorKind::MissingRequiredArgument,
+            Self::NeedsTransport { .. } | Self::McpNeedsRoots | Self::HeadlessNeedsRoots => ErrorKind::MissingRequiredArgument,
         };
         cmd.error(kind, self)
     }
@@ -590,6 +600,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
                     }
                 }
                 a.bridge = None;
+                check_roots(&mut cmd, name, &a.automation, ServerOptionError::HeadlessNeedsRoots)?;
                 check_gpu_env(&mut cmd, m)?;
                 return Ok(cli);
             }
@@ -624,6 +635,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
                 }
             }
             if a.bridge.is_none() {
+                check_roots(&mut cmd, name, &a.automation, ServerOptionError::McpNeedsRoots)?;
                 check_gpu_env(&mut cmd, m)?;
             }
         }
@@ -675,6 +687,18 @@ fn check_gpu_env(cmd: &mut clap::Command, m: &ArgMatches) -> Result<(), clap::Er
         }
     }
     Ok(())
+}
+
+/// `mcp` without a bridge refuses to start without both roots, whatever the open window's agent
+/// settings are (AGENTS.md rule 18): it keeps to the folders it is given. `error` says so.
+fn check_roots(cmd: &mut clap::Command, name: &str, roots: &AutomationArgs, error: ServerOptionError) -> Result<(), clap::Error> {
+    if !roots.automation_read_root.is_empty() && roots.automation_write_root.is_some() {
+        return Ok(());
+    }
+    Err(match cmd.find_subcommand_mut(name) {
+        Some(sub) => error.into_clap(sub),
+        None => error.into_clap(cmd),
+    })
 }
 
 /// Refuse a token flag without the bridge or port that reads it (as a flag or its variable). A

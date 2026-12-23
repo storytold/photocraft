@@ -17,9 +17,9 @@ use photocraft_engine::presets::gradients::{GradientPreset, StopColor};
 use serde_json::{Value, json};
 
 /// The tag of a preset stop that follows the foreground colour.
-const FOREGROUND: u64 = 1;
+const FOREGROUND: u64 = u64::MAX - 1;
 /// The tag of a preset stop that follows the background colour.
-const BACKGROUND: u64 = 2;
+const BACKGROUND: u64 = u64::MAX;
 /// How close two channels are for a stop to count as unchanged.
 const SAME: f32 = 1e-6;
 
@@ -271,6 +271,19 @@ mod tests {
     fn fill() -> Fill {
         let stops = vec![(0.5, Color::rgb(1.0, 0.0, 0.0)), (0.0, Color::rgb(0.0, 0.0, 1.0)), (1.0, Color::rgb(0.0, 1.0, 0.0))];
         Fill::gradient(stops, 45.0, 2.0, DocStyle::Radial, true)
+    }
+
+    /// A layer's stops are tagged by place, which must not read as a preset's live foreground and background (#26182):
+    /// the swatch of a red to yellow layer is red to yellow whatever the tool colours are.
+    #[test]
+    fn a_fill_layers_stops_are_not_shown_as_the_tool_colours() {
+        let layer = Fill::gradient(vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::rgb(1.0, 1.0, 0.0))], 0.0, 1.0, DocStyle::Linear, false);
+        let shown = sampler([0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]);
+        let stops = of_fill(&layer);
+        assert_eq!((shown(&stops, 0.0), shown(&stops, 1.0)), (Srgba::rgb(1.0, 0.0, 0.0), Srgba::rgb(1.0, 1.0, 0.0)));
+        let preset = of_preset(&GradientPreset::foreground_to_background(), [0.0, 0.0, 1.0, 1.0], [0.0, 1.0, 0.0, 1.0]);
+        let live = sampler([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!((live(&preset, 0.0), live(&preset, 1.0)), (Srgba::rgb(1.0, 0.0, 0.0), Srgba::rgb(0.0, 0.0, 1.0)), "a preset's tags stay live");
     }
 
     /// A stop dragged past its neighbour keeps its document colour, and the midpoints follow the stops.

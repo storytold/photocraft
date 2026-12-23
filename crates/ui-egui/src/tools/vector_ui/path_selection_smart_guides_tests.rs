@@ -243,3 +243,21 @@ fn a_saved_path_snaps_with_no_lines() {
     assert_eq!(saved.0, A[0], "the saved path snapped onto A's left");
     assert!(lines.is_empty(), "{lines:?}");
 }
+
+/// #13707: a ⇧ press on a selected shape moves nothing, so the drag draws no smart guides and takes no snap pull: the
+/// guides follow where the drag ends, like the live outline and the release do (CodeRabbit).
+#[test]
+fn a_shift_press_on_a_selected_shape_draws_no_guides() {
+    let (mut app, s) = test_document();
+    let (at, before) = (centre(S), shape_bounds(&app, s));
+    // Select the shape's component, then press ⇧ on it and drag to where the outline's left edge would snap to A's.
+    tool_event(&mut app, ToolEvent::Down { x: at[0], y: at[1], pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Up { x: at[0], y: at[1] }, Modifiers::NONE);
+    let to = [at[0] + A[0] - S[0] + 4.0, at[1]];
+    tool_event(&mut app, ToolEvent::Down { x: at[0], y: at[1], pressure: 1.0 }, Modifiers::SHIFT);
+    tool_event(&mut app, ToolEvent::Move { x: (at[0] + to[0]) / 2.0, y: at[1], pressure: 1.0 }, Modifiers::SHIFT);
+    let lines = tool_event_response(&mut app, ToolEvent::Move { x: to[0], y: to[1], pressure: 1.0 }, Modifiers::SHIFT).snapped;
+    tool_event(&mut app, ToolEvent::Up { x: to[0], y: to[1] }, Modifiers::SHIFT);
+    assert!(lines.is_empty(), "no guides for a drag that moves nothing: {lines:?}");
+    assert_eq!(shape_bounds(&app, s), before, "nothing moved");
+}

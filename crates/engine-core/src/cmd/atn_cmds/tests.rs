@@ -612,7 +612,7 @@ fn load_maps_events_keeps_flags_and_plays() {
     assert_eq!(a.steps[3].params, json!({"layer": "Shadow"}));
     assert_eq!(a.steps[5].params, json!({"message": "Check the result", "allowContinue": true}));
     assert_eq!(a.steps[6].params["event"], "syntheticFill");
-    assert_eq!(a.steps[7].params, json!({"action": "Finish"}));
+    assert_eq!(a.steps[7].params, json!({"action": "Finish", "set": a.set}), "the call names the file's set");
     assert_eq!(a.dialogs.iter().copied().collect::<Vec<_>>(), [0], "the dialog toggle is kept");
     assert_eq!(a.disabled.iter().copied().collect::<Vec<_>>(), [4, 8], "tool selections are switched off, as is the step the file had off");
     assert_eq!(s.actions().list.actions()[1].steps, [ActionStep::new("select.inverse", json!({}))]);
@@ -630,36 +630,43 @@ fn load_maps_events_keeps_flags_and_plays() {
     assert_eq!(d.doc.layer(d.active_layer.unwrap()).unwrap().name, "Shadow");
     assert!(d.doc.walk().iter().any(|(_, _, l)| l.name.starts_with("Levels")));
 
-    // Loading the same set again replaces it; a different set with the same action names
-    // gets unique names and its Play steps follow.
+    // Loading the same set again replaces it; a different set with the same action names keeps
+    // them (#26172) and its Play steps reach its own Finish.
     s.execute("actions.load", json!({"data": b64(&bytes)})).unwrap();
     assert_eq!(s.actions().list.actions().len(), 2);
     let r = s.execute("actions.load", json!({"data": b64(&bytes), "set": "Other"})).unwrap();
-    assert_eq!(r["actions"], json!(["Soften 2", "Finish 2"]));
-    assert_eq!(s.actions().list.actions()[2].steps[7].params, json!({"action": "Finish 2"}));
+    assert_eq!(r["actions"], json!(["Soften", "Finish"]));
+    let call = &s.actions().list.actions()[2].steps[7].params;
+    assert_eq!(call, &json!({"action": "Finish", "set": "Other"}));
+    assert_eq!(crate::actions_cmds::resolve_call(s.actions().list.actions(), call, "t").unwrap(), 3, "Other's Finish");
     assert_eq!(s.actions().list.actions()[2].set.as_deref(), Some("Other"));
 }
 
-/// A name the file shares with the list is renamed to the first free one, and the file's own names stay: "A" becomes
-/// "A 3" while the file's "A 2" keeps its name. Each Play and Conditional target is rewritten once, to the renamed
-/// copy of the action it named.
+/// A name the file shares with the list is kept (#26172): the file's "A" stays "A" beside the list's, and each Play and
+/// Conditional call to an action of the file names the file's set, so it reaches the file's action. The function key goes
+/// to the file's A, not the list's.
 #[test]
-fn load_renames_each_play_target_once() {
+fn load_keeps_names_and_points_calls_at_the_files_actions() {
     let mut s = crate::session();
     let mut mine = Action::new("A", vec![]);
     mine.set = Some("Mine".into());
     s.actions_mut().list.push(mine).unwrap();
     let a = Action::new("A", vec![ActionStep::new("actions.conditional", json!({"if": "always", "then": "A", "else": "A 2"}))]);
     let a2 = Action::new("A 2", vec![ActionStep::new("actions.play", json!({"action": "A"}))]);
-    let keys = [("A".to_string(), "F4".to_string())];
+    let keys = [(0, "F4".to_string())];
     let (bytes, _) = export("File", &[&a, &a2], &keys, false).unwrap();
     let r = s.execute("actions.load", json!({"data": b64(&bytes)})).unwrap();
-    assert_eq!(r["actions"], json!(["A 3", "A 2"]));
-    let get = |n: &str| s.actions().list.actions().iter().find(|a| a.name == n && a.set.as_deref() == Some("File")).unwrap();
-    assert_eq!(get("A 2").steps[0].params["action"], "A 3", "plays the file's A, which is now A 3");
-    let cond = &get("A 3").steps[0].params;
-    assert_eq!((&cond["then"], &cond["else"]), (&json!("A 3"), &json!("A 2")), "{cond}");
-    assert_eq!(r["functionKeys"], json!([{"action": "A 3", "key": "F4"}]));
+    assert_eq!(r["actions"], json!(["A", "A 2"]));
+    let list = s.actions().list.actions();
+    let get = |n: &str| list.iter().find(|a| a.name == n && a.set.as_deref() == Some("File")).unwrap();
+    let play = &get("A 2").steps[0].params;
+    assert_eq!(crate::actions_cmds::resolve_call(list, play, "t").unwrap(), 1, "plays the file's A: {play}");
+    let cond = &get("A").steps[0].params;
+    assert_eq!(crate::actions_edit_cmds::conditional_branch_index(list, cond, "then"), Some(1), "{cond}");
+    assert_eq!(crate::actions_edit_cmds::conditional_branch_index(list, cond, "else"), Some(2), "{cond}");
+    assert_eq!(r["functionKeys"], json!([{"action": "A", "key": "F4"}]));
+    assert_eq!(s.prefs().shortcuts.get(&crate::actions_cmds::play_shortcut_id(list, 1).unwrap()).map(String::as_str), Some("F4"));
+    assert!(!s.prefs().shortcuts.contains_key(&crate::actions_cmds::play_shortcut_id(list, 0).unwrap()), "the list's A has no key");
 
     // Adding to a set of the same name leaves the Play steps already in it alone.
     let mut s = crate::session();
@@ -670,14 +677,15 @@ fn load_renames_each_play_target_once() {
     }
     let (bytes, _) = export("File", &[&Action::new("A", vec![])], &[], false).unwrap();
     let r = s.execute("actions.load", json!({"data": b64(&bytes), "replace": false})).unwrap();
-    assert_eq!(r["actions"], json!(["A 2"]));
-    assert_eq!(s.actions().list.actions()[1].steps[0].params, json!({"action": "A"}), "B still plays the A it had");
+    assert_eq!(r["actions"], json!(["A"]));
+    assert_eq!(s.actions().list.actions()[1].steps[0].params, json!({"action": "A"}), "B's step is left as it was");
+    assert_eq!(crate::actions_cmds::resolve_call(s.actions().list.actions(), &json!({"action": "A"}), "t").unwrap(), 0, "and plays the A it had");
 }
 
 /// A name over the 1,024-character limit is clipped for the action and for the steps that call it,
-/// so a rename still finds its Play target.
+/// so the call still finds the file's action beside the list's of the clipped name.
 #[test]
-fn load_renames_play_targets_longer_than_the_name_limit() {
+fn load_clips_play_targets_longer_than_the_name_limit() {
     let mut s = crate::session();
     let long = "x".repeat(2000);
     let clipped = "x".repeat(1024);
@@ -688,9 +696,10 @@ fn load_renames_play_targets_longer_than_the_name_limit() {
     let caller = Action::new("Caller", vec![ActionStep::new("actions.play", json!({"action": long}))]);
     let (bytes, _) = export("File", &[&a, &caller], &[], false).unwrap();
     s.execute("actions.load", json!({"data": b64(&bytes)})).unwrap();
-    let renamed = format!("{clipped} 2");
-    let caller = s.actions().list.actions().iter().find(|a| a.name == "Caller").unwrap();
-    assert_eq!(caller.steps[0].params["action"], renamed.as_str());
+    let list = s.actions().list.actions();
+    let caller = list.iter().find(|a| a.name == "Caller").unwrap();
+    assert_eq!(caller.steps[0].params["action"], clipped.as_str());
+    assert_eq!(crate::actions_cmds::resolve_call(list, &caller.steps[0].params, "t").unwrap(), 1, "the file's action, not the list's");
 }
 
 /// #11523: the report's three sets, as the reference application serializes them. Red and Blue each
@@ -761,10 +770,10 @@ fn a_play_step_naming_a_missing_child_of_its_own_set_does_not_play_another_sets_
         assert_eq!(pixel(&mut s), [1.0, 1.0, 1.0, 1.0], "an unresolvable call plays nothing, not the Red child");
     }
 }
-/// The same step with the child present in its own set keeps the bare form and plays that child,
-/// whichever other set holds a child of the name.
+/// The same step with the child present in its own set keeps naming its set and reaches that child,
+/// whichever other set holds a child of the name (#26172).
 #[test]
-fn a_play_step_naming_a_child_of_its_own_set_stays_bare_and_plays_it() {
+fn a_play_step_naming_a_child_of_its_own_set_keeps_its_set_and_reaches_it() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 4, "height": 4, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
     s.execute("actions.load", json!({"data": RED_ATN})).unwrap();
@@ -773,8 +782,11 @@ fn a_play_step_naming_a_child_of_its_own_set_stays_bare_and_plays_it() {
     let (bytes, _) = export("Own", &[&child, &caller], &[], false).unwrap();
     let r = s.execute("actions.load", json!({"data": b64(&bytes)})).unwrap();
     assert_eq!(r["warnings"], json!([]), "{r}");
-    let outer = s.actions().list.actions().iter().find(|a| a.name == "Outer").unwrap();
-    assert_eq!(outer.steps, [ActionStep::new("actions.play", json!({"action": "Child 2"}))]);
+    let list = s.actions().list.actions();
+    let outer = list.iter().find(|a| a.name == "Outer").unwrap();
+    assert_eq!(outer.steps, [ActionStep::new("actions.play", json!({"action": "Child", "set": "Own"}))]);
+    let own = list.iter().position(|a| a.name == "Child" && a.set.as_deref() == Some("Own")).unwrap();
+    assert_eq!(crate::actions_cmds::resolve_call(list, &outer.steps[0].params, "t").unwrap(), own);
 }
 /// The load warning tells the two reasons apart: a set the session has not loaded at all, and a
 /// loaded set that simply does not hold the child the call names (#11523).
@@ -818,15 +830,14 @@ fn load_clips_an_overlong_set_override() {
 }
 
 #[test]
-fn load_many_duplicate_names_get_sequential_suffixes() {
-    // Several actions share one base name. Deduplication must stay O(n) overall and produce
-    // the sequence A, A 2, A 3, A 4 (the next-suffix cache cannot skip or repeat a number).
+fn load_keeps_names_a_file_repeats() {
+    // Several actions share one name: each keeps it, as the reference application loads them (#26172).
     let mut s = crate::session();
     let dupes: Vec<Action> = (0..4).map(|_| Action::new("A", vec![])).collect();
     let refs: Vec<&Action> = dupes.iter().collect();
     let (bytes, _) = export("File", &refs, &[], false).unwrap();
     let r = s.execute("actions.load", json!({"data": b64(&bytes)})).unwrap();
-    assert_eq!(r["actions"], json!(["A", "A 2", "A 3", "A 4"]));
+    assert_eq!(r["actions"], json!(["A", "A", "A", "A"]));
 }
 
 #[test]
@@ -3321,12 +3332,12 @@ fn partial_play_action_is_not_exported_as_whole_action_call() {
     assert_eq!(skipped, vec![Skipped { action: "Parent".into(), step: 0, id: "actions.play".into() }]);
     for params in [json!({"action": "Child"}), json!({"action": "Child", "from": 0})] {
         let whole = Action { name: "Parent".into(), steps: vec![ActionStep::new("actions.play", params)], ..Default::default() };
-        // The called action is in the file, so the call keeps its bare form (#11523).
+        // The called action is in the file: the call names the file's set, as the file does (#11523, #26172).
         let child = Action { name: "Child".into(), ..Default::default() };
         let (bytes, skipped) = export("Set", &[&child, &whole], &[], false).unwrap();
         assert!(skipped.is_empty());
         let imported = import(&bytes).unwrap();
-        assert_eq!(imported.actions[1].steps, vec![ActionStep::new("actions.play", json!({"action": "Child"}))]);
+        assert_eq!(imported.actions[1].steps, vec![ActionStep::new("actions.play", json!({"action": "Child", "set": "Set"}))]);
     }
 }
 
@@ -7525,8 +7536,12 @@ fn single_atn_load_and_play_keep_each_conditional_branch_in_its_set() {
     let (bytes, _) = export("Original", &[&caller, &target], &[], false).unwrap();
     s.execute("actions.load", json!({"data": b64(&bytes), "set": "Renamed"})).unwrap();
     let mut branches = s.execute("actions.get", json!({"action": "Caller"})).unwrap()["steps"][0][1].clone();
-    assert_eq!(branches, json!({"if": "always", "then": "Target 2", "thenSet": "Renamed", "else": "Target", "elseSet": "Foreign"}));
-    assert_eq!(s.execute("actions.conditional", branches.clone()).unwrap()["played"], "Target 2");
+    assert_eq!(branches, json!({"if": "always", "then": "Target", "thenSet": "Renamed", "else": "Target", "elseSet": "Foreign"}));
+    let list = s.actions().list.actions();
+    let loaded = list.iter().position(|a| a.name == "Target" && a.set.as_deref() == Some("Renamed")).unwrap();
+    assert_eq!(crate::actions_edit_cmds::conditional_branch_index(list, &branches, "then"), Some(loaded));
+    assert_eq!(crate::actions_edit_cmds::conditional_branch_index(list, &branches, "else"), Some(0));
+    assert_eq!(s.execute("actions.conditional", branches.clone()).unwrap()["played"], "Target");
 
     branches["if"] = json!("never");
     assert_eq!(s.execute("actions.conditional", branches.clone()).unwrap()["played"], "Target");
@@ -7535,11 +7550,11 @@ fn single_atn_load_and_play_keep_each_conditional_branch_in_its_set() {
     assert!(error.to_string().contains("Missing"), "{error}");
     let mut steps = vec![("actions.conditional".into(), branches)];
     let captured = crate::actions_cmds::called_actions(s.actions().list.actions(), &mut steps);
-    assert_eq!(captured.iter().map(|action| action.name.as_str()).collect::<Vec<_>>(), ["Target 2"]);
+    assert_eq!(captured.iter().map(|action| (action.name.as_str(), action.set.as_deref())).collect::<Vec<_>>(), [("Target", Some("Renamed"))]);
 
     s.execute("actions.rename", json!({"action": "Target", "name": "Foreign Target"})).unwrap();
     let branches = s.execute("actions.get", json!({"action": "Caller"})).unwrap()["steps"][0][1].clone();
-    assert_eq!(branches["then"], "Target 2");
+    assert_eq!(branches["then"], "Target", "the loaded set's Target keeps its name");
     assert_eq!(branches["else"], "Foreign Target");
 }
 

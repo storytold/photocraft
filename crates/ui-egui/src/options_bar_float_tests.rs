@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 use crate::input::shortcut_dispatch::tests::app_harness;
 use crate::state::Tool;
+use crate::theme::AppTheme;
 
 const GRIP: &str = "Move bar";
 
@@ -229,4 +230,59 @@ fn floating_options_keep_their_fixed_width_and_a_reachable_grip() {
     run(&mut h, "window.optionsBar.float", json!({"x": 200, "y": 150})).unwrap();
     let returned = options(&h);
     assert!((returned.width() - returned.height() * (1100.0 / 34.0)).abs() < 4.0, "the returned bar uses the fixed width");
+}
+
+/// The rects of the controls inside the options bar's region, by role.
+fn bar_controls(h: &Harness<'static, Box<PhotocraftApp>>, role: Role) -> Vec<Rect> {
+    let bar = options(h);
+    h.query_all_by_role(role).map(|node| node.rect()).filter(|rect| bar.intersects(*rect)).collect()
+}
+
+/// The app with a document and `tool` in `theme`.
+fn themed(theme: AppTheme, tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::Services::default());
+        app.ui.theme = theme;
+        app.ui.tool = tool;
+        app
+    });
+    h.run_steps(8);
+    h
+}
+
+/// Floats the bar and checks that its dropdowns and grip lie whole inside it, at their docked height and on its middle
+/// as docked (#26186).
+fn floats_whole(mut h: Harness<'static, Box<PhotocraftApp>>, case: &str) {
+    let docked_bar = options(&h);
+    let docked = bar_controls(&h, Role::ComboBox);
+    assert!(!docked.is_empty(), "{case}: the docked bar has a dropdown");
+
+    run(&mut h, "window.optionsBar.float", json!({"x": 200, "y": 150})).unwrap();
+    let bar = options(&h);
+    assert!(bar.top() > docked_bar.bottom(), "{case}: the bar floats");
+    let floating = bar_controls(&h, Role::ComboBox);
+    assert_eq!(floating.len(), docked.len(), "{case}: the floating bar shows the docked bar's dropdowns");
+    for (float, dock) in floating.iter().zip(&docked) {
+        assert!((float.height() - dock.height()).abs() < 0.5, "{case}: a dropdown keeps its docked height ({float:?} vs {dock:?})");
+        assert!(float.top() >= bar.top() - 0.5 && float.bottom() <= bar.bottom() + 0.5, "{case}: a dropdown lies inside the bar");
+        let (offset, docked_offset) = (float.center().y - bar.center().y, dock.center().y - docked_bar.center().y);
+        assert!((offset - docked_offset).abs() < 1.0, "{case}: a dropdown sits on the bar's middle as docked");
+    }
+    let grip = grip(&h).expect("the floating bar keeps its grip");
+    assert!(grip.top() >= bar.top() - 0.5 && grip.bottom() <= bar.bottom() + 0.5, "{case}: the grip lies inside the bar");
+}
+
+#[test]
+fn a_floating_bar_shows_its_controls_whole_on_its_middle_as_docked() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    for tool in [Tool::Brush, Tool::Eraser, Tool::RectMarquee, Tool::Move] {
+        floats_whole(themed(AppTheme::pro(), tool), &format!("{tool:?}"));
+    }
+    for theme in AppTheme::all() {
+        let case = format!("{:?}", theme.id());
+        floats_whole(themed(theme, Tool::Brush), &case);
+    }
 }

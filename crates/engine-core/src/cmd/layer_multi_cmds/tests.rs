@@ -315,6 +315,45 @@ fn new_layers_that_change_clipping_recomposite_everything() {
     adjusted.insert_above(None, Layer::new("inv", LayerContent::Adjustment(photocraft_doc::Adjustment::Invert)));
     assert_eq!(step_damage(&before, &adjusted), Some(before.bounds()));
     assert_eq!(step_damage(&adjusted, &before), Some(before.bounds()));
+    // An edit under a Clarity layer shows that layer's reach beyond it.
+    let mut below = before.clone();
+    let mut painted = Layer::raster("painted", below.pixel_format());
+    painted.surface_mut().unwrap().fill_rect(Rect::new(1, 1, 2, 2), &[0.0, 1.0, 0.0, 1.0]);
+    let painted_id = painted.id;
+    below.insert_above(None, painted);
+    let fill = |d: &Document| {
+        let mut e = d.clone();
+        e.layer_mut(painted_id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(1, 1, 2, 2), &[1.0, 0.0, 0.0, 1.0]);
+        e
+    };
+    let mut clear = below.clone();
+    clear.insert_above(None, Layer::new("clarity", LayerContent::Adjustment(photocraft_doc::Adjustment::ClarityDehaze { clarity: 50.0, dehaze: 0.0 })));
+    let plain = step_damage(&below, &fill(&below)).unwrap();
+    let grown = step_damage(&clear, &fill(&clear)).unwrap();
+    assert!(grown.intersect(&plain) == plain && grown != plain, "{plain:?} -> {grown:?}");
+    // Stacked Clarity layers reach their summed reach, even past the margin cap of a tile.
+    let adj = photocraft_doc::Adjustment::ClarityDehaze { clarity: 60.0, dehaze: 0.0 };
+    let mut big = Document::new("big", photocraft_geom::Size::new(2000, 2000), photocraft_color::ColorMode::Rgb, SampleType::U8);
+    let mut painted = Layer::raster("painted", big.pixel_format());
+    let painted_id = painted.id;
+    painted.surface_mut().unwrap().fill_rect(Rect::new(1000, 1000, 1001, 1001), &[0.0, 1.0, 0.0, 1.0]);
+    big.insert_above(None, painted);
+    for _ in 0..5 {
+        big.insert_above(None, Layer::new("clarity", LayerContent::Adjustment(adj.clone())));
+    }
+    let summed = 5 * photocraft_compose::adjust::spatial_reach(&adj);
+    assert!(summed > photocraft_compose::MAX_SPATIAL_MARGIN, "the fixture reaches {summed} px");
+    let mut edited = big.clone();
+    edited.layer_mut(painted_id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(1000, 1000, 1001, 1001), &[1.0, 0.0, 0.0, 1.0]);
+    let damage = step_damage(&big, &edited).unwrap();
+    let reached = Rect::new(1000, 1000, 1001, 1001).inflate(summed);
+    assert_eq!(damage.intersect(&reached), reached, "{damage:?} misses {reached:?}");
+    // Dehaze's haze colour is the brightest of the whole image: one pixel can change the canvas.
+    let mut hazy = big.clone();
+    hazy.insert_above(None, Layer::new("dehaze", LayerContent::Adjustment(photocraft_doc::Adjustment::ClarityDehaze { clarity: 0.0, dehaze: 30.0 })));
+    let mut edited = hazy.clone();
+    edited.layer_mut(painted_id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(1000, 1000, 1001, 1001), &[1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(step_damage(&hazy, &edited), Some(hazy.bounds()));
     // Empty layers draw nothing, in any blend mode.
     let mut styled = before.clone();
     let mut l = Layer::raster("styled", styled.pixel_format());
@@ -564,6 +603,12 @@ fn the_move_preview_matches_the_move() {
     let shown = moved(&before, &ids, 7, 4).unwrap();
     s.execute("layer.translate", json!({"layer": a.0, "dx": 7, "dy": 4})).unwrap();
     assert_eq!(layer_bounds(shown.layer(a).unwrap()), Some(bounds(&s, a)));
+    // Each frame says it holds the drag start's pixels moved (#22295): the GPU compositor then
+    // moves the layer's effect maps with it without reading its shape again.
+    let start = before.layer(a).unwrap().surface().unwrap().generation();
+    let frame = |dx: i32, dy: i32| moved(&before, &ids, dx, dy).unwrap().layer(a).unwrap().surface().unwrap().shifted_from();
+    assert_eq!(frame(7, 4), (start, 7, 4));
+    assert_eq!(frame(-3, 9), (start, -3, 9));
     // Locked layers don't move in the preview either.
     let mut locked = (*before).clone();
     locked.layer_mut(a).unwrap().locks.position = true;
@@ -1614,7 +1659,8 @@ fn hiding_a_masked_adjustment_damages_only_its_mask() {
         s.execute("layer.setProps", json!({"layer": c.0, "opacity": 0.37})).unwrap();
         let reveal = Rect::new(520, 330, 560, 370);
         s.execute("select.rect", json!({"x": reveal.x0, "y": reveal.y0, "width": 40, "height": 40})).unwrap();
-        let adj = adjustment(&mut s, "invert");
+        // Invert is refused in RGB 32-bit, so there the adjustment is a Posterize.
+        let adj = adjustment(&mut s, if depth == 32 { "posterize" } else { "invert" });
         assert!(doc(&s).layer(adj).unwrap().mask.is_some());
         if depth == 32 {
             let r = bounded_step(&mut s, "layer.setProps", json!({"layer": adj.0, "visible": false}));

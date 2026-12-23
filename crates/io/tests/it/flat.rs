@@ -1246,3 +1246,53 @@ fn opens_a_jpeg_over_a_gigapixel() {
     assert_eq!((r.document.size.width, r.document.size.height), (w, h));
     assert_eq!((r.document.mode, r.document.depth), (ColorMode::Grayscale, SampleType::U8));
 }
+
+/// A 2 × 2 24-bit top-down BMP with `planes` in its header and a non-zero `bfReserved`, as the
+/// file in #26850: red, green over blue, white.
+fn bmp_24_top_down(planes: u16) -> Vec<u8> {
+    const ROWS: [[[u8; 3]; 2]; 2] = [[[255, 0, 0], [0, 255, 0]], [[0, 0, 255], [255, 255, 255]]];
+    let row_bytes = 8; // 2 × 3 bytes, padded to 4
+    let (offset, size) = (54u32, 54 + 2 * row_bytes as u32);
+    let mut b = b"BM".to_vec();
+    b.extend(size.to_le_bytes());
+    b.extend([0xCD, 0x04, 0x50, 0x3D]);
+    b.extend(offset.to_le_bytes());
+    b.extend(40u32.to_le_bytes());
+    b.extend(2i32.to_le_bytes());
+    b.extend((-2i32).to_le_bytes());
+    b.extend(planes.to_le_bytes());
+    b.extend(24u16.to_le_bytes());
+    b.extend(0u32.to_le_bytes());
+    b.extend((2 * row_bytes as u32).to_le_bytes());
+    b.extend([0u8; 16]);
+    for row in ROWS {
+        for [r, g, bl] in row {
+            b.extend([bl, g, r]);
+        }
+        b.extend([0u8; 2]);
+    }
+    b
+}
+
+/// #26850: a BMP whose header says 0 planes (non-standard, but other readers take it as one)
+/// opens as the 24-bit image it is, as one with 1 plane does.
+#[test]
+fn a_bmp_with_zero_planes_opens() {
+    let doc = import("zero planes.bmp", &bmp_24_top_down(0)).expect("opens").document;
+    let one = import("one plane.bmp", &bmp_24_top_down(1)).expect("opens").document;
+    let px = |d: &photocraft_doc::Document, x, y| d.layers[0].surface().unwrap().rgba(x, y);
+    for (x, y, want) in [(0, 0, [1.0, 0.0, 0.0]), (1, 0, [0.0, 1.0, 0.0]), (0, 1, [0.0, 0.0, 1.0]), (1, 1, [1.0, 1.0, 1.0])] {
+        let got = px(&doc, x, y);
+        assert!(got[..3].iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-6), "({x}, {y}): {got:?}");
+        assert_eq!(got, px(&one, x, y));
+    }
+    assert_eq!((doc.bounds().width(), doc.bounds().height(), doc.mode), (2, 2, ColorMode::Rgb));
+}
+
+/// The plane count is only read past: a BMP that is malformed otherwise is still refused.
+#[test]
+fn a_bmp_with_zero_planes_and_a_bad_bit_count_is_still_refused() {
+    let mut bytes = bmp_24_top_down(0);
+    bytes[28] = 7; // 7 bits per pixel
+    assert!(import("bad.bmp", &bytes).is_err());
+}

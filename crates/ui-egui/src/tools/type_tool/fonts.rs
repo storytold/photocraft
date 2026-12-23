@@ -191,6 +191,8 @@ pub(crate) fn font_state(app: &PhotocraftApp) -> FontSourceState {
         FontPreview::Huge => FontPreviewSize::Huge,
     };
     settings.names_in_english = prefs.type_.show_font_names_in_english;
+    // The families that cover the interface language's script list as a group under the recents (#15305).
+    settings.language_fonts_first = true;
     let catalog = photocraft_text::fonts::catalog();
     let served = photocraft_text::served::families().into_iter().filter(|f| catalog.family(f).is_none()).collect();
     FontSourceState { before: settings.clone(), settings, filters: app.ui.font_filters.clone(), preview_text: preview_text(app), served }

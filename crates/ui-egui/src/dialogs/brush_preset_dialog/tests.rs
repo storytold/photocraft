@@ -71,6 +71,43 @@ fn ok_saves_under_the_name_with_the_boxes_as_set() {
     assert_eq!(h.state().session.tools.presets.len(), before);
 }
 
+#[test]
+fn a_long_tip_name_leaves_room_for_the_size_and_unique_number() {
+    let mut h = harness();
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    let ctx = h.ctx.clone();
+    let long = format!("A{}Z", "😀".repeat(119));
+    h.state_mut().run("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
+    h.state_mut().run("tools.setBrush", json!({"brush": {"tipName": long, "size": 40}})).unwrap();
+    let id = open(h.state_mut(), None);
+    h.run_steps(3);
+    let suggested = fields(h.state(), id).text("name").unwrap().to_owned();
+    assert!(suggested.encode_utf16().count() <= 240, "the suggestion fits: {} units", suggested.encode_utf16().count());
+    assert!(suggested.ends_with(" 40 1"));
+    assert!(set(h.state_mut(), id, "name", json!("A".repeat(241))).is_err(), "dialog automation must honor the name field's cap");
+    assert_eq!(fields(h.state(), id).text("name"), Some(suggested.as_str()));
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().session.tools.current_preset.as_deref(), Some(suggested.as_str()));
+
+    // Reserve the one-digit suggestions so the counter has to grow a digit.
+    let prefix = suggested.strip_suffix(" 40 1").unwrap();
+    for n in 2..=9 {
+        h.state_mut().run("brush.presets.save", json!({"name": format!("{prefix} 40 {n}")})).unwrap();
+    }
+    let id = open(h.state_mut(), None);
+    h.run_steps(3);
+    let suggested = fields(h.state(), id).text("name").unwrap().to_owned();
+    assert!(suggested.ends_with(" 40 10"), "the next free suffix is retained");
+    assert!(suggested.encode_utf16().count() <= 240);
+    let next_prefix = suggested.strip_suffix(" 40 10").unwrap();
+    assert!(prefix.starts_with(next_prefix) && next_prefix.len() < prefix.len(), "reserve the extra suffix unit without cutting a character");
+    assert!(!h.state().session.tools.presets.iter().any(|preset| preset.name.eq_ignore_ascii_case(&suggested)));
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().session.tools.current_preset.as_deref(), Some(suggested.as_str()));
+}
+
 /// Include Color unticked-by-Tool-Settings with it ticked earlier: the preset doesn't take the colour.
 #[test]
 fn include_color_needs_include_tool_settings() {

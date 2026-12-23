@@ -184,3 +184,18 @@ fn the_zero_point_dragged_out_of_the_corner_shows_the_crosshair_until_it_is_drop
     h.run_steps(2);
     assert_eq!(craft::ui::runtime::cursor::current(&h.ctx), over_canvas, "dropped, the pointer is the canvas's again");
 }
+
+#[test]
+fn a_corner_drag_commits_the_zero_point_after_multiple_passes() {
+    let mut h = harness();
+    let view = testing::view(h.state()).expect("the canvas showed");
+    let expected = view.to_doc(view.rect.center());
+    let states = h.state().session.active().unwrap().history.entries().len();
+    drag_out(&mut h, Spot::Corner, Modifiers::NONE);
+    assert_eq!(h.state().session.active().unwrap().doc.ruler_origin, [0.0, 0.0], "the drag is only a preview before release");
+    release(&mut h, Modifiers::NONE);
+    let state = h.state().session.active().unwrap();
+    let [x, y] = state.doc.ruler_origin;
+    assert!((x - expected.x).abs() < 0.01 && (y - expected.y).abs() < 0.01, "the zero point lands at the release: {x}, {y}");
+    assert_eq!(state.history.entries().len(), states, "the zero point is a view change without a history step");
+}

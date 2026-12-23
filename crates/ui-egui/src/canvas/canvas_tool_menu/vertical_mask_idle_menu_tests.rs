@@ -79,6 +79,25 @@ fn with_a_selection_the_right_click_opens_the_measured_selection_menu() {
     }
 }
 
+/// #17084: AI Fill… sits between Content-Aware Fill… and Delete and Fill Selection, here and in the
+/// Content-Aware Move tool's menu outside its selection, with no enablement rule of its own. That it
+/// is greyed while its command is missing (#41) is pinned by the Type and Red Eye tools' tests.
+#[test]
+fn the_selection_menu_lists_ai_fill_after_content_aware_fill() {
+    for tool in [Tool::VerticalTypeMask, Tool::ContentAwareMove] {
+        let (mut app, _ctx) = selected_mask_app(tool);
+        right_click(&mut app, OFF_TEXT.0, OFF_TEXT.1);
+        let menu = open_menu(&app);
+        let ids: Vec<&str> = rows(&menu).iter().flatten().map(|(_, id)| *id).collect();
+        let at = ids.iter().position(|id| *id == "edit.generativeFill").unwrap_or_else(|| panic!("{tool:?}: no AI Fill row in {ids:?}"));
+        assert_eq!(ids[at - 1], "edit.contentAwareFill", "{tool:?}: directly after Content-Aware Fill");
+        assert_eq!(available(&app, &menu, "edit.generativeFill"), crate::menus::is_enabled(&app, "edit.generativeFill"), "{tool:?}");
+        if tool == Tool::VerticalTypeMask {
+            assert_eq!(ids[at + 1], "edit.deleteAndFillSelection", "directly before Delete and Fill Selection");
+        }
+    }
+}
+
 #[test]
 fn the_selection_menu_is_the_table_the_measured_tools_share() {
     // The rows are the shared measured table, not the marquee's own menu: row for row the Type

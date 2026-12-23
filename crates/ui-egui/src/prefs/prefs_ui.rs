@@ -80,7 +80,7 @@ mod startup;
 
 // PLAN: assumed top-w18's appearance file keeps `display_scale` and `selected_theme` and exports `theme_menu`.
 pub use appearance::{active_pasteboard_slot, canvas_style, pasteboard_color, pasteboard_slot, slot_color};
-pub(crate) use appearance::{cycle_appearance, interface_zoom, show_selected_theme, step_brightness, sync_appearance, theme_menu};
+pub(crate) use appearance::{cycle_appearance, interface_zoom, show_selected_theme, step_brightness, sync_appearance, theme_submenu};
 #[cfg(test)]
 pub(crate) use customize_toolbar::CustomizeToolbarDialog;
 pub(crate) use customize_toolbar::{open as open_customize_toolbar, take as take_customize_toolbar};
@@ -88,7 +88,7 @@ pub(crate) use customize_toolbar::{open as open_customize_toolbar, take as take_
 #[cfg(test)]
 pub(crate) use custom_rows::{HOVER_WIDTH_PRESETS, hover_color_entries};
 pub use dialogs::{apply_window, invoke, open_preferences, window_open};
-pub(crate) use dialogs::{feed, overlay_preview, overlay_preview_key, take as take_window};
+pub(crate) use dialogs::{check_values, feed, large_tabs, overlay_preview, overlay_preview_key, take as take_window, transparency_grid_preview};
 #[cfg(test)]
 pub(crate) use dialogs::{preference_pages, set_draft};
 pub(crate) use presets::{PRESETS_FAMILY, take as take_presets};
@@ -113,6 +113,8 @@ mod menus_search_tests;
 #[cfg(test)]
 mod menus_tree_tests;
 #[cfg(test)]
+mod modal_backdrop_tests;
+#[cfg(test)]
 mod recovery_tests;
 
 #[cfg(test)]
@@ -127,6 +129,8 @@ mod shortcut_match_case_tests;
 mod shortcut_menu_key_rules_tests;
 #[cfg(test)]
 mod shortcut_menu_tree_tests;
+#[cfg(test)]
+mod shortcut_panel_menus_tests;
 #[cfg(test)]
 mod shortcut_set_tests;
 #[cfg(test)]
@@ -167,3 +171,9 @@ mod search_escape_tests;
 mod search_field_place_tests;
 #[cfg(test)]
 mod search_suggestion_keys_tests;
+
+#[cfg(test)]
+mod large_tabs_preview_tests;
+
+#[cfg(test)]
+mod units_rulers_ranges_ui_tests;

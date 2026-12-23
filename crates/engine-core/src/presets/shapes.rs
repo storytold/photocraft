@@ -301,6 +301,11 @@ pub fn custom_shapes(s: &Session) -> Vec<ShapePreset> {
     s.edit_state.custom_shapes.iter().map(|c| ShapePreset { name: c.name.clone(), path: c.path.clone(), id: None }).collect()
 }
 
+/// Whether there are defined custom shapes, so [`all_groups`] ends with their [`CUSTOM_GROUP`] group.
+pub fn has_custom_shapes(s: &Session) -> bool {
+    !s.edit_state.custom_shapes.is_empty()
+}
+
 /// Every shape a name lookup finds: the preset groups plus the Define Custom Shape results as a trailing
 /// [`CUSTOM_GROUP`] group.
 pub fn all_groups(s: &Session) -> Vec<Group<ShapePreset>> {
@@ -333,12 +338,14 @@ fn group_param<'a>(groups: &[Group<ShapePreset>], p: &'a Value) -> Option<&'a st
 }
 
 /// The groups of `groups` (as [`all_groups`] lists them) that a `group` name and a `position` count through, in order:
-/// every group of that name. For [`CUSTOM_GROUP`] the last group, the defined custom shapes when there are any, comes
-/// first, so their positions are their indexes in `shape.presets.list`'s top-level `shapes` also when a library group
-/// has the same name (CSH import, Migrate Presets, a saved library, a new preset or a move into a group of that name).
-fn named_groups(groups: &[Group<ShapePreset>], group: &str) -> Vec<usize> {
+/// every group of that name. For [`CUSTOM_GROUP`] with `has_custom` (there are defined custom shapes, so the last group
+/// is theirs) that last group comes first, so their positions are their indexes in `shape.presets.list`'s top-level
+/// `shapes` also when a library group has the same name (CSH import, Migrate Presets, a saved library, a new preset or
+/// a move into a group of that name). Without defined custom shapes, library groups of that name count in list order.
+fn named_groups(groups: &[Group<ShapePreset>], group: &str, has_custom: bool) -> Vec<usize> {
     let mut named: Vec<usize> = groups.iter().enumerate().filter(|(_, g)| g.name == group).map(|(gi, _)| gi).collect();
-    if group == CUSTOM_GROUP
+    if has_custom
+        && group == CUSTOM_GROUP
         && let Some(last) = named.pop()
     {
         named.insert(0, last);
@@ -348,10 +355,10 @@ fn named_groups(groups: &[Group<ShapePreset>], group: &str) -> Vec<usize> {
 
 /// The shape at `position` of `group` in `groups` (as [`all_groups`] lists them): (group index, index in the group).
 /// The position counts through every group of that name ([`named_groups`]), so two groups of one name never share a
-/// position (#14291).
-pub fn shape_at_position(groups: &[Group<ShapePreset>], group: &str, position: usize) -> Option<(usize, usize)> {
+/// position (#14291). `has_custom`: `groups` ends with the defined custom shapes ([`has_custom_shapes`]).
+pub fn shape_at_position(groups: &[Group<ShapePreset>], group: &str, position: usize, has_custom: bool) -> Option<(usize, usize)> {
     let mut left = position;
-    for gi in named_groups(groups, group) {
+    for gi in named_groups(groups, group, has_custom) {
         let len = groups.get(gi)?.items.len();
         if left < len {
             return Some((gi, left));
@@ -362,11 +369,11 @@ pub fn shape_at_position(groups: &[Group<ShapePreset>], group: &str, position: u
 }
 
 /// The position of the shape at (group index `gi`, index `ii`) of `groups` (as [`all_groups`] lists them) in its
-/// group's name: the inverse of [`shape_at_position`].
-pub fn shape_position(groups: &[Group<ShapePreset>], gi: usize, ii: usize) -> Option<usize> {
+/// group's name: the inverse of [`shape_at_position`] (same `has_custom`).
+pub fn shape_position(groups: &[Group<ShapePreset>], gi: usize, ii: usize, has_custom: bool) -> Option<usize> {
     let name = &groups.get(gi)?.name;
     let mut before = 0usize;
-    for g in named_groups(groups, name) {
+    for g in named_groups(groups, name, has_custom) {
         if g == gi {
             return before.checked_add(ii);
         }
@@ -381,12 +388,13 @@ pub fn shape_position(groups: &[Group<ShapePreset>], gi: usize, ii: usize) -> Op
 /// `None` without `position` or `preset`.
 fn locate(s: &Session, p: &Value, cmd: &str) -> Result<Option<(usize, usize)>> {
     let groups = all_groups(s);
+    let has_custom = has_custom_shapes(s);
     let name = preset_name(p);
     let Some(position) = p.get("position") else {
         let Some(name) = name else { return Ok(None) };
         let found = match group_param(&groups, p) {
             Some(group) => {
-                let named = named_groups(&groups, group);
+                let named = named_groups(&groups, group, has_custom);
                 // The name as given in every group of that name, then the trimmed name.
                 let first = |name: &str| named.iter().find_map(|&gi| Some((gi, groups.get(gi)?.items.iter().position(|i| i.name == name)?)));
                 first(name).or_else(|| first(name.trim()))
@@ -400,7 +408,7 @@ fn locate(s: &Session, p: &Value, cmd: &str) -> Result<Option<(usize, usize)>> {
     if !groups.iter().any(|g| g.name == group) {
         return Err(bad(cmd, format!("no shape group \"{group}\" (see shape.presets.list)")));
     }
-    let (gi, ii) = shape_at_position(&groups, group, position).ok_or_else(|| bad(cmd, format!("group \"{group}\" has no shape {position}")))?;
+    let (gi, ii) = shape_at_position(&groups, group, position, has_custom).ok_or_else(|| bad(cmd, format!("group \"{group}\" has no shape {position}")))?;
     let shape = groups.get(gi).and_then(|g| g.items.get(ii)).ok_or_else(|| bad(cmd, format!("group \"{group}\" has no shape {position}")))?;
     if let Some(name) = name.filter(|n| *n != shape.name) {
         return Err(bad(cmd, format!("shape {position} of \"{group}\" is \"{}\", not \"{name}\"", shape.name)));
@@ -554,6 +562,34 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     // `position` picks a preset of a group the same way: a preset can share its name with a custom shape, or with a
     // preset of another group (`shape.presets.reset` with `append`).
     let stored = s.presets().shapes.len();
+    // A list of names to delete from a padded `group` a library group has exactly: each name must be in that group
+    // (all or nothing), or the presets' edit would trim the group and delete from the other one.
+    if action == "delete"
+        && p.get("position").is_none()
+        && let Some(Value::Array(names)) = p.get("preset")
+        && p.get("group").and_then(Value::as_str).is_some_and(|g| g != g.trim() && s.presets().shapes.iter().any(|x| x.name == g))
+    {
+        let mut found = Vec::new();
+        for name in names.iter().filter_map(Value::as_str) {
+            let mut one = p.clone();
+            one["preset"] = json!(name);
+            let at = locate(s, &one, CMD)?.ok_or_else(|| bad(CMD, format!("no preset \"{name}\"")))?;
+            found.push(at);
+        }
+        found.sort_unstable();
+        found.dedup();
+        for &(gi, i) in found.iter().rev() {
+            if gi == stored {
+                if i < s.edit_state.custom_shapes.len() {
+                    s.edit_state.custom_shapes.remove(i);
+                }
+            } else if let Some(g) = s.presets_mut().shapes.get_mut(gi).filter(|g| i < g.items.len()) {
+                g.items.remove(i);
+            }
+        }
+        presets_changed(s);
+        return Ok(json!({"deleted": found.len()}));
+    }
     let at = match action.as_str() {
         "rename" | "delete" if p.get("position").is_some() => locate(s, p, CMD)?,
         // Without a position, the first shape of the name in `group` (in every group without one; a preset of that
@@ -562,7 +598,10 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         // edit would trim it and reach the other group.
         "rename" | "delete" => {
             let exact = p.get("group").and_then(Value::as_str).is_some_and(|g| g != g.trim() && s.presets().shapes.iter().any(|x| x.name == g));
-            locate(s, p, CMD).ok().flatten().filter(|(gi, _)| *gi == stored || exact)
+            // A padded group must have the shape: its error is not swallowed, or the presets' edit would trim the
+            // group and change the shape of that name in the other group.
+            let found = if exact { locate(s, p, CMD)? } else { locate(s, p, CMD).ok().flatten() };
+            found.filter(|(gi, _)| *gi == stored || exact)
         }
         _ => None,
     };

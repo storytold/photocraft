@@ -77,7 +77,7 @@ fn an_existing_package_folder_without_overwrite_is_an_error_naming_it_and_writes
     let rev = s.active().unwrap().revision;
     for params in [json!({"dir": dest}), json!({"dir": dest, "overwrite": false}), json!({"dir": dest, "overwrite": null})] {
         let err = s.execute("file.package", params.clone()).unwrap_err().to_string();
-        assert!(err.contains(&format!("{dest}/pkg-test")) && err.contains("already exists") && err.contains("overwrite"), "{params}: {err}");
+        assert!(err.contains(&format!("{dest}/pkg-test Folder")) && err.contains("already exists") && err.contains("overwrite"), "{params}: {err}");
         assert_eq!(listing(&dest), before, "{params}: nothing is written");
     }
     assert_eq!(s.active().unwrap().revision, rev, "the document is unchanged");
@@ -89,7 +89,14 @@ fn overwrite_leaves_exactly_the_new_package_with_plain_link_names() {
     let r = s.execute("file.package", json!({"dir": dest, "overwrite": true})).unwrap();
     assert_eq!(
         names(&dest),
-        ["pkg-test/", "pkg-test/Links/", "pkg-test/Links/link-blue.png", "pkg-test/Links/link-red.png", "pkg-test/pkg-test.pcraft", "sibling.txt"],
+        [
+            "pkg-test Folder/",
+            "pkg-test Folder/Links/",
+            "pkg-test Folder/Links/link-blue.png",
+            "pkg-test Folder/Links/link-red.png",
+            "pkg-test Folder/pkg-test.pcraft",
+            "sibling.txt"
+        ],
         "no leftovers, no numbered copies, the sibling kept"
     );
     let tails: Vec<&str> = r["links"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().rsplit('/').next().unwrap()).collect();
@@ -118,7 +125,16 @@ fn overwrite_without_an_existing_folder_packages_as_usual() {
     let mut s = document(&dir);
     let dest = format!("{dir}/dest");
     s.execute("file.package", json!({"dir": dest, "overwrite": true})).unwrap();
-    assert_eq!(names(&dest), ["pkg-test/", "pkg-test/Links/", "pkg-test/Links/link-blue.png", "pkg-test/Links/link-red.png", "pkg-test/pkg-test.pcraft"]);
+    assert_eq!(
+        names(&dest),
+        [
+            "pkg-test Folder/",
+            "pkg-test Folder/Links/",
+            "pkg-test Folder/Links/link-blue.png",
+            "pkg-test Folder/Links/link-red.png",
+            "pkg-test Folder/pkg-test.pcraft"
+        ]
+    );
 }
 
 #[test]
@@ -127,13 +143,13 @@ fn a_file_in_place_of_the_package_folder_is_refused_and_kept() {
     let mut s = document(&dir);
     let dest = format!("{dir}/dest");
     std::fs::create_dir_all(&dest).unwrap();
-    std::fs::write(format!("{dest}/pkg-test"), b"not a folder").unwrap();
+    std::fs::write(format!("{dest}/pkg-test Folder"), b"not a folder").unwrap();
     let rev = s.active().unwrap().revision;
     for overwrite in [false, true] {
         let err = s.execute("file.package", json!({"dir": dest, "overwrite": overwrite})).unwrap_err().to_string();
-        assert!(err.contains(&format!("{dest}/pkg-test")) && err.contains("a file"), "{err}");
-        assert_eq!(std::fs::read(format!("{dest}/pkg-test")).unwrap(), b"not a folder");
-        assert_eq!(names(&dest), ["pkg-test"]);
+        assert!(err.contains(&format!("{dest}/pkg-test Folder")) && err.contains("a file"), "{err}");
+        assert_eq!(std::fs::read(format!("{dest}/pkg-test Folder")).unwrap(), b"not a folder");
+        assert_eq!(names(&dest), ["pkg-test Folder"]);
     }
     assert_eq!(s.active().unwrap().revision, rev);
     assert_eq!(s.documents().len(), 1, "the document stays open");
@@ -149,11 +165,11 @@ fn a_symbolic_link_in_place_of_the_package_folder_is_refused_and_its_target_kept
     std::fs::create_dir_all(&dest).unwrap();
     std::fs::create_dir_all(&elsewhere).unwrap();
     std::fs::write(format!("{elsewhere}/precious.txt"), b"keep").unwrap();
-    std::os::unix::fs::symlink(&elsewhere, format!("{dest}/pkg-test")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, format!("{dest}/pkg-test Folder")).unwrap();
     let err = s.execute("file.package", json!({"dir": dest, "overwrite": true})).unwrap_err().to_string();
     assert!(err.contains("symbolic link"), "{err}");
     assert_eq!(std::fs::read(format!("{elsewhere}/precious.txt")).unwrap(), b"keep");
-    assert!(std::fs::symlink_metadata(format!("{dest}/pkg-test")).unwrap().file_type().is_symlink());
+    assert!(std::fs::symlink_metadata(format!("{dest}/pkg-test Folder")).unwrap().file_type().is_symlink());
 }
 
 #[test]
@@ -190,7 +206,7 @@ fn repackaging_an_opened_package_into_its_own_folder_copies_its_links() {
     // The opened package's links live in the folder that `overwrite` replaces: they are read
     // before the old folder goes, not reported missing.
     let (_dir, dest, mut s) = packaged_once("reopen");
-    let folder = format!("{dest}/pkg-test");
+    let folder = format!("{dest}/pkg-test Folder");
     let packaged = format!("{folder}/pkg-test.pcraft");
     let bytes = std::fs::read(&packaged).unwrap();
     crate::file_cmds::open_bytes_as(&mut s, "pkg-test.pcraft", &bytes, None, Some(packaged.clone())).unwrap();
@@ -199,7 +215,14 @@ fn repackaging_an_opened_package_into_its_own_folder_copies_its_links() {
     assert_eq!(r["links"].as_array().unwrap().len(), 2, "{r}");
     assert_eq!(
         names(&dest),
-        ["pkg-test/", "pkg-test/Links/", "pkg-test/Links/link-blue.png", "pkg-test/Links/link-red.png", "pkg-test/pkg-test.pcraft", "sibling.txt"],
+        [
+            "pkg-test Folder/",
+            "pkg-test Folder/Links/",
+            "pkg-test Folder/Links/link-blue.png",
+            "pkg-test Folder/Links/link-red.png",
+            "pkg-test Folder/pkg-test.pcraft",
+            "sibling.txt"
+        ],
         "the new package alone, no temporary folder left"
     );
     // The new package links to the installed copies, which are readable images.
@@ -263,7 +286,7 @@ fn repackaging_an_opened_package_keeps_its_links_on_their_files_when_another_lin
     // file name. Whichever is copied first, the open document's link must still find its own file
     // in the replaced folder, not the other one.
     let (dir, dest, mut s) = packaged_once("samename");
-    let folder = format!("{dest}/pkg-test");
+    let folder = format!("{dest}/pkg-test Folder");
     let packaged = format!("{folder}/pkg-test.pcraft");
     let bytes = std::fs::read(&packaged).unwrap();
     crate::file_cmds::open_bytes_as(&mut s, "pkg-test.pcraft", &bytes, None, Some(packaged.clone())).unwrap();
@@ -365,7 +388,7 @@ fn repackaging_an_opened_package_whose_links_differ_only_in_case_is_refused_and_
     // package can't give both their names (its names are unique ignoring case), so it is refused
     // and the old folder, which the open document reads, stays as it was.
     let (dir, dest, mut s) = packaged_once("case");
-    let folder = format!("{dest}/pkg-test");
+    let folder = format!("{dest}/pkg-test Folder");
     let packaged = format!("{folder}/pkg-test.pcraft");
     let bytes = std::fs::read(&packaged).unwrap();
     crate::file_cmds::open_bytes_as(&mut s, "pkg-test.pcraft", &bytes, None, Some(packaged.clone())).unwrap();

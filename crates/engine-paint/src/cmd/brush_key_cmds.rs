@@ -14,6 +14,7 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
+use crate::brush_preset_cmds::{nth_index, occurrence_of};
 use crate::commands::{CommandSpec, always};
 use crate::{EngineError, Result, Session};
 
@@ -55,7 +56,7 @@ pub const UNGROUPED: &str = "My Brushes";
 /// Brush preset indices in the Brushes panel's order: groups in order of first appearance (no
 /// group is [`UNGROUPED`]), and in each group its folders where their first preset is, depth first
 /// (as the Brushes panel's rows, `brushes::preset_rows`, list them). Every preset is placed; the
-/// panel lists all of them, and [`panel_order`] filters this order for stepping.
+/// panel lists all of them in this order, and stepping follows it.
 pub fn panel_layout(presets: &[photocraft_paint::BrushPreset]) -> Vec<usize> {
     fn path(p: &photocraft_paint::BrushPreset) -> &[String] {
         p.folder.get(..p.folder.len().min(crate::brush_preset_cmds::MAX_FOLDER_DEPTH)).unwrap_or_default()
@@ -102,15 +103,6 @@ pub fn panel_layout(presets: &[photocraft_paint::BrushPreset]) -> Vec<usize> {
     out
 }
 
-/// [`panel_layout`] without the presets their name can't select (an earlier one has the same name
-/// up to case, and `tools.setBrush` picks that one), so stepping never gets stuck. Groups and
-/// folders are placed by every preset first, as the panel places them.
-fn panel_order(presets: &[photocraft_paint::BrushPreset]) -> Vec<usize> {
-    let mut out = panel_layout(presets);
-    out.retain(|&i| presets.get(i).is_some_and(|p| photocraft_paint::presets::find(presets, &p.name).is_some_and(|q| std::ptr::eq(q, p))));
-    out
-}
-
 /// Which way [`step_preset`] moves through the presets.
 #[derive(Clone, Copy)]
 enum Step {
@@ -127,12 +119,13 @@ fn step_preset(s: &mut Session, step: Step) -> Result<Value> {
     if s.tools.current_preset.is_none() && matches!(step, Step::Previous | Step::Next) {
         return Ok(json!({ "unchanged": true }));
     }
-    let order = panel_order(&s.tools.presets);
+    let order = panel_layout(&s.tools.presets);
     let n = order.len();
     if n == 0 {
         return Err(EngineError::Other("there are no brush presets".into()));
     }
-    let at = s.tools.current_preset.as_deref().and_then(|c| order.iter().position(|&i| s.tools.presets.get(i).is_some_and(|p| p.name.eq_ignore_ascii_case(c))));
+    let current = s.tools.current_preset_index().or_else(|| s.tools.current_preset.as_deref().and_then(|c| nth_index(&s.tools.presets, c, 0)));
+    let at = current.and_then(|c| order.iter().position(|&i| i == c));
     let k = match (step, at) {
         (Step::First, _) | (Step::Next, None) => 0,
         (Step::Last, _) | (Step::Previous, None) => n - 1,
@@ -140,8 +133,11 @@ fn step_preset(s: &mut Session, step: Step) -> Result<Value> {
         (Step::Previous, Some(k)) if k > 0 => k - 1,
         (Step::Next | Step::Previous, Some(_)) => return Ok(json!({ "preset": s.tools.current_preset.clone(), "unchanged": true })),
     };
-    let name = order.get(k).and_then(|&i| s.tools.presets.get(i)).map(|p| p.name.clone()).ok_or_else(|| EngineError::Other("no such brush preset".into()))?;
-    crate::brush_cmds::set_brush(s, &json!({ "preset": name }))?;
+    let (name, occurrence) = order
+        .get(k)
+        .and_then(|&i| s.tools.presets.get(i).map(|p| (p.name.clone(), occurrence_of(&s.tools.presets, i))))
+        .ok_or_else(|| EngineError::Other("no such brush preset".into()))?;
+    crate::brush_cmds::set_brush(s, &json!({ "preset": name, "presetOccurrence": occurrence }))?;
     Ok(json!({ "preset": name }))
 }
 
@@ -286,24 +282,21 @@ mod tests {
             preset("f", "G1", &["F", "Sub"], 6.0),
             preset("g", "G1", &["F"], 7.0),
         ];
-        let names: Vec<&str> = panel_order(&presets).into_iter().map(|i| presets[i].name.as_str()).collect();
+        let names: Vec<&str> = panel_layout(&presets).into_iter().map(|i| presets[i].name.as_str()).collect();
         // G1: a, folder F (c, e, then Sub's f where its first preset is, g), d; then G2: b.
         assert_eq!(names, ["a", "c", "e", "f", "g", "d", "b"]);
         // No group is the panel's "My Brushes": one group with presets named into it.
         let presets = vec![preset("x", "", &[], 1.0), preset("y", UNGROUPED, &[], 1.0), preset("z", "", &[], 1.0), preset("w", "G", &[], 1.0)];
-        let names: Vec<&str> = panel_order(&presets).into_iter().map(|i| presets[i].name.as_str()).collect();
+        let names: Vec<&str> = panel_layout(&presets).into_iter().map(|i| presets[i].name.as_str()).collect();
         assert_eq!(names, ["x", "y", "z", "w"]);
-        // A name only a case apart from an earlier one can't be picked by name: skipped.
+        // Presets sharing a name up to case are each listed and stepped to (#20690).
         let presets = vec![preset("Foo", "", &[], 1.0), preset("foo", "", &[], 1.0), preset("Bar", "", &[], 1.0)];
-        let names: Vec<&str> = panel_order(&presets).into_iter().map(|i| presets[i].name.as_str()).collect();
-        assert_eq!(names, ["Foo", "Bar"]);
-        // A skipped duplicate still places its group where the panel does: G2 (from `foo`) comes
-        // before G3, so the panel's Foo, foo, Baz, Bar steps as Foo, Baz, Bar.
+        let names: Vec<&str> = panel_layout(&presets).into_iter().map(|i| presets[i].name.as_str()).collect();
+        assert_eq!(names, ["Foo", "foo", "Bar"]);
+        // A namesake places its group too: G2 (from `foo`) comes before G3.
         let presets = vec![preset("Foo", "G1", &[], 1.0), preset("foo", "G2", &[], 1.0), preset("Bar", "G3", &[], 1.0), preset("Baz", "G2", &[], 1.0)];
-        let names: Vec<&str> = panel_order(&presets).into_iter().map(|i| presets[i].name.as_str()).collect();
-        assert_eq!(names, ["Foo", "Baz", "Bar"]);
-        // The panel lists the skipped duplicate; stepping does not.
-        assert_eq!(panel_layout(&presets).len(), panel_order(&presets).len() + 1);
+        let names: Vec<&str> = panel_layout(&presets).into_iter().map(|i| presets[i].name.as_str()).collect();
+        assert_eq!(names, ["Foo", "foo", "Baz", "Bar"]);
     }
 
     #[test]

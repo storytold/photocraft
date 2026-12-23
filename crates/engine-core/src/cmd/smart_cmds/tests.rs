@@ -1042,6 +1042,99 @@ fn smart_filter_edits_keep_the_effect_of_a_filter_they_cannot_re_render() {
     assert_eq!(flat(&s), unfiltered, "then the stack edits as usual");
 }
 
+/// A kept filter with no baked effect cannot be activated by a re-render that cannot apply it.
+#[test]
+fn smart_filter_activation_refuses_missing_effects_and_leaves_the_stack_editable() {
+    for (visible, enabled, command, params) in [
+        (false, true, "layer.smartFilter.setVisible", json!({"index": 0, "visible": true})),
+        (true, false, "layer.smartFilter.disableSmartFilters", json!({"enabled": true})),
+    ] {
+        let mut s = session(8);
+        paint(&mut s);
+        convert(&mut s);
+        s.edit("imported hidden effect", |doc, active| {
+            let sm = super::filters::smart_mut(doc, active.unwrap())?;
+            sm.filters_enabled = enabled;
+            sm.smart_filters.push(SmartFilter {
+                command: UNSUPPORTED_FILTER.into(),
+                params: json!({"name": "Camera Raw Filter"}),
+                blend: BlendMode::Normal,
+                opacity: 1.0,
+                visible,
+            });
+            Ok(())
+        })
+        .unwrap();
+        let unfiltered = flat(&s);
+        let before = s.active().unwrap().doc.clone();
+        let steps = s.active().unwrap().history.entries().len();
+        let error = s.execute(command, params).unwrap_err().to_string();
+        assert!(error.contains("Camera Raw Filter") && error.contains("cannot render"), "{command}: {error}");
+        assert_eq!(s.active().unwrap().doc, before, "{command} must leave the pixels and stack alone");
+        assert_eq!(s.active().unwrap().history.entries().len(), steps);
+        // A hidden or disabled kept filter does not prevent adding a supported one and removing
+        // the unsupported entry. The supported blur can then be made visible normally.
+        s.execute("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
+        s.execute("layer.smartFilter.delete", json!({"index": 0})).unwrap();
+        if !enabled {
+            s.execute("layer.smartFilter.disableSmartFilters", json!({"enabled": true})).unwrap();
+        }
+        assert!(max_diff(&flat(&s), &unfiltered) > 0.01, "the remaining supported stack can still be rendered");
+    }
+}
+
+/// Copying from imported pixels must not claim to put an unsupported visible effect on another
+/// object's pixels. Copying a supported filter or a hidden record remains possible.
+#[test]
+fn smart_filter_copy_refuses_unrenderable_visible_filters_on_enabled_destinations() {
+    let mut s = session(8);
+    paint(&mut s);
+    let from = convert(&mut s);
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
+    s.edit("imported effects", |doc, active| {
+        let sm = super::filters::smart_mut(doc, active.unwrap())?;
+        let kept = SmartFilter {
+            command: UNSUPPORTED_FILTER.into(),
+            params: json!({"name": "Camera Raw Filter"}),
+            blend: BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        };
+        sm.smart_filters.extend([kept.clone(), SmartFilter { visible: false, ..kept }]);
+        sm.cache.as_mut().unwrap().fill_rect(Rect::new(0, 0, W, H), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let source = active_smart(&s);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    paint(&mut s);
+    let to = convert(&mut s);
+    let before = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.entries().len();
+    for params in [json!({"from": from, "to": to, "filter": 1, "copy": true}), json!({"from": from, "to": to, "copy": true})] {
+        let error = s.execute("layer.smartFilter.transfer", params).unwrap_err().to_string();
+        assert!(error.contains("Camera Raw Filter") && error.contains("cannot render"), "{error}");
+        assert_eq!(s.active().unwrap().doc, before, "a refused copy cannot touch either object's pixels or stack");
+        assert_eq!(s.active().unwrap().history.entries().len(), steps);
+    }
+    for index in [0, 2] {
+        s.execute("layer.smartFilter.transfer", json!({"from": from, "to": to, "filter": index, "copy": true})).unwrap();
+    }
+    assert_eq!(active_smart(&s).smart_filters, [source.smart_filters[0].clone(), source.smart_filters[2].clone()]);
+    assert_eq!(super::filters::smart(&s.active().unwrap().doc, LayerId(from)).unwrap(), &source);
+    // While disabled, storing the record is harmless; it must not later be enabled as though
+    // its pixels had been rendered.
+    s.execute("layer.smartFilter.disableSmartFilters", json!({"enabled": false})).unwrap();
+    s.execute("layer.smartFilter.transfer", json!({"from": from, "to": to, "filter": 1, "copy": true})).unwrap();
+    let disabled = active_smart(&s);
+    let error = s.execute("layer.smartFilter.disableSmartFilters", json!({"enabled": true})).unwrap_err().to_string();
+    assert!(error.contains("Camera Raw Filter") && error.contains("cannot render"), "{error}");
+    assert_eq!(active_smart(&s), disabled);
+    s.execute("layer.smartFilter.delete", json!({"index": 2})).unwrap();
+    s.execute("layer.smartFilter.disableSmartFilters", json!({"enabled": true})).unwrap();
+    assert!(active_smart(&s).filters_enabled);
+}
+
 #[test]
 fn a_smart_filter_edit_excludes_only_the_removed_kept_entry() {
     let mut s = session(8);

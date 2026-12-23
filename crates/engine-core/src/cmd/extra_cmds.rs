@@ -879,12 +879,14 @@ fn delete_where(s: &mut Session, label: &str, pred: fn(&Layer) -> bool) -> Resul
         // clipped to a deleted base are released).
         let doomed: Vec<LayerId> = doc.walk().into_iter().filter(|(_, _, l)| pred(l)).map(|(_, _, l)| l.id).collect();
         let before = crate::clip_group::Before::read(doc, &doomed);
+        let bound = crate::variables_cmds::bound_layers(doc);
         let n = rec(&mut doc.layers, pred);
         if doc.layers.is_empty() {
             doc.layers = backup;
             return Err(EngineError::Other("a document must keep at least one layer".into()));
         }
         crate::clip_group::settle(doc, &[], &before, false);
+        crate::variables_cmds::drop_unbound(doc, &bound);
         if active.is_none_or(|id| doc.layer(id).is_none()) {
             *active = doc.top_layer();
         }

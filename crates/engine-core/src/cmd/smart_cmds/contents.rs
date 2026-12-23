@@ -15,7 +15,7 @@ pub(super) fn path_param<'a>(cmd: &str, p: &'a Value) -> Result<&'a str> {
 }
 
 /// Instances sharing contents in this document, including those inside groups.
-fn instances(doc: &Document, contents_id: SmartContentsId) -> Vec<LayerId> {
+pub(super) fn instances(doc: &Document, contents_id: SmartContentsId) -> Vec<LayerId> {
     doc.walk().into_iter().filter_map(|(_, _, l)| matches!(&l.content, LayerContent::Smart(sm) if sm.contents_id == contents_id).then_some(l.id)).collect()
 }
 
@@ -429,6 +429,18 @@ fn restate_psd_placement(doc: &mut Document, id: LayerId) -> Result<()> {
     Ok(())
 }
 
+/// The layers Replace Contents and Relink to File change when they run on `id`: every instance
+/// that shares its contents, so a locked copy is not rewritten through an unlocked one (#26177).
+pub(super) fn replace_targets_of(s: &Session, id: LayerId) -> Result<Vec<LayerId>> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    Ok(instances(doc, smart(doc, id)?.contents_id))
+}
+
+/// [`replace_targets_of`] for the layer `p` names (`layer`, else the active layer).
+pub(super) fn replace_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
+    replace_targets_of(s, layer_param(s, p)?)
+}
+
 pub(super) fn replace_contents(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_param("layer.smartObjects.replaceContents", p)?.to_string();
     Fit::from_params("layer.smartObjects.replaceContents", p)?; // refuse a bad `fit` before reading the file
@@ -452,6 +464,7 @@ pub fn replace_contents_bytes(s: &mut Session, id: LayerId, file_name: &str, byt
 
 /// [`replace_contents_bytes`] with the new contents placed as `fit` says.
 pub fn replace_contents_fit(s: &mut Session, id: LayerId, file_name: &str, bytes: Vec<u8>, fit: Fit) -> Result<Value> {
+    super::lock_all(s, &replace_targets_of(s, id)?)?;
     decode_source(file_name, &bytes)?; // fail before touching the document
     set_shared_source(s, id, "Replace Contents", false, SmartSource::Embedded { file_name: file_name.to_string(), bytes: Arc::new(bytes) }, Some(fit))
 }

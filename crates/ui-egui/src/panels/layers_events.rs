@@ -932,15 +932,23 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
     for (id, p) in actions {
         if id == COMMIT_TYPE_BEFORE_LOCK_ALL {
             // This marker comes only from the Layers panel's explicit Lock All property event.
-            // Validate the exact command before ending a Type session; automation, control and
-            // action-stack routes retain their existing authorization/ordering semantics.
-            if !app.automation_input && app.session.authorize.is_none() && !app.control_invoked && !app.programmatic_playback {
+            // Validate the exact command before ending a Type session; authorized, control and
+            // action-stack routes retain their existing authorization/ordering semantics. A click
+            // the control channel injects (`ui.click`, `ui.pointer`) is the same panel click and
+            // commits too (#26494), unless its automation gate refuses the lock, which then reports as before.
+            if app.session.authorize.is_none() && !app.control_invoked && !app.programmatic_playback {
                 if let Err(error) = app.session.precheck("layer.setProps", &p) {
                     app.ui.status = error.to_string();
                     app.ui.status_error = true;
                     continue;
                 }
-                crate::type_tool::commit_before_locking(app, &param_layer_ids(&p));
+                // Both policies `app.run` applies to automation input: the command check and the step authorizer.
+                let gate = if app.automation_input { app.services.automation_authorize } else { None };
+                let command_ok =
+                    !app.automation_input || app.services.automation_command.as_ref().is_none_or(|authorize| authorize("layer.setProps", &p).is_ok());
+                if command_ok && gate.is_none_or(|authorize| authorize("layer.setProps", &p).is_ok()) {
+                    crate::type_tool::commit_before_locking(app, &param_layer_ids(&p));
+                }
             }
             run_with_field(app, "layer.setProps", p);
             continue;

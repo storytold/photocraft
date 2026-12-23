@@ -112,8 +112,8 @@ pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
             return Some(DialogPick::ParamDropper);
         }
     }
-    // Fill is the top dialog: the Eyedropper it made current picks the Foreground colour.
-    if dialogs.get_by_id::<HostedParamDialog>(top).and_then(|dialog| dialog.key()).is_some_and(super::fill_ui::owns) {
+    // Fill and Stroke both use the Eyedropper to pick the Foreground while on top.
+    if dialogs.get_by_id::<HostedParamDialog>(top).and_then(|dialog| dialog.key()).is_some_and(|key| super::fill_ui::owns(key) || super::stroke_ui::owns(key)) {
         return Some(DialogPick::FillForeground);
     }
     // PLAN: `pattern_fill_ui::drag_target(app)` takes the hosted dialog (dialogs-w60), not the base's field map.
@@ -124,11 +124,18 @@ pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
     super::filter_preview_ui::locator(app).is_some().then_some(DialogPick::Locator)
 }
 
-/// The tool the toolbar and the options bar show as current: the Eyedropper while Fill is open, since a click on the
-/// image then picks the Foreground colour with it (#14654); otherwise the selected tool. The selected tool itself stays
-/// as it is, so work in progress with it (a path being drawn with the Pen, a lasso outline) is not ended by Fill.
+/// The tool the toolbar and the options bar show as current: the Eyedropper while Fill or Stroke is open, since a click on the
+/// image then picks the Foreground colour with it (#14654), and while Replace Color is open, whose droppers sample the
+/// image (#26058); otherwise the selected tool. The selected tool itself stays as it is, so work in progress with it (a
+/// path being drawn with the Pen, a lasso outline) is not ended by the dialog, and shows again once it closes.
 pub(crate) fn shown_tool(app: &PhotocraftApp) -> Tool {
-    if armed(app) == Some(DialogPick::FillForeground) { Tool::Eyedropper } else { app.ui.tool }
+    if armed(app) == Some(DialogPick::FillForeground) || replace_color_open(app) { Tool::Eyedropper } else { app.ui.tool }
+}
+
+/// Whether Replace Color is open, also under a dialog it opened (the Result swatch's Color Picker).
+fn replace_color_open(app: &PhotocraftApp) -> bool {
+    let dialogs = &app.framework.dialogs;
+    dialogs.stack().ids().any(|id| dialogs.get_by_id::<HostedParamDialog>(id).and_then(|dialog| dialog.key()) == Some(crate::filter_dialog::REPLACE_COLOR))
 }
 
 /// Records that the dialog `dialog` asked for a screen sample under the request `key`: the next presses on the image

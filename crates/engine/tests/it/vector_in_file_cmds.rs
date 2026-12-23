@@ -5,6 +5,7 @@ use photocraft_engine::Session;
 use photocraft_engine::EngineError;
 
 use photocraft_doc::{Layer, LayerContent};
+use photocraft_geom::Rect;
 
 use serde_json::json;
 
@@ -85,4 +86,62 @@ fn an_aligned_stack_with_a_16_bit_file_is_16_bit() {
     let mut s = Session::new();
     s.execute("file.scripts.loadFilesIntoStack", json!({"paths": files, "align": true})).unwrap();
     assert_eq!(s.active().unwrap().doc.depth, photocraft_color::SampleType::U16);
+}
+
+/// #26330: stack two photos with complementary focused areas, then save the blended result.
+/// The bottom file supplies the stack's photo metadata as it supplies its resolution and profile.
+#[test]
+fn a_focus_stack_saves_the_bottom_photos_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = |name: &str, title: &str, sharp_left: bool| {
+        let mut s = Session::new();
+        s.execute("file.new", json!({"width": 48, "height": 32, "background": "#808080"})).unwrap();
+        s.edit("focused half", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            for y in 0..32 {
+                for x in 0..48 {
+                    if (x < 24) == sharp_left {
+                        let v = if (x / 3 + y / 3) % 2 == 0 { 0.2 } else { 0.8 };
+                        surf.fill_rect(Rect::new(x, y, x + 1, y + 1), &[v, v, v, 1.0]);
+                    }
+                }
+            }
+            let camera = photocraft_algo::exif::CameraInfo { model: Some(title.into()), ..Default::default() };
+            doc.metadata.exif = Some(photocraft_algo::exif::try_build(&camera).unwrap().into());
+            if name.ends_with(".png") {
+                doc.metadata.text.push(("Comment".into(), title.into()));
+            }
+            Ok(())
+        })
+        .unwrap();
+        s.execute("file.fileInfo", json!({"title": title})).unwrap();
+        let path = dir.path().join(name);
+        s.execute("file.saveACopy", json!({"path": path})).unwrap();
+        path
+    };
+    let left = photo("left.png", "Left frame", true);
+    let right = photo("right.jpg", "Right frame", false);
+
+    for (top, bottom, title, output) in [(&left, &right, "Right frame", "right-base.jpg"), (&right, &left, "Left frame", "left-base.jpg")] {
+        let mut s = Session::new();
+        s.execute("file.openAs", json!({"path": bottom})).unwrap();
+        let info = s.execute("file.fileInfo", json!({})).unwrap();
+        assert_eq!(info["camera"]["model"], title, "the source has EXIF");
+        assert_eq!(info["title"], title, "the source has XMP");
+        let source_text = s.active().unwrap().doc.metadata.text.clone();
+        if bottom == &left {
+            assert!(source_text.iter().any(|(key, value)| key == "Comment" && value == title), "the source has image text");
+        }
+
+        s.execute("file.scripts.loadFilesIntoStack", json!({"paths": [top, bottom]})).unwrap();
+        s.execute("select.allLayers", json!({})).unwrap();
+        s.execute("edit.autoBlendLayers", json!({"method": "stack"})).unwrap();
+        assert_eq!(s.active().unwrap().doc.metadata.text, source_text, "the stack retains the bottom source's image text");
+        let path = dir.path().join(output);
+        s.execute("file.saveACopy", json!({"path": path})).unwrap();
+        s.execute("file.openAs", json!({"path": path})).unwrap();
+        let saved = s.execute("file.fileInfo", json!({})).unwrap();
+        assert_eq!(saved["camera"]["model"], title, "the blended JPEG retains the bottom source's EXIF");
+        assert_eq!(saved["title"], title, "the blended JPEG retains the bottom source's XMP");
+    }
 }

@@ -55,7 +55,7 @@ fn with_a_selection_the_menu_lists_the_reference_rows() {
         shown(&entries),
         menu(
             "Deselect · Select Inverse · Feather… · Select and Mask… ― Save Selection… · Make Work Path… ― Layer Via Copy · Layer Via Cut · \
-             New Layer… ― Free Transform · Transform Selection ― Fill… · Stroke… · Content-Aware Fill… · Delete and Fill Selection ― \
+             New Layer… ― Free Transform · Transform Selection ― Fill… · Stroke… · Content-Aware Fill… · AI Fill… · Delete and Fill Selection ― \
              Last Filter ― Fade…"
         )
     );

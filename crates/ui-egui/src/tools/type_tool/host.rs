@@ -40,7 +40,7 @@ impl<'a> LayerHost<'a> {
         if queued && !self.app.automation_input && clipboard.copy(&clip.text) {
             ctx.output_mut(|out| out.commands.pop());
             // The shell no longer sees CopyText, so invalidate the Paste menu here.
-            crate::menus::forget_clipboard_kinds(ctx);
+            crate::menus::clipboard_text_may_be_newer(self.app);
         } else {
             self.app.ui.styled_text_clipboard = None;
         }

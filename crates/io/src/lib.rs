@@ -734,6 +734,12 @@ pub struct ImportOptions {
     /// Optional estimate limit for high-memory approval. When set, approval only applies if
     /// the fresh preflight estimate does not exceed this amount.
     pub psd_approved_estimate: Option<u64>,
+    /// Open a flat image as its pixels are stored, without turning it by its EXIF orientation
+    /// (Preferences › File Handling › Ignore Rotation Metadata). JPEG, PNG (an animated one
+    /// included) and still WebP open as stored; an animated WebP opened as a document, flat TIFF, JPEG XL,
+    /// HEIF, AVIF and camera raws are still turned upright, and a layered TIFF keeps its stored orientation,
+    /// as it always did.
+    pub ignore_rotation: bool,
 }
 
 impl Default for ImportOptions {
@@ -749,6 +755,7 @@ impl Default for ImportOptions {
             pdf_editable: false,
             psd_high_memory_approved: false,
             psd_approved_estimate: None,
+            ignore_rotation: false,
         }
     }
 }

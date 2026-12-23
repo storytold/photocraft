@@ -140,7 +140,19 @@ pub fn healing_preview_periodic(
     sample_layer: &str,
     wrap: bool,
 ) -> Result<photocraft_compose::Buffer> {
-    preview_periodic(s, rect, map, sample_layer, wrap, PreviewSource::Healing)
+    healing_preview_with_options(s, rect, map, sample_layer, wrap, false)
+}
+
+/// Healing Brush's source overlay using the same sampling options as its stroke.
+pub fn healing_preview_with_options(
+    s: &Session,
+    rect: Rect,
+    map: &crate::presets::clone_source::Mapping,
+    sample_layer: &str,
+    wrap: bool,
+    ignore_adjustments: bool,
+) -> Result<photocraft_compose::Buffer> {
+    preview_periodic(s, rect, map, sample_layer, wrap, PreviewSource::Healing { ignore_adjustments })
 }
 
 /// The image beneath a clone overlay, always from the document being painted.
@@ -152,7 +164,7 @@ pub fn clone_destination_preview(s: &Session, rect: Rect, wrap: bool) -> Result<
 #[derive(Clone, Copy)]
 enum PreviewSource {
     Clone,
-    Healing,
+    Healing { ignore_adjustments: bool },
     Destination,
 }
 
@@ -183,17 +195,20 @@ fn preview_periodic(
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let id = d.active_layer.ok_or_else(|| bad("clone.preview", "no active layer"))?;
     let surf = d.doc.layer(id).and_then(|l| l.surface()).ok_or_else(|| bad("clone.preview", "no pixel surface"))?;
-    let which = sample_layers(&json!({"sampleLayer": sample_layer}), "clone.preview")?;
+    let (paint_cmd, cmd, ignore_adjustments) = match kind {
+        PreviewSource::Healing { ignore_adjustments } => ("paint.healingBrush", "healing.preview", ignore_adjustments),
+        _ => ("paint.cloneStamp", "clone.preview", false),
+    };
+    let params = json!({"sampleLayer": sample_layer, "ignoreAdjustments": ignore_adjustments});
+    let which = sample_layers(&params, cmd)?;
     let source = match kind {
         PreviewSource::Destination => CloneFrom::default(),
-        PreviewSource::Clone | PreviewSource::Healing => {
-            let cmd = if matches!(kind, PreviewSource::Healing) { "healing.preview" } else { "clone.preview" };
-            let paint_cmd = if matches!(kind, PreviewSource::Healing) { "paint.healingBrush" } else { "paint.cloneStamp" };
-            let params = crate::channel_cmds::inject_target(s, paint_cmd, json!({"sampleLayer": sample_layer}));
+        PreviewSource::Clone | PreviewSource::Healing { .. } => {
+            let params = crate::channel_cmds::inject_target(s, paint_cmd, params);
             clone_sampling::resolve_preview(s, &params, map, cmd)?
         }
     };
-    let region = clone_sample(&d.doc, Some(id), surf, which, &source, rect, map, wrap, "clone.preview")?;
+    let region = clone_sample(&d.doc, Some(id), surf, which, &source, rect, map, wrap, cmd)?;
     let fmt = source.sample_format(surf);
     let px = region.data.chunks_exact(fmt.channels()).map(|p| to_rgba(&fmt, p)).collect();
     Ok(photocraft_compose::Buffer { rect, px })
@@ -403,6 +418,12 @@ impl LiveRetouch {
     /// `paint.historyBrush` or an aligned, non-Impressionist `paint.patternStamp`) from its
     /// params; their `points` are rendered.
     pub fn begin(s: &Session, cmd: &str, p: &Value) -> Result<Self> {
+        // A Healing Brush stroke with a pattern source (#12104): the live preview would show the
+        // clone source's texture, not the tile, so it refuses and the stroke commits through the
+        // command, like the Healing Brush's blend on release.
+        if cmd == "paint.healingBrush" && p.get("sourceMode").and_then(Value::as_str) == Some("pattern") {
+            return Err(bad(cmd, "pattern-source Healing Brush strokes are not drawn as live strokes"));
+        }
         has_pixel_layer(s).map_err(EngineError::Other)?;
         if cmd == "paint.patternStamp" {
             let st = pattern_stamp::Setup::parse(s, p)?;
