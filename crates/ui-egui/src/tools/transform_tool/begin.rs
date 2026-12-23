@@ -1095,6 +1095,12 @@ fn open_in_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), Stri
     if let Some(pv) = app.transform_preview.as_mut() {
         pv.opened_in_warp = warping;
     }
+    // The opening is its own undo step at once, not with whatever edit comes before the next pass: Undo of that edit
+    // must not reach the box, which `undo_leaves_opening_warp` refuses.
+    let now = app.nudge_bundle.now;
+    if warping && let Some(t) = app.ui.transform.as_mut() {
+        t.session.settle(now, false);
+    }
     entered
 }
 
