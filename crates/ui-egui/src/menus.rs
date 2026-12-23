@@ -32,7 +32,10 @@ pub mod workspace_ui;
 pub(crate) use bar::help_entries;
 pub use bar::menu_bar;
 pub use invoke::invoke;
-pub(crate) use invoke::{dialog_reply, frame_convert_row, invoke_typed, invoke_unguarded, panel_alias, paste_clipboard_text_into_type_edit};
+pub(crate) use invoke::{
+    dialog_reply, drop_unchanged_frame_size, frame_convert_row, invoke_typed, invoke_unguarded, keep_frame_opened_size, panel_alias,
+    paste_clipboard_text_into_type_edit, seed_frame_size,
+};
 pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
 pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, show_all_path};
 #[cfg(test)]
@@ -43,7 +46,7 @@ pub use state::{fade_label, is_enabled};
 pub(crate) use state::{remember_type_convert, retain_transform_modes, reveal_label, targeted_custom_shape_path};
 
 /// What may run from the menus now: the gate (a dialog, the shortcut recorder) and the per-command
-/// rules (a full-window workspace or a pending crop). Both bars, the runtime's command gate and
+/// rules (a full-window workspace, a pending crop). Both bars, the runtime's command gate and
 /// [`allows`] read this one function.
 pub(crate) fn menu_gate(app: &PhotocraftApp) -> (Gate, ModalRules) {
     let inputs = MenuGateInputs::of(app);
@@ -80,7 +83,11 @@ impl MenuGateInputs {
         });
         // The active document's Window entry stays available during Perspective Crop.
         let revision = u64::from(self.workspace) | u64::from(pending) << 1 | perspective.map_or(0, |active| (active as u64 + 1) << 2);
-        ModalRules::default().in_dialogs(crate::shortcuts::NAV_COMMANDS.iter().copied()).workspace(self.workspace).pending(rule).with_revision(revision)
+        ModalRules::default()
+            .in_dialogs(crate::shortcuts::NAV_COMMANDS.iter().copied().chain(["updates.status"]))
+            .workspace(self.workspace)
+            .pending(rule)
+            .with_revision(revision)
     }
 }
 
@@ -134,7 +141,7 @@ fn is_dialog_step(command: &CommandRef) -> bool {
 
 /// [`command_gate`]'s test for one command, for callers that hold no gate.
 pub(crate) fn allows(app: &PhotocraftApp, command: &CommandRef) -> bool {
-    // A pending crop greys the catalogue rows that have no command yet too (Clarity and dehaze…, #17622): the
+    // A pending crop greys the catalogue rows that have no command yet too (#17622): the
     // gate passes ids nothing runs, so the crop's rule is asked here (#1918).
     if !is_live(&command.id) && crate::crop_ui::blocks(app, &command.id) && crate::menu_catalog::CATALOG.iter().any(|entry| entry.3 == command.id) {
         return false;
@@ -147,6 +154,9 @@ pub(crate) fn allows(app: &PhotocraftApp, command: &CommandRef) -> bool {
 fn gated(gate: &Gate, rules: &ModalRules, refused: &[CommandRef], perspective: bool, command: &CommandRef) -> bool {
     if refused.contains(command) {
         return false;
+    }
+    if command.id == "updates.status" {
+        return !gate.recording_shortcut;
     }
     let row = crate::shortcut_dispatch::screen_mode_row(command).map(CommandRef::new);
     let command = row.as_ref().unwrap_or(command);
