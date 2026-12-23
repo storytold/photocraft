@@ -1,4 +1,4 @@
-//! #19780, #28394: the 2-up, 3-up Vertical, 3-up Horizontal, 4-up and 6-up layouts from documents that are split up
+//! #19780, #28394: the 2-up, 3-up, 4-up and 6-up layouts from documents that are split up
 //! already (several panes or floating windows). A layout's panes are read column by column, top to bottom inside a
 //! column, the docked panes before the floating windows, those back to front. With more panes than the layout needs,
 //! the active document's pane leads, the next panes stay in order and the rest join the active pane; with as many,
@@ -208,6 +208,15 @@ fn three_up_horizontal_keeps_the_split_panes() {
     assert_eq!((active(&app), shown(&app)[0]), (4, Some(4)), "W4 stays active and shown");
 }
 
+/// #28394, measured: 3-up Stacked from Tile All Vertically with W4 active is W4's pane left, W1 over W2 right.
+#[test]
+fn three_up_stacked_keeps_the_split_panes() {
+    let mut app = tiled(1, 4);
+    invoke(&mut app, "threeUpStacked");
+    assert_eq!(panes(&app), [vec![4, 3, 5, 6], vec![1], vec![2]]);
+    assert_eq!((active(&app), shown(&app)[0]), (4, Some(4)), "W4 stays active and shown");
+}
+
 /// Measured cases 13-16: the pane split from is the last one with a tab to spare, not the one with the most tabs; the
 /// tab taken is its last one that is not the active document, whether or not it is the shown one.
 #[test]
@@ -296,18 +305,13 @@ fn floating_windows_are_panes_in_the_order_they_stand() {
     assert_eq!(names, [vec!["doc 1", "doc 0", "doc 2"], vec!["doc 3"]]);
 }
 
-/// Not measured: panes the user split without a layout, and 3-up Stacked from split panes. They keep today's joining
-/// and even cutting.
+/// Not measured: panes the user split without a layout. They keep today's joining and even cutting.
 #[test]
-fn the_cases_not_measured_keep_the_even_runs() {
+fn a_split_the_user_made_keeps_the_even_runs() {
     let mut app = six_documents();
     set_panes(&mut app, &[&[3, 1, 5, 6], &[2, 4]], Arrangement::TwoUpVertical);
     app.ui.document_windows.arrangement = None;
     activate(&mut app, 3);
     invoke(&mut app, "threeUpVertical");
     assert_eq!(panes(&app), [vec![3, 1], vec![5, 6], vec![2, 4]], "a split the user made");
-
-    let mut app = tiled(1, 4);
-    invoke(&mut app, "threeUpStacked");
-    assert_eq!(panes(&app), [vec![1, 2], vec![3, 4], vec![5, 6]], "3-up Stacked from Tile All's six panes");
 }
