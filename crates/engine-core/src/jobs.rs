@@ -1956,16 +1956,20 @@ impl Session {
         // A refused Exact conversion or Fill must also undo its automatic floating-selection drop:
         // their refusals (a palette that doesn't fit, a pattern too large to render, memory) say the
         // document was not changed.
-        let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact")) || id == "edit.fill" {
-            self.active.and_then(|index| {
-                self.docs
-                    .get(index)
-                    .filter(|state| crate::float_cmds::floating(state).is_some())
-                    .map(|state| (index, state.clone(), self.action_history.clone()))
-            })
-        } else {
-            None
-        };
+        // Crystallize too, for its empty-layer refusal (#27719): `admit` judges the layer before the
+        // drop, and a drop that could not allocate a tile can leave it empty.
+        let crystallize = id == "filter.pixelate.crystallize";
+        let checkpoint =
+            if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact")) || id == "edit.fill" || crystallize {
+                self.active.and_then(|index| {
+                    self.docs
+                        .get(index)
+                        .filter(|state| crate::float_cmds::floating(state).is_some())
+                        .map(|state| (index, state.clone(), self.action_history.clone()))
+                })
+            } else {
+                None
+            };
         // Last-resort guard (AGENTS.md, Never crash) around the rest of the dispatch: the checks
         // before `run` and the bookkeeping after it see the same untrusted params as `run`
         // (#8604). A panic there leaves no per-command flag set for the next command, and fails
@@ -1985,7 +1989,8 @@ impl Session {
                 }
                 Err(EngineError::Other(format!("`{id}` failed with an internal error (logged)")))
             });
-        if result.is_err()
+        if let Err(error) = &result
+            && (!crystallize || matches!(error, EngineError::Other(why) if why == crate::filters::SELECTED_AREA_EMPTY))
             && let Some((index, state, action_history)) = checkpoint
             && self.docs.get(index).is_some_and(|current| current.doc.id == state.doc.id)
         {

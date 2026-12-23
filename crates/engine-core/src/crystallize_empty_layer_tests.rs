@@ -106,6 +106,9 @@ fn a_mask_a_channel_or_the_quick_mask_of_an_empty_layer_still_runs() {
     s.execute("channel.target", json!({"channel": {"alpha": 0}})).unwrap();
     runs(&mut s, json!({"cellSize": 5}));
     let (mut s, ..) = session();
+    s.execute("channel.target", json!({"channel": "red"})).unwrap();
+    runs(&mut s, json!({"cellSize": 5}));
+    let (mut s, ..) = session();
     s.execute("select.rect", json!({"x": 2, "y": 2, "width": 9, "height": 9})).unwrap();
     s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
     runs(&mut s, json!({"cellSize": 5}));
