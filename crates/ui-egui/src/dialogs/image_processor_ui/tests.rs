@@ -11,6 +11,8 @@ fn open() -> (Box<PhotocraftApp>, egui::Context, DialogId) {
     let reply = crate::menus::invoke(&mut app, &ctx, super::COMMAND, json!({})).unwrap();
     let want = reply["dialog"].as_str().expect("the reply names a dialog").to_owned();
     let id = app.framework.dialogs.open_dialogs().into_iter().map(|d| d.id).find(|id| id.value().to_string() == want).expect("the dialog is open");
+    // These format/action controls exercise the existing automation current-source route explicitly.
+    set(&mut app, &ctx, id, "source", json!("current"));
     (app, ctx, id)
 }
 
@@ -36,6 +38,7 @@ fn ok_with_no_file_type_ticked_keeps_the_dialog() {
 #[test]
 fn run_dispatches_all_enabled_formats_with_their_own_dimensions() {
     let (mut app, ctx, id) = open();
+    set(&mut app, &ctx, id, "source", json!("current"));
     let directory = tempfile::tempdir().unwrap();
     set(&mut app, &ctx, id, "output", json!(directory.path()));
     for (key, value) in [
@@ -103,6 +106,7 @@ fn run_plays_the_ticked_action_and_only_then() {
         let reply = crate::menus::invoke(&mut app, &ctx, super::COMMAND, json!({})).unwrap();
         let want = reply["dialog"].as_str().unwrap().to_owned();
         let id = app.framework.dialogs.open_dialogs().into_iter().map(|d| d.id).find(|id| id.value().to_string() == want).unwrap();
+        set(&mut app, &ctx, id, "source", json!("current"));
         let directory = tempfile::tempdir().unwrap();
         set(&mut app, &ctx, id, "output", json!(directory.path()));
         if ticked {
@@ -126,6 +130,7 @@ fn an_action_outside_any_set_runs_beside_actions_in_a_set() {
     let reply = crate::menus::invoke(&mut app, &ctx, super::COMMAND, json!({})).unwrap();
     let want = reply["dialog"].as_str().unwrap().to_owned();
     let id = app.framework.dialogs.open_dialogs().into_iter().map(|d| d.id).find(|id| id.value().to_string() == want).unwrap();
+    set(&mut app, &ctx, id, "source", json!("current"));
     let directory = tempfile::tempdir().unwrap();
     set(&mut app, &ctx, id, "output", json!(directory.path()));
     set(&mut app, &ctx, id, "runAction", json!(true));

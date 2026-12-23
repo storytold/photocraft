@@ -1,5 +1,5 @@
 //! Record Again executes the selected command before replacing its stored settings.
-use super::{Result, Session, Value, bad, index, json, not_playing, resolve};
+use super::{Result, Session, Value, bad, index, json, not_playing};
 use crate::actions_cmds::ActionsExt;
 use crate::actions_cmds::{ActionStep, forget_attached_indices, list_error};
 
@@ -25,7 +25,7 @@ pub fn target(s: &Session, p: &Value) -> Result<RecordAgainTarget> {
             return Err(bad(COMMAND, "the actions changed; select the step again"));
         }
     }
-    let action = resolve(s.actions().list.actions(), p, COMMAND)?;
+    let action = crate::actions_cmds::resolve_call(s.actions().list.actions(), p, COMMAND)?;
     let step = index(p, "step", COMMAND)?.ok_or_else(|| bad(COMMAND, "select a step"))?;
     let ActionStep { command: id, params } =
         s.actions().list.action(action).and_then(|a| a.steps.get(step)).ok_or_else(|| bad(COMMAND, "step is out of range"))?;

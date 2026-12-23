@@ -2,7 +2,7 @@
 title: Open a screenshot from the clipboard
 description: Open a clipboard screenshot as a new PhotoCraft document when Ctrl+V does nothing on the home screen.
 order: 27
-verified: 0.24.2
+verified: 0.24.6
 ---
 
 ## Fix

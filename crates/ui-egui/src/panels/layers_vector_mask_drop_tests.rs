@@ -44,9 +44,14 @@ fn dragging_a_vector_mask_moves_or_copies_without_changing_the_active_layer() {
         drop_on(&mut h, "Background", Modifiers::NONE);
         assert_eq!(h.state().session.active().unwrap().history.past_len(), steps);
         assert_eq!(mask(&h, "Background"), None);
-        // The refused drop selects the mask's row (#20875); the accepted drop below keeps it.
+        // The refused drop selects the mask's row (#20875).
+        assert_eq!(h.state().session.active().unwrap().active_layer, Some(layer_id(h.state(), "Source")));
+        // The accepted drop below keeps an unrelated active row.
+        let background = layer_id(h.state(), "Background");
+        h.state_mut().run("layer.select", json!({"layer": background.0})).unwrap();
+        h.run_steps(2);
         let active = h.state().session.active().unwrap().active_layer;
-        assert_eq!(active, Some(layer_id(h.state(), "Source")));
+        assert_eq!(active, Some(background));
         drop_on(&mut h, "Target", modifiers);
         assert_eq!(mask(&h, "Target"), Some(original.clone()));
         assert_eq!(mask(&h, "Source"), modifiers.alt.then_some(original.clone()));

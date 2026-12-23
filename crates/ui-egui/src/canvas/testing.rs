@@ -116,6 +116,15 @@ pub(crate) fn on_a_mac(app: &PhotocraftApp) {
     craft::ui::testing::windows::set_os(app.ctx(), craft::host::target::Os::Mac);
 }
 
+/// Makes the window the app shows not a Mac's, whatever the host: on a Mac host the shell otherwise runs as a Mac, whose
+/// menus are native (the in-window bar draws no titles) and whose key table differs. CI runs on Linux; for a test that
+/// needs the in-window menu bar or the non-Mac keys. It does nothing off macOS, so those hosts run what they ran before.
+pub(crate) fn not_a_mac(ctx: &egui::Context) {
+    if cfg!(target_os = "macos") {
+        craft::ui::testing::windows::set_os(ctx, craft::host::target::Os::Linux);
+    }
+}
+
 /// `mods` as the window host takes them: the macOS reading of egui's modifiers (⌘ is `mac_cmd`, or `command` on a
 /// platform where egui folds Ctrl into it; Ctrl is its own key only where it is not the command key).
 fn held(mods: Modifiers) -> Mods {
@@ -262,6 +271,32 @@ pub(crate) fn click(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
     settle(app);
 }
 
+/// Presses the secondary button at `at` and leaves it down.
+pub(crate) fn secondary_press(app: &mut PhotocraftApp, at: [f64; 2]) {
+    shown(app);
+    let pos = to_screen(app, at);
+    WindowHost::of(&ctx(app)).inject_click(egui::ViewportId::ROOT, pos, PointerButton::Secondary, 1, Mods::NONE, true);
+    settle(app);
+}
+
+/// Presses the primary button at `at` and the secondary button at `secondary_at` in one frame, and leaves both down.
+pub(crate) fn press_both(app: &mut PhotocraftApp, at: [f64; 2], secondary_at: [f64; 2]) {
+    shown(app);
+    let (pos, secondary) = (to_screen(app, at), to_screen(app, secondary_at));
+    let host = WindowHost::of(&ctx(app));
+    host.inject_click(egui::ViewportId::ROOT, pos, PointerButton::Primary, 1, Mods::NONE, true);
+    host.inject_click(egui::ViewportId::ROOT, secondary, PointerButton::Secondary, 1, Mods::NONE, true);
+    settle(app);
+}
+
+/// Lets the secondary button go at `at`.
+pub(crate) fn secondary_release(app: &mut PhotocraftApp, at: [f64; 2]) {
+    shown(app);
+    let pos = to_screen(app, at);
+    WindowHost::of(&ctx(app)).inject_release(egui::ViewportId::ROOT, Some(pos), Released::Button(PointerButton::Secondary));
+    settle(app);
+}
+
 /// A secondary-button press and release at `at`.
 pub(crate) fn secondary_click(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
     shown(app);
@@ -270,11 +305,15 @@ pub(crate) fn secondary_click(app: &mut PhotocraftApp, at: [f64; 2], mods: Modif
     settle(app);
 }
 
-/// A double click at `at`: one click with a count of 2, so egui counts the presses.
+/// A double click at `at`: two clicks in a row, each press and release in a frame of its own. A click with a count of 2
+/// puts the second press in the first release's frame, which the path overlay misses (storytold/craft-libs#10849).
 pub(crate) fn double_click(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
     shown(app);
     let pos = to_screen(app, at);
-    WindowHost::of(&ctx(app)).inject_click(egui::ViewportId::ROOT, pos, PointerButton::Primary, 2, held(mods), false);
+    let host = WindowHost::of(&ctx(app));
+    for _ in 0..2 {
+        host.inject_click(egui::ViewportId::ROOT, pos, PointerButton::Primary, 1, held(mods), false);
+    }
     settle(app);
 }
 

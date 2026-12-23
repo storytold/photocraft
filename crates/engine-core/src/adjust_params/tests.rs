@@ -1,6 +1,6 @@
 use super::*;
 
-const KINDS: [&str; 15] = [
+const KINDS: [&str; 17] = [
     "invert",
     "brightnessContrast",
     "threshold",
@@ -16,6 +16,8 @@ const KINDS: [&str; 15] = [
     "channelMixer",
     "gradientMap",
     "selectiveColor",
+    "clarityDehaze",
+    "grain",
 ];
 
 /// A non-default parameter set per kind (RGB channel keys for Levels/Curves).
@@ -37,6 +39,8 @@ pub(crate) fn sample(kind: &str) -> Value {
         "channelMixer" => json!({"red": [80, 30, -10, 5], "blue": [0, 10, 90, 0]}),
         "gradientMap" => json!({"stops": [[0, "#000000"], [0.5, "#ff0000"], [1, [1, 1, 1]]], "reverse": true, "dither": true}),
         "selectiveColor" => json!({"method": "absolute", "reds": [10, 0, -20, 5]}),
+        "clarityDehaze" => json!({"clarity": 35, "dehaze": -20}),
+        "grain" => json!({"amount": 60, "size": 10, "roughness": 80}),
         _ => json!({}),
     }
 }
@@ -226,8 +230,9 @@ fn bad_params_are_errors_not_panics() {
     // Out-of-range numbers clamp.
     let a = from_params("hueSaturation", &json!({"hue": 1e9, "saturation": -1e9}), None, ColorMode::Rgb).unwrap();
     assert!(matches!(a, Adjustment::HueSaturation { hue: 180.0, saturation: -100.0, .. }));
-    let a = from_params("levels", &json!({"inBlack": 250, "inWhite": 10}), None, ColorMode::Rgb).unwrap();
-    assert!(matches!(a, Adjustment::Levels { master, .. } if master.in_white > master.in_black));
+    // (Input black at or above white is a threshold instead, #25750.)
+    let a = from_params("levels", &json!({"inBlack": -50, "inWhite": 1e9}), None, ColorMode::Rgb).unwrap();
+    assert!(matches!(a, Adjustment::Levels { master, .. } if master.in_black == 0.0 && master.in_white == 1.0));
 }
 
 #[test]

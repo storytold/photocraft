@@ -9,6 +9,7 @@ use crate::{PhotocraftApp, Services};
 
 fn dialog() -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.use_en_us_number_region_in_raw_ui();
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
     super::filter_dialog::open(&mut app, "filter.blur.gaussianBlur").unwrap();
     let mut h = Harness::builder()

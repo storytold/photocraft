@@ -170,7 +170,7 @@ impl Compositor {
         let mut runs = batch_runs(&plan);
         let (checkpoint, suffix) = if flush {
             // The stack above shares the lower-stack allowance: zero switches both off.
-            let enabled = self.prefix.budget() > 0;
+            let enabled = self.foreground_composite_caching && self.prefix.budget() > 0;
             let suffix = self.suffix.prepare(doc, &plan, &plan.checkpoints, enabled);
             // Hiding the edited layer removes its passes, which regroups the runs above it: end
             // any run that would cross the cached boundary, so the executor can stop there.

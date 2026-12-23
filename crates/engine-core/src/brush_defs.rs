@@ -9,15 +9,32 @@ fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
 }
 
-/// Rejects brush sizes and Scatter amounts outside their documented ranges, before a brush is
+/// Smallest brush diameter in px (the `paint.stroke` `size` range, 0.5..5000).
+pub const MIN_BRUSH_SIZE: f32 = 0.5;
+
+/// Spacing range as a fraction of the tip: 1..1000 % (what a top-level `spacing` is clamped to).
+pub const MIN_SPACING: f32 = 0.01;
+const MAX_SPACING: f32 = 10.0;
+
+/// Rejects brush sizes, spacing and Scatter amounts outside their documented ranges, before a brush is
 /// stored or painted with.
 pub fn validate_brush(brush: &BrushSettings, cmd: &str) -> Result<()> {
     let max = photocraft_paint::MAX_BRUSH_SIZE;
-    if !brush.size.is_finite() || brush.size > max {
-        return Err(bad(cmd, format!("brush size must be finite and at most {max} px")));
+    if !(MIN_BRUSH_SIZE..=max).contains(&brush.size) {
+        return Err(bad(cmd, format!("brush size must be between {MIN_BRUSH_SIZE} and {max} px")));
     }
-    if brush.dual_brush.enabled && (!brush.dual_brush.size.is_finite() || brush.dual_brush.size > max) {
-        return Err(bad(cmd, format!("dual brush size must be finite and at most {max} px")));
+    // The dual tip has no lower floor: resizing the main tip scales it proportionally, so a 1000 px
+    // brush with a 5 px dual tip shrunk to 1 px has a 0.005 px one (#4809); rendering bounds it.
+    let dual = brush.dual_brush.size;
+    if brush.dual_brush.enabled && !(dual > 0.0 && dual <= max) {
+        return Err(bad(cmd, format!("dual brush size must be between 0 (exclusive) and {max} px")));
+    }
+    // Spacing is a fraction of the tip: 1..1000 %. A huge value left dabs thousands of pixels apart.
+    if !(MIN_SPACING..=MAX_SPACING).contains(&brush.spacing) {
+        return Err(bad(cmd, format!("brush spacing must be between {MIN_SPACING} and {MAX_SPACING} (1 to 1000 %)")));
+    }
+    if brush.dual_brush.enabled && !(MIN_SPACING..=MAX_SPACING).contains(&brush.dual_brush.spacing) {
+        return Err(bad(cmd, format!("dual brush spacing must be between {MIN_SPACING} and {MAX_SPACING} (1 to 1000 %)")));
     }
     // Scatter may exceed 1 (100 %) but not the 1000 % maximum: a huge amount pushed dab centres to
     // infinity (#977). `{:?}` keeps 1e38 short and shows infinity as `inf`.

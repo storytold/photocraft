@@ -121,7 +121,6 @@ fn banded_fields_match_whole_region_within_reach() {
         FieldKind::BevelInside,
         FieldKind::ChokeInside,
         FieldKind::StrokeOutside,
-        FieldKind::Spread,
         FieldKind::StrokeInside,
         FieldKind::StrokeInsideRaster,
         FieldKind::StrokeOutsideExact,
@@ -280,7 +279,7 @@ fn a_stroke_uses_the_chamfer_narrow_and_the_exact_field_wide() {
     let Effect::DropShadow(mut s) = Effect::default_drop_shadow() else { unreachable!() };
     s.spread = 0.5;
     let shadow = program(&Effect::DropShadow(s), &light, false);
-    assert!(shadow.fields.iter().any(|(k, _)| *k == FieldKind::Spread), "the shadow spread keeps the chamfer: {:?}", shadow.fields);
+    assert!(shadow.fields.iter().any(|(k, _)| *k == FieldKind::StrokeOutside), "the shadow spread keeps the chamfer: {:?}", shadow.fields);
 }
 
 /// Cached shapes and group keys reserve tile addresses without keeping pixels (#4530):
@@ -330,7 +329,8 @@ fn bands_end_at_the_coordinate_ceiling() {
 /// #14951: the GPU's Outer Glow program takes the same sub-pixel source offset as the CPU's
 /// `glow_map` - without a device, by asking what stages the effect builds. Only the measured gate
 /// (Anti-aliased on, Gaussian contour, the outer Softer path) adds the stage; the Precise
-/// technique, the Inner Glow (#14927) and an unmeasured contour keep today's stages.
+/// technique and an unmeasured contour keep today's stages. Inner Glow's AA is a separate
+/// coverage pass; it must not acquire the outer glow's source shift.
 #[test]
 fn anti_aliased_outer_glow_shifts_the_map_stage() {
     use photocraft_doc::{Contour, FxCommon, FxPaint, Glow, GlowSource, GlowTechnique};
@@ -391,7 +391,7 @@ fn anti_aliased_outer_glow_shifts_the_map_stage() {
     assert_eq!(precise_on.key, precise_off.key, "the Precise technique still ignores Anti-aliased (#14951 leaves it unmeasured)");
     let inner_on = program(&Effect::InnerGlow(glow(true, gaussian.clone(), GlowTechnique::Softer)), &light, false);
     let inner_off = program(&Effect::InnerGlow(glow(false, gaussian, GlowTechnique::Softer)), &light, false);
-    assert_eq!(inner_on.key, inner_off.key, "the Inner Glow still ignores Anti-aliased (#14927 is its own item)");
+    assert_ne!(inner_on.key, inner_off.key, "the checkbox invalidates the Inner Glow map without moving its source");
     assert_eq!(shift_stages(&inner_on).len(), 1, "the inner glow keeps its one (invert) stage");
     assert_eq!(shift_stages(&inner_on)[0].p0, [0.0, 0.0, 0.0, 1.0], "and that stage stays the identity shift");
 }
