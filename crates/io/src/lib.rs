@@ -96,6 +96,9 @@ pub mod vector_map;
 pub mod vector_preview;
 mod xcf;
 
+#[cfg(test)]
+mod character_styles_no_type_layer_tests;
+
 use craft_psd::{PsdError, PsdFile};
 pub use export_estimate::{estimate_export_bytes, estimate_export_bytes_with};
 use photocraft_codecs::{CodecError, EncodeOptions};
