@@ -10,7 +10,8 @@ fn handles_shown(h: &Harness) -> usize {
     let mesh = &session_warp(h.state()).mesh;
     let shapes = &h.output().shapes;
     let round_at = |at: egui::Pos2| shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Circle(c) if c.center.distance(at) < 1.0));
-    let handles = mesh.anchors().flat_map(|anchor| mesh.handles(anchor));
+    let anchors = (0..mesh.points.len()).filter(|&index| mesh.anchor_of(index) == Some(index));
+    let handles = anchors.flat_map(|anchor| mesh.handles(anchor));
     handles.filter(|&(index, _)| round_at(view.to_screen(mesh.points[index]))).count()
 }
 
