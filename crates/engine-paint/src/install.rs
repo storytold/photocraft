@@ -78,6 +78,7 @@ pub fn register(install: &mut Install) {
             "paint.magicEraser" => s.active().and_then(|st| crate::eraser_cmds::magic_eraser_refusal(&st.doc)),
             "paint.backgroundEraser" => crate::eraser_cmds::background_eraser_target_refusal(s, params),
             "paint.gradient" => return crate::paint_cmds::gradient_mode_refusal(s, params),
+            "paint.bucket" => return crate::paint_cmds::bucket_mode_refusal(s, &crate::channel_cmds::inject_target(s, id, params.clone())),
             "paint.outlineFill" => return crate::paint_cmds::outline_fill_mode_refusal(s, &crate::channel_cmds::inject_target(s, id, params.clone())),
             // The Patch tool's refusals that need no geometry, before a floating selection drops (CodeRabbit on #16178).
             "paint.patch" => crate::retouch_cmds::patch_admit_refusal(s, &crate::channel_cmds::inject_target(s, id, params.clone())),
