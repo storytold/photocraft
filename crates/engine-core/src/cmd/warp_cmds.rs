@@ -325,6 +325,8 @@ fn warp_layer_inner(
                 m.surface = warp_mesh_gray_checked(&m.surface, &map, Fold::IN_PLACE, interp, ctl)?.ok_or(EngineError::Cancelled)?;
             }
         }
+        // Only the shown pixels would warp, and they must stay one of the layer's variations.
+        LayerContent::Raster(_) if l.generative.is_some() => return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into())),
         _ => {
             if let Some(surf) = l.surface_mut() {
                 // The hard outline is measured on 8 and 16 bit RGB; 32 bit and other modes keep
@@ -978,3 +980,7 @@ mod warp_several_targets_refused_tests;
 #[cfg(test)]
 #[path = "warp_mixed_targets_refused_tests.rs"]
 mod warp_mixed_targets_refused_tests;
+
+#[cfg(test)]
+#[path = "warp_generative_refused_tests.rs"]
+mod warp_generative_refused_tests;
