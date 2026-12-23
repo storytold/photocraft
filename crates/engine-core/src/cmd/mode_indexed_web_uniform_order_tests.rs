@@ -46,7 +46,7 @@ fn web_runs_from_white_to_black_whatever_forced_says() {
 #[test]
 fn uniform_is_the_largest_cube_that_fits_colors() {
     for (colors, side) in [(8, 2), (26, 2), (27, 3), (64, 4), (125, 5), (216, 6), (256, 6)] {
-        for forced in ["none", "blackWhite", "primaries"] {
+        for forced in ["none", "blackWhite", "primaries", "web"] {
             let t = table(json!({"palette": "uniform", "colors": colors, "forced": forced}));
             assert_eq!(t.len(), side * side * side, "{colors} {forced}");
             assert!(descends(&t), "{colors} {forced}");

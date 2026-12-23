@@ -392,8 +392,8 @@ fn lab_points(hist: &[(Rgb8, u32)]) -> Vec<([f32; 3], u32)> {
 }
 
 /// Builds the palette for `px`. `colors` is the requested count (2..=256) for the computed
-/// kinds; forced colours are included first and count toward it. A Uniform cube takes none that it lacks, unless `px` has
-/// clear pixels.
+/// kinds; forced colours are included first and count toward it. A Uniform cube takes none that it lacks, unless `colors`
+/// is below 8, too few for a cube, or `px` has clear pixels.
 pub fn build_palette(px: &[[f32; 4]], kind: PaletteKind, colors: usize, forced: Forced) -> Result<Vec<Rgb8>, String> {
     let colors = colors.clamp(2, 256);
     let mut pal = forced_colors(forced);
