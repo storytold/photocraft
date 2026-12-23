@@ -156,7 +156,12 @@ pub fn smart_warp_to_edit(doc: &Document, layer: &Layer) -> Option<Warp> {
         let c = crate::smart_cmds::source_box(doc, sm).unwrap_or(w.bounds);
         let b = hull(box_corners(c).map(|p| hom_apply(&place, p)));
         // Else whole pixels, as the box a first warp opens on.
-        let b = warped_box(w.bounds, &place, &inv, b).unwrap_or([(b[0] + 1e-6).floor(), (b[1] + 1e-6).floor(), (b[2] - 1e-6).ceil(), (b[3] - 1e-6).ceil()]);
+        let b = warped_box(w.bounds, &place, &inv, b).or_else(|| opening_box(doc, sm, &inv)).unwrap_or([
+            (b[0] + 1e-6).floor(),
+            (b[1] + 1e-6).floor(),
+            (b[2] - 1e-6).ceil(),
+            (b[3] - 1e-6).ceil(),
+        ]);
         if w.is_identity() {
             // A flat warp keeps its own lines, which nothing in the picture shows.
             let one = || vec![0.0, 1.0];
@@ -230,7 +235,8 @@ fn patch_quarters(k: &[f64]) -> Vec<f64> {
 /// The document box whose image in source space a commit stored as the warp's box `sb`; `near` is a
 /// box about there. Each side of `sb` goes through one corner of that image, so in the document each corner of the box
 /// lies on a side of `sb` placed by `place` (inverse `inv`): four lines for four sides. `None` when no box does, as
-/// after a later transform of the object, or when the lines don't tell which.
+/// after a later transform of the object, or when the lines don't tell which: under a rotation by exactly 45 degrees
+/// different boxes have the same `sb`.
 fn warped_box(sb: [f64; 4], place: &Homography, inv: &Homography, near: [f64; 4]) -> Option<[f64; 4]> {
     let image = box_corners(near).map(|p| hom_apply(inv, p));
     let sides = box_corners(sb).map(|p| hom_apply(place, p));
@@ -265,11 +271,31 @@ fn warped_box(sb: [f64; 4], place: &Homography, inv: &Homography, near: [f64; 4]
     // Boxes are mostly on whole pixels: take the rounding noise off those, and leave a fractional box as it is.
     let b: [f64; 4] = std::array::from_fn(|i| {
         let side = rows[i][4] / rows[i][i];
-        if (side - side.round()).abs() <= 1e-6 * (1.0 + side.abs()) { side.round() } else { side }
+        if (side - side.round()).abs() <= box_noise(side) { side.round() } else { side }
     });
+    (b[2] > b[0] && b[3] > b[1] && is_stored_as(b, inv, sb)).then_some(b)
+}
+
+/// The box of the placed picture without its warp, which a first warp opens on, when a commit on it stored the warp of
+/// `sm`. It tells which box it was where [`warped_box`] can't.
+fn opening_box(doc: &Document, sm: &photocraft_doc::SmartObject, inv: &Homography) -> Option<[f64; 4]> {
+    let mut flat = sm.clone();
+    let sb = flat.warp.take()?.bounds;
+    let r = crate::smart_cmds::render(doc, &flat).ok()??.content_bounds();
+    let b = [r.x0, r.y0, r.x1, r.y1].map(f64::from);
+    (!r.is_empty() && is_stored_as(b, inv, sb)).then_some(b)
+}
+
+/// Whether a commit on the document box `b` stores the source box `sb`, under a placement with the inverse `inv`.
+fn is_stored_as(b: [f64; 4], inv: &Homography, sb: [f64; 4]) -> bool {
     let stored = hull(box_corners(b).map(|p| hom_apply(inv, p)));
-    let tol = 1e-6 * (1.0 + sb.iter().fold(0.0f64, |a, v| a.max(v.abs())));
-    (b[2] > b[0] && b[3] > b[1] && stored.iter().zip(sb).all(|(s, t)| (s - t).abs() <= tol)).then_some(b)
+    let tol = box_noise(sb.iter().fold(0.0f64, |a, v| a.max(v.abs())));
+    stored.iter().zip(sb).all(|(s, t)| (s - t).abs() <= tol)
+}
+
+/// The rounding noise of a box side at `v`. Capped, so that far from the origin a fraction of a pixel stays one.
+fn box_noise(v: f64) -> f64 {
+    (1e-6 * (1.0 + v.abs())).min(1e-3)
 }
 
 fn box_corners(b: [f64; 4]) -> [[f64; 2]; 4] {

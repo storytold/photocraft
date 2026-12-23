@@ -1692,10 +1692,13 @@ fn placed_smart_of(quad: [[f64; 2]; 4], cut: bool) -> (Session, u64) {
 
 /// The placements a warp has to keep (#27072): rotated, skewed, Distort, Perspective (a strong one too) and flipped.
 fn warp_placements() -> Vec<(&'static str, [[f64; 2]; 4])> {
-    let (sin, cos) = 20.0f64.to_radians().sin_cos();
-    let turned = [[-100.0, -75.0], [100.0, -75.0], [100.0, 75.0], [-100.0, 75.0]].map(|[x, y]| [250.0 + cos * x - sin * y, 225.0 + sin * x + cos * y]);
+    let turned = |degrees: f64| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        [[-100.0, -75.0], [100.0, -75.0], [100.0, 75.0], [-100.0, 75.0]].map(|[x, y]| [250.0 + cos * x - sin * y, 225.0 + sin * x + cos * y])
+    };
     vec![
-        ("rotated", turned),
+        ("rotated", turned(20.0)),
+        ("rotated by 45 degrees", turned(45.0)),
         ("skewed", [[190.0, 150.0], [390.0, 150.0], [350.0, 300.0], [150.0, 300.0]]),
         ("distorted", [[150.0, 150.0], [350.0, 180.0], [320.0, 340.0], [170.0, 290.0]]),
         ("perspective", [[180.0, 150.0], [320.0, 150.0], [350.0, 300.0], [150.0, 300.0]]),

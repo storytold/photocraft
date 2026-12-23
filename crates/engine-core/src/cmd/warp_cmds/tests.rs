@@ -819,3 +819,18 @@ fn a_warp_far_from_the_origin_is_only_unchanged_when_no_point_moved() {
     edited.mesh.as_mut().unwrap().points[5][0] += 0.5;
     assert!(!same_warp(&shown, &edited));
 }
+
+/// The box a warp was made on is read back with its fractions, also far from the origin (#27072).
+#[test]
+fn a_fractional_warp_box_far_from_the_origin_is_read_back() {
+    let (sin, cos) = 20.0f64.to_radians().sin_cos();
+    for at in [0.0, 1e6] {
+        let place = Homography([cos, -sin, at, sin, cos, at, 0.0, 0.0, 1.0]);
+        let inv = place.inverse().unwrap();
+        let made = [at + 0.3, at + 10.0, at + 200.0, at + 150.4];
+        let stored = hull(box_corners(made).map(|p| hom_apply(&inv, p)));
+        let near = hull(box_corners(stored).map(|p| hom_apply(&place, p)));
+        let got = warped_box(stored, &place, &inv, near).unwrap();
+        assert!(got.iter().zip(made).all(|(g, m)| (g - m).abs() < 0.01), "{got:?} for {made:?}");
+    }
+}
