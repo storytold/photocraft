@@ -32,7 +32,6 @@ fn harness(tool: Tool) -> (App, Pos2) {
 
 fn button(h: &mut App, pos: Pos2, pressed: bool) {
     h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-    h.run_steps(2);
 }
 
 fn center(h: &App) -> Point {
@@ -56,7 +55,11 @@ fn the_hand_stays_open_while_the_primary_button_pans() {
         }
         let (open, before) = (pointer(&h), center(&h));
         button(&mut h, at, true);
-        assert!(pointer(&h) == open, "{tool:?}: the hand is open on the press");
+        // Frame by frame: the output keeps the last frame only, and a hand closed for one frame flickers.
+        for frame in 0..2 {
+            h.run_steps(1);
+            assert!(pointer(&h) == open, "{tool:?}: the hand is open on the press, frame {frame}");
+        }
         let mut to = at;
         for _ in 0..3 {
             to += vec2(30.0, 20.0);
@@ -68,6 +71,9 @@ fn the_hand_stays_open_while_the_primary_button_pans() {
         assert!(pointer(&h) == open, "{tool:?}: the hand is open while held still");
         assert_ne!(center(&h), before, "{tool:?}: the drag pans the view");
         button(&mut h, to, false);
-        assert!(pointer(&h) == open, "{tool:?}: the hand is open after the release");
+        for frame in 0..2 {
+            h.run_steps(1);
+            assert!(pointer(&h) == open, "{tool:?}: the hand is open after the release, frame {frame}");
+        }
     }
 }
