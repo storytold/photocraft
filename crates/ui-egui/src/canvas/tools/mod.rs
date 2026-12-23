@@ -1101,10 +1101,17 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         _ => {}
     }
     after_run(app, &mut tools, host, &response);
-    if primary {
-        // A closed document's history goes, even when it closed with an alignment showing.
+    {
+        // A closed document's history goes, even when it closed with an alignment showing. So does a canvas's that is
+        // no longer its document's own (the document moved to a floating window, or its window closed): it starts
+        // afresh when it becomes the primary one again.
         let documents = app.session.documents();
-        tools.snapped_before.retain(|(doc, _), _| documents.iter().any(|state| state.doc.id.0 == *doc));
+        tools.snapped_before.retain(|(doc, window), _| {
+            documents.iter().enumerate().any(|(idx, state)| state.doc.id.0 == *doc && CanvasHost::primary(app, idx).window == *window)
+        });
+    }
+    if primary {
+        let documents = app.session.documents();
         if let Some(key) = documents.get(host.idx).map(|state| (state.doc.id.0, host.window)) {
             let before = tools.snapped_before.entry(key).or_default();
             crate::haptics::on_snap_lines(app, before, &response.snapped);
