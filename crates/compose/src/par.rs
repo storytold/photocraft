@@ -30,8 +30,15 @@ pub(crate) fn nested<R>(f: impl FnOnce() -> R) -> R {
 pub(crate) fn nested_rayon<R: Send>(f: impl FnOnce() -> R + Send) -> R {
     #[cfg(not(target_arch = "wasm32"))]
     if !multithreaded() {
-        static ONE: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
-        if let Some(pool) = ONE.get_or_init(|| rayon::ThreadPoolBuilder::new().num_threads(1).build().ok()) {
+        static ONE: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+        // Tried again next time when the system has no thread to give. The work itself can't be
+        // done without rayon, so until then it runs as it does with the setting on.
+        if ONE.get().is_none()
+            && let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(1).build()
+        {
+            let _ = ONE.set(pool);
+        }
+        if let Some(pool) = ONE.get() {
             return pool.install(f);
         }
     }

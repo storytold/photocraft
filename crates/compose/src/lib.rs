@@ -314,5 +314,6 @@ mod exposure_dark_toe_tests;
 #[cfg(test)]
 mod color_lookup_layer_cmyk_lab_tests;
 
-#[cfg(test)]
+// About threads, which the web build does not have.
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod multithreaded_pref_tests;
