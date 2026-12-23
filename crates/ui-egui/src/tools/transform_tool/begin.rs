@@ -1032,11 +1032,14 @@ pub fn begin_selection(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<
 }
 
 /// Reports `warp` to the open session: it enters the Warp phase as one undo step with the box. The session reads
-/// `now` only for a box nudge, so the app's latest frame time is the one clock.
-fn report_warp(app: &mut PhotocraftApp, warp: SessionWarp) {
+/// `now` only for a box nudge, so the app's latest frame time is the one clock. `flat` is its grid with no edits
+/// (`None`: the flat grid where the box holds it).
+fn report_warp(app: &mut PhotocraftApp, warp: SessionWarp, flat: Option<BezierMesh>) {
     let now = app.nudge_bundle.now;
     if let Some(t) = app.ui.transform.as_mut() {
-        let warp = warp.entered_from(t.changed_quad());
+        let flat = flat.unwrap_or_else(|| t.carried_grid(warp.warp.bounds));
+        let warp = warp.entered_from(t.changed_quad()).flat_at(flat);
+
         let capture_opening = t.warp_opening.is_none() && t.untouched() && t.made.is_none() && t.path.is_none() && !t.selection && t.target.is_none();
         t.session.apply(TransformEdit::Warp(warp), now);
         if capture_opening {
@@ -1116,13 +1119,14 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
             app.ui.status_error = true;
             return Ok(());
         };
+        let flat = held.carried_flat(quad);
         pv.resumed.push((warp.clone(), held));
         // Warp's texels for an unlinked mask come back with it ([`hold_warp`]).
         swap_mode_texels(pv);
         // Over a smart object's source the session takes the warp's frame again, as when this warp was made.
         let over_source = placed || pv.texture_frame.is_some();
         let warp = SessionWarp::new(warp, false);
-        report_warp(app, if over_source { warp.stored() } else { warp });
+        report_warp(app, if over_source { warp.stored() } else { warp }, flat);
         return Ok(());
     }
     let Some(t) = app.ui.transform.as_ref() else { return Ok(()) };
@@ -1131,6 +1135,7 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
         return enter_type_warp(app, ctx);
     }
     let existing = app.session.active().and_then(|d| d.doc.layer(LayerId(layer)).and_then(stored_session_warp));
+    let stored_flat = app.session.active().and_then(|d| d.doc.layer(LayerId(layer)).and_then(photocraft_engine::warp_cmds::smart_flat_doc_space));
     // A controls gesture opens the box before its pixels arrive. Installing the
     // unfiltered texture may change its frame, which the mesh must use even after a move.
     if (untouched && existing.is_some()) || moves_kind(app, t, |c| matches!(c, LayerContent::Smart(sm) if has_rendered_smart_filters(sm))) {
@@ -1144,7 +1149,7 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
         if let Some(pv) = app.transform_preview.as_mut() {
             swap_mode_texels(pv);
         }
-        report_warp(app, w.clone());
+        report_warp(app, w.clone(), stored_flat);
         return Ok(());
     }
     // The stored warp is edited only when the source can be previewed without it: the texels
@@ -1153,7 +1158,7 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
         && let Some(w) = existing
         && preview_without_smart_warp(app, ctx, w.warp.bounds)
     {
-        report_warp(app, w);
+        report_warp(app, w, stored_flat);
         return Ok(());
     }
     let Some(t) = app.ui.transform.as_ref() else { return Ok(()) };
@@ -1179,7 +1184,7 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
     });
     keep_placed_masks_in_warp(app, ctx);
     let warp = SessionWarp::new(Warp::custom(mesh, rect), false);
-    report_warp(app, if over_source { warp.stored() } else { warp });
+    report_warp(app, if over_source { warp.stored() } else { warp }, None);
     // The warp toggle of an untouched Free Transform box: the commit is a Free Transform step
     // (#17579). Edit › Transform › Warp clears it again ([`begin_warp`]).
     if let Some(t) = app.ui.transform.as_mut() {
@@ -1401,7 +1406,7 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
     // A paragraph's box is not the warp's bounds: the session takes them as its frame while in Warp
     // and gives the box back on leaving it, as for a smart object's stored warp.
     let warp = SessionWarp::new(warp, true);
-    report_warp(app, if reframed { warp.stored() } else { warp });
+    report_warp(app, if reframed { warp.stored() } else { warp }, None);
     Ok(())
 }
 
@@ -1418,7 +1423,7 @@ pub fn hold_warp(app: &mut PhotocraftApp) -> bool {
     let edits_stored = app.transform_preview.as_ref().is_none_or(|pv| pv.other_texels.as_ref().is_some_and(|o| o.stored_warp));
     let texture_frame = app.transform_preview.as_ref().and_then(|pv| pv.texture_frame);
     let Some(t) = app.ui.transform.as_mut() else { return false };
-    let Some(warp) = t.session.warp().filter(|w| !w.on_type && !edits_stored).map(|w| w.warp.clone()) else { return false };
+    let Some((warp, flat_grid)) = t.session.warp().filter(|w| !w.on_type && !edits_stored).map(|w| (w.warp.clone(), w.flat_grid())) else { return false };
     t.session.apply(TransformEdit::LeaveWarp, now);
     let start = t.quad_array();
     let flat = match t.placed.map(|p| p.frame).or(texture_frame) {
@@ -1429,7 +1434,7 @@ pub fn hold_warp(app: &mut PhotocraftApp) -> bool {
     if let Some(pv) = app.transform_preview.as_mut() {
         swap_mode_texels(pv);
         pv.split = None;
-        pv.held = (!flat).then_some(super::HeldWarp { warp, start });
+        pv.held = (!flat).then_some(super::HeldWarp { warp, flat: flat_grid, start });
     }
     true
 }
