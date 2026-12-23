@@ -154,7 +154,8 @@ fn typed_values_read_in_the_fields_unit() {
     assert_eq!(bounds(&h)[1], 300, "a typed unit converts at the document's resolution");
 }
 
-/// The picks hold until the rulers' unit changes, which every field follows again.
+/// The picks hold until the rulers' unit changes, which every field follows again; the old ruler unit does not bring them
+/// back.
 #[test]
 fn a_new_ruler_unit_takes_the_fields_back() {
     let mut h = harness(Kind::Pixels);
@@ -162,6 +163,9 @@ fn a_new_ruler_unit_takes_the_fields_back() {
     h.state_mut().run("prefs.set", json!({"path": "unitsAndRulers.rulers", "value": "points"})).unwrap();
     h.run_steps(4);
     assert!(close(values(&h), [144.0, 72.0, 72.0, 36.0]), "all in points: {:?}", values(&h));
+    h.state_mut().run("prefs.set", json!({"path": "unitsAndRulers.rulers", "value": "pixels"})).unwrap();
+    h.run_steps(4);
+    assert!(close(values(&h), [300.0, 150.0, 150.0, 75.0]), "all in pixels again: {:?}", values(&h));
 }
 
 /// While a transform box is open a right-click opens no menu, on read-only fields and on a live shape's greyed ones, and

@@ -136,6 +136,14 @@ impl FieldUnits {
         if self.under == rulers { self.picked.map(|unit| unit.unwrap_or(rulers)) } else { [rulers; 4] }
     }
 
+    /// Drops the picks once the Units & Rulers unit is no longer the one they were made under, so that going back to
+    /// that unit does not bring them back.
+    fn follow(&mut self, rulers: Unit) {
+        if self.under != rulers {
+            *self = Self { under: rulers, picked: [None; 4] };
+        }
+    }
+
     /// Takes the pick a field's menu reported.
     fn pick(&mut self, rulers: Unit, (field, kind): (TransformField, UnitKind)) {
         let at = match field {
@@ -146,9 +154,7 @@ impl FieldUnits {
             _ => return,
         };
         let Some(unit) = FIELD_UNITS.into_iter().find(|&unit| unit_kind(unit) == kind) else { return };
-        if self.under != rulers {
-            *self = Self { under: rulers, picked: [None; 4] };
-        }
+        self.follow(rulers);
         self.picked[at] = Some(unit);
     }
 }
@@ -307,6 +313,8 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
 /// document window): the fields' rect is in the coordinates of the viewport that shows them, so only a press of that
 /// viewport can land in it, and a press of any other viewport ends the hold.
 pub(crate) fn sync_transform_panel_focus(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    // Here because it runs in every pass, also while Properties is hidden (#25388).
+    app.ui.properties_field_units.follow(app.session.prefs().units_and_rulers.rulers);
     // Shift+Tab and Tab hide the panel without a change of the layout.
     let chrome = craft::ui::shell::chrome_state(ctx, egui::ViewportId::ROOT);
     if app.home_screen_up() || app.ui.transform.is_none() || !crate::type_font_preview::panel_shown(app, chrome, "properties") {
