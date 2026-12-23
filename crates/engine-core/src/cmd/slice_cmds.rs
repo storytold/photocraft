@@ -457,7 +457,8 @@ impl Cut {
         let (from, len) = (i64::from(from), i64::from(len));
         match self {
             // Products can exceed i32 even when every interpolated edge fits the rect.
-            Cut::Count(n) => (0..=i64::from(n)).map(|k| (from + len * k / i64::from(n)) as i32).collect(),
+            // Each edge goes to the nearest pixel, and one exactly on half a pixel rounds down.
+            Cut::Count(n) => (0..=i64::from(n)).map(|k| (from + (2 * len * k + i64::from(n) - 1) / (2 * i64::from(n))) as i32).collect(),
             Cut::Size(size) => {
                 // Sizes and lengths are positive; signed div_ceil is unstable.
                 let size_l = i64::from(size);
@@ -684,6 +685,10 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "slice_cmds/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "slice_cmds/divide_rounding_tests.rs"]
+mod divide_rounding_tests;
 
 #[cfg(test)]
 #[path = "slice_cmds/history_name_tests.rs"]
