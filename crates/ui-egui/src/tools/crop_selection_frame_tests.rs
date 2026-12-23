@@ -9,6 +9,7 @@ use egui::{Key, Modifiers};
 use photocraft_doc::{Color, ColorMode, Document, SampleType, Size};
 use serde_json::json;
 
+use crate::canvas::document_display::ants_shown;
 use crate::canvas::testing::{frame, key, move_to, press, release};
 use crate::state::Tool;
 use crate::{PhotocraftApp, crop_ui};
@@ -67,6 +68,11 @@ fn selected(app: &PhotocraftApp) -> bool {
     app.session.active().unwrap().doc.selection.is_some()
 }
 
+/// The selection's marching ants show on the canvas.
+fn ants(app: &PhotocraftApp) -> bool {
+    ants_shown(app, app.session.active_index().unwrap(), None).is_some()
+}
+
 /// Drags the frame's right edge out by `by` px.
 fn drag_right_edge(app: &mut PhotocraftApp, by: f64) {
     let rect = shown(app);
@@ -117,9 +123,10 @@ fn escape_on_the_untouched_frame_keeps_the_selection_and_frames_the_canvas() {
     for (store, canvas) in [((|_| {}) as fn(&mut CropSettings), CANVAS), (square, fitted)] {
         let mut app = app(true, store);
         let before = state(&app);
+        assert!(!ants(&app), "the frame's own outline stands for the selection");
         key(&mut app, Key::Escape, NONE);
         frame(&mut app);
-        assert!(selected(&app), "the selection stays");
+        assert!(selected(&app) && ants(&app), "the selection stays, and shows again");
         assert_eq!(shown(&app), canvas);
         assert!(!shows_selection(&app) && !crop_ui::pending(&app));
         key(&mut app, Key::Enter, NONE);
@@ -132,7 +139,7 @@ fn escape_after_an_edit_goes_back_to_the_selections_frame() {
     let mut app = app(true, square);
     let before = state(&app);
     drag_right_edge(&mut app, 30.0);
-    assert!(crop_ui::pending(&app));
+    assert!(crop_ui::pending(&app) && !ants(&app));
     key(&mut app, Key::Escape, NONE);
     frame(&mut app);
     assert_eq!(crop_ui::frame(&app), Some(CropBox::upright(SELECTION)));

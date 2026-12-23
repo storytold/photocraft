@@ -402,6 +402,13 @@ pub(crate) fn hides_canvas_edge(app: &PhotocraftApp) -> bool {
     app.ui.tool == Tool::Crop && frame(app).is_some() && !app.ui.tool_options.crop.shield.shows_cropped_area()
 }
 
+/// The selection's marching ants are hidden, as in the reference application: the untouched frame of the selection shows
+/// in their place, and a pending crop hides them until it ends. Classic Mode keeps them.
+pub(crate) fn hides_ants(app: &PhotocraftApp) -> bool {
+    let session = app.canvas_tools.crop.tool.session();
+    moves_view(app) && !session.dismissed() && (session.pending() || session.from_selection())
+}
+
 /// The gestures move and turn the image rather than the frame (default mode with the Crop tool).
 pub(crate) fn moves_view(app: &PhotocraftApp) -> bool {
     app.ui.tool == Tool::Crop && app.ui.tool_options.crop.image_mode()
