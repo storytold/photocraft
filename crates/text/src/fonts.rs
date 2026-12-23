@@ -217,7 +217,7 @@ pub struct ResolvedFont {
 pub struct StyleInstance {
     pub weight: u16,
     pub italic: bool,
-    /// The instance's value on a width axis, unless it is the normal width.
+    /// The instance's value on a width axis, if the face has one.
     pub width: Option<f32>,
 }
 
@@ -929,6 +929,15 @@ impl FontDb {
             {
                 style.variations.push(photocraft_doc::text::FontVariation { axis: "wdth".into(), value: width });
             }
+            // Shaping asks an upright face with a slant axis for +14, a backward slant that a
+            // forward-only axis clamps to upright: give it the axis' own forward slant.
+            if italic
+                && let Some(face) = faces.get(variable).filter(|f| !f.italic && !f.axes.iter().any(|(tag, ..)| tag == "ital"))
+                && let Some((_, min, ..)) = face.axes.iter().find(|(tag, min, ..)| tag == "slnt" && *min < 0.0)
+                && !style.variations.iter().any(|v| v.axis == "slnt")
+            {
+                style.variations.push(photocraft_doc::text::FontVariation { axis: "slnt".into(), value: min.max(-14.0) });
+            }
             // The weight and slant stay as asked: shaping sets the face's axes from them.
             style.font_family = alias;
             style.italic = italic;
@@ -1045,7 +1054,7 @@ impl FontDb {
                 found.push(StyleInstance {
                     weight: axis(b"wght").unwrap_or(face.weight).clamp(1.0, 1000.0).round() as u16,
                     italic: face.italic || axis(b"ital").is_some_and(|v| v >= 0.5) || axis(b"slnt").is_some_and(|v| v != 0.0),
-                    width: axis(b"wdth").filter(|w| (w - FontWidth::default().percentage()).abs() >= 0.5),
+                    width: axis(b"wdth"),
                 });
             }
         }

@@ -55,18 +55,18 @@ const DISPLAY: &str = "Display";
 /// every advance widens with the weight above 400 and narrows with the width, so the width of laid
 /// out text shows the axis values it was drawn at.
 fn variable_face(family: &str) -> Vec<u8> {
-    variable_face_over(family, [75.0, 100.0, 100.0])
+    variable_face_over(family, b"wdth", [75.0, 100.0, 100.0])
 }
 
-/// [`variable_face`] with its own (min, default, max) of the `wdth` axis.
-fn variable_face_over(family: &str, widths: [f32; 3]) -> Vec<u8> {
-    let instances = [(CONDENSED, 300.0, 75.0), ("Bold", 700.0, 100.0), (DISPLAY, 900.0, 100.0)];
+/// [`variable_face`] with its own second axis (min, default, max): text narrows below the default.
+fn variable_face_over(family: &str, second: &[u8; 4], range: [f32; 3]) -> Vec<u8> {
+    let instances = [(CONDENSED, 300.0, range[0]), ("Bold", 700.0, range[1]), (DISPLAY, 900.0, range[1])];
     let source = probe_face(&INTER_REGULAR, family, &format!("{}-Variable", family.replace(' ', "")), &instances.map(|(name, weight, _)| (name, weight)));
     let mut tables = tables(&source);
     let fixed = |v: f32| ((v * 65536.0) as i32).to_be_bytes();
     // `probe_face` names the axis 256 and the instances from 257 on.
     let mut fvar: Vec<u8> = [1u16, 0, 16, 2, 2, 20, instances.len() as u16, 12].iter().flat_map(|v| v.to_be_bytes()).collect();
-    for (tag, range) in [(b"wght", [100.0, 400.0, 900.0]), (b"wdth", widths)] {
+    for (tag, range) in [(b"wght", [100.0, 400.0, 900.0]), (second, range)] {
         fvar.extend(tag);
         range.iter().for_each(|v| fvar.extend(fixed(*v)));
         fvar.extend([0, 0, 1, 0]);
@@ -251,7 +251,7 @@ fn a_condensed_static_face_keeps_its_width_at_another_weight() {
         // usWidthClass 3: 75 %.
         parts.iter_mut().find(|(tag, _)| tag == b"OS/2").unwrap().1[6..8].copy_from_slice(&3u16.to_be_bytes());
         condensed = font_of(parts);
-        install(vec![static_face(&INTER_REGULAR, family, 400), condensed, variable_face_over(family, widths)]);
+        install(vec![static_face(&INTER_REGULAR, family, 400), condensed, variable_face_over(family, b"wdth", widths)]);
         let named = json!({"font": format!("{}-401", family.replace(' ', ""))});
         let regular = width(named.clone(), &[]);
         let heavy = width(named, &[json!({"variations": {"wght": 900}})]);
@@ -262,6 +262,20 @@ fn a_condensed_static_face_keeps_its_width_at_another_weight() {
             assert!(same(heavy, regular), "{family}: no face has both, the condensed one stays: {heavy} vs {regular}");
         }
     }
+}
+
+/// An upright variable face that slants through an axis draws italic type slanted forward.
+#[test]
+fn an_italic_weight_uses_the_slant_axis() {
+    let family = "Mixed Weight Slant";
+    let mut faces = statics(family);
+    faces.push(variable_face_over(family, b"slnt", [-10.0, 0.0, 0.0]));
+    install(faces);
+    let upright = width(json!({"font": family, "weight": 900}), &[]);
+    let axes = width(json!({"font": family}), &[json!({"variations": {"wght": 900, "slnt": -10}})]);
+    assert!(!same(axes, upright), "the axis shows: {axes} vs {upright}");
+    let italic = width(json!({"font": family, "weight": 900, "italic": true}), &[]);
+    assert!(same(italic, axes), "{italic} vs {axes}, upright {upright}");
 }
 
 /// The slant decides before the weight: an upright variable face does not replace a static italic
