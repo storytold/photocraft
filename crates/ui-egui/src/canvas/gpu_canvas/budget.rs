@@ -26,8 +26,13 @@ pub fn memory_budget(allowance: u64, pixels: u64, ram: Option<u64>, vram: Option
         return fixed.min(card).max(MIN_GPU_BUDGET);
     }
     let ram = ram.unwrap_or(16 << 30);
-    let charged = if vram.is_some() { 0 } else { pixels };
+    let charged = if charges_pixels(vram, fixed) { pixels } else { 0 };
     allowance.saturating_sub(charged).min(ram / 4).min(card).max(MIN_GPU_BUDGET)
+}
+
+/// Whether the document's pixels come off [`memory_budget`] for these `vram` and `fixed`.
+pub fn charges_pixels(vram: Option<u64>, fixed: u64) -> bool {
+    vram.is_none() && fixed == 0
 }
 
 /// The share of a discrete GPU's memory each of [`memory_budget`] and [`canvas_budget`] may

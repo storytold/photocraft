@@ -401,8 +401,19 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
     app.perf.stage.damage_ms += crate::gpu_canvas::now_ms() - budget_start;
     let defer = crate::background_redraw::enabled(app);
     // A CPU fallback's cached composites stay within what Memory Usage leaves, as kept redraws do.
-    gpu.cpu_prefix().set_budget(crate::background_redraw::prefix_budget(app, id));
-    let r = gpu.refresh_with(id.0, &doc, if partial { damage } else { None }, display.as_deref(), defer);
+    // Sizing them counts every tile History holds, so frames the GPU draws skip it while none are held.
+    let prefix = gpu.cpu_prefix();
+    let prefix_budget = || crate::background_redraw::prefix_budget(app, id);
+    let held = prefix.bytes() > 0;
+    if held {
+        prefix.set_budget(prefix_budget());
+    }
+    let ask = if held { None } else { Some(&prefix_budget as &dyn Fn() -> u64) };
+    let r = gpu.refresh_with(id.0, &doc, if partial { damage } else { None }, display.as_deref(), defer, ask);
+    if held && r.kind == "gpu-full" {
+        // The GPU draws all of the document again (its compositor was still building, say).
+        prefix.clear();
+    }
     app.perf.gpu_layer_fit = gpu.layer_fit();
     if r.kind == "lost" || r.kind == crate::gpu_canvas::REFRESH_OVER_BUDGET {
         // The device is gone (`gpu_status` then drops the GPU canvas) or the canvas is over the
@@ -456,8 +467,10 @@ fn gpu_budget(app: &mut PhotocraftApp, gpu: &crate::gpu_canvas::GpuCanvas, idx: 
         return;
     }
     let Some(st) = app.session.documents().get(idx) else { return };
-    let pixels = st.memory_bytes() as u64;
-    let budget = crate::gpu_canvas::memory_budget(allowance.0, pixels, crate::gpu_canvas::physical_memory(), gpu.video_memory(), allowance.1);
+    let vram = gpu.video_memory();
+    // Counted only where it comes off the budget: the count walks every tile History holds.
+    let pixels = if crate::gpu_canvas::charges_pixels(vram, allowance.1) { st.memory_bytes() as u64 } else { 0 };
+    let budget = crate::gpu_canvas::memory_budget(allowance.0, pixels, crate::gpu_canvas::physical_memory(), vram, allowance.1);
     gpu.set_memory_budget(budget);
     app.perf.gpu_budget_mb = budget >> 20;
     app.perf.gpu_budget_allowance = allowance;
