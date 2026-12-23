@@ -4,7 +4,7 @@
 
 use craft::behavior::kurbo::Point;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -204,6 +204,7 @@ fn create_mask_stays_greyed_on_an_indexed_background() {
     if h.state().session.active().unwrap().doc.selection.is_none() {
         run(&mut h, "select.rect", json!({"x": 50, "y": 60, "width": 120, "height": 80}));
     }
+    assert!(h.get_by_label("Create mask from selection").accesskit_node().is_disabled(), "the icon is greyed");
     let before = history(&h);
     click(&mut h, "Create mask from selection");
     assert_eq!(history(&h), before, "the greyed icon does nothing");
@@ -215,6 +216,7 @@ fn create_mask_stays_greyed_on_a_background_with_lock_all() {
     let mut h = harness();
     run(&mut h, "layer.lockLayers", json!({"all": true}));
     assert!(h.state().session.active().unwrap().doc.background().is_some_and(|l| l.locks.all), "the Background has Lock All");
+    assert!(h.get_by_label("Create mask from selection").accesskit_node().is_disabled(), "the icon is greyed");
     let before = history(&h);
     click(&mut h, "Create mask from selection");
     assert_eq!(history(&h), before, "the greyed icon does nothing");
