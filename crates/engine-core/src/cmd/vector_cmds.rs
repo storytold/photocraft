@@ -454,3 +454,5 @@ mod polygon_history_names_tests;
 
 #[cfg(test)]
 mod round_corners_tests;
+#[cfg(test)]
+mod stroke_path_refusal_tests;
