@@ -114,7 +114,7 @@ impl StrokeRenderer {
                 (!rect.is_empty() && self.clip.is_none_or(|clip| !clip.intersect(&rect).is_empty())).then_some((dab, rect))
             }));
             // Too little work to split over tiles: paint the dabs one by one, without preparing tips.
-            if parallel(candidates.iter().map(|(_, rect)| rect_pixels(rect)).sum()) {
+            if parallel(candidates.iter().fold(0usize, |sum, (_, rect)| sum.saturating_add(rect_pixels(rect)))) {
                 for &(dab, rect) in &candidates {
                     let Some(round) = RoundDab::new(&self.ctx, dab, rect) else { break };
                     round_dabs.push(round);
