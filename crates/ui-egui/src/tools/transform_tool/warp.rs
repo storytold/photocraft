@@ -185,6 +185,13 @@ fn has_grid(w: &SessionWarp, columns: usize, rows: usize) -> bool {
     even(&w.mesh.us, columns) && even(&w.mesh.vs, rows)
 }
 
+/// Why the grid change to `columns` × `rows` cannot go ahead now: it has to ask, and another question is open
+/// ([`crate::dialogs::warp_grid_prompt::blocked`]). `None` when it asks or goes ahead on its own.
+pub(super) fn grid_refusal(app: &PhotocraftApp, columns: usize, rows: usize) -> Option<String> {
+    let edited = app.ui.transform.as_ref().and_then(|t| t.session.warp()).filter(|w| starts_flat(w) && !has_grid(w, columns, rows)).is_some_and(grid_edited);
+    if edited { crate::dialogs::warp_grid_prompt::blocked(app) } else { None }
+}
+
 /// The options bar's grid sizes and Custom Grid Size: an even `columns` × `rows` grid over the warp being edited, as
 /// one step of the session. A grid with edits is replaced by a flat one, after asking
 /// ([`crate::dialogs::warp_grid_prompt`]). Automation's pick is judged as `edit.transform.warpGrid`, whether or not

@@ -51,8 +51,18 @@ pub(crate) fn ask(app: &mut PhotocraftApp, params: &Value) -> Result<bool, Strin
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
         .dont_show_again()
         .tag(ask);
-    alerts::open_prompt(app, prompt).map_err(|_| tl!("Answer the open question first.").to_owned())?;
+    alerts::open_prompt(app, prompt).map_err(|_| open_question_refusal())?;
     Ok(true)
+}
+
+fn open_question_refusal() -> String {
+    tl!("Answer the open question first.").to_owned()
+}
+
+/// Why the question could not open now: another is open, and "Don't show again" was not ticked. [`ask`] refuses then,
+/// and so does the Custom Grid Size dialog's OK before it closes.
+pub(crate) fn blocked(app: &PhotocraftApp) -> Option<String> {
+    (!alerts::dismissed(app, PREF) && alerts::prompt_open(app)).then(open_question_refusal)
 }
 
 /// The command and params the open question `id`'s OK is judged as by the automation policy; `None` for another dialog.

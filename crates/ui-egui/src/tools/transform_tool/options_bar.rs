@@ -18,7 +18,7 @@ use photocraft_engine::prefs::Unit;
 
 use super::begin::{apply_edit, depth_unavailable_interpolations, enter_warp, warp_refusal, warps_type};
 use super::commit::{apply_box, cancel};
-use super::warp::{change_grid, set_flat_warp, set_warp};
+use super::warp::{change_grid, grid_refusal, set_flat_warp, set_warp};
 use super::{BezierMesh, PhotocraftApp, Warp, WarpStyle, json};
 use crate::option_cells::number;
 use crate::state::{SessionWarp, WarpGuideColor, WarpGuideOptions, WarpGuideShow};
@@ -447,6 +447,13 @@ fn custom_grid_counts(fields: &DialogFields) -> Option<(usize, usize)> {
 pub(crate) fn custom_grid_command(fields: serde_json::Value) -> Option<(String, serde_json::Value)> {
     let (columns, rows) = custom_grid_counts(&serde_json::from_value::<DialogFields>(fields).ok()?)?;
     Some(("edit.transform.warpGrid".to_owned(), json!({ "columns": columns, "rows": rows })))
+}
+
+/// Judges OK in Custom Grid Size before it closes: a grid change that has to ask while another question is open is
+/// refused with the reason under the rows, so the dialog stays open and nothing is dropped.
+pub(crate) fn check_custom_grid(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    let Some((columns, rows)) = custom_grid_counts(&result.fields) else { return Ok(()) };
+    grid_refusal(app, columns, rows).map_or(Ok(()), |reason| Err(Label::from(reason)))
 }
 
 /// OK in Custom Grid Size: an even columns × rows grid over the warp being edited, as one step of

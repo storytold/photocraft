@@ -383,3 +383,25 @@ fn a_grid_change_beside_an_open_question_is_refused() {
     assert!(result.is_err());
     assert_eq!(mesh(&h), before);
 }
+
+/// OK in Custom Grid Size is refused before the dialog closes when the question it needs cannot open, so the size is
+/// neither dropped nor answered with a success.
+#[test]
+fn a_control_custom_grid_beside_an_open_question_is_refused_and_stays_open() {
+    let (mut h, id) = custom_grid_open();
+    let edited = mesh(&h);
+    alerts::open_prompt(h.state_mut(), StandardPrompt::custom("Another question".to_owned())).expect("no question is open yet");
+    let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": id}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"], "Answer the open question first.");
+    assert!(!asks(&h));
+    assert_eq!(mesh(&h), edited);
+    let still_open = h.state().framework.dialogs.open_dialogs().into_iter().any(|d| d.key.as_deref() == Some(CUSTOM_GRID));
+    assert!(still_open, "the dialog stays open");
+
+    // With the box ticked nothing needs asking, so the open question does not hold the size back.
+    alerts::remember_skip(h.state_mut(), warp_grid_prompt::PREF);
+    let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": id}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(cells(&h), (3, 3));
+}
