@@ -293,6 +293,33 @@ fn several_selected_parts_take_their_layers_look_once() {
     compare(&mut app, 1.0);
 }
 
+/// A stroke outside the selected pixels keeps its width around them in a box made much smaller.
+#[test]
+fn a_stroke_is_not_cut_at_the_edge_of_a_shrunken_box() {
+    let mut app = document();
+    let mut l = moving();
+    l.effects.items = vec![photocraft_doc::Effect::Stroke(photocraft_doc::StrokeFx {
+        common: photocraft_doc::FxCommon::new(BlendMode::Normal, 1.0),
+        size: 16.0,
+        position: photocraft_doc::StrokePosition::Outside,
+        paint: photocraft_doc::FxPaint::Color(photocraft_color::Color::rgb(0.9, 0.6, 0.1)),
+        overprint: false,
+        fill: Default::default(),
+    })];
+    l.effects.enabled = true;
+    let a = add(&mut app, l);
+    let b = add(&mut app, pixels("second", Rect::new(110, 20, 150, 80), [0.9, 0.3, 0.3, 1.0]));
+    add(&mut app, band(BlendMode::Multiply));
+    app.session.execute("layer.select", json!({ "layer": a.0 })).unwrap();
+    app.session.execute("layer.select", json!({ "layer": b.0, "mode": "add" })).unwrap();
+    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 200, "height": 50})).unwrap();
+    open_box(&mut app);
+    app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(0.25, 0.25));
+    move_box(&mut app, 60.0, 80.0);
+    assert!(styled_composite(&app, 1.0).is_some());
+    compare(&mut app, 1.0);
+}
+
 /// Normal and adjustment layers above, alone or in groups, keep the moving texture.
 #[test]
 fn normal_and_adjustment_layers_above_keep_the_moving_texture() {

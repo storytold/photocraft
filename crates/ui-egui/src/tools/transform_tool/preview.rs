@@ -1226,9 +1226,11 @@ impl StyledSource for StackSource<'_> {
         12.0 + 4.0 * (self.doc.layer_count() + self.layers.len()) as f64
     }
 
-    fn reach(&self, _: f64) -> i32 {
-        // The moving layers' styles are in their pixels, which the box's rectangle covers.
-        0
+    fn reach(&self, scale: f64) -> i32 {
+        // The styles of layers moving whole are in their pixels, which the box's rectangle covers. A lifted
+        // layer's is drawn around them at its own size, however small the box gets.
+        let lifted: Vec<LayerId> = self.lifted.iter().map(|(id, _)| *id).collect();
+        (f64::from(super::style_reach(self.doc, &lifted)) * scale).ceil() as i32
     }
 
     fn compose(&self, plan: &StylePlan, _: &StyledContent) -> Option<egui::ColorImage> {
