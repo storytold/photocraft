@@ -659,18 +659,16 @@ fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], bounds: 
 
 impl TypeTool<'_> {
     /// Puts the caret of the edit this gesture began at the character under `pointer`; the anchor stays at the press.
-    /// False when that edit is no longer the running one (it was committed or replaced during the drag): nothing moved.
-    fn select_to(&self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> bool {
-        let (Some(drag), Some(space)) = (self.state.selecting.as_ref(), cx.space()) else { return false };
+    fn select_to(&self, pointer: &ToolPointer, cx: &ToolContext<'_>) {
+        let (Some(drag), Some(space)) = (self.state.selecting.as_ref(), cx.space()) else { return };
         let at = space.view.to_doc(pointer.pos);
         self.scope.with_app(|app| {
-            let Some(layer) = app.ui.text_edit.as_ref().filter(|ed| ed.session == drag.session).map(|ed| LayerId(ed.layer)) else { return false };
+            let Some(layer) = app.ui.text_edit.as_ref().filter(|ed| ed.session == drag.session).map(|ed| LayerId(ed.layer)) else { return };
             let caret = offset_at(app, layer, at.x, at.y);
             if let Some(ed) = app.ui.text_edit.as_mut() {
                 ed.caret = caret;
             }
-            true
-        })
+        });
     }
 
     fn current_box(&self, cx: &ToolContext<'_>) -> Option<BoxDrag> {
@@ -759,13 +757,13 @@ impl CanvasTool for TypeTool<'_> {
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         if self.state.selecting.as_ref().is_some_and(|drag| drag.moved) {
-            // A drag whose edit ended meanwhile reports nothing: a later session's editor pass must not take it.
-            if self.select_to(pointer, cx) {
-                self.state.glyph_flyout.tool_drag_ended();
-            }
-            craft::ui::runtime::frame::request_repaint(self.scope.ctx());
+            self.select_to(pointer, cx);
         }
-        if self.state.selecting.take().is_some() {
+        if let Some(drag) = self.state.selecting.take() {
+            if drag.moved {
+                self.state.glyph_flyout.tool_drag_ended(drag.session);
+                craft::ui::runtime::frame::request_repaint(self.scope.ctx());
+            }
             return;
         }
         let Some(start) = self.state.press.take() else { return };
