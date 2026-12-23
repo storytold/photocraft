@@ -64,7 +64,7 @@ fn choosing_either_row_with_no_path_selected_says_why() {
 fn clipping_path_over_a_shape_layer_with_no_saved_path_selected_says_why() {
     for name in ["Path 2", "layer"] {
         let mut app = saved_path();
-        app.run("path.set", json!({"name": name, "path": {"subpaths": [{"closed": false, "knots": [[6, 6], [18, 18]]}]}})).unwrap();
+        app.run("path.set", json!({"name": name, "saved": true, "path": {"subpaths": [{"closed": false, "knots": [[6, 6], [18, 18]]}]}})).unwrap();
         app.run("shape.create", json!({"kind": "rect", "rect": [2, 2, 8, 8], "fill": "#2050c0"})).unwrap();
         app.ui.selected_path = None;
         assert_eq!(states(&mut app), (true, true), "{name}");
