@@ -527,9 +527,16 @@ pub(crate) fn switcher_entries(set: &WorkspaceSet<String>) -> Vec<Entry<Switcher
     rows
 }
 
-/// The state of each workspace command, for the command source.
+/// The state of each workspace command, for the command source. Reset stays enabled on an unchanged layout, where
+/// the shared state would grey it.
 pub fn states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
-    workspace_states(&app.workspaces.set).into_iter().map(|(command, state)| (CommandRef::from(command), state)).collect()
+    workspace_states(&app.workspaces.set)
+        .into_iter()
+        .map(|(command, state)| {
+            let state = if command == WorkspaceCommands::Reset { CommandState::new() } else { state };
+            (CommandRef::from(command), state)
+        })
+        .collect()
 }
 
 /// [`states`], derived from the workspaces.
@@ -1061,6 +1068,19 @@ mod tests {
             assert_eq!(app.ui.panels.menu_bar, !menu_bar, "reset");
             assert!(shown(&app, "character") && shown(&app, "paragraph"), "reset restores the saved layout");
         }
+    }
+
+    #[test]
+    fn reset_is_enabled_on_an_unchanged_layout() {
+        let (mut app, ctx) = app();
+        select(&mut app, "painting").unwrap();
+        let reset = CommandRef::from(WorkspaceCommands::Reset);
+        let state = states(&app).into_iter().find(|(command, _)| *command == reset).map(|(_, state)| state);
+        assert_eq!(state, Some(CommandState::new()));
+        let before = app.ui.docking.layout().clone();
+        run(&mut app, &ctx, WorkspaceCommands::Reset).unwrap();
+        assert_eq!(*app.ui.docking.layout(), before);
+        assert_eq!(app.workspaces.set.current, "painting");
     }
 
     #[test]
