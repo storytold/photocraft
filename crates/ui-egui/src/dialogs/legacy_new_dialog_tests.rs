@@ -221,8 +221,13 @@ fn a_side_in_pixels_takes_its_length_from_the_new_resolution() {
     set(&mut h, id, "documentType", json!("film"));
     set(&mut h, id, "size", json!({"width": 100, "height": 100}));
     set(&mut h, id, "pixelsPerInch", json!(300));
-    type_number(&mut h, "Resolution", "299");
-    assert_eq!(fields(&h, id)["size"], json!({"width": 100, "height": 100}));
+    // An arrow key sets the resolution once; typing sets it again on commit, which would hide a stale length.
+    h.get_by_role_and_label(Role::SpinButton, "Resolution").click();
+    h.run_steps(2);
+    tap(&mut h, Key::ArrowDown, Modifiers::NONE);
+    h.run_steps(2);
+    let shown = fields(&h, id);
+    assert_eq!((number(&shown["pixelsPerInch"]), &shown["size"]), (299.0, &json!({"width": 100, "height": 100})));
     // The width is 100/299 in now, not the 100/300 in of the resolution before: 200.67 pixels, not 200.
     set(&mut h, id, "unit", json!("inches"));
     type_number(&mut h, "Resolution", "600");
