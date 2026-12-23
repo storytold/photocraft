@@ -55,13 +55,18 @@ const DISPLAY: &str = "Display";
 /// every advance widens with the weight above 400 and narrows with the width, so the width of laid
 /// out text shows the axis values it was drawn at.
 fn variable_face(family: &str) -> Vec<u8> {
+    variable_face_over(family, [75.0, 100.0, 100.0])
+}
+
+/// [`variable_face`] with its own (min, default, max) of the `wdth` axis.
+fn variable_face_over(family: &str, widths: [f32; 3]) -> Vec<u8> {
     let instances = [(CONDENSED, 300.0, 75.0), ("Bold", 700.0, 100.0), (DISPLAY, 900.0, 100.0)];
     let source = probe_face(&INTER_REGULAR, family, &format!("{}-Variable", family.replace(' ', "")), &instances.map(|(name, weight, _)| (name, weight)));
     let mut tables = tables(&source);
     let fixed = |v: f32| ((v * 65536.0) as i32).to_be_bytes();
     // `probe_face` names the axis 256 and the instances from 257 on.
     let mut fvar: Vec<u8> = [1u16, 0, 16, 2, 2, 20, instances.len() as u16, 12].iter().flat_map(|v| v.to_be_bytes()).collect();
-    for (tag, range) in [(b"wght", [100.0, 400.0, 900.0]), (b"wdth", [75.0, 100.0, 100.0])] {
+    for (tag, range) in [(b"wght", [100.0, 400.0, 900.0]), (b"wdth", widths)] {
         fvar.extend(tag);
         range.iter().for_each(|v| fvar.extend(fixed(*v)));
         fvar.extend([0, 0, 1, 0]);
@@ -204,9 +209,36 @@ fn a_weight_change_keeps_the_condensed_width() {
     let semibold = width(json!({"font": family, "weight": 600}), &[]);
     let condensed = width(json!({"font": family}), &[json!({"fontStyle": CONDENSED}), json!({"weight": 600})]);
     assert!(condensed < semibold - 1.0, "{condensed} vs {semibold}");
+    // Naming the family again with the weight is no other font, at first or later.
+    for steps in [vec![json!({"fontStyle": CONDENSED})], vec![json!({"fontStyle": CONDENSED}), json!({"weight": 700})]] {
+        let named = width(json!({"font": family}), &[steps, vec![json!({"font": family, "weight": 600})]].concat());
+        assert!(same(named, condensed), "{named} vs {condensed}");
+    }
     // Another listed style brings its own width.
     let back = width(json!({"font": family}), &[json!({"fontStyle": CONDENSED}), json!({"weight": 700}), json!({"fontStyle": "Bold"})]);
     assert!(same(back, bold), "{back} vs {bold}");
+}
+
+/// A condensed static face gives way only to a variable face that is as condensed.
+#[test]
+fn a_condensed_static_face_keeps_its_width_at_another_weight() {
+    for (family, widths, reaches) in [("Mixed Weight Narrow", [75.0, 100.0, 100.0], true), ("Mixed Weight Wide", [100.0, 100.0, 125.0], false)] {
+        let mut condensed = static_face(&INTER_REGULAR, family, 401);
+        let mut parts = tables(&condensed);
+        // usWidthClass 3: 75 %.
+        parts.iter_mut().find(|(tag, _)| tag == b"OS/2").unwrap().1[6..8].copy_from_slice(&3u16.to_be_bytes());
+        condensed = font_of(parts);
+        install(vec![static_face(&INTER_REGULAR, family, 400), condensed, variable_face_over(family, widths)]);
+        let named = json!({"font": format!("{}-401", family.replace(' ', ""))});
+        let regular = width(named.clone(), &[]);
+        let heavy = width(named, &[json!({"variations": {"wght": 900}})]);
+        if reaches {
+            let axes = width(json!({"font": family}), &[json!({"variations": {"wght": 900, "wdth": 75}})]);
+            assert!(same(heavy, axes) && !same(heavy, regular), "{family}: {heavy} vs {axes}, regular {regular}");
+        } else {
+            assert!(same(heavy, regular), "{family}: no face has both, the condensed one stays: {heavy} vs {regular}");
+        }
+    }
 }
 
 /// The slant decides before the weight: an upright variable face does not replace a static italic

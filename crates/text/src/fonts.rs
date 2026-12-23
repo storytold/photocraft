@@ -990,7 +990,7 @@ impl FontDb {
             .enumerate()
             .filter(|(_, f)| reaches(f, "wght", weight))
             .filter(|(_, f)| slant_fits(f) || !slant_fits(chosen))
-            .filter(|(_, f)| f.width() == chosen.width() || f.has_width_axis())
+            .filter(|(_, f)| (width.is_some() && at_width(f)) || f.width() == chosen.width() || reaches(f, "wdth", chosen.width().percentage()))
             .min_by_key(|(_, f)| (!at_width(f), slanted(f) != style.italic))?;
         // A chosen face at the asked weight is only left for one that adds the asked width.
         (!at_weight || at_width(face)).then_some(index)

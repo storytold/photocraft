@@ -278,7 +278,11 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     let font_key = ["font", "family", "fontStyle", "weight", "italic"].iter().any(|k| p.get(k).is_some());
     let family = p.get("font").or_else(|| p.get("family")).and_then(Value::as_str);
     let font_style = p.get("fontStyle").and_then(Value::as_str);
+    let same_family = family.is_some_and(|v| v == s.font_family);
     if let Some(v) = family {
+        if same_family && p.get("weight").is_some() {
+            carry_named_width(s);
+        }
         s.font_family = v.to_string();
         s.postscript_name = None;
         // Photoshop accepts either a family name or a face's PostScript name in the font field.
@@ -328,14 +332,8 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     if let Some(v) = p.get("weight").and_then(Value::as_f64) {
         let weight = v.clamp(1.0, 1000.0) as u16;
         if s.weight != weight {
-            // Only the face's name says it is condensed or expanded: keep that as the width axis,
-            // for the variable face that may draw the new weight (#27104).
-            if let Some(ps) = s.postscript_name.take()
-                && !s.variations.iter().any(|f| f.axis == "wdth")
-                && let Some(value) = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.named_width(&s.font_family, &ps)
-            {
-                s.variations.push(FontVariation { axis: "wdth".into(), value });
-            }
+            carry_named_width(s);
+            s.postscript_name = None;
             s.font_style.clear();
         }
         s.variations.retain(|f| f.axis != "wght");
@@ -363,7 +361,7 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     if family.is_some() && font_style.is_none() {
         if s.postscript_name.is_some() {
             s.font_style.clear();
-        } else {
+        } else if !(same_family && width_needs_variable_face(s)) {
             let mut text = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
             // Choose the new family's default face. Keep the old label only when it describes
             // that face, or states the requested weight and slant when there is no exact face.
@@ -372,14 +370,28 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
         }
     } else if font_key && s.postscript_name.is_none() {
         let requested_style = (!s.font_style.is_empty()).then_some(s.font_style.as_str());
-        // A static face of that weight is not named over a width only the variable face has (#27104).
-        let keeps_width =
-            s.variations.iter().any(|f| f.axis == "wdth") && photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.needs_variable_face(s);
-        if !keeps_width {
+        if !width_needs_variable_face(s) {
             s.postscript_name = installed_postscript(&s.font_family, s.weight, s.italic, requested_style);
         }
     }
     any
+}
+
+/// Keeps the width of the condensed or expanded face `s` names as a `wdth` axis value, before the
+/// name goes: the variable face that may draw another weight has no other record of it (#27104).
+fn carry_named_width(s: &mut CharStyle) {
+    if let Some(ps) = &s.postscript_name
+        && !s.variations.iter().any(|f| f.axis == "wdth")
+        && let Some(value) = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.named_width(&s.font_family, ps)
+    {
+        s.variations.push(FontVariation { axis: "wdth".into(), value });
+    }
+}
+
+/// Whether `s` sets a width that only a variable face of its family has: naming the static face of
+/// its weight would lose that width (#27104).
+fn width_needs_variable_face(s: &CharStyle) -> bool {
+    s.variations.iter().any(|f| f.axis == "wdth") && photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.needs_variable_face(s)
 }
 
 fn keep_family_face(s: &mut CharStyle, face: Option<photocraft_text::fonts::FaceInfo>) {
