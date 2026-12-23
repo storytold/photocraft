@@ -99,6 +99,8 @@ fn rotate_arbitrary_turns_a_generative_backgrounds_variations() {
         let shown = doc.layers[0].surface().unwrap().clone();
         let mut hidden = Surface::new(fmt);
         hidden.fill_rect(Rect::new(0, 0, 40, 20), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+        // An asymmetric marker on the right, so the turn's direction and angle show in the result.
+        hidden.fill_rect(Rect::new(30, 5, 40, 15), &photocraft_raster::from_rgba(&fmt, [0.0, 0.0, 1.0, 1.0]));
         doc.layers[0].generative = Some(std::sync::Arc::new(photocraft_doc::Generative::new("a cloud", vec![shown, hidden])));
         Ok(())
     })
@@ -112,6 +114,15 @@ fn rotate_arbitrary_turns_a_generative_backgrounds_variations() {
     assert_eq!(surf.rgba(0, 0), [0.0, 1.0, 0.0, 1.0], "the uncovered corner is background colour");
     assert_eq!(surf.rgba(w - 1, h - 1), [0.0, 1.0, 0.0, 1.0]);
     assert_eq!(surf.rgba(w / 2, h / 2), [1.0, 0.0, 0.0, 1.0], "the variation's own pixels, turned");
+    // The marker's centre (35, 10) is 15 px right of the old centre. Turned 30° clockwise it lands
+    // 15·cos30 right of and 15·sin30 below the new centre. A -30° turn would put it above, a 210°
+    // turn on the left and no turn at all near the middle row.
+    let (sn, cs) = 30f64.to_radians().sin_cos();
+    let at = |dx: f64, dy: f64| surf.rgba((f64::from(w) / 2.0 + dx).floor() as i32, (f64::from(h) / 2.0 + dy).floor() as i32);
+    assert_eq!(at(15.0 * cs, 15.0 * sn), [0.0, 0.0, 1.0, 1.0], "the marker turned 30° clockwise");
+    assert_eq!(at(15.0 * cs, -15.0 * sn), [0.0, 1.0, 0.0, 1.0], "not turned the other way: background colour there");
+    assert_eq!(at(-15.0 * cs, -15.0 * sn), [1.0, 0.0, 0.0, 1.0], "not turned 210°: the variation's red there");
+    assert_eq!(at(15.0, 0.0), [1.0, 0.0, 0.0, 1.0], "not left unturned: red where the marker was");
 }
 
 #[test]
