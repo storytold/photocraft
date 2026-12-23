@@ -454,6 +454,22 @@ pub(super) fn prepare_several(
     })
 }
 
+/// Whether the picture includes the layer: it, every group around it and the layers these are
+/// clipped to are visible.
+fn layer_drawn(doc: &Document, layer: LayerId) -> bool {
+    let Some(path) = doc.path_of(layer) else { return false };
+    let mut siblings = &doc.layers[..];
+    for i in path {
+        let Some(l) = siblings.get(i) else { return false };
+        let base = siblings.iter().take(i + 1).rfind(|l| !l.clipped);
+        if !l.visible || base.is_some_and(|b| !b.visible) {
+            return false;
+        }
+        siblings = l.children().unwrap_or(&[]);
+    }
+    true
+}
+
 pub(super) fn prepare_lone(
     doc: &Document,
     surf: &photocraft_raster::Surface,
@@ -477,8 +493,9 @@ pub(super) fn prepare_lone(
     let (lifted, rest) = tc::split_gray_selected(surf, sel).map_err(|e| e.to_string())?.ok_or("this channel can't be transformed")?;
     check_cancel(canceled)?;
     let mut pd = doc.clone();
-    // Alpha channels, the Quick Mask and disabled masks change no layer: they keep the grey preview.
-    let shows_through_layer = *target == json!("mask") && doc.layer(layer).and_then(|l| l.mask.as_ref()).is_some_and(|m| m.enabled);
+    // Alpha channels, the Quick Mask, disabled masks and masks of layers that aren't drawn change
+    // nothing in the picture: they keep the grey preview.
+    let shows_through_layer = *target == json!("mask") && doc.layer(layer).and_then(|l| l.mask.as_ref()).is_some_and(|m| m.enabled) && layer_drawn(doc, layer);
     let tp = json!({ "target": target });
     if let Ok(Some(s)) = tc::lone_target_mut(&mut pd, Some(layer), &tp) {
         *s = rest;

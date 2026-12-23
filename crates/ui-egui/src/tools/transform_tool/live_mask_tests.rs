@@ -19,6 +19,36 @@ fn a_disabled_lone_mask_keeps_the_grey_preview() {
     assert!(live_mask_doc(&mut app).is_none());
 }
 
+/// #29102 review: a layer that isn't drawn shows nothing through its mask, so the grey values show
+/// what the box moves.
+#[test]
+fn a_lone_mask_of_a_layer_that_is_not_drawn_keeps_the_grey_preview() {
+    for hidden in ["nothing", "layer", "group", "clip base"] {
+        let mut app = masked_app(false);
+        app.session
+            .edit("Arrange", |doc, active| {
+                let id = active.unwrap();
+                let i = doc.path_of(id).unwrap()[0];
+                let mut layer = doc.layers.remove(i);
+                layer.visible = hidden != "layer";
+                layer.clipped = true;
+                let mut base = photocraft_doc::Layer::group("base", Vec::new());
+                base.visible = hidden != "clip base";
+                let mut group = photocraft_doc::Layer::group("group", vec![base, layer]);
+                group.visible = hidden != "group";
+                doc.layers.push(group);
+                Ok(())
+            })
+            .unwrap();
+        app.sync_views();
+        app.ui.mask_target = true;
+        begin(&mut app, &gpu_ctx()).unwrap();
+        move_box(&mut app, 6.0, 0.0);
+        crate::canvas::display_doc(&mut app, 0);
+        assert_eq!(live_mask_drawn(&app), hidden == "nothing", "hidden: {hidden}");
+    }
+}
+
 /// #9650: the canvas shows the layer masked by the mask where the box puts it, rebuilt only
 /// when the box changes, and recomposites only where the mask moves.
 #[test]
