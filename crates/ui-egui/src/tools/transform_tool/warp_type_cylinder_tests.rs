@@ -32,7 +32,8 @@ fn text(app: &PhotocraftApp) -> photocraft_doc::TextLayer {
 fn the_style_menu_over_type_lists_cylinder() {
     let app = warping_type();
     let (entries, values) = (style_entries(), warp_values(session_warp(&app)));
-    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 900.0)).build_ui(move |ui| {
+    // Tall enough for the open list, a share of the window, to show every style without scrolling.
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 2000.0)).build_ui(move |ui| {
         let _ = WarpFields::new(&entries, values.clone()).on_type().show(ui);
     });
     PhotocraftApp::setup_context(&h.ctx, Default::default());
