@@ -1,0 +1,259 @@
+//! #26063: Save As's "ICC Profile: <profile name>" box. It opens ticked each time; unticked, the file is written
+//! without the document's profile (PSD, TIFF, PNG, JPEG) and the open document keeps it. `file.saveAs` takes it as
+//! `embedProfile`, recorded steps keep it, and the `save` event's `embedProfiles` imports to it and exports from it.
+//! Save a Copy is unchanged, and a bad value is an error.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use craft::host::{Picked, ScriptedFiles};
+use craft::ui::dialog::{DialogId, StackDialog};
+use craft::ui::patterns::form_dialogs::HostedParamDialog;
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use photocraft_engine::actions_cmds::{Action, ActionStep};
+use serde_json::{Value, json};
+
+use crate::dialogs::save_as_icc_ui::{EMBED, KIND};
+use crate::{PhotocraftApp, Services, menus};
+
+/// The bytes the app's writer was given, by path.
+type Written = Rc<RefCell<HashMap<String, Vec<u8>>>>;
+
+/// An app with a Display P3 document (a profile no format writes as a shorthand chunk), the real encoders, a writer
+/// that keeps the bytes, and file dialogs the test answers.
+fn app() -> (Box<PhotocraftApp>, Arc<ScriptedFiles>, Written) {
+    let files = Arc::new(ScriptedFiles::held());
+    let written: Written = Default::default();
+    let w = written.clone();
+    let services = Services {
+        export: Some(Box::new(|doc: &photocraft_doc::Document, path: &str, settings: &crate::ExportSettings| {
+            photocraft_io::export(doc, path, &settings.io_options()).map(|result| (result.bytes, result.warnings)).map_err(|error| error.to_string())
+        })),
+        write: Some(Box::new(move |path: &str, bytes: &[u8]| {
+            w.borrow_mut().insert(path.to_string(), bytes.to_vec());
+            Ok(())
+        })),
+        files: Some(files.clone()),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 8, "height": 8, "profile": "display-p3"})).unwrap();
+    assert!(app.session.active().unwrap().doc.icc_profile.is_some(), "the document has a profile");
+    (app, files, written)
+}
+
+/// File › Save As with no path, its dialog answered with `path`.
+fn pick(app: &mut PhotocraftApp, files: &ScriptedFiles, path: &str) {
+    let ctx = app.ctx().clone();
+    menus::invoke(app, &ctx, "file.saveAs", json!({})).unwrap();
+    files.answer(Picked::Paths(vec![PathBuf::from(path)])).expect("the save dialog is open");
+    app.poll_file_dialog();
+}
+
+/// The open ICC Profile question.
+fn question(app: &PhotocraftApp) -> Option<DialogId> {
+    let dialogs = &app.framework.dialogs;
+    dialogs.stack().ids().find(|id| dialogs.get_by_id::<HostedParamDialog>(*id).and_then(StackDialog::key) == Some(KIND))
+}
+
+/// The box's value in the open question, after a pass of the dialog host has loaded its defaults.
+fn ticked(app: &mut PhotocraftApp) -> Option<bool> {
+    crate::dialogs::testing::show(app);
+    let id = question(app)?;
+    crate::new_layer_ui::testing::fields(app, id).bool(EMBED)
+}
+
+/// Answers the question with the box at `embed`, then OK; a JPEG or TIFF goes on to its options, answered with OK.
+fn answer(app: &mut PhotocraftApp, embed: bool) {
+    crate::dialogs::testing::show(app);
+    let id = question(app).expect("the question is open");
+    crate::new_layer_ui::testing::set(app, id, EMBED, json!(embed)).unwrap();
+    crate::dialogs::testing::confirm(app, id).unwrap();
+    if app.parked_save.is_some() {
+        let ctx = app.ctx().clone();
+        crate::format_prompts::confirm(app, &ctx);
+    }
+}
+
+/// Whether the file written to `path` carries a profile, read back by the importer.
+fn has_profile(written: &Written, path: &str) -> bool {
+    let bytes = written.borrow().get(path).cloned().unwrap_or_else(|| panic!("{path} was written"));
+    photocraft_io::import(path, &bytes).unwrap().document.icc_profile.is_some()
+}
+
+/// The newest journaled `file.saveAs` step.
+fn last_save_as(app: &PhotocraftApp) -> Value {
+    app.session.journal.iter().rev().find(|(id, _)| id == "file.saveAs").map(|(_, step)| step.clone()).expect("a Save As step")
+}
+
+#[test]
+fn the_box_names_the_profile_and_opens_ticked_each_time() {
+    let (mut app, files, written) = app();
+    pick(&mut app, &files, "/pics/first.psd");
+    assert!(written.borrow().is_empty(), "the save waits on the question");
+    assert_eq!(ticked(&mut app), Some(true), "ticked on the first open");
+    let name = crate::chrome_ui::profile_name(&app.session.active().unwrap().doc);
+    let id = question(&app).unwrap();
+    crate::new_layer_ui::testing::set(&mut app, id, EMBED, json!(false)).unwrap();
+    crate::dialogs::testing::cancel(&mut app, id).unwrap();
+    assert!(question(&app).is_none() && written.borrow().is_empty(), "Cancel saves nothing");
+    pick(&mut app, &files, "/pics/first.psd");
+    assert_eq!(ticked(&mut app), Some(true), "unticking is not remembered");
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(900.0, 600.0))
+        .with_max_steps(64)
+        .with_context(app.ctx().clone())
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::CheckBox, &format!("ICC Profile: {name}"));
+    h.get_by_role_and_label(Role::Button, "OK");
+}
+
+#[test]
+fn unticked_writes_no_profile_and_the_document_keeps_it() {
+    for ext in ["psd", "tif", "png", "jpg"] {
+        for embed in [true, false] {
+            let (mut app, files, written) = app();
+            let path = format!("/pics/out.{ext}");
+            pick(&mut app, &files, &path);
+            answer(&mut app, embed);
+            assert_eq!(has_profile(&written, &path), embed, "{ext}, box {embed}");
+            assert!(app.session.active().unwrap().doc.icc_profile.is_some(), "{ext}, box {embed}: the document keeps its profile");
+        }
+    }
+}
+
+#[test]
+fn a_document_without_a_profile_saves_without_asking() {
+    let (mut app, files, written) = app();
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    pick(&mut app, &files, "/pics/untagged.png");
+    assert!(question(&app).is_none());
+    assert!(written.borrow().contains_key("/pics/untagged.png"));
+}
+
+#[test]
+fn file_save_as_takes_embed_profile_and_the_recorded_step_keeps_it() {
+    let (mut app, files, written) = app();
+    let ctx = app.ctx().clone();
+    menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "/pics/script.png", "embedProfile": false})).unwrap();
+    assert!(question(&app).is_none(), "a script's answer doesn't ask");
+    assert!(!has_profile(&written, "/pics/script.png"));
+    assert_eq!(last_save_as(&app)["embedProfile"], json!(false), "the step records the answer");
+    // The box unticked in the dialog is recorded too; ticked (the default) adds nothing.
+    pick(&mut app, &files, "/pics/dialog.png");
+    answer(&mut app, false);
+    assert_eq!(last_save_as(&app)["embedProfile"], json!(false));
+    pick(&mut app, &files, "/pics/dialog.png");
+    answer(&mut app, true);
+    assert_eq!(last_save_as(&app).get("embedProfile"), None);
+    // Played back, the recorded step writes without the profile.
+    app.replay_save("file.saveAs", &json!({"path": "/pics/replayed.png", "embedProfile": false})).unwrap();
+    assert!(!has_profile(&written, "/pics/replayed.png"));
+    app.replay_save("file.saveAs", &json!({"path": "/pics/replayed-default.png"})).unwrap();
+    assert!(has_profile(&written, "/pics/replayed-default.png"));
+}
+
+#[test]
+fn a_bad_embed_profile_is_an_error() {
+    let (mut app, _, written) = app();
+    let ctx = app.ctx().clone();
+    for bad in [json!("no"), json!(0), json!([false])] {
+        let r = menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "/pics/bad.png", "embedProfile": bad}));
+        assert!(r.is_err(), "{bad}");
+        assert!(app.replay_save("file.saveAs", &json!({"path": "/pics/bad.png", "embedProfile": bad})).is_err(), "{bad}");
+    }
+    assert!(written.borrow().is_empty());
+}
+
+#[test]
+fn save_a_copy_still_embeds_the_profile_without_asking() {
+    let (mut app, files, written) = app();
+    let ctx = app.ctx().clone();
+    menus::invoke(&mut app, &ctx, "file.saveACopy", json!({})).unwrap();
+    files.answer(Picked::Paths(vec![PathBuf::from("/pics/copy.png")])).expect("the save dialog is open");
+    app.poll_file_dialog();
+    assert!(question(&app).is_none(), "Save a Copy has no ICC Profile question");
+    assert!(has_profile(&written, "/pics/copy.png"));
+}
+
+#[test]
+fn the_save_events_embed_profiles_imports_and_exports_as_embed_profile() {
+    let steps = vec![
+        ActionStep::new("file.saveAs", json!({"path": "/out/plain.png", "embedProfile": false})),
+        ActionStep::new("file.saveAs", json!({"folder": "/out", "extension": "png", "embedProfile": false})),
+        ActionStep::new("file.saveAs", json!({"path": "/out/kept.png"})),
+    ];
+    let (bytes, skipped) = photocraft_engine::atn_cmds::export("Saves", &[&Action::new("A", steps.clone())], &[], false).unwrap();
+    assert!(skipped.is_empty());
+    let file = craft_psd::atn::parse(&bytes).unwrap();
+    let embeds: Vec<_> = file.actions[0].items.iter().map(|item| item.descriptor.as_ref().unwrap().get("embedProfiles").cloned()).collect();
+    let off = Some(craft_psd::descriptor::Value::Boolean(false));
+    assert_eq!(embeds, [off.clone(), off, None]);
+    let imported = photocraft_engine::atn_cmds::import(&bytes).unwrap();
+    assert_eq!(imported.actions[0].steps, steps);
+    // A hand-edited step whose value the command would refuse is not exported as a save that embeds.
+    let bad = vec![ActionStep::new("file.saveAs", json!({"path": "/out/bad.png", "embedProfile": "false"}))];
+    let exported = photocraft_engine::atn_cmds::export("Saves", &[&Action::new("A", bad)], &[], false);
+    assert!(exported.map_or(true, |(_, skipped)| !skipped.is_empty()), "the step is reported, not exported");
+}
+
+#[test]
+fn the_question_keeps_a_scripts_tiff_layers_answer() {
+    let (mut app, files, written) = app();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let ctx = app.ctx().clone();
+    menus::invoke(&mut app, &ctx, "file.saveAs", json!({"tiffLayers": false})).unwrap();
+    files.answer(Picked::Paths(vec![PathBuf::from("/pics/flat.tif")])).expect("the save dialog is open");
+    app.poll_file_dialog();
+    answer(&mut app, true);
+    assert_eq!(last_save_as(&app)["tiffLayers"], json!(false), "the step keeps the script's answer");
+    let bytes = written.borrow().get("/pics/flat.tif").cloned().expect("the TIFF was written");
+    let saved = photocraft_io::import("/pics/flat.tif", &bytes).unwrap().document;
+    assert!(saved.layers.len() < app.session.active().unwrap().doc.layers.len(), "the layers were discarded");
+}
+
+/// File › Save of a flat file asks for its name; confirming the document's own file with the box unticked records a
+/// plain Save that keeps the answer, and playing it back writes no profile either.
+#[test]
+fn a_plain_save_with_the_box_unticked_records_and_replays_it() {
+    for ext in ["png", "jpg", "tif"] {
+        let (mut app, files, written) = app();
+        let path = format!("/pics/own.{ext}");
+        let bytes = photocraft_io::export(&app.session.active().unwrap().doc, &path, &Default::default()).unwrap().bytes;
+        let doc = photocraft_io::import(&path, &bytes).unwrap().document;
+        assert!(doc.icc_profile.is_some(), "{ext}: the opened file has a profile");
+        app.session.add_document(doc, Some(path.clone()));
+        // The dialog File › Save opens for a flat file it can't write straight back.
+        app.save_dialog_flow(None, crate::FormatChoices::default(), true, true).unwrap();
+        files.answer(Picked::Paths(vec![PathBuf::from(&path)])).expect("Save asks for the file name");
+        app.poll_file_dialog();
+        answer(&mut app, false);
+        assert!(!has_profile(&written, &path), "{ext}: written without the profile");
+        let (id, step) = app.session.journal.last().cloned().expect("the save is journaled");
+        assert_eq!(id, "file.save", "{ext}: recorded as a plain Save");
+        assert_eq!(step.get("path"), None, "{ext}: no fixed path");
+        assert_eq!(step["embedProfile"], json!(false), "{ext}: the step keeps the box");
+        written.borrow_mut().clear();
+        app.replay_save("file.save", &step).unwrap();
+        assert!(!has_profile(&written, &path), "{ext}: played back without the profile");
+    }
+}
+
+/// The native file is written without the profile too, so the box means the same for every format that holds one.
+#[test]
+fn unticked_writes_no_profile_into_the_native_file() {
+    for embed in [true, false] {
+        let (mut app, files, written) = app();
+        pick(&mut app, &files, "/pics/out.pcraft");
+        answer(&mut app, embed);
+        assert_eq!(has_profile(&written, "/pics/out.pcraft"), embed, "box {embed}");
+        assert!(app.session.active().unwrap().doc.icc_profile.is_some(), "box {embed}: the document keeps its profile");
+    }
+}

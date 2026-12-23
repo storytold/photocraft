@@ -28,6 +28,9 @@ pub struct ParkedSave {
     pub record: &'static str,
     /// The format asked about, with what only its answer needs.
     pub format: ParkedFormat,
+    /// Save As › ICC Profile, answered before the format prompt (#26063): `Some(false)` writes
+    /// the file without the document's profile. `None` embeds it, as before.
+    pub embed_profile: Option<bool>,
 }
 
 /// The format a [`ParkedSave`] asks about.
@@ -47,13 +50,18 @@ impl ParkedSave {
     /// if another tab is active now. Closed meanwhile, the active tab's, and the write reports
     /// the closed document.
     pub fn settings(&self, app: &mut PhotocraftApp) -> ExportSettings {
-        app.with_document(self.doc, |app| Ok(app.save_settings())).unwrap_or_else(|_| app.save_settings())
+        let settings = app.with_document(self.doc, |app| Ok(app.save_settings())).unwrap_or_else(|_| app.save_settings());
+        ExportSettings { embed_icc: self.embed_profile.unwrap_or(settings.embed_icc), ..settings }
     }
 
     /// The params the answered save is recorded with before the format adds its own: the path,
     /// none for a plain Save, which writes whichever file the action is played on (#3531).
     pub fn step(&self) -> Value {
-        if self.record == "file.save" { json!({}) } else { json!({"path": self.path}) }
+        let mut step = if self.record == "file.save" { json!({}) } else { json!({"path": self.path}) };
+        if let Some(embed) = self.embed_profile {
+            step["embedProfile"] = embed.into();
+        }
+        step
     }
 }
 

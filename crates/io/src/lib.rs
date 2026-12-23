@@ -1498,7 +1498,11 @@ fn export_stages_with_renderer(
         return Ok(res.into());
     }
     if ext == photocraft_format::EXTENSION {
-        let doc = named_for_file(doc, name_or_ext);
+        let mut doc = named_for_file(doc, name_or_ext);
+        // Saved without its profile (Save As › ICC Profile unticked): the file holds none, like the other formats.
+        if !opts.encode.embed_icc && doc.icc_profile.is_some() {
+            doc.to_mut().icc_profile = None;
+        }
         let thumbnail = Some(photocraft_compose::thumbnail(doc.as_ref(), 256));
         ctl.check().map_err(|_| IoError::Cancelled)?;
         ctl.progress(PCRAFT_THUMBNAIL_DONE);
