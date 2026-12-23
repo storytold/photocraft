@@ -2,7 +2,8 @@
 //! the pixels are the same as with it on.
 use super::*;
 use photocraft_color::{Color, ColorMode, SampleType};
-use photocraft_doc::{Adjustment, Effect, FxCommon, Shadow};
+use photocraft_doc::vector::{ShapeLayer, VectorMask};
+use photocraft_doc::{Adjustment, Effect, FxCommon, LayerMask, Shadow};
 use photocraft_geom::Size;
 use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -22,7 +23,8 @@ impl Drop for Switch {
     }
 }
 
-/// Several tiles in both directions, two layers with effect maps, an adjustment on top.
+/// Several tiles in both directions, two layers with effect maps, feathered masks, a feathered
+/// shape and an adjustment on top.
 fn stack(mode: ColorMode, depth: SampleType) -> Document {
     let mut d = Document::new("t", Size::new(300, 280), mode, depth);
     let format = d.pixel_format();
@@ -50,10 +52,15 @@ fn stack(mode: ColorMode, depth: SampleType) -> Document {
     };
     let mut half = layer("half", Rect::new(90, 70, 295, 275), [0.2, 0.7, 0.4, 0.6], true);
     half.blend = BlendMode::Multiply;
+    half.vector_mask = Some(VectorMask { feather: 5.0, ..VectorMask::new(photocraft_vector::shapes::ellipse(95.0, 75.0, 190.0, 190.0)) });
+    half.mask = Some(LayerMask { feather: 7.0, ..LayerMask::reveal_all() });
+    let path = photocraft_vector::shapes::ellipse(30.0, 40.0, 240.0, 200.0);
+    let shape = ShapeLayer { path, fill: Some(Fill::Solid(Color::BLACK)), feather: 6.0, ..ShapeLayer::default() };
     d.layers = vec![
         layer("base", Rect::new(0, 0, 300, 280), [0.8, 0.6, 0.3, 1.0], false),
         layer("box", Rect::new(20, 15, 270, 265), [0.9, 0.1, 0.2, 0.8], true),
         half,
+        Layer::new("shape", LayerContent::Shape(shape)),
         Layer::new("invert", LayerContent::Adjustment(Adjustment::Invert)),
     ]
     .into();
@@ -109,8 +116,9 @@ fn off_gives_the_same_pixels_bit_for_bit() {
     let bits = |b: &Buffer| -> Vec<[u32; 4]> { b.px.iter().map(|p| p.map(f32::to_bits)).collect() };
     for mode in [ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab, ColorMode::Grayscale] {
         for depth in [SampleType::U8, SampleType::U16] {
-            let d = stack(mode, depth);
             let draw = |on: bool| {
+                // A new document each time: nothing comes from a cache.
+                let d = stack(mode, depth);
                 set_multithreaded(on);
                 purge_effect_cache();
                 let whole = render(&d, d.bounds());
@@ -120,4 +128,19 @@ fn off_gives_the_same_pixels_bit_for_bit() {
             assert!(draw(true) == draw(false), "{mode:?} {depth:?}: the pixels differ");
         }
     }
+}
+
+/// The crates below are told to stay on the calling thread, and develop code that only knows rayon
+/// gets one worker.
+#[test]
+fn off_reaches_the_crates_below() {
+    use photocraft_raster::serial::parallel_allowed;
+    use rayon::prelude::*;
+    let _switch = Switch::hold();
+    let workers = || par::nested_rayon(|| (0..64).into_par_iter().map(|_| std::thread::current().id()).collect::<HashSet<_>>().len());
+    assert!(par::nested(parallel_allowed));
+    set_multithreaded(false);
+    assert!(!par::nested(parallel_allowed));
+    assert!(parallel_allowed(), "only while the call runs");
+    assert_eq!(workers(), 1);
 }

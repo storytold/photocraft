@@ -40,7 +40,7 @@ pub fn downsample(s: &Surface, k: u32) -> Surface {
         };
         let rows = (w * bpp).max(1);
         super::par::for_each_chunk(&mut chunk, rows, |i, row| fill((row, y + i as i32)));
-        out.write_interleaved(Rect::new(x0, y, x1, end), &chunk);
+        super::par::nested(|| out.write_interleaved(Rect::new(x0, y, x1, end), &chunk));
         y = end;
     }
     out

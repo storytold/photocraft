@@ -27,7 +27,7 @@ impl RenderVectorMasks {
         // Compilation is sequential. Rendering can enter Rayon and must happen after
         // initialization, so waiting tiles cannot re-enter a slot still being built.
         let compiled = slot.get_or_init(|| photocraft_vector::CompiledVectorMask::new(mask));
-        compiled.render(rect)
+        super::par::nested(|| compiled.render(rect))
     }
 }
 

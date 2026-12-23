@@ -18,6 +18,26 @@ pub fn multithreaded() -> bool {
     cfg!(not(target_arch = "wasm32")) && MULTITHREADED.load(Ordering::Relaxed)
 }
 
+/// Runs `f`, which calls into a crate below that spreads its own work over cores: on this thread
+/// alone when multithreaded compositing is off.
+pub(crate) fn nested<R>(f: impl FnOnce() -> R) -> R {
+    if multithreaded() { f() } else { photocraft_raster::serial::on_this_thread(f) }
+}
+
+/// [`nested`] for code that only uses rayon and cannot be told to stay on this thread (the shared
+/// develop code): off, its jobs run one after another in a one-thread pool. `f` must take no lock
+/// of this crate, so that waiting for the pool cannot deadlock.
+pub(crate) fn nested_rayon<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    #[cfg(not(target_arch = "wasm32"))]
+    if !multithreaded() {
+        static ONE: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+        if let Some(pool) = ONE.get_or_init(|| rayon::ThreadPoolBuilder::new().num_threads(1).build().ok()) {
+            return pool.install(f);
+        }
+    }
+    f()
+}
+
 /// `f(index, chunk)` for every `len`-long chunk of `v` (the last may be shorter).
 pub(crate) fn for_each_chunk<T: Send>(v: &mut [T], len: usize, f: impl Fn(usize, &mut [T]) + Sync + Send) {
     #[cfg(not(target_arch = "wasm32"))]
