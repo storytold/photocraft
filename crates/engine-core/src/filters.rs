@@ -729,8 +729,12 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: Some("Cmd+Alt+F"),
             params: "{}",
             enabled: |s| {
-                has_filterable_layer(s)?;
-                last_filter(s).map(|_| ()).ok_or_else(|| "no filter applied yet".into())
+                let last = last_filter(s);
+                // On every ink of a Multichannel document it runs where the filter it repeats does (#27246).
+                if !last.as_ref().is_some_and(|(id, p)| crate::channel_cmds::filters_every_ink(s, id, p)) {
+                    has_filterable_layer(s)?;
+                }
+                last.map(|_| ()).ok_or_else(|| "no filter applied yet".into())
             },
             run: |s, p| {
                 let (id, mut params) = last_filter(s).ok_or_else(|| EngineError::Other("no filter applied yet".into()))?;

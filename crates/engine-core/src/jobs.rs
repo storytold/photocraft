@@ -2241,6 +2241,12 @@ impl Session {
                 if let Some(st) = self.docs.get_mut(index).filter(|d| d.doc.id == checkpoint.doc.id) {
                     st.channel_view.all_inks = true;
                 }
+                if crate::channel_cmds::INK_FILTERS.contains(&id) {
+                    let own_key = params.get("coalesce").and_then(Value::as_str).is_none();
+                    self.journal_inks_as_one_step(journal_mark, own_key);
+                    // Fade holds the last ink alone: fading it would shift the colours (#27246).
+                    self.edit_state.fade = None;
+                }
                 Ok(Started::Done(last))
             }
             Err(e) => {
@@ -2254,6 +2260,23 @@ impl Session {
                 Err(e)
             }
         }
+    }
+
+    /// A filter that ran on every ink is one step without a channel: played in another document it
+    /// finds the inks there, which may be fewer (#27246). `own_key`: the caller gave no history key.
+    fn journal_inks_as_one_step(&mut self, mark: usize, own_key: bool) {
+        if self.journal.len() <= mark {
+            return;
+        }
+        let Some((id, mut params)) = self.journal.pop() else { return };
+        if let Some(object) = params.as_object_mut() {
+            object.remove("target");
+            if own_key {
+                object.remove("coalesce");
+            }
+        }
+        self.journal.truncate(mark);
+        self.journal.push((id, params));
     }
 
     fn run_on_inks(&mut self, id: &str, params: &Value, inks: &[usize], key: &str, last: &mut Value) -> Result<()> {
@@ -2670,6 +2693,10 @@ fn panic_at(step: &str) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "box_blur_multichannel_tests.rs"]
+mod box_blur_multichannel_tests;
 
 #[cfg(test)]
 #[path = "../../io/tests/support/recovery_psd.rs"]
