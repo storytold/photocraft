@@ -893,16 +893,29 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                 msg: "mode `clear` can't erase a layer with Lock Transparent Pixels on".into(),
             });
         }
-        if ink {
+        // The ink and the tone it was turned into, to keep the samples the gradient did not paint exactly.
+        let ink_before = if ink {
+            let ink_samples = crate::allocation::read_region(surf, area, "painting a gradient in an ink channel")?;
             crate::channel_cmds::invert_region(surf, area)?;
-        }
+            let tone_samples = crate::allocation::read_region(surf, area, "painting a gradient in an ink channel")?;
+            Some((ink_samples, tone_samples))
+        } else {
+            None
+        };
         photocraft_algo::paint::in_document_mode(doc_mode, || {
             paint_gradient(surf, area, from, to, shape, &stops, reverse, opacity, mode, dither, sel.as_ref(), lock);
         });
-        if ink {
-            crate::channel_cmds::invert_region(surf, area)?;
-            // Turning the whole area over stored its tiles, also those the gradient left without ink.
-            surf.prune();
+        if let Some((ink_samples, tone_samples)) = ink_before {
+            let mut painted = crate::allocation::read_region(surf, area, "painting a gradient in an ink channel")?;
+            // A sample the gradient left alone (a selection hole, zero coverage) goes back as it was
+            // stored: turning it over twice can move a 32-bit value by a rounding step.
+            for ((now, ink_sample), tone_sample) in painted.iter_mut().zip(&ink_samples).zip(&tone_samples) {
+                *now = if *now == *tone_sample { *ink_sample } else { 1.0 - *now };
+            }
+            surf.try_write_region(area, &painted)?;
+            // The write stored every tile of the area, also those the gradient left without ink.
+            // Tiles outside the area were not touched, so they are not read.
+            surf.prune_in(area);
         }
         Ok(())
     })?;

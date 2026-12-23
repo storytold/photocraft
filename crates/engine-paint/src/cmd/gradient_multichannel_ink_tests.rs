@@ -89,6 +89,40 @@ fn tiles_between_two_selected_parts_are_not_stored() {
 }
 
 #[test]
+fn a_selection_hole_keeps_the_stored_32_bit_samples() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 800, "height": 20, "mode": "rgb", "depth": 32, "background": "white"})).unwrap();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    // 0.1 is a value that does not survive turning it over twice in 32-bit floats (1 - (1 - 0.1) = 0.10000002).
+    let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
+    let area = doc.bounds();
+    for channel in &mut doc.channels {
+        channel.surface.try_write_region(area, &vec![0.1; 800 * 20]).unwrap();
+    }
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 800, "height": 20})).unwrap();
+    s.execute("select.rect", json!({"x": 300, "y": 0, "width": 200, "height": 20, "mode": "subtract"})).unwrap();
+    let hole = |s: &Session| -> Vec<u32> {
+        let doc = &s.active().unwrap().doc;
+        (0..3).flat_map(|k| (300..500).map(move |x| (k, x))).map(|(k, x)| doc.channels[k].surface.pixel(x, 10)[0].to_bits()).collect()
+    };
+    let before = hole(&s);
+    drag(&mut s, json!({}));
+    assert_eq!(hole(&s), before, "the samples of the hole are stored as they were, bit for bit");
+    assert!(stored(&s, 0, 101) > 99.0, "the selected part has ink");
+}
+
+#[test]
+fn only_tiles_of_the_area_are_pruned() {
+    // A tile outside the selection that holds nothing but the default ink stays as it was stored.
+    let mut s = session(true);
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 50, "height": 20})).unwrap();
+    std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).channels[0].surface.tile_mut(photocraft_geom::TileCoord { tx: 3, ty: 0 });
+    drag(&mut s, json!({"colors": ["#000000", "#808080"]}));
+    let stored: Vec<i32> = s.active().unwrap().doc.channels[0].surface.tiles().map(|(tile, _)| tile.rect().x0).collect();
+    assert_eq!(stored, [0, 768]);
+}
+
+#[test]
 fn the_step_is_draw_classic_gradient_and_undo_restores_every_ink() {
     let mut s = session(true);
     s.execute("edit.fill", json!({"contents": "color", "color": "#336699"})).unwrap();
