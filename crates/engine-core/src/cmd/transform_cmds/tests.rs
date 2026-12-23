@@ -24,6 +24,18 @@ fn active_bounds(s: &Session) -> Rect {
 }
 
 #[test]
+fn point_layout_waits_for_the_requested_glyph_policy() {
+    let mut engine = photocraft_text::TextEngine::new();
+    let text = photocraft_doc::TextLayer { text: "Hello".into(), ..Default::default() };
+    for requested in [false, true] {
+        engine.fonts.set_missing_glyph_protection(!requested);
+        assert!(point_layout_for_policy(&mut engine, &text, 72.0, requested).is_none());
+        engine.fonts.set_missing_glyph_protection(requested);
+        assert!(point_layout_for_policy(&mut engine, &text, 72.0, requested).is_some());
+    }
+}
+
+#[test]
 fn arbitrary_rotation_uses_the_stored_sampler_when_a_smart_filter_cannot_render() {
     let red = [1., 0., 0., 1.];
     let blue = [0., 0., 1., 1.];
@@ -1324,6 +1336,135 @@ fn flip_horizontal_mirrors_a_masked_layer_about_what_shows() {
     s.execute("edit.transform.flipHorizontal", json!({})).unwrap();
     assert_eq!(active_frame(&s), shown, "the visible part flips in place");
     assert!(active_bounds(&s).x0 > pixels.x0, "the hidden pixels swing out past the shown ones: {:?} from {pixels:?}", active_bounds(&s));
+}
+
+#[test]
+fn targeted_linked_mask_with_selection_transforms_mask_alone() {
+    let mut s = masked(&[Rect::new(10, 10, 20, 20)], true);
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 10, "height": 10})).unwrap();
+    s.execute("edit.transform", json!({"matrix": [1, 0, 0, 1, 0, 40], "target": "mask"})).unwrap();
+    assert_eq!(active_bounds(&s), Rect::new(10, 10, 30, 20), "layer pixels stay put");
+    assert!(mask_at(&s, 15, 55) < 0.01, "selected mask region moved");
+    assert!(mask_at(&s, 15, 15) > 0.99, "vacated mask region reads as default");
+    assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(10, 50, 20, 60));
+}
+
+/// A selection over nothing but the mask's default value still has pixels to move.
+#[test]
+fn a_selection_of_default_mask_pixels_transforms_them() {
+    let mut s = masked(&[Rect::new(10, 10, 20, 20)], true);
+    s.execute("select.rect", json!({"x": 40, "y": 10, "width": 10, "height": 10})).unwrap();
+    s.execute("edit.transform", json!({"dx": -30, "dy": 0, "target": "mask"})).unwrap();
+    assert!(mask_at(&s, 15, 15) > 0.99, "the revealed pixels moved over the hidden ones");
+}
+
+#[test]
+fn adjustment_layer_linked_mask_is_lone_target() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 80, "height": 80, "background": "white"})).unwrap();
+    s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("paint mask", |doc, _| {
+        let m = doc.layer_mut(id).unwrap().mask.as_mut().unwrap();
+        assert!(m.linked, "adjustment masks start linked");
+        m.surface.fill_rect(Rect::new(10, 10, 30, 30), &[0.0]);
+        Ok(())
+    })
+    .unwrap();
+    assert!(lone_target(&s.active().unwrap().doc, Some(id), &json!({"target": "mask"})).unwrap().is_some());
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    assert!(lone_target(&s.active().unwrap().doc, Some(id), &json!({"target": "mask"})).unwrap().is_some());
+    s.execute("edit.transform", json!({"matrix": [1, 0, 0, 1, 30, 0], "target": "mask"})).unwrap();
+    assert!(mask_at(&s, 45, 15) < 0.01, "selected adjustment mask moved");
+    assert!(mask_at(&s, 15, 15) > 0.99, "vacated adjustment mask reads as default");
+    assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(40, 10, 60, 30));
+}
+
+/// An adjustment layer selected or linked with a pixel layer transforms with it: its linked mask is
+/// a target of its own only when the layer is on its own.
+#[test]
+fn an_adjustment_mask_moves_with_the_layers_selected_or_linked_with_it() {
+    for linked in [false, true] {
+        let mut s = session_depth(8);
+        let pixels = s.active().unwrap().active_layer.unwrap();
+        let before = active_bounds(&s);
+        s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+        let adjustment = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.select", json!({"layer": pixels.0})).unwrap();
+        s.execute("layer.select", json!({"layer": adjustment.0, "mode": "add"})).unwrap();
+        if linked {
+            s.execute("layer.linkLayers", json!({})).unwrap();
+            s.execute("layer.select", json!({"layer": adjustment.0})).unwrap();
+        }
+        assert_eq!(s.active().unwrap().active_layer, Some(adjustment));
+        s.execute("edit.transform", json!({"dx": 7, "dy": 0, "target": "mask"})).unwrap();
+        let after = s.active().unwrap().doc.layer(pixels).unwrap().surface().unwrap().content_bounds();
+        assert_eq!(after.x0, before.x0 + 7, "linked {linked}: the pixel layer moves too");
+    }
+}
+
+/// Measured on the reference application: a selection limits a transform to the targeted mask, also when the
+/// layer has a linked vector mask; without a selection both masks move with the layer.
+#[test]
+fn a_selected_mask_moves_without_its_linked_vector_mask() {
+    let mut s = masked(&[Rect::new(10, 10, 20, 20)], true);
+    s.execute("layer.vectorMask.revealAll", json!({})).unwrap();
+    let alone = |s: &Session| {
+        let st = s.active().unwrap();
+        lone_target(&st.doc, st.active_layer, &json!({"target": "mask"})).unwrap().is_some()
+    };
+    assert!(!alone(&s));
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 10, "height": 10})).unwrap();
+    assert!(alone(&s));
+}
+
+/// The layer mask and the linked vector mask of an adjustment layer stay in line.
+#[test]
+fn an_adjustment_mask_moves_with_its_linked_vector_mask() {
+    let mut s = session_depth(8);
+    s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    s.execute("layer.vectorMask.revealAll", json!({})).unwrap();
+    let adjustment = |s: &Session| {
+        let st = s.active().unwrap();
+        st.doc.layer(st.active_layer.unwrap()).unwrap().vector_mask.clone().unwrap()
+    };
+    let square = photocraft_doc::vector::Path::new(vec![photocraft_doc::vector::Subpath::polygon(&[(10.0, 10.0), (40.0, 10.0), (40.0, 40.0), (10.0, 40.0)])]);
+    s.edit("path", |doc, active| {
+        let layer = doc.layer_mut(active.unwrap()).unwrap();
+        layer.vector_mask.as_mut().unwrap().path = square;
+        layer.mask.as_mut().unwrap().surface.fill_rect(Rect::new(10, 10, 40, 40), &[0.0]);
+        Ok(())
+    })
+    .unwrap();
+    assert!(adjustment(&s).linked);
+    let before = adjustment(&s).path.control_bounds().unwrap();
+    s.execute("edit.transform", json!({"dx": 7, "dy": 0, "target": "mask"})).unwrap();
+    assert!((adjustment(&s).path.control_bounds().unwrap().0 - before.0 - 7.0).abs() < 1e-6);
+}
+
+#[test]
+fn position_lock_refuses_a_lone_linked_mask_but_not_an_unlinked_one() {
+    let lock = |s: &mut Session, id: LayerId| {
+        s.edit("lock", |doc, _| {
+            doc.layer_mut(id).unwrap().locks.position = true;
+            Ok(())
+        })
+        .unwrap();
+    };
+    let mut s = masked(&[Rect::new(10, 10, 20, 20)], true);
+    let id = s.active().unwrap().active_layer.unwrap();
+    lock(&mut s, id);
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 10, "height": 10})).unwrap();
+    let before = mask_at(&s, 15, 15);
+    assert!(s.execute("edit.transform", json!({"matrix": [1, 0, 0, 1, 0, 40], "target": "mask"})).is_err(), "selected linked mask of a locked layer");
+    assert_eq!(mask_at(&s, 15, 15), before, "a refused transform changes nothing");
+
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 80, "height": 80, "background": "white"})).unwrap();
+    s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    lock(&mut s, id);
+    assert!(s.execute("edit.transform", json!({"matrix": [1, 0, 0, 1, 30, 0], "target": "mask"})).is_err(), "adjustment layer's mask, no selection");
 }
 
 /// The active layer's pixels inside its content bounds.
