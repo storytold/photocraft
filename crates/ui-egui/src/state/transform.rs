@@ -265,10 +265,10 @@ impl FreeTransform {
     }
 
     /// Whether the box has been changed by what is applied so far: a running drag counts once it ends. In Warp mode
-    /// this is the opposite of [`Self::untouched`].
+    /// the warp alone decides, against the one the box opened with.
     pub(crate) fn change_applied(&self) -> bool {
         if self.session.warp().is_some() {
-            return !self.untouched();
+            return if self.warp_opening.is_some() { self.warp_differs_from_opening() } else { !self.untouched() };
         }
         let opened = self.placed.as_ref().map_or_else(|| BoxState::from_rect(self.session.rect()).quad, |p| p.quad);
         self.session.applied_state().quad != opened
