@@ -431,6 +431,28 @@ fn edits_transparency(filter: &FilterParams, layer: &Layer) -> bool {
         ) || layer.surface().is_none_or(|surface| surface.format().alpha))
 }
 
+/// The command id of Filter > Stylize > Diffuse.
+pub const DIFFUSE_ID: &str = "filter.stylize.diffuse";
+
+/// Diffuse's refusal on an empty pixel layer, worded as the reference's (#29484).
+pub const DIFFUSE_EMPTY: &str = "Could not complete the Diffuse command because the selected area is empty.";
+
+/// Diffuse with `p` (its target filled in) stops on an empty pixel layer before it edits anything (#29484), as
+/// Brightness/Contrast does (#14359). A mask, an alpha channel or the Quick Mask as the target, and a smart object, run
+/// as before.
+pub(crate) fn diffuse_empty_refusal(s: &Session, p: &Value) -> Result<()> {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if matches!(layer.content, LayerContent::Raster(_)) && crate::layer_multi_cmds::layer_bounds(layer).is_none() {
+        return Err(EngineError::Other(DIFFUSE_EMPTY.into()));
+    }
+    Ok(())
+}
+
 pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
     if id == "filter.distort.displace" {
         crate::smart_cmds::mockup::validate_filter_edit(&Value::Null, p, false)?;
@@ -456,6 +478,9 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         && s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| l.generative.is_some() && matches!(l.content, LayerContent::Raster(_)))
     {
         return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
+    }
+    if id == DIFFUSE_ID {
+        diffuse_empty_refusal(s, p)?;
     }
     let label = preset(id).map_or(fp.label(), |(name, _)| name).to_string();
     let msg = label.clone();
