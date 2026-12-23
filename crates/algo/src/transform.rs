@@ -281,6 +281,8 @@ pub fn warp_surface(src: &Surface, src_rect: Rect, h: &Homography, interp: Inter
 /// [`warp_surface`] for content whose canvas is `canvas` (a smart object's source): a bicubic
 /// downscale's pre-reduction repeats the canvas edge instead of fading into transparency, so an
 /// opaque edge stays opaque where the placed edge falls on a pixel boundary (#16932).
+/// Bicubic by a perspective map repeats the content's own edge instead and draws the outline by
+/// coverage alone, which keeps that edge opaque too.
 pub fn warp_surface_in_canvas(
     src: &Surface,
     src_rect: Rect,
