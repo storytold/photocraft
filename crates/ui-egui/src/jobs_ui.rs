@@ -74,8 +74,8 @@ pub(crate) struct OpenBatch {
     /// The tab position of the set's first document: after the documents and opens there when it
     /// started.
     base: usize,
-    /// The `seq` of every member whose document is in place.
-    opened: Vec<usize>,
+    /// The `seq` and document of every member whose document is in place.
+    opened: Vec<(usize, DocId)>,
     /// Failure messages of members that did not open, in the order they failed: shown as one
     /// grouped alert when the set is done, not one modal per file (#23908).
     failures: Vec<String>,
@@ -449,9 +449,9 @@ pub(crate) fn note_batch_failure(app: &mut PhotocraftApp, order: OpenOrder, msg:
 /// A member of a set opened at once (not in the background): its document is in place at the
 /// end, so later members go after it.
 #[cfg(test)]
-pub(crate) fn opened_in_order(jobs: &mut JobsUi, order: OpenOrder) {
+pub(crate) fn opened_in_order(jobs: &mut JobsUi, order: OpenOrder, document: DocId) {
     if let Some(batch) = jobs.batches.iter_mut().find(|b| b.id == order.batch) {
-        batch.opened.push(order.seq);
+        batch.opened.push((order.seq, document));
     }
 }
 
@@ -473,18 +473,37 @@ pub(crate) fn end_batch(app: &mut PhotocraftApp) {
 }
 
 /// The tab position for a member of a set that just opened: after the members before it that
-/// have opened, so the set reads in order whichever order the opens finish in.
-fn batch_slot(jobs: &mut JobsUi, order: OpenOrder) -> Option<usize> {
-    let batch = jobs.batches.iter_mut().find(|b| b.id == order.batch)?;
-    let slot = batch.base + batch.opened.iter().filter(|s| **s < order.seq).count();
-    batch.opened.push(order.seq);
+/// have opened, so the set reads in order whichever order the opens finish in. The session's
+/// opening order gets the set's order too: Ctrl+Tab and the Window menu's numbers follow it (#27775).
+fn batch_slot(app: &mut PhotocraftApp, document: DocId, order: OpenOrder) -> Option<usize> {
+    let batch = app.jobs.batches.iter_mut().find(|b| b.id == order.batch)?;
+    let slot = batch.base + batch.opened.iter().filter(|(seq, _)| *seq < order.seq).count();
+    // Next to the nearest member still open: after one before it, else before one after it.
+    let others: Vec<DocId> = app.session.document_opening_order().iter().copied().filter(|id| *id != document).collect();
+    let open = || batch.opened.iter().filter_map(|(seq, id)| Some((*seq, others.iter().position(|other| other == id)?)));
+    let before = open().filter(|(seq, _)| *seq < order.seq).max_by_key(|(seq, _)| *seq).map(|(_, at)| at + 1);
+    let place = before.or_else(|| open().filter(|(seq, _)| *seq > order.seq).min_by_key(|(seq, _)| *seq).map(|(_, at)| at));
+    batch.opened.push((order.seq, document));
+    if let Some(place) = place {
+        app.session.move_in_opening_order(document, place);
+    }
     Some(slot)
 }
 
-/// Where a finished open puts its tab: an explicit slot (a file dropped on the tabs) wins;
+/// A set's member `previous` was replaced by `document` (a re-developed raw): the members still
+/// opening find their place next to the new one.
+pub(crate) fn replaced_in_batch(jobs: &mut JobsUi, previous: DocId, document: DocId) {
+    for (_, id) in jobs.batches.iter_mut().flat_map(|b| &mut b.opened) {
+        if *id == previous {
+            *id = document;
+        }
+    }
+}
+
+/// Where a finished open puts the tab of its `document`: an explicit slot (a file dropped on the tabs) wins;
 /// otherwise its place in a set opened together, if that set is still tracked.
-pub(crate) fn tab_slot(app: &mut PhotocraftApp, slot: Option<usize>, order: Option<OpenOrder>) -> Option<usize> {
-    let in_set = order.and_then(|o| batch_slot(&mut app.jobs, o));
+pub(crate) fn tab_slot(app: &mut PhotocraftApp, document: DocId, slot: Option<usize>, order: Option<OpenOrder>) -> Option<usize> {
+    let in_set = order.and_then(|o| batch_slot(app, document, o));
     slot.or(in_set)
 }
 
@@ -1103,7 +1122,7 @@ fn finish_open_bytes(
         crate::open_prompt::arrive(app, held(doc, read_only, None, true));
         return Ok(());
     }
-    if let Some(slot) = tab_slot(app, slot, order) {
+    if let Some(slot) = tab_slot(app, document, slot, order) {
         let _ = app.run("document.move", json!({"document": index, "to": slot}));
     }
     after_open(app, document, name, path, &warnings, bytes.as_ref())
