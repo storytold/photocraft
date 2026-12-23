@@ -39,7 +39,15 @@ fn a_family_picked_without_a_style_leaves_new_type_a_style_it_has() {
         pick_family(&mut app, MONO_FAMILY);
         let style = app.ui.tool_options.type_style.clone();
         assert_eq!(app.ui.tool_options.type_font, MONO_FAMILY, "with a type layer: {with_layer}");
-        assert!(has(MONO_FAMILY, &style), "new type takes a style {MONO_FAMILY} has, not {style:?} (with a type layer: {with_layer})");
+        assert_eq!(style, super::fonts::styles(MONO_FAMILY)[0], "new type takes {MONO_FAMILY}'s first style (with a type layer: {with_layer})");
+        if with_layer {
+            let st = app.session.active().unwrap();
+            let runs = super::text_layer(&st.doc, st.active_layer.unwrap()).unwrap().char_runs();
+            assert!(
+                runs.iter().all(|r| r.style.font_family == MONO_FAMILY && r.style.font_style == "SemiBold"),
+                "the layer's own type keeps its style: {runs:?}"
+            );
+        }
         // Back to a family that has that style too: it stays.
         pick_family(&mut app, DEFAULT_FAMILY);
         assert_eq!(app.ui.tool_options.type_style, style, "{DEFAULT_FAMILY} has {style:?} (with a type layer: {with_layer})");
