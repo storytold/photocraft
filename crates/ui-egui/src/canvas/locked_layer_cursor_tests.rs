@@ -218,6 +218,17 @@ fn a_classic_gradient_is_blocked_on_a_lock_all_layer() {
 }
 
 #[test]
+fn a_classic_gradient_is_blocked_on_a_lock_all_group() {
+    let mut h = pixel_layer();
+    h.state_mut().ui.tool_options.gradient_classic = true;
+    h.state_mut().run("layer.groupLayers", json!({})).unwrap();
+    let normal = image_cursor(&mut h, Tool::Gradient);
+    assert_ne!(normal, BLOCKED, "an unlocked group");
+    h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
+    assert_eq!(image_cursor(&mut h, Tool::Gradient), BLOCKED, "Lock All");
+}
+
+#[test]
 fn a_locked_group_blocks() {
     let mut h = pixel_layer();
     h.state_mut().run("layer.new.group", json!({})).unwrap();
