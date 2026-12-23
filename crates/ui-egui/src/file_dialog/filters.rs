@@ -161,7 +161,7 @@ fn netpbm_as_pnm(suggested: &str) -> String {
 /// The save type `ext` names, by its ID (first extension): the type it is first for (`.psb` is
 /// PSB, not PSD's second extension), else any type that lists it (`.jpeg` is JPEG), else the type
 /// of the writable codec it is an alias of (`.fts` is FITS, which lists only `.fits` and `.fit`).
-fn save_type(ext: &str) -> Option<&'static str> {
+pub(super) fn save_type(ext: &str) -> Option<&'static str> {
     let ext = ext.to_ascii_lowercase();
     let own = SAVE_FILTERS.iter().find(|(_, exts)| exts[0] == ext);
     let listed = own.or_else(|| SAVE_FILTERS.iter().find(|(_, exts)| exts.contains(&ext.as_str()))).map(|(_, exts)| exts[0]);
