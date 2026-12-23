@@ -533,6 +533,15 @@ fn lens_enabled(s: &Session) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Adaptive Wide Angle is also off in 32-bit RGB (#27519). 32-bit Grayscale was not measured and keeps it.
+fn wide_angle_enabled(s: &Session) -> std::result::Result<(), String> {
+    // First the depth: `lens_enabled`'s reason on a type layer makes the menu offer to rasterize the layer, here for nothing.
+    if s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::F32) {
+        return Err("not available in 32-bit documents".into());
+    }
+    lens_enabled(s)
+}
+
 fn raw_enabled(s: &Session) -> std::result::Result<(), String> {
     // A targeted alpha channel or Quick Mask is filtered instead of the layer (#10457).
     if !crate::channel_cmds::edits_channel(s) {
@@ -877,7 +886,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Filter"],
             shortcut: Some("Cmd+Alt+Shift+A"),
             params: r##"{"model":"auto|fisheye|perspective|fullSpherical","focalLength":0..200=0,"cropFactor":0.1..10=1,"scale":50..150=100,"constraints":[{"a":[x,y],"b":[x,y],"orientation":"free|horizontal|vertical"}]}"##,
-            enabled: lens_enabled,
+            enabled: wide_angle_enabled,
             run: adaptive_wide_angle,
             journal: true,
         },
@@ -907,6 +916,9 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "lens_batch_gray_tests.rs"]
 mod lens_batch_gray_tests;
+#[cfg(test)]
+#[path = "wide_angle_depth_tests.rs"]
+mod wide_angle_depth_tests;
 #[cfg(test)]
 mod tests {
 
