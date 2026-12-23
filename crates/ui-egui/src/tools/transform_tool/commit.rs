@@ -813,8 +813,16 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
             pv.textures = craft::imaging::ui::transform_preview::PreviewTextures::new(&mut app.texture_serials, format!("transform-{}", pv.session), pixels);
         }
     }
-    // A flattened layer's texels (type, shapes, smart objects, groups) hold its opacity and fill,
-    // which the composite now applies: prepare them again without, over the same rectangle. So do
+    // A mask given to a group around the layer clips the moving pixels in place (#27058), also those
+    // of a selected part, which have no `clip`. The composite takes the texels as they are: they hold no
+    // opacity, fill or group's mask, nor a style given to the layer since they were read.
+    let pixels_move = t.layers.is_empty() && !t.selection && t.target.is_none() && t.path.is_none();
+    let plain = pixels_move && t.content_aware.is_none() && !crate::frame_tool::frame_transform(t) && pv.styled.is_none();
+    if plain && crate::transform_fx::in_group_with_mask(&st.doc, LayerId(t.layer)) {
+        pv.styled = Some(craft::imaging::ui::transform_preview::StyledPreview::new(format!("transform-{}-styled", pv.session)));
+    }
+    // A flattened layer's texels (type, shapes, smart objects, groups) may hold the adjustments over
+    // it, which the composite now applies: prepare them again without, over the same rectangle. So do
     // a pixel layer's, once they are adjusted. And with the adjustments when the composite is gone.
     if let Some((b, max_side)) = bare {
         let authorize = pv.source_authorize.or(authorize);
@@ -846,7 +854,8 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
     // A group composited in its place in the stack shows the live layers in it: a smart object shown or
     // edited since the box opened is drawn without its smart filters too.
     if t.layers.is_empty()
-        && let Some(group) = st.doc.layer(LayerId(t.layer)).filter(|l| super::in_place::blends_through(l, st.doc.mode))
+        && let Some(group) = st.doc.layer(LayerId(t.layer)).filter(|l| matches!(l.content, LayerContent::Group(_)))
+        && (super::in_place::blends_through(group, st.doc.mode) || crate::transform_fx::in_styled_masked_group(&st.doc, group.id))
     {
         let authorize = pv.source_authorize.or(authorize);
         photocraft_engine::smart_cmds::with_source_context(st.path.as_deref(), authorize, || {
@@ -878,18 +887,18 @@ fn reread_texels(
     }
     // Hidden now, the layer or its groups may be shown again: the visibility hides the preview.
     super::clip::show_with_ancestors(&mut doc, id);
-    let (session, bare_now, composited) = (pv.session, pv.bare, pv.styled.is_some());
+    let (session, bare_now) = (pv.session, pv.bare);
     // Letters outside a text box stay in the texels, which keep the area they are drawn over.
     // Smart objects stay without their smart filters. Those that go back into their place in the stack have
     // no groups around them in their texels.
-    let flat = super::preview::Flat::box_phase(bare_now, true).in_place(super::has_uncovered_over(&doc, id));
+    let flat = super::preview::Flat::box_phase(bare_now).in_place(super::has_uncovered_over(&doc, id));
     // Warp, and a warp held under a box mode, can draw texels of their own, made as Warp made them; the box's are
     // then kept for leaving it, and the other way around in a box mode.
     let stored_warp = pv.other_texels.as_ref().is_some_and(|o| o.stored_warp);
-    let mask = doc.layer(id).and_then(|l| super::begin::warp_mask(l, doc.bounds()));
+    let masks = super::begin::warp_masks(&doc, id);
     let warp_text = matches!(doc.layer(id).map(|l| &l.content), Some(LayerContent::Text(text)) if text.warp.is_some());
     // Warp Text is paired also after Warp was left: a Redo into it swaps the texels back.
-    let paired = pv.other_texels.is_some() || warp_text || (mask.is_some() && (in_warp || pv.held.is_some()));
+    let paired = pv.other_texels.is_some() || warp_text || (!masks.is_empty() && (in_warp || pv.held.is_some()));
     let box_rect = match &pv.other_texels {
         Some(o) if in_warp => o.texture_rect,
         _ => pv.texture_rect,
@@ -903,18 +912,18 @@ fn reread_texels(
         let bounds = doc.layer(id).and_then(photocraft_engine::warp_cmds::smart_warp_doc_space).map(|w| w.bounds);
         bounds.zip(super::begin::without_smart_warp(&doc, id, st.path.as_deref(), authorize)).and_then(|(r, plain)| {
             let area = photocraft_geom::Rect::new(r[0].round() as i32, r[1].round() as i32, r[2].round() as i32, r[3].round() as i32);
-            (!area.is_empty()).then(|| super::preview::warp_preview_image(&plain, id, area, max_side, bare_now, composited))
+            (!area.is_empty()).then(|| super::preview::warp_preview_image(&plain, id, area, max_side, bare_now))
         })
     } else if matches!(doc.layer(id).map(|l| &l.content), Some(LayerContent::Text(_))) {
         // Type without its Warp Text, over the bounds that one bends.
         let plain = super::begin::without_type_warp(&doc, id);
         let area = plain.layer(id).map(|l| photocraft_engine::transform_cmds::transform_bounds(&plain, l)).filter(|area| !area.is_empty());
-        area.map(|area| super::preview::warp_preview_image(&plain, id, area, max_side, bare_now, composited))
+        area.map(|area| super::preview::warp_preview_image(&plain, id, area, max_side, bare_now))
     } else {
         // An ordinary Warp goes on with the box's texels (a stored warp and smart filters as the box shows
-        // them), the unlinked masks in them.
+        // them), the masks it leaves in place in them.
         let mut image = image.clone();
-        if let Some(mask) = &mask {
+        for mask in &masks {
             mask.clip_image(&mut image, uv, bounds);
         }
         Some((image, uv))

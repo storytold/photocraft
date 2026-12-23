@@ -1299,23 +1299,35 @@ fn frame_in_box(t: &FreeTransform, frame: Rect) -> Option<[[f64; 2]; 4]> {
     Some(moved.map(|c| [c.x, c.y]))
 }
 
-/// The unlinked masks of a flattened layer over `canvas`, which the box's texels leave to its composite and an
-/// ordinary Warp's texels carry ([`keep_placed_masks_in_warp`]). A pixel layer's stay in place in both.
-pub(super) fn warp_mask(l: &photocraft_doc::Layer, canvas: photocraft_geom::Rect) -> Option<crate::transform_fx::PlacedMask> {
-    (!matches!(l.content, LayerContent::Raster(_))).then(|| crate::transform_fx::PlacedMask::all(l, canvas)).flatten()
+/// The unlinked masks of flattened layer `id` and the masks of the groups around it, which the box's texels leave to
+/// its composite and an ordinary Warp's texels carry ([`keep_placed_masks_in_warp`]). A pixel layer's stay in place in
+/// both. The groups' stay out under a layer that blends with this one: Warp's texels then go back into the live
+/// document ([`super::in_place`]), whose groups have them.
+pub(super) fn warp_masks(doc: &Document, id: LayerId) -> Vec<crate::transform_fx::PlacedMask> {
+    use crate::transform_fx::PlacedMask;
+    let Some(layer) = doc.layer(id).filter(|l| !matches!(l.content, LayerContent::Raster(_))) else { return Vec::new() };
+    let mut masks: Vec<_> = PlacedMask::all(layer, doc.bounds()).into_iter().collect();
+    if !super::has_uncovered_over(doc, id) {
+        masks.extend(PlacedMask::around(doc, id));
+    }
+    masks
 }
 
 /// The box's moving texels of a flattened layer (group, shape, smart object) leave its unlinked
-/// masks to the box's composite, which Warp mode doesn't draw: the mesh shows the texels alone.
+/// masks and those of the groups around it to the box's composite, which Warp mode doesn't draw:
+/// the mesh shows the texels alone.
 /// Warp mode then shows the box's texels with the masks applied where they are, so they move with
 /// the pixels as before the box applied them in place. The box's texels are kept for leaving Warp
 /// ([`OtherTexels`]). Nothing is read again: the texels are the ones the box prepared (with its
 /// file policy, over its frame), and the masks are the document's as Warp is entered, so texels
 /// made on an earlier entry are dropped and made again.
 fn keep_placed_masks_in_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let flattened = |l: &photocraft_doc::Layer| !matches!(l.content, LayerContent::Raster(_)) && crate::transform_fx::has_placed_mask(l);
+    let flattened = |doc: &Document, l: &photocraft_doc::Layer| {
+        !matches!(l.content, LayerContent::Raster(_)) && (crate::transform_fx::has_placed_mask(l) || crate::transform_fx::in_masked_group(doc, l.id))
+    };
     // Texels still on their way would arrive without the masks: take them first.
-    if app.ui.transform.as_ref().is_some_and(|t| app.session.active().and_then(|st| st.doc.layer(LayerId(t.layer))).is_some_and(flattened)) {
+    let masked_layer = |t: &FreeTransform| app.session.active().is_some_and(|st| st.doc.layer(LayerId(t.layer)).is_some_and(|l| flattened(&st.doc, l)));
+    if app.ui.transform.as_ref().is_some_and(masked_layer) {
         finish_preview(app, ctx, true);
     }
     // This is an ordinary Warp: a stored warp is edited without coming here ([`enter_warp`]). The texels kept from
@@ -1330,7 +1342,6 @@ fn keep_placed_masks_in_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
         return;
     }
     let (id, session) = (LayerId(t.layer), t.id);
-    let Some(layer) = st.doc.layer(id) else { return };
     // A pair left from an earlier entry is stale: the session is back on the box's texels, and the masks may have changed.
     let stale = pv.other_texels.is_some();
     // The area the box's texels cover, as the mesh takes it ([`enter_warp`]): a placed smart
@@ -1346,15 +1357,19 @@ fn keep_placed_masks_in_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
         .unwrap_or_else(|| photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &[id]));
     // The mask is built over the document, as the box's composite builds it: a feather blurs
     // in what lies outside the texels' area too.
-    let mask = warp_mask(layer, st.doc.bounds());
+    let masks = warp_masks(&st.doc, id);
     let Some(pv) = app.transform_preview.as_mut() else { return };
     if stale {
         pv.other_texels = None;
     }
-    let Some(mask) = mask else { return };
+    if masks.is_empty() {
+        return;
+    }
     let Some((image, uv)) = pv.textures.level_image(0) else { return };
     let mut image = (*image).clone();
-    mask.clip_image(&mut image, uv, area);
+    for mask in &masks {
+        mask.clip_image(&mut image, uv, area);
+    }
     let masked = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}-masked"), PreviewPixels::new(image, uv));
     let texture_rect = pv.texture_rect.take();
     pv.other_texels = Some(OtherTexels { texture: std::mem::replace(&mut pv.textures, masked), texture_rect, stored_warp: false, stale: false });
@@ -1391,7 +1406,7 @@ fn preview_without_smart_warp(app: &mut PhotocraftApp, ctx: &egui::Context, r: [
     let max_side = ctx.input(|i| i.max_texture_side).max(app.gpu.as_ref().map_or(1, |g| g.max_texture_side()));
     let Some(pv) = app.transform_preview.as_mut() else { return false };
     let bare = pv.styled.is_some() && bare_texels(&plain, id, pv.clip.as_ref());
-    let (image, uv) = warp_preview_image(&plain, id, b, max_side, bare, pv.styled.is_some());
+    let (image, uv) = warp_preview_image(&plain, id, b, max_side, bare);
     let unwarped = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}-unwarped"), PreviewPixels::new(image, uv));
     pv.other_texels = Some(OtherTexels { texture: std::mem::replace(&mut pv.textures, unwarped), texture_rect: None, stored_warp: true, stale: false });
     true
@@ -1485,8 +1500,8 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
     // Texels read over another area (a paragraph's box, letters outside it) are read again over `b`,
     // and kept as the box mode's texels for leaving Warp ([`OtherTexels`]).
     let reframed = photocraft_engine::transform_cmds::transform_frame_of(&plain, &[id]) != b;
-    // Warp mode shows no composite to clip the texels with an unlinked mask: they carry it.
-    let masked = plain.layer(id).is_some_and(crate::transform_fx::has_placed_mask);
+    // Warp mode shows no composite to clip the texels with an unlinked mask or a group's: they carry it.
+    let masked = plain.layer(id).is_some_and(crate::transform_fx::has_placed_mask) || crate::transform_fx::in_masked_group(&plain, id);
     if (current.is_some() || reframed || masked || app.transform_preview.as_ref().is_some_and(|pv| pv.texture_rect.is_some()))
         && let Some(pv) = app.transform_preview.as_mut()
     {
@@ -1495,7 +1510,7 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
         let bare = pv.styled.is_some() && bare_texels(&plain, id, pv.clip.as_ref());
         // The type is read in full, also when it or its groups are hidden: the opacity hides the preview.
         super::clip::show_with_ancestors(&mut plain, id);
-        let (image, uv) = warp_preview_image(&plain, id, b, max_side, bare, pv.styled.is_some());
+        let (image, uv) = warp_preview_image(&plain, id, b, max_side, bare);
         let warped = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), PreviewPixels::new(image, uv));
         let wide = std::mem::replace(&mut pv.textures, warped);
         let texture_rect = pv.texture_rect.take();
