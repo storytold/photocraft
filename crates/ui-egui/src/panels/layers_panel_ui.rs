@@ -637,7 +637,8 @@ mod tests {
     /// one New Group dialog.
     #[test]
     fn the_new_group_rows_open_the_one_new_group_dialog() {
-        let app = PhotocraftApp::new(nested(), crate::Services::default());
+        let mut app = PhotocraftApp::new(nested(), crate::Services::default());
+        crate::layers_panel_nodes::full_layer_menus(&mut app);
         let rows = panel_rows(&app);
         let at = |id: &str| rows.iter().position(|r| matches!(r, PanelRow::Command(c) if c.id == id)).unwrap_or_else(|| panic!("no row {id}"));
         let collapse = at(fired(LayersPanelCommands::CollapseAll).id.as_str());

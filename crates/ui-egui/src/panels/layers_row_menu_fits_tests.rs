@@ -17,6 +17,8 @@ const WINDOW: egui::Vec2 = egui::vec2(1600.0, 1000.0);
 /// The real window at 1600 x 1000 on a document with a Background and 24 layers.
 fn harness() -> H {
     let mut s = Session::new();
+    // The full menu, the taller one.
+    s.execute("prefs.set", json!({"path": "interface.simplifiedLayerMenus", "value": false})).unwrap();
     s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
     for i in 1..=24 {
         s.execute("layer.new.layer", json!({"name": format!("Layer {i}")})).unwrap();

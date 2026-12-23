@@ -4,7 +4,7 @@
 
 use craft::layers::ui::panel::{LayersPanelCommands, MenuTarget};
 use craft::layers::ui::tree::{LayerRowKey, LayerTree as _};
-use craft::ui::contract::{Bind as _, Entry};
+use craft::ui::contract::Entry;
 use craft::ui::menu::PanelRow;
 use photocraft_doc::LayerId;
 use photocraft_engine::Session;
@@ -117,7 +117,6 @@ fn a_pixel_layers_row_and_the_flyout_list_the_short_block_by_default() {
 
     let labels = flyout_labels(&app);
     let (block, rest) = labels.split_at(short_block().len());
-    // Lock Layers… runs the panel's own dialog command, labelled by the framework.
     assert_eq!(block, short_block());
     assert_eq!(rest.len(), 3, "a separator, Filter Options and Panel Options…: {rest:?}");
     assert_eq!(rest[0], None);
@@ -184,8 +183,11 @@ fn the_short_menus_follow_the_layers_state() {
     app.run("layer.hideLayers", json!({})).unwrap();
     assert!(runs(&app, "layer.showLayers") && !runs(&app, "layer.hideLayers"));
     assert!(row_labels(&app, false).contains(&Some("Show Layers".to_string())));
+
+    // AI Blend into Scene needs pixels, so an empty layer greys it as the Layer menu does.
+    app.run("layer.new.layer", json!({"name": "Empty"})).unwrap();
+    let blend = photocraft_engine::layer_menu_cmds::blend_into_scene::ID;
     let states = crate::panels::layers_panel_ui::command_states(&app);
-    let copy = states.iter().find(|(c, _)| c.id == photocraft_engine::layer_css_cmds::ID).expect("Copy CSS has a state");
-    assert!(!crate::menus::is_enabled(&app, photocraft_engine::layer_css_cmds::ID));
-    assert!(!copy.1.is_enabled(), "Copy CSS of a hidden layer is greyed as in the Layer menu");
+    let live = |id: &str| states.iter().find(|(c, _)| c.id == id).map(|(_, state)| state.is_enabled());
+    assert_eq!((live(blend), live("layer.delete")), (Some(false), Some(true)));
 }

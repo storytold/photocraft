@@ -181,8 +181,7 @@ fn row_menu_offers(app: &PhotocraftApp, multi: bool) -> bool {
 }
 
 fn panel_menu_offers(app: &PhotocraftApp) -> bool {
-    use craft::ui::menu::PanelRow;
-    crate::layers_panel_ui::panel_rows(app).iter().any(|row| matches!(row, PanelRow::Command(c) | PanelRow::Shortcut(c, _) if c.id == ID))
+    crate::layers_panel_ui::panel_rows(app).iter().any(|row| crate::panels::panel_docking::panel_row_command(row).is_some_and(|c| c.id == ID))
 }
 
 /// The reference lists Harmonize in the Layers panel menu and the row menu for one pixel layer or smart object only.
