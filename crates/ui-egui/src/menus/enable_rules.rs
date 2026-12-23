@@ -277,6 +277,23 @@ fn hidden_layer_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
     st.active_layer.and_then(|a| st.doc.layer(a)).is_some_and(photocraft_engine::transform_cmds::hidden_blocks_transform)
 }
 
+/// [`hidden_layer_blocks`] for a call with `params`: one that names the `layer` it works on is judged on that layer,
+/// not the active one (#28115). The engine judges a named flip, rotation or warp itself, with its target. The items
+/// that open a box take no layer and always open on the active one.
+fn hidden_layer_refuses(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value) -> bool {
+    let names_layer =
+        params.get("layer").is_some_and(|l| !l.is_null()) && photocraft_engine::commands::find(id).is_some_and(|spec| spec.params.contains("\"layer\":id"));
+    if !names_layer {
+        return hidden_layer_blocks(app, id);
+    }
+    if id == "edit.transform.warp" || crate::transform_tool::preset_for_command(id).is_some() {
+        return false;
+    }
+    let named = photocraft_engine::cmd::explicit_layer(&app.session, params).ok().flatten();
+    (id.starts_with("edit.transform.") || matches!(id, "edit.puppetWarp" | "edit.perspectiveWarp"))
+        && named.and_then(|l| app.session.active()?.doc.layer(l)).is_some_and(photocraft_engine::transform_cmds::hidden_blocks_transform)
+}
+
 /// Free Transform of one targeted artboard is disabled. Transforming its contents,
 /// a targeted path or channel, or a selection that includes other layers is separate.
 fn free_transform_targets_one_artboard(app: &crate::PhotocraftApp) -> bool {
@@ -309,7 +326,7 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
         return None;
     }
     let st = app.session.active()?;
-    if hidden_layer_blocks(app, id) {
+    if hidden_layer_refuses(app, id, params) {
         return Some(tl!("This command is unavailable because the target layer is hidden.").into());
     }
     // Quick Mask refuses the Select menu's image-based selections, as `disabled_for` greys them (#17794).

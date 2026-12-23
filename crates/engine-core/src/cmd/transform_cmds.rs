@@ -87,13 +87,12 @@ pub fn hidden_blocks_transform(layer: &Layer) -> bool {
 /// same way (#26504), as a disabled command. As the menu's rules: a targeted alpha channel, colour channel or the Quick Mask turns instead of
 /// the layer, and with several layers selected (none named) neither applies. Transform Again, greyed by the same
 /// rule, is refused the same way, and so is a warp of a hidden one, which always works on the layer whatever is
-/// targeted. A Warp box opened while the layer was shown still commits (`_openBox`, sent by the app).
+/// targeted. A Warp box opened while the layer was shown still commits ([`Session::committing_warp_box`]).
 pub(crate) fn admit_greyed_transform(s: &Session, id: &str, p: &Value) -> Result<()> {
     if id == "edit.transform.warp" {
-        let open_box = p.get("_openBox").and_then(Value::as_bool) == Some(true);
         let layer = crate::commands::layer_param(s, p).ok().and_then(|l| s.active()?.doc.layer(l));
         return match layer {
-            Some(layer) if !open_box && hidden_blocks_transform(layer) => Err(EngineError::Disabled(id.to_string(), HIDDEN_LAYER.into())),
+            Some(layer) if !s.committing_warp_box && hidden_blocks_transform(layer) => Err(EngineError::Disabled(id.to_string(), HIDDEN_LAYER.into())),
             _ => Ok(()),
         };
     }

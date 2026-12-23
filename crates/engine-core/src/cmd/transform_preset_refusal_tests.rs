@@ -143,7 +143,9 @@ fn a_hidden_pixel_layer_is_not_turned_or_warped() {
     }
     let arc = json!({"style": "arc", "bend": 50});
     let named = json!({"layer": layer.0, "style": "arc", "bend": 50});
-    for p in [&arc, &named] {
+    // The app's exemption for its open Warp box is session state: a parameter does not reach it.
+    let boxed = json!({"style": "arc", "bend": 50, "_openBox": true});
+    for p in [&arc, &named, &boxed] {
         let err = refused(&mut s, "edit.transform.warp", p.clone(), AutomationErrorCode::CommandDisabled);
         assert!(err.contains("hidden"), "{err}");
     }

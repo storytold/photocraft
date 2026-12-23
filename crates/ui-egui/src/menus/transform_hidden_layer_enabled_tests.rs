@@ -128,6 +128,36 @@ fn a_hidden_pixel_layer_greys_and_refuses_the_transforms_and_warps() {
     }
 }
 
+/// #28115: a call that names its layer is judged on that layer, not on the active one.
+#[test]
+fn a_call_that_names_a_layer_is_judged_on_that_layer() {
+    let mut app = app_with_pixel_layer();
+    let shown = app.session.active().unwrap().active_layer.unwrap().0;
+    app.run("layer.duplicate", json!({})).unwrap();
+    let hidden = app.session.active().unwrap().active_layer.unwrap().0;
+    assert_ne!(shown, hidden);
+    app.run("layer.hideLayers", json!({})).unwrap();
+    // The active layer is hidden, the named one is shown.
+    let steps = history_len(&app);
+    control(&mut app, "ui.menu.invoke", json!({"id": "edit.transform.flipHorizontal", "params": {"layer": shown}})).unwrap();
+    control(&mut app, "ui.menu.invoke", json!({"id": "edit.transform.warp", "params": {"layer": shown, "style": "arc", "bend": 50}})).unwrap();
+    assert_eq!(history_len(&app), steps + 2, "both changed the shown layer");
+    // Free Transform's box always opens on the active layer, so naming another one does not open it.
+    assert!(control(&mut app, "ui.menu.invoke", json!({"id": "edit.transform.scale", "params": {"layer": shown}})).is_err());
+    assert!(app.ui.transform.is_none(), "no box on the hidden layer");
+    // The other way round, the named hidden layer is refused.
+    app.run("layer.select", json!({"layer": shown})).unwrap();
+    for (id, params) in [
+        ("edit.transform.flipHorizontal", json!({"layer": hidden})),
+        ("edit.transform.warp", json!({"layer": hidden, "style": "arc", "bend": 50})),
+        ("edit.puppetWarp", json!({"layer": hidden})),
+    ] {
+        let err = control(&mut app, "ui.menu.invoke", json!({"id": id, "params": params})).expect_err(id);
+        assert!(err.contains("hidden"), "{id}: {err}");
+    }
+    assert_eq!(history_len(&app), steps + 2, "nothing else changed");
+}
+
 #[test]
 fn a_path_or_the_quick_mask_over_a_hidden_smart_object_keeps_transforming_them() {
     let mut app = app_with_smart_object();

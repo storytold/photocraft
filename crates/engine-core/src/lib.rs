@@ -259,6 +259,10 @@ pub struct Session {
     /// the tools still edit and show their text on that working layer there, and their commit
     /// decides what it becomes. No command, action, script or automation request sets it.
     pub type_tool_working_layer: bool,
+    /// Set by the app only while it applies its open Warp box: a box opened while its layer was shown
+    /// still commits after the layer was hidden, which `edit.transform.warp` otherwise refuses
+    /// (#28115). No command, action, script or automation request sets it.
+    pub committing_warp_box: bool,
     /// Lazily allocated query-only scope for a live Type Mask's synchronous script reads.
     type_info_context: Option<type_info_context::State>,
     /// The outer action's original document/history states, independent of command transactions.
