@@ -2026,6 +2026,9 @@ mod lens_blur_shape_menu_tests;
 mod save_copy_extension_case_tests;
 
 #[cfg(test)]
+mod clone_source_temporary_overlay_tests;
+
+#[cfg(test)]
 mod view_compare_split_mode_tests;
 
 #[cfg(test)]
