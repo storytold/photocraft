@@ -1,0 +1,62 @@
+//! The key left of 1 (`channel.toggleColors`, #29289) shows the colour channels under the channel that is active, or
+//! hides them again, as the reference application does.
+
+use super::*;
+
+fn session() -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 20})).unwrap();
+    s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
+    s
+}
+
+/// Runs the command and returns which colour channels are shown.
+fn toggle(s: &mut Session) -> Vec<bool> {
+    let target = s.active().unwrap().channel_view.target;
+    let list = s.execute("channel.toggleColors", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().channel_view.target, target, "the active channel stays active");
+    list["colors"].as_array().unwrap().iter().map(|c| c["visible"] == true).collect()
+}
+
+#[test]
+fn an_active_alpha_gets_and_loses_the_picture_under_it() {
+    let mut s = session();
+    s.execute("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    assert_eq!(toggle(&mut s), [true; 3]);
+    assert!(s.active().unwrap().channel_view.alpha_shown(0), "the alpha is still drawn");
+    assert_eq!(toggle(&mut s), [false; 3]);
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "no history step");
+    // One eye on: the rest join it first.
+    s.execute("channel.setVisible", json!({"channel": "green", "visible": true})).unwrap();
+    assert_eq!(toggle(&mut s), [true; 3]);
+}
+
+#[test]
+fn colour_channels_with_nothing_else_shown_never_go_dark() {
+    let mut s = session();
+    s.execute("channel.target", json!({"channel": "red"})).unwrap();
+    assert_eq!(toggle(&mut s), [true; 3], "Red alone gets the others");
+    assert_eq!(toggle(&mut s), [true; 3]);
+    // A layer mask that is not shown doesn't count, active or not.
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "mask"})).unwrap();
+    assert_eq!(toggle(&mut s), [true; 3]);
+}
+
+#[test]
+fn the_quick_mask_counts_as_a_shown_channel() {
+    let mut s = session();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    assert_eq!(toggle(&mut s), [false; 3]);
+    assert_eq!(toggle(&mut s), [true; 3]);
+}
+
+#[test]
+fn it_is_refused_without_a_document() {
+    let mut s = crate::session();
+    assert!(!s.is_enabled("channel.toggleColors"));
+    assert!(s.execute("channel.toggleColors", json!({})).is_err());
+}

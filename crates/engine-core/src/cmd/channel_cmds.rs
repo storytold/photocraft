@@ -46,6 +46,11 @@ fn can_new_channel(s: &Session) -> std::result::Result<(), String> {
     let active = s.active().ok_or("no document open")?;
     if active.doc.mode == ColorMode::Bitmap { Err("not available in Bitmap mode".into()) } else { Ok(()) }
 }
+/// The key was not measured in Multichannel, whose inks are its image: there is no composite under them to show.
+fn can_toggle_colors(s: &Session) -> std::result::Result<(), String> {
+    let active = s.active().ok_or("no document open")?;
+    if active.doc.mode == ColorMode::Multichannel { Err("not available in Multichannel mode".into()) } else { Ok(()) }
+}
 fn has_channels(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
     if s.active().is_some_and(|d| !d.doc.channels.is_empty()) { Ok(()) } else { Err("the document has no alpha channels".into()) }
@@ -138,10 +143,12 @@ mod tone_target;
 mod view;
 
 #[cfg(test)]
+mod toggle_colors_tests;
+#[cfg(test)]
 mod undo_channel_target_tests;
 
 use calc::{apply_image, calculations};
-use manage::{delete_channel, duplicate_channel, move_channel, new_channel, new_spot, options, rename_channel, set_visible};
+use manage::{delete_channel, duplicate_channel, move_channel, new_channel, new_spot, options, rename_channel, set_visible, toggle_colors};
 pub(crate) use planes::tone;
 pub use planes::{
     GraySurface, IsolatedCurveChannel, channel_format, color_count, curve_channel_for_colors, filter_mask_curve_channel, isolated_curve_channel,
@@ -263,6 +270,17 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             set_visible
         ),
+        // View state like the layer mask overlay, so an action doesn't record it.
+        CommandSpec {
+            id: "channel.toggleColors",
+            label: "Toggle Color Channels",
+            menu: &[],
+            shortcut: None,
+            params: r##"{} (shows every colour channel; hides them all when they are all shown together with an alpha channel or the Quick Mask, so only that stays; the active channel stays active; the key left of 1 with every tool but the Brush and the Pencil; view state, not an undo step)"##,
+            enabled: can_toggle_colors,
+            run: toggle_colors,
+            journal: false,
+        },
         spec!(
             "channel.options",
             "Channel Options…",

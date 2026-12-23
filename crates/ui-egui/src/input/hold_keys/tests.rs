@@ -1219,3 +1219,39 @@ mod rotate_view_label_scrub_tests;
 
 #[path = "../../space_hand_focus_tests.rs"]
 mod space_hand_focus_tests;
+
+/// Whether every colour channel is shown, or none is, and the target.
+fn channels_shown(h: &Harness<'static, Box<PhotocraftApp>>) -> (Vec<bool>, serde_json::Value) {
+    let list = photocraft_engine::channel_cmds::channels_json(h.state().session.active().unwrap());
+    (list["colors"].as_array().unwrap().iter().map(|c| c["visible"] == true).collect(), list["target"].clone())
+}
+
+/// #29289: with an alpha channel active the key left of 1 shows the picture under it and hides it again; the alpha
+/// stays active and history gets no step. The Brush keeps the key for erasing.
+#[test]
+fn the_key_left_of_1_toggles_the_picture_under_an_active_alpha() {
+    let mut h = harness(Tool::Move);
+    h.state_mut().run("channel.new", json!({"name": "Alpha 1"})).unwrap();
+    h.state_mut().run("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+    h.run_steps(2);
+    let (before, alpha) = channels_shown(&h);
+    assert_eq!(before, [false; 3], "only the alpha is shown");
+    let steps = h.state().session.active().unwrap().history.past_len();
+    for shown in [true, false, true] {
+        tap(&mut h, Key::Backtick, Modifiers::NONE);
+        assert_eq!(channels_shown(&h), (vec![shown; 3], alpha.clone()));
+    }
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "no history step");
+
+    h.state_mut().ui.tool = Tool::Brush;
+    h.run_steps(1);
+    tap(&mut h, Key::Backtick, Modifiers::NONE);
+    assert_eq!(channels_shown(&h), (vec![true; 3], alpha.clone()), "the Brush's key erases");
+
+    // A key chosen for erasing only erases.
+    h.state_mut().ui.tool = Tool::Move;
+    h.state_mut().run("edit.keyboardShortcuts", json!({"set": {"tools.temporary.erase": "F9"}})).unwrap();
+    h.run_steps(2);
+    tap(&mut h, Key::F9, Modifiers::NONE);
+    assert_eq!(channels_shown(&h), (vec![true; 3], alpha));
+}
