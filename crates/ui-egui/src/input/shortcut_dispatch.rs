@@ -804,7 +804,12 @@ pub(crate) fn record_view_commands(app: &mut PhotocraftApp) {
     for fired in std::mem::take(&mut app.framework.delivered) {
         match bridge_of(&fired.command) {
             Some((id, Bridged::View(_))) => {
+                // A shortcut that injected input pressed is the client's step (#25938): `automation_input` is still the
+                // pass's that delivered it, as for the commands `shortcuts::handle` runs.
+                let was_control = app.session.control_request;
+                app.session.control_request |= app.automation_input;
                 crate::panels::actions::journal_view(app, id, json!({}));
+                app.session.control_request = was_control;
                 record(app.ctx(), id, Outcome::Ran);
             }
             Some((id, Bridged::ScreenMode(_))) if fired.phase == FirePhase::Press => record(app.ctx(), id, Outcome::Ran),

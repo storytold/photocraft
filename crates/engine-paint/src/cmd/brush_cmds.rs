@@ -2247,11 +2247,13 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
     if s.tools.brush.tip == before.tip && s.tools.brush.tip.is_loaded() == before.tip.is_loaded() {
         std::mem::swap(&mut s.tools.brush.tip, &mut before.tip);
     }
-    // A coalesced gesture (one slider drag) journals as one call: remember the brush it started from.
+    // A coalesced gesture (one slider drag) journals as one call: remember the brush it started from. A control
+    // client's change and the user's are separate entries (#25938), so a gesture of the other origin starts anew.
     let key = p.get("coalesce").and_then(Value::as_str).filter(|_| p.get("preset").is_none() && p.get("reset").is_none());
     let continuing = |s: &Session, k: &str| {
         s.tools.brush_gesture.as_ref().is_some_and(|(g, _)| g == k)
             && s.journal.last().is_some_and(|(id, lp)| id == cmd && lp.get("coalesce").and_then(Value::as_str) == Some(k))
+            && s.journal_automated(s.journal.len().saturating_sub(1)) == s.control_request
     };
     match key {
         Some(k) if continuing(s, k) => {}

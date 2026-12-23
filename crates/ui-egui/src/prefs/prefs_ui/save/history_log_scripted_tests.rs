@@ -166,3 +166,68 @@ fn a_shortcut_a_control_client_presses_is_not_logged_and_the_users_is() {
     history_log(h.state_mut());
     assert_eq!(*log.borrow(), "Invert\n", "the user's own shortcut is logged");
 }
+
+#[test]
+fn a_brush_change_after_a_control_clients_starts_from_the_brush_the_client_left() {
+    let (mut app, _log) = app();
+    app.run("tools.setBrush", json!({"brush": {"hardness": 1.0}})).unwrap();
+    execute(&mut app, "tools.setBrush", json!({"brush": {"hardness": 0.2}, "coalesce": "drag"}));
+    app.run("tools.setBrush", json!({"brush": {"size": 30}, "coalesce": "drag"})).unwrap();
+    app.run("tools.setBrush", json!({"brush": {"size": 40}, "coalesce": "drag"})).unwrap();
+    let last = app.session.journal.len() - 1;
+    let (id, params) = &app.session.journal[last];
+    assert_eq!(id, "tools.setBrush");
+    assert!(!app.session.journal_automated(last), "the size drag is the user's");
+    assert!(params.pointer("/brush/hardness").is_none(), "the user's entry holds the user's change alone: {params}");
+}
+
+#[test]
+fn a_hardness_key_a_control_client_presses_with_a_sampled_tip_is_not_logged_and_the_users_is() {
+    let (mut h, transport, log) = window();
+    let app = h.state_mut();
+    app.ui.tool = crate::state::Tool::SelectionBrush;
+    crate::paint_mouse::sync_tool_brush(app);
+    app.run(
+        "tools.setBrush",
+        json!({"brush": {"tip": {"sampled": {"width": 3, "height": 3, "data": [0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0]}}, "hardness": 0.0}}),
+    )
+    .unwrap();
+    h.run_steps(4);
+    assert!(h.state().session.tools.brush.tip.bitmap().is_some(), "the Selection Brush holds a sampled tip");
+    history_log(h.state_mut());
+    log.borrow_mut().clear();
+    let journaled = h.state().session.journal.len();
+
+    let reply = crate::lifecycle_tests::answered(&mut h, &transport, "ui.key", json!({"key": "]", "shift": true}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    h.run_steps(4);
+    assert!(h.state().session.journal.len() > journaled, "the key stepped the hardness: {:?}", h.state().session.journal);
+    history_log(h.state_mut());
+    assert_eq!(*log.borrow(), "", "the injected key is the client's");
+
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::CloseBracket);
+    h.run_steps(4);
+    history_log(h.state_mut());
+    assert_ne!(*log.borrow(), "", "the user's own key is logged");
+}
+
+#[test]
+fn a_view_shortcut_a_control_client_presses_is_not_logged_and_the_users_is() {
+    let (mut h, transport, log) = window();
+    let journaled = h.state().session.journal.len();
+    let reply = crate::lifecycle_tests::answered(&mut h, &transport, "ui.key", json!({"key": "0", "command": true}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    h.run_steps(4);
+    assert!(
+        h.state().session.journal[journaled..].iter().any(|(id, _)| id.starts_with("view.")),
+        "the shortcut ran a view step: {:?}",
+        h.state().session.journal
+    );
+    history_log(h.state_mut());
+    assert_eq!(*log.borrow(), "", "the injected view shortcut is the client's");
+
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num0);
+    h.run_steps(4);
+    history_log(h.state_mut());
+    assert_ne!(*log.borrow(), "", "the user's own view shortcut is logged");
+}

@@ -23,6 +23,17 @@ impl PhotocraftApp {
     }
 
     fn run_typed_with_target(&mut self, id: &str, params: Value, target: Option<DocId>) -> EngineResult<Value> {
+        // A command injected input runs is the client's on every path, the early ones below included: the History Log
+        // leaves its steps out as it does a control request's (#25938).
+        let was_control = self.session.control_request;
+        self.session.control_request |= self.automation_input;
+        let result = self.run_with_origin(id, params, target);
+        self.session.control_request = was_control;
+        result
+    }
+
+    /// [`Self::run_typed_with_target`] once the command's origin is set.
+    fn run_with_origin(&mut self, id: &str, params: Value, target: Option<DocId>) -> EngineResult<Value> {
         let mut params = match id {
             "select.findLayers" => crate::layer_filter_ui::find::params_for_run(self, params),
             crate::layer_filter_ui::selected::ISOLATE => crate::layer_filter_ui::selected::params_for_run(self, params),
@@ -82,9 +93,6 @@ impl PhotocraftApp {
         if gate.is_some() {
             self.session.authorize = gate;
         }
-        // And its steps are the client's: the History Log leaves them out as it does a control request's (#25938).
-        let was_control = self.session.control_request;
-        self.session.control_request |= self.automation_input;
         let hint = crate::smart_objects_edit_contents_hint::before(self, id);
         // Canvas Size opens on the extension colour of the last run, with or without its dialog (#14581).
         let extension = (id == "image.canvasSize").then(|| crate::sizing::canvas_extension_of_params(&params));
@@ -101,7 +109,6 @@ impl PhotocraftApp {
         if gate.is_some() {
             self.session.authorize = None;
         }
-        self.session.control_request = was_control;
         if library_change && result.is_ok() {
             actions::library_changed(self);
         }
