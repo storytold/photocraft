@@ -74,6 +74,8 @@ pub struct ActionRecording {
     pub target: Option<(usize, usize)>,
     /// Painting-tool strokes are recorded only when the user enables them for this session.
     pub record_tools: bool,
+    /// The journal entries before this index have had their strokes' points dropped ([`compact_strokes`]).
+    pub(crate) compacted: usize,
     /// Bumped by each `actions.record`, so a background job knows whether the recording it was
     /// started in is still the one running when its result lands.
     pub take: u64,
@@ -367,6 +369,40 @@ pub(crate) fn tool_stroke(id: &str) -> bool {
             | "paint.spotHealing"
             | "paint.remove"
     )
+}
+
+/// Journal entries, and stroke points in them, that keep their points behind the newest entry.
+const KEPT_ENTRIES: usize = 1000;
+const KEPT_POINTS: usize = 50_000;
+
+/// Drops the `points` of old painting strokes from the journal, which otherwise grows by about
+/// 450 bytes for each pen sample until the app quits. The entries stay, so journal indices keep
+/// their meaning. Nothing reads those points again: a recording copies strokes only with Allow
+/// Tool Recording on, and the History Log writes them only in Detailed, so both keep them all.
+pub(crate) fn compact_strokes(s: &mut Session) {
+    let log = &s.prefs().history_log;
+    if s.recording.record_tools || (log.enabled && log.detail == crate::prefs::LogDetail::Detailed) {
+        return;
+    }
+    let points = |(id, p): &(String, Value)| if tool_stroke(id) { p.get("points").and_then(Value::as_array).map_or(0, Vec::len) } else { 0 };
+    let mut kept = 0usize;
+    let older = s.journal.iter().rev().take(KEPT_ENTRIES).take_while(|entry| {
+        // The newest entry stays whole, whatever its size.
+        let first = kept == 0;
+        kept = kept.saturating_add(points(entry));
+        first || kept <= KEPT_POINTS
+    });
+    let end = s.journal.len() - older.count();
+    // Entries before the mark are compacted already. A rollback can have cut the journal below it.
+    let start = s.recording.compacted.min(end);
+    for (id, params) in &mut s.journal[start..end] {
+        if tool_stroke(id)
+            && let Some(points) = params.get_mut("points")
+        {
+            *points = Value::Null;
+        }
+    }
+    s.recording.compacted = end;
 }
 
 /// Visibility gestures name a layer for replay, since document-local ids change on another image.
