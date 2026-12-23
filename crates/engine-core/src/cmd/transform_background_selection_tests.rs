@@ -86,7 +86,7 @@ fn black_pixels_of_a_background_without_alpha_are_priced() {
     drop_alpha(&mut s);
     s.execute("select.rect", json!({"x": 10, "y": 20, "width": 10, "height": 10})).unwrap();
     let before = s.active().unwrap().doc.clone();
-    let stretch = json!({"matrix": [1e5, 0, 0, 1, -1e6, 0], "interpolation": "nearest"});
+    let stretch = json!({"rect": [10, 20, 20, 30], "matrix": [1e5, 0, 0, 1, -1e6, 0], "interpolation": "nearest"});
     let err = s.execute("edit.transform", stretch).unwrap_err().to_string();
     assert!(err.contains("too large to transform: the transformed layer"), "{err}");
     assert!(s.active().unwrap().doc == before, "the document is untouched");

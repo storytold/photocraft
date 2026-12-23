@@ -701,13 +701,12 @@ fn selected_layers_changed(st: &photocraft_engine::DocState, t: &FreeTransform, 
 /// rebuilt from the current one. The moving pixels keep the session's. Called before the canvas
 /// reads the preview, so it never caches a revision with the old preview.
 pub fn follow_edits(app: &mut PhotocraftApp) {
+    if let Err(error) = follow_background_colour(app) {
+        crate::notices::error(app, error);
+    }
     let authorize = super::preview_authorization(app);
     let (Some(t), Some(pv)) = (&app.ui.transform, app.transform_preview.as_mut()) else { return };
     if !pv.ready() {
-        return;
-    }
-    if let Err(error) = follow_background_colour(pv, &mut app.transform_area, app.session.tools.background) {
-        crate::notices::error(app, error);
         return;
     }
     let Some(follow) = pv.follow.as_mut() else { return };
@@ -778,21 +777,30 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
 
 /// Shows the background colour picked while the box is open where the selected part of the Background was: the
 /// commit fills that area with the colour of its own time. A running commit has its colour already.
-fn follow_background_colour(pv: &mut super::OpenPreview, area: &mut Option<super::OpenArea>, background: [f32; 4]) -> Result<(), String> {
+fn follow_background_colour(app: &mut PhotocraftApp) -> Result<(), String> {
+    let Some(pv) = app.transform_preview.as_mut().filter(|pv| pv.ready() && pv.committing.is_none()) else { return Ok(()) };
     let old_key = pv.key();
-    let Some(part) = pv.vacated.as_mut().filter(|_| pv.committing.is_none()) else { return Ok(()) };
-    let Some(fill) = photocraft_engine::transform_cmds::Vacated::of(&part.source, part.layer, background).filter(|fill| *fill != part.fill) else {
+    let Some(part) = pv.vacated.as_mut() else { return Ok(()) };
+    let Some(fill) = photocraft_engine::transform_cmds::Vacated::of(&part.source, part.layer, app.session.tools.background) else { return Ok(()) };
+    if fill == part.fill {
+        part.failed = None;
         return Ok(());
-    };
-    // Before the split: one that fails is not tried again every frame.
-    part.fill = fill;
+    }
     let (Some(surf), Some(sel)) = (part.source.layer(part.layer).and_then(|l| l.surface()), &part.source.selection) else { return Ok(()) };
-    let (_, rest) = fill.split(surf, sel).map_err(|e| e.to_string())?;
+    let rest = match fill.split(surf, sel) {
+        Ok((_, rest)) => rest,
+        Err(_) if part.failed == Some(fill) => return Ok(()),
+        Err(error) => {
+            part.failed = Some(fill);
+            return Err(error.to_string());
+        }
+    };
     if let Some(shown) = Arc::make_mut(&mut pv.doc).layer_mut(part.layer).and_then(|l| l.surface_mut()) {
         *shown = rest;
     }
+    (part.fill, part.failed) = (fill, None);
     part.changes += 1;
-    if let Some(open) = area.as_mut().filter(|open| open.key == old_key) {
+    if let Some(open) = app.transform_area.as_mut().filter(|open| open.key == old_key) {
         open.key = pv.key();
     }
     Ok(())

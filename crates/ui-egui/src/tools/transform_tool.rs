@@ -457,7 +457,10 @@ struct VacatedPart {
     /// The document as the box opened.
     source: Arc<Document>,
     layer: LayerId,
+    /// The colour `OpenPreview::doc` shows.
     fill: photocraft_engine::transform_cmds::Vacated,
+    /// A colour that could not be filled in: tried again, but reported once.
+    failed: Option<photocraft_engine::transform_cmds::Vacated>,
     /// How often the colour changed while the box was open.
     changes: u64,
 }

@@ -344,23 +344,22 @@ pub(super) fn prepare_layer(
         several: None,
         clip,
         texture_rect: (texture != b).then_some(texture),
-        vacated: fill.map(|fill| VacatedPart { source: doc.clone(), layer: id, fill, changes: 0 }),
+        vacated: fill.map(|fill| VacatedPart { source: doc.clone(), layer: id, fill, failed: None, changes: 0 }),
     })
 }
 
 pub(super) fn prepare_several(
-    doc: &Arc<Document>,
+    doc: &Document,
     ids: Vec<LayerId>,
     top: LayerId,
     b: photocraft_geom::Rect,
-    (session, background): (u64, [f32; 4]),
+    session: u64,
     max_side: usize,
     canceled: &dyn Fn() -> bool,
 ) -> PreviewResult {
     use photocraft_engine::transform_cmds as tc;
     // `under`: the canvas under the box, without the moving pixels. `moving`: those pixels alone.
-    let mut under = (**doc).clone();
-    let mut vacated = None;
+    let mut under = doc.clone();
     let mut lifted = Vec::new();
     let mut hidden = Vec::new();
     for &id in &ids {
@@ -368,11 +367,7 @@ pub(super) fn prepare_several(
         let Some(l) = doc.layer(id) else { continue };
         match (doc.selection.as_ref().filter(|_| !tc::moves_whole(l)), l.surface()) {
             (Some(sel), Some(surf)) => {
-                let fill = tc::Vacated::of(doc, id, background);
-                let (part, rest) = fill.map_or_else(|| tc::split_selected(surf, sel), |fill| fill.split(surf, sel)).map_err(|e| e.to_string())?;
-                if let Some(fill) = fill {
-                    vacated = Some(VacatedPart { source: doc.clone(), layer: id, fill, changes: 0 });
-                }
+                let (part, rest) = tc::split_selected(surf, sel).map_err(|e| e.to_string())?;
                 if let Some(s) = under.layer_mut(id).and_then(|l| l.surface_mut()) {
                     *s = rest;
                 }
@@ -420,7 +415,7 @@ pub(super) fn prepare_several(
         several: Some(several),
         clip: None,
         texture_rect: None,
-        vacated,
+        vacated: None,
     })
 }
 
