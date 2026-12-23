@@ -85,3 +85,61 @@ fn a_mode_change_cannot_pass_the_limit() {
     s.execute("image.mode.rgb", json!({})).unwrap();
     assert_eq!(alphas(&s), MAX_CHANNELS - 3);
 }
+
+/// Convert to Profile counts as Image › Mode does, but a Multichannel document's inks stay as
+/// spot channels beside the new mode's colours.
+#[test]
+fn a_profile_conversion_cannot_pass_the_limit() {
+    let mut s = full("rgb");
+    refused(&mut s, "edit.convertToProfile", json!({"profile": "coated-cmyk"}));
+    refused(&mut s, "edit.convertToProfile", json!({"profile": "coated-cmyk", "dither": true}));
+    s.execute("edit.convertToProfile", json!({"profile": "adobe-rgb-compat"})).unwrap();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    refused(&mut s, "edit.convertToProfile", json!({"profile": "srgb"}));
+    refused(&mut s, "color.profileMismatch", json!({"action": "convert"}));
+}
+
+/// A command refused for the limit leaves a floating selection floating, without a History step.
+#[test]
+fn a_refusal_at_the_limit_leaves_the_piece_floating() {
+    fn float(s: &mut Session) {
+        s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+        s.execute("select.float", json!({"dx": 2, "dy": 0})).unwrap();
+    }
+    fn stays(s: &mut Session, command: &str, params: Value) {
+        let steps = s.active().unwrap().history.past_len();
+        refused(s, command, params);
+        let st = s.active().unwrap();
+        assert!(crate::float_cmds::floating(st).is_some(), "{command}: the piece still floats");
+        assert_eq!(st.history.past_len(), steps, "{command}: no History step");
+    }
+    let mut s = full("rgb");
+    float(&mut s);
+    stays(&mut s, "channel.duplicate", json!({"channel": 0}));
+    stays(&mut s, "select.saveSelection", json!({}));
+    stays(&mut s, "select.saveSelection", json!({"channel": 0, "operation": "new"}));
+    stays(&mut s, "image.calculations", json!({}));
+    stays(&mut s, "select.editInQuickMaskMode", json!({}));
+    stays(&mut s, "image.mode.cmyk", json!({}));
+    stays(&mut s, "edit.convertToProfile", json!({"profile": "coated-cmyk"}));
+
+    // What needs no new channel still runs, and drops the piece.
+    for (command, params) in [
+        ("select.saveSelection", json!({"channel": 0, "operation": "replace"})),
+        ("image.calculations", json!({"result": "selection"})),
+        ("channel.duplicate", json!({"channel": 0, "document": "new"})),
+        ("image.mode.lab", json!({})),
+    ] {
+        let mut s = full("rgb");
+        float(&mut s);
+        s.execute(command, params).unwrap_or_else(|e| panic!("{command}: {e}"));
+        assert!(crate::float_cmds::floating(&s.documents()[0]).is_none(), "{command}");
+    }
+
+    // A Duotone's two inks need one channel more than its gray.
+    let mut s = full("grayscale");
+    s.execute("image.mode.duotone", json!({"type": "duotone"})).unwrap();
+    float(&mut s);
+    stays(&mut s, "image.mode.multichannel", json!({}));
+}

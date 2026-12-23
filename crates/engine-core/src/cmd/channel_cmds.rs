@@ -144,7 +144,7 @@ mod channel_limit_tests;
 mod undo_channel_target_tests;
 
 use calc::{apply_image, calculations};
-pub(crate) use limit::{admit_mode_channels, extra_channels};
+pub(crate) use limit::{admit_command, admit_mode, admit_profile_mode, ink_count};
 use manage::{delete_channel, duplicate_channel, move_channel, new_channel, new_spot, options, rename_channel, set_visible};
 pub(crate) use planes::tone;
 pub use planes::{
