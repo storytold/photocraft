@@ -1319,7 +1319,8 @@ pub fn finish_object_selection(app: &mut PhotocraftApp, start: [f64; 2], end: [f
         let here = photocraft_geom::Rect::from_xywh((end[0] as f32).floor() as i32, (end[1] as f32).floor() as i32, 1, 1);
         let no_pixels = photocraft_engine::smartselect_cmds::click_reports_sampled_pixels_error(&app.session, sample_all, here);
         if !no_pixels {
-            let _ = app.run("select.object", json!({"point": [end[0], end[1]], "mode": mode, "sampleAllLayers": sample_all, "hardEdge": hard_edge}));
+            let r = app.run("select.object", json!({"point": [end[0], end[1]], "mode": mode, "sampleAllLayers": sample_all, "hardEdge": hard_edge}));
+            crate::haptics::on_selection(app, &r);
         }
         crate::object_finder::clear(app);
         return;
@@ -1332,6 +1333,8 @@ pub fn finish_object_selection(app: &mut PhotocraftApp, start: [f64; 2], end: [f
         "select.object",
         json!({"rect": [x.round(), y.round(), w.round(), h.round()], "mode": mode, "sampleAllLayers": sample_all, "hardEdge": hard_edge, "recordEmptyArea": true}),
     );
+    // A pulse on a haptic mouse when Object Selection selects something.
+    crate::haptics::on_selection(app, &r);
     if matches!(r, Ok(ref v) if v.get("changed").and_then(Value::as_bool) == Some(false)) {
         let why = tl!("Couldn't find an object to select. There might not be enough edge contrast, or the object might be too small.");
         let _ = crate::dialogs::alerts::alert_once(app, why, OBJECT_NOT_FOUND_PREF);

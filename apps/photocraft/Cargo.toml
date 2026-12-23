@@ -29,6 +29,8 @@ photocraft-automation = { workspace = true }
 photocraft-ui-egui = { workspace = true }
 # Pen tablet input on macOS, Windows (Ink and WinTab), X11 and Wayland.
 craft-tablet = { workspace = true }
+# Haptic mouse pulses (Windows; a no-op elsewhere).
+craft-haptics = { workspace = true }
 # The framework facade: `craft::host` (Wake, window services), `craft::menu` (the macOS menu bar)
 # and `craft::automation` (the control server, the agent link and the launcher's agents switch);
 # `craft::platform::trash` for RAW Develop's Done (raws marked for deletion); `ui-app` for

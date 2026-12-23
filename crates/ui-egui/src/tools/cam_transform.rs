@@ -132,7 +132,10 @@ pub(crate) fn commit(app: &mut PhotocraftApp) {
         return;
     }
     let p = params(app, &place);
-    if let Err(e) = app.run("paint.contentAwareMove", p) {
+    let moved = app.run("paint.contentAwareMove", p);
+    // A pulse on a haptic mouse as the move lands.
+    crate::haptics::on_move(app, &moved);
+    if let Err(e) = moved {
         crate::retouch_ui::content_aware_move_failed(app, e);
     }
 }

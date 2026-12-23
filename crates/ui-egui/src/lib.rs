@@ -40,6 +40,7 @@ pub mod file_open;
 pub mod frame_stages;
 pub mod gpu_memo;
 pub mod gpu_status;
+mod haptics;
 #[cfg(windows)]
 pub mod update_file_claims;
 #[cfg(all(test, not(target_arch = "wasm32")))]
