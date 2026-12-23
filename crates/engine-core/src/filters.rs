@@ -494,7 +494,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 let content = doc_bounds.union(&surf.content_bounds());
                 let area = algo::output_area(&fp, content, bounds, sel_bounds);
                 *surf = filter(surf, &fp, area, bounds, selection.as_ref(), algo::separable::edge_extent(doc_bounds, content))?;
-                return Ok(fp.clone());
+                return Ok((fp.clone(), None));
             }
             // Filters that make pixels transparent (Color to Alpha) turn the Background into a
             // normal layer first, as the erasers do: it can't hold transparency.
@@ -522,26 +522,21 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                         return Err(EngineError::Other(LENS_BLUR_CHANNEL_ON_SMART.into()));
                     }
                     // A smart filter re-renders from its params alone: a Displace map read from an
-                    // open document, which the re-render can't read again, is kept in them, as
-                    // Photoshop embeds it (#7423). A `mapPath` stays a path, read next to the
-                    // document on each re-render.
-                    let params = match &fp {
-                        FilterParams::Displace { map: Some(map), .. }
-                            if photocraft_io::smart_map::displace_embedded_map(&params).is_none() && crate::filters_ext::map_path(&params).is_none() =>
-                        {
-                            photocraft_io::smart_map::displace_embed_map(&params, map).ok_or_else(|| {
-                                EngineError::Other(
-                                    "Displace: the displacement map is too large to keep in a Smart Object's filter: rasterize the layer first".into(),
-                                )
-                            })?
+                    // open document (#7423) or a file (#27272) is kept in them, as Photoshop embeds
+                    // it, so the filter saves to PSD and outlives the file (one too large stays a
+                    // path). A path already stored in a document stays a path
+                    // (`layer.smartFilter.setParams`).
+                    let (params, warning) = match &fp {
+                        FilterParams::Displace { map: Some(map), .. } if photocraft_io::smart_map::displace_embedded_map(&params).is_none() => {
+                            crate::filters_ext::keep_map(&params, map, crate::filters_ext::map_path(&params), crate::doc_path::current().as_deref())?
                         }
-                        _ => params.clone(),
+                        _ => (params.clone(), None),
                     };
                     // Non-destructive: record the filter and re-render the smart object from its source.
                     // A Blur Gallery filter records the space its pins are fractions of (the object, #13558).
                     let params = crate::smart_cmds::with_pin_space(&id, params);
                     let sf = SmartFilter { command: id.clone(), params, blend: photocraft_color::BlendMode::Normal, opacity: 1.0, visible: true };
-                    return crate::smart_cmds::add_smart_filter_in(doc, layer, sf, selection.as_ref(), ctx).map(|()| fp);
+                    return crate::smart_cmds::add_smart_filter_in(doc, layer, sf, selection.as_ref(), ctx).map(|()| (fp, warning));
                 }
                 _ => return Err(EngineError::Other("not a pixel layer".into())),
             };
@@ -569,7 +564,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 let frame = distort_frame(&id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
                 *surf = filter(surf, &fp, area, frame, selection.as_ref(), extent)?;
                 crate::color_channels::restrict_surface_in(&before, surf, colors, extent)?;
-                return Ok(fp);
+                return Ok((fp, None));
             }
             let before = locks.transparency.then(|| surf.clone());
             let content = surf.content_bounds();
@@ -582,9 +577,15 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             if let Some(before) = &before {
                 keep_alpha(before, surf, &|| ctx.cancelled())?;
             }
-            Ok(fp)
+            Ok((fp, None))
         },
-        move |fp| json!({ "layer": layer_id, "filter": serde_json::to_value(&fp).unwrap_or(Value::Null) }),
+        move |(fp, warning)| {
+            let mut result = json!({ "layer": layer_id, "filter": serde_json::to_value(&fp).unwrap_or(Value::Null) });
+            if let Some(warning) = warning {
+                result["warnings"] = json!([warning]);
+            }
+            result
+        },
     )
 }
 
