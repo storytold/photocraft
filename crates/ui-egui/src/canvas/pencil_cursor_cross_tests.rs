@@ -221,6 +221,50 @@ fn a_borrowed_stylus_tip_erases_the_pixels_it_outlines() {
     }
 }
 
+/// A stylus eraser that erases to history paints with the Eraser's own tip, not the borrowed one, so its click snaps with
+/// the Eraser's own size: the restored pixels are those of that tip's own dab, for an odd borrowed size over an even own
+/// one and the other way round.
+#[test]
+fn a_borrowed_stylus_tip_that_erases_to_history_snaps_with_the_erasers_own_size() {
+    let zoom = 12.0;
+    for (own, borrowed, x, y) in [(10.0, 9.0, 100.3, 150.3), (9.0, 10.0, 100.7, 150.7), (10.0, 9.0, 100.7, 150.7), (9.0, 10.0, 100.3, 150.3)] {
+        let mut h = canvas(Tool::Eraser, zoom, own);
+        let app = h.state_mut();
+        app.ui.tool_options.eraser_mode = "pencil".into();
+        app.ui.tool_options.erase_to_history = true;
+        app.session.tools.brush.hardness = 1.0;
+        app.run("prefs.set", json!({"path": "tools.eraseWithBrushTipOnStylusEraser", "value": true})).unwrap();
+        let tip = photocraft_engine::BrushSettings { size: borrowed, hardness: 1.0, ..Default::default() };
+        app.ui.tool_brushes.retain(|(tool, _)| *tool != Tool::Brush);
+        app.ui.tool_brushes.push((Tool::Brush, tip));
+        app.ui.brush_tool = Tool::Eraser;
+        app.stylus.tool_before_eraser = Some(Tool::Brush);
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"color": "#ab5432"})).unwrap();
+        let snapshot = app.run("history.newSnapshot", json!({"name": "Filled"})).unwrap()["snapshot"].clone();
+        app.run("history.setSource", json!({"snapshot": snapshot})).unwrap();
+        let mask = |h: &H| {
+            let st = h.state().session.active().unwrap();
+            let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+            (90..=110).flat_map(|px| (140..=160).map(move |py| (px, py))).filter(|(px, py)| surface.rgba(*px, *py)[3] > 0.0).collect::<Vec<_>>()
+        };
+        // The pixels the Eraser's own tip paints at the click, from one dab of the Pencil with that size.
+        h.state_mut().run("edit.clear", json!({})).unwrap();
+        h.state_mut().run("paint.pencil", json!({"points": [[x, y]], "size": own})).unwrap();
+        let expected = mask(&h);
+        assert!(!expected.is_empty(), "own {own}, borrowed {borrowed}: the reference dab painted");
+        h.state_mut().run("edit.clear", json!({})).unwrap();
+        hover(&mut h, 99.0, 150.0, Modifiers::NONE);
+        hover(&mut h, x, y, Modifiers::NONE);
+        let at = screen(&h, x, y);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(2);
+        }
+        assert_eq!(mask(&h), expected, "own {own}, borrowed {borrowed}, click at ({x}, {y})");
+    }
+}
+
 /// The outline is stepped from exactly 100 % on; just below, where a pointer or pinch zoom can stop, it is the smooth
 /// disc.
 #[test]
