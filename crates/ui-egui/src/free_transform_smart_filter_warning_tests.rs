@@ -360,9 +360,10 @@ fn each_notice_says_filters_are_off_during_the_preview_and_applied_on_commit() {
 #[test]
 fn a_group_holding_a_filtered_smart_object_and_another_layer_get_the_several_layers_notice() {
     let mut app = smart_app(true);
-    let group = group_active(&mut app);
-    app.run("layer.select", json!({"layer": group})).unwrap();
+    let filtered = app.session.active().unwrap().active_layer.unwrap().0;
     let plain = add_smart(&mut app, false);
+    app.run("layer.select", json!({"layer": filtered})).unwrap();
+    let group = group_active(&mut app);
     app.run("layer.select", json!({"layers": [group, plain]})).unwrap();
     invoke(&mut app, "edit.freeTransform");
     assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_SEVERAL));

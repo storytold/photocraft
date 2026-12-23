@@ -417,7 +417,6 @@ fn a_group_previews_its_smart_object_without_filters() {
 fn a_group_among_several_layers_previews_its_smart_object_without_filters() {
     let mut app = app_with_square(80, Rect::new(8, 12, 26, 36));
     let red = convert_and_blur(&mut app);
-    let group = group_selected(&mut app, 2);
     app.session.execute("layer.new.layer", json!({})).unwrap();
     app.session
         .edit("paint", |doc, active| {
@@ -425,7 +424,10 @@ fn a_group_among_several_layers_previews_its_smart_object_without_filters() {
             Ok(())
         })
         .unwrap();
-    app.session.execute("layer.select", json!({"layer": group.0, "mode": "add"})).unwrap();
+    let blue = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.select", json!({"layer": red.0})).unwrap();
+    group_selected(&mut app, 2);
+    app.session.execute("layer.select", json!({"layer": blue.0, "mode": "add"})).unwrap();
     let ctx = app.ctx().clone();
     begin(&mut app, &ctx).unwrap();
     assert_eq!(open(&app).layers.len(), 2, "one box over the group and the layer");

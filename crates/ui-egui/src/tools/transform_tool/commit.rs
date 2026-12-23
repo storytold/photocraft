@@ -750,8 +750,7 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         super::clip::show_with_ancestors(&mut doc, moving.id);
         // Letters outside a text box stay in the texels, which keep the area they are drawn over.
         // Smart objects stay without their smart filters.
-        let flat = super::preview::Flat::box_phase(true, true);
-        let ((image, uv), _) = super::preview::moving_preview_image(&doc, moving.id, None, pv.texture_rect.unwrap_or(b), max_side, flat, &pv.unfiltered);
+        let (image, uv) = super::preview::preview_image(&doc, moving.id, None, pv.texture_rect.unwrap_or(b), max_side, true, &pv.unfiltered);
         let pixels = craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv);
         pv.textures = craft::imaging::ui::transform_preview::PreviewTextures::new(&mut app.texture_serials, format!("transform-{}", pv.session), pixels);
     }

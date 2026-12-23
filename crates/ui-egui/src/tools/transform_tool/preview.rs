@@ -679,6 +679,7 @@ impl Flat {
 /// uv extent covering `b`. `bare` leaves the layer's own style, opacity and fill out of a
 /// flattened render: the styled preview applies them to the moved pixels itself. The box's
 /// composite applies the unlinked masks; [`warp_preview_image`] is for the Warp mode's.
+/// `unfiltered` as [`moving_preview_image`] takes it.
 pub(super) fn preview_image(
     doc: &Document,
     id: LayerId,
@@ -686,8 +687,9 @@ pub(super) fn preview_image(
     b: photocraft_geom::Rect,
     max_side: usize,
     bare: bool,
+    unfiltered: &[(LayerId, photocraft_raster::Surface)],
 ) -> (egui::ColorImage, [f32; 2]) {
-    moving_preview_image(doc, id, lifted, b, max_side, Flat::box_phase(bare, bare), &[]).0
+    moving_preview_image(doc, id, lifted, b, max_side, Flat::box_phase(bare, bare), unfiltered).0
 }
 
 /// [`preview_image`] for the Warp mode, which draws the texels through its mesh without the box's
