@@ -252,7 +252,7 @@ fn tab_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, menu: &mut Option<(ViewK
     };
     let count = app.session.documents().len();
     let has_path = app.session.documents()[index].path.is_some();
-    let items = tab_context_items(id, index, count, view_count(app), has_path);
+    let items = tab_context_items(id, index, count, can_consolidate(app), has_path);
     let mut entries = Vec::with_capacity(items.len() + TAB_MENU_SEPARATORS_AFTER.len());
     for (row, (label, _, _, enabled)) in items.iter().enumerate() {
         entries.push(Entry::new(row, tl!(*label)).enabled(*enabled));
@@ -298,6 +298,13 @@ pub(crate) fn view_count(app: &PhotocraftApp) -> usize {
     views + unlisted
 }
 
+/// Whether Consolidate All to Here has something to gather: two or more views that stand in several panes or with a
+/// floating window among them. Tabs that all share one bar are gathered already (#27789).
+pub(crate) fn can_consolidate(app: &PhotocraftApp) -> bool {
+    let windows = &app.ui.document_windows;
+    view_count(app) > 1 && (windows.docked.len() > 1 || !windows.floating.is_empty())
+}
+
 /// Rows of the document tab menu after which a separator is drawn: after Move to New Window and
 /// after Open Document…, as in the reference (#11403).
 pub(crate) const TAB_MENU_SEPARATORS_AFTER: [usize; 2] = [4, 6];
@@ -307,12 +314,11 @@ pub(crate) type TabMenuItem = (&'static str, &'static str, serde_json::Value, bo
 /// All tab actions go through the same guarded commands as the menu bar, including the
 /// unsaved-changes prompt. The clicked tab's document `doc` (at `index` in the session's list now) is explicit even when
 /// another document is active: the file commands name it by its index, Move to New Window by its id. `count` is the
-/// number of open documents and `views` that of their tabs, panes and windows (a second view of a document, #16893,
-/// counts): Consolidate All has something to gather with two views of one document.
+/// number of open documents and `consolidate` whether there is something to gather (see [`can_consolidate`]).
 /// Order and separators follow the reference application (#11403); see [`TAB_MENU_SEPARATORS_AFTER`].
-pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, views: usize, has_path: bool) -> [TabMenuItem; 8] {
+pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, consolidate: bool, has_path: bool) -> [TabMenuItem; 8] {
     [
-        ("Consolidate All to Here", "window.arrange.consolidateAllToTabs", json!({"keepFrontTab": true}), views > 1),
+        ("Consolidate All to Here", "window.arrange.consolidateAllToTabs", json!({"keepFrontTab": true}), consolidate),
         ("Close", "file.close", json!({"document": index}), true),
         ("Close All", "file.closeAll", json!({}), true),
         ("Close Others", "file.closeOthers", json!({"document": index}), count > 1),
