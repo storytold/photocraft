@@ -70,10 +70,24 @@ fn the_box_opens_around_the_art_the_file_shows() {
     }
 }
 
+#[test]
+fn every_transform_of_one_layer_acts_as_on_a_layer_stored_at_its_own_size() {
+    transforms_act_as_on_a_twin("alone");
+}
+
+#[test]
+fn every_transform_of_its_group_acts_as_on_a_layer_stored_at_its_own_size() {
+    transforms_act_as_on_a_twin("group");
+}
+
+#[test]
+fn every_transform_of_several_layers_acts_as_on_a_layer_stored_at_its_own_size() {
+    transforms_act_as_on_a_twin("several");
+}
+
 /// Each transform gives the pixels and the box it gives on the same art stored at its own size, for the
 /// layer by itself, in a group that is transformed, and among several layers; a save and reopen keeps it there.
-#[test]
-fn every_transform_acts_as_on_a_layer_stored_at_its_own_size() {
+fn transforms_act_as_on_a_twin(inside: &str) {
     let distort = json!({"rect": [20, 12, 60, 40], "quad": [[22, 10], [70, 16], [64, 46], [16, 38]]});
     let cases: [(&str, Value); 6] = [
         ("edit.transform", json!({"dx": 7, "dy": 3})),
@@ -83,41 +97,39 @@ fn every_transform_acts_as_on_a_layer_stored_at_its_own_size() {
         ("edit.transform.flipHorizontal", json!({})),
         ("edit.transform.rotate90Cw", json!({})),
     ];
-    for inside in ["alone", "group", "several"] {
-        for (command, params) in &cases {
-            let run = |k: f64| {
-                let (mut s, id) = opened(k);
-                match inside {
-                    "group" => {
-                        s.execute("layer.groupLayers", json!({})).unwrap();
-                    }
-                    "several" => {
-                        s.execute("layer.duplicate", json!({"layer": id})).unwrap();
-                        s.execute("select.allLayers", json!({})).unwrap();
-                    }
-                    _ => {}
+    for (command, params) in &cases {
+        let run = |k: f64| {
+            let (mut s, id) = opened(k);
+            match inside {
+                "group" => {
+                    s.execute("layer.groupLayers", json!({})).unwrap();
                 }
-                s.execute(command, params.clone()).unwrap();
-                (s, id)
-            };
-            let (twin, tid) = run(1.0);
-            for k in [0.5, 2.0] {
-                let what = format!("{command} {params} {inside}, stored at {k}");
-                let (s, id) = run(k);
-                assert!(same_frame(shown(doc(&s), id), shown(doc(&twin), tid)), "{what}: {:?} vs {:?}", shown(doc(&s), id), shown(doc(&twin), tid));
-                assert!(difference(doc(&s), doc(&twin), (id, tid)) < 0.02, "{what}: other pixels");
-                assert!(close(quad(doc(&s), id), quad(doc(&twin), tid)), "{what}: another box");
-                if inside == "alone" {
-                    let out = photocraft_io::export(doc(&s), "psd", &Default::default()).unwrap();
-                    let back = photocraft_io::import("again.psd", &out.bytes).unwrap().document;
-                    let (bid, _) = smart(&back);
-                    let mut l = back.layer(LayerId(bid)).unwrap().clone();
-                    assert!(refresh_layer(&back, &mut l).unwrap());
-                    let LayerContent::Smart(sm) = &l.content else { panic!("smart") };
-                    let drawn = sm.cache.as_ref().unwrap().content_bounds();
-                    let want = shown(doc(&s), id);
-                    assert!(same_frame(shown(&back, bid), want) && same_frame(drawn, want), "{what}: reopened at {drawn:?}, saved at {want:?}");
+                "several" => {
+                    s.execute("layer.duplicate", json!({"layer": id})).unwrap();
+                    s.execute("select.allLayers", json!({})).unwrap();
                 }
+                _ => {}
+            }
+            s.execute(command, params.clone()).unwrap();
+            (s, id)
+        };
+        let (twin, tid) = run(1.0);
+        for k in [0.5, 2.0] {
+            let what = format!("{command} {params} {inside}, stored at {k}");
+            let (s, id) = run(k);
+            assert!(same_frame(shown(doc(&s), id), shown(doc(&twin), tid)), "{what}: {:?} vs {:?}", shown(doc(&s), id), shown(doc(&twin), tid));
+            assert!(difference(doc(&s), doc(&twin), (id, tid)) < 0.02, "{what}: other pixels");
+            assert!(close(quad(doc(&s), id), quad(doc(&twin), tid)), "{what}: another box");
+            if inside == "alone" {
+                let out = photocraft_io::export(doc(&s), "psd", &Default::default()).unwrap();
+                let back = photocraft_io::import("again.psd", &out.bytes).unwrap().document;
+                let (bid, _) = smart(&back);
+                let mut l = back.layer(LayerId(bid)).unwrap().clone();
+                assert!(refresh_layer(&back, &mut l).unwrap());
+                let LayerContent::Smart(sm) = &l.content else { panic!("smart") };
+                let drawn = sm.cache.as_ref().unwrap().content_bounds();
+                let want = shown(doc(&s), id);
+                assert!(same_frame(shown(&back, bid), want) && same_frame(drawn, want), "{what}: reopened at {drawn:?}, saved at {want:?}");
             }
         }
     }
