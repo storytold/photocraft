@@ -1,6 +1,6 @@
 //! #27081: on a document with artboards the guides that pull are the guides that are drawn, each over the length it is
-//! drawn with. The drags end 3 px from a guide, inside the snap distance at 100 %, and the expected places are the
-//! guides' own positions or the raw drag.
+//! drawn with. The drags end 3 px from a guide, inside the snap distance at any zoom that fits the document, and the
+//! expected places are the guides' own positions or the raw drag.
 
 use egui::Modifiers;
 use serde_json::json;
@@ -9,16 +9,13 @@ use super::*;
 use crate::canvas::{ToolEvent, tool_event};
 use crate::menus::view_cmds::SnapTo;
 
-/// A 1000 x 800 document at 100 % with board A over x 0 to 400 and B over x 500 to 900, both over y 0 to 400, and
+/// A 1000 x 800 document, fitted in its view, with board A over x 0 to 400 and B over x 500 to 900, both over y 0 to 400, and
 /// guides at x 350 (on A), x 700 (on B) and y 210 (across both, so the active board's). Layer P at (40, 40), 50 x 40,
 /// lies in A and is active; the Move tool snaps to guides alone. Returns the app and the two boards.
 fn app() -> (Box<PhotocraftApp>, LayerId, LayerId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 1000, "height": 800})).unwrap();
     app.sync_views();
-    app.ui.views[0].zoom = 1.0;
-    app.ui.views[0].center = [500.0, 400.0];
-    app.ui.views[0].clear_pending();
     let b = board(&mut app, [500, 0, 400, 400]);
     let a = board(&mut app, [0, 0, 400, 400]);
     app.run("layer.new.layer", json!({"name": "P"})).unwrap();
@@ -99,7 +96,7 @@ fn a_marquee_corner_meets_a_boards_guide_only_on_the_board() {
     }
 }
 
-/// Neither step edits the document, so the cached targets must notice them.
+/// The cached targets must notice both; the preference does not touch the document at all.
 #[test]
 fn another_active_board_or_the_preference_changes_the_targets() {
     let (mut app, _, b) = app();
@@ -108,7 +105,7 @@ fn another_active_board_or_the_preference_changes_the_targets() {
     assert!(pulls_at(&app, 350.0) && pulls_at(&app, 700.0), "both");
     show_inactive(&mut app, false);
     assert!(pulls_at(&app, 350.0) && !pulls_at(&app, 700.0), "A's guide alone again");
-    app.session.active_mut().unwrap().active_layer = Some(b);
+    app.run("layer.select", json!({"layer": b.0})).unwrap();
     assert!(!pulls_at(&app, 350.0) && pulls_at(&app, 700.0), "B's guide alone");
 }
 
