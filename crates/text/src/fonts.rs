@@ -12,7 +12,7 @@ use std::sync::{Arc, LazyLock};
 use craft_font_catalog::{Catalog, FontEnv, Limits, Os, Source};
 use craft_font_manager::axes::{FontAxis, NamedInstance, read_axes, read_named_instances};
 use parley::FontContext;
-use parley::fontique::{Blob, Collection, CollectionOptions, FontInfoOverride, FontStyle, FontWeight, FontWidth, GenericFamily, SourceCache};
+use parley::fontique::{Blob, Collection, CollectionOptions, FontInfo, FontInfoOverride, FontStyle, FontWeight, FontWidth, GenericFamily, SourceCache};
 use photocraft_doc::text::Caps;
 use skrifa::raw::{FileRef, TableProvider, types::Tag};
 use skrifa::{MetadataProvider, charmap::MapVariant, string::StringId};
@@ -210,6 +210,16 @@ pub struct ResolvedFont {
     pub italic: bool,
     /// True when the exact face was found; false for a heuristic family guess.
     pub exact: bool,
+}
+
+/// A named instance of a variable face, as a style name finds it ([`FontDb::named_style_instance`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StyleInstance {
+    pub postscript_name: Option<String>,
+    pub weight: u16,
+    pub italic: bool,
+    /// The instance's value on a width axis, if the face has one.
+    pub width: Option<f32>,
 }
 
 pub struct FontDb {
@@ -870,11 +880,8 @@ impl FontDb {
         if same_face {
             return true;
         }
-        // Selecting the face adds the instance's axis values to the style's variations only when
-        // `ps` names a variable face's instance, the same lookup rendering uses.
-        let mut style = photocraft_doc::text::CharStyle { font_family: family.to_string(), postscript_name: Some(ps.to_string()), ..Default::default() };
-        self.select_named_face(&mut style);
-        !style.variations.is_empty()
+        // The lookup rendering uses for a variable face's named instance.
+        self.named_instance(family, &faces, ps, NameMatch::LooseBySubfamily).is_some()
     }
 
     /// Select an exact face for shaping. Private aliases are runtime-only: the document keeps
@@ -885,6 +892,8 @@ impl FontDb {
     /// ("Bahnschrift-LightCondensed"): that face is selected and the instance's axis values are
     /// added to the style's variations, keeping any axis the style sets itself (#8797). Faces are
     /// tried in this order: exact PostScript name, named instance, then style, weight and italic.
+    /// A static face found that way gives way to a variable face of the family when it is not at
+    /// the asked weight ([`Self::weight_axis_face`], #27104).
     pub(crate) fn select_named_face(&mut self, style: &mut photocraft_doc::text::CharStyle) {
         let family = style.font_family.clone();
         let faces = self.faces(&family);
@@ -910,24 +919,127 @@ impl FontDb {
                     && f.italic == style.italic
             })
         });
-        let Some(index) = index else { return };
-        let Some(face) = faces.get(index) else { return };
-        let key = (family.clone(), index);
-        let alias = if let Some(alias) = self.face_aliases.get(&key) {
-            alias.clone()
-        } else {
-            let Some(info) = self.fcx.collection.family_by_name(&family) else { return };
-            let Some(font) = info.fonts().get(index) else { return };
-            let Some(blob) = font.load(Some(&mut self.fcx.source_cache)) else { return };
-            let Some(blob) = isolated_face(blob, font.index()) else { return };
-            let alias = format!(".PhotoCraft-face-{}-{index}", info.id().to_u64());
-            self.fcx.collection.register_fonts(blob, Some(FontInfoOverride { family_name: Some(&alias), ..Default::default() }));
-            self.face_aliases.insert(key, alias.clone());
-            alias
-        };
+        let face = index.and_then(|i| faces.get(i));
+        if let Some(face) = face {
+            style.italic = face.italic;
+        }
+        if let Some(variable) = self.weight_axis_face(&family, style, index)
+            && let Some(alias) = self.face_alias(&family, variable)
+        {
+            if let Some(index) = index
+                && !style.variations.iter().any(|v| v.axis == "wdth")
+                && let Some(width) = self.width_to_keep(&family, index)
+            {
+                style.variations.push(photocraft_doc::text::FontVariation { axis: "wdth".into(), value: width });
+            }
+            // The weight and slant stay as asked: shaping sets the face's axes from them.
+            style.font_family = alias;
+            return;
+        }
+        let (Some(index), Some(face)) = (index, face) else { return };
+        let Some(alias) = self.face_alias(&family, index) else { return };
         style.font_family = alias;
         style.weight = face.weight.round() as u16;
-        style.italic = face.italic;
+    }
+
+    /// The private family name under which face `index` of `family` is registered alone.
+    fn face_alias(&mut self, family: &str, index: usize) -> Option<String> {
+        let key = (family.to_string(), index);
+        if let Some(alias) = self.face_aliases.get(&key) {
+            return Some(alias.clone());
+        }
+        let info = self.fcx.collection.family_by_name(family)?;
+        let font = info.fonts().get(index)?;
+        let blob = isolated_face(font.load(Some(&mut self.fcx.source_cache))?, font.index())?;
+        let alias = format!(".PhotoCraft-face-{}-{index}", info.id().to_u64());
+        self.fcx.collection.register_fonts(blob, Some(FontInfoOverride { family_name: Some(&alias), ..Default::default() }));
+        self.face_aliases.insert(key, alias.clone());
+        Some(alias)
+    }
+
+    /// The variable face of `family` that draws `style` when the face chosen for it cannot: `named`,
+    /// the face the style names, or without one the face CSS matching picks. CSS matching compares
+    /// nominal weights only, so beside static faces a variable face counts as its default weight and
+    /// loses to the static face nearest the asked one (#27104). The asked weight is the style's
+    /// `wght` axis value, else (for no named face) its weight. `None` keeps the chosen face: it is
+    /// at that weight or has an axis reaching it, or no variable face of the same slant and width does.
+    fn weight_axis_face(&mut self, family: &str, style: &photocraft_doc::text::CharStyle, named: Option<usize>) -> Option<usize> {
+        let axis_value = |tag: &str| style.variations.iter().find(|v| v.axis == tag).map(|v| v.value);
+        let weight = match (axis_value("wght"), named) {
+            (Some(w), _) => w,
+            (None, None) => f32::from(style.weight),
+            (None, Some(_)) => return None,
+        };
+        let info = self.fcx.collection.family_by_name(family)?;
+        let slant = if style.italic { FontStyle::Italic } else { FontStyle::Normal };
+        let chosen = named.or_else(|| info.match_index(FontWidth::default(), slant, FontWeight::new(f32::from(style.weight.clamp(1, 1000))), true))?;
+        let fonts = info.fonts();
+        let chosen = fonts.get(chosen)?;
+        let reaches = |f: &FontInfo, tag: &str, value: f32| f.axes().iter().any(|a| a.tag.to_string() == tag && (a.min..=a.max).contains(&value));
+        // A face the style names has its own width; a width left on the style does not replace it.
+        let width = if named.is_none() { axis_value("wdth") } else { None };
+        let at_width = |f: &FontInfo| width.is_none_or(|w| reaches(f, "wdth", w) || (f.width().percentage() - w).abs() < 0.5);
+        let at_weight = reaches(chosen, "wght", weight) || (chosen.weight().value() - weight).abs() < 0.01;
+        if at_weight && at_width(chosen) {
+            return None;
+        }
+        let slanted = |f: &FontInfo| !matches!(f.style(), FontStyle::Normal);
+        let slant_fits = |f: &FontInfo| slanted(f) == style.italic || (style.italic && (f.has_italic_axis() || f.has_slant_axis()));
+        let (index, face) = fonts
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| reaches(f, "wght", weight))
+            .filter(|(_, f)| slant_fits(f) || !slant_fits(chosen))
+            .filter(|(_, f)| f.width() == chosen.width() || f.has_width_axis())
+            .min_by_key(|(_, f)| (!at_width(f), slanted(f) != style.italic))?;
+        // A chosen face at the asked weight is only left for one that adds the asked width.
+        (!at_weight || at_width(face)).then_some(index)
+    }
+
+    /// The width, in percent, of face `index` of `family` when it is not the normal width and a
+    /// variable face of the family can be set to it.
+    fn width_to_keep(&mut self, family: &str, index: usize) -> Option<f32> {
+        let info = self.fcx.collection.family_by_name(family)?;
+        let width = info.fonts().get(index)?.width();
+        (width != FontWidth::default() && self.reaches_width(family, width.percentage())).then(|| width.percentage())
+    }
+
+    fn reaches_width(&mut self, family: &str, width: f32) -> bool {
+        self.faces(family).iter().any(|f| f.axes.iter().any(|(tag, min, _, max)| tag == "wdth" && (*min..=*max).contains(&width)))
+    }
+
+    /// The `wdth` axis value that keeps the width of the face or named instance `ps` of `family`
+    /// once the style no longer names it (its weight changed). `None` for the normal width, a name
+    /// the family lacks, or a family with no variable face of that width.
+    pub fn named_width(&mut self, family: &str, ps: &str) -> Option<f32> {
+        let faces = self.faces(family);
+        if let Some(index) = faces.iter().position(|f| f.postscript_name.as_deref() == Some(ps)) {
+            return self.width_to_keep(family, index);
+        }
+        let (_, axes) = self.named_instance(family, &faces, ps, NameMatch::LooseBySubfamily)?;
+        let width = axes.into_iter().find(|(tag, _)| tag == "wdth")?.1;
+        ((width - FontWidth::default().percentage()).abs() >= 0.5).then_some(width)
+    }
+
+    /// The named instance `style` of a variable face of `family`, for a style name no face has
+    /// ("Bold" beside static faces up to SemiBold), preferring the slant `italic`.
+    pub fn named_style_instance(&mut self, family: &str, style: &str, italic: bool) -> Option<StyleInstance> {
+        let mut found: Vec<StyleInstance> = Vec::new();
+        for face in self.faces(family) {
+            for (instance, ps) in face.instances.iter().zip(&face.instance_postscript_names) {
+                if !instance.name.eq_ignore_ascii_case(style) {
+                    continue;
+                }
+                let axis = |tag: &[u8; 4]| instance.coordinates.iter().find(|(t, _)| t == tag).map(|(_, v)| *v);
+                found.push(StyleInstance {
+                    postscript_name: ps.clone(),
+                    weight: axis(b"wght").unwrap_or(face.weight).clamp(1.0, 1000.0).round() as u16,
+                    italic: face.italic || axis(b"ital").is_some_and(|v| v >= 0.5) || axis(b"slnt").is_some_and(|v| v != 0.0),
+                    width: axis(b"wdth"),
+                });
+            }
+        }
+        found.into_iter().min_by_key(|i| i.italic != italic)
     }
 
     /// The variable face of `family` (index into `faces`) with a named instance whose PostScript

@@ -306,17 +306,36 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
         s.italic = l.contains("italic") || l.contains("oblique");
         let g = photocraft_text::fonts::guess_from_postscript(&format!("X-{}", v.replace(' ', "")));
         s.weight = g.weight;
-        if let Some(face) = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.named_face(&s.font_family, v) {
+        let mut text = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(face) = text.fonts.named_face(&s.font_family, v) {
             s.weight = face.weight.round() as u16;
             s.italic = face.italic;
             s.postscript_name = face.postscript_name;
+        } else if let Some(instance) = text.fonts.named_style_instance(&s.font_family, v, s.italic) {
+            // A named instance of a variable face: its own weight and width, not a guess (#27104).
+            s.weight = instance.weight;
+            s.italic = instance.italic;
+            s.postscript_name = instance.postscript_name;
+            if let Some(value) = instance.width {
+                s.variations.retain(|f| f.axis != "wdth");
+                if s.postscript_name.is_none() {
+                    s.variations.push(FontVariation { axis: "wdth".into(), value });
+                }
+            }
         }
         hit(true);
     }
     if let Some(v) = p.get("weight").and_then(Value::as_f64) {
         let weight = v.clamp(1.0, 1000.0) as u16;
         if s.weight != weight {
-            s.postscript_name = None;
+            // Only the face's name says it is condensed or expanded: keep that as the width axis,
+            // for the variable face that may draw the new weight (#27104).
+            if let Some(ps) = s.postscript_name.take()
+                && !s.variations.iter().any(|f| f.axis == "wdth")
+                && let Some(value) = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.named_width(&s.font_family, &ps)
+            {
+                s.variations.push(FontVariation { axis: "wdth".into(), value });
+            }
             s.font_style.clear();
         }
         s.variations.retain(|f| f.axis != "wght");

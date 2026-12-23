@@ -1,0 +1,229 @@
+//! #27104: a family with static faces and a variable face (the bundled Inter beside an installed
+//! variable Inter) draws a weight no static face has with the variable face, however it is asked for.
+
+use photocraft_doc::text::CharStyle;
+use photocraft_doc::{LayerContent, LayerId, TextLayer};
+use photocraft_text::fonts::{INTER_MEDIUM, INTER_REGULAR, INTER_SEMIBOLD};
+use serde_json::{Value, json};
+
+use super::type_match_font_dialog_tests::{probe_face, slanted};
+use crate::Session;
+
+/// The tables of a single-face font, by tag.
+fn tables(font: &[u8]) -> Vec<([u8; 4], Vec<u8>)> {
+    let count = u16::from_be_bytes([font[4], font[5]]) as usize;
+    (0..count)
+        .map(|i| {
+            let r = 12 + i * 16;
+            let at = u32::from_be_bytes(font[r + 8..r + 12].try_into().unwrap()) as usize;
+            let len = u32::from_be_bytes(font[r + 12..r + 16].try_into().unwrap()) as usize;
+            (font[r..r + 4].try_into().unwrap(), font[at..at + len].to_vec())
+        })
+        .collect()
+}
+
+fn font_of(mut tables: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
+    tables.sort_by_key(|(tag, _)| *tag);
+    let mut out = vec![0, 1, 0, 0];
+    [tables.len() as u16, 0, 0, 0].iter().for_each(|n| out.extend(n.to_be_bytes()));
+    let mut at = 12 + 16 * tables.len();
+    for (tag, data) in &tables {
+        out.extend(tag);
+        [0, at as u32, data.len() as u32].iter().for_each(|n| out.extend(n.to_be_bytes()));
+        at += data.len().next_multiple_of(4);
+    }
+    for (_, data) in &tables {
+        out.extend(data);
+        out.resize(out.len().next_multiple_of(4), 0);
+    }
+    out
+}
+
+/// A static face of `family` at `weight`.
+fn static_face(source: &[u8], family: &str, weight: u16) -> Vec<u8> {
+    let mut tables = tables(&probe_face(source, family, &format!("{}-{weight}", family.replace(' ', "")), &[]));
+    let os2 = tables.iter_mut().find(|(tag, _)| tag == b"OS/2").unwrap();
+    os2.1[4..6].copy_from_slice(&weight.to_be_bytes());
+    font_of(tables)
+}
+
+const CONDENSED: &str = "Light Condensed";
+const DISPLAY: &str = "Display";
+
+/// A variable face of `family`: `wght` 100-900 and `wdth` 75-100, with the instances "Light
+/// Condensed" (300, 75), "Bold" (700, 100) and "Display" (900, 100). The outlines do not vary, but
+/// every advance widens with the weight above 400 and narrows with the width, so the width of laid
+/// out text shows the axis values it was drawn at.
+fn variable_face(family: &str) -> Vec<u8> {
+    let instances = [(CONDENSED, 300.0, 75.0), ("Bold", 700.0, 100.0), (DISPLAY, 900.0, 100.0)];
+    let source = probe_face(&INTER_REGULAR, family, &format!("{}-Variable", family.replace(' ', "")), &instances.map(|(name, weight, _)| (name, weight)));
+    let mut tables = tables(&source);
+    let fixed = |v: f32| ((v * 65536.0) as i32).to_be_bytes();
+    // `probe_face` names the axis 256 and the instances from 257 on.
+    let mut fvar: Vec<u8> = [1u16, 0, 16, 2, 2, 20, instances.len() as u16, 12].iter().flat_map(|v| v.to_be_bytes()).collect();
+    for (tag, range) in [(b"wght", [100.0, 400.0, 900.0]), (b"wdth", [75.0, 100.0, 100.0])] {
+        fvar.extend(tag);
+        range.iter().for_each(|v| fvar.extend(fixed(*v)));
+        fvar.extend([0, 0, 1, 0]);
+    }
+    for ((_, weight, width), id) in instances.iter().zip(257u16..) {
+        fvar.extend(id.to_be_bytes());
+        fvar.extend([0, 0]);
+        fvar.extend(fixed(*weight));
+        fvar.extend(fixed(*width));
+    }
+    let table = |tag: &[u8; 4]| tables.iter().find(|(t, _)| t == tag).unwrap().1.clone();
+    let (hhea, hmtx, maxp) = (table(b"hhea"), table(b"hmtx"), table(b"maxp"));
+    let glyphs = u16::from_be_bytes([maxp[4], maxp[5]]);
+    let metrics = u16::from_be_bytes([hhea[34], hhea[35]]) as usize;
+    let mut hvar: Vec<u8> = [1u16, 0].iter().flat_map(|v| v.to_be_bytes()).collect();
+    [20u32, 0, 0, 0].iter().for_each(|v| hvar.extend(v.to_be_bytes()));
+    // Item variation store: its regions at 12, its one data block at 40.
+    hvar.extend([0, 1, 0, 0, 0, 12, 0, 1, 0, 0, 0, 40]);
+    // Two regions of (start, peak, end) for each axis: the weight above its default, the width below.
+    for n in [2u16, 2, 0, 0x4000, 0x4000, 0, 0, 0, 0, 0, 0, 0xC000, 0xC000, 0] {
+        hvar.extend(n.to_be_bytes());
+    }
+    for n in [glyphs, 2, 2, 0, 1] {
+        hvar.extend(n.to_be_bytes());
+    }
+    for glyph in 0..glyphs as usize {
+        let at = 4 * glyph.min(metrics - 1);
+        let advance = i32::from(u16::from_be_bytes([hmtx[at], hmtx[at + 1]]));
+        hvar.extend(((advance / 2) as i16).to_be_bytes());
+        hvar.extend((-(advance * 3 / 10) as i16).to_be_bytes());
+    }
+    tables.retain(|(tag, _)| tag != b"fvar");
+    tables.push((*b"fvar", fvar));
+    tables.push((*b"HVAR", hvar));
+    font_of(tables)
+}
+
+/// Registers the faces of `family` in the engine the commands use; each test has its own family.
+fn install(faces: Vec<Vec<u8>>) {
+    let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+    for face in faces {
+        assert!(!engine.register_font_data(face).is_empty(), "the test face is registered");
+    }
+}
+
+fn statics(family: &str) -> Vec<Vec<u8>> {
+    vec![static_face(&INTER_REGULAR, family, 400), static_face(&INTER_MEDIUM, family, 500), static_face(&INTER_SEMIBOLD, family, 600)]
+}
+
+fn text_of(s: &Session, id: LayerId) -> TextLayer {
+    match &s.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Text(t) => (**t).clone(),
+        _ => panic!("not a type layer"),
+    }
+}
+
+fn session() -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 900, "height": 200})).unwrap();
+    s
+}
+
+/// The style and laid out width of new type made with `props`, then given each of `changes`.
+fn drawn(props: Value, changes: &[Value]) -> (CharStyle, f32) {
+    let mut s = session();
+    let mut params = json!({"text": "Hamburgefonstiv 0123", "x": 20, "y": 100, "size": 40});
+    params.as_object_mut().unwrap().extend(props.as_object().unwrap().clone());
+    s.execute("type.create", params).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    for change in changes {
+        let mut params = change.clone();
+        params["layer"] = json!(id.0);
+        s.execute("type.setStyle", params).unwrap();
+    }
+    let layer = text_of(&s, id);
+    let layout = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).layout(&layer, 72.0);
+    (layer.char_runs()[0].style.clone(), layout.lines[0].x1 - layout.lines[0].x0)
+}
+
+fn width(props: Value, changes: &[Value]) -> f32 {
+    drawn(props, changes).1
+}
+
+fn same(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.5
+}
+
+#[test]
+fn weights_no_static_face_has_come_from_the_variable_face() {
+    for (family, variable_first) in [("Mixed Weight A", false), ("Mixed Weight B", true)] {
+        let mut faces = statics(family);
+        faces.insert(if variable_first { 0 } else { faces.len() }, variable_face(family));
+        install(faces);
+        let created = |weight: u16| width(json!({"font": family, "weight": weight}), &[]);
+        let [semibold, bold, extra, black] = [600, 700, 800, 900].map(created);
+        assert!(bold > semibold + 1.0 && extra > bold + 1.0 && black > extra + 1.0, "{family}: {semibold} {bold} {extra} {black}");
+        for (weight, expected) in [(700, bold), (800, extra), (900, black)] {
+            let set = width(json!({"font": family}), &[json!({"weight": weight})]);
+            assert!(same(set, expected), "{family}: type.setStyle weight {weight}: {set} vs {expected}");
+            // The layer names the static Regular; the axis still has to reach the variable face.
+            let axis = width(json!({"font": family}), &[json!({"variations": {"wght": weight}})]);
+            assert!(same(axis, expected), "{family}: variations {weight}: {axis} vs {expected}");
+        }
+        for (style, expected) in [("Bold", bold), ("ExtraBold", extra), (DISPLAY, black)] {
+            let listed = width(json!({"font": family}), &[json!({"fontStyle": style})]);
+            assert!(same(listed, expected), "{family}: style {style}: {listed} vs {expected}");
+        }
+        let instance = width(json!({"font": format!("{}-Bold", family.replace(' ', ""))}), &[]);
+        assert!(same(instance, bold), "{family}: the instance's PostScript name: {instance} vs {bold}");
+    }
+}
+
+#[test]
+fn a_family_of_static_faces_draws_as_before() {
+    let (alone, mixed) = ("Mixed Weight Static", "Mixed Weight Beside");
+    install(statics(alone));
+    install(statics(mixed));
+    let before = [400, 500, 600].map(|w| width(json!({"font": mixed, "weight": w}), &[]));
+    let heaviest = width(json!({"font": alone, "weight": 600}), &[]);
+    let bold = width(json!({"font": alone, "weight": 700}), &[]);
+    assert!(same(bold, heaviest), "no face is heavier: {bold} vs {heaviest}");
+    // A static face at exactly the asked weight stays the one drawn beside a variable face.
+    install(vec![variable_face(mixed)]);
+    let after = [400, 500, 600].map(|w| width(json!({"font": mixed, "weight": w}), &[]));
+    assert!(before.iter().zip(after).all(|(a, b)| same(*a, b)), "{before:?} vs {after:?}");
+}
+
+#[test]
+fn a_weight_change_keeps_the_condensed_width() {
+    let family = "Mixed Weight Width";
+    let mut faces = statics(family);
+    faces.push(variable_face(family));
+    install(faces);
+    let bold = width(json!({"font": family, "weight": 700}), &[]);
+    let axes = width(json!({"font": family}), &[json!({"variations": {"wght": 700, "wdth": 75}})]);
+    assert!(axes < bold - 1.0, "condensed {axes} vs {bold}");
+    let from_style = width(json!({"font": family}), &[json!({"fontStyle": CONDENSED}), json!({"weight": 700})]);
+    assert!(same(from_style, axes), "{from_style} vs {axes}");
+    // A static face has the weight 600, but not the width.
+    let semibold = width(json!({"font": family, "weight": 600}), &[]);
+    let condensed = width(json!({"font": family}), &[json!({"fontStyle": CONDENSED}), json!({"weight": 600})]);
+    assert!(condensed < semibold - 1.0, "{condensed} vs {semibold}");
+    // Another listed style brings its own width.
+    let back = width(json!({"font": family}), &[json!({"fontStyle": CONDENSED}), json!({"weight": 700}), json!({"fontStyle": "Bold"})]);
+    assert!(same(back, bold), "{back} vs {bold}");
+}
+
+/// The slant decides before the weight: an upright variable face does not replace a static italic
+/// one, and beside an italic variable face the weight comes from that one.
+#[test]
+fn a_weight_change_keeps_the_italic() {
+    let family = "Mixed Weight Italic";
+    let mut faces = statics(family);
+    faces.push(slanted(static_face(&INTER_SEMIBOLD, family, 400)));
+    faces.push(variable_face(family));
+    install(faces);
+    let italic = json!({"font": family, "italic": true});
+    let (style, regular) = drawn(italic.clone(), &[]);
+    assert!(style.italic);
+    let heavy = width(italic.clone(), &[json!({"weight": 900})]);
+    assert!(same(heavy, regular), "the static italic stays: {heavy} vs {regular}");
+    install(vec![slanted(variable_face(family))]);
+    let (style, heavy) = drawn(italic, &[json!({"weight": 900})]);
+    assert!(style.italic && heavy > regular + 1.0, "{heavy} vs {regular}: {style:?}");
+}
