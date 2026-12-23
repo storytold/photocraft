@@ -150,26 +150,6 @@ fn after_redo_every_eye_and_the_target_belong_to_their_own_channel() {
     assert_eq!((shown(&s), active(&s)), (vec!["Ink", "Alpha 1"], Some("Alpha 1")));
 }
 
-fn select_state(s: &mut Session, state: usize) {
-    s.execute("history.selectState", json!({"state": state})).unwrap();
-}
-
-/// Clicking a History row goes through the same view steps as Undo and Redo.
-#[test]
-fn history_rows_bring_back_the_view_like_undo_and_redo() {
-    let mut s = document(&["Alpha 1"]);
-    s.execute("channel.target", json!({"channel": "Alpha 1"})).unwrap();
-    let before = view(&s).clone();
-    new_spot(&mut s, "Ink");
-    let spot_row = s.active().unwrap().history.past_len();
-    select_state(&mut s, spot_row - 1);
-    assert_eq!((names(&s), view(&s)), (vec!["Alpha 1"], &before), "back to the row before");
-    // The user picks the alpha channel again; the row after inserts the spot before it.
-    s.execute("channel.target", json!({"channel": "Alpha 1"})).unwrap();
-    select_state(&mut s, spot_row);
-    assert_eq!((names(&s), active(&s), shown(&s)), (vec!["Ink", "Alpha 1"], Some("Alpha 1"), vec!["Ink", "Alpha 1"]));
-}
-
 /// Two spot channels made as one coalesced history row: Undo brings back the view from before
 /// the row, Redo moves the eyes and the target for both.
 #[test]
@@ -189,6 +169,58 @@ fn coalesced_new_spot_channels_keep_their_view_for_undo_and_redo() {
     assert!(s.redo());
     assert_eq!((names(&s), active(&s)), (vec!["First", "Second", "Alpha 1"], Some("Alpha 1")));
     assert_eq!(view(&s).target, ChannelTarget::Alpha(2));
+}
+
+/// The same when the row began with a step that has no view to keep.
+#[test]
+fn a_new_spot_channel_that_joins_an_earlier_step_keeps_its_view_for_undo_and_redo() {
+    let mut s = document(&["Alpha 1"]);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "red"})).unwrap();
+    let (before, steps) = (view(&s).clone(), s.active().unwrap().history.past_len());
+    s.execute("layer.renameLayer", json!({"name": "Paper", "coalesce": "both"})).unwrap();
+    s.execute("channel.newSpot", json!({"name": "Ink", "fromSelection": false, "coalesce": "both"})).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "one history state");
+    assert!(s.undo());
+    assert_eq!((names(&s), view(&s)), (vec!["Alpha 1"], &before));
+    assert!(s.redo());
+    assert_eq!((names(&s), shown(&s)), (vec!["Ink", "Alpha 1"], vec!["Ink"]));
+}
+
+/// Redo looks for the saved ink among the channels there were when Quick Mask was left, not among the ones left at the end.
+#[test]
+fn redo_of_leaving_quick_mask_and_deleting_an_ink_in_one_state_targets_the_saved_ink() {
+    let mut s = document(&[]);
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "Yellow"})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    s.execute("select.editInQuickMaskMode", json!({"on": false, "coalesce": "leave"})).unwrap();
+    s.execute("channel.delete", json!({"channel": "Cyan", "coalesce": "leave"})).unwrap();
+    assert_eq!((active(&s), s.active().unwrap().history.past_len()), (Some("Yellow"), steps + 1));
+    assert!(s.undo() && s.redo());
+    assert_eq!((names(&s), active(&s)), (vec!["Magenta", "Yellow"], Some("Yellow")));
+}
+
+/// Deleting the current state goes back like Undo, also with Allow Non-Linear History, which deletes only that state,
+/// and when another layer is active by then: the view belongs to the layer of the state before.
+#[test]
+fn deleting_the_state_of_a_new_spot_channel_brings_the_view_back() {
+    for (non_linear, target) in [(false, "Alpha 1"), (true, "Alpha 1"), (false, "mask"), (true, "mask")] {
+        let mut s = document(&["Alpha 1"]);
+        s.execute("history.options", json!({"allowNonLinearHistory": non_linear})).unwrap();
+        s.execute("layer.new.layer", json!({"name": "Plain"})).unwrap();
+        let plain = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.new.layer", json!({"name": "Masked"})).unwrap();
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        s.execute("channel.target", json!({"channel": target})).unwrap();
+        let before = view(&s).clone();
+        new_spot(&mut s, "Ink");
+        let row = s.active().unwrap().history.past_len();
+        s.execute("layer.select", json!({"layer": plain.0})).unwrap();
+        s.execute("history.deleteState", json!({"state": row})).unwrap();
+        assert_eq!((names(&s), view(&s)), (vec!["Alpha 1"], &before), "non-linear {non_linear}, from {target}");
+    }
 }
 
 /// Not measured, so kept: in Quick Mask the mask stays what is edited, and leaving it targets the ink from before.

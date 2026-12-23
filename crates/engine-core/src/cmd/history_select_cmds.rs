@@ -49,7 +49,6 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
         // step by step as Undo / Redo keep them, except on the layers whose visibility the step
         // passed over changed.
         let undoing = target < at;
-        let left = st.history.row_id(st.history.past_len());
         let mut changed = if undoing { st.history.current_visibility().to_vec() } else { Vec::new() };
         let left_samplers = if undoing { st.history.current_color_sampler_change().cloned() } else { None };
         let step = if undoing { st.history.undo(doc.clone()) } else { st.history.redo(doc.clone()) };
@@ -70,9 +69,6 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Each state passed brings back the painting symmetry it keeps, as Undo / Redo do.
         crate::symmetry_cmds::restore_state_symmetry(st);
-        // And the channel view a step kept: the target and eyes of channels it moved (a new spot
-        // channel), checked against the document reached by `restore_target` below.
-        crate::channel_cmds::restore_view_in_jump(st, left, undoing, &doc);
         at = if target < at { at - 1 } else { at + 1 };
     }
     let Some(layers) = layers else {

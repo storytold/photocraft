@@ -179,8 +179,8 @@ pub(crate) fn delete_state(s: &mut Session, i: usize, current: usize) -> Result<
     let view_only = std::sync::Arc::ptr_eq(&d, &st.doc);
     let before = std::mem::replace(st.doc_mut(), d);
     let keep_clean = st.keeps_clean(&before);
-    crate::channel_cmds::restore_view_after_undo(st, left);
     crate::restore_target(st, layers);
+    crate::channel_cmds::restore_view_after_undo(st, left);
     crate::symmetry_cmds::restore_state_symmetry(st);
     st.finish_history_move(view_only, keep_clean, damage);
     Ok(())
