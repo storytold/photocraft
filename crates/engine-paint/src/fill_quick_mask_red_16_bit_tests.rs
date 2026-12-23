@@ -52,7 +52,7 @@ fn the_16_bit_mask_holds_the_measured_values() {
         let s = filled(16, hex);
         let mask = s.active().unwrap().doc.quick_mask.as_ref().expect("in Quick Mask");
         let got = mask.surface.pixel(10, 10)[0] * 255.0;
-        // The table is rounded to three decimals, hence the extra half of the last digit.
-        assert!((got - want).abs() <= 1.0 / 257.0 + 0.0005, "{hex}: the mask holds {got}, measured {want}");
+        // The nearest 16-bit step, plus half the last digit of the table's three decimals.
+        assert!((got - want).abs() <= 0.5 / 257.0 + 0.0005, "{hex}: the mask holds {got}, measured {want}");
     }
 }

@@ -653,8 +653,10 @@ fn rgb_quick_mask_gray(depth: SampleType, c: [f32; 4]) -> Option<[f32; 4]> {
         }
         SampleType::U16 => {
             // Weighed on the 0..=32768 grid, as measured: red is 9830/32768, just under 76.5/255, and selects 76 (#28220).
+            // Scaled to the 16-bit level in integers: grey 128 lies so near a half that float error rounds it up.
             let lv = |v: f32| (v.clamp(0.0, 1.0) * 32768.0).round() as u32;
-            ((30 * lv(c[0]) + 59 * lv(c[1]) + 11 * lv(c[2]) + 50) / 100) as f32 / 32768.0
+            let w = (30 * lv(c[0]) + 59 * lv(c[1]) + 11 * lv(c[2]) + 50) / 100;
+            ((w * 65535 + 16384) / 32768) as f32 / 65535.0
         }
         _ => return None,
     };
