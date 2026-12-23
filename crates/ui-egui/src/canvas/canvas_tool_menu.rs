@@ -1097,7 +1097,8 @@ fn shape_menu_measured(app: &PhotocraftApp, tool: Tool, doc: [f64; 2]) -> bool {
 /// Does the Rectangle's right-click at document point `doc` open nothing? Off every shape and corner
 /// radius widget it does not. With a rectangle shape layer active, neither does a right-click on one
 /// of its widgets or on another shape (#27746). Inside or on the active rectangle away from its
-/// widgets, and on a shape with any other layer active, weren't measured, so those open nothing. The
+/// widgets, on another selected layer's widgets off every shape, and on a shape with any other layer
+/// active, weren't measured, so those open nothing. The
 /// widgets sit inside the sharp outline of a selected live shape (`shape_controls::corner_targets`;
 /// a polygon has one widget, so its corners alone give no outline).
 fn rectangle_keeps_right_click(app: &PhotocraftApp, doc: [f64; 2]) -> bool {
@@ -1116,26 +1117,32 @@ fn rectangle_keeps_right_click(app: &PhotocraftApp, doc: [f64; 2]) -> bool {
         return false;
     }
     let inside = (x.min(x + w)..=x.max(x + w)).contains(&doc[0]) && (y.min(y + h)..=y.max(y + h)).contains(&doc[1]);
-    inside || picked == Some(layer.id)
+    // A point on a widget only of another selected layer (picked nothing) stays unmeasured, as inside
+    // the active rectangle does: only a pick of another shape opens the menu.
+    inside || picked.is_none_or(|id| id == layer.id)
 }
 
 /// Is document point `doc` on one of the corner radius widgets the rectangle layer `layer` shows? A
-/// widget sits at its arc's centre, at least `CornerWidgets::INSET` screen points inside the corner,
-/// and a corner with a side under 30 screen points shows none. A press within the pointer's reach of
-/// a widget takes it.
+/// widget sits at its arc's centre, at least `CornerWidgets::INSET` points inside the corner (the
+/// framework places it in document units at the view's zoom). It shows unless a side is under 30
+/// screen points, and a press within the pointer's reach of it takes it. Both of those are measured
+/// on the screen, where View › Pixel Aspect Ratio Correction widens a document unit's width.
 fn on_corner_widget(app: &PhotocraftApp, layer: photocraft_doc::LayerId, doc: [f64; 2]) -> bool {
     let zoom = f64::from(app.point_zoom().max(0.01));
+    let aspect = f64::from(app.ui.view.display_aspect());
+    // The length on the screen, in points, of a document vector (rotation and flip keep lengths).
+    let on_screen = |v: craft::behavior::kurbo::Vec2| (v.x * aspect).hypot(v.y) * zoom;
     let inset = f64::from(craft::draw::ui::corner::CornerWidgets::INSET) / zoom;
-    let reach = app.tool_reach();
+    let reach = app.tool_reach() * zoom;
     let at = craft::behavior::kurbo::Point::new(doc[0], doc[1]);
     crate::shape_controls::corner_targets(app).iter().filter(|t| t.key == layer.0).flat_map(|t| &t.corners).any(|c| {
         let (a, b) = (c.prev - c.vertex, c.next - c.vertex);
-        let side = a.hypot().min(b.hypot());
-        if side * zoom < 30.0 {
+        if on_screen(a).min(on_screen(b)) < 30.0 {
             return false;
         }
+        let side = a.hypot().min(b.hypot());
         let centre = c.vertex + (a / a.hypot() + b / b.hypot()) * c.radius.max(inset).min(side / 2.0);
-        centre.distance(at) <= reach
+        on_screen(centre - at) <= reach
     })
 }
 
