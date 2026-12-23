@@ -69,6 +69,8 @@ impl InPlace {
             let mut doc = doc.clone();
             if let Some(group) = doc.layer_mut(id) {
                 super::preview::show_unfiltered(group, unfiltered);
+                // As the composite moves it: a hidden layer has no pixels in it.
+                as_pixels(group, false);
             }
             refuses(&doc, id, rect, quad)
         })
