@@ -705,8 +705,9 @@ impl PhotocraftApp {
             crate::shortcut_dispatch::warn_weak_channel_load(self, id, result);
         }
         self.select_attached_type_path(id, result);
-        if result.is_ok() && id == "select.toWorkPath" {
-            // Make Work Path selects the new work path in the Paths panel, as in Photoshop.
+        if result.is_ok() && matches!(id, "select.toWorkPath" | "type.createWorkPath") {
+            // Make Work Path and Create Work Path select the new work path in the Paths panel, so the canvas draws it
+            // with any tool (#28145).
             self.ui.selected_path = Some("work".into());
         }
         if result.is_ok() && path_mask {

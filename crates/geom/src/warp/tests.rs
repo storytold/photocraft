@@ -907,7 +907,12 @@ fn a_corner_stays_on_its_own_line_when_another_is_very_close() {
     let corner = Warp::custom(flat, w.bounds).with_converted_anchor(3).unwrap();
     assert!(corner.is_corner(3) && !corner.is_corner(6));
     let corners = corner.corners.clone();
-    assert_eq!(corner.with_corners(&corners).corners, corners);
+    assert_eq!(corner.clone().with_corners(&corners).corners, corners);
+    // Inside the grid, where the edge beside the removed line has a split point of its own.
+    let inner = Warp { corners: vec![[1e-10, 0.5]], ..corner };
+    let mut mesh = inner.mesh.clone().unwrap();
+    assert!(mesh.remove_split_u(1));
+    assert!(Warp::custom(mesh, inner.bounds).with_corners(&inner.corners).corners.is_empty(), "the corner goes with its line");
 }
 
 #[test]

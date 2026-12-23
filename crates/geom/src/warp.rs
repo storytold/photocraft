@@ -1186,13 +1186,11 @@ impl BezierMesh {
         index < self.points.len() && i.is_multiple_of(3) && j.is_multiple_of(3) && ((i > 0 && i + 1 < nx) || (j > 0 && j + 1 < ny))
     }
 
-    /// The split point at the knots `at`, the nearest ones within rounding.
+    /// The split point at the knots `at`. The match is exact: edits copy the knots they keep, and lines may lie closer
+    /// together than any tolerance.
     fn split_point_at(&self, at: [f64; 2]) -> Option<usize> {
-        let nearest = |knots: &[f64], v: f64| {
-            let far = |k: usize| (knots[k] - v).abs();
-            (0..knots.len()).min_by(|&a, &b| far(a).total_cmp(&far(b))).filter(|&k| far(k) < 1e-9)
-        };
-        let index = 3 * nearest(&self.vs, at[1])? * self.nx() + 3 * nearest(&self.us, at[0])?;
+        let knot = |knots: &[f64], v: f64| knots.iter().position(|&k| k == v);
+        let index = 3 * knot(&self.vs, at[1])? * self.nx() + 3 * knot(&self.us, at[0])?;
         self.is_split_point(index).then_some(index)
     }
 
