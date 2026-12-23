@@ -708,7 +708,8 @@ fn draw_grey_level((gray, gamma): &(std::sync::Arc<craft::cms::Profile>, f64), l
 }
 
 /// The colour chips: a click on a chip opens the Color Picker for that colour (Photoshop), except
-/// with the Eyedropper in hand, where the chip's colour is sampled instead (#11012).
+/// with the Eyedropper in hand, where the chip's colour is sampled instead (#11012). A press let go away from its chip
+/// opens that chip's Color Picker too, and does nothing with the Eyedropper (#27766).
 ///
 /// With more than one tool column the pair is larger, as in the reference application (#27035): as wide as a whole
 /// one-column rail, padding included, which is about one and a half times the pair a one-column rail holds.
@@ -735,8 +736,7 @@ pub(super) fn color_chips(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: u
         }
         None => {}
     }
-    // A press on a chip that is let go anywhere else opens that chip's Color Picker too, as in the reference application
-    // (#27766). With the Eyedropper in hand that release was not measured and samples nothing.
+    // As in the reference application (#27766). With the Eyedropper in hand this release was not measured.
     if let Some(well) = out.released_away
         && app.ui.tool != Tool::Eyedropper
     {
@@ -774,7 +774,7 @@ mod toolbar_swatch_drag_off_tests;
 #[path = "../screen_mode_button_shift_click_tests.rs"]
 mod screen_mode_button_shift_click_tests;
 
-/// A colour chip was clicked. Every tool but the Eyedropper edits the colour in the Color
+/// A colour chip was clicked, or pressed and let go elsewhere. Every tool but the Eyedropper edits the colour in the Color
 /// Picker, as Photoshop's chips do. With the Eyedropper in hand a chip is sampled like a pixel
 /// of the canvas (#11012): a chip click always lands on the foreground, so the background
 /// chip's colour moves into it and the replaced foreground falls to the background — Photoshop's
