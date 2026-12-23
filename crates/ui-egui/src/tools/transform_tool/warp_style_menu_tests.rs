@@ -50,6 +50,7 @@ fn the_open_list_shows_the_groups_and_an_icon_per_style() {
     fn walk(shape: &Shape, lines: &mut Vec<Rect>, texts: &mut Vec<(String, Rect)>) {
         match shape {
             Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, lines, texts)),
+            Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| walk(&clipped.shape, lines, texts)),
             // The current style's check mark is a line of three points.
             Shape::Path(path) if !path.closed && path.points.len() > 3 => lines.push(Rect::from_points(&path.points)),
             Shape::Text(text) => texts.push((text.galley.text().to_owned(), text.visual_bounding_rect())),
