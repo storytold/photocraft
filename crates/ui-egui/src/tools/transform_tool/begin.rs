@@ -902,8 +902,10 @@ fn begin_lone(
 fn begin_path(app: &mut PhotocraftApp, params: serde_json::Value, path: photocraft_doc::vector::Path) -> Result<(), String> {
     let (x0, y0, x1, y1) =
         crate::vector_ui::free_transform_point_bounds(&params, &path).or_else(|| path.control_bounds()).ok_or("the path has no points to transform")?;
-    // A straight horizontal or vertical path still gets a box to turn.
-    let rect = [x0, y0, x1.max(x0 + 1.0), y1.max(y0 + 1.0)];
+    // Give a thin path a box to turn without shifting the centre used by flips and rotations.
+    let pad_x = (1.0 - (x1 - x0)).max(0.0) / 2.0;
+    let pad_y = (1.0 - (y1 - y0)).max(0.0) / 2.0;
+    let rect = [x0 - pad_x, y0 - pad_y, x1 + pad_x, y1 + pad_y];
     open_path_box(app, params, path, rect, true)
 }
 
