@@ -260,6 +260,27 @@ mod tests {
         }
     }
 
+    /// The labels of the solver that large grids went to before, push/relabel on the graph. It still answers when the
+    /// constraints are longer than the picture, and keeps the labels past it.
+    fn on_the_graph(img: &RgbImage, cost_fg: &[f32], cost_bg: &[f32], fixed: &[u8], weight: impl Fn(f32) -> f32 + Sync) -> Vec<bool> {
+        let longer = [fixed, &[HARD_FG, HARD_BG]].concat();
+        let mut labels = super::super::grid_cut_cancellable(img, cost_fg, cost_bg, &longer, weight, &|| false).unwrap();
+        assert_eq!(labels.split_off(fixed.len()), [true, false]);
+        labels
+    }
+
+    #[test]
+    fn the_labels_are_those_of_push_relabel_on_the_graph() {
+        let mut rng = Rng::new(21);
+        for case in 0..40 {
+            let (w, h) = (70 + (rng.next_u64() % 40) as usize, 70 + (rng.next_u64() % 40) as usize);
+            let (img, cost_fg, cost_bg, fixed) = random_problem(&mut rng, w, h);
+            let weight = |d2: f32| 0.02 + 1.0 / (1.0 + d2 * 9.0);
+            let ours = cut(&img, &cost_fg, &cost_bg, &fixed, &weight, &|| false);
+            assert!(ours == Some(Some(on_the_graph(&img, &cost_fg, &cost_bg, &fixed, weight))), "case {case}: {w} x {h}");
+        }
+    }
+
     /// Equal costs and equal links to both sides cancel out exactly, however large the costs.
     #[test]
     fn a_tie_is_background_as_in_the_general_solver() {
@@ -273,6 +294,7 @@ mod tests {
         let weight = |d2: f32| if d2 > 0.0 { 0.001 } else { 0.0 };
         let ours = cut(&img, &cost, &cost, &fixed, &weight, &|| false);
         assert_eq!(ours, Some(grid_cut_impl::<false>(&img, &cost, &cost, &fixed, weight, &|| false, true)));
+        assert_eq!(ours, Some(Some(on_the_graph(&img, &cost, &cost, &fixed, weight))));
         assert!(!ours.unwrap().unwrap()[1]);
     }
 
@@ -287,6 +309,7 @@ mod tests {
         let weight = |d2: f32| if d2 > 0.0 { 2.0 } else { 0.0 };
         let ours = cut(&img, &cost_fg, &cost_bg, &vec![FREE; w], &weight, &|| false);
         assert_eq!(ours, Some(grid_cut_impl::<false>(&img, &cost_fg, &cost_bg, &vec![FREE; w], weight, &|| false, true)));
+        assert_eq!(ours, Some(Some(on_the_graph(&img, &cost_fg, &cost_bg, &vec![FREE; w], weight))));
     }
 
     #[test]
