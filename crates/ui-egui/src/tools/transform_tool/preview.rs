@@ -627,6 +627,7 @@ impl Flat {
 /// uv extent covering `b`. `bare` leaves the layer's own style, opacity and fill out of a
 /// flattened render: the styled preview applies them to the moved pixels itself. The box's
 /// composite applies the unlinked masks; [`warp_preview_image`] is for the Warp mode's.
+#[cfg(test)]
 pub(super) fn preview_image(
     doc: &Document,
     id: LayerId,
@@ -638,7 +639,7 @@ pub(super) fn preview_image(
     moving_preview_image(doc, id, lifted, b, max_side, Flat::box_phase(bare, bare), false).0
 }
 
-/// [`preview_image`] for the Warp mode, which draws the texels through its mesh without the box's
+/// [`moving_preview_image`] for the Warp mode, which draws the texels through its mesh without the box's
 /// composite: a flattened render keeps the unlinked masks, which warp with the pixels. `composited`
 /// as the box's texels were read ([`Flat::box_phase`]), so both modes' texels agree.
 pub(super) fn warp_preview_image(

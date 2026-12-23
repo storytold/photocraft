@@ -724,7 +724,7 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
     // A clipping mask made or released while the box is open changes the group it previews with,
     // and a blend mode set that reaches the layers under the box is composited over them (#11588).
     // `clip` is there only for a layer moving whole, the one case the composite previews.
-    let mut bare = None;
+    let mut read_again = None;
     if let Some(c) = pv.clip.as_mut() {
         c.follow(&st.doc, LayerId(t.layer));
         c.hide_in(&mut pd);
@@ -734,12 +734,23 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
             let session = pv.session;
             pv.styled.get_or_insert_with(|| craft::imaging::ui::transform_preview::StyledPreview::new(format!("transform-{session}-styled")));
             pv.bare = true;
-            bare = Some(c.frame());
+            read_again = Some(c.frame());
+        }
+    }
+    // A mask given to a group around the layer clips the moving pixels in place (#27058), also those
+    // of a selected part, which have no `clip`.
+    let pixels_move = t.layers.is_empty() && !t.selection && t.target.is_none() && t.path.is_none();
+    let plain = pixels_move && t.content_aware.is_none() && !crate::frame_tool::frame_transform(t) && pv.styled.is_none();
+    if plain && crate::transform_fx::in_group_with_mask(&st.doc, LayerId(t.layer)) {
+        pv.styled = Some(craft::imaging::ui::transform_preview::StyledPreview::new(format!("transform-{}-styled", pv.session)));
+        // Warp's texels carry the masks, and an unfiltered smart object's cover its source.
+        if t.session.warp().is_none() && pv.texture_frame.is_none() {
+            read_again = pv.clip.as_ref().map(super::clip::ClipPreview::frame);
         }
     }
     // A flattened layer's texels (type, shapes, smart objects, groups) hold its opacity and fill,
     // which the composite now applies: prepare them again without, over the same rectangle.
-    if let Some((b, max_side)) = bare
+    if let Some((b, max_side)) = read_again
         && let Some(moving) = pv.doc.layer(LayerId(t.layer)).filter(|l| !matches!(l.content, LayerContent::Raster(_)))
     {
         let mut doc = (*st.doc).clone();
@@ -749,7 +760,8 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         // Hidden now, the layer or its groups may be shown again: the visibility hides the preview.
         super::clip::show_with_ancestors(&mut doc, moving.id);
         // Letters outside a text box stay in the texels, which keep the area they are drawn over.
-        let (image, uv) = super::preview::preview_image(&doc, moving.id, None, pv.texture_rect.unwrap_or(b), max_side, true);
+        let flat = super::preview::Flat::box_phase(pv.bare, true);
+        let ((image, uv), _) = super::preview::moving_preview_image(&doc, moving.id, None, pv.texture_rect.unwrap_or(b), max_side, flat, false);
         let pixels = craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv);
         pv.textures = craft::imaging::ui::transform_preview::PreviewTextures::new(&mut app.texture_serials, format!("transform-{}", pv.session), pixels);
     }

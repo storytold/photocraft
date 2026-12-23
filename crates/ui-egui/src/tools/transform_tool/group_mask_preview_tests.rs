@@ -2,7 +2,7 @@
 //! Each case compares what the open box shows with the document after the commit.
 
 use photocraft_doc::vector::{Path, Subpath};
-use photocraft_doc::{Document, Layer, LayerId, LayerMask, VectorMask};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask, VectorMask};
 use photocraft_geom::Rect;
 use serde_json::json;
 
@@ -166,6 +166,38 @@ fn a_disabled_mask_hides_nothing_until_it_is_switched_on() {
             compare(&mut app, 1.0, &format!("{kind}, switched on: {switched_on}"));
         }
     }
+}
+
+/// A mask given to the group while the box is open hides the moving layer at once, also its selected part.
+#[test]
+fn a_mask_added_under_the_open_box_hides_the_layer() {
+    for kind in ["pixels", "type", "shape", "smart object", "selection"] {
+        let (mut app, _) = document(if kind == "selection" { "pixels" } else { kind });
+        let id = group(&mut app, |g| {
+            if let LayerContent::Group(g) = &mut g.content {
+                g.children.last_mut().unwrap().opacity = 0.5;
+            }
+        });
+        if kind == "selection" {
+            app.run("select.rect", json!({"x": 50, "y": 50, "width": 40, "height": 40})).unwrap();
+        }
+        open_box(&mut app);
+        move_box(&mut app, 40.0, 10.0);
+        edit(&mut app, |doc| doc.layer_mut(id).unwrap().mask = Some(hiding(Rect::new(100, 0, 200, 160))));
+        follow_edits(&mut app);
+        compare(&mut app, 1.0, kind);
+    }
+}
+
+/// A group mask that reveals everything costs no composite.
+#[test]
+fn a_reveal_all_group_mask_leaves_the_plain_preview() {
+    let (mut app, _) = document("pixels");
+    group(&mut app, |g| g.mask = Some(LayerMask::reveal_all()));
+    open_box(&mut app);
+    move_box(&mut app, 40.0, 10.0);
+    assert!(styled_composite(&app, 1.0).is_none());
+    compare(&mut app, 1.0, "reveal all");
 }
 
 /// The selected part of a pixel layer goes behind the group's mask too.

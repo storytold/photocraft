@@ -151,9 +151,15 @@ fn groups_around(doc: &Document, id: LayerId) -> impl Iterator<Item = &Layer> {
     std::iter::successors(index.parent(id), move |g| index.parent(*g)).filter_map(|g| doc.layer(g))
 }
 
+/// Whether an enabled pixel mask can hide something: one never painted on (imported groups often
+/// carry it) reveals everything.
+fn hides(mask: &LayerMask) -> bool {
+    mask.enabled && (mask.surface.tile_count() > 0 || mask.surface.default_pixel().first().is_none_or(|v| *v < 0.999))
+}
+
 /// Whether an enabled mask of a group around layer `id` hides parts of the layer.
 pub(crate) fn in_masked_group(doc: &Document, id: LayerId) -> bool {
-    groups_around(doc, id).any(|g| g.mask.as_ref().is_some_and(|m| m.enabled) || g.vector_mask.as_ref().is_some_and(|v| v.enabled))
+    groups_around(doc, id).any(|g| g.mask.as_ref().is_some_and(hides) || g.vector_mask.as_ref().is_some_and(|v| v.enabled))
 }
 
 /// Whether layer `id` is in a masked group and a group around it has effects. Those are built from
@@ -197,7 +203,7 @@ impl PlacedMask {
     /// a layer in it moves, so its masks stay too, also those linked to the group.
     pub(crate) fn around(doc: &Document, id: LayerId) -> Vec<Self> {
         let canvas = doc.bounds();
-        groups_around(doc, id).filter_map(|g| Self::enabled(g, canvas, |_| true, |_| true)).collect()
+        groups_around(doc, id).filter_map(|g| Self::enabled(g, canvas, hides, |_| true)).collect()
     }
 
     /// `layer`'s enabled unlinked masks over `area` that `keep` takes (`true` asks for the pixel
