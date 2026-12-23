@@ -144,7 +144,17 @@ pub(crate) fn status_values_of(app: &PhotocraftApp, doc: usize) -> StatusValues 
         values
     });
     values.current_tool = Some(super::tool_commands::command_of(app.ui.tool).into());
+    // Outside the cache: the decimal mark is not part of its key.
+    values.measurement_scale = Some(measurement_scale(app, &st.doc));
     values
+}
+
+/// The status bar's Measurement Scale text; a scale other than the default reads `Custom (...)`.
+fn measurement_scale(app: &PhotocraftApp, doc: &Document) -> String {
+    let scale = &doc.measurement.scale;
+    let decimal = Env::of_root(app.ctx()).format().separators().0;
+    let text = crate::tools::analysis::dialogs::scale_text(scale.pixel_length, scale.logical_length, &scale.units, decimal);
+    if scale.is_default() { text } else { format!("{} ({text})", tl!("Custom")) }
 }
 
 /// Opens the Invalid zoom alert for a zoom entry the field cut to its range. The status bar, the options bar and the
@@ -453,6 +463,10 @@ mod tests {
         assert_eq!(marquee_end("fixedRatio", w, h, false, [0.0, 0.0], [50.0, 20.0]), [50.0, 50.0]);
     }
 }
+
+#[cfg(test)]
+#[path = "status_bar_measurement_scale_tests.rs"]
+mod status_bar_measurement_scale_tests;
 
 #[cfg(test)]
 #[path = "../home_auto_show_pref_tests.rs"]
