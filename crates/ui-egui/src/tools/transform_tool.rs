@@ -629,6 +629,9 @@ mod background_selection_preview_tests;
 mod locked_alert_text_tests;
 
 #[cfg(test)]
+mod warp_position_lock_selection_tests;
+
+#[cfg(test)]
 mod sharp_type_tests;
 
 #[cfg(test)]
