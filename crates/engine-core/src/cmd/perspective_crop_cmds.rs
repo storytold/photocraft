@@ -379,6 +379,13 @@ fn map_samplers(points: &[[f64; 2]], h: &Homography, (w, ht): (u32, u32)) -> Vec
         .collect()
 }
 
+/// The size `image.perspectiveCrop` would give `doc` with the params `p`, or `None` where it would refuse them.
+pub fn output_size(doc: &Document, p: &Value) -> Option<(u32, u32)> {
+    let q = corners(p).ok()?;
+    let center = crop_center(p, Some(doc)).ok()?;
+    out_size(p, &q, center).ok()
+}
+
 fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
     let recorded;
     let (p, max_resolution) = if p.get(crate::atn_cmds::CROP_SOURCE).is_some() {
