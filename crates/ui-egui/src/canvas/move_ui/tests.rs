@@ -413,8 +413,10 @@ fn photo(width: u32, height: u32, depth: u32) -> Box<PhotocraftApp> {
 }
 
 /// Mid-drag by (1000, 500) document pixels, far enough on screen for these large documents (shown at a small zoom)
-/// to pass the press slop: is the layer shown at the pointer?
+/// to pass the press slop: is the layer shown at the pointer? Live, as while another drag's snapshot renders.
 fn follows_a_drag(app: &mut PhotocraftApp) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    let _held = super::SnapshotSlot::take().expect("no render running");
     let m = egui::Modifiers::NONE;
     crate::canvas::tool_event(app, ToolEvent::Down { x: 100.0, y: 100.0, pressure: 1.0 }, m);
     crate::canvas::tool_event(app, ToolEvent::Move { x: 1100.0, y: 600.0, pressure: 1.0 }, m);
@@ -1497,14 +1499,13 @@ fn selection_ctrl_drag_copies_and_moves_mask_on_adjustment_layer() {
 }
 
 /// A 6 MP picture on its own layer over a white background, too few layers for a drag too costly
-/// to show live, zoomed out, the Move tool picked.
+/// to show live, the Move tool picked.
 fn large_layer_app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 3072, "height": 2048})).unwrap();
     app.sync_views();
     app.session.execute("layer.new.layer", json!({})).unwrap();
     edit_active(&mut app, |l| l.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 3072, 2048), &[1.0, 0.0, 0.0, 1.0]));
-    app.ui.views[0].zoom = 0.25;
     app.ui.tool = Tool::Move;
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
@@ -1536,7 +1537,7 @@ fn add_above(app: &mut PhotocraftApp, f: fn(&mut photocraft_doc::Layer)) {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_large_layer_drags_as_a_snapshot_only_where_that_looks_like_the_live_drag() {
-    let live: [(&str, Setup); 6] = [
+    let live: [(&str, Setup); 5] = [
         ("under a layer that stays put", |app| {
             add_above(app, |l| l.surface_mut().unwrap().fill_rect(Rect::new(9, 9, 99, 99), &[0.0, 0.0, 1.0, 1.0]));
         }),
@@ -1561,7 +1562,6 @@ fn a_large_layer_drags_as_a_snapshot_only_where_that_looks_like_the_live_drag() 
                 .unwrap();
             app.session.execute("layer.select", json!({"layer": photo.0})).unwrap();
         }),
-        ("zoomed in, where the snapshot is soft", |app| app.ui.views[0].zoom = 4.0),
     ];
     for (case, setup) in live {
         let mut app = large_layer_app();
@@ -1585,4 +1585,13 @@ fn a_large_layer_drags_as_a_snapshot_only_where_that_looks_like_the_live_drag() 
     add_above(&mut app, |_| {});
     start_costly_drag(&mut app);
     assert!(super::snapshot_drag(&app), "a linked mask moves along, and the layer above is empty");
+
+    // Zoomed in, the snapshot would be soft.
+    let doc = app.session.active().unwrap().doc.clone();
+    let moving = [app.session.active().unwrap().active_layer.unwrap()];
+    let mut as_snapshot = |zoom| {
+        app.ui.views[0].zoom = zoom;
+        super::smoother_as_snapshot(&app, 0, &doc, Some(doc.bounds()), &moving)
+    };
+    assert!(as_snapshot(0.25) && !as_snapshot(4.0));
 }
