@@ -166,7 +166,26 @@ pub(crate) fn character_values(style: &CharStyle) -> CharacterValues {
 /// the instance list show the font's defaults once the edit ends, as if the settings had been undone. `None` when the
 /// style sets no axis, so the sliders show what the style's weight and italic draw.
 fn stored_axes(style: &CharStyle) -> Option<Vec<([u8; 4], f32)>> {
-    let axes: Vec<([u8; 4], f32)> = style.variations.iter().filter(|v| v.value.is_finite()).filter_map(|v| Some((axis_tag(&v.axis)?, v.value))).collect();
+    let mut axes: Vec<([u8; 4], f32)> = style.variations.iter().filter(|v| v.value.is_finite()).filter_map(|v| Some((axis_tag(&v.axis)?, v.value))).collect();
+    if let Some(ps) = &style.postscript_name
+        && let Some(Some(inst_axes)) = crate::type_tool::with_fonts_unless_busy(|fonts| {
+            let faces = fonts.faces(&style.font_family);
+            if faces.iter().any(|f| f.postscript_name.as_deref() == Some(ps)) {
+                return None;
+            }
+            fonts.instance_by_postscript(&style.font_family, ps).map(|inst| inst.axes)
+        })
+    {
+        for (tag, value) in inst_axes {
+            if value.is_finite()
+                && let Some(tag) = axis_tag(&tag)
+                && !axes.iter().any(|(t, _)| *t == tag)
+            {
+                axes.push((tag, value));
+            }
+        }
+    }
+    axes.sort_by_key(|(tag, _)| *tag);
     (!axes.is_empty()).then_some(axes)
 }
 

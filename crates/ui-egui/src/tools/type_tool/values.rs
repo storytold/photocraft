@@ -564,7 +564,14 @@ pub(crate) fn style_names(app: &PhotocraftApp, values: &CharacterValues) -> Vec<
         return values.style.clone().into_iter().collect();
     }
     let family = values.family.clone().or_else(|| chars.first().map(|c| c.font_family.clone())).unwrap_or_default();
-    fonts::styles(&family)
+    let mut names = fonts::styles(&family);
+    if let Some(current) = &values.style
+        && !current.is_empty()
+        && !names.contains(current)
+    {
+        names.push(current.clone());
+    }
+    names
 }
 
 /// The variable-font axes and named instances of the target's face, cloned from the font engine.
@@ -590,9 +597,19 @@ pub(crate) fn face_axes(app: &PhotocraftApp) -> Option<TargetFace> {
     if chars.iter().any(|c| c.font_family != first.font_family) {
         return None;
     }
-    let faces = fonts::faces_unless_busy(&first.font_family)?;
-    let face = faces.iter().find(|f| f.italic == first.italic && !f.font_axes.is_empty()).or_else(|| faces.iter().find(|f| !f.font_axes.is_empty()))?;
-    Some(TargetFace { axes: face.font_axes.clone(), instances: face.instances.clone(), weight: Some(f32::from(first.weight)), italic: first.italic })
+    fonts::with_fonts_unless_busy(|fonts| {
+        let faces = fonts.faces(&first.font_family);
+        let named = first.postscript_name.as_deref().and_then(|ps| {
+            if let Some(face) = faces.iter().find(|f| f.postscript_name.as_deref() == Some(ps)) {
+                (!face.font_axes.is_empty()).then_some(face)
+            } else {
+                fonts.instance_by_postscript(&first.font_family, ps).and_then(|inst| faces.get(inst.face_index)).filter(|f| !f.font_axes.is_empty())
+            }
+        });
+        let face = named.or_else(|| faces.iter().filter(|f| !f.font_axes.is_empty()).min_by_key(|f| f.italic != first.italic))?;
+        Some(TargetFace { axes: face.font_axes.clone(), instances: face.instances.clone(), weight: Some(f32::from(first.weight)), italic: first.italic })
+    })
+    .flatten()
 }
 
 /// What one change does.

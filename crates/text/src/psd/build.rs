@@ -75,6 +75,17 @@ pub(crate) fn style_sheet_data(s: &CharStyle, font: usize, k: f32) -> E {
         ("FillFlag".into(), E::Bool(true)),
         ("FillColor".into(), E::Dict(vec![("Type".into(), E::Int(color_type)), ("Values".into(), E::Array(values))])),
     ];
+    if !s.variations.is_empty() {
+        let overrides: Vec<E> = s
+            .variations
+            .iter()
+            .filter(|v| v.axis.len() == 4 && v.axis.is_ascii() && v.value.is_finite())
+            .map(|v| E::Array(vec![E::String(v.axis.clone()), real(v.value)]))
+            .collect();
+        if !overrides.is_empty() {
+            dict.push((super::VARIATION_OVERRIDES.into(), E::Array(overrides)));
+        }
+    }
     dict.append(&mut opentype);
     E::Dict(dict)
 }
@@ -1358,11 +1369,12 @@ impl OffsetMap {
 fn style_runs(datas: &[E], pieces: Vec<(usize, Option<usize>, bool, i64)>, old_style: &[(i64, E)]) -> (Vec<E>, Vec<E>) {
     let sheets: Vec<_> = old_style.iter().map(|(_, r)| r.path(&["StyleSheet", "StyleSheetData"])).collect();
     let sheets = affordable(&sheets, pieces.iter().map(|p| p.1));
+    let drop_keys: Vec<&str> = OPENTYPE_KEYS.iter().map(|(key, _)| *key).chain(std::iter::once(super::VARIATION_OVERRIDES)).collect();
     let mut sruns = Vec::new();
     let mut slens = Vec::new();
     for (di, old, starts_model_run, len) in pieces {
         let (Some(data), old) = (datas.get(di), old.and_then(|i| sheets.get(i)).and_then(Option::as_ref)) else { continue };
-        let run = E::Dict(vec![("StyleSheet".into(), E::Dict(vec![("StyleSheetData".into(), over(old, data.clone(), &OPENTYPE_KEYS.map(|(key, _)| key)))]))]);
+        let run = E::Dict(vec![("StyleSheet".into(), E::Dict(vec![("StyleSheetData".into(), over(old, data.clone(), &drop_keys))]))]);
         match (sruns.last(), slens.last_mut()) {
             (Some(last), Some(E::Int(n))) if *last == run && !starts_model_run => *n += len,
             _ => {
