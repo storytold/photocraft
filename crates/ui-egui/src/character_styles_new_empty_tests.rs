@@ -91,11 +91,17 @@ fn new_style_of_the_panel_menu_makes_an_empty_style_too() {
 #[test]
 fn new_in_a_text_edit_still_takes_the_local_attributes() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    // All characters, and a caret only, which was not measured and keeps what it did.
-    for (anchor, caret) in [(0, 11), (3, 3)] {
+    // All characters, and a caret only, which was not measured and keeps what it did. The panel menu takes the
+    // keyboard from the text, which doesn't end the edit.
+    for (anchor, caret, menu) in [(0, 11, false), (0, 11, true), (3, 3, false)] {
         let (mut h, layer) = harness("characterStyles");
         edit(&mut h, layer, anchor, caret);
-        click_new(&mut h);
+        if menu {
+            choose_new_style(&mut h, "Character Styles");
+        } else {
+            click_new(&mut h);
+        }
+        assert!(h.state().ui.text_edit.is_some(), "{anchor}..{caret}");
         let list = styles(&h);
         assert_eq!(list.len(), 1, "{anchor}..{caret}");
         let attrs = list[0].2.as_object().unwrap();
