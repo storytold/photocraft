@@ -57,8 +57,8 @@ pub const ENTRIES: [Entry; 18] = [
     entry("gradientMap", "Gradient Map", false),
 ];
 
-/// Entries the brush can't paint yet: always greyed. Clarity and dehaze has no adjustment kind; Grain has
-/// one (#1748), but no starting values here. Light is missing in part: [`makes_light`].
+/// Entries the brush can't paint yet: always greyed. Clarity and dehaze (#22746) and Grain (#1748) have an
+/// adjustment kind, but no starting values here. Light is missing in part: [`makes_light`].
 const MISSING: [&str; 2] = ["clarityDehaze", "grain"];
 
 /// Can the Light entry make its layer in a document of `mode` and `depth`? In Grayscale, CMYK, Lab and 32 bit
@@ -184,8 +184,8 @@ pub fn active_kind(s: &Session) -> Option<&'static str> {
     let layer = st.doc.layer(st.active_layer?)?;
     match &layer.content {
         // The entry whose params kind is this layer's kind: "vibrance" comes back as "colorVibrance",
-        // "brightnessContrast" as "light".
-        LayerContent::Adjustment(adj) => ENTRIES.iter().map(|e| e.kind).find(|k| params_kind(k) == adjustment_kind(adj) && !MISSING.contains(k)),
+        // "brightnessContrast" as "light". A kind the brush doesn't offer leaves the dropdown on the last pick.
+        LayerContent::Adjustment(adj) => ENTRIES.iter().map(|e| e.kind).filter(|k| !MISSING.contains(k)).find(|k| params_kind(k) == adjustment_kind(adj)),
         _ => None,
     }
 }
