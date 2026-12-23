@@ -98,6 +98,8 @@ plist = { version = "=1.10.3", features = ["enable_unstable_features_that_may_br
 
 # Drop position on X11 (`cursor.rs`): pure-Rust X client, already in Cargo.lock; pinned exactly.
 [target.'cfg(target_os = "linux")'.dependencies]
+# Caps Lock in a native Wayland window (`caps_lock.rs`, #27041).
+craft = { workspace = true, features = ["window-wayland"] }
 craft-cms = { workspace = true }
 # craft-tablet's Wayland reader (craft-wayland) uses libwayland-client; `dlopen` loads it at run time, so the app
 # still starts (and builds) without it, as it did with PhotoCraft's own tablet crate. winit's own `wayland-dlopen`
