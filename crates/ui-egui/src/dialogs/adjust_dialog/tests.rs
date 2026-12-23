@@ -840,6 +840,50 @@ fn selective_color_dialog_folds_the_single_colour_form_into_the_rows() {
     assert_eq!(shown["reds"][0].as_f64(), Some(10.0));
 }
 
+/// #25599: dialog defaults and new layers use the same choice, including after a neutral OK.
+#[test]
+fn color_balance_dialog_and_new_layers_share_only_preserve_luminosity() {
+    use photocraft_doc::{Adjustment, LayerContent, LayerId};
+    const NEW: &str = "layer.newAdjustmentLayer.colorBalance";
+    const COMMAND: &str = "image.adjustments.colorBalance";
+    let mut app = app_with_image();
+    let ctx = app.ctx().clone();
+    let pixel = app.session.active().unwrap().active_layer.unwrap();
+    let new_layer = |app: &mut PhotocraftApp| {
+        let id = LayerId(app.run(NEW, json!({})).unwrap()["layer"].as_u64().unwrap());
+        let layer = app.session.active().unwrap().doc.layer(id).unwrap();
+        let LayerContent::Adjustment(Adjustment::ColorBalance { preserve_luminosity, .. }) = &layer.content else { panic!("Color Balance") };
+        (id, *preserve_luminosity)
+    };
+    let (upper, on) = new_layer(&mut app);
+    assert!(on);
+    app.run("layer.setAdjustment", json!({"layer":upper.0, "preserveLuminosity":false, "midtones":[10,0,0]})).unwrap();
+    app.session.select_layer(pixel).unwrap();
+    let first = open(&mut app, COMMAND).unwrap();
+    let shown = params(&mut app, first);
+    assert_eq!(shown["preserveLuminosity"], false);
+    for key in ["shadows", "midtones", "highlights"] {
+        assert_eq!(shown[key], json!([0.0, 0.0, 0.0]));
+    }
+    set_field(&mut app, first, "preserveLuminosity", json!(true));
+    cancel(&mut app, &ctx, first);
+    assert!(!new_layer(&mut app).1, "Cancel does not change the setting");
+    app.session.select_layer(pixel).unwrap();
+    let dialog = open(&mut app, COMMAND).unwrap();
+    set_field(&mut app, dialog, "preserveLuminosity", json!(true));
+    let history = app.session.active().unwrap().history.past_len();
+    ok(&mut app, &ctx, dialog).unwrap();
+    assert_eq!(app.session.active().unwrap().history.past_len(), history, "the confirmed neutral dialog keeps its identity behavior");
+    let (recent, on) = new_layer(&mut app);
+    assert!(on, "the confirmed dialog updates subsequent layers");
+
+    app.run("layer.setAdjustment", json!({"layer":recent.0, "preserveLuminosity":false})).unwrap();
+    app.session.select_layer(pixel).unwrap();
+    let last = open_last(&mut app, COMMAND).unwrap();
+    assert_eq!(field(&mut app, last, "preserveLuminosity"), false, "last-settings recall uses the current shared choice");
+    cancel(&mut app, &ctx, last);
+}
+
 #[test]
 fn color_balance_alt_reset_selects_midtones_once_and_keeps_preserve_luminosity() {
     use egui::accesskit::Toggled;
