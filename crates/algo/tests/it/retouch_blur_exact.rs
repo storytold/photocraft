@@ -94,9 +94,9 @@ fn scalar_local_blur(data: &[f32], w: usize, h: usize, ch: usize, alpha: Option<
 #[test]
 fn a_blur_dab_gives_the_same_bits_wherever_alpha_lies() {
     let (w, h) = (23, 17);
-    let last: Vec<f32> = (0..w * h * 4)
-        .map(|i| if i % 4 == 3 { [0.0, 0.0, 0.0, 0.0, 1e-8, 0.25, 1.0][(i / 4 + i / 97) % 7] } else { ((i * 73 + 19) % 113) as f32 / 17.0 - 2.0 })
-        .collect();
+    // A clear patch in the middle, where a pixel without any opaque neighbour keeps its colour.
+    let alpha = |x: usize, y: usize| if (8..13).contains(&x) && (6..10).contains(&y) { 0.0 } else { [0.0, 1e-8, 0.25, 0.75, 1.0][(x + 3 * y) % 5] };
+    let last: Vec<f32> = (0..w * h * 4).map(|i| if i % 4 == 3 { alpha(i / 4 % w, i / 4 / w) } else { ((i * 73 + 19) % 113) as f32 / 17.0 - 2.0 }).collect();
     let rotated = |v: &[f32]| v.chunks(4).flat_map(|p| [p[3], p[0], p[1], p[2]]).collect::<Vec<_>>();
     let first = rotated(&last);
     for bounds in [(0, 0, w, h), (3, 2, 19, 15)] {
