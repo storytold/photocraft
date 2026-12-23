@@ -358,6 +358,21 @@ fn a_texture_whose_library_pattern_is_gone_comes_back_turned_off() {
     assert_eq!(gone.texture.pattern_id, b.texture.pattern_id);
 }
 
+/// The library may hold another pattern, or none, by the time a recorded stroke is painted.
+#[test]
+fn a_recorded_history_brush_stroke_carries_a_large_library_pattern_itself() {
+    let mut app = app(Tool::Brush);
+    put_a_large_pattern_first(&mut app);
+    let mut b = reset(&mut app);
+    b.texture.enabled = true;
+    crate::tool_memory::select(&mut app, Tool::HistoryBrush);
+    crate::paint_mouse::sync_tool_brush(&mut app);
+    *app.session.tools.brush = b.clone();
+    let params = crate::retouch_ui::history_brush_params(&app);
+    let recorded: BrushSettings = serde_json::from_value(params["brush"].clone()).unwrap();
+    assert_eq!(recorded.texture, b.texture);
+}
+
 /// A saved pattern whose file can't be read is not in the library either, but it isn't deleted: the texture stays on.
 #[test]
 fn a_texture_whose_pattern_file_cannot_be_read_stays_on() {

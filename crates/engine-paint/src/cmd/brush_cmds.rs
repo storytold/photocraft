@@ -2342,6 +2342,13 @@ pub fn remembered_settings(b: &BrushSettings) -> Option<Value> {
     serde_json::to_value(&c).ok()
 }
 
+/// The brush of a recorded stroke as JSON: as [`remembered_settings`], or in full with a bitmap too big for that. A library
+/// pattern does not go by its id here: the stroke must not depend on what the library holds when it is painted.
+pub fn recorded_settings(b: &BrushSettings) -> Value {
+    let references = ref_pattern(&b.texture.pattern).and_then(|_| remembered_settings(b));
+    references.unwrap_or_else(|| brush_json(b))
+}
+
 /// A brush remembered by [`remembered_settings`], read back at launch: `None` when the value is
 /// not a brush or fails the checks `tools.setBrush` makes (a size or scatter out of range). The
 /// options-bar values are clamped to the ranges their controls allow (size 1..max px; opacity
