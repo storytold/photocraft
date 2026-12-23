@@ -521,7 +521,7 @@ fn a_costly_drag_shows_the_view_reduced_until_the_release() {
         let ctx = app.ctx().clone();
         // The composite's size, and whether it is white at two document points in view, 100 pixels apart.
         let look = |app: &mut PhotocraftApp| {
-            let shown = testing::view(app).map(|view| (app.ui.views[0].zoom, crate::textures::visible_doc_rect(&view)));
+            let shown = testing::view(app).map(|view| (app.ui.views[0].zoom, crate::canvas::textures::visible_doc_rect(&view)));
             let source = CompositePrep::in_view(app, &ctx, 0, None, None, shown).unwrap().source(app);
             let (size, b) = (source.size(), source.bounds());
             let at = |x: i32| {
