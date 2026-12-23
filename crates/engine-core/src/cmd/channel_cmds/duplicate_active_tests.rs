@@ -94,6 +94,33 @@ fn one_undo_removes_the_copy_and_brings_the_earlier_channel_back() {
     }
 }
 
+#[test]
+fn undo_after_copying_with_the_layer_mask_targeted_targets_the_mask_for_the_tools_again() {
+    let mut s = session();
+    s.execute("channel.target", json!({"channel": "mask"})).unwrap();
+    assert!(s.tools.mask_targeted);
+    s.execute("channel.duplicate", json!({"channel": "Saved"})).unwrap();
+    assert!(!s.tools.mask_targeted, "the copy is what is painted on");
+    assert!(s.undo());
+    assert_eq!(view(&s).target, ChannelTarget::LayerMask);
+    assert!(s.tools.mask_targeted, "the tools follow the restored mask target");
+}
+
+#[test]
+fn two_copies_with_one_coalesce_key_are_one_state_and_undo_brings_the_earlier_channel_back() {
+    let mut s = session();
+    s.execute("channel.target", json!({"channel": "Saved"})).unwrap();
+    let (before, steps) = (view(&s), s.active().unwrap().history.past_len());
+    for _ in 0..2 {
+        s.execute("channel.duplicate", json!({"channel": "Saved", "coalesce": "dup"})).unwrap();
+    }
+    assert_eq!((names(&s).len(), s.active().unwrap().history.past_len()), (4, steps + 1));
+    assert_eq!(view(&s).target, ChannelTarget::Alpha(3));
+    assert!(s.undo());
+    assert_eq!(names(&s), ["Ink", "Saved"]);
+    assert_eq!(view(&s).target, before.target, "the channel active before the first copy");
+}
+
 /// Copying into another document changes what is active in neither.
 #[test]
 fn a_copy_in_another_document_is_not_made_active() {

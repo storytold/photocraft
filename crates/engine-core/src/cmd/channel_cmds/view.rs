@@ -324,6 +324,11 @@ pub(crate) fn keep_view_for_undo_and_redo(s: &mut Session, before: Option<(u64, 
 fn keep_view(s: &mut Session, before: Option<(u64, ChannelView)>, redo: Option<RedoView>) {
     let (Some(st), Some((from, view))) = (s.active_mut(), before) else { return };
     let Some(to) = st.history.row_id(st.history.past_len()) else { return };
+    // The step joined the state before it (a `coalesce` key): undo does not leave that state for the one the step started
+    // from, so a kept view of the group's first step is the one undo needs, and this one would replace it.
+    if from == to {
+        return;
+    }
     let history = &st.history;
     st.undo_channel_views.retain(|(kept_from, kept_to, ..)| *kept_to != to && history.row_of(*kept_from).is_some() && history.row_of(*kept_to).is_some());
     st.undo_channel_views.push((from, to, view, redo));
