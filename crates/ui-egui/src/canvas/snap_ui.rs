@@ -598,9 +598,6 @@ mod snap_equal_spacing_snap_tests;
 #[path = "snap_perspective_crop_artboard_tests.rs"]
 mod snap_perspective_crop_artboard_tests;
 #[cfg(test)]
-#[path = "snap_shape_stroke_tests.rs"]
-mod snap_shape_stroke_tests;
-#[cfg(test)]
 #[path = "snap_slices_drawing_tests.rs"]
 mod snap_slices_drawing_tests;
 #[cfg(test)]
@@ -612,6 +609,9 @@ mod snap_start_position_opposite_edge_tests;
 #[cfg(test)]
 #[path = "snap_start_position_tests.rs"]
 mod snap_start_position_tests;
+#[cfg(test)]
+#[path = "snap_stroked_shape_tests.rs"]
+mod snap_stroked_shape_tests;
 #[cfg(test)]
 mod tests;
 
