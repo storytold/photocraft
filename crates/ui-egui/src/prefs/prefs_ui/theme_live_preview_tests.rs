@@ -146,6 +146,7 @@ fn an_installed_theme_previews_before_the_suite_loads_it() {
 
     open_preferences(h.state_mut(), "interface");
     assert!(set_draft(h.state_mut(), "interface.darkTheme", PrefValue::Text(SAMPLE_THEME_ID.into())));
+    h.run_steps(2);
     crate::dialogs::testing::confirm(h.state_mut(), preferences()).unwrap();
     for _ in 0..4 {
         h.step();

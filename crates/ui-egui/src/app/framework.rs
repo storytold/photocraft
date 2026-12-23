@@ -941,6 +941,9 @@ impl PhotocraftApp {
         if self.framework.sync_theme(&mut self.session) {
             crate::prefs_ui::show_selected_theme(self, ctx);
         }
+        // Before the pass, so every window and the runtime's own root take a theme picked in Preferences, or the saved
+        // one after Cancel, in the same frame (#25942).
+        crate::prefs_ui::sync_appearance(self, ctx);
         let mut held = std::mem::take(&mut self.framework.held_states);
         command_states(self, &mut held);
         self.framework.held_states = held;

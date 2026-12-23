@@ -274,7 +274,6 @@ pub(crate) fn show_selected_theme(app: &mut PhotocraftApp, ctx: &egui::Context) 
     let selected = app.framework.theme_for(&id, dark, ctx);
     if app.ui.theme != selected {
         app.apply_theme(ctx, selected);
-        ctx.request_repaint();
     }
 }
 

@@ -228,6 +228,7 @@ impl StackDialog for PrefsDialog {
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<PrefsAnswer>> {
         let doc = self.doc.take()?;
         let overlay_before = draft_overlay_key(doc.draft());
+        let theme_before = theme_picks(doc.draft());
         let no_copy_before = no_copy(doc.draft());
         let mut with_custom = doc.custom(self.custom.clone());
         // Relabeling the document covers its rows, but the framework draws its footer/title from Env.
@@ -245,7 +246,8 @@ impl StackDialog for PrefsDialog {
                     .show(ui, &mut with_custom)
             },
         );
-        if out.closed.is_some() || draft_overlay_key(with_custom.draft()) != overlay_before {
+        // The next frame starts in the theme picked in this one (`framework_before_input`).
+        if out.closed.is_some() || draft_overlay_key(with_custom.draft()) != overlay_before || theme_picks(with_custom.draft()) != theme_before {
             ui.ctx().request_repaint();
         }
         // Only a tick in the window warns: `prefs.set` and a rebase change the draft outside a pass.
@@ -343,6 +345,7 @@ pub(crate) fn transparency_grid_preview(app: &PhotocraftApp) -> Option<Transpare
 }
 
 /// The appearance mode and themes picked in the open Preferences window and not saved yet; `None` for one not edited.
+#[derive(PartialEq)]
 pub(super) struct ThemePreview {
     mode: Option<AppearanceMode>,
     light: Option<String>,
@@ -371,15 +374,19 @@ impl ThemePreview {
 /// `None` when it is closed.
 pub(super) fn theme_preview(app: &PhotocraftApp) -> Option<ThemePreview> {
     let doc = app.framework.dialogs.get::<PrefsDialog>()?.doc.as_ref()?;
-    let (draft, saved) = (doc.draft(), doc.saved().interface());
-    // Key by key: a draft value another row holds and the settings can't take does not stop the preview. A control
-    // client may set a name from before theme ids, which saving reads as its id.
-    let theme = |key: &str| draft.get::<String>(key).map(|name| photocraft_engine::prefs::theme_ids::id_of(&name));
+    let (picks, saved) = (theme_picks(doc.draft()), doc.saved().interface());
     Some(ThemePreview {
-        mode: draft.get("interface.appearanceMode").filter(|mode| *mode != saved.appearance_mode),
-        light: theme("interface.lightTheme").filter(|light| *light != saved.light_theme),
-        dark: theme("interface.darkTheme").filter(|dark| *dark != saved.dark_theme),
+        mode: picks.mode.filter(|mode| *mode != saved.appearance_mode),
+        light: picks.light.filter(|light| *light != saved.light_theme),
+        dark: picks.dark.filter(|dark| *dark != saved.dark_theme),
     })
+}
+
+/// The draft's appearance mode and themes. Read key by key, so a draft value another row holds and the settings can't
+/// take does not stop the preview. A control client may set a name from before theme ids, which saving reads as its id.
+fn theme_picks(draft: &SettingsDraft) -> ThemePreview {
+    let theme = |key: &str| draft.get::<String>(key).map(|name| photocraft_engine::prefs::theme_ids::id_of(&name));
+    ThemePreview { mode: draft.get("interface.appearanceMode"), light: theme("interface.lightTheme"), dark: theme("interface.darkTheme") }
 }
 
 /// The grid, slice, transparency and Large Tabs values a memoized document area shows while Preferences is open.
@@ -539,10 +546,7 @@ pub(crate) fn feed(app: &mut PhotocraftApp) {
 /// Carries the window's requests out after a host pass: the answer it ended with, the edits Apply filed, the colour
 /// picker its swatch asked for and the picker's answer. A window that is gone takes its picker with it.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let was_open = window_open(app);
-    let answer = app.framework.dialogs.take::<PrefsDialog>();
-    let follow_theme = was_open || answer.is_some();
-    let (mut batches, mut range_alert) = match answer {
+    let (mut batches, mut range_alert) = match app.framework.dialogs.take::<PrefsDialog>() {
         Some(DialogResult::Ok(PrefsAnswer(edits, range_alert))) => (edits, range_alert),
         _ => (Vec::new(), None),
     };
@@ -619,11 +623,6 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 app.ui.status_error = true;
             }
         }
-    }
-    // A theme picked in the window shows from the next frame on, menu bar to dialog alike, and Cancel puts the saved
-    // one back (#25942). Here, after the edits are written, so OK goes from the preview to the same saved theme.
-    if follow_theme {
-        super::sync_appearance(app, ctx);
     }
 }
 
