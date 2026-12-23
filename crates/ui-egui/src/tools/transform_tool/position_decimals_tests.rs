@@ -24,14 +24,18 @@ fn a_half_pixel_shows_and_a_typed_one_stays() {
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
     h.run_steps(4);
-    let number = |h: &Harness<'static, Box<PhotocraftApp>>, label: &str| h.get_by_label(label).value().unwrap_or_default().replace("px", "").trim().to_owned();
+    // The decimal mark is the system's.
+    let decimal = craft::ui::runtime::env::Env::of_root(&h.ctx).units().reader(None).decimal_separator().to_string();
+    let number = |h: &Harness<'static, Box<PhotocraftApp>>, label: &str| {
+        h.get_by_label(label).value().unwrap_or_default().replace("px", "").trim().replace(&decimal, ".")
+    };
     assert_eq!((number(&h, "X position").as_str(), number(&h, "Y position").as_str()), ("250.5", "150"), "whole values keep no decimals");
 
     h.get_by_label("Y position").click();
     h.run_steps(3);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.run_steps(2);
-    h.event(egui::Event::Text("342.5".to_owned()));
+    h.event(egui::Event::Text("342.5".replace('.', &decimal)));
     h.run_steps(2);
     h.key_press(egui::Key::Tab);
     h.run_steps(3);

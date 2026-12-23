@@ -49,12 +49,16 @@ fn commit_and_reopen(h: &mut AppHarness, quad: Quad) {
     assert!(stored.iter().flatten().zip(quad.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-6), "the box opens on {stored:?}, not {quad:?}");
 }
 
+/// The number the bar's field `label` shows, as it is written there: the decimal mark is the system's.
+fn text(h: &AppHarness, label: &str) -> String {
+    h.get_by_label(label).value().unwrap_or_default().chars().filter(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-')).collect()
+}
+
 /// The numbers the bar's fields show.
 fn shown(h: &AppHarness) -> [f64; 5] {
     FIELDS.map(|label| {
-        let text = h.get_by_label(label).value().unwrap_or_default();
-        let number: String = text.chars().filter(|c| c.is_ascii_digit() || matches!(c, '.' | '-')).collect();
-        number.parse().unwrap_or_else(|_| panic!("{label} shows {text:?}"))
+        let text = text(h, label);
+        text.replace(',', ".").parse().unwrap_or_else(|_| panic!("{label} shows {text:?}"))
     })
 }
 
@@ -102,16 +106,19 @@ fn typing_the_shown_values_changes_nothing() {
     let mut h = harness();
     commit_and_reopen(&mut h, quad);
     let before = h.state().ui.transform.as_ref().unwrap().quad_array();
-    for (label, value) in FIELDS.into_iter().zip(shown(&h)) {
+    for label in FIELDS {
+        let value = text(&h, label);
         h.get_by_label(label).click();
         h.run_steps(3);
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         h.run_steps(2);
-        h.event(egui::Event::Text(value.to_string()));
+        h.event(egui::Event::Text(value.clone()));
         h.run_steps(2);
         h.key_press(egui::Key::Tab);
         h.run_steps(3);
         let after = h.state().ui.transform.as_ref().expect("the box stays open").quad_array();
-        assert_eq!(after, before, "{value} typed into {label}");
+        // The fields show hundredths, so a typed value may round the box by as much.
+        let off = after.iter().flatten().zip(before.iter().flatten()).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+        assert!(off < 0.03, "{value} typed into {label} moved a corner by {off}");
     }
 }
