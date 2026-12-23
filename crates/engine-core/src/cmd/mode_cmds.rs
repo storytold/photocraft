@@ -978,9 +978,13 @@ fn duotone(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(CMD, format!("type `{t}` (monotone|duotone|tritone|quadtone)")));
         }
     };
-    let mut inks = match p.get("inks") {
-        Some(v) => parse_inks(CMD, v, n)?,
-        None => default_inks(n),
+    // Without `inks`, a Duotone document keeps its own: a smaller type takes the first ones, a larger type adds built-in ones.
+    let own = s.active().and_then(|st| st.doc.duotone.as_ref().filter(|_| st.doc.mode == ColorMode::Duotone));
+    let (mut inks, psd_raw) = match (p.get("inks"), own) {
+        (Some(v), _) => (parse_inks(CMD, v, n)?, None),
+        // The data read from a PSD describes exactly these inks, so it only survives an unchanged count.
+        (None, Some(d)) => (d.inks.clone(), d.psd_raw.clone().filter(|_| d.inks.len() == n)),
+        (None, None) => (default_inks(n), None),
     };
     if inks.len() < n {
         inks.extend(default_inks(n).into_iter().skip(inks.len()));
@@ -989,7 +993,7 @@ fn duotone(s: &mut Session, p: &Value) -> Result<Value> {
     let names: Vec<String> = inks.iter().map(|i| i.name.clone()).collect();
     s.edit("Duotone", |doc, _| {
         doc.mode = ColorMode::Duotone;
-        doc.duotone = Some(Duotone { inks, psd_raw: None });
+        doc.duotone = Some(Duotone { inks, psd_raw });
         doc.color_table = None;
         Ok(())
     })?;
