@@ -759,8 +759,13 @@ fn color_table(s: &mut Session, p: &Value) -> Result<Value> {
                     i
                 } else {
                     // A known index past the table stays: its pixel shows black until the table
-                    // grows back over it.
-                    indices.get(k).map_or_else(|| old.nearest(rgb), |&i| usize::from(i))
+                    // grows back over it. Without one, an opaque pixel takes the nearest opaque
+                    // entry, never the transparent one (which holds the matte colour); only a
+                    // table with no opaque entry leaves it the plain nearest.
+                    indices.get(k).map_or_else(
+                        || old.nearest_opaque(rgb.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)).unwrap_or_else(|| old.nearest(rgb)),
+                        |&i| usize::from(i),
+                    )
                 };
                 if let Some(w) = written.get_mut(k) {
                     *w = i as u8;
