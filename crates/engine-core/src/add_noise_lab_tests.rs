@@ -95,6 +95,25 @@ fn a_targeted_a_or_b_channel_still_gets_the_monochromatic_noise() {
     }
 }
 
+/// With L targeted together with a or b, only L gets the noise: the same as on the whole layer.
+#[test]
+fn a_targeted_lightness_with_a_or_b_gets_the_noise_in_the_lightness_alone() {
+    for depth in [8, 16] {
+        let mut whole = session("lab", depth);
+        add_noise(&mut whole, "uniform", true, None);
+        let noise = &planes(&whole)[0];
+        for target in [json!({"colors": [0, 1]}), json!({"colors": [0, 2]}), json!({"colors": [0, 1, 2]})] {
+            let mut s = session("lab", depth);
+            let before = planes(&s);
+            add_noise(&mut s, "uniform", true, Some(target.clone()));
+            let after = planes(&s);
+            assert_ne!(after[0], before[0], "{depth}-bit {target}: the lightness is noisy");
+            assert_eq!(after[0], *noise, "{depth}-bit {target}: the lightness gets what it gets on the whole layer");
+            assert_eq!(after[1..], before[1..], "{depth}-bit {target}: a, b and the alpha stay");
+        }
+    }
+}
+
 #[test]
 fn the_other_modes_keep_one_noise_for_every_colour_channel() {
     for mode in ["rgb", "grayscale", "cmyk"] {
