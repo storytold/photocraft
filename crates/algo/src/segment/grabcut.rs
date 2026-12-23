@@ -138,11 +138,14 @@ pub fn object_select(sampler: &dyn Sampler, canvas: Rect, rect: Rect, work_px: u
     super::finish_region(sampler, window, step, &low, lw, lh, Some((&fg, &bg)))
 }
 
+/// Maximum vertex count admitted by [`object_select_lasso`] to bound per-row scanline work.
+pub const MAX_OBJECT_LASSO_POINTS: usize = 16_384;
+
 /// Object Selection (lasso mode): GrabCut initialised from the closed polygon `points` (outside =
 /// definite background, inside = probable foreground). Runs on a working copy of about `work_px`
 /// pixels, then re-cuts the boundary at full resolution. `canvas` bounds the analysis.
 pub fn object_select_lasso(sampler: &dyn Sampler, canvas: Rect, points: &[(f32, f32)], work_px: usize) -> Option<Region> {
-    if points.len() < 3 || points.iter().any(|&(x, y)| !x.is_finite() || !y.is_finite()) {
+    if points.len() < 3 || points.len() > MAX_OBJECT_LASSO_POINTS || points.iter().any(|&(x, y)| !x.is_finite() || !y.is_finite()) {
         return None;
     }
     let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
@@ -163,27 +166,29 @@ pub fn object_select_lasso(sampler: &dyn Sampler, canvas: Rect, points: &[(f32, 
     let img = sampler.rgb_scaled(window, step);
     let (lw, lh) = (img.w, img.h);
     let mut trimap = vec![BG; lw * lh];
-    let mut xs = Vec::new();
+    let mut xs: Vec<f64> = Vec::new();
     let mut any_fg = false;
-    let half_step = step as f32 * 0.5;
-    let step_f = step as f32;
+    let half_step = step as f64 * 0.5;
+    let step_f = step as f64;
+    let x0_f = window.x0 as f64;
+    let y0_f = window.y0 as f64;
     for y in 0..lh {
-        let cy = window.y0 as f32 + (y * step) as f32 + half_step;
+        let cy = y0_f + (y * step) as f64 + half_step;
         xs.clear();
         let mut j = points.len() - 1;
         for i in 0..points.len() {
-            let (xi, yi) = points[i];
-            let (xj, yj) = points[j];
+            let (xi, yi) = (points[i].0 as f64, points[i].1 as f64);
+            let (xj, yj) = (points[j].0 as f64, points[j].1 as f64);
             if (yi > cy) != (yj > cy) {
                 xs.push(xi + (cy - yi) / (yj - yi) * (xj - xi));
             }
             j = i;
         }
-        xs.sort_by(f32::total_cmp);
+        xs.sort_by(f64::total_cmp);
         for pair in xs.chunks_exact(2) {
-            let x_start = ((pair[0] - window.x0 as f32 - half_step) / step_f).ceil().max(0.0) as usize;
-            let x_end = ((pair[1] - window.x0 as f32 - half_step) / step_f).ceil().max(0.0) as usize;
-            for x in x_start.min(lw)..x_end.min(lw) {
+            let x_start = ((pair[0] - x0_f - half_step) / step_f).ceil().clamp(0.0, lw as f64) as usize;
+            let x_end = ((pair[1] - x0_f - half_step) / step_f).ceil().clamp(0.0, lw as f64) as usize;
+            for x in x_start..x_end {
                 trimap[y * lw + x] = PR_FG;
                 any_fg = true;
             }

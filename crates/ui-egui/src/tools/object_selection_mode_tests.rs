@@ -214,14 +214,18 @@ fn indexed_color_alerts_instead_of_deselecting_or_moving_the_outline() {
 fn lasso_mode_drag_selects_object_inside_polygon() {
     let mut app = app();
     app.ui.tool_options.object_selection_mode = crate::state::ObjectSelectionMode::Lasso;
-    let path = [[60.0, 60.0], [340.0, 60.0], [340.0, 300.0], [60.0, 300.0]];
+    // Concave L-shaped polygon enclosing RED while its bounding box [60..600, 60..320] also covers
+    // BLUE (and its upper-left at [520, 250]). The implicit closing edge [360, 320] -> [360, 140]
+    // separates RED from BLUE.
+    let path = [[360.0, 140.0], [600.0, 140.0], [600.0, 60.0], [60.0, 60.0], [60.0, 320.0], [360.0, 320.0]];
     tool_event(&mut app, ToolEvent::Down { x: path[0][0], y: path[0][1], pressure: 1.0 }, Modifiers::NONE);
     for p in &path[1..] {
         tool_event(&mut app, ToolEvent::Move { x: p[0], y: p[1], pressure: 1.0 }, Modifiers::NONE);
     }
-    tool_event(&mut app, ToolEvent::Up { x: path[3][0], y: path[3][1] }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Up { x: path[5][0], y: path[5][1] }, Modifiers::NONE);
     assert!(selected(&app, RED), "lasso drag selects the red object inside the polygon");
-    assert!(!selected(&app, BLUE), "blue object outside the lasso stays unselected");
+    assert!(!selected(&app, BLUE), "blue object inside the bounding box but outside the polygon stays unselected");
+    assert!(!selected(&app, [520.0, 250.0]), "blue disc overlap with bounding box stays unselected");
     assert!(!selected(&app, [40.0, 40.0]), "background outside the object stays unselected");
 }
 

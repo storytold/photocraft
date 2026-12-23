@@ -561,6 +561,8 @@ pub fn find_object_in_rect(doc: &Document, layer: Option<LayerId>, all_layers: b
     with_doc_sampler(doc, layer, all_layers, |smp, doc| grabcut::object_select(smp, doc.bounds(), rect, OBJECT_SELECT_WORK_PX))
 }
 
+pub use photocraft_algo::segment::grabcut::MAX_OBJECT_LASSO_POINTS;
+
 /// Object Selection's lasso search: the object GrabCut finds inside the polygon `points` (document
 /// pixels), sampling `layer` (or the composite).
 pub fn find_object_in_lasso(doc: &Document, layer: Option<LayerId>, all_layers: bool, points: &[(f32, f32)]) -> Option<Region> {
@@ -1181,11 +1183,21 @@ fn object_selection(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::Bool(v)) => *v,
         Some(_) => return Err(bad("select.object", "`recordEmptyArea` must be true or false")),
     };
-    if p.get("points").is_some() {
-        let pts = points(p);
-        if pts.len() < 3 || pts.iter().any(|&(x, y)| !x.is_finite() || !y.is_finite()) {
-            return Err(bad("select.object", "`points` needs at least 3 finite [x, y] pairs"));
+    if let Some(raw_points) = p.get("points") {
+        let arr = raw_points.as_array().ok_or_else(|| bad("select.object", "`points` must be an array of [x, y] pairs"))?;
+        if arr.len() < 3 || arr.len() > MAX_OBJECT_LASSO_POINTS {
+            return Err(bad("select.object", &format!("`points` needs between 3 and {MAX_OBJECT_LASSO_POINTS} finite [x, y] pairs")));
         }
+        let pts: Vec<(f32, f32)> = arr
+            .iter()
+            .map(|q| {
+                let xy = q.as_array().filter(|xy| xy.len() == 2)?;
+                let x = xy.first()?.as_f64()? as f32;
+                let y = xy.get(1)?.as_f64()? as f32;
+                (x.is_finite() && y.is_finite()).then_some((x, y))
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| bad("select.object", &format!("`points` needs between 3 and {MAX_OBJECT_LASSO_POINTS} finite [x, y] pairs")))?;
         let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
         for &(x, y) in &pts {
             min_x = min_x.min(x);

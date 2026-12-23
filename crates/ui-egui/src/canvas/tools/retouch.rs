@@ -250,7 +250,8 @@ impl CanvasTool for RetouchTool<'_> {
             state.shift = shift;
             state.offset = offset;
             if self.object_lasso {
-                let append = state.object_lasso_points.last().is_none_or(|last| (at[0] - last[0]).hypot(at[1] - last[1]) >= 1.5);
+                let under_cap = state.object_lasso_points.len() + 1 < photocraft_engine::smartselect_cmds::MAX_OBJECT_LASSO_POINTS;
+                let append = under_cap && state.object_lasso_points.last().is_none_or(|last| (at[0] - last[0]).hypot(at[1] - last[1]) >= 1.5);
                 if append {
                     state.object_lasso_points.push(at);
                 }
@@ -331,7 +332,7 @@ impl CanvasTool for RetouchTool<'_> {
                 if doc_pts.last().is_none_or(|p| *p != last) {
                     doc_pts.push(last);
                 }
-                if doc_pts.len() < 2 {
+                if doc_pts.len() < 3 {
                     return;
                 }
                 let (mut min_x, mut min_y, mut max_x, mut max_y) = (doc_pts[0][0], doc_pts[0][1], doc_pts[0][0], doc_pts[0][1]);
@@ -341,7 +342,7 @@ impl CanvasTool for RetouchTool<'_> {
                     max_x = max_x.max(px);
                     max_y = max_y.max(py);
                 }
-                if (max_x - min_x).max(max_y - min_y) < minimum {
+                if max_x - min_x < minimum || max_y - min_y < minimum {
                     return;
                 }
                 let points: Vec<_> = doc_pts.into_iter().map(|[x, y]| space.view.to_screen(Point::new(x, y))).collect();
