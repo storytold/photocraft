@@ -112,3 +112,13 @@ fn other_modes_keep_their_greys() {
     let light = at(&s, 50, 45);
     assert!(light > 0.6 && light < 0.8, "a partial opacity still blends in Grayscale: {light}");
 }
+
+#[test]
+fn dissolve_keeps_its_odds_per_pixel() {
+    let mut s = session("bitmap");
+    fill(&mut s, json!({"name": "Tri", "color": "#000000", "opacity": 30, "mode": "dissolve", "antiAlias": false}));
+    black_and_white(&s, "dissolve");
+    let inside: Vec<f32> = (40..60).flat_map(|y| (40..60).map(move |x| (x, y))).map(|(x, y)| at(&s, x, y)).collect();
+    let black = inside.iter().filter(|v| **v == 0.0).count();
+    assert!(black > 0 && black < inside.len() / 2, "about 30 % of the pixels are painted: {black} of {}", inside.len());
+}
