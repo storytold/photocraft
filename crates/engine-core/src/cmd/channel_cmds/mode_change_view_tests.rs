@@ -95,3 +95,43 @@ fn a_profile_conversion_within_the_mode_keeps_the_colour_channel() {
     s.execute("edit.convertToProfile", json!({"profile": "display-p3"})).unwrap();
     assert_eq!(view(&s), before);
 }
+
+/// Two conversions folded into one state by their `coalesce` key: undo leaves both, for Red.
+#[test]
+fn undo_of_coalesced_mode_changes_returns_to_the_first_view() {
+    let mut s = session();
+    target(&mut s, "red");
+    let before = view(&s);
+    let past = s.active().unwrap().history.past_len();
+    for command in ["image.mode.cmyk", "image.mode.lab"] {
+        s.execute(command, json!({"coalesce": "convert"})).unwrap();
+    }
+    assert_eq!(s.active().unwrap().history.past_len(), past + 1, "one state");
+    assert!(s.undo());
+    assert_eq!(view(&s), before);
+    target(&mut s, "blue");
+    assert!(s.redo());
+    assert_whole_composite(&s, "redo");
+}
+
+/// An action played as a single history state keeps the view its conversion started from.
+#[test]
+fn undo_and_redo_of_an_action_that_changes_the_mode_follow_the_mode() {
+    use crate::actions_cmds::{Action, ActionStep};
+    for command in ["image.mode.cmyk", "image.mode.multichannel"] {
+        let mut s = session();
+        s.actions_mut().list.push(Action::new("Convert", vec![ActionStep::new(command, json!({}))])).unwrap();
+        target(&mut s, "red");
+        let before = view(&s);
+        let past = s.active().unwrap().history.past_len();
+        s.execute("actions.play", json!({"action": "Convert"})).unwrap();
+        assert_eq!(s.active().unwrap().history.past_len(), past + 1, "{command}: one state");
+        let after = view(&s);
+        assert_ne!(after, before, "{command}");
+        assert!(s.undo());
+        assert_eq!(view(&s), before, "{command}");
+        target(&mut s, "blue");
+        assert!(s.redo());
+        assert_eq!(view(&s), after, "{command}");
+    }
+}

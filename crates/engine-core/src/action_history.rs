@@ -20,6 +20,8 @@ struct BeforeDocument {
     clean: bool,
     /// The painting symmetry in force before the action, which Undo of its one state brings back.
     symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
+    /// The channel view before the action, which Undo brings back when a step changed the colour mode.
+    channel_view: crate::channel_cmds::ChannelView,
 }
 
 impl BeforeDocument {
@@ -35,6 +37,7 @@ impl BeforeDocument {
             saved_revision: st.saved_revision,
             clean: !st.is_dirty(),
             symmetry: st.symmetry.clone(),
+            channel_view: st.channel_view.clone(),
         }
     }
 }
@@ -205,6 +208,14 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         // started from the one before them, and the states the history kept their own.
         let from = before.saved.history.row_id(before.saved.history.past_len());
         crate::symmetry_cmds::state_made(st, from, before.symmetry.clone());
+        // So are the channel views its steps kept: over another colour mode, the one state goes back
+        // to the view from before the action and forward to the one the action left (#29067).
+        if st.doc.mode != before.doc.mode
+            && let Some(from) = from
+        {
+            let after = crate::channel_cmds::RedoView::Whole(Box::new(st.channel_view.clone()));
+            crate::channel_cmds::keep_step_view(st, from, before.channel_view.clone(), Some(after));
+        }
     }
 }
 

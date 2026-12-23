@@ -344,9 +344,17 @@ fn keep_view(s: &mut Session, before: Option<(u64, ChannelView)>, redo: Option<R
 }
 
 /// Keep `view` for the undo of the step just recorded, which started from the state `from`, and
-/// `redo` for its redo.
-pub(crate) fn keep_step_view(st: &mut DocState, from: u64, view: ChannelView, redo: Option<RedoView>) {
+/// `redo` for its redo. A step folded into the one before it made no state of its own (`from` is
+/// the current one): undo then leaves both, for the view the first kept or else `view`.
+pub(crate) fn keep_step_view(st: &mut DocState, mut from: u64, view: ChannelView, redo: Option<RedoView>) {
     let Some(to) = st.history.row_id(st.history.past_len()) else { return };
+    if from == to {
+        if st.undo_channel_views.iter().any(|(_, kept_to, ..)| *kept_to == to) {
+            return;
+        }
+        let Some(earlier) = st.history.past_len().checked_sub(1).and_then(|row| st.history.row_id(row)) else { return };
+        from = earlier;
+    }
     let history = &st.history;
     st.undo_channel_views.retain(|(kept_from, kept_to, ..)| *kept_to != to && history.row_of(*kept_from).is_some() && history.row_of(*kept_to).is_some());
     st.undo_channel_views.push((from, to, view, redo));
