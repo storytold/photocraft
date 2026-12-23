@@ -121,3 +121,21 @@ fn paste_in_place_keeps_the_place_with_a_selection() {
     run(&mut s, "edit.pasteSpecial.pasteInPlace", json!({}));
     assert_eq!(pasted(&s), Some(SQUARE));
 }
+
+#[test]
+fn colour_kept_outside_the_copied_selection_does_not_shift_the_paste() {
+    for target in [json!({"channel": "red"}), json!({"colors": [0, 1]})] {
+        let mut s = crate::session();
+        run(&mut s, "file.new", json!({"width": 100, "height": 40}));
+        run(&mut s, "layer.new.layer", json!({}));
+        crate::tests::fill_active(&mut s, Some(Rect::new(0, 0, 50, 10)), "#808080");
+        run(&mut s, "channel.target", target.clone());
+        // Two parts with a painted gap between them; the second part is empty.
+        select(&mut s, Rect::new(0, 0, 10, 10));
+        run(&mut s, "select.rect", json!({"x": 50, "y": 0, "width": 10, "height": 10, "mode": "add"}));
+        run(&mut s, "edit.copy", json!({}));
+        select(&mut s, Rect::new(60, 20, 70, 30));
+        run(&mut s, "edit.paste", json!({}));
+        assert_eq!(pasted(&s), Some(Rect::new(60, 20, 70, 30)), "{target}");
+    }
+}

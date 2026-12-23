@@ -871,7 +871,7 @@ fn paste_offset(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool
     let clamp = p.get("clampToCanvas").and_then(Value::as_bool) != Some(false);
     let mut b = clip.bounds;
     if painted && selection.is_some() {
-        b = clip.surface.content_bounds();
+        b = clip.surface.covered_bounds();
     } else if clamp && clip.source.is_some() && clip.layers.is_none() && (b.width() > canvas.width() || b.height() > canvas.height()) {
         // Aligning an oversized marquee to the canvas origin can hide all the ink.
         // Keep the cell alignment on each axis where the padding fits.
