@@ -760,7 +760,9 @@ impl Ex<'_> {
                 }
                 Some(read)
             };
-            let keep = raw.iter().any(|(k, d)| matches!(k, b"SoCo" | b"GdFl" | b"PtFl") && as_read(k, d.as_slice()).as_ref() == Some(f));
+            let keep = raw.iter().any(|(k, d)| {
+                matches!(k, b"SoCo" | b"GdFl" | b"PtFl") && (as_read(k, d.as_slice()).as_ref() == Some(f) || blocks::is_fill_before_smooth_curve(k, d, f))
+            });
             if !keep {
                 raw.retain(|(k, _)| !matches!(k, b"SoCo" | b"GdFl" | b"PtFl"));
                 let written = match shift {

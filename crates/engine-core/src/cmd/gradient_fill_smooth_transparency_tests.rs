@@ -1,10 +1,13 @@
 //! #27126: a gradient fill layer that fades out with the Smooth method follows the measured opacity curve, the
 //! Gradient tool's, and still counts as the few stops the user gave it. Layer effects keep their own ramp.
 
+use craft_psd::descriptor::{Id, Value, VersionedDescriptor};
 use photocraft_color::Color;
 use photocraft_doc::effects::{Effect, FxCommon, Gradient, GradientInterpolation};
 use photocraft_doc::{BlendMode, Document, Fill, LayerContent};
-use photocraft_io::gradient_bake::{bake_interpolation, bake_interpolation_opacity, bake_smooth_opacity, interpolation_matches, try_prepare_interpolation};
+use photocraft_io::gradient_bake::{
+    bake_fill_opacity, bake_interpolation, bake_interpolation_opacity, bake_smooth_opacity, interpolation_matches, try_prepare_interpolation,
+};
 use serde_json::json;
 
 use super::{CREATE, GET, LayerId, SET};
@@ -199,6 +202,54 @@ fn a_layer_saved_with_the_straight_ramp_keeps_it_until_its_gradient_is_edited() 
     assert_red(doc(&s), &MEASURED, 2.0, "a change of the gradient");
 }
 
+/// A document saved before the curve existed holds the straight ramp beside the file's own block. Without an edit an export
+/// writes that block as it came, with the entries PhotoCraft doesn't know.
+#[test]
+fn an_older_document_exports_its_own_fill_block_until_the_gradient_is_edited() {
+    let (mut s, id) = faded(8);
+    let (key, data) = photocraft_io::blocks::write_fill(fill(doc(&s), id));
+    let mut block = VersionedDescriptor::from_bytes(&data).unwrap();
+    block.descriptor.items.push((Id::new("notKnownHere"), Value::Integer(7)));
+    let data = block.to_bytes();
+    let mut old = photocraft_io::blocks::parse_fill(&key, &data).unwrap();
+    let Fill::Gradient { opacity_stops, interpolation: Some(src), .. } = &mut old else { panic!("not a gradient fill") };
+    *opacity_stops = bake_interpolation_opacity(src).unwrap();
+    s.edit("As an older version saved it", |d, _| {
+        let layer = d.layer_mut(id).unwrap();
+        layer.content = LayerContent::Fill(old);
+        layer.psd_blocks.push((key, std::sync::Arc::new(data.clone())));
+        Ok(())
+    })
+    .unwrap();
+    let exported = |s: &Session| {
+        let psd = photocraft_io::export(doc(s), "old.psd", &Default::default()).unwrap();
+        let back = photocraft_io::import("old.psd", &psd.bytes).unwrap().document;
+        let layer = back.layer(gradient_layer(&back)).unwrap();
+        layer.psd_blocks.iter().find(|(k, _)| *k == key).expect("a fill block").1.to_vec()
+    };
+    // The file pads a block to an even length.
+    assert!(exported(&s).starts_with(&data), "the block is written as it came");
+    s.execute(SET, json!({"layer": id.0, "reverse": true})).unwrap();
+    assert!(!exported(&s).starts_with(&data), "an edited gradient gets a new block");
+}
+
+/// Two opacity stops at one place are a hard edge: neither the samples of the curve nor a save softens it.
+#[test]
+fn a_hard_transparency_edge_stays_hard_and_the_fades_beside_it_follow_the_curve() {
+    let saw = [(0.0, 1.0), (0.5, 0.0), (0.5, 1.0), (1.0, 0.0)];
+    for smoothness in [0, 100] {
+        let (mut s, id) = faded(8);
+        s.execute(SET, json!({"layer": id.0, "smoothness": smoothness, "transparency": [[0, 100], [0.5, 0], [0.5, 100], [1, 0]]})).unwrap();
+        assert_red(doc(&s), &[(125, 156.0), (200, 255.0), (201, 1.0), (275, 156.0)], 2.0, &format!("Smoothness {smoothness}"));
+        let Fill::Gradient { stops, opacity_stops, interpolation: Some(src), .. } = fill(doc(&s), id) else { panic!("no record") };
+        assert_eq!(src.opacity_stops, saw);
+        assert!(interpolation_matches(src, stops, opacity_stops), "a save would drop the record");
+        assert!(try_prepare_interpolation(src, stops, opacity_stops, usize::MAX).unwrap().matches(), "a mode change would drop the record");
+        let (read, _) = read_as_a_fill_layer(src);
+        assert!(read.windows(2).any(|w| w == [(0.5, 0.0), (0.5, 1.0)]), "read from a PSD: {read:?}");
+    }
+}
+
 #[test]
 fn other_opacities_and_more_stops_use_the_gradient_tools_curve() {
     let three = [(0.0, 1.0), (0.4, 0.2), (1.0, 0.7)];
@@ -267,24 +318,40 @@ fn a_vector_mask_keeps_the_fade_through_a_psd_and_a_shapes_own_fill_its_ramp() {
     assert_eq!(opacity(own.as_ref()).0, straight);
 }
 
+/// A white layer with the overlay `src`, drawn with the opacity stops `opacity`, written to a PSD and read back.
+fn overlay_through_a_psd(src: &GradientInterpolation, opacity: Vec<(f32, f32)>) -> Document {
+    let mut s = white(8);
+    s.edit("overlay", |doc, _| {
+        let gradient = Gradient { stops: bake_interpolation(src), opacity_stops: opacity, angle: 0.0, ..Gradient::default() };
+        let mut layer = photocraft_doc::Layer::raster("overlay", doc.pixel_format());
+        layer.surface_mut().unwrap().fill_rect(doc.bounds(), &[1.0; 4]);
+        layer.effects.items =
+            vec![Effect::GradientOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), gradient, dither: false, interpolation: Some(src.clone()) }];
+        doc.layers.push(layer);
+        Ok(())
+    })
+    .unwrap();
+    let psd = photocraft_io::export(doc(&s), "overlay.psd", &Default::default()).unwrap();
+    photocraft_io::import("overlay.psd", &psd.bytes).unwrap().document
+}
+
+/// The record of an overlay brings the shared ramp back, so an overlay given a fill layer's curve is saved with its stops.
+#[test]
+fn an_overlay_with_a_fill_layers_curve_is_saved_with_its_stops() {
+    let src = record("smooth", 0.0, &FADE, &[]);
+    let curve = bake_fill_opacity(&src).unwrap();
+    let back = overlay_through_a_psd(&src, curve.clone());
+    let effect = back.layers.iter().flat_map(|l| &l.effects.items).next().expect("the overlay comes back");
+    let Effect::GradientOverlay { gradient, .. } = effect else { panic!("not an overlay: {effect:?}") };
+    let same = |(a, b): (&(f32, f32), &(f32, f32))| (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3;
+    assert!(gradient.opacity_stops.len() == curve.len() && gradient.opacity_stops.iter().zip(&curve).all(same), "{:?}", gradient.opacity_stops);
+}
+
 #[test]
 fn a_gradient_overlay_keeps_its_ramp_through_a_psd() {
     for smoothness in [0.0, 100.0] {
         let src = record("smooth", smoothness, &FADE, &[]);
-        let mut s = white(8);
-        s.edit("overlay", |doc, _| {
-            let gradient =
-                Gradient { stops: bake_interpolation(&src), opacity_stops: bake_interpolation_opacity(&src).unwrap(), angle: 0.0, ..Gradient::default() };
-            let mut layer = photocraft_doc::Layer::raster("overlay", doc.pixel_format());
-            layer.surface_mut().unwrap().fill_rect(doc.bounds(), &[1.0; 4]);
-            layer.effects.items =
-                vec![Effect::GradientOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), gradient, dither: false, interpolation: Some(src.clone()) }];
-            doc.layers.push(layer);
-            Ok(())
-        })
-        .unwrap();
-        let psd = photocraft_io::export(doc(&s), "overlay.psd", &Default::default()).unwrap();
-        let back = photocraft_io::import("overlay.psd", &psd.bytes).unwrap().document;
+        let back = overlay_through_a_psd(&src, bake_interpolation_opacity(&src).unwrap());
         let effect = back.layers.iter().flat_map(|l| &l.effects.items).next().expect("the overlay comes back");
         let Effect::GradientOverlay { gradient, interpolation: Some(kept), .. } = effect else { panic!("no record: {effect:?}") };
         assert_eq!((kept.method.as_str(), kept.smoothness), ("smooth", smoothness));

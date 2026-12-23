@@ -542,6 +542,12 @@ pub fn parse_fill(key: &[u8; 4], data: &[u8]) -> Option<Fill> {
     Some(fill)
 }
 
+/// Whether `f` is what [`parse_fill`] read from the `GdFl` block `data` before fill layers had their own opacity curve
+/// (#27126). A document saved then still holds that ramp, and the block is as unedited as its fill.
+pub fn is_fill_before_smooth_curve(key: &[u8; 4], data: &[u8], f: &Fill) -> bool {
+    key == b"GdFl" && parse_prefix_versioned(data).and_then(|d| fill_from_desc(key, &d)).as_ref() == Some(f)
+}
+
 /// A fill from its descriptor (`SoCo`/`GdFl`/`PtFl` layout; also the `solidColorLayer`,
 /// `gradientLayer` and `patternLayer` contents of shape strokes).
 pub fn fill_from_desc(key: &[u8; 4], d: &Descriptor) -> Option<Fill> {

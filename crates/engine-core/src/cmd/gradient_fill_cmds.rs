@@ -372,7 +372,7 @@ pub fn apply_set(layer: &Layer, f: &Fill, canvas: Rect, p: &Value, fg: [f32; 4],
         }
         *midpoints = mids;
     }
-    Ok(source::rebake(out, &view, f))
+    Ok(source::rebake_layer(out, &view, f))
 }
 
 fn aspect_ratio_param(cmd: &str, p: &Value) -> Result<Option<f32>> {
@@ -464,7 +464,7 @@ fn with_default_method(f: Fill) -> Fill {
     if let Fill::Gradient { stops, interpolation, .. } = &mut edited {
         *interpolation = Some(Box::new(GradientInterpolation::new(gradient_bake::Method::Smooth.name(), 0.0, stops.clone())));
     }
-    source::rebake(edited, &f, &f)
+    source::rebake_layer(edited, &f, &f)
 }
 
 /// Invalid ratios and refused tool draws leave a pending floating selection and its History untouched.
@@ -841,7 +841,7 @@ fn unpair(v: Vec<(f32, Color, f32)>) -> (Vec<(f32, Color)>, Vec<f32>) {
 pub fn apply_stop(f: &Fill, p: &Value, fg: [f32; 4], bg: [f32; 4]) -> Result<Fill> {
     let view = source_view(f);
     let edited = apply_stop_to(&view, f, p, fg, bg)?;
-    Ok(source::rebake(edited, &view, f))
+    Ok(source::rebake_layer(edited, &view, f))
 }
 
 /// [`apply_stop`] on `view`; `rendered` is the fill as it renders, which a new stop takes its

@@ -229,11 +229,31 @@ pub fn bake_interpolation_opacity(src: &photocraft_doc::effects::GradientInterpo
 }
 
 /// [`bake_interpolation_opacity`] for a fill layer (#27126): Smooth with its midpoints halfway fades along the Gradient
-/// tool's curve ([`bake_smooth_opacity`]), at every Smoothness, as Smooth's colours do. Layer effects and other midpoints
-/// were not measured and keep the shared curve.
+/// tool's curve ([`bake_smooth_opacity`]), at every Smoothness, as Smooth's colours do. Two stops at one place stay a hard
+/// edge. Layer effects and other midpoints were not measured and keep the shared curve.
 pub fn bake_fill_opacity(src: &photocraft_doc::effects::GradientInterpolation) -> Option<Vec<(f32, f32)>> {
     let (stops, mids) = opacity_segments(src)?;
-    if fades_smoothly(interpolation_method(src), &mids) { Some(bake_smooth_opacity(stops, &mids)) } else { bake_interpolation_opacity(src) }
+    if !fades_smoothly(interpolation_method(src), &mids) {
+        return bake_interpolation_opacity(src);
+    }
+    let mut baked = bake_smooth_opacity(stops.clone(), &mids);
+    keep_hard_edges(&mut baked, &stops);
+    Some(baked)
+}
+
+/// Puts the hard edges of `stops` (sorted; several stops at one place) back into `baked`, whose samples on either side
+/// would draw each as a short ramp. Adds at most one entry per stop.
+fn keep_hard_edges(baked: &mut Vec<(f32, f32)>, stops: &[(f32, f32)]) {
+    for together in stops.chunk_by(|a, b| a.0 == b.0) {
+        if let [(at, before), .., (_, after)] = *together
+            && before != after
+        {
+            baked.retain(|s| s.0 != at);
+            let k = baked.partition_point(|s| s.0 < at);
+            baked.insert(k, (at, clamp_opacity(after)));
+            baked.insert(k, (at, clamp_opacity(before)));
+        }
+    }
 }
 
 /// Whether a fill layer with `method` and these opacity midpoints fades along [`bake_smooth_opacity`]'s curve.
@@ -268,6 +288,12 @@ pub fn interpolation_matches(src: &photocraft_doc::effects::GradientInterpolatio
         && same_stops(&bake_interpolation(src), stops)
         && (opacity_matches(bake_interpolation_opacity(src).as_deref(), opacity) || opacity_matches(bake_fill_opacity(src).as_deref(), opacity))
         && colour_alpha_round_trips(src)
+}
+
+/// [`interpolation_matches`] for a layer effect: a file's record gives an effect the shared opacity curve, so an effect
+/// whose stops follow a fill layer's curve must be saved with those stops (#27126).
+pub fn effect_interpolation_matches(src: &photocraft_doc::effects::GradientInterpolation, stops: &[(f32, Color)], opacity: &[(f32, f32)]) -> bool {
+    interpolation_matches(src, stops, opacity) && opacity_matches(bake_interpolation_opacity(src).as_deref(), opacity)
 }
 
 /// Whether the alpha of `src`'s stop colours survives a save under the kept record: without opacity stops of its own,
@@ -382,7 +408,7 @@ impl PreparedInterpolation {
             (largest.saturating_sub(1), std::mem::size_of::<f32>()),
             (largest, std::mem::size_of::<(usize, (f32, f32))>()),
             (largest, std::mem::size_of::<(f32, f32)>()),
-            (largest.max(97), std::mem::size_of::<(f32, f32)>()),
+            (largest.max(97).saturating_add(opacity), std::mem::size_of::<(f32, f32)>()),
             (colors.max(97), std::mem::size_of::<(f32, Color)>()),
             (colors.max(97), std::mem::size_of::<(f32, f32)>()),
         ] {
@@ -450,7 +476,7 @@ impl PreparedInterpolation {
         }
     }
 
-    /// [`bake_smooth_opacity`] of the stops and midpoints the last [`Self::bake_opacity_into`] sorted.
+    /// [`bake_fill_opacity`]'s curve for the stops and midpoints the last [`Self::bake_opacity_into`] sorted.
     fn bake_smooth_opacity_again(&mut self) {
         self.opacity_output.clear();
         if constant_opacity(&self.opacities) {
@@ -461,6 +487,7 @@ impl PreparedInterpolation {
         self.points.extend(self.opacities.iter().map(|(t, o)| (*t, [smooth_lightness(clamp_opacity(*o)); 3])));
         self.opacity_output.extend((0..=SMOOTH_SAMPLES).map(|k| smooth_opacity_sample(&self.points, &self.mids, smooth_opacity, k)));
         self.opacity_output.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6);
+        keep_hard_edges(&mut self.opacity_output, &self.opacities);
     }
 }
 
@@ -500,7 +527,7 @@ pub fn try_prepare_interpolation(
         mids: prepare_capacity(largest.saturating_sub(1))?,
         opacity_order: prepare_capacity(largest)?,
         opacities: prepare_capacity(largest)?,
-        opacity_output: prepare_capacity(largest.max(97))?,
+        opacity_output: prepare_capacity(largest.max(97).saturating_add(opacities))?,
         output: prepare_capacity(colors.max(97))?,
         rendered_alpha: prepare_capacity(colors.max(97))?,
     };
