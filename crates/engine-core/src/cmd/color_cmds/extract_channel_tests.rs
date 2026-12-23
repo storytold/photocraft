@@ -1,17 +1,18 @@
 //! #29064: Image › Mode › Grayscale with one channel active keeps that channel as the whole grey document.
 
 use super::*;
-use crate::channel_cmds::{ChannelTarget, ChannelView};
+use crate::channel_cmds::{ChannelTarget, ChannelView, color_count};
+use photocraft_geom::Rect;
 
 const SIZE: (i32, i32) = (60, 40);
 
-/// Red-brown on the left of a white Background, a grey square on "Top", and "Alpha 1" with a white square.
+/// A different value in each colour channel on the left of a white Background, an even square on "Top", and "Alpha 1" with a white square.
 fn session(mode: &str) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": SIZE.0, "height": SIZE.1, "mode": mode, "depth": 8, "background": "white"})).unwrap();
-    fill(&mut s, [0, 0, 20, 40], "#c85a1e");
+    fill(&mut s, [0, 0, 20, 40], [0.8, 0.35, 0.1, 0.2]);
     s.execute("layer.new.layer", json!({"name": "Top"})).unwrap();
-    fill(&mut s, [10, 0, 20, 20], "#808080");
+    fill(&mut s, [10, 0, 20, 20], [0.5; 4]);
     s.execute("select.rect", json!({"x": 5, "y": 5, "width": 20, "height": 20})).unwrap();
     s.execute("channel.new", json!({"name": "Alpha 1", "fill": "selection"})).unwrap();
     s.execute("select.deselect", json!({})).unwrap();
@@ -19,10 +20,16 @@ fn session(mode: &str) -> Session {
     s
 }
 
-fn fill(s: &mut Session, [x, y, w, h]: [i32; 4], color: &str) {
-    s.execute("select.rect", json!({"x": x, "y": y, "width": w, "height": h})).unwrap();
-    s.execute("edit.fill", json!({"contents": "color", "color": color})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
+/// Writes `color`, one value per colour channel, into the active layer.
+fn fill(s: &mut Session, [x, y, w, h]: [i32; 4], color: [f32; 4]) {
+    s.edit("Pixels", |doc, active| {
+        let mut px = color[..color_count(doc)].to_vec();
+        px.push(1.0);
+        let layer = active.and_then(|id| doc.layer_mut(id)).unwrap();
+        layer.surface_mut().unwrap().fill_rect(Rect::new(x, y, x + w, y + h), &px);
+        Ok(())
+    })
+    .unwrap();
 }
 
 fn doc(s: &Session) -> &Document {
