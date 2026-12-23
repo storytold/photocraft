@@ -305,11 +305,16 @@ pub(crate) fn secondary_click(app: &mut PhotocraftApp, at: [f64; 2], mods: Modif
     settle(app);
 }
 
-/// A double click at `at`: one click with a count of 2, so egui counts the presses.
+/// A double click at `at`: two clicks queued one behind the other, so egui counts the presses. Each click has a frame
+/// of its own for its press and one for its release; one click with a count of 2 puts the first release and the second
+/// press in the same frame, which the path overlay's press does not follow.
 pub(crate) fn double_click(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
     shown(app);
     let pos = to_screen(app, at);
-    WindowHost::of(&ctx(app)).inject_click(egui::ViewportId::ROOT, pos, PointerButton::Primary, 2, held(mods), false);
+    let host = WindowHost::of(&ctx(app));
+    for _ in 0..2 {
+        host.inject_click(egui::ViewportId::ROOT, pos, PointerButton::Primary, 1, held(mods), false);
+    }
     settle(app);
 }
 
