@@ -3,7 +3,7 @@
 use egui_kittest::Harness;
 use serde_json::{Value, json};
 
-use super::tests::{app_harness, tap};
+use super::tests::{app_harness, click, tap};
 use super::{command_rows, overrides, set_dry_run, take_log};
 use crate::state::Tool;
 use crate::{PhotocraftApp, Services};
@@ -20,6 +20,17 @@ fn app_with(mut bindings: Value) -> AppHarness {
     session.execute("edit.keyboardShortcuts", bindings).unwrap();
     let h = app_harness(PhotocraftApp::new(session, Services::default()));
     set_dry_run(&h.ctx, true);
+    take_log(&h.ctx);
+    h
+}
+
+/// The app of [`app_with`] after a click into the canvas. The keyboard focus is there from then on, and the key of a
+/// view command, such as 100%, comes before the app's own keys.
+fn canvas_with(bindings: Value) -> AppHarness {
+    let mut h = app_with(bindings);
+    let canvas = h.state().last_canvas_rect.center();
+    click(&mut h, canvas);
+    assert!(craft::ui::runtime::focus::focused_rec(&h.ctx).is_some(), "the canvas has the keyboard focus");
     take_log(&h.ctx);
     h
 }
@@ -48,7 +59,7 @@ fn a_key_the_user_gave_a_command_does_not_run_the_one_that_has_it_by_default() {
     ] {
         assert_eq!(crate::shortcuts::default_shortcut(default_of).as_deref(), Some(key));
         for bindings in [json!({"set": {command: key}}), json!({"alternates": {command: [key]}})] {
-            let mut h = app_with(bindings.clone());
+            let mut h = canvas_with(bindings.clone());
             assert_eq!(fired(&mut h, key), [command], "{bindings}");
         }
     }
@@ -96,7 +107,7 @@ fn a_default_key_that_only_the_row_knows_gives_way_too() {
 /// Use Legacy Channel Shortcuts gives the commands with a digit key their keys anew.
 #[test]
 fn a_key_the_user_gave_a_command_stays_with_it_with_the_legacy_channel_keys_on() {
-    let mut h = app_with(json!({"set": {"image.duplicate": "Cmd+Alt+0"}}));
+    let mut h = canvas_with(json!({"set": {"image.duplicate": "Cmd+Alt+0"}}));
     assert!(photocraft_engine::prefs::default_alternates("view.actualPixels").any(|key| key == "Cmd+Alt+0"));
     for legacy in [false, true] {
         h.state_mut().session.edit_prefs(|prefs| prefs.use_legacy_channel_shortcuts = legacy);
