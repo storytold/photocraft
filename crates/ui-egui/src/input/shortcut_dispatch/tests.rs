@@ -1228,13 +1228,18 @@ fn ctrl_plus_zooms_the_canvas_not_the_interface() {
     h.key_press_modifiers(Modifiers::COMMAND, Key::Minus);
     h.run_steps(2);
     assert!((zoom(&h) - z1).abs() < 1e-4);
-    // ⌘1 is 100%, ⌘0 fits on screen again.
+    // ⌘1 is 100%; ⌘0 fits on screen as the menu does, enlarging this small document past the 100% it opened at.
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "view.fitOnScreen", json!({})).unwrap();
+    h.run_steps(3);
+    let fitted = zoom(&h);
+    assert!(fitted > z0, "Fit on Screen enlarges a small document ({z0} -> {fitted})");
     h.key_press_modifiers(Modifiers::COMMAND, Key::Num1);
     h.run_steps(2);
     assert_eq!(zoom(&h), 1.0);
     h.key_press_modifiers(Modifiers::COMMAND, Key::Num0);
     h.run_steps(3);
-    assert!((zoom(&h) - z0).abs() < 1e-3, "⌘0 fits on screen: {} vs {z0}", zoom(&h));
+    assert!((zoom(&h) - fitted).abs() < 1e-3, "⌘0 fits on screen: {} vs {fitted}", zoom(&h));
     assert_eq!(h.ctx.zoom_factor(), 1.0, "the interface must never scale");
 }
 
