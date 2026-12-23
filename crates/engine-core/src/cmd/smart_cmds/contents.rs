@@ -56,7 +56,8 @@ impl Fit {
 /// Swaps shared contents, keeping each instance's transform and filters, and re-renders.
 /// `fit` places the new contents against the frame they replace ([`Fit`]); the commands that only
 /// re-point at the *same* artwork pass `None`. `alone` changes only the layer `p` names and gives it
-/// contents of its own, so the copies it shared contents with keep theirs (#26917).
+/// contents of its own, so the copies it shared contents with keep theirs, and so does an open
+/// contents editor for them (#26917).
 pub(super) fn set_source(
     s: &mut Session,
     p: &Value,
@@ -78,7 +79,7 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
     let keep_placement = fit == Some(Fit::None);
     let fit = fit.filter(|f| *f != Fit::None);
     let ctx = s.inline_edit_ctx();
-    let (parent, contents_id, changed, warnings) = s.edit(label, |doc, _| {
+    let (parent, contents_id, changed, remaining, warnings) = s.edit(label, |doc, _| {
         let contents_id = smart(doc, id)?.contents_id;
         let changed = if alone { vec![id] } else { instances(doc, contents_id) };
         let mut warnings = std::collections::BTreeSet::new();
@@ -113,11 +114,22 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
                 super::rendering::refresh_or_fail_in(doc, instance, &ctx)?;
             }
         }
-        Ok((doc.id, contents_id, changed, warnings))
+        // Copies that still use the old contents id: only when `alone` left some behind.
+        let remaining = if alone { instances(doc, contents_id) } else { Vec::new() };
+        Ok((doc.id, contents_id, changed, remaining, warnings))
     })?;
-    // An old editor must not overwrite newly replaced/relinked contents on close. Keep its
-    // document open, but the next Edit Contents opens the replacement source.
-    s.smart_links.retain(|l| l.parent != parent || l.contents_id != contents_id);
+    if let Some(&keeper) = remaining.first() {
+        // The copies that kept the contents keep their open editor, so it can still save into
+        // them; it never reaches the layer that now has contents of its own. An editor opened
+        // from that layer is re-pointed at a copy that stayed.
+        for l in s.smart_links.iter_mut().filter(|l| l.parent == parent && l.contents_id == contents_id && l.layer == id) {
+            l.layer = keeper;
+        }
+    } else {
+        // An old editor must not overwrite newly replaced/relinked contents on close. Keep its
+        // document open, but the next Edit Contents opens the replacement source.
+        s.smart_links.retain(|l| l.parent != parent || l.contents_id != contents_id);
+    }
     // Every instance changed, not only `layer`: list them, so a caller doesn't repeat the
     // command once per copy (#4075).
     Ok(json!({"layer": id.0, "instances": changed.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))

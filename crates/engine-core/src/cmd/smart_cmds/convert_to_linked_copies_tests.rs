@@ -133,3 +133,29 @@ fn relink_and_replace_contents_still_change_every_copy() {
         assert_eq!(smart(&s, first).contents_id, smart(&s, second).contents_id, "{cmd}: they still share contents");
     }
 }
+
+#[test]
+fn an_open_contents_editor_keeps_saving_into_the_copies_that_stayed_embedded() {
+    // The editor is opened from either copy; the converted one is the layer it was opened from or not.
+    for from_converted in [true, false] {
+        let (mut s, converted, kept) = two_copies();
+        let opened_from = if from_converted { converted } else { kept };
+        s.execute("layer.smartObjects.editContents", json!({"layer": opened_from.0})).unwrap();
+        let editor = s.active_index().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("linked.pcraft");
+        s.set_active(0);
+        s.execute(TO_LINKED, json!({"layer": converted.0, "path": path.to_str().unwrap()})).unwrap();
+        assert_eq!(s.smart_links.len(), 1, "the editor stays registered for the copy that kept the contents");
+        assert_eq!(s.smart_links[0].layer, kept);
+
+        let (linked, file, embedded) = (layer(&s, converted), std::fs::read(&path).unwrap(), smart(&s, kept));
+        s.set_active(editor);
+        paint_active(&mut s, Rect::new(0, 0, 10, 10), [0.0, 0.0, 1.0, 1.0]);
+        s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+        s.set_active(0);
+        assert_ne!(smart(&s, kept).cache, embedded.cache, "the editor's save reaches the embedded copy");
+        assert_eq!(layer(&s, converted), linked, "and not the linked one");
+        assert_eq!(std::fs::read(&path).unwrap(), file, "nor its file");
+    }
+}
