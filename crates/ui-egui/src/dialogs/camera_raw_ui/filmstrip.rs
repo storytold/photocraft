@@ -656,7 +656,7 @@ fn reopen_without(app: &mut PhotocraftApp, shown: &RawOpen, settings: &CameraRaw
 /// Moves the files of `raws`, marked for deletion, to the system's trash, where the user can put
 /// them back. Never for an automation request (it has no authority over the user's files), and
 /// never deleted for good: a raw without a file, a system without a trash or a move that fails
-/// keeps the file, in a notice. The names moved, and the raws kept.
+/// keeps the file, in a notice. So does a link, and a file that is not verified to be the one the dialog opened. The names moved, and the raws kept.
 fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<RawOpen>) {
     let (mut moved, mut kept) = (Vec::new(), Vec::new());
     for raw in raws {
@@ -666,6 +666,8 @@ fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<
             continue;
         }
         let result = match (raw.path.as_deref(), app.services.trash.as_mut()) {
+            (Some(_), _) if raw.file.is_none() => Err(tl!("it could not be identified when it was opened").to_string()),
+            (Some(path), _) if super::sidecar::file_mark(path) != raw.file => Err(tl!("the file has changed since it was opened").to_string()),
             (Some(path), Some(trash)) => trash(path),
             (None, _) => Err(tl!("it was not opened from a file").to_string()),
             (_, None) => Err(tl!("this system has no trash").to_string()),

@@ -40,6 +40,29 @@ pub(super) fn read_sidecar(_: &str) -> Option<(CameraRaw, photocraft_io::camera_
     None
 }
 
+/// What tells the file at a path from another put there since (volume or device and the file's number there, among
+/// the rest).
+pub(super) type FileMark = photocraft_io::FileIdentity;
+
+/// The identity of the regular file at `path`; a link is not followed. `None` when the system can't tell it from
+/// another, and then it is never moved.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn file_mark(path: &str) -> Option<FileMark> {
+    let path = std::path::Path::new(path);
+    if !std::fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let identity = FileMark::of_path(path).ok()?;
+    #[cfg(windows)]
+    identity.windows_file_id?;
+    Some(identity)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn file_mark(_: &str) -> Option<FileMark> {
+    None
+}
+
 /// Read a sidecar for the app's automatic open and filmstrip paths, unless the user chose to
 /// ignore adjacent XMP files. Explicit Load Settings remains a separate file-picker action.
 pub(super) fn read_configured_sidecar(app: &PhotocraftApp, path: &str) -> Option<(CameraRaw, photocraft_io::camera_raw_xmp::LoadReport, String)> {

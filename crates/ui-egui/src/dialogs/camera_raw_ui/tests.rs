@@ -933,6 +933,7 @@ fn auto_tone_of_a_never_shown_raw_matches_the_dialogs() {
         initial_auto: None,
         marks: Default::default(),
         read_marks: Default::default(),
+        file: None,
         trash: false,
         original_from_sidecar: false,
     };
@@ -982,6 +983,7 @@ fn cancel_closes_the_raw_and_the_preference_skips_the_dialog() {
                 initial_auto: None,
                 marks: Default::default(),
                 read_marks: Default::default(),
+                file: None,
                 trash: false,
                 original_from_sidecar: false,
             }
@@ -1188,6 +1190,8 @@ fn open_dialog_at(app: &mut PhotocraftApp, ctx: &egui::Context, dng: &[u8], raw_
     app.open_bytes("IMG_0100.cr2", dng).unwrap();
     let mut raw = take_queued(app).unwrap();
     raw.path = Some(raw_path.to_string());
+    // As the open reads it when it has the path from the start.
+    raw.file = super::sidecar::file_mark(raw_path);
     open_raw(app, ctx, raw).unwrap();
 }
 

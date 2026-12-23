@@ -383,3 +383,42 @@ fn the_shown_raw_that_stays_keeps_its_latest_settings_when_another_is_trashed() 
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+fn a_file_replaced_since_it_was_opened_is_not_moved() {
+    // Another photograph of another size, and one of the same size and times put there by renaming.
+    for same_size in [false, true] {
+        let (mut app, dng, dir, raw_path, _) = raw_with_sidecar(&format!("replaced-{same_size}"), None);
+        let ctx = app.ctx().clone();
+        let moved = recording_trash(&mut app);
+        open_dialog_at(&mut app, &ctx, &dng, &raw_path);
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true}}})).unwrap().unwrap();
+        let other = if same_size { vec![7; dng.len()] } else { b"another photograph".to_vec() };
+        let put = dir.join("other.tmp");
+        std::fs::write(&put, &other).unwrap();
+        let modified = std::fs::metadata(&raw_path).unwrap().modified().unwrap();
+        std::fs::OpenOptions::new().write(true).open(&put).unwrap().set_modified(modified).unwrap();
+        std::fs::rename(&put, &raw_path).unwrap();
+        let r = done(&mut app, &ctx).unwrap();
+        assert_eq!(r["notTrashed"], json!(["IMG_0100.cr2"]), "{r}");
+        assert!(moved.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read(&raw_path).unwrap(), other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_file_not_seen_when_it_was_opened_is_not_moved() {
+    let (mut app, dng, dir, raw_path, _) = raw_with_sidecar("unseen", None);
+    let ctx = app.ctx().clone();
+    let moved = recording_trash(&mut app);
+    app.open_bytes("IMG_0100.cr2", &dng).unwrap();
+    let mut raw = take_queued(&mut app).unwrap();
+    raw.path = Some(raw_path.clone());
+    open_raw(&mut app, &ctx, raw).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true}}})).unwrap().unwrap();
+    let r = done(&mut app, &ctx).unwrap();
+    assert_eq!(r["notTrashed"], json!(["IMG_0100.cr2"]), "{r}");
+    assert!(moved.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

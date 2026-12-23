@@ -45,6 +45,8 @@ pub struct RawOpen {
     /// The rating and label its sidecar held when the open read it: Open with unchanged settings
     /// writes the sidecar only when the dialog's marks differ from these.
     pub read_marks: photocraft_io::camera_raw_xmp::Marks,
+    /// The raw file as it was when it joined the dialog: a different one at its path is not moved to the trash.
+    pub(super) file: Option<super::sidecar::FileMark>,
     /// Marked for deletion in the dialog: Done moves the file to the system's trash.
     pub trash: bool,
     /// Whether the starting settings came from an automatically loaded sidecar.
@@ -98,6 +100,7 @@ pub fn queue_open_dialog(
         crop: report.crop,
         marks: report.marks.clone(),
         read_marks: report.marks,
+        file: path.and_then(super::sidecar::file_mark),
         trash: false,
         initial_auto: None,
         original_from_sidecar: false,
@@ -474,6 +477,7 @@ pub fn opened_without_dialog(app: &mut PhotocraftApp, index: usize, name: &str, 
         initial_auto: None,
         marks: Default::default(),
         read_marks: Default::default(),
+        file: None,
         trash: false,
         original_from_sidecar: false,
     };
