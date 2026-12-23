@@ -710,7 +710,7 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
         }
         return Some(ContextPopup::Menu(MenuKind::TypeEdit { spelling: None }));
     }
-    if menu::type_layer_at(app, tool, doc).is_some() {
+    if menu::type_layer_at(app, tool, doc).is_some() || menu::type_menu_shape_at(app, tool, doc).is_some() {
         return Some(ContextPopup::Menu(MenuKind::TypeLayer { shape: menu::TypeShape::Other }));
     }
     menu::applies(tool).then_some(ContextPopup::Menu(MenuKind::Tool))
@@ -718,6 +718,10 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "type_right_click_on_shape_tests.rs"]
+mod type_right_click_on_shape_tests;
 
 #[cfg(test)]
 #[path = "selection_alt_right_click_tests.rs"]
