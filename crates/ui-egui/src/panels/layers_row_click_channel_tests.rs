@@ -63,6 +63,26 @@ fn a_click_on_a_mask_thumbnail_still_targets_the_mask() {
     }
 }
 
+/// Alt-click on a vector mask thumbnail clicks it plainly (#19600): the same click as without Alt, channel included.
+#[test]
+fn an_alt_click_on_a_vector_mask_thumbnail_makes_the_composite_active() {
+    for channel in ["red", "Alpha 1"] {
+        let mut s = Session::new();
+        s.execute("file.new", json!({"width": 60, "height": 40, "depth": 8})).unwrap();
+        let masked = s.execute("layer.new.layer", json!({"name": "Masked"})).unwrap()["layer"].as_u64().unwrap();
+        s.execute("layer.vectorMask.revealAll", json!({"layer": masked})).unwrap();
+        s.execute("layer.new.layer", json!({"name": "Top"})).unwrap();
+        s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
+        s.execute("channel.target", json!({"channel": channel})).unwrap();
+        let mut h = harness(s);
+        assert!(!shows_composite(&h), "{channel} is targeted first");
+        let at = thumb(&h, "Masked", LayerPart::VectorMask).center();
+        click(&mut h, at, Modifiers::ALT);
+        assert_eq!(h.state().session.active().unwrap().active_layer, Some(layer_id(h.state(), "Masked")), "{channel}");
+        assert!(shows_composite(&h), "{channel}");
+    }
+}
+
 /// Quick Mask has its own target rules; a layer click there leaves the channel as it is.
 #[test]
 fn a_click_in_quick_mask_keeps_the_channel() {
