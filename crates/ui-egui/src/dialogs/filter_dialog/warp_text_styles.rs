@@ -88,9 +88,13 @@ impl Glyph for StyleGlyph {
     }
 }
 
-/// The Style row with an icon beside each option and a separator before each group.
-pub(super) fn style_row(mut p: Param) -> Param {
-    let ParamKind::Choice { options, .. } = &p.kind else { return p };
+/// The Style row with an icon beside each option and a separator before each group. Cylinder is an option only for
+/// a layer that has one (#28577).
+pub(super) fn style_row(app: &PhotocraftApp, mut p: Param) -> Param {
+    let ParamKind::Choice { options, .. } = &mut p.kind else { return p };
+    if crate::type_tool::target_text(app).and_then(|t| t.warp.as_ref()).is_some_and(photocraft_text::warp::is_cylinder) {
+        options.push(("cylinder".to_owned(), Label::from(tl!("Cylinder").to_owned())));
+    }
     let ids: Vec<String> = options.iter().map(|(id, _)| id.clone()).collect();
     for (index, id) in ids.iter().enumerate() {
         let Some(style) = WarpStyle::parse(id) else { continue };

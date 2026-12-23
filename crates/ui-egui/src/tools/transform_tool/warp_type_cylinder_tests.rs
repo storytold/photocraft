@@ -37,7 +37,7 @@ fn the_style_menu_over_type_lists_cylinder() {
     });
     PhotocraftApp::setup_context(&h.ctx, Default::default());
     h.run_steps(4);
-    h.get_all_by_role(egui::accesskit::Role::ComboBox).next().expect("the style menu").click();
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Warp").click();
     h.run_steps(4);
     let cylinder = h.get_by_label("Cylinder");
     assert!(!cylinder.accesskit_node().is_disabled(), "Cylinder can be picked");

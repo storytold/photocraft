@@ -570,13 +570,6 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 {
                     options.retain(|(id, _)| allowed.contains(id));
                 }
-                // Warp Text lists Cylinder only for a layer that has one (#28577).
-                if command == "type.warpText"
-                    && p.key == "style"
-                    && crate::type_tool::target_text(app).and_then(|t| t.warp.as_ref()).is_some_and(photocraft_text::warp::is_cylinder)
-                {
-                    options.push(("cylinder".to_owned(), Label::from(tl!("Cylinder").to_owned())));
-                }
                 // The 32-bit Assign Profile dialog shows the untagged choice, but does not take it.
                 // The same disabled option also refuses saved or control-channel picks without changing the engine.
                 if command == "edit.assignProfile"
@@ -592,7 +585,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             // Warp Text's Style menu: an icon beside each style, in the reference's groups (#3656).
             if command == warp_text_styles::COMMAND && p.key == warp_text_styles::KEY {
-                p = warp_text_styles::style_row(p);
+                p = warp_text_styles::style_row(app, p);
             }
             // Find What / Change To stop at 255 characters (#18269).
             if command == "edit.findAndReplaceText" && matches!(p.key.as_str(), "find" | "replace") {
