@@ -198,14 +198,16 @@ fn a_held_zoom_draws_nothing_with_another_document_floating() {
     let command = Modifiers { command: true, mac_cmd: cfg!(target_os = "macos"), ctrl: !cfg!(target_os = "macos"), ..Modifiers::NONE };
     for (modifiers, zoom) in [(command, MomentaryCommands::ZoomIn), (Modifiers::ALT, MomentaryCommands::ZoomOut)] {
         let mut desktop = Desktop::new();
-        let (history, other) = (desktop.history(), desktop.view(true));
-        let center = desktop.view(false).rect.center();
+        let (history, other, docked) = (desktop.history(), desktop.view(true), desktop.view(false));
+        let center = docked.rect.center();
         desktop.send(false, Event::PointerMoved(center));
         desktop.key(false, true, modifiers);
         desktop.steps(5);
         assert_eq!(desktop.held(), Some(zoom), "{modifiers:?}+Space holds the Zoom");
         desktop.drag(false, modifiers);
         assert_eq!(desktop.history(), history, "{modifiers:?}+Space: no stroke and no history step");
+        // With Scrubby on, the held Zoom's drag changes the zoom of the document it runs on; a Hand would pan it and keep the zoom.
+        assert_ne!(desktop.view(false).zoom, docked.zoom, "{modifiers:?}+Space: the drag zooms the docked document, not pans it");
         let after = desktop.view(true);
         assert_eq!((after.center, after.zoom), (other.center, other.zoom), "{modifiers:?}+Space: the floating document stays");
         assert_eq!(desktop.held(), Some(zoom), "{modifiers:?}+Space: the Zoom lasts past the drag");
