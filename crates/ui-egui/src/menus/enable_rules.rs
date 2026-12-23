@@ -264,13 +264,13 @@ fn hidden_layer_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
         return false;
     }
     // A targeted alpha channel or the Quick Mask transforms instead of the layer, so a hidden layer is not touched. The
-    // items that open a box frame a path the same way; Again, Rotate and Flip turn the layer then. The two warps always
+    // items that open a box frame a path the same way. A colour channel is the layer's own. Again, Rotate and Flip turn the layer then. The two warps always
     // open on the layer.
     if !matches!(id, "edit.puppetWarp" | "edit.perspectiveWarp") {
         let target = crate::canvas::paint_target(app);
         let opens_box = id != "edit.transform.again" && crate::transform_tool::preset_for_command(id).is_none();
         let path = opens_box && crate::vector_ui::free_transform_path(app).is_some();
-        if path || target.is_object() || target == "quickMask" {
+        if path || target.get("channel").is_some() || target == "quickMask" {
             return false;
         }
     }

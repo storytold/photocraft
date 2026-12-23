@@ -84,8 +84,9 @@ pub fn hidden_blocks_transform(layer: &Layer) -> bool {
 
 /// A flip or rotation of a hidden pixel layer or smart object (#25418, #28115), or of a smart object locked in place
 /// (#25417), is refused before it runs: the menu greys Edit › Transform for them, and a script or agent is refused the
-/// same way (#26504), as a disabled command. As the menu's rules: a targeted alpha channel, colour channel or the Quick Mask turns instead of
-/// the layer, and with several layers selected (none named) neither applies. Transform Again, greyed by the same
+/// same way (#26504), as a disabled command. As the menu's rules: a targeted alpha channel or the Quick Mask turns instead
+/// of the layer, and with several layers selected (none named) neither applies. The layer's masks, vector mask and
+/// colour channels belong to it and are refused with it, as in the reference. Transform Again, greyed by the same
 /// rule, is refused the same way, and so is a warp of a hidden one, which always works on the layer whatever is
 /// targeted. A Warp box opened while the layer was shown still commits ([`Session::committing_warp_box`]).
 pub(crate) fn admit_greyed_transform(s: &Session, id: &str, p: &Value) -> Result<()> {
@@ -103,7 +104,7 @@ pub(crate) fn admit_greyed_transform(s: &Session, id: &str, p: &Value) -> Result
     let Some(st) = s.active() else { return Ok(()) };
     // Transform Again takes no params: it moves the selected layers, or the panel's alpha channel or Quick Mask.
     let p = if again { with_panel_target(s, &Value::Null) } else { crate::channel_cmds::inject_target(s, id, p.clone()) };
-    if matches!(p.get("target"), Some(Value::Object(_))) || p.get("target").and_then(Value::as_str) == Some("quickMask") {
+    if crate::channel_cmds::is_channel_target(&p) {
         return Ok(());
     }
     let named = crate::commands::explicit_layer(s, &p)?;
