@@ -303,7 +303,7 @@ fn sampled(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Srgba> {
 /// A physical canvas press outside the page, where the canvas draws its surround: the picker takes `drawn`, the colour
 /// shown under the pointer (a dot of the canvas pattern, the page's shadow or border line, or the fill), and the fill
 /// where the canvas reports none.
-pub(crate) fn pick_pasteboard(app: &mut PhotocraftApp, at: [f64; 2], pasteboard: PasteboardColor, drawn: Option<egui::Color32>) -> bool {
+pub(crate) fn pick_pasteboard(app: &mut PhotocraftApp, at: [f64; 2], pasteboard: PasteboardColor, drawn: impl FnOnce() -> Option<egui::Color32>) -> bool {
     let Some(state) = app.session.active() else { return false };
     let [x, y] = at;
     let outside = x.is_finite() && y.is_finite() && (x < 0.0 || y < 0.0 || x >= f64::from(state.doc.size.width) || y >= f64::from(state.doc.size.height));
@@ -312,7 +312,7 @@ pub(crate) fn pick_pasteboard(app: &mut PhotocraftApp, at: [f64; 2], pasteboard:
         return false;
     }
     let Some((id, key)) = app.dialog_dropper.clone() else { return false };
-    let fill = drawn.or_else(|| pasteboard.fill().map(|color| color.0));
+    let fill = drawn().or_else(|| pasteboard.fill().map(|color| color.0));
     let fill = fill.unwrap_or_else(|| StyleCx::with_root(app.ctx(), |style| SurroundLook::of(style.tokens).fill));
     let Some(picker) = app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id) else { return false };
     let color = Srgba::from_rgb_array([fill.r(), fill.g(), fill.b()].map(|value| f32::from(value) / 255.0));

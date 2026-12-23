@@ -20,7 +20,7 @@ use craft::behavior::{CancelReason, Cursor, IconId, PaintedCursor, PointerButton
 use craft::color_ui::ui::{ColorSamplerPass, EyedropperRing, EyedropperTool, SampleSize, SampleSource};
 use craft::keymap::Mods;
 use craft::theme::Srgba;
-use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolHost, ToolHostResponse, ToolPath, ToolPointer};
+use craft::ui::canvas::{CanvasSpace, CanvasTool, ToolAction, ToolContext, ToolHost, ToolHostResponse, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
 use craft::ui::runtime::windows::{ScreenshotSlot, WindowHost};
 use serde_json::json;
@@ -141,9 +141,9 @@ pub(crate) struct PcEyedropper<'a> {
     precise_target: bool,
     /// The canvas the tool runs on, which keeps the sampling ring.
     canvas: egui::Id,
-    /// The pasteboard's colour under the pointer, when the sample being taken may read it off the image
-    /// ([`Self::arm_pasteboard`]).
-    on_pasteboard: Rc<Cell<Option<[f32; 3]>>>,
+    /// Where the pointer is on the canvas, when the sample being taken may read the pasteboard's colour there off the
+    /// image ([`Self::arm_pasteboard`]).
+    on_pasteboard: Rc<Cell<Option<(CanvasSpace, egui::Pos2)>>>,
     /// The window's colour under the pointer, which the sample being taken returns ([`Self::sample_window`]).
     window_color: Rc<Cell<Option<Srgba>>>,
     /// The Color Sampler tool over the document's points, which a Ctrl press on one carries (#11749). The Eyedropper
@@ -180,7 +180,7 @@ impl<'a> PcEyedropper<'a> {
         // changes only the pointer (#22062).
         let native = std::rc::Rc::new(std::cell::Cell::new(None));
         let sampled_native = native.clone();
-        let on_pasteboard = Rc::new(Cell::new(None));
+        let on_pasteboard = Rc::new(Cell::new(None::<(CanvasSpace, egui::Pos2)>));
         let pasteboard = Rc::clone(&on_pasteboard);
         let window_color = Rc::new(Cell::new(None));
         let window = Rc::clone(&window_color);
@@ -198,13 +198,14 @@ impl<'a> PcEyedropper<'a> {
                     // Off the image, the Eyedropper takes the pasteboard as drawn, whatever the Sample mode (#11755).
                     // A pick from a targeted layer mask is not measured there and keeps picking nothing; nor is a
                     // drag off an inactive document's image (#17719), which reads that document only.
-                    if let Some(shown) = pasteboard.get()
+                    if let Some((space, pos)) = pasteboard.get()
                         && !sampling::has_inactive_source(app)
                         && sampling::off_image(app, at)
                         && !sampling::samples_mask(app, source)
                     {
                         sampled_native.set(None);
-                        return Some(shown);
+                        let drawn = space.surround_color_at(scope.ctx(), pos).map(|c| [c.r(), c.g(), c.b()].map(|v| f32::from(v) / 255.0));
+                        return Some(drawn.unwrap_or_else(|| sampling::pasteboard_rgb(app)));
                     }
                     let picked = sampling::eyedropper_pick(app, at, size, source);
                     sampled_native.set(picked.and_then(|(_, inks)| inks));
@@ -255,11 +256,7 @@ impl<'a> PcEyedropper<'a> {
     fn arm_pasteboard(&self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> bool {
         let eyedropper = !self.stand_in && !pointer.mods.alt;
         let inside = self.inner.image_area(cx).is_some_and(|area| area.contains(pointer.pos));
-        let shown = (eyedropper && inside).then(|| {
-            let drawn = cx.space().and_then(|space| space.surround_color_at(self.scope.ctx(), pointer.pos));
-            drawn.map_or_else(|| self.scope.with_app(|app| sampling::pasteboard_rgb(app)), |c| [c.r(), c.g(), c.b()].map(|v| f32::from(v) / 255.0))
-        });
-        self.on_pasteboard.set(shown);
+        self.on_pasteboard.set(cx.space().filter(|_| eyedropper && inside).map(|space| (space, pointer.pos)));
         eyedropper && !inside
     }
 

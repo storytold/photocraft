@@ -97,7 +97,7 @@ impl DialogTool<'_> {
             return false;
         }
         let Some(space) = cx.space() else { return false };
-        let drawn = space.surround_color_at(self.scope.ctx(), pointer.pos);
+        let drawn = || space.surround_color_at(self.scope.ctx(), pointer.pos);
         self.scope.with_app(|app| canvas_input::pick_pasteboard(app, at, space.pasteboard(), drawn))
     }
 }
