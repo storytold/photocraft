@@ -486,12 +486,13 @@ pub(crate) fn tab_slot(app: &mut PhotocraftApp, slot: Option<usize>, order: Opti
 /// preflight keeps both in its prompt.
 pub(crate) fn finish_open_tab(app: &mut PhotocraftApp, tab: &OpenTab, v: &Value) -> Result<(), String> {
     let kept = app.jobs.open_bytes.remove(&tab.job);
-    finish_open_tab_with(app, tab, v, kept)
+    finish_open_tab_with(app, tab, tab.slot, v, kept)
 }
 
 /// [`finish_open_tab`] with the tab's kept source bytes already taken out of [`JobsUi::open_bytes`].
-fn finish_open_tab_with(app: &mut PhotocraftApp, tab: &OpenTab, v: &Value, kept: Option<Arc<Vec<u8>>>) -> Result<(), String> {
-    let r = finish_open_bytes(app, &tab.name, tab.path.as_deref(), tab.error_source.as_deref(), tab.slot, tab.order, OpenCompletion { value: v, bytes: kept });
+/// `slot` is the drop slot still to apply.
+fn finish_open_tab_with(app: &mut PhotocraftApp, tab: &OpenTab, slot: Option<usize>, v: &Value, kept: Option<Arc<Vec<u8>>>) -> Result<(), String> {
+    let r = finish_open_bytes(app, &tab.name, tab.path.as_deref(), tab.error_source.as_deref(), slot, tab.order, OpenCompletion { value: v, bytes: kept });
     end_batch(app);
     r
 }
@@ -857,10 +858,11 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
         let source = tab.path.as_deref().or(tab.error_source.as_deref()).unwrap_or(&tab.name);
         match e.outcome {
             JobOutcome::Done(v) => {
-                if let Some(old) = preview {
-                    replace_preview(app, old, &v);
-                }
-                if let Err(err) = finish_open_tab_with(app, &tab, &v, kept) {
+                // A preview already took the drop slot. Closing or dragging tabs may have moved it
+                // since, so the full document stays where it stands.
+                let replaced = preview.is_some_and(|old| replace_preview(app, old, &v));
+                let slot = if replaced { None } else { tab.slot };
+                if let Err(err) = finish_open_tab_with(app, &tab, slot, &v, kept) {
                     app.open_failed_in_batch(source, &err, tab.order);
                 }
             }
@@ -1033,15 +1035,20 @@ fn swap_in_place(app: &mut PhotocraftApp, job: Option<JobId>, old: DocId, new: D
     }
 }
 
-/// The open job landed with `v`: the full document takes the preview's tab.
-fn replace_preview(app: &mut PhotocraftApp, old: DocId, v: &Value) {
+/// The open job landed with `v`: the full document takes the preview's tab. True when it did.
+fn replace_preview(app: &mut PhotocraftApp, old: DocId, v: &Value) -> bool {
     let full = v.get("docId").and_then(Value::as_u64).map(DocId);
     match full.filter(|id| app.session.documents().iter().any(|st| st.doc.id == *id)) {
         Some(full) if !crate::open_prompt::waiting(app) => {
+            let stood = app.session.documents().iter().any(|st| st.doc.id == old);
             swap_in_place(app, None, old, full);
             app.sync_views();
+            stood
         }
-        _ => close_preview(app, Some(old)),
+        _ => {
+            close_preview(app, Some(old));
+            false
+        }
     }
 }
 

@@ -143,6 +143,23 @@ fn the_preview_takes_the_drop_slot_and_the_full_document_keeps_its_window() {
     assert_eq!(window(&app), floated, "the full document keeps the preview's window");
 }
 
+/// Closing a tab before a dropped raw's preview moves the preview: the full document stays where it stands then.
+#[test]
+fn the_full_document_stays_where_the_preview_moved_after_a_tab_closed() {
+    let mut app = app_with_a_document();
+    app.session.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
+    app.sync_views();
+    let last = app.session.documents()[1].doc.id;
+    start_open(&mut app, "s.dng", None, OpenSource::Bytes(Arc::new(dng(true))), Some(1), None).unwrap();
+    until_previewed(&mut app);
+    assert_eq!(app.session.documents()[2].doc.id, last, "the preview stands between the two tabs");
+    app.session.close(0);
+    app.sync_views();
+    until_opened(&mut app);
+    assert_eq!(app.session.documents().len(), 2);
+    assert_eq!(app.session.documents()[1].doc.id, last);
+}
+
 /// Automation tells a preview from the finished document: the inspect commands mark it.
 #[test]
 fn inspect_marks_a_preview_until_the_full_document_takes_over() {
