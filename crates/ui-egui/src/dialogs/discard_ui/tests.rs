@@ -84,7 +84,7 @@ fn only_documents_that_would_be_discarded_are_asked_about() {
     make_dirty(&mut app, 2);
     let ids = [doc_id(&app, 0), doc_id(&app, 2)];
     assert_eq!(discarded(&app, "file.closeOthers", &json!({"document": 0})), (Some(ids[0]), vec![ids[1]]));
-    assert_eq!(discarded(&app, "file.closeAll", &json!({})).1, ids);
+    assert_eq!(discarded(&app, "file.closeAll", &json!({})).1, [ids[1], ids[0]], "the active document is asked about first");
     assert_eq!(discarded(&app, EXIT, &json!({})).1, ids);
     assert!(discarded(&app, "view.zoomIn", &json!({})).1.is_empty());
 }
@@ -141,10 +141,10 @@ fn close_others_closes_each_answered_document_and_keeps_its_target() {
     (0..3).for_each(|i| make_dirty(&mut app, i));
     let kept = doc_id(&app, 1);
     crate::menus::invoke(&mut app, &ctx, "file.closeOthers", json!({"document": 1})).unwrap();
-    assert_eq!(app.session.active_index(), Some(0), "the first one asked about is shown");
+    assert_eq!(app.session.active_index(), Some(2), "the active document is asked about first");
     advance(&mut app, &ctx);
     assert_eq!(app.session.documents().len(), 2);
-    assert_eq!(app.session.active().map(|d| d.doc.id), Some(doc_id(&app, 1)), "the next one asked about is shown");
+    assert_eq!(app.session.active().map(|d| d.doc.id), Some(doc_id(&app, 0)), "the next one asked about is shown");
     advance(&mut app, &ctx);
     assert!(app.discard.is_none());
     assert_eq!(app.session.documents().iter().map(|d| d.doc.id).collect::<Vec<_>>(), [kept]);
@@ -356,7 +356,8 @@ fn confirming_revert_reloads_the_tab_the_prompt_was_opened_for() {
 #[test]
 fn a_document_that_comes_back_after_apply_to_all_is_asked_about_again() {
     let mut h = prompt_on(craft::host::target::Os::Windows);
-    let first = doc_id(h.state(), 0);
+    // Close All asks about the active document (tab 1) first.
+    let first = doc_id(h.state(), 1);
     if let Some(p) = h.state_mut().discard.as_mut() {
         (p.auto, p.auto_answered) = (Some(Answer::Save), Some(first));
     }
@@ -432,7 +433,8 @@ fn a_control_answer_clears_a_stale_apply_to_all() {
         make_dirty(&mut app, i);
     }
     let mut h = prompt_for(app, "file.closeAll", craft::host::target::Os::Windows);
-    let (first, last) = (doc_id(h.state(), 0), doc_id(h.state(), 2));
+    // Close All asks about the active document (tab 2) first.
+    let (first, last) = (doc_id(h.state(), 2), doc_id(h.state(), 1));
     if let Some(p) = h.state_mut().discard.as_mut() {
         (p.auto, p.auto_answered) = (Some(Answer::Discard), Some(first));
     }
@@ -469,9 +471,9 @@ fn answering_no_closes_that_document_and_asks_about_the_next() {
         let mut app = app_with_docs(2);
         make_dirty(&mut app, 0);
         make_dirty(&mut app, 1);
-        let second = doc_id(&app, 1);
-        let first = doc_id(&app, 0);
         assert_eq!(app.session.active_index(), Some(1), "the last new document is active");
+        // Quitting asks in tab order; Close All asks about the active document (tab 1) first.
+        let (first, second) = if command == EXIT { (doc_id(&app, 0), doc_id(&app, 1)) } else { (doc_id(&app, 1), doc_id(&app, 0)) };
         let mut h = prompt_for(app, command, craft::host::target::Os::Windows);
         assert!(asks_about(&h, first), "{command}");
         assert_eq!(h.state().session.active().map(|d| d.doc.id), Some(first), "{command}: the first tab asked about is shown");
