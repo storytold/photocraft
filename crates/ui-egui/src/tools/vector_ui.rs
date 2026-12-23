@@ -194,6 +194,9 @@ mod tests;
 mod paths_saved_layer_stroke_dialog_tests;
 
 #[cfg(test)]
+mod paths_load_shift_tests;
+
+#[cfg(test)]
 mod paths_stroke_subpath_tests;
 
 #[cfg(test)]

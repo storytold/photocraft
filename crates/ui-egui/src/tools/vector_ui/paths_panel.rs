@@ -367,7 +367,10 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                     crate::canvas_tool_menu::pen_dialogs::open_make_selection(app, &name, is_saved_layer(&doc, &selected), operation);
                 }
                 PathsFooterButton::Load => {
-                    run(app, "path.toSelection", base);
+                    // Shift adds the path to the selection, with or without Ctrl (#29270); without a selection that
+                    // selects the path. Alt is left to the Make Selection dialog (#29278).
+                    let params = if mods.shift && !mods.alt { with_params(base, json!({"mode": "add"})) } else { base };
+                    run(app, "path.toSelection", params);
                 }
                 PathsFooterButton::WorkPath => {
                     run(app, "select.toWorkPath", json!({"tolerance": 2.0}));
