@@ -111,6 +111,21 @@ fn modified_clicks_select_several_presets_and_load_none() {
     }
 }
 
+/// The stroke takes much of a list row, so a modified click on it selects as one on the name does.
+#[test]
+fn modified_clicks_on_a_stroke_in_the_list_select_several_presets() {
+    for (modifiers, both) in [(Modifiers::COMMAND, &["Ink", "Pencil"][..]), (Modifiers::SHIFT, &["Ink", "Chalk", "Pencil"][..])] {
+        let mut h = app(PresetView::List);
+        let left = crate::panel_docking::probe::group_rect(&h, "brushes").expect("the Brushes panel is drawn").left();
+        for (name, modifiers) in [("Ink", Modifiers::NONE), ("Pencil", modifiers)] {
+            let at = Pos2::new(left + 90.0, row(&h, &format!("{name}, 20 px")).y);
+            click_at(&mut h, at, PointerButton::Primary, modifiers);
+        }
+        assert_eq!(selected(&h), both, "{modifiers:?}");
+        assert_eq!(h.state().session.tools.current_preset.as_deref(), Some("Ink"), "{modifiers:?}: the plain click's preset stays loaded");
+    }
+}
+
 #[test]
 fn delete_on_a_selected_preset_asks_once_and_deletes_every_selected_one() {
     for view in VIEWS {
