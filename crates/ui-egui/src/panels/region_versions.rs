@@ -294,6 +294,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 app.session.active_job().is_some(),
                 // Its Transform fields only read while a transform box is open (#17887).
                 app.ui.transform.is_some(),
+                // A changed box greys the menu's closing rows (#25389).
+                super::properties::masks_flyout::close_held(app),
                 // Over several layers they follow the box, also while it is dragged (#19064).
                 app.ui.transform.as_ref().filter(|t| !t.layers.is_empty()).and_then(|_| crate::transform_tool::bar_key(app)),
                 // The Transform fields show a changed Free Transform box's bounds: a type layer's, greyed (#20037), and

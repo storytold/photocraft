@@ -1,4 +1,4 @@
-//! Layer-mask commands at the top of the Properties panel's dock menu.
+//! The Properties panel's dock menu: the layer-mask commands at its top, and when its closing rows are greyed.
 
 use std::sync::Arc;
 
@@ -18,6 +18,12 @@ fn mask_layer(app: &PhotocraftApp) -> Option<LayerId> {
     let state = app.session.active()?;
     let layer = state.doc.layer(state.active_layer?)?;
     crate::mask_props_ui::targeted(app, layer).then_some(layer.id)
+}
+
+/// Whether the menu greys Close and Close Tab Group: while a transform box is open and has been changed, as the
+/// reference does (#25389). An unchanged box leaves them enabled.
+pub(crate) fn close_held(app: &PhotocraftApp) -> bool {
+    app.ui.transform.as_ref().is_some_and(|transform| !transform.untouched())
 }
 
 pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
