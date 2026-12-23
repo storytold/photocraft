@@ -52,8 +52,12 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
                     ch.opacity = o;
                 }
                 // A Selected Areas channel is black where selected (#17641).
-                let vals: Vec<f32> = selection.iter().map(|v| ch.selection_strength(*v)).collect();
-                ch.surface = plane_surface(&vals, area, fmt);
+                ch.surface = if ch.indicates == ColorIndicates::SelectedAreas {
+                    let vals: Vec<f32> = selection.iter().map(|v| ch.selection_strength(*v)).collect();
+                    plane_surface(&vals, area, fmt)
+                } else {
+                    plane_surface(&selection, area, fmt)
+                };
                 doc.channels.push(ch);
                 Ok(doc.channels.len() - 1)
             }

@@ -114,6 +114,21 @@ fn alt_on_save_asks_for_the_options_and_saves_the_selection() {
 }
 
 #[test]
+fn ok_after_another_document_became_active_saves_nothing_there() {
+    let mut h = harness();
+    click(&mut h, SAVE, Modifiers::ALT);
+    let ctx = h.ctx.clone();
+    let id = h.state().framework.dialogs.stack().top().unwrap();
+    // As when a background open finishes while the dialog is up.
+    let session = &mut h.state_mut().session;
+    session.execute("file.new", json!({"width": 60, "height": 40})).unwrap();
+    session.execute("select.all", json!({})).unwrap();
+    let _ = crate::dialogs::confirm(h.state_mut(), &ctx, id);
+    h.run_steps(2);
+    assert_eq!(channels(&h), 0, "the other document gets no channel");
+}
+
+#[test]
 fn alt_on_save_without_a_selection_opens_nothing() {
     let mut h = harness();
     h.state_mut().run("select.deselect", json!({})).unwrap();

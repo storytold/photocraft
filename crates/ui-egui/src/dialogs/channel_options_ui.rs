@@ -100,7 +100,8 @@ pub fn fields(app: &PhotocraftApp, channel: &Value) -> Option<DialogFields> {
 }
 
 /// The New Channel values: Channel Options' for a channel still to be made (the next "Alpha N"
-/// name, Masked Areas, red at 50%), or `None` without a document. OK runs `channel.new`.
+/// name, Masked Areas, red at 50%), or `None` without a document. OK runs `channel.new`, or `select.saveSelection`
+/// when [`open_save_selection`] opened the dialog.
 pub fn new_channel_fields(app: &PhotocraftApp) -> Option<DialogFields> {
     let doc = &app.session.active()?.doc;
     let name = photocraft_engine::channel_cmds::next_alpha_name(doc, "Alpha");
@@ -177,14 +178,16 @@ fn open_with(app: &mut PhotocraftApp, key: &'static str, fields: DialogFields, c
     params::open_param(app, key, fields, captured, build(key, channel))
 }
 
-/// Opens New Channel for the current selection: OK saves it with the dialog's options. Refuses
-/// where `select.saveSelection` does.
+/// Opens New Channel for the current selection: OK runs `select.saveSelection` with the dialog's
+/// options, and is refused while another document is active. Refuses where `select.saveSelection`
+/// or `channel.new` does.
 pub fn open_save_selection(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     if let Some(why) = app.session.disabled_reason(SAVE_SELECTION).or_else(|| app.session.disabled_reason(NEW_CHANNEL)) {
         return Err(why);
     }
     let f = new_channel_fields(app).ok_or("no document open")?;
-    let captured = json!({ "channel": null, "command": SAVE_SELECTION });
+    let document = app.session.active().map(|st| st.doc.id.0);
+    let captured = json!({ "channel": null, "command": SAVE_SELECTION, "frameDocument": document });
     Ok(params::open_param(app, NEW_CHANNEL, f, captured, build(NEW_CHANNEL, Value::Null)))
 }
 
