@@ -45,7 +45,7 @@ fn cut(doc: &Document, id: LayerId, laid: Option<&TextLayout>) -> Option<(Value,
     }?;
     let (key, side, has) = if cut.vertical { ("widthNeeded", "width", width) } else { ("heightNeeded", "height", height) };
     let mut report = json!({"drawn": cut.drawn, "characters": cut.characters});
-    report[key] = json!(cut.needed);
+    report[key] = json!(cut.needed as u64);
     let warning = format!(
         "type layer {:?} (layer {}): {} of {} characters fit its text box; the box needs a {side} of {} px and has {has}",
         layer.name, id.0, cut.drawn, cut.characters, cut.needed
