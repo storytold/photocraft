@@ -1897,6 +1897,14 @@ impl StrokeRenderer {
                             }
                             k = 1.0;
                         }
+                        if let Some(opacity) = b.threshold_selection {
+                            // The selection decides whether the pixel paints, never how much: a
+                            // blend by its level would snap to another table colour (#27097).
+                            if opacity * s < 0.5 {
+                                continue;
+                            }
+                            k = m.min(1.0);
+                        }
                         if k <= 0.0 {
                             continue;
                         }
