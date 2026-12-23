@@ -149,6 +149,8 @@ impl PhotocraftApp {
         };
         // Decode under the source name; only a successfully opened template becomes untitled.
         let opened_name = self.open_name(name);
+        // With no path, the History Log names the template's file, not the untitled document (#25932).
+        let source = (path.is_none() && opened_name != name).then(|| name.to_string());
         if opened_name != name {
             doc.name = opened_name.clone();
         }
@@ -171,6 +173,7 @@ impl PhotocraftApp {
                 damage_pending: damaged,
                 name: name.to_string(),
                 path: path.map(str::to_string),
+                source,
                 warnings: warnings.clone(),
                 bytes: (wants_raw && path.is_none()).then(|| std::sync::Arc::new(bytes.to_vec())),
                 slot,
@@ -228,9 +231,13 @@ impl PhotocraftApp {
         };
         photocraft_engine::file_cmds::raw_defaults(&self.session, &warnings, &mut doc);
         // The caller records the path it read from.
-        self.session.add_document(doc, None);
+        let index = self.session.add_document(doc, None);
         if let Some(st) = self.session.active_mut() {
             st.source_read_only = photocraft_io::affinity::is_affinity(bytes) || photocraft_io::is_tx_texture(name, bytes);
+        }
+        // The History Log's "File <name> opened" line (#25932).
+        if let Some(document) = self.session.documents().get(index).map(|st| st.doc.id) {
+            crate::prefs_ui::history_log_opened(self, document, name);
         }
         self.sync_views();
         self.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", name)]);
@@ -771,6 +778,20 @@ impl PhotocraftApp {
     /// state (unless a copy), the status, script events and the warnings.
     pub(crate) fn saved(&mut self, doc: DocId, revision: u64, path: &str, warnings: &[String], copy: bool) {
         self.saved_inner(doc, revision, path, warnings, copy, SaveKind::User);
+        self.log_copy(copy);
+    }
+
+    /// [`Self::saved`] for a save that finished in the background. The History Log was told of a copy when the save
+    /// started ([`crate::jobs_ui::start_save`]), where its step is in the journal.
+    pub(crate) fn saved_in_background(&mut self, doc: DocId, revision: u64, path: &str, warnings: &[String], copy: bool) {
+        self.saved_inner(doc, revision, path, warnings, copy, SaveKind::User);
+    }
+
+    /// The History Log keeps the step's line of a save that wrote a copy: a copy has no saved line (#25932).
+    fn log_copy(&mut self, copy: bool) {
+        if copy {
+            crate::prefs_ui::history_log_copied(self);
+        }
     }
 
     /// [`Self::saved`] for automation saves: no user-configured hooks (docs/control-protocol.md).
@@ -804,6 +825,7 @@ impl PhotocraftApp {
                 return;
             }
         };
+        // An automation save journals no step, so a copy has no line to keep in the History Log.
         self.saved_inner(doc, revision, file, warnings, copy, SaveKind::Automation);
     }
 
@@ -836,6 +858,8 @@ impl PhotocraftApp {
                         st.saved_revision = revision;
                     }
                     app.remember_stamp(doc, path);
+                    // The History Log's "File <path> saved" line (#25932).
+                    crate::prefs_ui::history_log_saved(app, doc, path);
                     // History Options › Automatically Create New Snapshot When Saving (#2966).
                     photocraft_engine::history_options_cmds::snapshot_on_save(&mut app.session);
                 }

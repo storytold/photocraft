@@ -92,6 +92,8 @@ impl PhotocraftApp {
         let journal_from = self.session.journal.len();
         let adjustment_notice = self.adjustment_warning_label(id, &params);
         let result = self.run_command_typed_with_target(id, params, target);
+        // The History Log's closed line goes where the command closed the document (#25932).
+        crate::prefs_ui::history_log_closes(self);
         // A run from an action, a script or the control channel updates the dialog it skipped (#14209).
         if result.is_ok() {
             crate::filter_dialog::remember_runs(self, journal_from);
