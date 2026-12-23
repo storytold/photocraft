@@ -38,6 +38,10 @@ fn on_screen(h: &Harness, index: usize) -> egui::Pos2 {
 /// Drags control point `index` by `by` screen points; no move is a click, which picks it.
 fn drag(h: &mut Harness, index: usize, by: egui::Vec2) {
     let from = on_screen(h, index);
+    drag_from(h, from, by);
+}
+
+fn drag_from(h: &mut Harness, from: egui::Pos2, by: egui::Vec2) {
     h.hover_at(from);
     h.run_steps(1);
     h.drag_at(from);
@@ -141,14 +145,19 @@ fn a_picked_point_becomes_a_corner_from_the_right_click_menu_and_smooth_again() 
 }
 
 #[test]
-fn a_box_mode_and_back_keeps_a_corner() {
+fn a_box_moved_in_a_box_mode_keeps_a_corner() {
     let mut h = warping();
     drag(&mut h, CENTRE, vec2(20.0, 10.0));
     invoke(&mut h, CONVERT, json!({}));
-    assert!(session_warp(h.state()).warp.is_corner(CENTRE));
+    let before = session_warp(h.state()).warp.clone();
+    assert!(before.is_corner(CENTRE));
+    let inside = on_screen(&h, 0).lerp(on_screen(&h, CENTRE), 0.5);
     invoke(&mut h, "edit.transform.scale", json!({}));
+    drag_from(&mut h, inside, vec2(40.0, 0.0));
     let ctx = h.ctx.clone();
     enter_warp(h.state_mut(), &ctx).unwrap();
     h.run_steps(2);
-    assert!(session_warp(h.state()).warp.is_corner(CENTRE));
+    let after = session_warp(h.state()).warp.clone();
+    assert_ne!(after.mesh, before.mesh, "the warp moved with the box");
+    assert!(after.is_corner(CENTRE));
 }
