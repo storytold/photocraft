@@ -64,3 +64,18 @@ fn distance_labels_use_the_regions_decimal_sign() {
         assert!(texts.iter().any(|text| text == label), "{region}, {unit}: {texts:?}");
     }
 }
+
+#[test]
+fn an_exact_half_rounds_away_from_zero_as_the_other_ruler_readouts_do() {
+    use std::sync::Arc;
+
+    use craft::i18n::Format;
+    use craft::ui::runtime::env::{Env, PointSize, Units, Words};
+    use photocraft_engine::prefs::{Unit, UnitsAndRulers};
+
+    let words = Env::of_root(&egui::Context::default()).words();
+    let units = Units::new(Arc::new(Format::from_tag("de-DE")), words, Arc::new(Words::english()), PointSize::PostScript);
+    let prefs = UnitsAndRulers { rulers: Unit::Points, ..Default::default() };
+    // 5 px at 288 ppi are 1.25 pt.
+    assert_eq!(crate::prefs::ruler_length(&units, &prefs, 5.0, 288.0, 1000.0), "1,3 pt");
+}
