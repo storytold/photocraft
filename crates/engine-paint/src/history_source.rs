@@ -111,12 +111,17 @@ pub fn source_channel_index(current: &Document, source: &Document, index: usize)
     let spots = |doc: &Document| doc.channels.iter().take_while(|c| c.spot.is_some()).count();
     let (now, then) = (spots(current), spots(source));
     let (len, was) = (current.channels.len(), source.channels.len());
-    // Channel Options can turn a channel into a spot channel, too: that alone moves none, and the list keeps its length.
-    let added = now.saturating_sub(then).min(len.saturating_sub(was));
-    let deleted = then.saturating_sub(now).min(was.saturating_sub(len));
+    // Where the channels after the spot channels began, if `n` spot channels were added or deleted. Channel Options can
+    // turn a channel into a spot channel or back, too, which moves none: the names of the channels after them tell how
+    // many it was, or else the length of the list.
+    let began = |n: usize| if now > then { now - n } else { now + n };
+    let same_names = |n: usize| current.channels.iter().skip(now).zip(source.channels.iter().skip(began(n))).filter(|(a, b)| a.name == b.name).count();
+    let count = now.abs_diff(then);
+    let by_length = if now > then { len.saturating_sub(was) } else { was.saturating_sub(len) }.min(count);
+    let began = began((0..=count).max_by_key(|&n| (same_names(n), n == by_length)).unwrap_or(0));
     if index >= now {
-        (index - added).saturating_add(deleted)
-    } else if index >= now - added {
+        (index - now).saturating_add(began)
+    } else if index >= began {
         was
     } else {
         index

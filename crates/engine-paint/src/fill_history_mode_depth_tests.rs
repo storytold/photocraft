@@ -195,23 +195,32 @@ mod channel_index {
             let mut doc = (*s.active().unwrap().doc).clone();
             for name in names.split_whitespace() {
                 let surface = photocraft_raster::Surface::new(crate::channel_cmds::channel_format(&doc));
-                let mut channel = photocraft_doc::AlphaChannel::new(name, surface);
-                channel.spot = name.starts_with("spot").then_some((photocraft_color::Color::rgb(1.0, 0.0, 0.0), 0.0));
+                // A star marks a spot channel.
+                let mut channel = photocraft_doc::AlphaChannel::new(name.trim_end_matches('*'), surface);
+                channel.spot = name.ends_with('*').then_some((photocraft_color::Color::rgb(1.0, 0.0, 0.0), 0.0));
                 doc.channels.push(channel);
             }
             doc
         };
         // The list in the older state, the list now, and the place each of its channels is read from.
         for (then, now, places) in [
-            ("a b", "spot1 a b", vec![2, 0, 1]),
-            ("a b", "spot1 spot2 a b", vec![2, 2, 0, 1]),
-            ("spot1 a", "spot1 spot2 a", vec![0, 2, 1]),
-            ("a", "spot1 a new", vec![1, 0, 1]),
-            ("a spot0", "spot1 a spot0", vec![2, 0, 1]),
-            ("spot1 a b", "a b", vec![1, 2]),
-            // An alpha channel turned into a spot channel, alone and with a new one.
-            ("a b", "spot-a b", vec![0, 1]),
-            ("a b", "spot-a spot1 b", vec![0, 2, 1]),
+            ("a b", "s* a b", vec![2, 0, 1]),
+            ("a b", "s* t* a b", vec![2, 2, 0, 1]),
+            ("s* a", "s* t* a", vec![0, 2, 1]),
+            ("a", "s* a new", vec![1, 0, 1]),
+            ("a t*", "s* a t*", vec![2, 0, 1]),
+            ("s* a b", "a b", vec![1, 2]),
+            // An alpha channel deleted, made or renamed besides.
+            ("a b", "s* a", vec![2, 0]),
+            ("s* a", "a new", vec![1, 2]),
+            ("a", "s* other", vec![1, 0]),
+            ("s* a", "other", vec![1]),
+            // A channel turned into a spot channel or back: alone, with renamed channels, and with a new spot channel.
+            ("a b", "a* b", vec![0, 1]),
+            ("a b", "a* other", vec![0, 1]),
+            ("s* a", "s a", vec![0, 1]),
+            ("s* a", "other a", vec![0, 1]),
+            ("a b", "a* s* b", vec![0, 2, 1]),
             // Moved and deleted alpha channels: the place decides, as before.
             ("a b c", "c a b", vec![0, 1, 2]),
             ("a b", "b", vec![0]),
