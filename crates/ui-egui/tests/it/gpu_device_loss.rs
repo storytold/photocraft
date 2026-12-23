@@ -243,7 +243,7 @@ mod gpu_tests {
             egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)).with_max_steps(16).wgpu().build_eframe(move |cc| {
                 PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
                 let services = photocraft_ui_egui::Services {
-                    autosave: Some(Box::new(move |doc: &std::sync::Arc<Document>, revision: u64, _: Option<&str>| {
+                    autosave: Some(Box::new(move |doc: &std::sync::Arc<Document>, revision: u64, _: Option<&str>, _| {
                         autosaves.lock().unwrap().push(format!("autosave {} {revision}", doc.id.0));
                         Ok(())
                     })),
@@ -315,7 +315,7 @@ mod gpu_tests {
             egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)).with_max_steps(16).wgpu().build_eframe(move |cc| {
                 PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
                 let services = photocraft_ui_egui::Services {
-                    autosave: Some(Box::new(move |doc: &std::sync::Arc<Document>, revision: u64, _: Option<&str>| {
+                    autosave: Some(Box::new(move |doc: &std::sync::Arc<Document>, revision: u64, _: Option<&str>, _| {
                         queued.lock().unwrap().push((doc.id.0, revision));
                         Ok(())
                     })),
