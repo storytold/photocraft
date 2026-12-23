@@ -435,7 +435,10 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::SprayedStrokes => g("sprayRadius").ceil() as i32 + (g("strokeLength") / 2.0) as i32 + 3,
         F::SumiE => gs(g("strokeWidth") * 0.2) + (g("strokeWidth") / 2.0) as i32 + 2,
         F::Glass => (g("distortion") * 2.0).ceil() as i32 + 2,
-        F::OceanRipple => (g("rippleMagnitude") * 0.9).ceil() as i32 + 2,
+        F::OceanRipple => {
+            let (amplitude, drift) = ocean_ripple_shift(g("rippleMagnitude"));
+            (amplitude + drift).ceil() as i32 + 2
+        }
         F::BasRelief => gs(basrelief_sigma(e)) + 2,
         F::Charcoal => gs(1.0) + 2,
         F::Chrome => gs(1.0 + g("smoothness") * 0.4) + 2,
@@ -932,6 +935,12 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
     true
 }
 
+/// Ocean Ripple's noise amplitude and its drift, in pixels per axis. Both grow much faster than
+/// Ripple Magnitude: low values only bend the picture, high values tear it apart.
+fn ocean_ripple_shift(magnitude: f32) -> (f32, f32) {
+    (0.9 * magnitude + magnitude.powi(4) / 3200.0, magnitude * magnitude / 32.0)
+}
+
 /// Distort filters.
 fn apply_distort(e: &GalleryEffect, win: &mut Win) -> bool {
     let g = |k: &str| e.get(k);
@@ -971,13 +980,14 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win) -> bool {
         }
         F::OceanRipple => {
             let s = 2.0 + g("rippleSize") * 1.2;
-            let mag = g("rippleMagnitude") * 0.9;
+            // Reading from below and to the right moves the content up and to the left.
+            let (amplitude, drift) = ocean_ripple_shift(g("rippleMagnitude"));
             let src = Win { r: win.r, w, h, c: win.c.clone() };
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let (fx, fy) = (x as f32 / s, y as f32 / s);
-                let dx = (vnoise(fx, fy, 111) - 0.5) * 2.0 * mag;
-                let dy = (vnoise(fx, fy, 112) - 0.5) * 2.0 * mag;
+                let dx = (vnoise(fx, fy, 111) - 0.5) * 2.0 * amplitude + drift;
+                let dy = (vnoise(fx, fy, 112) - 0.5) * 2.0 * amplitude + drift;
                 win.c[i] = src.sample(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
             }
         }
