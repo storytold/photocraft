@@ -47,3 +47,28 @@ fn a_taken_name_set_in_the_window_is_numbered_too() {
     assert!(dir.path().join("set_1.jpg").is_file(), "{report}");
     assert_eq!(std::fs::read(&taken).unwrap(), b"not ours");
 }
+
+#[test]
+fn numbering_goes_past_four_digits() {
+    let dir = tempfile::tempdir().unwrap();
+    let raw = dir.path().join("img01.dng");
+    std::fs::write(&raw, dng()).unwrap();
+    std::fs::write(dir.path().join("set.jpg"), b"").unwrap();
+    for number in 1..=9999 {
+        std::fs::write(dir.path().join(format!("set_{number}.jpg")), b"").unwrap();
+    }
+    let options = json!({"preset": "saveAsJpeg", "format": "jpeg", "parts": [{"Text": "set"}, null, null, null]});
+    let report = save(json!([{"path": raw}]), options);
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert!(dir.path().join("set_10000.jpg").is_file(), "{report}");
+}
+
+#[test]
+fn a_leftover_staging_file_of_a_refused_name_stays_in_the_note() {
+    use std::io::{Error, ErrorKind};
+
+    assert_eq!(super::leftover_stage(&Error::from(ErrorKind::AlreadyExists)), None);
+    let wrapped = Error::new(ErrorKind::AlreadyExists, "taken; staging file PC000001.TM1 remains");
+    let leftover = super::leftover_stage(&wrapped).unwrap();
+    assert_eq!(super::with_leftovers("saved".into(), &[leftover]), "saved; taken; staging file PC000001.TM1 remains");
+}

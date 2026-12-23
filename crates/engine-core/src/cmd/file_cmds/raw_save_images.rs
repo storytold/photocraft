@@ -256,40 +256,54 @@ fn encode_jpeg_to_limit(quality: u8, limit_kb: u32, ctx: &JobCtx, mut at: impl F
     Ok((smallest, Some(format!("larger than {limit_kb} K even at quality 0"))))
 }
 
+/// The message of a refused name that says more than "taken": `write_noreplace` wraps its error to name a staging file it
+/// could not remove, while a plain system error carries no message of its own.
+#[cfg(not(target_arch = "wasm32"))]
+fn leftover_stage(error: &std::io::Error) -> Option<String> {
+    error.get_ref().map(|_| error.to_string())
+}
+
+/// `note` followed by the staging files left by the names tried before it.
+#[cfg(not(target_arch = "wasm32"))]
+fn with_leftovers(note: String, leftovers: &[String]) -> String {
+    leftovers.iter().fold(note, |note, leftover| format!("{note}; {leftover}"))
+}
+
 /// Writes `bytes` to `path`, never over a file that is there: a taken name is retried as `name_1`, `name_2`…, the
 /// number put before `extension`, the extension of `path`. A name that is visibly taken is skipped without staging the
 /// bytes, so a folder full of earlier saves costs a lookup per number, not a write; the no-replace write still claims
 /// the name atomically, and a name another program takes meanwhile moves on to the next number. A cancel on `ctx` ends
 /// the search before the next try. Returns the path written; its `Some` says the file is in place but its completion
-/// could not be confirmed (the folder could not be flushed).
+/// could not be confirmed (the folder could not be flushed), or names a staging file a refused name left behind.
 #[cfg(not(target_arch = "wasm32"))]
 fn publish(path: &str, bytes: &[u8], extension: &str, ctx: &JobCtx) -> Result<(String, Option<String>)> {
     /// The last number tried for a taken name.
-    const LAST_TAKEN_NUMBER: u32 = 9999;
+    const LAST_TAKEN_NUMBER: u32 = 100_000;
     let target = std::path::Path::new(path);
     if let Some(dir) = target.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|error| EngineError::Other(format!("{}: {error}", dir.display())))?;
     }
     let mut out = path.to_owned();
     let mut number = 0;
+    let mut leftovers: Vec<String> = Vec::new();
     loop {
         ctx.check()?;
         // Directories and dangling symlinks count as taken too.
         let taken = match std::fs::symlink_metadata(&out) {
             Ok(_) => true,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(error) => return Err(EngineError::Other(format!("{out}: {error}"))),
+            Err(error) => return Err(EngineError::Other(with_leftovers(format!("{out}: {error}"), &leftovers))),
         };
         if !taken {
             match photocraft_format::write_noreplace(std::path::Path::new(&out), bytes) {
-                Ok(()) => return Ok((out, None)),
-                Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) if error.published => return Ok((out, Some(error.to_string()))),
-                Err(error) => return Err(EngineError::Other(format!("{out}: {error}"))),
+                Ok(()) => return Ok((out, (!leftovers.is_empty()).then(|| leftovers.join("; ")))),
+                Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => leftovers.extend(leftover_stage(&error.error)),
+                Err(error) if error.published => return Ok((out, Some(with_leftovers(error.to_string(), &leftovers)))),
+                Err(error) => return Err(EngineError::Other(with_leftovers(format!("{out}: {error}"), &leftovers))),
             }
         }
         if number >= LAST_TAKEN_NUMBER {
-            return Err(EngineError::Other(format!("{out} already exists; Save Images never replaces a file")));
+            return Err(EngineError::Other(with_leftovers(format!("{out} already exists; Save Images never replaces a file"), &leftovers)));
         }
         number += 1;
         let suffix = format!(".{extension}");
