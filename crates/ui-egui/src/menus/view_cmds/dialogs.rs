@@ -779,6 +779,9 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 Param::new("includeSubfolders", tl!("Include All sub-folders"), ParamKind::bool(false))
                     .enabled_when("source", "folder")
                     .tooltip(tl!("Also process images in nested source folders")),
+                Param::new("openFirstImage", tl!("Open First Image to Apply Settings"), ParamKind::bool(false))
+                    .enabled_when("source", "folder")
+                    .tooltip(tl!("Choose settings in RAW Develop for the first RAW image and use them for this run.")),
                 image_processor_folder(),
                 Param::section(tl!("2. Select location to save processed images")),
                 folder("output", tl!("Output Folder"), format!("{dir}/processed")),

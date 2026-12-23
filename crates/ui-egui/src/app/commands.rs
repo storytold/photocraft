@@ -163,6 +163,11 @@ impl PhotocraftApp {
         {
             notices::io_result_warnings(self, reply, tl!("Saved the Smart Object contents"));
         }
+        if id == crate::dialogs::image_processor_ui::COMMAND
+            && let Ok(reply) = &result
+        {
+            crate::dialogs::image_processor_ui::first_raw::report_notices(self, reply);
+        }
         if id == "file.automate.batch"
             && let Ok(reply) = &result
         {
@@ -368,6 +373,22 @@ impl PhotocraftApp {
         }
     }
 
+    fn check_image_processor_source(&self, id: &str, params: &Value) -> EngineResult<()> {
+        use crate::dialogs::image_processor_ui;
+        if id != image_processor_ui::COMMAND {
+            return Ok(());
+        }
+        // A second run must not export the unconfirmed RAW preview.
+        if image_processor_ui::first_raw::has_pending(self) {
+            return Err(EngineError::Other(tl!("Finish the current RAW dialog before starting Image Processor.").into()));
+        }
+        // Document exports need committed pixels. Folder processing can run during Free Transform.
+        if image_processor_ui::waits_for_transform(self, params.get("source").and_then(Value::as_str)) {
+            return Err(EngineError::Other(tl!("Commit or cancel the transform first").into()));
+        }
+        Ok(())
+    }
+
     fn run_command_at_depth(&mut self, id: &str, params: Value, target: Option<DocId>) -> EngineResult<Value> {
         self.sync_document_snap();
         self.sync_document_show();
@@ -429,13 +450,7 @@ impl PhotocraftApp {
         if let Some(result) = smart_svg_ui::intercept(self, id, &params) {
             return result.map_err(EngineError::Other);
         }
-        // Document exports read committed pixels, not the pending Free Transform preview.
-        // Check on execution (also dialog OK and automation), leaving Folder processing usable.
-        if id == crate::dialogs::image_processor_ui::COMMAND
-            && crate::dialogs::image_processor_ui::waits_for_transform(self, params.get("source").and_then(Value::as_str))
-        {
-            return Err(EngineError::Other(tl!("Commit or cancel the transform first").into()));
-        }
+        self.check_image_processor_source(id, &params)?;
         if let Some(r) = transform_tool::intercept(self, id, &params) {
             return r.map_err(EngineError::Other);
         }
@@ -545,7 +560,8 @@ impl PhotocraftApp {
             None
         };
         let before_paste = self.active_layer_before_paste(id);
-        let r = if id == "actions.play" {
+        let processor_params = (id == crate::dialogs::image_processor_ui::COMMAND).then(|| params.clone());
+        let mut r = if id == "actions.play" {
             actions::play(self, &params)
         } else if photocraft_engine::actions_cmds::shell_view_command(id) {
             actions::runner::run_view(self, id, params).map_err(EngineError::Other)
@@ -554,6 +570,9 @@ impl PhotocraftApp {
         } else {
             self.run_job(target, id, params)
         };
+        if let (Some(params), Ok(reply)) = (processor_params, &r) {
+            r = crate::dialogs::image_processor_ui::first_raw::start(self, params, reply.clone()).map_err(EngineError::Other);
+        }
         self.target_pasted_layer(before_paste, &r);
         if r.is_ok() && bucket_background.is_some_and(|closed| self.session.documents().iter().all(|st| st.doc.id != closed)) {
             self.ui.tool_options.set_bucket_normal();
@@ -565,7 +584,16 @@ impl PhotocraftApp {
         if self.run_depth == 1 {
             self.perf.stage.command(id, self.perf.command_ms);
         }
-        match &r {
+        self.report_command_result(id, &r);
+        if suppress_events {
+            self.session.edit_prefs(|prefs| prefs.script_events.enabled = true);
+        }
+        r
+    }
+
+    /// Refresh the views and report notices or refusals while command event suppression is still active.
+    fn report_command_result(&mut self, id: &str, result: &EngineResult<Value>) {
+        match result {
             Ok(_) => {
                 if self.ui.status_error {
                     self.ui.status.clear();
@@ -603,10 +631,6 @@ impl PhotocraftApp {
                 }
             }
         }
-        if suppress_events {
-            self.session.edit_prefs(|prefs| prefs.script_events.enabled = true);
-        }
-        r
     }
 
     /// Keep one view per document, in tab order: a view and its windows stay with their document

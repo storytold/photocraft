@@ -330,12 +330,25 @@ pub(super) fn process_tree(
     naming: TreeNaming<'_>,
     f: &dyn Fn(&mut Session, &str) -> Result<bool>,
 ) -> Value {
+    process_tree_prepared(s, inputs, output, (format, save, naming), None, f)
+}
+
+/// Image Processor's run-local RAW settings use the same naming/export path and scratch ownership.
+pub(super) fn process_tree_prepared(
+    s: &Session,
+    inputs: &[BatchInput],
+    output: &str,
+    options: (&str, SaveOpts, TreeNaming<'_>),
+    prepare: Option<PrepareInput<'_>>,
+    f: &dyn Fn(&mut Session, &str) -> Result<bool>,
+) -> Value {
+    let (format, save, naming) = options;
     let (suffix, unique) = match naming {
         TreeNaming::Suffix(suffix) => (suffix, false),
         TreeNaming::Unique => ("", true),
     };
     let outputs = inputs.iter().map(|input| (input.path.as_str(), planned_output(input, output, format, suffix)));
-    process_outputs(s, outputs, save, unique, f)
+    process_outputs(s, outputs, save, unique, prepare, f)
 }
 
 /// The extension a batch output takes with Format "Same": the input's own, except for formats
@@ -433,6 +446,7 @@ fn process_outputs<'a>(
     outputs: impl IntoIterator<Item = (&'a str, String)>,
     save: SaveOpts,
     unique: bool,
+    prepare: Option<PrepareInput<'_>>,
     f: &dyn Fn(&mut Session, &str) -> Result<bool>,
 ) -> Value {
     // The scratch sessions have default preferences; a raw opens at the user's Raw Defaults.
@@ -441,6 +455,7 @@ fn process_outputs<'a>(
     let authorize = s.authorize;
     let mut files = Vec::new();
     let mut errors = Vec::new();
+    let mut opening_notices = Vec::new();
     let mut written = OutputClaims::default();
     let run = |scratch: &mut Session, out: &str| {
         // Nested commands answer to the initiating session's authorization hook.
@@ -449,9 +464,19 @@ fn process_outputs<'a>(
         f(scratch, out).map_err(FileFailure::from)
     };
     for (path, out) in outputs {
-        let options =
-            ProcessOptions { format: None, written: (!unique).then_some(&written), ctx: None, input: None, unique, rename: None, check_before_open: true };
+        let notices = std::cell::RefCell::new(Vec::new());
+        let input = prepare.map(|prepare| InputPolicy { prepare, notices: &notices, export_notice_sources: false });
+        let options = ProcessOptions {
+            format: None,
+            written: (!unique).then_some(&written),
+            ctx: None,
+            input: input.as_ref(),
+            unique,
+            rename: None,
+            check_before_open: true,
+        };
         let r = process_one(raw_ppi, path, &out, save, options, &run);
+        opening_notices.extend(notices.into_inner());
         match r {
             Ok(Some(PublishedOutput { path: out, warning })) => {
                 if let Some(warning) = warning {
@@ -466,10 +491,14 @@ fn process_outputs<'a>(
             Err(error) => errors.push(error.value("file", path)),
         }
     }
-    json!({"files": files, "errors": errors})
+    let mut result = json!({"files": files, "errors": errors});
+    if !opening_notices.is_empty() {
+        result["notices"] = json!(opening_notices);
+    }
+    result
 }
 
-type PrepareInput<'a> = &'a dyn Fn(&mut Session, &str) -> Result<()>;
+pub(super) type PrepareInput<'a> = &'a dyn Fn(&mut Session, &str) -> Result<()>;
 
 /// Process the current in-memory images in scratch sessions: unsaved edits are included and
 /// resizing never touches the open documents' pixels, selection, history or save state.
