@@ -12,13 +12,13 @@ use crate::state::Tool;
 /// The Crop options inside the options bar's `Bar`.
 pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let Some(document) = document(app) else { return };
-    let before = app.ui.tool_options.crop.clone();
-    let mut settings = before.clone();
+    let mut settings = app.ui.tool_options.crop.clone();
     let users = crate::crop_presets::user_presets(app);
     let (armed, modified, entry) = {
         let tool = &app.canvas_tools.crop.tool;
         (tool.straighten_armed(), tool.modified(), tool.shows_selection_entry(&settings))
     };
+    let before = shown(&settings, entry);
     let words = words(app);
     let out = CropBar::new(&mut settings, &document)
         .user_presets(&users)
@@ -75,15 +75,25 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// The task bar's preset list.
 pub(crate) fn preset_list(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let Some(document) = document(app) else { return };
-    let before = app.ui.tool_options.crop.clone();
-    let mut settings = before.clone();
+    let mut settings = app.ui.tool_options.crop.clone();
     let users = crate::crop_presets::user_presets(app);
     let entry = app.canvas_tools.crop.tool.shows_selection_entry(&settings);
+    let before = shown(&settings, entry);
     let out = CropPresetList::new(&mut settings, &document).user_presets(&users).selection_entry(entry).selection_chosen(entry).show(ui);
     if out.ratio.is_some() || out.selection {
         app.ui.tool_options.crop = settings;
     }
     preset_outputs(app, &before, out.ratio, out.new_preset, out.delete_preset, out.selection);
+}
+
+/// The options as the controls show them: no ratio or size while Selection is the chosen entry (`selection`), so picking
+/// the stored one again is a change that fits the frame.
+fn shown(settings: &CropSettings, selection: bool) -> CropSettings {
+    let mut shown = settings.clone();
+    if selection {
+        shown.clear();
+    }
+    shown
 }
 
 /// What a preset pick asks of the app, for the bar and the task bar alike.
