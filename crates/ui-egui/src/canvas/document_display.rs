@@ -244,6 +244,8 @@ pub(crate) fn navigation(app: &PhotocraftApp) -> NavigationOptions {
     options.trackpad_rotate = p.enhanced_controls.rotate_view_with_trackpad;
     options.touch_gestures = p.enhanced_controls.touch_gestures;
     options.rotate_all_windows = app.ui.tool_options.rotate_all_windows;
+    // H and a press below the fit zoom show the fit zoom until the release, as above it (#18847).
+    options.birds_eye_below_fit = true;
     options
 }
 
@@ -447,6 +449,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         checker.size = checker.size.map(|size| size / ppp);
         checker
     });
+    // A press on a ruler strip places a guide, and the rulers report it only inside the canvas's pass, after this snap is
+    // built: a double press commits its guide in that first pass. Say so now, as the guide drag later in the pass does.
+    if !measuring && app.ui.extras.rulers && app.session.active_index() == Some(idx) && super::rulers::strip_pressed(ui, rect) {
+        app.guide_dragging = true;
+    }
     let snap = super::snap_ui::snap(app, idx);
     let target = view_target(app, idx, ppp, scroll_bar_thickness(app, ui));
     let state = &app.session.documents()[idx];
@@ -946,7 +953,10 @@ fn canvas_controls(
         let pointer = crate::direct_select::edits::PassPointer::of(&frame, &space.view);
         crate::direct_select::edits::apply(app, &shown.output, &shown.refs, app.ui.tool, frame.mods, pointer);
     }
-    crate::type_tool::canvas_controls(app, ui, rect, output);
+    // The active document's own canvas has the editor; its other views show the edit without one, and other documents nothing.
+    if app.session.active_index() == Some(host.idx) {
+        crate::type_tool::canvas_controls(app, ui, rect, output, primary);
+    }
     crate::type_path_placement::show(app, ui, rect);
     // Only the document's own canvas shows and drives the open Free Transform (production's `paint_primary_overlays`):
     // a New Window copy of the document shows no box, and its tool keeps its presses.
@@ -960,7 +970,8 @@ fn canvas_controls(
     crate::move_box::show(app, ui, rect);
     crate::move_hover::show(app, ui, rect, pointer);
     crate::move_distance::show(app, ui, rect, pointer);
-    crate::artboard_tool::show_overlay(app, ui, rect);
+    let own_canvas = primary && app.session.active_index() == Some(host.idx);
+    crate::artboard_tool::show_overlay(app, ui, rect, own_canvas);
     crate::frame_tool::show(app, ui, rect);
     crate::shape_controls::show(app, ui);
     let live = crate::gradient_ui::live_overlay::show(app, ui, rect, host);
@@ -1031,8 +1042,10 @@ fn contextual_task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, bar_area: Rec
         drawn |= crate::tools::type_tool::task_bar::show(app, ui, bar_area);
         drawn |= crate::tools::adjustment_brush::task_bar(app, ui, bar_area);
         // The bar after Remove Background takes the mask bar's place (#19674), which takes the image bar's (#16753).
-        let cutout = crate::tools::cutout_task_bar::show(app, ui, bar_area);
-        drawn |= cutout || crate::tools::mask_task_bar::show(app, ui, bar_area);
+        if crate::tools::cutout_task_bar::show(app, ui, bar_area) || crate::tools::mask_task_bar::show(app, ui, bar_area) {
+            // Load as selection makes the selection bar eligible inside show; it shares the id and waits a pass (#23457).
+            return;
+        }
     }
     drawn |= crate::frame_tool::task_bar::show(ui, app, bar_area);
     drawn |= crate::tools::selection_task_bar::show(app, ui, bar_area);

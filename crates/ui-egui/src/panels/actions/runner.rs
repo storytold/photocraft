@@ -208,7 +208,11 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if id == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_recorded_values(&mut values);
     }
+    let seeded = crate::menus::seed_frame_size(app, id, &mut values);
     let dialog = open_step_editor(app, id, &values)?;
+    if let Some(seeded) = seeded {
+        crate::menus::keep_frame_opened_size(app, id, seeded);
+    }
     if !crate::sizing::is_sizing(id) {
         let refused = fill_editor(app, dialog, &values);
         if id == "file.automate.batch" {
@@ -613,8 +617,10 @@ impl ActionRunner for ShellRunner<'_> {
             // Closing qualifies the displayed bucket mode at this step, after earlier action edits.
             "file.close" | "file.closeAll" | "file.closeOthers" => app.run_typed(id, p.clone()),
             // Find Layers sets the Layers panel's Name filter, as the menu command does (#13157); Isolate Layers its
-            // Selected type (#10882).
-            "select.findLayers" | "select.isolateLayers" => app.run_typed(id, p.clone()),
+            // Selected type (#10882); All Layers takes the layers it lists (#27747).
+            "select.findLayers" | "select.isolateLayers" | "select.allLayers" => app.run_typed(id, p.clone()),
+            // The Mixer Brush's switches need the Mixer Brush selected, as their keys do (#13056).
+            _ if crate::paint_mouse::is_mixer_toggle(id) => crate::paint_mouse::run_mixer_toggle(app, id, p.clone()),
             _ if actions_cmds::saves_smart_contents(&app.session, id) => app.session.execute(actions_cmds::SAVE_CONTENTS, json!({})),
             _ if actions_cmds::shell_save_command(id) => {
                 // Write synchronously, so the next step doesn't meet a document locked by a

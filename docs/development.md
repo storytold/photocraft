@@ -92,6 +92,28 @@ cargo test --doc --workspace               # nextest does not run doctests
 
 [cargo-nextest](https://nexte.st) runs each test in its own process. `.config/nextest.toml` puts the GPU tests (`photocraft-gpu`, and every test in a module named `gpu_tests` or `<name>_gpu_tests`: the tests that build a wgpu device) in a group of at most 4 at a time, because each process opens its own wgpu device and the in-process `gpu_lock()` no longer serializes them. Every other test runs on the CPU canvas at full parallelism, so a new test that needs a device goes in such a module. On a 32-thread Windows machine the full workspace went from 297 s (`cargo test`) to about 120 s (#2204). Ignored tests run with `cargo nextest run --run-ignored only`. The longest sweeps (`photocraft-testkit`'s `Sweep`) run a quarter of their cases, a different quarter each UTC day; `PHOTOCRAFT_FULL_SWEEP=1` runs all of them, and `PHOTOCRAFT_SWEEP_PART=<n>` replays the part a failing run printed. CI runs it with `--profile ci` (fail-fast, a 10-minute hang timeout), plus `cargo test --doc` for the doctests (#6117); `PHOTOCRAFT_FULL_SWEEP=1 cargo test --workspace` stays the final check before a PR.
 
+**Installed fonts.** With plain `cargo test`, set `PHOTOCRAFT_NO_SYSTEM_FONTS=1`:
+
+```sh
+PHOTOCRAFT_NO_SYSTEM_FONTS=1 cargo test -p <crate>
+```
+
+In PowerShell or cmd the variable stays set for the rest of the session, until you remove it:
+
+```powershell
+$env:PHOTOCRAFT_NO_SYSTEM_FONTS = "1"
+cargo test -p <crate>
+Remove-Item Env:PHOTOCRAFT_NO_SYSTEM_FONTS
+```
+
+```bat
+set PHOTOCRAFT_NO_SYSTEM_FONTS=1
+cargo test -p <crate>
+set PHOTOCRAFT_NO_SYSTEM_FONTS=
+```
+
+Without the variable, tests that use the shared text engine scan every font installed on your machine (`photocraft-text`'s own unit tests never do), and Match Font tests compare the text with each one. With a large font library that takes minutes to hours: on a Mac with about 2,450 font faces, four Match Font tests took 40 to 78 minutes each, and about a second together with the variable set. nextest skips the scan by itself (#15377), so CI's nextest runs never scan; the nightly FreeBSD job uses plain `cargo test` and does. Tests that build their own engine with `TextEngine::with_system_fonts` still load installed fonts, with either runner. One `photocraft-engine-core` test, `an_installed_family_is_registered_and_its_type_layers_are_redrawn`, loads them into the shared engine even with the variable set, so in a plain `cargo test` run of that whole crate, tests that run after it see them, Match Font tests included. To avoid that, run only the module you are working on (`cargo test -p photocraft-engine-core <module>::`). Tests that check for an installed font in the shared engine, such as `converting_48_point_arial_uses_its_line_height` (Arial), take their fallback branch when the scan is skipped; to run their installed-font checks, use plain `cargo test` with the variable unset.
+
 ### Long matrix tests and CI timings
 
 Nextest's `SLOW` line at 60 seconds is a progress warning, not a sleep or a failed test.

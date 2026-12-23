@@ -177,7 +177,7 @@ fn lab_hue_saturation_op(adj: &Adjustment) -> Option<impl Fn(&mut [f32; 3]) + Se
     let Adjustment::HueSaturation { hue, saturation, lightness, colorize: false, ranges, .. } = adj else {
         return None;
     };
-    let table = ranges.iter().any(|r| !r.is_neutral()).then(|| hue_range_tables(ranges));
+    let table = ranges.iter().any(|r| !r.is_neutral()).then(|| hue_range_tables(ranges, false));
     let (h, s, l) = (*hue, *saturation / 100.0, *lightness / 100.0);
     Some(move |ch: &mut [f32; 3]| lab_hue_saturation(ch, h, s, l, table.as_ref()))
 }

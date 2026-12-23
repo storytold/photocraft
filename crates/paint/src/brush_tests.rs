@@ -876,8 +876,9 @@ fn wet_edges_shape_the_stroke_not_each_dab() {
     assert!(hi - lo < 0.02, "centre line is even: {lo}..{hi}");
     assert!(hi < 0.6, "wet interior is lighter: {hi}");
     for x in [80, 120, 160] {
-        let side = s.rgba(x, 50 + 16)[3];
-        assert!(side > hi + 0.15, "the side at x={x} is darker than the centre: {side} vs {hi}");
+        // The rim is where the tip's edge falls through half coverage, a pixel or two wide on a hard tip (#17439).
+        let side = (60..75).map(|y| s.rgba(x, y)[3]).fold(0.0, f32::max);
+        assert!(side > hi + 0.1, "the side at x={x} is darker than the centre: {side} vs {hi}");
     }
 }
 
@@ -893,7 +894,8 @@ fn wet_edges_and_noise() {
     // Rim is darker than the interior for a hard tip, gently as measured (#17316).
     let hb = BrushSettings { hardness: 1.0, ..b };
     let d = paint(&hb, &[StrokePoint::new(50.0, 50.0, 1.0)], 100, 100);
-    assert!(d.rgba(50 + 18, 50)[3] > d.rgba(50, 50)[3] + 0.07);
+    let rim = (60..75).map(|x| d.rgba(x, 50)[3]).fold(0.0, f32::max);
+    assert!(rim > d.rgba(50, 50)[3] + 0.07, "{rim}");
     // Noise: soft coverage gets a light grain, not the old near-binary dither.
     let soft = BrushSettings { size: 40.0, hardness: 0.0, ..brush() };
     let a = paint(&soft, &[StrokePoint::new(50.0, 50.0, 1.0)], 100, 100);

@@ -60,8 +60,8 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
         crate::move_hover::tool_switched(app);
     }
     set_tool_and_sync_stroke(app, tool);
-    ended_by_tool(app);
     crate::dialogs::canvas_input::tool_chosen(app);
+    ended_by_tool(app);
 }
 
 /// Change the active tool and its stroke as one operation, without making a temporary switch permanent.

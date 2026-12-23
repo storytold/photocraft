@@ -407,6 +407,26 @@ fn live_color_replacement_matches_the_commit() {
     }
 }
 
+/// A stroke that ends where spacing puts a dab leaves that dab out, in the preview as in the commit
+/// (#12524): a pixel only that dab reaches keeps its colour.
+#[test]
+fn the_live_color_replacement_ends_where_the_commit_does() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 40, "background": "#ff0000"})).unwrap();
+    s.execute("tools.setColors", json!({"foreground": "#00ff00"})).unwrap();
+    let opts = |p: Value| json!({"points": p, "size": 20, "hardness": 100, "spacing": 0.5, "target": "pixels"});
+    let mut live = live_color_replacement(&s, &opts(json!([[20, 20]]))).unwrap();
+    live.push(&[StrokePoint::new(60.0, 20.0, 1.0)]).unwrap();
+    let shown = live.doc.clone();
+    s.execute("paint.colorReplacement", opts(json!([[20, 20], [60, 20]]))).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    for (what, doc) in [("preview", &shown), ("commit", &s.active().unwrap().doc)] {
+        let surf = doc.layer(id).unwrap().surface().unwrap();
+        assert!(surf.rgba(55, 20)[1] > 0.4, "{what}: the last dab inside the stroke");
+        assert_eq!(surf.rgba(65, 20), [1.0, 0.0, 0.0, 1.0], "{what}: no dab on the end");
+    }
+}
+
 /// The Anti-alias-off preview modulates its first dabs like the commit: `with_footprint_mods`
 /// decides how a footprint is rasterised, per dab, so the points the live stroke starts with must
 /// not be rendered before it is set. With Wet Edges on a soft tip the commit leaves half strength
@@ -1911,6 +1931,18 @@ fn picking_a_preset_whose_tip_file_is_broken_keeps_the_current_brush() {
     let err = t.execute("tools.setBrush", json!({"preset": "Lost"})).unwrap_err().to_string();
     assert!(err.contains(&key), "{err}");
     assert_eq!(*t.tools.brush, before, "a failed pick leaves the brush alone");
+
+    // A tip grid's click names the preset before it sets the brush.
+    let current = t.tools.current_preset.clone();
+    assert!(t.execute("brush.presets.setCurrent", json!({"name": "Lost"})).is_err());
+    assert_eq!(t.tools.current_preset, current, "nor does it become the current preset");
+
+    // The click copies the tip alone, so a texture or dual tip that can't be loaded does not matter.
+    let lib = std::sync::Arc::make_mut(&mut *t.tools.presets);
+    let lost = lib.iter_mut().find(|p| p.name == "Lost").unwrap();
+    lost.brush.dual_brush.tip = std::mem::replace(&mut *lost.brush.tip, TipShape::Round);
+    t.execute("brush.presets.setCurrent", json!({"name": "Lost"})).unwrap();
+    assert_eq!(t.tools.current_preset.as_deref(), Some("Lost"));
 }
 
 #[test]
