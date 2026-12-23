@@ -660,9 +660,11 @@ fn filter_layer_options(app: &mut PhotocraftApp) -> Option<EngineResult<Value>> 
 }
 
 /// Runs Layer Content Options before Properties opens. The Layers panel comes here also where the menu entry is greyed:
-/// the engine then refuses the command, whose reply only names the editor (#27151, #27154, #27155).
+/// the engine then refuses the command, whose reply only names the editor (#27151, #27154, #27155). Parameters the
+/// command does not document are refused either way, as the engine refuses them before Properties shows.
 fn run_content_options(app: &mut PhotocraftApp, id: &str, params: Value) -> EngineResult<Value> {
     if !app.session.is_enabled(id) && crate::panels::layers_events::opens_content(app) {
+        photocraft_engine::check_command_parameter_keys(id, &params)?;
         return Ok(Value::Null);
     }
     app.run_typed(id, params)

@@ -63,6 +63,16 @@ fn double_clicking_a_thumbnail_with_two_layers_selected_works_as_before() {
     assert!(!app.ui.status_error, "{}", app.ui.status);
 }
 
+#[test]
+fn a_request_with_undocumented_parameters_is_refused_while_two_layers_are_selected() {
+    let (mut app, [solid, gradient, _]) = app();
+    select_both(&mut app, solid, gradient);
+    let ctx = app.ctx().clone();
+    let error = crate::menus::invoke(&mut app, &ctx, CMD, json!({"junk": 1})).unwrap_err();
+    assert!(error.contains("unknown parameter `junk`"), "{error}");
+    assert!(!crate::panel_docking::is_front(&app, "properties"), "Properties stays closed");
+}
+
 /// The name's menu has no Edit Adjustment... for several layers, the thumbnail's has.
 #[test]
 fn edit_adjustment_with_two_layers_selected_works_as_before() {
