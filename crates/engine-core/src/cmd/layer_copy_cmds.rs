@@ -650,14 +650,15 @@ fn land_copies(
         return Err(bad("the destination's mode, bit depth or colour profile changed while the layers were copied; copy them again"));
     }
     // Its artboards are looked at as they are now, too: one may have gone, moved or been locked.
-    let (board, first_place) = match by_place {
+    let (board, beside, first_place) = match by_place {
         Some(bounds) => {
-            // Kept out of every artboard, the copy goes directly above an active one even where its centre is on a board.
-            let on_board = s.documents()[dest].active_layer.and_then(|a| live.layer(a)).is_some_and(|l| l.artboard().is_some());
-            let place = if on_board { crate::layer_place::Place::AboveArtboard } else { crate::layer_place::Place::AutoEditable };
-            (board_taking(live, bounds, dx, dy), place)
+            // Kept out of every artboard, the copy goes directly above the one that is active, or that a layer activated
+            // meanwhile is on, even where its centre is on a board.
+            let beside = s.documents()[dest].active_layer.and_then(|a| live.artboard_of(a));
+            let place = if beside.is_some() { crate::layer_place::Place::AboveArtboard } else { crate::layer_place::Place::AutoEditable };
+            (board_taking(live, bounds, dx, dy), beside, place)
         }
-        None => (board, crate::layer_place::Place::AutoEditable),
+        None => (board, None, crate::layer_place::Place::AutoEditable),
     };
     // Type takes the destination's resolution and styles as they are now: either may have
     // changed while the job ran, and a style id taken from the job's snapshot could already be
@@ -700,15 +701,15 @@ fn land_copies(
         doc.patterns.extend(patterns);
         land_text_styles(doc, styles);
         doc.metadata.psd_global_blocks.extend(linked);
-        let mut above = *active;
+        let mut above = beside.or(*active);
         let mut new = Vec::with_capacity(copies.layers.len());
         // The first copy goes where a new layer would; the rest stack above it.
         let mut place = first_place;
         let mut layers = copies.layers.into_iter();
         // Into an artboard (#14613): above the active layer when it is on that board, else on top of the board's own
-        // layers.
+        // layers, as always when the copy's place picked the board.
         if let Some((board, _)) = board {
-            let on_board = active.filter(|a| *a != board && doc.artboard_of(*a) == Some(board));
+            let on_board = active.filter(|a| by_place.is_none() && *a != board && doc.artboard_of(*a) == Some(board));
             let top = doc.layer(board).and_then(Layer::children).and_then(<[Layer]>::last).map(|l| l.id);
             match on_board.or(top) {
                 Some(anchor) => above = Some(anchor),

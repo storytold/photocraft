@@ -200,6 +200,22 @@ fn a_hidden_or_locked_artboard_does_not_get_the_copy() {
     }
 }
 
+/// Waits for the copy that `job` makes; its layer in the destination.
+fn landed(s: &mut Session, job: crate::jobs::JobId) -> LayerId {
+    let started = std::time::Instant::now();
+    let event = loop {
+        if let Some(event) = s.poll_jobs().into_iter().find(|event| event.id == job) {
+            break event;
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(60), "the copy did not land");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    };
+    assert!(matches!(event.outcome, crate::jobs::JobOutcome::Done(_)), "{:?}", event.outcome);
+    let id = s.documents()[1].active_layer.unwrap();
+    assert_eq!(boards(s).layer(id).unwrap().name, "Copy");
+    id
+}
+
 /// The destination can be edited while the copy is made as a job: its artboards count as they are when the copy lands.
 #[test]
 fn an_artboard_deleted_or_moved_while_the_copy_is_made_does_not_get_it() {
@@ -226,23 +242,48 @@ fn an_artboard_deleted_or_moved_while_the_copy_is_made_does_not_get_it() {
                 Ok(())
             })
             .unwrap();
-        let started = std::time::Instant::now();
-        let event = loop {
-            if let Some(event) = scene.s.poll_jobs().into_iter().find(|event| event.id == job) {
-                break event;
-            }
-            assert!(started.elapsed() < std::time::Duration::from_secs(60), "the copy did not land");
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        };
-        assert!(matches!(event.outcome, crate::jobs::JobOutcome::Done(_)), "{:?}", event.outcome);
-        let id = scene.s.documents()[1].active_layer.unwrap();
-        assert_eq!(boards(&scene.s).layer(id).unwrap().name, "Copy");
+        let id = landed(&mut scene.s, job);
         let (board, layers) = siblings(&scene.s, id);
         assert_eq!(board, (!deleted).then_some(one));
         if deleted {
             let at = |id: LayerId| layers.iter().position(|l| *l == id).unwrap();
             assert_eq!(at(id), at(scene.outside) + 1, "directly above the active layer");
         }
+    }
+}
+
+/// The copy's place still decides when a layer on an artboard is activated while the copy is made: it goes on top of the
+/// board that takes it, not above that layer, and directly above that layer's board when none does.
+#[test]
+fn a_layer_on_an_artboard_activated_while_the_copy_is_made_does_not_change_the_rule() {
+    // On artboard Two; on no board; with a tenth of it on a small board that has its centre.
+    let cases =
+        [(Rect::from_xywh(350, 150, 20, 20), false, true), (Rect::from_xywh(220, 10, 20, 20), false, false), (Rect::from_xywh(55, 255, 100, 100), true, false)];
+    for (rect, small, taken) in cases {
+        let mut scene = scene();
+        scene.s.set_active(1);
+        let board = if small { artboard(&mut scene.s, "Small", [100, 300, 10, 10]) } else { scene.two };
+        let lower = scene
+            .s
+            .edit("two layers on the board", |doc, _| {
+                let layers = ["Lower", "Upper"].map(|name| painted(doc, name, Rect::from_xywh(101, 301, 5, 5)));
+                let lower = layers[0].id;
+                doc.layer_mut(board).and_then(Layer::children_mut).unwrap().extend(layers);
+                Ok(lower)
+            })
+            .unwrap();
+        scene.s.execute("layer.select", json!({"layer": scene.outside.0})).unwrap();
+        scene.s.set_active(0);
+        let layer = add(&mut scene.s, "Copy", rect);
+        let started = scene.s.start("layer.copyToDocument", json!({"document": 1, "layers": [layer.0], "centerOutside": true, "activate": false}));
+        let crate::jobs::Started::Job(job) = started.unwrap() else { panic!("the copy is made as a job") };
+        scene.s.set_active(1);
+        scene.s.execute("layer.select", json!({"layer": lower.0})).unwrap();
+        let id = landed(&mut scene.s, job);
+        let (on, layers) = siblings(&scene.s, id);
+        let at = |id: LayerId| layers.iter().position(|l| *l == id).unwrap();
+        assert_eq!(on, taken.then_some(board), "{rect:?}");
+        assert_eq!(at(id), if taken { layers.len() - 1 } else { at(board) + 1 }, "{rect:?}");
     }
 }
 
