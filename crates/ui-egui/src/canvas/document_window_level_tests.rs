@@ -122,7 +122,7 @@ struct Stand {
 /// The app with one document's two views (the second from New Window for Document) floated, each in an OS window of
 /// its own as on the desktop.
 struct Floated {
-    app: PhotocraftApp,
+    app: Box<PhotocraftApp>,
     ctx: Context,
     levels: Levels,
     hidden: Hidden,
