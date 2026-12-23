@@ -38,8 +38,9 @@ fn feather_unit_follows_the_focused_field_and_operation_has_one_heading() {
     let field = h.get_by_role(Role::SpinButton);
     assert!(field.accesskit_node().label().unwrap().starts_with("Feather Radius"));
     assert!(field.is_focused());
-    assert!(positions("Feather Radius:").iter().any(|p| p.x < field.rect().left()));
-    assert!(positions("pixels").iter().any(|p| p.x >= field.rect().right()));
+    assert!(positions("Feather Radius").iter().any(|p| p.x < field.rect().left()));
+    let value = positions("0")[0];
+    assert!(positions("pixels").iter().any(|p| p.x > value.x && field.rect().y_range().contains(p.y)));
     assert_eq!(positions("Operation").len(), 1);
     let group = h.get_by_role_and_label(Role::RadioGroup, "Operation");
     assert!(!group.get_by_label("New Selection").accesskit_node().is_disabled());
