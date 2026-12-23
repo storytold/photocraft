@@ -52,6 +52,21 @@ pub fn pixel_placement(doc: &Document, sm: &SmartObject) -> Homography {
     }
 }
 
+/// [`pixel_placement`] of an object without Distort or Perspective, as the affine it is.
+pub(crate) fn pixel_transform(doc: &Document, sm: &SmartObject) -> Affine {
+    super::contents::psd_units_fit(doc, sm).map_or(sm.transform, |(m, _)| sm.transform.mul(&m))
+}
+
+/// The box of the smart object's contents in the units its [`placement`] and warp are in: the
+/// contents' pixels, or the stored size of a PSD record that still differs from them (#27064).
+pub(crate) fn placement_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
+    let b = source_box(doc, sm)?;
+    let Some((m, _)) = super::contents::psd_units_fit(doc, sm) else { return Some(b) };
+    let h = affine_homography(&m);
+    let ((x0, y0), (x1, y1)) = (h.apply(b[0], b[1]), h.apply(b[2], b[3]));
+    Some([x0, y0, x1, y1])
+}
+
 pub(crate) fn affine_homography(a: &Affine) -> Homography {
     let [a, b, c, d, e, f] = a.m;
     Homography([a, c, e, b, d, f, 0.0, 0.0, 1.0])

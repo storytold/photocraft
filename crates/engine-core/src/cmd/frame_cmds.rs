@@ -616,7 +616,7 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
     // keeps repeated fitting from zooming an image in on its painted pixels each time.
     let smart_source = match &child.content {
         LayerContent::Smart(smart) if smart.warp.is_none() && smart.perspective.is_none() => {
-            crate::smart_cmds::source_box(&st.doc, smart).map(|bounds| (smart, bounds))
+            crate::smart_cmds::source_box(&st.doc, smart).map(|bounds| (crate::smart_cmds::pixel_transform(&st.doc, smart), bounds))
         }
         _ => None,
     };
@@ -628,7 +628,7 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
                 let b = crate::transform_cmds::whole_layer_bounds(&st.doc, child);
                 ([b.x0, b.y0, b.x1, b.y1].map(f64::from), None)
             },
-            |(smart, bounds)| (bounds, Some(smart.transform)),
+            |(pose, bounds)| (bounds, Some(pose)),
         );
         let child_id = child.id;
         return fit_rectangular_image(s, mode, id, child_id, &f, bounds, source_pose);
@@ -636,20 +636,20 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
     if mode == Some("centerContent") {
         return Err(bad("centerContent requires an image in a rectangle frame"));
     }
-    if let Some((smart, [x0, y0, x1, y1])) = smart_source {
+    if let Some((pose, [x0, y0, x1, y1])) = smart_source {
         let (w, h) = (x1 - x0, y1 - y0);
         if w <= 0.0 || h <= 0.0 {
             return Err(bad("the frame image has no canvas"));
         }
         match mode {
             Some("frameToContent") => {
-                let transform = smart.transform.mul(&Affine { m: [w, 0.0, 0.0, h, x0, y0] });
+                let transform = pose.mul(&Affine { m: [w, 0.0, 0.0, h, x0, y0] });
                 return set(s, &json!({"layer":id.0,"transform":transform.m}));
             }
             Some("contentToFrame") => {
                 let transform = proportional_pose(&f, x0, y0, w, h);
                 let child_id = child.id;
-                let relative = transform.mul(&smart.transform.inverse().ok_or_else(|| bad("the frame image has a degenerate transform"))?);
+                let relative = transform.mul(&pose.inverse().ok_or_else(|| bad("the frame image has a degenerate transform"))?);
                 // The same path as `edit.transform`, so the image's linked masks and Smart Filter
                 // mask move with it.
                 return s.edit("Fit Content to Frame", |doc, _| {

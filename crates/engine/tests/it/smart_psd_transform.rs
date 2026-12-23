@@ -158,3 +158,49 @@ fn reset_transforms_goes_to_the_contents_pixel_size() {
     let after = shown(doc(&s), id);
     assert!((after.width() as i32 - 2 * before.width() as i32).abs() <= 2, "{before:?} became {after:?}, twice as large");
 }
+
+/// A mesh warp bends the layer as it bends the same art stored at its own size: the mesh spans the contents.
+#[test]
+fn a_mesh_warp_acts_as_on_a_layer_stored_at_its_own_size() {
+    let run = |k: f64| {
+        let (mut s, id) = opened(k);
+        let q = quad(doc(&s), id);
+        let (w, h) = (q[2][0] - q[0][0], q[2][1] - q[0][1]);
+        let points: Vec<[f64; 2]> = (0..16)
+            .map(|i| {
+                let (u, v) = (f64::from(i % 4) / 3.0, f64::from(i / 4) / 3.0);
+                let bend = if i % 4 == 1 || i % 4 == 2 { 6.0 } else { 0.0 };
+                [q[0][0] + u * w, q[0][1] + v * h + bend]
+            })
+            .collect();
+        s.execute("edit.transform.warp", json!({"layer": id, "style": "custom", "mesh": {"us": [0, 1], "vs": [0, 1], "points": points}})).unwrap();
+        (s, id)
+    };
+    let (twin, tid) = run(1.0);
+    for k in [0.5, 2.0] {
+        let (s, id) = run(k);
+        assert!(same_frame(shown(doc(&s), id), shown(doc(&twin), tid)), "stored at {k}: {:?} vs {:?}", shown(doc(&s), id), shown(doc(&twin), tid));
+        assert!(difference(doc(&s), doc(&twin), (id, tid)) < 0.02, "stored at {k}: other pixels");
+    }
+}
+
+/// A frame's fit commands place the image as they place the same art stored at its own size.
+#[test]
+fn a_frame_fits_the_image_as_one_stored_at_its_own_size() {
+    for mode in ["contentToFrame", "frameToContent", "centerContent"] {
+        let run = |k: f64| {
+            let (mut s, _) = opened(k);
+            let made = s.execute("layer.new.frameFromLayers", json!({})).unwrap();
+            let frame = made["layer"].as_u64().unwrap();
+            s.execute("layer.frame.fit", json!({"layer": frame, "mode": mode})).unwrap();
+            let art = shown(doc(&s), smart(doc(&s)).0);
+            (art, doc(&s).layer(LayerId(frame)).unwrap().frame.as_ref().unwrap().transform.m)
+        };
+        let (art, frame) = run(1.0);
+        for k in [0.5, 2.0] {
+            let (got, got_frame) = run(k);
+            assert!(same_frame(got, art), "{mode}, stored at {k}: {got:?} vs {art:?}");
+            assert!(got_frame.iter().zip(&frame).all(|(a, b)| (a - b).abs() < 1e-6), "{mode}, stored at {k}: frame {got_frame:?} vs {frame:?}");
+        }
+    }
+}
