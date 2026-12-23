@@ -996,6 +996,12 @@ impl FontDb {
         (!at_weight || at_width(face)).then_some(index)
     }
 
+    /// Whether only a variable face of the style's family has the weight and width `style` asks for,
+    /// not the static face that matches it best. The style's PostScript name is not looked at.
+    pub fn needs_variable_face(&mut self, style: &photocraft_doc::text::CharStyle) -> bool {
+        self.weight_axis_face(&style.font_family, style, None).is_some()
+    }
+
     /// The width, in percent, of face `index` of `family` when it is not the normal width and a
     /// variable face of the family can be set to it.
     fn width_to_keep(&mut self, family: &str, index: usize) -> Option<f32> {

@@ -113,7 +113,7 @@ fn statics(family: &str) -> Vec<Vec<u8>> {
 
 fn text_of(s: &Session, id: LayerId) -> TextLayer {
     match &s.active().unwrap().doc.layer(id).unwrap().content {
-        LayerContent::Text(t) => (**t).clone(),
+        LayerContent::Text(t) => t.clone(),
         _ => panic!("not a type layer"),
     }
 }
@@ -215,14 +215,17 @@ fn a_weight_change_keeps_the_condensed_width() {
 fn a_weight_change_keeps_the_italic() {
     let family = "Mixed Weight Italic";
     let mut faces = statics(family);
-    faces.push(slanted(static_face(&INTER_SEMIBOLD, family, 400)));
+    // Named apart from the upright 400 face, which a shared PostScript name would select.
+    faces.push(slanted(static_face(&INTER_SEMIBOLD, family, 401)));
     faces.push(variable_face(family));
     install(faces);
-    let italic = json!({"font": family, "italic": true});
+    let italic = json!({"font": family, "italic": true, "weight": 401});
     let (style, regular) = drawn(italic.clone(), &[]);
     assert!(style.italic);
     let heavy = width(italic.clone(), &[json!({"weight": 900})]);
     assert!(same(heavy, regular), "the static italic stays: {heavy} vs {regular}");
+    let upright = width(json!({"font": family, "weight": 900}), &[]);
+    assert!(upright > heavy + 1.0, "the upright variable face draws upright type: {upright} vs {heavy}");
     install(vec![slanted(variable_face(family))]);
     let (style, heavy) = drawn(italic, &[json!({"weight": 900})]);
     assert!(style.italic && heavy > regular + 1.0, "{heavy} vs {regular}: {style:?}");

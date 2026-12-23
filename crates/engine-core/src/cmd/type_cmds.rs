@@ -372,7 +372,12 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
         }
     } else if font_key && s.postscript_name.is_none() {
         let requested_style = (!s.font_style.is_empty()).then_some(s.font_style.as_str());
-        s.postscript_name = installed_postscript(&s.font_family, s.weight, s.italic, requested_style);
+        // A static face of that weight is not named over a width only the variable face has (#27104).
+        let widened =
+            s.variations.iter().any(|f| f.axis == "wdth") && photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.needs_variable_face(s);
+        if !keeps_width {
+            s.postscript_name = installed_postscript(&s.font_family, s.weight, s.italic, requested_style);
+        }
     }
     any
 }
