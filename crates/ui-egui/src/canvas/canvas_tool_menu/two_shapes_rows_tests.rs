@@ -25,7 +25,8 @@ fn square(x: f64) -> Value {
 }
 
 fn shape(app: &mut PhotocraftApp, x: f64) -> u64 {
-    app.run("shape.create", json!({"kind": "path", "path": {"subpaths": [square(x)]}})).unwrap()["layer"].as_u64().unwrap()
+    let params = json!({"kind": "path", "path": {"subpaths": [square(x)]}, "stroke": {"width": 1, "color": "#000000"}});
+    app.run("shape.create", params).unwrap()["layer"].as_u64().unwrap()
 }
 
 /// A saved path and two selected shape layers (the second one active), with the Path Selection menu open.
@@ -50,6 +51,16 @@ fn two_shape_layers_enable_combine_and_delete_and_grey_copy() {
     assert!(available(&app, &menu, "path.delete"));
     assert!(!available(&app, &menu, "path.style.copyFill"));
     assert!(!available(&app, &menu, "path.style.copyStroke"));
+}
+
+#[test]
+fn one_stroked_shape_layer_keeps_both_copy_rows() {
+    let mut app = app();
+    shape(&mut app, 4.0);
+    assert!(open_here(&mut app, Tool::PathSelection, [28.0, 28.0]));
+    let menu = app.ui.canvas_tool_menu.clone().expect("menu opens");
+    assert!(available(&app, &menu, "path.style.copyFill"));
+    assert!(available(&app, &menu, "path.style.copyStroke"));
 }
 
 #[test]
