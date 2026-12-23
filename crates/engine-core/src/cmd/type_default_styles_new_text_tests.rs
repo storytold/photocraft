@@ -1,4 +1,4 @@
-//! Type › Save Default Type Styles stores a layer's formatting for Load only: `type.create` makes the
+//! Type › Save Default Type Styles takes no formatting from the active layer: `type.create` makes the
 //! same new text after a Save as before it, in the same document and in a new one.
 
 use photocraft_doc::text::{CharStyle, ParagraphStyle};
