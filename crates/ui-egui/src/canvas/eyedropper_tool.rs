@@ -215,6 +215,9 @@ impl<'a> PcEyedropper<'a> {
         };
         // Only this canvas's running gesture keeps the ring: one that ended without reaching the tool leaves none.
         let canvas = host.canvas_id();
+        // A ring whose canvas runs no gesture is stale. Forget it here, so that a later gesture of another tool on that
+        // canvas (a pan, say) is not taken for the press it outlived.
+        state.ring = state.ring.filter(|(on, _)| ToolHost::in_gesture(scope.ctx(), *on));
         let ring = state.ring.filter(|(on, _)| *on == canvas && ToolHost::in_gesture(scope.ctx(), canvas)).map(|(_, ring)| ring);
         PcEyedropper {
             scope,
