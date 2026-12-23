@@ -5352,3 +5352,33 @@ fn file_info_preview_shows_an_author_edit_that_splits_into_the_same_names() {
     assert!(written.contains("<rdf:li>Ada</rdf:li><rdf:li>Grace</rdf:li>"), "{written}");
     assert_eq!(file_info_preview(Some(stored), &edited), written);
 }
+
+/// #28190: the flatten scripts bake the shown variation, so the layer stops being generative.
+#[test]
+fn flatten_scripts_leave_generative_layers_plain() {
+    for command in ["file.scripts.flattenAllLayerEffects", "file.scripts.flattenAllMasks"] {
+        let mut s = session(40, 40, 8);
+        let mut id = None;
+        s.edit("Add Layer", |doc, active| {
+            let mut l = Layer::raster("a cloud", doc.pixel_format());
+            l.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 20, 20), &[1.0; 4]);
+            let shown = l.surface().unwrap().clone();
+            l.generative = Some(std::sync::Arc::new(photocraft_doc::Generative::new("a cloud", vec![shown.clone(), shown])));
+            l.effects.enabled = true;
+            l.effects.items.push(photocraft_doc::Effect::ColorOverlay {
+                common: photocraft_doc::effects::FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+                color: photocraft_color::Color::rgb(0.0, 1.0, 0.0),
+            });
+            id = Some(l.id);
+            *active = Some(l.id);
+            doc.layers.push(l);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 10})).unwrap();
+        s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
+        let r = s.execute(command, json!({})).unwrap();
+        assert_eq!(r["flattened"], 1, "{command}");
+        assert!(doc(&s).layer(id.unwrap()).unwrap().generative.is_none(), "{command}");
+    }
+}
