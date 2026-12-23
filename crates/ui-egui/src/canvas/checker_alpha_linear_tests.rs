@@ -105,24 +105,24 @@ fn a_flagged_pixel_shows_the_gamut_warning_colour_at_its_alpha() {
 }
 
 /// A mirrored view draws on the CPU, its cells running left from the document's corner; at 200 % a cell is 4 document
-/// pixels. Both show a cell's colour under an empty pixel and the same cell's mix under a translucent one.
+/// pixels and at 50 % (the GPU canvas alone) it is 16. All show a cell's colour under an empty pixel and the same
+/// cell's mix under a translucent one.
 #[test]
-fn mirrored_and_enlarged_views_keep_the_cells_under_the_mix() {
+fn mirrored_and_zoomed_views_keep_the_cells_under_the_mix() {
     let _gpu = photocraft_testkit::gpu_lock();
-    for (gpu, flip) in [(true, true), (false, false), (true, false)] {
+    for (gpu, view) in [(true, &[][..]), (false, &["view.zoomIn"]), (true, &["view.zoomIn"]), (true, &["view.zoomOut", "view.zoomOut"])] {
         let Some(mut h) = harness(gpu, 8) else { return };
-        if flip {
-            h.state_mut().ui.view.flip_horizontal = true;
-        } else {
-            h.state_mut().run("view.zoomIn", json!({})).unwrap();
+        h.state_mut().ui.view.flip_horizontal = view.is_empty();
+        for zoom in view {
+            h.state_mut().run(zoom, json!({})).unwrap();
         }
         h.run_steps(30);
         // Two rows of one column pattern, 64 document pixels apart: the square and the empty area above it.
         for x in 0..16 {
             let x = 48.5 + f64::from(x);
             let [empty, mixed] = colors(&mut h, [[x, 20.5], [x, 84.5]]);
-            let at = [WHITE, GREY].iter().position(|c| *c == empty).unwrap_or_else(|| panic!("flip {flip}, gpu {gpu}: {empty:?} is no cell"));
-            assert_near([mixed; 2], [RED_OVER[at]; 2], &format!("flip {flip}, gpu {gpu}, column {x}"));
+            let at = [WHITE, GREY].iter().position(|c| *c == empty).unwrap_or_else(|| panic!("{view:?}, gpu {gpu}: {empty:?} is no cell"));
+            assert_near([mixed; 2], [RED_OVER[at]; 2], &format!("{view:?}, gpu {gpu}, column {x}"));
         }
     }
 }
