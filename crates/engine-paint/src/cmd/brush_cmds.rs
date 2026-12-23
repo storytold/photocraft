@@ -1031,7 +1031,7 @@ fn fill_region(s: &mut Session, p: &Value, label: &str, brush: BrushSettings, pt
     // A hard brush (hardness 1) keeps the anti-aliased polygon edge; a soft one feathers it by half
     // the brush width, the way its tip fades.
     let feather_px = ((1.0 - brush.hardness.clamp(0.0, 1.0)) * brush.size * 0.5).max(0.0);
-    let (color, opacity, mode) = (brush.color, brush.opacity.clamp(0.0, 1.0), brush.mode);
+    let (color, opacity, mode) = (brush.color, brush.threshold_selection.unwrap_or(brush.opacity).clamp(0.0, 1.0), brush.mode);
     // A colour picked as CMYK fills with its inks in a CMYK target where it covers fully, as
     // Edit › Fill does (blend_color_mask blends partial coverage through the colour's RGB).
     let picked = brush.color_cmyk.filter(|(rgb, _)| *rgb == [color[0], color[1], color[2]]).map(|(_, inks)| inks);
@@ -2678,7 +2678,7 @@ fn threshold_indexed_bitmap(brush: &mut BrushSettings) -> bool {
         // The smallest size under pen pressure was measured for the Pencil only.
         brush.pencil_pressure_floor_disabled = true;
     } else {
-        brush.threshold_selection = true;
+        brush.threshold_selection = Some(std::mem::replace(&mut brush.opacity, 1.0));
     }
     true
 }
@@ -2730,7 +2730,7 @@ fn threshold_indexed_erase(mode: photocraft_color::ColorMode, table: Option<&pho
     if mode != photocraft_color::ColorMode::Indexed || !brush.erase || !lock || !opaque_table || brush.flow < 1.0 {
         return;
     }
-    brush.threshold_selection = true;
+    brush.threshold_selection = Some(std::mem::replace(&mut brush.opacity, 1.0));
     brush.hardness = 1.0;
     // No anti-aliased edge: partial coverage would snap to other palette entries (#17683).
     brush.aliased = true;

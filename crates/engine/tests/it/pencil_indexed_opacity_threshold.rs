@@ -349,3 +349,20 @@ fn a_squashed_brush_tip_does_not_blend_by_the_selection() {
     assert_eq!(painted(indexed_doc, Some(128), "paint.stroke", &params, 1.0), full);
     assert!(painted(indexed_doc, Some(128), "paint.stroke", &params, 0.75).iter().all(|&p| p == WHITE));
 }
+
+/// Opacity from 50 % up is only a switch: a Wet Edges stroke keeps its full-opacity shape, which two
+/// close grays in the table tell apart.
+#[test]
+fn wet_edges_paint_the_same_at_seventy_five_as_at_one_hundred_percent() {
+    fn grays() -> Session {
+        let mut s = indexed_doc();
+        let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
+        doc.color_table = Some(ColorTable { colors: vec![WHITE, BLACK, [105; 3], [128; 3]], transparent: None });
+        s
+    }
+    let params = json!({"points": [[32, 32]], "size": 30, "smoothing": 0,
+        "brush": {"wetEdges": true, "hardness": 1.0, "pressureSize": false}});
+    let full = painted(grays, Some(255), "paint.stroke", &params, 1.0);
+    assert!(full.iter().any(|&p| p != WHITE));
+    assert_eq!(painted(grays, Some(255), "paint.stroke", &params, 0.75), full);
+}
