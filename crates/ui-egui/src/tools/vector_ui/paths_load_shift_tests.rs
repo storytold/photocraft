@@ -41,6 +41,11 @@ fn shift_click_adds_the_path_to_the_selection() {
         let mut app = app(true);
         load(&mut app, mods);
         assert_eq!(bounds(&app), Some([60, 20, 380, 200]), "{mods:?}");
+        // The union, not an XOR or a filled bounding box: selection only, overlap, path only, outside both.
+        let sel = app.session.active().unwrap().doc.selection.as_ref().unwrap();
+        for (x, y, want) in [(70, 70, true), (150, 150, true), (290, 190, true), (200, 50, false)] {
+            assert_eq!(sel.sample_channel(x, y, 0) > 0.5, want, "{mods:?} at {x},{y}");
+        }
     }
 }
 
