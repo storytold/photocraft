@@ -69,3 +69,25 @@ fn other_stroke_path_cases_are_not_refused_here() {
         assert!(!message.contains("does not work with"), "{mode:?} {depth:?} {tool}: {message}");
     }
 }
+
+#[test]
+fn a_selected_colour_channel_is_left_to_the_command_like_an_explicit_one() {
+    let mut s = session(ColorMode::Rgb, SampleType::F32);
+    s.execute("channel.target", json!({"channel": "red"})).unwrap();
+    let message = stroke(&mut s, "dodge", None).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(!message.contains("does not work with"), "{message}");
+}
+
+#[test]
+fn a_refused_stroke_leaves_a_floating_selection_floating() {
+    let mut s = session(ColorMode::Rgb, SampleType::F32);
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 15})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let history = steps(&s);
+    let err = stroke(&mut s, "dodge", None).unwrap_err();
+    assert_eq!(err.to_string(), format!("Could not use the dodge tool because {BIT32}"));
+    assert!(s.active().unwrap().doc == before, "the piece was not dropped");
+    assert_eq!(steps(&s), history, "no History step");
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the selection still floats");
+}
