@@ -296,17 +296,20 @@ fn fit_warp(w: &Warp, inv: &Affine, rebase: &Affine, box_new: [f64; 4], units_on
     let by = |a: &Affine, p: [f64; 2]| [a.m[0] * p[0] + a.m[2] * p[1] + a.m[4], a.m[1] * p[0] + a.m[3] * p[1] + a.m[5]];
     // A fit that only restates units (`units_only`) has axis ratios that differ by the rounding of
     // either size to whole units (a stored size in points, the contents' pixels): up to half a unit
-    // of each size per axis. Within that, the fit is uniform and a preset stays a preset; its bend
-    // then differs from the exact one by under a unit. The slack is capped, so small contents don't
-    // pass a real stretch for rounding. A replacement of other contents is no restatement: any
-    // difference in the axis ratios is a stretch there.
+    // of each size per axis. When both sizes can be roundings of one shape, the fit is uniform and a
+    // preset stays a preset; its bend then differs from the exact one by under a unit. The gap is
+    // capped, so small contents don't pass a real stretch for rounding. A replacement of other
+    // contents is no restatement: any difference in the axis ratios is a stretch there.
     let stretched = if units_only {
         let (w_px, h_px) = ((box_new[2] - box_new[0]).abs(), (box_new[3] - box_new[1]).abs());
         let (w_st, h_st) = (w_px / inv.m[0].abs(), h_px / inv.m[3].abs());
-        let slack = (0.5 / w_px + 0.5 / h_px + 0.5 / w_st + 0.5 / h_st).min(MAX_ROUNDING_SLACK);
+        // The aspect ratios a size may have had before it was rounded.
+        let aspects = |w: f64, h: f64| ((w - 0.5).max(0.0) / (h + 0.5), (w + 0.5) / (h - 0.5).max(f64::MIN_POSITIVE));
+        let ((lo_px, hi_px), (lo_st, hi_st)) = (aspects(w_px, h_px), aspects(w_st, h_st));
+        let one_shape = lo_px <= hi_st && lo_st <= hi_px;
         let gap = (inv.m[0] - inv.m[3]).abs() / inv.m[0].abs().max(inv.m[3].abs());
         // A NaN (no sizes) is not within the slack.
-        gap.is_nan() || gap > slack.max(1e-9) || inv.m[1].abs() > 1e-9 || inv.m[2].abs() > 1e-9
+        gap.is_nan() || gap > MAX_ROUNDING_SLACK || !one_shape || inv.m[1].abs() > 1e-9 || inv.m[2].abs() > 1e-9
     } else {
         (inv.m[0] - inv.m[3]).abs() > 1e-9 || inv.m[1].abs() > 1e-9 || inv.m[2].abs() > 1e-9
     };

@@ -961,6 +961,8 @@ fn a_preset_warp_survives_a_fit_that_only_rounds_to_whole_pixels() {
     let points = fitted_preset([0.0, 0.0, 241.0, 180.0], [0.0, 0.0, 1003.0, 751.0], true);
     assert_eq!(points.style, WarpStyle::Arc, "stored size rounded in points");
     assert_eq!(fitted_preset([0.0, 0.0, 60.0, 45.0], [0.0, 0.0, 60.0, 20.0], true).style, WarpStyle::Custom, "a real stretch");
+    // Within the cap, but no shape rounds to both sizes.
+    assert_eq!(fitted_preset([0.0, 0.0, 20.0, 21.0], [0.0, 0.0, 428.0, 473.0], true).style, WarpStyle::Custom, "a small stretch");
 }
 
 /// Replacing contents by others of another shape is a stretch however small the difference: the
