@@ -3,7 +3,7 @@
 
 use super::*;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 
 const BRIGHTNESSES: [(Palette, u8); 4] = [(Palette::Pro, 0x26), (Palette::ProMedium, 0x42), (Palette::ProLightGray, 0xa3), (Palette::ProLight, 0xdb)];
 
@@ -15,7 +15,7 @@ fn shown(kind: Palette) -> Harness<'static, Box<crate::PhotocraftApp>> {
         let mut app = crate::PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.save_theme(&theme).expect("pick the brightness theme");
         app.run("file.new", serde_json::json!({"width": 64, "height": 64})).expect("a document");
-        Box::new(app)
+        app
     });
     h.run_steps(5);
     h
@@ -38,9 +38,12 @@ fn fill_at(shapes: &[egui::epaint::ClippedShape], pos: egui::Pos2) -> Option<Col
 fn tab_rows_are_the_reference_shades_and_the_other_surfaces_keep_the_menu_bars() {
     for (kind, grey) in BRIGHTNESSES {
         let h = shown(kind);
-        let tab = |name: &str| h.get_all_by(|node| node.role() == egui::accesskit::Role::Tab && node.label().as_deref() == Some(name)).next();
-        let layers = tab("Layers").expect("the Layers tab").rect();
-        let last = tab("Paths").expect("the Paths tab").rect();
+        let tab = |name: &str| {
+            let named = |node: &egui_kittest::kittest::AccessKitNode<'_>| node.role() == egui::accesskit::Role::Tab && node.label().as_deref() == Some(name);
+            h.get_all_by(named).next().unwrap_or_else(|| panic!("{kind:?}: the {name} tab")).rect()
+        };
+        let layers = tab("Layers");
+        let last = tab("Paths");
         let canvas = h.state().last_canvas_rect;
         let shapes = &h.output().shapes;
         let at = |x: f32, y: f32| fill_at(shapes, egui::pos2(x, y));
