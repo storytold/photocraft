@@ -59,3 +59,37 @@ fn a_copy_takes_the_file_from_the_other_document_inside_a_workspace_too() {
     assert_eq!(reopened["width"], json!(4), "opening the file reads the new one, not the old document");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A workspace save replaces a link, not the file it points to, so the document opened through it lost its file.
+#[cfg(unix)]
+#[test]
+fn a_document_opened_through_a_link_is_not_the_file_that_replaced_the_link() {
+    let dir = tmp("link");
+    let workspace = AuthorizedWorkspace::new(Some(&dir), Some(&dir)).unwrap();
+    let mut h = Headless::with_workspace(workspace);
+    h.handle("doc.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    h.handle("doc.save", json!({"path": "original.psd"})).unwrap();
+    h.handle("doc.close", json!({})).unwrap();
+    std::os::unix::fs::symlink("original.psd", dir.join("alias.psd")).unwrap();
+    h.handle("doc.open", json!({"path": "alias.psd"})).unwrap();
+    h.handle("doc.new", json!({"width": 4, "height": 4, "background": "white"})).unwrap();
+    save_over(&mut h, &dir.join("alias.psd"), "alias.psd");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A write root inside the read root: the open document has no path to lose, but its file is gone all the same.
+#[test]
+fn a_document_without_a_path_reads_as_unsaved_once_its_file_is_replaced() {
+    let dir = tmp("nested");
+    std::fs::create_dir(dir.join("out")).unwrap();
+    let workspace = AuthorizedWorkspace::new(Some(&dir), Some(&dir.join("out"))).unwrap();
+    let mut h = Headless::with_workspace(workspace);
+    h.handle("doc.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    h.handle("doc.save", json!({"path": "a.psd"})).unwrap();
+    h.handle("doc.close", json!({})).unwrap();
+    h.handle("doc.open", json!({"path": "out/a.psd"})).unwrap();
+    h.handle("doc.new", json!({"width": 4, "height": 4, "background": "white"})).unwrap();
+    assert!(h.session.documents()[0].path.is_none() && !h.session.documents()[0].is_dirty());
+    save_over(&mut h, &dir.join("out/a.psd"), "a.psd");
+    std::fs::remove_dir_all(dir).unwrap();
+}

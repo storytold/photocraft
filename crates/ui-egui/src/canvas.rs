@@ -86,7 +86,7 @@ pub(super) mod tile_overlay;
 pub mod tool_feedback;
 pub(crate) mod tools;
 mod transform_controls;
-pub(crate) use transform_controls::{CONTROLS_LOCKED, PlacedBoxMemo};
+pub(crate) use transform_controls::{CONTROLS_LOCKED, PlacedBoxMemo, PointBoxMemo};
 pub(crate) mod viewport_pages;
 mod window_drop;
 pub(crate) mod zoom_all_windows;
@@ -275,6 +275,9 @@ mod doc_window_dialog_tests;
 
 #[cfg(test)]
 mod lasso_floating_window_tests;
+
+#[cfg(test)]
+mod document_window_input_tests;
 
 #[cfg(test)]
 mod document_window_title_tests;

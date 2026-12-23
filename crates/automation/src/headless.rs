@@ -200,7 +200,12 @@ impl Headless {
 
     /// Open a file with optional high-memory approval and make it the active document.
     pub fn open_with_approval(&mut self, path: &Path, approve_high_memory: bool) -> Result<Value, AutomationError> {
-        let opts = photocraft_io::ImportOptions { psd_high_memory_approved: approve_high_memory, ..Default::default() };
+        let opts = photocraft_io::ImportOptions {
+            psd_high_memory_approved: approve_high_memory,
+            // As File › Open and Revert read it, so a Revert keeps the shape the file opened in (#25913).
+            ignore_rotation: self.session.prefs().file_handling.ignore_rotation_metadata,
+            ..Default::default()
+        };
         self.open_with_options(path, &opts)
     }
 
@@ -291,18 +296,24 @@ impl Headless {
         self.saved_source_of(requested).is_some_and(|target| target == source)
     }
 
-    /// `requested` was just written from document `saver`, a copy or not. Any other open document that was that file
-    /// loses its path and reads as unsaved, as in the desktop app, so its next save without a path is refused instead
-    /// of writing over the new file (#27260).
-    fn detach_others_from_file(&mut self, requested: &str, saver: u64) -> Result<(), AutomationError> {
-        let trusted = matches!(self.filesystem, Filesystem::TrustedLocal);
+    /// `requested` was just written from document `saver`, a copy or not, and is the file `written`. Any other open
+    /// document that was that file loses its path and reads as unsaved, as in the desktop app, so its next save
+    /// without a path is refused instead of writing over the new file (#27260).
+    fn detach_others_from_file(&mut self, requested: &str, written: Option<&Path>, saver: u64) -> Result<(), AutomationError> {
+        let on_disk = |path: &str| match &self.filesystem {
+            Filesystem::Denied => None,
+            Filesystem::TrustedLocal => Some(PathBuf::from(path)),
+            Filesystem::Workspace(workspace) => workspace.write_location(path),
+        };
+        let target = on_disk(requested);
         let others: Vec<usize> = (0..)
             .zip(self.session.documents())
             .filter(|(_, d)| {
                 d.doc.id.0 != saver
-                    && (self.sources.get(&d.doc.id.0).is_some_and(|source| self.replaces_source(requested, source))
-                        // A document `file.open` read has a path but no source.
-                        || (trusted && d.path.as_deref().is_some_and(|path| file_cmds::same_file(path, requested))))
+                    && ((written.is_some() && self.sources.get(&d.doc.id.0).map(PathBuf::as_path) == written)
+                        // The path as well: `file.open` records no source, and a link the write replaced names the new
+                        // file, not the one the document was read from.
+                        || d.path.as_deref().and_then(on_disk).zip(target.as_ref()).is_some_and(|(path, target)| file_cmds::same_file(path, target)))
             })
             .map(|(index, _)| index)
             .collect();
@@ -310,10 +321,9 @@ impl Headless {
             self.on_doc(Some(index), |this| {
                 if let Some(d) = this.session.active_mut() {
                     this.sources.remove(&d.doc.id.0);
-                    if d.path.take().is_some() {
-                        // No revision ever equals this, so the document reads as unsaved until it is saved again.
-                        d.saved_revision = u64::MAX;
-                    }
+                    d.path = None;
+                    // No revision ever equals this, so the document reads as unsaved until it is saved again.
+                    d.saved_revision = u64::MAX;
                 }
                 Ok(())
             })?;
@@ -551,7 +561,9 @@ impl Headless {
             }
         };
         warnings.extend(photocraft_engine::type_extra_cmds::missing_font_warnings(&doc));
-        self.detach_others_from_file(target_text, doc.id.0)?;
+        // Copy or not, another document that was that file no longer is: opening it reads what was written.
+        let written = self.saved_source_of(target_text);
+        self.detach_others_from_file(target_text, written.as_deref(), doc.id.0)?;
         // A layered document save (PSD, PSB, OpenRaster or .pcraft) that holds the whole document is a
         // full write, not a flattened copy: record the current revision as saved so the session
         // stops reporting `dirty`, and make the file the document's path. A flat export (PNG,
@@ -566,11 +578,9 @@ impl Headless {
                 // The document is now the file it was written to, not the one it was read from:
                 // opening the original again reads it afresh, and opening the new file returns
                 // this document (#19193).
-                // The write target names it, not the read roots (a write-only root has none), and
-                // a document that was read from the file just replaced no longer is that file.
+                // The write target names it, not the read roots (a write-only root has none).
                 this.sources.remove(&doc.id.0);
-                if let Some(source) = this.saved_source_of(target_text) {
-                    this.sources.retain(|_, other| *other != source);
+                if let Some(source) = written {
                     this.sources.insert(doc.id.0, source);
                 }
                 // History Options › Automatically Create New Snapshot When Saving (#2966).

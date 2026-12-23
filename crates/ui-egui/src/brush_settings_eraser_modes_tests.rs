@@ -1,6 +1,7 @@
 //! #25421: the Eraser's Pencil mode greys Color Dynamics, Wet Edges and Build-up in the Brush
 //! Settings page list and shows Build-up clear; its Block mode greys every page, clear, and the
-//! Brush Tip Shape controls. The stored flags stay, so the Brush mode shows them again.
+//! Brush Tip Shape controls, with the tip's Size and Spacing empty (#26585). The stored flags and
+//! values stay, so the Brush mode shows them again.
 
 use egui::accesskit::{Role, Toggled};
 use egui::vec2;
@@ -129,4 +130,38 @@ fn the_mixer_brush_keeps_a_retained_pane_live() {
     h.run_steps(3);
     let greyed: Vec<bool> = h.query_all_by_label("Hue Jitter").map(|node| node.accesskit_node().is_disabled()).collect();
     assert!(greyed.iter().any(|greyed| !greyed), "the Mixer Brush's Color Dynamics pane takes input: {greyed:?}");
+}
+
+/// The number field and the slider of the row `label`: whether each is greyed, and the value it shows.
+fn tip_row(h: &Harness<'static, Box<PhotocraftApp>>, label: &str) -> [(bool, Option<f64>); 2] {
+    [Role::SpinButton, Role::Slider].map(|role| {
+        let node = h
+            .query_all_by_role(role)
+            .find(|node| node.accesskit_node().label().is_some_and(|name| name.starts_with(label)))
+            .unwrap_or_else(|| panic!("the {label} {role:?}"));
+        let node = node.accesskit_node();
+        (node.is_disabled(), node.numeric_value())
+    })
+}
+
+/// #26585: Block mode has no tip, so Size and Spacing show no value on both pages that hold a tip; the other modes
+/// show the stored values.
+#[test]
+fn block_mode_shows_size_and_spacing_empty_and_the_other_modes_show_the_stored_values() {
+    let mut h = panel();
+    let brush = &mut h.state_mut().session.tools.brush;
+    (brush.size, brush.spacing, brush.spacing_enabled) = (40.0, 0.3, true);
+    (brush.dual_brush.size, brush.dual_brush.spacing) = (70.0, 0.6);
+    let stored = h.state().session.tools.brush.clone();
+    for (page, size, spacing) in [(0, 40.0, 30.0), (4, 70.0, 60.0)] {
+        h.state_mut().ui.brush_section = page;
+        for mode in ["brush", "block", "pencil", "block", "brush"] {
+            set_mode(&mut h, mode);
+            for (label, value) in [("Size", size), ("Spacing", spacing)] {
+                let expected = if mode == "block" { (true, None) } else { (false, Some(value)) };
+                assert_eq!(tip_row(&h, label), [expected; 2], "{mode} mode, page {page}: {label}'s field and slider");
+            }
+        }
+    }
+    assert_eq!(h.state().session.tools.brush, stored, "switching modes keeps the stored brush settings");
 }

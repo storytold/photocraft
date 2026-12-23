@@ -2,13 +2,13 @@
 //! (Hue, Saturation, Color or Luminosity) with the foreground colour.
 
 use photocraft_color::BlendMode;
-use photocraft_color::blend::blend_rgb;
+use photocraft_color::blend::{blend_inks, blend_rgb};
 use photocraft_geom::Rect;
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 use serde::{Deserialize, Serialize};
 
 use crate::Stroke;
-use crate::retouch::{Footprint, Region, StrokeTooLarge, apply_dab_stroke, apply_dab_stroke_with_mods};
+use crate::retouch::{Footprint, Region, StrokeTooLarge, apply_color_replacement_dab_stroke};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,7 +72,7 @@ pub struct ReplaceSettings {
     pub color: [f32; 4],
     /// The inks [`ReplaceSettings::color`] was picked as, when it was picked as CMYK (#4196, the
     /// same pair a Brush stroke carries, `BrushSettings::color_cmyk`). In a CMYK document the ink
-    /// channels of the Color blend come from these rather than from converting `color` again.
+    /// channels of the blend come from these rather than from converting `color` again.
     pub color_inks: Option<[f32; 4]>,
     /// Background swatch for [`Sampling::BackgroundSwatch`].
     pub background: [f32; 4],
@@ -99,6 +99,10 @@ impl Default for ReplaceSettings {
 mod replace_tolerance_falloff_tests;
 
 #[cfg(test)]
+#[path = "replace_stroke_end_tests.rs"]
+mod replace_stroke_end_tests;
+
+#[cfg(test)]
 #[path = "replace_tolerance_pressure_tests.rs"]
 mod replace_tolerance_pressure_tests;
 
@@ -117,11 +121,7 @@ pub fn apply_color_replacement(
     let effect = color_replacement_effect(target.clone(), rs.clone());
     // Only the Anti-alias-off branch reads a footprint's modulation map (#13160), so only that
     // route pays the second rasterising pass that builds it.
-    if rs.anti_alias {
-        apply_dab_stroke(target, stroke, selection, lock_transparency, 0, effect)
-    } else {
-        apply_dab_stroke_with_mods(target, stroke, selection, lock_transparency, 0, effect)
-    }
+    apply_color_replacement_dab_stroke(target, stroke, selection, lock_transparency, !rs.anti_alias, effect)
 }
 
 /// One Color Replacement dab's edit of a working copy, matching against `pre` (the target before
@@ -150,13 +150,12 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
     // the reference application (#11922): the stored a, b channels move straight to its. Lab/16
     // wasn't measured and keeps the RGB blend.
     let lab_color = fmt.mode == photocraft_color::ColorMode::Lab && fmt.sample == photocraft_color::SampleType::U8 && rs.mode == ReplaceMode::Color;
-    // In a CMYK/8 document the Color mode works on the document's own ink channels, the rule
-    // ISO 32000-1 11.3.5.3 gives for a non-separable blend in a CMYK space (#11918): C, M and Y
-    // complemented, blended like RGB - Color is SetLum(source, L(backdrop)) with ClipColor pulling
-    // the result back into gamut towards grey, which is what keeps the lightness of the BOTTOM
-    // layer - and complemented back, K from the backdrop. No RGB round trip goes through the pixel.
-    // CMYK/16 and the other three modes were not measured and keep the RGB blend.
-    let cmyk_color = fmt.mode == photocraft_color::ColorMode::Cmyk && fmt.sample == photocraft_color::SampleType::U8 && rs.mode == ReplaceMode::Color;
+    // In a CMYK document every mode works on the document's own ink channels, the rule ISO 32000-1
+    // 11.3.5.3 gives for a non-separable blend in a CMYK space (#11918, #16876): C, M and Y
+    // complemented, blended like RGB and complemented back; K from the backdrop, and from the
+    // foreground in Luminosity. No RGB round trip goes through the pixel. Measured at 8 and 16
+    // bits; CMYK/32 wasn't and keeps the RGB blend.
+    let on_inks = fmt.mode == photocraft_color::ColorMode::Cmyk && fmt.sample != photocraft_color::SampleType::F32;
     let fg_ab = {
         let l = photocraft_color::convert::srgb_to_lab(fg);
         [(l[1] + 128.0) / 255.0, (l[2] + 128.0) / 255.0]
@@ -186,8 +185,8 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
         // The foreground's inks for this dab, only where the blend runs on the ink channels: the
         // values it was picked as when it was picked as CMYK, else its RGB through the CMYK profile
         // of the document (the scope this runs in). The `[0.0; 4]` arm is never read: `recolor`
-        // only uses `fg_inks` where `cmyk_color` holds.
-        let fg_inks = if cmyk_color { rs.color_inks.unwrap_or_else(|| photocraft_color::convert::rgb_to_cmyk(fg)) } else { [0.0; 4] };
+        // only uses `fg_inks` where `on_inks` holds.
+        let fg_inks = if on_inks { rs.color_inks.unwrap_or_else(|| photocraft_color::convert::rgb_to_cmyk(fg)) } else { [0.0; 4] };
         let (cx, cy) = (fp.dab.center.x.floor() as i32, fp.dab.center.y.floor() as i32);
         let sampled = match rs.sampling {
             Sampling::Continuous => {
@@ -268,18 +267,12 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
                 out[2] += (fg_ab[1] - px[2]) * k;
                 return;
             }
-            if cmyk_color {
-                // The ink channels themselves, per the comment on `cmyk_color`: complement C, M,
-                // Y, blend like RGB, complement back. K (`out[3]`) and the alpha keep the
-                // backdrop's values, which is what the standard has Color take from it.
-                let cb = [1.0 - px[0], 1.0 - px[1], 1.0 - px[2]];
-                let cs = [1.0 - fg_inks[0], 1.0 - fg_inks[1], 1.0 - fg_inks[2]];
-                let b = blend_rgb(BlendMode::Color, cb, cs);
-                // `cmyk_color` only holds for a CMYK format, whose pixels carry the four inks
-                // first, so channels 0..3 of `px` and `out` are C, M, Y and K.
-                for i in 0..3 {
-                    let ink = (1.0 - b[i]).clamp(0.0, 1.0);
-                    out[i] = px[i] + (ink - px[i]) * k;
+            if on_inks {
+                // `on_inks` only holds for a CMYK format, whose pixels carry the four inks first,
+                // so channels 0..4 of `px` and `out` are C, M, Y and K. The alpha stays.
+                let b = blend_inks(mode, [px[0], px[1], px[2], px[3]].map(|v| 1.0 - v), fg_inks.map(|v| 1.0 - v));
+                for i in 0..4 {
+                    out[i] = px[i] + (1.0 - b[i] - px[i]) * k;
                 }
                 return;
             }

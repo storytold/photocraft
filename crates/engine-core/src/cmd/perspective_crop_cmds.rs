@@ -455,7 +455,8 @@ fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
     let kept = map_samplers(&samplers, &map, (w, h));
     s.samplers_removed = removed + (samplers.len() - kept.len());
     if let Some(d) = s.active_mut() {
-        d.color_samplers = kept;
+        let live = std::mem::replace(&mut d.color_samplers, kept);
+        d.note_moved_samplers(&live);
     }
     let dpi = s.active().map(|d| d.doc.resolution_dpi);
     Ok(json!({"width": w, "height": h, "resolution": dpi, "corners": q}))

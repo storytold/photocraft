@@ -1027,6 +1027,30 @@ fn new_preset_name_skips_names_taken_in_another_case() {
     assert!(paint::presets::find(&presets, &name).is_none());
 }
 
+/// #20690: the row of a later preset of a shared name renames, moves, reorders and deletes that preset, not the first.
+#[test]
+fn a_namesakes_row_acts_on_its_own_preset() {
+    let twins = || {
+        let mut app = app();
+        *app.session.tools.presets =
+            std::sync::Arc::new(vec![kit("Twin", "One", &[]), kit("Twin", "Two", &[]), kit("Other", "Two", &[]), kit("End", "Three", &[])]);
+        app
+    };
+    let keys: Vec<BrushKey> = rows_of(twins(), PresetView::List).into_iter().map(|r| r.key).collect();
+    let second = BrushKey::preset("Twin", 1);
+    assert!(keys.contains(&second), "{keys:?}");
+    let run = |event| {
+        let mut app = twins();
+        apply_events(&mut app, vec![event], &keys);
+        app.session.tools.presets.iter().map(|p| format!("{}/{}", p.group, p.name)).collect::<Vec<_>>()
+    };
+    assert_eq!(run(PresetEvent::rename(second.clone(), "Mine")), ["One/Twin", "Two/Mine", "Two/Other", "Three/End"]);
+    assert_eq!(run(PresetEvent::Delete(second.clone())), ["One/Twin", "Two/Other", "Three/End"]);
+    assert_eq!(run(PresetEvent::move_to(second.clone(), folder("Three", &[]))), ["One/Twin", "Two/Other", "Three/End", "Three/Twin"]);
+    // Dropped below "Other", the last row of its group: the rows left are One, Twin, Two, Other, Three, End.
+    assert_eq!(run(reorder(second, 4, Some(folder("Two", &[])))), ["One/Twin", "Two/Other", "Two/Twin", "Three/End"]);
+}
+
 /// Every built-in preset and group has a translation key, and the rows keep the English name as
 /// their key (what presets are found, stored and exported by), so files stay portable between
 /// languages whatever the label shows (#17446).
