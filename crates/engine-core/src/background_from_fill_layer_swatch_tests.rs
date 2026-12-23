@@ -77,6 +77,8 @@ fn a_new_gradient_fill_blends_onto_the_pixel_background_colour() {
         assert!(r == b && g.abs_diff(r + 100) <= 1, "{got:?}");
     }
     assert!(got[0][0] < got[1][0] && got[1][0] < got[2][0], "the ramp is still there: {got:?}");
+    // The measured middle is (64, 164, 64); x = 20 is half a pixel right of it.
+    assert!(got[1][0].abs_diff(64) <= 2, "the middle of the ramp: {got:?}");
     assert_eq!(got, convert(false), "the same with the layer thumbnail targeted");
 }
 
