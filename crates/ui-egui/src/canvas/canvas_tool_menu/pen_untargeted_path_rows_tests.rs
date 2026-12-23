@@ -54,7 +54,7 @@ fn choosing_either_row_with_no_path_selected_says_why() {
         assert!(open_here(&mut app, Tool::Pen, [10.0, 10.0]));
         let ctx = app.ctx().clone();
         choose(&mut app, &ctx, command);
-        assert!(app.ui.status_error, "{command}: {}", app.ui.status);
+        assert_eq!((app.ui.status_error, app.ui.status.as_str()), (true, NO_PATH), "{command}");
     }
 }
 
@@ -70,7 +70,7 @@ fn clipping_path_over_a_shape_layer_with_no_saved_path_selected_says_why() {
         assert_eq!(states(&mut app), (true, true), "{name}");
         let ctx = app.ctx().clone();
         choose(&mut app, &ctx, "path.clippingPath.set");
-        assert!(app.ui.status_error, "{name}: {}", app.ui.status);
+        assert_eq!((app.ui.status_error, app.ui.status.as_str()), (true, NO_PATH), "{name}");
         assert!(app.framework.dialogs.stack().ids().next().is_none(), "{name}: no dialog opens");
     }
 }
