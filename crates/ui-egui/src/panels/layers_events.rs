@@ -523,6 +523,16 @@ fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: O
     }
 }
 
+pub(crate) const CONTENT_OPTIONS: &str = "layer.layerContentOptions";
+
+/// Whether a double-click on the active layer's thumbnail and its Edit Adjustment… can open its content: always but
+/// during a crop. The menu entry for the same command is greyed for more layers (#27151, #27154, #27155).
+pub(crate) fn opens_content(app: &PhotocraftApp) -> bool {
+    app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(|l| !matches!(l.content, LayerContent::Raster(_) | LayerContent::Group(_)))
+        && !crate::perspective_crop_ui::blocks_menu(app, CONTENT_OPTIONS)
+        && !crate::crop_ui::blocks(app, CONTENT_OPTIONS)
+}
+
 /// A double click or Enter that isn't a rename.
 fn activate(
     app: &mut PhotocraftApp,
@@ -578,7 +588,7 @@ fn activate(
                     return;
                 }
                 ActivateOn::Thumbnail(LayerPart::Pixels) if l.frame.is_none() => match &l.content {
-                    LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Shape(_) => "layer.layerContentOptions",
+                    LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Shape(_) => CONTENT_OPTIONS,
                     LayerContent::Smart(_) => "layer.smartObjects.editContents",
                     LayerContent::Text(_) => "type.editText",
                     _ => "layer.layerStyle.blendingOptions",
@@ -590,7 +600,8 @@ fn activate(
             if active != Some(id) && !actions.is_empty() {
                 run_actions(app, ctx, std::mem::take(actions));
             }
-            if crate::menus::is_enabled(app, command) {
+            let runs = if command == CONTENT_OPTIONS { opens_content(app) } else { crate::menus::is_enabled(app, command) };
+            if runs {
                 // Null params: run like the menu item, dialog included.
                 actions.push((command.into(), Value::Null));
             }
