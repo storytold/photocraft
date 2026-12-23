@@ -1,7 +1,7 @@
 //! #27457: Reset All Locked Settings opens every lock and puts each section that was locked back to the current preset's
 //! state; the other sections and the tip stay.
 
-use photocraft_engine::paint::{BrushPreset, Control, GrayTile, Pattern, brush::SectionLocks};
+use photocraft_engine::paint::{BrushPreset, Control, GrayTile, Pattern, brush::PresetCaptures, brush::SectionLocks};
 use serde_json::json;
 
 use super::*;
@@ -150,6 +150,48 @@ fn a_locked_texture_with_a_library_pattern_goes_back_to_the_generated_pattern() 
     let texture = &app.session.tools.brush.texture;
     assert_eq!(texture.pattern_id, None, "the picker shows no library pattern as selected");
     assert_eq!(*texture, BrushSettings::default().texture);
+}
+
+#[test]
+fn a_locked_texture_that_differs_only_in_its_library_pattern_loses_that_pattern() {
+    let mut app = app();
+    let tile = Pattern::Tile(GrayTile::from_fn(8, 8, |x, y| ((x + y) % 2) as f32));
+    let id = app.session.patterns.items.first().expect("a built-in pattern").id.clone();
+    std::sync::Arc::make_mut(&mut *app.session.tools.presets)[1].brush.texture.pattern = tile.clone();
+    set(&mut app, |b| {
+        b.texture.pattern = tile.clone();
+        b.texture.pattern_id = Some(id);
+        b.locks.texture = true;
+    });
+    reset_locks(&mut app);
+    let texture = &app.session.tools.brush.texture;
+    assert_eq!(texture.pattern_id, None);
+    assert_eq!(*texture, app.session.tools.presets[1].brush.texture);
+}
+
+/// The Dual Brush tip keeps its size relative to the brush, as when the preset is picked or the brush resized.
+#[test]
+fn a_locked_dual_brush_goes_back_to_the_preset_in_proportion_to_the_brush() {
+    for captures_size in [true, false] {
+        let mut app = app();
+        let mut brush = BrushSettings { size: 100.0, ..Default::default() };
+        brush.dual_brush.enabled = true;
+        brush.dual_brush.size = 50.0;
+        let captures = PresetCaptures { size: captures_size, ..Default::default() };
+        let half = BrushPreset { name: "Half".into(), brush, builtin: false, group: "Kit".into(), folder: Vec::new(), captures };
+        std::sync::Arc::make_mut(&mut *app.session.tools.presets).push(half);
+        pick(&mut app, "Half");
+        app.run("tools.setBrush", json!({"size": 20.0})).unwrap();
+        let dual = |app: &PhotocraftApp| app.session.tools.brush.dual_brush.size;
+        assert!((dual(&app) - 10.0).abs() < 1e-3, "half the brush, as in the preset: {}", dual(&app));
+        set(&mut app, |b| {
+            b.dual_brush.size = 33.0;
+            b.locks.dual_brush = true;
+        });
+        reset_locks(&mut app);
+        assert!((dual(&app) - 10.0).abs() < 1e-3, "captures its size: {captures_size}, {}", dual(&app));
+        assert_eq!(app.session.tools.brush.size, 20.0, "the brush keeps its size");
+    }
 }
 
 /// The current preset is another `Shaped`, in a group that is not listed yet: the one that is listed only has its name.

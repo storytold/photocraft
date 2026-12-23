@@ -208,7 +208,9 @@ pub fn clear_brush_controls(current: &BrushSettings) -> BrushSettings {
 fn reset_locked_sections(current: &BrushSettings, preset: Option<&BrushSettings>) -> BrushSettings {
     let mut b = current.clone();
     b.locks = photocraft_paint::brush::SectionLocks::default();
-    let Some(p) = preset else { return b };
+    let Some(mut p) = preset.cloned() else { return b };
+    // The Dual Brush tip keeps its size relative to the brush, as when the preset is picked.
+    p.resize_with_dual_brush(current.size);
     let l = &current.locks;
     if l.shape_dynamics {
         b.shape_dynamics = p.shape_dynamics.clone();
