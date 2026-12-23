@@ -1089,7 +1089,6 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         _ => {}
     }
     after_run(app, &mut tools, host, &response);
-    after_run(app, &mut tools, &response);
     if primary {
         // A closed document's history goes, even when it closed with an alignment showing.
         let documents = app.session.documents();

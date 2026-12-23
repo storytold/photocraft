@@ -1132,7 +1132,10 @@ pub fn apply_content_aware_move(app: &mut PhotocraftApp, off: [i32; 2]) {
         return;
     }
     let p = content_aware_move_params(app, [i64::from(off[0]), i64::from(off[1])]);
-    if let Err(e) = app.run("paint.contentAwareMove", p) {
+    let moved = app.run("paint.contentAwareMove", p);
+    // A pulse on a haptic mouse as the move lands.
+    crate::haptics::on_move(app, &moved);
+    if let Err(e) = moved {
         content_aware_move_failed(app, e);
     }
 }
