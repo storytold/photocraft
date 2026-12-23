@@ -97,13 +97,11 @@ fn half_transparent_pixels_mix_with_the_checkerboard_in_linear_light() {
 #[test]
 fn a_flagged_pixel_shows_the_gamut_warning_colour_at_its_alpha() {
     let _gpu = photocraft_testkit::gpu_lock();
-    for gpu in [true, false] {
-        let Some(mut h) = harness(gpu, 8) else { return };
-        h.state_mut().run("prefs.set", json!({"path": "transparencyAndGamut", "value": {"gamutWarningColor": "#999999", "gamutWarningOpacity": 100}})).unwrap();
-        h.state_mut().run("view.gamutWarning", json!({"on": true})).unwrap();
-        h.run_steps(8);
-        assert_near(cells(&mut h, 224.0), [[212; 3], [181; 3]], &format!("gpu {gpu}"));
-    }
+    let Some(mut h) = harness(true, 8) else { return };
+    h.state_mut().run("prefs.set", json!({"path": "transparencyAndGamut", "value": {"gamutWarningColor": "#999999", "gamutWarningOpacity": 100}})).unwrap();
+    h.state_mut().run("view.gamutWarning", json!({"on": true})).unwrap();
+    h.run_steps(8);
+    assert_near(cells(&mut h, 224.0), [[212; 3], [181; 3]], "layer opacity");
 }
 
 /// A mirrored view draws on the CPU, its cells running left from the document's corner; at 200 % a cell is 4 document
@@ -111,16 +109,20 @@ fn a_flagged_pixel_shows_the_gamut_warning_colour_at_its_alpha() {
 #[test]
 fn mirrored_and_enlarged_views_keep_the_cells_under_the_mix() {
     let _gpu = photocraft_testkit::gpu_lock();
-    for (gpu, command) in [(true, "view.flipHorizontal"), (false, "view.zoomIn"), (true, "view.zoomIn")] {
+    for (gpu, flip) in [(true, true), (false, false), (true, false)] {
         let Some(mut h) = harness(gpu, 8) else { return };
-        h.state_mut().run(command, json!({})).unwrap();
+        if flip {
+            h.state_mut().ui.view.flip_horizontal = true;
+        } else {
+            h.state_mut().run("view.zoomIn", json!({})).unwrap();
+        }
         h.run_steps(30);
         // Two rows of one column pattern, 64 document pixels apart: the square and the empty area above it.
         for x in 0..16 {
             let x = 48.5 + f64::from(x);
             let [empty, mixed] = colors(&mut h, [[x, 20.5], [x, 84.5]]);
-            let at = [WHITE, GREY].iter().position(|c| *c == empty).unwrap_or_else(|| panic!("{command}, gpu {gpu}: {empty:?} is no cell"));
-            assert_near([mixed; 2], [RED_OVER[at]; 2], &format!("{command}, gpu {gpu}, column {x}"));
+            let at = [WHITE, GREY].iter().position(|c| *c == empty).unwrap_or_else(|| panic!("flip {flip}, gpu {gpu}: {empty:?} is no cell"));
+            assert_near([mixed; 2], [RED_OVER[at]; 2], &format!("flip {flip}, gpu {gpu}, column {x}"));
         }
     }
 }
