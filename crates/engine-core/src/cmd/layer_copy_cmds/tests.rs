@@ -157,10 +157,11 @@ fn an_offset_copy_carries_unlinked_masks_with_the_content() {
 }
 
 /// A copy shows the same part of the layer as the source, with its layer and vector mask linked or not, however it gets
-/// to its new place, on its own or inside a masked group.
+/// to its new place, on its own or inside a masked group. Copy takes a lone pixel layer's pixels only, so it is pasted
+/// in a group.
 #[test]
 fn a_moved_copy_shows_what_the_source_shows() {
-    for (grouped, way) in [false, true].into_iter().flat_map(|g| ["offset", "paste", "centerOutside"].map(|w| (g, w))) {
+    for (grouped, way) in [(false, "offset"), (false, "centerOutside"), (true, "offset"), (true, "centerOutside"), (true, "paste")] {
         for linked in [true, false] {
             let label = format!("{way}, grouped {grouped}, linked {linked}");
             let mut s = crate::session();
