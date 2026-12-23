@@ -737,7 +737,7 @@ fn a_full_document_keeps_every_alpha_channel() {
     for transparent in [false, true] {
         let mut doc = document(4, 4);
         let mut layer = Layer::raster("Layer 1", doc.pixel_format());
-        let area = if transparent { Rect::new(1, 1, 2, 2) } else { doc.bounds() };
+        let area = if transparent { photocraft_geom::Rect::new(1, 1, 2, 2) } else { doc.bounds() };
         layer.surface_mut().unwrap().fill_rect(area, &[1.0, 0.0, 0.0, 1.0]);
         doc.layers.push(layer);
         let names: Vec<String> = (1..=photocraft_doc::MAX_CHANNELS - 3).map(|n| format!("Alpha {n}")).collect();
