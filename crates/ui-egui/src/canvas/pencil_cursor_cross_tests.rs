@@ -98,7 +98,7 @@ fn the_outline_follows_the_edges_of_the_pixels_a_click_fills() {
         let mut h = canvas(Tool::Pencil, zoom, size);
         h.state_mut().session.tools.brush.roundness = roundness;
         h.state_mut().session.tools.brush.angle = if roundness < 1.0 { 30.0 } else { 0.0 };
-        h.state_mut().run("layer.new", json!({})).unwrap();
+        h.state_mut().run("layer.new.layer", json!({})).unwrap();
         hover(&mut h, 99.0, 150.0, Modifiers::NONE);
         hover(&mut h, 100.3, 150.6, Modifiers::NONE);
         let at = screen(&h, 100.3, 150.6);
