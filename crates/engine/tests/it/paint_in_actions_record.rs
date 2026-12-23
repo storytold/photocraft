@@ -141,3 +141,55 @@ fn the_journal_keeps_every_point_that_is_recorded_or_logged() {
     pen_strokes(&mut s, 1);
     assert!(journaled_points(&s).iter().sum::<usize>() <= 50_000);
 }
+
+/// `n` samples at one place.
+fn samples(n: usize) -> Vec<Value> {
+    vec![json!([8.0, 8.0, 0.5]); n]
+}
+
+/// Remove after each stroke off sends its strokes together, as point lists or with their own brush.
+#[test]
+fn the_journal_drops_the_points_of_old_queued_removals() {
+    let mut s = session();
+    let start = s.journal.len();
+    for _ in 0..3 {
+        let own = json!({"points": samples(10_000), "size": 3, "subtract": false});
+        s.execute("paint.remove", json!({"strokes": [samples(10_000), own], "size": 4})).unwrap();
+    }
+    let strokes: Vec<&Value> = s.journal[start..].iter().map(|(_, p)| &p["strokes"]).collect();
+    assert_eq!(strokes[0], &json!([null, {"points": null, "size": 3, "subtract": false}]), "the settings stay");
+    assert_eq!(s.journal[start].1["size"], 4);
+    for kept in &strokes[1..] {
+        assert_eq!((kept[0].as_array().map(Vec::len), kept[1]["points"].as_array().map(Vec::len)), (Some(10_000), Some(10_000)));
+    }
+}
+
+/// A Conditional journals as one step instead of the strokes of the action it played, which may
+/// have moved the mark of what was compacted. The strokes that take their places are still
+/// compacted later.
+#[test]
+fn strokes_after_a_conditional_lose_their_old_points_too() {
+    let mut s = session();
+    let stroke = |s: &mut Session| s.execute("paint.stroke", json!({"points": samples(30_000), "size": 2})).unwrap();
+    s.execute("actions.allowToolRecording", json!({"enabled": true})).unwrap();
+    s.execute("actions.record", json!({"name": "Strokes"})).unwrap();
+    for _ in 0..4 {
+        stroke(&mut s);
+    }
+    s.execute("actions.stop", json!({})).unwrap();
+    s.execute("actions.allowToolRecording", json!({"enabled": false})).unwrap();
+    let before = s.journal.len();
+    let played = s.execute("actions.conditional", json!({"if": "always", "then": "Strokes"})).unwrap();
+    assert_eq!(s.journal.len(), before + 1, "one step: {played}");
+    let start = s.journal.len();
+    // Allow Tool Recording keeps every point, so the journal grows past the mark uncompacted.
+    s.execute("actions.allowToolRecording", json!({"enabled": true})).unwrap();
+    for _ in 0..3 {
+        stroke(&mut s);
+    }
+    s.execute("actions.allowToolRecording", json!({"enabled": false})).unwrap();
+    stroke(&mut s);
+    let points: Vec<usize> =
+        s.journal[start..].iter().filter(|(id, _)| id == "paint.stroke").map(|(_, p)| p["points"].as_array().map_or(0, Vec::len)).collect();
+    assert_eq!(points, [0, 0, 0, 30_000]);
+}
