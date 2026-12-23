@@ -21,6 +21,7 @@ mod native_save_name;
 mod openraster;
 mod raw_defaults;
 mod read_roots;
+mod render_video;
 mod renderer_save;
 mod save_snapshot;
 mod smart_filter_authorization;

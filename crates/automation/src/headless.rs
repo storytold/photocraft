@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 use crate::workspace::{ExportSequence, authorize_engine_command, authorize_engine_step};
 use crate::{AuthorizedWorkspace, AutomationError, files};
 
+const RENDER_VIDEO: &str = "file.export.renderVideo";
+
 fn untrusted(filesystem: Filesystem) -> Headless {
     let mut session = Session::new();
     session.authorize = Some(authorize_engine_step);
@@ -710,7 +712,7 @@ impl Headless {
     fn admit(&mut self, id: &str, params: Value) -> Result<Admitted, AutomationError> {
         let params = if params.is_null() { json!({}) } else { params };
         if !matches!(&self.filesystem, Filesystem::TrustedLocal) {
-            if id == "file.export.renderVideo" {
+            if id == RENDER_VIDEO {
                 return self.render_video(params, |_, _| true).map(Admitted::Done);
             }
             photocraft_engine::registry::spec(id)?;
@@ -747,6 +749,9 @@ impl Headless {
         let Filesystem::Workspace(workspace) = &self.filesystem else {
             return Err(AutomationError::PathNotAuthorized("automation filesystem access is not granted: write authority is absent".into()));
         };
+        // As a trusted session: a command listed as disabled doesn't run (#26991).
+        (photocraft_engine::registry::spec(RENDER_VIDEO)?.enabled)(&self.session)
+            .map_err(|why| photocraft_engine::EngineError::Disabled(RENDER_VIDEO.into(), why))?;
         let dir = params.get("dir").and_then(Value::as_str).ok_or_else(|| AutomationError::BadRequest("renderVideo needs `dir`".into()))?;
         let mut outputs = workspace.export_sequence(dir)?;
         let result = photocraft_engine::render_video_with(
