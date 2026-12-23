@@ -738,7 +738,7 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         // still hold the adjustments over it, which the group's composite now applies itself.
         // So does one that a layer over it now blends with: it is composited in its place (#27067).
         let moving = LayerId(t.layer);
-        let blends = c.grouped() || crate::transform_fx::blends_with_backdrop(&st.doc, moving) || super::has_uncovered_over(&st.doc, moving);
+        let blends = c.grouped() || crate::transform_fx::blends_with_backdrop(&st.doc, moving) || super::in_place::needed(&st.doc, moving);
         if blends && !pv.bare {
             let session = pv.session;
             pv.styled.get_or_insert_with(|| craft::imaging::ui::transform_preview::StyledPreview::new(format!("transform-{session}-styled")));
@@ -750,11 +750,11 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
             bare = Some(c.frame());
         }
     }
-    // The selected pixels of a layer are composited only under a layer that blends with them.
+    // The selected pixels of a layer are composited only in its place in the stack.
     let moving = LayerId(t.layer);
     let lifts = t.layers.is_empty() && pv.clip.is_none() && pv.content_aware.is_none() && !follow.hidden.contains(&moving);
     if let Some(a) = pv.above.as_ref().filter(|_| lifts)
-        && pv.bare != super::has_uncovered_over(&st.doc, moving)
+        && pv.bare != super::in_place::needed(&st.doc, moving)
     {
         pv.bare = !pv.bare;
         if super::preview::adjusts(&st.doc, moving)

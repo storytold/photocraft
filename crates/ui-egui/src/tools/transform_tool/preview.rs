@@ -320,7 +320,7 @@ pub(super) fn prepare_layer(
     // Texels read bare (no style, opacity or fill) for the composite that lays those on itself.
     let bare = whole && bare_texels(doc, id, clip.as_ref());
     // Composited in its place, the adjustments over the layer apply there: its texels go without them.
-    let in_place = !frame_only && has_uncovered_over(doc, id);
+    let in_place = !frame_only && super::in_place::needed(doc, id);
     // An unlinked mask stays in place while the layer moves: the composite clips the moved
     // pixels with it in document space (#4560).
     let styled = bare || (whole && crate::transform_fx::has_placed_mask(layer));
@@ -708,7 +708,7 @@ pub(super) fn show_unfiltered(layer: &mut photocraft_doc::Layer, unfiltered: &[S
 pub(super) fn bare_texels(doc: &Document, id: LayerId, clip: Option<&super::clip::ClipPreview>) -> bool {
     doc.layer(id).is_some_and(photocraft_compose::effects::has_effects)
         || crate::transform_fx::blends_with_backdrop(doc, id)
-        || has_uncovered_over(doc, id)
+        || super::in_place::needed(doc, id)
         || clip.is_some_and(super::clip::ClipPreview::grouped)
 }
 
@@ -1298,21 +1298,31 @@ pub(super) fn composite_at(doc: &Document, r: photocraft_geom::Rect, size: [u32;
 }
 
 /// What, drawn over `under` with Normal blending, gives `full` (straight alpha, pixel by pixel):
-/// nothing where `full` adds nothing, `full` itself where `under` is opaque.
+/// nothing where `full` adds nothing, `full` itself where `under` is opaque. Where `under` is partly
+/// transparent, drawing over it can't change its colours without adding to its alpha: a change of the
+/// colours alone is drawn as solid as it is large, so it shows, a little more solid than `full`.
 pub(super) fn over_under(mut full: photocraft_compose::Buffer, under: &photocraft_compose::Buffer) -> photocraft_compose::Buffer {
     for (f, u) in full.px.iter_mut().zip(&under.px) {
         let (af, au) = (f[3], u[3]);
         if au >= 1.0 {
             continue;
         }
-        let a = ((af - au) / (1.0 - au)).clamp(0.0, 1.0);
-        if a <= 0.0 {
+        // Below half an 8-bit step, a texture holds nothing.
+        const STEP: f32 = 0.5 / 255.0;
+        let mut a = ((af - au) / (1.0 - au)).clamp(0.0, 1.0);
+        if a < STEP {
+            let change = f.iter().zip(u).take(3).map(|(fc, uc)| (fc - uc).abs()).fold(0.0, f32::max);
+            a = af.min(1.0) * change.min(1.0);
+        }
+        if a < STEP {
             *f = [0.0; 4];
             continue;
         }
+        // The alpha the two give together: `af`, unless only the colours change.
+        let both = a + au * (1.0 - a);
         let mut x = [0.0, 0.0, 0.0, a];
         for ((o, fc), uc) in x.iter_mut().zip(&*f).zip(u).take(3) {
-            *o = (fc * af - uc * au * (1.0 - a)).clamp(0.0, a) / a;
+            *o = (fc * both - uc * au * (1.0 - a)).clamp(0.0, a) / a;
         }
         *f = x;
     }
@@ -1660,6 +1670,10 @@ pub(super) fn contains(l: &photocraft_doc::Layer, id: LayerId) -> bool {
 #[cfg(test)]
 #[path = "blend_above_preview_tests.rs"]
 mod blend_above_preview_tests;
+
+#[cfg(test)]
+#[path = "clip_blend_preview_tests.rs"]
+mod clip_blend_preview_tests;
 
 #[cfg(test)]
 #[path = "cmyk_profile_preview_tests.rs"]
