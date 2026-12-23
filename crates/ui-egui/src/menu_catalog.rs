@@ -566,6 +566,10 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     // One Type-menu slot whose label follows the active type layer (#18338). Both engine convert
     // ids stay registered for automation; the shortcuts list shows this one toggle name.
     (&["Type"], "Convert Point and Paragraph Text", None, "type.convertTextShape"),
+    (&["Type", "Convert to Dynamic Text"], "Block", None, "type.dynamicText.block"),
+    (&["Type", "Convert to Dynamic Text"], "Circle", None, "type.dynamicText.circle"),
+    (&["Type", "Convert to Dynamic Text"], "Arch", None, "type.dynamicText.arch"),
+    (&["Type", "Convert to Dynamic Text"], "Bow", None, "type.dynamicText.bow"),
     (&["Type"], "Warp Text…", None, "type.warpText"),
     (&["Type"], "Match Font…", None, "type.matchFont"),
     (&["Type"], "---", None, "---"),
