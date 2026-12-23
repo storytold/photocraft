@@ -749,13 +749,18 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
 /// (#17559): converted through `craft-cms` (relative colorimetric, black point compensation) into
 /// the document's gray, not the Rec. 601 luma sum. In 8 and 16 bit that is the document's own
 /// gray profile (RGB 30,120,200 becomes 63.5 % ink, as the reference paints it); in 32 bit the
-/// linear version of it, as the 32-bit document stores linear light (82.7 % ink). It is returned
+/// linear version of it, as the 32-bit document stores linear light (82.7 % ink). In an 8-bit
+/// Monotone document (a Duotone with one ink) only RGB 30,120,200, the one colour measured there,
+/// takes that grey (93, #27177); every other colour keeps its luma. It is returned
 /// as equal R, G and B, so the pixel conversion keeps it. Other modes, a failed conversion, and
 /// Grayscale documents outside the default gray working space (not measured) keep the colour.
 fn pencil_gray_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
     use crate::color_cmds::ColorExt;
     use photocraft_color::{ColorMode, SampleType};
-    let Some(st) = s.active().filter(|st| st.doc.mode == ColorMode::Grayscale) else { return c };
+    let monotone = |doc: &Document| doc.mode == ColorMode::Duotone && doc.depth == SampleType::U8 && doc.duotone.as_ref().is_some_and(|d| d.inks.len() == 1);
+    // The only colour measured in Monotone (#27177); the others keep the colour's luma.
+    let measured = [c[0], c[1], c[2]].map(|v| (v * 255.0).round() as i32) == [30, 120, 200];
+    let Some(st) = s.active().filter(|st| st.doc.mode == ColorMode::Grayscale || (measured && monotone(&st.doc))) else { return c };
     let default_gray = craft_cms::Builtin::DotGain20Compat;
     let doc_profile = crate::color_cmds::document_profile(&st.doc);
     if s.color().settings.working_gray != default_gray.id() || doc_profile.content_hash() != default_gray.profile().content_hash() {
@@ -2906,6 +2911,10 @@ mod brush_indexed_transparent_slot_tests;
 #[cfg(test)]
 #[path = "brush_bitmap_threshold_tests.rs"]
 mod brush_bitmap_threshold_tests;
+
+#[cfg(test)]
+#[path = "../pencil_duotone_grey_tests.rs"]
+mod pencil_duotone_grey_tests;
 
 #[cfg(test)]
 #[path = "../pencil_color_channel_grey_tests.rs"]
