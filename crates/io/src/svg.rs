@@ -110,7 +110,7 @@ fn fonts() -> Arc<usvg::fontdb::Database> {
         }
         // The same installed files the shaper registers: one scan serves both.
         #[cfg(not(target_arch = "wasm32"))]
-        {
+        if !photocraft_text::system_fonts_off() {
             for path in photocraft_text::fonts::installed_font_files() {
                 let _ = db.load_font_file(path);
             }

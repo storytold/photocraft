@@ -36,6 +36,11 @@ run shares its family label.
 
 ## Cost
 
+The installed fonts are known by name from the font Catalog's scan. `FontDb` registers the files
+of a family (`fonts/waiting.rs`) when a lookup names it, and those of the fallback families when a
+text has a character the default family lacks. Files that share a family register together, in the
+Catalog's order, so matching sees the faces it would see with every file registered.
+
 Detection resolves the PostScript name only for runs whose stored family is not
 installed. The first such lookup reads the name tables of installed faces; the
 result is cached until fonts are registered or system fonts are loaded, and

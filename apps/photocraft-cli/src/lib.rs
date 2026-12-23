@@ -60,6 +60,9 @@ where
             return e.exit_code();
         }
     };
+    if cli.command.no_system_fonts() {
+        photocraft_text::turn_system_fonts_off();
+    }
     let result = (|| {
         // The startup path belongs to the local caller, independent of the document roots.
         // Keep it alive until the subcommand has dropped its sessions, documents and jobs.

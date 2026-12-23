@@ -244,6 +244,7 @@ A file dragged in from the desktop logs two lines at `info` (`file_open.rs`; fil
 
 | Variable | Effect |
 |---|---|
+| `PHOTOCRAFT_NO_SYSTEM_FONTS=1` | Draw text with the bundled fonts only, not the installed ones (any value counts). `photocraft-cli`'s subcommands that open documents take `--no-system-fonts` for the same |
 | `PHOTOCRAFT_GPU=1` (or `=0`) | Headless CLI: prefer GPU composition and flat export (0 to disable, empty to unset). Explicit `--gpu`/`--no-gpu` CLI flags override this variable. `file.export.quickExport` composites and encodes inside the engine, which has no renderer, so it always runs on the CPU; `run --gpu` prints a one-time warning when a step uses it |
 | `PHOTOCRAFT_CONTROL_PORT` | Same as `--control <port>`; also the port for `photocraft-cli serve --port` and `mcp --bridge` when the flag is absent. Empty is unset |
 | `PHOTOCRAFT_NO_PRINT` | Set to a non-empty value other than `0` (empty counts as unset): `file.print` / `file.printOneCopy` refuse to spool (`dryRun` still works) and `file.print.page` asks no printer driver. CI sets it, with `LPDEST=photocraft-no-such-printer` as a second net; set both when running the panic hunt or fuzzers locally |
