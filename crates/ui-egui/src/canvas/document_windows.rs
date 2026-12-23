@@ -741,6 +741,19 @@ fn screen_mode_return(app: &PhotocraftApp, ctx: &egui::Context, hidden: bool) ->
     })
 }
 
+/// Drops the mark of a sample in a window drawn inside the main window ([`DeferredActivation`]) once it no longer
+/// holds: the window came to the front, or a press landed outside it (`pressed_window` is the window pressed in this
+/// pass). No focus change tells either there, as it does for an OS window (#20144).
+fn settle_embedded_mark(app: &PhotocraftApp, ctx: &egui::Context, pressed_window: Option<u64>) {
+    let mark = ctx.data(|d| d.get_temp::<DeferredActivation>(deferred_activation_key()));
+    let Some(mark) = mark.filter(|mark| mark.viewport == egui::ViewportId::ROOT) else { return };
+    let pressed = craft::ui::runtime::pointer::press_state(ctx).press.is_some();
+    let front = window_shows(app, mark.window).is_none_or(|shown| active_key(app) == Some(shown));
+    if front || (pressed && pressed_window != Some(mark.window)) {
+        ctx.data_mut(|d| d.remove::<DeferredActivation>(deferred_activation_key()));
+    }
+}
+
 /// The floating document windows, each in its own OS window (or on the fallback layer where there is
 /// none). `ui` is the frame's root `Ui`: `DocumentWindow` is a container shown in a parent. None shows while the
 /// document area shows the active document full screen ([`full_screen_shows_active`]).
@@ -781,6 +794,8 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // found afterwards, and whether a window asked for the keyboard as the app was opening it (#16891).
     let mut shown_by_window: Vec<(ViewKey, egui::Id)> = Vec::with_capacity(windows.len());
     let mut the_app_took_the_keyboard = false;
+    // The floating window a press landed in this pass, if any ([`settle_embedded_mark`]).
+    let mut pressed_window = None;
     let mut minimized_active = None;
     let mut tab_rows = Vec::new();
     // The floating window whose focus gain activated a view this pass, if any ([`close_views`]).
@@ -844,6 +859,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let mut bar_rect = None;
         let mut clicked = false;
         let mut sampling_press = false;
+        let mut pressed_here = false;
         let mut sampling_viewport = egui::ViewportId::ROOT;
         let mut row_height = 0.0;
         // A palette stays in front of the main window while the app is active, so a click on the toolbar or a panel
@@ -855,6 +871,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let window = DocumentWindow::new(title).id(window_id(id)).first_placed(rect).level(WindowLevel::Palette);
         let inner = window.overlay(|o| o.size_limits(SizeLimits::at_least(MIN_SIZE))).show(ui, |ui, cx| {
             app.framework.windows.note_document(ui);
+            pressed_here |= tool_press_in_canvas(ui, ui.max_rect());
             clicked |= ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed());
             // Ctrl+Alt++ / Ctrl+Alt+- invert Resize Windows to Fit for this zoom only; the preference stays (#18196).
             // The zoom eases in over a few passes, so the press is kept until the pass that lands it. The key is
@@ -1089,6 +1106,14 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 return_facts.other_focused |= output.focused;
             }
         }
+        // A window drawn inside the main window has no focus of its own to gain, so its sample is noted here (#20144).
+        // The active document's own window needs no mark.
+        if sampling_press && sampling_viewport == egui::ViewportId::ROOT && app.session.active_index() != Some(doc) {
+            ui.ctx().data_mut(|d| d.insert_temp(deferred_activation_key(), DeferredActivation { window: id, viewport: sampling_viewport }));
+        }
+        if pressed_here {
+            pressed_window = Some(id);
+        }
         shown_by_window.push((key, output.response.id));
         // A window that took the wanted size shows the whole image: centre it. One the work area capped
         // keeps the zoomed spot.
@@ -1113,6 +1138,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         activate_view(app, next);
     }
     finish_screen_mode_return(app, ui.ctx(), returning, return_key, return_facts);
+    settle_embedded_mark(app, ui.ctx(), pressed_window);
     // A window the app opened took the keyboard as it opened: the document that was active when the command ran is
     // still the active one, so its own window is the one the system should hold the keyboard in (#16891). The
     // request goes after the loop, because the window the command opened last is the one that took the keyboard.
@@ -1669,19 +1695,27 @@ pub(super) fn document_window_canvas(
         let keyed = deferred.is_some_and(|pending| {
             pending.window == window
                 && pending.viewport == ui.ctx().viewport_id()
-                && pending.viewport != egui::ViewportId::ROOT
-                && ui.input(|i| i.viewport().focused) == Some(true)
-                && WindowHost::of(ui.ctx()).facts(pending.viewport).is_some_and(|facts| facts.focused)
+                && if pending.viewport == egui::ViewportId::ROOT {
+                    // Inside the main window: the window sampled last holds the keyboard until a press elsewhere
+                    // moves it, also one that arrives in the key's own pass.
+                    ui.input(|i| i.viewport().focused) != Some(false)
+                        && (craft::ui::runtime::pointer::press_state(ui.ctx()).press.is_none() || tool_press_in_canvas(ui, rect))
+                } else {
+                    ui.input(|i| i.viewport().focused) == Some(true) && WindowHost::of(ui.ctx()).facts(pending.viewport).is_some_and(|facts| facts.focused)
+                }
                 && craft::ui::runtime::keys::keyed(ui.ctx())
         });
         let mut focused = focused;
+        // Holding a modifier clears `scoped` without any key pressed, so inside the main window the mark alone
+        // promotes nothing: it takes keyed input or a press in this canvas.
+        let marked = deferred.is_some_and(|pending| pending.window == window && pending.viewport != egui::ViewportId::ROOT);
         // By view: a press on the active document's other view (New Window, #16893) makes that view the front one
         // before its tools run, as a press on another document's window does.
         if active_key(app) != Some(key)
             && !app.dialog_open()
             && ((!scoped && !focus_only) || keyed)
             && ui.input(|i| i.viewport().focused) != Some(false)
-            && (deferred.is_some_and(|pending| pending.window == window) || tool_press_in_canvas(ui, rect))
+            && (keyed || marked || tool_press_in_canvas(ui, rect))
         {
             // A focus gain and the first press can arrive in the same pass. The window reports the focus gain
             // after drawing its body, so switch the session here before a tool reads the previous document or view.
