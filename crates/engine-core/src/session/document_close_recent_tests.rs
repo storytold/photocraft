@@ -50,6 +50,25 @@ fn a_visit_that_is_put_back_does_not_count_as_use() {
 }
 
 #[test]
+fn a_visit_does_not_count_once_the_starting_document_has_closed() {
+    let mut s = opened();
+    // D, A, B, C
+    for index in [3, 0, 1, 2] {
+        assert!(s.set_active(index));
+    }
+    let start = s.active().map(|st| st.doc.id);
+    let used = s.use_order();
+    assert!(s.close(2).is_some());
+    // Visit D and end the visits there.
+    assert!(s.set_active(2));
+    s.return_from_visits(start, used);
+    assert_eq!(active_name(&s), "B");
+    assert!(s.set_active(0));
+    s.execute("file.close", json!({})).unwrap();
+    assert_eq!(active_name(&s), "B");
+}
+
+#[test]
 fn a_document_opened_during_a_visit_stays_in_the_order_of_use() {
     let mut s = opened();
     assert!(s.set_active(2));

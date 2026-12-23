@@ -2044,13 +2044,8 @@ impl OpenedBatch {
         .err()
         .map(|error| error.to_string());
         // The tab and order of use from before the run come back first, so that closing that tab goes to
-        // the document used before it, not to one the run visited.
-        if let Some(id) = self.previous
-            && let Some(position) = s.documents().iter().position(|state| state.doc.id.0 == id)
-        {
-            s.set_active(position);
-        }
-        s.restore_use_order(self.used);
+        // the document used before it, not to one the run visited. A closed starting tab gives way to the last used one.
+        s.return_from_visits(self.previous.map(photocraft_doc::DocId), self.used);
         // Closing waits for the end of the run: a step that picks a tab by index still sees the tabs
         // it was recorded against, and a step that closed the document itself leaves nothing to close.
         for (id, revision) in &self.closed {

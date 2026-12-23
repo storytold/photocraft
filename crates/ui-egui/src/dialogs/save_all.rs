@@ -253,7 +253,7 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
     }
 }
 
-/// Ends the run: shows the tab that was active before it, and says what was saved and what not.
+/// Ends the run: shows the tab that was active before it (or, if that one closed, the last used one), and says what was saved and what not.
 /// The report is of the documents open now: any that has unsaved changes again is named, whether
 /// a later save took its file (#6597, also from a document that had nothing to save) or it was
 /// edited meanwhile; one saved since its own save in the run failed, and a closed one, are left
@@ -261,11 +261,8 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
 /// revision it wrote.
 fn finish(app: &mut PhotocraftApp) {
     let Some(mut run) = app.save_all.take() else { return };
-    if let Some(i) = run.active.and_then(|doc| index_of(app, doc)) {
-        app.session.set_active(i);
-    }
-    // Also when that tab has closed: the run's own visits don't count as use.
-    app.session.restore_use_order(std::mem::take(&mut run.used));
+    // Once that tab has closed, the one used most recently: the run's own visits don't count as use.
+    app.session.return_from_visits(run.active, std::mem::take(&mut run.used));
     // A document closed since its save was written, so it counts.
     let kept = |app: &PhotocraftApp, (doc, revision): (DocId, Option<u64>)| {
         index_of(app, doc).map(|i| &app.session.documents()[i]).is_none_or(|st| revision.map_or(!st.is_dirty(), |r| st.revision == r))

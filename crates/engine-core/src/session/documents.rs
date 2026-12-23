@@ -133,6 +133,17 @@ impl Session {
         self.note_used();
     }
 
+    /// End a run of visits: make `previous` active again, or, once it has closed, the document of `order` used
+    /// most recently, then put the order back. The document the run visited last does not count as used.
+    pub fn return_from_visits(&mut self, previous: Option<photocraft_doc::DocId>, order: Vec<photocraft_doc::DocId>) {
+        let position = |id: photocraft_doc::DocId| self.docs.iter().position(|st| st.doc.id == id);
+        let back = previous.and_then(position).or_else(|| order.iter().rev().find_map(|&id| position(id)));
+        if let Some(index) = back {
+            self.set_active(index);
+        }
+        self.restore_use_order(order);
+    }
+
     /// The documents whose close keeps the neighbouring-tab choice in place of the order of use.
     pub fn set_neighbour_close_documents(&mut self, documents: Vec<photocraft_doc::DocId>) {
         self.neighbour_close_documents = documents;
