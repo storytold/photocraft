@@ -237,7 +237,11 @@ pub fn commit(app: &mut PhotocraftApp) {
         if t.free_transform_warp && pixels {
             p["stepName"] = json!("Free Transform");
         }
-        app.run("edit.transform.warp", p)
+        // The layer may have been hidden after the box opened on it: the open box still commits (#28115).
+        app.session.committing_warp_box = true;
+        let warped = app.run("edit.transform.warp", p);
+        app.session.committing_warp_box = false;
+        warped
     } else {
         let mut p = json!({"rect": rect, "quad": quad, "interpolation": interpolation});
         if t.layers.is_empty() {
