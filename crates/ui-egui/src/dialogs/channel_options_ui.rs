@@ -9,6 +9,9 @@
 //! The Channels panel's New Channel… is the same dialog for a channel still to be made (name,
 //! Masked / Selected Areas, colour, opacity); OK runs `channel.new` (#11451).
 //!
+//! Alt on the panel's Save selection as channel button opens New Channel too; its OK runs
+//! `select.saveSelection` with the options (#29065).
+//!
 //! New Spot Channel… asks for Name and Ink Characteristics (Color, Solidity); OK runs
 //! `channel.newSpot` (from the selection, as Photoshop does) and remembers the ink.
 //!
@@ -27,6 +30,7 @@ use crate::dialogs::params;
 pub const COMMAND: &str = "channel.options";
 pub const NEW_CHANNEL: &str = "channel.new";
 pub const NEW_SPOT: &str = "channel.newSpot";
+const SAVE_SELECTION: &str = "select.saveSelection";
 
 /// Which of the five dialogs a key and captured channel name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -173,6 +177,17 @@ fn open_with(app: &mut PhotocraftApp, key: &'static str, fields: DialogFields, c
     params::open_param(app, key, fields, captured, build(key, channel))
 }
 
+/// Opens New Channel for the current selection: OK saves it with the dialog's options. Refuses
+/// where `select.saveSelection` does.
+pub fn open_save_selection(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    if let Some(why) = app.session.disabled_reason(SAVE_SELECTION).or_else(|| app.session.disabled_reason(NEW_CHANNEL)) {
+        return Err(why);
+    }
+    let f = new_channel_fields(app).ok_or("no document open")?;
+    let captured = json!({ "channel": null, "command": SAVE_SELECTION });
+    Ok(params::open_param(app, NEW_CHANNEL, f, captured, build(NEW_CHANNEL, Value::Null)))
+}
+
 /// Opens Channel Options on `channel`, or `None` if it doesn't exist.
 pub fn open(app: &mut PhotocraftApp, channel: &Value) -> Option<DialogId> {
     let f = fields(app, channel)?;
@@ -252,7 +267,7 @@ pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
                 return;
             }
         }
-        app.run(&result.key, command)
+        app.run(captured.get("command").and_then(Value::as_str).unwrap_or(&result.key), command)
     };
     if let Err(e) = outcome {
         crate::dialogs::alerts::report_error(app, e);
