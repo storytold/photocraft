@@ -132,6 +132,25 @@ fn move_selection_across_tab_copies_only_selected_pixels_and_keeps_source_histor
     assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1);
 }
 
+/// #27053: pressed outside the selection, the drag takes the whole layer to the other document, as without a selection.
+#[test]
+fn a_drag_from_outside_the_selection_onto_a_tab_copies_the_whole_layer() {
+    let (mut h, paint) = harness();
+    h.state_mut().ui.tool = Tool::Move;
+    h.state_mut().run("select.rect", json!({"x": 7, "y": 8, "width": 3, "height": 4})).unwrap();
+    h.run_steps(2);
+    let before = h.state().session.documents()[0].doc.clone();
+    let square = source_square(&h, paint);
+    // On the painted square, beside the selected pixels.
+    let grab = to_screen(&active_view(h.state()), 12.5, 14.5);
+    let over_tab = tab(&h, "dest-doc");
+    let drop = h.state().last_canvas_rect.center();
+    drag_along(&mut h, &[grab, over_tab, drop], Modifiers::NONE);
+    let (name, r) = copy(&h);
+    assert_eq!((name.as_str(), r.size()), ("paint", vec2(square.width() as f32, square.height() as f32)));
+    assert_eq!(*h.state().session.documents()[0].doc, *before, "the source and its selection stay");
+}
+
 #[test]
 fn a_selection_dropped_outside_documents_copies_nothing() {
     let (mut h, _) = harness();
@@ -379,7 +398,7 @@ fn a_transfer_over_one_of_two_tabs_of_a_document_shows_that_tabs_view() {
     crate::canvas::document_windows::activate_view(h.state_mut(), crate::state::ViewKey::first(source));
     h.run_steps(2);
     // A transfer under way, as a Layers panel or Move-tool drag of "paint" arms it, with the pointer over the first tab.
-    assert!(super::begin(h.state(), &ctx, vec![paint], [8.0, 10.0]));
+    assert!(super::begin(h.state(), &ctx, vec![paint], [8.0, 10.0], false));
     super::over_tab(h.state_mut(), &ctx, first);
     assert_eq!(crate::canvas::document_windows::active_key(h.state()), Some(first), "the hovered tab's view is shown");
 }
