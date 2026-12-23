@@ -995,7 +995,11 @@ fn a_groups_transparency_leaves_a_floating_selection_floating() {
     let group = s.active().unwrap().active_layer.unwrap();
     s.execute("layer.new.layer", json!({"name": "Paint"})).unwrap();
     s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
-    s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    s.edit("Paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(10, 10, 30, 30), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
     s.execute("select.float", json!({"dx": 5})).unwrap();
     let state = |s: &Session| {
         let st = s.active().unwrap();
