@@ -79,6 +79,9 @@ fn the_menu_bar_takes_the_keyboard_with_the_chrome_hidden() {
     assert_eq!(chrome(&h), HIDDEN);
     press(&mut h, Key::F10, Modifiers::NONE);
     assert!(h.get_by_label("File").is_focused(), "F10 goes to the menu bar");
+    press(&mut h, Key::Escape, Modifiers::NONE);
+    tab(&mut h);
+    assert_eq!(chrome(&h), SHOWN, "after Escape on the menu bar, Tab brings the panels back");
 }
 
 #[test]
