@@ -17,24 +17,30 @@ type App = Harness<'static, Box<PhotocraftApp>>;
 
 /// The window on a fresh app, open on General, with `text` typed into its search field.
 fn searching(text: &str) -> App {
-    searching_in(800.0, text)
+    let mut h = opened(800.0, "auto");
+    search(&mut h, text);
+    h
 }
 
-/// [`searching`] in an app window of the given height.
-fn searching_in(height: f32, text: &str) -> App {
-    let mut h = Harness::builder().with_size(vec2(1280.0, height)).with_max_steps(64).build_eframe(|cc| {
+/// The window on a fresh app of the given height, whose saved interface language is `language`.
+fn opened(height: f32, language: &'static str) -> App {
+    let mut h = Harness::builder().with_size(vec2(1280.0, height)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.background_jobs = false;
+        app.run("prefs.set", json!({"path": "interface.language", "value": language})).unwrap();
         super::open_preferences(&mut app, "general");
         app
     });
     h.run_steps(4);
-    search_field(&h).click();
-    h.run_steps(2);
-    search_field(&h).type_text(text);
-    h.run_steps(3);
     h
+}
+
+fn search(h: &mut App, text: &str) {
+    search_field(h).click();
+    h.run_steps(2);
+    search_field(h).type_text(text);
+    h.run_steps(3);
 }
 
 /// The results panel for `text`, opened by Enter on the see-all row.
@@ -116,13 +122,18 @@ fn every_general_setting_found_says_what_it_does() {
     }
 }
 
-/// Turkish folds `I` to a dotless i. The window previews it before Apply, while its search keeps the app's rules.
+/// The window previews the draft's language before Apply, while its search keeps the rules of the app's: Czech sorts
+/// `ch` after `h`, so "Check…" comes after "Create…". The previewed English labels are the same in every build.
 #[test]
 fn the_fields_list_what_the_panel_lists_while_another_language_previews() {
+    if !crate::i18n::needs_catalogs() {
+        return;
+    }
     // The panel builds only the rows in view, so the window is tall enough for all of them.
-    let mut h = searching_in(40_000.0, "I");
-    assert!(super::dialogs::set_draft(h.state_mut(), "interface.language", craft::ui::patterns::preferences::PrefValue::Choice("tr".into())));
+    let mut h = opened(40_000.0, "cs");
+    assert!(super::dialogs::set_draft(h.state_mut(), "interface.language", craft::ui::patterns::preferences::PrefValue::Choice("en".into())));
     h.run_steps(4);
+    search(&mut h, "c");
     tap(&mut h, Key::Enter, Modifiers::NONE);
     h.run_steps(4);
     let listed = fields(&h)["results"].as_array().cloned().unwrap();
@@ -135,7 +146,8 @@ fn the_fields_list_what_the_panel_lists_while_another_language_previews() {
             rows.filter_map(|row| row.accesskit_node().label()).collect()
         })
         .collect();
-    assert!(listed.len() > 1, "{listed:?}");
+    let place = |start: &str| listed.iter().position(|label| label.starts_with(start)).unwrap_or_else(|| panic!("{start} in {listed:?}"));
+    assert!(place("Check") > place("Create"), "in the app's order: {listed:?}");
     assert!(lists.contains(&listed), "{listed:?} is what the panel lists: {lists:?}");
 }
 
