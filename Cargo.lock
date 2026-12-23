@@ -1969,8 +1969,8 @@ source = "git+https://github.com/storytold/craft-libs?rev=8a80c7a145f729aca665d6
 dependencies = [
  "brotli 9.1.3",
  "brotli-decompressor 6.3.2",
- "chrono",
  "fixed_decimal",
+ "iana-time-zone",
  "icu_calendar",
  "icu_collator",
  "icu_datetime",
@@ -1984,9 +1984,12 @@ dependencies = [
  "icu_provider_adapters",
  "icu_provider_blob",
  "icu_time",
+ "jiff",
+ "js-sys",
  "log",
  "objc2-foundation 0.3.2",
  "sys-locale",
+ "time",
  "unicode-bidi",
  "windows-registry",
  "writeable",
@@ -2388,7 +2391,7 @@ dependencies = [
 [[package]]
 name = "craft-proof"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=0352075f0a8acbd2e88290c6036838079dc6b6ea#0352075f0a8acbd2e88290c6036838079dc6b6ea"
+source = "git+https://github.com/storytold/craft-libs?rev=778334678cb6c87a34a2ac78fe644d8ae1ddb1b1#778334678cb6c87a34a2ac78fe644d8ae1ddb1b1"
 dependencies = [
  "log",
  "miniz_oxide 0.9.1",
@@ -6105,6 +6108,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "num_threads"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cabcc654086861f9e1bc5115258de62ef92c79b20f4615a1b0cc57c4e82027d4"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "objc-sys"
 version = "0.3.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9347,7 +9359,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cdb87b95ec50ddfa440816d227a17b2ccbdda963a316a727fda0fc4334f7d134"
 dependencies = [
  "deranged",
+ "libc",
  "num-conv",
+ "num_threads",
  "powerfmt",
  "serde_core",
  "time-core",
