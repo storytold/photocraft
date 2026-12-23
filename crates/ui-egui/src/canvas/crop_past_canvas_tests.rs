@@ -347,6 +347,24 @@ fn a_hidden_views_pictures_go_while_its_document_stays() {
     assert_eq!(kept, shown, "only the canvas that draws keeps pictures");
 }
 
+/// Full Screen Mode with every document floating draws the active one on the main canvas: its pictures stay between
+/// repaints instead of being composited again each time.
+#[test]
+fn full_screen_mode_keeps_the_pictures_of_a_floating_document() {
+    let mut app = dragged(document());
+    let doc = app.session.documents()[0].doc.id;
+    let rect = egui::Rect::from_min_size(egui::pos2(80.0, 80.0), egui::vec2(600.0, 400.0));
+    assert!(app.ui.document_windows.float(&crate::state::ViewKey::first(doc), rect).is_some(), "the document floats");
+    app.ui.view.screen_mode = craft::ui::shell::ScreenMode::FullScreen;
+    crate::canvas::testing::frame(&mut app);
+    assert!(document_windows::full_screen_shows_active(&app), "the main canvas shows the floating document");
+    assert!(!all_kept(&app).is_empty(), "the canvas drew its pictures");
+    let before = all_kept(&app).values().flat_map(|past| past.bands.iter().map(|band| band.texture.id())).collect::<Vec<_>>();
+    crate::canvas::testing::frame(&mut app);
+    let after = all_kept(&app).values().flat_map(|past| past.bands.iter().map(|band| band.texture.id())).collect::<Vec<_>>();
+    assert_eq!(after, before, "the same pictures after another frame");
+}
+
 /// A drag further past the largest canvas does not run the refused crop again.
 #[test]
 fn a_refused_frame_is_not_tried_again_while_it_grows() {

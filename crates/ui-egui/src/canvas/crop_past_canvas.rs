@@ -82,7 +82,14 @@ pub(crate) fn drop_stale(app: &PhotocraftApp) {
     let shown = app.session.active().filter(|_| crate::crop_ui::shows_beyond_canvas(app)).map(|st| (st.doc.id, Arc::downgrade(&st.doc)));
     let views = shown.as_ref().map_or_else(Vec::new, |(doc, _)| document_windows::views_of(app, *doc));
     // The canvases that draw a view now: a view in a hidden tab keeps no picture.
-    let drawn: Vec<CanvasHost> = views.iter().filter_map(|key| document_windows::host_of(app, *key)).collect();
+    let mut drawn: Vec<CanvasHost> = views.iter().filter_map(|key| document_windows::host_of(app, *key)).collect();
+    // A full-screen mode puts the floating windows away: the main canvas draws the active document's front view.
+    if shown.is_some() && document_windows::full_screen_shows_active(app) {
+        let main = super::document_area::single_canvas_key(app)
+            .filter(|key| views.contains(key))
+            .and_then(|key| super::tabs::document_index(app, key.doc).map(|idx| CanvasHost { view: key.view, ..CanvasHost::main(idx) }));
+        drawn.extend(main);
+    }
     app.ctx().data_mut(|d| {
         let kept = d.get_temp_mut_or_default::<Kept>(kept_id());
         kept.retain(|host, past| shown.as_ref().is_some_and(|(_, doc)| past.snapshot.ptr_eq(doc)) && drawn.contains(host));
