@@ -1330,7 +1330,8 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
 }
 
 /// Says on the status bar why each key press the runtime declined ran nothing, as a greyed menu row's shortcut does
-/// ([`dispatch_as`]). A command the menus still enable is left alone: it runs only through its fired press.
+/// ([`dispatch_as`], which runs a greyed row's command that still runs directly, [`crate::menus::can_run`]). A command
+/// the menus still enable is left alone: it runs only through its fired press.
 pub(crate) fn report_declined(app: &mut PhotocraftApp, ctx: &egui::Context, declined: &[Fired]) {
     for f in declined {
         let command = bridge_of(&f.command).map_or_else(|| f.command.clone(), |(id, _)| CommandRef::new(id));
@@ -1382,7 +1383,7 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
     // A key saved for an action that was since deleted or renamed names no action.
     let missing = action.is_some_and(|row| row.is_none());
     let action = action.flatten();
-    let outcome = if missing || !crate::menus::is_enabled(app, command_id) {
+    let outcome = if missing || !crate::menus::can_run(app, command_id) {
         let why = if missing { "The Action no longer exists".into() } else { disabled_reason(app, command_id) };
         // With no document, Paste is quiet. A focused text editor handles its own Paste.
         if command_id != "edit.paste" || app.session.active().is_some() {

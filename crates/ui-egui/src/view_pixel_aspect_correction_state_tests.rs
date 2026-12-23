@@ -46,3 +46,32 @@ fn correction_is_greyed_at_factor_one_and_keeps_its_switch() {
     run(&mut app, CORRECTION, json!({"on": true}));
     assert_eq!(state(&app), (false, Some(true)), "Square, switched on by the command");
 }
+
+/// The greyed row takes no menu click, but a shortcut assigned to the item and a direct request still switch it.
+#[test]
+fn a_shortcut_and_a_direct_request_still_switch_correction_at_factor_one() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
+    app.session.edit_prefs(|prefs| {
+        prefs.shortcuts.insert(CORRECTION.into(), "Alt+Shift+F8".into());
+    });
+    let mut h = crate::shortcut_dispatch::tests::app_harness(app);
+    assert_eq!(state(h.state()), (false, Some(true)), "Square");
+
+    let click = crate::canvas::testing::control(h.state_mut(), "ui.menu.invoke", json!({"command": CORRECTION}));
+    assert_eq!(click["errorCode"], "command_disabled", "{click}");
+    assert_eq!(state(h.state()), (false, Some(true)), "a click on the greyed row");
+
+    let direct = crate::canvas::testing::control(h.state_mut(), "engine.execute", json!({"command": CORRECTION}));
+    assert_eq!(direct["ok"], true, "{direct}");
+    assert_eq!(state(h.state()), (false, Some(false)), "a direct request");
+
+    let keys = egui::Modifiers { alt: true, shift: true, ..egui::Modifiers::NONE };
+    crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::F8, keys);
+    assert_eq!(state(h.state()), (false, Some(true)), "one press switches once at Square");
+
+    run(h.state_mut(), "view.pixelAspectRatio.anamorphic2To1", json!({}));
+    h.run_steps(2);
+    crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::F8, keys);
+    assert_eq!(state(h.state()), (true, Some(false)), "one press switches once at another ratio");
+}

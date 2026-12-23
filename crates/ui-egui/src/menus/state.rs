@@ -231,6 +231,12 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
+    can_run(app, id) && !crate::view_cmds::nothing_to_correct(app, id)
+}
+
+/// Whether a shortcut or a direct request may run `id`: [`is_enabled`], and Pixel Aspect Ratio Correction also while its
+/// row is greyed at a factor of 1, where the command still changes the stored switch (#27926).
+pub(crate) fn can_run(app: &PhotocraftApp, id: &str) -> bool {
     !crate::transform_tool::greys_layer_menu(app, id) && is_enabled_after_transform(app, id)
 }
 
@@ -271,8 +277,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
     }
     // Rulers, Flip Horizontal, Pattern Preview, Extras and Pixel Aspect Ratio are greyed with no document open (#19551).
     if crate::view_cmds::needs_document(id) {
-        // Pixel Aspect Ratio Correction further needs non-square pixels (#27926).
-        return app.session.active().is_some() && (id != "view.pixelAspectRatioCorrection" || crate::view_cmds::is_enabled(app, id) == Some(true));
+        return app.session.active().is_some();
     }
     // Liquify and Camera Raw take an adjustment layer's mask in the engine, but their dialogs
     // preview the layer's pixels and can't open there yet (#10457).
