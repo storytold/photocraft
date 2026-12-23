@@ -186,64 +186,61 @@ mod channel_index {
         assert_eq!(tone(&s, 0), 1.0);
     }
 
-    /// Only spot channels added or deleted at the top of the list move the place a channel is read from.
+    /// The names of the channels of `now` in the state `then`, where each of them is read from; `-` for one that isn't there.
+    fn read_from(now: &photocraft_doc::Document, then: &photocraft_doc::Document) -> Vec<String> {
+        (0..now.channels.len()).map(|i| now.channel_in(i, then).map_or("-".to_string(), |k| then.channels[k].name.clone())).collect()
+    }
+
+    /// Whatever becomes of the list, the names, the kinds and the pixels.
     #[test]
-    fn a_channel_is_read_from_its_place_less_the_new_or_deleted_spot_channels() {
-        let list = |names: &str| {
+    fn every_channel_is_read_from_itself_in_the_older_state() {
+        let spot = |name: &str| ("channel.newSpot", json!({"name": name, "fromSelection": false}));
+        let rename = |channel: usize, name: &str| ("channel.rename", json!({"channel": channel, "name": name}));
+        let kind = |channel: usize, indicates: &str| ("channel.options", json!({"channel": channel, "indicates": indicates}));
+        let paint = |channel: usize| ("edit.fill", json!({"contents": "white", "target": {"channel": channel}}));
+        let delete = |channel: usize| ("channel.delete", json!({"channel": channel}));
+        // The older state holds two spot channels, `S1` and `S2`, then `A1` and `A2`.
+        for (steps, read) in [
+            (vec![spot("New")], "S1 S2 - A1 A2"),
+            (vec![("channel.new", json!({"name": "New"}))], "S1 S2 A1 A2 -"),
+            (vec![("channel.duplicate", json!({"channel": 2}))], "S1 S2 A1 A2 -"),
+            (vec![("channel.move", json!({"channel": 3, "to": 0}))], "A2 S1 S2 A1"),
+            (vec![delete(0)], "S2 A1 A2"),
+            (vec![delete(0), spot("S1")], "S2 - A1 A2"),
+            (vec![("image.mode.multichannel", json!({}))], "- - - S1 S2 A1 A2"),
+            // A name goes to another channel, or to a new one after its own was renamed and painted over.
+            (vec![rename(2, "Z"), rename(3, "A1")], "S1 S2 A1 A2"),
+            (vec![rename(0, "Ink"), paint(0), spot("S1")], "S1 S2 - A1 A2"),
+            (vec![spot("A1"), kind(3, "spot")], "S1 S2 - A1 A2"),
+            // An alpha channel turned into a spot channel before a new one is made, and the other way round.
+            (vec![kind(2, "spot"), spot("New")], "S1 S2 A1 - A2"),
+            (vec![kind(1, "masked"), spot("New")], "S1 - S2 A1 A2"),
+        ] {
             let mut s = crate::session();
             s.execute("file.new", json!({"width": 16, "height": 8, "background": "white"})).unwrap();
-            let mut doc = (*s.active().unwrap().doc).clone();
-            for name in names.split_whitespace() {
-                let surface = photocraft_raster::Surface::new(crate::channel_cmds::channel_format(&doc));
-                // A star marks a spot channel.
-                let mut channel = photocraft_doc::AlphaChannel::new(name.trim_end_matches('*'), surface);
-                channel.spot = name.ends_with('*').then_some((photocraft_color::Color::rgb(1.0, 0.0, 0.0), 0.0));
-                doc.channels.push(channel);
+            for name in ["A1", "A2"] {
+                s.execute("channel.new", json!({"name": name})).unwrap();
             }
-            doc
-        };
-        // The list in the older state, the list now, and the place each of its channels is read from.
-        for (then, now, places) in [
-            ("a b", "s* a b", vec![2, 0, 1]),
-            ("a b", "s* t* a b", vec![2, 2, 0, 1]),
-            ("s* a", "s* t* a", vec![0, 2, 1]),
-            ("a", "s* a new", vec![1, 0, 1]),
-            ("a t*", "s* a t*", vec![2, 0, 1]),
-            ("s* a b", "a b", vec![1, 2]),
-            // An alpha channel deleted, made or renamed besides.
-            ("a b", "s* a", vec![2, 0]),
-            ("s* a", "a new", vec![1, 2]),
-            ("a", "s* other", vec![1, 0]),
-            ("s* a", "other", vec![1]),
-            // A channel turned into a spot channel or back: alone, with renamed channels, and with a new spot channel.
-            ("a b", "a* b", vec![0, 1]),
-            ("a b", "a* other", vec![0, 1]),
-            ("s* a", "s a", vec![0, 1]),
-            ("s* a", "other a", vec![0, 1]),
-            ("a b", "a* s* b", vec![0, 2, 1]),
-            ("a b", "s* a* b", vec![2, 0, 1]),
-            ("t* a b", "t* s* a* u* b", vec![0, 3, 1, 3, 2]),
-            // One of several spot channels deleted.
-            ("s* t* u* a", "s* u* a", vec![0, 2, 3]),
-            ("s* t* a", "t* a", vec![1, 2]),
-            // Moved and deleted alpha channels: the place decides, as before.
-            ("a b c", "c a b", vec![0, 1, 2]),
-            ("a b", "b", vec![0]),
-        ] {
-            let (source, current) = (list(then), list(now));
-            let read: Vec<usize> = (0..current.channels.len()).map(|i| crate::history_source::source_channel_index(&current, &source, i)).collect();
-            assert_eq!(read, places, "{then} -> {now}");
+            for name in ["S1", "S2"] {
+                s.execute("channel.newSpot", json!({"name": name, "fromSelection": false})).unwrap();
+            }
+            let then = s.active().unwrap().doc.clone();
+            for (command, params) in &steps {
+                s.execute(command, params.clone()).unwrap();
+            }
+            assert_eq!(read_from(&s.active().unwrap().doc, &then).join(" "), read, "{steps:?}");
         }
     }
 
+    /// File › Revert reads the channels again, so none of them is one an earlier state holds.
     #[test]
-    fn a_channel_that_was_renamed_keeps_its_index() {
-        let mut s = crate::session();
-        s.execute("file.new", json!({"width": 16, "height": 8, "background": "white"})).unwrap();
-        s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
-        let before = s.active().unwrap().doc.clone();
-        s.execute("channel.rename", json!({"channel": 0, "name": "Edges"})).unwrap();
-        assert_eq!(crate::history_source::source_channel_index(&s.active().unwrap().doc, &before, 0), 0);
-        assert_eq!(crate::history_source::source_channel_index(&s.active().unwrap().doc, &before, 5), 5);
+    fn the_names_tell_the_channels_apart_in_a_state_from_before_a_revert() {
+        let (s, state) = with_a_spot_after(&["Alpha 1", "Alpha 2"]);
+        let st = s.active().unwrap();
+        let mut read_again = (*st.doc).clone();
+        for channel in &mut read_again.channels {
+            channel.id = Default::default();
+        }
+        assert_eq!(read_from(&read_again, &st.history.state(state).unwrap()), ["-", "Alpha 1", "Alpha 2"]);
     }
 }

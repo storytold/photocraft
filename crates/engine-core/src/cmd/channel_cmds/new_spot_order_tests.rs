@@ -242,6 +242,46 @@ fn undo_to_a_later_state_that_stayed_brings_the_view_back() {
     assert_eq!((names(&s), active(&s)), (vec!["Ink", "Alpha 1"], Some("Alpha 1")));
 }
 
+/// The state that stayed can hold other channels than the one the new step started from. Undo and Redo take the eyes and the
+/// target to the place of their own channel all the same.
+#[test]
+fn undo_to_a_later_state_with_other_channels_keeps_the_target_on_its_channel() {
+    let spot = |name: &str| ("channel.newSpot", json!({"name": name, "fromSelection": false}));
+    let delete = ("channel.delete", json!({"channel": "Alpha 1"}));
+    let swap = ("channel.move", json!({"channel": "Alpha 2", "to": 0}));
+    let stays = [
+        (spot("First"), vec!["First", "Alpha 1", "Alpha 2"]),
+        (("channel.new", json!({"name": "Alpha 3"})), vec!["Alpha 1", "Alpha 2", "Alpha 3"]),
+        (delete.clone(), vec!["Alpha 2"]),
+        (swap.clone(), vec!["Alpha 2", "Alpha 1"]),
+    ];
+    let steps = [
+        (spot("Ink"), vec!["Ink", "Alpha 1", "Alpha 2"], vec!["Ink", "Alpha 2"]),
+        (delete, vec!["Alpha 2"], vec!["Alpha 2"]),
+        (swap, vec!["Alpha 2", "Alpha 1"], vec!["Alpha 2"]),
+    ];
+    for (((first, params), stayed), ((step, step_params), made, seen)) in stays.iter().flat_map(|a| steps.iter().map(move |b| (a, b))) {
+        let mut s = document(&["Alpha 1", "Alpha 2"]);
+        s.execute("history.options", json!({"allowNonLinearHistory": true})).unwrap();
+        s.execute(first, params.clone()).unwrap();
+        assert!(s.undo());
+        s.execute("channel.target", json!({"channel": "Alpha 2"})).unwrap();
+        s.execute(step, step_params.clone()).unwrap();
+        assert!(s.undo());
+        assert_eq!((names(&s), shown(&s), active(&s)), (stayed.clone(), vec!["Alpha 2"], Some("Alpha 2")), "{first}, {step}, undone");
+        assert!(s.redo());
+        assert_eq!((names(&s), shown(&s), active(&s)), (made.clone(), seen.clone(), Some("Alpha 2")), "{first}, {step}, redone");
+        // Without the state that stayed, Redo makes both changes at once.
+        let between = s.active().unwrap().history.past_len() - 1;
+        s.execute("history.deleteState", json!({"state": between})).unwrap();
+        assert!(s.undo());
+        assert_eq!(names(&s), ["Alpha 1", "Alpha 2"]);
+        s.execute("channel.target", json!({"channel": "Alpha 2"})).unwrap();
+        assert!(s.redo());
+        assert_eq!((names(&s), active(&s)), (made.clone(), Some("Alpha 2")), "{first}, {step}, joined");
+    }
+}
+
 /// History panel › Delete of a state between two others makes one step of the two steps beside it.
 #[test]
 fn deleting_a_state_between_two_others_joins_what_their_steps_keep() {

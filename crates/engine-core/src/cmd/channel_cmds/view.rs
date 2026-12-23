@@ -138,6 +138,20 @@ impl ChannelView {
             self.before_quick_mask = Some(ChannelTarget::Alpha(shift(t)));
         }
     }
+    /// The list of channels became another one: `were` tells where each of its channels was, if it was there. The eyes and the
+    /// indices go with their channels; a target that is gone leaves the composite, as in [`Self::remove_alpha`].
+    fn rearrange(&mut self, were: &[Option<usize>]) {
+        self.alpha_visible = were.iter().map(|at| at.is_some_and(|i| self.alpha_shown(i))).collect();
+        let now = |target: ChannelTarget| match target {
+            ChannelTarget::Alpha(i) => were.iter().position(|at| *at == Some(i)).map(ChannelTarget::Alpha),
+            other => Some(other),
+        };
+        self.target = now(self.target).unwrap_or_else(|| {
+            self.color_hidden.clear();
+            ChannelTarget::Composite
+        });
+        self.before_quick_mask = self.before_quick_mask.and_then(now);
+    }
     /// Channel Order moved alpha channel `from` to `to` among `n`: its eye and the indices move
     /// with it.
     pub(crate) fn move_alpha(&mut self, from: usize, to: usize, n: usize) {
@@ -273,9 +287,21 @@ pub fn composite_name(mode: ColorMode) -> &'static str {
 /// the history state that Undo of the step goes back to and the channel view then.
 pub(crate) fn view_before_step(s: &Session) -> Option<(u64, ChannelView)> {
     let st = s.active()?;
-    // With Allow Non-Linear History the later states stay, and Undo leaves the new one for the last of them.
-    let above = if st.history.non_linear { st.history.row_ids().last() } else { st.history.row_id(st.history.past_len()) };
-    Some((above?, st.channel_view.clone()))
+    let (history, mut view) = (&st.history, st.channel_view.clone());
+    let current = history.past_len();
+    // With Allow Non-Linear History the later states stay, and Undo leaves the new one for the last of them, which can hold
+    // other channels.
+    let above = if history.non_linear { history.row_ids().count().saturating_sub(1) } else { current };
+    if above != current {
+        let stays = history.row_doc(above, &st.doc)?;
+        view.rearrange(&places(&stays, &st.doc));
+    }
+    Some((history.row_id(above)?, view))
+}
+
+/// Where each saved or spot channel of `doc` is in `other`, another state of the document.
+fn places(doc: &Document, other: &Document) -> Vec<Option<usize>> {
+    (0..doc.channels.len()).map(|i| doc.channel_in(i, other)).collect()
 }
 
 /// After that step: undoing it (leaving the state it made for the one it started from) brings
@@ -296,6 +322,9 @@ pub(crate) enum RedoView {
     InsertSpot(usize),
     /// Channel Order: [`ChannelView::move_alpha`].
     MoveAlpha { from: usize, to: usize, n: usize },
+    /// One of the three with Allow Non-Linear History, where the state above can hold other channels than the one the step
+    /// started from: [`ChannelView::rearrange`], and the new spot channel `shown`.
+    Rearrange { were: Vec<Option<usize>>, shown: Option<usize> },
     /// Enter Quick Mask in Multichannel: a targeted ink is saved and the Quick Mask targeted.
     EnterQuickMask,
     /// Exit Quick Mask in Multichannel: the saved ink is targeted again.
@@ -313,6 +342,12 @@ impl RedoView {
             Self::DeleteAlpha(i) => v.remove_alpha(i),
             Self::InsertSpot(i) => v.insert_shown_alpha(i),
             Self::MoveAlpha { from, to, n } => v.move_alpha(from, to, n),
+            Self::Rearrange { ref were, shown } => {
+                v.rearrange(were);
+                if let Some(i) = shown {
+                    v.set_alpha_visible(i, true);
+                }
+            }
             Self::EnterQuickMask => {
                 let ink = doc.mode == ColorMode::Multichannel && matches!(v.target, ChannelTarget::Alpha(_));
                 v.before_quick_mask = ink.then_some(v.target);
@@ -336,6 +371,16 @@ impl RedoView {
             Self::Whole(ref view) => v.clone_from(view),
             Self::Sequence(ref steps) => steps.iter().for_each(|step| step.apply(v, doc)),
         }
+    }
+
+    /// This change of a step that made `doc`, for a redo that comes from the state `above`.
+    fn coming_from(self, above: &Document, doc: &Document) -> Self {
+        let shown = match self {
+            Self::InsertSpot(i) => Some(i),
+            Self::DeleteAlpha(_) | Self::MoveAlpha { .. } => None,
+            other => return other,
+        };
+        Self::Rearrange { were: places(doc, above), shown }
     }
 
     /// This change, then `next`, as one change.
@@ -376,6 +421,8 @@ fn keep_view(s: &mut Session, before: Option<(u64, ChannelView)>, redo: Option<R
         from = start;
     }
     let history = &st.history;
+    let above = history.row_of(from).filter(|_| history.non_linear).and_then(|row| history.row_doc(row, &st.doc));
+    let redo = redo.map(|redo| if let Some(above) = &above { redo.coming_from(above, &st.doc) } else { redo });
     st.undo_channel_views.retain(|(kept_from, kept_to, ..)| *kept_to != to && history.row_of(*kept_from).is_some() && history.row_of(*kept_to).is_some());
     st.undo_channel_views.push((from, to, view, redo));
 }

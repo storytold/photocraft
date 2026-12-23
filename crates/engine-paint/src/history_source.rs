@@ -103,45 +103,14 @@ pub fn refuse_other_format(st: &DocState, source: &Document) -> Result<()> {
     Ok(())
 }
 
-/// Where the saved or spot channel at `index` of `current` is read from in `source`, an older state or a snapshot: in the
-/// same place, less the spot channels added or deleted since. New Spot Channel puts one after the spot channels that open
-/// the list, before the first alpha channel (#27562), so all below it move. A spot channel made since gets an index past
-/// the end of `source`, which holds no channel to read.
-pub fn source_channel_index(current: &Document, source: &Document, index: usize) -> usize {
-    let spots = |doc: &Document| doc.channels.iter().take_while(|c| c.spot.is_some()).count();
-    let (now, then) = (spots(current), spots(source));
-    let (len, was) = (current.channels.len(), source.channels.len());
-    // Where the channels after the spot channels began, if `n` spot channels were added or deleted. Channel Options can
-    // turn a channel into a spot channel or back, too, which moves none: the names of the channels after them tell how
-    // many it was, or else the length of the list.
-    let began = |n: usize| if now > then { now - n } else { now + n };
-    let same_names = |n: usize| current.channels.iter().skip(now).zip(source.channels.iter().skip(began(n))).filter(|(a, b)| a.name == b.name).count();
-    let count = now.abs_diff(then);
-    let by_length = if now > then { len.saturating_sub(was) } else { was.saturating_sub(len) }.min(count);
-    let began = began((0..=count).max_by_key(|&n| (same_names(n), n == by_length)).unwrap_or(0));
-    if index >= now {
-        return (index - now).saturating_add(began);
-    }
-    // The names tell which of these channels both lists hold, so which ones are new or gone. If they don't tell that of
-    // every channel (one was renamed as well), the last ones are.
-    let in_both = |list: &Document, len: usize, other: &Document, other_len: usize| -> Vec<usize> {
-        let there = |name: &str| other.channels.iter().take(other_len).any(|c| c.name == name);
-        list.channels.iter().take(len).enumerate().filter(|(_, c)| there(&c.name)).map(|(i, _)| i).collect()
-    };
-    let (kept, held) = (in_both(current, now, source, began), in_both(source, began, current, now));
-    if kept.len() == held.len() && kept.len() == now.min(began) {
-        return kept.iter().position(|&i| i == index).and_then(|k| held.get(k).copied()).unwrap_or(was);
-    }
-    if index < began { index } else { was }
-}
-
 /// [`read_target_surface`](crate::channel_cmds::read_target_surface) of `source`, an older state or
-/// a snapshot of `current`: a saved or spot channel target is read from its place in `source`
-/// ([`source_channel_index`]), which can differ from the one in `current`.
+/// a snapshot of `current`: a saved or spot channel target is read from its place there
+/// ([`Document::channel_in`]). New Spot Channel puts one in front of the alpha channels (#27562), so
+/// the index in `current` can be another channel's, and `source` holds no channel made since.
 pub fn read_source_target<'a>(current: &Document, source: &'a Document, layer: Option<LayerId>, p: &Value) -> Result<&'a Surface> {
     use crate::channel_cmds::{Target, read_target_surface, target_of};
     if let Target::Alpha(i) = target_of(p) {
-        let at = source_channel_index(current, source, i);
+        let at = current.channel_in(i, source).unwrap_or(source.channels.len());
         if at != i {
             let mut moved = p.clone();
             moved["target"]["channel"] = serde_json::json!(at);
