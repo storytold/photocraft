@@ -202,6 +202,14 @@ pub struct FaceInfo {
     pub instance_postscript_names: Vec<Option<String>>,
 }
 
+impl FaceInfo {
+    /// Whether the face has this weight and slant: as its own, or on a variable face's weight axis.
+    fn spans(&self, weight: u16, italic: bool) -> bool {
+        let on_axis = || self.axes.iter().any(|(tag, min, _, max)| tag == "wght" && (*min..=*max).contains(&f32::from(weight)));
+        self.italic == italic && (self.weight.round() as u16 == weight || on_axis())
+    }
+}
+
 /// Result of a PostScript-name lookup.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedFont {
@@ -482,6 +490,8 @@ impl FontDb {
                 return;
             }
             self.ask_font_service();
+            // The service can know more faces of it.
+            self.register_waiting(DEFAULT_FAMILY);
             for family in self.fallbacks.clone() {
                 self.register_waiting(&family);
             }
@@ -836,11 +846,10 @@ impl FontDb {
 
     /// The data and collection index of the face of `family` that CSS weight and slant select.
     fn matched_face(&mut self, family: &str, weight: u16, italic: bool) -> Option<(Blob<u8>, u32)> {
-        let mut info = self.family_info(family)?;
-        let exact = |f: &parley::fontique::FontInfo| f.weight().value().round() as u16 == weight && matches!(f.style(), FontStyle::Normal) != italic;
-        if !info.fonts().iter().any(exact) && self.ask_font_service() {
-            info = self.family_info(family)?;
+        if !self.known_faces(family).iter().any(|f| f.spans(weight, italic)) {
+            self.ask_font_service();
         }
+        let info = self.family_info(family)?;
         let style = if italic { FontStyle::Italic } else { FontStyle::Normal };
         let font = info.match_font(FontWidth::default(), style, FontWeight::new(weight.clamp(1, 1000) as f32), true)?;
         let blob = font.load(Some(&mut self.fcx.source_cache))?;
@@ -1026,11 +1035,7 @@ impl FontDb {
         if faces.iter().any(|f| f.postscript_name.as_deref() == Some(ps)) {
             return true;
         }
-        let w = f32::from(weight);
-        let same_face = faces.iter().any(|f| {
-            f.italic == italic && (f.weight.round() as u16 == weight || f.axes.iter().any(|(tag, min, _, max)| tag == "wght" && (*min..=*max).contains(&w)))
-        });
-        if same_face {
+        if faces.iter().any(|f| f.spans(weight, italic)) {
             return true;
         }
         // Selecting the face adds the instance's axis values to the style's variations only when
@@ -1483,8 +1488,7 @@ fn holds_face(faces: &[FaceInfo], style: &photocraft_doc::text::CharStyle) -> bo
     faces.iter().any(|f| {
         style.postscript_name.as_ref().is_none_or(|ps| f.postscript_name.as_ref() == Some(ps))
             && (style.font_style.is_empty() || f.style.eq_ignore_ascii_case(&style.font_style))
-            && f.weight.round() as u16 == style.weight
-            && f.italic == style.italic
+            && f.spans(style.weight, style.italic)
     })
 }
 
@@ -1715,6 +1719,12 @@ mod tests {
             assert_eq!(asked(), asks, "{what}");
         }
 
+        // More faces of the default family are there for the text that asked for them.
+        std::fs::write(dir.join("elsewhere").join("Inter.ttf"), super::INTER_REGULAR.as_slice()).unwrap();
+        let (mut late, asked) = engine();
+        let _ = late.layout(&layer("\u{13000}", named(folder)), 72.0);
+        assert!(asked() && !late.fonts.waiting.lists(super::DEFAULT_FAMILY));
+
         let (mut engine, asked) = engine();
         let before = engine.layout(&layer("Name badge", named(folder)), 72.0);
         assert!(!asked());
@@ -1724,6 +1734,19 @@ mod tests {
         let after = engine.layout(&layer("Name badge", named(folder)), 72.0);
         assert_eq!(before.glyphs.iter().map(|g| g.id).collect::<Vec<_>>(), after.glyphs.iter().map(|g| g.id).collect::<Vec<_>>());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A variable face has every weight on its axis, so none of them sends a lookup to the font service.
+    #[test]
+    fn a_variable_face_holds_the_weights_on_its_axis() {
+        use photocraft_doc::text::CharStyle;
+        let mut db = super::FontDb::new();
+        let mut face = db.known_faces(super::MONO_FAMILY).remove(0);
+        let style = |weight| CharStyle { font_family: super::MONO_FAMILY.into(), weight, ..Default::default() };
+        assert!(!super::holds_face(std::slice::from_ref(&face), &style(700)), "a regular face alone");
+        face.axes = vec![("wght".into(), 100.0, 400.0, 800.0)];
+        assert!(super::holds_face(std::slice::from_ref(&face), &style(700)));
+        assert!(!super::holds_face(std::slice::from_ref(&face), &style(900)), "past the axis");
     }
 
     /// Installed families are listed from the start, and each one's files are registered only when

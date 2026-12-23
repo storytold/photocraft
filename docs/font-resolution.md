@@ -46,8 +46,9 @@ every font. A process whose Catalog has not been scanned (`photocraft-cli`) ther
 folders, the font store and the registry's list first. It asks the font service, once, when those
 lack a family, a face or a character, or when a list of families or faces is wanted
 (`FontDb::ask_font_service`). The one difference this can make: when a font manager activates a
-second copy of a face that is also in the font folders, text drawn before the service was asked
-uses the copy in the folders.
+second copy of a face that is also in the font folders, or a static face of a weight that a variable
+font in the folders has on its axis, text drawn before the service was asked uses the font in the
+folders.
 
 Detection resolves the PostScript name only for runs whose stored family is not
 installed. The first such lookup reads the name tables of installed faces; the

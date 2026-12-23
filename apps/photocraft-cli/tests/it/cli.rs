@@ -2626,6 +2626,27 @@ fn mcp_rejects_mismatched_flags() {
     }
 }
 
+/// Where the open window may answer, `mcp --no-system-fonts` is refused, not ignored: the window has
+/// its own fonts (#27729).
+#[test]
+fn mcp_refuses_no_system_fonts_when_the_window_may_answer() {
+    let dir = tmp("mcp-no-system-fonts");
+    let root = dir.to_str().unwrap();
+    std::fs::write(dir.join("flags.toml"), "[flags]\nAI-MCP = true\n").unwrap();
+    let args = ["mcp", "--no-system-fonts", "--automation-read-root", root, "--automation-write-root", root];
+    let start = |more: &[&str]| {
+        let mut c = bin();
+        c.args(args).args(more).env("PHOTOCRAFT_CONFIG_DIR", &dir).env("CRAFT_FLAGS_FILE", dir.join("flags.toml")).stdin(Stdio::null());
+        String::from_utf8_lossy(&c.output().unwrap().stderr).into_owned()
+    };
+    let refusal = "--no-system-fonts requires headless MCP mode";
+    let err = start(&[]);
+    assert!(err.contains(refusal), "{err}");
+    let err = start(&["--headless"]);
+    assert!(!err.contains(refusal), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #26173, AGENTS.md rule 18: `mcp` (plain or `--headless`) refuses to start without both
 /// automation roots, whatever the open window's agent settings are: a usage error that names both
 /// flags, before the server answers anything. `--bridge` needs none, since the app it reaches keeps
