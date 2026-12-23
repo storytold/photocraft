@@ -240,6 +240,8 @@ mod hidden_target_row_edit_tests;
 #[cfg(test)]
 mod selection_tests;
 #[cfg(test)]
+mod tab_key_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
