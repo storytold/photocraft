@@ -239,6 +239,9 @@ mod view_show_mesh_edit_pins_tests;
 mod type_point_overflow_prompt_tests;
 
 #[cfg(test)]
+mod type_work_path_ends_edit_tests;
+
+#[cfg(test)]
 mod arrange_menu_icons_tests;
 
 #[cfg(test)]
