@@ -919,3 +919,6 @@ pub fn write(adj: &Adjustment) -> Vec<([u8; 4], Vec<u8>)> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod vibrance_zero_values_tests;
