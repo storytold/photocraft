@@ -103,6 +103,15 @@ impl ChannelView {
             && (doc.quick_mask.is_none() || self.quick_mask_hidden)
             && self.shown_layer_mask(doc).is_none()
     }
+    /// Target alpha channel `i` of `doc` and show it alone, as a click on its row does.
+    pub(super) fn target_alpha_alone(&mut self, i: usize, doc: &Document) {
+        self.target = ChannelTarget::Alpha(i);
+        self.all_inks = false;
+        self.selected_colors.clear();
+        self.adjustment_icon = None;
+        self.color_hidden = vec![true; color_count(doc)];
+        self.alpha_visible = (0..doc.channels.len()).map(|c| c == i).collect();
+    }
     /// Delete Channel removed alpha channel `i`: drop its eye and shift the later indices. A
     /// deleted target leaves the composite with every colour channel shown.
     pub(crate) fn remove_alpha(&mut self, i: usize) {
@@ -277,6 +286,8 @@ pub(crate) enum RedoView {
     DeleteAlpha(usize),
     /// Channel Order: [`ChannelView::move_alpha`].
     MoveAlpha { from: usize, to: usize, n: usize },
+    /// New Channel: the channel it made at this index is targeted and shown alone (#29057).
+    TargetAlpha(usize),
     /// Enter Quick Mask in Multichannel: a targeted ink is saved and the Quick Mask targeted.
     EnterQuickMask,
     /// Exit Quick Mask in Multichannel: the saved ink is targeted again.
@@ -291,6 +302,7 @@ impl RedoView {
         match *self {
             Self::DeleteAlpha(i) => v.remove_alpha(i),
             Self::MoveAlpha { from, to, n } => v.move_alpha(from, to, n),
+            Self::TargetAlpha(i) => v.target_alpha_alone(i, doc),
             Self::EnterQuickMask => {
                 let ink = doc.mode == ColorMode::Multichannel && matches!(v.target, ChannelTarget::Alpha(_));
                 v.before_quick_mask = ink.then_some(v.target);

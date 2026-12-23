@@ -157,3 +157,28 @@ fn redo_of_delete_or_move_follows_an_alpha_target_picked_after_undo() {
         assert!(st.channel_view.alpha_shown(i), "{cmd}: its eye moves with it");
     }
 }
+
+/// Redo of New Channel targets the new channel and shows it alone, as New Channel did, whatever was targeted before it
+/// or picked after the undo (#29057).
+#[test]
+fn redo_of_new_channel_targets_it_alone_again() {
+    for (earlier, picked) in [("composite", None), ("red", None), ("Alpha 1", None), ("red", Some("green"))] {
+        let mut s = session();
+        s.execute("channel.new", json!({})).unwrap();
+        s.execute("channel.target", json!({"channel": earlier})).unwrap();
+        s.execute("channel.new", json!({})).unwrap();
+        let made = view(&s);
+        assert_eq!(made.target, ChannelTarget::Alpha(1));
+        for round in 0..2 {
+            s.execute("edit.undo", json!({})).unwrap();
+            assert_ne!(view(&s).target, made.target, "{earlier}, {round}");
+            if let Some(channel) = picked {
+                s.execute("channel.target", json!({"channel": channel})).unwrap();
+            }
+            s.execute("edit.redo", json!({})).unwrap();
+            assert_eq!(view(&s), made, "{earlier}, {picked:?}, {round}");
+            let st = s.active().unwrap();
+            assert_eq!((st.channel_view.visible_colors(3), st.channel_view.alpha_shown(0), st.channel_view.alpha_shown(1)), (0, false, true));
+        }
+    }
+}
