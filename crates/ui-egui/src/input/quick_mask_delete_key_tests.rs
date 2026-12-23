@@ -1,0 +1,184 @@
+//! #28363: Delete and Backspace in Quick Mask without a selection delete the active layer, not the mask.
+
+use egui::{Key, Modifiers};
+use egui_kittest::Harness;
+use serde_json::{Value, json};
+
+use crate::PhotocraftApp;
+use crate::input::shortcut_dispatch::tests::{app_harness, tap};
+use crate::panels::channels_panel::{Row, rows};
+
+type AppHarness = Harness<'static, Box<PhotocraftApp>>;
+
+/// A Background with "Layer 1" above it (active) and a selection, then Quick Mask on.
+fn in_quick_mask() -> AppHarness {
+    let mut app = background();
+    app.run("layer.new.layer", json!({"name": "Layer 1"})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.run("select.rect", json!({"x": 50, "y": 25, "width": 100, "height": 50})).unwrap();
+    app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    open(app)
+}
+
+fn background() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
+    app
+}
+
+fn open(app: Box<PhotocraftApp>) -> AppHarness {
+    let mut h = app_harness(app);
+    h.hover_at(h.state().last_canvas_rect.center());
+    h.run_steps(2);
+    h
+}
+
+fn doc(h: &AppHarness) -> &photocraft_doc::Document {
+    &h.state().session.active().unwrap().doc
+}
+
+fn layers(h: &AppHarness) -> Vec<String> {
+    doc(h).layers.iter().map(|l| l.name.clone()).collect()
+}
+
+fn history(h: &AppHarness) -> Vec<String> {
+    h.state().session.active().unwrap().history.entries()
+}
+
+/// The mask outside and inside the selection Quick Mask was entered with.
+fn mask(h: &AppHarness) -> [f32; 2] {
+    let mask = &doc(h).quick_mask.as_ref().expect("Quick Mask is on").surface;
+    [mask.sample_channel(10, 50, 0), mask.sample_channel(100, 50, 0)]
+}
+
+/// Whether `row` of the Channels panel is active and has its eye on.
+fn row(h: &AppHarness, row: Row) -> (bool, bool) {
+    let row = rows(h.state()).into_iter().find(|r| r.key == row).unwrap();
+    (row.targeted, row.visible)
+}
+
+/// What a fill edits now, as the engine routes it: `true` for the Quick Mask.
+fn fill_changes_mask(h: &mut AppHarness) -> bool {
+    let before = mask(h);
+    h.state_mut().run("edit.fill", json!({"color": "#808080"})).unwrap();
+    mask(h) != before
+}
+
+#[test]
+fn the_key_deletes_the_active_layer_and_activates_the_colours() {
+    for key in [Key::Delete, Key::Backspace] {
+        let mut h = in_quick_mask();
+        let (before, steps) = (mask(&h), history(&h).len());
+        assert_eq!(row(&h, Row::QuickMask), (true, true));
+        tap(&mut h, key, Modifiers::NONE);
+        assert_eq!(layers(&h), ["Background"], "{key:?}");
+        assert_eq!(history(&h).len(), steps + 1);
+        assert_eq!(history(&h).last().map(String::as_str), Some("Delete Layer"));
+        assert_eq!(mask(&h), before, "the mask is unchanged");
+        assert_eq!(row(&h, Row::QuickMask), (false, false));
+        for colour in [Row::Composite, Row::Color(0), Row::Color(1), Row::Color(2)] {
+            assert_eq!(row(&h, colour), (true, true), "{colour:?}");
+        }
+        assert!(!fill_changes_mask(&mut h), "the layer is what a fill edits");
+    }
+}
+
+#[test]
+fn undo_and_redo_move_the_active_row_with_the_layer() {
+    let mut h = in_quick_mask();
+    tap(&mut h, Key::Delete, Modifiers::NONE);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(layers(&h), ["Background", "Layer 1"]);
+    assert_eq!(row(&h, Row::QuickMask), (true, true));
+    assert!(!row(&h, Row::Composite).0);
+    h.state_mut().run("edit.redo", json!({})).unwrap();
+    assert_eq!(layers(&h), ["Background"]);
+    assert_eq!(row(&h, Row::QuickMask), (false, false));
+    assert!(row(&h, Row::Composite).0);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert!(fill_changes_mask(&mut h), "the Quick Mask is the target again");
+}
+
+#[test]
+fn an_active_background_below_a_layer_is_deleted() {
+    let mut h = in_quick_mask();
+    let background = doc(&h).background().unwrap().id.0;
+    h.state_mut().run("layer.select", json!({"layer": background})).unwrap();
+    tap(&mut h, Key::Delete, Modifiers::NONE);
+    assert_eq!(layers(&h), ["Layer 1"]);
+    assert_eq!(history(&h).last().map(String::as_str), Some("Delete Layer"));
+}
+
+#[test]
+fn alone_the_background_stays_without_a_message() {
+    let mut app = background();
+    app.run("select.rect", json!({"x": 50, "y": 25, "width": 100, "height": 50})).unwrap();
+    app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    let mut h = open(app);
+    let (before, steps, status) = (mask(&h), history(&h), h.state().ui.status.clone());
+    for key in [Key::Delete, Key::Backspace] {
+        tap(&mut h, key, Modifiers::NONE);
+        assert_eq!((mask(&h), history(&h), layers(&h).len()), (before, steps.clone(), 1));
+        assert_eq!(h.state().ui.status, status);
+        assert_eq!(row(&h, Row::QuickMask), (true, true));
+    }
+}
+
+#[test]
+fn a_selection_made_in_quick_mask_still_clears_the_mask() {
+    let mut h = in_quick_mask();
+    h.state_mut().run("select.rect", json!({"x": 0, "y": 0, "width": 60, "height": 100})).unwrap();
+    let before = mask(&h);
+    tap(&mut h, Key::Delete, Modifiers::NONE);
+    assert_eq!(mask(&h), [1.0, before[1]], "white inside the selection only");
+    assert_ne!(before[0], 1.0);
+    assert_eq!(layers(&h).len(), 2);
+    assert!(doc(&h).selection.is_some());
+    assert_eq!(history(&h).last().map(String::as_str), Some("Clear"));
+}
+
+#[test]
+fn leaving_quick_mask_after_the_deletion_restores_the_selection() {
+    let mut h = in_quick_mask();
+    tap(&mut h, Key::Delete, Modifiers::NONE);
+    tap(&mut h, Key::Q, Modifiers::NONE);
+    assert!(doc(&h).quick_mask.is_none());
+    assert_eq!(layers(&h), ["Background"]);
+    assert_eq!(doc(&h).selection.as_ref().map(|s| s.content_bounds()), Some(photocraft_geom::Rect::new(50, 25, 150, 75)));
+    // Entered again, its row is the active one.
+    tap(&mut h, Key::Q, Modifiers::NONE);
+    assert_eq!(row(&h, Row::QuickMask), (true, true));
+}
+
+/// Edit › Clear, the Delete key on a single channel, and `layer.delete` without the key's parameter.
+#[test]
+fn the_other_ways_work_as_before() {
+    let mut h = in_quick_mask();
+    h.state_mut().run("edit.clear", json!({})).unwrap();
+    assert_eq!((mask(&h), layers(&h).len()), ([1.0, 1.0], 2));
+
+    for channel in [json!("red"), json!("Alpha 1")] {
+        let mut h = in_quick_mask();
+        h.state_mut().run("channel.new", json!({"name": "Alpha 1", "fill": "black"})).unwrap();
+        h.state_mut().run("channel.target", json!({"channel": channel})).unwrap();
+        let before = mask(&h);
+        tap(&mut h, Key::Delete, Modifiers::NONE);
+        assert_eq!((mask(&h), layers(&h).len()), (before, 2), "{channel}");
+        assert_eq!(history(&h).last().map(String::as_str), Some("Clear"), "{channel}");
+    }
+
+    let mut h = in_quick_mask();
+    h.state_mut().run("layer.delete", json!({})).unwrap();
+    assert_eq!(row(&h, Row::QuickMask), (true, true));
+}
+
+#[test]
+fn naming_the_quick_mask_makes_its_row_active_again() {
+    let mut h = in_quick_mask();
+    tap(&mut h, Key::Delete, Modifiers::NONE);
+    let target = |h: &mut AppHarness, channel: &str| -> Value { h.state_mut().run("channel.target", json!({"channel": channel})).unwrap() };
+    assert_eq!(target(&mut h, "composite")["quickMask"]["active"], false);
+    assert_eq!(target(&mut h, "quickMask")["quickMask"]["active"], true);
+    assert_eq!(row(&h, Row::QuickMask), (true, true));
+    assert!(fill_changes_mask(&mut h));
+}

@@ -122,8 +122,8 @@ pub(crate) fn keys(app: &mut PhotocraftApp) -> bool {
     }
     let Some(doc) = app.session.active().map(|st| st.doc.id) else { return false };
     let Some(picked) = crate::panels::listed_filter(app) else { return false };
-    // Only where the key would delete the smart object: Quick Mask, a single channel, a targeted
-    // mask or a selection keep their own Delete.
+    // Only where the key would delete the smart object: a single channel, a targeted mask or a
+    // selection keep their own Delete.
     if crate::shortcut_dispatch::delete_key_command(app, "edit.clear".into()) != "layer.delete" {
         return false;
     }

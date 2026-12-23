@@ -55,9 +55,8 @@ impl PhotocraftApp {
     /// reads empty in Selected Areas mode until it is painted, and the frame is then the canvas;
     /// once painted, it is the channel's content in either mode (#23809).
     pub(crate) fn quick_mask_transform_bounds(&self) -> Option<photocraft_geom::Rect> {
-        use photocraft_engine::channel_cmds::ChannelTarget;
         let st = self.session.active()?;
-        if st.channel_view.quick_mask_hidden || st.channel_view.target != ChannelTarget::Composite {
+        if st.channel_view.quick_mask_hidden || !st.channel_view.quick_mask_targeted(&st.doc) {
             return None;
         }
         let mask = st.doc.quick_mask.as_ref()?;
@@ -127,7 +126,7 @@ impl PhotocraftApp {
         let composite = (st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::Composite
             || (matches!(st.channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Color(_))
                 && photocraft_engine::mask_view_cmds::current(st).is_some_and(|v| v.filter)))
-            && st.doc.quick_mask.is_none();
+            && !st.channel_view.quick_mask_takes_composite(&st.doc);
         composite && st.doc.layer(id).is_some_and(|l| matches!(&l.content, photocraft_doc::LayerContent::Smart(sm) if !sm.smart_filters.is_empty()))
     }
 
@@ -139,7 +138,7 @@ impl PhotocraftApp {
         }
         let Some(st) = self.session.active() else { return false };
         let alpha = matches!(st.channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Alpha(i) if i < st.doc.channels.len());
-        !alpha && st.doc.quick_mask.is_none()
+        !alpha && !st.channel_view.quick_mask_takes_composite(&st.doc)
     }
 
     /// The active layer's mask is what pixel commands edit: the Layers panel targets it, the layer
@@ -157,7 +156,8 @@ impl PhotocraftApp {
             return false;
         }
         let layer_mask = st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::LayerMask;
-        let composite = (st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::Composite || layer_mask) && st.doc.quick_mask.is_none();
+        let composite = (st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::Composite || layer_mask)
+            && !st.channel_view.quick_mask_takes_composite(&st.doc);
         let has_mask = st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| l.mask.is_some());
         if matches!(st.channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Color(_))
             && photocraft_engine::mask_view_cmds::current(st).is_some()
@@ -264,8 +264,7 @@ impl PhotocraftApp {
                 // target as its swatches are put away, so it can't take over again on exit.
                 None if self.ui.mask_target
                     && self.session.tools.mask_targeted
-                    && channel == ChannelTarget::Composite
-                    && st.doc.quick_mask.is_some()
+                    && st.channel_view.quick_mask_targeted(&st.doc)
                     && st
                         .active_layer
                         .and_then(|id| st.doc.layer(id))

@@ -100,7 +100,10 @@ fn native_color_in(st: &DocState, at: [f64; 2], size: u32, zoom: f64, source: Sa
 /// other documents, a channel or mask view, and stacks the Lab compositor leaves to the RGB one.
 pub(crate) fn native_lab(app: &PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<[f32; 3]> {
     let st = app.session.active()?;
-    if st.channel_view.target != ChannelTarget::Composite || st.doc.quick_mask.is_some() || photocraft_engine::mask_view_cmds::current(st).is_some() {
+    if st.channel_view.target != ChannelTarget::Composite
+        || st.channel_view.quick_mask_takes_composite(&st.doc)
+        || photocraft_engine::mask_view_cmds::current(st).is_some()
+    {
         return None;
     }
     let zoom = f64::from(app.current_zoom());
@@ -151,7 +154,7 @@ fn inactive_pick_from(
     let source = SampleLayers::parse(source.id())?;
     let view = &st.channel_view;
     let shown_mask = view.shown_layer_mask(&st.doc);
-    let plane = if view.target == ChannelTarget::Composite
+    let plane = if view.quick_mask_targeted(&st.doc)
         && let Some(channel) = &st.doc.quick_mask
     {
         Some(&channel.surface)

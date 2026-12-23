@@ -358,6 +358,7 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
             v.all_inks = false;
             v.target = ChannelTarget::Composite;
             v.quick_mask_hidden = false;
+            v.quick_mask_inactive = false;
         }
         // Kept for every Multichannel entry, even from the composite: an ink targeted between
         // undo and redo is saved by the redo, so painting goes to the Quick Mask. Undoing the step
