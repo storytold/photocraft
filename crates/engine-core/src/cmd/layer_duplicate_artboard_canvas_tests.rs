@@ -237,3 +237,18 @@ fn a_copy_does_not_land_on_an_artboard_added_meanwhile() {
     assert!(why.contains("changed while the layers were copied"), "{why}");
     assert_eq!(s.documents()[1].doc.artboards().len(), 1);
 }
+
+/// A shape there counts with its part past the canvas, which the growth brings into view.
+#[test]
+fn a_shape_past_the_canvas_there_counts_in_full() {
+    let (mut s, ids) = session(&[[40, 220, 80, 60]], (1000, 600));
+    board(&mut s, [0, 0, 200, 150]);
+    let shape = s.execute("shape.create", json!({"kind": "rect", "rect": [980, 0, 300, 150], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap();
+    s.edit("off the board", |doc, _| {
+        let layer = doc.remove(LayerId(shape)).unwrap();
+        doc.layers.push(layer);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(duplicate(&mut s, &ids, json!({})), ((2000, 600), vec![[1380, 45, 80, 60]]));
+}

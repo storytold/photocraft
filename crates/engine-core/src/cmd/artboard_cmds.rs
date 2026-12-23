@@ -225,15 +225,16 @@ pub(crate) fn place_copy(doc: &mut Document, id: LayerId) -> Result<(i32, i32)> 
 }
 
 /// What `l` shows, for [`duplicate_shifts`]: a group's hidden layers don't count, as a hidden layer beside it doesn't.
-/// Fill and adjustment layers have no extent of their own.
-fn shown_extent(l: &Layer) -> Option<Rect> {
+/// Fill and adjustment layers have no extent of their own. A shape counts with what it draws past the canvas too, which
+/// shows once the canvas grows.
+fn shown_extent(l: &Layer, doc: &Document, paints: &photocraft_compose::shape_paint::ShapePaints<'_>) -> Option<Rect> {
     match &l.content {
         LayerContent::Fill(_) | LayerContent::Adjustment(_) => None,
         LayerContent::Group(g) => {
-            let r = crate::layer_copy_cmds::shown_children(&g.children).filter_map(shown_extent).fold(Rect::EMPTY, |a, b| a.union(&b));
+            let r = crate::layer_copy_cmds::shown_children(&g.children).filter_map(|c| shown_extent(c, doc, paints)).fold(Rect::EMPTY, |a, b| a.union(&b));
             (!r.is_empty()).then_some(r)
         }
-        _ => crate::layer_multi_cmds::layer_bounds(l),
+        _ => crate::damage::align_bounds_with(l, doc, paints, doc.pixel_format().sample),
     }
 }
 
@@ -244,7 +245,10 @@ fn shown_extent(l: &Layer) -> Option<Rect> {
 /// vertically. The Background doesn't count: it fills the canvas (not measured outside a board).
 pub(crate) fn duplicate_shifts(dest: &Document, boards: &[Rect]) -> Result<Vec<(i32, i32)>> {
     let no_room = |_| EngineError::Other("no room for the copied artboards in the destination document".into());
-    let there = crate::layer_copy_cmds::shown_children(&dest.layers).filter(|l| l.artboard().is_none() && !dest.is_background(l.id)).filter_map(shown_extent);
+    let paints = photocraft_compose::shape_paint::ShapePaints::new(dest);
+    let there = crate::layer_copy_cmds::shown_children(&dest.layers)
+        .filter(|l| l.artboard().is_none() && !dest.is_background(l.id))
+        .filter_map(|l| shown_extent(l, dest, &paints));
     let mut there_boards = dest.artboards().into_iter().map(|b| b.2.rect).peekable();
     // In i64: a board can lie at either end of the coordinates (#931).
     let gap = i64::from(GAP);
