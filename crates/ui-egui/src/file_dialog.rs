@@ -695,16 +695,16 @@ impl PhotocraftApp {
     }
 
     /// File › Open as Smart Object…: the File › Open dialog (same filters, several files); each
-    /// chosen file opens as its own document holding one embedded smart object, in name order,
-    /// reporting each failure as File › Open does.
+    /// chosen file opens as its own document holding one embedded smart object, in the order the
+    /// dialog hands them over, reporting each failure as File › Open does.
     pub fn open_dialog_as_smart_object(&mut self) -> Result<Value, String> {
         let request = self.open_many_request();
         self.ask_file(request, |app, picked| {
             let Picked::Paths(_) = picked else { return Err(UNEXPECTED.into()) };
-            // Each file is a tracked open job like File › Open's, in name order. No `show_if_open`:
-            // the file opens as another document even when it is already open.
-            let mut paths: Vec<String> = path_strings(&picked).iter().map(|p| crate::file_open::absolute(p)).collect();
-            paths.sort_by(|a, b| crate::file_open::natural_cmp(a, b));
+            // Each file is a tracked open job like File › Open's, in the order the dialog hands them over, the last one
+            // active (#28779, as File › Open since #14056). No `show_if_open`: the file opens as another document even
+            // when it is already open.
+            let paths: Vec<String> = path_strings(&picked).iter().map(|p| crate::file_open::absolute(p)).collect();
             let batch = crate::jobs_ui::begin_batch(app);
             for (seq, path) in paths.iter().enumerate() {
                 let order = crate::jobs_ui::OpenOrder { batch, seq };
@@ -943,6 +943,10 @@ mod tests;
 #[cfg(test)]
 #[path = "file_dialog/open_as_single_file_tests.rs"]
 mod open_as_single_file_tests;
+
+#[cfg(test)]
+#[path = "file_dialog/open_as_smart_object_order_tests.rs"]
+mod open_as_smart_object_order_tests;
 
 #[cfg(test)]
 #[path = "file_dialog/place_title_tests.rs"]
