@@ -56,3 +56,21 @@ fn a_pixel_lock_without_a_selection_keeps_the_items_enabled() {
         assert!(enabled(&app, id), "{id} stays enabled");
     }
 }
+
+/// Again repeats a transform on the layer, so the same lock greys it; the reference application greys the whole submenu.
+#[test]
+fn again_is_greyed_by_the_lock_that_refuses_it() {
+    let mut app = app_with(true, json!({"pixels": false}));
+    app.run("edit.transform", json!({"matrix": [1, 0, 0, 1, 10, 0]})).unwrap();
+    assert!(enabled(&app, "edit.transform.again"), "enabled after a transform");
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    assert!(enabled(&app, "edit.transform.again"), "Lock position keeps it with a selection");
+    app.run("layer.lockLayers", json!({"position": false, "pixels": true})).unwrap();
+    assert!(!enabled(&app, "edit.transform.again"), "Lock image pixels greys it with a selection");
+    app.run("select.deselect", json!({})).unwrap();
+    assert!(enabled(&app, "edit.transform.again"), "and keeps it without one");
+
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("layer.lockLayers", json!({"pixels": false, "position": true})).unwrap();
+    assert!(!enabled(&app, "edit.transform.again"), "a smart object locked in place greys it");
+}

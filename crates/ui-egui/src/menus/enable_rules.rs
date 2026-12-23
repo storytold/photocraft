@@ -276,6 +276,25 @@ fn hidden_smart_object_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
     st.active_layer.and_then(|a| st.doc.layer(a)).is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Smart(_)))
 }
 
+/// One smart object locked in place (Lock position or Lock all, its own or a group's): Free Transform refuses it
+/// before a box opens, so the items are greyed rather than opening an alert. Lock image pixels alone keeps them.
+/// On a pixel layer with a selection it is Lock image pixels or Lock all that refuses it (#28136). Several layers
+/// and an open box keep their own rules.
+fn lock_blocks_transform(app: &crate::PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    if app.ui.transform.is_some() || st.selected_layers().len() > 1 {
+        return false;
+    }
+    st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|layer| {
+        let greys = match layer.content {
+            LayerContent::Smart(_) => true,
+            LayerContent::Raster(_) => st.doc.selection.is_some(),
+            _ => false,
+        };
+        greys && photocraft_engine::transform_cmds::locked_for_transform(&st.doc, layer.id)
+    })
+}
+
 /// Free Transform of one targeted artboard is disabled. Transforming its contents,
 /// a targeted path or channel, or a selection that includes other layers is separate.
 fn free_transform_targets_one_artboard(app: &crate::PhotocraftApp) -> bool {
@@ -382,6 +401,10 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     if transform && (target.is_object() || target == "quickMask") {
         return false;
     }
+    // Again repeats on the layer itself, also while its mask is targeted (#28136).
+    if id == "edit.transform.again" && !target.is_object() && target != "quickMask" && lock_blocks_transform(app) {
+        return true;
+    }
     // Several layers selected: one box moves them all (#6501); with the Background among them it
     // refuses as locked when it opens (#11101). It doesn't warp, and doesn't distort while
     // editable type is among them.
@@ -419,20 +442,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         {
             return true;
         }
-        // One smart object locked in place (Lock position or Lock all, its own or a group's): Free Transform refuses it
-        // before a box opens, so the items are greyed rather than opening an alert. Lock image pixels alone keeps them.
-        // On a pixel layer with a selection it is Lock image pixels or Lock all that refuses it (#28136).
-        if app.ui.transform.is_none()
-            && target == "pixels"
-            && active.is_some_and(|layer| {
-                let greys = match layer.content {
-                    LayerContent::Smart(_) => true,
-                    LayerContent::Raster(_) => st.doc.selection.is_some(),
-                    _ => false,
-                };
-                greys && photocraft_engine::transform_cmds::locked_for_transform(&st.doc, layer.id)
-            })
-        {
+        if target == "pixels" && lock_blocks_transform(app) {
             return true;
         }
         // Before a box opens, Warp already refuses an ordinary group. A separately targeted mask
