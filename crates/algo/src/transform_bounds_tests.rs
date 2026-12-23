@@ -214,7 +214,7 @@ fn a_scale_has_opaque_edges_at_rounded_bounds_at_every_depth() {
                 let warped = warp_surface(&src, area, &h, interp).unwrap();
                 assert_eq!(warped.content_bounds(), bounds, "{what}");
                 let px = warped.read_region(bounds);
-                assert!(px.chunks_exact(4).all(|p| p[3] > 0.999), "{what}: a partly transparent pixel");
+                assert!(px.as_chunks::<4>().0.iter().all(|p| p[3] > 0.999), "{what}: a partly transparent pixel");
                 // Only the edges changed: inside them the unclipped sampler draws the same.
                 let inside = Rect::new(bounds.x0 + 3, bounds.y0 + 3, bounds.x1 - 3, bounds.y1 - 3);
                 let open = warp_surface_in_canvas(&src, area, &h, interp, area).unwrap().read_region(inside);

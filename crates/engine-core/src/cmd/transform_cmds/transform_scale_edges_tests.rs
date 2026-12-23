@@ -23,7 +23,7 @@ fn a_scaled_selection_lands_on_whole_pixels_with_hard_edges() {
             let layer = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
             let landed = Rect::new(111, 57, 249, 213);
             let around = Rect::new(105, 50, 255, 220);
-            for (i, p) in layer.read_region(around).chunks_exact(4).enumerate() {
+            for (i, p) in layer.read_region(around).as_chunks::<4>().0.iter().enumerate() {
                 let (x, y) = (around.x0 + i as i32 % 150, around.y0 + i as i32 / 150);
                 // The scaled red, the layer's own blue beside it, or nothing: never a mix.
                 let want = if landed.contains(x, y) {
