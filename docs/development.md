@@ -776,7 +776,7 @@ except Place, which is a job that `poll_jobs` steps on the UI thread (a *coopera
 ## Indexed Color timings
 
 The stock Indexed Color dialog exposes Matte: None, Foreground Color, Background Color,
-White, Black, 50% Gray, Netscape Gray and Other… (the shared Color Picker). Choosing Other…
+White, Black, 50% Gray, Netscape Gray and Custom… (the shared Color Picker). Choosing Custom…
 opens the picker without replacing the current matte; Cancel leaves that choice unchanged, and
 OK commits the picked `#rrggbb` in document RGB coordinates. Automation accepts `matte` as
 `none`, `foreground`, `background`, `white`, `black`, `gray` (50% Gray, encoded
