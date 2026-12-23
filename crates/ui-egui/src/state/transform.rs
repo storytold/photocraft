@@ -8,6 +8,7 @@ use craft::draw::ui::transform::{TransformPhase, TransformSession, TransformSett
 use craft::imaging::ui::warp::{CylinderValues, WarpMesh};
 use craft::keymap::Mods;
 use photocraft_algo::transform::Homography;
+use photocraft_geom::warp::BezierMesh;
 use serde_json::{Value, json};
 
 /// The source frame as `[x0, y0, x1, y1]`, the form the engine commands and the record take.
@@ -64,6 +65,9 @@ pub struct SessionWarp {
     /// The exact sum of the arrow keys' steps, which [`moved`](Self::moved) is made from: over type the sum is rounded,
     /// not each step, so in a turned view the warp keeps to the arrow's direction.
     pub nudged: Vec2,
+    /// The grid with no edits, where the box (or a smart object's placement) holds it. It may have other patches than
+    /// the warp, and like the warp it is without [`moved`](Self::moved) ([`flat_grid`](Self::flat_grid) has both).
+    pub flat: BezierMesh,
 }
 
 impl SessionWarp {
@@ -72,8 +76,20 @@ impl SessionWarp {
         let source = warp.to_mesh(1, 1);
         let points = source.points.iter().map(|p| Point::new(p[0], p[1])).collect();
         let bounds = Rect::new(warp.bounds[0], warp.bounds[1], warp.bounds[2], warp.bounds[3]);
+        let flat = BezierMesh::identity(warp.bounds, 1, 1);
         let mesh = WarpMesh::new(source.us, source.vs, points).unwrap_or_else(|| WarpMesh::identity(bounds, 1, 1));
-        Self { warp, mesh, on_type, stored: false, replaces_stored: false, flat_over_stored: None, entered_from: None, moved: Vec2::ZERO, nudged: Vec2::ZERO }
+        Self {
+            warp,
+            mesh,
+            on_type,
+            stored: false,
+            replaces_stored: false,
+            flat_over_stored: None,
+            entered_from: None,
+            moved: Vec2::ZERO,
+            nudged: Vec2::ZERO,
+            flat,
+        }
     }
 }
 
@@ -123,6 +139,18 @@ impl SessionWarp {
     pub fn entered_from(mut self, quad: Option<[Point; 4]>) -> Self {
         self.entered_from = quad;
         self
+    }
+
+    /// This warp with `flat` as its grid with no edits ([`flat`](Self::flat)).
+    pub fn flat_at(mut self, flat: BezierMesh) -> Self {
+        self.flat = flat;
+        self
+    }
+
+    /// The grid with no edits in this warp's own patches, moved as the arrow keys moved the warp: that is no edit of the
+    /// grid.
+    pub fn flat_grid(&self) -> BezierMesh {
+        BezierMesh::fit(&|s, t| self.flat.eval(s, t), self.mesh.us.clone(), self.mesh.vs.clone()).map_points(|p| [p[0] + self.moved.x, p[1] + self.moved.y])
     }
 }
 
@@ -345,6 +373,21 @@ impl FreeTransform {
         let now = Homography([a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]]);
         let h = now.mul(&p.inverse);
         h.0.iter().all(|v| v.is_finite()).then_some(DocMap { h, frame: [p.frame.x0, p.frame.y0, p.frame.x1, p.frame.y1] })
+    }
+
+    /// The flat grid over the document rect `bounds` where the box, not in Warp mode, holds it: over the rect itself
+    /// while the box is as it opened, or for a degenerate one.
+    pub fn carried_grid(&self, bounds: [f64; 4]) -> BezierMesh {
+        let grid = BezierMesh::identity(bounds, 1, 1);
+        let xy = |p: Point| [p.x, p.y];
+        let moved = if self.untouched() {
+            None
+        } else if self.placed.is_some() {
+            self.doc_map().map(|map| grid.map_points(|[x, y]| xy(map.apply(Point::new(x, y)))))
+        } else {
+            self.session.homography().map(|map| grid.map_points(|[x, y]| xy(map.apply(Point::new(x, y)))))
+        };
+        moved.unwrap_or(grid)
     }
 
     /// The source frame as `[x0, y0, x1, y1]`.
