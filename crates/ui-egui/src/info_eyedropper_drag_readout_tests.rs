@@ -158,3 +158,20 @@ fn a_press_that_ended_while_another_tool_was_selected_leaves_no_empty_cells() {
     move_to(&mut h, [60.0, 70.0]);
     assert_eq!(rgb(&mut h), Some(RGB), "no button is held");
 }
+
+#[test]
+fn a_pan_with_space_after_such_a_press_keeps_the_colour_values() {
+    let mut h = window(Tool::Eyedropper);
+    move_to(&mut h, [30.0, 40.0]);
+    button(&mut h, [30.0, 40.0], true, Modifiers::NONE);
+    h.state_mut().ui.tool = Tool::Hand;
+    h.run_steps(2);
+    button(&mut h, [30.0, 40.0], false, Modifiers::NONE);
+    h.state_mut().ui.tool = Tool::Eyedropper;
+    h.run_steps(2);
+    h.event(Event::Key { key: egui::Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    button(&mut h, [30.0, 40.0], true, Modifiers::NONE);
+    move_to(&mut h, [60.0, 70.0]);
+    assert_eq!(rgb(&mut h), Some(RGB), "the held button pans and samples nothing");
+}
