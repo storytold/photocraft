@@ -842,6 +842,17 @@ fn a_corners_handles_move_alone_and_converting_back_puts_them_on_one_line() {
 }
 
 #[test]
+fn handles_on_one_spot_go_to_opposite_sides_when_the_corner_becomes_smooth() {
+    let w = two_by_two().with_converted_anchor(24).unwrap();
+    let mut mesh = w.mesh.clone().unwrap();
+    let spot = [mesh.points[24][0] + 30.0, mesh.points[24][1] - 40.0];
+    (mesh.points[23], mesh.points[25]) = (spot, spot);
+    let mesh = Warp { mesh: Some(mesh), ..w }.with_converted_anchor(24).unwrap().mesh.unwrap();
+    assert!(near(from_centre(&mesh, 25), [30.0, -40.0], 1e-9), "{:?}", from_centre(&mesh, 25));
+    assert!(near(from_centre(&mesh, 23), [-30.0, 40.0], 1e-9), "{:?}", from_centre(&mesh, 23));
+}
+
+#[test]
 fn only_points_on_a_split_line_convert() {
     let w = two_by_two();
     // The grid's corners, a handle, a point inside a patch and none at all.

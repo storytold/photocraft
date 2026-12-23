@@ -103,6 +103,9 @@ fn a_picked_point_becomes_a_corner_from_the_right_click_menu_and_smooth_again() 
 
     pick(&mut h, CENTRE);
     let smooth = session_warp(h.state()).warp.clone();
+    let ctx = h.ctx.clone();
+    assert!(crate::menus::invoke(h.state_mut(), &ctx, CONVERT, json!({"at": "here"})).is_err());
+    assert_eq!(session_warp(h.state()).warp, smooth, "a bad `at` doesn't fall back to the picked point");
     let at = on_screen(&h, 0).lerp(on_screen(&h, CENTRE), 0.5);
     right_click(&mut h, at, Modifiers::NONE);
     h.run_steps(2);

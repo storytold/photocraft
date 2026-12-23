@@ -58,13 +58,19 @@ fn a_corner_outlives_other_splits_and_goes_with_its_own_line() {
     assert!(removed.corners.is_empty(), "its line is gone: {:?}", removed.corners);
 }
 
-#[test]
-fn a_smart_objects_warp_is_converted_in_one_step() {
+/// [`session`] with the layer made a smart object whose warp has one handle of its inner split point pulled up.
+fn warped_smart_object() -> Session {
     let mut s = session();
     s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     let mut bent = grid(2);
-    bent.mesh.as_mut().unwrap().points[24][0] += 20.0;
+    bent.mesh.as_mut().unwrap().points[25][1] -= 40.0;
     s.execute("edit.transform.warp", json!({"warp": bent})).unwrap();
+    s
+}
+
+#[test]
+fn a_smart_objects_warp_is_converted_in_one_step() {
+    let mut s = warped_smart_object();
     let before = stored(&s);
     let steps = s.active().unwrap().history.past_len();
     s.execute(ID, json!({"at": [420, 300]})).unwrap();
@@ -75,6 +81,31 @@ fn a_smart_objects_warp_is_converted_in_one_step() {
     assert!(shown.is_corner(24), "Warp mode opens with the corner");
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(stored(&s), before);
+}
+
+#[test]
+fn a_locked_smart_object_keeps_its_warp() {
+    let mut s = warped_smart_object();
+    s.execute("layer.lockLayers", json!({"position": true})).unwrap();
+    let before = stored(&s);
+    assert!(s.execute(ID, json!({"at": [400, 300]})).is_err());
+    assert_eq!(stored(&s), before);
+}
+
+#[test]
+fn without_its_contents_a_smart_object_converts_only_where_nothing_moves() {
+    let mut s = warped_smart_object();
+    s.edit("lose the contents", |doc, active| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("a smart object") };
+        sm.source = photocraft_doc::SmartSource::Linked { path: "no-such-folder/gone.png".into() };
+        Ok(())
+    })
+    .unwrap();
+    s.execute(ID, json!({"at": [400, 300]})).unwrap();
+    let corner = stored(&s);
+    assert!(corner.is_corner(24), "smooth to corner moves nothing");
+    assert!(s.execute(ID, json!({"at": [400, 300]})).is_err(), "lining the handles up needs a new render");
+    assert_eq!(stored(&s), corner);
 }
 
 #[test]

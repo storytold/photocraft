@@ -750,7 +750,7 @@ fn split(s: &mut Session, p: &Value, cmd: &str, how: Split) -> Result<Value> {
     let at_src = at.and_then(|a| t.inverse().map(|inv| hom_apply(&inv, a)));
     let out = split_warp(&w, at_src, how).ok_or_else(|| bad(cmd, "nothing to split or remove there"))?;
     let label = if matches!(how, Split::Remove) { "Remove Warp Split" } else { "Split Warp" };
-    store_warp(s, label, id, &out)?;
+    store_warp(s, label, id, &out, false)?;
     Ok(json!({"layer": id.0, "warp": out}))
 }
 
@@ -771,13 +771,17 @@ fn stored_warp(s: &Session, cmd: &str) -> Result<(LayerId, Warp, Homography)> {
     Ok((id, w, crate::smart_cmds::placement(sm)))
 }
 
-/// Gives smart object `id` the warp `out`: one history step `label`.
-fn store_warp(s: &mut Session, label: &str, id: LayerId, out: &Warp) -> Result<()> {
+/// Gives smart object `id` the warp `out`: one history step `label`. `reshapes`: the warp puts pixels elsewhere, so the
+/// step is refused when the source can't be rendered again.
+fn store_warp(s: &mut Session, label: &str, id: LayerId, out: &Warp, reshapes: bool) -> Result<()> {
     s.edit(label, |doc, _| {
         if let Some(Layer { content: LayerContent::Smart(sm), .. }) = doc.layer_mut(id) {
             sm.warp = Some(out.clone());
         }
-        crate::smart_cmds::refresh(doc, id).map(|_| ())
+        if !crate::smart_cmds::refresh(doc, id)? && reshapes {
+            return Err(EngineError::Other("the warp can't change because the smart object's contents are unavailable".into()));
+        }
+        Ok(())
     })
 }
 
@@ -812,7 +816,13 @@ fn convert_anchor(s: &mut Session, p: &Value) -> Result<Value> {
     let index = at.map_or(picked, nearest);
     let (index, out) = index.and_then(|i| Some((i, w.with_converted_anchor(i)?))).ok_or_else(|| bad(CMD, "the warp has no split point to convert there"))?;
     if let Some(id) = stored {
-        store_warp(s, "Convert Warp Anchor Point", id, &out)?;
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let locks = doc.effective_locks(id);
+        if locks.position || locks.all {
+            let name = doc.layer(id).map_or("", |l| l.name.as_str());
+            return Err(EngineError::Other(format!("layer \"{name}\" is locked")));
+        }
+        store_warp(s, "Convert Warp Anchor Point", id, &out, out.mesh != w.mesh)?;
         return Ok(json!({"layer": id.0, "warp": out, "corner": out.is_corner(index)}));
     }
     Ok(json!({"warp": out, "corner": out.is_corner(index)}))

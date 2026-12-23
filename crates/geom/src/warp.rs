@@ -1255,7 +1255,11 @@ impl BezierMesh {
             let p = self.points[index];
             let from = |k: usize| [self.points[k][0] - p[0], self.points[k][1] - p[1]];
             let (l, r) = (from(before), from(index + step));
-            let line = [r[0] - l[0], r[1] - l[1]];
+            let mut line = [r[0] - l[0], r[1] - l[1]];
+            if line[0].hypot(line[1]) <= 1e-12 {
+                // Both handles on one spot give no line between them: theirs runs from the point to that spot.
+                line = r;
+            }
             let length = line[0].hypot(line[1]);
             if length <= 1e-12 {
                 continue;
