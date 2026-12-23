@@ -6,7 +6,7 @@ use craft::draw::ui::transform::{TransformEdit, TransformPreset, TransformReques
 use super::begin::{fold_made, moves_group, moving_layers, rect_to_quad_affine, take_back_made};
 use super::preview::Preparation;
 use super::{
-    Arc, DocId, FreeTransform, JobEvent, JobId, JobOutcome, LayerContent, LayerId, MadeLayer, OpenPreview, PhotocraftApp, SessionWarp, Several, json,
+    Arc, DocId, FreeTransform, JobEvent, JobId, JobOutcome, LayerContent, LayerId, MadeLayer, OpenPreview, PhotocraftApp, SessionWarp, Several, Warp, json,
     preset_for_command, swap_mode_texels,
 };
 
@@ -158,7 +158,9 @@ pub fn commit(app: &mut PhotocraftApp) {
     let rect = [result_rect.x0, result_rect.y0, result_rect.x1, result_rect.y1];
     let quad = state.quad.map(|p| [whole_if_noise(p.x), whole_if_noise(p.y)]);
     let interpolation = interpolation.id();
-    let warp = warp.map(|w| w.warp);
+    // A stored warp made flat goes as no warp: its flat grid is upright in the document, which under a rotated placement
+    // is not flat over the source and would be stored as a warp (#27783).
+    let warp = warp.map(|w| if w.replaces_stored && w.warp.is_identity() { Warp::none(w.warp.bounds) } else { w.warp });
     // A smart object's box is over its source: what the commit applies is the change in document
     // space since the box opened, the preview rect's corners through it.
     let (rect, quad) = match (t.placed, map) {
@@ -458,7 +460,8 @@ fn opens_export_dialog(id: &str) -> bool {
     matches!(id, "file.export.exportAs" | "layer.exportAs")
 }
 
-fn transform_document(app: &PhotocraftApp) -> Option<DocId> {
+/// The document the open box belongs to, `None` without a box.
+pub(crate) fn transform_document(app: &PhotocraftApp) -> Option<DocId> {
     app.ui.transform.as_ref()?;
     app.transform_preview.as_ref().map(|preview| preview.doc.id)
 }
@@ -701,6 +704,9 @@ fn selected_layers_changed(st: &photocraft_engine::DocState, t: &FreeTransform, 
 /// rebuilt from the current one. The moving pixels keep the session's. Called before the canvas
 /// reads the preview, so it never caches a revision with the old preview.
 pub fn follow_edits(app: &mut PhotocraftApp) {
+    if let Err(error) = follow_background_colour(app) {
+        crate::notices::error(app, error);
+    }
     let authorize = super::preview_authorization(app);
     let (Some(t), Some(pv)) = (&app.ui.transform, app.transform_preview.as_mut()) else { return };
     if !pv.ready() {
@@ -772,6 +778,40 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
     pv.doc = Arc::new(pd);
 }
 
+/// Shows the background colour picked while the box is open where the selected part of the Background was: the
+/// commit fills that area with the colour of its own time. A running commit has its colour already.
+fn follow_background_colour(app: &mut PhotocraftApp) -> Result<(), String> {
+    let Some(pv) = app.transform_preview.as_mut().filter(|pv| pv.ready() && pv.committing.is_none()) else { return Ok(()) };
+    let old_key = pv.key();
+    let Some(part) = pv.vacated.as_mut() else { return Ok(()) };
+    let Some(fill) = photocraft_engine::transform_cmds::Vacated::of(&part.source, part.layer, app.session.tools.background) else { return Ok(()) };
+    if fill == part.fill {
+        part.failed = None;
+        return Ok(());
+    }
+    // A colour that failed isn't read and filled again on every draw: another colour (or the one shown) is.
+    if part.failed == Some(fill) {
+        return Ok(());
+    }
+    let (Some(surf), Some(sel)) = (part.source.layer(part.layer).and_then(|l| l.surface()), &part.source.selection) else { return Ok(()) };
+    let rest = match fill.split(surf, sel) {
+        Ok((_, rest)) => rest,
+        Err(error) => {
+            part.failed = Some(fill);
+            return Err(error.to_string());
+        }
+    };
+    if let Some(shown) = Arc::make_mut(&mut pv.doc).layer_mut(part.layer).and_then(|l| l.surface_mut()) {
+        *shown = rest;
+    }
+    (part.fill, part.failed) = (fill, None);
+    part.changes += 1;
+    if let Some(open) = app.transform_area.as_mut().filter(|open| open.key == old_key) {
+        open.key = pv.key();
+    }
+    Ok(())
+}
+
 pub fn cancel(app: &mut PhotocraftApp) {
     if app.ui.transform.as_ref().is_some_and(crate::frame_tool::frame_transform) {
         app.frame_preview = None;
@@ -809,6 +849,24 @@ const COPY_SVG: &str = photocraft_engine::layer_svg_cmds::ID;
 /// Both ids: the menu and options-bar one, and the engine command the control channel can call.
 const SHARE_MENU: &str = "file.export.shareJpg";
 const SHARE: &str = "file.export.share";
+
+/// Why [`greys_layer_menu`] greys a command (English; the status bar shows it translated).
+pub(crate) const COMMIT_FIRST: &str = "Commit or cancel the transform first";
+
+/// Whether an open transform box greys `id`: the whole Layer menu, as in the reference application, because its
+/// commands would act on the layers from before the box (#27896). The Merge rows' Alt variants, Stamp Visible and Stamp
+/// Down, have no row of their own and go with them.
+pub(crate) fn greys_layer_menu(app: &PhotocraftApp, id: &str) -> bool {
+    static LAYER_MENU: std::sync::LazyLock<std::collections::HashSet<&str>> = std::sync::LazyLock::new(|| {
+        // Where `menus::base_rows` takes the menu's rows from: the catalogue, the shell's and the engine's commands.
+        let catalog = crate::menu_catalog::CATALOG.iter().map(|&(path, _, _, id)| (path, id));
+        let shell = crate::menus::UI_COMMANDS.iter().map(|&(id, _, path, _)| (path, id));
+        let engine = photocraft_engine::command_specs().iter().map(|c| (c.menu, c.id));
+        let rows = catalog.chain(shell).chain(engine).filter(|(path, _)| path.first() == Some(&"Layer")).map(|(_, id)| id);
+        rows.flat_map(|id| std::iter::once(id).chain(photocraft_engine::stamp_cmds::alt_variant(id))).collect()
+    });
+    app.ui.transform.is_some() && LAYER_MENU.contains(id)
+}
 
 /// While transforming, Undo and Redo apply to the box: `Some(enabled)` for those commands (and
 /// Toggle Last State, which would change the document under the box), `None` for the rest.

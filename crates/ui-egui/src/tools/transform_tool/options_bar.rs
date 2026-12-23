@@ -13,6 +13,7 @@ use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDi
 use craft::ui::pickers::Select;
 use craft::ui::popover::Popover;
 use craft::ui::runtime::env::{Env, Label, UnitKind};
+use craft::ui::runtime::overlay;
 use craft::ui::text::RangeAlert;
 use photocraft_engine::prefs::Unit;
 
@@ -42,6 +43,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     let t = t.clone();
     let ctx = ui.ctx().clone();
+    let popup_picked = t.session.warp().is_some() && bar_popup_closed(ui);
     let (x_text, y_text) = ruler_texts(app);
     let units = size_unit_entries();
     // A copy too, so the Content-Aware Scale group can borrow the app while the bar holds it.
@@ -128,17 +130,77 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             app.ui.status = error;
         }
     }
+    // A click on one of the Warp group's buttons leaves the key focus on it, where Enter would press it again. A button
+    // pressed with the keyboard keeps the focus, so the bar stays usable by keyboard.
+    let button_pressed = out.reset_warp || warp_out.edits.iter().any(|edit| matches!(edit, WarpFieldsEdit::Split(_) | WarpFieldsEdit::Orientation { .. }));
+    let hand_over = popup_picked || (button_pressed && ctx.input(|i| i.pointer.any_released()));
     for edit in warp_out.edits {
         warp_edit(app, edit);
     }
     if out.reset_warp {
         reset_warp(app);
     }
+    if hand_over && let Some(transform) = app.ui.transform.as_mut() {
+        // The canvas takes the keys once no popup or dialog is up, so the next Enter applies the warp (#27757).
+        transform.canvas_focus_pending = true;
+        ctx.request_repaint();
+    }
     if out.apply && !app.properties_transform_holds_enter {
         apply_box(app);
     } else if out.discard {
         cancel(app);
     }
+}
+
+/// Whether a list or popup opened from the Warp bar was open when the bar last ran.
+#[derive(Clone, Copy, Default)]
+struct BarPopupOpen(bool);
+
+/// The window's last press, as far as it can have closed a list of the Warp bar.
+#[derive(Clone, Copy, Default)]
+enum LastPress {
+    /// Enter or Space, the keys that press a row or a list's button.
+    Pick,
+    /// A pointer press: its viewport, where it landed and whether that was in an open popup.
+    Pointer { viewport: egui::ViewportId, at: egui::Pos2, in_popup: bool },
+    /// Any other key (Escape backs out of a list, Tab leaves it), or no press yet.
+    #[default]
+    Other,
+}
+
+/// Notes the frame's last press for [`bar_popup_closed`]. It reads the raw input before the frame: an open list takes
+/// its keys before the bar runs, and closes a pass or two later. The popups are the ones the press lands on.
+pub(crate) fn note_press(ctx: &egui::Context, input: &egui::RawInput) {
+    let last = input.events.iter().rev().find_map(|event| match event {
+        egui::Event::Key { key: egui::Key::Enter | egui::Key::Space, pressed: true, .. } => Some(LastPress::Pick),
+        egui::Event::Key { pressed: true, .. } => Some(LastPress::Other),
+        egui::Event::PointerButton { pos, pressed: true, .. } => {
+            let in_popup = overlay::open_popups(ctx).iter().any(|(.., popup)| popup.contains(*pos));
+            Some(LastPress::Pointer { viewport: input.viewport_id, at: *pos, in_popup })
+        }
+        _ => None,
+    });
+    if let Some(press) = last {
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("pc-warp-bar-press"), press));
+    }
+}
+
+/// Whether a list or popup opened from this bar (Grid, Warp, the guide-line gear) has closed since the bar last ran, by
+/// Enter, Space or a press in a popup or the bar. Any other close leaves the key focus alone: it stays where Escape, Tab
+/// or a press elsewhere put it.
+fn bar_popup_closed(ui: &egui::Ui) -> bool {
+    let bar = ui.max_rect();
+    let viewport = ui.ctx().viewport_id();
+    let open = overlay::open_popups(ui.ctx()).iter().any(|(_, anchor, _)| bar.intersects(*anchor));
+    ui.data_mut(|data| {
+        let was = std::mem::replace(data.get_temp_mut_or_default::<BarPopupOpen>(egui::Id::unique("pc-warp-bar-popup")), BarPopupOpen(open));
+        let by_pick = match data.get_temp::<LastPress>(egui::Id::unique("pc-warp-bar-press")).unwrap_or_default() {
+            LastPress::Pick => true,
+            LastPress::Pointer { viewport: pressed_in, at, in_popup } => pressed_in == viewport && (in_popup || bar.contains(at)),
+            LastPress::Other => false,
+        };
+        was.0 && !open && by_pick
+    })
 }
 
 /// Whether the Warp guide-line popup is open, kept by the framework per viewer (#12501).
@@ -395,7 +457,7 @@ fn warp_edit(app: &mut PhotocraftApp, edit: WarpFieldsEdit) {
 /// Bend 0, as Warp opens there, #12499). One undo step through the session, and no Split tool armed.
 pub fn reset_warp(app: &mut PhotocraftApp) {
     let Some((b, on_type)) = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| (w.warp.bounds, w.on_type)) else { return };
-    set_warp(app, if on_type { Warp { style: WarpStyle::Arc, ..Warp::none(b) } } else { Warp::custom(BezierMesh::identity(b, 1, 1), b) });
+    super::warp::set_reset_warp(app, if on_type { Warp { style: WarpStyle::Arc, ..Warp::none(b) } } else { Warp::custom(BezierMesh::identity(b, 1, 1), b) });
     if let Some(pv) = app.transform_preview.as_mut() {
         pv.split = None;
     }
@@ -454,3 +516,7 @@ mod interpolation_label_tests;
 #[cfg(test)]
 #[path = "warp_style_menu_tests.rs"]
 mod warp_style_menu_tests;
+
+#[cfg(test)]
+#[path = "warp_bar_enter_tests.rs"]
+mod warp_bar_enter_tests;

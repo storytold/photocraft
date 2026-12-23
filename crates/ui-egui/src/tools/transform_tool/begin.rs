@@ -174,6 +174,12 @@ pub(super) enum Entry {
     Frame,
 }
 
+/// The mask, alpha channel or Quick Mask that opens a box of its own for `target_params`, by the engine's rule for
+/// several selected layers.
+fn lone_surface<'a>(st: &'a photocraft_engine::DocState, target_params: &serde_json::Value) -> Result<Option<&'a photocraft_raster::Surface>, String> {
+    photocraft_engine::transform_cmds::selection_lone_target(st, None, target_params).map_err(|e| e.to_string())
+}
+
 fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Result<(), String> {
     if app.transform_preparing.is_some() {
         return Err("Free Transform is still preparing the layer".into());
@@ -190,7 +196,13 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     let target = crate::canvas::paint_target(app);
     let st = app.session.active().ok_or("no document")?;
     let (mut doc, document_path) = (st.doc.clone(), st.path.clone());
-    let lone = photocraft_engine::transform_cmds::lone_target(&doc, st.active_layer, &json!({ "target": target })).map_err(|e| e.to_string())?.cloned();
+    let target_params = json!({ "target": target });
+    let lone = lone_surface(st, &target_params)?.cloned();
+    if lone.is_some() && photocraft_engine::transform_cmds::linked_mask_locked(&doc, st.active_layer, &target_params) {
+        // As on the layer path below: refuse before the box opens.
+        crate::dialogs::alerts::alert(app, tl!(LOCKED));
+        return Err(LOCKED.into());
+    }
     if let Some(surf) = lone {
         return begin_lone(app, ctx, doc, surf, target, entry);
     }
@@ -281,6 +293,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
             content_aware: None,
             placed: None,
             free_transform_warp: false,
+            drag: None,
             canvas_focus_pending: true,
         });
         let selected = selected_now(app);
@@ -330,6 +343,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
         content_aware: None,
         placed: placed.map(|(_, _, p)| p),
         free_transform_warp: false,
+        drag: None,
         canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
@@ -347,6 +361,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
         }
         Entry::Controls | Entry::Frame => (None, false),
     };
+    let fill = photocraft_engine::transform_cmds::Vacated::of(&doc, id, app.session.tools.background);
     let prepare = move |canceled: &dyn Fn() -> bool| {
         let plan = plan.unwrap_or_else(|| AbovePlan::new(&source, id));
         let mode = if frame_only {
@@ -354,7 +369,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
         } else if fit_unfiltered_pixels {
             LayerPreview::Unfiltered
         } else {
-            LayerPreview::Cached
+            LayerPreview::Cached(fill)
         };
         photocraft_engine::smart_cmds::with_source_context(document_path.as_deref(), authorize, || {
             prepare_layer(&source, id, b, max_side, mode, plan, canceled).map(|prepared| prepared.with_authorization(authorize))
@@ -557,6 +572,7 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
         content_aware: None,
         placed: None,
         free_transform_warp: false,
+        drag: None,
         canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
@@ -640,7 +656,7 @@ fn opening_warp_refusal(app: &PhotocraftApp) -> Option<&'static str> {
     let st = app.session.active()?;
     let id = st.active_layer?;
     let target = crate::canvas::paint_target(app);
-    if photocraft_engine::transform_cmds::lone_target(&st.doc, Some(id), &json!({ "target": target })).ok()?.is_some() {
+    if lone_surface(st, &json!({ "target": target })).ok()?.is_some() {
         return None;
     }
     let targets = photocraft_engine::transform_cmds::box_targets(&st.doc, &photocraft_engine::transform_cmds::selection_targets(st));
@@ -660,7 +676,7 @@ pub fn begin_copy(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
     let target = crate::canvas::paint_target(app);
     let linked = !selection
         && app.session.active().is_some_and(|st| {
-            let lone = photocraft_engine::transform_cmds::lone_target(&st.doc, st.active_layer, &json!({ "target": target }));
+            let lone = lone_surface(st, &json!({ "target": target }));
             let targets = photocraft_engine::transform_cmds::selection_targets(st);
             matches!(lone, Ok(None)) && photocraft_engine::transform_cmds::box_targets(&st.doc, &targets) != targets
         });
@@ -756,6 +772,7 @@ pub(crate) fn begin_content_aware(
         content_aware: Some(Default::default()),
         placed: None,
         free_transform_warp: false,
+        drag: None,
         canvas_focus_pending: false,
     });
     Ok(())
@@ -854,6 +871,7 @@ fn begin_lone(
         content_aware: None,
         placed: None,
         free_transform_warp: false,
+        drag: None,
         canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
@@ -929,6 +947,7 @@ fn open_path_box(app: &mut PhotocraftApp, params: serde_json::Value, path: photo
         content_aware: None,
         placed: None,
         free_transform_warp: false,
+        drag: None,
         canvas_focus_pending: false,
     });
     Ok(())
@@ -993,6 +1012,7 @@ pub fn begin_selection(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<
         content_aware: None,
         placed: None,
         free_transform_warp: false,
+        drag: None,
         canvas_focus_pending: false,
     });
     Ok(())
@@ -1000,16 +1020,29 @@ pub fn begin_selection(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<
 
 /// Reports `warp` to the open session: it enters the Warp phase as one undo step with the box. The session reads
 /// `now` only for a box nudge, so the app's latest frame time is the one clock.
-fn report_warp(app: &mut PhotocraftApp, warp: Warp, on_type: bool, stored: bool) {
+fn report_warp(app: &mut PhotocraftApp, warp: SessionWarp) {
     let now = app.nudge_bundle.now;
     if let Some(t) = app.ui.transform.as_mut() {
-        let warp = SessionWarp::new(warp, on_type).entered_from(t.changed_quad());
+        let warp = warp.entered_from(t.changed_quad());
         let capture_opening = t.warp_opening.is_none() && t.untouched() && t.made.is_none() && t.path.is_none() && !t.selection && t.target.is_none();
-        t.session.apply(TransformEdit::Warp(if stored { warp.stored() } else { warp }), now);
+        t.session.apply(TransformEdit::Warp(warp), now);
         if capture_opening {
             t.capture_warp_opening();
         }
     }
+}
+
+/// A smart object's stored warp as the session edits it. One flat in the document opens untouched, and has something
+/// for a later flat warp to remove only when it is not flat over the source too.
+fn stored_session_warp(layer: &photocraft_doc::Layer) -> Option<SessionWarp> {
+    let LayerContent::Smart(sm) = &layer.content else { return None };
+    let flat_over_source = sm.warp.as_ref().is_none_or(Warp::is_identity);
+    let warp = SessionWarp::new(photocraft_engine::warp_cmds::smart_warp_doc_space(layer)?, false).stored();
+    if !warp.warp.is_identity() {
+        return Some(warp.replacing_stored());
+    }
+    let flat_over_stored = (!flat_over_source).then(|| warp.warp.clone());
+    Some(SessionWarp { flat_over_stored, ..warp })
 }
 
 /// Start (or switch an active Free Transform into) Warp mode.
@@ -1075,7 +1108,8 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
         swap_mode_texels(pv);
         // Over a smart object's source the session takes the warp's frame again, as when this warp was made.
         let over_source = placed || pv.texture_frame.is_some();
-        report_warp(app, warp, false, over_source);
+        let warp = SessionWarp::new(warp, false);
+        report_warp(app, if over_source { warp.stored() } else { warp });
         return Ok(());
     }
     let Some(t) = app.ui.transform.as_ref() else { return Ok(()) };
@@ -1083,7 +1117,7 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
     if warps_type(app) {
         return enter_type_warp(app, ctx);
     }
-    let existing = app.session.active().and_then(|d| d.doc.layer(LayerId(layer)).and_then(photocraft_engine::warp_cmds::smart_warp_doc_space));
+    let existing = app.session.active().and_then(|d| d.doc.layer(LayerId(layer)).and_then(stored_session_warp));
     // A controls gesture opens the box before its pixels arrive. Installing the
     // unfiltered texture may change its frame, which the mesh must use even after a move.
     if (untouched && existing.is_some()) || moves_kind(app, t, |c| matches!(c, LayerContent::Smart(sm) if has_rendered_smart_filters(sm))) {
@@ -1097,16 +1131,16 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
         if let Some(pv) = app.transform_preview.as_mut() {
             swap_mode_texels(pv);
         }
-        report_warp(app, w.clone(), false, true);
+        report_warp(app, w.clone());
         return Ok(());
     }
     // The stored warp is edited only when the source can be previewed without it: the texels
     // the box opened with have the warp in them, and the mesh would warp them again.
     if untouched
         && let Some(w) = existing
-        && preview_without_smart_warp(app, ctx, w.bounds)
+        && preview_without_smart_warp(app, ctx, w.warp.bounds)
     {
-        report_warp(app, w, false, true);
+        report_warp(app, w);
         return Ok(());
     }
     let Some(t) = app.ui.transform.as_ref() else { return Ok(()) };
@@ -1131,7 +1165,8 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
         [x, y]
     });
     keep_placed_masks_in_warp(app, ctx);
-    report_warp(app, Warp::custom(mesh, rect), false, over_source);
+    let warp = SessionWarp::new(Warp::custom(mesh, rect), false);
+    report_warp(app, if over_source { warp.stored() } else { warp });
     // The warp toggle of an untouched Free Transform box: the commit is a Free Transform step
     // (#17579). Edit › Transform › Warp clears it again ([`begin_warp`]).
     if let Some(t) = app.ui.transform.as_mut() {
@@ -1352,7 +1387,8 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
     });
     // A paragraph's box is not the warp's bounds: the session takes them as its frame while in Warp
     // and gives the box back on leaving it, as for a smart object's stored warp.
-    report_warp(app, warp, true, reframed);
+    let warp = SessionWarp::new(warp, true);
+    report_warp(app, if reframed { warp.stored() } else { warp });
     Ok(())
 }
 
@@ -1446,6 +1482,10 @@ mod warp_toggle_tests;
 #[cfg(test)]
 #[path = "warp_smart_style_tests.rs"]
 mod warp_smart_style_tests;
+
+#[cfg(test)]
+#[path = "warp_reset_stored_tests.rs"]
+mod warp_reset_stored_tests;
 
 #[cfg(test)]
 #[test]
