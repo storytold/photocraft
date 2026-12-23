@@ -36,8 +36,8 @@ fn working_text(s: &mut Session, color: &str) -> LayerId {
     LayerId(made.unwrap()["layer"].as_u64().unwrap())
 }
 
-fn fill(s: &mut Session, layer: LayerId) {
-    s.execute(CMD, json!({"layer": layer.0, "removeLayer": true, "fillGlyphs": true, "coalesce": TYPE_SESSION})).unwrap();
+fn fill(s: &mut Session, layer: LayerId) -> serde_json::Value {
+    s.execute(CMD, json!({"layer": layer.0, "removeLayer": true, "fillGlyphs": true, "coalesce": TYPE_SESSION})).unwrap()
 }
 
 #[test]
@@ -47,7 +47,7 @@ fn indexed_type_fills_with_the_existing_palette_in_one_history_state() {
         let before = s.active().unwrap().doc.clone();
         let history = s.active().unwrap().history.entries().len();
         let layer = working_text(&mut s, text_color);
-        fill(&mut s, layer);
+        assert_eq!(fill(&mut s, layer)["filled"], true, "the result reports the paint");
         let st = s.active().unwrap();
         assert_eq!(st.history.entries().len(), history + 1);
         assert_eq!(st.history.entries().last().unwrap(), "New Type Layer");
@@ -317,7 +317,7 @@ fn locked_or_hidden_image_keeps_its_pixels_and_commits_only_the_selection() {
             let history = s.active().unwrap().history.entries().len();
 
             let temporary = working_text(&mut s, "#000000");
-            fill(&mut s, temporary);
+            assert_eq!(fill(&mut s, temporary)["filled"], false, "{mode}, {blocked:?}: the result says nothing was painted");
             let st = s.active().unwrap();
             let after = st.doc.clone();
             assert_eq!(st.history.entries().len(), history + 1);

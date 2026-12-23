@@ -16,8 +16,9 @@ const NEEDS_DOCUMENT: [&str; 7] = [
     "view.pixelAspectRatio.custom",
 ];
 
-/// Reachable with no document open, as today.
-const KEPT: [&str; 3] = ["view.show.grid", "view.snap", "view.lockGuides"];
+/// Reachable with no document open, as today. Show › Grid is not: without a document only Show Extras Options… is
+/// enabled in View › Show (#18528, measured, later than this test).
+const KEPT: [&str; 2] = ["view.snap", "view.lockGuides"];
 
 fn app_without_document() -> Box<PhotocraftApp> {
     PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default())

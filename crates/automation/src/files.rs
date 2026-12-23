@@ -23,8 +23,13 @@ pub fn open_bytes(name: &str, bytes: &[u8]) -> Result<Opened, AutomationError> {
 
 /// Decode a document that was read through a filesystem capability with custom import options.
 pub fn open_bytes_with_options(name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions) -> Result<Opened, AutomationError> {
-    if Path::new(name).extension().is_some_and(|extension| extension.eq_ignore_ascii_case(photocraft_format::EXTENSION)) {
-        let document = photocraft_format::load_from_bytes(bytes)?;
+    let path = Path::new(name);
+    if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case(photocraft_format::EXTENSION)) {
+        let mut document = photocraft_format::load_from_bytes(bytes)?;
+        // Match local opens even when the bundle was renamed after it was saved.
+        if let Some(file) = path.file_name().and_then(|file| file.to_str()) {
+            document.name = file.to_owned();
+        }
         return Ok(Opened { warnings: photocraft_io::open_warnings(&document), document, source_read_only: false });
     }
     let r = photocraft_io::import_with_options(name, bytes, opts)?;

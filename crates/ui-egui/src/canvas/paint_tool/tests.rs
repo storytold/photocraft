@@ -391,7 +391,7 @@ fn live_stroke_uses_pen_tilt_and_redraws_partially() {
     app.run("tools.setBrush", json!({ "brush": tilt })).unwrap();
     app.ui.tool = Tool::Brush;
     let mut seen = composite_revision(&mut app, &ctx, 0, None);
-    app.stylus.feed.set(Some(crate::stylus::PenSample { pressure: 1.0, tilt_x: 60.0, tilt_y: 0.0, rotation: 0.0, eraser: false }));
+    app.stylus.feed.set(Some(crate::stylus::PenSample { rotation_available: None, pressure: 1.0, tilt_x: 60.0, tilt_y: 0.0, rotation: 0.0, eraser: false }));
     tool_event(&mut app, ToolEvent::Down { x: 100.0, y: 45.0, pressure: 1.0 }, M);
     for x in [300.0, 600.0, 900.0] {
         tool_event(&mut app, ToolEvent::Move { x, y: 45.0, pressure: 1.0 }, M);
@@ -514,7 +514,9 @@ fn painting_a_group_is_refused_at_the_press_with_a_message() {
             Tool::CloneStamp => "Could not use the clone stamp tool because the source is a group.".to_string(),
             // The Red Eye tool's measured alert (#12574).
             Tool::RedEye => "Could not use the red eye removal tool because the pixels in a group cannot be edited without merging the group.".to_string(),
-            _ => format!("Could not use the {} because the target layer is a group.", tool.label()),
+            Tool::Pencil => "Could not use the pencil because the pixels in a group cannot be edited without merging the group.".to_string(),
+            // The Eraser.
+            _ => "Could not use the eraser because the pixels in a group cannot be edited without merging the group.".to_string(),
         };
         assert_eq!(errors(&app)[seen..], [want], "{tool:?}");
         assert!(!testing::in_gesture(&app) && app.live_stroke.is_none(), "{tool:?} starts no stroke");

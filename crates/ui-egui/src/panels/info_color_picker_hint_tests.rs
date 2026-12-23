@@ -88,3 +88,22 @@ fn info_panel_hints_only_while_the_open_picker_samples_the_image() {
     h.run_steps(4);
     assert!(shows_hint(&h), "the app's own picker that stands in samples the image");
 }
+
+/// Edit > Fill open: a click on the image picks the Foreground colour, so the hint shows, whichever tool is selected,
+/// and goes when the dialog closes (#14654). The modal layer hides the docked panel from the accessibility tree, so the
+/// hint line itself is read.
+#[test]
+fn info_panel_hints_a_click_on_the_image_while_fill_is_open() {
+    for tool in [crate::state::Tool::Brush, crate::state::Tool::Eyedropper] {
+        let mut app = app_with_info_panel();
+        crate::tool_memory::select(&mut app, tool);
+        assert!(super::hint(&app).is_none(), "{tool:?}: no hint before Fill opens");
+
+        let id = crate::dialogs::fill_ui::open(&mut app);
+        assert!(super::hint(&app).is_some(), "{tool:?}: the hint shows while Fill is open");
+
+        let ctx = app.ctx().clone();
+        assert!(app.framework.dialogs.cancel_by_id(&ctx, id));
+        assert!(super::hint(&app).is_none(), "{tool:?}: the hint goes when Fill closes");
+    }
+}

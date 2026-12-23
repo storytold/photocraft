@@ -194,6 +194,8 @@ pub(crate) fn digit_name(d: Digits) -> &'static str {
         Digits::Telugu => "telugu",
         Digits::Kannada => "kannada",
         Digits::Malayalam => "malayalam",
+        Digits::ArabicIndic => "arabicIndic",
+        Digits::Persian => "persian",
     }
 }
 

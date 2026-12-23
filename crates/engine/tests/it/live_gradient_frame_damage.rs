@@ -229,6 +229,7 @@ fn changed_gradient_mappings_cover_all_styles_offsets_align_and_reference() {
                     position: photocraft_doc::StrokePosition::Inside,
                     paint: photocraft_doc::FxPaint::Gradient(gradient),
                     overprint: false,
+                    fill: Default::default(),
                 }));
             }
             Ok(())
@@ -367,6 +368,7 @@ fn mask_stroke_frame_change_repaints_distant_gradient_but_plain_mask_damage_stay
                     position: photocraft_doc::StrokePosition::Inside,
                     paint: photocraft_doc::FxPaint::Gradient(gradient),
                     overprint: false,
+                    fill: Default::default(),
                 }));
                 Ok(())
             })
@@ -425,6 +427,7 @@ fn an_interior_mask_hole_keeps_gradient_stroke_damage_local() {
             position: photocraft_doc::StrokePosition::Inside,
             paint: photocraft_doc::FxPaint::Gradient(gradient),
             overprint: false,
+            fill: Default::default(),
         }));
         Ok(())
     })
@@ -476,6 +479,7 @@ fn mask_build_fallback_change_is_visible_in_cached_stroke_coverage() {
             position: photocraft_doc::StrokePosition::Inside,
             paint: photocraft_doc::FxPaint::Gradient(gradient),
             overprint: false,
+            fill: Default::default(),
         }));
         Ok(())
     })
@@ -540,6 +544,7 @@ fn feather_rounding_stroke_frame_changes_use_the_actual_renderer_maps() {
             position: photocraft_doc::StrokePosition::Inside,
             paint: photocraft_doc::FxPaint::Gradient(gradient),
             overprint: false,
+            fill: Default::default(),
         }));
         Ok(())
     })

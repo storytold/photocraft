@@ -174,6 +174,38 @@ fn typed_inks_reopen_in_another_document_whose_profile_differs() {
 }
 
 #[test]
+fn inks_edited_after_another_documents_pick_convert_through_the_working_profile() {
+    use craft::color_ui::ui::{ColorPickerDialog, PickedColor};
+    use photocraft_engine::color_cmds::ColorExt;
+
+    let mut app = chart(8);
+    app.run("edit.colorSettings", json!({"workingCmyk": "coated-cmyk"})).unwrap();
+    app.run("edit.assignProfile", json!({"profile": "coated-fogra39"})).unwrap();
+    let tagged = craft::cms::convert::CmykConverter::new(app.session.color().document_profile(&app.session.active().unwrap().doc)).unwrap();
+    let working = craft::cms::convert::CmykConverter::new(app.session.color().working(photocraft_doc::ColorMode::Cmyk)).unwrap();
+    let rgb8 = |c: &craft::cms::convert::CmykConverter, inks: [f32; 4]| c.to_srgb(inks).map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let enter = |app: &mut PhotocraftApp, inks: [f32; 4]| {
+        // The picker still converts the way it opened: the sampled document's profile.
+        let color = craft::theme::Srgba::from_rgb_array(tagged.to_srgb(inks).map(|v| v.clamp(0.0, 1.0)));
+        let id = color_picker_ui::open(app, "foreground");
+        app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id).unwrap().set_color(PickedColor::cmyk(color, inks.map(|v| v * 100.)));
+        crate::dialogs::testing::confirm(app, id).unwrap();
+    };
+    enter(&mut app, [0.95, 0.1, 0.0, 0.0]);
+
+    app.run("file.new", json!({"width": 8, "height": 8, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
+    let edited = [0.95, 0.1, 0.0, 0.35];
+    assert_ne!(rgb8(&tagged, edited), rgb8(&working, edited), "the two profiles must separate these inks differently");
+    enter(&mut app, edited);
+    let stored = app.session.tools.foreground;
+    let stored = [stored[0], stored[1], stored[2]].map(|v| (v * 255.0).round() as u8);
+    assert_eq!(stored, rgb8(&working, edited), "edited inks convert through the working CMYK, not the earlier document's");
+    assert!(color_picker_ui::same_inks(app.session.tools.picked_role_cmyk(0).unwrap(), edited));
+    let recent = crate::paint_picker::recent_colors(&app.session)[0].map(|v| (v * 255.0).round() as u8);
+    assert_eq!(recent, stored, "the Recently Used Colors record the colour the swatch got");
+}
+
+#[test]
 fn sampling_in_a_reopened_tool_picker_switches_to_the_sample_profile() {
     use crate::input::shortcut_dispatch::tests::app_harness;
     use egui::accesskit::Role;

@@ -67,6 +67,38 @@ fn history_len(h: &H) -> usize {
     h.state().session.active().unwrap().history.entries().len()
 }
 
+/// #24959: a field stacked below its label still has an accessible value but the bar clips it.
+#[test]
+fn brush_percent_fields_stay_on_the_angle_row_at_larger_font_sizes() {
+    use photocraft_engine::prefs::{UiDensity, UiFontSize};
+    for (density, size) in [(UiDensity::Compact, UiFontSize::Medium), (UiDensity::Compact, UiFontSize::Large), (UiDensity::Comfortable, UiFontSize::Large)] {
+        // Install the saved font size before the first frame, as at desktop startup.
+        let ctx = egui::Context::default();
+        let mut session = photocraft_engine::Session::new();
+        session.edit_prefs(|p| {
+            p.interface.ui_font_size = size;
+            p.interface.density = density;
+        });
+        crate::theme::set_ui_font_size(&ctx, size);
+        PhotocraftApp::setup_context(&ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(ctx.clone(), session, crate::Services::default());
+        app.run("file.new", json!({"width": 80, "height": 80})).unwrap();
+        app.ui.tool = Tool::Brush;
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        let mut h = Harness::builder().with_context(ctx).with_size(vec2(1920.0, 800.0)).build_eframe(move |_cc| app);
+        h.run_steps(6);
+        let angle = field(&h, "Angle");
+        let mut right = 0.0;
+        for name in ["Opacity", "Flow", "Smoothing"] {
+            let value = field(&h, name);
+            assert!(value.y_range().contains(angle.center().y), "{density:?} {size:?} {name} {value:?} off the angle row {angle:?}");
+            assert!(value.left() >= right && value.right() <= angle.left(), "{density:?} {size:?} {name} {value:?} overlaps a neighbour");
+            assert!(chevron(&h, name).is_some(), "{density:?} {size:?} {name} slider");
+            right = value.right();
+        }
+    }
+}
+
 #[test]
 fn every_painting_tool_percent_field_has_the_slider_chevron() {
     let fields: [(Tool, &[&str]); 4] = [

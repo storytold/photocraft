@@ -218,6 +218,7 @@ fn gradient_fills_and_strokes_keep_centre_sampling() {
         position: StrokePosition::Inside,
         paint: FxPaint::Gradient(g),
         overprint: false,
+        fill: Default::default(),
     });
     let d = shape_doc(SampleType::U8, stroke);
     let row = render(&d, Rect::new(100, 150, 300, 151));

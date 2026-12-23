@@ -8,7 +8,7 @@
 //! web runner's Pointer Events and automation's simulated pen, and the Windows barrel button and pen end reach the
 //! UI as services.
 
-use craft_tablet::Sample;
+use craft_tablet::{Reading, Sample};
 use photocraft_ui_egui::stylus::{PenSample, StylusFeed};
 
 /// A tablet sample (radians) as the UI's pen sample (degrees, rotation 0..360 clockwise).
@@ -18,12 +18,26 @@ pub fn pen_sample(s: Sample) -> PenSample {
         tilt_x: s.tilt[0].to_degrees(),
         tilt_y: s.tilt[1].to_degrees(),
         rotation: s.rotation.to_degrees().rem_euclid(360.0),
+        rotation_available: None,
         eraser: s.eraser,
     }
     .sanitized()
 }
 
-/// Writes tablet samples into `feed` (`None` = a mouse).
+/// The producer evidence stays paired with the original numeric reading, including a real zero.
+pub fn pen_reading(reading: Reading) -> PenSample {
+    let mut pen = pen_sample(reading.sample);
+    pen.rotation_available = if reading.sample.rotation.is_finite() { reading.rotation_available } else { Some(false) };
+    pen
+}
+
+/// Writes paired native readings into `feed` (`None` = a mouse).
+pub fn reading_sink(feed: StylusFeed) -> impl Fn(Option<Reading>) + Send + Sync + 'static {
+    move |reading| feed.set(reading.map(pen_reading))
+}
+
+/// Legacy sample-only fixtures intentionally provide no rotation provenance.
+#[cfg(test)]
 pub fn sink(feed: StylusFeed) -> impl Fn(Option<Sample>) + Send + Sync + 'static {
     move |s| feed.set(s.map(pen_sample))
 }
@@ -32,7 +46,7 @@ pub fn sink(feed: StylusFeed) -> impl Fn(Option<Sample>) + Send + Sync + 'static
 /// The canvas reads pressure from the feed, so the adapter hands the frame none. Keep the result until the
 /// event loop returns and call its `raw_input_hook` before each frame's input is processed.
 pub fn start(cc: &eframe::CreationContext<'_>, feed: &StylusFeed, wintab: bool) -> craft_tablet::egui::Tablet {
-    let options = craft_tablet::egui::Options::new("photocraft").frame_force(false).wintab(wintab).sink(sink(feed.clone()));
+    let options = craft_tablet::egui::Options::new("photocraft").frame_force(false).wintab(wintab).reading_sink(reading_sink(feed.clone()));
     craft_tablet::egui::Tablet::start(&cc.egui_ctx, cc.winit_window().cloned(), options)
 }
 
@@ -105,14 +119,37 @@ mod tests {
     #[test]
     fn samples_map_and_sanitize() {
         let p = pen_sample(degrees(0.25, 30.0, -10.0, 90.0, true));
-        assert!(close(p, PenSample { pressure: 0.25, tilt_x: 30.0, tilt_y: -10.0, rotation: 90.0, eraser: true }), "{p:?}");
+        assert!(close(p, PenSample { rotation_available: None, pressure: 0.25, tilt_x: 30.0, tilt_y: -10.0, rotation: 90.0, eraser: true }), "{p:?}");
         let p = pen_sample(degrees(f32::NAN, 500.0, f32::NEG_INFINITY, -45.0, false));
-        assert!(close(p, PenSample { pressure: 1.0, tilt_x: 90.0, tilt_y: 0.0, rotation: 315.0, eraser: false }), "{p:?}");
+        assert!(close(p, PenSample { rotation_available: None, pressure: 1.0, tilt_x: 90.0, tilt_y: 0.0, rotation: 315.0, eraser: false }), "{p:?}");
         let feed = StylusFeed::default();
         let f = sink(feed.clone());
         f(Some(Sample { pressure: 0.5, ..Default::default() }));
         assert_eq!(feed.get().map(|p| p.pressure), Some(0.5));
         f(None);
+        assert_eq!(feed.get(), None);
+    }
+
+    #[test]
+    fn paired_rotation_readings_reach_the_feed_without_inventing_a_zero_reading() {
+        let feed = StylusFeed::default();
+        let send = reading_sink(feed.clone());
+        let zero = degrees(0.5, 15.0, -10.0, 0.0, false);
+        for available in [Some(true), Some(false), None] {
+            send(Some(Reading::new(zero, available)));
+            let sample = feed.get().unwrap();
+            assert_eq!(sample.rotation, 0.0);
+            assert_eq!(sample.rotation_available, available);
+            assert!(close(sample, pen_sample(zero)));
+        }
+        // Known absence wins even over a nonzero numeric fallback from a producer.
+        send(Some(Reading::new(degrees(0.5, 0.0, 0.0, 90.0, false), Some(false))));
+        assert_eq!(feed.get().unwrap().rotation_available, Some(false));
+        // Validate before numeric sanitization could hide the original nonfinite angle.
+        let mut invalid = Reading::new(zero, Some(true));
+        invalid.sample.rotation = f32::NAN;
+        assert_eq!(pen_reading(invalid).rotation_available, Some(false));
+        send(None);
         assert_eq!(feed.get(), None);
     }
 

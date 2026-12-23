@@ -229,7 +229,7 @@ fn render_ramp<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Option<R
 }
 
 fn render_ramp_into<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Option<&Ramp<N>>, quantum: Option<f32>, px: &mut [[f32; N]]) {
-    let (Some(ramp), Fill::Gradient { angle, scale, style, reverse, offset, dither: dith, .. }) = (ramp, f) else {
+    let (Some(ramp), Fill::Gradient { angle, scale, aspect_ratio, style, reverse, offset, dither: dith, .. }) = (ramp, f) else {
         px.fill([0.0; N]);
         return;
     };
@@ -239,10 +239,29 @@ fn render_ramp_into<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Opt
     }
     // Linear and Reflected end points on whole pixels, as Photoshop (crate::fill_layout).
     let (angle, scale, offset) = &crate::fill_layout::gradient_layout(*style, *angle, *scale, *offset, frame);
+    let ratio = if aspect_ratio.is_finite() { aspect_ratio.clamp(1.0, 20.0) } else { 1.0 };
+    let ellipse = (ratio != 1.0 && matches!(style, GradientStyle::Radial | GradientStyle::Diamond)).then(|| {
+        let (w, h) = frame_dims(frame);
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let (_, len) = gradient_units(*angle, w, h);
+        (w / 2.0 + offset.0 * w, h / 2.0 + offset.1 * h, sin, cos, len * scale.max(1e-3) / 2.0)
+    });
     let row = |y: i32, out: &mut [[f32; N]]| {
         for (i, p) in out.iter_mut().enumerate() {
             let x = rect.x0 + i as i32;
-            let t = crate::effects::gradient_t(*style, *angle, *scale, *reverse, *offset, frame, x as f32 + 0.5, y as f32 + 0.5);
+            let t = if let Some((cx, cy, sin, cos, radius)) = ellipse {
+                // Subtract the frame origin before converting to float: a fractional correction
+                // to a large absolute pixel position would round off before measuring the reach.
+                let dx = (i64::from(x) - i64::from(frame.x0)) as f32 + 0.5 - cx;
+                let dy = (i64::from(y) - i64::from(frame.y0)) as f32 + 0.5 - cy;
+                let along = dx * cos - dy * sin;
+                let across = (dx * sin + dy * cos) * ratio;
+                let reach = if *style == GradientStyle::Radial { (along * along + across * across).sqrt() } else { along.abs() + across.abs() };
+                let t = (reach / radius).clamp(0.0, 1.0);
+                if *reverse { 1.0 - t } else { t }
+            } else {
+                crate::effects::gradient_t(*style, *angle, *scale, *reverse, *offset, frame, x as f32 + 0.5, y as f32 + 0.5)
+            };
             *p = ramp.sample(t);
             if *dith {
                 dither_channels_to(p.get_mut(..N.saturating_sub(1)).unwrap_or_default(), x, y, quantum);
@@ -326,6 +345,46 @@ pub fn from_handles(style: GradientStyle, from: [f32; 2], to: [f32; 2], frame: R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_mask_aligned_ellipses_keep_their_ramp_far_from_the_canvas_origin() {
+        use photocraft_doc::{Color, Layer, LayerContent, LayerMask};
+
+        let canvas = Rect::new(0, 0, 300_000, 32);
+        let sample = |fill: &Fill, origin| {
+            let expected_frame = Rect::new(origin, 8, origin + 4, 12);
+            let mut layer = Layer::new("Masked gradient", LayerContent::Fill(fill.clone()));
+            let mut mask = LayerMask::hide_all();
+            mask.surface.fill_rect(expected_frame, &[1.0]);
+            layer.mask = Some(mask);
+            let frame = crate::content::fill_frame(&layer, canvas);
+            assert_eq!(frame, expected_frame);
+            render(fill, Rect::new(origin + 3, 9, origin + 4, 10), frame)[0]
+        };
+
+        let angle = 37.0_f64;
+        let scale = 2.0_f64;
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let (dx, dy) = (1.5_f64, -0.5_f64);
+        let along = dx * cos - dy * sin;
+        for style in [GradientStyle::Radial, GradientStyle::Diamond] {
+            for ratio in [1.0_f64, 3.0] {
+                let across = (dx * sin + dy * cos) * ratio;
+                let reach = if style == GradientStyle::Radial { along.hypot(across) } else { along.abs() + across.abs() };
+                let t = (reach / (2.0 * scale)) as f32;
+                let mut fill = Fill::gradient(vec![(t - 0.01, Color::BLACK), (t + 0.01, Color::WHITE)], angle as f32, scale as f32, style, false);
+                if let Fill::Gradient { aspect_ratio, align, dither, .. } = &mut fill {
+                    *aspect_ratio = ratio as f32;
+                    *align = true;
+                    *dither = false;
+                }
+                let near = sample(&fill, 0);
+                let far = sample(&fill, 190_000);
+                assert!((near[0] - 0.5).abs() < 1e-4, "{style:?} ratio {ratio}: independent midpoint {near:?}");
+                assert_eq!(near, far, "{style:?} ratio {ratio} changes when only the mask frame's origin moves");
+            }
+        }
+    }
 
     /// A NaN position (from a non-finite angle in a file) returns the last stop and does not panic.
     #[test]
@@ -424,6 +483,7 @@ mod tests {
     #[test]
     fn ramp_midpoints_and_opacity() {
         let f = Fill::Gradient {
+            aspect_ratio: 1.0,
             stops: vec![(1.0, Color::WHITE), (0.0, Color::BLACK)],
             angle: 0.0,
             scale: 1.0,

@@ -86,9 +86,15 @@ fn conv_row<const N: usize>(src: &[f32], dst: &mut [f32], kernel: &[f32]) {
     }
 }
 
-fn with_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, mut f: impl FnMut(f32, f32) -> f32) -> Vec<f32> {
-    let k = gaussian_kernel(radius);
-    let blurred = conv_sep(src, out, &k, &k, ctx.alpha);
+pub(crate) fn unsharp(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, threshold: f32) -> Vec<f32> {
+    let kernel = gaussian_kernel(radius);
+    let blurred = conv_sep(src, out, &kernel, &kernel, ctx.alpha);
+    unsharp_from_blur(src, out, ctx, amount, threshold, &blurred)
+}
+
+pub(super) fn unsharp_from_blur(src: &Image, out: Rect, ctx: &Ctx, amount: f32, threshold: f32, blurred: &[f32]) -> Vec<f32> {
+    let k = amount / 100.0;
+    let t = threshold / 255.0;
     let mut res = src.crop(out);
     let n = src.ch;
     let cc = if ctx.alpha { n - 1 } else { n };
@@ -97,17 +103,10 @@ fn with_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, mut f: impl FnMut(f
             continue;
         }
         for c in 0..cc {
-            px[c] = f(px[c], bl[c]);
+            let o = px[c];
+            let d = o - bl[c];
+            px[c] = if d.abs() + 1e-6 >= t { o + k * d } else { o };
         }
     }
     res
-}
-
-pub(crate) fn unsharp(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, threshold: f32) -> Vec<f32> {
-    let k = amount / 100.0;
-    let t = threshold / 255.0;
-    with_blur(src, out, ctx, radius, |o, b| {
-        let d = o - b;
-        if d.abs() + 1e-6 >= t { o + k * d } else { o }
-    })
 }

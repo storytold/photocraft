@@ -469,6 +469,7 @@ fn selected_shape_gradient_and_full_picker_edit_the_layer() {
 
 fn test_gradient() -> photocraft_doc::Fill {
     photocraft_doc::Fill::Gradient {
+        aspect_ratio: 1.0,
         stops: vec![(0.0, photocraft_doc::Color::rgba(0.123456, 0.5, 0.75, 1.0)), (1.0, photocraft_doc::Color::rgba(0.9, 0.2, 0.1, 0.6))],
         angle: 30.0,
         scale: 0.5,
@@ -755,9 +756,14 @@ fn arrow_down_at_zero_width_keeps_a_strokeless_shape_strokeless() {
         h.run_steps(3);
         assert!(shape(h.state()).stroke.is_none(), "Properties={properties}: Down at 0 px added a stroke");
         assert_eq!(history(h.state()), before, "Properties={properties}: no history step");
-        // The field has the keys: Up still enables a 1 px stroke.
+        // The field has the keys: Up still enables a 1 px stroke. The options bar's stroke width applies when its value
+        // commits, not on each arrow step (#19757, measured): Enter commits it there.
         h.key_press(Key::ArrowUp);
         h.run_steps(3);
+        if !properties {
+            h.key_press(Key::Enter);
+            h.run_steps(3);
+        }
         assert_eq!(shape(h.state()).stroke.as_ref().map(|s| s.width), Some(1.0), "Properties={properties}");
     }
 }

@@ -124,7 +124,8 @@ fn svgz_stack_source_is_cached_per_decode_path() {
     legacy.stack_mode = Some(photocraft_doc::StackMode::Mean);
     let mut vector = legacy.clone();
     vector.svgz_as_vector = true;
-    assert_eq!(render(doc, &legacy).unwrap().unwrap().rgba(1, 1), [1., 0., 0., 1.], "ordinary import keeps the readable pixels");
+    let legacy_px = render(doc, &legacy).unwrap().unwrap().rgba(1, 1);
+    assert!(legacy_px.iter().zip([1., 0., 0., 1.]).all(|(got, want)| (got - want).abs() < 1e-6), "ordinary import keeps the readable pixels: {legacy_px:?}");
     assert!(render(doc, &vector).is_err(), "the strict SVG path still refuses the incomplete source");
 }
 

@@ -49,27 +49,25 @@ fn stroke_emboss_shades_the_stroke_band_only() {
             s.execute("layer.layerStyle.stroke", json!({"size": 10, "position": "outside", "color": "#c0c0c0"})).unwrap();
         }
         if let Some(style) = bevel {
-            s.execute("layer.layerStyle.bevelEmboss", json!({"style": style, "size": 6, "depth": 200})).unwrap();
+            s.execute("layer.layerStyle.bevelEmboss", json!({"style": style, "size": 6, "depth": 200, "highlightOpacity": 75, "shadowOpacity": 75})).unwrap();
         }
         let d = &s.active().unwrap().doc;
         photocraft_compose::render(d, d.bounds()).into_px()
     };
     let at = |px: &[[f32; 4]], x: usize, y: usize| px[y * 120 + x];
     let (plain, embossed) = (render(true, None), render(true, Some("stroke")));
-    // The stroked outline is bevelled inward, inside the stroke only (the stroke covers rows
-    // 15..25 above the shape and 65..75 below it; flat it is 0.753): its top edge faces the
-    // light, its bottom edge away from it, and the stroke's inner part stays flat.
-    for ((x, y), change) in [((60, 16), 1.0), ((60, 73), -1.0), ((60, 23), 0.0), ((60, 66), 0.0)] {
-        let (e, p) = (at(&embossed, x, y)[0], at(&plain, x, y)[0]);
-        let ok = if change > 0.0 {
-            e > p + 0.1
-        } else if change < 0.0 {
-            e < p - 0.1
-        } else {
-            (e - p).abs() < 1e-3
-        };
-        assert!(ok, "({x}, {y}): {e} vs {p}");
-    }
+    // #24006: an outside stroke embosses outward from the shape's own edge across the stroke
+    // band (rows 15..25 above the shape and 65..75 below it; flat it is 0.753): on the top band
+    // the highlight is strongest next to the shape (row 25) and fades toward the outer edge
+    // (row 15); on the bottom band the shadow is strongest next to the shape (row 65) and fades
+    // outward (row 75). The emboss stays in the stroke band.
+    let flat = at(&plain, 60, 23)[0];
+    let (near_top, far_top) = (at(&embossed, 60, 23)[0], at(&embossed, 60, 16)[0]);
+    let (near_bottom, far_bottom) = (at(&embossed, 60, 66)[0], at(&embossed, 60, 73)[0]);
+    assert!(near_top > far_top + 0.05, "the top band's highlight is next to the shape, fading outward: near {near_top}, far {far_top}");
+    assert!(near_top > flat + 0.05, "the top band is lit next to the shape: {near_top} vs flat {flat}");
+    assert!(near_bottom < far_bottom - 0.05, "the bottom band's shadow is next to the shape, fading outward: near {near_bottom}, far {far_bottom}");
+    assert!(near_bottom < flat - 0.05, "the bottom band is shaded next to the shape: {near_bottom} vs flat {flat}");
     // …while the layer's own pixels and the backdrop stay as they were (an Inner Bevel would
     // shade the rectangle's edge).
     for (x, y) in [(32, 30), (60, 45), (87, 62), (5, 5)] {
@@ -258,6 +256,153 @@ fn clear_and_undo() {
     assert_eq!(effects(&s).len(), 1);
 }
 
+#[test]
+fn style_mutations_discard_only_preserved_effect_blocks_and_undo_restores_them() {
+    for action in ["clear", "delete", "replace", "add-delete"] {
+        let mut s = session();
+        if action != "add-delete" {
+            s.execute("layer.layerStyle.stroke", json!({"size": 3})).unwrap();
+        }
+        let id = s.active().unwrap().active_layer.unwrap();
+        s.edit("seed opaque PSD style", |doc, _| {
+            let l = doc.layer_mut(id).unwrap();
+            l.effects.psd_raw = Some(std::sync::Arc::new(vec![0, 0, 0, 1]));
+            l.psd_blocks.push((*b"lrFX", std::sync::Arc::new(vec![1, 2, 3])));
+            l.psd_blocks.push((*b"lmfx", std::sync::Arc::new(vec![4, 5, 6])));
+            l.psd_blocks.push((*b"lyvr", std::sync::Arc::new(vec![7, 8, 9])));
+            Ok(())
+        })
+        .unwrap();
+        match action {
+            "clear" => {
+                s.execute("layer.layerStyle.clear", json!({})).unwrap();
+            }
+            "delete" => {
+                s.execute("layer.layerStyle.clear", json!({"effect": 0})).unwrap();
+            }
+            "add-delete" => {
+                s.execute("layer.layerStyle.stroke", json!({"size": 3})).unwrap();
+                s.execute("layer.layerStyle.clear", json!({"effect": 0})).unwrap();
+            }
+            _ => {
+                s.execute("layer.layerStyle.replace", json!({"layer": id.0, "effects": []})).unwrap();
+            }
+        }
+        let l = s.active().unwrap().doc.layer(id).unwrap();
+        assert!(l.effects.psd_raw.is_none(), "{action}");
+        assert!(!l.psd_blocks.iter().any(|(k, _)| matches!(k, b"lrFX" | b"lmfx")), "{action}");
+        assert!(l.psd_blocks.iter().any(|(k, _)| k == b"lyvr"), "unrelated metadata survives {action}");
+        s.execute("edit.undo", json!({})).unwrap();
+        let l = s.active().unwrap().doc.layer(id).unwrap();
+        assert!(l.effects.psd_raw.is_some(), "undo restores opaque modern style for {action}");
+        assert!(l.psd_blocks.iter().any(|(k, _)| k == b"lrFX"), "undo restores legacy style for {action}");
+        assert!(l.psd_blocks.iter().any(|(k, _)| k == b"lmfx"), "undo restores modern style for {action}");
+        assert!(l.psd_blocks.iter().any(|(k, _)| k == b"lyvr"), "undo retains unrelated metadata for {action}");
+    }
+}
+
+#[test]
+fn clear_selected_layers_includes_opaque_style_and_preserves_unrelated_layers_and_blocks() {
+    let mut s = session();
+    let decoded = s.active().unwrap().active_layer.unwrap();
+    let opaque = s.execute("layer.new.layer", json!({"name": "Opaque style"})).unwrap()["layer"].as_u64().unwrap();
+    let legacy = s.execute("layer.new.layer", json!({"name": "Legacy-only style"})).unwrap()["layer"].as_u64().unwrap();
+    let group = s.execute("layer.new.group", json!({"name": "Opaque group"})).unwrap()["layer"].as_u64().unwrap();
+    let untouched = s.execute("layer.new.layer", json!({"name": "Untouched"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.layerStyle.stroke", json!({"layer": decoded.0, "size": 3})).unwrap();
+    s.edit("seed opaque PSD style", |doc, _| {
+        let layer = doc.layer_mut(photocraft_doc::LayerId(opaque)).unwrap();
+        layer.effects.psd_raw = Some(std::sync::Arc::new(vec![1, 2, 3]));
+        layer.psd_blocks.push((*b"lrFX", std::sync::Arc::new(vec![4, 5])));
+        layer.psd_blocks.push((*b"lyvr", std::sync::Arc::new(vec![6, 7])));
+        doc.layer_mut(photocraft_doc::LayerId(legacy)).unwrap().psd_blocks.push((*b"lmfx", std::sync::Arc::new(vec![10, 11])));
+        doc.layer_mut(photocraft_doc::LayerId(group)).unwrap().effects.psd_raw = Some(std::sync::Arc::new(vec![12, 13]));
+        doc.layer_mut(photocraft_doc::LayerId(untouched)).unwrap().psd_blocks.push((*b"lmfx", std::sync::Arc::new(vec![8, 9])));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.select", json!({"layer": decoded.0, "mode": "replace"})).unwrap();
+    s.execute("layer.select", json!({"layer": opaque, "mode": "add"})).unwrap();
+    s.execute("layer.select", json!({"layer": legacy, "mode": "add"})).unwrap();
+    s.execute("layer.select", json!({"layer": group, "mode": "add"})).unwrap();
+    s.execute("layer.layerStyle.clear", json!({})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert!(doc.layer(decoded).unwrap().effects.items.is_empty());
+    let opaque_after = doc.layer(photocraft_doc::LayerId(opaque)).unwrap();
+    assert!(opaque_after.effects.psd_raw.is_none());
+    assert!(!opaque_after.psd_blocks.iter().any(|(k, _)| matches!(k, b"lrFX" | b"lmfx")));
+    assert!(opaque_after.psd_blocks.iter().any(|(k, b)| k == b"lyvr" && b.as_ref() == &[6, 7]));
+    assert!(!doc.layer(photocraft_doc::LayerId(legacy)).unwrap().psd_blocks.iter().any(|(k, _)| matches!(k, b"lrFX" | b"lmfx")));
+    assert_eq!(doc.layer(photocraft_doc::LayerId(group)).unwrap().effects.psd_raw.as_deref().map(|b| b.as_slice()), Some(&[12, 13][..]));
+    assert!(doc.layer(photocraft_doc::LayerId(untouched)).unwrap().psd_blocks.iter().any(|(k, b)| k == b"lmfx" && b.as_ref() == &[8, 9]));
+}
+
+#[test]
+fn unchanged_empty_replace_preserves_opaque_style_blocks() {
+    let mut s = session();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("seed opaque PSD style", |doc, _| {
+        let l = doc.layer_mut(id).unwrap();
+        l.effects.psd_raw = Some(std::sync::Arc::new(vec![0, 0, 0, 1]));
+        l.psd_blocks.push((*b"lrFX", std::sync::Arc::new(vec![1, 2, 3])));
+        l.psd_blocks.push((*b"lmfx", std::sync::Arc::new(vec![4, 5, 6])));
+        l.psd_blocks.push((*b"lyvr", std::sync::Arc::new(vec![7, 8, 9])));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.layerStyle.replace", json!({"layer": id.0, "blendingOptions": {}, "effects": []})).unwrap();
+    let l = s.active().unwrap().doc.layer(id).unwrap();
+    assert!(l.effects.psd_raw.is_some());
+    assert!(l.psd_blocks.iter().any(|(k, _)| k == b"lrFX"));
+    assert!(l.psd_blocks.iter().any(|(k, _)| k == b"lmfx"));
+    assert!(l.psd_blocks.iter().any(|(k, _)| k == b"lyvr"));
+}
+
+/// A legacy `lrFX` block kept beside a modern style goes with the style it described: it parses to nothing for a bevel,
+/// so the export could not tell the style was cleared and would write the bevel back.
+#[test]
+fn clearing_the_style_drops_the_kept_legacy_block() {
+    let mut s = session();
+    s.execute("layer.layerStyle.colorOverlay", json!({"color": "#ff0000"})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("Keep lrFX", |doc, _| {
+        doc.layer_mut(id).unwrap().psd_blocks.push((*b"lrFX", std::sync::Arc::new(vec![0, 0, 0, 0])));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.layerStyle.clear", json!({})).unwrap();
+    let d = s.active().unwrap();
+    assert!(!d.doc.layer(id).unwrap().psd_blocks.iter().any(|(k, _)| k == b"lrFX"));
+}
+
+/// The same for a single effect deleted, and for one moved or copied by its index: the kept legacy block of the layer
+/// that lost an effect, and of the layer that got one, is dropped.
+#[test]
+fn deleting_or_moving_one_effect_drops_the_kept_legacy_block() {
+    let has_lrfx = |s: &Session, id| s.active().unwrap().doc.layer(id).unwrap().psd_blocks.iter().any(|(k, _)| k == b"lrFX");
+    let keep = |s: &mut Session, id| {
+        s.edit("Keep lrFX", |doc, _| {
+            doc.layer_mut(id).unwrap().psd_blocks.push((*b"lrFX", std::sync::Arc::new(vec![0, 0, 0, 0])));
+            Ok(())
+        })
+        .unwrap();
+    };
+    let mut s = session();
+    s.execute("layer.layerStyle.colorOverlay", json!({"color": "#ff0000"})).unwrap();
+    let from = s.active().unwrap().active_layer.unwrap();
+    let to = s.execute("layer.new.layer", json!({"name": "Target"})).unwrap()["layer"].as_u64().unwrap();
+    let to = photocraft_doc::LayerId(to);
+    keep(&mut s, from);
+    keep(&mut s, to);
+    s.execute("layer.layerStyle.transferEffects", json!({"from": from.0, "to": to.0, "effect": 0})).unwrap();
+    assert!(!has_lrfx(&s, from), "the source lost its block");
+    assert!(!has_lrfx(&s, to), "the destination lost its block");
+    s.execute("layer.layerStyle.colorOverlay", json!({"layer": from.0, "color": "#00ff00"})).unwrap();
+    keep(&mut s, from);
+    s.execute("layer.layerStyle.clear", json!({"layer": from.0, "effect": 0})).unwrap();
+    assert!(!has_lrfx(&s, from), "Delete Effect dropped it");
+}
+
 /// #3102: an effect row dropped on the Delete button deletes only that effect, in one step.
 #[test]
 fn clear_one_effect_by_index() {
@@ -265,15 +410,24 @@ fn clear_one_effect_by_index() {
     s.execute("layer.layerStyle.dropShadow", json!({})).unwrap();
     s.execute("layer.layerStyle.colorOverlay", json!({"color": "#ff0000"})).unwrap();
     let layer = s.active().unwrap().active_layer.unwrap().0;
+    s.edit("Keep legacy effects", |doc, _| {
+        let layer = doc.layer_mut(photocraft_doc::LayerId(layer)).unwrap();
+        layer.psd_blocks.push((*b"lrFX", std::sync::Arc::new(vec![0, 0, 0, 0])));
+        Ok(())
+    })
+    .unwrap();
     // Stored in the canonical list order, so the overlay is row 0 and the shadow row 1.
     s.execute("layer.layerStyle.clear", json!({"layer": layer, "effect": 0})).unwrap();
     assert!(matches!(effects(&s)[..], [Effect::DropShadow(_)]));
+    let kept_legacy = |s: &Session| s.active().unwrap().doc.layer(photocraft_doc::LayerId(layer)).unwrap().psd_blocks.iter().any(|(key, _)| key == b"lrFX");
+    assert!(!kept_legacy(&s));
     for bad in [json!({"effect": 5}), json!({"effect": -1}), json!({"effect": "x"}), json!({"effect": 0, "layer": u64::MAX})] {
         assert!(s.execute("layer.layerStyle.clear", bad).is_err());
     }
     assert_eq!(effects(&s).len(), 1, "bad params change nothing");
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(effects(&s).len(), 2);
+    assert!(kept_legacy(&s));
 }
 
 #[test]
@@ -350,6 +504,7 @@ fn replace_builds_edits_and_preserves_instances() {
         position: StrokePosition::Outside,
         paint: FxPaint::Gradient(Gradient { stops: vec![(0.0, Color::rgb(0.0, 0.0, 1.0)), (1.0, Color::WHITE)], ..Gradient::default() }),
         overprint: false,
+        fill: Default::default(),
     });
     let r = s
         .execute(
@@ -387,6 +542,7 @@ fn replace_rejects_bad_entries_gracefully() {
         position: StrokePosition::Outside,
         paint: FxPaint::Color(Color::BLACK),
         overprint: false,
+        fill: Default::default(),
     });
     for p in [
         json!({}),
@@ -690,6 +846,87 @@ fn stroke_gradient_style_takes_shape_burst_and_refuses_unknown_names() {
     s.execute("layer.layerStyle.gradientOverlay", json!({"style": "shapeburst"})).unwrap();
 }
 
+/// #16766: Fill Type Pattern on a new stroke takes the first library pattern when none is named, with its Scale and
+/// Link with Layer; the pattern goes into the document, and the stroke paints its band.
+#[test]
+fn stroke_fill_type_pattern_takes_a_library_pattern_and_renders() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 120, "height": 90, "background": "#ffffff"})).unwrap();
+    s.execute("shape.create", json!({"kind": "rect", "rect": [30, 25, 60, 40], "fill": "#3f6fd8"})).unwrap();
+    s.execute("layer.layerStyle.stroke", json!({"size": 10, "position": "outside", "fillType": "pattern", "patternScale": 50, "link": false})).unwrap();
+    let Effect::Stroke(st) = &effects(&s)[0] else { panic!("no stroke") };
+    let FxPaint::Pattern { id, scale, .. } = &st.paint else { panic!("not a pattern stroke: {:?}", st.paint) };
+    assert!(!id.is_empty(), "the pattern is resolved");
+    assert_eq!(*scale, 0.5);
+    assert!(!st.fill.link, "Link with Layer");
+    let doc = &s.active().unwrap().doc;
+    assert!(doc.patterns.iter().any(|p| &p.id == id), "the pattern goes into the document");
+    // The stroke covers rows 15..25 above the shape: it is painted there, over the white backdrop.
+    let px = photocraft_compose::render(doc, doc.bounds()).into_px();
+    assert_ne!(px[20 * 120 + 60], [1.0, 1.0, 1.0, 1.0], "the pattern stroke paints its band");
+    assert_eq!(px[5 * 120 + 60], [1.0, 1.0, 1.0, 1.0], "nothing beyond the stroke");
+
+    // A named pattern, and one that does not exist is refused without a change.
+    s.execute("layer.layerStyle.stroke", json!({"fillType": "pattern", "pattern": "Checkerboard"})).unwrap();
+    let before = effects(&s);
+    assert!(matches!(&before[0], Effect::Stroke(StrokeFx { paint: FxPaint::Pattern { id, .. }, .. }) if !id.is_empty()));
+    assert!(s.execute("layer.layerStyle.stroke", json!({"fillType": "pattern", "pattern": "No Such Pattern"})).is_err());
+    assert!(s.execute("layer.layerStyle.stroke", json!({"fillType": "texture"})).is_err(), "an unknown Fill Type is refused");
+    assert_eq!(effects(&s), before, "a refused command changes nothing");
+}
+
+/// #16766: a gradient stroke takes Shape Burst, Align with Layer, Dither and a Method; the Method keeps the editable
+/// stops apart from the baked ones, as a Gradient Overlay's does.
+#[test]
+fn stroke_fill_type_gradient_takes_align_dither_and_method() {
+    let mut s = session();
+    let params =
+        json!({"fillType": "gradient", "from": "#ff0000", "to": "#0000ff", "style": "shapeburst", "align": false, "dither": true, "method": "perceptual"});
+    s.execute("layer.layerStyle.stroke", params).unwrap();
+    let Effect::Stroke(st) = &effects(&s)[0] else { panic!("no stroke") };
+    let FxPaint::Gradient(g) = &st.paint else { panic!("not a gradient stroke: {:?}", st.paint) };
+    assert_eq!(g.style, GradientStyle::ShapeBurst);
+    assert!(!g.align, "Align with Layer");
+    assert!(st.fill.dither, "Dither");
+    let source = st.fill.interpolation.as_ref().expect("the Method is recorded");
+    assert_eq!(source.method, "perceptual");
+    assert_eq!(source.stops.iter().map(|s| s.1).collect::<Vec<_>>(), vec![Color::rgb(1.0, 0.0, 0.0), Color::rgb(0.0, 0.0, 1.0)]);
+    assert!(g.stops.len() > 2, "the method bakes the curve the compositors draw");
+
+    // An edit of the geometry alone, as the dialog sends it, keeps the baked curve and the record.
+    let snapshot = serde_json::to_value(&effects(&s)[0]).unwrap();
+    s.execute("layer.layerStyle.replace", json!({"effects": [{"kind": "stroke", "fx": snapshot, "params": {"fillType": "gradient", "reverse": true}}]}))
+        .unwrap();
+    let Effect::Stroke(edited) = &effects(&s)[0] else { panic!("no stroke") };
+    let FxPaint::Gradient(after) = &edited.paint else { panic!("not a gradient stroke: {:?}", edited.paint) };
+    assert!(after.reverse);
+    assert_eq!((&after.stops, after.style, &edited.fill), (&g.stops, g.style, &st.fill));
+}
+/// A stroke's `pattern` is read only with the Pattern Fill Type, and only as a string: without the Fill Type it does
+/// not resolve the stroke's pattern again, and a number is refused instead of taking the default pattern (#24408
+/// review).
+#[test]
+fn stroke_pattern_param_needs_the_fill_type_and_a_string() {
+    let mut s = session();
+    let missing = Effect::Stroke(StrokeFx {
+        common: photocraft_doc::FxCommon::new(BlendMode::Normal, 1.0),
+        size: 3.0,
+        position: StrokePosition::Outside,
+        paint: FxPaint::Pattern { name: "Gone".into(), id: "gone".into(), scale: 1.0 },
+        overprint: false,
+        fill: Default::default(),
+    });
+    let replace = |s: &mut Session, params: Value| {
+        s.execute("layer.layerStyle.replace", json!({"effects": [{"kind": "stroke", "fx": snapshot(&missing), "params": params}]}))
+    };
+    replace(&mut s, json!({"pattern": "Other"})).unwrap();
+    assert!(matches!(&effects(&s)[0], Effect::Stroke(StrokeFx { paint: FxPaint::Pattern { id, .. }, .. }) if id == "gone"));
+    let before = effects(&s);
+    assert!(replace(&mut s, json!({"fillType": "pattern", "pattern": 3})).is_err());
+    assert!(s.execute("layer.layerStyle.stroke", json!({"fillType": "pattern", "pattern": 3})).is_err());
+    assert_eq!(effects(&s), before, "a refused command changes nothing");
+}
+
 /// The stored order is Photoshop's canonical list order: each kind's rank is its place in
 /// `CANONICAL_KINDS` (the dialog's list), so the two tables cannot drift apart.
 #[test]
@@ -736,4 +973,34 @@ fn effects_are_stored_in_canonical_order_not_add_order() {
     )
     .unwrap();
     assert_eq!(effects(&s).iter().map(Effect::label).collect::<Vec<_>>(), ["Stroke", "Satin", "Drop Shadow"]);
+}
+
+/// An imported pattern stroke that names no pattern, committed with an unrelated edit while no usable pattern is
+/// available: the edit applies and the stroke stays as it was, instead of the whole replace being refused; a stroke
+/// switched to Pattern still needs one (#24408 review).
+#[test]
+fn replace_keeps_an_unresolved_pattern_stroke_it_was_not_asked_to_change() {
+    let mut s = session();
+    s.patterns.items.clear();
+    let unresolved = Effect::Stroke(StrokeFx {
+        common: photocraft_doc::FxCommon::new(BlendMode::Normal, 1.0),
+        size: 3.0,
+        position: StrokePosition::Outside,
+        paint: FxPaint::Pattern { name: String::new(), id: String::new(), scale: 1.0 },
+        overprint: false,
+        fill: Default::default(),
+    });
+    s.execute("layer.layerStyle.replace", json!({"effects": [{"kind": "stroke", "fx": snapshot(&unresolved), "params": {"fillType": "pattern", "size": 5}}]}))
+        .unwrap();
+    let fx = effects(&s);
+    let [Effect::Stroke(st)] = fx.as_slice() else { panic!("one stroke: {fx:?}") };
+    let st = st.clone();
+    assert_eq!(st.size, 5.0, "the edit applies");
+    assert!(matches!(&st.paint, FxPaint::Pattern { name, id, .. } if name.is_empty() && id.is_empty()), "the stroke keeps its paint: {:?}", st.paint);
+
+    let colored = Effect::Stroke(StrokeFx { paint: FxPaint::Color(Color::BLACK), ..st });
+    assert!(
+        s.execute("layer.layerStyle.replace", json!({"effects": [{"kind": "stroke", "fx": snapshot(&colored), "params": {"fillType": "pattern"}}]})).is_err(),
+        "a stroke switched to Pattern with no pattern to take is still refused"
+    );
 }

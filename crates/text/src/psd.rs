@@ -26,6 +26,9 @@ mod edit;
 mod import;
 
 #[cfg(test)]
+mod dynamic_text_keys_tests;
+
+#[cfg(test)]
 pub(crate) use build::font_entry;
 pub use build::{MAX_TEXT_INDEX, Txt2Error, build_engine_data, build_txt2, build_txt2_at, build_tysh, needs_txt2};
 pub(crate) use build::{font_set, paragraph_properties, style_sheet_data};
@@ -34,7 +37,7 @@ pub use edit::{set_text_index, text_index, txt2_object_count};
 use import::MAX_ENGINE_RUNS;
 pub use import::{
     OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, apply_txt2, apply_txt2_frame, apply_txt2_path, parse_txt2, refine_legacy_point_origin,
-    text_layer_from_tysh,
+    restore_dynamic_text, text_layer_from_tysh,
 };
 pub(crate) use import::{arr_f, char_style, para_style, postscript_for, utf16_to_byte_lengths};
 

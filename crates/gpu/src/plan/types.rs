@@ -274,10 +274,18 @@ pub struct FxLayer<'a> {
     /// The layer the maps are built from: the plan's layer, or (when a mask hides its effects) a
     /// copy without that mask (`compose::advanced::effects_source`).
     pub layer: std::borrow::Cow<'a, Layer>,
-    /// Region the maps cover (`compose::effect_maps`).
+    /// Region the maps cover, in destination coordinates.
     pub region: Rect,
+    /// A distant Drop Shadow has its own region and reads the inverse-translated shape.
+    pub(crate) shadow: Option<(usize, photocraft_compose::effects::DropShadowOffset)>,
     /// Layer bounds (gradients and linked patterns are laid out in them).
     pub bounds: Rect,
+}
+
+impl FxLayer<'_> {
+    pub(crate) fn key(&self, cell: Option<crate::textures::Cell>) -> crate::textures::FxKey {
+        (self.layer.id, cell, self.shadow)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use craft::host::Host;
 use craft::i18n::Lang;
+use craft::theme::Rgba;
 use craft::theme::variant::Tone;
 use craft::ui::contract::Bind;
 use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
@@ -19,10 +20,10 @@ use craft::ui::patterns::preferences::{
     Closed, PageInfo, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, SettingsDocument, SettingsDraft,
     StandardPage,
 };
-use craft::ui::runtime::env::{Label, Words, WordsOverride, with_env};
+use craft::ui::runtime::env::{Label, Word, Words, WordsOverride, with_env};
 use craft::ui::runtime::memory::SaveKey;
 use craft::ui::runtime::requests::ColorRequest;
-use photocraft_engine::prefs::{GuidesGridAndSlices, SECTIONS};
+use photocraft_engine::prefs::{GuidesGridAndSlices, SECTIONS, TransparencyAndGamut, Workspace};
 use serde_json::{Value, json};
 
 use super::custom_rows::{PrefsCustom, RangeNotice};
@@ -33,6 +34,9 @@ use crate::color_picker_ui::PickWindow;
 /// The document the window edits between passes. The custom rows borrow the app, so each pass attaches `PrefsCustom`
 /// for its own duration and takes it off again before the app is used mutably.
 type Doc = SettingsDocument<PrefPages, ()>;
+
+/// The dialog preference that keeps "Don't show again" for the "Do not append copy" warning.
+const NO_COPY_WARNING_PREF: &str = "fileHandling.doNotAppendCopy.warning";
 
 // ------------------------------------------------------------------ menu routing
 
@@ -102,7 +106,11 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
             if id == crate::dialogs::auto_blend_ui::COMMAND {
                 return dialog(Ok(crate::dialogs::auto_blend_ui::open(app)));
             }
-            dialog(crate::filter_dialog::open(app, id))
+            if id == "edit.defineBrushPreset" {
+                dialog(crate::filter_dialog::open_define_brush_preset(app))
+            } else {
+                dialog(crate::filter_dialog::open(app, id))
+            }
         }
         // Photoshop's Content-Aware Fill workspace (caf_ui); the engine command with params
         // still runs directly.
@@ -141,8 +149,12 @@ pub(crate) struct PrefsDialog {
     custom: PrefsCustom,
     /// The colour row whose swatch was pressed, until `take` opens the picker for it.
     pick: Option<ColorRequest>,
+    /// The transparency grid pair shown when its picker opened: a preset saved meanwhile does not mix into the edit.
+    grid_pair: Option<[[u8; 3]; 2]>,
     /// A typed value a custom row could not keep, until `take` opens its alert.
     range_alert: Option<RangeNotice>,
+    /// "Do not append copy" was ticked in a pass, until `take` opens its warning.
+    no_copy_ticked: bool,
     /// The edits Apply or OK made, until `take` writes them.
     edits: Vec<Edits>,
 }
@@ -152,6 +164,18 @@ impl PrefsDialog {
     fn file_edits(&mut self) {
         if let Some(edits) = self.doc.as_mut().and_then(Doc::take_applied_edits) {
             self.edits.push(PrefPages::edits_to_values(edits));
+        }
+    }
+
+    /// After a refused write, takes the engine's preferences (revision `rev`) back as the document's saved base and
+    /// keeps the draft, so the rows the engine did not save stay changed: a rebase keeps them as the user's edits, and
+    /// the next Apply or OK writes what they show then, failing again while the refusal holds (#26500).
+    fn keep_unsaved(&mut self, rev: u64, committed: PrefPages) {
+        let Some(doc) = self.doc.as_mut() else { return };
+        let draft = doc.draft().clone();
+        if doc.rebase(committed).is_ok() {
+            *doc.draft_mut() = draft;
+            self.saved_rev = rev;
         }
     }
 
@@ -171,18 +195,20 @@ impl PrefsDialog {
     /// follows them; `Err` from the rebase keeps the document as it was) and the labels' language.
     fn feed(&mut self, custom: PrefsCustom, saved: Option<(u64, PrefPages)>, host: &Host) {
         self.custom = custom;
-        let Some(doc) = self.doc.as_mut() else { return };
+        let Some(mut doc) = self.doc.take() else { return };
         if let Some((rev, pages)) = saved {
             let _ = doc.rebase(pages);
             self.saved_rev = rev;
         }
         // The draft's language previews inside the window; the main window keeps the committed one.
-        let wanted = draft_language(doc).map_or_else(|| host.lang(), |code| language_of(host, &code));
+        let wanted = draft_language(&doc).map_or_else(|| host.lang(), |code| language_of(host, &code));
         if wanted != self.labels {
+            doc = doc.pages(preference_pages(wanted));
             doc.relabel(&host.with_lang(wanted));
             self.labels = wanted;
             self.words = Arc::new(Words::from_i18n(Arc::clone(crate::i18n::framework_i18n()), wanted));
         }
+        self.doc = Some(doc);
     }
 }
 
@@ -202,6 +228,7 @@ impl StackDialog for PrefsDialog {
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<PrefsAnswer>> {
         let doc = self.doc.take()?;
         let overlay_before = draft_overlay_key(doc.draft());
+        let no_copy_before = no_copy(doc.draft());
         let mut with_custom = doc.custom(self.custom.clone());
         // Relabeling the document covers its rows, but the framework draws its footer/title from Env.
         // Scope those words to the draft as well, without changing the main window's language.
@@ -221,6 +248,8 @@ impl StackDialog for PrefsDialog {
         if out.closed.is_some() || draft_overlay_key(with_custom.draft()) != overlay_before {
             ui.ctx().request_repaint();
         }
+        // Only a tick in the window warns: `prefs.set` and a rebase change the draft outside a pass.
+        self.no_copy_ticked |= !no_copy_before && no_copy(with_custom.draft());
         self.doc = Some(with_custom.custom(()));
         if let Some(request) = out.pick_color.or_else(|| self.custom.take_pending_color()) {
             self.pick = Some(request);
@@ -250,19 +279,33 @@ impl StackDialog for PrefsDialog {
         if let Some(general) = values.get_mut("general").and_then(Value::as_object_mut) {
             general.remove("resetWarningDialogs");
         }
-        Some(json!({"values": values, "page": self.state.selected}))
+        // The Notifications page's two lines have no setting behind them (#17388); keep them out of what
+        // a control client reads and might write back.
+        if let Some(notifications) = values.get_mut("notifications").and_then(Value::as_object_mut) {
+            notifications.remove("intro");
+            notifications.remove("systemAlerts");
+        }
+        Some(json!({"values": values, "page": self.state.selected, "search": self.state.search}))
     }
 
-    fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, mut value: Value) -> Result<(), String> {
+    fn set_json_field(&mut self, ctx: &egui::Context, field: &str, mut value: Value) -> Result<(), String> {
         match field {
             "values" => {
                 if let Some(general) = value.get_mut("general").and_then(Value::as_object_mut) {
                     general.insert("resetWarningDialogs".into(), json!(false));
                 }
-                self.doc.as_mut().ok_or("Preferences is not open")?.draft_mut().replace(&value).map_err(|e| format!("`values` is not valid: {e}"))
+                self.doc.as_mut().ok_or("Preferences is not open")?.draft_mut().replace(&value).map_err(|e| format!("`values` is not valid: {e}"))?;
+                ctx.request_repaint();
+                Ok(())
             }
+            // A page picked over automation shows as a pick from the search suggestions does: the typed search
+            // stays and the list closes (#18242).
             "page" => {
-                self.state.selected = value.as_str().ok_or("`page` is not valid: not text")?.to_string();
+                self.state.pick_page(value.as_str().ok_or("`page` is not valid: not text")?);
+                Ok(())
+            }
+            "search" => {
+                value.as_str().ok_or("`search` is not valid: not text")?.clone_into(&mut self.state.search);
                 Ok(())
             }
             _ => Err(format!("the Preferences window has no field `{field}`")),
@@ -280,22 +323,46 @@ pub(crate) fn overlay_preview(app: &PhotocraftApp) -> Option<GuidesGridAndSlices
     app.framework.dialogs.get::<PrefsDialog>()?.doc.as_ref()?.draft().get("guidesGridAndSlices")
 }
 
-/// The grid and slice values a memoized canvas shows while Preferences is open.
+/// Whether document tabs are drawn large: the open Preferences draft while the window is open,
+/// else the saved setting (#26017).
+pub(crate) fn large_tabs(app: &PhotocraftApp) -> bool {
+    app.framework
+        .dialogs
+        .get::<PrefsDialog>()
+        .and_then(|dialog| draft_large_tabs(dialog.doc.as_ref()?.draft()))
+        .unwrap_or(app.session.prefs().workspace.large_tabs)
+}
+
+fn draft_large_tabs(draft: &SettingsDraft) -> Option<bool> {
+    draft.get::<Workspace>("workspace").map(|workspace| workspace.large_tabs)
+}
+
+/// The open draft of the canvas checkerboard. Gamut warnings use the saved settings.
+pub(crate) fn transparency_grid_preview(app: &PhotocraftApp) -> Option<TransparencyAndGamut> {
+    app.framework.dialogs.get::<PrefsDialog>()?.doc.as_ref()?.draft().get("transparencyAndGamut")
+}
+
+/// The grid, slice, transparency and Large Tabs values a memoized document area shows while Preferences is open.
 pub(crate) fn overlay_preview_key(app: &PhotocraftApp) -> Option<u128> {
     app.framework.dialogs.get::<PrefsDialog>().and_then(|dialog| draft_overlay_key(dialog.doc.as_ref()?.draft()))
 }
 
+/// Whether the draft has "Do not append copy" ticked.
+fn no_copy(draft: &SettingsDraft) -> bool {
+    draft.get::<bool>("fileHandling.doNotAppendCopy") == Some(true)
+}
+
 fn draft_overlay_key(draft: &SettingsDraft) -> Option<u128> {
-    let g: GuidesGridAndSlices = draft.get("guidesGridAndSlices")?;
-    Some(craft::ui::contract::MemoKey::of(&(
-        g.grid_color,
-        g.grid_style.name(),
-        g.gridline_every.to_bits(),
-        g.grid_unit.name(),
-        g.subdivisions,
-        g.slice_color,
-        g.show_slice_numbers,
-    )))
+    // Each part counts on its own: a draft without a guides section still keys the Large Tabs preview.
+    let guides = draft
+        .get::<GuidesGridAndSlices>("guidesGridAndSlices")
+        .map(|g| (g.grid_color, g.grid_style.name(), g.gridline_every.to_bits(), g.grid_unit.name(), g.subdivisions, g.slice_color, g.show_slice_numbers));
+    let checker = draft.get::<TransparencyAndGamut>("transparencyAndGamut").map(|t| (t.grid_size.name(), t.colors()));
+    let large_tabs = draft_large_tabs(draft);
+    if guides.is_none() && checker.is_none() && large_tabs.is_none() {
+        return None;
+    }
+    Some(craft::ui::contract::MemoKey::of(&(guides, checker, large_tabs)))
 }
 
 /// Opens Edit › Preferences on `section` (`general` for an unknown one). With the window open only its page changes.
@@ -306,6 +373,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
         return;
     }
     super::fields::raw_workflow_presets::forget_prompt(app.ctx());
+    super::custom_rows::forget_scratch_disk_selection(app.ctx());
     let doc = match SettingsDocument::new(PrefPages::of(app.session.prefs())) {
         Ok(doc) => doc,
         Err(error) => {
@@ -313,32 +381,53 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
             return;
         }
     };
-    let doc = doc.pages(preference_pages()).rules(rules(app.ctx())).custom_page("cursors");
+    let host = Arc::clone(app.framework.host());
+    let doc = doc.pages(preference_pages(host.lang())).rules(rules(app.ctx())).custom_page("cursors");
     // Agents reach the desktop app only; the web build shows the settings it had before as rows.
     #[cfg(not(target_arch = "wasm32"))]
     let doc = doc.custom_page(super::custom_rows::AGENTS_PAGE);
     let mut doc = doc;
-    let host = Arc::clone(app.framework.host());
     doc.relabel(&host);
     let mut state = PreferencesState::default();
     state.selected = section.to_string();
     let custom = PrefsCustom::new(app, false);
     let saved_rev = app.session.prefs.rev();
     let words = Arc::new(Words::from_i18n(Arc::clone(crate::i18n::framework_i18n()), host.lang()));
-    let dialog = PrefsDialog { doc: Some(doc), state, saved_rev, labels: host.lang(), words, custom, pick: None, range_alert: None, edits: Vec::new() };
+    let dialog = PrefsDialog {
+        doc: Some(doc),
+        state,
+        saved_rev,
+        labels: host.lang(),
+        words,
+        custom,
+        pick: None,
+        grid_pair: None,
+        range_alert: None,
+        no_copy_ticked: false,
+        edits: Vec::new(),
+    };
     app.framework.dialogs.open(dialog);
 }
 
-pub(crate) fn preference_pages() -> Vec<PageInfo> {
+pub(crate) fn preference_pages(lang: craft::i18n::Lang) -> Vec<PageInfo> {
+    let app_lang = crate::i18n::Lang::from_code(crate::i18n::framework_i18n().code(lang)).unwrap_or(crate::i18n::Lang::EN);
     let mut pages: Vec<_> = StandardPage::ALL
         .into_iter()
         .map(|page| match page {
-            StandardPage::Integrations => PageInfo::new("integrations", "AI Integrations"),
+            StandardPage::Integrations => {
+                PageInfo::new("integrations", crate::i18n::tr_id(app_lang, "edit.preferences.integrations", "AI Integrations…").trim_end_matches('…'))
+                    .search_words([Word::plain("AI Integrations")])
+            }
             // Cursors draws its own rows, so Search needs their words to find it by a setting (#19430).
             StandardPage::Cursors => page.info().search_words(super::custom_rows::CURSORS_SEARCH_WORDS.iter().copied()),
             _ => page.info(),
         })
         .collect();
+    // The reference application's page order puts Notifications between Workspace and Tools (#17388); the framework
+    // has no such standard page, so the app adds it to its list and the sort below places it.
+    if !pages.iter().any(|page| page.id == "notifications") {
+        pages.push(PageInfo::new("notifications", "Notifications"));
+    }
     pages.sort_by_key(|page| SECTIONS.iter().position(|(id, _)| *id == page.id).unwrap_or(SECTIONS.len()));
     pages
 }
@@ -373,11 +462,21 @@ fn write_edits(app: &mut PhotocraftApp, (values, resets): Edits) -> Result<Value
     Ok(reply)
 }
 
-/// Writes every batch of edits; the reply of the last `prefs.set`. The first refusal stops the rest.
+/// Writes every batch of edits; the reply of the last `prefs.set`. The first refusal stops the rest: the open window
+/// keeps every row the engine did not save as changed, for its next Apply or OK.
 fn write_all(app: &mut PhotocraftApp, batches: Vec<Edits>) -> Result<Value, String> {
     let mut reply = json!({});
     for edits in batches {
-        reply = write_edits(app, edits)?;
+        match write_edits(app, edits) {
+            Ok(written) => reply = written,
+            Err(error) => {
+                let (rev, committed) = (app.session.prefs.rev(), PrefPages::of(app.session.prefs()));
+                if let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>() {
+                    dialog.keep_unsaved(rev, committed);
+                }
+                return Err(error);
+            }
+        }
     }
     Ok(reply)
 }
@@ -405,10 +504,15 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         _ => (Vec::new(), None),
     };
     let mut picked = None;
+    let mut no_copy_warning = None;
     if let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>() {
         batches.append(&mut dialog.edits);
         picked = dialog.pick.take();
+        if let Some((request, doc)) = picked.as_ref().zip(dialog.doc.as_ref()) {
+            dialog.grid_pair = super::custom_rows::grid_pair_for(doc.draft(), &request.key);
+        }
         range_alert = dialog.range_alert.take().or(range_alert);
+        no_copy_warning = std::mem::take(&mut dialog.no_copy_ticked).then(|| dialog.id());
     } else {
         crate::color_picker_ui::cancel_window_picker(app, ctx, PickWindow::Preferences);
     }
@@ -420,26 +524,72 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             if notice.error_icon { Alert::new(notice.title, Label::Empty).tone(Tone::Bad, notice.message) } else { Alert::new(notice.title, notice.message) };
         let _ = crate::dialogs::alerts::show(app, alert);
     }
+    // Without " copy", Save a Copy proposes the original's own name, so ticking the box warns once over the window
+    // (#25907). The box stays ticked whatever the answer.
+    if let Some(window) = no_copy_warning {
+        let message = tl!(
+            "Save a Copy will stop adding \"copy\" to the suggested file name. If the copy has the same file name and folder as another document, saving it can accidentally overwrite that document and cause loss of work."
+        );
+        let _ = crate::dialogs::alerts::preferences_warning_once(app, message, NO_COPY_WARNING_PREF, window);
+    }
     // The reset button requests its own confirmation, even when Preferences closes in this pass.
     if ctx.data_mut(|data| data.remove_temp::<bool>(super::custom_rows::reset_warning_dialogs_id())).unwrap_or(false) {
         crate::dialogs::alerts::ask_reset_warning_dialogs(app);
     }
+    if ctx.data_mut(|data| data.remove_temp::<bool>(super::custom_rows::reset_preferences_on_quit_id())).unwrap_or(false) {
+        crate::dialogs::alerts::ask_reset_preferences_on_quit(app);
+    }
     if let Some((key, color)) = crate::color_picker_ui::answer_for_window(app, PickWindow::Preferences)
-        && let Some(doc) = app.framework.dialogs.get_mut::<PrefsDialog>().and_then(|d| d.doc.as_mut())
+        && let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>()
+        && let Some(doc) = dialog.doc.as_mut()
     {
-        doc.set_color(&key, color);
+        use super::custom_rows::{CANVAS_COLOR, CANVAS_CUSTOM, grid_color_picked, grid_pair_for};
+
+        let next = match grid_pair_for(doc.draft(), &key) {
+            Some(shown) => {
+                let next = grid_color_picked(ctx, doc.draft_mut(), &key, dialog.grid_pair.take().unwrap_or(shown), color);
+                dialog.grid_pair = next.as_ref().and_then(|request| grid_pair_for(doc.draft(), &request.key));
+                next
+            }
+            None => {
+                // Custom colour rows use the same `#rrggbb` text as the window's own colour rows.
+                let [r, g, b, _] = Rgba::from(color).0;
+                doc.draft_mut().set(&key, &Rgba::rgb(r, g, b).to_hex());
+                // Select Custom Color… (#25946): the picked colour is the one Custom applies, and Custom is chosen.
+                if key == CANVAS_CUSTOM {
+                    doc.draft_mut().set(CANVAS_COLOR, &"custom");
+                }
+                None
+            }
+        };
+        if let Some(request) = next {
+            crate::color_picker_ui::open_for_window(app, PickWindow::Preferences, request);
+        }
         ctx.request_repaint();
     }
-    if let Err(error) = write_all(app, batches)
-        && let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>()
-    {
-        dialog.state.error = Some(error);
+    if let Err(error) = write_all(app, batches) {
+        match app.framework.dialogs.get_mut::<PrefsDialog>() {
+            Some(dialog) => dialog.state.error = Some(error),
+            // OK closed the window: nothing was saved, and the status line says why.
+            None => {
+                app.ui.status = crate::i18n::fmt(tl!("Preferences weren't saved: {error}"), &[("error", &error)]);
+                app.ui.status_error = true;
+            }
+        }
     }
 }
 
 #[cfg(test)]
 #[path = "../reset_warning_dialogs_tests.rs"]
 mod reset_warning_dialogs_tests;
+
+#[cfg(test)]
+#[path = "../reset_preferences_on_quit_tests.rs"]
+mod reset_preferences_on_quit_tests;
+
+#[cfg(test)]
+#[path = "no_copy_warning_tests.rs"]
+mod no_copy_warning_tests;
 
 /// Applies the open window's draft as its Apply button does and keeps the window open. `Err` when it is closed, a
 /// colour picker it opened is still open, or the engine refuses a value.
@@ -455,6 +605,36 @@ pub fn apply_window(app: &mut PhotocraftApp) -> Result<Value, String> {
         dialog.state.error = Some(error.clone());
     }
     result
+}
+
+/// Checks the `values` a control client hands the open window (`ui.dialog.set`) before the draft takes them: the keys
+/// they change from the saved preferences, as Apply would write them, go through a trial `prefs.set` (each value and
+/// the whole batch, with its message, nothing kept), and the last enabled scratch disk stays enabled, as on the page.
+/// `Err` leaves the draft as it was (#26500).
+pub(crate) fn check_values(app: &PhotocraftApp, values: &Value) -> Result<(), String> {
+    let Some(shown) = app.framework.dialogs.get::<PrefsDialog>().and_then(StackDialog::json_fields) else { return Err("Preferences is not open".into()) };
+    let shown = &shown["values"];
+    let saved = serde_json::to_value(PrefPages::of(app.session.prefs())).map_err(|e| e.to_string())?;
+    let mut edits = Vec::new();
+    for (page, keys) in values.as_object().into_iter().flatten() {
+        for (key, value) in keys.as_object().into_iter().flatten() {
+            if saved.get(page).and_then(|keys| keys.get(key)) != Some(value) {
+                edits.push((format!("{page}.{key}"), Some(value.clone())));
+            }
+        }
+    }
+    let (writes, _) = PrefPages::edits_to_values(edits);
+    if let Some(writes) = writes.as_object() {
+        photocraft_engine::prefs::check_values(&app.session, writes)?;
+    }
+    if let Some(disks) = writes.get(super::custom_rows::SCRATCH_DISKS).and_then(Value::as_array) {
+        let enabled = |disks: &[Value]| disks.iter().any(|disk| disk.get("enabled").and_then(Value::as_bool).unwrap_or(false));
+        let before = shown.pointer("/scratchDisks/disks").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        if enabled(before) && !enabled(disks) {
+            return Err(format!("`{}` must keep one disk enabled", super::custom_rows::SCRATCH_DISKS));
+        }
+    }
+    Ok(())
 }
 
 /// Sets a row of the open window's draft as the user editing it would (type and range checks included).
@@ -512,6 +692,10 @@ mod find_replace_empty_tests {
 #[path = "grid_live_preview_tests.rs"]
 mod grid_live_preview_tests;
 
+#[cfg(test)]
+#[path = "transparency_live_preview_tests.rs"]
+mod transparency_live_preview_tests;
+
 /// The params Define Custom Shape runs with: the path targeted in the Paths panel, if any.
 fn custom_shape_params(app: &PhotocraftApp) -> Value {
     match crate::menus::targeted_custom_shape_path(app) {
@@ -521,8 +705,22 @@ fn custom_shape_params(app: &PhotocraftApp) -> Value {
 }
 
 #[cfg(test)]
+#[path = "notifications_page_tests.rs"]
+mod notifications_page_tests;
+
+#[cfg(test)]
+#[path = "quiet_mode_tests.rs"]
+mod quiet_mode_tests;
+
+#[cfg(test)]
+#[path = "interface_show_menu_colors_tests.rs"]
+mod interface_show_menu_colors_tests;
+
+#[cfg(test)]
 mod language_preview_tests {
     use super::*;
+    use craft::i18n::{Folder, matcher::Matcher};
+    use craft::ui::patterns::preferences::list_pages;
 
     #[test]
     fn changing_language_preserves_the_draft_rebase_and_custom_pages() {
@@ -554,6 +752,9 @@ mod language_preview_tests {
         let menu = crate::i18n::tr_id(lang, "edit.preferences.integrations", "AI Integrations…");
         assert_eq!(crate::i18n::framework_i18n().code(dialog.labels), "zh-hans");
         assert_eq!(pages[1].title, menu.trim_end_matches('…'));
+        assert!(pages[1].keywords.lines().any(|word| word == "AI Integrations"));
+        let matcher = Matcher::new(&Folder::new("zh-hans"), "AI Integrations");
+        assert!(list_pages(&pages, &matcher).iter().any(|entry| pages[entry.index].id == "integrations"));
         assert_eq!(draft_language(doc).as_deref(), Some("zh-hans"));
         assert_eq!(doc.draft().get::<bool>("general.autoShowHomeScreen"), Some(false));
         assert_eq!(doc.draft().get::<bool>("interface.showTooltips"), Some(false));

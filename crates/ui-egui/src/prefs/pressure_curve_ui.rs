@@ -7,7 +7,7 @@ use std::cell::Cell;
 use craft::behavior::{EditEvent, EditEvents, Mixed};
 use craft::imaging::ui::curve::{Curve, CurveEditor};
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, BodyCx, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, BodyCx, Props as _, Show as _, ShowContainer as _, TooltipSpec, tooltip};
 use craft::ui::layout_components::Row;
 use photocraft_engine::prefs::PressureCurve;
 
@@ -29,10 +29,22 @@ fn unit_points(curve: &Curve) -> Vec<[f32; 2]> {
     curve.points().unwrap_or_default().iter().map(|p| [round2(p[0] / LEVELS) as f32, round2(p[1] / LEVELS) as f32]).collect()
 }
 
+/// The editor's hover texts, already translated: one for the graph and one for each preset button, in the order
+/// Linear, Soft, Hard.
+pub struct CurveTips<'a> {
+    pub graph: &'a str,
+    pub presets: [&'a str; 3],
+}
+
 /// The editor over `points` (fewer than two reads as linear), named `label`. `points` holds the latest value the
 /// editor proposed; the returned events are the pass's edit in unit points: a drag's begin, update and commit, and a
 /// preset click as one `Set`, so a caller files a curve drag under one history key.
 pub fn editor(ui: &mut egui::Ui, label: &str, points: &mut Vec<[f32; 2]>) -> EditEvents<Vec<[f32; 2]>> {
+    editor_with_tips(ui, label, points, None)
+}
+
+/// [`editor`] with `tips` on the graph and the preset buttons.
+pub fn editor_with_tips(ui: &mut egui::Ui, label: &str, points: &mut Vec<[f32; 2]>, tips: Option<&CurveTips<'_>>) -> EditEvents<Vec<[f32; 2]>> {
     let start: Vec<[f32; 2]> = if points.len() < 2 { PRESETS[0].1.to_vec() } else { points.clone() };
     let mut curve = Curve::smooth(start.iter().map(|p| [p[0] * LEVELS, p[1] * LEVELS]).collect());
     let preset = Cell::new(None);
@@ -43,13 +55,24 @@ pub fn editor(ui: &mut egui::Ui, label: &str, points: &mut Vec<[f32; 2]>) -> Edi
         .between(|ui: &mut egui::Ui, _: &mut BodyCx<'_>| {
             Row::new().show(ui, |ui, _| {
                 for (at, (name, _)) in PRESETS.iter().enumerate() {
-                    if Button::new(tl!(name)).show(ui).clicked() {
+                    let button = Button::new(tl!(name));
+                    let button = match tips {
+                        Some(tips) => button.tooltip(TooltipSpec::new(tips.presets[at].to_string())),
+                        None => button,
+                    };
+                    if button.show(ui).clicked() {
                         preset.set(Some(at));
                     }
                 }
             });
         })
         .show(ui);
+    if let Some(tips) = tips {
+        // The graph has no tip part of its own: its tip shows at the pointer, with the same delay and hiding.
+        let graph = &out.edit.response;
+        let tip = TooltipSpec::new(tips.graph.to_string()).into();
+        tooltip::at_pointer(ui, graph.id.with("pressure-tip"), Some(&tip), graph.hover_pos(), graph.is_pointer_button_down_on());
+    }
     let mut events = out.edit.events.map(|curve| unit_points(&curve));
     if let Some(at) = preset.get() {
         events = EditEvents::new();

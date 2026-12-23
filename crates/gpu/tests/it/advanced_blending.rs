@@ -456,6 +456,7 @@ fn interior_effects() -> Vec<(&'static str, Vec<Effect>)> {
         position: StrokePosition::Inside,
         paint: FxPaint::Color(Color::rgb(0.1, 0.7, 0.3)),
         overprint: false,
+        fill: Default::default(),
     });
     let Effect::DropShadow(mut drop) = Effect::default_drop_shadow() else { unreachable!() };
     drop.distance = 4.0;
@@ -992,6 +993,7 @@ fn shapeless_effects_match_the_cpu() {
             position,
             paint: FxPaint::Color(Color::rgb(0.1, 0.7, 0.3)),
             overprint: false,
+            fill: Default::default(),
         })
     };
     let cases: Vec<(&str, Vec<Effect>)> = vec![
@@ -1265,6 +1267,7 @@ fn individually_clipped_hdr_gradient_uses_exact_coverage_at_the_middle_stop() {
     let mut d = doc(SampleType::F32, true);
     d.layers.push(underlay(&d, 2));
     let gradient = Fill::Gradient {
+        aspect_ratio: 1.0,
         stops: vec![(0.0, Color::WHITE), (1.0, Color::WHITE)],
         opacity_stops: vec![(0.0, 0.0), (0.5, 1.0), (1.0, 1.0)],
         angle: 0.0,
@@ -1431,6 +1434,7 @@ fn hidden_effects() -> Vec<(&'static str, Effect)> {
             position,
             paint: FxPaint::Color(Color::rgb(0.1, 0.7, 0.3)),
             overprint: false,
+            fill: Default::default(),
         })
     };
     vec![
@@ -1786,6 +1790,33 @@ fn fills_under_a_hiding_vector_mask_are_laid_out_over_the_canvas() {
             // Laid out over the whole canvas the revealed half spans about half the gradient; fitted
             // to it, it would span all of it.
             assert!(red(18) - red(45) < 0.75, "the gradient is fitted to the revealed region: {} to {}", red(18), red(45));
+        }
+    }
+}
+
+/// #25497: the relative alpha entering an effect layer's premerge belongs inside Fill when
+/// Transparency Shapes Layer is off. The effect shape applies the mask once at the final merge.
+#[test]
+fn shapeless_premerge_fractional_alpha_matches_cpu() {
+    let Some(mut g) = gpu() else { return };
+    for mode in [BlendMode::Difference, BlendMode::ColorDodge, BlendMode::HardMix] {
+        for fill in [0.6, 1.0] {
+            let mut d = doc(SampleType::U8, false);
+            d.layers.push(underlay(&d, 2));
+            let mut layer = noise_layer("body", d.pixel_format(), Rect::new(8, 8, 40, 32), 7, 0.5);
+            layer.blend = mode;
+            layer.fill_opacity = fill;
+            layer.opacity = 0.7;
+            layer.advanced.transparency_shapes = false;
+            let mut surface = Surface::with_default(PixelFormat::GRAY8, &[0.0]);
+            surface.fill_rect(d.bounds(), &[0.6]);
+            layer.mask = Some(LayerMask { surface, ..LayerMask::reveal_all() });
+            let Effect::DropShadow(mut shadow) = Effect::default_drop_shadow() else { unreachable!() };
+            shadow.distance = 100.0;
+            shadow.size = 0.0;
+            layer.effects.items.push(Effect::DropShadow(shadow));
+            d.layers.push(layer);
+            check(&mut g, &d, &format!("{mode:?} at Fill {fill} with a partial mask and drop shadow"));
         }
     }
 }

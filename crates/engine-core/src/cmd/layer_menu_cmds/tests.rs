@@ -320,9 +320,9 @@ fn blend_if_rejects_bad_params() {
     for bad in [
         json!({"channel": "cyan", "thisLayer": [10, 255]}),
         json!({"channel": 4, "thisLayer": [10, 255]}),
-        json!({"channel": "gray", "thisLayer": [200, 100]}),
+        json!({"channel": "gray", "thisLayer": [200, 100, 210, 255]}),
         json!({"channel": "gray", "thisLayer": [0, 300]}),
-        json!({"channel": "gray", "thisLayer": [0, 10, 5, 255]}),
+        json!({"channel": "gray", "thisLayer": [0, 10, 255, 5]}),
         json!({"channel": "gray", "underlying": [1, 2, 3]}),
         json!({"channel": "gray", "underlying": "dark"}),
         json!("gray"),
@@ -331,6 +331,22 @@ fn blend_if_rejects_bad_params() {
     }
     assert!(active(&s).blend_if.is_default());
     assert_eq!(s.active().unwrap().history.past_len(), steps);
+}
+
+#[test]
+fn blend_if_black_point_may_pass_the_white_point() {
+    let mut s = session(8, "rgb");
+    paint(&mut s, disc);
+    s.execute(
+        "layer.layerStyle.blendingOptions",
+        json!({"opacity": 60, "blendIf": {"channel": "gray", "thisLayer": [200, 200, 133, 133], "underlying": [180, 220, 40, 90]}}),
+    )
+    .unwrap();
+    let crossed = [BlendRange { black: [200, 200], white: [133, 133] }, BlendRange { black: [180, 220], white: [40, 90] }];
+    assert_eq!(active(&s).blend_if.get(0), crossed);
+    let psd = photocraft_io::export(doc(&s), "x.psd", &photocraft_io::ExportOptions::default()).unwrap();
+    let back = photocraft_io::import("x.psd", &psd.bytes).unwrap().document;
+    assert!(back.layers.iter().any(|l| l.blend_if.get(0) == crossed), "the crossed ranges survive a PSD round trip");
 }
 
 #[test]
@@ -439,6 +455,22 @@ fn blend_if_channel_names_follow_the_mode() {
     s.execute("layer.layerStyle.blendingOptions", json!({"blendIf": {"channel": "gray", "thisLayer": [30, 255]}})).unwrap();
     assert_eq!(active(&s).blend_if.get(1)[0].black, [30, 30]);
     assert_eq!(active(&s).blend_if.get(0), [BlendRange::FULL; 2]);
+}
+
+/// #25484: on a document whose render area is past the dense budget, Create Layer is refused
+/// before anything is rendered, and the document is as it was, instead of failing
+/// `write_region`'s length check on the renderer's empty buffer (or allocating without a bound).
+#[test]
+fn create_layer_on_a_huge_document_is_refused_not_a_panic() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40000, "height": 30000, "background": "transparent"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.layerStyle.dropShadow", json!({"distance": 4, "size": 2})).unwrap();
+    let before = doc(&s).layers.len();
+    let error = s.execute("layer.layerStyle.createLayer", json!({})).unwrap_err().to_string();
+    assert!(error.contains("Create Layer"), "{error}");
+    assert_eq!(doc(&s).layers.len(), before, "nothing was added");
+    assert!(!active(&s).effects.items.is_empty(), "the layer keeps its effects");
 }
 
 #[test]
@@ -924,7 +956,7 @@ fn a_dropped_effect_adds_an_instance_of_a_kind_that_allows_several() {
     // A layer with the most strokes refuses another, and nothing changes.
     s.execute("layer.select", json!({"layer": b.0})).unwrap();
     s.execute("layer.layerStyle.stroke", json!({})).unwrap();
-    for _ in 1..crate::layer_style::MAX_STROKES {
+    for _ in 1..crate::layer_style::MAX_INSTANCES {
         s.execute("layer.layerStyle.stroke", json!({"add": true})).unwrap();
     }
     s.execute("layer.select", json!({"layer": a.0})).unwrap();

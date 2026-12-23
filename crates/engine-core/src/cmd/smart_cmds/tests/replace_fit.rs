@@ -437,3 +437,224 @@ fn a_readable_replacement_named_like_a_vector_still_replaces() {
     assert!(same_corners(&corners(&doc, &smart_of(&doc, id)), &FRAME), "and it is fitted like any other");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Replaces `id`'s contents with a fresh PNG of `w` × `h` px, placed as `fit` says (#8065).
+fn replace_fitted(s: &mut Session, dir: &std::path::Path, id: LayerId, name: &str, (w, h): (u32, u32), fit: &str) -> Value {
+    s.execute("layer.smartObjects.replaceContents", json!({"layer": id.0, "path": png(dir, name, w, h), "fit": fit})).unwrap()
+}
+
+fn centre(b: [f64; 4]) -> [f64; 2] {
+    [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0]
+}
+
+fn aspect(b: [f64; 4]) -> f64 {
+    (b[2] - b[0]) / (b[3] - b[1])
+}
+
+/// #8065, `fit: "cover"`: square contents in the 20 × 10 frame keep their shape and cover it,
+/// centred on it, instead of being squashed into it; that they spill past the frame is said.
+#[test]
+fn cover_keeps_the_shape_and_covers_the_frame_from_its_centre() {
+    let dir = temp_dir("cover");
+    let (mut s, id) = vector_session("Topper", Affine::translate(4.0, 6.0), true);
+    let r = replace_fitted(&mut s, &dir, id, "square.png", (20, 20), "cover");
+    let doc = s.active().unwrap().doc.clone();
+    let placed = bbox(&corners(&doc, &smart_of(&doc, id)));
+    let frame = bbox(&FRAME);
+    assert!((aspect(placed) - 1.0).abs() < 1e-9, "the square stays square: {placed:?}");
+    assert!(placed[0] <= frame[0] && placed[1] <= frame[1] && placed[2] >= frame[2] && placed[3] >= frame[3], "{placed:?} covers {frame:?}");
+    assert!(near(&[centre(placed)], &[centre(frame)], 1e-9), "centred on the frame: {placed:?}");
+    assert!(placed[2] - placed[0] <= frame[2] - frame[0] + 1e-9, "no larger than it takes to cover: {placed:?}");
+    let warnings = r["warnings"].as_array().unwrap();
+    assert!(warnings.len() == 1 && warnings[0].as_str().unwrap().contains("not cropped"), "the overflow is reported: {r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #8065, `fit: "contain"`: the same square sits inside the frame, centred, at the frame's
+/// height, with nothing stretched and so nothing to report.
+#[test]
+fn contain_keeps_the_shape_inside_the_frame() {
+    let dir = temp_dir("contain");
+    let (mut s, id) = vector_session("Topper", Affine::translate(4.0, 6.0), true);
+    let r = replace_fitted(&mut s, &dir, id, "square.png", (20, 20), "contain");
+    assert_eq!(r["warnings"], json!([]), "{r}");
+    let doc = s.active().unwrap().doc.clone();
+    let placed = bbox(&corners(&doc, &smart_of(&doc, id)));
+    let frame = bbox(&FRAME);
+    assert!((aspect(placed) - 1.0).abs() < 1e-9, "the square stays square: {placed:?}");
+    assert!(placed[0] >= frame[0] && placed[1] >= frame[1] - 1e-9 && placed[2] <= frame[2] && placed[3] <= frame[3] + 1e-9, "{placed:?} inside {frame:?}");
+    assert!(near(&[centre(placed)], &[centre(frame)], 1e-9), "centred on the frame: {placed:?}");
+    assert!(((placed[3] - placed[1]) - (frame[3] - frame[1])).abs() < 1e-9, "as large as fits: {placed:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #8065, `fit: "none"`: the placement is kept as it is, so new contents twice the old ones'
+/// pixel size show twice as large from the same origin.
+#[test]
+fn fit_none_keeps_the_placement() {
+    let dir = temp_dir("none");
+    let placed_at = Affine::translate(4.0, 6.0).mul(&Affine { m: [0.5, 0.0, 0.0, 0.5, 0.0, 0.0] });
+    let (mut s, id) = vector_session("Topper", placed_at, true);
+    let r = replace_fitted(&mut s, &dir, id, "wide.png", (40, 20), "none");
+    assert_eq!(r["warnings"], json!([]), "{r}");
+    let doc = s.active().unwrap().doc.clone();
+    let sm = smart_of(&doc, id);
+    assert_eq!(sm.transform, placed_at, "the transform is untouched");
+    let placed = bbox(&corners(&doc, &sm));
+    assert!(
+        near(&[[placed[0], placed[1]], [placed[2] - placed[0], placed[3] - placed[1]]], &[[4.0, 6.0], [20.0, 10.0]], 1e-9),
+        "40 × 20 px at 50 %: {placed:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #8065, `fit: "none"` on a warped object: the warp stays on the old contents' box, so new contents
+/// of another size are reported, and contents of the same size are not.
+#[test]
+fn fit_none_reports_a_warp_left_on_the_old_contents_box() {
+    let dir = temp_dir("none-warp");
+    let bow = BezierMesh::fit(&|u, v| [20.0 * u, 10.0 * v + 6.0 * u * (1.0 - u)], vec![0.0, 0.5, 1.0], vec![0.0, 0.5, 1.0]);
+    let warps = [
+        Warp::custom(bow, [0.0, 0.0, 20.0, 10.0]),
+        Warp::cylinder(&[0.0, 0.0, 20.0, 10.0, 0.3, 0.3, 0.5], [0.0, 0.0, 20.0, 10.0]).expect("a valid cylinder"),
+        Warp::preset(WarpStyle::Arc, 50.0, [0.0, 0.0, 20.0, 10.0]),
+    ];
+    for w in &warps {
+        for (size, changed) in [((40, 20), true), ((20, 10), false)] {
+            let (mut s, id) = vector_session("Topper", Affine::translate(4.0, 6.0), true);
+            set_warp(&mut s, id, w.clone());
+            let r = replace_fitted(&mut s, &dir, id, "new.png", size, "none");
+            let warnings = r["warnings"].as_array().unwrap();
+            let told = warnings.iter().any(|v| v.as_str().is_some_and(|m| m.contains("its warp was kept")));
+            assert_eq!(told, changed, "{:?}, {size:?}: {r}", w.style);
+            assert_eq!(smart_of(&s.active().unwrap().doc, id).warp.as_ref(), Some(w), "the warp is untouched");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #8065: a `fit` the command doesn't know is refused before the document changes.
+#[test]
+fn an_unknown_fit_is_refused_with_nothing_changed() {
+    let dir = temp_dir("bad-fit");
+    let (mut s, id) = vector_session("Topper", Affine::translate(4.0, 6.0), true);
+    let revision = s.active().unwrap().revision;
+    for fit in [json!("stretch"), json!(1), json!(true)] {
+        let r = s.execute("layer.smartObjects.replaceContents", json!({"layer": id.0, "path": png(&dir, "square.png", 20, 20), "fit": fit}));
+        assert!(r.is_err(), "{fit} is refused");
+    }
+    assert_eq!(s.active().unwrap().revision, revision, "nothing changed");
+    let doc = s.active().unwrap().doc.clone();
+    assert_eq!(corners(&doc, &smart_of(&doc, id)), FRAME);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #8065 review: a custom mesh and a cylinder store output points, so under `cover` and `contain`
+/// the warped outline moves with the contents onto the box they were placed in. Mapped back by the
+/// fit's inverse instead, the outline stayed on the old frame and the new contents were stretched
+/// across it, so the fit did nothing to a warped object.
+#[test]
+fn cover_and_contain_carry_a_mesh_or_cylinder_warp_onto_the_placed_box() {
+    let dir = temp_dir("fit-warp");
+    let bow = BezierMesh::fit(&|u, v| [20.0 * u, 10.0 * v + 6.0 * u * (1.0 - u)], vec![0.0, 0.5, 1.0], vec![0.0, 0.5, 1.0]);
+    let warps =
+        [Warp::custom(bow, [0.0, 0.0, 20.0, 10.0]), Warp::cylinder(&[0.0, 0.0, 20.0, 10.0, 0.3, 0.3, 0.5], [0.0, 0.0, 20.0, 10.0]).expect("a valid cylinder")];
+    for fit in ["cover", "contain"] {
+        for w in &warps {
+            let (mut s, id) = vector_session("Topper", Affine::translate(4.0, 6.0), true);
+            set_warp(&mut s, id, w.clone());
+            let before = warped_quad(&smart_of(&s.active().unwrap().doc, id));
+            replace_fitted(&mut s, &dir, id, "square.png", (20, 20), fit);
+            let doc = s.active().unwrap().doc.clone();
+            let sm = smart_of(&doc, id);
+            assert_eq!(sm.warp.as_ref().map(|w| w.style), Some(w.style), "{fit}: the {:?} warp keeps its kind", w.style);
+            let frame = bbox(&FRAME);
+            let placed = bbox(&corners(&doc, &sm));
+            assert!((aspect(placed) - 1.0).abs() < 1e-9, "{fit}: the square stays square: {placed:?}");
+            // The old warped outline, carried from the frame onto the box the contents now fill.
+            let (sx, sy) = ((placed[2] - placed[0]) / (frame[2] - frame[0]), (placed[3] - placed[1]) / (frame[3] - frame[1]));
+            let want: Vec<[f64; 2]> = before.iter().map(|p| [placed[0] + (p[0] - frame[0]) * sx, placed[1] + (p[1] - frame[1]) * sy]).collect();
+            let after = warped_quad(&sm);
+            assert!(!near(&want, &before, 1e-6), "{fit}: the placed box is not the frame, so the outline has to move: {placed:?}");
+            assert!(near(&after, &want, 1e-9), "{fit}, {:?}: the warped outline follows the contents onto {placed:?}: {want:?} then {after:?}", w.style);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #8065 review: a custom mesh or a cylinder whose bounds a PSD (or an explicit warp box) stored
+/// wider than the contents' frame. Both are normalised over those bounds, so they move with the
+/// points: every pixel of the new contents keeps the mesh parameter of the matching pixel of the
+/// old ones, and the warped contents land on the old warped contents carried onto the box the fit
+/// placed them in. Reset to the new box, the bounds made the frame's corners read another part of
+/// the mesh.
+#[test]
+fn a_mesh_or_cylinder_warp_wider_than_the_frame_keeps_its_bounds_relative_to_the_contents() {
+    let dir = temp_dir("fit-warp-bounds");
+    let bounds = [-5.0, -5.0, 25.0, 15.0];
+    let bow = BezierMesh::fit(&|u, v| [-5.0 + 30.0 * u, -5.0 + 20.0 * v + 6.0 * u * (1.0 - u)], vec![0.0, 0.5, 1.0], vec![0.0, 0.5, 1.0]);
+    let warps = [Warp::custom(bow, bounds), Warp::cylinder(&[-5.0, -5.0, 25.0, 15.0, 0.3, 0.3, 0.5], bounds).expect("a valid cylinder")];
+    // The contents' own corners and edge midpoints, warped and placed.
+    let outline = |doc: &Document, sm: &SmartObject| -> Vec<[f64; 2]> {
+        let [x0, y0, x1, y1] = source_box(doc, sm).expect("the contents' source frame");
+        let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        let (w, h) = (sm.warp.clone().expect("a warp"), placement(sm));
+        [(x0, y0), (mx, y0), (x1, y0), (x1, my), (x1, y1), (mx, y1), (x0, y1), (x0, my)]
+            .iter()
+            .map(|&(x, y)| {
+                let (u, v) = w.map(x, y);
+                let (px, py) = h.apply(u, v);
+                [px, py]
+            })
+            .collect()
+    };
+    for fit in ["contents", "cover", "contain"] {
+        for w in &warps {
+            let (mut s, id) = vector_session("Topper", Affine::translate(4.0, 6.0), true);
+            set_warp(&mut s, id, w.clone());
+            let before = outline(&s.active().unwrap().doc, &smart_of(&s.active().unwrap().doc, id));
+            replace_fitted(&mut s, &dir, id, "square.png", (20, 20), fit);
+            let doc = s.active().unwrap().doc.clone();
+            let sm = smart_of(&doc, id);
+            assert_eq!(sm.warp.as_ref().map(|w| w.style), Some(w.style), "{fit}: the {:?} warp keeps its kind", w.style);
+            let frame = bbox(&FRAME);
+            let placed = bbox(&corners(&doc, &sm));
+            let (sx, sy) = ((placed[2] - placed[0]) / (frame[2] - frame[0]), (placed[3] - placed[1]) / (frame[3] - frame[1]));
+            let want: Vec<[f64; 2]> = before.iter().map(|p| [placed[0] + (p[0] - frame[0]) * sx, placed[1] + (p[1] - frame[1]) * sy]).collect();
+            let after = outline(&doc, &sm);
+            assert!(near(&after, &want, 1e-9), "{fit}, {:?}: the warped contents follow onto {placed:?}: {want:?} then {after:?}", w.style);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #8065 review: a preset warp is defined over its own box, which may be smaller than the contents'
+/// frame (an explicit warp rect, or the visible bounds of contents with transparent margins). The
+/// box moves with the contents like a custom mesh's bounds, so the bend stays on the same part of
+/// the contents; reset to the new box it jumped to another part, with no warning.
+#[test]
+fn a_preset_warp_box_smaller_than_the_frame_follows_the_contents() {
+    let dir = temp_dir("fit-preset-box");
+    let bounds = [4.0, 2.0, 16.0, 8.0];
+    // Cover and contain place contents of another shape in a box that is no uniform scale of the
+    // frame, which a preset's bend can't follow: they are checked on the frame's own shape.
+    for (size, fit) in [((40, 20), "contents"), ((40, 20), "cover"), ((40, 20), "contain"), ((20, 20), "contents")] {
+        let (mut s, id) = vector_session("Topper", Affine::translate(4.0, 6.0), true);
+        set_warp(&mut s, id, Warp::preset(WarpStyle::Arc, 50.0, bounds));
+        let before = warped_quad(&smart_of(&s.active().unwrap().doc, id));
+        replace_fitted(&mut s, &dir, id, "new.png", size, fit);
+        let doc = s.active().unwrap().doc.clone();
+        let sm = smart_of(&doc, id);
+        let warp = sm.warp.clone().expect("the warp is still there");
+        if size == (40, 20) {
+            assert_eq!(warp.bounds, [8.0, 4.0, 32.0, 16.0], "{fit}: the box covers the same part of the contents");
+        }
+        let frame = bbox(&FRAME);
+        let placed = bbox(&corners(&doc, &sm));
+        let (sx, sy) = ((placed[2] - placed[0]) / (frame[2] - frame[0]), (placed[3] - placed[1]) / (frame[3] - frame[1]));
+        let want: Vec<[f64; 2]> = before.iter().map(|p| [placed[0] + (p[0] - frame[0]) * sx, placed[1] + (p[1] - frame[1]) * sy]).collect();
+        let after = warped_quad(&sm);
+        assert!(near(&after, &want, 1e-9), "{size:?}, {fit}: the bend stays on the same part of the contents: {want:?} then {after:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

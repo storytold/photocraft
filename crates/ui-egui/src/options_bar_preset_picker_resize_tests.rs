@@ -1,6 +1,7 @@
-//! #19786: the tool preset picker under the options bar's tool icon grows by the grips on its right and bottom edges
-//! and the corner between them. Its top left stays under the icon, it never gets smaller than its default size, the
-//! list grows with it, and the size is one size for every tool, kept when the picker closes and reopens and reported by `ui.inspect`.
+//! #19786: the tool preset picker under the options bar's tool icon grows by the grip in its bottom right corner alone;
+//! its right and bottom edges do not resize it. Its top left stays under the icon, it never gets smaller than its
+//! default size nor leaves the window, the list grows with it, and the size is one size for every tool, kept when the
+//! picker closes and reopens and reported by `ui.inspect`.
 
 use egui::accesskit::Role;
 use egui::{Modifiers, Pos2, Rect, Vec2, vec2};
@@ -32,6 +33,22 @@ fn tool_icon(h: &H, tool: Tool) -> Rect {
 /// The picker's popover, while it is shown.
 fn picker(h: &H) -> Option<Rect> {
     h.query_all_by_role(Role::Dialog).find(|n| n.accesskit_node().label().as_deref() == Some(PICKER)).map(|n| n.rect())
+}
+
+/// The area of the layer the picker is shown on.
+fn layer(h: &H) -> Rect {
+    let popover = picker(h).expect("the picker is open");
+    h.ctx.layer_id_at(popover.center()).and_then(|layer| h.ctx.memory(|m| m.area_rect(layer.id))).expect("the picker's layer")
+}
+
+/// Checks that the picker's dialog fills its layer and that the layer lies inside the window.
+fn assert_fills_its_layer_in_the_window(h: &H) {
+    let (popover, area, window) = (picker(h).expect("the picker is open"), layer(h), h.ctx.content_rect());
+    assert!(
+        (popover.min - area.min).length() <= 1.0 && (popover.max - area.max).length() <= 1.0,
+        "the dialog fills its layer: dialog {popover:?}, layer {area:?}"
+    );
+    assert!(window.contains_rect(area), "the layer lies inside the window: {area:?} in {window:?}");
 }
 
 /// The picker's Current Tool Only check box.
@@ -110,10 +127,17 @@ fn the_corner_grip_grows_the_picker_to_the_bottom_right_and_its_list_with_it() {
     let list_after = list(&h);
     assert!(
         list_after.height() > list_before.height() + 60.0 && list_after.width() > list_before.width() + 60.0,
-        "the list grows with the picker: {list_before:?} -> {list_after:?}"
+        "the list grows with the picker: {list_before:?} -> {list_after:?} (picker {before:?} -> {after:?})"
     );
     let check_after = check_box(&h);
     assert!(check_after.top() > check_before.top() + 60.0, "Current Tool Only stays at the bottom: {check_before:?} -> {check_after:?}");
+    assert!(check_after.left() - after.left() < after.width() / 4.0, "Current Tool Only stays at the left: {check_after:?} in {after:?}");
+    for button in ["Tool Preset Options", "Create new tool preset"] {
+        let at = h.query_all_by_label(button).map(|n| n.rect()).find(|r| after.contains_rect(*r)).expect("the button inside the picker");
+        assert!(at.left() >= list_after.right() - 1.0, "{button} stays right of the list: {at:?} vs {list_after:?}");
+        assert!(after.right() - at.right() < after.width() / 4.0, "{button} stays at the right: {at:?} in {after:?}");
+        assert!(at.bottom() < list_after.center().y, "{button} stays at the top: {at:?} vs {list_after:?}");
+    }
 
     // The top left corner has no grip: a drag on it neither moves nor resizes the picker.
     drag(&mut h, after.left_top() + vec2(2.0, 2.0), vec2(-40.0, -40.0));
@@ -121,12 +145,54 @@ fn the_corner_grip_grows_the_picker_to_the_bottom_right_and_its_list_with_it() {
 }
 
 #[test]
-fn the_picker_never_gets_smaller_than_its_default_size() {
+fn the_first_time_it_opens_the_picker_fills_its_default_size_under_the_icon() {
+    let mut h = harness(Tool::Gradient);
+    let icon = tool_icon(&h, Tool::Gradient);
+    click(&mut h, icon.center());
+    assert_fills_its_layer_in_the_window(&h);
+    let area = layer(&h);
+    assert!((area.left() - icon.left()).abs() <= 1.0, "its left edge is under the icon's: {icon:?} -> {area:?}");
+    // Every tool's presets are more than fit: they scroll, and the list and the picker keep their size.
+    let list_before = list(&h);
+    let check = check_box(&h).center();
+    click(&mut h, check);
+    let (list_after, area_after) = (list(&h), layer(&h));
+    assert!((list_after.height() - list_before.height()).abs() <= 1.0, "more presets make the list no taller: {list_before:?} -> {list_after:?}");
+    assert!((area_after.size() - area.size()).length() <= 1.0, "more presets make the picker no larger: {area:?} -> {area_after:?}");
+}
+
+#[test]
+fn the_right_and_bottom_edges_do_not_resize_the_picker() {
     let mut h = opened(Tool::Gradient);
-    let default = picker(&h).unwrap();
-    drag(&mut h, grip(default), vec2(-150.0, -100.0));
+    let before = picker(&h).expect("the picker is open");
+    // Just inside each edge, away from the corner.
+    drag(&mut h, before.right_center() - vec2(2.0, 0.0), vec2(80.0, 0.0));
+    let after_right = picker(&h).expect("the picker stays open after the drag");
+    assert!((after_right.width() - before.width()).abs() <= 1.0, "the right edge does not resize it: {before:?} -> {after_right:?}");
+    drag(&mut h, after_right.center_bottom() - vec2(0.0, 2.0), vec2(0.0, 80.0));
+    let after_bottom = picker(&h).expect("the picker stays open after the drag");
+    assert!((after_bottom.height() - before.height()).abs() <= 1.0, "the bottom edge does not resize it: {before:?} -> {after_bottom:?}");
+    drag(&mut h, grip(after_bottom), vec2(80.0, 0.0));
+    let by_corner = picker(&h).expect("the picker stays open after the drag");
+    assert!(by_corner.width() > before.width() + 40.0, "the corner grip still resizes it: {before:?} -> {by_corner:?}");
+    assert!((by_corner.height() - before.height()).abs() <= 1.0, "a sideways drag of the corner changes only the width: {before:?} -> {by_corner:?}");
+}
+
+#[test]
+fn the_picker_never_gets_smaller_than_its_default_size() {
+    // The reference application's measured default size, the least the picker resizes to.
+    let least = vec2(267.0, 169.0);
+    let mut h = opened(Tool::Gradient);
+    let opened_at = picker(&h).unwrap();
+    drag(&mut h, grip(opened_at), vec2(-150.0, -100.0));
     let after = picker(&h).expect("the picker stays open after the drag");
-    assert!(after.width() >= default.width() - 1.0 && after.height() >= default.height() - 1.0, "no smaller than its default: {default:?} -> {after:?}");
+    assert!(after.width() >= least.x - 1.0 && after.height() >= least.y - 1.0, "no smaller than its default: {opened_at:?} -> {after:?}");
+    drag(&mut h, grip(after), vec2(-60.0, -60.0));
+    let again = picker(&h).expect("the picker stays open after the drag");
+    assert!(
+        (again.width() - after.width()).abs() <= 1.0 && (again.height() - after.height()).abs() <= 1.0,
+        "a drag past the least size stops there: {after:?} -> {again:?}"
+    );
 }
 
 #[test]
@@ -209,6 +275,9 @@ fn in_a_right_to_left_language_the_picker_hangs_from_the_icons_right_edge_and_th
     // if its bounds began at the icon's left edge.
     assert!(before.width() > 120.0, "the picker is not squeezed beside the icon: {before:?}");
     assert!((before.right() - icon.right()).abs() <= 1.0, "its right edge is under the icon's: {icon:?} -> {before:?}");
+    assert_fills_its_layer_in_the_window(&h);
+    let area = layer(&h);
+    assert!((area.right() - icon.right()).abs() <= 1.0, "its layer ends at the icon's right edge: {icon:?} -> {area:?}");
     drag(&mut h, before.left_bottom() + vec2(2.0, -2.0), vec2(-100.0, 80.0));
     let after = picker(&h).expect("the picker stays open after the drag");
     assert!(after.width() > before.width() + 50.0 && after.height() > before.height() + 40.0, "the left grip grows it: {before:?} -> {after:?}");
@@ -216,4 +285,13 @@ fn in_a_right_to_left_language_the_picker_hangs_from_the_icons_right_edge_and_th
         (after.right() - before.right()).abs() <= 1.0 && (after.top() - before.top()).abs() <= 1.0,
         "its top right stays under the icon: {before:?} -> {after:?}"
     );
+    assert_fills_its_layer_in_the_window(&h);
+
+    // The size the user left it at is used the next time, hung from the icon's right edge again.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(picker(&h).is_none(), "Escape closes it");
+    click(&mut h, icon.center());
+    let reopened = picker(&h).expect("the picker opens again");
+    assert!((reopened.min - after.min).length() <= 1.0 && (reopened.max - after.max).length() <= 1.0, "it reopens as it was left: {after:?} -> {reopened:?}");
 }

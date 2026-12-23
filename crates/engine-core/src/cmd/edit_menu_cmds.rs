@@ -12,6 +12,7 @@ use photocraft_color::{BlendMode, PixelFormat};
 use photocraft_doc::vector::Path;
 use photocraft_doc::{Document, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
+use photocraft_paint::BrushPreset;
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -49,9 +50,12 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
         return;
     }
     let Some(st) = s.active() else { return };
-    let label = st.history.undo_label().unwrap_or(id).to_string();
+    // With History States = 1 no past row is left (`undo_label` is `None`): the current state's label
+    // names the step, and its own record still holds the document before it.
+    let label = st.history.undo_label().unwrap_or(st.history.current_label()).to_string();
     let before = st.history.past_len().checked_sub(1).and_then(|i| st.history.row_id(i));
-    let prev = st.history.state(st.history.past_len().wrapping_sub(1));
+    let before_doc = if st.history.past_len() == 0 { st.history.recorded_before() } else { None };
+    let prev = before_doc.clone().or_else(|| st.history.state(st.history.past_len().wrapping_sub(1)));
     let prev = prev.as_deref();
     let surf_eq = |a: Option<&Surface>, b: Option<&Surface>| match (a, b) {
         (Some(a), Some(b)) => a.format() == b.format() && a.default_pixel() == b.default_pixel() && crate_fingerprint(a) == crate_fingerprint(b),
@@ -77,7 +81,8 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
     }
     let channel = channel.filter(|target| prev.is_none_or(|prev| !surf_eq(channel_surface(&st.doc, target), channel_surface(prev, target))));
     if let Some(target) = channel {
-        s.edit_state.fade = Some(FadeSource { doc: st.doc.id, revision: st.revision, before, target, label, op_state: current_state(st), faded: None });
+        s.edit_state.fade =
+            Some(FadeSource { doc: st.doc.id, revision: st.revision, before, before_doc, target, label, op_state: current_state(st), faded: None });
         return;
     }
     let Some(layer) = st.active_layer else { return };
@@ -90,7 +95,7 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
                 && !surf_eq(now.and_then(|l| l.mask.as_ref().map(|m| &m.surface)), was.and_then(|l| l.mask.as_ref().map(|m| &m.surface)))
         });
     let target = if mask { FadeTarget::Mask(layer) } else { FadeTarget::Pixels(layer) };
-    s.edit_state.fade = Some(FadeSource { doc: st.doc.id, revision: st.revision, before, target, label, op_state: current_state(st), faded: None });
+    s.edit_state.fade = Some(FadeSource { doc: st.doc.id, revision: st.revision, before, before_doc, target, label, op_state: current_state(st), faded: None });
 }
 
 /// Hiding or showing another layer right after a fadeable step keeps Fade available, as in
@@ -213,6 +218,26 @@ fn surface_of_mut(doc: &mut Document, target: FadeTarget) -> Option<&mut Surface
     }
 }
 
+/// Which preset of the library each brush preset of a file replaces; `None` adds it. Presets may share a name, so each
+/// replaces at most one namesake: first its own copy in the same group, then any other, but a default brush only by
+/// a copy from that brush's group (the default changed in place) or by another default.
+fn replaced_brushes(library: &[BrushPreset], file: &[BrushPreset]) -> Vec<Option<usize>> {
+    let passes: [fn(&BrushPreset, &BrushPreset) -> bool; 3] =
+        [|old, new| old.group == new.group && old.builtin == new.builtin, |old, new| old.group == new.group, |old, new| !old.builtin || new.builtin];
+    let mut taken = vec![false; library.len()];
+    let mut replaces = vec![None; file.len()];
+    for fits in passes {
+        for (new, slot) in file.iter().zip(&mut replaces).filter(|(_, slot)| slot.is_none()) {
+            let free = library.iter().zip(&mut taken).enumerate().find(|(_, (old, taken))| !**taken && old.name == new.name && fits(old, new));
+            if let Some((i, (_, taken))) = free {
+                *taken = true;
+                *slot = Some(i);
+            }
+        }
+    }
+    replaces
+}
+
 fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "edit.presets.exportImportPresets";
     let kinds: Vec<String> = p
@@ -265,7 +290,11 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
             }
             if want("tools") {
                 for mut preset in file.tool_presets {
-                    preset.name = crate::presets::tools::checked_name(&preset.name, cmd)?;
+                    // Exact empty names are valid for tool presets (#19126); keep whitespace-only
+                    // and otherwise malformed imported names on the ordinary validation path.
+                    if !preset.name.is_empty() {
+                        preset.name = crate::presets::tools::checked_name(&preset.name, cmd)?;
+                    }
                     if preset.tool.trim().is_empty() || !preset.options.is_object() {
                         return Err(bad(cmd, "tool presets require a non-empty tool and an options object"));
                     }
@@ -282,18 +311,25 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
             }
             let (mut nb, mut ns) = (0, 0);
             if want("brushes") {
-                for mut b in file.brushes {
+                let previous_entry = s.tools.remembered_preset_entry();
+                let replaces = replaced_brushes(&s.tools.presets, &file.brushes);
+                for (mut b, replaces) in file.brushes.into_iter().zip(replaces) {
                     // Nested folders as the commands bound them (a hand-edited file can't build an
                     // absurd tree).
                     b.folder.retain(|f| !f.trim().is_empty());
                     b.folder.truncate(crate::brush_preset_cmds::MAX_FOLDER_DEPTH);
-                    match std::sync::Arc::make_mut(&mut *s.tools.presets).iter_mut().find(|x| x.name == b.name) {
+                    let lib = std::sync::Arc::make_mut(&mut *s.tools.presets);
+                    match replaces.and_then(|i| lib.get_mut(i)) {
                         Some(x) => *x = b,
-                        None => std::sync::Arc::make_mut(&mut *s.tools.presets).push(b),
+                        None => lib.push(b),
                     }
                     nb += 1;
                 }
                 s.brush_presets_changed();
+                // The current preset may be another group's now: save the brush's reference to it again.
+                if s.tools.remembered_preset_entry() != previous_entry {
+                    s.tools.brush_changed();
+                }
             }
             if want("customShapes") {
                 // Shapes may share a name, so each imported shape replaces a same-named shape of the
@@ -347,6 +383,7 @@ mod purge;
 pub use presets::brush_default_name;
 
 pub(crate) use content_aware::channel_mask;
+pub(crate) use content_aware::content_aware_fill_refusal;
 pub use content_aware::{
     CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT, CafPlan, FillEdit, MAX_CAF_EDITS, MAX_CAF_POINTS, SelOp, content_aware_plan, content_aware_plan_with,
 };
@@ -420,7 +457,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Define Custom Shape…",
             ["Edit"],
             None,
-            r##"{"name":text,"path":"work|<saved path name>"?}"##,
+            r##"{"name":text,"path":"work|layer|<saved path name>"?}"##,
             can_define_shape,
             define_custom_shape
         ),

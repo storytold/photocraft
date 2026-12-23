@@ -3,9 +3,9 @@
 #[cfg(all(test, windows))]
 use std::collections::HashSet;
 use std::collections::{BTreeMap, HashMap};
-use std::io::Read;
 #[cfg(all(test, windows))]
 use std::io::Write;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 #[cfg(any(all(test, not(unix)), all(test, windows)))]
 use std::path::PathBuf;
@@ -157,6 +157,43 @@ impl ByteSource for ZipSource<'_> {
             .map_err(|_| FormatError::corrupt("bundle reader lock poisoned"))?
             .entry(path, max as u64)
             .map_err(bundle_error)?
+            .ok_or_else(|| FormatError::corrupt(format!("missing `{path}`")))
+    }
+}
+
+pub(crate) struct SeekableZipSource<R: Read + Seek> {
+    zip: std::sync::Mutex<craft_zip::SeekableArchive<R>>,
+}
+
+impl<R: Read + Seek> SeekableZipSource<R> {
+    pub(crate) fn new(mut reader: R, max_archive_bytes: u64) -> Result<Self> {
+        if reader.seek(SeekFrom::End(0))? > max_archive_bytes {
+            return Err(FormatError::LimitExceeded(format!("thumbnail archive exceeds {max_archive_bytes} bytes")));
+        }
+        reader.rewind()?;
+        let limits = craft_pcraft_bundle::Limits::default();
+        let zip = craft_zip::SeekableArchive::open(
+            reader,
+            craft_zip::SeekableLimits { max_entries: limits.max_entries, max_metadata_bytes: max_archive_bytes, max_total_bytes: limits.max_total_bytes },
+        )
+        .map_err(crate::zip::map_read_error)?;
+        if zip.has_duplicate_names() || !zip.contains(MANIFEST) {
+            return Err(bundle_error(craft_pcraft_bundle::Error::InvalidBundle("missing manifest or duplicate entry names".into())));
+        }
+        Ok(Self { zip: std::sync::Mutex::new(zip) })
+    }
+}
+
+impl<R: Read + Seek> ByteSource for SeekableZipSource<R> {
+    fn get(&self, path: &str, max: usize) -> Result<Vec<u8>> {
+        if !craft_pcraft_bundle::valid_entry_path(path) {
+            return Err(bundle_error(craft_pcraft_bundle::Error::InvalidPath(path.to_owned())));
+        }
+        self.zip
+            .lock()
+            .map_err(|_| FormatError::corrupt("bundle reader lock poisoned"))?
+            .read(path, max as u64)
+            .map_err(crate::zip::map_read_error)?
             .ok_or_else(|| FormatError::corrupt(format!("missing `{path}`")))
     }
 }

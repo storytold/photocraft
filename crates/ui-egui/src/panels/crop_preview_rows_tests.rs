@@ -89,7 +89,7 @@ fn listed(rows: &CropRows) -> Vec<String> {
 fn disabled(h: &H, name: &str) -> bool {
     let role = match name {
         "Fill" => Role::SpinButton,
-        "Filter type" => Role::ComboBox,
+        "Kind filter type" => Role::ComboBox,
         _ => Role::Button,
     };
     h.get_by_role_and_label(role, name).accesskit_node().is_disabled()
@@ -161,7 +161,7 @@ fn the_kind_filter_locks_fill_and_footer_are_greyed_and_the_panel_menu_is_tab_gr
     for name in names {
         assert!(disabled(&h, name), "{name} is greyed during the session");
     }
-    assert!(disabled(&h, "Filter type"), "the filter bar is greyed");
+    assert!(disabled(&h, "Kind filter type"), "the filter bar is greyed");
     let rows = crate::layers_panel_ui::panel_rows(h.state());
     assert!(matches!(rows.as_slice(), [PanelRow::Submenu(name, _)] if name.as_str() == "Tab Group"), "only Tab Group");
 }

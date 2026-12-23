@@ -284,3 +284,7 @@ fn image_processor_untitled_names_use_the_shared_filename_sanitizer() {
         }
     }
 }
+
+// The TIFF results' tests live beside these; this module is already test-only and off wasm32.
+#[path = "image_processor_tiff_tests.rs"]
+mod image_processor_tiff_tests;

@@ -6,6 +6,7 @@
 use super::wanted;
 use crate::PhotocraftApp;
 use crate::state::Tool;
+use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use photocraft_doc::{Layer, LayerId};
@@ -155,6 +156,12 @@ fn unmeasured_frames_keep_the_frame_tool_and_visible_rule() {
     }
 }
 
+/// Whether a bar grip shows outside the options bar, which has a grip of the same name: the frame bar's.
+fn frame_bar_grip(h: &AppHarness) -> bool {
+    let options: Vec<egui::Rect> = h.query_all_by_role_and_label(Role::Group, "Options").map(|node| node.rect()).collect();
+    h.query_all_by_label("Move bar").any(|node| !options.iter().any(|bar| bar.contains_rect(node.rect())))
+}
+
 /// The real app window: the frame bar is on screen with the Move and Brush tools, and goes with two layers selected.
 #[test]
 fn the_bar_is_on_screen_with_the_move_and_brush_tools() {
@@ -172,9 +179,9 @@ fn the_bar_is_on_screen_with_the_move_and_brush_tools() {
         select(h.state_mut(), s.filled);
         h.state_mut().ui.tool = tool;
         h.run_steps(4);
-        assert!(h.query_by_label("Move bar").is_some(), "{tool:?}: the frame bar shows");
+        assert!(frame_bar_grip(&h), "{tool:?}: the frame bar shows");
         h.state_mut().run("layer.select", json!({"layer": s.empty.0, "mode": "add"})).unwrap();
         h.run_steps(4);
-        assert!(h.query_by_label("Move bar").is_none(), "{tool:?}: two layers selected, no frame bar");
+        assert!(!frame_bar_grip(&h), "{tool:?}: two layers selected, no frame bar");
     }
 }

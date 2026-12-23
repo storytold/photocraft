@@ -231,6 +231,105 @@ impl StyleWarp {
         (self.o.0 + px * self.size.0, self.o.1 + py * self.size.1)
     }
 
+    /// The point of the box that [`StyleWarp::apply`] maps nearest `(x, y)`: its inverse for a point the warp
+    /// draws on, else the nearest point the warped box reaches.
+    pub fn unapply(&self, x: f64, y: f64) -> (f64, f64) {
+        const N: usize = 32;
+        const STARTS: usize = 6;
+        let at = |s: f64, t: f64| self.apply(self.o.0 + s * self.size.0, self.o.1 + t * self.size.1);
+        let cost = |s: f64, t: f64| {
+            let q = at(s, t);
+            (q.0 - x).powi(2) + (q.1 - y).powi(2)
+        };
+        let mut grid: Vec<(f64, f64, f64)> = Vec::with_capacity((N + 1) * (N + 1));
+        for j in 0..=N {
+            for i in 0..=N {
+                let (s, t) = (i as f64 / N as f64, j as f64 / N as f64);
+                grid.push((s, t, cost(s, t)));
+            }
+        }
+        grid.sort_by(|a, b| a.2.total_cmp(&b.2));
+        // The best grid points that are apart from each other: the nearest point can lie in any of several basins.
+        let mut starts: Vec<(f64, f64)> = Vec::with_capacity(STARTS);
+        for &(s, t, _) in &grid {
+            if starts.iter().all(|&(a, b)| (a - s).abs().max((b - t).abs()) > 0.2) {
+                starts.push((s, t));
+                if starts.len() == STARTS {
+                    break;
+                }
+            }
+        }
+        let mut best = (0.5, 0.5, f64::MAX);
+        for (s0, t0) in starts {
+            let (s, t, d) = self.refine_unapply((s0, t0), (x, y), &at);
+            if d < best.2 {
+                best = (s, t, d);
+            }
+        }
+        (self.o.0 + best.0 * self.size.0, self.o.1 + best.1 * self.size.1)
+    }
+
+    /// Damped Gauss-Newton on the squared distance from `at(s, t)` to `target`, kept to the unit square: a
+    /// coordinate on its bound whose gradient points outward stays there. Returns `(s, t, distance²)`.
+    fn refine_unapply(&self, start: (f64, f64), target: (f64, f64), at: &impl Fn(f64, f64) -> (f64, f64)) -> (f64, f64, f64) {
+        let cost = |s: f64, t: f64| {
+            let q = at(s, t);
+            (q.0 - target.0).powi(2) + (q.1 - target.1).powi(2)
+        };
+        let (mut s, mut t) = start;
+        let mut c = cost(s, t);
+        let mut lambda = 1e-3;
+        for _ in 0..60 {
+            if c < 1e-24 {
+                break;
+            }
+            let h = 1e-6;
+            let (hs, ht) = (if s + h <= 1.0 { h } else { -h }, if t + h <= 1.0 { h } else { -h });
+            let (q, qs, qt) = (at(s, t), at(s + hs, t), at(s, t + ht));
+            let j = [[(qs.0 - q.0) / hs, (qt.0 - q.0) / ht], [(qs.1 - q.1) / hs, (qt.1 - q.1) / ht]];
+            let r = [q.0 - target.0, q.1 - target.1];
+            let g = [j[0][0] * r[0] + j[1][0] * r[1], j[0][1] * r[0] + j[1][1] * r[1]];
+            // Free coordinates: not on a bound with the gradient pushing outward.
+            let free = [!((s <= 0.0 && g[0] > 0.0) || (s >= 1.0 && g[0] < 0.0)), !((t <= 0.0 && g[1] > 0.0) || (t >= 1.0 && g[1] < 0.0))];
+            if !free[0] && !free[1] {
+                break;
+            }
+            let mut a = [[0.0; 2]; 2];
+            for (m, row) in a.iter_mut().enumerate() {
+                for (n, v) in row.iter_mut().enumerate() {
+                    *v = j[0][m] * j[0][n] + j[1][m] * j[1][n];
+                }
+            }
+            let mut moved = false;
+            // Raise the damping until a step lowers the distance.
+            for _ in 0..12 {
+                let (a00, a11) = (a[0][0] * (1.0 + lambda) + 1e-12, a[1][1] * (1.0 + lambda) + 1e-12);
+                let step = match free {
+                    [true, true] => {
+                        let det = a00 * a11 - a[0][1] * a[1][0];
+                        if det.abs() < 1e-300 { [0.0, 0.0] } else { [-(a11 * g[0] - a[0][1] * g[1]) / det, -(a00 * g[1] - a[1][0] * g[0]) / det] }
+                    }
+                    [true, false] => [-g[0] / a00, 0.0],
+                    _ => [0.0, -g[1] / a11],
+                };
+                let (ns, nt) = ((s + step[0]).clamp(0.0, 1.0), (t + step[1]).clamp(0.0, 1.0));
+                let nc = cost(ns, nt);
+                if nc < c {
+                    let gain = c - nc;
+                    (s, t, c) = (ns, nt, nc);
+                    lambda = (lambda / 3.0).max(1e-9);
+                    moved = gain > 1e-18;
+                    break;
+                }
+                lambda *= 4.0;
+            }
+            if !moved {
+                break;
+            }
+        }
+        (s, t, c)
+    }
+
     /// The style as one Bezier patch over its box (every preset is one exactly).
     pub fn mesh(&self) -> BezierMesh {
         let points = self.grid.iter().flatten().map(|p| [self.o.0 + p[0] * self.size.0, self.o.1 + p[1] * self.size.1]).collect();

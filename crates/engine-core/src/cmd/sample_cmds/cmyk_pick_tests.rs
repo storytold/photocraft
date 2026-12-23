@@ -1,5 +1,5 @@
 use super::*;
-use photocraft_doc::{Layer, Size};
+use photocraft_doc::{Layer, LayerContent, Size};
 
 const INKS: [[f32; 4]; 4] = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
 

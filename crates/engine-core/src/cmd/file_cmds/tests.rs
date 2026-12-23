@@ -60,16 +60,17 @@ fn batch_structured_names_keep_image_format_and_refuse_unsupported_save_routing(
     let path = result["files"][0].as_str().unwrap();
     assert!(path.ends_with("a.jpg"));
     assert!(std::fs::read(path).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"), "typed extension must not change the encoded image format");
-    for (steps, override_save) in [(json!([]), true), (json!([["file.saveAs", {}]]), false)] {
-        assert!(
-            s.execute(
-                "file.automate.batch",
-                json!({"steps":steps,"input":[input.clone()],"output":output,
-            "namingComponents":[{"component":"name"}],"overrideSaveAs":override_save})
-            )
-            .is_err()
-        );
-    }
+    // Override on with no Save step now plays the action and saves nothing (#23111), so it is no
+    // longer a refusal; batch_override_no_save_tests.rs covers that behaviour. A recorded Save
+    // without Override Save As is still a refusal.
+    assert!(
+        s.execute(
+            "file.automate.batch",
+            json!({"steps":[["file.saveAs", {}]],"input":[input.clone()],"output":output,
+        "namingComponents":[{"component":"name"}],"overrideSaveAs":false})
+        )
+        .is_err()
+    );
     let saved = s
         .execute(
             "file.automate.batch",
@@ -1594,6 +1595,48 @@ fn batch_open_source_refuses_a_result_that_replaces_another_open_file() {
 }
 
 #[test]
+fn batch_open_source_rechecks_live_document_paths_after_stop_for_errors_pause() {
+    let dir = tmp("batch-open-live-path-conflict");
+    let output = join(&dir, "out");
+    std::fs::create_dir_all(&output).unwrap();
+    let planned_b = join(&output, "B.png");
+    let sentinel = b"keep the other document's completed Save As";
+    let mut session = crate::session();
+    session.execute("file.new", json!({"name": "A", "width": 8, "height": 6})).unwrap();
+    session.execute("file.new", json!({"name": "B", "width": 8, "height": 6})).unwrap();
+    session.execute("file.new", json!({"name": "C", "width": 8, "height": 6})).unwrap();
+    assert!(session.set_active(1));
+    let b_layer = session.execute("layer.new.layer", json!({"name": "Batch target"})).unwrap()["layer"].as_u64().unwrap();
+    assert!(session.set_active(0));
+    session.set_batch_failure_questions(true);
+
+    let started = session
+        .execute(
+            "file.automate.batch",
+            json!({
+                "source": "open", "output": output, "format": "png", "stopOnError": true,
+                "steps": [["layer.select", {"layer": b_layer}]]
+            }),
+        )
+        .unwrap();
+    assert_eq!(started["pending"], true, "A lacks B's layer, so the run pauses before B");
+    assert!(matches!(session.opened_batch_question(), Some(crate::jobs::BatchQuestion::Failure { input, .. }) if input == "A"));
+
+    std::fs::write(&planned_b, sentinel).unwrap();
+    assert_eq!(session.active_index(), Some(0), "A is the document bound to the paused action");
+    assert!(session.set_active(2));
+    session.active_mut().unwrap().path = Some(planned_b.clone());
+    assert!(session.set_active(0), "restore the paused action's document before continuing");
+
+    let resumed = session.answer_opened_batch(true).unwrap().unwrap();
+    assert_eq!(resumed["pending"], true, "B is refused at its live write boundary");
+    assert!(
+        matches!(session.opened_batch_question(), Some(crate::jobs::BatchQuestion::Failure { message, .. }) if message.contains("replace another open document"))
+    );
+    assert_eq!(std::fs::read(&planned_b).unwrap(), sentinel, "the other document's completed output is preserved");
+}
+
+#[test]
 fn batch_open_source_save_step_leaves_an_unwritten_document_changed() {
     let mut session = crate::session();
     session.execute("file.new", json!({"name": "First", "width": 8, "height": 6})).unwrap();
@@ -1648,6 +1691,56 @@ fn batch_reports_file_failures_even_if_error_log_cannot_be_written() {
     let planned = join(&dir, &format!("{}.png", doc(&session).name));
     assert_eq!(result["plannedOutputs"], json!([planned]), "{result}");
     assert!(result["errorLogError"].as_str().is_some(), "{result}");
+}
+
+#[test]
+fn opened_batch_rechecks_error_log_after_a_paused_document_save_as() {
+    for continue_next in [true, false] {
+        let dir = tmp("batch-open-live-error-log-conflict");
+        let output = join(&dir, "out");
+        std::fs::create_dir_all(&output).unwrap();
+        let log = join(&dir, "errors.txt");
+        let sentinel = b"keep the document saved while Batch was paused";
+        std::fs::write(&log, sentinel).unwrap();
+
+        let mut session = crate::session();
+        session.execute("file.new", json!({"name": "A", "width": 8, "height": 6})).unwrap();
+        session.execute("file.new", json!({"name": "B", "width": 8, "height": 6})).unwrap();
+        assert!(session.set_active(1));
+        let b_layer = session.execute("layer.new.layer", json!({"name": "Batch target"})).unwrap()["layer"].as_u64().unwrap();
+        assert!(session.set_active(0));
+        session.set_batch_failure_questions(true);
+
+        let started = session
+            .execute(
+                "file.automate.batch",
+                json!({
+                    "source": "open", "output": output, "format": "png", "stopOnError": true, "errorLog": log,
+                    "steps": [["layer.select", {"layer": b_layer}]]
+                }),
+            )
+            .unwrap();
+        assert_eq!(started["pending"], true, "A lacks B's layer, so the run pauses before B");
+        assert!(matches!(session.opened_batch_question(), Some(crate::jobs::BatchQuestion::Failure { input, .. }) if input == "A"));
+
+        // A completed Save As during the prompt updates B's live document path.
+        assert!(session.set_active(1));
+        session.active_mut().unwrap().path = Some(log.clone());
+        assert!(session.set_active(0), "restore the paused action's document before answering");
+        assert_eq!(session.active_index(), Some(0));
+
+        let result = session.answer_opened_batch(continue_next).unwrap().unwrap();
+        assert_eq!(result["errors"].as_array().map(Vec::len), Some(1), "{result}");
+        assert!(result["errorLogError"].as_str().is_some_and(|error| error.contains("errorLog")), "{result}");
+        assert_eq!(std::fs::read(&log).unwrap(), sentinel, "the open document's completed Save As is preserved");
+        if continue_next {
+            assert_eq!(result["files"], json!([join(&output, "B.png")]), "{result}");
+            assert!(result.get("stopped").is_none(), "{result}");
+        } else {
+            assert_eq!(result["files"], json!([]), "{result}");
+            assert_eq!(result["stopped"], json!("A"), "{result}");
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -1856,6 +1949,61 @@ fn revert_reloads_as_one_undoable_step() {
     assert!(s.execute("file.revert", json!({})).is_err());
 }
 
+/// A 40 × 24 JPEG stored landscape and tagged with EXIF Orientation 6 (#25913).
+pub(crate) fn landscape_jpeg_tagged_6() -> Vec<u8> {
+    use photocraft_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+    let img = Image::from_u8(40, 24, ChannelLayout::Rgb, vec![120; 40 * 24 * 3]).unwrap();
+    let jpeg = photocraft_codecs::encode(&img, Format::Jpeg, &EncodeOptions { jpeg_quality: 95, ..Default::default() }).unwrap();
+    let mut seg = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".to_vec();
+    let mut out = jpeg[..2].to_vec();
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&u16::try_from(seg.len() + 2).unwrap().to_be_bytes());
+    out.append(&mut seg);
+    out.extend_from_slice(&jpeg[2..]);
+    out
+}
+
+/// File › Revert and Load Files into Stack open a file as File › Open does: with Ignore Rotation Metadata on, a
+/// JPEG tagged with orientation 6 keeps its stored shape in all three (#25913).
+#[test]
+fn revert_and_stack_keep_the_stored_orientation_when_the_setting_is_on() {
+    let dir = tmp("ignore-rotation-siblings");
+    let path = join(&dir, "tagged.jpg");
+    std::fs::write(&path, landscape_jpeg_tagged_6()).unwrap();
+    let mut s = crate::session();
+    s.execute("prefs.set", json!({"path": "fileHandling.ignoreRotationMetadata", "value": true})).unwrap();
+    open_bytes_as(&mut s, &path, &std::fs::read(&path).unwrap(), None, Some(path.clone())).unwrap();
+    assert_eq!((doc(&s).size.width, doc(&s).size.height), (40, 24), "File › Open");
+    s.execute("file.revert", json!({})).unwrap();
+    assert_eq!((doc(&s).size.width, doc(&s).size.height), (40, 24), "File › Revert");
+    let stacked = super::open::import_opened(&s, "tagged.jpg", &std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!((stacked.size.width, stacked.size.height), (40, 24), "Load Files into Stack");
+    // Off, they all turn it upright, as before.
+    s.execute("prefs.set", json!({"path": "fileHandling.ignoreRotationMetadata", "value": false})).unwrap();
+    s.execute("file.revert", json!({})).unwrap();
+    assert_eq!((doc(&s).size.width, doc(&s).size.height), (24, 40), "File › Revert, setting off");
+}
+
+/// Batch turns its inputs upright with Ignore Rotation Metadata on, whether or not an option makes it
+/// open them with the user's preferences (#25913).
+#[test]
+fn batch_opens_upright_with_ignore_rotation_metadata_on() {
+    let dir = tmp("ignore-rotation-batch");
+    let path = join(&dir, "tagged.jpg");
+    std::fs::write(&path, landscape_jpeg_tagged_6()).unwrap();
+    let mut s = crate::session();
+    s.execute("prefs.set", json!({"path": "fileHandling.ignoreRotationMetadata", "value": true})).unwrap();
+    for (name, warnings, options) in [("plain", false, false), ("warnings", true, false), ("options", false, true)] {
+        let output = join(&dir, name);
+        let params = json!({"input": [path], "output": output, "format": "psd", "steps": [],
+            "suppressWarnings": warnings, "suppressOpenOptions": options});
+        let result = s.execute("file.automate.batch", params).unwrap();
+        assert!(result["errors"].as_array().unwrap().is_empty(), "{name}: {result}");
+        let saved = photocraft_io::import("tagged.psd", &std::fs::read(join(&output, "tagged.psd")).unwrap()).unwrap().document;
+        assert!(saved.size.height > saved.size.width, "{name}: {:?}", saved.size);
+    }
+}
+
 #[test]
 fn injected_import_failure_does_not_open_a_document() {
     let mut s = session(8, 8, 8);
@@ -1898,6 +2046,22 @@ fn save_a_copy_keeps_path_and_dirty_state() {
     s.execute("file.saveACopy", json!({"path": flat, "layers": false})).unwrap();
     assert_eq!(photocraft_io::import("flat.psd", &std::fs::read(&flat).unwrap()).unwrap().document.layers.len(), 1);
     assert!(s.execute("file.saveACopy", json!({})).is_err());
+}
+
+/// #17197: a Save a Copy recorded with a `folder` and an `extension` writes the document's own
+/// name there, the way a recorded Save As does, and leaves the document's path and unsaved state.
+#[test]
+fn save_a_copy_into_a_folder_uses_the_documents_own_name() {
+    let dir = tmp("copy-folder");
+    let mut s = session(20, 10, 8);
+    let name = std::path::Path::new(&s.active().unwrap().doc.name).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into());
+    let rev = s.active().unwrap().revision;
+    s.execute("file.saveACopy", json!({"folder": dir, "extension": "png"})).unwrap();
+    let written = std::path::Path::new(&dir).join(format!("{name}.png"));
+    assert!(std::fs::metadata(&written).unwrap().len() > 0, "{written:?}");
+    assert_eq!((s.active().unwrap().path.clone(), s.active().unwrap().revision), (None, rev));
+    // A folder without an extension names no file.
+    assert!(s.execute("file.saveACopy", json!({"folder": dir})).is_err());
 }
 
 /// `file.saveACopy` takes Alpha Channels off (#19865): the copy reopens out of Quick Mask, while
@@ -2397,6 +2561,22 @@ fn rotated_jpegs_open_and_place_upright() {
     let r = s.execute("file.placeEmbedded", json!({"path": path})).unwrap();
     assert_eq!(r["bounds"], json!([40.0, 30.0, 60.0, 70.0]));
     assert!(composite(&s, 50, 35)[0] > 0.8 && composite(&s, 50, 65)[2] > 0.8);
+}
+
+/// With Ignore Rotation Metadata on, a smart object's source still opens upright (#25913): its later re-decodes turn
+/// it upright, so its first contents and placed shape must agree with them.
+#[test]
+fn smart_objects_stay_upright_with_ignore_rotation_metadata_on() {
+    let dir = tmp("orientation-ignored-smart");
+    let path = rotated_jpeg(&dir);
+    let mut s = session(100, 100, 8);
+    s.execute("prefs.set", json!({"path": "fileHandling.ignoreRotationMetadata", "value": true})).unwrap();
+    let r = s.execute("file.placeEmbedded", json!({"path": path})).unwrap();
+    let b: Vec<f64> = r["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert!(b[3] - b[1] > b[2] - b[0], "placed taller than wide, as upright: {b:?}");
+    assert!(composite(&s, 50, 35)[0] > 0.8 && composite(&s, 50, 65)[2] > 0.8, "red on top, blue below");
+    s.execute("file.openAsSmartObject", json!({"path": path})).unwrap();
+    assert!(doc(&s).size.height > doc(&s).size.width, "Open as Smart Object: upright");
 }
 
 #[test]
@@ -3192,6 +3372,63 @@ fn batch_keeps_automations_gate_on_actions_automation_wrote() {
     assert_eq!(r["errors"], json!([]), "{r}");
 }
 
+/// Folder Batch redirects the sole recorded PDF Save As to its output folder, keeps its PDF
+/// options, and still honors an explicit Batch File Type choice.
+#[test]
+fn batch_recorded_pdf_save_as_writes_valid_pdf_and_keeps_explicit_format_override() {
+    let dir = tmp("batch-recorded-pdf-save-as");
+    let input = join(&dir, "in");
+    std::fs::create_dir_all(&input).unwrap();
+    let source = join(&input, "source.psd");
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
+    s.execute("channel.newSpot", json!({"name": "Underbase", "color": "#ffffff"})).unwrap();
+    s.execute("file.saveACopy", json!({"path": source})).unwrap();
+    s.actions_mut()
+        .list
+        .push(crate::actions_cmds::Action::new("Export PDF", vec![ActionStep::new("file.saveAs", json!({"path": "recorded.pdf", "pdfSpotPlates": false}))]))
+        .unwrap();
+
+    // This is the parameter set submitted by a fresh Batch form with its untouched Action-derived PDF default.
+    let output = join(&dir, "batch-pdf");
+    let result = s
+        .execute(
+            "file.automate.batch",
+            json!({
+                "action": "Export PDF", "input": input, "output": output, "format": "pdf",
+                "pdfSpotPlates": false, "overrideSaveAs": true,
+            }),
+        )
+        .unwrap();
+    assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
+    assert_eq!(result["files"], json!([join(&output, "source.pdf")]));
+    let batch_bytes = std::fs::read(join(&output, "source.pdf")).unwrap();
+    assert!(batch_bytes.starts_with(b"%PDF-"), "the extension must contain PDF bytes");
+    let batch_doc =
+        photocraft_io::import_with_options("source.pdf", &batch_bytes, &photocraft_io::ImportOptions { pdf_dpi: 72.0, ..Default::default() }).unwrap().document;
+    assert_eq!((batch_doc.size.width, batch_doc.size.height), (8, 6));
+    let has_spot_plate = |bytes: &[u8]| bytes.windows(b"/Separation".len()).any(|window| window == b"/Separation");
+    assert!(!has_spot_plate(&batch_bytes), "the Action's PDF option is retained by Batch");
+
+    // An explicitly selected Batch File Type continues to override the Action's format.
+    let output = join(&dir, "batch-explicit-png");
+    let result = s
+        .execute(
+            "file.automate.batch",
+            json!({
+                "action": "Export PDF", "input": input, "output": output, "format": "png",
+                "overrideSaveAs": true,
+            }),
+        )
+        .unwrap();
+    assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
+    assert_eq!(result["files"], json!([join(&output, "source.png")]));
+    let png_bytes = std::fs::read(join(&output, "source.png")).unwrap();
+    assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    let png_doc = photocraft_io::import("source.png", &png_bytes).unwrap().document;
+    assert_eq!((png_doc.size.width, png_doc.size.height), (8, 6));
+}
+
 #[test]
 fn load_files_into_stack_and_image_processor_and_batch() {
     let dir = tmp("batch");
@@ -3298,7 +3535,7 @@ fn named_batch_limits_nesting_and_keeps_the_callers_state() {
         }
         s.actions_mut().list.push(Action::new("Invert", vec![ActionStep::new("image.adjustments.invert", json!({}))])).unwrap();
         s.recording.playing = 16;
-        s.recording.playback_stack = (0..16).map(|i| format!("Parent{i}")).collect();
+        s.recording.playback_stack = (0..16).map(|i| format!("Parent{i}").into()).collect();
         let before = (s.actions().clone(), s.recording.clone());
         let error = s.execute("file.automate.batch", params.clone()).unwrap_err();
         assert!(error.to_string().contains("nesting exceeds 16"), "{error}");
@@ -3758,6 +3995,42 @@ fn openraster_holds_a_document_only_when_it_drops_nothing() {
     assert!(holds_at(&adjusted, "a.psd") && !holds_at(&adjusted, "a.ora"));
     assert!(losses_at(&adjusted, "a.ora").iter().any(|l| l.contains("adjustment layers")), "{:?}", losses_at(&adjusted, "a.ora"));
     assert!(losses_at(&adjusted, "a.psd").is_empty());
+}
+
+/// #22746: PSD has no known block for the layer, so a save to one is a copy and the edit stays unsaved.
+#[test]
+fn only_the_native_format_holds_a_clarity_and_dehaze_layer() {
+    let mut s = session(16, 16, 8);
+    s.execute("layer.newAdjustmentLayer.clarityDehaze", json!({"clarity": 40})).unwrap();
+    let adjusted = doc(&s).clone();
+    for p in ["a.psd", "a.psb", "a.tif", "a.ora"] {
+        assert!(!holds_at(&adjusted, p) && !losses_at(&adjusted, p).is_empty(), "{p}");
+    }
+    assert!(holds_at(&adjusted, "a.pcraft"));
+
+    // A PSD holds a smart object's native contents converted, so they lose the layer too.
+    let smart = |contents: &photocraft_doc::Document| {
+        let bytes = Arc::new(photocraft_format::save_to_bytes(contents, &Default::default()).unwrap());
+        let source = photocraft_doc::SmartSource::Embedded { file_name: "contents.pcraft".into(), bytes };
+        let mut d = photocraft_doc::Document::new("parent", contents.size, contents.mode, contents.depth);
+        d.layers.push(photocraft_doc::Layer::new(
+            "smart",
+            photocraft_doc::LayerContent::Smart(photocraft_doc::SmartObject::new(source, photocraft_geom::Affine::IDENTITY, None)),
+        ));
+        d
+    };
+    let inside = smart(&adjusted);
+    assert!(!holds_at(&inside, "a.psd"), "in a smart object");
+    assert!(!holds_at(&smart(&inside), "a.psd"), "in a smart object's smart object");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(holds_at(&smart(&smart(doc(&s))), "a.psd"), "without the layer");
+    // The export writes contents nested past its limit as pixels, whatever they hold.
+    let nested = |levels: usize| (0..levels).fold(doc(&s).clone(), |d, _| smart(&d));
+    assert!(holds_at(&nested(8), "a.psd"), "as deep as the export converts");
+    assert!(!holds_at(&nested(9), "a.psd"), "one deeper");
+    let mut both = nested(9);
+    both.layers.extend(adjusted.layers.iter().cloned());
+    assert_eq!(losses_at(&smart(&both), "a.psd").len(), 2, "both losses are named");
 }
 
 #[test]

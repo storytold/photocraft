@@ -2,7 +2,7 @@
 
 use super::{BgEraseSettings, apply_background_eraser};
 use crate::replace::{Limits, Sampling, ToleranceControl};
-use crate::{BrushSettings, Stroke, StrokePoint};
+use crate::{BrushSettings, Pose, Stroke, StrokePoint};
 use photocraft_color::PixelFormat;
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
@@ -16,11 +16,15 @@ fn color(strip: i32) -> [f32; 4] {
 }
 
 fn paint(tolerance: f32, tolerance_control: ToleranceControl, size: f32, pressure_size: bool, points: Vec<StrokePoint>) -> Surface {
+    paint_posed(tolerance, tolerance_control, size, pressure_size, Pose::default(), points)
+}
+
+fn paint_posed(tolerance: f32, tolerance_control: ToleranceControl, size: f32, pressure_size: bool, pose: Pose, points: Vec<StrokePoint>) -> Surface {
     let mut target = Surface::new(PixelFormat::RGBA8);
     for strip in 0..8 {
         target.fill_rect(Rect::new(strip * BLOCK_WIDTH, 0, (strip + 1) * BLOCK_WIDTH, 144), &color(strip));
     }
-    let stroke = Stroke { brush: BrushSettings { size, hardness: 1.0, spacing: 0.25, pressure_size, ..Default::default() }, points };
+    let stroke = Stroke { brush: BrushSettings { size, hardness: 1.0, spacing: 0.25, pressure_size, pose, ..Default::default() }, points };
     let settings = BgEraseSettings {
         sampling: Sampling::BackgroundSwatch,
         limits: Limits::Discontiguous,
@@ -102,4 +106,26 @@ fn pressure_changes_both_tip_size_and_tolerance() {
     assert_eq!(alpha(&both, 4, MIDDLE), 255, "the lower tolerance keeps it");
     assert!(alpha(&tolerance_only, 3, MIDDLE + 25) < 255, "the full tip reaches the distant pixel");
     assert_eq!(alpha(&both, 3, MIDDLE + 25), 255, "the pressure-sized tip misses it");
+}
+
+fn posed_click(pose_pressure: f32, override_pressure: bool, point: StrokePoint) -> [u8; 8] {
+    let pose = Pose { enabled: true, pressure: pose_pressure, override_pressure, ..Pose::default() };
+    let target = paint_posed(1.0, ToleranceControl::PenPressure, 101.0, false, pose, vec![point]);
+    std::array::from_fn(|strip| alpha(&target, strip as i32, MIDDLE))
+}
+
+/// The rows measured with Brush Pose on (issue #18057): Tolerance follows the pressure a dab gets after Pose.
+#[test]
+fn brush_pose_supplies_the_pressure_tolerance_follows() {
+    let like = |tolerance: f32| click(tolerance, ToleranceControl::Off, mouse());
+    assert_ne!(like(0.25), like(0.5), "the reference tolerances erase differently");
+    assert_ne!(like(0.5), like(1.0));
+    // Override Pressure on: the pose pressure whatever the pen does.
+    assert_eq!(posed_click(0.25, true, pen(1.0)), like(0.25), "pose 25 %, pen 1.0");
+    assert_eq!(posed_click(1.0, true, pen(0.25)), like(1.0), "pose 100 %, pen 0.25");
+    // Override off: a pen keeps its own pressure, also an explicit 1, while the mouse takes the pose pressure.
+    assert_eq!(posed_click(0.25, false, pen(0.5)), like(0.5), "pose 25 %, pen 0.5");
+    assert_eq!(posed_click(0.25, false, pen(1.0)), like(1.0), "pose 25 %, pen 1.0");
+    assert_eq!(posed_click(0.25, false, mouse()), like(0.25), "pose 25 %, mouse");
+    assert_eq!(posed_click(0.5, false, mouse()), like(0.5), "pose 50 %, mouse");
 }

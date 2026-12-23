@@ -267,31 +267,42 @@ pub(crate) fn hidden_content_in_added_area(doc: &Document, active: Option<LayerI
     };
     let filled = [target_layer(doc, active).ok(), if delete { additional_target(doc, active) } else { None }];
     let sample = doc.pixel_format().sample;
+    let paints = photocraft_compose::shape_paint::ShapePaints::new(doc);
     doc.walk().into_iter().any(|(_, _, layer)| {
         !matches!(layer.content, photocraft_doc::LayerContent::Group(_))
             && !filled.contains(&Some(layer.id))
-            && crate::damage::align_bounds(layer, canvas, sample).is_some_and(|bounds| !bounds.intersect(&added).is_empty())
+            && crate::damage::align_bounds_with(layer, doc, &paints, sample).is_some_and(|bounds| !bounds.intersect(&added).is_empty())
     })
 }
 
 /// Only the measured, editable active-raster case adds a target to the Background. Ancestor
-/// visibility and locks count too; all unmeasured cases keep the original target selection.
+/// visibility and locks count too; all unmeasured cases keep the original target selection. A
+/// generative layer is left out, as a smart object is: its variations would not keep the fill
+/// (#17243).
 fn additional_target(doc: &Document, active: Option<LayerId>) -> Option<LayerId> {
     let background = doc.background()?.id;
     let id = active.filter(|id| *id != background)?;
     let path = doc.path_of(id)?;
     let layer = doc.layer_at(&path)?;
-    (matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) && doc.shown_at(&path) && !doc.locks_at(&path).any()).then_some(id)
+    (matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) && layer.generative.is_none() && doc.shown_at(&path) && !doc.locks_at(&path).any())
+        .then_some(id)
 }
 
-/// The Background, else the active pixel layer.
+/// The Background, else the active pixel layer. A generative target (the active layer, or a
+/// generative layer that became the Background) is refused as a brush stroke is, until it is
+/// rasterized: the fill would reach only the variation it shows, and showing that variation
+/// again would take the fill back (#17243).
 fn target_layer(doc: &Document, active: Option<LayerId>) -> Result<LayerId> {
-    if let Some(bg) = doc.background() {
-        return Ok(bg.id);
+    let target = match doc.background() {
+        Some(bg) => bg.id,
+        None => active
+            .filter(|id| doc.layer(*id).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_))))
+            .ok_or_else(|| EngineError::Other("Content-Aware crop fill needs a Background or an active pixel layer".into()))?,
+    };
+    if doc.layer(target).is_some_and(|l| l.generative.is_some()) {
+        return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
     }
-    active
-        .filter(|id| doc.layer(*id).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_))))
-        .ok_or_else(|| EngineError::Other("Content-Aware crop fill needs a Background or an active pixel layer".into()))
+    Ok(target)
 }
 
 /// Numbers the 8-connected pieces of `UNLABELLED` pixels 1, 2, … and returns each one's bounds.
@@ -401,6 +412,10 @@ mod tests {
         assert_eq!(got, Some(id), "inside a visible, unlocked group");
         let text = Layer::new("T", LayerContent::Text(TextLayer { text: "T".into(), ..Default::default() }));
         assert_eq!(with(text, None).0, None, "a type layer");
+        // Its variations would not keep the fill (#17243).
+        let mut generative = Layer::raster("Active", fmt);
+        generative.generative = Some(std::sync::Arc::new(photocraft_doc::Generative::new("a cloud", Vec::new())));
+        assert_eq!(with(generative, None).0, None, "a generative layer");
         let mut hidden = Layer::raster("Active", fmt);
         hidden.visible = false;
         assert_eq!(with(hidden, None).0, None, "a hidden layer");

@@ -32,6 +32,14 @@ pub fn would_write_layers(doc: &Document) -> bool {
     !(single_layer(doc).is_some() && doc.layers.first().is_some_and(|l| l.locks.transparency))
 }
 
+/// `true` when a TIFF of `doc` keeps all of its layers: it has none, or nothing beyond a
+/// Background ([`would_write_layers`]), or its colour mode is one a layered TIFF holds. A Lab or
+/// Multichannel document with layers is saved as a flat TIFF (see `export_layered`), so the TIFF
+/// can't be that document's own file.
+pub fn keeps_layers(doc: &Document) -> bool {
+    doc.layers.is_empty() || !would_write_layers(doc) || layered_mode(doc)
+}
+
 /// Save a Copy with Alpha Channels off (#19865): takes the alpha channels out of `doc` before
 /// it is written to `path`, so the PSD/PSB or layered TIFF writers leave them out. The Quick
 /// Mask counts as an alpha channel, so the copy opens out of Quick Mask with only its colour
@@ -53,6 +61,12 @@ pub fn drop_alpha_channels_for_copy(doc: &mut Document, path: &str, tiff_layers:
     let had_quick_mask = doc.quick_mask.take().is_some();
     doc.quick_mask_unselected = false;
     had_quick_mask || doc.channels.len() != before
+}
+
+/// Whether a TIFF save with layers on writes `doc`'s layers, as [`export_layered`] does, rather
+/// than a flat TIFF.
+pub(crate) fn writes_layers(doc: &Document) -> bool {
+    would_write_layers(doc) && layered_mode(doc)
 }
 
 /// Documents a layered TIFF can hold: the TIFF composite must be in the document's model so
@@ -393,6 +407,9 @@ pub(crate) fn export_layered(doc: &Document, opts: &ExportOptions, ctl: &photocr
         // The layered TIFF reads the merged image's bytes directly: they stay in memory.
         stage_on_scratch_from: None,
         embed_icc: opts.encode.embed_icc,
+        // The merged image's planes are read as raw samples below, and its extra channels are
+        // written from the document's own.
+        keep_opened_merged: false,
     };
     // TIFF has no palette, bitmap or duotone layout: the PSD model of an Indexed Color, Bitmap
     // or Duotone document is made in its pixel format (RGB or Grayscale), which the PSD exporter

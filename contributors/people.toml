@@ -382,6 +382,10 @@ display_name = "mexicann"
 [people.webglobepl]
 real_name = "Maciej Malinowski"
 
+[people.GravyThirsty]
+display_name = "GravyThirsty"
+sync_github_name = false
+
 [people.Hamza0101]
 real_name = "Hamza Naveed"
 display_name = "Hamza0101"

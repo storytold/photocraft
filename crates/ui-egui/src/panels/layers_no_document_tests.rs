@@ -13,7 +13,7 @@ use crate::layers_panel_nodes::click;
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
 const CONTROLS: &[(Role, &str)] = &[
-    (Role::ComboBox, "Filter type"),
+    (Role::ComboBox, "Kind filter type"),
     (Role::Button, "Filter for pixel layers"),
     (Role::Button, "Filter for adjustment layers"),
     (Role::Button, "Filter for type layers"),
@@ -72,7 +72,7 @@ fn the_layers_panel_keeps_its_disabled_controls_before_opening_and_after_closing
     let panel = h.get_by_role_and_label(Role::TabPanel, "Layers");
     assert!(panel.get_by_role_and_label(Role::List, "Layers").query_by_role_and_label(Role::TreeItem, "Layer 1").is_some());
     for (role, name) in [
-        (Role::ComboBox, "Filter type"),
+        (Role::ComboBox, "Kind filter type"),
         (Role::ComboBox, "Blend Mode"),
         (Role::SpinButton, "Opacity"),
         (Role::Button, "Lock all"),
@@ -94,7 +94,7 @@ fn clicking_disabled_layers_controls_leaves_the_empty_workspace_inactive() {
     let menu_count = h.query_all_by_role(Role::Menu).count();
     let picker_count = h.query_all_by_role(Role::ListBox).count();
     for (role, name) in [
-        (Role::ComboBox, "Filter type"),
+        (Role::ComboBox, "Kind filter type"),
         (Role::Button, "Filter for pixel layers"),
         (Role::Button, "Create a new layer"),
         (Role::Button, "Create a new group"),

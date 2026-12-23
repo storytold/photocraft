@@ -11,8 +11,9 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 
-/// The level each document window's OS window was last built with, by title.
-type Levels = Rc<RefCell<Vec<(String, Option<WindowLevel>)>>>;
+/// The level each document window's OS window was last built with, by OS window, with its title. Two views of one
+/// document share a title.
+type Levels = Rc<RefCell<Vec<(ViewportId, String, Option<WindowLevel>)>>>;
 
 /// The OS windows (other than the main one) the app sent a command to hide.
 type Hidden = Rc<RefCell<Vec<ViewportId>>>;
@@ -65,9 +66,9 @@ fn native_windows() -> (Levels, Hidden) {
         let id = viewport.ids.this;
         if let Some(title) = viewport.builder.title.clone().filter(|title| !title.is_empty()) {
             let mut seen = seen.borrow_mut();
-            match seen.iter_mut().find(|(known, _)| *known == title) {
-                Some(entry) => entry.1 = viewport.builder.window_level.or(entry.1),
-                None => seen.push((title, viewport.builder.window_level)),
+            match seen.iter_mut().find(|(known, _, _)| *known == id) {
+                Some(entry) => entry.2 = viewport.builder.window_level.or(entry.2),
+                None => seen.push((id, title, viewport.builder.window_level)),
             }
         }
         let rect = Rect::from_min_size(viewport.builder.position.unwrap_or_default(), viewport.builder.inner_size.unwrap_or(egui::vec2(400.0, 300.0)));
@@ -88,8 +89,8 @@ fn native_windows() -> (Levels, Hidden) {
     (levels, hidden)
 }
 
-/// The app with one document floated in its own window and a second view of it from New Window for Document, both
-/// OS windows of their own as on the desktop; `dialog` opens a dialog in the main window first. Returns the level
+/// The app with one document's two views (the second from New Window for Document) floated, each in an OS window of
+/// its own as on the desktop; `dialog` opens a dialog in the main window first. Returns the level
 /// each document window last stood at (under the dialog, when one opened), and the OS windows the app hid, also
 /// while the dialog closed.
 fn document_window_levels(dialog: bool) -> (Vec<(String, Option<WindowLevel>)>, Vec<ViewportId>) {
@@ -104,8 +105,11 @@ fn document_window_levels(dialog: bool) -> (Vec<(String, Option<WindowLevel>)>, 
     for _ in 0..3 {
         pass(&mut app, &ctx, &hidden);
     }
-    crate::menus::invoke(&mut app, &ctx, "window.arrange.floatInWindow", json!({})).expect("the document floats");
     crate::menus::invoke(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).expect("a second view opens");
+    let document = app.session.documents()[0].doc.id;
+    for key in super::document_windows::views_of(&app, document) {
+        crate::menus::invoke(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": document.0, "view": key.view})).expect("the view floats");
+    }
     if dialog {
         let _dialog = crate::filter_dialog::open(&mut app, "image.rotation.arbitrary");
         assert!(app.dialog_open(), "the dialog is open in the main window");
@@ -114,7 +118,7 @@ fn document_window_levels(dialog: bool) -> (Vec<(String, Option<WindowLevel>)>, 
         pass(&mut app, &ctx, &hidden);
     }
     assert_eq!(app.ui.document_windows.floating.len(), 2, "two floating document windows");
-    let levels_then = levels.borrow().clone();
+    let levels_then: Vec<(String, Option<WindowLevel>)> = levels.borrow().iter().map(|(_, title, level)| (title.clone(), *level)).collect();
     assert_eq!(levels_then.len(), 2, "both are OS windows of their own: {levels_then:?}");
     if dialog {
         let ids: Vec<_> = app.framework.dialogs.stack().ids().collect();
@@ -175,7 +179,7 @@ fn floating_document_windows_stay_shown_under_a_menu_of_the_main_window() {
     assert!(!craft::ui::runtime::overlay::open_popups(&h.ctx).is_empty(), "the switcher's menu is open in the main window");
     let hidden = hidden.borrow().clone();
     assert!(hidden.is_empty(), "a menu of the main window does not hide the document window: {hidden:?}");
-    for (title, level) in levels.borrow().iter() {
+    for (_, title, level) in levels.borrow().iter() {
         assert_eq!(*level, Some(WindowLevel::AlwaysOnTop), "{title} stays in front of the main window while the menu is open");
     }
 }

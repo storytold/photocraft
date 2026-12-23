@@ -58,11 +58,17 @@ fn the_erase_set_matches_the_lab_rule_around_a_non_neutral_seed() -> Result<()> 
         })
     }));
     for tolerance in [12, 33] {
+        // The reference's halved-pair rule (#23972): every channel within T and every halved
+        // channel pair within ⌊T/2⌋, halves rounding towards minus infinity.
+        let half = |c: [i32; 3], i: usize, j: usize| (c[i] - c[j]).div_euclid(2);
         let want: Vec<_> = samples
             .iter()
             .map(|&sample| {
-                let [l, a, b] = std::array::from_fn(|i| i32::from(sample[i]) - i32::from(seed[i]));
-                l.abs().max(a.abs()).max(b.abs()) <= tolerance && (l - a).abs().max((l - b).abs()).max((a - b).abs()) <= tolerance
+                let sample = std::array::from_fn(|i| i32::from(sample[i]));
+                let seed3 = std::array::from_fn(|i| i32::from(seed[i]));
+                let largest = (0..3).map(|i| (sample[i] - seed3[i]).abs()).max().unwrap_or(0);
+                let pairs = [(0, 1), (1, 2), (2, 0)].map(|(i, j)| (half(sample, i, j) - half(seed3, i, j)).abs());
+                largest.max(2 * pairs.into_iter().max().unwrap_or(0)) <= tolerance
             })
             .collect();
         assert_eq!(erase(&mut scene(&samples)?, tolerance)?, want, "tolerance {tolerance}");

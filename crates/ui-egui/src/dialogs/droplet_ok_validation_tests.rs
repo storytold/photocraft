@@ -68,6 +68,16 @@ fn alerts(app: &PhotocraftApp) -> Vec<String> {
         .collect()
 }
 
+/// The launcher notice (#25039). A droplet saved with a launcher, on a machine with no `photocraft-cli` to
+/// call (a bare CI runner or checkout), is written and then says so in one alert: OK still answers `Ok`,
+/// it is not a refusal. The success-path tests below ignore that notice and still fail on any other alert.
+const NO_LAUNCHER_CLI: &str = "was not found beside this program";
+
+/// The messages of the open alerts, without the launcher notice (see [`NO_LAUNCHER_CLI`]).
+fn alerts_but_the_launcher(app: &PhotocraftApp) -> Vec<String> {
+    alerts(app).into_iter().filter(|message| !message.contains(NO_LAUNCHER_CLI)).collect()
+}
+
 /// The files under `dir`, recursively, named relative to it.
 fn written(dir: &std::path::Path) -> Vec<String> {
     let mut out = Vec::new();
@@ -156,7 +166,7 @@ fn only_the_folder_destination_asks_for_a_folder() {
         set(&mut app, &ctx, id, "output", json!(""));
         set(&mut app, &ctx, id, "destination", json!(destination));
         crate::dialogs::confirm(&mut app, &ctx, id).unwrap_or_else(|e| panic!("{destination}: {e}"));
-        assert!(alerts(&app).is_empty(), "{destination}: {:?}", alerts(&app));
+        assert!(alerts_but_the_launcher(&app).is_empty(), "{destination}: {:?}", alerts(&app));
         assert!(std::path::Path::new(&droplet).exists(), "{destination}: the droplet is written");
     }
 }
@@ -217,7 +227,7 @@ fn a_spaced_or_padded_log_path_is_still_accepted() {
     set(&mut app, &ctx, id, "errors", json!("log"));
     set(&mut app, &ctx, id, "errorLog", json!(log.clone()));
     crate::dialogs::confirm(&mut app, &ctx, id).expect("a path with spaces in it is a chosen file");
-    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
+    assert!(alerts_but_the_launcher(&app).is_empty(), "{:?}", alerts(&app));
     let saved: Value = serde_json::from_slice(&std::fs::read(&droplet).expect("the droplet was written")).unwrap();
     assert_eq!(saved["options"]["errorLog"], json!(log), "stored as typed, not trimmed away");
 }
@@ -237,7 +247,7 @@ fn stop_for_errors_needs_no_log_file() {
     set(&mut app, &ctx, id, "errors", json!("stop"));
     assert_eq!(value(&app, id, "errorLog").as_deref(), Some(""), "Stop for Errors leaves the log field empty, greyed (#13713)");
     crate::dialogs::confirm(&mut app, &ctx, id).expect("OK writes the droplet");
-    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
+    assert!(alerts_but_the_launcher(&app).is_empty(), "{:?}", alerts(&app));
     assert!(std::path::Path::new(&droplet).exists(), "the droplet is written as today");
 }
 
@@ -256,7 +266,7 @@ fn ok_with_everything_filled_in_writes_the_droplet() {
     set(&mut app, &ctx, id, "errors", json!("log"));
     set(&mut app, &ctx, id, "errorLog", json!(log));
     crate::dialogs::confirm(&mut app, &ctx, id).expect("OK writes the droplet");
-    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
+    assert!(alerts_but_the_launcher(&app).is_empty(), "{:?}", alerts(&app));
     let saved: Value = serde_json::from_slice(&std::fs::read(&droplet).expect("the droplet was written")).unwrap();
     assert_eq!(saved["photocraftDroplet"], json!(1), "the droplet as today");
     assert_eq!(saved["action"]["steps"], json!([["image.adjustments.invert", {}]]));

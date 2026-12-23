@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use photocraft_color::ColorMode;
-use photocraft_doc::{ColorTable, Document, Layer};
+use photocraft_doc::{ColorTable, Document, Layer, LayerId};
 use photocraft_raster::Surface;
 use serde_json::Value;
 
@@ -56,6 +56,13 @@ pub fn checked_source(st: &DocState, p: &Value, cmd: &str) -> Result<std::result
 /// invalid source reference, colour-mode difference or missing target keeps its own handling.
 pub fn canvas_size_mismatch(st: &DocState) -> bool {
     matches!(checked_source(st, &Value::Null, "paint.historyBrush"), Ok(Err(SourceRefusal::CanvasSize { .. })))
+}
+
+/// The Eraser's other availability rule (#17692): layer `id` did not exist in a source of this canvas size and colour
+/// mode that holds two or more layers, so Erase to History has nothing to restore it from. A source holding a single
+/// layer restores into any layer (#12620), and a source in another colour mode keeps its own refusal.
+pub fn eraser_source_lacks_layer(st: &DocState, id: LayerId) -> bool {
+    matches!(checked_source(st, &Value::Null, "paint.historyBrush"), Ok(Ok(source)) if source.mode == st.doc.mode && source.layers.len() >= 2 && source.layer(id).is_none())
 }
 
 /// Whether Fill › History has a source to paint from: the History panel's source, set, of this canvas size and of

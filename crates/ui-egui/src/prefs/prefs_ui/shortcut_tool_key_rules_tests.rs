@@ -133,3 +133,93 @@ fn the_dialog_and_the_engine_refuse_the_same_tool_keys() {
     assert!(tools > 50, "the dialog has a row for the tools ({tools})");
     assert!(differ.is_empty(), "{} disagreements:\n{}", differ.len(), differ.join("\n"));
 }
+
+/// Shift with a letter pressed for a tool is stored and shown as the letter alone; the other rows keep Shift.
+#[test]
+fn shift_and_a_letter_is_stored_as_the_letter_for_a_tool() {
+    let mut h = harness();
+    crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
+    h.run_steps(2);
+    // K is freed first, so no conflict question stands between the press and the stored key.
+    let letter = "K";
+    let draft = &mut h.state_mut().prefs_rt.shortcuts.as_mut().expect("the dialog is open").keymap;
+    let k = Binding::parse(letter).unwrap();
+    let holders: Vec<CommandRef> = draft.catalog().iter().map(|def| def.command.clone()).filter(|c| draft.bindings(c).contains(&k)).collect();
+    for holder in holders {
+        let rest: Vec<Binding> = draft.bindings(&holder).into_iter().filter(|b| *b != k).collect();
+        draft.set_bindings(&holder, rest, craft::keymap::Policy::Steal).expect("K is taken away");
+    }
+    h.run_steps(2);
+    replace_move(&mut h);
+    tap(&mut h, Key::K, Modifiers::SHIFT);
+    tap(&mut h, Key::Enter, Modifiers::NONE);
+    assert_eq!(move_keys(h.state()), [k], "Shift+{letter} is stored as {letter}");
+    // A held tool is not a tool row: it keeps the chord as pressed.
+    let keymap = draft_keymap(h.state());
+    let hand = keymap.bindable(&CommandRef::new("tools.temporary.hand")).expect("the held Hand row");
+    let shift_k = Binding::parse("Shift+K").unwrap();
+    assert_eq!(super::shortcuts::tool_stored_key(hand, shift_k.clone()), shift_k);
+    // Ctrl+Shift+K is no letter alone: it stays as pressed, for the A-Z rule to refuse.
+    let ctrl_shift_k = Binding::parse("Cmd+Shift+K").unwrap();
+    let mv = keymap.bindable(&CommandRef::new(MOVE)).expect("the Move Tool row");
+    assert_eq!(super::shortcuts::tool_stored_key(mv, ctrl_shift_k.clone()), ctrl_shift_k);
+}
+
+#[test]
+fn edit_keyboard_shortcuts_stores_shift_and_a_letter_as_the_letter_for_a_tool() {
+    let mut h = harness();
+    h.state_mut().run("edit.keyboardShortcuts", json!({"set": {MOVE: "Shift+K", "tools.swapColors": "Shift+K"}, "removeConflicts": false})).unwrap();
+    let prefs = h.state().session.prefs();
+    assert_eq!(prefs.shortcuts.get(MOVE).map(String::as_str), Some("K"));
+    assert_eq!(prefs.shortcuts.get("tools.swapColors").map(String::as_str), Some("Shift+K"), "a row that is not a tool keeps Shift");
+}
+
+/// A `.kys` set that gives a tool a key other than a letter: the key is left out and the reply names it; the tool keeps
+/// its key, and the set's other rows still import.
+#[test]
+fn a_kys_tool_key_that_is_not_a_letter_is_ignored_with_a_message() {
+    let mut h = harness();
+    let set = "<photoshop-keyboard-shortcuts><tool name=\"Move Tool\">F5</tool><tool name=\"Pencil Tool\">N</tool>\
+               <command name=\"Default Foreground/Background Colors\" pc-id=\"tools.defaultColors\"><shortcut>1</shortcut></command>\
+               </photoshop-keyboard-shortcuts>";
+    let r = h.state_mut().run("edit.keyboardShortcuts", json!({"importKys": set})).expect("the import runs");
+    assert!(r["overrides"].get(MOVE).is_none(), "the Move Tool keeps its key: {}", r["overrides"]);
+    assert_eq!(r["overrides"]["tools.select.pencil"], json!("N"), "the other tool row imports");
+    assert_eq!(r["overrides"]["tools.defaultColors"], json!("1"), "a row that is not a tool keeps its key");
+    let named: Vec<&str> = r["import"]["invalidToolKeys"].as_array().expect("the reply lists them").iter().filter_map(|v| v.as_str()).collect();
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert!(named[0].contains("Move Tool") && named[0].contains("F5"), "{named:?}");
+}
+
+/// The same set reviewed in the dialog (Import…, File › Open): the tool's key is left out of the review and the
+/// status line says so.
+#[test]
+fn the_dialog_leaves_out_a_kys_tool_key_that_is_not_a_letter_and_says_so() {
+    let mut h = harness();
+    crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
+    h.run_steps(2);
+    let before = move_keys(h.state());
+    super::shortcuts::queue_import(h.state_mut(), "<photoshop-keyboard-shortcuts><tool name=\"Move Tool\">F5</tool></photoshop-keyboard-shortcuts>".into());
+    h.run_steps(4);
+    let status = h.state().ui.status.clone();
+    assert!(status.contains("Move Tool") && status.contains("F5"), "the status line names the key: {status}");
+    let ctx = h.ctx.clone();
+    super::shortcuts::press_ok(h.state_mut(), &ctx);
+    h.run_steps(2);
+    assert!(h.state().session.prefs().shortcuts.get(MOVE).is_none_or(|k| Binding::parse(k).ok().as_ref() == before.first()), "the Move Tool keeps its key");
+}
+
+/// Settings that give a tool a key other than a letter (a hand-edited file, an older build): the key is dropped and
+/// the load reports it; Shift with a letter loads as the letter; other rows are not touched.
+#[test]
+fn a_tool_key_from_the_settings_that_is_not_a_letter_is_dropped_and_reported() {
+    use photocraft_engine::prefs::SavedPrefsExt;
+    let mut session = photocraft_engine::Session::new();
+    let saved = json!({"shortcuts": {MOVE: "F5", "tools.select.pencil": "Shift+J", "tools.swapColors": "1"}});
+    let invalid = session.load_prefs_json(&saved.to_string()).expect("the settings load");
+    assert!(invalid.iter().any(|bad| bad.keys == ["shortcuts", MOVE]), "the load reports the Move Tool's key: {invalid:?}");
+    let shortcuts = &session.prefs().shortcuts;
+    assert!(shortcuts.get(MOVE).is_none(), "the Move Tool keeps its default");
+    assert_eq!(shortcuts.get("tools.select.pencil").map(String::as_str), Some("J"));
+    assert_eq!(shortcuts.get("tools.swapColors").map(String::as_str), Some("1"), "a row that is not a tool keeps its key");
+}

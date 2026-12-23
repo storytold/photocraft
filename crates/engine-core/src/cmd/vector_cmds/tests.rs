@@ -89,20 +89,31 @@ fn gradient_stroke_round_trips_every_gradient_field() {
     let id = s.execute("shape.create", json!({"rect": [20, 20, 50, 30], "stroke": {"width": 6}})).unwrap()["layer"].as_u64().unwrap();
     let gradient = json!({"gradient": {
         "stops": [[0.0, [0.25, 0.5, 0.75, 1.0]], [1.0, [1.0, 0.125, 0.0, 0.5]]],
-        "angle": 30.0, "scale": 50.0, "style": "radial", "reverse": true,
+        "angle": 30.0, "scale": 50.0, "aspectRatio": 2.0, "style": "radial", "reverse": true,
         "opacityStops": [[1.0, 0.25], [0.0, 1.0]], "midpoints": [0.25], "offset": [0.125, -0.25], "dither": true, "align": false,
     }});
     let r = s.execute("shape.edit", json!({"layer": id, "stroke": {"color": gradient}})).unwrap();
-    let Some(Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation: _ }) =
+    let Some(Fill::Gradient { aspect_ratio, stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation: _ }) =
         shape(&s, id).stroke.map(|st| st.paint)
     else {
         panic!("a gradient stroke")
     };
     assert_eq!(stops, vec![(0.0, Color::rgba(0.25, 0.5, 0.75, 1.0)), (1.0, Color::rgba(1.0, 0.125, 0.0, 0.5))]);
     assert_eq!((angle, scale, style, reverse), (30.0, 0.5, GradientStyle::Radial, true));
+    assert_eq!(aspect_ratio, 2.0);
     assert_eq!(opacity_stops, vec![(0.0, 1.0), (1.0, 0.25)], "opacity stops are sorted");
     assert_eq!((midpoints, offset, dither, align), (vec![0.25], (0.125, -0.25), true, false));
     let g = &r["stroke"]["fill"]["gradient"];
+    assert_eq!(g["aspectRatio"], 2.0);
+    let before = s.active().unwrap().doc.clone();
+    let history = s.active().unwrap().history.past_len();
+    for ratio in [f64::from_bits(1.0f64.to_bits() - 1), f64::from_bits(20.0f64.to_bits() + 1)] {
+        assert!(
+            s.execute("shape.edit", json!({"layer":id,"stroke":{"color":{"gradient":{"stops":[[0,"#000000"],[1,"#ffffff"]],"aspectRatio":ratio}}}})).is_err()
+        );
+        assert_eq!(*s.active().unwrap().doc, *before);
+        assert_eq!(s.active().unwrap().history.past_len(), history);
+    }
     assert_eq!((g["style"].as_str(), g["midpoints"].clone(), g["align"].as_bool()), (Some("radial"), json!([0.25]), Some(false)));
     // A partial gradient keeps the defaults it always had.
     s.execute("shape.edit", json!({"layer": id, "stroke": {"color": {"gradient": {"stops": [[0, "#000000"], [1, "#ffffff"]]}}}})).unwrap();
@@ -1624,8 +1635,8 @@ fn arrowhead_dimensions_reject_invalid_values_without_mutation() {
     let original_history = s.active().unwrap().history.past_len();
 
     for (key, invalids) in [
-        ("arrowWidth", [json!("52"), json!(null), json!([]), json!(0), json!(4097)]),
-        ("arrowLength", [json!("50"), json!(null), json!([]), json!(0), json!(4097)]),
+        ("arrowWidth", [json!("52"), json!(null), json!([]), json!(0), json!(10_001)]),
+        ("arrowLength", [json!("50"), json!(null), json!([]), json!(0), json!(50_001)]),
         ("arrowConcavity", [json!("0"), json!(null), json!([]), json!(-51), json!(51)]),
     ] {
         for invalid in invalids {
@@ -1646,6 +1657,37 @@ fn arrowhead_dimensions_reject_invalid_values_without_mutation() {
             assert_eq!(s.active().unwrap().history.past_len(), original_history, "{key} edit changed history");
         }
     }
+}
+
+/// The engine takes every size the arrowhead fields take, and a head under 1 px stays live when scaled.
+#[test]
+fn arrowhead_dimensions_take_the_field_ranges() {
+    let mut s = session(160, 120, 8);
+    for (width, length) in [(0.1, 0.1), (0.5, 20_000.0), (5_000.0, 10.0), (10_000.0, 50_000.0)] {
+        let created = s
+            .execute("shape.create", json!({"kind": "line", "from": [10, 20], "to": [120, 20], "arrowEnd": true, "arrowWidth": width, "arrowLength": length}))
+            .unwrap();
+        let id = created["layer"].as_u64().unwrap();
+        s.execute("shape.edit", json!({"layer": id, "arrowWidth": width, "arrowLength": length})).unwrap();
+    }
+    let created = s
+        .execute(
+            "shape.create",
+            json!({"kind": "line", "from": [10, 20], "to": [120, 20], "weight": 2, "arrowEnd": true, "arrowWidth": 0.5, "arrowLength": 0.5}),
+        )
+        .unwrap();
+    let id = created["layer"].as_u64().unwrap();
+    s.execute("shape.edit", json!({"layer": id, "transform": [1, 0, 0, 1, 5, 5]})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    let Some(LayerContent::Shape(sh)) = doc.layer(LayerId(id)).map(|l| &l.content) else { panic!("expected a shape layer") };
+    assert!(matches!(sh.live, Some(LiveShape::ArrowLine { width, length, .. }) if width < 1.0 && length < 1.0), "{:?}", sh.live);
+    // A Weight of 0 (the field's minimum) is the shaft's width: the arrow stays live when moved.
+    let created = s.execute("shape.create", json!({"kind": "line", "from": [10, 20], "to": [120, 20], "weight": 0, "arrowEnd": true})).unwrap();
+    let id = created["layer"].as_u64().unwrap();
+    s.execute("shape.edit", json!({"layer": id, "transform": [1, 0, 0, 1, 5, 5]})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    let Some(LayerContent::Shape(sh)) = doc.layer(LayerId(id)).map(|l| &l.content) else { panic!("expected a shape layer") };
+    assert!(matches!(sh.live, Some(LiveShape::ArrowLine { weight, .. }) if weight == 0.0), "{:?}", sh.live);
 }
 
 /// Concavity takes -50..50 % (#13258); a shape saved with the old 0..100 range still edits.

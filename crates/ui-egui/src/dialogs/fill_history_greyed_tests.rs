@@ -50,7 +50,7 @@ fn resized(cmd: &str, p: Value) -> Box<PhotocraftApp> {
 }
 
 fn contents_row(app: &PhotocraftApp) -> Param {
-    rows(app, None, None).into_iter().find(|r| r.key == "contents").expect("a Contents row")
+    rows(app, None, None, surroundings_available(app, &crate::canvas::paint_target(app))).into_iter().find(|r| r.key == "contents").expect("a Contents row")
 }
 
 fn keys(row: &Param) -> Vec<String> {
@@ -135,9 +135,10 @@ fn the_dropdown_and_the_command_agree() {
 fn a_remembered_history_choice_keeps_todays_fallback_once_greyed() {
     let mut saved = DialogFields::new();
     saved.set("contents", "history");
-    let unchanged = ParamDialog::remembered(&rows(&app(), None, None), &saved);
+    let rows_of = |app: &PhotocraftApp| rows(app, None, None, surroundings_available(app, &crate::canvas::paint_target(app)));
+    let unchanged = ParamDialog::remembered(&rows_of(&app()), &saved);
     assert_eq!(unchanged.text("contents"), Some("history"), "kept while usable");
     let app = resized("image.imageSize", json!({"width": 20, "height": 15}));
-    let greyed = ParamDialog::remembered(&rows(&app, None, None), &saved);
-    assert_eq!(greyed.text("contents"), None, "dropped once greyed: the row opens on Foreground Color");
+    let greyed = ParamDialog::remembered(&rows_of(&app), &saved);
+    assert_eq!(greyed.text("contents"), None, "dropped once greyed: the row opens on its default");
 }

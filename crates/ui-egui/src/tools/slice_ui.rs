@@ -180,11 +180,13 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SliceTool, _response: &
 // ---------- the overlay ----------
 
 /// Slice outlines and numbered badges (View › Show › Slices; always while a slice tool is on) over
-/// document `idx`, shown at `at`. Its events, and in Select mode its picks, moves and resizes, go to
-/// [`apply`]; they act on the active document, so only its canvas takes them. Another document on
-/// screen (a tiled pane, a floating window) shows its own slices, passively.
+/// document `idx`, shown at `at`, with that document's own View › Show › Slices. Its events, and in
+/// Select mode its picks, moves and resizes, go to [`apply`]; they act on the active document, so only
+/// its canvas takes them. Another document on screen (a tiled pane, a floating window) shows its own
+/// slices, passively.
 pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect, idx: usize) {
-    if !(is_slice_tool(app.ui.tool) || app.ui.view.shows(app.ui.view.show.slices)) {
+    let Some(id) = app.session.documents().get(idx).map(|st| st.doc.id) else { return };
+    if !(is_slice_tool(app.ui.tool) || app.ui.view.shows(app.document_show(Some(id)).slices)) {
         return;
     }
     let Some(doc) = app.session.documents().get(idx).map(|st| st.doc.clone()) else { return };

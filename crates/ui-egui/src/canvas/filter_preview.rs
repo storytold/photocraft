@@ -118,6 +118,8 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
             crate::smart_filter_dialog::blend_command(app, &target, &dialog_fields).ok()?
         } else if crate::smart_filter_dialog::is_target(&target) {
             crate::smart_filter_dialog::params_command(app, &target, &key, crate::filter_dialog::params_of(&fields)).ok()?
+        } else if crate::filter_layer_dialog::is_target(&target) {
+            crate::filter_layer_dialog::params_command(app, &target, crate::filter_dialog::params_of(&fields)).ok()?
         } else if key == crate::dialogs::calculations_ui::COMMAND {
             // Calculations previews the result channel as a grey image over the whole canvas, not the
             // (unchanged) post-OK document: the values run as their New Document result (#14530).
@@ -128,10 +130,14 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         (id, cmd, params)
     };
     crate::actions::authorize_panel_preview(app, id, &cmd, &params).ok()?;
+    // A dialog automation drove previews only what the policy lets it confirm: the preview reads
+    // the same files (a Displace map, a Color Lookup file) and the client can screenshot it.
+    let refused = crate::automation_preview::refusal(app, id, &cmd, &params);
     let st = app.session.documents().get(idx)?;
     let bounds = st.doc.bounds();
     // Fade previews at full size: it blends one area, like OK does, and has no proxy (#8230).
     let k = if cmd == FADE { 1 } else { direct_filter_preview_factor(app, &st.doc, &cmd, &params) };
+    let params = with_round_corner_layers(app, idx, &cmd, params);
     let request = crate::filter_dialog::FilterPreviewKey {
         doc: st.doc.id,
         revision: st.revision,
@@ -146,6 +152,14 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         tool_colors: (app.session.tools.foreground, app.session.tools.background),
         scratch: crate::scratch_reads::generation(),
     };
+    if let Some(error) = refused {
+        // Show the document without a preview, and say why once per set of values.
+        if !app.filter_preview.as_ref().is_some_and(|p| p.key == request && p.result.is_none()) {
+            app.filter_preview = Some(crate::filter_dialog::FilterPreview { key: request, result: None, pane_composite: None, fast: false, committing: false });
+            crate::notices::error(app, error);
+        }
+        return None;
+    }
     app.filter_live.begin(session_of(&request), PixelRect::new(bounds.x0, bounds.y0, bounds.x1, bounds.y1));
     let key = request.doc.0 ^ (1u64 << 61);
     // Every filter's preview computes off the UI thread in the desktop app: Gaussian Blur at
@@ -264,6 +278,21 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     let preview = app.filter_preview.as_ref()?;
     let result = preview.result.as_ref()?;
     Some((preview.key.k, key, [result.size.width, result.size.height]))
+}
+
+/// Round Corners rounds every selected shape layer drawn as a path, but the preview's session selects the active
+/// layer alone: the preview parameters carry the whole layer selection as `layers` for
+/// `preview_document_for_target`, and the command picks the path shapes from it as OK does.
+fn with_round_corner_layers(app: &PhotocraftApp, idx: usize, command: &str, mut params: serde_json::Value) -> serde_json::Value {
+    if command != "shape.roundCorners" || !params.get("layer").is_none_or(serde_json::Value::is_null) {
+        return params;
+    }
+    let Some(st) = app.session.documents().get(idx) else { return params };
+    let layers: Vec<u64> = st.selected_layers().iter().map(|id| id.0).collect();
+    if let Some(object) = params.as_object_mut() {
+        object.insert("layers".into(), serde_json::json!(layers));
+    }
+    params
 }
 
 /// Start with a detail-preserving frame only when the preview would otherwise need
@@ -409,11 +438,13 @@ pub(super) fn ensure_adjust_proxy(app: &mut PhotocraftApp, idx: usize, zoom: f32
 /// it under its own GPU key. Returns (factor, gpu key, dimensions) when the proxy should be drawn.
 /// `zoom` is the view's (physical screen pixels per document pixel).
 pub(super) fn ensure_proxy_preview(app: &mut PhotocraftApp, idx: usize, zoom: f32) -> Option<(u32, u64, [u32; 2])> {
-    let (layer, params) = app.live_adjust.clone()?;
-    let (doc_id, revision, doc) = {
+    app.live_adjust.as_ref()?;
+    let (doc_id, opening, revision, doc) = {
         let st = app.session.documents().get(idx)?;
-        (st.doc.id, st.revision, st.doc.clone())
+        (st.doc.id, st.opening, st.revision, st.doc.clone())
     };
+    // A slow drag shows what it drew last until the pointer rests (#6978); the committed document is no preview.
+    let (layer, params) = crate::adjust_preview::live_shown(app, &doc, revision)?;
     // Low-resolution previews off: k is 1 and the canvas shows `display_doc` (full size).
     let mut k = crate::proxy::app_factor(app, &doc);
     // Zoomed in, a proxy coarser than the screen showed the drag in k-pixel blocks (#5764): when
@@ -423,12 +454,28 @@ pub(super) fn ensure_proxy_preview(app: &mut PhotocraftApp, idx: usize, zoom: f3
     if fine < k && app.gpu.as_ref().is_some_and(|g| g.supports(&doc)) {
         k = fine;
     }
-    if k <= 1 {
+    if k <= 1 || photocraft_compose::proxy::grain_needs_full_preview(&doc, layer) {
+        return None;
+    }
+    // A proxy of a document with a spatial adjustment (Clarity and Dehaze: its blurs are counted
+    // in document pixels, and the reduction can drop the brightest one), committed or previewed here, would show another picture than the result
+    // on release.
+    let spatial_preview = {
+        let l = doc.layer(layer)?;
+        let LayerContent::Adjustment(a) = &l.content else { return None };
+        let kind = photocraft_engine::commands::adjustment_kind(a);
+        let preview = photocraft_engine::adjust_params::from_params(kind, &params, Some(a), doc.mode).unwrap_or_else(|_| a.clone());
+        photocraft_compose::adjust::spatial_reach(&preview) > 0
+    };
+    if spatial_preview || photocraft_compose::spatial_reach_in(&doc.layers) > 0 {
         return None;
     }
     let fresh = matches!(&app.proxy, Some((d, r, kk, _)) if *d == doc_id && *r == revision && *kk == k);
     if !fresh {
+        // Built once per revision: the drag's first step does it, which a slow-drag check must not count as a step.
+        let started = crate::gpu_canvas::now_ms();
         app.proxy = Some((doc_id, revision, k, std::sync::Arc::new(crate::proxy::proxy_document(&doc, k))));
+        crate::adjust_preview::live_setup(app, crate::gpu_canvas::now_ms() - started);
     }
     let proxy = app.proxy.as_ref()?.3.clone();
     let key = doc_id.0 ^ (1u64 << 62);
@@ -437,7 +484,7 @@ pub(super) fn ensure_proxy_preview(app: &mut PhotocraftApp, idx: usize, zoom: f3
         let l = proxy.layer(layer)?;
         let LayerContent::Adjustment(a) = &l.content else { return None };
         let kind = photocraft_engine::commands::adjustment_kind(a);
-        let preview = photocraft_engine::adjust_params::from_params(kind, &params, Some(a), proxy.mode).unwrap_or_else(|_| a.clone());
+        let preview = photocraft_engine::adjust_params::layer_from_params(kind, &params, a, proxy.mode, (opening, layer)).unwrap_or_else(|_| a.clone());
         let mut p = (*proxy).clone();
         if let Some(lm) = p.layer_mut(layer) {
             lm.content = LayerContent::Adjustment(preview);

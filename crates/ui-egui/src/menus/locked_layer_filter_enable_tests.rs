@@ -108,7 +108,8 @@ fn position_and_transparency_locks_leave_the_menu_as_it_was() {
     }
 }
 
-/// A lock inherited from a group and a targeted layer mask were not measured: kept as today.
+/// A lock inherited from a group and a targeted layer mask were not measured: kept as today, except Convert for
+/// Smart Filters, which refuses a layer in a Lock All group as it refuses a Lock All layer.
 #[test]
 fn a_locked_group_and_a_targeted_mask_keep_today_s_menu() {
     let (mut app, paint) = app();
@@ -116,7 +117,9 @@ fn a_locked_group_and_a_targeted_mask_keep_today_s_menu() {
     app.run("layer.new.groupFromLayers", json!({"name": "G"})).unwrap();
     lock(&mut app, "all", true);
     app.run("layer.select", json!({"layer": paint.0})).unwrap();
-    assert!(greyed_by(&before, &states(&app)).is_empty(), "a group's Lock All greys no filter on a layer inside it");
+    // Convert for Smart Filters would rewrite a layer the group locks, so it refuses it (#26177) and the menu
+    // greys it; the filters themselves keep today's state.
+    assert_eq!(greyed_by(&before, &states(&app)), [CONVERT], "a group's Lock All greys only Convert for Smart Filters");
 
     let (mut app, _) = self::app();
     app.run("layer.layerMask.revealAll", json!({})).unwrap();

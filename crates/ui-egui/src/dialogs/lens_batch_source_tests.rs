@@ -191,6 +191,7 @@ fn ok_sends_the_listed_paths_in_folder_mode_too() {
         let sent = params(&h, id);
         assert_eq!(sent["input"], json!([path(dir.path(), "b.png")]), "the list, not the folder");
         assert!(sent.get(USE).is_none(), "only the command's keys: {sent}");
+        assert_eq!(sent["closeSources"], json!(false), "Folder mode keeps open sources open: {sent}");
         crate::dialogs::testing::confirm(h.state_mut(), id).expect("OK is accepted");
         h.run_steps(4);
         assert!(out.path().join("b.psd").exists() && !out.path().join("a.psd").exists(), "only the listed file was corrected");
@@ -250,4 +251,59 @@ fn a_folder_string_input_reaches_the_command_unchanged() {
     assert_eq!(sent(json!(["/a/one.png"])), json!(["/a/one.png"]));
     assert_eq!(sent(json!("")), json!([]));
     assert_eq!(sent(json!(5)), json!([]));
+}
+
+/// A Browse… answer that comes after the dialog was cancelled and opened again (the dialog id repeats) is dropped, in
+/// both modes: it does not append to or replace the new opening's list.
+#[test]
+fn a_late_browse_answer_cannot_change_a_reopened_dialog() {
+    en(|| {
+        let dir = source_folder();
+        for (mode, answer) in [("files", Picked::Paths(vec![dir.path().join("a.png")])), ("folder", Picked::Paths(vec![dir.path().to_path_buf()]))] {
+            let files = Arc::new(ScriptedFiles::held());
+            let services = crate::Services { files: Some(files.clone()), ..Default::default() };
+            let (mut h, id) = open_in(PhotocraftApp::new(photocraft_engine::Session::new(), services));
+            set(&mut h, id, USE, json!(mode));
+            press(&mut h, "Browse…");
+            assert_eq!(files.requests().len(), 1, "{mode}: Browse… asked");
+            let ctx = h.ctx.clone();
+            crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+            crate::menus::invoke(h.state_mut(), &ctx, super::COMMAND, json!({})).unwrap();
+            h.run_steps(3);
+            files.answer(answer).unwrap();
+            h.state_mut().poll_file_dialog();
+            h.run_steps(4);
+            assert_eq!(listed(&h, id), Vec::<String>::new(), "{mode}: the reopened dialog's list is unchanged");
+        }
+    });
+}
+
+/// Folder mode keeps an open, unmodified source from that folder open after OK, as the folder input did before the
+/// list; Files mode closes it, as measured (#13991).
+#[test]
+fn folder_mode_keeps_an_open_source_open_and_files_mode_closes_it() {
+    en(|| {
+        for mode in ["folder", "files"] {
+            let dir = source_folder();
+            let out = tempfile::tempdir().unwrap();
+            let a = path(dir.path(), "a.png");
+            let (mut app, _) = app_answering([Picked::Paths(vec![dir.path().to_path_buf()])]);
+            app.open_file(&a, &std::fs::read(&a).unwrap()).unwrap();
+            let (mut h, id) = open_in(app);
+            set(&mut h, id, USE, json!(mode));
+            if mode == "folder" {
+                press(&mut h, "Browse…");
+            } else {
+                set(&mut h, id, "input", json!([a]));
+            }
+            assert_eq!(listed(&h, id), std::slice::from_ref(&a), "{mode}");
+            set(&mut h, id, "output", json!(out.path().to_string_lossy()));
+            crate::dialogs::testing::confirm(h.state_mut(), id).expect("OK is accepted");
+            h.run_steps(4);
+            assert!(out.path().join("a.psd").exists(), "{mode}: corrected");
+            let open: Vec<Option<String>> = h.state().session.documents().iter().map(|d| d.path.clone()).collect();
+            let want = if mode == "folder" { vec![Some(a.clone())] } else { vec![] };
+            assert_eq!(open, want, "{mode}");
+        }
+    });
 }

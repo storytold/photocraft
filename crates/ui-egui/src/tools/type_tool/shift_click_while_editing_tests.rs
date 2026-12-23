@@ -56,7 +56,7 @@ fn a_shift_click_on_another_text_layer_commits_and_starts_new_text_above_the_edi
     // The new layer is recorded when it is made, as a plain click with no session open does.
     assert_eq!(
         after_click.get(before.len()..),
-        Some(&["Edit Type".to_string(), "New Type Layer".to_string()][..]),
+        Some(&["Edit Type Layer".to_string(), "New Type Layer".to_string()][..]),
         "Alpha's edit, then the new layer: {after_click:?}"
     );
     assert_eq!(text_of(&app, alpha), "Alpha", "Alpha is unchanged");

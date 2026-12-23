@@ -24,7 +24,7 @@ fn renamed_font(family: &str) -> Vec<u8> {
 
 /// A pointer press and release at the centre of the row labelled `label`, as a mouse click.
 fn click_row(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str) {
-    let at = h.get_by_role_and_label(Role::TreeItem, label).rect().center();
+    let at = h.get_by_role_and_label(Role::ListBoxOption, label).rect().center();
     h.hover_at(at);
     h.run();
     for pressed in [true, false] {
@@ -70,7 +70,8 @@ fn a_family_installed_while_the_menu_is_open_is_picked_on_the_first_click() {
     super::follow_catalog(h.state_mut());
     h.run();
 
-    click_row(&mut h, family);
+    // The search lists the family's faces as "Family Style" rows (#17345).
+    click_row(&mut h, &format!("{family} Regular"));
     assert_eq!(layer_font(h.state()), family);
     let _ = std::fs::remove_dir_all(&dir);
 }

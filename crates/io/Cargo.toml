@@ -21,8 +21,6 @@ testgen = []
 pdf-editable = ["dep:kurbo"]
 
 [dependencies]
-# Photoshop image-resource Pascal names use MacRoman; retaining them must not pass through UTF-8.
-encoding_rs = { workspace = true }
 photocraft-geom = { workspace = true }
 photocraft-color = { workspace = true }
 craft-cms = { workspace = true }
@@ -52,6 +50,9 @@ craft-metadata = { workspace = true }
 craft-crs = { workspace = true }
 craft-xml = { workspace = true }
 thiserror = { workspace = true }
+# The PSD decode gate never makes a rayon worker wait (psd_gate.rs). The rayon that
+# photocraft-raster already links; naming it adds no crate to the graph.
+rayon = { workspace = true }
 ttf-parser = "0.25.1"
 serde_json = { workspace = true }
 blake3 = { version = "1.8", default-features = false, features = ["pure"] }
@@ -88,3 +89,7 @@ proptest = { workspace = true }
 # Lossless JPEG XL encoder for the JPEG XL DNG preview test (tests only), as in photocraft-raw.
 zune-jpegxl = { version = "=0.5.2", default-features = false, features = ["std"] }
 zune-core = { workspace = true }
+# Baseline JPEGs with chosen sampling factors and restart intervals for the streamed JPEG tests.
+jpeg-encoder = "0.7"
+# The whole-file decode the streamed JPEG import is compared with, sample for sample.
+craft-jpeg.workspace = true

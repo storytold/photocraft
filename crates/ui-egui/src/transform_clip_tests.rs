@@ -2,6 +2,8 @@
 //! session: the clipping mask made by its command, the box opened on either layer and moved, and
 //! the composite the canvas draws for the moving layer.
 
+use std::sync::Arc;
+
 use egui::ColorImage;
 use photocraft_doc::LayerId;
 use serde_json::json;
@@ -121,6 +123,67 @@ fn a_moving_clipped_layer_shows_only_through_its_base() {
         .unwrap();
     crate::transform_tool::follow_edits(&mut app);
     assert_eq!(at(&composite(&app), 70.0, 70.0)[3], 0.0, "the hidden base hides its clipped layer");
+}
+
+/// The colour the Navigator paints over its picture at the document point `(x, y)`: the texel of the top mesh drawn
+/// there, read from the textures it uploaded, or clear.
+fn navigator_at(shapes: &[egui::Shape], textures: &[(egui::TextureId, Arc<ColorImage>)], x: f32, y: f32) -> egui::Color32 {
+    let p = egui::pos2(x, y);
+    let mut shown = egui::Color32::TRANSPARENT;
+    for shape in shapes {
+        let egui::Shape::Mesh(mesh) = shape else { continue };
+        let Some((_, image)) = textures.iter().rev().find(|(id, _)| *id == mesh.texture_id) else { continue };
+        for triangle in mesh.indices.as_chunks::<3>().0 {
+            let [a, b, c] = [0, 1, 2].map(|i| mesh.vertices[triangle[i] as usize]);
+            let area = |u: egui::Pos2, v: egui::Pos2, w: egui::Pos2| (v - u).x * (w - u).y - (v - u).y * (w - u).x;
+            let whole = area(a.pos, b.pos, c.pos);
+            let weights = [area(p, b.pos, c.pos) / whole, area(a.pos, p, c.pos) / whole, area(a.pos, b.pos, p) / whole];
+            if weights.iter().any(|w| !(0.0..=1.0).contains(w)) {
+                continue;
+            }
+            let uv = a.uv.to_vec2() * weights[0] + b.uv.to_vec2() * weights[1] + c.uv.to_vec2() * weights[2];
+            let [width, height] = image.size;
+            let tx = ((uv.x * width as f32) as usize).min(width - 1);
+            let ty = ((uv.y * height as f32) as usize).min(height - 1);
+            let texel = image.pixels[ty * width + tx];
+            if texel.a() > 0 {
+                shown = texel;
+            }
+        }
+    }
+    shown
+}
+
+/// #17186: the Navigator draws a clipping group clipped, as the canvas does: a moving clipped layer only through its
+/// base, and a moving base with the layer clipped to it.
+#[test]
+fn the_navigator_keeps_the_clipping_group_clipped() {
+    for moving_base in [false, true] {
+        // The clipped layer covers the canvas: only the base decides where it shows.
+        let (mut app, base, clipped) = app([0, 0, 200, 160]);
+        begin_on(&mut app, if moving_base { base } else { clipped });
+        shift(&mut app, if moving_base { 50.0 } else { 10.0 }, 0.0);
+        let ctx = app.ctx().clone();
+        // A view of one point per document pixel, at the origin.
+        let view = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 160.0));
+        let shapes = crate::transform_tool::navigator_shapes(&app, &ctx, view);
+        let mut delta = ctx.tex_manager().write().take_delta();
+        let textures: Vec<_> = delta
+            .set
+            .iter()
+            .flat_map(|(id, changes)| {
+                changes.iter().map(move |change| {
+                    let egui::ImageData::Color(image) = &change.image;
+                    (*id, image.clone())
+                })
+            })
+            .collect();
+        delta.clear();
+        let blue = egui::Color32::from_rgb(0, 0, 255);
+        let (inside, outside) = if moving_base { (130.0, 70.0) } else { (80.0, 40.0) };
+        assert_eq!(navigator_at(&shapes, &textures, inside, 80.0), blue, "through the base (moving base: {moving_base})");
+        assert_eq!(navigator_at(&shapes, &textures, outside, 80.0).a(), 0, "nothing past the base (moving base: {moving_base})");
+    }
 }
 
 /// A layer outside any clipping group still draws its bare pixels.
@@ -467,4 +530,75 @@ fn a_moving_fill_layer_base_carries_its_clipped_layer() {
     let doc = &app.session.active().unwrap().doc;
     let done = |x, y| photocraft_compose::render(doc, photocraft_geom::Rect::new(x, y, x + 1, y + 1)).px[0];
     assert!(is_blue(done(130, 80)) && !is_blue(done(70, 80)), "the preview showed what the commit leaves");
+}
+
+/// Gives `id` an unlinked mask that hides the document left of `x`: it stays where it is when the
+/// layer moves (#4560).
+fn hide_left_of(app: &mut PhotocraftApp, id: LayerId, x: i32) {
+    app.session
+        .edit("mask", |doc, _| {
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            mask.linked = false;
+            mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, x, 160), &[0.0]);
+            doc.layer_mut(id).unwrap().mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// A moving clipping base is clipped by its unlinked mask where the box has taken it, and so is
+/// the layer clipped to it.
+#[test]
+fn a_moving_clipping_base_stays_clipped_by_its_unlinked_mask() {
+    let (mut app, base, _) = app([0, 0, 200, 160]);
+    hide_left_of(&mut app, base, 130);
+    app.sync_views();
+    begin_on(&mut app, base);
+    shift(&mut app, 50.0, 0.0);
+    let c = composite(&app);
+    assert_eq!(at(&c, 120.0, 80.0)[3], 0.0, "the mask hides what is moved over it: {:?}", at(&c, 120.0, 80.0));
+    assert!(is_blue(at(&c, 140.0, 80.0)), "and lets the rest through: {:?}", at(&c, 140.0, 80.0));
+}
+
+/// A moving clipped layer is clipped by its unlinked mask where the box has taken it.
+#[test]
+fn a_moving_clipped_layer_stays_clipped_by_its_unlinked_mask() {
+    let (mut app, _, clipped) = app([20, 20, 30, 30]);
+    hide_left_of(&mut app, clipped, 70);
+    app.sync_views();
+    begin_on(&mut app, clipped);
+    shift(&mut app, 30.0, 30.0);
+    let c = composite(&app);
+    assert_eq!(at(&c, 65.0, 70.0)[3], 0.0, "the mask hides what is moved over it: {:?}", at(&c, 65.0, 70.0));
+    assert!(is_blue(at(&c, 75.0, 70.0)), "and lets the rest through: {:?}", at(&c, 75.0, 70.0));
+}
+
+/// A smart object composited for its unlinked mask, under an Invert clipped to it while the box is
+/// open: the group's composite inverts it once, as the box opened on the group does.
+#[test]
+fn an_adjustment_clipped_under_the_box_to_a_masked_layer_applies_once() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 160, "mode": "rgb", "depth": 8})).unwrap();
+    app.run("layer.new.layer", json!({ "name": "blue" })).unwrap();
+    app.run("select.rect", json!({"x": 60, "y": 60, "width": 40, "height": 40})).unwrap();
+    app.run("edit.fill", json!({ "color": "#0000ff" })).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let blue = active(&app);
+    app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let invert = active(&app);
+    app.run("layer.select", json!({ "layer": blue.0 })).unwrap();
+    hide_left_of(&mut app, blue, 70);
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    crate::transform_tool::begin(&mut app, &ctx).unwrap();
+    assert!(crate::transform_tool::styled_composite(&app, 1.0).is_some(), "the box composites the layer for its unlinked mask");
+    app.run("layer.createClippingMask", json!({ "layer": invert.0 })).unwrap();
+    assert!(app.session.active().unwrap().doc.layer(invert).unwrap().clipped, "the Invert is clipped to the moving layer");
+    assert!(app.ui.transform.is_some(), "the box stays open");
+    crate::transform_tool::follow_edits(&mut app);
+    let yellow = |p: [f32; 4]| p[3] > 0.99 && p[0] > 0.95 && p[1] > 0.95 && p[2] < 0.05;
+    let c = composite(&app);
+    assert!(yellow(at(&c, 90.0, 80.0)), "inverted once: {:?}", at(&c, 90.0, 80.0));
+    assert_eq!(at(&c, 65.0, 80.0)[3], 0.0, "the mask still hides its part: {:?}", at(&c, 65.0, 80.0));
 }

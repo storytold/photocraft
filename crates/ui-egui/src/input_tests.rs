@@ -462,7 +462,7 @@ fn type_tool_format_keys_toggle_character_styles() {
         assert!(!has(&char_style(&h, id, 6)), "{key:?} leaves the unselected characters");
         let steps = history(&h);
         assert_eq!(steps.len(), before + 1, "{key:?}: one history step");
-        assert_eq!(steps.last().map(String::as_str), Some("Set Type Style"), "{key:?}");
+        assert_eq!(steps.last().map(String::as_str), Some("Set Character Style"), "{key:?}");
         assert!(!h.state().dialog_open(), "{key:?} must not open Color Settings");
         assert!(h.state().ui.text_edit.is_some());
     }
@@ -739,35 +739,42 @@ fn visible_image(h: &Harness<'static, Box<PhotocraftApp>>) -> [f32; 2] {
 
 #[test]
 fn wheel_zoom_over_the_pasteboard_keeps_the_image_in_view() {
+    assert_pasteboard_zoom_keeps_the_image_in_view(true, Modifiers::NONE);
+}
+
+#[test]
+fn alt_wheel_zoom_over_the_pasteboard_keeps_the_image_in_view() {
+    assert_pasteboard_zoom_keeps_the_image_in_view(false, Modifiers::ALT);
+}
+
+fn assert_pasteboard_zoom_keeps_the_image_in_view(zoom_with_wheel: bool, modifiers: Modifiers) {
     // #3720: zooming in with the pointer on the gray pasteboard anchored on the pointer, so a few
     // notches pushed the image out of the window. The anchor is now the nearest point of the image.
-    for (zoom_with_wheel, m) in [(true, Modifiers::NONE), (false, Modifiers::ALT)] {
-        let mut h = harness();
-        h.state_mut().session.edit_prefs(|p| p.general.zoom_with_scroll_wheel = zoom_with_wheel);
-        let r = h.state().last_canvas_rect;
-        let p = pos2(r.left() + 20.0, r.top() + 20.0);
-        let d = doc_at(&h, p);
-        assert!(d[0] < 0.0 && d[1] < 0.0, "the pointer starts on the pasteboard: {d:?}");
-        h.hover_at(p);
-        h.run_steps(2);
-        let z0 = zoom(&h);
-        for _ in 0..20 {
-            wheel(&h, 1.0, m);
-            h.run_steps(3);
-        }
-        h.run_steps(20);
-        assert!(zoom(&h) > z0 * 5.0, "the notches zoomed in: {z0} -> {}", zoom(&h));
-        let v = visible_image(&h);
-        assert!(v[0] > 0.0 && v[1] > 0.0, "zoom_with_wheel {zoom_with_wheel}: the image left the view {v:?}");
-        // The image's corner nearest the pointer is the anchor: it stays where it was on screen.
-        let c = doc_at(&h, pos2(r.left() + 20.0, r.top() + 20.0));
-        assert!(c[0] < 0.0 && c[1] < 0.0, "still pasteboard under the pointer, the corner held: {c:?}");
-        // A pinch from there behaves the same.
-        h.event(egui::Event::Zoom(4.0));
+    let mut h = harness();
+    h.state_mut().session.edit_prefs(|p| p.general.zoom_with_scroll_wheel = zoom_with_wheel);
+    let r = h.state().last_canvas_rect;
+    let p = pos2(r.left() + 20.0, r.top() + 20.0);
+    let d = doc_at(&h, p);
+    assert!(d[0] < 0.0 && d[1] < 0.0, "the pointer starts on the pasteboard: {d:?}");
+    h.hover_at(p);
+    h.run_steps(2);
+    let z0 = zoom(&h);
+    for _ in 0..20 {
+        wheel(&h, 1.0, modifiers);
         h.run_steps(3);
-        let v = visible_image(&h);
-        assert!(v[0] > 0.0 && v[1] > 0.0, "pinch: the image left the view {v:?}");
     }
+    h.run_steps(20);
+    assert!(zoom(&h) > z0 * 5.0, "the notches zoomed in: {z0} -> {}", zoom(&h));
+    let v = visible_image(&h);
+    assert!(v[0] > 0.0 && v[1] > 0.0, "zoom_with_wheel {zoom_with_wheel}: the image left the view {v:?}");
+    // The image's corner nearest the pointer is the anchor: it stays where it was on screen.
+    let c = doc_at(&h, pos2(r.left() + 20.0, r.top() + 20.0));
+    assert!(c[0] < 0.0 && c[1] < 0.0, "still pasteboard under the pointer, the corner held: {c:?}");
+    // A pinch from there behaves the same.
+    h.event(egui::Event::Zoom(4.0));
+    h.run_steps(3);
+    let v = visible_image(&h);
+    assert!(v[0] > 0.0 && v[1] > 0.0, "pinch: the image left the view {v:?}");
 }
 
 #[test]

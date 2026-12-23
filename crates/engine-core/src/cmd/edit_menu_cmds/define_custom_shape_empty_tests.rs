@@ -47,6 +47,17 @@ fn a_straight_open_line_is_refused() {
     refused_as_empty(Path::new(vec![Subpath::polyline(&[(15.0, 90.0), (140.0, 20.0)])]));
 }
 
+/// #23968 review: a non-finite coordinate in a later subpath is refused even when an earlier
+/// subpath encloses area (the scan must not stop at the first subpath with area), in either order.
+#[test]
+fn a_non_finite_later_subpath_is_refused_after_a_finite_rectangle() {
+    let nan = Subpath::polygon(&[(f64::NAN, 5.0), (40.0, 5.0), (40.0, 40.0)]);
+    let rect = Subpath::polygon(&[(5.0, 5.0), (50.0, 5.0), (50.0, 50.0), (5.0, 50.0)]);
+    for subpaths in [vec![rect.clone(), nan.clone()], vec![nan, rect]] {
+        refused_as_empty(Path::new(subpaths));
+    }
+}
+
 #[test]
 fn a_path_that_only_subtracts_does_nothing() {
     let mut sub = Subpath::polygon(&[(20.0, 20.0), (80.0, 20.0), (80.0, 70.0), (20.0, 70.0)]);
@@ -155,5 +166,20 @@ fn an_intersect_only_collinear_path_keeps_being_stored() {
     let mut s = with_work_path(Path::new(vec![sub]));
     assert_eq!(define_custom_shape_refusal(&s, None), None);
     s.execute("edit.defineCustomShape", json!({"name": "Cut"})).unwrap();
+    assert_eq!(stored(&s), 1);
+}
+
+#[test]
+fn separate_straight_lines_are_refused() {
+    refused_as_empty(Path::new(vec![Subpath::polyline(&[(10.0, 10.0), (100.0, 10.0)]), Subpath::polyline(&[(10.0, 50.0), (100.0, 50.0)])]));
+    refused_as_empty(Path::new(vec![Subpath::polyline(&[(10.0, 10.0), (90.0, 90.0)]), Subpath::polyline(&[(10.0, 90.0), (90.0, 10.0)])]));
+}
+
+#[test]
+fn a_line_beside_a_triangle_is_stored() {
+    let mut s =
+        with_work_path(Path::new(vec![Subpath::polyline(&[(10.0, 100.0), (150.0, 100.0)]), Subpath::polygon(&[(10.0, 10.0), (90.0, 10.0), (50.0, 80.0)])]));
+    assert_eq!(define_custom_shape_refusal(&s, None), None);
+    s.execute("edit.defineCustomShape", json!({"name": "Mixed"})).unwrap();
     assert_eq!(stored(&s), 1);
 }

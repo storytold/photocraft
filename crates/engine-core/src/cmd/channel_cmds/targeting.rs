@@ -172,9 +172,22 @@ fn refuses_masks(id: &str) -> bool {
 /// command's own precondition applies. Channel Mixer and Hue/Saturation check every target but the
 /// filter mask itself, a layer mask included (#14406, #14749).
 pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    // Black & White's mode/visibility rule applies only to the resolved pixel target (#14401).
+    // A mask or channel named in the call must keep its existing path, even over hidden pixels.
+    if id == crate::adjust_cmds::BLACK_WHITE_ID
+        && let Some(r) = crate::adjust_cmds::black_white_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     // Hue/Saturation refuses a targeted layer mask (#14749).
     if id == crate::adjust_cmds::HUE_SATURATION_ID
         && let Some(r) = crate::adjust_cmds::hue_saturation_enabled_with(s, p)
+    {
+        return Some(r);
+    }
+    // Shadows/Highlights refuses some modes, a hidden pixel layer and several layers (#26564).
+    if id == crate::adjust_cmds::SHADOWS_HIGHLIGHTS_ID
+        && let Some(r) = crate::adjust_cmds::shadows_highlights_enabled_with(s, p)
     {
         return Some(r);
     }
@@ -206,6 +219,7 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
         Target::FilterMask if follows_filter_mask(id) && !PASTE_IDS.contains(&id) => {
             Some(addressed_layer(s, p).and_then(crate::smart_cmds::filter_mask_paintable))
         }
+        Target::Mask if id == "select.float" => Some(crate::float_cmds::can_float_with(s, true)),
         Target::Mask if edits_mask(id) => Some(has_mask(s, p)),
         // The Camera Raw Filter filters a targeted mask too (#10457), in the document modes it
         // takes on a layer.
@@ -222,6 +236,19 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
                 return Some(Err("the targeted channel doesn't exist".into()));
             }
             Some(if id == crate::lens_cmds::RAW { crate::lens_cmds::raw_mode(s) } else { Ok(()) })
+        }
+        // The plain filters (`has_filterable_layer`) judge the target the call runs with, not
+        // only the Channels panel's (#17243): an alpha channel or the Quick Mask the call names is
+        // filtered on any layer, as one targeted in the panel is, and the layer's pixels it names
+        // need a layer that takes the filter even while the panel targets a channel.
+        t if crate::filters::is_plain_filter(id) => {
+            let st = s.active()?;
+            match t {
+                Target::Pixels => Some(crate::filters::pixel_layer_filterable(s)),
+                Target::Alpha(i) if i < st.doc.channels.len() => Some(Ok(())),
+                Target::QuickMask if st.doc.quick_mask.is_some() => Some(Ok(())),
+                _ => None,
+            }
         }
         _ => None,
     }
@@ -285,6 +312,7 @@ const PAINT_IDS: &[&str] = &[
     "paint.stroke",
     "paint.pencil",
     "paint.bucket",
+    "paint.outlineFill",
     "paint.gradient",
     "paint.mixerBrush",
     "paint.cloneStamp",
@@ -335,7 +363,16 @@ pub(crate) fn routed(id: &str) -> bool {
 }
 
 /// Fill in `"target"` from the targeted channel (or Quick Mask mode) when the caller gave none.
-pub fn inject_target(s: &Session, id: &str, params: Value) -> Value {
+pub fn inject_target(s: &Session, id: &str, mut params: Value) -> Value {
+    // Every ink targeted: the canvas and the Fill dialog send the first ink's target, as for the brushes
+    // (`ink_fan_out`). Fill writes every ink through the composite, so that target is the composite for it;
+    // so does the Eraser, which writes the background's grey into every ink itself (#17684).
+    if (id == "edit.fill" || erases_every_ink(id, &params)) && names_first_ink_while_all_are_targeted(s, &params) {
+        if let Value::Object(m) = &mut params {
+            m.remove("target");
+        }
+        return params;
+    }
     if !routed(id) || params.get("target").is_some() {
         return params;
     }
@@ -345,6 +382,10 @@ pub fn inject_target(s: &Session, id: &str, params: Value) -> Value {
         return params;
     }
     let Some(st) = s.active() else { return params };
+    // Every ink targeted: the commands that don't fan out over the plates see the composite, as they did before.
+    if st.channel_view.all_inks && st.doc.mode == ColorMode::Multichannel && !fans_out_over_inks(id, &params) {
+        return params;
+    }
     let t = match st.channel_view.target {
         ChannelTarget::Alpha(i) if i < st.doc.channels.len() => json!({ "channel": i }),
         ChannelTarget::Composite if st.doc.quick_mask.is_some() => json!("quickMask"),
@@ -379,6 +420,58 @@ pub fn inject_target(s: &Session, id: &str, params: Value) -> Value {
         }
         _ => json!({ "target": t }),
     }
+}
+
+/// The commands that run once per ink plate while every ink of a Multichannel document is
+/// targeted (#19850): the brush-style paint tools, which have no composite behaviour there (the Art History Brush keeps its own refusal). Every
+/// other command keeps treating that target as the composite: Edit › Fill writes its grey into
+/// every ink itself (#17479, and refuses 16- and 32-bit), and the filters, adjustments and Clear
+/// stay refused on the empty Background row until a channel is picked
+/// (`pixel_edits_of_the_background_are_refused_and_the_inks_stay`).
+fn fans_out_over_inks(id: &str, params: &Value) -> bool {
+    // The Art History Brush paints only into one channel or all default channels and answers with its own alert while every ink is targeted (#18510).
+    PAINT_IDS.contains(&id) && id != "paint.artHistoryBrush" && !erases_every_ink(id, params)
+}
+
+/// An Eraser stroke (`paint.stroke` or `paint.pencil` with `"erase": true`): with every ink targeted it
+/// takes the composite target, where it writes the background colour's grey into each ink and refuses
+/// Symmetry, Build-up, `fill` and 16-bit (#17684), instead of erasing each plate as a single channel.
+fn erases_every_ink(id: &str, params: &Value) -> bool {
+    matches!(id, "paint.stroke" | "paint.pencil") && params.get("erase").and_then(Value::as_bool) == Some(true)
+}
+
+/// Whether `params` name the first ink as their target while every ink of a Multichannel document is targeted: the
+/// target the panels and canvas send then.
+fn names_first_ink_while_all_are_targeted(s: &Session, params: &Value) -> bool {
+    let Some(st) = s.active() else { return false };
+    let ChannelTarget::Alpha(first) = st.channel_view.target else { return false };
+    st.channel_view.all_inks
+        && st.doc.mode == ColorMode::Multichannel
+        && params.get("target").and_then(|t| t.get("channel")).and_then(Value::as_u64) == Some(first as u64)
+}
+
+/// The ink plates a pixel command runs on, one after the other, when every ink of a Multichannel
+/// document is targeted (#19850): the engine's real target there is all of them, as it is every
+/// colour channel while the composite is targeted in RGB. `None` for any other target, for a
+/// call that names a different one, and for commands that don't paint on the plates (see
+/// [`fans_out_over_inks`]).
+pub(crate) fn ink_fan_out(s: &Session, id: &str, params: &Value) -> Option<Vec<usize>> {
+    let st = s.active()?;
+    if !st.channel_view.all_inks || st.doc.mode != ColorMode::Multichannel || !fans_out_over_inks(id, params) {
+        return None;
+    }
+    if params.get("list").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    // No target, or the one the panel and canvas send for the first ink.
+    let ChannelTarget::Alpha(first) = st.channel_view.target else { return None };
+    match params.get("target") {
+        None | Some(Value::Null) => {}
+        Some(t) if t.get("channel").and_then(Value::as_u64) == Some(first as u64) => {}
+        Some(_) => return None,
+    }
+    let inks: Vec<usize> = st.doc.channels.iter().enumerate().filter(|(_, c)| c.spot.is_some()).map(|(i, _)| i).collect();
+    (inks.len() > 1).then_some(inks)
 }
 
 /// The smart object whose filter mask command `id` with `params` edits (`"target":"filterMask"`):
@@ -453,6 +546,11 @@ pub(crate) fn clear_color_channel(doc: &mut Document, id: LayerId, k: usize, bac
 /// (Delete) fills it instead of the layer (#2734).
 pub(crate) fn targeted_channel(s: &Session) -> Option<Value> {
     let st = s.active()?;
+    // In Multichannel, the composite is represented by the first ink plus `all_inks`.
+    // Clear and transform callers must keep their ordinary composite/layer semantics here.
+    if st.channel_view.all_inks && st.doc.mode == ColorMode::Multichannel {
+        return None;
+    }
     let t = match st.channel_view.target {
         ChannelTarget::Alpha(i) if i < st.doc.channels.len() => json!({ "channel": i }),
         ChannelTarget::Composite if st.doc.quick_mask.is_some() => json!("quickMask"),
@@ -484,11 +582,13 @@ pub(crate) fn filters_target_a_channel(s: &Session) -> bool {
 }
 
 /// The active document targets an alpha channel or is in Quick Mask mode, so pixel commands
-/// work without a pixel layer.
+/// work without a pixel layer. With every ink of a Multichannel document targeted (#19850) it is
+/// `false`: that target is the composite for the commands that don't fan out over the plates, and
+/// the empty Background still refuses them.
 pub fn edits_channel(s: &Session) -> bool {
     s.active().is_some_and(|st| {
         st.doc.quick_mask.is_some() && st.channel_view.target == ChannelTarget::Composite
-            || matches!(st.channel_view.target, ChannelTarget::Alpha(i) if i < st.doc.channels.len())
+            || !st.channel_view.all_inks && matches!(st.channel_view.target, ChannelTarget::Alpha(i) if i < st.doc.channels.len())
     })
 }
 
@@ -502,9 +602,16 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
     if let Some(st) = s.active_mut() {
         let colors = color_count(&st.doc);
         let n = st.doc.channels.len();
+        let show_inks = t == ChannelTarget::Composite && st.doc.mode == ColorMode::Multichannel && st.doc.quick_mask.is_none();
+        // The single-channel document keeps its original Composite target and bindings.
+        let first_ink =
+            (show_inks && uses_multichannel_shortcuts(&st.doc)).then(|| st.doc.channels.iter().position(|channel| channel.spot.is_some())).flatten();
+        let keep_ink_visibility = st.doc.mode == ColorMode::Multichannel && st.doc.quick_mask.is_some();
+        let ink_visibility = if show_inks { st.doc.channels.iter().map(|channel| channel.spot.is_some()).collect() } else { Vec::new() };
         let icon = if t == ChannelTarget::Composite { st.active_layer } else { None };
         let v = &mut st.channel_view;
-        v.target = t;
+        v.target = first_ink.map_or(t, ChannelTarget::Alpha);
+        v.all_inks = first_ink.is_some();
         v.selected_colors.clear();
         v.adjustment_icon = icon;
         match t {
@@ -512,7 +619,10 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
             ChannelTarget::Composite => {
                 v.layer_mask = None;
                 v.color_hidden.clear();
-                v.alpha_visible.clear();
+                // A Quick Mask row uses Composite without replacing the suspended ink view.
+                if !keep_ink_visibility {
+                    v.alpha_visible = ink_visibility;
+                }
             }
             ChannelTarget::LayerMask | ChannelTarget::VectorMask => v.color_hidden.clear(),
             ChannelTarget::Color(k) => {
@@ -607,9 +717,26 @@ pub(super) fn shortcut_color_count(doc: &Document) -> usize {
     if count > 1 { count } else { 0 }
 }
 
+/// Multichannel documents with multiple channels number the displayed inks and alpha channels.
+/// A single-channel Multichannel document keeps the existing bindings.
+pub fn uses_multichannel_shortcuts(doc: &Document) -> bool {
+    doc.mode == ColorMode::Multichannel && doc.channels.len() > 1
+}
+
 /// The channel slot `slot` reaches in `doc`: 2 the composite, 3… the colour channels then the alpha channels, as
 /// the default keys ⌘2, ⌘3… number them. `None` past the last channel.
 pub(super) fn slot_target(doc: &Document, slot: usize) -> Option<ChannelTarget> {
+    if uses_multichannel_shortcuts(doc) {
+        if slot == 2 {
+            return Some(ChannelTarget::Composite);
+        }
+        let index = slot.checked_sub(3)?;
+        if index < doc.channels.len() {
+            return Some(ChannelTarget::Alpha(index));
+        }
+        // The Quick Mask row uses the composite target while the mask is active.
+        return (index == doc.channels.len() && doc.quick_mask.is_some()).then_some(ChannelTarget::Composite);
+    }
     let shown_colors = shortcut_color_count(doc);
     match slot.checked_sub(3) {
         _ if slot == 2 => Some(ChannelTarget::Composite),

@@ -77,6 +77,7 @@ fn retag_text(dpi: f32, t: &mut TextLayer) {
     if t.psd_raw.is_none() {
         return;
     }
+    photocraft_text::psd::restore_dynamic_text(t);
     let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
     let layout = eng.layout(t, dpi);
     t.psd_raw = photocraft_text::psd::build_tysh(t, dpi, layout.bounds()).map(Arc::new);
@@ -377,6 +378,11 @@ fn transform_geometry_with_artboards(doc: &mut Document, a: &Affine, artboard_re
 pub enum Refresh {
     /// Shapes only (their pixels are clipped to the canvas, which may have grown).
     Shapes,
+    /// After a crop: clip existing shape caches, and render shapes with changed paint placement
+    /// or a missing cache.
+    CropShapes { translated_old_canvas: Rect, dx: i32, dy: i32 },
+    /// After trimming an export copy, preserve the existing painted shape pixels.
+    ClipShapeCaches,
     /// Type, shapes and smart objects (after a resampling map: Image Size, Image Rotation ›
     /// Arbitrary). Smart objects whose source is unavailable keep their (already mapped) cache;
     /// so does imported type set in a font that isn't installed ([`keeps_own_pixels`]), which
@@ -390,14 +396,57 @@ pub(crate) fn keeps_own_pixels(t: &TextLayer) -> bool {
     t.cache.is_some() && t.cache_from_file != Some(false) && !crate::type_extra_cmds::missing_fonts_in_layer(t).is_empty()
 }
 
+/// Clip a shape cache without materializing the rectangle between sparse tiles.
+pub(crate) fn crop_shape_cache(cache: &Surface, keep: Rect) -> Surface {
+    let mut out = Surface::with_default(cache.format(), &cache.default_pixel());
+    for (coord, tile) in cache.tiles() {
+        let tile_rect = coord.rect();
+        let retained = tile_rect.intersect(&keep);
+        if retained.is_empty() {
+            continue;
+        }
+        if retained == tile_rect {
+            out.put_tiles([(*coord, tile.clone())]);
+            continue;
+        }
+        out.write_interleaved(retained, &cache.to_interleaved(retained));
+    }
+    out
+}
+
 pub fn refresh(doc: &mut Document, what: Refresh) {
-    fn rec(snapshot: &Document, layers: &mut [Layer], what: Refresh) {
+    refresh_layers(doc, what, false);
+}
+
+pub(crate) fn refresh_before_mockups(doc: &mut Document) {
+    refresh_layers(doc, Refresh::All, true);
+}
+
+fn refresh_layers(doc: &mut Document, what: Refresh, defer_mockups: bool) {
+    fn rec(snapshot: &Document, layers: &mut [Layer], what: Refresh, defer_mockups: bool) {
         for l in layers {
             match &mut l.content {
-                LayerContent::Group(g) => rec(snapshot, &mut g.children, what),
-                LayerContent::Shape(sh) => crate::vector_cmds::refresh_shape(snapshot, sh),
+                LayerContent::Group(g) => rec(snapshot, &mut g.children, what, defer_mockups),
+                LayerContent::Shape(sh) => match what {
+                    Refresh::CropShapes { translated_old_canvas, dx, dy }
+                        if photocraft_compose::shape_paint::crop_changes_paint_layout(sh, translated_old_canvas, snapshot.bounds(), dx, dy) =>
+                    {
+                        crate::vector_cmds::refresh_shape(snapshot, sh);
+                    }
+                    Refresh::CropShapes { .. } | Refresh::ClipShapeCaches => {
+                        if let Some(cache) = &mut sh.cache {
+                            *cache = crop_shape_cache(cache, snapshot.bounds());
+                        } else {
+                            crate::vector_cmds::refresh_shape(snapshot, sh);
+                        }
+                    }
+                    Refresh::Shapes | Refresh::All => crate::vector_cmds::refresh_shape(snapshot, sh),
+                },
                 LayerContent::Text(t) if what == Refresh::All && !keeps_own_pixels(t) => crate::type_cmds::refresh(snapshot, t),
-                LayerContent::Smart(_) if what == Refresh::All => {
+                LayerContent::Smart(sm)
+                    if what == Refresh::All
+                        && !(defer_mockups && sm.filters_enabled && sm.smart_filters.iter().any(|f| f.visible && f.params["__mockupSurface"] == true)) =>
+                {
                     let _ = crate::smart_cmds::refresh_layer(snapshot, l);
                 }
                 _ => {}
@@ -405,7 +454,7 @@ pub fn refresh(doc: &mut Document, what: Refresh) {
         }
     }
     let snapshot = doc.clone();
-    rec(&snapshot, &mut doc.layers, what);
+    rec(&snapshot, &mut doc.layers, what, defer_mockups);
 }
 
 /// Image › Image Rotation by a right angle or a flip.
@@ -462,6 +511,10 @@ fn remap_pixels(doc: &mut Document, map: &dyn Fn(i32, i32) -> (i32, i32)) {
             // Frames away from the playhead come back on scrubbing; they turn with the canvas (#4956).
             if let Some(v) = &mut l.video {
                 v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()).for_each(re);
+            }
+            // A generative layer's other variations turn with it, as its shown pixels do (#17243).
+            if let Some(g) = &mut l.generative {
+                Arc::make_mut(g).variations.iter_mut().for_each(re);
             }
             match &mut l.content {
                 LayerContent::Raster(s) => re(s),

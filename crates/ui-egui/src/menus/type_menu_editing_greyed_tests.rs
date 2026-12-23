@@ -9,9 +9,17 @@ use crate::PhotocraftApp;
 use crate::menus::{fresh_bar, menu_rows, row};
 use crate::shortcut_dispatch::tests::app_harness;
 
-const UNAVAILABLE_WHILE_EDITING: [&str; 3] = ["type.updateAllTextLayers", "type.replaceAllMissingFonts", "type.resolveMissingFonts"];
-const AVAILABLE_WHILE_EDITING: [&str; 5] =
-    ["type.createWorkPath", "type.convertToShape", "type.rasterizeTypeLayer", "type.pasteLoremIpsum", "type.saveDefaultTypeStyles"];
+// #18322 replaced Replace All Missing Fonts and Resolve Missing Fonts… with one Manage Missing Fonts
+// row (`type.resolveMissingFonts`); Replace All is the dialog's box now, not a Type menu row.
+const UNAVAILABLE_WHILE_EDITING: [&str; 2] = ["type.updateAllTextLayers", "type.resolveMissingFonts"];
+const AVAILABLE_WHILE_EDITING: [&str; 6] = [
+    "type.createWorkPath",
+    "type.convertToShape",
+    "type.rasterizeTypeLayer",
+    "type.pasteLoremIpsum",
+    "type.saveDefaultTypeStyles",
+    "type.loadDefaultTypeStyles",
+];
 
 fn add_text_document(app: &mut PhotocraftApp) {
     app.run("file.new", json!({"width": 320, "height": 240, "background": "white"})).unwrap();
@@ -96,7 +104,7 @@ fn the_drawn_type_menu_exposes_and_refuses_disabled_rows_during_editing() {
     h.run_steps(4);
     let title = h.get_by_label("Type").rect().center();
     click_at(&mut h, title);
-    for label in ["Update All Text Layers", "Replace All Missing Fonts", "Resolve Missing Fonts…", "Font Preview Size"] {
+    for label in ["Update All Text Layers", "Manage Missing Fonts", "Font Preview Size"] {
         assert!(h.get_by_role_and_label(Role::MenuItem, label).accesskit_node().is_disabled(), "{label}");
     }
     assert!(!h.get_by_role_and_label(Role::MenuItem, "Create Work Path").accesskit_node().is_disabled());

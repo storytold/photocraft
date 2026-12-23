@@ -47,6 +47,7 @@ fn effects() -> Vec<Effect> {
             position: StrokePosition::Outside,
             paint: FxPaint::Color(Color::rgb(0.95, 0.85, 0.2)),
             overprint: false,
+            fill: Default::default(),
         }),
         Effect::BevelEmboss(Bevel {
             enabled: true,

@@ -24,8 +24,8 @@ use craft::ui::primitives::{RectSide, Rule};
 use craft::ui::runtime::env::Env;
 use craft::ui::style::{RuleLook, RuleWidth, rgba_color};
 use egui::emath::GuiRounding as _;
-use photocraft_doc::{DocId, LayerId};
-use photocraft_engine::snap::union;
+use photocraft_doc::{DocId, Document, LayerId};
+use photocraft_engine::snap::{target_rect_of, union};
 
 use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
@@ -44,6 +44,13 @@ pub(crate) struct Cache {
     to_canvas: bool,
 }
 
+/// The bounds of layer `id` to measure from or to: all of it, whatever the selection holds of it (#28920).
+/// `target_rect_of` skips plain groups, which `tree_rect` takes whole.
+fn whole_rect(doc: &Document, id: LayerId) -> Option<[f64; 4]> {
+    let layer = doc.layer(id)?;
+    if layer.is_group() { crate::snap_ui::tree_rect(doc, id) } else { target_rect_of(doc, layer) }
+}
+
 /// The selected layers' box and the box to measure it to with the pointer at `at` (document px):
 /// the layer a click there would Auto-Select, or the canvas where that is no other layer.
 /// `None` when that layer is part of the selection.
@@ -60,12 +67,12 @@ fn boxes(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<([f64; 4], [f64; 4])> 
         return c.boxes;
     }
     let d = &st.doc;
-    let a = union(selected.iter().filter(|id| !d.is_background(**id)).filter_map(|id| crate::snap_ui::tree_rect(d, *id)));
+    let a = union(selected.iter().filter(|id| !d.is_background(**id)).filter_map(|id| whole_rect(d, *id)));
     let canvas = [0.0, 0.0, d.size.width as f64, d.size.height as f64];
     let hovered = photocraft_engine::pick_cmds::move_auto_select_target(d, at[0], at[1], group).filter(|id| !d.is_background(*id));
     // The selection itself (or a layer in a selected group) isn't another layer: nothing to measure.
     let on_selection = hovered.is_some_and(|id| selected.iter().any(|s| *s == id || d.path_of(id).zip(d.path_of(*s)).is_some_and(|(p, q)| p.starts_with(&q))));
-    let target = hovered.and_then(|id| crate::snap_ui::tree_rect(d, id));
+    let target = hovered.and_then(|id| whole_rect(d, id));
     let boxes = a.filter(|_| !on_selection).map(|a| (a, target.unwrap_or(canvas)));
     let to_canvas = target.is_none();
     app.move_distance = Some(Cache { doc, revision, at, group, selected: selected.to_vec(), selected_bounds: a, boxes, to_canvas });
@@ -95,7 +102,7 @@ fn canvas_edge_heads(measure: Measure, canvas: Rect) -> Measure {
 /// (`command`) and no button down (`pressed`), the selection and what's under the pointer `at`.
 /// `None` when Smart Guides are off or another tool is current.
 pub(crate) fn current(app: &mut PhotocraftApp, at: Option<[f64; 2]>, command: bool, pressed: bool) -> Option<(Rect, Rect)> {
-    if app.ui.tool != Tool::Move || !app.ui.view.shows(app.ui.view.show.smart_guides) || app.ui.transform.is_some() {
+    if app.ui.tool != Tool::Move || !app.ui.view.shows(app.active_show().smart_guides) || app.ui.transform.is_some() {
         return None;
     }
     if let Some(pair) = duplicate_drag(app) {
@@ -114,14 +121,15 @@ fn duplicate_drag(app: &PhotocraftApp) -> Option<(Rect, Rect)> {
     if !crate::move_mods::duplicated(app) {
         return None;
     }
-    let (r, d) = app.canvas_tools.mover.dragged_box()?;
+    let (r, d) = app.canvas_tools.mover.dragged_shown_box()?;
     Some((rect(r), rect([r[0] + d[0], r[1] + d[1], r[2] + d[0], r[3] + d[1]])))
 }
 
-/// Bounds of the single selected layer at actual size, independent of the hover measurement's target.
+/// Common bounds of the selected layers at actual size, independent of the hover measurement's target. `None` when
+/// only the Background is selected.
 fn selected_outline_bounds(app: &PhotocraftApp, space: CanvasSpace, canvas: egui::Id, hover: egui::Pos2) -> Option<egui::Rect> {
     if app.ui.tool != Tool::Move
-        || !app.ui.view.shows(app.ui.view.show.smart_guides)
+        || !app.ui.view.shows(app.active_show().smart_guides)
         || app.ui.transform.is_some()
         || duplicate_drag(app).is_some()
         || !space.view.rect.contains(hover)
@@ -133,11 +141,6 @@ fn selected_outline_bounds(app: &PhotocraftApp, space: CanvasSpace, canvas: egui
         return None;
     }
     let st = app.session.active()?;
-    let [layer] = st.selected_layers() else { return None };
-    if st.doc.is_background(*layer) {
-        return None;
-    }
-
     let ppp = space.pixels_per_point;
     let actual_size = |zoom: f64| (zoom * f64::from(ppp) - 1.0).abs() <= 1e-8;
     // Keep the measured 100% upright case, on displays with any interface scale.
@@ -218,13 +221,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rec
     let Some(st) = app.session.active() else { return };
     let (dpi, size) = (f64::from(st.doc.resolution_dpi), st.doc.size);
     let ur = &app.session.prefs().units_and_rulers;
+    let units = env.units();
     let edge_heads = to_canvas(app);
     let (lines, measures) = box_distances(a, b, |len, axis| {
         let extent = (match axis {
             Axis::X => size.width,
             _ => size.height,
         }) as f64;
-        format!("{} {}", ur.format(len, dpi, extent), ur.rulers.suffix())
+        crate::prefs::ruler_length(&units, ur, len, dpi, extent)
     });
     let measures: Vec<Measure> = if edge_heads { measures.into_iter().map(|m| canvas_edge_heads(m, b)).collect() } else { measures };
     let guides = SmartGuides::new(&lines, &measures);
@@ -332,6 +336,10 @@ mod move_distance_selected_outline_tests;
 mod move_distance_ctrl_alt_tests;
 
 #[cfg(test)]
+#[path = "move_distance_selection_tests.rs"]
+mod move_distance_selection_tests;
+
+#[cfg(test)]
 #[path = "move_distance_outline_tests.rs"]
 mod move_distance_outline_tests;
 
@@ -346,3 +354,7 @@ mod move_distance_one_axis_tests;
 #[cfg(test)]
 #[path = "smart_guides_canvas_edge_arrowheads_tests.rs"]
 mod smart_guides_canvas_edge_arrowheads_tests;
+
+#[cfg(test)]
+#[path = "smart_guides_label_decimal_tests.rs"]
+mod smart_guides_label_decimal_tests;

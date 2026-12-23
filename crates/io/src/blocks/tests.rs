@@ -1,5 +1,46 @@
 use super::*;
 
+/// Synthetic descriptor proof, not an authored-file interoperability oracle.
+/// GdFl descriptor: https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#50577409_39240
+/// The dimensionless `doub` mapping is corroborated by ag-psd (MIT), descriptor.ts at
+/// https://github.com/Agamnentzar/ag-psd/blob/78f9bf6379f85463d0ff0ef8533ae86ba077b205/src/descriptor.ts#L248-L256
+#[test]
+fn elliptical_gradient_ratio_is_a_plain_double_and_round_trips() {
+    for style in [photocraft_doc::GradientStyle::Radial, photocraft_doc::GradientStyle::Diamond] {
+        let mut fill = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 0.0, 0.5, style, false);
+        for ratio in [1.0, 200.0 / 151.0, 20.0] {
+            if let Fill::Gradient { aspect_ratio, .. } = &mut fill {
+                *aspect_ratio = ratio;
+            }
+            let (_, descriptor) = fill_to_desc(&fill);
+            match ratio {
+                1.0 => assert!(descriptor.get("gradientAspectRatio").is_none(), "old default descriptor stays unchanged"),
+                _ => assert_eq!(descriptor.get("gradientAspectRatio"), Some(&Value::Double(f64::from(ratio)))),
+            }
+            let (key, bytes) = write_fill(&fill);
+            assert_eq!(parse_fill(&key, &bytes), Some(fill.clone()));
+        }
+    }
+}
+
+#[test]
+fn unsupported_or_invalid_psd_ratio_keeps_the_legacy_default() {
+    let fill = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 0.0, 1.0, photocraft_doc::GradientStyle::Radial, false);
+    let (_, base) = fill_to_desc(&fill);
+    for invalid in [
+        Value::Double(f64::NAN),
+        Value::Double(f64::INFINITY),
+        Value::Double(0.5),
+        Value::Double(21.0),
+        Value::Integer(2),
+        Value::Boolean(true),
+        Value::UnitFloat { unit: *b"#Prc", value: 200.0 },
+    ] {
+        let descriptor = base.clone().with("gradientAspectRatio", invalid);
+        assert_eq!(fill_from_desc(b"GdFl", &descriptor), Some(fill.clone()));
+    }
+}
+
 fn noise_gradient_fill(min: [i32; 4], max: [i32; 4], add_transparency: bool) -> Descriptor {
     let values = |v: [i32; 4]| Value::List(v.into_iter().map(Value::Integer).collect());
     let gradient = Descriptor::new("Grdn")
@@ -155,6 +196,7 @@ fn gradient_stop_alpha_round_trips_once() {
     use photocraft_color::Color;
     use photocraft_doc::Fill;
     let fill = Fill::Gradient {
+        aspect_ratio: 1.0,
         stops: vec![(0.0, Color::rgba(1.0, 0.0, 0.0, 0.5)), (1.0, Color::WHITE)],
         angle: 90.0,
         scale: 1.0,
@@ -315,6 +357,7 @@ fn fills_roundtrip() {
         Fill::gradient(vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))], 45.0, 1.0, GradientStyle::Reflected, true),
         // A live gradient (Gradient tool): canvas-aligned, offset, midpoints, opacity, dither.
         Fill::Gradient {
+            aspect_ratio: 1.0,
             stops: vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (0.5, Color::rgb(0.0, 1.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))],
             angle: -33.5,
             scale: 2.25,

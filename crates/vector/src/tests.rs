@@ -298,6 +298,7 @@ fn gradient_midpoints_opacity_stops_offset_and_sorted_stops() {
     // Linear 0° over the path's 100 × 10 bounds: t is the pixel's left corner / 100, so pixel
     // x sits at t = x / 100.
     let g = |midpoints: Vec<f32>, opacity_stops: Vec<(f32, f32)>, offset: (f32, f32), stops: Vec<(f32, Color)>| Fill::Gradient {
+        aspect_ratio: 1.0,
         stops,
         angle: 0.0,
         scale: 1.0,
@@ -328,6 +329,7 @@ fn gradient_midpoints_opacity_stops_offset_and_sorted_stops() {
 fn gradient_without_align_with_layer_uses_the_canvas_frame() {
     let canvas = Rect::new(0, 0, 200, 10);
     let g = |align: bool| Fill::Gradient {
+        aspect_ratio: 1.0,
         stops: vec![(0.0, Color::BLACK), (1.0, Color::WHITE)],
         angle: 0.0,
         scale: 1.0,
@@ -351,6 +353,7 @@ fn gradient_without_align_with_layer_uses_the_canvas_frame() {
 #[test]
 fn gradient_dither_is_deterministic_and_one_level() {
     let g = |dither: bool| Fill::Gradient {
+        aspect_ratio: 1.0,
         stops: vec![(0.0, Color::BLACK), (1.0, Color::WHITE)],
         angle: 30.0,
         scale: 1.3,

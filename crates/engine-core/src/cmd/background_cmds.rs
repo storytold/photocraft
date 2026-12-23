@@ -34,10 +34,10 @@ pub(crate) fn keep_background_at_bottom(bg: Option<LayerId>, doc: &Document) -> 
     }
 }
 
-/// Can `l` become the Background? Groups and adjustment layers have no pixels of their own.
+/// Can `l` become the Background? Groups, adjustment and filter layers have no pixels of their own.
 fn convertible(l: &Layer) -> std::result::Result<(), String> {
     match l.content {
-        LayerContent::Group(_) | LayerContent::Adjustment(_) => {
+        LayerContent::Group(_) | LayerContent::Adjustment(_) | LayerContent::Filter(_) => {
             Err(format!("{} {} layer can't become the Background", l.content.article(), l.content.kind_name()))
         }
         _ => Ok(()),

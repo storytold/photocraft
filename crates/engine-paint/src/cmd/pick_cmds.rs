@@ -39,6 +39,8 @@ fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool, pasteboard: boo
     }
     let rows = doc.walk();
     let mut out = Vec::new();
+    // Patterns that paint shapes off the canvas, converted once for every layer at the point.
+    let paints = photocraft_compose::shape_paint::ShapePaints::new(doc);
     for (path, _, l) in rows.iter().rev() {
         // The layer and every enclosing group must be visible.
         if !(1..=path.len()).all(|n| doc.layer_at(&path[..n]).is_some_and(|a| a.visible)) {
@@ -69,7 +71,7 @@ fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool, pasteboard: boo
             LayerContent::Shape(sh) if off_canvas => off_canvas_part(sh).map_or(0.0, |sh| {
                 let r = Rect::from_xywh(x, y, 1, 1);
                 let reach = photocraft_vector::feather::grow(r, photocraft_vector::feather::feather_sigma(sh.feather));
-                let shape = photocraft_vector::CompiledShape::with_frames(&sh, photocraft_vector::DEFAULT_TOLERANCE, reach, doc.bounds());
+                let shape = paints.compile(&sh, photocraft_vector::DEFAULT_TOLERANCE, reach);
                 let mut px = [[0.0f32; 4]; 1];
                 shape.render(doc.pixel_format(), r).read_rgba_into(r, &mut px);
                 px[0][3]
@@ -119,22 +121,34 @@ pub fn auto_select_target(doc: &Document, x: i32, y: i32, group: bool) -> Option
 }
 
 /// The Move tool's Auto-Select target, matching `layer.pickAt` with `moveAutoSelect` enabled.
-/// Both effective Position and All locks are skipped before resolving the group.
+/// Skip layers whose locks prevent the move before resolving the group.
 pub fn move_auto_select_target(doc: &Document, x: i32, y: i32, group: bool) -> Option<LayerId> {
     pick_target(doc, x, y, group, true)
 }
 
 /// Choose the topmost hit eligible for selection before resolving its group. An effective Lock
-/// All excludes a layer from selection here. Move Auto-Select also skips effective Position locks,
-/// a board's own Lock position aside: it pins only the board, not the layers on it (#18157).
+/// All excludes a layer from selection here. Move Auto-Select uses the same lock check as the
+/// move itself so it can pick an Indexed Color or Bitmap Background (#25482), and a Multichannel one anywhere on the
+/// canvas: its picture is the inks, the row itself has no pixels to hit (#25413).
 /// A board is never picked: a press on a spot of a board where no selectable layer has pixels
 /// picks nothing, so the Move tool deselects every layer and moves nothing (#18150).
 fn pick_target(doc: &Document, x: i32, y: i32, group: bool, move_auto_select: bool) -> Option<LayerId> {
     let is_board = |id: LayerId| doc.layer(id).is_some_and(|l| l.artboard().is_some());
-    let hit = layers_hit(doc, x, y, true, true).into_iter().find(|id| {
-        let locks = crate::layer_multi_cmds::move_locks(doc, *id);
-        is_board(*id) || (!locks.all && (!move_auto_select || !locks.position))
-    })?;
+    let inks = || {
+        let id = doc.background().filter(|l| l.visible)?.id;
+        let picks = move_auto_select && crate::layer_multi_cmds::moves_inks(doc, id) && doc.bounds().contains(x, y);
+        (picks && !crate::layer_multi_cmds::locked_for_move(doc, id)).then_some(id)
+    };
+    let hit = layers_hit(doc, x, y, true, true).into_iter().find(|&id| {
+        if is_board(id) {
+            true
+        } else if move_auto_select {
+            !crate::layer_multi_cmds::locked_for_move(doc, id)
+        } else {
+            !crate::layer_multi_cmds::move_locks(doc, id).all
+        }
+    });
+    let hit = hit.or_else(inks)?;
     if is_board(hit) {
         return None;
     }
@@ -233,8 +247,11 @@ fn layers_in_rect_with_locks(doc: &Document, r: Rect, group: bool, skip_position
     if r.is_empty() {
         return out;
     }
+    // Patterns that paint shapes off the canvas, converted once for every shape and probe tile of the box.
+    let paints = photocraft_compose::shape_paint::ShapePaints::new(doc);
     for (path, _, l) in doc.walk().iter().rev() {
-        if matches!(l.content, LayerContent::Group(_) | LayerContent::Adjustment(_))
+        // A filter layer covers the whole canvas, as an adjustment does: no marquee picks it.
+        if matches!(l.content, LayerContent::Group(_) | LayerContent::Adjustment(_) | LayerContent::Filter(_))
             || doc.is_background(l.id)
             || {
                 let locks = crate::layer_multi_cmds::move_locks(doc, l.id);
@@ -280,16 +297,19 @@ fn layers_in_rect_with_locks(doc: &Document, r: Rect, group: bool, skip_position
                             .step_by(side as usize)
                             .map(move |x| Rect::new(x, y, x.saturating_add(step), y.saturating_add(step)).intersect(&probe))
                     });
-                    photocraft_vector::shape_may_draw(&part, doc.pixel_format().sample)
+                    // `shape_may_draw` sees a pattern paint as clear, so a shape painted with one is always probed.
+                    let patterned = |f: &photocraft_doc::Fill| matches!(f, photocraft_doc::Fill::Pattern { .. });
+                    let with_pattern = part.fill.as_ref().is_some_and(patterned) || part.stroke.as_ref().is_some_and(|s| patterned(&s.paint));
+                    (with_pattern || photocraft_vector::shape_may_draw(&part, doc.pixel_format().sample))
                         && tiles.any(|tile| {
                             let coverage = photocraft_vector::feather::grow(tile, sigma);
-                            let shape = photocraft_vector::CompiledShape::with_frames(&part, photocraft_vector::DEFAULT_TOLERANCE, coverage, canvas);
+                            let shape = paints.compile(&part, photocraft_vector::DEFAULT_TOLERANCE, coverage);
                             !shape.render(doc.pixel_format(), tile).covered_bounds().is_empty()
                         })
                 };
                 draws.then_some(probe)
             } else {
-                crate::layer_multi_cmds::shape_pixel_bounds(&part, canvas, doc.pixel_format().sample)
+                crate::layer_multi_cmds::shape_pixel_bounds_with(&part, &paints, doc.pixel_format().sample)
             };
             if let Some(drawn) = drawn.map(shown).filter(|d| !d.is_empty()) {
                 b = if b.is_empty() { drawn } else { b.union(&drawn) };
@@ -373,7 +393,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Auto-Select Layer",
             menu: &[],
             shortcut: None,
-            params: r##"{"x":px,"y":px,"target":"layer|group"="layer","select":bool=true,"mode":"replace|toggle|add"="replace","moveAutoSelect":bool=false (also skip Position locks),"list":bool=false (return visible layers at the point, including text bounds, topmost first)} → {layer} | {layers}"##,
+            params: r##"{"x":px,"y":px,"target":"layer|group"="layer","select":bool=true,"mode":"replace|toggle|add"="replace","moveAutoSelect":bool=false (also skip Position locks except on Indexed Color and Bitmap Backgrounds),"list":bool=false (return visible layers at the point, including text bounds, topmost first)} → {layer} | {layers}"##,
             enabled: has_doc,
             journal: false,
             run: pick,
@@ -741,6 +761,34 @@ mod tests {
         let in_rect = |s: &mut Session, x: f64| s.execute("layer.selectInRect", json!({"x": x, "y": 78, "width": 2, "height": 4})).unwrap()["layers"].clone();
         assert_eq!(in_rect(&mut s, -31.0), json!([stroked]), "a marquee on that stroke");
         assert_eq!(in_rect(&mut s, -12.0), json!([]), "a marquee on that fill, off the canvas");
+    }
+
+    /// #25136: off the canvas a shape painted only with a pattern is hit where the pattern draws, for a
+    /// click and for a marquee, as the canvas shows it (the pattern was read as clear there).
+    #[test]
+    fn off_canvas_pattern_shapes_are_hit() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 40, "height": 40, "background": "transparent"})).unwrap();
+        let shape = s.execute("shape.create", json!({"kind": "rect", "rect": [-30, 10, 10, 10], "fill": "#0000ff"})).unwrap()["layer"].as_u64().unwrap();
+        s.edit("pattern fill", |doc, _| {
+            let mut tile = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+            tile.fill_rect(Rect::new(0, 0, 4, 4), &[0.0, 0.0, 0.0, 1.0]);
+            let mut pattern = photocraft_doc::pattern::Pattern::new("blocks", tile, 4, 4);
+            pattern.id = "blocks".into();
+            doc.patterns.push(pattern);
+            if let Some(LayerContent::Shape(sh)) = doc.layer_mut(LayerId(shape)).map(|l| &mut l.content) {
+                sh.fill =
+                    Some(photocraft_doc::Fill::Pattern { name: "blocks".into(), id: "blocks".into(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) });
+            }
+            Ok(())
+        })
+        .unwrap();
+        let pick = |s: &mut Session, x: i32, y: i32| s.execute("layer.pickAt", json!({"x": x, "y": y, "select": false})).unwrap()["layer"].clone();
+        assert_eq!(pick(&mut s, -25, 15), shape, "the pasteboard, inside a pattern-filled shape");
+        assert_eq!(pick(&mut s, -10, 15), Value::Null, "an empty spot of the pasteboard");
+        let in_rect = |s: &mut Session, x: f64| s.execute("layer.selectInRect", json!({"x": x, "y": 12, "width": 4, "height": 4})).unwrap()["layers"].clone();
+        assert_eq!(in_rect(&mut s, -26.0), json!([shape]), "a marquee on the pasteboard touching the pattern-filled shape");
+        assert_eq!(in_rect(&mut s, -14.0), json!([]), "a marquee on an empty spot of the pasteboard");
     }
 
     /// Review of #23500: a shape too large to render whole for the marquee is rendered where the box
