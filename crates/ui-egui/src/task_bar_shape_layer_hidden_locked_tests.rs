@@ -2,6 +2,7 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_doc::LayerId;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -67,5 +68,27 @@ fn a_shape_layer_with_lock_all_or_lock_position_has_no_bar() {
         assert!(h.query_by_label("Duplicate layer").is_none(), "Lock {lock}: nothing of it is drawn");
         run(&mut h, "layer.lockLayers", json!({lock: false}));
         assert_eq!(task_bar(&mut h)["visible"], json!(true), "unlocked: the bar is back");
+    }
+}
+
+#[test]
+fn a_lock_on_the_group_around_the_shape_takes_the_bar_away() {
+    for lock in ["all", "position"] {
+        let mut h = harness();
+        let shape = h.state().session.active().unwrap().active_layer.unwrap();
+        let group = LayerId(h.state_mut().run("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap());
+        run(&mut h, "layer.select", json!({"layer": shape.0}));
+        assert_eq!(task_bar(&mut h)["visible"], json!(true), "a shape in an unlocked group has its bar");
+        for on in [true, false] {
+            h.state_mut()
+                .session
+                .edit("lock group", |doc, _| {
+                    assert!(doc.layer_mut(group).unwrap().locks.set(lock, on));
+                    Ok(())
+                })
+                .unwrap();
+            h.run_steps(4);
+            assert_eq!(task_bar(&mut h)["visible"], json!(!on), "Lock {lock} on the group: {on}");
+        }
     }
 }
