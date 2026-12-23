@@ -459,7 +459,7 @@ struct VacatedPart {
     layer: LayerId,
     /// The colour `OpenPreview::doc` shows.
     fill: photocraft_engine::transform_cmds::Vacated,
-    /// A colour that could not be filled in: tried again, but reported once.
+    /// A colour that could not be filled in: reported once, and tried again only when the colour changes.
     failed: Option<photocraft_engine::transform_cmds::Vacated>,
     /// How often the colour changed while the box was open.
     changes: u64,

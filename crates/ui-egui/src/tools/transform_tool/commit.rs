@@ -786,10 +786,13 @@ fn follow_background_colour(app: &mut PhotocraftApp) -> Result<(), String> {
         part.failed = None;
         return Ok(());
     }
+    // A colour that failed isn't read and filled again on every draw: another colour (or the one shown) is.
+    if part.failed == Some(fill) {
+        return Ok(());
+    }
     let (Some(surf), Some(sel)) = (part.source.layer(part.layer).and_then(|l| l.surface()), &part.source.selection) else { return Ok(()) };
     let rest = match fill.split(surf, sel) {
         Ok((_, rest)) => rest,
-        Err(_) if part.failed == Some(fill) => return Ok(()),
         Err(error) => {
             part.failed = Some(fill);
             return Err(error.to_string());
