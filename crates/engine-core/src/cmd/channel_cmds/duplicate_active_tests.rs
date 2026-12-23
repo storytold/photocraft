@@ -106,6 +106,19 @@ fn undo_after_copying_with_the_layer_mask_targeted_targets_the_mask_for_the_tool
     assert!(s.tools.mask_targeted, "the tools follow the restored mask target");
 }
 
+/// The app gives up its own mask target by this flag when Quick Mask takes over, also when the entry is redone.
+#[test]
+fn redo_into_quick_mask_leaves_the_tools_mask_flag_as_entering_does() {
+    let mut s = session();
+    s.execute("channel.target", json!({"channel": "mask"})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({})).unwrap();
+    assert_eq!((view(&s).target, s.tools.mask_targeted), (ChannelTarget::Composite, true));
+    assert!(s.undo());
+    assert_eq!((view(&s).target, s.tools.mask_targeted), (ChannelTarget::LayerMask, true));
+    assert!(s.redo());
+    assert_eq!((view(&s).target, s.tools.mask_targeted), (ChannelTarget::Composite, true));
+}
+
 #[test]
 fn two_copies_with_one_coalesce_key_are_one_state_and_undo_brings_the_earlier_channel_back() {
     let mut s = session();
