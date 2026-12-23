@@ -27,6 +27,16 @@ fn the_flattened_size_counts_indexed_bytes_and_bitmap_bits() {
 }
 
 #[test]
+fn a_bitmap_width_that_is_not_a_multiple_of_8_keeps_the_general_formula() {
+    let mut doc = (*session().active().unwrap().doc).clone();
+    doc.mode = ColorMode::Bitmap;
+    doc.size.width = 41;
+    let bpc = (doc.depth.bits() / 8).max(1) as u64;
+    let channels = doc.mode.color_channels().max(1) as u64;
+    assert_eq!(document_sizes(&doc), (41 * 24 * channels * bpc, 0));
+}
+
+#[test]
 fn a_smart_object_counts_in_the_layered_size_and_the_background_does_not() {
     let mut s = session();
     s.execute("layer.new.layer", json!({})).unwrap();

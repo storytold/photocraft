@@ -170,8 +170,9 @@ pub fn document_sizes(doc: &Document) -> (u64, u64) {
     let channels = doc.mode.color_channels().max(1) as u64;
     let (width, height) = (doc.size.width as u64, doc.size.height as u64);
     // Indexed and Bitmap are stored expanded for editing; flattened, they are one index byte or one bit per pixel.
+    // Bitmap widths that are not a multiple of 8 were not measured, so they keep the general formula.
     let flat = match doc.mode {
-        ColorMode::Bitmap => width.div_ceil(8) * height,
+        ColorMode::Bitmap if width.is_multiple_of(8) => (width / 8) * height,
         ColorMode::Indexed => width * height,
         _ => width * height * channels * bpc,
     };
