@@ -278,13 +278,14 @@ fn warp_layer(
 }
 
 /// The errors [`warp_layer_inner`] gives for `l` and the layers under it, in its order, for the ones that depend on
-/// the layer alone: a lock (`locks` is `l`'s own with its groups') and a generative layer. Nothing is changed.
-fn refuse_locked_or_generative(locks: Locks, l: &Layer) -> Result<()> {
-    if locks.position || locks.all {
+/// the layer alone: a lock (`locks` as [`crate::transform_cmds::transform_locks`] gives them, `selected` where a
+/// selection limits `l` itself) and a generative layer. Nothing is changed.
+fn refuse_locked_or_generative(locks: Locks, l: &Layer, selected: bool) -> Result<()> {
+    if crate::transform_cmds::locks_refuse(locks, l, selected) {
         return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
     }
     match &l.content {
-        LayerContent::Group(g) => g.children.iter().try_for_each(|c| refuse_locked_or_generative(c.locks.union(locks), c)),
+        LayerContent::Group(g) => g.children.iter().try_for_each(|c| refuse_locked_or_generative(c.locks.union(locks), c, false)),
         LayerContent::Raster(_) if l.generative.is_some() => Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into())),
         _ => Ok(()),
     }
@@ -580,10 +581,9 @@ fn apply(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     // refusal comes after dispatch has returned. `warp_layer_inner` still checks, on the document the worker has.
     if let Some(st) = s.active() {
         let l = st.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        // The Background becomes a normal layer, unlocked for position, before the warp checks its locks.
-        let mut own = l.locks;
-        own.position &= !st.doc.is_background(id);
-        refuse_locked_or_generative(own.union(crate::transform_cmds::group_locks(&st.doc, id)), l)?;
+        // The Background's position lock never counts: it becomes a normal layer, or only its selected pixels move.
+        let locks = crate::transform_cmds::transform_locks(l, crate::transform_cmds::group_locks(&st.doc, id), st.doc.is_background(id));
+        refuse_locked_or_generative(locks, l, st.doc.selection.is_some() && !l.is_group())?;
     }
     let interp = Interp::parse(p.get("interpolation").and_then(Value::as_str).unwrap_or("bicubic"));
     // Preferences › General › Image Interpolation at Nearest Neighbor turns off the antialiasing of
