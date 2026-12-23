@@ -1288,7 +1288,11 @@ impl BezierMesh {
             };
             for (at, h, side) in [(before, l, -1.0), (index + step, r, 1.0)] {
                 let k = along(h, side);
-                self.shift_handle(at, [u[0] * k - h[0], u[1] * k - h[1]]);
+                let d = [u[0] * k - h[0], u[1] * k - h[1]];
+                // On the line but for rounding: it stays exactly where it is.
+                if d[0].hypot(d[1]) > 1e-9 * length {
+                    self.shift_handle(at, d);
+                }
             }
         }
     }
