@@ -199,8 +199,9 @@ pub(crate) fn run_adding_guides(app: &mut PhotocraftApp, command: &str, params: 
     let result = app.run(command, params)?;
     if let Some(st) = app.session.active().filter(|st| GuideKinds::shown(app, Some(st.doc.id)).any()) {
         let mut added = st.doc.guides.clone();
-        added.vertical.retain(|position| !before.vertical.contains(position));
-        added.horizontal.retain(|position| !before.horizontal.contains(position));
+        // The command adds its guides after those already there.
+        added.vertical.drain(..before.vertical.len().min(added.vertical.len()));
+        added.horizontal.drain(..before.horizontal.len().min(added.horizontal.len()));
         let kinds = GuideKinds::among(&st.doc, &added);
         app.reveal_guide_kinds(kinds);
     }
