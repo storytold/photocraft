@@ -136,11 +136,8 @@ pub(crate) fn status_values_of(app: &PhotocraftApp, doc: usize) -> StatusValues 
         values.document_sizes = Some(document_sizes(doc));
         // A Bitmap document has one bit per pixel although it is edited as 8-bit, so without a profile no depth is shown.
         let name = profile_name(doc);
-        values.document_profile = Some(if doc.icc_profile.is_none() && doc.mode == photocraft_doc::ColorMode::Bitmap {
-            name
-        } else {
-            format!("{name} ({}bpc)", doc.depth.bits())
-        });
+        values.document_profile =
+            Some(if doc.icc_profile.is_none() && doc.mode == photocraft_doc::ColorMode::Bitmap { name } else { format!("{name} ({}bpc)", doc.depth.bits()) });
         values.document_dimensions = Some(PixelSize::new(doc.size.width, doc.size.height));
         values.document_resolution = Some(f64::from(doc.resolution_dpi));
         values.layer_count = Some(doc.layer_count());
