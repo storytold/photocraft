@@ -437,6 +437,9 @@ mod line_tool_history_name_tests;
 mod fill_stroke_subpaths_tests;
 
 #[cfg(test)]
+mod make_selection_hard_edge_tests;
+
+#[cfg(test)]
 mod triangle_history_names_tests;
 
 #[cfg(test)]

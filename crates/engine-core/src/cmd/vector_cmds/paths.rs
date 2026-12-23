@@ -1,8 +1,8 @@
 use super::params::{color, f64p, layer_id, op_from, parse_path, path_json};
 use super::shape::{map_path, map_shape, transform_shape, with_shape};
 use super::{
-    Affine, BlendMode, ClippingPath, Color, Document, EngineError, LayerContent, LayerId, NamedPath, Path, Point, Rect, Result, SelectionMode, Session, Value,
-    bad, json, parse_blend, sel, vector,
+    Affine, BlendMode, ClippingPath, Color, Document, EngineError, FillRule, LayerContent, LayerId, NamedPath, Path, PathOp, Point, Rect, Result,
+    SelectionMode, Session, Value, bad, json, parse_blend, sel, vector,
 };
 
 // ---------------------------------------------------------------------------
@@ -597,6 +597,108 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "name": to }))
 }
 
+/// The mask of `path` over `area` without anti-aliasing (#29291): 1 for every pixel whose centre lies inside the path,
+/// however little of the pixel is covered. A centre exactly on the outline counts on the right and bottom edge, not
+/// on the left and top edge. Subpath operations, fill rule and inversion work as in [`vector::Rasterizer`].
+fn hard_edge_mask(path: &Path, area: Rect) -> Vec<f32> {
+    struct Edge {
+        top: (f64, f64),
+        bottom: (f64, f64),
+        dir: i32,
+        component: usize,
+    }
+    // A centre counts or it doesn't, so curves are flattened as finely as the flattener goes, not as for soft edges.
+    const TOLERANCE: f64 = 1e-4;
+    // The rasterizer's limit: far outside every canvas, and small enough that the crossings below don't overflow.
+    const COORD_LIMIT: f64 = 1e15;
+    let clamp = |p: (f64, f64)| (p.0.clamp(-COORD_LIMIT, COORD_LIMIT), p.1.clamp(-COORD_LIMIT, COORD_LIMIT));
+    let lines = vector::flatten_path(path, TOLERANCE);
+    let components = path.components();
+    let mut edges = Vec::new();
+    for (component, subpaths) in components.iter().enumerate() {
+        for line in lines.get(subpaths.clone()).unwrap_or_default() {
+            // Open subpaths are closed by a straight line, as in every fill.
+            for (&a, &b) in line.pts.iter().zip(line.pts.iter().cycle().skip(1)) {
+                if ![a.0, a.1, b.0, b.1].iter().all(|v| v.is_finite()) {
+                    continue;
+                }
+                let (a, b) = (clamp(a), clamp(b));
+                if a.1 == b.1 {
+                    continue;
+                }
+                let (top, bottom, dir) = if a.1 < b.1 { (a, b, 1) } else { (b, a, -1) };
+                edges.push(Edge { top, bottom, dir, component });
+            }
+        }
+    }
+    edges.sort_by(|a, b| a.top.1.total_cmp(&b.top.1));
+
+    let ops: Vec<PathOp> = components.iter().map(|c| path.effective_op(c.start)).collect();
+    // Without other operations a pixel is inside when any component holds it, so counting them is enough.
+    let union_only = ops.iter().all(|op| matches!(op, PathOp::Combine | PathOp::Join));
+    let holds = |winding: i32| match path.fill_rule {
+        FillRule::NonZero => winding != 0,
+        FillRule::EvenOdd => winding & 1 != 0,
+    };
+    let (width, x0) = (area.width() as usize, f64::from(area.x0));
+    let mut mask = vec![0.0f32; width * area.height() as usize];
+    let mut winding = vec![0i32; components.len()];
+    let (mut active, mut crossings) = (Vec::<&Edge>::new(), Vec::<(f64, i32, usize)>::new());
+    let mut next = 0;
+    for (row, y) in mask.chunks_exact_mut(width.max(1)).zip(area.y0..) {
+        // An edge crosses this row's centre line above its lower end and not at its upper end, so a centre on a top
+        // edge is outside and one on a bottom edge is inside.
+        let centre = f64::from(y) + 0.5;
+        while let Some(e) = edges.get(next).filter(|e| e.top.1 < centre) {
+            active.push(e);
+            next += 1;
+        }
+        active.retain(|e| e.bottom.1 >= centre);
+        crossings.clear();
+        crossings.extend(active.iter().map(|e| {
+            // Measured from the nearer end, and divided last: a crossing exactly on a pixel centre must stay there.
+            let near = if centre - e.top.1 <= e.bottom.1 - centre { e.top } else { e.bottom };
+            (near.0 + (e.bottom.0 - e.top.0) * (centre - near.1) / (e.bottom.1 - e.top.1), e.dir, e.component)
+        }));
+        crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+        winding.fill(0);
+        let mut holding = 0usize;
+        let mut inside = path.inverted;
+        let mut from = 0usize;
+        for &(x, dir, component) in &crossings {
+            // The first pixel whose centre lies right of the crossing: a centre on a left edge is outside and one on
+            // a right edge is inside.
+            let to = ((x - x0 - 0.5).floor() + 1.0).clamp(0.0, width as f64) as usize;
+            if inside && let Some(span) = row.get_mut(from..to) {
+                span.fill(1.0);
+            }
+            from = to;
+            let was = holds(winding[component]);
+            winding[component] += dir;
+            let now = holds(winding[component]);
+            if was == now {
+                continue;
+            }
+            holding = if now { holding + 1 } else { holding - 1 };
+            let combined = if union_only {
+                holding > 0
+            } else {
+                ops.iter().zip(&winding).fold(false, |acc, (op, &w)| match op {
+                    PathOp::Combine | PathOp::Join => acc | holds(w),
+                    PathOp::Subtract => acc & !holds(w),
+                    PathOp::Intersect => acc & holds(w),
+                    PathOp::Exclude => acc ^ holds(w),
+                })
+            };
+            inside = combined ^ path.inverted;
+        }
+        if inside && let Some(span) = row.get_mut(from..) {
+            span.fill(1.0);
+        }
+    }
+    mask
+}
+
 pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let path = resolve_path_for(s, p)?;
     // Validate before rasterizing or touching selection history. An unchecked feather value
@@ -619,12 +721,7 @@ pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
         _ => return Err(bad("path.toSelection", "`mode` must be replace, add, subtract or intersect")),
     };
     let area = s.active().ok_or(EngineError::NoDocument)?.doc.bounds();
-    let mut mask = vector::fill_rasterizer(&path, vector::DEFAULT_TOLERANCE).render(area);
-    if !aa {
-        for v in &mut mask {
-            *v = if *v >= 0.5 { 1.0 } else { 0.0 };
-        }
-    }
+    let mut mask = if aa { vector::fill_rasterizer(&path, vector::DEFAULT_TOLERANCE).render(area) } else { hard_edge_mask(&path, area) };
     if feather > 0.0 {
         mask = sel::feather(&mask, area.width() as usize, area.height() as usize, feather);
     }
