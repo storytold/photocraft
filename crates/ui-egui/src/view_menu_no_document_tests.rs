@@ -62,7 +62,7 @@ fn running_them_with_no_document_changes_nothing_and_the_next_document_opens_pla
     let mut app = app_without_document();
     let ctx = app.ctx().clone();
     let before = (
-        app.ui.view.flip_horizontal,
+        checked(&app, "view.flipHorizontal"),
         app.ui.view.pattern_preview,
         app.ui.view.extras,
         app.ui.view.pixel_aspect.clone(),
@@ -74,7 +74,7 @@ fn running_them_with_no_document_changes_nothing_and_the_next_document_opens_pla
         assert!(error.to_lowercase().contains("no document"), "{id}: {error}");
     }
     let after = (
-        app.ui.view.flip_horizontal,
+        checked(&app, "view.flipHorizontal"),
         app.ui.view.pattern_preview,
         app.ui.view.extras,
         app.ui.view.pixel_aspect.clone(),
@@ -84,6 +84,6 @@ fn running_them_with_no_document_changes_nothing_and_the_next_document_opens_pla
     assert_eq!(after, before);
     app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
     app.sync_views();
-    assert!(!app.ui.view.flip_horizontal && !app.ui.view.pattern_preview);
+    assert!(checked(&app, "view.flipHorizontal") == Some(false) && !app.ui.view.pattern_preview);
     assert_eq!(checked(&app, "view.snap"), Some(true), "the refused runs did not turn Snap off for the new document");
 }
