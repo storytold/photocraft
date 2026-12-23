@@ -882,8 +882,10 @@ pub(crate) fn fire_bridged(ctx: &egui::Context, id: &str) -> Option<bool> {
 #[derive(Default)]
 pub(crate) struct WindowInstances {
     main: Option<egui::Id>,
-    /// The window each part (a panel, a bar, a document window) was last shown in: the main one while it is docked.
+    /// The window each panel and bar was last shown in: the main one while it is docked.
     parts: std::collections::BTreeMap<String, egui::Id>,
+    /// The document windows shown this pass. They are noted anew in each pass, so a closed one leaves nothing behind.
+    documents: Vec<egui::Id>,
 }
 
 impl WindowInstances {
@@ -894,6 +896,11 @@ impl WindowInstances {
     /// Notes the main shell's instance, from inside its body.
     pub(crate) fn note_main(&mut self, ui: &egui::Ui) {
         self.main = Self::around(ui);
+    }
+
+    /// Notes a floating document window, from inside it.
+    pub(crate) fn note_document(&mut self, ui: &egui::Ui) {
+        self.documents.extend(Self::around(ui));
     }
 
     /// Notes the window `part` shows in, from inside the part.
@@ -914,8 +921,8 @@ impl WindowInstances {
 pub(crate) fn run_floating_screen_modes(app: &mut PhotocraftApp, ctx: &egui::Context) {
     use craft::ui::runtime::commands::{CommandChain, take_around};
 
-    let WindowInstances { main, parts } = &app.framework.windows;
-    let floating: Vec<egui::Id> = parts.values().copied().filter(|id| Some(*id) != *main).collect();
+    let WindowInstances { main, parts, documents } = &mut app.framework.windows;
+    let floating: Vec<egui::Id> = parts.values().copied().chain(documents.drain(..)).filter(|id| Some(*id) != *main).collect();
     for window in floating {
         // A window that closed is no instance any more, and holds no command.
         while let Some((command, fired)) = take_around::<ScreenModeCommands>(ctx, window, &CommandChain::default()) {
