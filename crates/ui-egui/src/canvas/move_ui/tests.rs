@@ -543,14 +543,14 @@ fn enter(app: &mut PhotocraftApp) {
     crate::canvas::testing::key(app, egui::Key::Enter, egui::Modifiers::NONE);
 }
 
-/// #578: with a selection the Move tool drags the selected pixels (from anywhere, without an
+/// #578: a Move drag that starts inside the selection drags the selected pixels (without an
 /// Auto-Select pick), not the layer; ↩ drops them as one "Move" step that one undo takes back.
 #[test]
 fn with_a_selection_the_move_tool_moves_only_the_selected_pixels() {
     for depth in [8, 16, 32] {
         let (mut app, id) = selected_pixels(depth);
         let steps = app.session.active().unwrap().history.past_len();
-        drag(&mut app, [50.0, 40.0], [60.0, 45.0], egui::Modifiers::NONE);
+        drag(&mut app, [16.0, 16.0], [26.0, 21.0], egui::Modifiers::NONE);
         assert_eq!(offset(&app), Some((10, 5)), "{depth}-bit: floating");
         let shown = super::display_doc(&mut app, 0).unwrap().0;
         let shown_alpha = |x, y| shown.layer(id).unwrap().surface().unwrap().rgba(x, y)[3];
@@ -606,17 +606,18 @@ fn dragging_selected_pixels_shrinks_the_ants_to_them() {
     }
 }
 
-/// ⌘-drag with a painting tool drags the selected pixels as the Move tool does, also when ⌘
-/// comes with the event (control channel, MCP) rather than as the held-key override.
+/// ⌘-drag with a painting tool, from inside the selection, drags the selected pixels as the Move tool does, also when
+/// ⌘ comes with the event (control channel, MCP) rather than as the held-key override.
 #[test]
 fn command_drag_with_a_painting_tool_moves_only_the_selected_pixels() {
     let (mut app, id) = selected_pixels(8);
     app.ui.tool = Tool::Brush;
     app.ui.tool_options.move_auto_select = false;
     let cmd = egui::Modifiers { mac_cmd: true, command: true, ..Default::default() };
-    drag(&mut app, [50.0, 40.0], [60.0, 45.0], cmd);
+    drag(&mut app, [16.0, 16.0], [26.0, 21.0], cmd);
     assert_eq!(offset(&app), Some((10, 5)), "the selected pixels float");
-    drag(&mut app, [50.0, 40.0], [60.0, 45.0], cmd);
+    // The piece now shows at (18..34, 13..29): a press there is inside the selection.
+    drag(&mut app, [26.0, 21.0], [36.0, 26.0], cmd);
     assert_eq!(offset(&app), Some((20, 10)), "a second drag moves the same floating piece");
     app.run("select.drop", json!({})).unwrap();
     assert!(alpha(&app, id, 10, 10) == 0.0 && alpha(&app, id, 40, 30) == 1.0, "the red square moved");
