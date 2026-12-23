@@ -154,10 +154,14 @@ pub fn windows_palette() -> Vec<Rgb8> {
     v
 }
 
-/// Up to `n` colours on an equal-step RGB grid.
+/// Up to `n` colours on an equal-step RGB grid; below 8, where no grid fits, black and white.
+/// A level that falls halfway between two values takes the lower one (the middle is 7f).
 pub fn uniform_palette(n: usize) -> Vec<Rgb8> {
-    let k = ((n as f32).cbrt().floor() as usize).max(2);
-    let lv = |i: usize| ((i as f32 / (k - 1) as f32) * 255.0).round() as u8;
+    if n < 8 {
+        return vec![[0, 0, 0], [255, 255, 255]];
+    }
+    let k = (n as f32).cbrt().floor() as usize;
+    let lv = |i: usize| ((i * 510 + k - 2) / (2 * (k - 1))) as u8;
     let mut v = Vec::with_capacity(k * k * k);
     for r in 0..k {
         for g in 0..k {
@@ -419,6 +423,8 @@ pub fn build_palette(px: &[[f32; 4]], kind: PaletteKind, colors: usize, forced: 
         PaletteKind::SystemMac => mac_palette(),
         PaletteKind::SystemWindows => windows_palette(),
         PaletteKind::Web => web_palette(),
+        // Too few colours for a cube. An image with clear pixels keeps the start of the cube of eight.
+        PaletteKind::Uniform if colors < 8 && px.iter().all(|p| p[3] >= 0.5) => uniform_palette(colors),
         PaletteKind::Uniform => uniform_palette(room.max(8)),
         PaletteKind::Adaptive => {
             if hist.len() <= room {
@@ -864,3 +870,7 @@ pub fn to_bitmap_custom(gray: &mut [f32], w: usize, map: &[f32], mw: usize, mh: 
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "quantize_uniform_levels_tests.rs"]
+mod uniform_levels_tests;
