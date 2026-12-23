@@ -109,7 +109,7 @@ pub(super) fn letter(s: &str) -> Option<char> {
 
 /// A preset as read: the two lists of groups (canonical tool names), the letters it sets in
 /// first-listed order (`None`: no letter; a listed tool whose shortcut is not a letter has no entry
-/// and keeps the letter it has), and the four Show flags PhotoCraft has.
+/// and keeps the letter it has), the five Show flags, and whether extra tools answer no key.
 #[derive(Debug, PartialEq)]
 pub(super) struct Preset {
     pub toolbar: Vec<Vec<String>>,
@@ -119,11 +119,12 @@ pub(super) struct Preset {
     pub show_colors: bool,
     pub show_quick_mask: bool,
     pub show_screen_mode: bool,
+    pub show_add_images: bool,
+    pub disable_hidden_shortcuts: bool,
 }
 
-/// The preset of `prefs`' toolbar: its layout, its Show flags and each tool's letter in effect.
-/// Settings PhotoCraft has none of yet (Show "Add or generate images", Disable Shortcuts for Hidden
-/// Toolbar Extras) are written with their defaults: shown, off. A layout the file can't hold is an error, not a file `read` refuses.
+/// The preset of `prefs`' toolbar: its layout, its Show flags, Disable Shortcuts for Hidden Toolbar Extras and each
+/// tool's letter in effect. A layout the file can't hold is an error, not a file `read` refuses.
 pub(super) fn write(prefs: &Preferences) -> Result<Vec<u8>, String> {
     let layout = prefs.toolbar.layout();
     let groups = |groups: &[Vec<String>]| -> Vec<Vec<Tool>> {
@@ -150,9 +151,11 @@ pub(super) fn write(prefs: &Preferences) -> Result<Vec<u8>, String> {
         show_colors: custom.show_colors,
         show_quick_mask: custom.show_quick_mask,
         show_screen_mode: custom.show_screen_mode,
+        show_add_images: custom.show_add_images,
         show_extras_slot: custom.show_more,
         toolbar: groups(&layout.toolbar),
         extras: groups(&layout.extras),
+        disable_extras_shortcuts: custom.disable_hidden_shortcuts,
         ..ToolbarPreset::default()
     })
     .map_err(|e| format!("could not write the toolbar preset: {e}"))
@@ -170,6 +173,8 @@ pub(super) fn read(bytes: &[u8]) -> Result<Preset, String> {
         show_colors: file.show_colors,
         show_quick_mask: file.show_quick_mask,
         show_screen_mode: file.show_screen_mode,
+        show_add_images: file.show_add_images,
+        disable_hidden_shortcuts: file.disable_extras_shortcuts,
     };
     let mut seen: Vec<&str> = Vec::new();
     let mut names = |groups: &[Vec<Tool>]| -> Vec<Vec<String>> {

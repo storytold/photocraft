@@ -10,6 +10,8 @@ use photocraft_raster::Surface;
 
 use crate::{ExportResult, IoError};
 
+const ARTBOARD_EXPORT_BUDGET: u64 = 1 << 30;
+
 mod shapes;
 mod text;
 
@@ -190,6 +192,17 @@ pub(crate) fn export_with_icc(
     embed_icc: bool,
     ctl: &photocraft_raster::Interrupt,
 ) -> std::result::Result<ExportResult, IoError> {
+    export_with_artboard_budget(doc, spot_plates, doc_xmp, embed_icc, ctl, ARTBOARD_EXPORT_BUDGET)
+}
+
+fn export_with_artboard_budget(
+    doc: &Document,
+    spot_plates: bool,
+    doc_xmp: Option<&str>,
+    embed_icc: bool,
+    ctl: &photocraft_raster::Interrupt,
+    artboard_budget: u64,
+) -> std::result::Result<ExportResult, IoError> {
     ctl.check().map_err(|_| IoError::Cancelled)?;
     let (w, h) = (usize::try_from(doc.size.width).unwrap_or(0), usize::try_from(doc.size.height).unwrap_or(0));
     if w == 0 || h == 0 {
@@ -251,7 +264,6 @@ pub(crate) fn export_with_icc(
     let artboards = doc.artboards();
     let (pages, vectors, selection_font) = if !artboards.is_empty() {
         // Every page's encoded pixels are kept until the PDF is assembled; bound that peak.
-        const MAX_PDF_EXPORT_BYTES: u64 = 1 << 30;
         let page_pixels: u64 = artboards.iter().fold(0u64, |bytes, (_, _, a)| bytes.saturating_add(rect_pixels(a.rect)));
         // A page keeps `device` bytes a pixel for its composite and one a pixel for each plate.
         let retained = page_pixels.saturating_mul((device.unwrap_or(0) + plate_count) as u64);
@@ -260,7 +272,7 @@ pub(crate) fn export_with_icc(
         let largest = artboards.iter().map(|(_, _, a)| rect_pixels(a.rect)).max().unwrap_or(0);
         let temporary = largest.saturating_mul(n as u64).saturating_mul(4).saturating_mul(2);
         let estimate = retained.saturating_add(temporary);
-        if estimate > MAX_PDF_EXPORT_BYTES {
+        if estimate > artboard_budget {
             return Err(IoError::Unsupported(format!(
                 "PDF export would need about {} MB for {} artboards; export them in smaller batches",
                 estimate >> 20,

@@ -2,6 +2,7 @@
 //! Edit › Stroke, pastes into masks and channels, a floating selection and the painting tools share.
 
 use photocraft_color::{BlendMode, ColorMode, SampleType};
+use photocraft_compose::psblend;
 use photocraft_doc::Document;
 use photocraft_geom::{Rect, TILE_SIZE};
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
@@ -126,8 +127,8 @@ pub fn greyed_layer_modes(mode: ColorMode, depth: SampleType) -> &'static [Blend
     }
 }
 
-/// The blend modes New Group / New Group from Layers grey for `mode` at `depth` (#18278): Grayscale 8 and 32 and
-/// Lab 16. RGB 32 and Lab 8 are left to their own issue.
+/// The blend modes New Group / New Group from Layers grey for `mode` at `depth` (#18278, #25804): Grayscale 8 and 32,
+/// Lab 8 and 16, and RGB 32.
 /// Pass Through is never greyed. Separate from [`greyed_modes`] so Fill / Stroke / Fade stay as measured.
 pub fn group_greyed_modes(mode: ColorMode, depth: SampleType) -> &'static [BlendMode] {
     use BlendMode::*;
@@ -153,7 +154,10 @@ pub fn group_greyed_modes(mode: ColorMode, depth: SampleType) -> &'static [Blend
             HardMix,
             Exclusion,
         ],
-        (ColorMode::Lab, SampleType::U16) => &[Darken, ColorBurn, Lighten, ColorDodge, Difference, Exclusion, Subtract, Divide],
+        (ColorMode::Lab, SampleType::U8 | SampleType::U16) => &[Darken, ColorBurn, Lighten, ColorDodge, Difference, Exclusion, Subtract, Divide],
+        (ColorMode::Rgb, SampleType::F32) => {
+            &[ColorBurn, LinearBurn, Screen, ColorDodge, Overlay, SoftLight, HardLight, VividLight, LinearLight, PinLight, HardMix, Exclusion]
+        }
         _ => &[],
     }
 }
@@ -682,6 +686,8 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
     let n = fmt.channels();
     let bpp = fmt.bytes_per_pixel();
     let blend = if mode == BlendMode::Dissolve { BlendMode::Normal } else { mode };
+    // A 32-bit target fades the finished blend in these modes too, as measured (#27894).
+    let inside_blend = psblend::fill_is_special(blend) && fmt.sample != SampleType::F32;
     let mut px = [0.0f32; 8];
     let mut enc = [0.0f32; 8];
     // An opaque colour at full coverage in Normal mode just replaces the colour (and the alpha
@@ -754,7 +760,13 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
                 }
             }
             let keep = keep_alpha || !fmt.alpha;
-            let mut o = if restore && blend == BlendMode::Normal {
+            let mut o = if k < 1.0 && inside_blend {
+                // These modes take coverage and opacity inside the blend, as a layer's Fill, instead
+                // of fading the finished blend (#27894). Alpha kept is source atop: the colour an
+                // opaque pixel gets.
+                let backdrop = if keep { [d[0], d[1], d[2], 1.0] } else { d };
+                psblend::composite_fill(blend, backdrop, c, 1.0, k, 1.0)
+            } else if restore && blend == BlendMode::Normal {
                 lerp(d, c, k)
             } else if keep {
                 // Alpha kept: source atop, so a half-transparent pixel takes the new colour by the

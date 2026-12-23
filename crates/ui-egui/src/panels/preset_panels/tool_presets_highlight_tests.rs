@@ -53,6 +53,84 @@ fn tool_commands_and_control_clear_selection_even_with_the_panel_closed() {
 }
 
 #[test]
+fn picking_a_different_tip_clears_the_shared_highlight_but_option_edits_keep_it() {
+    let mut app = app(true);
+    pick(&mut app);
+    app.run("tools.setBrush", json!({"brush": {"opacity": 0.4}})).unwrap();
+    assert!(app.run("tools.setBrush", json!({"preset": "missing tip"})).is_err());
+    assert_eq!(visible_tool_preset(&app).as_deref(), Some(BRUSH));
+
+    // The Brush Settings grid names the tip before committing its fields.
+    app.run("brush.presets.setCurrent", json!({"name": "Chalk"})).unwrap();
+    assert!(!app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
+
+    // The options-bar tool picker shares its selection with the panel.
+    tool_presets::pick(&mut app, BRUSH);
+    assert_eq!(visible_tool_preset(&app).as_deref(), Some(BRUSH));
+    app.run("tools.setBrush", json!({"preset": "Soft Round"})).unwrap();
+    assert!(!app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
+}
+
+#[test]
+fn stepping_importing_or_defining_a_brush_clears_the_highlight() {
+    let image = photocraft_codecs::Image::from_u8(8, 8, photocraft_codecs::ChannelLayout::Rgba, [0, 0, 0, 255].repeat(64)).unwrap();
+    let png = photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).unwrap();
+    let stamp = json!({"data": photocraft_paint::tile::b64_encode(&png), "fileName": "Stamp.png"});
+    let mut kept = stamp.clone();
+    kept["select"] = json!(false);
+
+    let mut app = app(true);
+    app.run("edit.fill", json!({"contents": "black"})).unwrap();
+    pick(&mut app);
+    app.run("brush.presets.importImage", kept).unwrap();
+    assert_eq!(visible_tool_preset(&app).as_deref(), Some(BRUSH), "an import that picks no brush keeps the highlight");
+    let mut still_highlighted = Vec::new();
+    for (id, params) in [
+        ("tools.nextBrush", json!({})),
+        ("tools.previousBrush", json!({})),
+        ("tools.lastBrush", json!({})),
+        ("tools.firstBrush", json!({})),
+        ("brush.presets.importImage", stamp),
+        ("edit.defineBrushPreset", json!({"name": "Defined"})),
+    ] {
+        // Next and Previous step from the current brush, and do nothing without one.
+        app.run("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
+        pick(&mut app);
+        app.session.tools.current_preset = Some("Chalk".into());
+        app.run(id, params).unwrap();
+        if app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id) {
+            still_highlighted.push(id);
+        }
+    }
+    assert!(still_highlighted.is_empty(), "{still_highlighted:?}");
+}
+
+#[test]
+fn an_abr_import_clears_the_highlight_when_it_picks_a_brush_also_in_the_background() {
+    use craft_psd::abr::{LegacyBrush, LegacyTip, write_v12};
+    let round =
+        LegacyBrush { name: String::new(), spacing: 25, anti_alias: true, tip: LegacyTip::Computed { diameter: 9, hardness: 100, angle: 0, roundness: 100 } };
+    let data = photocraft_paint::tile::b64_encode(&write_v12(2, &[round], true).unwrap());
+    for background in [false, true] {
+        for select in [false, true] {
+            let mut app = app(true);
+            app.background_jobs = background;
+            pick(&mut app);
+            let reply = app.run("brush.presets.importAbr", json!({"data": data, "group": "Kit", "select": select})).unwrap();
+            assert_eq!(crate::jobs_ui::pending_job(&reply).is_some(), background);
+            let ctx = app.ctx().clone();
+            let start = std::time::Instant::now();
+            while !app.session.tools.presets.iter().any(|p| p.group == "Kit") {
+                assert!(start.elapsed() < std::time::Duration::from_secs(10), "the import never landed");
+                crate::jobs_ui::tick(&mut app, &ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id), !select, "background {background}, select {select}");
+        }
+    }
+}
+
+#[test]
 fn toolbar_and_shortcuts_clear_the_highlight() {
     for only in [false, true] {
         let mut app = app(only);

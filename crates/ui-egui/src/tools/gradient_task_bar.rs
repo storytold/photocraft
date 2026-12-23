@@ -288,7 +288,9 @@ struct Run {
 /// Shows the bar under the active gradient fill layer's on-canvas control, inside `area` (the canvas body's rect).
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: Rect) -> bool {
     let ctx = ui.ctx().clone();
-    let Some(t) = target(app) else {
+    // Shift+Tab hides the dock in this pass: the stored shell state lags a pass behind (#20092).
+    let hidden = crate::view_cmds::chrome_hiding_in(app, ui);
+    let Some(t) = target(app).filter(|_| !hidden) else {
         ctx.data_mut(|data| data.remove::<ShownRect>(shown_id()));
         return false;
     };

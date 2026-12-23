@@ -22,7 +22,7 @@ use craft::ui::runtime::env::Env;
 use craft::ui::text::RangeAlert;
 use craft::ui::value_drag::SliderScale;
 use photocraft_engine::paint::{BrushPreset, MAX_BRUSH_SIZE, TipShape};
-use photocraft_engine::{BrushSettings, RoleModel};
+use photocraft_engine::{BrushSettings, FollowedPreset, RoleModel};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -120,11 +120,43 @@ pub(crate) fn note_recent(app: &mut PhotocraftApp) {
     let current = current_key(tools)
         .filter(|_| owns_brush)
         .map(|key| RecentBrush::new(key).size(f64::from(tools.brush.size)).tool(RecentTool::new(tool.id(), tl!(tool.label()), crate::icons::tool_icon(tool))));
-    let exists = |key: &BrushKey| key.preset_name().is_some_and(|(name, nth)| tools.presets.iter().filter(|p| p.name == name).nth(nth).is_some());
+    // Entries are noted under the preset's own spelling, so another spelling at that place is another preset.
+    let exists = |key: &BrushKey| key.preset_in(&tools.presets).is_some_and(|p| key.preset_name().is_some_and(|(name, _)| p.name == name));
     let mut state = (*app.ui.brush_picker_state).clone();
-    if state.note_recent(current, exists) {
+    let moved = tools.followed_presets.iter().any(|f| f.now.as_ref() != Some(&f.noted));
+    if moved {
+        // The brushes waiting while the pointer is on the row join it now, so they follow as well. The entries this
+        // pushes out stay until the ones whose preset is gone have left; `note_recent` limits the row again.
+        let shown = state.recent.clone();
+        state.release_recent();
+        let pushed_out: Vec<_> = shown.into_iter().filter(|old| state.recent.iter().all(|e| (&e.key, &e.tool) != (&old.key, &old.tool))).collect();
+        state.recent.extend(pushed_out);
+        follow_recent(&mut state.recent, &tools.followed_presets);
+    }
+    if state.note_recent(current, exists) || moved {
         *app.ui.brush_picker_state = state;
     }
+    let shown = &app.ui.brush_picker_state;
+    let mut with_waiting = (**shown).clone();
+    with_waiting.release_recent();
+    let waiting = with_waiting.recent.iter().filter(|entry| shown.recent.iter().all(|e| e.key != entry.key));
+    let noted = shown.recent.iter().chain(waiting).filter_map(|entry| entry.key.preset_name());
+    let followed: Vec<_> = noted.map(|(name, nth)| (name.to_owned(), nth)).map(|noted| FollowedPreset { now: Some(noted.clone()), noted }).collect();
+    if app.session.tools.followed_presets != followed {
+        app.session.tools.followed_presets = followed;
+    }
+}
+
+/// Puts each entry on the preset it was noted for, which a library edit may have left at another occurrence of its
+/// name, and drops the entries whose preset is gone.
+fn follow_recent(recent: &mut Vec<RecentBrush<BrushKey>>, followed: &[FollowedPreset]) {
+    recent.retain_mut(|entry| {
+        let noted = entry.key.preset_name();
+        let Some(preset) = followed.iter().find(|f| noted == Some((f.noted.0.as_str(), f.noted.1))) else { return true };
+        let Some((name, nth)) = &preset.now else { return false };
+        entry.key = BrushKey::preset(name, *nth);
+        true
+    });
 }
 
 /// Runs a pick of the recent row (#25077): switches to the entry's tool through its select command, so the tool's own
@@ -170,11 +202,10 @@ impl CompactRows {
     /// Draws the tool's rows.
     fn show(&mut self, ui: &mut egui::Ui) {
         match (self.tool, &mut self.tolerance) {
-            (Tool::ColorReplacement, Some(tolerance)) => {
-                let out = crate::bg_eraser_popup::color_replacement_rows(ui, &mut self.brush, tolerance);
+            (_, Some(tolerance)) => {
+                let out = crate::bg_eraser_popup::rows(ui, &mut self.brush, tolerance);
                 (self.key, self.out_of_range) = (out.key, out.out_of_range);
             }
-            (_, Some(tolerance)) => self.key = crate::bg_eraser_popup::rows(ui, &mut self.brush, tolerance),
             (Tool::Healing, None) => {
                 let out = crate::bg_eraser_popup::healing_rows(ui, &mut self.brush);
                 (self.key, self.out_of_range) = (out.key, out.out_of_range);
@@ -221,8 +252,9 @@ fn compact_input<'a>(tool: Tool, brush: &'a Tracked<BrushSettings>, options: &'a
     let tolerance = match tool {
         Tool::BackgroundEraser => Some(&options.bg_tolerance_control),
         Tool::ColorReplacement => Some(&options.cr_tolerance_control),
-        // The Healing Brush's popup is Quick Selection's: Spacing, Angle, Roundness and "Size:" (#12107).
-        Tool::QuickSelection | Tool::Healing => None,
+        // The Healing Brush's and the Spot Healing Brush's popups are Quick Selection's: Spacing, Angle, Roundness
+        // and "Size:" (#12107, #12580).
+        Tool::QuickSelection | Tool::Healing | Tool::SpotHealing => None,
         _ => return None,
     };
     Some((tool, brush, tolerance))
@@ -305,6 +337,8 @@ struct BeforePick {
     foreground: [f32; 4],
     foreground_cmyk: Option<[f32; 4]>,
     foreground_model: Option<(RoleModel, [f32; 3])>,
+    /// The Tool Presets highlight, which a pick of another preset clears (#25428).
+    tool_preset: Option<String>,
 }
 
 fn before_pick_id() -> egui::Id {
@@ -321,6 +355,7 @@ fn remember_before_pick(app: &PhotocraftApp, ctx: &egui::Context) {
         foreground: tools.foreground,
         foreground_cmyk: tools.picked_role_cmyk(0),
         foreground_model: tools.picked_role_model(0),
+        tool_preset: app.ui.presets_ui.selected.get("toolPresets").cloned(),
     };
     ctx.data_mut(|data| data.insert_temp(before_pick_id(), before));
 }
@@ -344,8 +379,13 @@ fn restore_before_pick(app: &mut PhotocraftApp, ctx: &egui::Context, preset: Opt
         }
         None => json!({ "reset": true }),
     };
+    // A pick that failed left the highlight on: off while the brush goes back, so no clearing is announced.
+    let shown = app.ui.presets_ui.selected.remove("toolPresets");
     if let Err(e) = app.run("tools.setBrush", params) {
         app.ui.status = e;
+        if let Some(name) = shown {
+            app.ui.presets_ui.selected.insert("toolPresets".into(), name);
+        }
         return;
     }
     // The preset brings its own values; the brush the user had goes over them, a 0 % opacity from the HUD drag included
@@ -380,11 +420,15 @@ fn restore_before_pick(app: &mut PhotocraftApp, ctx: &egui::Context, preset: Opt
             app.ui.status = e;
         }
     }
+    // The brush the tool preset applied is back, and so is its highlight.
+    if let Some(name) = before.tool_preset {
+        app.ui.presets_ui.selected.insert("toolPresets".into(), name);
+    }
 }
 
 /// The picker at the point `app.ui.brush_picker` holds (a right-click on the canvas), while it is open. A tool without
-/// a picker closes it. The Background Eraser, the Color Replacement tool and Quick Selection show the compact form with
-/// their own rows under the head. A memoized view: it runs when the presets, the brush's tip or face, the current
+/// a picker closes it. The Background Eraser, the Color Replacement tool, Quick Selection and the Healing and Spot Healing
+/// Brushes show the compact form with their own rows under the head. A memoized view: it runs when the presets, the brush's tip or face, the current
 /// preset, the picker's state or the compact rows' inputs change, or when input reaches its popover.
 pub(crate) fn show_at(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     let Some(at) = app.ui.brush_picker else { return };
@@ -483,8 +527,8 @@ struct FieldEvent(BrushPresetPickerOutput<BrushKey>, Vec<BrushKey>, Option<Compa
 
 /// The closed picker field of the options bar, which opens the popover. `enabled` is false for the Eraser in Block
 /// mode, which paints with no brush. The Background Eraser's and the Color Replacement tool's fields open the compact
-/// form, the same popup as their canvas right-click (#15857, #11931), and so do Quick Selection's (#12928) and the Healing
-/// Brush's (#12107); the Selection Brush's opens it with Size and Hardness alone (#16848). A memoized view: it runs when the
+/// form, the same popup as their canvas right-click (#15857, #11931), and so do Quick Selection's (#12928), the Healing
+/// Brush's (#12107) and the Spot Healing Brush's (#12580); the Selection Brush's opens it with Size and Hardness alone (#16848). A memoized view: it runs when the
 /// presets, the brush's tip or face, the current preset, the picker's state or the compact rows' inputs change, while its
 /// popover is open, or when input reaches it.
 pub(crate) fn show_field(ui: &mut egui::Ui, app: &mut PhotocraftApp, enabled: bool) {
@@ -525,11 +569,13 @@ fn field_view(props: &mut FieldProps<'_>, ui: &mut egui::Ui) {
     let out = with_rows(picker, compact.as_mut()).show(ui);
     // The closed chip's tooltip, for every tool that shows the chip (#25080).
     if !out.open {
-        let face = &out.response;
-        let at = face.hover_pos().or_else(|| face.has_focus().then(|| face.rect.center()));
-        // The picker already owns a tooltip stage for its response id.
-        let tip_id = face.id.with("chip-tip");
-        tooltip::at_pointer(ui, tip_id, Some(&TooltipSpec::new(tl!("Click to open the Brush Preset picker")).into()), at, face.is_pointer_button_down_on());
+        let mut face = out.response.clone();
+        // The picker already owns a tooltip stage for its response id. Use a separate stage, but
+        // keep the actual chip rect so the standard control tooltip stays next to the chip.
+        face.id = face.id.with("chip-tip");
+        let hovered = face.hover_pos().is_some_and(|at| face.interact_rect.contains(at));
+        let tip = if hovered { tl!("Click to open the Brush Preset picker") } else { "" };
+        tooltip::attach(&face, &TooltipSpec::new(tip).into());
     }
     let keys = if out.picks.is_empty() { Vec::new() } else { input.keys(ui) };
     props.out.send(FieldEvent(out, keys, compact));
@@ -635,7 +681,7 @@ pub(crate) fn settings_toggle(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     panel_toggle(ui, app, PanelToggle::BrushSettings);
 }
 
-/// Healing's button beside the brush field runs the existing Window > Clone Source command.
+/// Clone Stamp and Healing run the existing Window > Clone Source command.
 pub(crate) fn clone_source_toggle(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     panel_toggle(ui, app, PanelToggle::CloneSource);
 }
@@ -652,12 +698,11 @@ fn panel_toggle(ui: &mut egui::Ui, app: &mut PhotocraftApp, panel: PanelToggle) 
         PanelToggle::BrushSettings => ("brush-settings-toggle", "brushSettings", "window.panel.brushSettings"),
         PanelToggle::CloneSource => ("clone-source-toggle", "cloneSource", "window.panel.cloneSource"),
     };
+    let clone_source = matches!(panel, PanelToggle::CloneSource);
+    // Match Window for background tabs, minimized groups, and icon-only flyouts.
+    let shown = if clone_source { crate::panel_docking::window_menu_checked(app, id) } else { crate::panel_docking::is_shown(app, id) };
     let mut toggled = Vec::new();
-    let props = ToggleProps {
-        clone_source: matches!(panel, PanelToggle::CloneSource),
-        shown: crate::panel_docking::is_shown(app, id),
-        toggled: Outbox::new(&mut toggled),
-    };
+    let props = ToggleProps { clone_source, shown, toggled: Outbox::new(&mut toggled) };
     let _ = MemoView::new(key, props, toggle_view).show(ui);
     if !toggled.is_empty()
         && let Err(e) = crate::menus::invoke(app, ui.ctx(), command, json!({}))
@@ -743,3 +788,11 @@ mod gear_order_tests;
 #[cfg(test)]
 #[path = "../brush_picker_columns_tests.rs"]
 mod columns_tests;
+
+#[cfg(test)]
+#[path = "../brush_picker_resize_tests.rs"]
+mod resize_tests;
+
+#[cfg(test)]
+#[path = "../spot_healing_brush_popup_tests.rs"]
+mod spot_healing_brush_popup_tests;

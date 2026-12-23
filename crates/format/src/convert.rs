@@ -830,6 +830,7 @@ impl Loader<'_> {
             mode: m.mode,
             depth: m.depth,
             icc_profile: self.opt_blob(&m.icc_profile)?,
+            gray_before_linear: None,
             layers: layers.into(),
             channels,
             guides: m.guides.clone(),

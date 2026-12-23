@@ -9,6 +9,7 @@
 //! [`recognize_fonts`] does the work on the calling thread; [`MatchFontJob`] runs it on a thread
 //! of its own, so a new box can cancel a running search without the canvas waiting for it.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
@@ -554,21 +555,22 @@ pub(crate) struct Candidate {
     pub(crate) family: String,
     pub(crate) style: String,
     pub(crate) postscript_name: Option<String>,
-    weight: f32,
+    pub(crate) weight: f32,
     italic: bool,
-    variations: Vec<FontVariation>,
+    pub(crate) variations: Vec<FontVariation>,
     /// The repertoire characters the face maps.
     chars: String,
 }
 
 /// The faces of `engine` that have the script's characters; fewer when `ctl` cancels the search
 /// (which then ends at its next check).
-fn candidates(engine: &mut TextEngine, script: MatchScript, ctl: &Interrupt) -> Vec<Candidate> {
+pub(crate) fn candidates(engine: &mut TextEngine, script: MatchScript, ctl: &Interrupt) -> Vec<Candidate> {
     let repertoire: String = match script {
         MatchScript::Roman => LATIN.to_string(),
         MatchScript::Japanese => format!("{LATIN}{JAPANESE}"),
     };
     let mut out = Vec::new();
+    let mut seen = HashSet::new();
     for family in engine.fonts.families() {
         if ctl.cancelled() {
             break;
@@ -608,17 +610,44 @@ fn candidates(engine: &mut TextEngine, script: MatchScript, ctl: &Interrupt) -> 
                 chars,
             };
             if face.instances.is_empty() {
-                out.push(base);
+                let ps = base.postscript_name.clone();
+                push_once(&mut out, &mut seen, base, ps.as_deref());
                 continue;
             }
-            for instance in &face.instances {
-                let variations =
+            for (i, instance) in face.instances.iter().enumerate() {
+                let variations: Vec<FontVariation> =
                     instance.coordinates.iter().map(|(tag, value)| FontVariation { axis: String::from_utf8_lossy(tag).into_owned(), value: *value }).collect();
-                out.push(Candidate { style: instance.name.clone(), variations, ..base.clone() });
+                // The instance is drawn by its own PostScript name: the variable face's name would
+                // select another face of the family that has it (a static Regular) at its weight.
+                // Without one it keeps the variable face's, which every such instance shares, so
+                // only its style tells it from the others (#26496).
+                let own = face.instance_postscript_names.get(i).cloned().flatten();
+                let candidate = Candidate {
+                    style: instance.name.clone(),
+                    postscript_name: own.clone().or_else(|| base.postscript_name.clone()),
+                    weight: variations.iter().find(|v| v.axis == "wght").map_or(base.weight, |v| v.value),
+                    variations,
+                    ..base.clone()
+                };
+                push_once(&mut out, &mut seen, candidate, own.as_deref());
             }
         }
     }
     out
+}
+
+/// Adds `c` unless a face listed before it in the same family has its PostScript name `ps` (the
+/// face's own, not one shared with other instances) or its style: a static Regular and a variable
+/// face's Regular instance are one row.
+fn push_once(out: &mut Vec<Candidate>, seen: &mut HashSet<String>, c: Candidate, ps: Option<&str>) {
+    let row = format!("{}\nstyle\n{}", c.family, c.style.to_lowercase());
+    let ps = ps.map(|ps| format!("{}\nps\n{}", c.family, ps.to_lowercase()));
+    if seen.contains(&row) || ps.as_ref().is_some_and(|ps| seen.contains(ps)) {
+        return;
+    }
+    seen.insert(row);
+    seen.extend(ps);
+    out.push(c);
 }
 
 #[cfg(test)]

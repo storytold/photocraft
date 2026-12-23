@@ -170,3 +170,33 @@ fn an_empty_or_blank_file_is_refused_with_the_prefixed_message() {
     let s = session_with_sets();
     assert_eq!(data_sets_problem(&s, "\n", &json!({})), Some(ImportProblem::EmptyFile), "the menu can alert on it");
 }
+
+#[test]
+fn refusal_messages_match_the_reference_wording() {
+    let mut s = session_with_sets();
+    let mut message = |csv: &str| import_data_sets_text(&mut s, csv, &json!({})).unwrap_err().to_string();
+    assert_eq!(
+        message("Title,Badge,Photo,Extra\nx,true,a.png,y\n"),
+        "Could not parse the file contents as a data set. There were too many variable names in the first line of the text file."
+    );
+    assert_eq!(
+        message("Title,Badge\nx,true\n"),
+        "Could not parse the file contents as a data set. There were not enough variable names in the first line of the text file."
+    );
+    assert_eq!(
+        message("Title;Badge;Photo\nx;true;a.png\n"),
+        "Could not parse the file contents as a data set. There were not enough variable names in the first line of the text file."
+    );
+    assert_eq!(
+        message("title,badge,photo\nx,true,a.png\n"),
+        "Could not parse the file contents as a data set. The name 'title' is not a variable in the current document."
+    );
+    assert_eq!(message("Title,Badge,Photo\nx,true,a.png\ny,true\n"), "Could not parse the file contents as a data set. Data set 2 was incomplete.");
+    assert_eq!(message("Title,Badge,Photo\nx,,a.png\n"), "Could not parse the file contents as a data set. Data set 1 was incomplete.");
+    assert_eq!(
+        message("Title,Badge,Photo\nx,true,a.png\ny,true,b.png,z\n"),
+        "Could not parse the file contents as a data set. Too many values were listed for data set 2."
+    );
+    assert_eq!(message("\n"), "Could not parse the file contents as a data set. The file is empty: it has no first line of variable names.");
+    assert_eq!(message("Title,Title,Badge\nx,y,true\n"), "Could not parse the file contents as a data set. 'Title' appears more than once in the first line.");
+}

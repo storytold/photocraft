@@ -32,7 +32,13 @@ fn multichannel_slots_pick_visible_inks_then_saved_alpha() {
         for ink in 0..inks {
             press_slot(&mut session, 3 + ink, ChannelTarget::Alpha(ink));
         }
-        assert_missing_slot(&mut session, "channel.target.composite");
+        // The existing composite command restores all inks without adding a numbered ink slot.
+        assert!(session.is_enabled("channel.target.composite"));
+        session.execute("channel.target.composite", json!({})).unwrap();
+        let view = &session.active().unwrap().channel_view;
+        assert_eq!(view.target, ChannelTarget::Alpha(0));
+        assert!(view.all_inks);
+        assert_eq!(view.alpha_visible, vec![true; inks]);
         assert_missing_slot(&mut session, &format!("channel.target.slot{}", 3 + inks));
 
         session.execute("channel.new", json!({"name": "Saved alpha"})).unwrap();
@@ -83,5 +89,8 @@ fn other_modes_and_single_channel_multichannel_keep_their_slots() {
     press_slot(&mut session, 3, ChannelTarget::Color(0));
     press_slot(&mut session, 6, ChannelTarget::Alpha(0));
     session.execute("channel.target.composite", json!({})).unwrap();
-    assert_eq!(session.active().unwrap().channel_view.target, ChannelTarget::Composite);
+    let view = &session.active().unwrap().channel_view;
+    assert_eq!(view.target, ChannelTarget::Composite);
+    assert!(!view.all_inks);
+    assert_eq!(view.alpha_visible, [true]);
 }

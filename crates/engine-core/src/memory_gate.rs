@@ -189,6 +189,13 @@ pub(crate) fn smart_render_need(bytes: &[u8]) -> u64 {
     source_pixels(bytes).saturating_mul(SMART_RENDER_BYTES_PER_PX.saturating_add(layers))
 }
 
+/// Flattening `doc` to one surface: the composite of the whole canvas and the pixels written from it, however few
+/// pixels its layers hold.
+pub(crate) fn flatten_need(doc: &Document) -> u64 {
+    let px = u64::from(doc.size.width).saturating_mul(u64::from(doc.size.height));
+    px.saturating_mul(COMPOSITE_BYTES_PER_PX.saturating_add(doc.pixel_format().bytes_per_pixel() as u64))
+}
+
 /// The resampled-layer forecast, before counting distinct Smart sources.
 /// Generative variations are charged whole; ordinary layer pixels and masks are capped at the canvas.
 /// Kept separate so a positive-noise intermediate can credit precisely the layer

@@ -348,10 +348,16 @@ fn valid_embedded_images_do_not_acquire_omission_warnings() {
 #[test]
 fn ordinary_open_warns_once_for_embedded_svg_byte_and_chain_limits() {
     let green = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"2\" height=\"2\"><rect width=\"2\" height=\"2\" fill=\"#00ff00\"/></svg>";
-    let mut oversized = green.as_bytes().to_vec();
-    oversized.resize(MAX_BOUNDED_SVG_BYTES as usize + 1, b' ');
-    let bytes = drawing(&url("image/svg+xml", &gzip(&oversized)));
-    drop(oversized);
+    // Reach the real byte cap without holding all the uncompressed padding in memory.
+    let mut oversized = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    oversized.write_all(green.as_bytes()).unwrap();
+    let spaces = [b' '; 32 * 1024];
+    let padding = MAX_BOUNDED_SVG_BYTES as usize + 1 - green.len();
+    for _ in 0..padding / spaces.len() {
+        oversized.write_all(&spaces).unwrap();
+    }
+    oversized.write_all(&spaces[..padding % spaces.len()]).unwrap();
+    let bytes = drawing(&url("image/svg+xml", &oversized.finish().unwrap()));
     // Compress each level before embedding it; the chain remains tiny rather
     // than multiplying a base64 payload, and it reaches the actual chain cap.
     let mut chain = green.to_string();

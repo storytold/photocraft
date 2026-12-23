@@ -667,9 +667,13 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
 /// A View › Screen Mode command from a menu, the toolbar's list or automation: fired to the window's shell, as its
 /// key fires it, which applies it in its next pass. Refused where the menu greys it: Full Screen Mode shows a
 /// document (#9349).
-fn screen_mode(app: &PhotocraftApp, ctx: &egui::Context, id: &str) -> Result<Value, String> {
+fn screen_mode(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) -> Result<Value, String> {
     if is_enabled(app, id) == Some(false) {
         return Err(if app.session.documents().is_empty() { "Full Screen Mode needs an open document".into() } else { format!("{id} is not available now") });
+    }
+    if id == "view.screenMode.fullScreen" && !crate::dialogs::alerts::dismissed(app, crate::dialogs::full_screen_notice::PREF) {
+        let dialog = crate::dialogs::full_screen_notice::ask(app).map_err(|_| "Another prompt is already open".to_string())?;
+        return Ok(json!({"dialog": dialog.value().to_string()}));
     }
     match crate::shortcut_dispatch::fire_bridged(ctx, id) {
         Some(true) => Ok(Value::Null),

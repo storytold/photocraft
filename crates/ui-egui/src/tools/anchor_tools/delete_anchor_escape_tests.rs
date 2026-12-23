@@ -258,6 +258,20 @@ fn returning_to_a_paths_panel_target_does_not_restore_its_first_escape() {
     assert_eq!(steps(h.state()), n, "switching paths and pressing Esc adds no History step");
 }
 
+/// Add Anchor Point's first Esc is not Delete Anchor Point's: after the switch Delete shows the handles and its
+/// own first Esc hides them.
+#[test]
+fn another_tools_first_escape_does_not_hide_the_handles_of_delete_anchor_point() {
+    let mut app = app();
+    app.ui.tool = Tool::AddAnchorPoint;
+    escape(&mut app);
+    app.ui.tool = Tool::DeleteAnchorPoint;
+    assert_eq!(selection(&app, BezierTool::DeleteAnchor).shown, None, "Delete shows the handles");
+    escape(&mut app);
+    assert_eq!(app.ui.selected_path.as_deref(), Some("Path 1"), "Delete's first Esc keeps the path targeted");
+    assert_eq!(selection(&app, BezierTool::DeleteAnchor).shown, Some(Vec::new()), "and hides the handles");
+}
+
 #[test]
 fn a_newly_targeted_path_starts_at_the_first_escape_again() {
     let mut app = app();

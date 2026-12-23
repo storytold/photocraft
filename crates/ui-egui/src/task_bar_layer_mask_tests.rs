@@ -126,6 +126,22 @@ fn open_properties(h: &mut AppHarness) {
     }
 }
 
+#[test]
+fn translated_command_buttons_in_mask_task_bar() {
+    let Some(lang) = crate::i18n::Lang::from_code("tr") else { return };
+    let (mut h, _) = harness(Kind::Pixel);
+    h.state_mut().run("prefs.set", json!({"path": "interface.language", "value": "tr"})).unwrap();
+    h.run_steps(4);
+    h.get_by_label(crate::i18n::tr(lang, "Mask properties")).click();
+    h.run_steps(4);
+    let translated = crate::i18n::tr(lang, "Select and Mask…");
+    assert_ne!(translated, "Select and Mask…");
+    assert!(h.query_by_role_and_label(Role::Button, "Select and Mask…").is_none());
+    h.get_by_role_and_label(Role::Button, translated).click();
+    h.run_steps(4);
+    assert!(h.state().framework.dialogs.open_dialogs().iter().any(|d| d.key.as_deref() == Some("select.selectAndMask")));
+}
+
 /// Types `text` into the popover's number field named `name` and commits it with Enter.
 fn type_field(h: &mut AppHarness, name: &str, text: &str) {
     open_properties(h);

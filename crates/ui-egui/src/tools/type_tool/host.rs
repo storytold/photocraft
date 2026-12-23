@@ -40,7 +40,7 @@ impl<'a> LayerHost<'a> {
         if queued && !self.app.automation_input && clipboard.copy(&clip.text) {
             ctx.output_mut(|out| out.commands.pop());
             // The shell no longer sees CopyText, so invalidate the Paste menu here.
-            crate::menus::forget_clipboard_kinds(ctx);
+            crate::menus::clipboard_text_may_be_newer(self.app);
         } else {
             self.app.ui.styled_text_clipboard = None;
         }
@@ -264,9 +264,10 @@ impl TextEditorHost for LayerHost<'_> {
         if !insertion_style::replace(self.app, range.start, range.end, text, kind) {
             return None;
         }
-        // A typed space that makes the paragraph a list item (#17396) takes the typed characters away.
+        // A typed space that makes the paragraph a list item (#17396) takes the typed characters away, also when it
+        // ends text that arrived in one event (an input-method commit).
         if kind == EditKind::Typed
-            && text == " "
+            && text.ends_with(' ')
             && let Some(at) = start_list(self.app, end)
         {
             return Some(TextReplacement::new(at..at, TextSelection::caret_at(at)));

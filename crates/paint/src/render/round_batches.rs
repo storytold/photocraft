@@ -17,6 +17,9 @@ struct RoundDab {
 
 impl RoundDab {
     fn new(ctx: &BrushContext, dab: &Dab, rect: Rect) -> Option<Self> {
+        if dab.fine.is_some() {
+            return None;
+        }
         let ro = dab.roundness.max(0.5 / dab.radius).min(1.0);
         let rm = (dab.radius * ro).max(0.5);
         // Match the computed round path in rasterize_into. A tiny tip or transformed ellipse

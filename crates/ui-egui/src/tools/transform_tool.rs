@@ -29,6 +29,7 @@ pub(crate) use begin::video_layer_to_convert;
 pub(crate) use begin::{SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
 mod commit;
 mod draw;
+mod in_place;
 pub(crate) use draw::committed_columns;
 mod options_bar;
 mod preview;
@@ -38,20 +39,23 @@ mod warp;
 pub(crate) use begin::moving_layers;
 #[cfg(test)]
 pub(crate) use begin::moving_texel;
-pub(crate) use begin::show_held_notice;
+pub(crate) use begin::{HeldNotice, show_held_notice};
 pub use begin::{
-    WARP_ONE_LAYER, begin, begin_copy, begin_from_frame, begin_placed, begin_selection, begin_symmetry, begin_warp, enter_warp, hold_warp, leave_warp,
-    warps_active_layer, warps_type,
+    WARP_ONE_LAYER, begin, begin_copy, begin_distorting, begin_from_frame, begin_placed, begin_selection, begin_symmetry, begin_warp, enter_warp, hold_warp,
+    leave_warp, warps_active_layer, warps_type,
 };
 pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
 use clip::ClipSource;
-pub(crate) use commit::{SAVE_FOR_WEB, TASK_BAR_CLICK, before_save, commit_for_save, committing, unsaved_transform};
-pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
+pub(crate) use commit::{SAVE_FOR_WEB, TASK_BAR_CLICK, answer_live_shape, before_save, commit_for_save, committing, points_preset, unsaved_transform};
+pub use commit::{apply_box, apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
 pub(crate) use draw::styled_composite;
+#[cfg(test)]
+pub(crate) use draw::{NavigatorAbove, navigator_above_key};
 pub use draw::{SessionShown, show_in_canvas};
+pub(crate) use draw::{forget_navigator_above, navigator_shapes};
 pub(crate) use draw::{moves_selection, selection_map, warp_grid_menu};
-pub(crate) use options_bar::{bar_key, bar_layout_key, owns_custom_grid, run_custom_grid};
+pub(crate) use options_bar::{bar_key, bar_layout_key, note_press, owns_custom_grid, run_custom_grid};
 pub use options_bar::{options_bar, reset_warp};
 pub(crate) use preview::show_only;
 use preview::{Above, composite_image, detach_unkept_clips};
@@ -70,6 +74,8 @@ pub(crate) struct Preparing {
     job: JobId,
     out: Arc<std::sync::Mutex<Option<preview::Prepared>>>,
     finish: FinishPrepared,
+    /// The id the box gets when it opens.
+    session: u64,
     /// The document and layer the box is for.
     layer: (DocId, LayerId),
     /// The layer was made for this box (⌥⌘T's copy, a placed file): the opened session gets the
@@ -138,6 +144,8 @@ pub struct OpenPreview {
     /// A layer with a style (#3653) or in a clipping group (#6700): its pixels composited with the
     /// style, or with the group, as the box has them now, drawn instead of the bare pixels.
     styled: Option<StyledPreview>,
+    /// The clipping group's composite at the Navigator's scale, made when the Navigator first draws it.
+    navigator_styled: std::sync::OnceLock<StyledPreview>,
     /// The moving texels are read without the layer's style, opacity, fill and the adjustments over
     /// it, for a composite that lays those on itself. A layer composited only for its unlinked mask
     /// (#4560) is `styled` with texels that still hold the adjustments over it.
@@ -158,7 +166,7 @@ pub struct OpenPreview {
     follow: Option<Follow>,
     /// The commit running as a background job (#1015): the moving pixels stay on screen, without
     /// the box, until it lands; Esc cancels it. The session ends with the job.
-    committing: Option<JobId>,
+    pub(crate) committing: Option<JobId>,
     /// Content-Aware Scale's live preview (cas_transform.rs).
     pub(crate) content_aware: Option<crate::cas_transform::Live>,
     /// While a smart object's stored warp is edited (begin.rs `preview_without_smart_warp`):
@@ -185,11 +193,21 @@ pub struct OpenPreview {
     /// Each warp Warp mode went on as from a held one, with that hold ([`enter_warp`]): an Undo of that step holds
     /// it again.
     resumed: Vec<(Warp, HeldWarp)>,
+    /// Editable type set again at the box's scale in the background (#5901, #25135).
+    sharpening: Option<sharp_type::Sharpening>,
+    /// The composites of content that has to show in its place in the stack ([`in_place`], #17296).
+    in_place: in_place::InPlace,
 }
 
 /// Whether the open box can draw its moving pixels and the document underneath them.
 pub fn preview_ready(app: &PhotocraftApp) -> bool {
     app.transform_preview.as_ref().is_some_and(OpenPreview::ready)
+}
+
+/// The size of the open box's moving texels, which changes when editable type set again at the
+/// box's scale replaces them (sharp_type.rs): the canvas is drawn again to show them.
+pub fn preview_texels(app: &PhotocraftApp) -> Option<[usize; 2]> {
+    app.transform_preview.as_ref().map(|pv| pv.textures.size())
 }
 
 impl OpenPreview {
@@ -209,6 +227,7 @@ impl OpenPreview {
             preparation: preview::Preparation::Ready,
             above: None,
             styled: None,
+            navigator_styled: Default::default(),
             bare: false,
             split: None,
             warp_grid: warp::GridSelection::default(),
@@ -226,6 +245,8 @@ impl OpenPreview {
             held: None,
             redo_holds: Vec::new(),
             resumed: Vec::new(),
+            sharpening: None,
+            in_place: in_place::InPlace::new(session),
         }
     }
 
@@ -454,6 +475,9 @@ pub(crate) fn default_interpolation(app: &PhotocraftApp) -> Interpolation {
     match app.session.prefs().general.image_interpolation {
         General::Nearest => Interpolation::NearestNeighbor,
         General::Bilinear => Interpolation::Bilinear,
+        General::BicubicSmoother => Interpolation::BicubicSmoother,
+        General::BicubicSharper => Interpolation::BicubicSharper,
+        General::BicubicAutomatic => Interpolation::BicubicAutomatic,
         _ => Interpolation::Bicubic,
     }
 }
@@ -547,17 +571,30 @@ pub fn canvas_tool(session: &FreeTransform, snapped: Vec<SnapLine>) -> Transform
     TransformTool::new(&session.session, snapped)
 }
 
+/// Escape in the session: with a Split button armed on the warp grid it only ends that mode, else it cancels the
+/// session. A commit that runs keeps Escape for itself, and a warp with no grid has nothing to split (#27832).
+fn escape(app: &mut PhotocraftApp) {
+    if warp_grid_menu(app) && app.transform_preview.as_mut().and_then(|pv| pv.split.take()).is_some() {
+        app.ctx().request_repaint();
+        return;
+    }
+    cancel(app);
+}
+
 /// Applies what the tool's keys asked for: `(apply, discard)` from `TransformTool::take_keys`.
 pub fn tool_keys(app: &mut PhotocraftApp, (apply, discard): (bool, bool)) {
     if discard {
-        cancel(app);
-    } else if apply {
-        commit(app);
+        escape(app);
+    } else if apply && !app.properties_transform_holds_enter {
+        apply_box(app);
     }
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod locked_alert_text_tests;
 
 #[cfg(test)]
 mod sharp_type_tests;
@@ -569,4 +606,10 @@ mod reference_point_pref_tests;
 mod smart_object_bar_tests;
 
 #[cfg(test)]
+mod smart_object_mode_bar_tests;
+
+#[cfg(test)]
 mod bar_mode_key_tests;
+
+#[cfg(test)]
+mod warp_split_escape_tests;
