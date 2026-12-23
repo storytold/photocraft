@@ -528,7 +528,7 @@ pub(crate) fn close_view(app: &mut PhotocraftApp, key: ViewKey) -> bool {
             group.shown = group.documents.get(at).or_else(|| at.checked_sub(1).and_then(|before| group.documents.get(before))).copied();
         }
     }
-    windows.docked.retain(|group| !group.documents.is_empty());
+    app.ui.split_at.close_empty_panes(windows);
     windows.floating.retain(|(group, _)| !group.documents.is_empty());
     app.ui.extra_views.remove(key);
     true
@@ -536,8 +536,8 @@ pub(crate) fn close_view(app: &mut PhotocraftApp, key: ViewKey) -> bool {
 
 /// Puts `app.ui.document_windows` in step with the open documents: a document no group holds joins the docked
 /// group (the first one, or a new one), and a closed document leaves every group, the windows it empties going with
-/// it. The framework keeps groups of document ids and has no add of its own, so a new document floats in a
-/// throwaway window and closing that window docks it.
+/// it and the other panes taking the room of the panes it empties. The framework keeps groups of document ids and has
+/// no add of its own, so a new document floats in a throwaway window and closing that window docks it.
 pub(crate) fn sync_documents(app: &mut PhotocraftApp, ids: &[DocId]) {
     app.ui.extra_views.retain_documents(ids);
     let windows = &mut app.ui.document_windows;
@@ -547,7 +547,7 @@ pub(crate) fn sync_documents(app: &mut PhotocraftApp, ids: &[DocId]) {
             group.shown = group.documents.first().copied();
         }
     }
-    windows.docked.retain(|group| !group.documents.is_empty());
+    app.ui.split_at.close_empty_panes(windows);
     let emptied: Vec<u64> = windows.floating.iter().filter(|(group, _)| group.documents.is_empty()).map(|(group, _)| group.id).collect();
     for id in emptied {
         close_window(app, id);
@@ -611,7 +611,7 @@ pub(crate) fn join_active_window(app: &mut PhotocraftApp, previous: DocId, new: 
             group.shown = group.documents.first().copied();
         }
     }
-    windows.docked.retain(|group| !group.documents.is_empty());
+    app.ui.split_at.close_empty_panes(windows);
     let Some((group, _)) = windows.floating.get_mut(at) else { return };
     group.shown = active.filter(|id| joining.contains(id)).or_else(|| joining.last().copied());
     group.documents.extend(joining);
