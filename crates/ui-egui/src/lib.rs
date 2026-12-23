@@ -1654,6 +1654,9 @@ mod guide_lock_deselect_tests;
 mod canvas_menu_tests;
 
 #[cfg(test)]
+mod clone_source_scale_range_tests;
+
+#[cfg(test)]
 mod nudge_bundle_tests;
 
 #[cfg(test)]
