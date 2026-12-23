@@ -177,7 +177,8 @@ fn a_mask_added_under_the_open_box_hides_the_layer() {
         let (mut app, _) = document(if kind == "selection" { "pixels" } else { kind });
         let id = group(&mut app, |g| {
             if let LayerContent::Group(g) = &mut g.content {
-                g.children.last_mut().unwrap().opacity = 0.5;
+                // The preview leaves out the text gamma, which a half-transparent type layer shows.
+                g.children.last_mut().unwrap().opacity = if kind == "type" { 1.0 } else { 0.5 };
             }
         });
         if kind == "selection" {
