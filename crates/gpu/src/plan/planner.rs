@@ -1340,9 +1340,10 @@ impl<'a> Planner<'a> {
         let canvas = self.cx.canvas;
         use photocraft_compose::effects::{DropShadowOffset, distant_drop_shadow, drop_shadow_halo};
         let region = bounds::effect_region(layer, canvas);
-        // The frame the CPU lays effects out in: the canvas for a reveal-all group.
-        let sb = photocraft_compose::effects_frame(layer, canvas);
         let source = photocraft_compose::advanced::effects_source(layer);
+        // The frame the CPU lays effects out in: the canvas for a reveal-all group, unless that
+        // mask hides the effects (`source` is then without it).
+        let sb = photocraft_compose::effects_frame(&source, canvas);
         let mut distant_shadows = vec![None; items.len()];
         let mut shadow_bounds = Rect::EMPTY;
         let mut source_bounds = None;

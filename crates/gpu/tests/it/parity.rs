@@ -2549,6 +2549,7 @@ fn unaligned_gradient_stroke_on_a_reveal_all_group_spans_the_canvas() {
 
 /// The other effects of a reveal-all group are laid out over the canvas too: a Gradient Overlay,
 /// with Align with Layer on or off, and a linked pattern tiled from the frame's corner (#28185).
+/// With Layer Mask Hides Effects the mask is left out of the frame on both.
 #[test]
 fn overlays_on_a_reveal_all_group_are_laid_out_over_the_canvas() {
     let Some(mut g) = gpu() else { return };
@@ -2576,7 +2577,10 @@ fn overlays_on_a_reveal_all_group_are_laid_out_over_the_canvas() {
         group.mask = Some(LayerMask::reveal_all());
         group.effects.items = vec![effect];
         d.layers.push(group);
-        fx_check(&mut g, &d, &format!("{what} on a reveal-all group"));
+        for hides in [false, true] {
+            d.layers[1].advanced.layer_mask_hides_effects = hides;
+            fx_check(&mut g, &d, &format!("{what} on a reveal-all group, mask hides effects: {hides}"));
+        }
     }
 }
 
