@@ -76,6 +76,20 @@ fn a_typed_value_is_kept_and_shown_with_one_decimal() {
     assert_eq!((stored(&h)[0], shown(&h, "W")), (33.3, "33.3".into()));
 }
 
+/// A script can store more decimals than the field shows: going into the field and out again is not an edit.
+#[test]
+fn leaving_the_field_without_typing_keeps_the_stored_scale() {
+    let mut h = panel(false);
+    h.state_mut().run("cloneSource.set", json!({"width": 33.33})).unwrap();
+    h.run_steps(4);
+    assert_eq!(shown(&h, "W"), "33.3");
+    field(&h, "W").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+    assert_eq!(stored(&h)[0], 33.33);
+}
+
 #[test]
 fn with_the_link_on_neither_field_leaves_the_range() {
     let mut h = panel(true);
@@ -101,6 +115,20 @@ fn the_command_moves_a_scale_to_the_nearest_end_and_replies_with_it() {
         assert_eq!([reply["width"].as_f64(), reply["height"].as_f64()], stored.map(Some), "{params}");
         assert_eq!(s.presets().clone.active().scale, stored, "{params}");
     }
+}
+
+/// A slot stored with 800 % before the range was 400: only an edit of W or H brings it into the range.
+#[test]
+fn an_older_larger_scale_stays_until_w_or_h_is_edited() {
+    let mut s = photocraft_engine::session();
+    s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    s.presets_mut().clone.slots[0].scale = [800.0, 800.0];
+    for params in [json!({"source": [8, 8]}), json!({"rotation": 90}), json!({"flipH": true}), json!({"linked": false})] {
+        s.execute("cloneSource.set", params.clone()).unwrap();
+        assert_eq!(s.presets().clone.active().scale, [800.0, 800.0], "{params}");
+    }
+    s.execute("cloneSource.set", json!({"width": 500})).unwrap();
+    assert_eq!(s.presets().clone.active().scale, [400.0, 400.0]);
 }
 
 /// A stroke that names its own scale is not held to the panel's range.

@@ -480,8 +480,11 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
             _ => {}
         }
     }
-    // W and H run from 1 to 400 %; a negative one is no mirror, `flipH` and `flipV` are (#27601).
-    slot.scale = slot.scale.map(|v| v.clamp(1.0, 400.0));
+    // W and H run from 1 to 400 %; a negative one is no mirror, `flipH` and `flipV` are (#27601). A slot from before keeps
+    // its larger scale until W or H is edited.
+    if w.is_some() || h.is_some() || p.get("scale").is_some_and(Value::is_array) {
+        slot.scale = slot.scale.map(|v| v.clamp(1.0, 400.0));
+    }
     if let Some(r) = num("rotation") {
         slot.rotation = (r + 180.0).rem_euclid(360.0) - 180.0;
     }
