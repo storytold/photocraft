@@ -208,6 +208,9 @@ mod open_recent_position_tests;
 mod open_recent_numbering_tests;
 
 #[cfg(test)]
+mod dynamic_text_menu_tests;
+
+#[cfg(test)]
 mod layer_style_check_marks_tests;
 
 #[cfg(test)]
@@ -237,6 +240,9 @@ mod view_show_mesh_edit_pins_tests;
 
 #[cfg(test)]
 mod type_point_overflow_prompt_tests;
+
+#[cfg(test)]
+mod type_work_path_ends_edit_tests;
 
 #[cfg(test)]
 mod arrange_menu_icons_tests;
