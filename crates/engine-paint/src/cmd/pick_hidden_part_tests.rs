@@ -174,6 +174,24 @@ fn a_type_base_counts_between_its_letters() {
     assert_eq!(pick(&mut s, b.x1 + 10, y), under);
 }
 
+/// The compositor clips a layer to what a board's own layers draw, not to the board's background.
+#[test]
+fn a_board_as_the_clipping_base_counts_where_its_layers_draw() {
+    let (mut s, _, base, clip) = clipped();
+    change(&mut s, |doc| {
+        let child = doc.remove(base).unwrap();
+        let mut board = Layer::group("Board", vec![child]);
+        if let LayerContent::Group(g) = &mut board.content {
+            g.artboard = Some(photocraft_doc::Artboard::new(Rect::new(0, 0, 40, 40)));
+        }
+        let k = doc.layers.iter().position(|l| l.id == clip).unwrap();
+        doc.layers.insert(k, board);
+    });
+    assert_eq!(pick(&mut s, 5, 5), clip);
+    let doc = s.active().unwrap().doc.clone();
+    assert!(!layers_at(&doc, 30, 30).contains(&clip), "the board's layers draw nothing there, only its background");
+}
+
 /// A board may lie beside the canvas's bounds, and its fill layers draw there too.
 #[test]
 fn a_fill_is_a_clipping_base_on_a_board_beside_the_canvas_bounds() {

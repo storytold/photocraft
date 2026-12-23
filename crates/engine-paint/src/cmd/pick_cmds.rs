@@ -183,15 +183,15 @@ impl Spot<'_> {
         }
         let shows = match &base.content {
             _ if base.artboard().is_some_and(|a| !a.rect.contains(self.x, self.y)) => false,
-            _ if base.artboard().is_some() => true,
             // These redraw what is beneath them, so their mask limits them. Where nothing is beneath
             // them either (over transparency) the clipped layer is still picked, though it draws nothing
             // there: not measured in the reference application, so kept as it was.
             LayerContent::Adjustment(_) | LayerContent::Filter(_) => self.mask(base) > 0.0,
             // Rendered as the compositor does, masks included: a gradient fades out, a group is what its
-            // layers draw, and a frame's stroke lies over its mask.
+            // layers draw, and a frame's stroke lies over its mask. A board counts by what its layers
+            // draw too, not by its background: the compositor clips to the layers' content.
             LayerContent::Fill(_) | LayerContent::Group(_) => {
-                let plain = Layer {
+                let mut plain = Layer {
                     opacity: 1.0,
                     fill_opacity: 1.0,
                     blend: BlendMode::Normal,
@@ -202,6 +202,9 @@ impl Spot<'_> {
                     advanced: Default::default(),
                     ..base.clone()
                 };
+                if let LayerContent::Group(g) = &mut plain.content {
+                    g.artboard = None;
+                }
                 let at = Rect::from_xywh(self.x, self.y, 1, 1);
                 // A fill renders on past the canvas's bounds. That shows on a board there; without
                 // boards a fill covers only the canvas, as for its own hit.
