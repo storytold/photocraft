@@ -116,6 +116,7 @@ fn a_thumbnail_click_that_selects_by_itself_makes_the_composite_active() {
                 }
                 "Frame" => {
                     let content = s.execute("layer.new.layer", json!({"name": "Content"})).unwrap()["layer"].as_u64().unwrap();
+                    s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
                     let frame = s.execute("layer.new.frame", json!({"x": 20, "y": 18, "width": 90, "height": 68})).unwrap()["layer"].as_u64().unwrap();
                     s.execute("layer.setProps", json!({"layer": frame, "name": name})).unwrap();
                     s.execute("layer.frame.setContent", json!({"layer": frame, "content": content})).unwrap();
@@ -146,6 +147,7 @@ fn a_click_on_a_frames_content_compares_with_the_child_it_selects() {
         let mut s = Session::new();
         s.execute("file.new", json!({"width": 160, "height": 120, "depth": 8})).unwrap();
         let content = s.execute("layer.new.layer", json!({"name": "Content"})).unwrap()["layer"].as_u64().unwrap();
+        s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
         let frame = s.execute("layer.new.frame", json!({"x": 20, "y": 18, "width": 90, "height": 68})).unwrap()["layer"].as_u64().unwrap();
         s.execute("layer.setProps", json!({"layer": frame, "name": "Frame"})).unwrap();
         s.execute("layer.frame.setContent", json!({"layer": frame, "content": content})).unwrap();
