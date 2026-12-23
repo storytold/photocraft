@@ -447,7 +447,7 @@ impl DocState {
             if r.is_empty() {
                 Some(r)
             } else if bounded(&self.doc.layers, 0) {
-                Some(crate::damage::grow_hint(&self.doc, r))
+                Some(crate::damage::grow_by_effects(&self.doc, r))
             } else {
                 None
             }
