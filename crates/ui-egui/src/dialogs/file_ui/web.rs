@@ -165,6 +165,9 @@ pub(super) fn options_of(p: &Value) -> SaveForWebOptions {
     if let Some(v) = num("webSnap") {
         o.web_snap = v.round().clamp(0.0, 100.0) as u8;
     }
+    if let Some(v) = num("lossy") {
+        o.lossy = v.round().clamp(0.0, 100.0) as u8;
+    }
     o.transparency = flag("transparency").unwrap_or(o.transparency);
     o.interlaced = flag("interlaced").unwrap_or(o.interlaced);
     o.progressive = flag("progressive").unwrap_or(o.progressive);
@@ -220,6 +223,7 @@ pub(super) fn params_of(o: &SaveForWebOptions, has_slices: bool) -> Value {
         "percent": o.percent,
         "resample": name_of(&RESAMPLES, o.resample),
         "webSnap": o.web_snap,
+        "lossy": o.lossy,
     });
     if let Some(size) = o.size {
         if let Some(map) = p.as_object_mut() {
