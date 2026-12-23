@@ -116,7 +116,6 @@ fn ok_creates_the_document_the_rows_describe() {
     // The opening focus is in Name with its text selected, so typing replaces it.
     h.event(Event::Text("Leaflet".into()));
     h.run_steps(2);
-    set(&mut h, id, "unit", json!(fields(&h, id)["unit"]));
     set(&mut h, id, "documentType", json!("usPaper"));
     set(&mut h, id, "preset", json!("legal"));
     set(&mut h, id, "colorMode", json!("Cmyk"));
@@ -190,9 +189,9 @@ fn the_default_size_is_metric_and_an_edit_makes_it_custom() {
     assert_eq!(width.as_deref(), Some("16"), "the width reads in centimetres");
 
     // Each side has its own unit: the height in pixels keeps its pixels when the resolution changes.
-    set(&mut h, id, "heightUnit", json!("Pixels"));
+    set(&mut h, id, "heightUnit", json!("pixels"));
     assert_eq!(fields(&h, id)["documentType"], "default", "a unit is only how a value shows");
-    set(&mut h, id, "resolutionUnit", json!("PixelsPerInch"));
+    set(&mut h, id, "resolutionUnit", json!("pixelsPerInch"));
     type_number(&mut h, "Resolution", "150");
     let shown = fields(&h, id);
     assert_eq!((number(&shown["size"]["width"]), number(&shown["size"]["height"])), (945.0, 1417.0));

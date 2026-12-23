@@ -501,7 +501,8 @@ impl StackDialog for LegacyNew {
         let env = Env::of(ui);
         let Self { form, setup, requests, alert } = self;
         let readout = std::cell::Cell::new(form.bytes());
-        let answers = requests.take_answers();
+        // A measuring run files nothing: the real run after it takes the answers.
+        let answers = if craft::ui::runtime::measure::active(ui.ctx()) { Vec::new() } else { requests.take_answers() };
         let greyed = |label: &str| {
             FooterButton::new(label.to_owned(), DialogRole::Other)
                 .stays_open(true)
@@ -677,7 +678,7 @@ fn size_rows(ui: &mut egui::Ui, form: &mut Form, words: &NewDocumentWords, units
             .id_salt(salt)
             .show(ui, |ui, _| {
                 let shown = UnitSelect::new(label.clone(), Bind::given(Some(value)), Bind::given(unit), list)
-                    .range(range)
+                    .range(range.clone())
                     .unit_label(unit_label.clone())
                     .cell_number(true)
                     .sizing(Sizing::FillWidth)
@@ -694,6 +695,7 @@ fn size_rows(ui: &mut egui::Ui, form: &mut Form, words: &NewDocumentWords, units
                 (shown.edit.value().copied().flatten(), shown.unit.value().copied())
             })
             .inner
+            .unwrap_or_default()
     };
 
     let (number, unit) = row(ui, "width", &words.width, &words.width_unit, &form.size, Side::Width);
