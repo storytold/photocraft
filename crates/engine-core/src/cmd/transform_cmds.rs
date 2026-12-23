@@ -677,13 +677,13 @@ fn check_budget_with_limit(src: Rect, h: &Homography, what: &str, format: PixelF
 /// [`check_budget`] for every warp [`transform_layer`] would make of `l` (for a group, of every
 /// layer inside it), so a transform that doesn't fit is refused before any layer is built and a
 /// group that partly fits isn't half-transformed.
-fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography, redraw: Option<(Affine, f32, PixelFormat)>) -> Result<()> {
+fn check_layer_budget(lift: Option<Lift<'_>>, l: &Layer, h: &Homography, redraw: Option<(Affine, f32, PixelFormat)>) -> Result<()> {
     if h.is_identity() {
         return Ok(());
     }
     // An explicit stack rather than recursion: documents can nest deeply.
-    let mut stack = vec![(l, doc_sel)];
-    while let Some((l, sel)) = stack.pop() {
+    let mut stack = vec![(l, lift)];
+    while let Some((l, lift)) = stack.pop() {
         match &l.content {
             LayerContent::Group(g) => stack.extend(g.children.iter().map(|c| (c, None))),
             LayerContent::Text(t) => {
@@ -713,10 +713,10 @@ fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography, redr
             }
             _ => {
                 if let Some(surf) = l.surface() {
-                    // With a selection only the lifted pixels are warped (`split_selected`), unless
+                    // With a selection only the lifted pixels are warped (`Lift::split`), unless
                     // the layer moves whole (a generative layer).
-                    let src = match sel.filter(|_| !moves_whole(l)) {
-                        Some(sel) => surf.content_bounds().intersect(&sel.content_bounds()),
+                    let src = match lift.filter(|_| !moves_whole(l)) {
+                        Some(lift) => lift.area(surf),
                         None => surf.content_bounds(),
                     };
                     check_budget(src, h, &format!("layer \"{}\"", l.name), surf.format())?;
@@ -731,8 +731,8 @@ fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography, redr
             && m.linked
         {
             // With a selection only its region of the mask moves (`warp_gray_selected`).
-            let src = match sel.filter(|_| !moves_whole(l)) {
-                Some(sel) => sel.content_bounds(),
+            let src = match lift.filter(|_| !moves_whole(l)) {
+                Some(lift) => lift.sel.content_bounds(),
                 None => m.surface.content_bounds(),
             };
             check_budget(src, h, "layer mask", m.surface.format())?;
@@ -766,8 +766,9 @@ fn transform_layer_with(
     interp: Interp,
     ctl: &Interrupt,
 ) -> Result<()> {
-    check_layer_budget(doc_sel, l, h, None)?;
-    apply_transform(doc_sel.map(Lift::of), group, l, h, affine, LayerInterpolation::uniform(interp), ctl)
+    let lift = doc_sel.map(Lift::of);
+    check_layer_budget(lift, l, h, None)?;
+    apply_transform(lift, group, l, h, affine, LayerInterpolation::uniform(interp), ctl)
 }
 
 /// Free Transform uses bilinear for smooth sampling of 32-bit RGB pixels and masks.
@@ -952,6 +953,14 @@ impl<'a> Lift<'a> {
         Self { sel, fill: None }
     }
 
+    /// Where the pixels [`Lift::split`] takes out of `surf` can lie.
+    fn area(&self, surf: &Surface) -> Rect {
+        match self.fill {
+            Some(fill) => fill.area(surf, self.sel),
+            None => surf.content_bounds().intersect(&self.sel.content_bounds()),
+        }
+    }
+
     /// The layer split by this selection ([`split_selected`], [`Vacated::split`]).
     pub(crate) fn split(&self, surf: &Surface) -> Result<(Surface, Surface)> {
         match self.fill {
@@ -963,7 +972,7 @@ impl<'a> Lift<'a> {
 
 /// The background colour that a transform or warp of a selected part of the Background leaves behind. The
 /// Background can't hold transparency and stays the Background, as when the Move tool cuts it (#28099).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vacated {
     color: [f32; 4],
     canvas: Rect,
@@ -977,11 +986,15 @@ impl Vacated {
         part.then_some(Self { color: [background[0], background[1], background[2], 1.0], canvas: doc.bounds() })
     }
 
+    /// The selected part of the Background. Without an alpha channel, black pixels are the surface's default and
+    /// not in its content bounds, but they show and move: the whole canvas counts.
+    fn area(&self, surf: &Surface, sel: &Surface) -> Rect {
+        sel.content_bounds().intersect(&self.canvas.union(&surf.content_bounds()))
+    }
+
     /// [`split_selected`], the area the selected pixels leave filled with the colour.
     pub fn split(&self, surf: &Surface, sel: &Surface) -> Result<(Surface, Surface)> {
-        // Without an alpha channel, black pixels are the surface's default and not in its content bounds, but
-        // they show and move: take the whole canvas.
-        let area = sel.content_bounds().intersect(&self.canvas.union(&surf.content_bounds()));
+        let area = self.area(surf, sel);
         let (lifted, _) = split_area(surf, sel, area)?;
         // Over the layer's own pixels, not over what the lift left: at a soft edge the colour covers its share
         // of an opaque pixel, which stays opaque.
@@ -1506,7 +1519,8 @@ fn transform_doc(
     let redraw = affine.map(|a| (a, doc.resolution_dpi, doc.pixel_format()));
     for &id in ids {
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        check_layer_budget(layer_sel(l), l, h, redraw)?;
+        let fill = Vacated::of(doc, id, background);
+        check_layer_budget(layer_sel(l).map(|sel| Lift { sel, fill }), l, h, redraw)?;
     }
     let mut taken = Vec::new();
     for &id in ids {

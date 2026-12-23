@@ -26,6 +26,16 @@ fn at(s: &Session, x: i32, y: i32) -> [f32; 4] {
     photocraft_raster::to_rgba(&surf.format(), &surf.pixel(x, y))
 }
 
+fn drop_alpha(s: &mut Session) {
+    s.edit("drop alpha", |doc, _| {
+        let surf = doc.background_mut().unwrap().surface_mut().unwrap();
+        let fmt = surf.format();
+        *surf = surf.convert(PixelFormat::new(fmt.mode, fmt.sample, false));
+        Ok(())
+    })
+    .unwrap();
+}
+
 /// Moves the selected pixels 20 px right, by each command.
 fn edits() -> [(&'static str, Value); 2] {
     let rect = [10.0, 20.0, 60.0, 60.0];
@@ -60,18 +70,26 @@ fn a_selected_part_moves_over_the_background_colour_and_the_background_stays() {
 fn black_pixels_of_a_background_without_alpha_move_too() {
     for (cmd, p) in edits() {
         let mut s = session(8);
-        s.edit("drop alpha", |doc, _| {
-            let surf = doc.background_mut().unwrap().surface_mut().unwrap();
-            let fmt = surf.format();
-            *surf = surf.convert(PixelFormat::new(fmt.mode, fmt.sample, false));
-            Ok(())
-        })
-        .unwrap();
+        drop_alpha(&mut s);
         s.execute(cmd, p).unwrap();
         assert!(s.active().unwrap().doc.background().is_some(), "{cmd}");
         assert_eq!(at(&s, 15, 40), RED, "{cmd}: the area the black pixels left");
         assert_eq!(at(&s, 60, 40), [0.0, 0.0, 0.0, 1.0], "{cmd}: the moved black part");
     }
+}
+
+/// Those black pixels are priced too: a stretch of them past the memory budget is refused. The selection's own
+/// outline (one byte a pixel) fits, so only the pixels' price can refuse it.
+#[test]
+fn black_pixels_of_a_background_without_alpha_are_priced() {
+    let mut s = session(8);
+    drop_alpha(&mut s);
+    s.execute("select.rect", json!({"x": 10, "y": 20, "width": 10, "height": 10})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let stretch = json!({"matrix": [1e5, 0, 0, 1, -1e6, 0], "interpolation": "nearest"});
+    let err = s.execute("edit.transform", stretch).unwrap_err().to_string();
+    assert!(err.contains("too large to transform: the transformed layer"), "{err}");
+    assert!(s.active().unwrap().doc == before, "the document is untouched");
 }
 
 #[test]

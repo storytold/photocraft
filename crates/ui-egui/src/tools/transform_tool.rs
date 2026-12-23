@@ -164,6 +164,8 @@ pub struct OpenPreview {
     /// A layer's session keeps `doc` and `opacity` up to date with edits made while the box is
     /// open ([`follow_edits`]); `None` for a lone mask or channel and Transform Selection.
     follow: Option<Follow>,
+    /// The part of the Background the box moves: `doc` shows the background colour where it was.
+    vacated: Option<VacatedPart>,
     /// The commit running as a background job (#1015): the moving pixels stay on screen, without
     /// the box, until it lands; Esc cancels it. The session ends with the job.
     committing: Option<JobId>,
@@ -235,6 +237,7 @@ impl OpenPreview {
             path: None,
             path_points: None,
             follow: None,
+            vacated: None,
             committing: None,
             content_aware: None,
             other_texels: None,
@@ -248,6 +251,11 @@ impl OpenPreview {
             sharpening: None,
             in_place: in_place::InPlace::new(session),
         }
+    }
+
+    /// The canvas key of `doc` ([`preview_key`]), another one each time the background colour in it changed.
+    pub(crate) fn key(&self) -> u64 {
+        preview_key(self.session) + self.vacated.as_ref().map_or(0, |v| (v.changes & 0x7fff) << 24)
     }
 
     pub(crate) fn backdrop(&self) -> &crate::transform_fx::Backdrop {
@@ -442,6 +450,21 @@ pub(crate) fn held_warp(t: &FreeTransform, pv: &OpenPreview) -> Option<Warp> {
 /// Whether the open box holds a warp under its mode ([`HeldWarp`]), wherever the box is.
 fn holds_warp(t: &FreeTransform, pv: &OpenPreview) -> bool {
     pv.held.is_some() && t.session.warp().is_none()
+}
+
+/// The Background an open box moves a selected part of, and the colour its preview shows behind that part.
+struct VacatedPart {
+    /// The document as the box opened.
+    source: Arc<Document>,
+    layer: LayerId,
+    fill: photocraft_engine::transform_cmds::Vacated,
+    /// How often the colour changed while the box was open.
+    changes: u64,
+}
+
+/// The background colour while an open box shows it: a change draws the canvas again.
+pub(crate) fn vacated_colour(app: &PhotocraftApp) -> Option<[u32; 4]> {
+    app.transform_preview.as_ref().and_then(|pv| pv.vacated.as_ref()).map(|_| app.session.tools.background.map(f32::to_bits))
 }
 
 /// What [`follow_edits`] needs to rebuild the preview document.

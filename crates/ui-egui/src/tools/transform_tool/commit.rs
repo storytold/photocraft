@@ -706,6 +706,10 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
     if !pv.ready() {
         return;
     }
+    if let Err(error) = follow_background_colour(pv, &mut app.transform_area, app.session.tools.background) {
+        crate::notices::error(app, error);
+        return;
+    }
     let Some(follow) = pv.follow.as_mut() else { return };
     let Some(st) = app.session.active().filter(|st| st.doc.id == pv.doc.id && st.revision != follow.revision) else { return };
     let ids = moving_layers(t);
@@ -770,6 +774,28 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
     }
     follow.revision = st.revision;
     pv.doc = Arc::new(pd);
+}
+
+/// Shows the background colour picked while the box is open where the selected part of the Background was: the
+/// commit fills that area with the colour of its own time. A running commit has its colour already.
+fn follow_background_colour(pv: &mut super::OpenPreview, area: &mut Option<super::OpenArea>, background: [f32; 4]) -> Result<(), String> {
+    let old_key = pv.key();
+    let Some(part) = pv.vacated.as_mut().filter(|_| pv.committing.is_none()) else { return Ok(()) };
+    let Some(fill) = photocraft_engine::transform_cmds::Vacated::of(&part.source, part.layer, background).filter(|fill| *fill != part.fill) else {
+        return Ok(());
+    };
+    // Before the split: one that fails is not tried again every frame.
+    part.fill = fill;
+    let (Some(surf), Some(sel)) = (part.source.layer(part.layer).and_then(|l| l.surface()), &part.source.selection) else { return Ok(()) };
+    let (_, rest) = fill.split(surf, sel).map_err(|e| e.to_string())?;
+    if let Some(shown) = Arc::make_mut(&mut pv.doc).layer_mut(part.layer).and_then(|l| l.surface_mut()) {
+        *shown = rest;
+    }
+    part.changes += 1;
+    if let Some(open) = area.as_mut().filter(|open| open.key == old_key) {
+        open.key = pv.key();
+    }
+    Ok(())
 }
 
 pub fn cancel(app: &mut PhotocraftApp) {

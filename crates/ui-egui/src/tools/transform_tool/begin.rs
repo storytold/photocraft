@@ -562,9 +562,10 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
     };
     let max_side = texture_limit(app, ctx);
     let source = doc.clone();
+    let background = app.session.tools.background;
     let prepare = move |canceled: &dyn Fn() -> bool| {
         photocraft_engine::smart_cmds::with_source_context(path.as_deref(), authorize, || {
-            prepare_several(&source, ids, top, b, session, max_side, canceled).map(|prepared| prepared.with_authorization(authorize))
+            prepare_several(&source, ids, top, b, (session, background), max_side, canceled).map(|prepared| prepared.with_authorization(authorize))
         })
     };
     // Filtered pixels can cover far less than the source, even no pixels at all. Every source

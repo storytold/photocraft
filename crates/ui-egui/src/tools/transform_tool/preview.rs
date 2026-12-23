@@ -6,7 +6,7 @@ use craft::ui::canvas::{PixelRect, RasterSource};
 use craft::ui::primitives::Revision;
 
 use super::begin::{Entry, selected_now};
-use super::{Arc, Color32, Document, Follow, LayerContent, LayerId, OpenPreview, PhotocraftApp, Several, cancel, json};
+use super::{Arc, Color32, Document, Follow, LayerContent, LayerId, OpenPreview, PhotocraftApp, Several, VacatedPart, cancel, json};
 use crate::state::FreeTransform;
 
 /// The two halves of the same snapshot: display the document without the moving pixels only
@@ -27,6 +27,8 @@ pub(crate) struct Prepared {
     texture_rect: Option<photocraft_geom::Rect>,
     texture_frame: Option<craft::behavior::kurbo::Rect>,
     source_authorize: Option<crate::services::AutomationAuthorizeFn>,
+    /// [`super::OpenPreview::vacated`].
+    vacated: Option<VacatedPart>,
 }
 
 impl Prepared {
@@ -47,6 +49,7 @@ impl Prepared {
             texture_rect: None,
             texture_frame: None,
             source_authorize: None,
+            vacated: None,
         }
     }
 
@@ -88,6 +91,7 @@ impl Prepared {
         preview.bare = self.bare;
         preview.clip = self.clip;
         preview.texture_rect = self.texture_rect;
+        preview.vacated = self.vacated;
         preview.follow = selected.map(|ids| Follow { revision, hidden: self.hidden, selected: Some(ids) });
         app.transform_preview = Some(preview);
     }
@@ -340,21 +344,23 @@ pub(super) fn prepare_layer(
         several: None,
         clip,
         texture_rect: (texture != b).then_some(texture),
+        vacated: fill.map(|fill| VacatedPart { source: doc.clone(), layer: id, fill, changes: 0 }),
     })
 }
 
 pub(super) fn prepare_several(
-    doc: &Document,
+    doc: &Arc<Document>,
     ids: Vec<LayerId>,
     top: LayerId,
     b: photocraft_geom::Rect,
-    session: u64,
+    (session, background): (u64, [f32; 4]),
     max_side: usize,
     canceled: &dyn Fn() -> bool,
 ) -> PreviewResult {
     use photocraft_engine::transform_cmds as tc;
     // `under`: the canvas under the box, without the moving pixels. `moving`: those pixels alone.
-    let mut under = doc.clone();
+    let mut under = (**doc).clone();
+    let mut vacated = None;
     let mut lifted = Vec::new();
     let mut hidden = Vec::new();
     for &id in &ids {
@@ -362,7 +368,11 @@ pub(super) fn prepare_several(
         let Some(l) = doc.layer(id) else { continue };
         match (doc.selection.as_ref().filter(|_| !tc::moves_whole(l)), l.surface()) {
             (Some(sel), Some(surf)) => {
-                let (part, rest) = tc::split_selected(surf, sel).map_err(|e| e.to_string())?;
+                let fill = tc::Vacated::of(doc, id, background);
+                let (part, rest) = fill.map_or_else(|| tc::split_selected(surf, sel), |fill| fill.split(surf, sel)).map_err(|e| e.to_string())?;
+                if let Some(fill) = fill {
+                    vacated = Some(VacatedPart { source: doc.clone(), layer: id, fill, changes: 0 });
+                }
                 if let Some(s) = under.layer_mut(id).and_then(|l| l.surface_mut()) {
                     *s = rest;
                 }
@@ -410,6 +420,7 @@ pub(super) fn prepare_several(
         several: Some(several),
         clip: None,
         texture_rect: None,
+        vacated,
     })
 }
 
@@ -454,6 +465,7 @@ pub(super) fn prepare_lone(
         several: None,
         clip: None,
         texture_rect: None,
+        vacated: None,
     })
 }
 
