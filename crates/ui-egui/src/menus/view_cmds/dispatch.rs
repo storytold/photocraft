@@ -1,5 +1,5 @@
 use craft::imaging::ui::BlurKind;
-use craft::ui::shell::ScreenMode;
+use craft::ui::shell::{ScreenMode, ScreenModeSet};
 use photocraft_doc::{ColorMode, SampleType};
 use photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND;
 use photocraft_engine::prefs::FontPreview;
@@ -664,12 +664,15 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
     Some(run(app, id, params))
 }
 
-/// A View › Screen Mode command from a menu, the toolbar's list or automation: fired to the window's shell, as its
-/// key fires it, which applies it in its next pass. Refused where the menu greys it: Full Screen Mode shows a
-/// document (#9349).
+/// A View › Screen Mode command from a menu, shortcut or automation. Cycles change the app's main screen mode
+/// directly so a floating window's focus cannot receive them instead. Explicit modes still use the shell.
 fn screen_mode(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) -> Result<Value, String> {
     if is_enabled(app, id) == Some(false) {
         return Err(if app.session.documents().is_empty() { "Full Screen Mode needs an open document".into() } else { format!("{id} is not available now") });
+    }
+    if let Some(command) = crate::shortcut_dispatch::app_screen_cycle(id) {
+        app.ui.view.screen_mode = command.apply(app.ui.view.screen_mode, ScreenModeSet::Panels);
+        return Ok(Value::Null);
     }
     if id == "view.screenMode.fullScreen" && !crate::dialogs::alerts::dismissed(app, crate::dialogs::full_screen_notice::PREF) {
         let dialog = crate::dialogs::full_screen_notice::ask(app).map_err(|_| "Another prompt is already open".to_string())?;
