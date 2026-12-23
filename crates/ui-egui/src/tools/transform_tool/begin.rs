@@ -1177,7 +1177,8 @@ fn frame_in_box(t: &FreeTransform, frame: Rect) -> Option<[[f64; 2]; 4]> {
 }
 
 /// The box's moving texels of a flattened layer (group, shape, smart object) leave its unlinked
-/// masks and those of the groups around it to the box's composite, which Warp mode doesn't draw: the mesh shows the texels alone.
+/// masks and those of the groups around it to the box's composite, which Warp mode doesn't draw:
+/// the mesh shows the texels alone.
 /// Warp mode then shows the box's texels with the masks applied where they are, so they move with
 /// the pixels as before the box applied them in place. The box's texels are kept for leaving Warp
 /// ([`OtherTexels`]). Nothing is read again: the texels are the ones the box prepared (with its

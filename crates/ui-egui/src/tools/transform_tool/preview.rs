@@ -608,7 +608,8 @@ pub(super) struct Flat {
     /// mask's, #4560) and the mesh tints the texels with.
     opaque: bool,
     /// Keeps the unlinked masks and those of the groups around the layer in the render. The box's
-    /// composite applies them in place (#4560, #27058), so its texels leave them out; Warp draws the texels through a mesh with no composite, so
+    /// composite applies them in place (#4560, #27058), so its texels leave them out; Warp draws the
+    /// texels through a mesh with no composite, so
     /// the mask moves with the pixels there.
     placed_masks: bool,
 }

@@ -253,6 +253,11 @@ impl OpenPreview {
     pub(crate) fn backdrop(&self) -> &crate::transform_fx::Backdrop {
         &self.backdrop
     }
+
+    /// Whether the box moves the whole layer, not only its selected part.
+    pub(crate) fn moves_whole(&self) -> bool {
+        self.clip.is_some()
+    }
 }
 
 /// The moving pixels of a box over several layers ([`begin_several`]): the layers composited on

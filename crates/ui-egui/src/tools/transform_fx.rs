@@ -126,7 +126,7 @@ impl<'a> LayerStyleSource<'a> {
         let st = app.session.active().filter(|st| st.doc.id == pv.doc.id)?;
         let id = LayerId(t.layer);
         // The clipping group is looked up for a layer that moves whole only.
-        let part = pv.clip.is_none();
+        let part = !pv.moves_whole();
         let scope = if part { None } else { blend_scope(&st.doc, id) };
         let layer = st.doc.layer(id).filter(|l| l.visible)?;
         let own = !part && (scope.is_some() || effects::has_effects(layer) || has_placed_mask(layer));
