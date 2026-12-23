@@ -1560,8 +1560,9 @@ fn freeform_pen_hit(app: &PhotocraftApp, tool: Tool, at: Pos2) -> Option<(PathRe
 }
 
 /// The Add Anchor Point tool's right-click on anchor `knot` of `target` selects it, as measured
-/// (#12710), and so does Direct Selection's Add Anchor Point row with the anchor it added (#25563); an anchor already among the selected ones keeps the selection. The caller passes only
-/// an anchor that got a point entry, so the Pen draft and paths the anchor tools ignore never get here.
+/// (#12710), and Direct Selection's Add Anchor Point row selects the anchor it added (#25563). An
+/// anchor already among the selected ones keeps the selection. A right-click passes only an anchor
+/// that got a point entry, so the Pen draft and paths the anchor tools ignore never get here.
 fn select_right_clicked_anchor(app: &mut PhotocraftApp, target: PathRef, knot: [usize; 2]) {
     let owner = crate::direct_select::Owner::current(app);
     let ds = &app.ui.direct_selection;
