@@ -25,7 +25,7 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
 
 #[test]
 fn dialog_titles_drop_the_menu_ellipsis() {
-    let cases: [(&str, Open); 7] = [
+    let cases: [(&str, Open); 8] = [
         ("Stroke", |app| {
             crate::stroke_ui::open(app);
         }),
@@ -49,6 +49,11 @@ fn dialog_titles_drop_the_menu_ellipsis() {
         }),
         ("Duplicate Group", |app| {
             app.run("layer.groupLayers", json!({})).unwrap();
+            crate::duplicate_layer_ui::open(app).unwrap();
+        }),
+        // An artboard is a group in the document, but not in the title.
+        ("Duplicate Artboard", |app| {
+            app.run("layer.new.artboard", json!({"rect": [0, 0, 100, 100]})).unwrap();
             crate::duplicate_layer_ui::open(app).unwrap();
         }),
     ];
