@@ -50,6 +50,20 @@ fn the_last_ink_left_is_active_and_shown() {
     }
 }
 
+/// With every ink active, as right after the conversion, the last one left is a single target
+/// again: the trash, which refuses to pick one of several, deletes it.
+#[test]
+fn the_last_of_every_active_ink_is_a_single_target() {
+    let mut s = multichannel();
+    s.execute("channel.target.composite", json!({})).unwrap();
+    s.execute("channel.delete", json!({"channel": "Cyan"})).unwrap();
+    assert!(s.active().unwrap().channel_view.all_inks, "both inks left are still active");
+    s.execute("channel.delete", json!({"channel": "Magenta"})).unwrap();
+    assert!(!s.active().unwrap().channel_view.all_inks);
+    assert_eq!(active(&s), Some(("Yellow".to_string(), true)));
+    delete_active(&mut s);
+}
+
 #[test]
 fn undo_and_redo_follow_the_deleted_ink() {
     let mut s = multichannel();
