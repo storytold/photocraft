@@ -827,6 +827,9 @@ fn edit_gradient_stop(sh: &mut ShapeLayer, p: &Value, cmd: &str) -> Result<()> {
     Ok(())
 }
 
+/// The History name of a fill colour changed in Layer Content Options, the same as a Solid Color fill layer's (#27157).
+pub const MODIFY_COLOR_FILL: &str = "Modify Color Fill Layer";
+
 pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.edit";
     if p.get("historyName").is_some_and(|v| !v.is_null() && v.as_str() != Some("Edit Shape")) {
@@ -840,7 +843,9 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => edit_history_name(s, id, p),
         // Path Selection's drag of the whole shape (#13290).
         Some(v) if v.as_str() == Some(super::paths::DRAG_PATHS) => super::paths::DRAG_PATHS,
-        Some(_) => return Err(bad(CMD, "`stepName` must be \"Drag Paths\"")),
+        // Layer Content Options' Color Picker (Solid Color) changing the fill, as a Solid Color fill layer's (#27157).
+        Some(v) if v.as_str() == Some(MODIFY_COLOR_FILL) && p.get("fill").is_some() => MODIFY_COLOR_FILL,
+        Some(_) => return Err(bad(CMD, "`stepName` must be \"Drag Paths\", or \"Modify Color Fill Layer\" with `fill`")),
     };
     with_shape(s, id, label, |sh, layer| {
         if let Some(v) = p.get("path") {
