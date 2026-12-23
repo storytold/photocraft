@@ -28,4 +28,9 @@ fn a_layer_in_a_locked_group_is_locked() {
     check(&s, &["LockGroup", "Inner", "InLock", "Background"], &["Top"]);
     s.execute("layer.setProps", json!({"locks": {"all": false}})).unwrap();
     check(&s, &["Background"], &["LockGroup", "Inner", "InLock", "Top"]);
+    // A group with only one lock on locks its contents too, as the dimmed lock on their rows shows.
+    s.execute("layer.setProps", json!({"locks": {"position": true}})).unwrap();
+    check(&s, &["LockGroup", "Inner", "InLock", "Background"], &["Top"]);
+    s.execute("layer.setProps", json!({"locks": {"position": false}})).unwrap();
+    check(&s, &["Background"], &["LockGroup", "Inner", "InLock", "Top"]);
 }
