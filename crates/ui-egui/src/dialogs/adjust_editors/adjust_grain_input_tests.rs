@@ -77,6 +77,56 @@ fn tab_commits_and_selects_each_next_field_then_wraps_to_amount() {
 }
 
 #[test]
+fn tab_without_edits_reaches_the_sliders_and_leaves_the_fields() {
+    let mut h = grain();
+    let amount = h.get_by_role_and_label(Role::SpinButton, "Amount").rect().center();
+    click(&mut h, amount);
+    for label in ["Amount", "Size", "Roughness"] {
+        assert!(h.get_by_role_and_label(Role::SpinButton, label).accesskit_node().is_focused(), "{label}");
+        key(&mut h, Key::Tab, Modifiers::NONE);
+        assert!(h.get_by_role_and_label(Role::Slider, label).accesskit_node().is_focused(), "{label} slider");
+        key(&mut h, Key::Tab, Modifiers::NONE);
+    }
+    assert!(!h.get_by_role_and_label(Role::SpinButton, "Amount").accesskit_node().is_focused());
+}
+
+#[test]
+fn wheel_carries_partial_notches_and_previews_whole_values() {
+    let mut h = grain();
+    let amount = h.get_by_role_and_label(Role::SpinButton, "Amount").rect().center();
+    click(&mut h, amount);
+    assert!(h.get_by_role_and_label(Role::SpinButton, "Amount").accesskit_node().is_focused());
+    h.hover_at(amount);
+    h.run_steps(2);
+    let turn = |h: &mut AppHarness, lines, modifiers| {
+        h.event_modifiers(
+            Event::MouseWheel {
+                source: egui::MouseWheelSource::Wheel,
+                unit: egui::MouseWheelUnit::Line,
+                delta: vec2(0.0, lines),
+                phase: egui::TouchPhase::Move,
+                modifiers,
+            },
+            modifiers,
+        );
+        h.run_steps(3);
+    };
+    let settle = (craft::behavior::GESTURE_GAP * 60.0).ceil() as usize + 4;
+    let history = history_len(&h);
+    turn(&mut h, 0.5, Modifiers::NONE);
+    assert!(h.state().live_adjust.is_none());
+    turn(&mut h, 0.5, Modifiers::NONE);
+    assert_eq!(h.state().live_adjust.as_ref().unwrap().1["amount"], 43.0);
+    h.run_steps(settle);
+    assert_eq!(stored(&h), [43.0, 28.0, 55.0]);
+    assert_eq!(history_len(&h), history + 1);
+    turn(&mut h, 1.0, Modifiers::ALT);
+    assert_eq!(h.state().live_adjust.as_ref().unwrap().1["amount"], 44.0);
+    h.run_steps(settle);
+    assert_eq!(stored(&h), [44.0, 28.0, 55.0]);
+}
+
+#[test]
 fn arrow_steps_use_shift_only_and_stop_at_the_bounds() {
     let mut h = grain();
     let roughness = h.get_by_role_and_label(Role::SpinButton, "Roughness").rect().center();

@@ -88,7 +88,7 @@ impl Component for GrainNumber<'_> {
     }
 
     fn scrub(&self) -> Option<Scrub<f64>> {
-        let travel = ValueDrag::relative(1.0, RANGE).coarse(10.0).fine(0.1).warp(true).hide_cursor(true);
+        let travel = ValueDrag::relative(1.0, RANGE).coarse(10.0).fine(0.1).hold_pointer(true);
         Some(Scrub::new(travel, |value| *value, whole).by_label().on_field())
     }
 
@@ -105,11 +105,11 @@ impl Component for GrainNumber<'_> {
         if let Some(value) = cx.intents().take_set_value().filter(|value| value.is_finite()) {
             cx.set(whole(value));
         }
-        if let Some(wheel) = cx.take_wheel() {
+        if let Some(wheel) = cx.take_value_wheel() {
             let from = cx.value().copied().unwrap_or_default();
-            let steps = ValueSteps::new(from, *RANGE.start(), *RANGE.end(), 1.0, 10.0).fine(0.1);
+            let steps = ValueSteps::new(from, *RANGE.start(), *RANGE.end(), 1.0, 10.0).fine(1.0);
             let next = match wheel_step(&steps, ValueAxes::Both, &wheel, cx.env.direction().is_rtl()) {
-                StepResult::Set(value) if value != from => Some(value),
+                StepResult::Set(value) if whole(value) != from => Some(whole(value)),
                 _ => None,
             };
             cx.wheel_run(wheel.phase, next);
@@ -178,7 +178,12 @@ pub(super) fn show(ui: &mut Ui, values: &mut [f64]) -> EditEvents<Vec<f64>> {
                 });
             if enabled && let Some(field) = field.inner {
                 fields[index] = Some(field.response.id);
-                if field.left_by_tab == Some(true) {
+                // Tab while entering a new value advances through the numeric fields. With
+                // no change, leave Tab to the normal focus order including sliders and the next group.
+                if field.left_by_tab == Some(true)
+                    && let Some(EditEvent::Commit { before, after, .. } | EditEvent::Set { before, after, .. }) = field.events.ended()
+                    && *before != craft::behavior::Mixed::Same(*after)
+                {
                     next_field = Some((index + 1) % fields.len());
                 }
                 lift_row(values, index, field.events, &mut events);
@@ -195,7 +200,6 @@ pub(super) fn show(ui: &mut Ui, values: &mut [f64]) -> EditEvents<Vec<f64>> {
                 lift_row(values, index, slider.events, &mut events);
             }
         }
-        // Let the framework commit as Tab leaves the field, then skip the intervening slider on forward Tab.
         if let Some(id) = next_field.and_then(|index| fields[index]) {
             focus::request(ui.ctx(), FocusTarget::Id(id));
             ui.ctx().request_repaint();
