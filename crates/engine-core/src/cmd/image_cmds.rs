@@ -226,9 +226,23 @@ fn whole_px(v: f64, min: f64, max: f64) -> f32 {
 
 /// [`scale_effects`] for a preview that draws a style at a reduced resolution: pattern scales
 /// follow `k` exactly, so the preview matches the style it stands for (a 2 % pattern drawn at a
-/// quarter of the size is 0.5 %, not the dialog's 1 % minimum).
+/// quarter of the size is 0.5 %, not the dialog's 1 % minimum). Pattern phases are in pixels, so
+/// they follow `k` too.
 pub fn scale_effects_preview(fx: &mut Effects, k: f32) {
     scale_effects_with(fx, k, false);
+    let phase = |p: &mut (f32, f32)| *p = (p.0 * k, p.1 * k);
+    for e in &mut fx.items {
+        match e {
+            Effect::Stroke(s) => phase(&mut s.fill.phase),
+            Effect::BevelEmboss(b) => {
+                if let Some(t) = &mut b.texture {
+                    phase(&mut t.phase);
+                }
+            }
+            Effect::PatternOverlay { phase: p, .. } => phase(p),
+            _ => {}
+        }
+    }
 }
 
 fn scale_effects_with(fx: &mut Effects, k: f32, clamp: bool) {
