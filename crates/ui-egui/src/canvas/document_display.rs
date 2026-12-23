@@ -630,6 +630,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         let beyond = cropped && crate::crop_ui::shows_beyond_canvas(app);
         let edge = border == PageBorder::Line && !beyond && !(cropped && crate::crop_ui::hides_canvas_edge(app));
         let region = beyond.then(|| crate::crop_ui::frame(app)).flatten().map(|frame| {
+            // An upright frame previews the pixels its crop keeps; a turned one all that it touches.
+            if frame.angle == 0.0 {
+                let [x, y, width, height] = crate::crop_ui::kept_pixels(frame.rect);
+                return PixelRect::new(x as i32, y as i32, (x + width) as i32, (y + height) as i32);
+            }
             let r = frame.turned_bounds();
             PixelRect::new(r.x0.floor() as i32, r.y0.floor() as i32, r.x1.ceil() as i32, r.y1.ceil() as i32)
         });

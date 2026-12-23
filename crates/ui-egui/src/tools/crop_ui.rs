@@ -210,12 +210,17 @@ pub(super) fn handle_event(app: &mut PhotocraftApp, event: impl Into<Option<Crop
     }
 }
 
+/// The whole pixels a crop to the frame `rect` keeps, as x, y, width and height.
+pub(crate) fn kept_pixels(rect: Rect) -> [f64; 4] {
+    [rect.x0.round(), rect.y0.round(), rect.width().round().max(1.0), rect.height().round().max(1.0)]
+}
+
 /// Runs `image.crop` for `commit` and returns whether the document accepted it.
 fn apply_commit(app: &mut PhotocraftApp, commit: &CropCommit) -> bool {
-    let rect = commit.frame.rect;
+    let [x, y, width, height] = kept_pixels(commit.frame.rect);
     let px = |v: f64| v.round().max(1.0) as u64;
     let mut params = json!({
-        "x": rect.x0.round(), "y": rect.y0.round(), "width": px(rect.width()), "height": px(rect.height()),
+        "x": x, "y": y, "width": px(width), "height": px(height),
         "deleteCroppedPixels": commit.delete_pixels,
     });
     if commit.fill == CropFill::ContentAware {

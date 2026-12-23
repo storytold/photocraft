@@ -222,17 +222,24 @@ fn drag_to(app: &mut PhotocraftApp, dx: f64, dy: f64) {
     pointer(app, ToolEvent::Move { x: x + dx, y: y + dy, pressure: 1.0 });
 }
 
+fn all_kept(app: &PhotocraftApp) -> Kept {
+    app.ctx().data(|d| d.get_temp::<Kept>(kept_id())).unwrap_or_default()
+}
+
+fn past(app: &PhotocraftApp) -> PastCanvas {
+    all_kept(app).remove(&CanvasHost::main(0).canvas_id()).expect("the canvas's entry")
+}
+
 /// The area the kept pictures were composited on, and the first one's texture.
 fn kept(app: &PhotocraftApp) -> (DRect, egui::TextureId) {
-    let id = egui::Id::unique(("crop-past-canvas", CanvasHost::main(0).canvas_id()));
-    let past = app.ctx().data(|d| d.get_temp::<PastCanvas>(id)).expect("pixels past the canvas");
+    let past = past(app);
     (past.area, past.bands[0].texture.id())
 }
 
 /// Whether the pictures were composited on the frame's own canvas, with no room around it.
 fn on_the_frame(app: &PhotocraftApp) -> bool {
-    let (area, frame) = (kept(app).0, crate::crop_ui::frame(app).unwrap().rect);
-    area.x1 == frame.x1.ceil() as i32 && area.y1 == frame.y1.ceil() as i32
+    let [x, y, w, h] = crate::crop_ui::kept_pixels(crate::crop_ui::frame(app).unwrap().rect).map(|v| v as i32);
+    kept(app).0 == DRect::new(x, y, x + w, y + h)
 }
 
 /// A dragged frame composites some room around itself, so a small move reuses the pixels; at rest the pixels are those
@@ -273,8 +280,51 @@ fn recovered_scratch_reads_composite_the_pixels_again() {
     assert_ne!(kept(&app).1, before);
 }
 
+/// A frame between pixels previews those its crop keeps, not every pixel it touches.
+#[test]
+fn a_frame_between_pixels_previews_what_the_crop_keeps() {
+    let mut app = dragged(document());
+    drag_to(&mut app, 23.4, 12.4);
+    let [x, y] = CANVAS.map(f64::from);
+    pointer(&mut app, ToolEvent::Up { x: x + 23.4, y: y + 12.4 });
+    crate::canvas::testing::frame(&mut app);
+    let frame = crate::crop_ui::frame(&app).unwrap().rect;
+    assert!(frame.x1.fract() > 0.1 && frame.x1.fract() < 0.5, "between pixels: {frame:?}");
+    let area = kept(&app).0;
+    assert!(crate::crop_ui::apply(&mut app), "the crop applies");
+    let size = app.session.active().unwrap().doc.size;
+    assert_eq!((area.width(), area.height()), (size.width, size.height));
+}
+
+/// The pictures go with the frame's document, and with the tool.
+#[test]
+fn the_kept_pictures_go_once_nothing_draws_them() {
+    let mut app = dragged(document());
+    assert!(!all_kept(&app).is_empty());
+    app.session.close(0);
+    app.sync_views();
+    assert!(all_kept(&app).is_empty(), "the document closed");
+    let mut app = dragged(document());
+    app.ui.tool = Tool::Hand;
+    crate::canvas::testing::frame(&mut app);
+    assert!(all_kept(&app).is_empty(), "another tool");
+}
+
+/// A drag further past the largest canvas does not run the refused crop again.
+#[test]
+fn a_refused_frame_is_not_tried_again_while_it_grows() {
+    let mut app = dragged(document());
+    drag_to(&mut app, 310_000.0, 10.0);
+    let refused = past(&app);
+    assert!(refused.bands.is_empty(), "the crop refuses {:?}", refused.area);
+    drag_to(&mut app, 320_000.0, 20.0);
+    assert_eq!(past(&app).area, refused.area, "the first refusal is kept");
+    drag_to(&mut app, 20.0, 10.0);
+    assert!(!past(&app).bands.is_empty(), "a frame the crop takes shows again");
+}
+
 fn look(factor: u32) -> Look {
-    Look { key: 0, fill: None, factor, sampled: false }
+    Look { key: 0, fill: None, factor, sampled: false, draft: false }
 }
 
 /// The crop copies the ring's pixels, not the picture inside the canvas; an effect still gets its whole layer.
@@ -292,6 +342,27 @@ fn the_scratch_copy_leaves_out_the_picture_inside_the_canvas() {
     doc.layers[0].effects.items.push(stroke(4.0));
     let styled = Scratch::new(&doc, area, canvas, look(1)).unwrap().doc;
     assert_eq!(alpha(&styled, 200), 1.0, "the effect reads the whole layer");
+}
+
+/// Zoomed out, the resting picture averages the pixels under each texel, as the canvas beside it does.
+#[test]
+fn the_resting_picture_averages_what_a_texel_covers() {
+    let canvas = DRect::from_xywh(0, 0, 100, 100);
+    let area = DRect::from_xywh(0, 0, 200, 100);
+    let mut doc = Document::new("lines", Size::new(100, 100), ColorMode::Rgb, SampleType::U8);
+    let mut layer = Layer::raster("Lines", doc.pixel_format());
+    for x in (100..200).step_by(2) {
+        layer.surface_mut().unwrap().fill_rect(DRect::from_xywh(x, 0, 1, 100), &[1.0, 0.0, 0.0, 1.0]);
+    }
+    doc.layers.push(layer);
+    let alpha = |draft: bool| {
+        let look = Look { draft, ..look(2) };
+        let images = Scratch::new(&doc, area, canvas, look).unwrap().images(&ring(area, canvas), look, |buf| display_image(None, buf), None);
+        let image = &images[0].2;
+        image[(image.width() / 2, image.height() / 2)].a()
+    };
+    assert!((64..192).contains(&alpha(false)), "half covered: {}", alpha(false));
+    assert!(!(64..192).contains(&alpha(true)), "a drag takes single pixels: {}", alpha(true));
 }
 
 fn stroke(size: f32) -> Effect {

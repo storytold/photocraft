@@ -2,6 +2,7 @@
 //! out of it, as the commit leaves them. The document's own picture, on the GPU and on the CPU, stops at the canvas, so
 //! the ring between the canvas and the frame is composited here and drawn beside it.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use craft::behavior::CanvasView;
@@ -32,6 +33,9 @@ const MAX_COMPOSITED: u64 = 64 << 20;
 /// The largest canvas whose drag composites every frame anew where its paint follows the canvas ([`paints_by_canvas`]).
 const MAX_EXACT_DRAG: u64 = 16 << 20;
 
+/// The kept pictures of every canvas, by the canvas's id.
+type Kept = HashMap<egui::Id, PastCanvas>;
+
 /// The ring's pictures, kept per canvas while the frame reaches past the document.
 #[derive(Clone)]
 struct PastCanvas {
@@ -39,6 +43,7 @@ struct PastCanvas {
     look: Look,
     /// The canvas the pixels were composited on: the frame, or while it is dragged an area around it.
     area: DRect,
+    /// Empty where the crop refuses `area`.
     bands: Vec<Band>,
 }
 
@@ -53,6 +58,8 @@ struct Look {
     factor: u32,
     /// View › Pixel Art Preview: texels are single pixels, not averages.
     sampled: bool,
+    /// The frame is dragged: a reduced picture may take single pixels where the resting one averages them.
+    draft: bool,
 }
 
 /// One side of the ring: the document area `rect` it shows, from a texture whose first texel starts at `origin`.
@@ -61,6 +68,18 @@ struct Band {
     rect: DRect,
     origin: [i32; 2],
     texture: TextureHandle,
+}
+
+fn kept_id() -> egui::Id {
+    egui::Id::unique("crop-past-canvas")
+}
+
+/// Drops the pictures no canvas draws any more: the Crop preview shows the active document as it is now, or none.
+pub(crate) fn drop_stale(app: &PhotocraftApp) {
+    let shown = app.session.active().filter(|_| crate::crop_ui::shows_beyond_canvas(app)).map(|st| Arc::downgrade(&st.doc));
+    app.ctx().data_mut(|d| {
+        d.get_temp_mut_or_default::<Kept>(kept_id()).retain(|_, past| shown.as_ref().is_some_and(|doc| past.snapshot.ptr_eq(doc)));
+    });
 }
 
 /// The layers' pixels of document `host.idx` between its canvas and `region`, the Crop frame's area, as shapes for the
@@ -73,29 +92,39 @@ pub(super) fn shapes(
     view: &CanvasView,
     region: Option<PixelRect>,
 ) -> Vec<Shape> {
-    let id = egui::Id::unique(("crop-past-canvas", host.canvas_id()));
+    // A canvas that is hidden or closed draws no more, so another one drops what it kept.
+    drop_stale(app);
+    let id = host.canvas_id();
     let current = app.session.documents().get(host.idx).map(|st| Arc::clone(&st.doc));
     let wanted = region.map(|r| DRect::new(r.x0, r.y0, r.x1, r.y1)).zip(current);
     let Some((region, committed)) = wanted.filter(|(region, doc)| !region.is_empty() && !doc.bounds().contains_rect(region)) else {
-        ctx.data_mut(|d| d.remove::<PastCanvas>(id));
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<Kept>(kept_id()).remove(&id));
         return Vec::new();
     };
     let canvas = committed.bounds();
     let (doc, preview_key) = display_doc(app, host.idx);
     let (display, display_key) = canvas_display(app, &doc, output);
     let overlay_key = Overlay::of(app, host.idx, &doc, output).map_or(0, |overlay| overlay.key.rotate_left(23));
+    let factor = factor(region, canvas, view.zoom * f64::from(ctx.pixels_per_point()), ctx.input(|i| i.max_texture_side));
+    let dragging = app.canvas_tools.crop.tool.dragging();
     let look = Look {
         key: crate::scratch_reads::with(preview_key ^ display_key ^ overlay_key),
         fill: crate::crop_ui::grown_fill(app, &committed),
-        factor: factor(region, canvas, view.zoom * f64::from(ctx.pixels_per_point()), ctx.input(|i| i.max_texture_side)),
+        factor,
         sampled: app.ui.view.pixel_art_preview,
+        draft: dragging && factor > 1,
     };
     // Room around a dragged frame would lay out paint that follows the canvas for the wrong canvas.
-    let roomed = app.canvas_tools.crop.tool.dragging() && (pixels(&canvas) > MAX_EXACT_DRAG || !paints_by_canvas(&doc.layers));
+    let roomed = dragging && (pixels(&canvas) > MAX_EXACT_DRAG || !paints_by_canvas(&doc.layers));
     let snapshot = Arc::downgrade(&committed);
+    let covers = |kept: &PastCanvas| {
+        // A frame around a refused one is refused as well.
+        let refused = kept.bands.is_empty() && region.contains_rect(&kept.area);
+        refused || if roomed && !kept.bands.is_empty() { kept.area.contains_rect(&region) } else { kept.area == region }
+    };
     let kept = ctx
-        .data(|d| d.get_temp::<PastCanvas>(id))
-        .filter(|kept| kept.snapshot.ptr_eq(&snapshot) && kept.look == look && if roomed { kept.area.contains_rect(&region) } else { kept.area == region });
+        .data_mut(|d| d.get_temp_mut_or_default::<Kept>(kept_id()).get(&id).cloned())
+        .filter(|kept| kept.snapshot.ptr_eq(&snapshot) && kept.look == look && covers(kept));
     let past = kept.unwrap_or_else(|| {
         let started = crate::gpu_canvas::now_ms();
         // A dragged frame changes with every move: composite some room around it, so most moves find their pixels.
@@ -112,7 +141,7 @@ pub(super) fn shapes(
         });
         app.perf.span("crop-past-canvas", crate::gpu_canvas::now_ms() - started);
         let past = PastCanvas { snapshot, look, area, bands };
-        ctx.data_mut(|d| d.insert_temp(id, past.clone()));
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<Kept>(kept_id()).insert(id, past.clone()));
         past
     });
     past.bands.iter().filter_map(|band| band.shape(view, region, look.factor)).collect()
@@ -216,7 +245,7 @@ impl Scratch {
             return Some(Self { doc, origin: [small.x0 * k, small.y0 * k], reduced: true });
         }
         let whole = cropped(doc, area, look.fill)?;
-        let reduced = k > 1 && !look.sampled && photocraft_compose::proxy::proxy_faithful(&whole);
+        let reduced = k > 1 && look.draft && !look.sampled && photocraft_compose::proxy::proxy_faithful(&whole);
         let doc = if reduced { Arc::new(photocraft_compose::proxy::proxy_document(&whole, look.factor)) } else { whole };
         Some(Self { doc, origin: [area.x0, area.y0], reduced })
     }
