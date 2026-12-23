@@ -103,6 +103,18 @@ pub fn smart_warp_doc_space(layer: &Layer) -> Option<Warp> {
     Some(Warp::custom(mesh, b))
 }
 
+/// The grid of `layer`'s stored warp with no edits, in document space: the patches [`smart_warp_doc_space`] shows (one
+/// for a preset or a cylinder) over the warp's source box, carried through the placement as that carries them.
+pub fn smart_flat_doc_space(layer: &Layer) -> Option<BezierMesh> {
+    let LayerContent::Smart(sm) = &layer.content else { return None };
+    let w = sm.warp.as_ref()?;
+    let [x0, y0, x1, y1] = w.bounds;
+    let one = || vec![0.0, 1.0];
+    let (us, vs) = w.mesh.as_ref().filter(|m| m.is_valid()).map_or_else(|| (one(), one()), |m| (m.us.clone(), m.vs.clone()));
+    let t = crate::smart_cmds::placement(sm);
+    Some(BezierMesh::fit(&|s, v| [x0 + s * (x1 - x0), y0 + v * (y1 - y0)], us, vs).map_points(|p| hom_apply(&t, p)))
+}
+
 /// A stored preset warp `w` under a placement `h` that only scales and moves, over its placed box
 /// `b`: the same style, Bend, H, V and orientation, as a preset is defined relative to its box
 /// (#12491). `None` for Custom, None and Cylinder, and under any other placement.

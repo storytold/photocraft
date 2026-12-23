@@ -461,10 +461,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         {
             return true;
         }
-        // A linked mask or a filter mask transforms with its layer, so the lock refuses it there too; an unlinked mask
-        // transforms by itself.
-        let unlinked_mask = target == "mask" && active.and_then(|l| l.mask.as_ref()).is_some_and(|m| !m.linked);
-        if !unlinked_mask && locked() {
+        if locked() {
             return true;
         }
         // Before a box opens, Warp already refuses an ordinary group. A separately targeted mask
