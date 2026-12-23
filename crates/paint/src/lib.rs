@@ -28,6 +28,7 @@ pub mod outline;
 mod pattern_cache;
 pub mod presets;
 pub mod procedural;
+mod reduced_tip;
 pub mod render;
 pub mod replace;
 pub mod retouch;
