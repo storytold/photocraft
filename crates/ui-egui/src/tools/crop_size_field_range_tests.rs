@@ -22,6 +22,7 @@ fn harness(unit: UnitKind) -> Harness<'static, Box<PhotocraftApp>> {
     session.add_document(doc, None);
     let mut app = PhotocraftApp::new(session, crate::Services::default());
     app.sync_views();
+    app.use_en_us_number_region_in_raw_ui();
     app.ui.tool = Tool::Crop;
     let crop = &mut app.ui.tool_options.crop;
     crop.ratio = CropRatio::Size;

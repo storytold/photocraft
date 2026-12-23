@@ -1496,7 +1496,7 @@ fn a_reduced_preview_reads_adjustment_masks_inside_the_box() {
     adjustment.mask = Some(mask);
     let (doc, red) = red_under(9, 2, vec![adjustment]);
     // Row 0 only, three source pixels per texel: the mask hides the adjustment over all of it.
-    let (image, _) = preview_image(&doc, red, None, photocraft_geom::Rect::new(0, 0, 9, 1), 3, false);
+    let (image, _) = preview_image(&doc, red, None, photocraft_geom::Rect::new(0, 0, 9, 1), 3, false, &[]);
     assert!(image.size[0] < 9, "the preview is reduced");
     assert!(image.pixels.iter().all(|&p| p == Color32::RED), "{:?}", image.pixels);
 }
@@ -1536,7 +1536,7 @@ fn pass_through_group_adjustments_keep_the_group_mixing() {
             }
         }
         let (doc, red) = red_under(16, 16, vec![group]);
-        let (image, _) = preview_image(&doc, red, None, photocraft_geom::Rect::new(0, 0, 16, 16), 4096, false);
+        let (image, _) = preview_image(&doc, red, None, photocraft_geom::Rect::new(0, 0, 16, 16), 4096, false, &[]);
         let at = |x: usize| image.pixels[4 * image.size[0] + x];
         let expected = match case {
             Case::Plain => (cyan, cyan),
@@ -1651,7 +1651,7 @@ fn nested_group_preview_excludes_its_siblings() {
     let target_id = target.id;
     doc.layers.push(Layer::group("parent", vec![target, sibling]));
 
-    let (image, _) = preview_image(&st.doc, target_id, None, photocraft_geom::Rect::new(8, 8, 24, 24), 4096, false);
+    let (image, _) = preview_image(&st.doc, target_id, None, photocraft_geom::Rect::new(8, 8, 24, 24), 4096, false, &[]);
     assert_eq!(image.pixels[8 * image.size[0] + 8], Color32::from_rgb(255, 0, 0), "a sibling in the parent group must not be baked into the moving texture");
 }
 
@@ -1750,7 +1750,7 @@ fn nested_group_preview_detaches_every_clipped_ancestor() {
     outer.clipped = true;
     doc.layers.push(outer);
 
-    let (image, _) = preview_image(&st.doc, target_id, None, photocraft_geom::Rect::new(8, 8, 24, 24), 4096, false);
+    let (image, _) = preview_image(&st.doc, target_id, None, photocraft_geom::Rect::new(8, 8, 24, 24), 4096, false, &[]);
     assert_eq!(image.pixels[8 * image.size[0] + 8], Color32::from_rgb(255, 0, 0), "hidden clipping bases must not make a nested target disappear");
 }
 
@@ -1770,7 +1770,7 @@ fn several_preview_detaches_clipped_ancestors() {
     group.clipped = true;
     doc.layers.push(Layer::raster("hidden base", PixelFormat::RGBA8));
     doc.layers.push(group);
-    let shown = Several::shown(doc, &[first_id, second_id], &[]);
+    let shown = Several::shown(doc, &[first_id, second_id], &[], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[16 * image.size[0] + 16], Color32::from_rgb(255, 0, 0));
     assert_eq!(image.pixels[16 * image.size[0] + 40], Color32::from_rgb(0, 255, 0));
@@ -1867,7 +1867,7 @@ fn several_preview_keeps_inner_clipping_while_detaching_unmoving_outer_base() {
     doc.layers.push(Layer::raster("unmoving outer base", PixelFormat::RGBA8));
     doc.layers.push(group);
 
-    let shown = Several::shown(doc, &[inner_base_id, inner_clip_id], &[]);
+    let shown = Several::shown(doc, &[inner_base_id, inner_clip_id], &[], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[24 * image.size[0] + 24], Color32::GREEN, "inner clipped layer shows inside its moving inner base");
     assert_eq!(image.pixels[8 * image.size[0] + 8], Color32::TRANSPARENT, "inner clipped layer stays clipped outside its moving inner base");
@@ -1891,7 +1891,7 @@ fn several_preview_keeps_clipping_when_selected_base_is_hidden() {
     let clip_id = clip.id;
     doc.layers.push(clip);
 
-    let shown = Several::shown(doc, &[base_id, clip_id], &[]);
+    let shown = Several::shown(doc, &[base_id, clip_id], &[], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[24 * image.size[0] + 24], Color32::TRANSPARENT, "hidden base keeps its clipped layer hidden");
     assert_eq!(image.pixels[8 * image.size[0] + 8], Color32::TRANSPARENT);
@@ -1919,7 +1919,7 @@ fn several_preview_keeps_whole_clipped_layers_over_the_unselected_part_of_a_lift
     doc.layers.push(group);
 
     let (part, _) = photocraft_engine::transform_cmds::split_selected(doc.layer(base_id).unwrap().surface().unwrap(), &sel).unwrap();
-    let shown = Several::shown(doc, &[base_id, group_id], &[(base_id, part)]);
+    let shown = Several::shown(doc, &[base_id, group_id], &[(base_id, part)], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[24 * image.size[0] + 40], Color32::GREEN, "the group shows over the unselected part of its base");
 }
@@ -1945,7 +1945,7 @@ fn several_preview_keeps_nested_whole_layers_over_the_unselected_part_of_a_lifte
     doc.layers.push(outer);
 
     let (part, _) = photocraft_engine::transform_cmds::split_selected(doc.layer(base_id).unwrap().surface().unwrap(), &sel).unwrap();
-    let shown = Several::shown(doc, &[base_id, nested_id], &[(base_id, part)]);
+    let shown = Several::shown(doc, &[base_id, nested_id], &[(base_id, part)], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[24 * image.size[0] + 40], Color32::GREEN, "the nested group shows over the unselected part of the base");
 }
@@ -1971,7 +1971,7 @@ fn several_preview_detaches_layers_clipped_to_a_partly_moving_group_base() {
     let clip_id = clip.id;
     doc.layers.push(clip);
 
-    let shown = Several::shown(doc, &[moving_id, clip_id], &[]);
+    let shown = Several::shown(doc, &[moving_id, clip_id], &[], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[32 * image.size[0] + 48], Color32::GREEN, "the clipped layer shows over the group child left on the canvas");
 }
@@ -1998,7 +1998,7 @@ fn several_preview_keeps_whole_clipped_layers_over_the_unselected_part_of_a_lift
     let clip_id = clip.id;
     doc.layers.push(clip);
 
-    let shown = Several::shown(doc, &[child_id, clip_id], &[(child_id, part)]);
+    let shown = Several::shown(doc, &[child_id, clip_id], &[(child_id, part)], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[24 * image.size[0] + 40], Color32::GREEN, "the clipped layer shows over the unselected part of the group child");
 }
@@ -2009,7 +2009,7 @@ fn unknown_preview_target_keeps_the_previous_document_fallback() {
     let st = app.session.active().unwrap();
     // The canvas's preview document (`pv.doc` after `show_in_canvas`) cannot be reached from a
     // trial without a canvas; the fallback is `preview_image`'s, which `show_in_canvas` reads.
-    let (image, _) = preview_image(&st.doc, LayerId::fresh(), None, photocraft_geom::Rect::new(8, 8, 24, 24), 4096, false);
+    let (image, _) = preview_image(&st.doc, LayerId::fresh(), None, photocraft_geom::Rect::new(8, 8, 24, 24), 4096, false, &[]);
     assert_eq!(image.pixels[8 * image.size[0] + 8], Color32::from_rgb(255, 0, 0));
 }
 
@@ -2027,7 +2027,7 @@ fn full_resolution_unless_over_the_texture_limit() {
         }
     }
     let r = photocraft_geom::Rect::new(0, 0, 500, 300);
-    let full = super::preview::read_surface(&s, r, 8192);
+    let full = super::preview::read_surface(&s, r, 8192, None);
     assert_eq!(full.image.size, [500, 300]);
     assert_eq!(full.base_uv, [1.0, 1.0]);
     for (at, pixel) in full.image.pixels.iter().enumerate() {
@@ -2037,20 +2037,20 @@ fn full_resolution_unless_over_the_texture_limit() {
 
     // Over the limit: every complete 2 x 2 block has two opaque and two transparent pixels.
     let half = Color32::from_rgba_premultiplied(128, 128, 128, 128);
-    let small = super::preview::read_surface(&s, r, 256);
+    let small = super::preview::read_surface(&s, r, 256, None);
     assert_eq!(small.image.size, [250, 150]);
     assert!(small.image.pixels.iter().all(|color| *color == half));
     assert_eq!(small.base_uv, [1.0, 1.0]);
 
     // An unaligned rectangle crosses the tile boundary and ends with a partial batch and texels.
-    let odd = super::preview::read_surface(&s, photocraft_geom::Rect::new(0, 247, 301, 268), 256);
+    let odd = super::preview::read_surface(&s, photocraft_geom::Rect::new(0, 247, 301, 268), 256, None);
     assert_eq!(odd.image.size, [151, 11]);
     assert!(odd.base_uv[0] < 1.0 && odd.base_uv[1] < 1.0);
     let (corner, rest) = odd.image.pixels.split_last().unwrap();
     assert!(rest.iter().all(|color| *color == half));
     assert_eq!(*corner, Color32::TRANSPARENT);
     // Empty rect: a placeholder, no panic.
-    assert_eq!(super::preview::read_surface(&s, photocraft_geom::Rect::new(5, 5, 5, 9), 256).image.size, [1, 1]);
+    assert_eq!(super::preview::read_surface(&s, photocraft_geom::Rect::new(5, 5, 5, 9), 256, None).image.size, [1, 1]);
 }
 
 #[test]
@@ -2104,7 +2104,7 @@ fn warp_mode_drags_anchor_with_handles_splits_and_commits() {
     split(&mut app, "edit.transform.splitWarpCrosswise", None).unwrap();
     let split_m = warp_mesh(&app);
     assert_eq!(split_m.points.last().copied(), Some(Point::new(42.0, 38.0)), "the corner survives the cut");
-    assert!(split_m.us.iter().any(|u| (u - 1.0 / 3.0).abs() < 1e-6) && split_m.us.iter().any(|u| (u - 0.5).abs() < 1e-6));
+    assert!(split_m.columns() == 2 && split_m.rows() == 2 && split_m.us.iter().any(|u| (u - 0.5).abs() < 1e-6), "only the cut at the centre: {:?}", split_m.us);
     commit(&mut app);
     let st = app.session.active().unwrap();
     let b = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
@@ -2229,6 +2229,9 @@ fn an_armed_split_places_one_line_and_disarms() {
     assert!(app.transform_preview.as_ref().unwrap().split.is_none(), "the mode ends after one split");
 }
 
+#[path = "warp_split_canvas_tests.rs"]
+mod warp_split_canvas_tests;
+
 /// A preset warp becomes a custom one only when an edit reaches the grid; a pass with no edit
 /// leaves it alone (no invisible undo step).
 #[test]
@@ -2314,7 +2317,7 @@ fn preview_applies_the_linked_mask() {
         let st = app.session.active().unwrap();
         let id = st.active_layer.unwrap();
         let b = photocraft_geom::Rect::new(8, 8, 24, 24);
-        let (img, _) = preview_image(&st.doc, id, None, b, 4096, false);
+        let (img, _) = preview_image(&st.doc, id, None, b, 4096, false, &[]);
         // Texel x = doc x − 8: x 10 is hidden by the mask, x 20 shows.
         assert_eq!(texel_alpha(&img, 12, 4), 255);
         assert_eq!(texel_alpha(&img, 2, 4), if linked { 0 } else { 255 }, "linked={linked}");
@@ -2329,7 +2332,7 @@ fn preview_applies_the_linked_mask() {
     let id = st.active_layer.unwrap();
     let (lifted, _) = photocraft_engine::transform_cmds::split_selected(st.doc.layer(id).unwrap().surface().unwrap(), &sel).unwrap();
     let b = photocraft_geom::Rect::new(8, 8, 20, 24);
-    let (img, _) = preview_image(&st.doc, id, Some(&lifted), b, 4096, false);
+    let (img, _) = preview_image(&st.doc, id, Some(&lifted), b, 4096, false, &[]);
     assert_eq!(texel_alpha(&img, 2, 4), 0, "masked");
     assert_eq!(texel_alpha(&img, 10, 4), 255, "revealed");
 }
@@ -2402,7 +2405,7 @@ fn preview_feathers_the_linked_mask() {
     let st = app.session.active().unwrap();
     let id = st.active_layer.unwrap();
     let b = photocraft_geom::Rect::new(8, 8, 24, 24);
-    let (img, _) = preview_image(&st.doc, id, None, b, 4096, false);
+    let (img, _) = preview_image(&st.doc, id, None, b, 4096, false, &[]);
     // Texel x 7 = doc x 15, just inside the hidden half; texel x 8 = doc x 16, just revealed.
     assert!(texel_alpha(&img, 7, 4) > 0, "the feather reaches into the hidden side");
     assert!(texel_alpha(&img, 8, 4) < 255, "the feather reaches into the revealed side");
@@ -2431,7 +2434,7 @@ fn preview_of_a_clipped_smart_object_is_not_empty() {
     let st = app.session.active().unwrap();
     let id = st.active_layer.unwrap();
     assert!(st.doc.layer(id).unwrap().clipped);
-    let (img, _) = preview_image(&st.doc, id, None, photocraft_geom::Rect::new(0, 0, 64, 64), 4096, false);
+    let (img, _) = preview_image(&st.doc, id, None, photocraft_geom::Rect::new(0, 0, 64, 64), 4096, false, &[]);
     assert_eq!(texel_alpha(&img, 32, 32), 255, "the moving object shows");
 }
 
@@ -2524,7 +2527,14 @@ fn linked_mask_target_transforms_the_layer() {
     let ctx = app.ctx().clone();
     begin(&mut app, &ctx).unwrap();
     assert_eq!(open(&app).target, None);
-    assert_eq!(rect_of(open(&app)), [8.0, 8.0, 24.0, 24.0]);
+    // The box frames what the mask shows, not the hidden left half of the square (#12724).
+    assert_eq!(rect_of(open(&app)), [16.0, 8.0, 24.0, 24.0]);
+    // Moved 10 px right, the hidden pixels go along with the shown ones.
+    set_quad(&mut app, [[26.0, 8.0], [34.0, 8.0], [34.0, 24.0], [26.0, 24.0]]);
+    commit(&mut app);
+    let st = app.session.active().unwrap();
+    let pixels = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
+    assert_eq!(pixels, photocraft_geom::Rect::new(18, 8, 34, 24), "the whole square moved");
 }
 
 /// ⌘T with Path Selection and a path transforms the path, not the layer's pixels, as one
@@ -3330,9 +3340,154 @@ fn an_emptied_paragraph_shows_no_transform_controls() {
     assert!(crate::canvas::transform_controls_frame(&app).is_none(), "so the Move tool shows no controls for it");
 }
 
+#[test]
+fn free_transform_selection_of_adjustment_layer_mask_previews_and_commits() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 80, "height": 80, "background": "white"})).unwrap();
+    app.session.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("paint mask", |doc, _| {
+            let m = doc.layer_mut(id).unwrap().mask.as_mut().unwrap();
+            assert!(m.linked);
+            m.surface.fill_rect(photocraft_geom::Rect::new(10, 10, 30, 30), &[0.0]);
+            m.surface.fill_rect(photocraft_geom::Rect::new(10, 50, 30, 70), &[0.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    assert_eq!(open(&app).target, Some(json!("mask")), "selection transform targets the mask");
+    assert_eq!(rect_of(open(&app)), [10.0, 10.0, 30.0, 30.0]);
+    let pv = app.transform_preview.as_ref().unwrap();
+    let preview_layer = pv.doc.layer(id).unwrap();
+    assert!(preview_layer.visible, "unselected parts of the adjustment stay visible during preview");
+    let preview_mask = &preview_layer.mask.as_ref().unwrap().surface;
+    assert!(preview_mask.sample_channel(15, 15, 0) > 0.99, "selected mask region is vacated in preview doc");
+    assert!(preview_mask.sample_channel(15, 55, 0) < 0.01, "unselected mask region stays intact in preview doc");
+    let shown = shown_texels(&app);
+    assert_eq!(texel_alpha(&shown, 5, 5), 255, "lifted mask preview has opaque texels");
+    move_box(&mut app, 30.0, 0.0);
+    commit(&mut app);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let st = app.session.active().unwrap();
+    let m = &st.doc.layer(id).unwrap().mask.as_ref().unwrap().surface;
+    assert!(m.sample_channel(15, 15, 0) > 0.99 && m.sample_channel(45, 15, 0) < 0.01, "selected mask moved");
+    assert!(m.sample_channel(15, 55, 0) < 0.01, "unselected mask stayed put");
+}
+
+#[test]
+fn free_transform_selection_of_pixel_layer_targeted_linked_mask_previews_mask() {
+    let mut app = masked_app(true);
+    app.ui.mask_target = true;
+    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 16})).unwrap();
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    assert_eq!(open(&app).target, Some(json!("mask")));
+    let shown = shown_texels(&app);
+    assert_eq!(texel_alpha(&shown, 4, 4), 255, "targeted mask selection previews its own mask texels");
+    move_box(&mut app, 20.0, 0.0);
+    commit(&mut app);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let st = app.session.active().unwrap();
+    let l = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    assert_eq!(l.surface().unwrap().content_bounds(), photocraft_geom::Rect::new(8, 8, 24, 24), "layer pixels stay untouched");
+    let m = &l.mask.as_ref().unwrap().surface;
+    assert!(m.sample_channel(4, 4, 0) > 0.99 && m.sample_channel(24, 4, 0) < 0.01, "selected mask moved");
+}
+
 #[cfg(test)]
 #[path = "warp_type_defaults_tests.rs"]
 mod warp_type_defaults_tests;
+
+/// #17186: while Free Transform is open the Navigator draws the moving pixels where the box puts them, over its image of
+/// the document without them; once the box ends it draws nothing extra.
+#[test]
+fn the_navigator_follows_the_open_box_and_lets_go_when_it_ends() {
+    let mut h = harness(app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24)), egui::vec2(1400.0, 900.0));
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    let view = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(128.0, 128.0));
+    let bounds = |app: &PhotocraftApp| {
+        let mut out = egui::Rect::NOTHING;
+        for shape in navigator_shapes(app, &ctx, view) {
+            let egui::Shape::Mesh(mesh) = shape else { continue };
+            for v in &mesh.vertices {
+                out.extend_with(v.pos);
+            }
+        }
+        out
+    };
+    assert!(!bounds(h.state()).is_positive(), "nothing extra without a box");
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(2);
+    let before = bounds(h.state());
+    assert!(before.is_positive(), "the moving pixels are drawn while the box is open");
+    move_box(h.state_mut(), 32.0, 0.0);
+    h.run_steps(2);
+    let after = bounds(h.state());
+    assert!(after.min.x > before.min.x + 1.0, "the Navigator shows the pixels where the box put them: {before:?} -> {after:?}");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().ui.transform.is_none());
+    assert!(!bounds(h.state()).is_positive(), "the box ended: nothing extra");
+}
+
+/// #17186: the Navigator's texture for the layers over the box goes when the box ends, not only when the document closes.
+#[test]
+fn the_navigators_covering_texture_goes_when_the_box_ends() {
+    let mut h = harness(app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24)), egui::vec2(1400.0, 900.0));
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    let doc = h.state().session.active().unwrap().doc.id;
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(2);
+    let tex = ctx.load_texture("navigator-above-test", egui::ColorImage::filled([8, 8], egui::Color32::WHITE), egui::TextureOptions::LINEAR);
+    let id = tex.id();
+    ctx.data_mut(|d| d.insert_temp(navigator_above_key(doc), ((0u64, 0u64, 0u64), tex)));
+    h.run_steps(2);
+    assert!(ctx.tex_manager().read().meta(id).is_some(), "the texture stays while the box is open");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().ui.transform.is_none());
+    assert!(ctx.tex_manager().read().meta(id).is_none(), "the box ended: the texture is released");
+}
+
+/// A large covering composite is shrunk to the Navigator's scale, keeping its look and its transparency.
+#[test]
+fn the_navigator_shrinks_a_large_covering_composite() {
+    assert_eq!(super::draw::navigator_size([100, 100], [100, 100], [100, 100]), None, "a small one is kept");
+    let size = super::draw::navigator_size([4096, 2048], [4096, 2048], [4096, 2048]).unwrap();
+    assert!(size[0] < 4096 && size[1] < 2048 && size[0] > size[1], "shrunk, keeping its shape: {size:?}");
+    let mut image = egui::ColorImage::filled([64, 64], egui::Color32::TRANSPARENT);
+    for y in 0..64 {
+        for x in 0..32 {
+            image.pixels[y * 64 + x] = egui::Color32::from_rgba_premultiplied(255, 0, 0, 255);
+        }
+    }
+    let small = super::draw::shrink(&image, [8, 8]);
+    assert_eq!(small.size, [8, 8]);
+    assert_eq!(small.pixels[0], egui::Color32::from_rgba_premultiplied(255, 0, 0, 255), "the covered side stays opaque");
+    assert_eq!(small.pixels[7], egui::Color32::TRANSPARENT, "the open side stays clear");
+}
+
+/// #17186: the Navigator panel replays its last run while its version holds, so the version must move with the box.
+#[test]
+fn a_box_drag_moves_the_navigator_panels_version() {
+    let mut h = harness(app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24)), egui::vec2(1400.0, 900.0));
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(2);
+    let key = |app: &PhotocraftApp| crate::panels::region_versions::panel(app, "navigator");
+    let before = key(h.state());
+    assert_eq!(before, key(h.state()), "the same state settles");
+    move_box(h.state_mut(), 32.0, 0.0);
+    assert_ne!(before, key(h.state()), "a drag that moves only the box changes the version");
+}
 
 #[path = "right_click_distance_tests.rs"]
 mod right_click_distance_tests;
@@ -3342,3 +3497,21 @@ mod free_transform_smart_filter_preview_tests;
 
 #[path = "warp_guide_options_tests.rs"]
 mod warp_guide_options_tests;
+
+/// With several layers selected the active layer's unlinked mask still has a box of its own; a linked one moves with
+/// the layers.
+#[test]
+fn only_an_unlinked_mask_is_a_target_of_its_own_among_several_layers() {
+    for linked in [false, true] {
+        let mut app = masked_app(linked);
+        let masked = app.session.active().unwrap().active_layer.unwrap();
+        let other = app.session.execute("layer.new.layer", json!({"name": "Other"})).unwrap()["layer"].as_u64().unwrap();
+        app.session.execute("layer.select", json!({"layer": other})).unwrap();
+        app.session.execute("layer.select", json!({"layer": masked.0, "mode": "add"})).unwrap();
+        app.sync_views();
+        app.ui.mask_target = true;
+        let ctx = app.ctx().clone();
+        begin(&mut app, &ctx).unwrap();
+        assert_eq!(open(&app).target.is_some(), !linked, "linked {linked}");
+    }
+}

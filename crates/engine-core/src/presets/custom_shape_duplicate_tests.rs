@@ -290,3 +290,59 @@ fn a_position_in_a_padded_group_name_counts_in_that_group() {
     edit(&mut s, json!({"action": "rename", "preset": "Badge", "group": " Set ", "name": "Mine"})).unwrap();
     assert_eq!(s.presets().shapes.iter().find(|g| g.name == " Set ").unwrap().items[0].name, "Mine", "the name alone renames it");
 }
+
+/// Without defined custom shapes, two library groups named "Custom Shapes" count in list order: position 0 is the
+/// first group's shape, as the params doc says, and [`super::shape_position`] gives the positions back.
+#[test]
+fn library_groups_of_the_custom_name_count_in_order_without_defined_shapes() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
+    let shape = |name: &str, path: &str| super::ShapePreset { name: name.into(), path: super::parse(path).unwrap(), id: None };
+    s.presets_mut().shapes.push(super::Group::new(CUSTOM_GROUP, vec![shape("A", "M 0 0 L 10 0 L 10 10 Z")]));
+    s.presets_mut().shapes.push(super::Group::new(CUSTOM_GROUP, vec![shape("B", "M 0 0 L 10 0 L 10 10 L 0 10 Z")]));
+    assert!(custom_shapes(&s).is_empty());
+    let groups = super::all_groups(&s);
+    let first = groups.iter().position(|g| g.name == CUSTOM_GROUP).unwrap();
+    let has_custom = super::has_custom_shapes(&s);
+    assert_eq!(super::shape_at_position(&groups, CUSTOM_GROUP, 0, has_custom), Some((first, 0)), "position 0 is A");
+    assert_eq!(super::shape_at_position(&groups, CUSTOM_GROUP, 1, has_custom), Some((first + 1, 0)), "position 1 is B");
+    for position in 0..2 {
+        let (gi, ii) = super::shape_at_position(&groups, CUSTOM_GROUP, position, has_custom).unwrap();
+        assert_eq!(super::shape_position(&groups, gi, ii, has_custom), Some(position), "round trip of {position}");
+    }
+    assert_eq!(placed_knots(&mut s, json!({"preset": "A", "group": CUSTOM_GROUP, "position": 0})), 3, "the command agrees");
+    edit(&mut s, json!({"action": "rename", "preset": "B", "group": CUSTOM_GROUP, "position": 1, "name": "C"})).unwrap();
+    assert_eq!(s.presets().shapes[first + 1].items[0].name, "C");
+}
+
+/// A rename or delete by name addressed to a padded group (` Set `) that does not have the shape is refused, even when
+/// the group of the trimmed name (`Set`) has it: the shape there is left alone.
+#[test]
+fn a_padded_group_without_the_shape_refuses_a_rename_or_delete_by_name() {
+    let mut s = two_tris();
+    let mut shapes = super::all_groups(&s).pop().unwrap().items;
+    let (mut y, mut x) = (shapes.swap_remove(1), shapes.swap_remove(0));
+    (x.name, y.name) = ("X".into(), "Y".into());
+    s.presets_mut().shapes.push(super::Group::new("Set", vec![x]));
+    s.presets_mut().shapes.push(super::Group::new(" Set ", vec![y]));
+    let before = s.presets().shapes.clone();
+    assert!(edit(&mut s, json!({"action": "rename", "preset": "X", "group": " Set ", "name": "Z"})).is_err(), "rename is refused");
+    assert!(edit(&mut s, json!({"action": "delete", "preset": "X", "group": " Set "})).is_err(), "delete is refused");
+    assert_eq!(s.presets().shapes, before, "X in \"Set\" is unchanged");
+}
+
+/// A list of names to delete from a padded group (` Set ` next to `Set`) deletes from that group, not the trimmed one.
+#[test]
+fn a_list_of_names_deletes_from_the_padded_group() {
+    let mut s = two_tris();
+    let shapes = super::all_groups(&s).pop().unwrap().items;
+    let tri = shapes[0].clone();
+    s.presets_mut().shapes.push(super::Group::new("Set", vec![tri.clone()]));
+    s.presets_mut().shapes.push(super::Group::new(" Set ", vec![tri]));
+    let (set, padded) = (s.presets().shapes.len() - 2, s.presets().shapes.len() - 1);
+    edit(&mut s, json!({"action": "delete", "preset": ["TriS"], "group": " Set "})).unwrap();
+    assert_eq!(s.presets().shapes[set].items.len(), 1, "\"Set\" is unchanged");
+    assert!(s.presets().shapes[padded].items.is_empty(), "\" Set \" lost the shape");
+    assert!(edit(&mut s, json!({"action": "delete", "preset": ["TriS"], "group": " Set "})).is_err(), "no shape left there");
+    assert_eq!(s.presets().shapes[set].items.len(), 1);
+}

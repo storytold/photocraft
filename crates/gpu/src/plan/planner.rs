@@ -1,6 +1,6 @@
 use super::lower::{
-    Paint, adjustment_on_gpu, adjustment_program, check_gradient_stops, clipped_on_cpu, dividing_shapeless_on_cpu, gradient_rows, overlay_placement, placement,
-    shapeless_blend, single_content_pass, stroke_widths, style_index,
+    Paint, adjustment_on_gpu, adjustment_program_in, check_gradient_stops, clipped_on_cpu, dividing_shapeless_on_cpu, fill_placement, gradient_rows,
+    overlay_placement, placement, reads_neighbours, shapeless_blend, single_content_pass, stroke_widths, style_index,
 };
 use super::types::{Checkpoint, DocCtx, FxLayer, Kernel, MapRef, MaskUse, Pass, Role, SurfaceRef, TexUse, Unsupported};
 use crate::textures::TexKind;
@@ -1101,8 +1101,7 @@ impl<'a> Planner<'a> {
                 let Some(pat) = photocraft_doc::pattern::find(self.cx.patterns, id, name).filter(|p| p.is_paintable()) else { return Ok(empty) };
                 check_minified_pattern(*scale)?;
                 let frame = self.fill_frame(layer);
-                let anchor = if frame.is_empty() { (0.0, 0.0) } else { (f64::from(frame.x0), f64::from(frame.y0)) };
-                let paint = Paint::Pattern(pat, placement(anchor, *link, *phase, *scale, *angle));
+                let paint = Paint::Pattern(pat, fill_placement(frame, *link, *phase, *scale, *angle));
                 let canvas = self.cx.canvas;
                 let s = self.paint(empty, empty, Cov::One, &paint, BlendMode::Normal, 1.0, 0, canvas, canvas);
                 if self.has_masks(layer) {
@@ -1239,6 +1238,9 @@ impl<'a> Planner<'a> {
 
     /// adjust::apply_with on a slot (consumes it).
     fn adjust(&mut self, adj: &Adjustment, src: Slot) -> Result<Slot, Unsupported> {
+        if reads_neighbours(adj) {
+            return Err(Unsupported(format!("{} reads the pixels around each pixel or lays a veil (evaluated on the CPU)", adj.label())));
+        }
         // The RAW Develop pipeline has no kernel here (#1755).
         if matches!(adj, Adjustment::RawDevelop { .. }) {
             return Err(Unsupported("RAW Develop adjustment (evaluated on the CPU)".into()));
@@ -1259,7 +1261,7 @@ impl<'a> Planner<'a> {
         }
         let mut p = Pass::new(Kernel::Adjust, 0);
         p.a = Some(src);
-        let (kind, params, lut) = adjustment_program(adj, self.cx.transfer, self.cx.depth, self.cx.mode);
+        let (kind, params, lut) = adjustment_program_in(adj, self.cx.transfer, self.cx.depth, self.cx.mode, self.cx.canvas);
         p.adjust_kind = kind;
         p.params = params;
         p.lut = lut;
@@ -1610,7 +1612,9 @@ impl<'a> Planner<'a> {
             if in_blend {
                 p.fill = layer.fill_opacity;
             }
-            p.flags = gamma_flag(layer);
+            // The effect shape applies the layer mask at the final merge. The relative alpha
+            // from FxInit therefore enters Fill against an opaque (unmasked) coverage here.
+            p.flags = gamma_flag(layer) | shapeless_flag(layer);
             p.extra[3] = photocraft_compose::text_gamma(layer);
             p.clip = Some(clip);
             l = self.emit(p);

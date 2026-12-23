@@ -64,13 +64,18 @@ pub(crate) fn release(app: &mut PhotocraftApp, p: [f64; 2]) -> bool {
     let b = LayerBox { end: p, ..b };
     let (w, h) = (b.end[0] - b.start[0], b.end[1] - b.start[1]);
     if w == 0.0 && h == 0.0 && !b.add {
-        // A click on the pasteboard clears the layer target; a drag from there still
-        // uses the marquee, and a click on transparent pixels inside the canvas does not.
+        // A pasteboard click clears the layer target. With Auto-Select the same goes for
+        // empty canvas between artboards. Wait for release so a drag still uses the marquee.
         if let Some(st) = app.session.active() {
-            let rect = st.doc.bounds();
-            let outside =
-                b.start[0] < f64::from(rect.x0) || b.start[1] < f64::from(rect.y0) || b.start[0] >= f64::from(rect.x1) || b.start[1] >= f64::from(rect.y1);
-            if outside {
+            let outside = |rect: photocraft_geom::Rect| {
+                b.start[0] < f64::from(rect.x0) || b.start[1] < f64::from(rect.y0) || b.start[0] >= f64::from(rect.x1) || b.start[1] >= f64::from(rect.y1)
+            };
+            let between_boards = b.move_auto_select
+                && app.ui.tool_options.move_auto_select
+                && !b.clear_on_empty
+                && st.doc.has_artboards()
+                && st.doc.layers.iter().filter_map(|layer| layer.artboard()).all(|board| outside(board.rect));
+            if outside(st.doc.bounds()) || between_boards {
                 let _ = app.run("select.deselectLayers", json!({}));
             }
         }

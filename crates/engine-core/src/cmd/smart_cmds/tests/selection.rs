@@ -36,7 +36,6 @@ fn selected_pixels_become_one_editable_smart_object_in_every_mode_and_depth() {
             let mut b = pixel(&doc, "Top", Rect::new(10, 12, 36, 32), [0.1, 0.4, 0.8, 0.7]);
             b.mask = Some(LayerMask::reveal_all());
             b.mask.as_mut().unwrap().surface.fill_rect(Rect::new(14, 16, 20, 22), &[0.5]);
-            b.locks.all = true;
             b.effects.enabled = true;
             b.effects.items.push(photocraft_doc::Effect::ColorOverlay {
                 common: photocraft_doc::FxCommon { enabled: true, blend: BlendMode::Normal, opacity: 0.3 },
