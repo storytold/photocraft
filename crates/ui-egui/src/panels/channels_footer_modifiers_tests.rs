@@ -128,6 +128,35 @@ fn ok_after_another_document_became_active_saves_nothing_there() {
     assert_eq!(channels(&h), 0, "the other document gets no channel");
 }
 
+/// Confirming the dialog from automation is judged as `select.saveSelection`, the command its OK runs, with the
+/// dialog's options, and not as `channel.new`.
+#[test]
+fn confirming_the_save_dialog_is_judged_as_save_selection() {
+    for (denied, refused) in [("select.saveSelection", true), ("channel.new", false)] {
+        let mut h = harness();
+        click(&mut h, SAVE, Modifiers::ALT);
+        let ctx = h.ctx.clone();
+        let id = h.state().framework.dialogs.stack().top().unwrap();
+        h.state_mut().framework.dialogs.set_json_field(&ctx, id, "name", Value::from("Kept")).unwrap();
+        let app = h.state_mut();
+        let judged = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, Value)>::new()));
+        let seen = judged.clone();
+        app.automation_input = true;
+        app.services.automation_command = Some(Box::new(move |command, params| {
+            seen.lock().unwrap().push((command.to_owned(), params.clone()));
+            if command == denied { Err(photocraft_engine::EngineError::Other(format!("{command} denied"))) } else { Ok(()) }
+        }));
+        let result = crate::dialogs::confirm(app, &ctx, id);
+        assert_eq!(result.is_err(), refused, "{denied} denied: {result:?}");
+        let judged = judged.lock().unwrap();
+        assert_eq!(judged.first().map(|(command, _)| command.as_str()), Some("select.saveSelection"));
+        assert_eq!(judged.first().and_then(|(_, params)| params["name"].as_str()), Some("Kept"));
+        if !refused {
+            assert!(judged.iter().all(|(command, _)| command != "channel.new"), "{judged:?}");
+        }
+    }
+}
+
 #[test]
 fn alt_on_save_without_a_selection_opens_nothing() {
     let mut h = harness();

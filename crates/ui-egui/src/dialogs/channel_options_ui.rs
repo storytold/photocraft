@@ -191,6 +191,17 @@ pub fn open_save_selection(app: &mut PhotocraftApp) -> Result<DialogId, String> 
     Ok(params::open_param(app, NEW_CHANNEL, f, captured, build(NEW_CHANNEL, Value::Null)))
 }
 
+/// The command an open New Channel dialog's OK runs, with its params, when [`open_save_selection`]
+/// opened it: `select.saveSelection`, so automation is judged for what runs and not for
+/// `channel.new`. `None` for a plain New Channel or any other dialog.
+pub fn save_selection_command(app: &PhotocraftApp, key: &str, fields: &Value) -> Option<(String, Value)> {
+    if key != NEW_CHANNEL || params::captured(app, key).get("command").and_then(Value::as_str) != Some(SAVE_SELECTION) {
+        return None;
+    }
+    let fields = serde_json::from_value::<DialogFields>(fields.clone()).ok()?;
+    Some((SAVE_SELECTION.to_owned(), params(&fields, &Value::Null)))
+}
+
 /// Opens Channel Options on `channel`, or `None` if it doesn't exist.
 pub fn open(app: &mut PhotocraftApp, channel: &Value) -> Option<DialogId> {
     let f = fields(app, channel)?;
