@@ -432,11 +432,16 @@ impl Form {
     /// own unit. The lengths go in as the model's paper, so the pixels round once from them and not from the pixels of
     /// the resolution before: going to 72 ppi and back gives the size there was.
     fn set_resolution(&mut self, value: f64, points_per_inch: f64) {
-        let ppi = self.size.pixels_per_inch();
-        let inches = |shown: f64, unit: UnitKind, pixels: u32| unit.per_inch(points_per_inch).map_or(f64::from(pixels) / ppi, |per_inch| shown / per_inch);
-        let (height, pixels) = (self.height(), self.size.pixels());
-        let paper = [inches(self.size.width(), self.size.unit(), pixels.width), inches(height.height(), height.unit(), pixels.height)];
-        self.size = self.size.clone().paper(Some(paper));
+        // A side's length in inches; `None` for a side in pixels, whose length follows the resolution.
+        let inches = |shown: f64, unit: UnitKind| unit.per_inch(points_per_inch).map(|per_inch| shown / per_inch);
+        let height = self.height();
+        let lengths = [inches(self.size.width(), self.size.unit()), inches(height.height(), height.unit())];
+        let anchored = |size: &LinkedSize| {
+            let (pixels, ppi) = (size.pixels(), size.pixels_per_inch());
+            let [width, height] = lengths;
+            size.clone().paper(Some([width.unwrap_or(f64::from(pixels.width) / ppi), height.unwrap_or(f64::from(pixels.height) / ppi)]))
+        };
+        self.size = anchored(&self.size);
         let mut by_height = self.height();
         by_height.set_resolution(value);
         self.size.set_resolution(value);
@@ -447,6 +452,7 @@ impl Form {
             self.size.set_height(f64::from(height));
             self.size.set_unit(unit);
         }
+        self.size = anchored(&self.size);
     }
 
     /// Writes the size model back into the settings.

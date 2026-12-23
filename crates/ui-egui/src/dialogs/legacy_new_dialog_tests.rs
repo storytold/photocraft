@@ -215,6 +215,21 @@ fn a_length_keeps_its_size_through_a_lower_resolution() {
 }
 
 #[test]
+fn a_side_in_pixels_takes_its_length_from_the_new_resolution() {
+    let mut h = harness(true);
+    let id = open(&mut h);
+    set(&mut h, id, "documentType", json!("film"));
+    set(&mut h, id, "size", json!({"width": 100, "height": 100}));
+    set(&mut h, id, "pixelsPerInch", json!(300));
+    type_number(&mut h, "Resolution", "299");
+    assert_eq!(fields(&h, id)["size"], json!({"width": 100, "height": 100}));
+    // The width is 100/299 in now, not the 100/300 in of the resolution before: 200.67 pixels, not 200.
+    set(&mut h, id, "unit", json!("inches"));
+    type_number(&mut h, "Resolution", "600");
+    assert_eq!(fields(&h, id)["size"], json!({"width": 201, "height": 100}));
+}
+
+#[test]
 fn the_type_follows_an_artboard_flag_set_by_automation() {
     let mut h = harness(true);
     let id = open(&mut h);
