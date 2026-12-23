@@ -48,14 +48,14 @@ fn options_promotion_and_unchanged_geometry_keep_the_options_name() {
     let a = s.execute("slice.new", json!({"rect": [0, 0, 30, 40]})).unwrap();
     let before = s.active().unwrap().doc.slices.clone();
     let past = s.active().unwrap().history.past_len();
-    for params in [
-        json!({"slice": a["slice"], "kind": "image", "name": "A"}),
-        json!({"slice": a["slice"], "rect": [5, 0, 30, 40], "url": "page.html"}),
-        json!({"slice": a["slice"], "rect": [0, 0, 30, 40]}),
-        json!({"number": 2, "rect": [30, 0, 20, 40]}),
+    for (params, label) in [
+        (json!({"slice": a["slice"], "kind": "image", "name": "A"}), "Edit Slice Options"),
+        (json!({"slice": a["slice"], "rect": [5, 0, 30, 40], "url": "page.html"}), "Edit Slice Options"),
+        (json!({"slice": a["slice"], "rect": [0, 0, 30, 40]}), "Slice Options"),
+        (json!({"number": 2, "rect": [30, 0, 20, 40]}), "Slice Options"),
     ] {
         s.execute("slice.set", params).unwrap();
-        assert_one_step(&s, past, "Slice Options");
+        assert_one_step(&s, past, label);
         s.execute("edit.undo", json!({})).unwrap();
         assert_eq!(s.active().unwrap().doc.slices, before);
     }
