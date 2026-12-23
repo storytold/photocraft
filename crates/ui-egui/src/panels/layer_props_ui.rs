@@ -59,11 +59,18 @@ pub fn transform_params(layer: u64, b: [f64; 4], w: Option<f32>, h: Option<f32>,
     Some(json!({"layer": layer, "rect": b, "quad": quad}))
 }
 
+/// Half the last decimal a field shows in `unit`, in that unit. At least `least` decimals count: the pixel field shows
+/// none, yet a shape 400.25 px wide typed as 400 is an edit.
+fn half_step(unit: Unit, least: usize) -> f64 {
+    let decimals = (*unit_kind(unit).decimals().end()).max(least);
+    0.5 / 10f64.powi(decimals as i32)
+}
+
 /// The smallest W/H change, in px, that counts as an edit. A pixel frame is whole pixels: under
 /// half a pixel is noise. A shape's path is fractional and is scaled to exactly the typed size,
 /// so anything past the field's own rounding (half its last shown decimal) is an edit: 400.25 px
 /// typed as 400 applies, while focusing and leaving the field (which re-reads its rounded text)
-/// doesn't. `step_px` is one shown decimal step of the ruler unit, in px.
+/// doesn't. `step_px` is the field's [`half_step`], in px.
 fn edit_tolerance(layer: &Layer, step_px: f64) -> f32 {
     match &layer.content {
         LayerContent::Shape(sh) if !sh.path.inverted => (step_px as f32 + 1e-3).min(0.5),
@@ -427,10 +434,10 @@ fn follow_transform_hold(app: &mut PhotocraftApp, ctx: &egui::Context) {
 fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, bb: [f64; 4], type_box: bool) {
     let (unit, dpi, ppi) = ruler_unit(app);
     let (dw, dh) = app.session.active().map_or((1.0, 1.0), |s| (f64::from(s.doc.size.width), f64::from(s.doc.size.height)));
-    // Half the last decimal the fields show: a live line shows two (#13265), so a hundredth of a pixel is an edit.
-    let half = if line_row(layer, [bb[0], bb[1]]).is_some() { 0.005 } else { 0.05 };
+    // A live line shows at least two decimals (#13265), so a hundredth of a pixel is an edit.
+    let least = if line_row(layer, [bb[0], bb[1]]).is_some() { 2 } else { 1 };
     let units = app.ui.properties_field_units.shown(unit);
-    let step = |unit: Unit, extent: f64| (unit.to_px(half, dpi, extent, ppi) - unit.to_px(0.0, dpi, extent, ppi)).abs();
+    let step = |unit: Unit, extent: f64| (unit.to_px(half_step(unit, least), dpi, extent, ppi) - unit.to_px(0.0, dpi, extent, ppi)).abs();
     let tol = (edit_tolerance(layer, step(units[0], dw)), edit_tolerance(layer, step(units[1], dh)));
     let mut key = MemoKey::new();
     key.feed_hash(&(layer.id, bb.map(f64::to_bits), (unit, units), [dpi, ppi, dw, dh].map(f64::to_bits), tol.0.to_bits(), tol.1.to_bits()));

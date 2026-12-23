@@ -154,6 +154,18 @@ fn typed_values_read_in_the_fields_unit() {
     assert_eq!(bounds(&h)[1], 300, "a typed unit converts at the document's resolution");
 }
 
+/// A shape takes the smallest step the inch field shows, though it is far under half a pixel.
+#[test]
+fn a_shape_takes_a_thousandth_of_an_inch() {
+    let mut h = harness(Kind::Shape);
+    pick(&mut h, "Width", "Inches");
+    type_into(&mut h, "Width", "2.001");
+    let st = h.state().session.active().unwrap();
+    let photocraft_doc::LayerContent::Shape(shape) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("still a shape") };
+    let bounds = shape.path.control_bounds().unwrap();
+    assert!((bounds.2 - bounds.0 - 2.001 * 150.0).abs() < 0.01, "2.001 in at 150 ppi: {bounds:?}");
+}
+
 /// The picks hold until the rulers' unit changes, which every field follows again; the old ruler unit does not bring them
 /// back.
 #[test]
