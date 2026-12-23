@@ -86,6 +86,8 @@ impl fmt::Display for RowWriteError {
 }
 
 impl std::error::Error for RowWriteError {}
+#[cfg(any(unix, windows))]
+pub mod drives;
 pub mod memory;
 mod scratch_file;
 pub mod spill;
