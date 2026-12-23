@@ -384,7 +384,7 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
                 .as_ref()
                 .map(|q| change(QuickMaskOptions { color: q.color, opacity: q.opacity, indicates: q.indicates }).map(|o| (q.indicates, o)))
                 .transpose()?;
-            s.quick_mask_options = change(s.quick_mask_options)?;
+            let session = change(s.quick_mask_options)?;
             if let Some((was, o)) = live {
                 let label = if p["indicates"].is_string() && was != o.indicates { "Invert Quick Mask" } else { "Quick Mask Options" };
                 s.edit(label, |doc, _| {
@@ -409,6 +409,8 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
                     Ok(())
                 })?;
             }
+            // Last: an edit that fails leaves the session's options alone too.
+            s.quick_mask_options = session;
         }
         ChanRef::LayerMask => {
             // Layer Mask Display Options: only the rubylith's colour and opacity, for every mask

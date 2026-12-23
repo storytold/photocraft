@@ -7,6 +7,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_doc::{AlphaChannel, Color};
 use photocraft_engine::channel_cmds::QuickMaskOptions;
+use photocraft_engine::jobs::JobCtx;
 use serde_json::{Value, json};
 
 use super::{ColorIndicates, open, open_new_channel, open_new_spot};
@@ -293,6 +294,23 @@ fn quick_mask_options_are_those_of_the_mask_that_is_on() {
             assert_eq!(h.state().session.quick_mask_options, kept, "{case}, opacity edited to {edited:?}");
         }
     }
+}
+
+#[test]
+fn quick_mask_options_that_fail_change_nothing() {
+    let mut h = harness(&[("select.editInQuickMaskMode", json!({"on": true}))]);
+    let options = |h: &H| {
+        let mask = h.state().session.active().unwrap().doc.quick_mask.clone().unwrap();
+        (h.state().session.quick_mask_options, QuickMaskOptions { color: mask.color, opacity: mask.opacity, indicates: mask.indicates })
+    };
+    let before = options(&h);
+    let cancelled = JobCtx::new();
+    cancelled.cancel();
+    let session = &mut h.state_mut().session;
+    session.set_inline_job_ctx(Some(cancelled));
+    let blue = json!({"channel": "quickMask", "indicates": "selected", "color": "#0000ff", "opacity": 30});
+    session.execute("channel.options", blue).expect_err("the edit is cancelled");
+    assert_eq!(options(&h), before);
 }
 
 /// OK sends a name only when it was edited: the command would trim this one.
