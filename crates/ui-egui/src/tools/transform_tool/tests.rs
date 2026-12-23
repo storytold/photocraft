@@ -243,6 +243,22 @@ fn a_failed_transform_preview_keeps_the_live_canvas_during_apply() {
     assert_eq!(frame_of(&app, layer), Some(before.translate(8, 0)), "Apply still moves the layer");
 }
 
+/// #25389: a changed box greys the Properties menu's closing rows in its own document alone, also while it is still
+/// being applied and another document is shown.
+#[test]
+fn a_box_applying_in_the_background_greys_the_closing_rows_of_its_own_document_only() {
+    let (mut app, ..) = moved_place();
+    let home = app.session.active_index().unwrap();
+    let held = |app: &PhotocraftApp| (crate::panels::registry::entry("properties").unwrap().close_held)(app);
+    commit(&mut app);
+    assert!(committing(&app).is_some() && held(&app), "the box is being applied");
+    app.session.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    assert!(committing(&app).is_some() && app.session.active_index() != Some(home), "another document is shown meanwhile");
+    assert!(!held(&app), "it has no box");
+    assert!(app.session.set_active(home));
+    assert!(held(&app), "the box's own document");
+}
+
 #[test]
 fn a_refused_apply_closes_a_failed_preview() {
     let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
