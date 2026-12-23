@@ -524,7 +524,10 @@ fn a_sample_in_the_window_a_key_just_promoted_leaves_no_mark_for_a_later_active_
     let at = desktop.sample_b_inside_main();
     // A key and a second sample land in one pass: the key promotes B, and the sample is then in the active window.
     desktop.h.input_mut().events.push(Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
-    desktop.click_inside_main(at);
+    for pressed in [true, false] {
+        desktop.inside_main(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    }
+    desktop.steps(2);
     assert_eq!(desktop.h.state().session.active_index(), Some(1), "the key promoted B");
     // Another way than a press makes A active: the next key must edit A, not promote the sampled B again.
     desktop.h.state_mut().session.set_active(0);
