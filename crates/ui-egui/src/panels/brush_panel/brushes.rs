@@ -20,7 +20,7 @@ use craft::ui::value_drag::SliderScale;
 use egui::{ColorImage, Pos2, Rect, pos2};
 use photocraft_engine::BrushSettings;
 use photocraft_engine::brush_key_cmds::panel_layout;
-use photocraft_engine::brush_preset_cmds::{MAX_FOLDER_DEPTH, nth_index};
+use photocraft_engine::brush_preset_cmds::{MAX_FOLDER_DEPTH, nth_index, occurrence_of};
 use photocraft_engine::paint::{BrushPreset, MAX_BRUSH_SIZE, TipShape};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -370,7 +370,8 @@ pub(crate) fn restore_view(app: &mut PhotocraftApp) {
 }
 
 /// The Brushes panel's view. As in the reference application, Delete and Backspace leave the presets alone and go on to
-/// the document (#17650): presets are deleted only through the row menu. A double click on a preset's or a group's
+/// the document (#17650): presets are deleted only through the row menu
+/// and the footer. A double click on a preset's or a group's
 /// name renames it in place (#17655).
 fn show_panel(props: &mut BrushesProps<'_>, ui: &mut egui::Ui) {
     let source = brush_source(props.presets, parts_of(props.state.view));
@@ -454,10 +455,17 @@ fn set_size(app: &mut PhotocraftApp, event: &EditEvent<f64>) {
 }
 
 /// The one mapping from the framework's picks to commands, for the Brushes panel and the Brush
-/// Preset picker. `OpenSettings` is the picker's own.
+/// Preset picker. `OpenSettings` is the picker's own. A Delete on several selected presets comes as one pick for each; the
+/// user is asked once for all of them (#27161).
 pub(crate) fn run_picks(app: &mut PhotocraftApp, picks: Vec<BrushPick<BrushKey>>, rows: &[BrushKey]) {
+    let deleted: Vec<BrushKey> = picks.iter().filter_map(deleted_preset).cloned().collect();
+    let several = deleted.len() > 1;
+    if several {
+        crate::dialogs::delete_brush_group_alert::ask_presets(app, deleted);
+    }
     for pick in picks {
         match pick {
+            pick if several && deleted_preset(&pick).is_some() => {}
             BrushPick::Select(key) => apply_events(app, vec![PresetEvent::select(key, Mods::default())], rows),
             BrushPick::Activate(key) => apply_events(app, vec![PresetEvent::activate(key, Mods::default())], rows),
             BrushPick::List(event) => apply_events(app, vec![event], rows),
@@ -476,6 +484,14 @@ pub(crate) fn run_picks(app: &mut PhotocraftApp, picks: Vec<BrushPick<BrushKey>>
             }
             _ => {}
         }
+    }
+}
+
+/// The preset a Delete pick names; `None` for any other pick and for a group's Delete.
+fn deleted_preset(pick: &BrushPick<BrushKey>) -> Option<&BrushKey> {
+    match pick {
+        BrushPick::List(PresetEvent::Delete(key)) => key.preset_name().map(|_| key),
+        _ => None,
     }
 }
 
@@ -498,6 +514,14 @@ pub(crate) fn apply_event(app: &mut PhotocraftApp, event: PresetEvent<BrushKey>,
         crate::dialogs::delete_brush_group_alert::ask(app, group, &label);
         return Ok(());
     }
+    if let PresetEvent::Reorder(edit) = &event
+        && matches!(edit.phase(), Some(GesturePhase::Commit) | None)
+        && let Some(mv) = edit.value()
+        && mv.keys.len() > 1
+        && mv.keys.iter().all(|key| key.preset_name().is_some())
+    {
+        return move_together(app, mv, rows).inspect_err(|e| app.ui.status = e.clone());
+    }
     let Some((id, params)) = command_of(app, event, rows) else { return Ok(()) };
     if id == "tools.setBrush"
         && let Some(name) = params.get("preset").and_then(Value::as_str)
@@ -518,13 +542,56 @@ pub(crate) fn apply_event(app: &mut PhotocraftApp, event: PresetEvent<BrushKey>,
     }
 }
 
+/// Moves several selected presets dragged as one: the first lands where the drop says, as a single one does, and each
+/// other one right after it, in the order the panel showed them.
+fn move_together(app: &mut PhotocraftApp, mv: &ReorderMove<BrushKey>, rows: &[BrushKey]) -> Result<(), String> {
+    let presets = app.session.tools.presets.as_slice();
+    // Where the presets are in the library, which each move shifts.
+    let mut at: Vec<usize> = mv.keys.iter().filter_map(|key| key.index_in(presets)).collect();
+    let Some(first) = mv.keys.first() else { return Ok(()) };
+    let state = &app.ui.brushes_panel;
+    let mut lead = mv.clone();
+    lead.key = first.clone();
+    let Some((id, mut params)) = reorder_command(presets, &lead, rows, state.view == PresetView::Grid, &closed_groups(state)) else { return Ok(()) };
+    let mut last = Value::Null;
+    for n in 0..at.len() {
+        let from = at[n];
+        if n > 0 {
+            let presets = app.session.tools.presets.as_slice();
+            let (Some(moved), Some(before)) = (presets.get(from), presets.get(at[n - 1])) else { break };
+            let ahead = presets.iter().take(at[n - 1]).enumerate().filter(|(i, p)| *i != from && p.group == before.group).count();
+            params = preset_params(&moved.name, occurrence_of(presets, from));
+            params["group"] = json!(before.group);
+            params["folder"] = json!(before.folder);
+            params["index"] = json!(ahead + 1);
+        }
+        last = app.run(id, params.clone())?;
+        let Some(to) = moved_index(app, &last) else { break };
+        for (k, place) in at.iter_mut().enumerate() {
+            if k == n {
+                *place = to;
+            } else {
+                *place -= usize::from(*place > from);
+                *place += usize::from(*place >= to);
+            }
+        }
+    }
+    announce_move(app, &last);
+    Ok(())
+}
+
+/// Where the preset a `brush.presets.move` reply names is in the library.
+fn moved_index(app: &PhotocraftApp, reply: &Value) -> Option<usize> {
+    let nth = reply["occurrence"].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+    nth_index(app.session.tools.presets.as_slice(), reply["name"].as_str()?, nth)
+}
+
 /// Says where a moved preset now is, in its group and place, through the live region: a drag or a stacking key moves
 /// a row the focus may not follow, and a move into another group can take it out of view. `reply` is the move's, which
 /// names the preset.
 fn announce_move(app: &PhotocraftApp, reply: &Value) {
     let presets = app.session.tools.presets.as_slice();
-    let nth = reply["occurrence"].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
-    let Some((name, moved)) = reply["name"].as_str().and_then(|name| Some((name, nth_index(presets, name, nth)?))) else { return };
+    let Some((name, moved)) = reply["name"].as_str().zip(moved_index(app, reply)) else { return };
     let parent = parent_of(presets, &presets[moved]);
     let BrushKey::Folder { group, folder } = &parent else { return };
     let position = panel_layout(presets).into_iter().filter(|&i| presets.get(i).is_some_and(|p| parent_of(presets, p) == parent)).position(|i| i == moved);
@@ -632,15 +699,18 @@ fn command_of(app: &PhotocraftApp, event: PresetEvent<BrushKey>, rows: &[BrushKe
             Some(("brush.presets.move", p))
         }
         // A drag is applied once, on its commit (or as a single `Set`).
-        // Only the Brushes panel reorders (the picker has no drag), so its closed groups are the ones hiding rows. A
-        // search opens every group.
         PresetEvent::Reorder(edit) if matches!(edit.phase(), Some(GesturePhase::Commit) | None) => {
             let state = &app.ui.brushes_panel;
-            let closed: Vec<BrushKey> = if state.filtering() { Vec::new() } else { state.toggled.iter().cloned().collect() };
-            reorder_command(presets, edit.value()?, rows, state.view == PresetView::Grid, &closed)
+            reorder_command(presets, edit.value()?, rows, state.view == PresetView::Grid, &closed_groups(state))
         }
         _ => None,
     }
+}
+
+/// The closed groups of the Brushes panel, which hide their rows. Only this panel reorders (the picker has no drag). A
+/// search opens every group.
+fn closed_groups(state: &PresetState<BrushKey>) -> Vec<BrushKey> {
+    if state.filtering() { Vec::new() } else { state.toggled.iter().cloned().collect() }
 }
 
 /// Whether `k` is `root` or lies inside it.
@@ -776,6 +846,9 @@ fn reorder_command(presets: &[BrushPreset], mv: &ReorderMove<BrushKey>, rows: &[
 #[cfg(test)]
 #[path = "brushes_delete_group_confirm_tests.rs"]
 mod brushes_delete_group_confirm_tests;
+#[cfg(test)]
+#[path = "brushes_multi_select_tests.rs"]
+mod brushes_multi_select_tests;
 #[cfg(test)]
 #[path = "brushes_settings_tab_tests.rs"]
 mod brushes_settings_tab_tests;
