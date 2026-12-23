@@ -553,6 +553,12 @@ pub(crate) fn close_active_view(app: &mut PhotocraftApp) -> bool {
     true
 }
 
+/// Whether a pending Perspective Crop quad keeps the active view open against [`close_active_view`]: its document has
+/// another view, and the tab's close button would keep it too.
+pub(crate) fn perspective_crop_keeps_active_view(app: &PhotocraftApp) -> bool {
+    active_key(app).is_some_and(|key| views_of(app, key.doc).len() > 1 && super::tabs::perspective_crop_keeps(app, key))
+}
+
 /// Puts `app.ui.document_windows` in step with the open documents: a document no group holds joins the docked
 /// group (the first one, or a new one), and a closed document leaves every group, the windows it empties going with
 /// it. The framework keeps groups of document ids and has no add of its own, so a new document floats in a

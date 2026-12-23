@@ -108,6 +108,17 @@ fn close_clean_when_saved(app: &mut PhotocraftApp, id: &str, params: &Value) -> 
     true
 }
 
+/// A `file.close` that names neither a document nor what to do with its changes closes the active view.
+fn closes_the_active_view(id: &str, params: &Value) -> bool {
+    id == "file.close" && ["document", "save"].iter().all(|key| params.get(key).is_none_or(Value::is_null))
+}
+
+/// Whether `id` would close one of two views of a document while its Perspective Crop quad is pending. Both views stay
+/// then, as after the tab's close button, and the command is refused.
+pub(crate) fn kept_by_perspective_crop(app: &PhotocraftApp, id: &str, params: &Value) -> bool {
+    closes_the_active_view(id, params) && crate::canvas::document_windows::perspective_crop_keeps_active_view(app)
+}
+
 /// Park `id` behind a prompt if it would discard unsaved work, or hold the Close of a clean document (alone, or in Close All / Close Others) until its running save succeeds (see [`crate::jobs_ui::close_when_saved`]). A Close of one of two views of a document closes that view here. Returns whether it did any of these: the command itself must not run then.
 pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
     // A pending Perspective Crop quad asks "Crop the image before closing?" before the unsaved-changes question (#18074).
@@ -116,11 +127,7 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
     }
     // Close without a document named closes the active view. One of two views of a document (New Window for Document)
     // closes alone and discards nothing, so nothing asks (#28425). While a question is open every view stays.
-    if id == "file.close"
-        && app.discard.is_none()
-        && ["document", "save"].iter().all(|key| params.get(key).is_none_or(Value::is_null))
-        && crate::canvas::document_windows::close_active_view(app)
-    {
+    if closes_the_active_view(id, params) && app.discard.is_none() && crate::canvas::document_windows::close_active_view(app) {
         return true;
     }
     let (target, docs) = discarded(app, id, params);

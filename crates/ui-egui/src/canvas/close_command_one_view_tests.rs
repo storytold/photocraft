@@ -86,6 +86,27 @@ fn an_unchanged_document_closes_with_its_last_view() {
     assert!(h.state().session.documents().is_empty());
 }
 
+/// A pending Perspective Crop keeps both views against the command, as against the tab's close button, and asks nothing.
+#[test]
+fn a_pending_perspective_crop_keeps_both_views() {
+    let (mut h, first, second) = two_views(true);
+    let app = h.state_mut();
+    app.ui.tool = crate::Tool::PerspectiveCrop;
+    let quad = [[40.0, 30.0], [360.0, 30.0], [360.0, 270.0], [40.0, 270.0]].map(|[x, y]| craft::behavior::kurbo::Point::new(x, y));
+    app.canvas_tools.perspective.tool.set(Some(quad));
+    h.run_steps(4);
+
+    ctrl_w(&mut h);
+    assert!(h.state().ui.status_error, "the shortcut says why nothing closed");
+    let ctx = h.ctx.clone();
+    assert!(crate::menus::invoke(h.state_mut(), &ctx, "file.close", json!({})).is_err());
+    h.run_steps(4);
+    let app = h.state();
+    assert!(app.framework.dialogs.open_dialogs().is_empty(), "no crop question");
+    assert_eq!(views_of(app, first.doc), [first, second]);
+    assert!(crate::perspective_crop_ui::quad(app).is_some());
+}
+
 /// A close that names its document, or says what to do with its changes, is about the document, not a view.
 #[test]
 fn a_close_that_names_the_document_closes_every_view() {
