@@ -652,8 +652,9 @@ fn rgb_quick_mask_gray(depth: SampleType, c: [f32; 4]) -> Option<[f32; 4]> {
             ((30 * lv(c[0]) + 59 * lv(c[1]) + 11 * lv(c[2]) + 50) / 100) as f32 / 255.0
         }
         SampleType::U16 => {
-            let lv = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u32;
-            ((30 * lv(c[0]) + 59 * lv(c[1]) + 11 * lv(c[2]) + 50) / 100) as f32 / 65535.0
+            // Weighed on the 0..=32768 grid, as measured: red is 9830/32768, just under 76.5/255, and selects 76 (#28220).
+            let lv = |v: f32| (v.clamp(0.0, 1.0) * 32768.0).round() as u32;
+            ((30 * lv(c[0]) + 59 * lv(c[1]) + 11 * lv(c[2]) + 50) / 100) as f32 / 32768.0
         }
         _ => return None,
     };
@@ -710,6 +711,10 @@ mod duotone_grey_value_tests;
 #[cfg(test)]
 #[path = "../fill_quick_mask_mode_gray_tests.rs"]
 mod fill_quick_mask_mode_gray_tests;
+
+#[cfg(test)]
+#[path = "../fill_quick_mask_red_16_bit_tests.rs"]
+mod fill_quick_mask_red_16_bit_tests;
 
 #[cfg(test)]
 mod target_kind_rounding_tests;
