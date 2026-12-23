@@ -135,11 +135,16 @@ fn paint_format(app: &PhotocraftApp) -> Option<photocraft_color::PixelFormat> {
     if !matches!(app.ui.tool, Tool::Brush | Tool::Eraser) {
         return None;
     }
-    let alt = craft::ui::runtime::pointer::mods(app.ctx()).alt || app.ui.shell.latched.alt;
-    if crate::eraser_ui::planned_drag_tool(app, app.ui.tool, alt, false) != Some(app.ui.tool) {
+    if planned_tool(app) != Some(app.ui.tool) {
         return None;
     }
     target_format(app)
+}
+
+/// The tool a press now would paint with: the History Brush for an Eraser that erases to history, which ⌥ reverses.
+fn planned_tool(app: &PhotocraftApp) -> Option<Tool> {
+    let alt = craft::ui::runtime::pointer::mods(app.ctx()).alt || app.ui.shell.latched.alt;
+    crate::eraser_ui::planned_drag_tool(app, app.ui.tool, alt, false)
 }
 
 /// The sample format of the surface a stroke paints into: the layer, or the mask or channel targeted instead.
@@ -166,7 +171,8 @@ struct AliasedKey {
     size: f32,
     angle: f32,
     roundness: f32,
-    hardness: f32,
+    /// The hardness that picks the measured rim (`BrushSettings::pencil_rim_hardness`).
+    rim: f32,
     flip: [bool; 2],
     format: Option<photocraft_color::PixelFormat>,
 }
@@ -184,6 +190,7 @@ fn pixel_footprint(app: &mut PhotocraftApp, at: Point, view: &CanvasView, pixels
         return None;
     }
     let format = target_format(app);
+    let to_history = app.ui.tool == Tool::Eraser && planned_tool(app) == Some(Tool::HistoryBrush);
     let brush = crate::stylus::Stylus::eraser_tip_brush(app).unwrap_or(&app.session.tools.brush);
     let size = brush.size;
     let key = AliasedKey {
@@ -192,12 +199,14 @@ fn pixel_footprint(app: &mut PhotocraftApp, at: Point, view: &CanvasView, pixels
         size,
         angle: brush.angle,
         roundness: brush.roundness,
-        hardness: brush.hardness,
+        // Erase to History has the hard rim whatever the tip's hardness, as its command paints.
+        rim: if to_history { 1.0 } else { brush.hardness },
         flip: [brush.flip_x, brush.flip_y],
         format,
     };
     if app.aliased_outline.as_ref().is_none_or(|held| held.key != key) {
-        let rings = photocraft_paint::outline::aliased_outline(brush, format);
+        let brush = BrushSettings { pencil_rim_hardness: Some(key.rim), ..brush.clone() };
+        let rings = photocraft_paint::outline::aliased_outline(&brush, format);
         app.aliased_outline = Some(AliasedOutline { key, rings });
     }
     let rings = app.aliased_outline.as_ref()?.rings.as_ref()?;

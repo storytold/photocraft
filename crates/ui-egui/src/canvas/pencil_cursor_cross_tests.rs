@@ -158,6 +158,26 @@ fn the_outline_is_smooth_just_below_100_percent() {
     }
 }
 
+/// The Eraser's Pencil mode outlines a soft tip's own rim, and the hard rim while it erases to history, as the two
+/// strokes paint it: a 17 px tip's rim depends on the hardness.
+#[test]
+fn erase_to_history_outlines_the_hard_rim() {
+    let (zoom, size) = (8.0, 17.0);
+    let mut h = canvas(Tool::Eraser, zoom, size);
+    h.state_mut().ui.tool_options.eraser_mode = "pencil".into();
+    let mut outlined = |hardness: f32, to_history: bool| {
+        h.state_mut().session.tools.brush.hardness = hardness;
+        h.state_mut().ui.tool_options.erase_to_history = to_history;
+        hover(&mut h, 99.0, 150.0, Modifiers::NONE);
+        hover(&mut h, 100.3, 150.6, Modifiers::NONE);
+        let at = screen(&h, 100.3, 150.6);
+        outlines(&h, at, size * zoom + 4.0)
+    };
+    let (soft, hard) = (outlined(0.0, false), outlined(1.0, false));
+    assert!(!soft.is_empty() && soft != hard, "the rim follows the tip's hardness");
+    assert_eq!(outlined(0.0, true), hard, "erasing to history takes the hard rim");
+}
+
 /// Show Crosshair in Brush Tip keeps the Pencil's outline and still swaps the Block's square for the crosshair; Precise,
 /// Standard and Caps Lock show their own pointer with no outline.
 #[test]
