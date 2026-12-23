@@ -1141,6 +1141,11 @@ pub(crate) struct PausedPlaybacks {
 }
 
 impl PausedPlaybacks {
+    /// Whether an action waits between two of its steps.
+    pub(crate) fn any(&self) -> bool {
+        !self.paused.is_empty() || self.timer.is_some()
+    }
+
     /// Allocate an opaque token retaining the action, resume position and captured authorization gate.
     pub(super) fn pause(&mut self, action: PlayRef, from: usize, gate: Option<Gate>) -> u64 {
         self.last = self.last.wrapping_add(1);
