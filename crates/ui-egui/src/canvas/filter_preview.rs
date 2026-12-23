@@ -254,32 +254,41 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     let _ = ctx;
     if app.filter_preview.as_ref().is_none_or(|p| p.key != request) {
         let doc = app.session.documents().get(idx)?.doc.clone();
-        let documents: Vec<_> = app.session.documents().iter().map(|d| d.doc.clone()).collect();
         let t0 = crate::gpu_canvas::now_ms();
-        let computed = match fade_job(app, &request) {
-            Some(fade) => fade.and_then(|f| f.render().ok()),
-            None => crate::filter_dialog::preview_document_for_target(
-                &doc,
-                request.active,
-                &request.command,
-                &request.params,
-                request.k,
-                None,
-                request.target,
-                &documents,
-                &app.session.color().settings,
-                Some(request.tool_colors),
-            ),
-        }
-        .map(|doc| {
-            let buffer = canvas_buffer(&request.command, &doc);
-            (std::sync::Arc::new(doc), buffer)
-        });
+        let computed = inline_preview(app, &doc, &request);
         publish_filter_preview(app, idx, request, computed, crate::gpu_canvas::now_ms() - t0, false);
     }
     let preview = app.filter_preview.as_ref()?;
     let result = preview.result.as_ref()?;
     Some((preview.key.k, key, [result.size.width, result.size.height]))
+}
+
+/// The inline path's preview of `request` on `doc`: the stored result and the pixels the canvas shows of it.
+fn inline_preview(
+    app: &PhotocraftApp,
+    doc: &Document,
+    request: &crate::filter_dialog::FilterPreviewKey,
+) -> Option<(std::sync::Arc<Document>, photocraft_compose::Buffer)> {
+    let documents: Vec<_> = app.session.documents().iter().map(|d| d.doc.clone()).collect();
+    match fade_job(app, request) {
+        Some(fade) => fade.and_then(|f| f.render().ok()),
+        None => crate::filter_dialog::preview_document_for_target(
+            doc,
+            request.active,
+            &request.command,
+            &request.params,
+            request.k,
+            None,
+            request.target,
+            &documents,
+            &app.session.color().settings,
+            Some(request.tool_colors),
+        ),
+    }
+    .map(|doc| {
+        let buffer = canvas_buffer(&request.command, &doc);
+        (std::sync::Arc::new(doc), buffer)
+    })
 }
 
 /// The pixels the canvas shows of the preview `doc` of `command`: Image › Mode › Duotone changes no pixels, so its preview
