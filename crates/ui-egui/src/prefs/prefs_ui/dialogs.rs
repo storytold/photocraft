@@ -435,13 +435,13 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
 
 /// [`preference_pages`] with the settings the Agents page draws in this app, for the search.
 fn pages_with_agents(lang: Lang, custom: &PrefsCustom, host: &Host) -> Vec<PageInfo> {
-    let mut pages = preference_pages(lang);
+    let pages = preference_pages(lang);
     // The web build shows that page's settings as rows.
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(at) = pages.iter().position(|page| page.id == super::custom_rows::AGENTS_PAGE) {
-        let page = pages.remove(at);
-        pages.insert(at, page.settings(custom.agents_settings(host.app().name)));
-    }
+    let pages = pages
+        .into_iter()
+        .map(|page| if page.id == super::custom_rows::AGENTS_PAGE { page.settings(custom.agents_settings(host.app().name)) } else { page })
+        .collect();
     #[cfg(target_arch = "wasm32")]
     let _ = (custom, host);
     pages
