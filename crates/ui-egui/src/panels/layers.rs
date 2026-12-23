@@ -241,6 +241,16 @@ fn is_arrow(event: &egui::Event) -> bool {
     matches!(event, egui::Event::Key { key: egui::Key::ArrowLeft | egui::Key::ArrowRight | egui::Key::ArrowUp | egui::Key::ArrowDown, .. })
 }
 
+/// Escape on rows a click focused goes to the canvas (#28386): the rows give up the key focus, where the list would
+/// clear its selection. In Quick Mask they keep it, as that case was not measured.
+fn escape_to_canvas(app: &PhotocraftApp, ctx: &egui::Context, raw: &egui::RawInput) {
+    let escape = raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }));
+    let quick_mask = app.session.active().is_some_and(|st| st.doc.quick_mask.is_some());
+    if let Some(rows) = app.layers_rows_focus.filter(|_| escape && !quick_mask) {
+        ctx.memory_mut(|m| m.surrender_focus(rows));
+    }
+}
+
 /// The arrow keys of rows a click focused go to the tool, as they do with the canvas focused: the Move tool nudges the
 /// selected layers, a selection tool moves the outline (`move_mods::arrow_key`). A click on a row does not take the
 /// arrows from the canvas in the reference application. A key the tool does not use stays for the rows, and rows
@@ -284,6 +294,7 @@ pub(crate) fn arrows_to_tool(app: &mut PhotocraftApp, ctx: &egui::Context, raw: 
     if !routed {
         return;
     }
+    escape_to_canvas(app, ctx, raw);
     let platform = craft::keymap::Platform::current();
     let time = raw.time.unwrap_or_else(|| ctx.input(|i| i.time));
     let outline_open = app.canvas_tools.selection.outline_open();
@@ -398,6 +409,10 @@ fn disabled_footer(ui: &mut egui::Ui) {
     ];
     let _ = FooterBar::actions(actions.map(|action| action.enabled(false))).show_footer(ui);
 }
+
+#[cfg(test)]
+#[path = "layers_escape_after_click_tests.rs"]
+mod escape_after_click_tests;
 
 #[cfg(test)]
 #[path = "layers_no_document_tests.rs"]
