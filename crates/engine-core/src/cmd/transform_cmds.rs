@@ -849,7 +849,13 @@ fn transform_layer_with(
     apply_transform(doc_sel, group, l, h, affine, LayerInterpolation::uniform(interp), ctl)
 }
 
-/// Free Transform uses bilinear for smooth sampling of 32-bit RGB pixels and masks.
+/// Whether Free Transform samples these pixels bilinearly for every smooth method: 32-bit RGB
+/// (#17880) and Grayscale.
+fn smooth_is_bilinear(mode: ColorMode, sample: SampleType) -> bool {
+    matches!(mode, ColorMode::Rgb | ColorMode::Grayscale) && sample == SampleType::F32
+}
+
+/// Free Transform uses bilinear for smooth sampling of 32-bit RGB and Grayscale pixels and masks.
 /// Other layer content and callers such as canvas rotation keep their chosen interpolation.
 #[derive(Clone, Copy)]
 struct LayerInterpolation {
@@ -869,7 +875,7 @@ impl LayerInterpolation {
     /// The `requested` method, or `default` when the request names none.
     fn free_transform(doc: &Document, requested: Option<Interp>, default: Interp) -> Self {
         let other = requested.unwrap_or(default);
-        let pixels = if doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32 && other != Interp::Nearest { Interp::Bilinear } else { other };
+        let pixels = if smooth_is_bilinear(doc.mode, doc.depth) && other != Interp::Nearest { Interp::Bilinear } else { other };
         // A smart object draws every bicubic alike, and keeps its own method when none is named.
         Self { pixels, other, smart_placement: requested.map(Interp::without_variants), canvas: None }
     }
@@ -970,7 +976,7 @@ fn apply_transform(
             }
             if let Some(surf) = l.surface_mut() {
                 let format = surf.format();
-                let pixel_interp = if format.mode == ColorMode::Rgb && format.sample == SampleType::F32 { interp.pixels } else { interp.other };
+                let pixel_interp = if smooth_is_bilinear(format.mode, format.sample) { interp.pixels } else { interp.other };
                 // `mask_sel`: the selection, unless the layer moves whole (a generative layer).
                 *surf = match mask_sel {
                     // Only the selected pixels move: lift them, clear them, warp and paste back. The
@@ -1009,7 +1015,7 @@ fn apply_transform(
 /// A pixel surface warped whole by `h`, sampled as [`apply_transform`] samples a pixel layer.
 fn warp_whole(surf: &Surface, h: &Homography, interp: LayerInterpolation, ctl: &Interrupt) -> Result<Surface> {
     let format = surf.format();
-    let pixel_interp = if format.mode == ColorMode::Rgb && format.sample == SampleType::F32 { interp.pixels } else { interp.other };
+    let pixel_interp = if smooth_is_bilinear(format.mode, format.sample) { interp.pixels } else { interp.other };
     let src = surf.content_bounds();
     match interp.canvas {
         Some(canvas) => warp_surface_in_canvas_with(surf, src, h, pixel_interp, canvas, ctl)?,

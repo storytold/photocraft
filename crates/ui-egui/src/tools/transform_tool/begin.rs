@@ -33,11 +33,11 @@ fn open_session(app: &PhotocraftApp, rect: [f64; 4], allow: BoxAllow, warp_ok: b
 }
 
 /// The Interpolation entries the active document's depth lists greyed (#17881): Bicubic, Smoother and Sharper on a
-/// 32-bit RGB document, as the reference does there. Type, shape and smart object layers, and other colour modes at 32 bit, keep every entry
+/// 32-bit RGB or Grayscale document, as the reference does there. Type, shape and smart object layers keep every entry
 /// (not measured).
 pub(crate) fn depth_unavailable_interpolations(app: &PhotocraftApp) -> &'static [Interpolation] {
     let limited = app.session.active().is_some_and(|st| {
-        st.doc.mode == photocraft_color::ColorMode::Rgb
+        matches!(st.doc.mode, photocraft_color::ColorMode::Rgb | photocraft_color::ColorMode::Grayscale)
             && st.doc.depth == photocraft_color::SampleType::F32
             && st
                 .active_layer
