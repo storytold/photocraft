@@ -214,12 +214,7 @@ fn dropped_name(f: &OsFile) -> String {
 }
 
 /// Converts a dropped file refused at the background job limit into a queued open source.
-fn pending_open_from_drop(
-    f: OsFile,
-    name: String,
-    slot: Option<usize>,
-    order: Option<crate::jobs_ui::OpenOrder>,
-) -> Option<crate::jobs_ui::PendingOpen> {
+fn pending_open_from_drop(f: OsFile, name: String, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Option<crate::jobs_ui::PendingOpen> {
     if let Some(path) = f.path.as_deref().filter(|p| p.is_absolute()) {
         return path_text(path, false).ok().map(|p| crate::jobs_ui::PendingOpen::path(p, slot, order));
     }

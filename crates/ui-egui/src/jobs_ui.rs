@@ -71,8 +71,9 @@ pub struct OpenOrder {
 #[derive(Clone, Debug)]
 pub(crate) struct OpenBatch {
     id: u64,
-    /// The tab position of the set's first document: after the documents and opens there when it
-    /// started.
+    /// The current tab position of the set's first document: starts after existing documents and
+    /// unbatched tail opens, and shifts right as earlier batches or preceding explicit-slot opens
+    /// attach.
     base: usize,
     /// The `seq` of every member whose document is in place.
     opened: Vec<usize>,
@@ -453,7 +454,9 @@ pub(crate) fn start_open_as_smart_object(app: &mut PhotocraftApp, path: &str, or
 pub(crate) fn begin_batch(app: &mut PhotocraftApp) -> u64 {
     let id = app.jobs.next_batch;
     app.jobs.next_batch = app.jobs.next_batch.wrapping_add(1);
-    let base = app.session.documents().len() + app.jobs.opens.len();
+    let unbatched_tail = app.jobs.opens.iter().filter(|o| o.order.is_none() && o.slot.is_none()).count()
+        + app.jobs.pending_opens.iter().filter(|p| p.order.is_none() && p.slot.is_none()).count();
+    let base = app.session.documents().len() + unbatched_tail;
     app.jobs.batches.push(OpenBatch { id, base, opened: Vec::new(), failures: Vec::new() });
     id
 }
@@ -470,8 +473,11 @@ pub(crate) fn note_batch_failure(app: &mut PhotocraftApp, order: OpenOrder, msg:
 /// end, so later members go after it.
 #[cfg(test)]
 pub(crate) fn opened_in_order(jobs: &mut JobsUi, order: OpenOrder) {
-    if let Some(batch) = jobs.batches.iter_mut().find(|b| b.id == order.batch) {
-        batch.opened.push(order.seq);
+    if let Some(idx) = jobs.batches.iter().position(|b| b.id == order.batch) {
+        jobs.batches[idx].opened.push(order.seq);
+        for later in &mut jobs.batches[idx + 1..] {
+            later.base += 1;
+        }
     }
 }
 
@@ -495,17 +501,27 @@ pub(crate) fn end_batch(app: &mut PhotocraftApp) {
 /// The tab position for a member of a set that just opened: after the members before it that
 /// have opened, so the set reads in order whichever order the opens finish in.
 fn batch_slot(jobs: &mut JobsUi, order: OpenOrder) -> Option<usize> {
-    let batch = jobs.batches.iter_mut().find(|b| b.id == order.batch)?;
-    let slot = batch.base + batch.opened.iter().filter(|s| **s < order.seq).count();
-    batch.opened.push(order.seq);
+    let idx = jobs.batches.iter().position(|b| b.id == order.batch)?;
+    let slot = jobs.batches[idx].base + jobs.batches[idx].opened.iter().filter(|s| **s < order.seq).count();
+    jobs.batches[idx].opened.push(order.seq);
+    for later in &mut jobs.batches[idx + 1..] {
+        later.base += 1;
+    }
     Some(slot)
 }
 
 /// Where a finished open puts its tab: an explicit slot (a file dropped on the tabs) wins;
 /// otherwise its place in a set opened together, if that set is still tracked.
 pub(crate) fn tab_slot(app: &mut PhotocraftApp, slot: Option<usize>, order: Option<OpenOrder>) -> Option<usize> {
-    let in_set = order.and_then(|o| batch_slot(&mut app.jobs, o));
-    slot.or(in_set)
+    if let Some(slot) = slot {
+        for batch in &mut app.jobs.batches {
+            if slot <= batch.base {
+                batch.base += 1;
+            }
+        }
+        return Some(slot);
+    }
+    order.and_then(|o| batch_slot(&mut app.jobs, o))
 }
 
 /// A background open's result (`{document, warnings, color}`) for `tab`, already taken out of
