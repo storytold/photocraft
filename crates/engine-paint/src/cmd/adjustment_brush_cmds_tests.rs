@@ -130,7 +130,7 @@ fn starting_values_are_read_back_from_the_new_layer() {
         let LayerContent::Adjustment(adj) = &active(&s).content else { panic!("{}: an adjustment layer", e.kind) };
         // The entry id and the layer's own label differ for "colorVibrance" (the Vibrance layer),
         // so that one entry pins the measured starting values instead of the two labels.
-        let mut start = starting_adjustment(e.kind, ColorMode::Rgb).unwrap();
+        let mut start = starting_adjustment(e.kind, ColorMode::Rgb, SampleType::U8).unwrap();
         // The seed is each layer's own (#25442).
         if let (Adjustment::Grain { seed: start, .. }, Adjustment::Grain { seed, .. }) = (&mut start, adj) {
             *start = *seed;
@@ -147,7 +147,9 @@ fn starting_values_are_read_back_from_the_new_layer() {
 #[test]
 fn starting_values_match_the_reference() {
     let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
-    let adj = |kind: &str| starting_adjustment(kind, ColorMode::Rgb).unwrap();
+    let adj = |kind: &str| starting_adjustment(kind, ColorMode::Rgb, SampleType::U8).unwrap();
+    let light = Adjustment::Light { exposure: 0.0, contrast: 25.0, highlights: 15.0, shadows: 15.0, whites: 10.0, blacks: -10.0 };
+    assert_eq!(adj("light"), light);
     let Adjustment::Levels { master, .. } = adj("levels") else { panic!() };
     assert!(close(master.in_black * 255.0, 20.0) && close(master.in_white * 255.0, 220.0) && close(master.gamma, 1.0));
     assert!(close(master.out_black, 0.0) && close(master.out_white, 1.0));
@@ -231,8 +233,8 @@ fn subtract_paints_black_and_swaps_the_colours() {
 fn entries_grey_out_per_mode_and_depth() {
     let off = |mode, depth| -> Vec<&str> { ENTRIES.iter().map(|e| e.kind).filter(|k| !enabled_in(k, mode, depth)).collect() };
     let with = |kinds: &[&'static str]| -> Vec<&'static str> { ENTRIES.iter().map(|e| e.kind).filter(|k| kinds.contains(k)).collect() };
-    assert_eq!(off(ColorMode::Rgb, SampleType::U8), with(&["light"]));
-    assert_eq!(off(ColorMode::Rgb, SampleType::U16), with(&["light"]));
+    assert_eq!(off(ColorMode::Rgb, SampleType::U8), with(&[]));
+    assert_eq!(off(ColorMode::Rgb, SampleType::U16), with(&[]));
     assert_eq!(off(ColorMode::Rgb, SampleType::F32), with(&["colorVibrance", "clarityDehaze", "grain", "invert", "posterize", "threshold", "gradientMap"]));
     assert_eq!(
         off(ColorMode::Grayscale, SampleType::U8),
@@ -315,7 +317,7 @@ fn bad_params_are_errors_not_panics() {
     ] {
         let _ = s.execute(CMD, p.clone());
     }
-    for p in [json!({"kind": "light", "points": [[10, 10]]}), json!({"kind": "nope", "points": [[10, 10]]}), json!({"kind": "levels", "subtract": 1})] {
+    for p in [json!({"kind": "grain", "points": "x"}), json!({"kind": "nope", "points": [[10, 10]]}), json!({"kind": "levels", "subtract": 1})] {
         let n = layer_count(&s);
         assert!(s.execute(CMD, p).is_err());
         assert_eq!(layer_count(&s), n, "a refused stroke leaves no layer behind");

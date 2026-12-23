@@ -205,5 +205,6 @@ pub(super) fn convert(doc: &mut Document, untagged: &Profile, dst: &Profile, int
     doc.icc_profile = Some(dst.to_bytes());
     doc.color_table = None;
     doc.duotone = None;
+    crate::adjust_params::fit_light_layers(doc);
     Ok(())
 }
