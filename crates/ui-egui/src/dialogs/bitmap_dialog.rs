@@ -9,8 +9,9 @@
 //! the command's params (`resolution` in pixels/inch, `frequency` in lines/inch), so OK, the live
 //! preview, `ui.dialog.set` and `ui.dialog.confirm` work as for every filter dialog.
 
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, NumberUnit, Param, ParamKind};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, NumberUnit, Param, ParamKind};
 use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 
 use crate::PhotocraftApp;
 
@@ -49,6 +50,18 @@ pub(crate) fn defaults(app: &PhotocraftApp, f: &mut DialogFields) {
             f.remove("pattern");
         }
     };
+}
+
+/// Keeps the chosen method for the next opening however the dialog closes (#28997). Only the method: the other values
+/// are remembered at OK alone, so it goes into the dialog's saved values beside them.
+pub(crate) fn keep_method_on_close(dialog: HostedParamDialog) -> HostedParamDialog {
+    dialog.on_close_values(|ctx, fields, _| {
+        let Some(method) = fields.text("method") else { return };
+        let key = SaveKey::named(crate::dialogs::params::memory_scope(COMMAND));
+        let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
+        saved.set("method", FieldValue::Text(method.to_owned()));
+        set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
+    })
 }
 
 /// The dialog's rows. The filter dialog's opener gives the dialog the Custom Pattern rows.
@@ -94,5 +107,7 @@ pub(crate) fn params(app: &PhotocraftApp) -> Vec<Param> {
     ]
 }
 
+#[cfg(test)]
+mod cancel_memory_tests;
 #[cfg(test)]
 mod tests;
