@@ -24,6 +24,9 @@ use crate::{EngineError, Result, Session};
 pub const LENS: &str = "filter.lensCorrection";
 pub const WIDE: &str = "filter.adaptiveWideAngle";
 pub const RAW: &str = "filter.cameraRaw";
+/// Set on a [`RAW`] call that is part of opening a raw file: Last Filter skips it (#27219). It
+/// stays with the journal entry, also when the filter lands later as a background job.
+pub const OPEN_DEVELOP: &str = "_openDevelop";
 pub const LENS_BATCH: &str = "file.automate.lensCorrection";
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {

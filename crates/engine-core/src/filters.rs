@@ -757,8 +757,13 @@ pub fn specs() -> Vec<CommandSpec> {
 /// current layer, as in Photoshop (#1270).
 pub fn last_filter(s: &Session) -> Option<(String, Value)> {
     // RAW Develop has no `FilterParams`; Last Filter runs its own command (see `repeat_last_filter`).
-    let repeats = |id: &str| id == crate::lens_cmds::RAW || (params_for(id, &Value::Null).is_some() && id.starts_with("filter."));
-    let (id, mut params) = s.journal.iter().rev().find(|(id, _)| repeats(id)).cloned()?;
+    let repeats = |id: &str, p: &Value| {
+        if id == crate::lens_cmds::RAW {
+            return p.get(crate::lens_cmds::OPEN_DEVELOP).is_none();
+        }
+        params_for(id, &Value::Null).is_some() && id.starts_with("filter.")
+    };
+    let (id, mut params) = s.journal.iter().rev().find(|(id, p)| repeats(id, p)).cloned()?;
     if let Value::Object(m) = &mut params {
         m.remove("layer");
         m.remove("target");
