@@ -138,6 +138,20 @@ fn a_refinement_waits_for_the_proxy() {
     source.detail.lock().unwrap().wait_started();
 }
 
+/// While the before picture is shown, nothing reads the after picture: the passes that read the before picture start the
+/// refinement that waits for the settings to rest.
+#[test]
+fn a_refinement_starts_while_the_before_picture_is_shown() {
+    let app = app();
+    let source = source(&app);
+    let settings = step(0.3);
+    source.preview(&RawPreviewRequest::new(1, settings, None, RasterRect::new(0, 0, 600, 400), 2.0))(&Cancel::new()).unwrap();
+    assert_eq!(source.detail.lock().unwrap().developing(), None, "the settings have not rested yet");
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    source.before().revision();
+    assert!(source.detail.lock().unwrap().developing().is_some(), "reading the before picture started the refinement");
+}
+
 /// New settings stop the refinement of the old ones at once: the refinement of the new settings starts without
 /// waiting for the old one to finish, and it is the one that lands.
 #[test]
