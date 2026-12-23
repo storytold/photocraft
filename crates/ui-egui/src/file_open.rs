@@ -296,6 +296,8 @@ impl PhotocraftApp {
     /// `path` for File › Save unless it is a derivative preview, and `path` goes to the top of Open Recent. Returns the import
     /// warnings (also shown to the user).
     pub fn open_file(&mut self, path: &str, bytes: &[u8]) -> Result<Vec<String>, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.doc_watch.forget_reading(path);
         self.open_file_placed(path, bytes, None, None)
     }
 

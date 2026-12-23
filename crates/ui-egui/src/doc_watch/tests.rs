@@ -438,7 +438,68 @@ fn automation_that_may_not_revert_may_not_answer_reload() {
         }
     };
     assert_eq!(answer("reload")["error"], "revert denied");
+    // A synthetic Enter or click on Reload reaches the answer without a control request.
+    let id = asking(&app).expect("the question stays open");
+    app.automation_input = true;
+    let _ = testing::confirm(&mut app, id);
+    app.automation_input = false;
+    assert_eq!(width(&app), 16, "a synthetic answer is judged too");
+    frames(&mut app);
+    assert!(asking(&app).is_some(), "the question is asked again");
+    let mut answer = |choice: &str| {
+        let (request, _reply) = crate::control::ControlRequest::new("ui.dialog.confirm", json!({"dialog": "top", "choice": choice}));
+        match crate::control::handle(&mut app, &ctx, &request) {
+            crate::control::Reply::Done(reply) => reply,
+            _ => panic!("the answer comes at once"),
+        }
+    };
     assert_eq!(answer("cancel")["ok"], true);
     assert_eq!(width(&app), 16);
     assert!(app.session.active().unwrap().is_dirty() && asking(&app).is_none());
+}
+
+// The pixels of an open Free Transform are only its preview, so its document counts as unmodified: a new version of the
+// file waits until the box is closed.
+#[test]
+fn a_reload_waits_for_an_open_transform() {
+    let (mut app, _dir, file) = app();
+    app.run("select.all", json!({})).unwrap();
+    let ctx = app.ctx().clone();
+    crate::transform_tool::begin(&mut app, &ctx).unwrap();
+    write_elsewhere(&file, &png(40, 12));
+    frames(&mut app);
+    assert!(app.ui.transform.is_some() && width(&app) == 16, "the box stays open");
+    crate::transform_tool::cancel(&mut app);
+    frames(&mut app);
+    assert_eq!(width(&app), 40);
+}
+
+// An open that failed leaves no version behind for a later one of the same path from bytes read elsewhere.
+#[test]
+fn a_failed_open_leaves_no_version_for_the_next_one() {
+    let (mut app, dir, _file) = app();
+    let file = dir.path().join("late.png").to_string_lossy().into_owned();
+    std::fs::write(&file, b"not an image").unwrap();
+    assert!(app.open_path(&file).is_err());
+    write_elsewhere(&file, &png(24, 12));
+    app.open_file(&file, &png(24, 12)).unwrap();
+    let revision = app.session.active().unwrap().revision;
+    frames(&mut app);
+    assert_eq!(app.session.active().unwrap().revision, revision, "no reload");
+}
+
+// The file is written once more while the question is open: Reload reads that version, and nothing is asked again.
+#[test]
+fn reload_reads_the_version_the_file_has_at_the_answer() {
+    let (mut app, _dir, file) = app();
+    app.run("image.adjustments.invert", json!({})).unwrap();
+    write_elsewhere(&file, &png(40, 12));
+    frames(&mut app);
+    let id = asking(&app).expect("the question is open");
+    write_elsewhere(&file, &png(64, 12));
+    frames(&mut app);
+    testing::confirm(&mut app, id).unwrap();
+    assert_eq!(width(&app), 64);
+    frames(&mut app);
+    assert!(asking(&app).is_none() && !app.session.active().unwrap().is_dirty());
 }

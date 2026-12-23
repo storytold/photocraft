@@ -19,7 +19,8 @@
 //!   writer's next version is read in its turn.
 //! - **Not while busy:** nothing is applied while a dialog or a file picker is open, a pointer
 //!   button is down or was let go this frame, a stroke is still being painted, text is being
-//!   edited, or a background job (a save among them) runs; the next frame after looks again.
+//!   edited, a transform box is open (its preview is not in the document yet), or a background job
+//!   (a save among them) runs; the next frame after looks again.
 //! - **A document automation opened** (`app.open`) was read through the automation read
 //!   authority, which keeps an agent inside the folders it was given. Its file's contents are
 //!   only ever read through that authority again: the watcher looks at the file's size and
@@ -52,9 +53,9 @@ pub(crate) struct DocWatch {
     /// The window's context once a frame has run: the watcher's [`Wake`] repaints it.
     ctx: Arc<OnceLock<egui::Context>>,
     watch: FileWatch<u64>,
-    /// The documents with a full path, as last listed, and those of them whose path names a file
-    /// on disk: the files are looked up again when the list changes, and while one is missing
-    /// (a writer that replaces the file removes it for a moment).
+    /// The documents with a full path, as last listed, and those of them whose path is not a
+    /// folder's. A missing file stays in the list (a writer that replaces the file removes it for a
+    /// moment): the watcher's thread passes over it until it is back.
     listed: Vec<(u64, String)>,
     files: Vec<(u64, PathBuf)>,
     /// PhotoCraft read or wrote a document's file since the watcher's thread was last told: the
@@ -169,6 +170,12 @@ impl DocWatch {
         };
     }
 
+    /// An open of `path` starts from bytes read elsewhere: a version noted for an earlier open of it
+    /// that failed is not theirs.
+    pub(crate) fn forget_reading(&mut self, path: &str) {
+        self.reading.remove(path);
+    }
+
     /// `doc` was opened from the file at `path`: it holds the version the file had when the open
     /// began to read it ([`Self::reading`]), or the one it has now when that wasn't noted.
     pub(crate) fn opened(&mut self, doc: DocId, path: &str) {
@@ -251,8 +258,23 @@ pub(crate) struct ReloadAsk {
 /// The `PROMPTS` entry: Reload reads the file again, Cancel keeps the unsaved changes. `false` for
 /// another family's answer.
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
-    let Some(ask) = answer.take_tag::<ReloadAsk>() else { return false };
+    let Some(mut ask) = answer.take_tag::<ReloadAsk>() else { return false };
     if answer.choice == PromptChoice::Proceed {
+        // An answer that automation gives with a synthetic key or click is judged as File › Revert, which this does; a
+        // control request is judged before it gets here. Refused, the question is asked again.
+        if app.automation_input
+            && let Some(authorize) = app.services.automation_command.as_ref()
+            && let Err(error) = authorize("file.revert", &json!({}))
+        {
+            app.ui.status = error.to_string();
+            app.ui.status_error = true;
+            app.doc_watch.ask.insert(ask.doc.0, ask.change);
+            return true;
+        }
+        // The file as it is now, also when it was written again while the question was open.
+        if let Some(now) = FileStamp::at(&ask.change.path) {
+            ask.change.stamp = now;
+        }
         app.reload_changed(ask.doc, &ask.change, None);
     }
     true
@@ -279,19 +301,13 @@ impl PhotocraftApp {
             .filter_map(|d| Some((d.doc.id.0, d.path.clone()?)))
             .filter(|(id, path)| Path::new(path).is_absolute() && automation.get(id).is_none_or(|a| a.path == *path))
             .collect();
-        let mut relist = listed != self.doc_watch.listed;
+        let relist = listed != self.doc_watch.listed;
         if relist {
             let open = |id: &u64| listed.iter().any(|(doc, _)| doc == id);
             self.doc_watch.checking.retain(|id, _| open(id));
             self.doc_watch.ask.retain(|id, _| open(id));
+            self.doc_watch.files = listed.iter().filter(|(_, path)| !Path::new(path).is_dir()).map(|(id, path)| (*id, path.into())).collect();
             self.doc_watch.listed = listed;
-        }
-        if relist || self.doc_watch.files.len() != self.doc_watch.listed.len() {
-            // A path that names no file on disk now is looked up again each frame until it does.
-            let files: Vec<(u64, PathBuf)> =
-                self.doc_watch.listed.iter().filter(|(_, path)| Path::new(path).is_file()).map(|(id, path)| (*id, path.into())).collect();
-            relist |= files != self.doc_watch.files;
-            self.doc_watch.files = files;
         }
         if !self.doc_watch.on {
             self.doc_watch.turn_on();
@@ -315,6 +331,8 @@ impl PhotocraftApp {
             || crate::panels::apply_data_set_ui::previewing(self)
             || !self.session.jobs().is_empty()
             || self.live_stroke.is_some()
+            || self.ui.transform.is_some()
+            || crate::cam_transform::active(self)
             || ctx.input(|i| i.pointer.any_down() || i.pointer.any_released())
         {
             return;
