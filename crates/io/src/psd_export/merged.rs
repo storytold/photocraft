@@ -1,4 +1,9 @@
-use super::{ColorMode, Document, Interrupt, PixelFormat, SampleType, encode_be, q255};
+use std::sync::Arc;
+
+use craft_psd::compression::{PlaneLayout, encode_planes};
+
+use super::stage::{Parts, Stage};
+use super::{ColorMode, Compression, Document, ImageData, Interrupt, PixelFormat, SampleType, encode_be, psd_depth, q255};
 
 pub(super) fn cmyk_of(fmt: &PixelFormat) -> bool {
     fmt.mode == ColorMode::Cmyk
@@ -12,7 +17,7 @@ pub(super) fn merged_planes(doc: &Document, fmt: &PixelFormat, cmyk: bool, matte
     if cmyk && let Some(planes) = merged_ink_planes(doc, fmt.sample, matte, ctl) {
         return planes;
     }
-    merged_planes_in_bands(doc, fmt, cmyk, matte, MERGED_BAND_PIXELS, ctl)
+    merged_planes_in_bands(doc, fmt, cmyk, matte, merged_band_pixels(), ctl)
 }
 
 /// Pixels per band of the merged composite: an eighth of [`photocraft_compose::BAND_PIXELS`]. The
@@ -21,18 +26,61 @@ pub(super) fn merged_planes(doc: &Document, fmt: &PixelFormat, cmyk: bool, matte
 /// pixels (bands are whole tiles).
 const MERGED_BAND_PIXELS: u64 = photocraft_compose::BAND_PIXELS / 8;
 
+#[cfg(test)]
+thread_local! {
+    /// [`MERGED_BAND_PIXELS`] for this thread's exports, so tests band small images.
+    pub(crate) static BAND_PIXELS_FOR_TESTS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// Bands of merged images this thread has staged.
+    pub(crate) static BANDS_STAGED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Whole merged images this thread has held in memory.
+    pub(crate) static DENSE_IMAGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn merged_band_pixels() -> u64 {
+    #[cfg(test)]
+    if let Some(pixels) = BAND_PIXELS_FOR_TESTS.get() {
+        return pixels;
+    }
+    MERGED_BAND_PIXELS
+}
+
 /// [`merged_planes`] (its composite path) rendered in bands of about `band_pixels`.
 fn merged_planes_in_bands(doc: &Document, fmt: &PixelFormat, cmyk: bool, matte: bool, band_pixels: u64, ctl: &Interrupt) -> (Vec<u8>, bool, bool) {
+    let cc = fmt.mode.color_channels();
+    let bps = fmt.sample.bytes();
+    let plane = doc.size.area() as usize * bps;
+    #[cfg(test)]
+    DENSE_IMAGES.set(DENSE_IMAGES.get() + 1);
+    let mut planes = vec![0u8; plane * (cc + 1)];
+    let w = doc.bounds().width() as usize;
+    let (has_alpha, translucent) = render_merged_bands(doc, fmt, cmyk, matte, band_pixels, ctl, |top, px, convert| {
+        let start = top * w;
+        let band = planes.chunks_mut(plane.max(1)).take(cc + 1).filter_map(|chunk| chunk.get_mut(start * bps..(start + px) * bps)).collect();
+        convert(band);
+        Ok(())
+    });
+    (planes, has_alpha, translucent)
+}
+
+/// Renders the merged composite in bands of about `band_pixels`. For each band `store` gets its
+/// first row, its pixel count and a function that fills one slice per plane (colour channels,
+/// then alpha) with the band's encoded samples. Stops when `store` fails or `ctl` is cancelled.
+/// Returns whether any pixel needs the alpha channel and whether any is below 1.
+fn render_merged_bands(
+    doc: &Document,
+    fmt: &PixelFormat,
+    cmyk: bool,
+    matte: bool,
+    band_pixels: u64,
+    ctl: &Interrupt,
+    mut store: impl FnMut(usize, usize, &mut dyn FnMut(Vec<&mut [u8]>)) -> Result<(), ()>,
+) -> (bool, bool) {
     let sample = fmt.sample;
     let cc = fmt.mode.color_channels();
     let bps = sample.bytes();
-    let n = doc.size.area() as usize;
-    let plane = n * bps;
-    let mut planes = vec![0u8; plane * (cc + 1)];
     let (mut has_alpha, mut translucent) = (false, false);
     let white = photocraft_raster::from_rgba(fmt, [1.0, 1.0, 1.0, 1.0]);
     let canvas = doc.bounds();
-    let w = canvas.width() as usize;
     let space = photocraft_compose::cmyk_space(doc);
     let lab16 = fmt.mode == ColorMode::Lab && sample == SampleType::U16;
     let rows = canvas.height().max(1) as f32;
@@ -41,63 +89,136 @@ fn merged_planes_in_bands(doc: &Document, fmt: &PixelFormat, cmyk: bool, matte: 
         if ctl.cancelled() {
             return Err(());
         }
-        let start = (band.rect.y0 - canvas.y0) as usize * w;
-        let ranges = crate::pixels::bands(band.px.len());
-        let mut slots: Vec<Vec<&mut [u8]>> = ranges.iter().map(|_| Vec::with_capacity(cc + 1)).collect();
-        for chunk in planes.chunks_mut(plane.max(1)).take(cc + 1) {
-            let Some(mut rest) = chunk.get_mut(start * bps..(start + band.px.len()) * bps) else { continue };
-            for (slot, range) in slots.iter_mut().zip(&ranges) {
-                let Some((part, tail)) = rest.split_at_mut_checked(range.len() * bps) else { break };
-                slot.push(part);
-                rest = tail;
+        store((band.rect.y0 - canvas.y0) as usize, band.px.len(), &mut |planes| {
+            let ranges = crate::pixels::bands(band.px.len());
+            let mut slots: Vec<Vec<&mut [u8]>> = ranges.iter().map(|_| Vec::with_capacity(cc + 1)).collect();
+            for mut rest in planes {
+                for (slot, range) in slots.iter_mut().zip(&ranges) {
+                    let Some((part, tail)) = rest.split_at_mut_checked(range.len() * bps) else { break };
+                    slot.push(part);
+                    rest = tail;
+                }
             }
-        }
-        // Converted and encoded on all cores. The composite came through the document's CMYK
-        // profile: convert back through it too.
-        let flags = crate::pixels::par_map(ranges.into_iter().zip(slots).collect(), |(range, mut out)| {
-            let px = band.px.get(range).unwrap_or(&[]);
-            let k = Encode { fmt, cc, matte, cmyk, lab16, white: &white };
-            photocraft_color::convert::with_cmyk_space(space.as_ref(), || match sample {
-                SampleType::U8 => k.run(
-                    px,
-                    &mut out,
-                    |a| q255(a) < 255,
-                    |x, d, i| {
-                        if let Some(b) = d.get_mut(i) {
-                            *b = (x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                        }
-                    },
-                ),
-                SampleType::U16 => k.run(
-                    px,
-                    &mut out,
-                    |a| (a.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16 != u16::MAX,
-                    |x, d, i| {
-                        if let Some(b) = d.get_mut(i * 2..i * 2 + 2) {
-                            b.copy_from_slice(&((x.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).to_be_bytes());
-                        }
-                    },
-                ),
-                SampleType::F32 => k.run(
-                    px,
-                    &mut out,
-                    |a| a != 1.0,
-                    |x, d, i| {
-                        if let Some(b) = d.get_mut(i * 4..i * 4 + 4) {
-                            b.copy_from_slice(&x.to_be_bytes());
-                        }
-                    },
-                ),
-            })
-        });
-        for (a, t) in flags {
-            has_alpha |= a;
-            translucent |= t;
-        }
+            // Converted and encoded on all cores. The composite came through the document's CMYK
+            // profile: convert back through it too.
+            let flags = crate::pixels::par_map(ranges.into_iter().zip(slots).collect(), |(range, mut out)| {
+                let px = band.px.get(range).unwrap_or(&[]);
+                let k = Encode { fmt, cc, matte, cmyk, lab16, white: &white };
+                photocraft_color::convert::with_cmyk_space(space.as_ref(), || match sample {
+                    SampleType::U8 => k.run(
+                        px,
+                        &mut out,
+                        |a| q255(a) < 255,
+                        |x, d, i| {
+                            if let Some(b) = d.get_mut(i) {
+                                *b = (x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                            }
+                        },
+                    ),
+                    SampleType::U16 => k.run(
+                        px,
+                        &mut out,
+                        |a| (a.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16 != u16::MAX,
+                        |x, d, i| {
+                            if let Some(b) = d.get_mut(i * 2..i * 2 + 2) {
+                                b.copy_from_slice(&((x.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).to_be_bytes());
+                            }
+                        },
+                    ),
+                    SampleType::F32 => k.run(
+                        px,
+                        &mut out,
+                        |a| a != 1.0,
+                        |x, d, i| {
+                            if let Some(b) = d.get_mut(i * 4..i * 4 + 4) {
+                                b.copy_from_slice(&x.to_be_bytes());
+                            }
+                        },
+                    ),
+                })
+            });
+            for (a, t) in flags {
+                has_alpha |= a;
+                translucent |= t;
+            }
+        })?;
         ctl.progress((band.rect.y1 - canvas.y0) as f32 / rows);
         Ok(())
     });
-    (planes, has_alpha, translucent)
+    (has_alpha, translucent)
+}
+
+/// The merged image encoded a band at a time, for a save that stages its channels: its planes
+/// (colour channels, then alpha) as [`Parts`] on the scratch disk, with each plane's RLE
+/// row-count table.
+pub(super) struct StagedPlanes {
+    compression: Compression,
+    planes: Vec<(Vec<u8>, Parts)>,
+    pub(super) has_alpha: bool,
+    pub(super) translucent: bool,
+}
+
+/// [`merged_planes`], encoded and staged band by band (#5333): the dense planes of a large
+/// document and their encoded copy were the save's peak when every layer was already on the
+/// scratch disk. RLE rows pack independently, so the bytes are those of the image encoded whole.
+/// `None` when it has to be encoded whole: CMYK (its inks have their own renderer), another
+/// compression, or a row too long for its count.
+pub(super) fn staged_merged_planes(
+    doc: &Document,
+    fmt: &PixelFormat,
+    version: craft_psd::Version,
+    compression: Compression,
+    matte: bool,
+    stage: &Arc<Stage>,
+    ctl: &Interrupt,
+) -> Option<StagedPlanes> {
+    if cmyk_of(fmt) || !matches!(compression, Compression::Rle | Compression::Raw) {
+        return None;
+    }
+    let w = doc.bounds().width() as usize;
+    let bps = fmt.sample.bytes();
+    let mut planes: Vec<(Vec<u8>, Parts)> = (0..=fmt.mode.color_channels()).map(|_| (Vec::new(), Parts::new(Some(stage.clone()), 0))).collect();
+    let mut failed = false;
+    let (has_alpha, translucent) = render_merged_bands(doc, fmt, false, matte, merged_band_pixels(), ctl, |_, px, convert| {
+        let mut band = vec![0u8; px * bps * planes.len()];
+        convert(band.chunks_mut((px * bps).max(1)).collect());
+        let layout = PlaneLayout { planes: 1, width: w, height: px / w.max(1), depth: psd_depth(fmt.sample), version };
+        for ((table, parts), plane) in planes.iter_mut().zip(band.chunks((px * bps).max(1))) {
+            push_encoded(compression, plane, &layout, table, parts).map_err(|_| failed = true)?;
+        }
+        #[cfg(test)]
+        BANDS_STAGED.set(BANDS_STAGED.get() + 1);
+        Ok(())
+    });
+    (!failed).then_some(StagedPlanes { compression, planes, has_alpha, translucent })
+}
+
+/// Encodes whole rows of planes and adds the row counts (RLE) to `table` and the rest to `parts`.
+fn push_encoded(compression: Compression, planes: &[u8], layout: &PlaneLayout, table: &mut Vec<u8>, parts: &mut Parts) -> craft_psd::Result<()> {
+    let mut data = encode_planes(compression, planes, layout)?;
+    if compression == Compression::Rle {
+        let count = if layout.version.is_psb() { 4 } else { 2 };
+        let rows = data.split_off(layout.planes * layout.height * count);
+        table.extend_from_slice(&data);
+        data = rows;
+    }
+    parts.push(data);
+    Ok(())
+}
+
+impl StagedPlanes {
+    /// The merged image: these planes (alpha only when a pixel needs it), then the document's
+    /// extra channels, `extra` holding their dense planes.
+    pub(super) fn finish(mut self, extra: &[u8], extra_layout: &PlaneLayout, stage: &Arc<Stage>) -> craft_psd::Result<ImageData> {
+        if !self.has_alpha {
+            self.planes.pop();
+        }
+        let mut last = (Vec::new(), Parts::new(Some(stage.clone()), 0));
+        push_encoded(self.compression, extra, extra_layout, &mut last.0, &mut last.1)?;
+        self.planes.push(last);
+        let (tables, parts): (Vec<_>, Vec<_>) = self.planes.into_iter().unzip();
+        Ok(Parts::join(stage, tables.concat(), parts, self.compression))
+    }
 }
 
 struct Encode<'a> {
