@@ -221,13 +221,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rec
     let Some(st) = app.session.active() else { return };
     let (dpi, size) = (f64::from(st.doc.resolution_dpi), st.doc.size);
     let ur = &app.session.prefs().units_and_rulers;
+    let units = env.units();
     let edge_heads = to_canvas(app);
     let (lines, measures) = box_distances(a, b, |len, axis| {
         let extent = (match axis {
             Axis::X => size.width,
             _ => size.height,
         }) as f64;
-        format!("{} {}", ur.format(len, dpi, extent), ur.rulers.suffix())
+        crate::prefs::ruler_length(&units, ur, len, dpi, extent)
     });
     let measures: Vec<Measure> = if edge_heads { measures.into_iter().map(|m| canvas_edge_heads(m, b)).collect() } else { measures };
     let guides = SmartGuides::new(&lines, &measures);
@@ -353,3 +354,7 @@ mod move_distance_one_axis_tests;
 #[cfg(test)]
 #[path = "smart_guides_canvas_edge_arrowheads_tests.rs"]
 mod smart_guides_canvas_edge_arrowheads_tests;
+
+#[cfg(test)]
+#[path = "smart_guides_label_decimal_tests.rs"]
+mod smart_guides_label_decimal_tests;
