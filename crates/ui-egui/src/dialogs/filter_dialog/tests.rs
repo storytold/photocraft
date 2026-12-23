@@ -1546,6 +1546,9 @@ fn an_edited_smart_filter_is_planned_with_its_new_size_only() {
 fn a_stored_crystallize_size_out_of_range_previews_as_the_size_it_runs() {
     let crystallize = |c: f64| preview_factor("filter.pixelate.crystallize", &json!({"cellSize": c}), 4);
     assert_eq!((crystallize(1000.0), crystallize(302.0), crystallize(2.0), crystallize(f64::INFINITY)), (4, 4, 1, 4));
+    // 300 px cells divided by 150 would be 2 proxy px, which the filter runs as 3: 450 px cells.
+    let far = |c: f64, exact: bool| planned_factor("filter.pixelate.crystallize", &json!({"cellSize": c}), 150, exact);
+    assert_eq!((far(300.0, true), far(1000.0, true), far(1000.0, false)), (100, 100, 100));
     let scaled = |c: f64, k: u32| {
         let mut p = json!({"cellSize": c});
         scale_preview_params("filter.pixelate.crystallize", &mut p, k);

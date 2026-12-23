@@ -250,6 +250,8 @@ fn planned_factor(command: &str, params: &Value, k: u32, exact_cells: bool) -> u
     match params.get("cellSize").and_then(Value::as_f64) {
         Some(v) if command == "filter.pixelate.crystallize" && !v.is_nan() => {
             let cell = crystallize_cell(v) as u32;
+            // The reduced copy has cells of at least 3 px too, also for a stored size out of range.
+            let k = k.min(cell / 3);
             match (1..=k).rev().find(|d| cell.is_multiple_of(*d)) {
                 Some(d) if d > 1 || exact_cells => d,
                 // No divisor above 1 (a prime size): an approximate reduced preview, not the full-size one.
