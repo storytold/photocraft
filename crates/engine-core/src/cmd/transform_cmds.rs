@@ -906,9 +906,7 @@ fn apply_transform(
 ) -> Result<()> {
     crate::allocation::checkpoint("transforming pixels")?;
     let locks = transform_locks(l, group, lift.is_some_and(|lift| lift.fill.is_some()));
-    if locks_refuse(locks, l, lift.is_some()) {
-        return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
-    }
+    refuse_locked(l, locks, lift.is_some())?;
     if h.is_identity() {
         if let LayerContent::Group(g) = &mut l.content {
             for c in g.children.iter_mut() {
@@ -1026,9 +1024,10 @@ fn apply_transform(
     Ok(())
 }
 
-/// Refuses to transform `l` when `locks` ([`transform_locks`]) keep it in place.
-fn refuse_locked(l: &Layer, locks: Locks) -> Result<()> {
-    if locks.position || locks.all {
+/// Refuses to transform `l` when `locks` ([`transform_locks`]) keep it in place: [`locks_refuse`], where
+/// `selected` says whether a selection limits the layer.
+fn refuse_locked(l: &Layer, locks: Locks, selected: bool) -> Result<()> {
+    if locks_refuse(locks, l, selected) {
         return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
     }
     Ok(())
@@ -1693,7 +1692,7 @@ fn transform_doc(
         // A move that rounds to none leaves the Background as it is; Lock All still refuses it.
         if rounds_to_none && doc.is_background(id) {
             let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-            refuse_locked(l, transform_locks(l, group, true))?;
+            refuse_locked(l, transform_locks(l, group, true), doc.selection.is_some())?;
             continue;
         }
         // The whole Background becomes a normal layer before it transforms; a selected part of it moves
