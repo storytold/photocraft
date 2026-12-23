@@ -89,6 +89,9 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
             let got = if value.is_array() || value.is_object() { String::new() } else { format!(", not {value}") };
             return Err(bad(format!("`{key}` must be {expected}{got}")));
         }
+        if id == crate::lens_cmds::RAW {
+            crate::adjust_params::check_raw_develop_parts(id, key, value)?;
+        }
     }
     Ok(())
 }
