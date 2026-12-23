@@ -578,7 +578,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         tweak(&mut rules, "performance.lowLatencyDrawing", |r| r.hidden());
     }
     tweak(&mut rules, "performance.foregroundCompositeCaching", |r| {
-        r.label("Foreground composite caching").help("Reuse rendered layers above the edited layer to speed up GPU compositing. Applies at once.")
+        r.label("Foreground Composite Caching").help("Reuse rendered layers above the edited layer to speed up GPU compositing. Applies at once.")
     });
     tweak(&mut rules, "tools.eraseWithBrushTipOnStylusEraser", |r| {
         r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
@@ -852,6 +852,8 @@ fn performance_page(rules: &mut BTreeMap<String, SettingRule>) {
     tweak(rules, "performance.memoryUsageMb", |r| r.label("Memory Usage: Let PhotoCraft Use, Available RAM and Ideal Range").untitled_group(TOP).custom_rows());
     let graphics = if cfg!(target_arch = "wasm32") {
         "Graphics Processor Settings: Use Graphics Processor"
+    } else if prefs::is_hidden("performance.gpuAdapter") {
+        "Graphics Processor Settings: Use Graphics Processor and GPU Backend"
     } else {
         "Graphics Processor Settings: Use Graphics Processor, GPU Backend and GPU Adapter"
     };

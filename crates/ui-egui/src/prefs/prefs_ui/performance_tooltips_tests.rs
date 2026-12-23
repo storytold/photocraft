@@ -24,7 +24,7 @@ const CONTROLS: &[(Role, &str)] = &[
     (Role::SpinButton, "Effect Cache (MB)"),
     (Role::CheckBox, "Use Graphics Processor"),
     (Role::Button, "Advanced Settings…"),
-    (Role::CheckBox, "Foreground composite caching"),
+    (Role::CheckBox, "Foreground Composite Caching"),
     (Role::Button, "Web / UI Design"),
     (Role::Button, "Default / Photos"),
     (Role::Button, "Huge Pixel Dimensions"),

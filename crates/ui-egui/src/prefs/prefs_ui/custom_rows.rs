@@ -105,6 +105,8 @@ const SYSTEM_TEMP: &str = "(system temp)";
 pub(super) struct PrefsCustom {
     suite: Option<SuiteView>,
     picker_open: bool,
+    /// Where the Advanced Graphics Processor Settings dialog keeps whether it is open ([`AdvancedGpu`]).
+    ctx: egui::Context,
     // Shared only by clones for this Preferences pass; never a global pending picker request.
     pending_color: Arc<Mutex<Option<ColorRequest>>>,
     lang: crate::i18n::Lang,
@@ -127,6 +129,18 @@ pub(super) struct PrefsCustom {
 }
 
 impl PrefsCustom {
+    /// Why the window can't be confirmed now: the dialog that is open over it. Read when asked, not once a pass, so a
+    /// dialog opened in this pass counts at once.
+    pub(super) fn nested_refusal(&self) -> Option<&'static str> {
+        if self.picker_open {
+            Some(tl!("Close the Color Picker first."))
+        } else if self.ctx.data(|data| data.get_temp::<AdvancedGpu>(advanced_gpu_id())).is_some_and(|state| state.open) {
+            Some(tl!("Close Advanced Graphics Processor Settings first."))
+        } else {
+            None
+        }
+    }
+
     pub(super) fn take_pending_color(&self) -> Option<ColorRequest> {
         self.pending_color.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
     }
@@ -139,6 +153,7 @@ impl PrefsCustom {
         PrefsCustom {
             suite: app.framework.appearance_view(),
             picker_open,
+            ctx: app.ctx().clone(),
             pending_color: Arc::default(),
             lang: crate::i18n::Lang::from_pref(&app.session.prefs().interface.language),
             gpu_name: app.perf.gpu_info.adapter.clone(),
@@ -270,7 +285,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
     }
 
     fn nested_open(&self) -> bool {
-        self.picker_open
+        self.nested_refusal().is_some()
     }
 }
 
@@ -505,9 +520,11 @@ fn backend_available(id: &str) -> bool {
 }
 
 /// The backends this system can use. A saved one it can't use stays listed, so opening the window doesn't change the
-/// choice.
+/// choice. CPU is not one of them: Use Graphics Processor chooses it, and startup reads a saved `cpu` as Auto while
+/// that box is on.
 fn backend_choices(current: &str) -> Vec<(String, String)> {
-    let mut choices: Vec<(String, String)> = choices_of(GPU_BACKEND).into_iter().filter(|(id, _)| backend_available(id) || id == current).collect();
+    let mut choices: Vec<(String, String)> =
+        choices_of(GPU_BACKEND).into_iter().filter(|(id, _)| id != "cpu" && (backend_available(id) || id == current)).collect();
     if !choices.iter().any(|(id, _)| id == current) {
         choices.push((current.to_string(), choice_label(current)));
     }
@@ -1400,10 +1417,10 @@ impl PrefsCustom {
                     .disabled_text(tl!("Turn on Use Graphics Processor to change these settings."));
                 if Button::new(tl!("Advanced Settings…")).enabled(on).tooltip(tip).show(ui).clicked() {
                     let choice = GpuChoice {
-                        backend: draft.get(GPU_BACKEND).unwrap_or_else(|| "auto".into()),
+                        backend: draft.get(GPU_BACKEND).filter(|backend: &String| backend != "cpu").unwrap_or_else(|| "auto".into()),
                         adapter: draft.get(GPU_ADAPTER).unwrap_or_default(),
                     };
-                    ui.data_mut(|data| data.insert_temp(advanced_gpu_id(), AdvancedGpu { open: true, choice }));
+                    ui.data_mut(|data| data.insert_temp(advanced_gpu_id(), AdvancedGpu { open: true, opened: choice.clone(), choice }));
                 }
             }
             help(ui, tl!("Applies at next launch."));
@@ -1411,7 +1428,7 @@ impl PrefsCustom {
     }
 
     /// The Advanced Graphics Processor Settings dialog while it is open: the graphics card's details, then the backend
-    /// and, on Linux, the adapter. OK puts the choices in the window's draft; Cancel drops them.
+    /// and, on Linux, the adapter. OK puts the changed choices in the window's draft; Cancel drops them.
     fn advanced_gpu_dialog(&self, ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         let Some(mut state) = ui.data(|data| data.get_temp::<AdvancedGpu>(advanced_gpu_id())).filter(|state| state.open) else { return };
         let shown = FormDialog::new(tl!("Advanced Graphics Processor Settings").to_string(), Bind::bound(&mut state.choice))
@@ -1433,10 +1450,11 @@ impl PrefsCustom {
                 true
             });
         if let Some(choice) = shown.accepted {
-            if draft.get::<String>(GPU_BACKEND).as_ref() != Some(&choice.backend) {
+            // Only what was changed here: automation may have set the other one meanwhile.
+            if choice.backend != state.opened.backend {
                 draft.set(GPU_BACKEND, &choice.backend);
             }
-            if draft.get::<String>(GPU_ADAPTER).unwrap_or_default() != choice.adapter {
+            if choice.adapter != state.opened.adapter {
                 draft.set(GPU_ADAPTER, &choice.adapter);
             }
         }
@@ -1604,10 +1622,12 @@ struct GpuChoice {
     adapter: String,
 }
 
-/// The Advanced Graphics Processor Settings dialog between passes: whether it shows, and what it chooses so far.
+/// The Advanced Graphics Processor Settings dialog between passes: whether it shows, what it showed when it
+/// opened, and what it chooses so far.
 #[derive(Clone, Default)]
 struct AdvancedGpu {
     open: bool,
+    opened: GpuChoice,
     choice: GpuChoice,
 }
 
