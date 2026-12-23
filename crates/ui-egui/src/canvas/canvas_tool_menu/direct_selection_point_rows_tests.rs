@@ -1,10 +1,9 @@
-//! #13210: measured on-path Direct Selection menu cases. Empty-canvas delivery awaits the
-//! shared context_empty API. An existing hidden endpoint is shown as Add but disabled: the
-//! engine requires 0 < t < 1, and this partial change does not invent endpoint insertion.
+//! #13210, #25563: the measured Direct Selection menu cases: a segment, a shown anchor, an anchor
+//! that is not shown (Add, beside it) and empty canvas (no top row).
 
 use craft::behavior::geometry::quad::BoxState;
 use craft::behavior::kurbo::Point;
-use egui::{Key, Modifiers, PointerButton};
+use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::NodeT;
 use photocraft_doc::vector::Path;
@@ -179,29 +178,69 @@ fn deleting_a_shown_unselected_anchor_removes_the_clicked_anchor_in_one_step() {
     assert_eq!(saved(h.state()), original);
 }
 
+/// #25563, measured: the new anchor lands on the arriving segment right before the clicked corner,
+/// which stays, in one step, and is the selected anchor afterwards.
 #[test]
-fn a_hidden_anchor_exposes_unavailable_add_without_selecting_or_inserting_anything() {
+fn add_on_a_hidden_anchor_inserts_beside_it_at_the_click_and_selects_the_new_anchor() {
     let mut h = open(app(8, &[]), [300.0, 300.0]);
-    rows(&h, "Add Anchor Point", false, false);
+    rows(&h, "Add Anchor Point", true, false);
     let (original, before) = (saved(h.state()), steps(h.state()));
-    let p = menu_row(&h, "Add Anchor Point").unwrap().rect().center();
-    h.event(egui::Event::PointerMoved(p));
-    for pressed in [true, false] {
-        h.event(egui::Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-    }
+    menu_row(&h, "Add Anchor Point").unwrap().click();
     h.run_steps(2);
-    let ctx = h.ctx.clone();
-    super::choose(h.state_mut(), &ctx, "path.addAnchor");
+    let edited = saved(h.state());
+    assert_eq!(edited.subpaths[0].knots.len(), 5);
+    let (added, corner) = (edited.subpaths[0].knots[1], edited.subpaths[0].knots[2]);
+    assert_eq!(corner.anchor, original.subpaths[0].knots[1].anchor, "the clicked anchor stays");
+    assert_eq!(added.anchor.y, 300.0, "on the arriving segment");
+    assert!(added.anchor.x < 300.0 && added.anchor.x > 298.0, "at the click, not on the anchor: {:?}", added.anchor);
+    assert_eq!(&edited.subpaths[1..], &original.subpaths[1..]);
+    assert_eq!(steps(h.state()), before + 1);
+    assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("Add Anchor Point"));
     close_and_nudge(&mut h);
-    assert_eq!(saved(h.state()), original, "disabled pointer/control picks and a nudge insert or move nothing");
-    assert_eq!(steps(h.state()), before);
-    assert!(h.state().ui.direct_selection.anchors.is_empty());
+    let nudged = saved(h.state());
+    assert_eq!(nudged.subpaths[0].knots[1].anchor.x, added.anchor.x + 1.0, "the new anchor is the selected one");
+    assert_eq!(nudged.subpaths[0].knots[2].anchor, corner.anchor);
+}
+
+/// An open line's first anchor has only the segment that leaves it.
+#[test]
+fn add_on_the_hidden_first_anchor_of_an_open_line_splits_the_segment_leaving_it() {
+    let mut h = open(app(8, &[[300.0, 300.0]]), [400.0, 300.0]);
+    rows(&h, "Add Anchor Point", true, false);
+    menu_row(&h, "Add Anchor Point").unwrap().click();
+    h.run_steps(2);
+    let line = &saved(h.state()).subpaths[1];
+    assert_eq!(line.knots.len(), 3);
+    assert_eq!(line.knots[0].anchor.x, 400.0);
+    assert!(line.knots[1].anchor.x > 400.0 && line.knots[1].anchor.x < 402.0, "{:?}", line.knots[1].anchor);
+    assert_eq!(h.state().ui.direct_selection.anchors, vec![[1, 1]], "the new anchor replaces the earlier selection");
+}
+
+/// Off every path the menu opens too, without a point entry, under each tool whose overlay covers
+/// the canvas.
+#[test]
+fn empty_canvas_opens_the_path_menu_without_a_point_entry() {
+    for tool in [Tool::DirectSelection, Tool::AddAnchorPoint, Tool::DeleteAnchorPoint] {
+        let mut app = app(8, &[]);
+        app.ui.tool = tool;
+        let before = (saved(&app), steps(&app));
+        let mut h = harness(app);
+        let p = screen_of(h.state(), [350.0, 560.0]);
+        right_click(&mut h, p, Modifiers::NONE);
+        assert!(h.state().ui.canvas_tool_menu.as_ref().is_some_and(|m| m.tool == tool), "{tool:?}: the menu opens");
+        assert!(menu_row(&h, "Add Anchor Point").is_none() && menu_row(&h, "Delete Anchor Point").is_none(), "{tool:?}: no top row");
+        for label in ["Fill Path…", "Stroke Path…", "Free Transform Path"] {
+            assert!(menu_row(&h, label).is_some(), "{tool:?}: {label}");
+        }
+        assert_eq!((saved(h.state()), steps(h.state())), before, "{tool:?}: opening edits nothing");
+        assert!(h.state().ui.direct_selection.anchors.is_empty());
+    }
 }
 
 #[test]
 fn a_hidden_anchor_on_another_subpath_keeps_the_existing_anchor_selection() {
     let mut h = open(app(8, &[[300.0, 300.0]]), [400.0, 300.0]);
-    rows(&h, "Add Anchor Point", false, false);
+    rows(&h, "Add Anchor Point", true, false);
     assert_eq!(h.state().ui.direct_selection.anchors, vec![[0, 1]]);
     close_and_nudge(&mut h);
     assert_eq!(saved(h.state()).subpaths[0].knots[1].anchor.x, 301.0);

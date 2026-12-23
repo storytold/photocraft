@@ -1321,7 +1321,7 @@ fn direct_selected_subpath(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option
     (params.get("subpath").and_then(Value::as_u64) == Some(expected)).then_some(subpath)
 }
 
-fn direct_point_at(app: &PhotocraftApp, menu: &CanvasToolMenu, target: PathRef, hit: BezierHit) -> Option<(String, Value, (u64, u64))> {
+fn direct_point_at(app: &PhotocraftApp, menu: &CanvasToolMenu, doc: [f64; 2], target: PathRef, hit: BezierHit) -> Option<(String, Value, (u64, u64))> {
     let (expected, selected) = direct_menu_selection(app, menu)?;
     if target != expected {
         return None;
@@ -1330,11 +1330,15 @@ fn direct_point_at(app: &PhotocraftApp, menu: &CanvasToolMenu, target: PathRef, 
     if let BezierHit::Anchor { knot, .. } = hit
         && selected != Some(knot.subpath)
     {
-        // The reference names a hidden anchor as Add, without selecting it. The existing
-        // command cannot insert at an exact endpoint (0 < t < 1); keep this row visible but
-        // unavailable instead of moving the insertion, changing the selection or guessing.
+        // A right-click on a hidden anchor counts as one on the segment beside it (#25563): Add,
+        // at the clicked point, half a screen point off the anchor when the click is right on it.
+        let path = crate::direct_select::path_of(app, &target)?;
+        let gap = 0.5 / f64::from(app.point_zoom().max(0.01));
+        let at = photocraft_geom::Point::new(doc[0], doc[1]);
+        let ([subpath, from], t) = photocraft_vector::edit::split_beside_anchor(&path, [knot.subpath, knot.knot], at, gap)?;
         point.0 = POINT_ADD.into();
-        point.1.as_object_mut()?.insert("t".into(), json!(0.0));
+        let params = point.1.as_object_mut()?;
+        params.extend([("subpath".into(), json!(subpath)), ("knot".into(), json!(from)), ("t".into(), json!(t))]);
     }
     Some(point)
 }
@@ -1556,7 +1560,7 @@ fn freeform_pen_hit(app: &PhotocraftApp, tool: Tool, at: Pos2) -> Option<(PathRe
 }
 
 /// The Add Anchor Point tool's right-click on anchor `knot` of `target` selects it, as measured
-/// (#12710); an anchor already among the selected ones keeps the selection. The caller passes only
+/// (#12710), and so does Direct Selection's Add Anchor Point row with the anchor it added (#25563); an anchor already among the selected ones keeps the selection. The caller passes only
 /// an anchor that got a point entry, so the Pen draft and paths the anchor tools ignore never get here.
 fn select_right_clicked_anchor(app: &mut PhotocraftApp, target: PathRef, knot: [usize; 2]) {
     let owner = crate::direct_select::Owner::current(app);
@@ -1570,6 +1574,19 @@ fn select_right_clicked_anchor(app: &mut PhotocraftApp, target: PathRef, knot: [
     if !ds.anchors.contains(&knot) {
         ds.anchors = vec![knot];
     }
+}
+
+/// Runs the open menu's top point entry. Direct Selection's Add selects the anchor it added, as
+/// measured (#25563).
+fn run_point(app: &mut PhotocraftApp, menu: &CanvasToolMenu) -> Result<(), String> {
+    let Some((command, params, _)) = &menu.point else { return Ok(()) };
+    let adds_to = if command == POINT_ADD { direct_menu_selection(app, menu) } else { None };
+    let result = app.run(command, params.clone())?;
+    let index = |key: &str| result.get("anchor")?.get(key)?.as_u64().and_then(|i| usize::try_from(i).ok());
+    if let (Some((target, _)), Some(subpath), Some(knot)) = (adds_to, index("subpath"), index("knot")) {
+        select_right_clicked_anchor(app, target, [subpath, knot]);
+    }
+    Ok(())
 }
 
 /// The entry for the anchor or segment `hit` on path `target`, as the anchor tools hit it: Delete
@@ -1629,12 +1646,7 @@ fn is_point(menu: &CanvasToolMenu, command: &str) -> bool {
 /// the ones the entry was read from; an edit meanwhile (say a control-channel `path.addAnchor`)
 /// shifts the knot indexes, so a stale entry runs nothing.
 fn point_current(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
-    menu.point.as_ref().is_some_and(|(command, params, stamp)| {
-        app.session.active().map(|st| (st.doc.id.0, st.revision)) == Some(*stamp)
-            // Hidden endpoints are reported as Add by Direct Selection, but the command
-            // requires a strict interior parameter. Disabled picks must not run or add history.
-            && (menu.tool != Tool::DirectSelection || command != POINT_ADD || params.get("t").and_then(Value::as_f64).is_some_and(|t| t > 0.0 && t < 1.0))
-    })
+    menu.point.as_ref().is_some_and(|(.., stamp)| app.session.active().map(|st| (st.doc.id.0, st.revision)) == Some(*stamp))
 }
 
 /// Tools whose plain canvas right-click offers the view menu.
@@ -2398,7 +2410,7 @@ fn capture(app: &mut PhotocraftApp, menu: &mut CanvasToolMenu, doc: [f64; 2], po
     menu.path_saved = crate::vector_ui::active_path_is_saved(app);
     menu.has_path = menu.path_name.is_some() || pen_pending(app);
     if menu.tool == Tool::DirectSelection && menu.has_path {
-        menu.point = point.and_then(|(target, hit)| direct_point_at(app, menu, target, hit));
+        menu.point = point.and_then(|(target, hit)| direct_point_at(app, menu, doc, target, hit));
         menu.direct_points = DirectPointMenuOwner::capture(app, menu);
     } else if point_menu(menu.tool) && menu.has_path {
         menu.point = point.and_then(|(target, hit)| point_at(app, target, hit));
@@ -2456,7 +2468,7 @@ pub fn choose(app: &mut PhotocraftApp, ctx: &Context, command: &str) {
         return;
     }
     let result = if is_point(&menu, command) {
-        menu.point.as_ref().map_or(Ok(()), |(id, params, _)| app.run(id, params.clone()).map(|_| ()))
+        run_point(app, &menu)
     } else {
         match &menu.kind {
             MenuKind::Crop { .. } => choose_crop(app, &menu, command),
