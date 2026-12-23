@@ -155,7 +155,8 @@ fn new_filters_work_at_16_and_32_bit() {
             Ok(())
         })
         .unwrap();
-        for id in IDS {
+        // CMYK documents refuse De-Interlace (#28024, `deinterlace_modes_tests`).
+        for id in IDS.into_iter().filter(|id| mode != "cmyk" || *id != "filter.video.deInterlace") {
             s.execute(id, test_params(id)).unwrap_or_else(|e| panic!("{id} at {depth}-bit {mode}: {e}"));
         }
     }
