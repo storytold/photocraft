@@ -74,7 +74,8 @@ pub(super) fn copy_shape_stroke(s: &mut Session, _p: &Value) -> Result<Value> {
 pub(super) fn paste_shape_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let fill = s.path_fill_clipboard.clone().ok_or_else(|| EngineError::Other("no shape fill copied".into()))?;
     let id = layer_id(s, p)?;
-    with_shape(s, id, "Paste Fill", |shape, _| {
+    // The reference names the step "Set Shape Layer Fill"; the menu entry stays Paste Fill (#27738).
+    with_shape(s, id, "Set Shape Layer Fill", |shape, _| {
         shape.fill = Some(fill);
         Ok(())
     })?;
