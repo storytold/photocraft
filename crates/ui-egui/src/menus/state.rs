@@ -149,8 +149,8 @@ pub(crate) fn type_convert_command(app: &PhotocraftApp) -> &'static str {
 }
 
 fn type_convert_slot_state(app: &PhotocraftApp) -> (&'static str, bool) {
-    let active = active_type_converts_to_paragraph(app);
-    // No point or paragraph type layer is active: greyed, keeping this document's last label.
+    let active = photocraft_engine::type_extra_cmds::converts_to_paragraph(&app.session);
+    // No point or paragraph type layer is selected: greyed, keeping this document's last label.
     let to_paragraph = active.or_else(|| last_type_convert(app)).unwrap_or(true);
     let (label, command) =
         if to_paragraph { ("Convert to Paragraph Text", "type.convertToParagraphText") } else { ("Convert to Point Text", "type.convertToPointText") };
@@ -158,23 +158,7 @@ fn type_convert_slot_state(app: &PhotocraftApp) -> (&'static str, bool) {
     (label, active.is_some() && app.session.is_enabled(command))
 }
 
-/// Whether the active layer is point type (`Some(true)`, it converts to paragraph) or paragraph type
-/// (`Some(false)`). `None` for anything else, path and area type included.
-fn active_type_converts_to_paragraph(app: &PhotocraftApp) -> Option<bool> {
-    use photocraft_doc::LayerContent;
-    use photocraft_doc::text::TextShape;
-    let st = app.session.active()?;
-    match &st.doc.layer(st.active_layer?)?.content {
-        LayerContent::Text(t) => match &t.shape {
-            TextShape::Point => Some(true),
-            TextShape::Box { .. } => Some(false),
-            TextShape::Path { .. } | TextShape::Area { .. } => None,
-        },
-        _ => None,
-    }
-}
-
-/// The last point or paragraph type layer of each open document, as [`active_type_converts_to_paragraph`] read it.
+/// The last point or paragraph type layer of each open document, as `converts_to_paragraph` read it.
 type TypeConvertMemory = std::collections::HashMap<(photocraft_doc::DocId, u64), bool>;
 
 fn type_converts_id() -> egui::Id {
@@ -184,7 +168,7 @@ fn type_converts_id() -> egui::Id {
 /// Records the active type layer for the Type convert slot's greyed label (#18338), and drops closed or replaced
 /// documents.
 pub(crate) fn remember_type_convert(app: &PhotocraftApp) {
-    let active = transform_document(app).zip(active_type_converts_to_paragraph(app));
+    let active = transform_document(app).zip(photocraft_engine::type_extra_cmds::converts_to_paragraph(&app.session));
     app.ctx().data_mut(|data| {
         let memory = data.get_temp_mut_or_default::<TypeConvertMemory>(type_converts_id());
         memory.retain(|(document, source), _| app.session.tracked(*document).is_some_and(|live| live.source() == *source));
