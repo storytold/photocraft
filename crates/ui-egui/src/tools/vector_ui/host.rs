@@ -430,7 +430,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                     crate::path_components::untarget_saved_path_off(app, at, tol);
                 }
                 let temporary = app.ui.tool != Tool::PathSelection;
-                state.pressed_off_components = temporary && !crate::path_components::over_component(app, at);
+                state.pressed_off_components = temporary && !super::path_ops::temporary_press_lands(app, at, tol);
                 let on_selected = crate::path_components::press(app, at, shift);
                 app.ui.direct_selection.temporary = temporary;
                 state.path_selection.pressed_on_selected(on_selected);

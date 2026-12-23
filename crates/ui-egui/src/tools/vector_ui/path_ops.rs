@@ -1207,6 +1207,18 @@ fn select_picked_layer(app: &mut PhotocraftApp, id: photocraft_doc::LayerId) {
     let _ = app.run("layer.select", if keep { json!({"layer": id.0, "mode": "add"}) } else { json!({"layer": id.0}) });
 }
 
+/// Whether a temporary Path Selection press (a pen or anchor tool's ⌘⌥, #25463) at `at` has something to move. Off
+/// every component of the targeted path it selects the shape layer it picks there now, not at the release, so the press
+/// selects that shape's component and the drag moves it alone.
+pub(super) fn temporary_press_lands(app: &mut PhotocraftApp, at: [f64; 2], tol: f64) -> bool {
+    if crate::path_components::over_target_component(app, at, tol) {
+        return true;
+    }
+    let Some(id) = path_selection_pick(app, at, tol) else { return false };
+    select_picked_layer(app, id);
+    matches!(target_path_ref(app), Some((PathRef::Layer(target), _)) if target == id.0)
+}
+
 pub fn path_selection_finish(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
     path_selection_finish_snapped(app, start, end, [0.0; 2], false, false);
 }

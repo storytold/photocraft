@@ -3,7 +3,7 @@
 
 use craft::behavior::{Cursor, PaintedCursor};
 use egui::Modifiers;
-use photocraft_doc::Path;
+use photocraft_doc::{LayerContent, LayerId, Path};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -54,7 +54,11 @@ fn saved(app: &PhotocraftApp) -> Path {
 
 /// How far each anchor of the two squares is from where it started, to the hundredth of a pixel.
 fn moves(app: &PhotocraftApp) -> Vec<[f64; 2]> {
-    let path = saved(app);
+    moves_of(&saved(app))
+}
+
+/// [`moves`] for `path`, which began as the two squares.
+fn moves_of(path: &Path) -> Vec<[f64; 2]> {
     let now = path.subpaths.iter().flat_map(|s| s.knots.iter().map(|k| [k.anchor.x, k.anchor.y]));
     let round = |v: f64| (v * 100.0).round() / 100.0 + 0.0;
     now.zip(FIRST.into_iter().chain(SECOND)).map(|(a, b)| [round(a[0] - b[0]), round(a[1] - b[1])]).collect()
@@ -137,6 +141,36 @@ fn ctrl_alt_drag_off_every_component_leaves_the_path() {
         drag(&mut app, [300.0, 250.0], [330.0, 290.0], BOTH, false);
         assert_eq!(moves(&app), first_moved([0.0; 2]), "{tool:?}: nothing was pressed, so nothing moved");
         assert_eq!(steps(&app), before, "{tool:?}: no History step");
+    }
+}
+
+/// The path of the shape layer `id`.
+fn shape(app: &PhotocraftApp, id: u64) -> Path {
+    match &app.session.active().unwrap().doc.layer(LayerId(id)).unwrap().content {
+        LayerContent::Shape(shape) => shape.path.clone(),
+        _ => panic!("layer {id} is no shape"),
+    }
+}
+
+#[test]
+fn ctrl_alt_drag_on_an_inactive_shape_moves_the_pressed_component_alone() {
+    for tool in TOOLS {
+        for other_shape in [false, true] {
+            let mut app = no_path(tool);
+            let path = json!({"subpaths": [{"closed": true, "knots": FIRST}, {"closed": true, "knots": SECOND}]});
+            let pressed = app.run("shape.create", json!({"kind": "path", "path": path, "fill": "#2050c0"})).unwrap()["layer"].as_u64().unwrap();
+            // The active layer: another shape, or a pixel layer.
+            let other = if other_shape {
+                app.run("shape.create", json!({"kind": "rect", "rect": [600, 100, 100, 100], "fill": "#20c050"})).unwrap()["layer"].as_u64()
+            } else {
+                app.run("layer.new.layer", json!({})).unwrap();
+                None
+            };
+            let before = other.map(|id| shape(&app, id));
+            drag(&mut app, [150.0, 100.0], [180.0, 140.0], BOTH, false);
+            assert_eq!(moves_of(&shape(&app, pressed)), first_moved([30.0, 40.0]), "{tool:?}: the pressed component alone moved");
+            assert_eq!(other.map(|id| shape(&app, id)), before, "{tool:?}: the shape that was active stays");
+        }
     }
 }
 

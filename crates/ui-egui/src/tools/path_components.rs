@@ -223,8 +223,12 @@ pub(crate) fn press_tolerance(app: &PhotocraftApp) -> f64 {
 /// arrow (#13295).
 pub(crate) fn over_component(app: &PhotocraftApp, at: [f64; 2]) -> bool {
     let tol = press_tolerance(app);
-    app.session.active().is_some_and(|st| crate::vector_ui::pick_shape_at(&st.doc, at, tol).is_some())
-        || target(app).is_some_and(|(_, path)| component_at(&path, at, tol).is_some())
+    app.session.active().is_some_and(|st| crate::vector_ui::pick_shape_at(&st.doc, at, tol).is_some()) || over_target_component(app, at, tol)
+}
+
+/// Whether `at` is on a component of the path Path Selection selects in now, whatever other shapes are there.
+pub(crate) fn over_target_component(app: &PhotocraftApp, at: [f64; 2], tol: f64) -> bool {
+    target(app).is_some_and(|(_, path)| component_at(&path, at, tol).is_some())
 }
 
 /// Path Selection's press at `at`: selects the component there (⇧ adds or removes it). Pressing a
