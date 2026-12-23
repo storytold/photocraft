@@ -5,7 +5,6 @@ use serde_json::json;
 
 use super::saved::{SavedPrefs, parse_prefs_json};
 use super::{General, Interpolation, choices};
-use crate::Session;
 
 const PATH: &str = "general.imageInterpolation";
 
@@ -13,7 +12,7 @@ const PATH: &str = "general.imageInterpolation";
 fn the_six_methods_are_listed_in_the_reference_order_and_can_be_set() {
     let listed = choices(PATH).unwrap();
     assert_eq!(listed, ["nearestNeighbor", "bilinear", "bicubic", "bicubicSmoother", "bicubicSharper", "bicubicAutomatic"]);
-    let mut s = Session::new();
+    let mut s = crate::session();
     assert_eq!(s.execute("prefs.get", json!({"path": PATH})).unwrap(), json!("bicubicAutomatic"), "the default");
     for id in listed {
         s.execute("prefs.set", json!({"path": PATH, "value": id})).unwrap();
@@ -23,14 +22,15 @@ fn the_six_methods_are_listed_in_the_reference_order_and_can_be_set() {
 
 #[test]
 fn preserve_details_is_refused_alone_in_a_batch_and_in_the_section() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("prefs.set", json!({"path": PATH, "value": "bilinear"})).unwrap();
     let mut section = s.execute("prefs.get", json!({"path": "general"})).unwrap();
     section["imageInterpolation"] = json!("preserveDetails");
     for params in
         [json!({"path": PATH, "value": "preserveDetails"}), json!({"values": {PATH: "preserveDetails"}}), json!({"path": "general", "value": section})]
     {
-        assert!(s.execute("prefs.set", params.clone()).is_err(), "{params}");
+        let error = s.execute("prefs.set", params.clone()).unwrap_err().to_string();
+        assert!(error.contains(PATH) && error.contains("preserveDetails"), "{params}: {error}");
         assert_eq!(s.prefs().general.image_interpolation, Interpolation::Bilinear, "{params}: the stored method stays");
     }
 }
