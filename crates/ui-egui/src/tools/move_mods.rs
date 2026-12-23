@@ -9,7 +9,7 @@
 //!   combines both.
 //! - Arrow keys nudge the selected layers one screen pixel (⇧: 10 px); ⌥ duplicates first. A run
 //!   of nudges is one History state (`nudge_bundle`, #2259).
-//! - With a selection the drag and the arrow keys move the selected pixels (`move_ui`): ⇧ locks
+//! - With a selection a drag from inside it and the arrow keys move the selected pixels (`move_ui`): ⇧ locks
 //!   the drag to multiples of 45° and ⌥ copies the pixels instead of duplicating the layer.
 //!
 //! The Move tool calls [`begin`] at a layer or pixel move press, [`moved`] on each drag and
@@ -28,6 +28,17 @@ const DUPLICATE_THRESHOLD: f64 = 2.0;
 /// History label of an ⌥-nudge. An ⌥-drag of a layer is a plain "Move", as in Photoshop (#11383).
 pub const DUPLICATE_MOVE_LABEL: &str = "Duplicate + Move";
 
+/// What a Move drag moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DragOf {
+    #[default]
+    Layers,
+    /// The layers and the selection, which the press was outside of (#27053).
+    LayersAndSelection,
+    /// The selected pixels (`move_ui`), which ⌥ copies itself.
+    Pixels,
+}
+
 /// Per-drag state (one Move-tool gesture at a time).
 #[derive(Clone, Debug, Default)]
 pub struct MoveDrag {
@@ -35,20 +46,25 @@ pub struct MoveDrag {
     active: bool,
     /// ⌥ was held when the drag started and the layers are not copied yet.
     alt: bool,
-    /// The drag moves selected pixels (`move_ui`), which ⌥ copies itself.
-    pixels: bool,
+    of: DragOf,
     /// History length before the ⌥-drag duplicated (set once it has).
     dup_from: Option<usize>,
+}
+
+impl MoveDrag {
+    /// The drag under way moves layers and the selection with them, whatever the layers are.
+    pub fn takes_selection(&self) -> bool {
+        self.active && self.of == DragOf::LayersAndSelection
+    }
 }
 
 fn past_len(app: &PhotocraftApp) -> Option<usize> {
     app.session.active().map(|st| st.history.past_len())
 }
 
-/// A Move drag of layers or selected pixels starts; `alt` is ⌥ at the press.
-pub fn begin(app: &mut PhotocraftApp, alt: bool) {
-    let pixels = crate::move_ui::moves_selected_pixels_with(app, Tool::Move);
-    app.move_mods = MoveDrag { active: true, alt, pixels, dup_from: None };
+/// A Move drag of `of` starts; `alt` is ⌥ at the press.
+pub fn begin(app: &mut PhotocraftApp, alt: bool, of: DragOf) {
+    app.move_mods = MoveDrag { active: true, alt, of, dup_from: None };
 }
 
 /// The drag has moved `screen_len` screen points from the press: the first time past
@@ -56,7 +72,7 @@ pub fn begin(app: &mut PhotocraftApp, alt: bool) {
 /// duplicating failed.
 pub fn moved(app: &mut PhotocraftApp, screen_len: f64) {
     let m = &app.move_mods;
-    if m.active && m.alt && !m.pixels && m.dup_from.is_none() && screen_len >= DUPLICATE_THRESHOLD {
+    if m.active && m.alt && m.of != DragOf::Pixels && m.dup_from.is_none() && screen_len >= DUPLICATE_THRESHOLD {
         app.move_mods.dup_from = duplicate(app);
         app.move_mods.alt = false;
     }
