@@ -119,7 +119,7 @@ fn a_replaced_adjustment_is_light_only_where_the_document_holds_it() {
         let mut s = halves(mode, depth);
         s.execute(CREATE, json!({})).unwrap();
         let made = adjustment(&s).clone();
-        s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+        s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
         let id = active(&s).id.0;
         s.execute("layer.replaceAdjustment", json!({"layer": id, "kind": "light"})).unwrap();
         assert_eq!(adjustment(&s), &made, "{mode} {depth}");
