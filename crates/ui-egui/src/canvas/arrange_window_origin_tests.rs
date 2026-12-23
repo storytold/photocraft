@@ -141,10 +141,12 @@ fn float_all_in_windows_cascades_from_the_document_area() {
     let window = app_window();
     let (mut app, ctx) = desktop(3, Some(window), 1.0);
     assert_real_document_area(&app, window);
-    let area = area_on_desktop(&app, window);
     arranged(&mut app, &ctx, "floatAllInWindows", json!({})).expect("every document gets a window");
     let windows = placed(&app);
     assert_eq!(windows.len(), 3, "one window per document");
+    // The tab strip goes with its last tab: the cascade starts where the area does without it (#28370).
+    pass(&mut app, &ctx, Some(window), 1.0);
+    let area = app.document_arrange_area.expect("the document area is laid out").translate(window.min.to_vec2());
     assert!((windows[0].min - area.min).length() < 0.5, "the first window at the document area's top-left: {windows:?}, the area is {area:?}");
     for pair in windows.windows(2) {
         let (before, next) = (pair[0], pair[1]);
@@ -191,8 +193,9 @@ fn a_tab_dropped_off_the_strip_opens_its_window_where_it_was_dropped() {
 fn cascade_moves_every_window_into_the_document_area() {
     let window = app_window();
     let (mut app, ctx) = desktop(3, Some(window), 1.0);
-    let area = area_on_desktop(&app, window);
     arranged(&mut app, &ctx, "floatAllInWindows", json!({})).expect("every document gets a window");
+    pass(&mut app, &ctx, Some(window), 1.0);
+    let area = app.document_arrange_area.expect("the document area is laid out").translate(window.min.to_vec2());
     // One window the user dragged off the document area: Cascade brings it back, as it did before.
     let size = app.ui.document_windows.floating[0].1.size();
     app.ui.document_windows.floating[0].1 = Rect::from_min_size(Pos2::new(2400.0, 1800.0), size);
