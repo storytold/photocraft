@@ -177,7 +177,7 @@ fn a_selected_part_of_a_linked_mask_previews_the_committed_picture() {
         app.run("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
         app.sync_views();
         app.ui.mask_target = true;
-        let picture = |d: &Document| photocraft_compose::render(d, photocraft_geom::Rect::new(0, 0, 80, 80)).px;
+        let picture = |d: &Document| photocraft_compose::render(d, photocraft_geom::Rect::new(0, 0, 80, 80)).px.clone();
         let before = picture(&app.session.active().unwrap().doc);
         let ctx = app.ctx().clone();
 

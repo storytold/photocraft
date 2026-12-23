@@ -54,7 +54,7 @@ fn press(h: &mut Harness, p: Pos2, pressed: bool) {
     h.step();
 }
 
-/// The screen colours at document points `at` (y 175) in a frame of the app, saved as
+/// The screen colours at document points `at` (y 125, above the drag readout) in a frame of the app, saved as
 /// `transform-mask-{name}.png` when evidence is asked for.
 fn colors(h: &mut Harness, name: &str, at: &[f32]) -> Vec<[u8; 3]> {
     let xf = photocraft_ui_egui::canvas::active_view(h.state()).expect("a view");
@@ -67,7 +67,7 @@ fn colors(h: &mut Harness, name: &str, at: &[f32]) -> Vec<[u8; 3]> {
     }
     at.iter()
         .map(|x| {
-            let p = xf.to_screen(Point::new(f64::from(*x), 175.0));
+            let p = xf.to_screen(Point::new(f64::from(*x), 125.0));
             let px = img.get_pixel((p.x * ppp) as u32, (p.y * ppp) as u32).0;
             [px[0], px[1], px[2]]
         })
