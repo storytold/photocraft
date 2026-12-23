@@ -288,14 +288,10 @@ impl<'a> RuleFacts<'a> {
             },
             ui: UiRuleFacts {
                 tool: ui.tool as u64,
-                transform: ui.transform.as_ref().map(|t| {
-                    (
-                        t.session.revision(),
-                        t.content_aware.is_some(),
-                        t.layers.len(),
-                        crate::transform_tool::committing(app).is_some(),
-                    )
-                }),
+                transform: ui
+                    .transform
+                    .as_ref()
+                    .map(|t| (t.session.revision(), t.content_aware.is_some(), t.layers.len(), crate::transform_tool::committing(app).is_some())),
                 warp_pick: (crate::transform_tool::picked_inner_anchor(app), crate::transform_tool::picked_split_point(app)),
                 text_edit: ui.text_edit.as_ref(),
                 pen: (crate::vector_ui::pen_history_enabled(app, "edit.undo"), crate::vector_ui::pen_history_enabled(app, "edit.redo")),
