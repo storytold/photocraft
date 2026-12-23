@@ -343,3 +343,42 @@ fn nothing_is_deselected_under_the_objects_type() {
     assert_eq!(selected(h.state()), ["SO"]);
     assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
 }
+
+/// The layer steps (⌥] / ⌥[, ⌥. / ⌥, and ⇧⌥] / ⇧⌥[) go to the listed rows: they pass a hidden layer instead of stopping on
+/// it, wrap at the ends, and start from a hidden active layer.
+#[test]
+fn the_layer_steps_skip_the_layers_the_filter_hides() {
+    // Top to bottom: Top, SO (hidden), Bottom, Background.
+    let mut h = window("Top", pixel());
+    let step = |h: &mut H, command: &str| {
+        h.state_mut().run(command, json!({})).unwrap();
+        h.run_steps(4);
+        selected(h.state())
+    };
+    assert_eq!(step(&mut h, "layer.selectBelow"), ["Bottom"]);
+    assert_eq!(step(&mut h, "layer.selectBelow"), ["Background"]);
+    assert_eq!(step(&mut h, "layer.selectBelow"), ["Top"], "wraps");
+    assert_eq!(step(&mut h, "layer.selectAbove"), ["Background"], "wraps");
+    assert_eq!(step(&mut h, "layer.selectAbove"), ["Bottom"]);
+    assert_eq!(step(&mut h, "layer.selectAbove"), ["Top"]);
+    assert_eq!(step(&mut h, "layer.selectBottom"), ["Background"]);
+    assert_eq!(step(&mut h, "layer.selectTop"), ["Top"]);
+
+    let sorted = |mut names: Vec<String>| {
+        names.sort();
+        names
+    };
+    assert_eq!(sorted(step(&mut h, "layer.addBelowToSelection")), ["Bottom", "Top"]);
+    assert_eq!(sorted(step(&mut h, "layer.addBelowToSelection")), ["Background", "Bottom", "Top"]);
+    assert_eq!(sorted(step(&mut h, "layer.addBelowToSelection")), ["Background", "Bottom", "Top"], "every listed row is selected");
+
+    // A hidden layer picked by id is the active layer: the steps leave it for the nearest listed row.
+    let so = layer_id(h.state(), "SO").0;
+    h.state_mut().run("layer.select", json!({"layer": so})).unwrap();
+    h.run_steps(4);
+    assert_eq!(selected(h.state()), ["SO"]);
+    assert_eq!(step(&mut h, "layer.selectAbove"), ["Top"]);
+    h.state_mut().run("layer.select", json!({"layer": so})).unwrap();
+    h.run_steps(4);
+    assert_eq!(step(&mut h, "layer.selectBelow"), ["Bottom"]);
+}

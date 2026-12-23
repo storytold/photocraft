@@ -224,6 +224,7 @@ mod smart_linked_excludes_missing_tests;
 #[cfg(test)]
 mod smart_library_button_tests;
 
+pub(crate) mod nav;
 pub(crate) mod settle;
 #[cfg(test)]
 mod settle_tests;

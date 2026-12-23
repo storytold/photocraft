@@ -47,7 +47,7 @@ struct Seen {
 
 /// Whether `filter` deselects what it hides: not the Selected type, nor the Objects type, which never changes the
 /// selection (`LayerFilter::deselect_hidden`).
-fn deselects(filter: &LayerFilter) -> bool {
+pub(super) fn deselects(filter: &LayerFilter) -> bool {
     filter.active() && !matches!(filter.by, FilterBy::Selected | FilterBy::Objects)
 }
 
