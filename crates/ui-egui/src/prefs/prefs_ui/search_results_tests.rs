@@ -1,0 +1,137 @@
+//! #25898: the see-all row of the Preferences search opens a results panel with every match and its description. A
+//! pick there shows the setting's page with the search cleared and changes no value, by pointer, by keyboard and
+//! through the window's `results` and `result` fields.
+
+use craft::ui::dialog::StackDialog as _;
+use egui::accesskit::Role;
+use egui::{Key, Modifiers, vec2};
+use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::{Harness, Node};
+use serde_json::{Value, json};
+
+use super::search_suggestion_keys_tests::search_field;
+use super::shortcut_capture_tests::tap;
+use crate::PhotocraftApp;
+
+type App = Harness<'static, Box<PhotocraftApp>>;
+
+/// The window on a fresh app, open on General, with `text` typed into its search field.
+fn searching(text: &str) -> App {
+    let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = false;
+        super::open_preferences(&mut app, "general");
+        app
+    });
+    h.run_steps(4);
+    search_field(&h).click();
+    h.run_steps(2);
+    search_field(&h).type_text(text);
+    h.run_steps(3);
+    h
+}
+
+/// The results panel for `text`, opened by Enter on the see-all row.
+fn results(text: &str) -> App {
+    let mut h = searching(text);
+    tap(&mut h, Key::Enter, Modifiers::NONE);
+    h.run_steps(4);
+    h
+}
+
+/// What a control client reads of the window.
+fn fields(h: &App) -> Value {
+    h.state().framework.dialogs.get::<super::dialogs::PrefsDialog>().expect("Preferences is open").json_fields().expect("its fields")
+}
+
+fn set(h: &mut App, field: &str, value: Value) -> Result<(), String> {
+    let ctx = h.ctx.clone();
+    let id = craft::ui::dialog::dialog_id("photocraft.preferences");
+    let set = h.state_mut().framework.dialogs.set_json_field(&ctx, id, field, value);
+    h.run_steps(4);
+    set
+}
+
+fn panel(h: &App, text: &str) -> bool {
+    h.query_all_by_label(&format!("Results for \"{text}\"")).next().is_some()
+}
+
+/// The panel's row of the setting `label`.
+fn row<'h>(h: &'h App, label: &str) -> Node<'h> {
+    let mut rows = h.query_all_by_role(Role::ListItem).chain(h.query_all_by_role(Role::ListBoxOption));
+    rows.find(|row| row.accesskit_node().label().as_deref() == Some(label)).unwrap_or_else(|| panic!("a result named {label}"))
+}
+
+/// That a pick of `result` in the window that read `before` shows its page and nothing else.
+fn assert_picked(h: &App, before: &Value, result: &Value) {
+    let after = fields(h);
+    assert!(super::window_open(h.state()), "the window stays open");
+    assert_eq!(after["page"], result["page"], "the setting's page shows");
+    assert_ne!(after["page"], before["page"]);
+    assert_eq!(after["search"], json!(""), "the search clears");
+    assert_eq!(after["values"], before["values"], "no value changes");
+    let label = result["label"].as_str().unwrap();
+    assert!(h.query_all_by_label(label).next().is_some(), "{label} is on the page shown");
+}
+
+#[test]
+fn the_see_all_row_opens_every_match_with_its_description() {
+    let h = results("a");
+    assert!(panel(&h, "a"), "the results panel shows");
+    assert!(h.query_by_label("a - see all results").is_none(), "the suggestion list closes");
+    let listed = fields(&h)["results"].as_array().cloned().unwrap();
+    assert!(listed.len() > craft::ui::patterns::preferences::SUGGESTIONS_MOST, "every match, not only the suggested ones: {}", listed.len());
+    let first = listed[0]["label"].as_str().unwrap();
+    row(&h, first);
+}
+
+#[test]
+fn a_general_setting_shows_what_it_does_under_its_label() {
+    let h = results("home screen");
+    let listed = fields(&h)["results"][0].clone();
+    let description = listed["description"].as_str().expect("the setting has a description");
+    let shown = row(&h, listed["label"].as_str().unwrap());
+    let says = |node: &Node<'_>| {
+        let node = node.accesskit_node();
+        [node.label(), node.value(), node.description()].into_iter().flatten().any(|text| text.contains(description))
+    };
+    assert!(says(&shown) || shown.children_recursive().any(|child| says(&child)), "{description:?} belongs to the result");
+}
+
+#[test]
+fn a_click_on_a_result_shows_its_page() {
+    let mut h = results("grid");
+    let before = fields(&h);
+    let result = before["results"][0].clone();
+    row(&h, result["label"].as_str().unwrap()).click();
+    h.run_steps(4);
+    assert!(!panel(&h, "grid"), "the pick closes the panel");
+    assert_picked(&h, &before, &result);
+}
+
+#[test]
+fn the_keyboard_picks_a_result() {
+    let mut h = results("grid");
+    let before = fields(&h);
+    let result = before["results"][1].clone();
+    tap(&mut h, Key::ArrowDown, Modifiers::NONE);
+    tap(&mut h, Key::Enter, Modifiers::NONE);
+    h.run_steps(4);
+    assert!(!panel(&h, "grid"), "the pick closes the panel");
+    assert_picked(&h, &before, &result);
+}
+
+#[test]
+fn a_control_client_reads_the_results_and_picks_one() {
+    let mut h = searching("");
+    assert_eq!(fields(&h)["results"], json!([]), "no search, no results");
+    set(&mut h, "search", json!("grid")).expect("search is a field");
+    let before = fields(&h);
+    let result = before["results"].as_array().and_then(|all| all.last()).cloned().expect("grid matches settings");
+    let refused = set(&mut h, "result", json!("general.noSuchSetting")).expect_err("only a listed result can be picked");
+    assert!(refused.contains("general.noSuchSetting"), "{refused}");
+    assert_eq!(fields(&h), before, "a refused pick changes nothing");
+    set(&mut h, "result", result["key"].clone()).expect("a listed result");
+    assert_picked(&h, &before, &result);
+}

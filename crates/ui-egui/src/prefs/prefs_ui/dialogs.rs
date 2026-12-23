@@ -9,7 +9,8 @@
 use std::sync::Arc;
 
 use craft::host::Host;
-use craft::i18n::Lang;
+use craft::i18n::matcher::Matcher;
+use craft::i18n::{Collator, Folder, Lang};
 use craft::theme::Rgba;
 use craft::theme::variant::Tone;
 use craft::ui::contract::Bind;
@@ -18,7 +19,7 @@ use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, StackDialog,
 use craft::ui::patterns::preferences::PrefValue;
 use craft::ui::patterns::preferences::{
     Closed, PageInfo, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, SettingsDocument, SettingsDraft,
-    StandardPage,
+    StandardPage, Suggestion, results,
 };
 use craft::ui::runtime::env::{Label, Word, Words, WordsOverride, with_env};
 use craft::ui::runtime::memory::SaveKey;
@@ -179,6 +180,14 @@ impl PrefsDialog {
         }
     }
 
+    /// Every setting the search text matches, as the search's results panel lists them.
+    fn results(&self) -> Vec<Suggestion> {
+        let Some(doc) = self.doc.as_ref().filter(|_| !self.state.search.trim().is_empty()) else { return Vec::new() };
+        let code = crate::i18n::framework_i18n().code(self.labels);
+        let collator = Collator::new(code);
+        results(&doc.pages(), &Matcher::new(&Folder::new(code), self.state.search.trim()), |a, b| collator.compare(a, b))
+    }
+
     /// Applies the draft as the Apply button does. `Err` when a colour picker the window opened is still open or the
     /// draft doesn't fit the settings; the message also shows in the window's footer.
     fn apply(&mut self) -> Result<(), String> {
@@ -275,6 +284,8 @@ impl StackDialog for PrefsDialog {
     }
 
     fn json_fields(&self) -> Option<Value> {
+        let results: Vec<Value> =
+            self.results().iter().map(|found| json!({"page": found.page, "key": found.key, "label": found.label, "description": found.description})).collect();
         let mut values = self.doc.as_ref()?.draft().to::<Value>()?;
         if let Some(general) = values.get_mut("general").and_then(Value::as_object_mut) {
             general.remove("resetWarningDialogs");
@@ -285,7 +296,7 @@ impl StackDialog for PrefsDialog {
             notifications.remove("intro");
             notifications.remove("systemAlerts");
         }
-        Some(json!({"values": values, "page": self.state.selected, "search": self.state.search}))
+        Some(json!({"values": values, "page": self.state.selected, "search": self.state.search, "results": results}))
     }
 
     fn set_json_field(&mut self, ctx: &egui::Context, field: &str, mut value: Value) -> Result<(), String> {
@@ -306,6 +317,15 @@ impl StackDialog for PrefsDialog {
             }
             "search" => {
                 value.as_str().ok_or("`search` is not valid: not text")?.clone_into(&mut self.state.search);
+                Ok(())
+            }
+            // One of `results`, by its key: what a pick in the search's results panel does (#25898).
+            "result" => {
+                let key = value.as_str().ok_or("`result` is not valid: not text")?;
+                let found = self.results().into_iter().find(|found| found.key == key);
+                let found = found.ok_or_else(|| format!("`{key}` is not one of the `results` of the search"))?;
+                self.state.pick_result(&found.page, &found.key);
+                ctx.request_repaint();
                 Ok(())
             }
             _ => Err(format!("the Preferences window has no field `{field}`")),
@@ -719,7 +739,6 @@ mod interface_show_menu_colors_tests;
 #[cfg(test)]
 mod language_preview_tests {
     use super::*;
-    use craft::i18n::{Folder, matcher::Matcher};
     use craft::ui::patterns::preferences::list_pages;
 
     #[test]
