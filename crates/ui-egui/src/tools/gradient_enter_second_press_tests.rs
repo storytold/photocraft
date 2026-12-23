@@ -159,3 +159,39 @@ fn enter_after_tab_moved_the_focus_is_left_to_the_focused_control() {
     enter(&mut h);
     assert!(picker(&h).is_some(), "Enter belongs to the control the user moved to");
 }
+
+/// An Enter key event as the desktop delivers it: an auto-repeat is not marked as one.
+fn raw_enter(pressed: bool) -> Event {
+    Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: NONE }
+}
+
+#[test]
+fn an_enter_held_after_opening_the_picker_leaves_it_open() {
+    for classic in [false, true] {
+        let (mut h, at) = window(classic);
+        let list = presets(&mut h);
+        for _ in 0..5 {
+            h.event(raw_enter(true));
+            h.run_steps(2);
+            assert_eq!(picker(&h), Some(at), "classic {classic}: still open while the key is held");
+            assert!(!menu_open(&h), "classic {classic}: no menu");
+        }
+        h.event(raw_enter(false));
+        h.run_steps(3);
+        assert_eq!((picker(&h), presets(&mut h)), (Some(at), list), "classic {classic}: and after its release");
+        enter(&mut h);
+        assert_eq!(picker(&h), None, "classic {classic}: a new press closes it");
+    }
+}
+
+#[test]
+fn a_press_that_arrives_with_the_closing_press_release_opens_the_picker() {
+    let (mut h, at) = window(false);
+    enter(&mut h);
+    h.event(raw_enter(true));
+    h.run_steps(3);
+    assert_eq!(picker(&h), None, "closed, with the key still held");
+    h.input_mut().events.extend([raw_enter(false), raw_enter(true)]);
+    h.run_steps(3);
+    assert_eq!(picker(&h), Some(at), "the new press opens it");
+}
