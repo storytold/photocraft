@@ -141,8 +141,9 @@ pub(crate) struct PcEyedropper<'a> {
     precise_target: bool,
     /// The canvas the tool runs on, which keeps the sampling ring.
     canvas: egui::Id,
-    /// Whether the sample being taken may read the pasteboard off the image ([`Self::arm_pasteboard`]).
-    on_pasteboard: Rc<Cell<bool>>,
+    /// The pasteboard's colour under the pointer, when the sample being taken may read it off the image
+    /// ([`Self::arm_pasteboard`]).
+    on_pasteboard: Rc<Cell<Option<[f32; 3]>>>,
     /// The window's colour under the pointer, which the sample being taken returns ([`Self::sample_window`]).
     window_color: Rc<Cell<Option<Srgba>>>,
     /// The Color Sampler tool over the document's points, which a Ctrl press on one carries (#11749). The Eyedropper
@@ -179,7 +180,7 @@ impl<'a> PcEyedropper<'a> {
         // changes only the pointer (#22062).
         let native = std::rc::Rc::new(std::cell::Cell::new(None));
         let sampled_native = native.clone();
-        let on_pasteboard = Rc::new(Cell::new(false));
+        let on_pasteboard = Rc::new(Cell::new(None));
         let pasteboard = Rc::clone(&on_pasteboard);
         let window_color = Rc::new(Cell::new(None));
         let window = Rc::clone(&window_color);
@@ -197,9 +198,13 @@ impl<'a> PcEyedropper<'a> {
                     // Off the image, the Eyedropper takes the pasteboard as drawn, whatever the Sample mode (#11755).
                     // A pick from a targeted layer mask is not measured there and keeps picking nothing; nor is a
                     // drag off an inactive document's image (#17719), which reads that document only.
-                    if pasteboard.get() && !sampling::has_inactive_source(app) && sampling::off_image(app, at) && !sampling::samples_mask(app, source) {
+                    if let Some(shown) = pasteboard.get()
+                        && !sampling::has_inactive_source(app)
+                        && sampling::off_image(app, at)
+                        && !sampling::samples_mask(app, source)
+                    {
                         sampled_native.set(None);
-                        return Some(sampling::pasteboard_rgb(app));
+                        return Some(shown);
                     }
                     let picked = sampling::eyedropper_pick(app, at, size, source);
                     sampled_native.set(picked.and_then(|(_, inks)| inks));
@@ -243,13 +248,18 @@ impl<'a> PcEyedropper<'a> {
     }
 
     /// Where a sample at `pointer` off the image reads, for the Eyedropper tool itself without Alt (#11755): inside
-    /// the image area the pasteboard's colour (armed here for the sample function), outside it (the scroll bars, the
+    /// the image area the pasteboard's colour as drawn under the pointer, a dot of its pattern, the page's shadow or its
+    /// border line included (#27102; armed here for the sample function), outside it (the scroll bars, the
     /// rulers, another panel) the window as drawn, which the caller samples: returns whether it may. Alt's background
     /// pick and the painting tools' Alt stand-in outside the image are not measured, so they keep picking nothing there.
     fn arm_pasteboard(&self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> bool {
         let eyedropper = !self.stand_in && !pointer.mods.alt;
         let inside = self.inner.image_area(cx).is_some_and(|area| area.contains(pointer.pos));
-        self.on_pasteboard.set(eyedropper && inside);
+        let shown = (eyedropper && inside).then(|| {
+            let drawn = cx.space().and_then(|space| space.surround_color_at(self.scope.ctx(), pointer.pos));
+            drawn.map_or_else(|| self.scope.with_app(|app| sampling::pasteboard_rgb(app)), |c| [c.r(), c.g(), c.b()].map(|v| f32::from(v) / 255.0))
+        });
+        self.on_pasteboard.set(shown);
         eyedropper && !inside
     }
 
@@ -617,6 +627,10 @@ mod brush_shift_alt_sampler_tests;
 #[cfg(test)]
 #[path = "../eyedropper_outside_document_tests.rs"]
 mod eyedropper_outside_document_tests;
+
+#[cfg(test)]
+#[path = "../pasteboard_sample_as_drawn_tests.rs"]
+mod pasteboard_sample_as_drawn_tests;
 
 #[cfg(test)]
 #[path = "../brush_shift_alt_delete_sampler_tests.rs"]
