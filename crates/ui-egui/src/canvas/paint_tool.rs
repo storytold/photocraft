@@ -16,7 +16,7 @@ use craft::keymap::{Chord, Key, Mods};
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
 
-use super::cursor_policy::{alt_loads_mixer, alt_samples, click_tool_cursor, paint_cursor_blocked, sample_target};
+use super::cursor_policy::{alt_loads_mixer, alt_samples, blocked_paint_cursor, click_tool_cursor, paint_cursor_blocked, sample_target};
 use super::document_display::CanvasHost;
 
 use super::PhotocraftApp;
@@ -137,11 +137,14 @@ impl PaintState {
 pub(crate) struct PaintTool<'a> {
     scope: &'a ToolScope<'a>,
     state: &'a mut PaintState,
+    /// The canvas this pass runs on: the blocked-cursor rule reads the pointer's place against the active document's size,
+    /// so only that document's canvas supplies it.
+    host: CanvasHost,
 }
 
 /// The paint family's tool for this pass.
-pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut PaintState, _host: CanvasHost) -> FamilyTool<'a> {
-    Box::new(PaintTool { scope, state })
+pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut PaintState, host: CanvasHost) -> FamilyTool<'a> {
+    Box::new(PaintTool { scope, state, host })
 }
 
 /// The stroke being drawn, for readers outside the host's run (tests, `retouch_ui`, the clone
@@ -532,7 +535,7 @@ impl CanvasTool for PaintTool<'_> {
     /// stroke whose document or revision moved on is dropped (its uncommitted paint belongs to the
     /// old picture).
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
-        let Self { scope, state } = self;
+        let Self { scope, state, .. } = self;
         let now_ms = cx.time * 1000.0;
         scope.with_app(|app| {
             crate::brush_cursor::sync_tip(app);
@@ -560,7 +563,7 @@ impl CanvasTool for PaintTool<'_> {
     }
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
-        let Self { scope, state } = self;
+        let Self { scope, state, .. } = self;
         scope.with_app(|app| {
             let at = if alt_samples(app.ui.tool, pointer.mods) { doc_point(cx, pointer.pos) } else { brush_doc_point(app, cx, pointer, app.ui.tool, false) };
             let Some(at) = at else { return ToolAction::Ignored };
@@ -569,7 +572,7 @@ impl CanvasTool for PaintTool<'_> {
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        let Self { scope, state } = self;
+        let Self { scope, state, .. } = self;
         scope.with_app(|app| {
             if with_resize(app, |r, app| {
                 let active = r.active();
@@ -624,7 +627,7 @@ impl CanvasTool for PaintTool<'_> {
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        let Self { scope, state } = self;
+        let Self { scope, state, .. } = self;
         scope.with_app(|app| {
             if with_resize(app, |r, app| {
                 let active = r.active();
@@ -694,7 +697,7 @@ impl CanvasTool for PaintTool<'_> {
     }
 
     fn cancel(&mut self, reason: CancelReason, _cx: &mut ToolContext<'_>) {
-        let Self { scope, state } = self;
+        let Self { scope, state, .. } = self;
         scope.with_app(|app| {
             // Escape ends a Selection Brush stroke where it is and keeps it: what was painted up to the
             // key is one step, and the rest of the drag paints nothing (#20341). Escape during a mouse Brush
@@ -793,7 +796,11 @@ impl CanvasTool for PaintTool<'_> {
                 && cx.mods.shift
                 && cx.pointer.as_ref().and_then(|pointer| doc_point(cx, pointer.pos)).is_some_and(|at| bucket_targets_pasteboard(app, at, cx.mods));
             if !sets_pasteboard && paint_cursor_blocked(app) {
-                return Cursor::System(CursorIcon::NotAllowed);
+                // Another document's canvas (an Arrange tile) has its own document coordinates: the active document's size
+                // says nothing about them, so it keeps the no-entry sign.
+                let at =
+                    (app.session.active_index() == Some(self.host.idx)).then(|| cx.pointer.as_ref().and_then(|pointer| doc_point(cx, pointer.pos))).flatten();
+                return Cursor::System(blocked_paint_cursor(app, at));
             }
             // The Background Eraser can't work in Indexed Color: a no-entry sign, and a press does nothing (#11912).
             if crate::eraser_ui::background_eraser_blocked(app, tool) {
