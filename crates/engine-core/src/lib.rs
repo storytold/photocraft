@@ -250,6 +250,9 @@ pub struct Session {
     pub(crate) staged_tool_preset_brush_base: Option<(String, photocraft_paint::BrushSettings)>,
     /// Log of executed commands (for action recording and debugging).
     pub journal: Vec<(String, Value)>,
+    /// The filter runs that a replayable command (a Conditional) replaced in the journal by its own entry, so that the
+    /// last size or value of a filter outlives it (#27720). See [`Session::runs_since`].
+    pub(crate) folded_runs: Vec<filters::Folded>,
     /// Text layer changed by the last journal entry, for folding Type tool keystrokes.
     typed_layer: Option<(photocraft_doc::DocId, LayerId)>,
     /// Coalescing key of the command being executed.

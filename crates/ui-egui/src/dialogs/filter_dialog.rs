@@ -423,10 +423,10 @@ const STICKY_RUNS: &[&str] = &["edit.autoBlendLayers", super::stroke_ui::COMMAND
 
 /// Remembers, for the next opening of their dialog, the values the runs journaled from `from` on passed (#14209): only
 /// the keys a run passed that its dialog shows and remembers change, so a run that omits a value keeps the remembered
-/// one. A failed run journals nothing, and a dialog's Cancel runs nothing, so neither stores anything.
+/// one. A failed run journals nothing, and a dialog's Cancel runs nothing, so neither stores anything. A filter run
+/// inside a Conditional counts too, though the journal holds only that command's entry (#27720).
 pub(crate) fn remember_runs(app: &mut PhotocraftApp, from: usize) {
-    let runs: Vec<(String, Value)> =
-        app.session.journal.get(from..).unwrap_or_default().iter().filter(|(id, _)| STICKY_RUNS.contains(&id.as_str())).cloned().collect();
+    let runs: Vec<(String, Value)> = app.session.runs_since(from).into_iter().filter(|(id, _)| STICKY_RUNS.contains(&id.as_str())).collect();
     for (command, passed) in runs {
         remember_run(app, &command, &passed);
     }

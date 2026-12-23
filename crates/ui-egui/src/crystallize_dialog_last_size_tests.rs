@@ -85,6 +85,21 @@ fn a_run_that_finishes_in_the_background_is_remembered_too() {
     assert_eq!(opens_with(&mut app, CRYSTALLIZE, "cellSize"), Some(7.0));
 }
 
+/// The journal holds only the entry of a Conditional, not the Crystallize its branch ran.
+#[test]
+fn a_size_used_inside_a_conditional_is_remembered_too() {
+    let mut app = app();
+    app.run(CRYSTALLIZE, json!({"cellSize": 7})).unwrap();
+    app.session.actions_mut().list.push(Action::new("Cells", vec![ActionStep::new(CRYSTALLIZE, json!({"cellSize": 31}))])).unwrap();
+    app.background_jobs = false;
+    let journal_from = app.session.journal.len();
+    app.session.execute("actions.conditional", json!({"if": "always", "then": "Cells"})).unwrap();
+    assert!(!app.session.journal[journal_from..].iter().any(|(id, _)| id == CRYSTALLIZE), "the branch's run is not in the journal");
+    crate::filter_dialog::remember_runs(&mut app, journal_from);
+    assert_eq!(opens_with(&mut app, CRYSTALLIZE, "cellSize"), Some(31.0));
+    assert_eq!(scripted(&mut app), Some(31.0));
+}
+
 #[test]
 fn a_fraction_is_remembered_as_the_size_that_ran() {
     let mut app = app();

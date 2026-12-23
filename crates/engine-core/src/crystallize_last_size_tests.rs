@@ -104,3 +104,27 @@ fn a_played_step_without_a_size_still_runs_at_10() {
     s.actions_mut().list.push(Action::new("Cells", vec![ActionStep::new(CRYSTALLIZE, json!({"seed": 7}))])).unwrap();
     assert_eq!(run(&mut s, "actions.play", json!({"action": "Cells"})).1, at_10);
 }
+
+/// A Conditional replaces the runs its branch made in the journal by its own entry; the size of the last of them is
+/// still the last size, as after a Play, which keeps its runs there.
+#[test]
+fn a_size_used_inside_a_play_or_a_conditional_is_the_last_size() {
+    let mut s = session();
+    run(&mut s, CRYSTALLIZE, json!({"cellSize": 7}));
+    s.actions_mut().list.push(Action::new("Cells", vec![ActionStep::new(CRYSTALLIZE, json!({"cellSize": 31}))])).unwrap();
+    s.actions_mut().list.push(Action::new("Other", vec![ActionStep::new("filter.pixelate.mosaic", json!({"cellSize": 4}))])).unwrap();
+    for (command, params) in [("actions.play", json!({"action": "Cells"})), ("actions.conditional", json!({"if": "always", "then": "Cells"}))] {
+        run(&mut s, CRYSTALLIZE, json!({"cellSize": 7}));
+        let from = s.journal.len();
+        run(&mut s, command, params);
+        if command == "actions.conditional" {
+            // Its journal entry stands for the Crystallize it ran.
+            assert!(s.journal[from..].iter().any(|(id, _)| id == command));
+            assert!(!s.journal[from..].iter().any(|(id, _)| id == CRYSTALLIZE));
+        }
+        assert_eq!(run(&mut s, CRYSTALLIZE, json!({})).0, Some(31.0), "{command}");
+        // Another Play in between, without a Crystallize, does not forget it.
+        run(&mut s, "actions.play", json!({"action": "Other"}));
+        assert_eq!(run(&mut s, CRYSTALLIZE, json!({})).0, Some(31.0), "{command}, then another Play");
+    }
+}

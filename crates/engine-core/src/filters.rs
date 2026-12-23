@@ -762,9 +762,69 @@ pub fn last_filter(s: &Session) -> Option<(String, Value)> {
     Some((id, params))
 }
 
-/// The `key` value of the last run of filter `id` in this session that had one (#27720).
+/// The last run of each filter that ran inside a replayable command (a Conditional), kept after the command's journal
+/// entry replaced the runs, so that "the last run of a filter" still counts them (#27720).
+pub(crate) struct Folded {
+    /// The journal index of the entry that replaced the runs, and a copy of it: the record counts only while that entry
+    /// is still there.
+    at: usize,
+    outer: (String, Value),
+    runs: Vec<(String, Value)>,
+}
+
+impl Session {
+    /// The runs journaled from `from` on, in the order they ran: the filter runs that a replayable command folded into
+    /// its entry come before that entry (#27720).
+    pub fn runs_since(&self, from: usize) -> Vec<(String, Value)> {
+        let mut out = Vec::new();
+        for (at, entry) in self.journal.iter().enumerate().skip(from) {
+            out.extend(self.folded_runs.iter().filter(|f| f.at == at && f.outer == *entry).flat_map(|f| f.runs.iter().cloned()));
+            out.push(entry.clone());
+        }
+        out
+    }
+
+    /// Takes the filter runs journaled from `from` on, the last of each filter, before a replayable command drops them
+    /// from the journal, and forgets the records that pointed into them.
+    pub(crate) fn take_filter_runs(&mut self, from: usize) -> Vec<(String, Value)> {
+        let mut kept: Vec<(String, Value)> = Vec::new();
+        for run in self.runs_since(from).into_iter().filter(|(id, _)| id.starts_with("filter.")) {
+            match kept.iter_mut().find(|(id, _)| *id == run.0) {
+                Some(slot) => *slot = run,
+                None => kept.push(run),
+            }
+        }
+        self.folded_runs.retain(|f| f.at < from);
+        kept
+    }
+
+    /// Keeps `runs`, taken by [`Self::take_filter_runs`], with the journal entry just pushed that replaced them. An
+    /// older record keeps only the filters that `runs` does not hold, which bounds them by the number of filters.
+    pub(crate) fn fold_filter_runs(&mut self, runs: Vec<(String, Value)>) {
+        let Some(at) = self.journal.len().checked_sub(1) else { return };
+        let journal = &self.journal;
+        self.folded_runs.retain(|f| f.at < at && journal[f.at] == f.outer);
+        for f in &mut self.folded_runs {
+            f.runs.retain(|(id, _)| runs.iter().all(|(new, _)| new != id));
+        }
+        self.folded_runs.retain(|f| !f.runs.is_empty());
+        self.folded_runs.push(Folded { at, outer: self.journal[at].clone(), runs });
+    }
+}
+
+/// The `key` value of the last run of filter `id` in this session that had one, also a run inside a Conditional
+/// (#27720).
 pub(crate) fn last_param(s: &Session, id: &str, key: &str) -> Option<Value> {
-    s.journal.iter().rev().filter(|(ran, _)| ran == id).find_map(|(_, p)| p.get(key).filter(|v| !v.is_null()).cloned())
+    let value = |(ran, p): &(String, Value)| if ran == id { p.get(key).filter(|v| !v.is_null()).cloned() } else { None };
+    let own = s.journal.iter().enumerate().rev().find_map(|(at, run)| value(run).map(|v| (at, v)));
+    let folded =
+        s.folded_runs.iter().rev().filter(|f| s.journal.get(f.at) == Some(&f.outer)).find_map(|f| f.runs.iter().rev().find_map(value).map(|v| (f.at, v)));
+    match (own, folded) {
+        // The runs of an entry came before it.
+        (Some((at, v)), Some((folded_at, w))) => Some(if folded_at > at { w } else { v }),
+        (Some((_, v)), None) | (None, Some((_, v))) => Some(v),
+        (None, None) => None,
+    }
 }
 
 /// The `redirect` hook: Last Filter runs as the filter it repeats, journaled, recorded in an
