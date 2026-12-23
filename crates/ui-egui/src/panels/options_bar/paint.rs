@@ -101,8 +101,8 @@ fn mode_entries(disabled: &[PaintMode], threshold: bool) -> Vec<Entry<PaintMode>
             .into_iter()
             .map(|((mode, behind), _)| match (mode, behind) {
                 (Some(m), _) => crate::panels::blend_entry(PaintMode::Blend(m), m),
-                (None, true) => BlendKeyEntry::behind(PaintMode::Behind),
-                (None, false) => BlendKeyEntry::clear(PaintMode::Clear),
+                (None, true) => crate::panels::painting_mode_entry(PaintMode::Behind, true),
+                (None, false) => crate::panels::painting_mode_entry(PaintMode::Clear, false),
             })
             .collect();
         blend_entries(&keys, |entry| match entry.key {
