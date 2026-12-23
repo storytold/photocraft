@@ -743,6 +743,10 @@ mod triangle_history_ui_tests {
 }
 
 #[cfg(test)]
+#[path = "shape_ctrl_path_selection_tests.rs"]
+mod shape_ctrl_path_selection_tests;
+
+#[cfg(test)]
 #[path = "star_align_edges_tests.rs"]
 mod star_align_edges_tests;
 
