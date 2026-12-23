@@ -1,8 +1,8 @@
 //! #12917: Make Selection from a path is Photoshop's dialog: Rendering (Feather Radius in pixels,
 //! Anti-aliased) and Operation (New / Add to / Subtract from / Intersect with Selection, the last
 //! three greyed without a selection). OK with the defaults selects inside the path in one
-//! Selection Change History step; each Operation runs `path.toSelection` with its mode. The
-//! combining operations keep the Make Selection step (not measured).
+//! Selection Change History step; each Operation runs `path.toSelection` with its mode, also as
+//! Selection Change (#29288).
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -117,8 +117,7 @@ fn each_operation_runs_make_selection_with_its_mode() {
         click(&mut h, label);
         click(&mut h, "OK");
         assert_eq!(last_params(h.state()).get("mode").and_then(Value::as_str), Some(mode), "{label}");
-        let want = if mode == "replace" { "Selection Change" } else { "Make Selection" };
-        assert_eq!(last_step(h.state()).as_deref(), Some(want), "{label}: the combining operations keep today's step name");
+        assert_eq!(last_step(h.state()).as_deref(), Some("Selection Change"), "{label}");
     }
 }
 
