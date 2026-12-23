@@ -193,6 +193,11 @@ pub(crate) fn view_command(id: &str) -> Option<ViewCommands> {
     })
 }
 
+/// The view row of [`RUNTIME_COMMANDS`] that `command` runs, if one does.
+pub(crate) fn view_row(command: &CommandRef) -> Option<&'static str> {
+    bridge_of(command).filter(|(_, bridged)| matches!(bridged, Bridged::View(_))).map(|(id, _)| id)
+}
+
 /// Whether `id` is a screen-mode row of [`RUNTIME_COMMANDS`]: a command the window's shell runs.
 pub(crate) fn is_screen_mode(id: &str) -> bool {
     RUNTIME_COMMANDS.iter().any(|(row, bridged)| *row == id && matches!(bridged, Bridged::ScreenMode(_)))

@@ -8,7 +8,8 @@
 //! only when the model's bar or the keymap changed.
 //!
 //! A menu click is a fired command ([`poll`] fires it with `FireSource::Menu`); the runtime's
-//! drain runs it like any other fired command, so the menu has no command path of its own.
+//! drain runs it like any other fired command, so the menu has no command path of its own. Only the
+//! View commands of the canvas go to the active document's canvas, whichever window shows it.
 
 use craft::menu::{Layout, LayoutOptions, NativeMenu, mac_layout};
 use craft::ui::runtime::commands::{FireSource, fire, holder};
@@ -58,6 +59,12 @@ pub fn poll(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let clicks = native.take_clicks(ctx);
     for command in clicks {
         if crate::dialogs::full_screen_notice::native_selection(app, &command) {
+            continue;
+        }
+        // The bar belongs to no window, and firing here would pick the main window's canvas: a View command is asked
+        // of the active document instead (#27050). The gate lets one through only with a document open.
+        if let Some(id) = crate::shortcut_dispatch::view_row(&command) {
+            let _ = crate::panels::actions::runner::run_view(app, id, serde_json::json!({}));
             continue;
         }
         fire(ctx, command, FireSource::Menu);
