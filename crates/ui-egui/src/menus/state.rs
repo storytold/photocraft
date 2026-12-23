@@ -149,29 +149,16 @@ pub(crate) fn type_convert_command(app: &PhotocraftApp) -> &'static str {
 }
 
 fn type_convert_slot_state(app: &PhotocraftApp) -> (&'static str, bool) {
-    let active = active_type_converts_to_paragraph(app);
-    // No point or paragraph type layer is active: greyed, keeping this document's last label.
+    let active = photocraft_engine::type_extra_cmds::converts_to_paragraph(&app.session);
+    // No point or paragraph type layer is selected: greyed, keeping this document's last label.
     let to_paragraph = active.or_else(|| last_type_convert(app)).unwrap_or(true);
-    (if to_paragraph { "Convert to Paragraph Text" } else { "Convert to Point Text" }, active.is_some())
+    let (label, command) =
+        if to_paragraph { ("Convert to Paragraph Text", "type.convertToParagraphText") } else { ("Convert to Point Text", "type.convertToPointText") };
+    // The engine's own rule greys a locked type layer (#27912).
+    (label, active.is_some() && app.session.is_enabled(command))
 }
 
-/// Whether the active layer is point type (`Some(true)`, it converts to paragraph) or paragraph type
-/// (`Some(false)`). `None` for anything else, path and area type included.
-fn active_type_converts_to_paragraph(app: &PhotocraftApp) -> Option<bool> {
-    use photocraft_doc::LayerContent;
-    use photocraft_doc::text::TextShape;
-    let st = app.session.active()?;
-    match &st.doc.layer(st.active_layer?)?.content {
-        LayerContent::Text(t) => match &t.shape {
-            TextShape::Point => Some(true),
-            TextShape::Box { .. } => Some(false),
-            TextShape::Path { .. } | TextShape::Area { .. } => None,
-        },
-        _ => None,
-    }
-}
-
-/// The last point or paragraph type layer of each open document, as [`active_type_converts_to_paragraph`] read it.
+/// The last point or paragraph type layer of each open document, as `converts_to_paragraph` read it.
 type TypeConvertMemory = std::collections::HashMap<(photocraft_doc::DocId, u64), bool>;
 
 fn type_converts_id() -> egui::Id {
@@ -181,7 +168,7 @@ fn type_converts_id() -> egui::Id {
 /// Records the active type layer for the Type convert slot's greyed label (#18338), and drops closed or replaced
 /// documents.
 pub(crate) fn remember_type_convert(app: &PhotocraftApp) {
-    let active = transform_document(app).zip(active_type_converts_to_paragraph(app));
+    let active = transform_document(app).zip(photocraft_engine::type_extra_cmds::converts_to_paragraph(&app.session));
     app.ctx().data_mut(|data| {
         let memory = data.get_temp_mut_or_default::<TypeConvertMemory>(type_converts_id());
         memory.retain(|(document, source), _| app.session.tracked(*document).is_some_and(|live| live.source() == *source));
@@ -241,6 +228,12 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
+    !crate::transform_tool::greys_layer_menu(app, id) && is_enabled_after_transform(app, id)
+}
+
+/// [`is_enabled`] for a control that applies an open transform box before it runs `id` (a double-click on a Layers
+/// panel row, #4821), so the box does not hold it.
+pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool {
     if let Some(on) = leading_rule(app, id) {
         return on;
     }
@@ -330,7 +323,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         | "window.panel.closeOthers"
         | "window.panel.minimize"
         | "window.panel.iconic" => !app.workspaces.set.locked,
-        "file.open" | "file.exit" | "file.clearRecent" | "file.removeRecent" | "help.about" | "help.systemInfo" | "edit.search" => true,
+        "file.open" | "file.exit" | "file.clearRecent" | "file.removeRecent" | "help.about" | "help.systemInfo" | "edit.search" | "updates.status" => true,
         "help.checkForUpdates" => app.updates_rt.available(),
         crate::agent_panel::COMMAND => crate::agent_panel::offered(app),
         i if i.starts_with("file.openRecent.") => true,
@@ -716,3 +709,7 @@ fn define_custom_shape_enabled(app: &PhotocraftApp) -> bool {
 #[cfg(test)]
 #[path = "transform_mode_check_tests.rs"]
 mod transform_mode_check_tests;
+
+#[cfg(test)]
+#[path = "layer_menu_transform_greying_tests.rs"]
+mod layer_menu_transform_greying_tests;

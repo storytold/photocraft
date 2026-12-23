@@ -385,14 +385,13 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
         }
         return (ToolAction::Claimed, Some(run));
     }
-    // ⌥ would copy a Multichannel document's empty Background row, not its picture: that drag stays refused.
-    let copies_inks = mods.alt
+    // ⌥ copies the layers, which Indexed Color, Bitmap and Multichannel documents refuse: the drag must not move the
+    // original instead (#27888).
+    let copy_refused = mods.alt
         && !crate::move_ui::moves_selected_pixels_with(app, Tool::Move)
-        && app.session.active().is_some_and(|st| {
-            use photocraft_engine::layer_multi_cmds::{move_targets, moves_inks};
-            move_targets(&st.doc, st.selected_layers()).iter().any(|id| moves_inks(&st.doc, *id))
-        });
-    if copies_inks {
+        && app.session.active().is_some_and(|st| !st.selected_layers().is_empty())
+        && app.session.disabled_reason("layer.duplicate").is_some();
+    if copy_refused {
         return (ToolAction::Claimed, Some(Run::plain(Kind::Refused, p)));
     }
     let gesture = MoveGesture::press(&style, Point::new(p[0], p[1]), mods, Directions::Eight);
