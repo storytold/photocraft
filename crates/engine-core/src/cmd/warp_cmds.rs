@@ -533,7 +533,8 @@ fn type_move(cmd: &str, p: &Value) -> Result<(i32, i32)> {
 }
 
 /// Warp on a type layer sets its Warp Text style and moves the layer by `by`: one history step, and the type stays
-/// editable. A move is refused on a hidden layer, as `layer.translate` refuses it.
+/// editable. A move is refused on a hidden layer, as `layer.translate` refuses it, except when the app applies its open
+/// Warp box ([`Session::committing_warp_box`]).
 fn warp_type_layer(s: &mut Session, cmd: &str, id: LayerId, w: &Warp, by: (i32, i32), label: &str) -> Result<Value> {
     let tw = type_warp(cmd, w)?;
     let unchanged = s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| matches!(&l.content, LayerContent::Text(t) if t.warp == tw));
@@ -541,6 +542,7 @@ fn warp_type_layer(s: &mut Session, cmd: &str, id: LayerId, w: &Warp, by: (i32, 
         return Ok(json!({"layer": id.0, "changed": false}));
     }
     let mut shift = (0, 0);
+    let open_box = s.committing_warp_box;
     s.edit(label, |doc, _| {
         let before = doc.clone();
         let group = crate::transform_cmds::group_locks(doc, id);
@@ -551,7 +553,8 @@ fn warp_type_layer(s: &mut Session, cmd: &str, id: LayerId, w: &Warp, by: (i32, 
             return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
         }
         // The move is `layer.translate`'s, so a layer it refuses for being hidden (its own or a group's) is not moved here.
-        if by != (0, 0) && !crate::hidden_target::shown(&before, id) {
+        // The app's open box still commits it.
+        if by != (0, 0) && !open_box && !crate::hidden_target::shown(&before, id) {
             return Err(EngineError::Other(crate::hidden_target::HIDDEN.into()));
         }
         let LayerContent::Text(t) = &mut l.content else { return Err(EngineError::Other("not a type layer".into())) };

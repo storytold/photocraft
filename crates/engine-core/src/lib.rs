@@ -262,7 +262,9 @@ pub struct Session {
     pub type_tool_working_layer: bool,
     /// Set by the app only while it applies its open Warp box: a box opened while its layer was shown
     /// still commits after the layer was hidden, which `edit.transform.warp` otherwise refuses
-    /// (#28115). No command, action, script or automation request sets it.
+    /// (#28115). On a type layer that covers its `move` too, also in a box opened on a layer
+    /// already hidden, as Free Transform moves one. No command, action, script or automation
+    /// request sets it.
     pub committing_warp_box: bool,
     /// The hidden layer an open Type Mask of the active document works on, which is no type layer of the document. The
     /// UI sets it before each command it runs.
