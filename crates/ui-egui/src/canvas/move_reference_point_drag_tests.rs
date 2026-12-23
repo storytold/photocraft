@@ -1,5 +1,5 @@
 //! Move › Show Transform Controls: a drag from the box's centre moves the reference point in a Free Transform session
-//! instead of the layer (#18161).
+//! instead of the layer (#18161), with the Show Reference Point preference on (#25467).
 
 use egui::Modifiers;
 use photocraft_geom::Rect;
@@ -10,7 +10,7 @@ use crate::canvas::testing::{key, move_to, press, release};
 use crate::state::Tool;
 
 /// A 400 × 300 document at 100 % with one layer filled at (100..300, 100..220), so the Move box's centre is (200, 160),
-/// the Move tool active with Show Transform Controls `controls`.
+/// the Move tool active with Show Transform Controls `controls` and the reference point shown.
 fn fixture(controls: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
@@ -26,6 +26,7 @@ fn fixture(controls: bool) -> Box<PhotocraftApp> {
     app.ui.tool_options.move_auto_select = false;
     app.ui.tool = Tool::Move;
     app.ui.tool_options.move_show_transform = controls;
+    crate::transform_tool::set_reference_point(&mut app, true);
     app
 }
 
