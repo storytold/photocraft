@@ -113,3 +113,22 @@ fn an_alpha_channel_or_the_quick_mask_is_still_blurred_in_indexed_color() {
     assert!(s.is_enabled(BOX_BLUR));
     s.execute(BOX_BLUR, json!({"radius": 3})).unwrap();
 }
+
+/// The Render filters draw onto an image layer whatever is targeted, so a targeted channel does
+/// not let them through.
+#[test]
+fn the_render_filters_that_draw_on_a_layer_are_refused_with_a_channel_targeted_in_indexed_color() {
+    let mut s = session("rgb");
+    to_indexed(&mut s);
+    s.execute("channel.new", json!({"name": "Alpha", "fill": "black"})).unwrap();
+    s.execute("channel.target", json!({"channel": 0})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
+    for id in ["filter.render.flame", "filter.render.pictureFrame", "filter.render.tree"] {
+        assert!(!s.is_enabled(id), "{id}: greyed with the channel targeted");
+        assert!(s.execute(id, json!({})).unwrap_err().to_string().contains(REFUSAL), "{id}");
+        assert!(s.execute(id, json!({"target": {"channel": 0}})).unwrap_err().to_string().contains(REFUSAL), "{id}: named in the call");
+    }
+    assert!(Arc::ptr_eq(&s.active().unwrap().doc, &doc));
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+}
