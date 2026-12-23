@@ -89,7 +89,7 @@ impl BakedChecker {
 
     /// Mixes the cells under `img`, whose first pixel is the document's pixel `at`: every pixel comes out opaque.
     pub(super) fn mix_under(&self, img: &mut egui::ColorImage, at: [i32; 2]) {
-        let decode: [f32; 256] = std::array::from_fn(|v| photocraft_color::srgb_to_linear(v as f32 / 255.0));
+        let decode: [f32; 256] = std::array::from_fn(|v| photocraft_color::convert::srgb_to_linear(v as f32 / 255.0));
         let decoded = |v: u8| decode[usize::from(v)];
         let under = self.colors.map(|c| (egui::Color32::from_rgb(c[0], c[1], c[2]), c.map(decoded)));
         let width = img.size[0].max(1);
@@ -108,7 +108,7 @@ impl BakedChecker {
                 let a = f32::from(px.a()) / 255.0;
                 let [r, g, b, _] = px.to_srgba_unmultiplied();
                 let mix = |over: u8, under: f32| {
-                    let v = photocraft_color::linear_to_srgb(decoded(over) * a + under * (1.0 - a));
+                    let v = photocraft_color::convert::linear_to_srgb(decoded(over) * a + under * (1.0 - a));
                     (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
                 };
                 *px = egui::Color32::from_rgb(mix(r, linear[0]), mix(g, linear[1]), mix(b, linear[2]));
