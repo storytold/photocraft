@@ -55,12 +55,13 @@ const DISPLAY: &str = "Display";
 /// every advance widens with the weight above 400 and narrows with the width, so the width of laid
 /// out text shows the axis values it was drawn at.
 fn variable_face(family: &str) -> Vec<u8> {
-    variable_face_over(family, b"wdth", [75.0, 100.0, 100.0])
+    variable_face_over(family, b"wdth", [75.0, 100.0, 100.0], 75.0)
 }
 
-/// [`variable_face`] with its own second axis (min, default, max): text narrows below the default.
-fn variable_face_over(family: &str, second: &[u8; 4], range: [f32; 3]) -> Vec<u8> {
-    let instances = [(CONDENSED, 300.0, range[0]), ("Bold", 700.0, range[1]), (DISPLAY, 900.0, range[1])];
+/// [`variable_face`] with its own second axis (min, default, max), "Light Condensed" being at
+/// `light` on it: text narrows below the default.
+fn variable_face_over(family: &str, second: &[u8; 4], range: [f32; 3], light: f32) -> Vec<u8> {
+    let instances = [(CONDENSED, 300.0, light), ("Bold", 700.0, range[1]), (DISPLAY, 900.0, range[1])];
     let source = probe_face(&INTER_REGULAR, family, &format!("{}-Variable", family.replace(' ', "")), &instances.map(|(name, weight, _)| (name, weight)));
     let mut tables = tables(&source);
     let fixed = |v: f32| ((v * 65536.0) as i32).to_be_bytes();
@@ -251,7 +252,7 @@ fn a_condensed_static_face_keeps_its_width_at_another_weight() {
         // usWidthClass 3: 75 %.
         parts.iter_mut().find(|(tag, _)| tag == b"OS/2").unwrap().1[6..8].copy_from_slice(&3u16.to_be_bytes());
         condensed = font_of(parts);
-        install(vec![static_face(&INTER_REGULAR, family, 400), condensed, variable_face_over(family, b"wdth", widths)]);
+        install(vec![static_face(&INTER_REGULAR, family, 400), condensed, variable_face_over(family, b"wdth", widths, widths[0])]);
         let named = json!({"font": format!("{}-401", family.replace(' ', ""))});
         let regular = width(named.clone(), &[]);
         let heavy = width(named, &[json!({"variations": {"wght": 900}})]);
@@ -268,7 +269,7 @@ fn a_condensed_static_face_keeps_its_width_at_another_weight() {
 #[test]
 fn a_weight_change_keeps_a_normal_width_that_is_not_the_default() {
     let family = "Mixed Weight Extended";
-    install(vec![variable_face_over(family, b"wdth", [100.0, 125.0, 125.0])]);
+    install(vec![variable_face_over(family, b"wdth", [100.0, 125.0, 125.0], 100.0)]);
     let axes = width(json!({"font": family}), &[json!({"variations": {"wght": 700, "wdth": 100}})]);
     let default = width(json!({"font": family, "weight": 700}), &[]);
     assert!(!same(axes, default), "the axis shows: {axes} vs {default}");
@@ -280,13 +281,22 @@ fn a_weight_change_keeps_a_normal_width_that_is_not_the_default() {
 #[test]
 fn an_italic_weight_uses_the_slant_axis() {
     for (family, mut faces) in [("Mixed Weight Slant", statics("Mixed Weight Slant")), ("Alone Weight Slant", Vec::new())] {
-        faces.push(variable_face_over(family, b"slnt", [-10.0, 0.0, 0.0]));
+        faces.push(variable_face_over(family, b"slnt", [-10.0, 0.0, 0.0], -5.0));
         install(faces);
         let upright = width(json!({"font": family, "weight": 900}), &[]);
         let axes = width(json!({"font": family}), &[json!({"variations": {"wght": 900, "slnt": -10}})]);
         assert!(!same(axes, upright), "the axis shows: {axes} vs {upright}");
         let italic = width(json!({"font": family, "weight": 900, "italic": true}), &[]);
         assert!(same(italic, axes), "{family}: {italic} vs {axes}, upright {upright}");
+        // An instance has its own slant, by either name, and keeps it at another weight.
+        let half = width(json!({"font": family}), &[json!({"variations": {"wght": 900, "slnt": -5}})]);
+        let named = json!({"font": format!("{}-LightCondensed", family.replace(' ', ""))});
+        for (start, style) in [(json!({"font": family}), json!({"fontStyle": CONDENSED})), (named, json!({"size": 40}))] {
+            let slanted = width(start.clone(), &[style.clone(), json!({"weight": 900})]);
+            assert!(same(slanted, half) && !same(half, axes), "{family}: {slanted} vs {half}");
+            let off = width(start, &[style, json!({"weight": 900, "italic": false})]);
+            assert!(same(off, upright), "{family}: italic off: {off} vs {upright}");
+        }
     }
 }
 

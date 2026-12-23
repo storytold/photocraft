@@ -219,6 +219,8 @@ pub struct StyleInstance {
     pub italic: bool,
     /// The instance's value on a width axis, if the face has one.
     pub width: Option<f32>,
+    /// The instance's value on a slant axis, unless it is upright.
+    pub slant: Option<f32>,
 }
 
 pub struct FontDb {
@@ -1031,16 +1033,16 @@ impl FontDb {
         self.faces(family).iter().any(|f| f.axes.iter().any(|(tag, min, _, max)| tag == "wdth" && (*min..=*max).contains(&width)))
     }
 
-    /// The `wdth` axis value that keeps the width of the face or named instance `ps` of `family`
-    /// once the style no longer names it (its weight changed). `None` for a static face of
-    /// normal width, a name the family lacks, or a family with no variable face of that width.
-    pub fn named_width(&mut self, family: &str, ps: &str) -> Option<f32> {
+    /// The `wdth` and `slnt` axis values that keep the width and slant of the face or named instance
+    /// `ps` of `family` once the style no longer names it (its weight changed). Empty for a static
+    /// face of normal width, a name the family lacks, or a family with no variable face of that width.
+    pub fn named_shape_axes(&mut self, family: &str, ps: &str) -> Vec<(String, f32)> {
         let faces = self.faces(family);
         if let Some(index) = faces.iter().position(|f| f.postscript_name.as_deref() == Some(ps)) {
-            return self.width_to_keep(family, index);
+            return self.width_to_keep(family, index).map(|width| ("wdth".to_string(), width)).into_iter().collect();
         }
-        let (_, axes) = self.named_instance(family, &faces, ps, NameMatch::LooseBySubfamily)?;
-        axes.into_iter().find(|(tag, _)| tag == "wdth").map(|(_, width)| width)
+        let axes = self.named_instance(family, &faces, ps, NameMatch::LooseBySubfamily).map(|(_, axes)| axes).unwrap_or_default();
+        axes.into_iter().filter(|(tag, value)| tag == "wdth" || (tag == "slnt" && *value != 0.0)).collect()
     }
 
     /// The named instance `style` of a variable face of `family`, for a style name no face has
@@ -1061,6 +1063,7 @@ impl FontDb {
                     weight: axis(b"wght").unwrap_or(face.weight).clamp(1.0, 1000.0).round() as u16,
                     italic: face.italic || axis(b"ital").is_some_and(|v| v >= 0.5) || axis(b"slnt").is_some_and(|v| v != 0.0),
                     width: axis(b"wdth"),
+                    slant: axis(b"slnt").filter(|v| *v != 0.0),
                 });
             }
         }
