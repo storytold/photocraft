@@ -100,25 +100,32 @@ pub fn check_svg_xml(bytes: &[u8]) -> Result<(), IoError> {
 }
 
 /// The fonts text runs are shaped with: the bundled craft fonts plus, on the desktop, the
-/// system's. Loaded once per process.
+/// system's, or PhotoCraft's own when those are turned off. Loaded once per process.
 fn fonts() -> Arc<usvg::fontdb::Database> {
     static DB: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-    DB.get_or_init(|| {
-        let mut db = usvg::fontdb::Database::new();
-        for f in photocraft_text::CRAFT_FONTS {
-            db.load_font_data(f.bytes.to_vec());
+    DB.get_or_init(|| font_database(photocraft_text::system_fonts_off())).clone()
+}
+
+/// The database [`fonts`] keeps. With the installed fonts off, a build without the craft fonts
+/// would have none at all and lose the text, so the fonts the shaper falls back to are loaded.
+fn font_database(system_fonts_off: bool) -> Arc<usvg::fontdb::Database> {
+    let mut db = usvg::fontdb::Database::new();
+    for f in photocraft_text::CRAFT_FONTS {
+        db.load_font_data(f.bytes.to_vec());
+    }
+    if system_fonts_off {
+        for (_, bytes) in &photocraft_text::fonts::BUNDLED {
+            db.load_font_data(bytes.to_vec());
         }
+    } else {
         // The same installed files the shaper registers: one scan serves both.
         #[cfg(not(target_arch = "wasm32"))]
-        if !photocraft_text::system_fonts_off() {
-            for path in photocraft_text::fonts::installed_font_files() {
-                let _ = db.load_font_file(path);
-            }
+        for path in photocraft_text::fonts::installed_font_files() {
+            let _ = db.load_font_file(path);
         }
-        resolve_generic_families(&mut db, system_generic_family);
-        Arc::new(db)
-    })
-    .clone()
+    }
+    resolve_generic_families(&mut db, system_generic_family);
+    Arc::new(db)
 }
 
 /// Installed families that stand in for each generic one, best first: the metric-compatible

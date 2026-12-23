@@ -496,6 +496,8 @@ impl FontDb {
                 self.register_waiting(&family);
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = text;
     }
 
     /// Whether every face of the default family has a glyph for every character of `text`.
@@ -1055,6 +1057,10 @@ impl FontDb {
     /// tried in this order: exact PostScript name, named instance, then style, weight and italic.
     pub(crate) fn select_named_face(&mut self, style: &mut photocraft_doc::text::CharStyle) {
         let family = style.font_family.clone();
+        // No family is the default one, drawn as it is: nothing to select or to ask for.
+        if family.is_empty() {
+            return;
+        }
         let mut faces = self.known_faces(&family);
         if !holds_face(&faces, style) && self.ask_font_service() {
             faces = self.known_faces(&family);
@@ -1708,6 +1714,7 @@ mod tests {
 
         for (what, asks, text, style) in [
             ("the default family", false, "Name badge", named(super::DEFAULT_FAMILY)),
+            ("no family", false, "Name badge", named("")),
             ("a family in the folders", false, "Name badge", named(folder)),
             ("a family only the service knows", true, "Name badge", named(served)),
             ("a missing family", true, "Name badge", named("No Such Font")),
