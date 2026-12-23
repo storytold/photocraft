@@ -454,17 +454,19 @@ fn exact_lines(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect
     cx.add_snapped(lines);
 }
 
-/// With View › Snap and Smart Guides on, the equal gaps `moved` (the box at the offset the drag commits) makes with the
-/// layers beside it in a row or a column, as the reference application marks them: an arrow across each gap with its
-/// length in the ruler unit beside it (#16854, #19830). The suspend key held marks none; Snap off is not measured and marks
-/// none either.
+/// With Smart Guides on, the equal gaps `moved` (the box at the offset the drag commits) makes with the layers beside it
+/// in a row or a column, as the reference application marks them: an arrow across each gap with its length in the ruler
+/// unit beside it (#16854, #19830). A single layer's gaps are marked whether or not anything pulls: also with Snap or
+/// Snap To › Layers off, or the suspend key held (#28342). There a group or several layers are not measured and mark none.
 fn equal_gaps(app: &PhotocraftApp, units: &Units, moved: kurbo::Rect, mods: Mods) -> Vec<Measure> {
     let Some(idx) = app.session.active_index() else { return Vec::new() };
     let options = crate::canvas::snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
-    if !options.on || !options.smart_guides || craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false) {
+    let Some(st) = app.session.documents().get(idx) else { return Vec::new() };
+    let suspended = craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false);
+    let snapping = options.on && options.layers && !suspended;
+    if !options.smart_guides || !(snapping || drags_one_layer(st)) {
         return Vec::new();
     }
-    let Some(st) = app.session.documents().get(idx) else { return Vec::new() };
     let (dpi, size) = (f64::from(st.doc.resolution_dpi), st.doc.size);
     let ur = &app.session.prefs().units_and_rulers;
     let targets = crate::canvas::snap_ui::move_snap_targets(app, idx, options, false);
@@ -473,6 +475,12 @@ fn equal_gaps(app: &PhotocraftApp, units: &Units, moved: kurbo::Rect, mods: Mods
         crate::prefs::ruler_length(units, ur, gap.len(), dpi, extent)
     };
     targets.equal_gaps(moved).iter().map(|gap| Measure::gap(gap).labelled(label(gap))).collect()
+}
+
+/// Whether a drag of the selected layers moves one layer that is not a group.
+fn drags_one_layer(st: &photocraft_engine::DocState) -> bool {
+    let moved = photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers());
+    matches!(moved.as_slice(), [only] if st.doc.layer(*only).is_some_and(|l| !l.is_group()))
 }
 
 /// The lines a locked drag keeps on the canvas while its alert is open (#19855): those the box at the offset it reached
@@ -974,6 +982,9 @@ mod move_locked_drag_guides_tests;
 #[cfg(test)]
 #[path = "move_quick_mask_cursor_tests.rs"]
 mod move_quick_mask_cursor_tests;
+#[cfg(test)]
+#[path = "../smart_guides_equal_spacing_without_snapping_tests.rs"]
+mod smart_guides_equal_spacing_without_snapping_tests;
 #[cfg(test)]
 #[path = "../snap_distance_tests.rs"]
 mod snap_distance_tests;

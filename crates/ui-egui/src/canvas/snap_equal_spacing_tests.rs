@@ -1,7 +1,7 @@
 //! #16854: while the Move tool drags a layer with View > Snap and Smart Guides on, the equal gaps between it and the
 //! layers beside it get a line across each gap and an "N px" label: in a row at the mean of the neighbours' centre y,
-//! in a column (the same rule turned) at the mean of their centre x. Unequal gaps, Smart Guides off, Snap off and the
-//! suspend key mark none.
+//! in a column (the same rule turned) at the mean of their centre x. Unequal gaps and Smart Guides off mark none.
+//! Snap off and the suspend key still mark them (#28342).
 
 use craft::behavior::kurbo::Point;
 use craft::ui::canvas_controls::Measure;
@@ -86,20 +86,20 @@ fn unequal_gaps_get_no_lines() {
 }
 
 #[test]
-fn smart_guides_off_or_snap_off_mark_no_gaps() {
-    for (snap, smart_guides) in [(true, false), (false, true)] {
+fn smart_guides_off_marks_no_gaps_and_snap_off_still_does() {
+    for (snap, smart_guides, marks) in [(true, false, 0), (false, false, 0), (false, true, 2)] {
         let mut app = row(snap, smart_guides);
         let measures = drag_b_into_the_row(&mut app, 0.0, egui::Modifiers::NONE);
-        assert!(measures.is_empty(), "snap {snap}, smart guides {smart_guides}: {measures:?}");
+        assert_eq!(measures.len(), marks, "snap {snap}, smart guides {smart_guides}: {measures:?}");
     }
 }
 
 #[test]
-fn the_suspend_key_marks_no_gaps() {
+fn the_suspend_key_still_marks_the_gaps() {
     let mut app = row(true, true);
     let ctrl = if cfg!(target_os = "macos") { egui::Modifiers::CTRL } else { egui::Modifiers::COMMAND };
     let measures = drag_b_into_the_row(&mut app, 0.0, ctrl);
-    assert!(measures.is_empty(), "{measures:?}");
+    assert_eq!(measures.len(), 2, "{measures:?}");
 }
 
 #[test]

@@ -37,7 +37,7 @@ struct Key {
     /// The box a live Move-tool layer drag started from, while it runs: it joins the targets
     /// (#16855), and it changes with the drag rather than with the document.
     start: Option<[f64; 4]>,
-    /// Whether a moved box snaps to equal spacing too (#19831).
+    /// Whether the layers are neighbours for equal spacing, to mark and to pull to (see [`spaces_equally`]).
     equal_gaps: bool,
     /// Whether the slices' edges are targets (see [`snaps_to_slices`]).
     slices: bool,
@@ -174,10 +174,10 @@ fn start_target(app: &PhotocraftApp, rect: [f64; 4]) -> Option<[f64; 4]> {
     one_layer.then_some(rect)
 }
 
-/// Whether a moved box also snaps to where it makes equal gaps with the layers beside it (#19831): a Move-tool drag of
-/// layers with Smart Guides on, as measured. A floating selection, an open Free Transform and the other tools keep
-/// today's snapping, and with Snap To › Layers off there is no layer to space from.
-fn pulls_to_equal_gaps(app: &PhotocraftApp, options: &SnapOptions, moving_pixels: Option<bool>) -> bool {
+/// Whether the layers beside a moved box count for equal spacing: a Move-tool drag of layers with Smart Guides on, as
+/// measured. The equal gaps are marked in every snap state (#28342), and the box is pulled to them while it snaps to
+/// layers (#19831). A floating selection, an open Free Transform and the other tools keep today's snapping.
+fn spaces_equally(app: &PhotocraftApp, options: &SnapOptions, moving_pixels: Option<bool>) -> bool {
     options.smart_guides && moving_pixels == Some(false) && app.ui.transform.is_none()
 }
 
@@ -278,7 +278,20 @@ fn add_point_type_targets(targets: &mut SnapTargets, geometry: PointTypeGuides, 
     }
 }
 
-/// What `build` does besides the document's own targets: equal-spacing pulls, the slices' edges, and leaving
+/// The Background's lines, which mark coincidences with Snap off. The canvas itself is no neighbour for equal spacing, so
+/// it is not added whole as `add_rect` would.
+fn add_background_lines(targets: &mut SnapTargets, r: Rect) {
+    let center = r.center();
+    for (along, stops, span) in [(Axis::Y, [r.x0, r.x1, center.x], (r.y0, r.y1)), (Axis::X, [r.y0, r.y1, center.y], (r.x0, r.x1))] {
+        for (position, kind) in stops.into_iter().zip([SnapKind::LayerEdge, SnapKind::LayerEdge, SnapKind::LayerCenter]) {
+            let mut target = SnapTarget::new(along, position, kind);
+            target.span = Some(span);
+            targets.add(target);
+        }
+    }
+}
+
+/// What `build` does besides the document's own targets: equal spacing, the slices' edges, and leaving
 /// out layers locked with Lock All or, for floating pixels, every layer but the canvas and the boards.
 #[derive(Clone, Copy)]
 struct BuildFlags {
@@ -302,10 +315,10 @@ fn build(
     // Layer and selection edges snap a box beside them too, as in the reference application: their spans only shape
     // the drawn smart guide.
     let mut t = SnapTargets::new().reach_past_spans().with_document(options, bounds, guides, Some(grid));
-    if equal_gaps {
+    if equal_gaps && options.layers {
         t = t.pull_to_equal_gaps();
     }
-    if options.layers {
+    if options.layers || equal_gaps {
         // The Background's lines are the canvas edges and centre, which pull only with Snap To › Document Bounds
         // (#27922). With Snap off nothing pulls and `with_document` adds no canvas lines, so there it still marks the
         // coincidences.
@@ -320,11 +333,23 @@ fn build(
                 continue;
             }
             if let Some(r) = target_rect_of(doc, l) {
-                if let Some(geometry) = point_type_guides(doc, l) {
+                let geometry = point_type_guides(doc, l);
+                let [x0, y0, x1, y1] = match &geometry {
+                    Some(type_guides) => type_guides.glyphs.map(f64::round),
+                    None => stroked_path_rect(doc, l).unwrap_or(r),
+                };
+                let rect = Rect::new(x0, y0, x1, y1);
+                if !options.layers {
+                    // Snap To › Layers off: no line and no pull, only a neighbour whose equal gaps are marked (#28342).
+                    if canvas != Some(l.id) {
+                        t.add_object(rect);
+                    }
+                } else if let Some(geometry) = geometry {
                     add_point_type_targets(&mut t, geometry, r);
+                } else if canvas == Some(l.id) {
+                    add_background_lines(&mut t, rect);
                 } else {
-                    let r = stroked_path_rect(doc, l).unwrap_or(r);
-                    t.add_rect(Rect::new(r[0], r[1], r[2], r[3]), SnapKind::LayerEdge, SnapKind::LayerCenter);
+                    t.add_rect(rect, SnapKind::LayerEdge, SnapKind::LayerCenter);
                 }
             }
         }
@@ -335,7 +360,7 @@ fn build(
         // equal spacing (#19831; not measured, so it keeps today's snapping).
         // The dragged box's bottom does not meet the start's top (#25408); the other edges' pairings are not measured and
         // keep snapping.
-        if let Some([x0, y0, x1, y1]) = start {
+        if let Some([x0, y0, x1, y1]) = start.filter(|_| options.layers) {
             let (edge, center) = (SnapKind::LayerEdge, SnapKind::LayerCenter);
             for (along, position, kind, span, except) in [
                 (Axis::Y, x0, edge, (y0, y1), None),
@@ -373,14 +398,14 @@ fn targets(app: &PhotocraftApp, idx: usize, exclude: &[LayerId]) -> Arc<SnapTarg
     let boards_only = app.session.active_index() == Some(idx) && boards_only(app);
     let pixels = moving_pixels(app);
     let scope = Scope { boards_only, path_drag: false, floating: pixels == Some(true) };
-    targets_with_options(app, idx, exclude, options, pulls_to_equal_gaps(app, &options, pixels), scope)
+    targets_with_options(app, idx, exclude, options, spaces_equally(app, &options, pixels), scope)
 }
 
 /// Once a Move gesture owns the press, use its actual kind and selection to exclude targets.
 pub(crate) fn move_snap_targets(app: &PhotocraftApp, idx: usize, mut options: SnapOptions, moving_pixels: bool) -> Arc<SnapTargets> {
     options.selection = !selection_moves(app, moving_pixels);
     let exclude = moving_set_for(app, Some(moving_pixels));
-    let equal_gaps = pulls_to_equal_gaps(app, &options, Some(moving_pixels));
+    let equal_gaps = spaces_equally(app, &options, Some(moving_pixels));
     targets_with_options(app, idx, &exclude, options, equal_gaps, Scope { floating: moving_pixels, ..Scope::default() })
 }
 
@@ -397,7 +422,7 @@ pub(crate) fn move_snap_targets_from(
     options.selection = !selection_moves(app, moving_pixels);
     let exclude = moving_set_for(app, Some(moving_pixels));
     let start = start.filter(|_| app.session.active_index() == Some(idx)).and_then(|rect| start_target(app, rect));
-    let equal_gaps = pulls_to_equal_gaps(app, &options, Some(moving_pixels));
+    let equal_gaps = spaces_equally(app, &options, Some(moving_pixels));
     targets_from(app, idx, &exclude, options, start, equal_gaps, Scope { floating: moving_pixels, ..Scope::default() })
 }
 
@@ -432,7 +457,7 @@ fn targets_from(
 ) -> Arc<SnapTargets> {
     let Some(st) = app.session.documents().get(idx) else { return Arc::new(SnapTargets::new()) };
     let grid = grid(app, st);
-    let fonts = options.layers.then(|| {
+    let fonts = (options.layers || equal_gaps).then(|| {
         let generation = photocraft_text::fonts::shared_generation();
         (generation, generation != 0 && photocraft_text::try_shared().is_some())
     });
@@ -490,7 +515,7 @@ pub(crate) fn canvas_targets(app: &PhotocraftApp, idx: usize, moving: Option<Lay
     let doc = app.session.documents().get(idx).map(|st| st.doc.id);
     let options = options(app, doc);
     let pixels = moving_pixels(app);
-    let equal_gaps = active && pulls_to_equal_gaps(app, &options, pixels);
+    let equal_gaps = active && spaces_equally(app, &options, pixels);
     let scope = Scope { boards_only: active && boards_only(app), path_drag: moving.is_some(), floating: active && pixels == Some(true) };
     targets_with_options(app, idx, &exclude, options, equal_gaps, scope)
 }
