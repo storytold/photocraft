@@ -203,6 +203,7 @@ fn floating_document_windows_stay_in_front_of_the_main_window_while_another_app_
         assert!(built.in_front_of_main(), "the document window goes with the main window: {built:?}");
         assert_ne!(built.level, Some(WindowLevel::AlwaysOnTop), "it does not cover the other app: {built:?}");
     }
+    assert!(floated.hidden.borrow().is_empty(), "the document windows stay shown while the other app is active");
 }
 
 /// The options bar's workspace switcher, a button that opens a menu in the main window.
